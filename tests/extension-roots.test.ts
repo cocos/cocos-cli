@@ -1,7 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { resolveBuiltinExtensionsRoot, resolveExtensionRoots } from '../src/core/extension-roots';
+
+import { configureExtensionSources, resolveExtensionManifests } from '../src/core/extension-contributions';
 
 const OVERRIDE_ENV = 'COCOS_CLI_DEV_BUILTIN_EXTENSIONS_ROOT';
 
@@ -21,6 +23,7 @@ describe('extension roots', () => {
     });
 
     afterEach(() => {
+        configureExtensionSources(tempRoot);
         rmSync(tempRoot, { recursive: true, force: true });
     });
 
@@ -73,4 +76,40 @@ describe('extension roots', () => {
             }
         }
     });
+    test('uses the host directory and applies plugin-owned project replacement declarations', () => {
+        const oldDirectory = join(tempRoot, 'extensions', 'old-package');
+        const newDirectory = join(tempRoot, 'host-selected-package');
+        mkdirSync(oldDirectory, { recursive: true });
+        mkdirSync(newDirectory, { recursive: true });
+        writeFileSync(join(oldDirectory, 'package.json'), JSON.stringify({ name: 'old-package' }));
+        writeFileSync(join(newDirectory, 'package.json'), JSON.stringify({
+            name: 'new-package', contributions: { replacesProjectExtensions: ['old-package'] },
+        }));
+        configureExtensionSources(tempRoot, [{ name: 'new-package', directory: newDirectory }]);
+        expect(resolveExtensionManifests(tempRoot).map(extension => ({ name: extension.name, directory: extension.directory })))
+            .toEqual([{ name: 'new-package', directory: newDirectory }]);
+    });
+
+    test('does not replace an invalid explicit source with automatic discovery', () => {
+        const directory = join(tempRoot, 'host-selected-package');
+        mkdirSync(directory, { recursive: true });
+        writeFileSync(join(directory, 'package.json'), JSON.stringify({ name: 'another-package' }));
+        configureExtensionSources(tempRoot, [{ name: 'required-package', directory }]);
+        expect(() => resolveExtensionManifests(tempRoot)).toThrow('identity mismatch');
+    });
+
+    test('treats an explicit empty host list as authoritative', () => {
+        const previous = (process as { resourcesPath?: string }).resourcesPath;
+        const builtin = join(tempRoot, 'resources', 'app', 'extensions', 'builtin');
+        mkdirSync(builtin, { recursive: true });
+        writeFileSync(join(builtin, 'package.json'), JSON.stringify({ name: 'builtin' }));
+        (process as { resourcesPath?: string }).resourcesPath = join(tempRoot, 'resources');
+        try {
+            configureExtensionSources(tempRoot, []);
+            expect(resolveExtensionManifests(tempRoot)).toEqual([]);
+        } finally {
+            (process as { resourcesPath?: string }).resourcesPath = previous;
+        }
+    });
+
 });

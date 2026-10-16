@@ -8,6 +8,9 @@ import { dirname, extname, isAbsolute, normalize, relative, resolve, sep } from 
 import { pipeline } from 'stream/promises';
 import { randomUUID } from 'crypto';
 import JsZip from 'jszip';
+import type { ExtensionSource } from '../../core/extension-contributions';
+
+export type { ExtensionSource } from '../../core/extension-contributions';
 
 export type * from '../../core/assets/@types/public';
 export type { CreateAssetOptions, IAssetConfig, IAssetDBInfo, ICreateMenuInfo, IUerDataConfigItem, QueryAssetType } from '../../core/assets/@types/protected';
@@ -38,33 +41,46 @@ export async function start(): Promise<void> {
     await startAssetDB();
 }
 
-/**
- * Reconcile the current project's enabled Localization Runtime builtin mount.
- * The caller supplies no mount identity or registration data: the host
- * re-reads the persisted enable flag and packaged manifest, then uses the
- * canonical register info with AssetDBManager.addDB().
- */
-export async function reconcileLocalizationRuntimeMount(): Promise<void> {
+const pendingMounts = new Map<string, { target: string; promise: Promise<void> }>();
+
+/** Mount the identified extension's declared database in the initialized project. */
+export async function reconcileExtensionMount(source: ExtensionSource): Promise<void> {
     if (!assetDBManager.ready) {
-        throw new Error('Asset database is not ready; call Assets.start before reconciling the Localization Runtime.');
+        throw new Error('Asset database is not ready; call Assets.start before reconciling an extension mount.');
     }
-
     const { default: assetConfig } = await import('../../core/assets/asset-config');
-    const registerInfo = assetConfig.resolveBuiltinLocalizationMount();
-    const existing = assetDBManager.assetDBMap[registerInfo.name];
-    if (existing) {
-        if (normalize(existing.options.target) !== normalize(registerInfo.target)) {
-            throw new Error(`Localization Runtime AssetDB target conflict for '${registerInfo.name}'.`);
+    const registerInfo = assetConfig.resolveExtensionMount(source);
+    const pending = pendingMounts.get(registerInfo.name);
+    if (pending) {
+        if (normalize(pending.target) !== normalize(registerInfo.target)) {
+            throw new Error(`Extension AssetDB target conflict for '${registerInfo.name}'.`);
         }
-    } else {
-        await assetDBManager.addDB(registerInfo);
+        return pending.promise;
     }
-
-    if (!assetDBManager.assetDBMap[registerInfo.name]) {
-        throw new Error(`Localization Runtime AssetDB '${registerInfo.name}' was not registered.`);
-    }
-    if (!assetConfig.data.assetDBList.some((info) => info.name === registerInfo.name)) {
-        assetConfig.data.assetDBList.push(registerInfo);
+    const promise = (async () => {
+        const existing = assetDBManager.assetDBMap[registerInfo.name];
+        if (existing) {
+            if (normalize(existing.options.target) !== normalize(registerInfo.target)) {
+                throw new Error(`Extension AssetDB target conflict for '${registerInfo.name}'.`);
+            }
+            if (assetDBManager.assetDBInfo[registerInfo.name]?.state !== 'startup') {
+                throw new Error(`Extension AssetDB '${registerInfo.name}' is not started.`);
+            }
+        } else {
+            await assetDBManager.addDB(registerInfo);
+        }
+        if (!assetDBManager.assetDBMap[registerInfo.name]) {
+            throw new Error(`Extension AssetDB '${registerInfo.name}' was not registered.`);
+        }
+        if (!assetConfig.data.assetDBList.some(info => info.name === registerInfo.name)) {
+            assetConfig.data.assetDBList.push(registerInfo);
+        }
+    })();
+    pendingMounts.set(registerInfo.name, { target: registerInfo.target, promise });
+    try {
+        await promise;
+    } finally {
+        pendingMounts.delete(registerInfo.name);
     }
 }
 

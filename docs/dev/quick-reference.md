@@ -19,6 +19,29 @@ npm run build:clear
 npm run generate:mcp-types
 ```
 
+## Extension contributions | 扩展贡献
+
+Hosts can bind extension directories before initializing resource or Builder modules:
+宿主可在初始化资源、Builder 前绑定扩展目录：
+
+```typescript
+await Base.init(projectPath, {
+    extensionSources: [{ name: 'example-extension', directory: absoluteExtensionDirectory }],
+});
+```
+
+`name` must match `package.json`'s `name`. An explicit list replaces builtin discovery; an empty list does not fall back. Project extensions are still discovered. Invalid explicit sources fail rather than selecting another package.
+`name` 必须匹配 manifest 身份。显式列表替代 builtin 扫描，空列表不回退；项目扩展仍按原范围发现。无效的明确来源会报错，不换包。
+
+Extensions declare runtime paths through `contributions['asset-db'].mount` and hooks through `builder`. A manifest may declare `contributions.replacesProjectExtensions: ['old-extension']`; matching project contributions are excluded before loading, independently of the mount condition. `mount.enable` controls only the database.
+runtime 资源和 Builder 入口由插件声明。`contributions.replacesProjectExtensions` 指定加载前排除的项目扩展；替换关系独立于挂载条件，`mount.enable` 只控制数据库。
+
+Preview is owned by the separate Scene Runtime package. Its extension-source integration is deferred and is not provided by these CLI APIs.
+Preview 归独立 Scene Runtime 包所有，其扩展来源接线延期，不属于这些 CLI API 的已交付能力。
+
+After Assets is ready, `await Assets.reconcileExtensionMount({ name, directory })` mounts that source's declared database. Concurrent requests for the same mount share completion; different targets conflict. Completion includes database startup and applied script-domain/path configuration, not a guarantee that every asset or Scene executes successfully. Existing hosts using the former specialized mount API must migrate together with their plugin consumers.
+Assets 就绪后可请求挂载指定扩展自身的数据库。同目标并发请求等待同一次启动，不同目标报冲突。返回表示数据库启动及脚本域、路径配置已应用；资源和 Scene 的业务可用性由插件继续核验。旧专用挂载 API 的宿主与插件调用方需配套迁移。
+
 ## 🧪 Testing | 测试
 
 ### Unit Tests | 单元测试
