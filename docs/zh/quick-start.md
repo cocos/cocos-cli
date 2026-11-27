@@ -101,6 +101,10 @@ cocos --no-interactive build --project ./my-game
 cocos --debug build --project ./my-game
 ```
 
+构建心跳每 10 秒更新面板进度，默认不追加重复的 `Still running: ...` 日志。
+排查长时间无新进度的构建时，可在启动进程前设置环境变量 `COCOS_BUILD_HEARTBEAT_LOG=true`，
+并启用上述调试模式以查看心跳日志。心跳只表示进程仍能发送更新，不代表实际构建进度。
+
 ## 🔧 故障排除
 
 ### ❌ 命令找不到
