@@ -83,26 +83,106 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     const released = artifact(20, packed.version, platform, {
         size_in_bytes: payload.length, digest: 'sha256:' + crypto.createHash('sha256').update(payload).digest('hex'),
     });
+    let artifactStatus = 200;
+    let downloadStatus = 302;
+    let logsStatus = 302;
+    let archivedBytes = payload;
+    let approved = true;
+    const logRequests = [];
+    const uploadJob = { id: 9, conclusion: 'success', steps: [
+        { name: 'Upload verified Engine SDK ZIP', number: 11, conclusion: 'success' },
+    ] };
     const fetcher = async (url, options) => {
         const request = new URL(url);
+        if (request.hostname === 'mirror.example') {
+            assert.equal(options.headers, undefined, 'Do not forward the GitHub token to the archive mirror');
+            assert.equal(request.pathname, `/CocosSDK/engine-sdk/${encodeURIComponent(released.name)}`);
+            return new Response(archivedBytes);
+        }
         if (request.hostname === 'storage.example') {
             assert.equal(options.headers, undefined, 'Do not forward the GitHub token to storage');
+            if (request.pathname === '/upload.log') return new Response([
+                `2026-11-27T08:00:00.0000000Z SHA256 digest of uploaded artifact is ${mirrorDigest.slice(7)}`,
+                '2026-11-27T08:00:00.0000000Z Finalizing artifact upload',
+                `2026-11-27T08:00:01.0000000Z Artifact ${released.name} successfully finalized. Artifact ID 20`,
+            ].join('\r\n'));
             return new Response(payload);
         }
-        if (request.pathname.endsWith('/artifacts/20/zip')) return Response.redirect('https://storage.example/engine.zip');
-        if (request.pathname.endsWith('/artifacts/20')) return Response.json(released);
+        if (request.pathname.endsWith('/artifacts/20/zip')) {
+            return downloadStatus === 302 ? Response.redirect('https://storage.example/engine.zip') : new Response(null, { status: downloadStatus });
+        }
+        if (request.pathname.endsWith('/artifacts/20')) return Response.json(released, { status: artifactStatus });
+        if (request.pathname.endsWith('/jobs/9/steps/11/logs')) {
+            assert.equal(options.headers['X-GitHub-Api-Version'], '2026-03-10');
+            logRequests.push(request.pathname);
+            return logsStatus === 302 ? Response.redirect('https://storage.example/upload.log') : new Response(null, { status: logsStatus });
+        }
+        if (request.pathname.endsWith('/workflows/sdk-tag-matrix.yml/runs')) return Response.json({ workflow_runs: [trustedRun] });
+        if (request.pathname.endsWith('/runs/1/artifacts')) return Response.json({ artifacts: [] });
         if (request.pathname.endsWith('/runs/1')) return Response.json(trustedRun);
-        if (request.pathname.endsWith('/runs/1/jobs')) return Response.json({ jobs: [approvalJob] });
+        if (request.pathname.endsWith('/runs/1/jobs')) return Response.json({ jobs: approved ? [approvalJob, uploadJob] : [uploadJob] });
         assert.fail('Unexpected request: ' + request.pathname);
     };
-    const args = { ...api, root, artifactId: '20', tempDir: work, fetcher };
+    const mirrorDigest = released.digest;
+    const calls = [];
+    const mirrorDownload = async (ftpRoot, remote, destination) => {
+        assert.equal(ftpRoot, 'ftp://mirror.example/CocosSDK/engine-sdk/');
+        assert.equal(remote, released.name);
+        calls.push(remote);
+        fs.writeFileSync(destination, archivedBytes);
+        return 'ftp';
+    };
+    const args = { ...api, root, artifactId: '20', tempDir: work, fetcher, mirrorDownload, ftpRoot: 'ftp://mirror.example/CocosSDK/engine-sdk/' };
     const { sdkPath, receiptPath, receipt } = await downloadEngineSdk(args);
     assert(fs.existsSync(path.join(sdkPath, 'bin/.cache/dev-cli/web/loader.js')));
     assert.equal(receipt.revision, packed.revision);
     assert.equal(receipt.artifactId, 20);
+    assert.equal(receipt.artifactName, released.name);
+    assert.equal(receipt.downloadSource, 'github');
     assert.deepEqual(JSON.parse(fs.readFileSync(receiptPath)), receipt);
+    assert.deepEqual(calls, []);
     released.digest = 'sha256:' + '0'.repeat(64);
     await assert.rejects(downloadEngineSdk(args), /ZIP SHA-256 mismatch/);
+    assert.deepEqual(calls, []);
+    released.digest = mirrorDigest;
+
+    downloadStatus = 410;
+    assert.equal((await downloadEngineSdk(args)).receipt.downloadSource, 'ftp');
+    assert.deepEqual(calls.splice(0), [released.name]);
+    assert.deepEqual(logRequests, []);
+    const https = await downloadEngineSdk({ ...args, mirrorDownload: undefined, ftpRoot: 'https://mirror.example/CocosSDK/engine-sdk' });
+    assert.equal(https.receipt.downloadSource, 'https');
+    assert.equal(https.receipt.zipSha256, mirrorDigest);
+
+    downloadStatus = 302;
+    released.expired = true;
+    released.size_in_bytes = 0;
+    assert.equal((await downloadEngineSdk(args)).receipt.downloadSource, 'ftp');
+    assert.deepEqual(calls.splice(0), [released.name]);
+    assert.deepEqual(logRequests, []);
+
+    artifactStatus = 404;
+    const recovered = await downloadEngineSdk(args);
+    assert.equal(recovered.receipt.downloadSource, 'ftp');
+    assert.equal(recovered.receipt.zipSha256, mirrorDigest);
+    assert.deepEqual(calls.splice(0), [released.name]);
+    assert.equal(logRequests.length, 1);
+    assert.equal((await downloadEngineSdk({ ...args, artifactId: undefined })).receipt.downloadSource, 'ftp');
+    assert.deepEqual(calls.splice(0), [released.name]);
+    assert.equal(logRequests.length, 2);
+
+    archivedBytes = Buffer.from('unrelated archive');
+    await assert.rejects(downloadEngineSdk(args), /ZIP SHA-256 mismatch/);
+    assert.deepEqual(calls.splice(0), [released.name]);
+
+    logsStatus = 404;
+    await assert.rejects(downloadEngineSdk(args), /retained logs of approved GitHub Actions runs/);
+    assert.deepEqual(calls, []);
+    approved = false;
+    const previousLogRequests = logRequests.length;
+    await assert.rejects(downloadEngineSdk(args), /retained logs of approved GitHub Actions runs/);
+    assert.equal(logRequests.length, previousLogRequests);
+    assert.deepEqual(calls, []);
 });
 
 test('Publish skips Engine source preparation and passes the selected SDK and receipt to release', () => {
@@ -115,6 +195,7 @@ test('Publish skips Engine source preparation and passes the selected SDK and re
     assert(setup >= 0 && setup < download && download < release);
     assert.equal(workflow.permissions.actions, 'read');
     assert.equal(steps[setup].with['prepare-engine-source'], 'false');
+    assert.equal(steps[download].env.ENGINE_SDK_FTP_ROOT, '${{ vars.ENGINE_SDK_FTP_ROOT }}');
     assert.equal(steps[release].with['engine-sdk'], '${{ steps.engine-sdk.outputs.path }}');
     assert.equal(steps[release].with['engine-sdk-receipt'], '${{ steps.engine-sdk.outputs.receipt }}');
 });

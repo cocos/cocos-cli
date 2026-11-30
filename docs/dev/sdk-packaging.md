@@ -14,6 +14,10 @@ GitHub Actions 的 `Publish` 默认从同仓库的 `Engine tag SDK matrix` 选�
 
 发布会用所选 SDK 构建 CLI，并用隔离副本跑 Node.js 发布 E2E。CLI 输出中的 `engine-sdk-selection.json` 记录使用的引擎版本和 revision；Actions 下载方式还记录 run ID、artifact ID 和 ZIP 的 SHA-256。
 
+如果已有 Engine SDK 的归档目录，可以在 GitHub 仓库变量 `ENGINE_SDK_FTP_ROOT` 填写可匿名读取的 FTP、FTPS 或 HTTPS 父目录，例如 `https://downloads.example.com/CocosSDK/engine-sdk/`。将原始 ZIP 按 GitHub 制品的文件名直接存入这个目录。GitHub ZIP 过期或被清理时，`Publish` 从仍可读取的制品信息或上传步骤日志取得原文件名和 SHA-256，再从归档目录下载同名文件。
+
+填写 `engine-sdk-artifact-id` 时，回退仍按同一 ID 查找。使用归档目录下载的 SDK 同样要求原 Actions 运行通过发布门禁，并校验 ZIP 的 SHA-256 和 SDK manifest。如果 GitHub 也已清理上传步骤的日志，且制品信息无法读取，自动回退会报错。`engine-sdk-selection.json` 中的 `downloadSource` 记录实际下载渠道。
+
 ## 使用方式
 
 在 CLI 仓库根目录执行：

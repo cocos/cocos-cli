@@ -8,7 +8,7 @@ const { Command } = require('commander');
 const gulp = require('gulp');
 const { runCommand, create7ZipArchive, zipArchive } = require('./utils');
 const { materializeAssetDbWorkspace } = require('./materialize-asset-db-workspace');
-const { collectReleaseFiles, toolManifestPath } = require('./release-files');
+const { collectReleaseFiles, copyReleaseFile, toolManifestPath } = require('./release-files');
 const { validateReleaseEngine } = require('./release-engine-sdk');
 
 // Global context to share state between tasks
@@ -515,7 +515,7 @@ function createReleasePipeline(config) {
             if (file === toolManifestPath) {
                 await fs.writeJson(destPath, context.toolManifest, { spaces: 2 });
             } else {
-                await fs.copy(srcPath, destPath);
+                await copyReleaseFile(srcPath, destPath, file);
             }
             copiedCount++;
         }
