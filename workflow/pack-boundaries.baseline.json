@@ -4,72 +4,13 @@
     ],
     "backend -> asset-pipeline": [
         "src/api/base/schema-asset-db-url.ts -> src/core/assets/asset-db-url.ts",
-        "src/api/index.ts -> src/api/assets/assets.ts",
-        "src/api/system/system.ts -> src/api/system/file-editor.ts",
-        "src/core/launcher.ts -> src/core/assets/index.ts",
-        "src/core/project-backend/runtime.ts -> src/core/assets/index.ts",
-        "src/lib/index.ts -> src/lib/assets/assets.ts"
-    ],
-    "backend -> builder-common": [
-        "src/api/index.ts -> src/api/builder/builder.ts",
-        "src/api/index.ts -> src/api/builder/schema.ts",
-        "src/core/launcher.ts -> src/core/builder/index.ts"
+        "src/api/system/system.ts -> src/api/system/file-editor.ts"
     ],
     "backend -> engine": [
-        "src/api/index.ts -> src/api/engine/engine.ts",
-        "src/core/launcher.ts -> src/core/engine/index.ts",
-        "src/core/launcher.ts -> src/core/engine/selection.ts",
-        "src/core/project/script/index.ts -> src/core/engine/selection.ts",
-        "src/core/project/script/settings-template.ts -> src/core/engine/module-config-defaults.ts",
-        "src/lib/index.ts -> src/lib/engine/engine.ts"
-    ],
-    "backend -> mcp": [
-        "src/core/project-backend/entry.ts -> src/mcp/start-server.ts",
-        "src/core/project-backend/runtime.ts -> src/lib/mcp/mcp.ts",
-        "src/lib/index.ts -> src/lib/mcp/mcp.ts"
-    ],
-    "backend -> scene": [
-        "src/api/index.ts -> src/api/scene/scene.ts",
-        "src/core/launcher.ts -> src/core/scene/index.ts",
-        "src/core/launcher.ts -> src/core/scene/main-process/scene-worker.ts",
-        "src/core/project-backend/runtime.ts -> src/core/scene/main-process/rpc.ts",
-        "src/core/project-backend/runtime.ts -> src/core/scene/main-process/scene-worker.ts",
-        "src/core/project-backend/runtime.ts -> src/core/scene/session/server.ts",
-        "src/lib/index.ts -> src/lib/scene/scene.ts"
-    ],
-    "backend -> scripting": [
-        "src/core/launcher.ts -> src/core/scripting/index.ts",
-        "src/core/launcher.ts -> src/core/scripting/programming/FacetInstance.ts",
-        "src/core/project-backend/runtime.ts -> src/core/scripting/index.ts",
-        "src/lib/index.ts -> src/lib/scripting/scripting.ts"
-    ],
-    "backend -> simulator": [
-        "src/lib/index.ts -> src/lib/simulator/simulator.ts"
+        "src/core/project/script/settings-template.ts -> src/core/engine/module-config-defaults.ts"
     ],
     "builder-common -> builder-web-common": [
         "src/lib/builder/builder.ts -> src/core/builder/platforms/web-common/utils.ts"
-    ],
-    "kernel -> backend": [
-        "src/cli.ts -> src/core/base/sentry.ts",
-        "src/commands/build.ts -> src/api/index.ts",
-        "src/commands/create.ts -> src/api/index.ts",
-        "src/commands/make.ts -> src/api/index.ts",
-        "src/commands/publish.ts -> src/api/index.ts",
-        "src/commands/run.ts -> src/api/index.ts",
-        "src/commands/upload.ts -> src/api/index.ts",
-        "src/core/project-backend/ownership.ts -> src/core/project-backend/runtime.ts",
-        "src/index.ts -> src/server/server.ts"
-    ],
-    "kernel -> builder-common": [
-        "src/commands/build.ts -> src/core/builder/@types/protected.ts",
-        "src/commands/make.ts -> src/core/builder/@types/protected.ts",
-        "src/commands/publish.ts -> src/core/builder/@types/protected.ts",
-        "src/commands/run.ts -> src/core/builder/@types/protected.ts",
-        "src/commands/upload.ts -> src/core/builder/@types/protected.ts"
-    ],
-    "kernel -> mcp": [
-        "src/commands/mcp-server.ts -> src/mcp/start-server.ts",
-        "src/index.ts -> src/mcp/start-server.ts"
     ],
     "mcp -> asset-pipeline": [
         "src/mcp/mcp.middleware.ts -> src/core/assets/index.ts"

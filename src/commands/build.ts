@@ -106,3 +106,5 @@ export class BuildCommand extends BaseCommand {
             });
     }
 }
+
+export default BuildCommand;
