@@ -7,7 +7,7 @@ import { CommandRegistry } from './commands';
 import type { BaseCommand } from './commands/base';
 import { config } from './display/config';
 import { setEnginePathOverride } from './global';
-import { loadPackCommands } from './core/packs';
+import { loadPackContributions } from './core/packs';
 
 const program = new Command();
 
@@ -30,7 +30,7 @@ program.exitOverride();
 
 // 注册各包提供的命令
 const commandRegistry = new CommandRegistry();
-for (const PackCommand of loadPackCommands<new (program: Command) => BaseCommand>()) {
+for (const PackCommand of loadPackContributions<new (program: Command) => BaseCommand>('commands')) {
     commandRegistry.register(new PackCommand(program));
 }
 
