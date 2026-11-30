@@ -1,7 +1,4 @@
 {
-    "asset-pipeline -> scene": [
-        "src/core/assets/manager/operation.ts -> src/core/scene/scene-configs.ts"
-    ],
     "backend -> asset-pipeline": [
         "src/api/base/schema-asset-db-url.ts -> src/core/assets/asset-db-url.ts",
         "src/api/system/system.ts -> src/api/system/file-editor.ts"
