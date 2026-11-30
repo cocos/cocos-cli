@@ -13,6 +13,7 @@ import utils from '../base/utils';
 import { middlewareService } from '../../server/middleware/core';
 import BuildMiddleware from './build.middleware';
 import { BuildGlobalInfo } from './share/global';
+import { ensureEnginePlatform } from '../engine/parts';
 export { clearCache } from './cache';
 export type { BuildCacheScope, ClearCacheOptions, ClearCacheResult } from './cache';
 
@@ -96,6 +97,8 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
 
     // 显示构建开始信息
     try {
+        // 构建这个平台要读的引擎分包还没装的话，先装上
+        await ensureEnginePlatform(platform);
         const builder = await createBuildTask(platform, options);
         newConsole.buildStart(platform);
 
@@ -145,6 +148,7 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
 
     try {
         bundleOptions.logDest = ensureBuildLogSink({ platform: options.platform }, tasksLabel, bundleOptions.logDest);
+        await ensureEnginePlatform(options.platform);
         newConsole.stage('BUNDLE', `${tasksLabel} (${options.platform}) starting...`);
         console.debug('Start build task, options:', options);
         newConsole.trackMemoryStart(`builder:build-bundle-total`);
@@ -240,6 +244,8 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
     ensureBuildLogSink(options, options.taskName, options.logDest);
 
     try {
+        // 生成、运行这些后续阶段同样要读这个平台的引擎分包
+        await ensureEnginePlatform(options.platform);
         options.dest = utils.Path.resolveToRaw(options.dest);
         const buildOptions = readBuildTaskOptions(options.dest);
         if (!buildOptions) {
