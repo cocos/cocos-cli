@@ -19,6 +19,7 @@ import { copyPath, moveAssetSource, removeAssetSource, renamePath } from './file
 import i18n from '../../base/i18n';
 import assetQuery, { ASSET_TREE_INFO_DATA_KEYS } from './query';
 import utils from '../../base/utils';
+import { notifySceneCreatedFromTemplate } from '../scene-template';
 import EventEmitter from 'events';
 import { mergeMeta } from '../asset-handler/utils';
 import * as lodash from 'lodash';
@@ -522,8 +523,7 @@ class AssetOperation extends EventEmitter {
             content: options?.content,
         });
         if (type === 'scene' && ['2d', '3d', 'quality'].includes(createInfo.name || '') && options?.content === undefined) {
-            const { sceneConfigInstance } = await import('../../scene/scene-configs');
-            await sceneConfigInstance.recordInitialView(assetInfo.uuid, createInfo.name === '2d' ? '2d' : '3d');
+            await notifySceneCreatedFromTemplate(assetInfo.uuid, createInfo.name!);
         }
         return assetInfo;
     }
