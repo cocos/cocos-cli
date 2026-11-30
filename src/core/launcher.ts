@@ -1,5 +1,5 @@
 import { join } from 'path';
-import { IBuildCommandOption, Platform } from './builder/@types/protected';
+import type { IBuildCommandOption, Platform } from './builder/@types/protected';
 import utils from './base/utils';
 import { newConsole } from './base/console';
 import { startServer } from '../server';
