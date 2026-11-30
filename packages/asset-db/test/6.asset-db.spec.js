@@ -43,6 +43,7 @@ describe('AssetDB', () => {
                 subasset.imported = true;
                 subasset.init = true;
                 subasset.setData('test', 84);
+                await subasset.saveToLibrary('.txt', 'prebuilt child');
                 subassetUuid = subasset.uuid;
                 await buildDB.saveSnapshot();
                 snapshot = await fse.readFile(buildDB.cachePath, 'utf8');
@@ -86,6 +87,32 @@ describe('AssetDB', () => {
             runtimeDB = undefined;
             expect(await fse.pathExists(options.target)).to.equal(false);
             expect(await fse.readFile(path.join(options.library, '.snapshot'), 'utf8')).to.equal(snapshot);
+        });
+
+        it('keeps prebuilt library files and metadata unchanged', async () => {
+            runtimeDB = new AssetDB(options);
+            await runtimeDB.startFromSnapshot();
+            const copySource = path.join(root, 'replacement.txt');
+            await fse.outputFile(copySource, 'replacement');
+
+            for (const [id, contents] of [[uuid, 'prebuilt'], [subassetUuid, 'prebuilt child']]) {
+                const asset = runtimeDB.getAsset(id);
+                const files = asset.meta.files.slice();
+                const file = asset.getFilePath('.txt');
+
+                await asset.saveToLibrary('.txt', 'changed');
+                expect(await fse.readFile(file, 'utf8')).to.equal(contents);
+                await asset.copyToLibrary('.txt', copySource);
+                expect(await fse.readFile(file, 'utf8')).to.equal(contents);
+                expect(await asset.deleteFromLibrary('.txt')).to.equal(false);
+                expect(await fse.readFile(file, 'utf8')).to.equal(contents);
+
+                await asset.saveToLibrary('new.txt', 'changed');
+                await asset.copyToLibrary('copied.txt', copySource);
+                expect(await fse.pathExists(asset.getFilePath('new.txt'))).to.equal(false);
+                expect(await fse.pathExists(asset.getFilePath('copied.txt'))).to.equal(false);
+                expect(asset.meta.files).to.deep.equal(files);
+            }
         });
 
         it('rejects a missing or invalid artifact without scanning source', async () => {

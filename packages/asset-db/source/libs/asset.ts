@@ -397,6 +397,10 @@ export class VirtualAsset {
      * @param buffer
      */
     async saveToLibrary(extOrFile: string, buffer: Buffer | string) {
+        if (this._assetDB.isPrebuilt) {
+            return;
+        }
+
         if (!Buffer.isBuffer(buffer) && typeof buffer !== 'string' && !ArrayBuffer.isView(buffer)) {
             throw new Error('The "data" argument must be of type string or an instance of Buffer or ArrayBuffer');
         }
@@ -435,6 +439,10 @@ export class VirtualAsset {
      * @param target
      */
     async copyToLibrary(extOrFile: string, target: string) {
+        if (this._assetDB.isPrebuilt) {
+            return;
+        }
+
         // 如果是扩展名，直接存储到 uuid.extname
         if (isExtname(extOrFile)) {
             let file = `${this.library}${extOrFile}`;
@@ -472,6 +480,10 @@ export class VirtualAsset {
      * @param extOrFile
      */
     async deleteFromLibrary(extOrFile: string) {
+        if (this._assetDB.isPrebuilt) {
+            return false;
+        }
+
         if (isExtname(extOrFile)) {
             let file = `${this.library}${extOrFile}`;
             if (!await fsExists(file)) {
