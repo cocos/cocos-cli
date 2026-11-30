@@ -1,5 +1,6 @@
 import { configurationRegistry, ConfigurationScope, IBaseConfiguration } from '../configuration';
 import { createSceneMetadataNodes } from './metadata';
+import { onSceneCreatedFromTemplate } from '../assets/scene-template';
 import type { IReferenceImageConfig } from './common/reference-image';
 
 export interface IOriginAxesConfig {
@@ -212,3 +213,6 @@ class SceneConfig {
 }
 
 export const sceneConfigInstance = new SceneConfig();
+
+// 按模板新建的场景，记下第一次打开时的视角
+onSceneCreatedFromTemplate((uuid, template) => sceneConfigInstance.recordInitialView(uuid, template === '2d' ? '2d' : '3d'));
