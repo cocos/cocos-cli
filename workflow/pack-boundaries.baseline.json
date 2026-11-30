@@ -1,0 +1,133 @@
+{
+    "asset-pipeline -> scene": [
+        "src/core/assets/manager/operation.ts -> src/core/scene/scene-configs.ts"
+    ],
+    "backend -> asset-pipeline": [
+        "src/api/base/schema-asset-db-url.ts -> src/core/assets/asset-db-url.ts",
+        "src/api/index.ts -> src/api/assets/assets.ts",
+        "src/api/system/system.ts -> src/api/system/file-editor.ts",
+        "src/core/launcher.ts -> src/core/assets/index.ts",
+        "src/core/project-backend/runtime.ts -> src/core/assets/index.ts",
+        "src/lib/index.ts -> src/lib/assets/assets.ts"
+    ],
+    "backend -> builder-common": [
+        "src/api/index.ts -> src/api/builder/builder.ts",
+        "src/api/index.ts -> src/api/builder/schema.ts",
+        "src/core/launcher.ts -> src/core/builder/@types/protected.ts",
+        "src/core/launcher.ts -> src/core/builder/index.ts"
+    ],
+    "backend -> engine": [
+        "src/api/index.ts -> src/api/engine/engine.ts",
+        "src/core/launcher.ts -> src/core/engine/index.ts",
+        "src/core/launcher.ts -> src/core/engine/selection.ts",
+        "src/core/project/script/index.ts -> src/core/engine/selection.ts",
+        "src/core/project/script/settings-template.ts -> src/core/engine/module-config-defaults.ts",
+        "src/lib/index.ts -> src/lib/engine/engine.ts"
+    ],
+    "backend -> mcp": [
+        "src/core/project-backend/entry.ts -> src/mcp/start-server.ts",
+        "src/core/project-backend/runtime.ts -> src/lib/mcp/mcp.ts",
+        "src/lib/index.ts -> src/lib/mcp/mcp.ts"
+    ],
+    "backend -> scene": [
+        "src/api/index.ts -> src/api/scene/scene.ts",
+        "src/core/launcher.ts -> src/core/scene/index.ts",
+        "src/core/launcher.ts -> src/core/scene/main-process/scene-worker.ts",
+        "src/core/project-backend/runtime.ts -> src/core/scene/main-process/rpc.ts",
+        "src/core/project-backend/runtime.ts -> src/core/scene/main-process/scene-worker.ts",
+        "src/core/project-backend/runtime.ts -> src/core/scene/session/server.ts",
+        "src/lib/index.ts -> src/lib/scene/scene.ts"
+    ],
+    "backend -> scripting": [
+        "src/core/launcher.ts -> src/core/scripting/index.ts",
+        "src/core/launcher.ts -> src/core/scripting/programming/FacetInstance.ts",
+        "src/core/project-backend/runtime.ts -> src/core/scripting/index.ts",
+        "src/lib/index.ts -> src/lib/scripting/scripting.ts"
+    ],
+    "backend -> simulator": [
+        "src/lib/index.ts -> src/lib/simulator/simulator.ts"
+    ],
+    "builder-common -> builder-native-common": [
+        "src/core/builder/@types/public/options.ts -> src/core/builder/platforms/native-common/type.ts"
+    ],
+    "builder-common -> builder-web-common": [
+        "src/lib/builder/builder.ts -> src/core/builder/platforms/web-common/utils.ts"
+    ],
+    "builder-common -> builder-web-desktop": [
+        "src/core/builder/@types/public/options.ts -> src/core/builder/platforms/web-desktop/src/type.ts"
+    ],
+    "builder-common -> builder-web-mobile": [
+        "src/core/builder/@types/public/options.ts -> src/core/builder/platforms/web-mobile/src/type.ts"
+    ],
+    "builder-common -> builder-windows": [
+        "src/core/builder/@types/public/options.ts -> src/core/builder/platforms/windows/src/type.ts"
+    ],
+    "builder-web-desktop -> builder-native-common": [
+        "src/core/builder/platforms/web-desktop/src/hooks.ts -> src/core/builder/platforms/native-common/type.ts"
+    ],
+    "engine -> asset-pipeline": [
+        "src/core/engine/index.ts -> src/core/assets/index.ts",
+        "src/core/engine/joint-texture-layout.ts -> src/core/assets/index.ts",
+        "src/core/engine/joint-texture-layout.ts -> src/core/assets/utils.ts"
+    ],
+    "kernel -> asset-pipeline": [
+        "src/commands/build.ts -> src/core/assets/asset-handler/assets/image/utils.ts"
+    ],
+    "kernel -> backend": [
+        "src/cli.ts -> src/core/base/sentry.ts",
+        "src/commands/build.ts -> src/api/index.ts",
+        "src/commands/create.ts -> src/api/index.ts",
+        "src/commands/make.ts -> src/api/index.ts",
+        "src/commands/publish.ts -> src/api/index.ts",
+        "src/commands/run.ts -> src/api/index.ts",
+        "src/commands/upload.ts -> src/api/index.ts",
+        "src/core/project-backend/ownership.ts -> src/core/project-backend/runtime.ts",
+        "src/index.ts -> src/server/server.ts"
+    ],
+    "kernel -> builder-common": [
+        "src/commands/build.ts -> src/core/builder/@types/protected.ts",
+        "src/commands/make.ts -> src/core/builder/@types/protected.ts",
+        "src/commands/publish.ts -> src/core/builder/@types/protected.ts",
+        "src/commands/run.ts -> src/core/builder/@types/protected.ts",
+        "src/commands/upload.ts -> src/core/builder/@types/protected.ts"
+    ],
+    "kernel -> mcp": [
+        "src/commands/mcp-server.ts -> src/mcp/start-server.ts",
+        "src/index.ts -> src/mcp/start-server.ts"
+    ],
+    "mcp -> asset-pipeline": [
+        "src/mcp/mcp.middleware.ts -> src/core/assets/index.ts"
+    ],
+    "mcp -> builder-common": [
+        "src/mcp/hooks/builder.hook.ts -> src/api/builder/schema.ts"
+    ],
+    "mcp -> scene": [
+        "src/mcp/start-server.ts -> src/lib/scene/scene.ts"
+    ],
+    "preview -> builder-common": [
+        "src/core/scene/runtime/resources/settings.ts -> src/core/builder/index.ts",
+        "src/core/scene/runtime/resources/settings.ts -> src/core/builder/share/common-options-validator.ts"
+    ],
+    "scene -> builder-android": [
+        "src/api/scene/scene.ts -> src/core/builder/platforms/android/i18n/en.js"
+    ],
+    "scene -> builder-common": [
+        "src/core/scene/runtime/plugin-host.ts -> src/core/builder/@types/protected.ts",
+        "src/core/scene/runtime/plugin-host.ts -> src/core/builder/index.ts",
+        "src/core/scene/runtime/plugin-host.ts -> src/core/builder/share/common-options-validator.ts"
+    ],
+    "scene -> builder-web-common": [
+        "src/core/scene/runtime/plugin-host.ts -> src/core/builder/platforms/web-common/utils.ts"
+    ],
+    "scene -> simulator": [
+        "src/core/scene/runtime/plugin-host.ts -> src/lib/simulator/simulator.ts"
+    ],
+    "scripting -> asset-pipeline": [
+        "src/core/scripting/packer-driver/index.ts -> src/core/assets/utils.ts",
+        "src/core/scripting/shared/query-shared-settings.ts -> src/core/assets/asset-config.ts"
+    ],
+    "scripting -> builder-common": [
+        "src/core/scripting/packer-driver/index.ts -> src/core/builder/worker/builder/utils/index.ts",
+        "src/core/scripting/programming/Facet.ts -> src/core/builder/@types/protected.ts"
+    ]
+}
