@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "base": ["core"],
+  "parts": {
+    "core": {
+      "deps": [],
+      "paths": [
+        "package.json", "LICENSE", "AUTHORS.txt", "licenses",
+        "cc.config.json", "cc.config.schema.json", "DebugInfos.json", "DebugInfos.d.ts",
+        "@types", "editor", "exports",
+        "bin/.cache/dev-cli/VERSION", "bin/.cache/dev-cli/editor", "bin/.editor", "bin/.declarations",
+        "cocos/core/platform/macro.ts",
+        "native/external/emscripten"
+      ]
+    },
+    "editor-web": {
+      "deps": ["core"],
+      "paths": ["bin/.cache/dev-cli/web"]
+    },
+    "build-tools": {
+      "deps": ["core"],
+      "host": true,
+      "paths": ["node_modules"]
+    },
+    "source": {
+      "deps": ["core", "build-tools"],
+      "paths": ["cocos", "pal", "extensions", "external", "vendor", "predefine.ts", "tsconfig.json", "templates", "bin/adapter"]
+    },
+    "native-common": {
+      "deps": ["source"],
+      "paths": ["native", "bin/adapter/native", "templates/native", "templates/common", "templates/cmake"]
+    },
+    "native-android": {
+      "deps": ["native-common"],
+      "paths": ["native/external/android", "templates/android", "templates/google-play"]
+    },
+    "native-ios": {
+      "deps": ["native-common"],
+      "paths": ["native/external/ios", "native/external/ios-xcframework", "native/external/ios-m1-simulator", "templates/ios"]
+    },
+    "native-mac": {
+      "deps": ["native-common"],
+      "paths": ["native/external/mac", "templates/mac"]
+    },
+    "native-windows": {
+      "deps": ["native-common"],
+      "paths": ["native/external/win64", "templates/windows"]
+    },
+    "native-ohos": {
+      "deps": ["native-common"],
+      "paths": ["native/external/ohos", "templates/ohos"]
+    },
+    "native-harmonyos-next": {
+      "deps": ["native-common"],
+      "paths": ["native/external/openharmony", "templates/harmonyos-next"]
+    },
+    "native-linux": {
+      "deps": ["native-common"],
+      "paths": ["native/external/linux", "templates/linux", "templates/qnx"]
+    },
+    "native-xr": {
+      "deps": ["native-android"],
+      "paths": ["templates/xr-huaweivr", "templates/xr-meta", "templates/xr-monado", "templates/xr-pico", "templates/xr-rokid", "templates/xr-spaces"]
+    },
+    "simulator": {
+      "deps": ["core"],
+      "host": true,
+      "paths": ["bin/simulator", "bin/native-preview", "native/simulator"]
+    }
+  },
+  "platforms": {
+    "web-desktop": ["source"],
+    "web-mobile": ["source"],
+    "android": ["native-android"],
+    "google-play": ["native-android"],
+    "huawei-agc": ["native-android"],
+    "ios": ["native-ios"],
+    "mac": ["native-mac"],
+    "windows": ["native-windows"],
+    "ohos": ["native-ohos"],
+    "harmonyos-next": ["native-harmonyos-next"]
+  },
+  "defaultPlatform": ["source"]
+}
