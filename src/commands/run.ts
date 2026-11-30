@@ -37,3 +37,5 @@ export class RunCommand extends BaseCommand {
             });
     }
 }
+
+export default RunCommand;

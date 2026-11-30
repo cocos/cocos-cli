@@ -56,6 +56,36 @@ test('only runtime references against the declared direction are violations', (t
     });
 });
 
+test('modules loaded by pack name may go against the direction but must match the catalog', (t) => {
+    const root = fixture(t, {
+        'src/cli.ts': [
+            'declare function importPackModule<T>(pack: string, module: string): Promise<T>;',
+            'declare function requirePackModule<T>(pack: string, module: string): T;',
+            'const name = "builder";',
+            'export const loaded = [',
+            '    importPackModule<typeof import("./core/builder/index")>("builder", "core/builder/index"),', // 允许：kernel 按包名加载 builder
+            '    requirePackModule("builder", "core/builder"),',                  // 允许：目录指向 index
+            '    importPackModule("builder", "core/builder/platforms/android/hooks"),', // 模块属于 android
+            '    importPackModule("builder", "core/builder/missing"),',           // 模块不存在
+            '    importPackModule("unknown", "core/builder/index"),',             // 包不存在
+            '    importPackModule(name, "core/builder/index"),',                  // 包名不是字面量
+            '];',
+        ].join('\n'),
+        'src/core/builder/index.ts': 'export {};',
+        'src/core/builder/platforms/android/hooks.ts': 'export {};',
+    });
+    const result = analyze(root, { packs: { ...packs, builder: { ...packs.builder, entry: 'core/base/pack' } } });
+    assert.deepEqual(result.violations, []);
+    assert.equal(result.packReferences.length, 6);
+    assert.deepEqual(result.invalid, [
+        'entry of pack "builder": module "core/base/pack" does not exist',
+        'src/cli.ts:7: module "core/builder/platforms/android/hooks" belongs to pack "android", not "builder"',
+        'src/cli.ts:8: module "core/builder/missing" does not exist',
+        'src/cli.ts:9: unknown pack "unknown"',
+        'src/cli.ts:10: pack name and module path must be string literals',
+    ]);
+});
+
 test('files outside every pack are reported', (t) => {
     const root = fixture(t, { 'src/cli.ts': 'import "./stray";', 'src/stray.ts': 'export {};' });
     assert.deepEqual(analyze(root, { packs }).unmapped, ['src/stray.ts']);

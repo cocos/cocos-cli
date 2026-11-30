@@ -23,7 +23,7 @@ export type { SceneSessionServerOptions, SceneSessionServer } from '../../core/s
 /** Call after startupWorker/CocosAPI.startup. The descriptor can be passed to another process over IDE IPC. */
 export async function startSessionServer(options: import('../../core/scene/session/server').SceneSessionServerOptions) {
     if (!Rpc.isConnect()) throw new Error('Start the authoritative scene worker before starting a shared scene session');
-    const { ensureOwnedSceneSession } = await import('../../core/project-backend/runtime');
+    const { ensureOwnedSceneSession } = await import('../../core/scene/session/owned-session');
     const server = await ensureOwnedSceneSession(options);
     const { currentProjectOwnership } = await import('../../core/project-backend/ownership');
     await (await currentProjectOwnership())?.publish({ state: 'ready' });
