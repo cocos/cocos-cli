@@ -8,6 +8,7 @@ import { Engine } from '../engine';
 import { createImportMetadataNodes } from './metadata';
 import { DEFAULT_CREATE_TEMPLATE_ROOT, resolveImportTemplateRoot } from './import-config-defaults';
 import { isLegacyProjectLocalization, resolveBuiltinExtensionsRoot } from '../extension-roots';
+import { scriptConfig } from '../scripting/shared/query-shared-settings';
 
 export interface AssetDBConfig {
     restoreAssetDBFromCache: boolean;
@@ -368,6 +369,12 @@ class AssetConfig {
 
         configurationManager.on(MessageType.Reload, () => {
             void this.syncRuntimeConfigFromConfiguration();
+        });
+
+        scriptConfig.onDidSetProject((path, value) => {
+            if (path === 'sortingPlugin') {
+                this.setSortingPlugin(value);
+            }
         });
     }
 }

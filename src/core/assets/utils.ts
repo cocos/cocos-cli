@@ -1,7 +1,7 @@
 'use strict';
 
-import { Asset, VirtualAsset, queryUUID, Utils as dbUtils, queryAsset as dbQueryAsset, queryPath } from '@cocos/asset-db';
-import { extname, isAbsolute, join, resolve } from 'path';
+import { Asset, VirtualAsset, queryUUID, Utils as dbUtils, queryAsset as dbQueryAsset } from '@cocos/asset-db';
+import { extname, join, resolve } from 'path';
 import { readFile, readJSON } from 'fs-extra';
 import type { Asset as CCAsset, Details } from 'cc';
 import type { CCON } from 'cc/editor/serialization';
@@ -11,19 +11,10 @@ import { IAsset, IExportData, ISerializedOptions, SerializedAsset } from './@typ
 import { DeleteAssetOptions } from './@types/public';
 import { removeAssetSource } from './manager/filesystem';
 import { MissingClass } from '../engine/editor-extends/missing-reporter/missing-class-reporter';
+import { url2path } from '../scripting/utils/url2path';
 export { pathToDbUrlIfAssetDBPath } from './asset-db-url';
 
-export function url2path(url: string) {
-    if (isAbsolute(url)) {
-        return url;
-    }
-    // 数据库地址转换
-    if (url.startsWith('db://')) {
-        return queryPath(url);
-    }
-
-    return Utils.Path.resolveToRaw(url);
-}
+export { url2path };
 
 export function dirnameForDbUrlOrPath(pathOrUrlOrUUID: string) {
     if (!pathOrUrlOrUUID.startsWith('db://')) {
