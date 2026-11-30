@@ -32,6 +32,8 @@ interface PackManifest {
     entry?: string;
     /** 这个包提供的命令行命令，每项是一个默认导出命令类的模块，路径写法同 entry */
     commands?: string[];
+    /** 这个包给 MCP 服务提供的资源和工具钩子，每项是一个默认导出 McpContribution 类的模块 */
+    mcp?: string[];
 }
 
 const packs: Record<string, PackManifest> = catalog.packs;
@@ -72,9 +74,9 @@ export function resolvePackOrder(names: readonly string[]): string[] {
     return order;
 }
 
-/** 加载各包声明的命令行命令，返回每个命令模块的默认导出 */
-export function loadPackCommands<T>(): T[] {
-    return packNames().flatMap(name => (packs[name].commands ?? []).map(module => requirePackModule<{ default: T }>(name, module).default));
+/** 加载各包在 packs.json 里声明的某一类模块，返回每个模块的默认导出 */
+export function loadPackContributions<T>(kind: 'commands' | 'mcp'): T[] {
+    return packNames().flatMap(name => (packs[name][kind] ?? []).map(module => requirePackModule<{ default: T }>(name, module).default));
 }
 
 /** 加载包的入口。包没有入口时返回 undefined */

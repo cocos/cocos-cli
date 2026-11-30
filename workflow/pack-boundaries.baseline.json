@@ -9,15 +9,6 @@
     "builder-common -> builder-web-common": [
         "src/lib/builder/builder.ts -> src/core/builder/platforms/web-common/utils.ts"
     ],
-    "mcp -> asset-pipeline": [
-        "src/mcp/mcp.middleware.ts -> src/core/assets/index.ts"
-    ],
-    "mcp -> builder-common": [
-        "src/mcp/hooks/builder.hook.ts -> src/api/builder/schema.ts"
-    ],
-    "mcp -> scene": [
-        "src/mcp/start-server.ts -> src/lib/scene/scene.ts"
-    ],
     "preview -> builder-common": [
         "src/core/scene/runtime/resources/settings.ts -> src/core/builder/index.ts",
         "src/core/scene/runtime/resources/settings.ts -> src/core/builder/share/common-options-validator.ts"
