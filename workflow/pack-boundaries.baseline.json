@@ -13,7 +13,6 @@
     "backend -> builder-common": [
         "src/api/index.ts -> src/api/builder/builder.ts",
         "src/api/index.ts -> src/api/builder/schema.ts",
-        "src/core/launcher.ts -> src/core/builder/@types/protected.ts",
         "src/core/launcher.ts -> src/core/builder/index.ts"
     ],
     "backend -> engine": [
@@ -47,31 +46,13 @@
     "backend -> simulator": [
         "src/lib/index.ts -> src/lib/simulator/simulator.ts"
     ],
-    "builder-common -> builder-native-common": [
-        "src/core/builder/@types/public/options.ts -> src/core/builder/platforms/native-common/type.ts"
-    ],
     "builder-common -> builder-web-common": [
         "src/lib/builder/builder.ts -> src/core/builder/platforms/web-common/utils.ts"
-    ],
-    "builder-common -> builder-web-desktop": [
-        "src/core/builder/@types/public/options.ts -> src/core/builder/platforms/web-desktop/src/type.ts"
-    ],
-    "builder-common -> builder-web-mobile": [
-        "src/core/builder/@types/public/options.ts -> src/core/builder/platforms/web-mobile/src/type.ts"
-    ],
-    "builder-common -> builder-windows": [
-        "src/core/builder/@types/public/options.ts -> src/core/builder/platforms/windows/src/type.ts"
-    ],
-    "builder-web-desktop -> builder-native-common": [
-        "src/core/builder/platforms/web-desktop/src/hooks.ts -> src/core/builder/platforms/native-common/type.ts"
     ],
     "engine -> asset-pipeline": [
         "src/core/engine/index.ts -> src/core/assets/index.ts",
         "src/core/engine/joint-texture-layout.ts -> src/core/assets/index.ts",
         "src/core/engine/joint-texture-layout.ts -> src/core/assets/utils.ts"
-    ],
-    "kernel -> asset-pipeline": [
-        "src/commands/build.ts -> src/core/assets/asset-handler/assets/image/utils.ts"
     ],
     "kernel -> backend": [
         "src/cli.ts -> src/core/base/sentry.ts",
@@ -108,9 +89,6 @@
         "src/core/scene/runtime/resources/settings.ts -> src/core/builder/index.ts",
         "src/core/scene/runtime/resources/settings.ts -> src/core/builder/share/common-options-validator.ts"
     ],
-    "scene -> builder-android": [
-        "src/api/scene/scene.ts -> src/core/builder/platforms/android/i18n/en.js"
-    ],
     "scene -> builder-common": [
         "src/core/scene/runtime/plugin-host.ts -> src/core/builder/@types/protected.ts",
         "src/core/scene/runtime/plugin-host.ts -> src/core/builder/index.ts",
@@ -127,7 +105,6 @@
         "src/core/scripting/shared/query-shared-settings.ts -> src/core/assets/asset-config.ts"
     ],
     "scripting -> builder-common": [
-        "src/core/scripting/packer-driver/index.ts -> src/core/builder/worker/builder/utils/index.ts",
-        "src/core/scripting/programming/Facet.ts -> src/core/builder/@types/protected.ts"
+        "src/core/scripting/packer-driver/index.ts -> src/core/builder/worker/builder/utils/index.ts"
     ]
 }
