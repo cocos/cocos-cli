@@ -25,6 +25,9 @@
                 "src/core/configuration/",
                 "src/core/project/",
                 "src/core/engine/selection.ts",
+                "src/core/engine/dynamic-metadata.ts",
+                "src/core/engine/module-config-defaults.ts",
+                "src/core/engine/features/render-config.json",
                 "src/core/project-manager.ts",
                 "src/core/launcher.ts",
                 "src/core/extension-roots.ts",
@@ -66,6 +69,7 @@
                 "src/core/assets/",
                 "src/core/filesystem/",
                 "src/api/assets/",
+                "src/api/base/schema-asset-db-url.ts",
                 "src/api/system/file-editor.ts",
                 "src/api/system/file-editor-schema.ts",
                 "src/lib/assets/"

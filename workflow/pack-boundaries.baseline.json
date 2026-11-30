@@ -1,14 +1,4 @@
 {
-    "backend -> asset-pipeline": [
-        "src/api/base/schema-asset-db-url.ts -> src/core/assets/asset-db-url.ts",
-        "src/api/system/system.ts -> src/api/system/file-editor.ts"
-    ],
-    "backend -> engine": [
-        "src/core/project/script/settings-template.ts -> src/core/engine/module-config-defaults.ts"
-    ],
-    "builder-common -> builder-web-common": [
-        "src/lib/builder/builder.ts -> src/core/builder/platforms/web-common/utils.ts"
-    ],
     "preview -> builder-common": [
         "src/core/scene/runtime/resources/settings.ts -> src/core/builder/index.ts",
         "src/core/scene/runtime/resources/settings.ts -> src/core/builder/share/common-options-validator.ts"
@@ -20,8 +10,5 @@
     ],
     "scene -> builder-web-common": [
         "src/core/scene/runtime/plugin-host.ts -> src/core/builder/platforms/web-common/utils.ts"
-    ],
-    "scene -> simulator": [
-        "src/core/scene/runtime/plugin-host.ts -> src/lib/simulator/simulator.ts"
     ]
 }
