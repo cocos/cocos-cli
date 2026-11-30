@@ -49,11 +49,6 @@
     "builder-common -> builder-web-common": [
         "src/lib/builder/builder.ts -> src/core/builder/platforms/web-common/utils.ts"
     ],
-    "engine -> asset-pipeline": [
-        "src/core/engine/index.ts -> src/core/assets/index.ts",
-        "src/core/engine/joint-texture-layout.ts -> src/core/assets/index.ts",
-        "src/core/engine/joint-texture-layout.ts -> src/core/assets/utils.ts"
-    ],
     "kernel -> backend": [
         "src/cli.ts -> src/core/base/sentry.ts",
         "src/commands/build.ts -> src/api/index.ts",
@@ -99,12 +94,5 @@
     ],
     "scene -> simulator": [
         "src/core/scene/runtime/plugin-host.ts -> src/lib/simulator/simulator.ts"
-    ],
-    "scripting -> asset-pipeline": [
-        "src/core/scripting/packer-driver/index.ts -> src/core/assets/utils.ts",
-        "src/core/scripting/shared/query-shared-settings.ts -> src/core/assets/asset-config.ts"
-    ],
-    "scripting -> builder-common": [
-        "src/core/scripting/packer-driver/index.ts -> src/core/builder/worker/builder/utils/index.ts"
     ]
 }
