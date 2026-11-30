@@ -1,6 +1,6 @@
 import type { IMiddlewareContribution } from '../server/interfaces';
 import { Request, Response } from 'express';
-import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { toolRegistry } from '../api/decorator/decorator';
 import { z } from 'zod';
@@ -8,12 +8,12 @@ import * as pkgJson from '../../package.json';
 import { join } from 'path';
 import { ResourceManager } from './resources';
 import { HTTP_STATUS } from '../api/base/schema-base';
-import { BuilderHook } from './hooks/builder.hook';
+import type { McpContribution } from './contribution';
+import { loadPackContributions } from '../core/packs';
 import type { HttpStatusCode } from '../api/base/schema-base';
 import stripAnsi from 'strip-ansi';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { assetManager } from '../core/assets';
 import {
     completeMcpToolCallContext,
     runWithMcpToolCallContext,
@@ -51,10 +51,11 @@ function withMcpToolCallContext<T>(
 export class McpMiddleware {
     private server: McpServer;
     private resourceManager: ResourceManager;
-    private builderHook: BuilderHook;
+    /** 各包提供的资源和工具钩子 */
+    private contributions: McpContribution[];
 
     constructor() {
-        this.builderHook = new BuilderHook();
+        this.contributions = loadPackContributions<new () => McpContribution>('mcp').map(Contribution => new Contribution());
         // 创建 MCP server
         this.server = new McpServer({
             name: 'cocos-cli',
@@ -79,7 +80,7 @@ export class McpMiddleware {
         // 注册资源和工具
         this.registerDecoratorTools();
         this.registerResourcesList();
-        this.registerAssetResourcesTemplate();
+        for (const contribution of this.contributions) contribution.registerResources?.(this.server);
     }
 
     private registerResourcesList() {
@@ -110,47 +111,6 @@ export class McpMiddleware {
     }
 
     /**
-     * 注册项目资源 Resource Template，支持按 ccType 查询工程资源列表
-     */
-    private registerAssetResourcesTemplate() {
-        const template = new ResourceTemplate('cocos://assets/{ccType}', {
-            list: undefined,
-        });
-
-        this.server.resource(
-            'project-assets-by-type',
-            template,
-            {
-                title: 'Project Assets by Type',
-                description: 'Query project assets filtered by ccType, e.g. cc.ImageAsset, cc.SceneAsset, cc.Prefab, cc.Material, cc.AnimationClip, cc.Script',
-                mimeType: 'application/json',
-            },
-            async (uri: URL, variables) => {
-                const ccType = variables.ccType as string;
-                console.error('registerAssetResources',ccType);
-                const assetInfos = assetManager.queryAssetInfos({ ccType });
-                const simplified = assetInfos
-                    .filter((info) => !info.url?.startsWith('db://internal'))
-                    .map((info) => ({
-                    name: info.name,
-                    url: info.url,
-                    uuid: info.uuid,
-                    type: info.type,
-                    importer: info.importer,
-                    file: info.file,
-                    }));
-                return {
-                    contents: [{
-                    uri: uri.href,
-                        mimeType: 'application/json',
-                        text: JSON.stringify(simplified, null, 2),
-                    }],
-                };
-            }
-        );
-    }
-
-    /**
      * 注册 mcp tools
      */
     private registerDecoratorTools() {
@@ -162,7 +122,7 @@ export class McpMiddleware {
                     .sort((a, b) => a.index - b.index)
                     .forEach(param => {
                         if (param.name) {
-                            this.builderHook.onRegisterParam(toolName, param, inputSchemaFields);
+                            for (const contribution of this.contributions) contribution.onRegisterParam?.(toolName, param, inputSchemaFields);
                             if (!inputSchemaFields[param.name]) {
                                 inputSchemaFields[param.name] = param.schema;
                             }
@@ -178,7 +138,7 @@ export class McpMiddleware {
                     withMcpToolCallContext(async (args) => {
                         // args 已经是验证过的参数对象 (对于 builder-build.options 是 any)
                         try {
-                            this.builderHook.onBeforeExecute(toolName, args);
+                            for (const contribution of this.contributions) contribution.onBeforeExecute?.(toolName, args);
                             // 这里的 prepareMethodArguments 主要是为了按顺序排列参数给 apply 使用
                             // 注意：args 是对象，prepareMethodArguments 需要处理对象
                             const methodArgs = this.prepareMethodArguments(meta, args, toolName);
@@ -304,7 +264,7 @@ export class McpMiddleware {
                 
                 console.error(`Parameter validation failed for ${paramName}:`, error);
                 
-                this.builderHook.onValidationFailed(toolName, paramName, error);
+                for (const contribution of this.contributions) contribution.onValidationFailed?.(toolName, paramName, error);
 
                 // 使用原始值
                 methodArgs[param.index] = value;
