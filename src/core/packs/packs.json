@@ -70,7 +70,8 @@
                 "src/api/system/file-editor-schema.ts",
                 "src/lib/assets/"
             ],
-            "entry": "core/assets/pack"
+            "entry": "core/assets/pack",
+            "mcp": ["api/assets/mcp"]
         },
         "preview": {
             "deps": ["asset-pipeline"],
@@ -86,7 +87,8 @@
                 "src/commands/make.ts",
                 "src/commands/run.ts",
                 "src/commands/upload.ts",
-                "src/commands/publish.ts"
+                "src/commands/publish.ts",
+                "src/mcp/hooks/builder.hook.ts"
             ],
             "entry": "core/builder/pack",
             "commands": [
@@ -95,7 +97,8 @@
                 "commands/run",
                 "commands/upload",
                 "commands/publish"
-            ]
+            ],
+            "mcp": ["mcp/hooks/builder.hook"]
         },
         "builder-web-common": {
             "deps": ["builder-common"],

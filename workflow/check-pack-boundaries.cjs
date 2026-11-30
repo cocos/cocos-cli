@@ -3,7 +3,7 @@
 /**
  * 检查 src 下各能力包之间的运行时引用是否符合 src/core/packs/packs.json 声明的依赖方向。
  * 经 importPackModule / requirePackModule 按包名加载的引用不受依赖方向限制，
- * 但包名和模块路径必须对得上；包的 entry 和 commands 也必须是这个包自己的模块。
+ * 但包名和模块路径必须对得上；包的 entry、commands、mcp 也必须是这个包自己的模块。
  *
  * 已知的越界引用记在 workflow/pack-boundaries.baseline.json 里：
  * - 出现基线之外的越界引用：失败；
@@ -170,7 +170,9 @@ function analyze(root, config) {
     };
     for (const [name, pack] of Object.entries(config.packs)) {
         if (pack.entry) checkModule(`entry of pack "${name}"`, name, pack.entry);
-        for (const command of pack.commands ?? []) checkModule(`command of pack "${name}"`, name, command);
+        for (const kind of ['commands', 'mcp']) {
+            for (const module of pack[kind] ?? []) checkModule(`${kind} of pack "${name}"`, name, module);
+        }
     }
     for (const reference of packReferences) {
         const where = `${reference.from}:${reference.line}`;
