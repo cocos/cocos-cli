@@ -62,7 +62,12 @@
         "skip_compress_texture": "Skip Texture Compression",
         "bin_group_config": "Binary Group Settings",
         "enable_cconb_group": "Enable CCONB Group",
-        "enable_cconb_group_tips": "Enable grouped CCONB output during build"
+        "enable_cconb_group_tips": "Enable grouped CCONB output during build",
+        "taskName": "Build Task Name",
+        "nativeCodeBundleMode": "Native Code Bundle Mode",
+        "wasmCompressionMode": "Enable Wasm Brotli Compression",
+        "use_builtin_server": "Use Built-in Build Server",
+        "use_builtin_server_tips": "Use the built-in HTTP server address for quick verification. The address is filled in during the build. For platforms requiring HTTPS, disable domain verification in the developer tools or use your own server."
     },
     "tips": {
         "enter_name": "Please enter game name",
