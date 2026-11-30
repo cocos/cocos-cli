@@ -130,7 +130,11 @@ async function downloadEngineSdk({ root, repo, apiUrl, token, branch, artifactId
     }, fs.createWriteStream(archive, { flags: 'wx' }));
     if (`sha256:${hash.digest('hex')}` !== selected.digest) throw new Error('Engine SDK ZIP SHA-256 mismatch');
     await fs.promises.mkdir(sdkPath);
-    execFileSync('tar', ['-xf', archive, '-C', sdkPath], { stdio: 'inherit' });
+    // Git for Windows can put GNU tar ahead of the ZIP-capable Windows tar.
+    const tar = process.platform === 'win32'
+        ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
+        : 'tar';
+    execFileSync(tar, ['-xf', archive, '-C', sdkPath], { stdio: 'inherit' });
     await fs.promises.unlink(archive);
     const metadata = await validateReleaseEngine(root, sdkPath, selected);
     const receipt = { ...metadata, repository: repo, runId: selected.runId, artifactId: selected.artifactId, zipSha256: selected.digest };
