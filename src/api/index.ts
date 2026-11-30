@@ -47,8 +47,10 @@ export class CocosAPI {
         this.builder = new BuilderApi();
         const { ConfigurationApi } = await import('../api/configuration/configuration');
         this.configuration = new ConfigurationApi();
+        // 文件编辑的工具排在系统工具前面
+        const { FileEditorApi } = await importPackModule<typeof import('../api/system/file-editor')>('asset-pipeline', 'api/system/file-editor');
         const { SystemApi } = await import('../api/system/system');
-        this.system = new SystemApi();
+        this.system = new SystemApi(new FileEditorApi());
     }
 
     /**
