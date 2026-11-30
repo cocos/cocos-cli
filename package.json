@@ -45,6 +45,8 @@
         "test:engine-diagnostics": "node --test workflow/test/engine-diagnostics.test.cjs",
         "test:engine-selection": "node --test workflow/test/engine-selection.test.cjs",
         "test:engine-compatibility": "node --test workflow/test/engine-compatibility.test.cjs",
+        "check:packs": "node workflow/check-pack-boundaries.cjs",
+        "test:pack-boundaries": "node --test workflow/test/pack-boundaries.test.cjs",
         "compiler:engine": "node --max-old-space-size=8192 workflow/compiler-engine.js --force",
         "build:cc-module": "node workflow/build-cc-module.js",
         "build:asset-db": "npm run build --workspace @cocos/asset-db",

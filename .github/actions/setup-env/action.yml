@@ -50,6 +50,7 @@ runs:
         npm run test:install-workflow
         npm run test:pack-sdk
         npm run test:engine-compatibility
+        npm run test:pack-boundaries
 
     - name: Fetch engine source explicitly
       shell: bash
