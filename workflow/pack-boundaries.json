@@ -1,0 +1,132 @@
+{
+    "packs": {
+        "kernel": {
+            "deps": [],
+            "paths": [
+                "src/cli.ts",
+                "src/index.ts",
+                "src/global.ts",
+                "src/commands/",
+                "src/display/",
+                "src/i18n/",
+                "src/lib/cli.ts",
+                "src/core/project-backend/client.ts",
+                "src/core/project-backend/ownership.ts"
+            ]
+        },
+        "backend": {
+            "deps": ["kernel"],
+            "paths": [
+                "src/server/",
+                "src/core/base/",
+                "src/core/configuration/",
+                "src/core/project/",
+                "src/core/project-manager.ts",
+                "src/core/launcher.ts",
+                "src/core/extension-roots.ts",
+                "src/core/project-backend/entry.ts",
+                "src/core/project-backend/runtime.ts",
+                "src/api/index.ts",
+                "src/api/schema.ts",
+                "src/api/base/",
+                "src/api/decorator/",
+                "src/api/configuration/",
+                "src/api/project/",
+                "src/api/system/",
+                "src/lib/index.ts",
+                "src/lib/base/",
+                "src/lib/configuration/",
+                "src/lib/i18n/",
+                "src/lib/project/",
+                "src/lib/server/"
+            ]
+        },
+        "engine": {
+            "deps": ["backend"],
+            "paths": ["src/core/engine/", "src/api/engine/", "src/lib/engine/"]
+        },
+        "scripting": {
+            "deps": ["engine"],
+            "paths": ["src/core/scripting/", "src/lib/scripting/"]
+        },
+        "simulator": {
+            "deps": ["engine"],
+            "paths": ["src/core/simulator/", "src/lib/simulator/"]
+        },
+        "asset-pipeline": {
+            "deps": ["scripting"],
+            "paths": [
+                "src/core/assets/",
+                "src/core/filesystem/",
+                "src/api/assets/",
+                "src/api/system/file-editor.ts",
+                "src/api/system/file-editor-schema.ts",
+                "src/lib/assets/"
+            ]
+        },
+        "preview": {
+            "deps": ["asset-pipeline"],
+            "paths": ["src/core/scene/runtime/resources/"]
+        },
+        "builder-common": {
+            "deps": ["asset-pipeline"],
+            "paths": ["src/core/builder/", "src/api/builder/", "src/lib/builder/"]
+        },
+        "builder-web-common": {
+            "deps": ["builder-common"],
+            "paths": ["src/core/builder/platforms/web-common/"]
+        },
+        "builder-web-desktop": {
+            "deps": ["builder-web-common"],
+            "paths": ["src/core/builder/platforms/web-desktop/"]
+        },
+        "builder-web-mobile": {
+            "deps": ["builder-web-common"],
+            "paths": ["src/core/builder/platforms/web-mobile/"]
+        },
+        "builder-native-common": {
+            "deps": ["builder-common"],
+            "paths": ["src/core/builder/platforms/native-common/"]
+        },
+        "builder-android": {
+            "deps": ["builder-native-common"],
+            "paths": ["src/core/builder/platforms/android/"]
+        },
+        "builder-google-play": {
+            "deps": ["builder-native-common"],
+            "paths": ["src/core/builder/platforms/google-play/"]
+        },
+        "builder-harmonyos-next": {
+            "deps": ["builder-native-common"],
+            "paths": ["src/core/builder/platforms/harmonyos-next/"]
+        },
+        "builder-huawei-agc": {
+            "deps": ["builder-android"],
+            "paths": ["src/core/builder/platforms/huawei-agc/"]
+        },
+        "builder-ios": {
+            "deps": ["builder-native-common"],
+            "paths": ["src/core/builder/platforms/ios/"]
+        },
+        "builder-mac": {
+            "deps": ["builder-native-common"],
+            "paths": ["src/core/builder/platforms/mac/"]
+        },
+        "builder-ohos": {
+            "deps": ["builder-native-common"],
+            "paths": ["src/core/builder/platforms/ohos/"]
+        },
+        "builder-windows": {
+            "deps": ["builder-native-common"],
+            "paths": ["src/core/builder/platforms/windows/"]
+        },
+        "mcp": {
+            "deps": ["backend"],
+            "paths": ["src/mcp/", "src/lib/mcp/"]
+        },
+        "scene": {
+            "deps": ["preview"],
+            "paths": ["src/core/scene/", "src/api/scene/", "src/lib/scene/"]
+        }
+    }
+}
