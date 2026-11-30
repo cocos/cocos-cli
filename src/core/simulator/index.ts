@@ -4,6 +4,7 @@ import { EventEmitter } from 'events';
 import { pathExists, stat, readJSON } from 'fs-extra';
 import { join, resolve } from 'path';
 import { GlobalPaths } from '../../global';
+import { ensureEngineParts, ensureEnginePlatform, hasInstalledEnginePart } from '../engine/parts';
 
 export interface ISimulatorManifest {
     platform: NodeJS.Platform;
@@ -93,6 +94,9 @@ class SimulatorBuilder extends EventEmitter {
     buildNative(enginePath?: string): Promise<void> { return this.enqueue('native', enginePath); }
     buildRuntime(enginePath?: string): Promise<void> { return this.enqueue('runtime', enginePath); }
     async build(enginePath?: string): Promise<void> {
+        // An engine assembled from downloaded parts takes the prebuilt simulator when one is published for this machine.
+        await ensureEngineParts(['simulator'], { enginePath, ifAvailable: true });
+        if (hasInstalledEnginePart('simulator', enginePath) && await this.isBuilt(enginePath)) return;
         await this.buildNative(enginePath);
         await this.buildRuntime(enginePath);
     }
@@ -114,6 +118,10 @@ class SimulatorBuilder extends EventEmitter {
     private async run(step: ISimulatorBuildState['step'], engine: string): Promise<void> {
         this.emit('build-state', { step, state: 'start' });
         try {
+            // Compiling the simulator is a native build for this machine; its runtime is compiled from the engine source.
+            const hostPlatform = ({ darwin: 'mac', win32: 'windows' } as Partial<Record<NodeJS.Platform, string>>)[process.platform];
+            if (step === 'runtime') await ensureEngineParts(['source'], { enginePath: engine });
+            else if (hostPlatform) await ensureEnginePlatform(hostPlatform, { enginePath: engine });
             const script = join(GlobalPaths.workspace, 'workflow', step === 'native' ? 'build-simulator.js' : 'build-simulator-runtime.js');
             await new Promise<void>((resolveBuild, reject) => {
                 const child = spawn(process.execPath, [script, `--enginePath=${engine}`], {

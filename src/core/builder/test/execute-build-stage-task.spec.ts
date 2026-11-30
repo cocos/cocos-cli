@@ -6,6 +6,9 @@ const mockRequireFile = jest.fn();
 const mockRestoreLogSink = jest.fn();
 const mockStopRecord = jest.fn();
 const mockReadJSONSync = jest.fn();
+const mockEnsureEnginePlatform = jest.fn(async (_platform: string) => [] as string[]);
+
+jest.mock('../../engine/parts', () => ({ ensureEnginePlatform: mockEnsureEnginePlatform }));
 
 jest.mock('fs-extra', () => ({
     readJSONSync: mockReadJSONSync,
@@ -140,6 +143,21 @@ describe('executeBuildStageTask', () => {
                 'web-desktop': {},
             },
         }));
+    });
+
+    it('installs the engine parts of the platform before the stage, and fails the stage when that fails', async () => {
+        const { executeBuildStageTask } = await import('../index');
+        const options = () => ({ dest: 'build/web-desktop', platform: 'web-desktop' });
+
+        expect(await executeBuildStageTask('task-id', 'run', options(), jest.fn())).toMatchObject({ code: 0 });
+        expect(mockEnsureEnginePlatform.mock.calls).toEqual([['web-desktop']]);
+        expect(mockEnsureEnginePlatform.mock.invocationCallOrder[0]).toBeLessThan(hookModule.run.mock.invocationCallOrder[0]);
+
+        jest.clearAllMocks();
+        mockEnsureEnginePlatform.mockRejectedValueOnce(new Error('Engine registry has no part source'));
+        expect(await executeBuildStageTask('task-id', 'run', options(), jest.fn())).toEqual({ code: 34, reason: 'Engine registry has no part source' });
+        expect(hookModule.run).not.toHaveBeenCalled();
+        expect(mockRestoreLogSink).toHaveBeenCalled();
     });
 
     it('returns the thrown hook error message as failed result reason', async () => {

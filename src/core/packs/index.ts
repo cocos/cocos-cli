@@ -34,6 +34,8 @@ interface PackManifest {
     commands?: string[];
     /** 这个包给 MCP 服务提供的资源和工具钩子，每项是一个默认导出 McpContribution 类的模块 */
     mcp?: string[];
+    /** 这个包运行时要读的引擎分包，名字见 engine-parts.json。构建各目标平台要的分包不写在这里，在 engine-parts.json 的 platforms 里 */
+    engine?: string[];
 }
 
 const packs: Record<string, PackManifest> = catalog.packs;
@@ -72,6 +74,11 @@ export function resolvePackOrder(names: readonly string[]): string[] {
     };
     names.forEach(visit);
     return order;
+}
+
+/** 这些包连同它们依赖的包运行时要读的引擎分包，去重，顺序同启动顺序 */
+export function packEngineParts(names: readonly string[]): string[] {
+    return [...new Set(resolvePackOrder(names).flatMap(name => packs[name].engine ?? []))];
 }
 
 /** 加载各包在 packs.json 里声明的某一类模块，返回每个模块的默认导出 */

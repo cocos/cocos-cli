@@ -39,7 +39,9 @@ export async function selectProjectEngine(projectPath?: string, enginePath?: str
         const instance = configurationRegistry.getInstances().engineSdk ?? await configurationRegistry.register('engineSdk', { defaults: {} });
         projectConfig = instance.getAll('project');
     }
-    return checkSelection(resolveEngineSelection(GlobalPaths.workspace, {
-        explicitPath: enginePath ?? getEnginePathOverride(), projectRoot, projectConfig,
-    }));
+    const request = { explicitPath: enginePath ?? getEnginePathOverride(), projectRoot, projectConfig };
+    // 引擎目录里还没有引擎、又配置了下载源时，先装好基础分包
+    const { prepareEngine } = await import('./parts');
+    await prepareEngine(request);
+    return checkSelection(resolveEngineSelection(GlobalPaths.workspace, request));
 }

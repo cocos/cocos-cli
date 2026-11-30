@@ -86,6 +86,12 @@ test('modules loaded by pack name may go against the direction but must match th
     ]);
 });
 
+test('engine parts named by a pack must exist in the engine parts catalog', (t) => {
+    const root = fixture(t, { 'src/cli.ts': 'export {};', 'engine-parts.json': JSON.stringify({ parts: { core: {} } }) });
+    const result = analyze(root, { packs: { ...packs, backend: { ...packs.backend, engine: ['core'] }, builder: { ...packs.builder, engine: ['core', 'native-android'] } } });
+    assert.deepEqual(result.invalid, ['engine of pack "builder": engine-parts.json has no part "native-android"']);
+});
+
 test('files outside every pack are reported', (t) => {
     const root = fixture(t, { 'src/cli.ts': 'import "./stray";', 'src/stray.ts': 'export {};' });
     assert.deepEqual(analyze(root, { packs }).unmapped, ['src/stray.ts']);

@@ -1,0 +1,70 @@
+import chalk from 'chalk';
+import { resolve } from 'path';
+import { BaseCommand } from './base';
+import { GlobalPaths } from '../global';
+
+/**
+ * 查看、预先下载引擎分包。
+ * 平时不需要执行：打开工程、构建某个平台时缺的分包会自动下载。给不能在使用时联网的机器提前装好用。
+ */
+export class EngineCommand extends BaseCommand {
+    register(): void {
+        const engine = this.program.command('engine')
+            .description('Show or download the parts of the engine in use');
+
+        engine.command('list')
+            .description('Show which engine parts are installed, without downloading anything')
+            .option('-j, --project <path>', 'Use the engine this project selects')
+            .option('--json', 'Print one JSON report for automation')
+            .action((options: { project?: string; json?: boolean }) => {
+                const { diagnose } = require('../../workflow/engine-diagnostics');
+                const report = diagnose(GlobalPaths.workspace, { projectRoot: options.project, explicitPath: this.program.opts().enginePath });
+                if (options.json) {
+                    console.log(JSON.stringify({ engine: report.engine, parts: report.parts, warnings: report.warnings, errors: report.engine ? [] : report.errors }, null, 2));
+                } else if (!report.engine) {
+                    for (const message of [...report.errors, ...report.warnings]) console.log(message);
+                } else {
+                    console.log(`Engine: ${report.engine.version} (${report.engine.path})`);
+                    if (!report.parts) {
+                        console.log('This engine directory is used as a whole; nothing is downloaded into it.');
+                    } else {
+                        console.log(`Registry: ${report.parts.registry ?? 'not configured'}`);
+                        for (const name of report.parts.installed) console.log(`  ${chalk.green('installed')}      ${name}`);
+                        for (const name of report.parts.notInstalled) console.log(`  ${chalk.gray('not installed')}  ${name}`);
+                    }
+                }
+                process.exitCode = report.engine ? 0 : 1;
+            });
+
+        engine.command('install [parts...]')
+            .description('Download engine parts ahead of use; without arguments, only the parts every project needs')
+            .option('-j, --project <path>', 'Use the engine this project selects')
+            .option('-p, --platform <platform...>', 'Install what building these target platforms needs')
+            .option('--all', 'Install every part published for this machine')
+            .action(async (parts: string[], options: { project?: string; platform?: string[]; all?: boolean }) => {
+                try {
+                    const { selectProjectEngine } = await import('../core/engine/selection');
+                    // 引擎还没装的话，这一步会先装好基础分包
+                    const selection = await selectProjectEngine(options.project ? resolve(options.project) : undefined);
+                    const { describeEngineParts, enginePartsCatalog, enginePartsForPlatform, ensureEngineParts } = await import('../core/engine/parts');
+                    console.log(`Engine: ${selection.version} (${selection.path})`);
+                    if (!describeEngineParts(selection.path).managed) {
+                        console.log('This engine directory is used as a whole; nothing is downloaded into it.');
+                        return;
+                    }
+                    const catalog = enginePartsCatalog();
+                    const names = options.all ? Object.keys(catalog.parts) : [...parts, ...(options.platform ?? []).flatMap(enginePartsForPlatform)];
+                    const requested = [...new Set(names.length ? names : catalog.base)];
+                    const installed = await ensureEngineParts(requested, { ifAvailable: !!options.all });
+                    console.log(installed.length
+                        ? chalk.green(`✓ Installed engine parts: ${installed.join(', ')}`)
+                        : `Nothing to install: ${options.all ? 'every engine part published for this machine is' : `${requested.join(', ')} and the parts they need are`} already in place.`);
+                } catch (error) {
+                    console.error(chalk.red('Failed to install engine parts:'), error instanceof Error ? error.message : error);
+                    process.exit(1);
+                }
+            });
+    }
+}
+
+export default EngineCommand;
