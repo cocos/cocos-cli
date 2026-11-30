@@ -1,14 +1,1 @@
-{
-    "preview -> builder-common": [
-        "src/core/scene/runtime/resources/settings.ts -> src/core/builder/index.ts",
-        "src/core/scene/runtime/resources/settings.ts -> src/core/builder/share/common-options-validator.ts"
-    ],
-    "scene -> builder-common": [
-        "src/core/scene/runtime/plugin-host.ts -> src/core/builder/@types/protected.ts",
-        "src/core/scene/runtime/plugin-host.ts -> src/core/builder/index.ts",
-        "src/core/scene/runtime/plugin-host.ts -> src/core/builder/share/common-options-validator.ts"
-    ],
-    "scene -> builder-web-common": [
-        "src/core/scene/runtime/plugin-host.ts -> src/core/builder/platforms/web-common/utils.ts"
-    ]
-}
+{}
