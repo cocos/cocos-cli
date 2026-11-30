@@ -31,3 +31,5 @@ export class UploadCommand extends BaseCommand {
             });
     }
 }
+
+export default UploadCommand;
