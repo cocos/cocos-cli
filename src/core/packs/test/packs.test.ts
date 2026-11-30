@@ -8,11 +8,14 @@ const SRC = join(__dirname, '../../..');
 describe('pack catalog', () => {
     it('orders packs so that dependencies come first', () => {
         expect(resolvePackOrder(['asset-pipeline'])).toEqual(['kernel', 'backend', 'engine', 'scripting', 'asset-pipeline']);
-        // 构建排在场景前面，是调用方给的先后，两者之间没有依赖
-        expect(resolvePackOrder(['builder-common', 'scene'])).toEqual([
-            'kernel', 'backend', 'engine', 'scripting', 'asset-pipeline', 'builder-common', 'preview', 'scene',
+        // 预览要用 web-desktop 的构建配置生成 settings，所以场景排在构建后面
+        expect(resolvePackOrder(['scene'])).toEqual([
+            'kernel', 'backend', 'engine', 'scripting', 'asset-pipeline',
+            'builder-common', 'builder-web-common', 'builder-web-desktop', 'preview', 'scene',
         ]);
-        expect(resolvePackOrder(['scene', 'builder-common']).slice(-3)).toEqual(['preview', 'scene', 'builder-common']);
+        // 没有依赖关系的包保持调用方给的先后
+        expect(resolvePackOrder(['mcp', 'simulator'])).toEqual(['kernel', 'backend', 'mcp', 'engine', 'simulator']);
+        expect(resolvePackOrder(['simulator', 'mcp'])).toEqual(['kernel', 'backend', 'engine', 'simulator', 'mcp']);
     });
 
     it('lists every pack after the packs it depends on', () => {

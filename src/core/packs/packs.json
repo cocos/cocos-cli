@@ -77,7 +77,7 @@
             "mcp": ["api/assets/mcp"]
         },
         "preview": {
-            "deps": ["asset-pipeline"],
+            "deps": ["builder-web-desktop"],
             "paths": ["src/core/scene/runtime/resources/"]
         },
         "builder-common": {
