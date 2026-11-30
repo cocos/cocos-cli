@@ -20,6 +20,10 @@ export class DoctorCommand extends BaseCommand {
                         console.log(`Engine: ${report.engine.version} (${report.engine.path})`);
                         console.log(`Revision: ${report.engine.revision ?? 'unrecorded'}; source: ${report.engine.source}`);
                     }
+                    if (report.parts) {
+                        console.log(`Engine parts installed: ${report.parts.installed.join(', ') || 'none'}`);
+                        console.log(`Engine parts downloaded on first use: ${report.parts.notInstalled.join(', ') || 'none'} (from ${report.parts.registry ?? 'no registry configured'})`);
+                    }
                     console.log(`Required files and version: ${report.ok ? 'PASS' : 'FAIL'}`);
                     console.log('Runtime interfaces: not tested (engine is not loaded)');
                     for (const warning of report.warnings) console.log(`Warning: ${warning}`);
