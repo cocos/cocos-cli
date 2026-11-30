@@ -83,7 +83,49 @@ Engine 源码打包前先安装引擎依赖并准备声明文件和 adapter。�
 - workspace 链接物化为目录，使产物不依赖源码位置。指向 SDK 源码根之外的依赖链接或从外部目录解析到的依赖会被拒绝，应先在 SDK 源目录准备正确依赖。
 - 产物顶层 package.json 移除开发脚本、devDependencies 和 workspaces，标记 private；这是预安装目录快照，不是用于发布到 npm registry 的包，不应在产物中重新运行 npm install。
 
-`pack:cli-sdk` 生成独立 CLI 快照。可将配套 Engine SDK 放入 `<CLI SDK>/packages/engine`，或在 CLI 根目录的 `config.local.json` 中配置 `enginePath`。该本机配置不会打包，解压后的 CLI SDK 如需外部引擎地址，应在其根目录另建配置。`pack:engine-sdk` 默认使用配置路径，`--source` 可覆盖它。CLI 运行时还可以用项目的 `engineSdk.path` 或命令行 `--engine-path` 选引擎，详见[环境配置](environment-setup.md)。CLI SDK 包含 engine-compatibility.json 及其检查脚本，加载引擎时执行支持范围、必需文件和接口检查。自动安装及全版本矩阵仍属于后续工作。
+`pack:cli-sdk` 生成独立 CLI 快照。可将配套 Engine SDK 放入 `<CLI SDK>/packages/engine`，或在 CLI 根目录的 `config.local.json` 中配置 `enginePath`。该本机配置不会打包，解压后的 CLI SDK 如需外部引擎地址，应在其根目录另建配置。`pack:engine-sdk` 默认使用配置路径，`--source` 可覆盖它。CLI 运行时还可以用项目的 `engineSdk.path` 或命令行 `--engine-path` 选引擎，详见[环境配置](environment-setup.md)。CLI SDK 包含 engine-compatibility.json 及其检查脚本，加载引擎时执行支持范围、必需文件和接口检查。没有引擎、又配置了下载源时，CLI 按分包下载引擎，见下一节。全版本矩阵仍属于后续工作。
+
+## 引擎分包与按需下载
+
+整份 Engine SDK 约 3 GB，其中大部分是各原生平台的预编译库。`engine-parts.json` 把引擎目录切成分包，CLI 用到哪个才下载哪个：
+
+| 分包 | 内容 | 什么时候下载 |
+| --- | --- | --- |
+| `core` | 编辑器引擎（Node 用）、声明文件、功能配置、wasm | 打开工程 |
+| `editor-web` | 浏览器用的编辑器引擎 | 启动预览或场景 |
+| `build-tools` | 引擎的 node_modules，随系统和 CPU 架构不同 | 第一次构建 |
+| `source` | 引擎 TypeScript 源码、Web 模板 | 第一次构建 |
+| `native-common` | 原生引擎源码、各原生平台共用的模板 | 构建任一原生平台 |
+| `native-<平台>` | 该平台的预编译库和模板 | 构建该平台 |
+| `simulator` | 编译好的模拟器，随系统和 CPU 架构不同 | 构建模拟器；下载源没有时照旧在本机编译 |
+
+分包解压到同一个引擎目录，还原成完整引擎的目录结构。构建平台对应哪些分包写在 `engine-parts.json` 的 `platforms` 里；没有列出的平台只要引擎源码。
+
+生成下载源：
+
+```sh
+npm run pack:engine-parts -- --dry-run
+npm run pack:engine-parts                                   # 输出到 .publish/engine-registry
+npm run pack:engine-parts -- --parts build-tools,simulator  # 在另一种机器上补上随机器不同的分包
+npm run test:engine-parts
+```
+
+```text
+<下载源>/index.json                      有哪些引擎版本，默认用哪个
+<下载源>/<引擎版本>/index.json            每个分包的压缩包、大小、文件数、SHA-256
+<下载源>/<引擎版本>/<分包>[-<系统>-<架构>].tgz
+```
+
+引擎里有文件不属于任何分包时打包失败，需要先在 `engine-parts.json` 里给它指定分包。`revision` 是对不随机器变化的全部文件清单计算的 SHA-256；同一个版本目录只收同一个 revision 的分包。把输出目录原样放到任意静态文件服务即可。
+
+使用下载源：设置环境变量 `COCOS_ENGINE_REGISTRY`，或在 CLI 根目录的 `config.local.json` 里写 `engineRegistry`，值是 http(s) 地址或本机目录。
+
+- 没有指定引擎目录、CLI 也没有自带 `packages/engine` 时，引擎装到 `~/.cocos/engines/<引擎版本>`（`COCOS_ENGINE_STORE` 可改）。版本取工程的 `engineSdk.version`，没有就取下载源的默认版本。
+- 指定的引擎目录（`--engine-path`、工程 `engineSdk.path`、`config.local.json` 的 `enginePath`）不存在或为空时，引擎装在那个目录里。
+- 只有这样装出来的引擎目录会被补装分包。源码目录和整份 Engine SDK 当作完整引擎使用，CLI 不向里面下载，也不检查分包。
+- 下载按索引核对大小和 SHA-256，压缩包里只接受普通文件。同一个引擎目录同时只有一个进程在装，其它进程等它装完。下载源换成了同版本的另一个 revision 时报错，不混装。
+
+`cocos engine list` 查看已装的分包，`cocos engine install [分包...] [-p 平台...] [--all]` 提前下载，`cocos doctor` 也会列出分包。
 
 ## 清单与校验
 
