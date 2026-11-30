@@ -11,7 +11,7 @@ async function digest(file) {
     return hash.digest('hex');
 }
 const host = () => ({ platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules });
-const entries = ['src', 'tests', 'e2e', 'dist', 'static', 'workflow', 'packages', '@types', 'node_modules', '.github', '.vscodeignore', 'package.json', 'package-lock.json', 'tsconfig.json', 'jest.config.ts', 'engine-compatibility.json'];
+const entries = ['src', 'tests', 'e2e', 'dist', 'static', 'workflow', 'packages', '@types', 'node_modules', '.github', '.vscodeignore', 'package.json', 'package-lock.json', 'tsconfig.json', 'jest.config.ts', 'engine-compatibility.json', 'engine-parts.json'];
 
 // Preserve SDK AppleDouble files as ordinary files, without macOS metadata conversion.
 const tarOptions = () => ({ stdio: 'inherit', env: { ...process.env, COPYFILE_DISABLE: '1' } });

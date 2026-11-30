@@ -180,6 +180,7 @@ test('compiler worker uses the parent-selected engine rather than its local defa
     compile(root, 'src/core/engine/selection.ts', 'dist/core/engine/selection.js');
     compile(root, 'src/core/engine/compile-worker.ts', 'dist/core/engine/compile-worker.js');
     write(root, 'workflow/engine-path.js', fs.readFileSync(path.join(cli, 'workflow/engine-path.js'), 'utf8'));
+    write(root, 'workflow/engine-parts.js', fs.readFileSync(path.join(cli, 'workflow/engine-parts.js'), 'utf8'));
     write(root, 'workflow/engine-compatibility.js', fs.readFileSync(path.join(cli, 'workflow/engine-compatibility.js'), 'utf8'));
     write(root, 'engine-compatibility.json', fs.readFileSync(path.join(cli, 'engine-compatibility.json'), 'utf8'));
     const log = path.join(root, 'compiler-calls.jsonl');
