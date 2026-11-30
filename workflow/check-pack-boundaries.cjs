@@ -3,7 +3,7 @@
 /**
  * 检查 src 下各能力包之间的运行时引用是否符合 src/core/packs/packs.json 声明的依赖方向。
  * 经 importPackModule / requirePackModule 按包名加载的引用不受依赖方向限制，
- * 但包名和模块路径必须对得上；包的 entry、commands、mcp 也必须是这个包自己的模块。
+ * 但包名和模块路径必须对得上；包的 entry、commands、mcp 也必须是这个包自己的模块，engine 必须是 engine-parts.json 里的分包。
  *
  * 已知的越界引用记在 workflow/pack-boundaries.baseline.json 里：
  * - 出现基线之外的越界引用：失败；
@@ -172,6 +172,14 @@ function analyze(root, config) {
         if (pack.entry) checkModule(`entry of pack "${name}"`, name, pack.entry);
         for (const kind of ['commands', 'mcp']) {
             for (const module of pack[kind] ?? []) checkModule(`${kind} of pack "${name}"`, name, module);
+        }
+    }
+    // 包声明的引擎分包必须是 engine-parts.json 里有的
+    const enginePartsFile = path.join(root, 'engine-parts.json');
+    const engineParts = fs.existsSync(enginePartsFile) ? Object.keys(JSON.parse(fs.readFileSync(enginePartsFile, 'utf8')).parts ?? {}) : [];
+    for (const [name, pack] of Object.entries(config.packs)) {
+        for (const part of pack.engine ?? []) {
+            if (!engineParts.includes(part)) invalid.push(`engine of pack "${name}": engine-parts.json has no part "${part}"`);
         }
     }
     for (const reference of packReferences) {

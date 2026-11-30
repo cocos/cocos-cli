@@ -25,6 +25,7 @@
                 "src/core/configuration/",
                 "src/core/project/",
                 "src/core/engine/selection.ts",
+                "src/core/engine/parts/",
                 "src/core/engine/dynamic-metadata.ts",
                 "src/core/engine/module-config-defaults.ts",
                 "src/core/engine/features/render-config.json",
@@ -45,14 +46,16 @@
                 "src/lib/i18n/",
                 "src/lib/project/",
                 "src/lib/server/",
-                "src/commands/create.ts"
+                "src/commands/create.ts",
+                "src/commands/engine.ts"
             ],
-            "commands": ["commands/create"]
+            "commands": ["commands/create", "commands/engine"]
         },
         "engine": {
             "deps": ["backend"],
             "paths": ["src/core/engine/", "src/api/engine/", "src/lib/engine/"],
-            "entry": "core/engine/pack"
+            "entry": "core/engine/pack",
+            "engine": ["core"]
         },
         "scripting": {
             "deps": ["engine"],
@@ -79,7 +82,8 @@
         },
         "preview": {
             "deps": ["builder-web-desktop"],
-            "paths": ["src/core/scene/runtime/resources/"]
+            "paths": ["src/core/scene/runtime/resources/"],
+            "engine": ["editor-web"]
         },
         "builder-common": {
             "deps": ["asset-pipeline"],

@@ -2,6 +2,9 @@ import { join } from 'path';
 import EventEmitter from 'events';
 
 const mockRestoreLogSink = jest.fn();
+const mockEnsureEnginePlatform = jest.fn(async (_platform: string) => [] as string[]);
+
+jest.mock('../../engine/parts', () => ({ ensureEnginePlatform: mockEnsureEnginePlatform }));
 
 jest.mock('fs-extra', () => ({}));
 
@@ -96,6 +99,22 @@ describe('buildBundleOnly', () => {
         expect(logDest).toMatch(/temp[\\/]builder[\\/]log[\\/]google-play-my-bundle-/);
         expect(logDest).toMatch(/\.log$/);
         expect(buildTaskOptions.taskName).toBe('google-play');
+    });
+
+    it('installs the engine parts of the platform before building, and fails the task when that fails', async () => {
+        const { buildBundleOnly } = await import('../index');
+        const { BundleManager } = await import('../worker/builder/asset-handler/bundle');
+        const options = { taskName: 'my-bundle', dest: 'build/google-play', buildTaskOptions: { platform: 'google-play' } as any };
+
+        await buildBundleOnly(options);
+        expect(mockEnsureEnginePlatform.mock.calls).toEqual([['google-play']]);
+        expect(mockEnsureEnginePlatform.mock.invocationCallOrder[0]).toBeLessThan((BundleManager.create as jest.Mock).mock.invocationCallOrder[0]);
+
+        jest.clearAllMocks();
+        mockEnsureEnginePlatform.mockRejectedValueOnce(new Error('Engine registry has no part native-android'));
+        expect(await buildBundleOnly(options)).toEqual({ code: 34, reason: 'my-bundle (google-play) error: Error: Engine registry has no part native-android' });
+        expect(BundleManager.create).not.toHaveBeenCalled();
+        expect(mockRestoreLogSink).toHaveBeenCalled();
     });
 
     it('falls back to bundle-build when bundleOptions.taskName is empty', async () => {

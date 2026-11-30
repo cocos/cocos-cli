@@ -20,6 +20,7 @@ const mockSessionEnsure = jest.fn(async (_options: { project: string; allowedOri
 const mockSessionClose = jest.fn(async () => undefined);
 const mockMcpUnregister = jest.fn(async () => undefined);
 const mockLibServerStop = jest.fn(async () => undefined);
+const mockEnsureEngineParts = jest.fn(async (_names: readonly string[]) => [] as string[]);
 const callOrder = (...mocks: jest.Mock[]) => mocks.map(mock => mock.mock.invocationCallOrder[0]);
 const ascending = (order: number[]) => [...order].sort((a, b) => a - b);
 jest.mock('../src/core/base/utils', () => ({ __esModule: true, default: { Path: { register: jest.fn() } } }));
@@ -28,6 +29,7 @@ jest.mock('../src/global', () => ({ GlobalPaths: { enginePath: 'engine' }, Globa
 jest.mock('../src/server', () => ({ startServer: mockServerStart, stopServer: mockServerStop }));
 jest.mock('../src/core/engine/selection', () => ({ selectProjectEngine: jest.fn(async () => ({ path: 'engine', version: '4.0.0-beta.0' })) }));
 jest.mock('../workflow/engine-compatibility', () => ({ checkEngineCompatibility: jest.fn() }));
+jest.mock('../src/core/engine/parts', () => ({ ensureEngineParts: mockEnsureEngineParts, describeEngineParts: () => ({ managed: false }) }));
 jest.mock('../src/core/configuration', () => ({ configurationManager: { initialize: mockConfiguration } }));
 jest.mock('../src/core/project', () => ({ __esModule: true, default: { open: mockProjectOpen, close: mockProjectClose } }));
 jest.mock('../src/core/engine', () => ({ initEngine: mockEngineInit, Engine: { getConfig: () => ({ includeModules: [] }), getInfo: () => ({ typescript: { path: 'ts' } }) } }));
@@ -88,6 +90,21 @@ describe('Launcher ownership boundary', () => {
         const stopped = [mockSessionClose, mockSceneStop, mockServerStop, mockAssetsStop, mockScriptClose, mockProjectClose];
         expect(callOrder(...stopped)).toEqual(ascending(callOrder(...stopped)));
         for (const mock of [...started, ...stopped]) expect(mock).toHaveBeenCalledTimes(1);
+    });
+
+    it('installs the engine parts of the packs it is about to start', async () => {
+        await launcher.import();
+        expect(mockEnsureEngineParts.mock.calls.map(([names]) => names)).toEqual([['core']]);
+        expect(mockEnsureEngineParts.mock.invocationCallOrder[0]).toBeLessThan(mockEngineInit.mock.invocationCallOrder[0]);
+        await launcher.close();
+
+        jest.clearAllMocks();
+        launcher = new Launcher(project);
+        await launcher.startup();
+        // 浏览器用的那份编辑器引擎到启动预览和场景时才要
+        expect(mockEnsureEngineParts.mock.calls.map(([names]) => names)).toEqual([['core'], ['core', 'editor-web']]);
+        expect(mockEnsureEngineParts.mock.invocationCallOrder[1]).toBeGreaterThan(mockAssetsStart.mock.invocationCallOrder[0]);
+        expect(mockEnsureEngineParts.mock.invocationCallOrder[1]).toBeLessThan(mockSceneStart.mock.invocationCallOrder[0]);
     });
 
     it('stops only the packs it started', async () => {
