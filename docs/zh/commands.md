@@ -138,6 +138,34 @@ cocos simulator --project /path/to/project --build --scene db://assets/main.scen
 cocos simulator --project /path/to/project --resolution 1280x720 --landscape
 ```
 
+### `cocos engine`
+
+查看或提前下载引擎分包。平时不需要执行：打开工程、构建某个平台时，缺的分包会自动下载。给使用时不能联网的机器提前装好用。只对由分包装出来的引擎目录有效；源码目录和整份 Engine SDK 不会被下载内容。
+
+**用法:**
+
+```bash
+cocos engine list [options]
+cocos engine install [parts...] [options]
+```
+
+**可选参数:**
+
+- `-j, --project <path>` - 使用这个项目选中的引擎
+- `--json` - （`list`）输出一份 JSON
+- `-p, --platform <platform...>` - （`install`）安装构建这些平台要用的分包
+- `--all` - （`install`）安装下载源为本机提供的全部分包
+
+**示例:**
+
+```bash
+cocos engine list
+cocos engine install -p android web-mobile
+cocos engine install editor-web
+```
+
+下载源通过环境变量 `COCOS_ENGINE_REGISTRY` 或 `config.local.json` 的 `engineRegistry` 配置。
+
 ## 全局选项
 
 所有命令都支持以下全局选项：
