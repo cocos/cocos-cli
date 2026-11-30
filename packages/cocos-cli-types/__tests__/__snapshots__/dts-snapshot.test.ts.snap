@@ -10217,14 +10217,13 @@ declare class Launcher {
     private startupPromise?;
     private closePromise?;
     private projectOpened;
-    private scriptsStarted;
-    private assetsStarted;
     private serverStarted;
-    private sceneStarted;
+    private startedPacks;
     constructor(projectPath: string, options?: {
         enginePath?: string;
     });
     private init;
+    private startPacks;
     import(): Promise<void>;
     private importOwned;
     startup(port?: number, options?: {

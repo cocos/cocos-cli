@@ -30,3 +30,5 @@ export class PublishCommand extends BaseCommand {
             });
     }
 }
+
+export default PublishCommand;

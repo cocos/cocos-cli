@@ -37,3 +37,5 @@ export class LoginCommand extends BaseCommand {
             });
     }
 }
+
+export default LoginCommand;

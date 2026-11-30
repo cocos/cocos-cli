@@ -10,17 +10,21 @@
                 "src/display/",
                 "src/i18n/",
                 "src/lib/cli.ts",
+                "src/core/base/",
+                "src/core/auth/",
+                "src/core/packs/",
                 "src/core/project-backend/client.ts",
                 "src/core/project-backend/ownership.ts"
-            ]
+            ],
+            "commands": ["commands/doctor", "commands/login"]
         },
         "backend": {
             "deps": ["kernel"],
             "paths": [
                 "src/server/",
-                "src/core/base/",
                 "src/core/configuration/",
                 "src/core/project/",
+                "src/core/engine/selection.ts",
                 "src/core/project-manager.ts",
                 "src/core/launcher.ts",
                 "src/core/extension-roots.ts",
@@ -33,21 +37,24 @@
                 "src/api/configuration/",
                 "src/api/project/",
                 "src/api/system/",
-                "src/lib/index.ts",
                 "src/lib/base/",
                 "src/lib/configuration/",
                 "src/lib/i18n/",
                 "src/lib/project/",
-                "src/lib/server/"
-            ]
+                "src/lib/server/",
+                "src/commands/create.ts"
+            ],
+            "commands": ["commands/create"]
         },
         "engine": {
             "deps": ["backend"],
-            "paths": ["src/core/engine/", "src/api/engine/", "src/lib/engine/"]
+            "paths": ["src/core/engine/", "src/api/engine/", "src/lib/engine/"],
+            "entry": "core/engine/pack"
         },
         "scripting": {
             "deps": ["engine"],
-            "paths": ["src/core/scripting/", "src/lib/scripting/"]
+            "paths": ["src/core/scripting/", "src/lib/scripting/"],
+            "entry": "core/scripting/pack"
         },
         "simulator": {
             "deps": ["engine"],
@@ -62,7 +69,8 @@
                 "src/api/system/file-editor.ts",
                 "src/api/system/file-editor-schema.ts",
                 "src/lib/assets/"
-            ]
+            ],
+            "entry": "core/assets/pack"
         },
         "preview": {
             "deps": ["asset-pipeline"],
@@ -70,7 +78,24 @@
         },
         "builder-common": {
             "deps": ["asset-pipeline"],
-            "paths": ["src/core/builder/", "src/api/builder/", "src/lib/builder/"]
+            "paths": [
+                "src/core/builder/",
+                "src/api/builder/",
+                "src/lib/builder/",
+                "src/commands/build.ts",
+                "src/commands/make.ts",
+                "src/commands/run.ts",
+                "src/commands/upload.ts",
+                "src/commands/publish.ts"
+            ],
+            "entry": "core/builder/pack",
+            "commands": [
+                "commands/build",
+                "commands/make",
+                "commands/run",
+                "commands/upload",
+                "commands/publish"
+            ]
         },
         "builder-web-common": {
             "deps": ["builder-common"],
@@ -122,11 +147,23 @@
         },
         "mcp": {
             "deps": ["backend"],
-            "paths": ["src/mcp/", "src/lib/mcp/"]
+            "paths": ["src/mcp/", "src/lib/mcp/", "src/commands/mcp-server.ts"],
+            "entry": "mcp/pack",
+            "commands": ["commands/mcp-server"]
         },
         "scene": {
             "deps": ["preview"],
-            "paths": ["src/core/scene/", "src/api/scene/", "src/lib/scene/"]
+            "paths": ["src/core/scene/", "src/api/scene/", "src/lib/scene/"],
+            "entry": "core/scene/pack"
+        },
+        "sdk": {
+            "deps": [
+                "asset-pipeline",
+                "simulator",
+                "mcp",
+                "scene"
+            ],
+            "paths": ["src/lib/index.ts"]
         }
     }
 }
