@@ -16,6 +16,8 @@ export interface ProjectBackendDescriptor {
     state: 'initializing' | 'ready' | 'stopping' | 'failed';
     sceneSession?: SceneSessionDescriptor;
     mcpUrl?: string;
+    /** Set by a preview server (start-preview-server) once its page can be opened. */
+    previewUrl?: string;
 }
 export class ProjectBackendError extends Error {
     constructor(public readonly code: string, message: string, public readonly backend?: ProjectBackendDescriptor) {
@@ -181,7 +183,7 @@ export class ProjectBackendLease {
             catch (error) { this.descriptor.state = 'failed'; this.server.ref(); throw error; }
         })();
     }
-    async publish(patch: Partial<Pick<ProjectBackendDescriptor, 'state' | 'sceneSession' | 'mcpUrl'>>): Promise<void> {
+    async publish(patch: Partial<Pick<ProjectBackendDescriptor, 'state' | 'sceneSession' | 'mcpUrl' | 'previewUrl'>>): Promise<void> {
         if (this.released) throw new Error('Backend ownership has been released');
         Object.assign(this.descriptor, patch);
         if (patch.state === 'failed') this.server.ref();
