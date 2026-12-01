@@ -218,7 +218,8 @@ async function validateReleaseEngine(root, sdkPath, selected) {
         throw new Error('Downloaded Engine SDK manifest does not match the selected artifact');
     }
     checkEngineCompatibility(selection, root, 'web');
-    return { version: engine.version, platform: engine.platform, arch: engine.arch, nodeAbi: engine.nodeAbi, revision: engine.revision };
+    return { version: engine.version, platform: engine.platform, arch: engine.arch, nodeAbi: engine.nodeAbi, revision: engine.revision,
+        ...(/^[a-f0-9]{40}$/.test(manifest.commitId) ? { commitId: manifest.commitId } : {}) };
 }
 
 async function downloadGithubZip(selected, archive, options) {

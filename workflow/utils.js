@@ -1,7 +1,7 @@
 /**
  * Note: Do not use non-native nodejs modules here
  */
-const { spawn, spawnSync } = require('child_process');
+const { execFileSync, spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -10,6 +10,18 @@ const path = require('path');
  */
 function hasDevelopmentEnvironment() {
     return fs.existsSync(path.join(__dirname, '../repo.json'));
+}
+
+function readGitCommit(directory) {
+    if (!fs.existsSync(path.join(directory, '.git'))) return undefined;
+    try {
+        const commit = execFileSync('git', ['rev-parse', '--verify', 'HEAD'], {
+            cwd: directory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim();
+        return /^[a-f0-9]{40}$/.test(commit) ? commit : undefined;
+    } catch {
+        return undefined;
+    }
 }
 
 /**
@@ -291,6 +303,7 @@ module.exports = {
     runTscCommand,
     logTitle,
     hasDevelopmentEnvironment,
+    readGitCommit,
     create7ZipArchive,
     createMacZipArchive,
     zipArchive,

@@ -6,9 +6,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { execFileSync } = require('node:child_process');
 const { readPolicy } = require('../engine-compatibility');
 const { packSdk, REQUIRED } = require('../pack-sdk');
 const { zipArchive } = require('../utils');
+const { hashReleaseZip, writeReleaseInfo } = require('../release-info');
 const { downloadEngineSdk, findEngineArtifact, releaseArtifactName, selectEngineArtifact } = require('../release-engine-sdk');
 
 const root = path.resolve(__dirname, '../..');
@@ -75,6 +77,10 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
         fs.writeFileSync(destination, '{}');
     }
     fs.writeFileSync(path.join(engine, 'package.json'), JSON.stringify({ name: 'engine', version: '4.0.0-beta.3' }));
+    const git = (...args) => execFileSync('git', args, { cwd: engine, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    git('init');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '--allow-empty', '-m', 'Engine fixture');
+    const commitId = git('rev-parse', 'HEAD');
     const sdk = path.join(work, 'sdk');
     const packed = await packSdk({ kind: 'engine', source: engine, output: sdk });
     const archive = await zipArchive(sdk, path.join(work, 'sdk.zip'), { includeRoot: false });
@@ -136,10 +142,40 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     const { sdkPath, receiptPath, receipt } = await downloadEngineSdk(args);
     assert(fs.existsSync(path.join(sdkPath, 'bin/.cache/dev-cli/web/loader.js')));
     assert.equal(receipt.revision, packed.revision);
+    assert.equal(receipt.commitId, commitId);
     assert.equal(receipt.artifactId, 20);
     assert.equal(receipt.artifactName, released.name);
     assert.equal(receipt.downloadSource, 'github');
     assert.deepEqual(JSON.parse(fs.readFileSync(receiptPath)), receipt);
+    const infoDir = path.join(work, 'cli-release');
+    fs.mkdirSync(infoDir);
+    fs.writeFileSync(path.join(infoDir, 'package.json'), JSON.stringify({ name: 'cocos-cli', displayName: 'Cocos CLI', version: '0.2.0',
+        engines: { pink: '>=0.0.2.3', vscode: '>=1.107.1' } }));
+    const { md5, sha256 } = await hashReleaseZip(archive);
+    assert.equal(md5, crypto.createHash('md5').update(payload).digest('hex'));
+    const suffix = process.platform === 'win32' ? 'win' : 'mac';
+    const readInfo = (dir, kind) => JSON.parse(fs.readFileSync(path.join(dir, `${kind}-info-${suffix}.json`)));
+    await writeReleaseInfo(infoDir, { receipt, zipSha256: sha256 });
+    assert.deepEqual(readInfo(infoDir, 'engine'), {
+        engineVersion: packed.version, commitId, revision: packed.revision, ...platform, url: '', sha256: released.digest.slice(7),
+    });
+    const cliInfo = readInfo(infoDir, 'cli');
+    assert.equal(cliInfo.hash, released.digest);
+    assert.equal(cliInfo.download_url, '');
+    assert.equal(cliInfo.recommended_engine_version, packed.version);
+    assert.equal(cliInfo.version, '0.2.0');
+    assert.equal(cliInfo.pink_version, '>=0.0.2.3');
+    assert.equal(cliInfo.vscode_version_range, '>=1.107.1');
+
+    const unpackedInfo = path.join(work, 'directory-only-release');
+    fs.mkdirSync(unpackedInfo);
+    fs.copyFileSync(path.join(infoDir, 'package.json'), path.join(unpackedInfo, 'package.json'));
+    await writeReleaseInfo(unpackedInfo, { enginePath: engine });
+    assert.deepEqual(readInfo(unpackedInfo, 'engine'), {
+        engineVersion: packed.version, commitId, revision: '', ...platform, url: '', sha256: '',
+    });
+    assert.equal(readInfo(unpackedInfo, 'cli').hash, '');
+    assert.equal(readInfo(infoDir, 'cli').hash, released.digest);
     assert.deepEqual(calls, []);
     released.digest = 'sha256:' + '0'.repeat(64);
     await assert.rejects(downloadEngineSdk(args), /ZIP SHA-256 mismatch/);

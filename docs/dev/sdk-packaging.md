@@ -18,6 +18,17 @@ GitHub Actions 的 `Publish` 默认从同仓库的 `Engine tag SDK matrix` 选�
 
 填写 `engine-sdk-artifact-id` 时，回退仍按同一 ID 查找。使用归档目录下载的 SDK 同样要求原 Actions 运行通过发布门禁，并校验 ZIP 的 SHA-256 和 SDK manifest。如果 GitHub 也已清理上传步骤的日志，且制品信息无法读取，自动回退会报错。`engine-sdk-selection.json` 中的 `downloadSource` 记录实际下载渠道。
 
+## 发布元数据
+
+`npm run release` 在 `.publish/<发布目录>/` 保存发布元数据。Windows 生成 `cli-info-win.json` 和 `engine-info-win.json`，macOS 生成 `cli-info-mac.json` 和 `engine-info-mac.json`。每个发布目标各有一份，文件在 ZIP 生成后写入发布目录，供上传脚本读取。
+
+- `cli-info-*.json` 从 CLI 的 `package.json` 读取版本、名称、作者和兼容范围，`recommended_engine_version` 记录本次构建实际使用的引擎版本。生成 ZIP 时，`hash` 记录带 `sha256:` 前缀的 ZIP 摘要。
+- `engine-info-*.json` 记录本次使用的引擎版本、源码 commit、SDK revision、平台、架构和 Node ABI。`sha256` 来自已校验的 Engine SDK ZIP 下载记录。本地复用下载的 SDK 时，可搭配 `--engine-sdk-receipt` 指定该记录。
+
+旧 SDK 或源码 ZIP 缺少 commit 时，`commitId` 留空。直接从引擎源码发布 CLI 时，独立 Engine SDK 的 `revision` 和 `sha256` 留空。未生成对应 ZIP 时，ZIP 摘要也留空。上传脚本可在取得公网地址后填入 `download_url`、`icon` 和 `url`。
+
+服务端支持批量上传时，上传脚本可以按 SDK 类型把多个平台的记录汇总成数组，保留每条记录自己的 `platform`、`arch`、下载地址和 ZIP 摘要。
+
 ## 使用方式
 
 在 CLI 仓库根目录执行：

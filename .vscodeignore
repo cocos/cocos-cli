@@ -16,11 +16,14 @@
 src/**
 e2e/**
 *.map
+packages/engine-compiler/src/**
+packages/engine-compiler/dist/**/*.map
 
 # ===========================================
 # 配置文件
 # ===========================================
 tsconfig.json
+packages/engine-compiler/tsconfig.json
 **/eslint.config.*
 .gitignore
 **/.gitignore

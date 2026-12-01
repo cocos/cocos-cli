@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 const { parseArgs } = require('node:util');
 const semver = require('semver');
 const { resolveEnginePath } = require('./engine-path');
-const { runCommand } = require('./utils');
+const { readGitCommit, runCommand } = require('./utils');
 const { platformArtifacts } = require('./build-simulator');
 
 const CLI_ROOTS = ['dist', 'static', 'docs/en', 'docs/zh', 'docs/dev/environment-setup.md', 'readme.md', 'README-zh.md', 'config.local.example.json', 'engine-compatibility.json', 'workflow/engine-path.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'packages/cc-module', 'packages/engine-compiler/dist', 'packages/platforms', 'LICENSE'];
@@ -276,8 +276,13 @@ async function packSdk(options) {
         return { path: entry.path, bytes, mode: entry.mode, sha256 };
     });
     const revision = `sha256:${crypto.createHash('sha256').update(JSON.stringify(manifestFiles)).digest('hex')}`;
+    const engineManifest = path.join(root, 'engine-sdk.json');
+    const commitId = kind === 'engine'
+        ? readGitCommit(root) ?? (fs.existsSync(engineManifest) ? readJson(engineManifest).commitId : undefined)
+        : undefined;
     const metadata = {
         schemaVersion: 1, kind: plan.kind, ...(plan.kind === 'engine' ? { engineVersion: plan.version } : { cliVersion: plan.version }),
+        ...(/^[a-f0-9]{40}$/.test(commitId) ? { commitId } : {}),
         revision, capabilities: [],
         platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules,
         dependencies: plan.graph.nodes.map(node => ({ path: node.destination, name: node.manifest.name, version: node.manifest.version })).sort((a, b) => a.path.localeCompare(b.path)),
