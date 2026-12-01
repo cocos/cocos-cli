@@ -9,6 +9,7 @@ const { execFileSync } = require('node:child_process');
 const { resolveEnginePath } = require('../engine-path');
 const { setupDev } = require('../setup-dev');
 const { installEngine } = require('../install-engine');
+const { materializeAssetDbWorkspace } = require('../materialize-asset-db-workspace');
 const UpdateRepo = require('../update-repo');
 
 function fixture(t) {
@@ -142,6 +143,28 @@ test('published SDK installs and compiles only an explicitly configured engine s
         const loader = path.join(engine, 'bin/.cache/dev-cli', target, 'loader.js');
         assert.equal(fs.readFileSync(loader, 'utf8'), 'compiled after install');
     }
+});
+
+test('npm install in a release keeps the packaged AssetDB runtime available', async t => {
+    const root = fixture(t);
+    write(root, 'package.json', {
+        name: 'cocos-release-asset-db-test', version: '1.0.0', private: true,
+        workspaces: ['packages/asset-db'], dependencies: { '@cocos/asset-db': '1.0.0' },
+    });
+    write(root, 'packages/asset-db/package.json', { name: '@cocos/asset-db', version: '1.0.0', main: 'dist/index.js' });
+    write(root, 'packages/asset-db/dist/index.js', 'exports.create = () => 42;');
+    const npm = process.env.npm_execpath || path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js');
+    const install = () => execFileSync(process.execPath, [npm, 'install', '--offline', '--no-audit', '--no-fund'], {
+        cwd: root, encoding: 'utf8', timeout: 60000, env: { ...process.env, npm_config_cache: path.join(root, 'npm-cache') },
+    });
+
+    install();
+    await materializeAssetDbWorkspace(root);
+    assert.equal(fs.lstatSync(path.join(root, 'node_modules/@cocos/asset-db')).isSymbolicLink(), false);
+    install();
+    assert.equal(execFileSync(process.execPath, ['-p', "require('@cocos/asset-db').create()"], {
+        cwd: root, encoding: 'utf8',
+    }).trim(), '42');
 });
 
 test('CLI setup uses a prepared custom engine without compiling or installing it', async t => {
