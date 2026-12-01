@@ -65,7 +65,7 @@ SDK 的 engine 模块支持 `init(projectPath, { enginePath })`；已有 `initEn
 | `npm install` / `npm ci` | 默认沿用旧 postinstall：编译引擎、生成 cc-module/i18n、构建 CLI 并下载工具；COCOS_SKIP_POSTINSTALL_PREPARE=true 时仅跳过根项目自动准备，依赖包原生安装脚本仍执行 |
 | `npm run setup:cli` | 要求现成 Engine SDK，生成 CLI 的 cc-module、构建 CLI、下载开发工具，不编译引擎 |
 | `npm run setup:dev` | 显式编译引擎并准备 CLI；`-- --force` 强制重编，`-- --minimal-tools` 仅下载最小工具集 |
-| `npm run init` | 兼容入口，等同 `setup:cli`，不再下载或重置源码 |
+| `npm run init` | 默认同步缺失仓库和 CLI 管理的干净检出，然后安装引擎依赖并构建。现成 SDK 和自定义引擎产物会直接复用 |
 | `npm run fetch:engine` | 按 repo.json 下载缺失源码；已有目录及其子仓库保持原样 |
 | `npm run update:repos` | 显式更新官方源码；拒绝非 Git 目录、未提交改动和 origin 不匹配的自定义仓库；分支仅允许快进 |
 | `npm run install:engine` | 在配置的引擎源码目录安装依赖；拒绝对带 engine-sdk.json 的预装 SDK 重装 |
@@ -73,6 +73,10 @@ SDK 的 engine 模块支持 `init(projectPath, { enginePath })`；已有 `initEn
 | `npm run build` / `npm run compiler` | 构建 CLI，不通过重新安装依赖触发引擎编译 |
 
 `fetch:engine` / `update:repos` 只管理 repo.json 的官方源码地址。当 enginePath 指向别处时会报错，外部或自定义源码由开发者自行管理。更新不使用 reset --hard，不删除目录，失败后不回退到重新克隆。若首次下载中断留下不完整目录，先检查并自行处理该目录再重试。
+
+`init` 默认使用 `soft`。对配置了 tag 的仓库，只会同步已经检出在 tag 上的干净 detached HEAD。对配置了分支的仓库，只会快进当前位于该分支的干净检出。开发分支、本地修改或不同的远端仓库会被保留，其引擎需要已有编译产物。`npm run init -- --checkout=hard` 可以把干净的官方子仓库切到 `repo.json` 指定的 tag 或分支。
+
+已有 GitHub 子仓库沿用配置的 `origin`，SSH 和 HTTPS 地址只要指向同一个仓库就可以更新。首次克隆使用 `repo.json` 的地址。可用 `npm run init -- --protocol=git` 选择 SSH，或用 `npm run init -- --protocol=https` 选择 HTTPS。`fetch:engine` 和 `update:repos` 也接收 `--protocol`。
 
 ## 两种首次准备方式
 
@@ -87,10 +91,8 @@ npm run setup:cli
 开发官方引擎源码（下载步骤需要访问 GitHub）：
 
 ```sh
-npm ci
-npm run fetch:engine
-npm run install:engine
-npm run setup:dev
+COCOS_SKIP_POSTINSTALL_PREPARE=true npm ci
+npm run init
 ```
 
 自定义引擎源码先配置本机路径，再执行 `install:engine` 和 `setup:dev`。不要在预装 Engine SDK 中重新安装依赖。`setup:cli` 要求引擎已有声明文件和 dev-cli loader；源码缺少产物时使用 `setup:dev`。
