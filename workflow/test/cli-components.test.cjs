@@ -47,6 +47,12 @@ test('the repository catalog puts every pack in one component and names a compon
     }
     // 预览不依赖构建流程
     assert.ok(!graph.closure[graph.owner.scene].has(graph.owner['builder-common']));
+    // 预览服务和预览在同一个组件里，启动它不用下载场景编辑和构建流程
+    const preview = graph.owner['preview-server'];
+    assert.equal(preview, graph.owner.preview);
+    assert.ok(!graph.closure[preview].has(graph.owner.scene));
+    assert.ok(!graph.closure[preview].has(graph.owner['builder-common']));
+    assert.ok(graph.closure[graph.owner.scene].has(preview), 'scene editing loads its runtime from the preview component');
 });
 
 test('invalid catalogs are rejected', () => {
@@ -66,6 +72,9 @@ test('the command manifest next to the built entry matches the commands of the b
     const manifest = JSON.parse(expected);
     const packs = read(path.join(cli, 'src/core/packs/packs.json')).packs;
     for (const command of manifest.commands) assert.ok(packs[command.pack], command.name);
+    for (const name of ['start-preview-server', 'stop-preview-server']) {
+        assert.equal(manifest.commands.find(command => command.name === name)?.pack, 'preview-server', name);
+    }
     assert.ok(manifest.commands.find(command => command.name === 'build').options.some(option => option.mandatory && option.flags.includes('--platform')));
 });
 

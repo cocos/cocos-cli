@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>{{title}} - Preview</title>
+    <meta name="viewport" content="width=device-width,user-scalable=no,initial-scale=1,minimum-scale=1,maximum-scale=1,viewport-fit=cover"/>
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #333;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        }
+        #GameDiv, #Cocos3dGameContainer, #GameCanvas {
+            width: 100%;
+            height: 100%;
+        }
+        #status {
+            position: fixed;
+            left: 0; right: 0; top: 45%;
+            text-align: center;
+            color: #aaa;
+            font-size: 14px;
+        }
+        #error {
+            display: none;
+            position: fixed;
+            top: 0; left: 0; right: 0;
+            max-height: 50%;
+            overflow: auto;
+            color: #f66;
+            background: rgba(20, 20, 20, 0.95);
+            padding: 8px 12px;
+            font-family: monospace;
+            font-size: 12px;
+            white-space: pre-wrap;
+            z-index: 9999;
+        }
+    </style>
+</head>
+<body>
+    <div id="GameDiv">
+        <div id="Cocos3dGameContainer">
+            <canvas id="GameCanvas" tabindex="-1"></canvas>
+        </div>
+    </div>
+    <div id="status">Loading…</div>
+    <div id="error"></div>
+    <script type="module" src="/preview/boot.js"></script>
+</body>
+</html>
