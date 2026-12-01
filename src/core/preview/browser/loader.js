@@ -43,6 +43,7 @@ export async function loadEngine(options = {}) {
         const res = await fetch(sourceUrl, { cache: 'no-store' });
         if (!res.ok) throw new Error(`Import map query failed: ${sourceUrl} (${res.status})`);
         const map = resolveImportMap(await res.json(), sourceUrl);
+        // 第一份 map 列的是场景编辑视图的模块；没装 scene 组件的 CLI 给的是一份空的
         if (sourceUrl === sources[0]) capabilityIds = Object.keys(map.imports).filter(id => id.startsWith('cocos-cli/browser/'));
         const script = document.createElement('script');
         script.type = 'systemjs-importmap';
@@ -83,7 +84,8 @@ export async function loadEngine(options = {}) {
 
 /** Resolve shared implementations before evaluating the private view service classes. */
 export async function prepareSceneCapabilities(environment) {
-    if (!capabilityIds?.length) throw new Error('Load the engine before preparing scene capabilities');
+    if (!capabilityIds) throw new Error('Load the engine before preparing scene capabilities');
+    if (!capabilityIds.length) throw new Error('This CLI has no scene capabilities: its scene component is not installed');
     // ScriptService bundles an Executor-owned SystemJS that assigns globalThis.System
     // while evaluating. Keep the page loader instance so the import maps stay available
     // for the remaining capability modules and for the private view bundle.
