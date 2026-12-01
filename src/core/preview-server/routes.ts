@@ -7,7 +7,7 @@ import { existsSync } from 'fs';
 import { readFile } from 'fs/promises';
 import { basename, isAbsolute, join, relative } from 'path';
 import { GlobalPaths } from '../../global';
-import { getCachedPreviewSettings, PreviewNotReadyError } from '../scene/runtime/resources/settings';
+import { getCachedPreviewSettings, PreviewNotReadyError } from '../preview/settings';
 import { syncProject } from './sync';
 
 const pageRoot = () => join(GlobalPaths.workspace, 'static', 'preview');

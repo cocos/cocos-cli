@@ -27,12 +27,12 @@
         "preview": {
             "title": "Browser preview and the preview server",
             "packs": ["preview", "preview-server"],
-            "files": ["dist/scene-runtime/", "static/preview/"]
+            "files": ["dist/browser-runtime/", "static/preview/"]
         },
         "scene": {
             "title": "Scene editing",
             "packs": ["scene"],
-            "files": ["static/tools/lightmap-tools/"]
+            "files": ["dist/scene-runtime/", "static/tools/lightmap-tools/"]
         },
         "build-web": {
             "title": "Build pipeline and the web-desktop and web-mobile targets",

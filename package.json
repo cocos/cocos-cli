@@ -389,12 +389,12 @@
             "default": "./dist/core/scene/runtime/resources/scene-routes.js"
         },
         "./host/core/scene/runtime/resources/scripting-routes": {
-            "types": "./dist/core/scene/runtime/resources/scripting-routes.d.ts",
-            "default": "./dist/core/scene/runtime/resources/scripting-routes.js"
+            "types": "./dist/core/preview/scripting-routes.d.ts",
+            "default": "./dist/core/preview/scripting-routes.js"
         },
         "./host/core/scene/runtime/resources/settings": {
-            "types": "./dist/core/scene/runtime/resources/settings.d.ts",
-            "default": "./dist/core/scene/runtime/resources/settings.js"
+            "types": "./dist/core/preview/settings.d.ts",
+            "default": "./dist/core/preview/settings.js"
         },
         "./host/core/scene/scene-configs": {
             "types": "./dist/core/scene/scene-configs.d.ts",

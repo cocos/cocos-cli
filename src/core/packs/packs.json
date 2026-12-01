@@ -101,7 +101,7 @@
         },
         "preview": {
             "deps": ["platform-web-desktop"],
-            "paths": ["src/core/scene/runtime/resources/"],
+            "paths": ["src/core/preview/"],
             "engine": ["browser-engine"]
         },
         "preview-server": {

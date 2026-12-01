@@ -6,7 +6,7 @@ import os from 'os';
 const importer = 'http://localhost:9527/chunks/aa/source.js';
 const newerMap = {scopes:{'./chunks/aa/source.js':{'__unresolved_1':'./chunks/bb/different.js'}}};
 const diagnostic = {source:'/project/Probe.ts',import:'./Different',line:2,column:3};
-const source = () => fs.readFileSync(path.resolve(__dirname,'../../src/core/scene/runtime/browser-assets/module-map-runtime.js'),'utf8').replace(/export function /g,'function ');
+const source = () => fs.readFileSync(path.resolve(__dirname,'../../src/core/preview/browser/module-map-runtime.js'),'utf8').replace(/export function /g,'function ');
 function setup(map: object = newerMap, fetchOverride?: any, options: object = {}) {
     const fetch = jest.fn(fetchOverride || (async (url: URL) => ({ok:true,json:async()=>url.pathname.endsWith('module-diagnostic')?diagnostic:map})));
     const context:any={URL,AbortController,setTimeout,clearTimeout,fetch,console:{warn:jest.fn()}};

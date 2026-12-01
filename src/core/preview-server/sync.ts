@@ -1,4 +1,4 @@
-import { invalidatePreviewSettings } from '../scene/runtime/resources/settings';
+import { invalidatePreviewSettings } from '../preview/settings';
 
 let running: Promise<void> | undefined;
 
