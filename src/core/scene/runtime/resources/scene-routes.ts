@@ -7,7 +7,7 @@ export const sceneResourceRoutes = [
             url: '/scene-editor/settings.json',
             async handler(req: Request, res: Response, next: NextFunction) {
                 try {
-                    const { getCachedSceneEditorSettings } = await import('./settings');
+                    const { getCachedSceneEditorSettings } = await import('../../../preview/settings');
                     const result = await getCachedSceneEditorSettings();
                     res.set('Cache-Control', 'no-store');
                     res.status(200).json({
@@ -15,7 +15,7 @@ export const sceneResourceRoutes = [
                         bundleConfigs: result.bundleConfigs,
                     });
                 } catch (err) {
-                    const { PreviewNotReadyError } = await import('./settings');
+                    const { PreviewNotReadyError } = await import('../../../preview/settings');
                     if (err instanceof PreviewNotReadyError) {
                         res.set('Retry-After', '1');
                         return res.status(503).json({ error: 'Preview settings are not ready.' });
@@ -32,7 +32,7 @@ export const sceneResourceRoutes = [
                     if (!match) {
                         return next();
                     }
-                    const { getCachedSceneEditorSettings } = await import('./settings');
+                    const { getCachedSceneEditorSettings } = await import('../../../preview/settings');
                     const settings = await getCachedSceneEditorSettings();
                     const config = settings.bundleConfigs.find((item: any) => item.name === match[1]);
                     if (!config) {
@@ -53,7 +53,7 @@ export const sceneResourceRoutes = [
                     if (!match) {
                         return next();
                     }
-                    const { getCachedSceneEditorSettings } = await import('./settings');
+                    const { getCachedSceneEditorSettings } = await import('../../../preview/settings');
                     const settings = await getCachedSceneEditorSettings();
                     if (!settings.bundleConfigs.find((item: any) => item.name === match[1])) {
                         return next();

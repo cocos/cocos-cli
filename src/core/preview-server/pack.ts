@@ -6,9 +6,9 @@ const pack: PackEntry = {
     async start() {
         const { middlewareService } = await import('../../server/middleware');
         const { previewServerRoutes } = await import('./routes');
-        const { sceneRuntimeResources } = await import('../scene/runtime/resources');
+        const { previewResources } = await import('../preview');
         // 先注册的先匹配：预览服务自己的路由要排在 preview 包那些范围很宽的路由前面
-        middlewareService.register('PreviewServer', { get: [...previewServerRoutes, ...sceneRuntimeResources.get!] } as IMiddlewareContribution);
+        middlewareService.register('PreviewServer', { get: [...previewServerRoutes, ...previewResources.get!] } as IMiddlewareContribution);
     },
 };
 

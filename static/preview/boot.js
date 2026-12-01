@@ -5,7 +5,7 @@
  *
  * window.__previewState 给自动化脚本判断进度：loading、running、failed（失败原因在 window.__previewError）。
  */
-import { createBrowserHost } from '/scripting/scene-runtime/host.js';
+import { createBrowserHost } from '/scripting/browser-runtime/host.js';
 
 const server = location.origin;
 const requestedScene = new URLSearchParams(location.search).get('scene') || '';

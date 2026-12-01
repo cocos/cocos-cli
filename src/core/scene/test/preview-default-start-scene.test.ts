@@ -29,8 +29,8 @@ import {
     getCachedPreviewSettings,
     invalidatePreviewSettings,
     PreviewNotReadyError,
-} from '../runtime/resources/settings';
-import { CURRENT_SCENE_SNAPSHOT, needsSavedLaunchScene } from '../runtime/resources/launch-scene';
+} from '../../preview/settings';
+import { CURRENT_SCENE_SNAPSHOT, needsSavedLaunchScene } from '../../preview/launch-scene';
 
 describe('preview default start scene', () => {
     beforeEach(() => {

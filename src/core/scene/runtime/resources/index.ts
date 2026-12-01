@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import type { IGetPostConfig, IMiddlewareContribution } from '../../../../server/interfaces';
-import { scriptingRoutes } from './scripting-routes';
+import { scriptingRoutes } from '../../../preview/scripting-routes';
 import { sceneResourceRoutes } from './scene-routes';
 
 // Keep outside sceneResourceRoutes so HostModules / published scene DTS do not grow a new union member.
@@ -27,4 +27,4 @@ const previewBootGuards: IGetPostConfig[] = [
 export const sceneRuntimeResources = {
     get: [...previewBootGuards, ...sceneResourceRoutes, ...scriptingRoutes],
 } as IMiddlewareContribution;
-export { invalidatePreviewSettings, getCachedSceneEditorSettings, PreviewNotReadyError } from './settings';
+export { invalidatePreviewSettings, getCachedSceneEditorSettings, PreviewNotReadyError } from '../../../preview/settings';

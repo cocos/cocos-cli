@@ -9,7 +9,7 @@ jest.mock('../../scripting/programming/FacetInstance', () => ({
     waitForProgrammingFacet: async () => ({ systemJsHomeDir: mockSystemJsHomeDir }),
 }));
 
-import { scriptingRoutes } from '../runtime/resources/scripting-routes';
+import { scriptingRoutes } from '../../preview/scripting-routes';
 
 describe('scripting resources in hidden project directories', () => {
     it('serves SystemJS from an isolated .agent project', async () => {

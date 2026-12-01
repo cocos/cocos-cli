@@ -142,7 +142,7 @@
                 "platform-web-desktop"
             ],
             "paths": [
-                "src/core/scene/runtime/resources/"
+                "src/core/preview/"
             ],
             "engine": [
                 "browser-engine"

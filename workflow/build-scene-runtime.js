@@ -592,7 +592,7 @@ async function buildEditorExtends() {
         ],
     });
 
-    const outputFile = path.join(editorDir, 'dist', 'scene-runtime', 'editor-extends.bundle.js');
+    const outputFile = path.join(editorDir, 'dist', 'browser-runtime', 'editor-extends.bundle.js');
     await bundle.write({
         file: outputFile,
         format: 'es',
@@ -605,30 +605,45 @@ async function buildEditorExtends() {
     console.log('[Build] Successfully bundled editor-extends to', outputFile);
 }
 
+/**
+ * Two output directories, served under one address (src/core/preview/browser-runtime.ts):
+ *   dist/browser-runtime  loads the engine into a page; game preview needs nothing else
+ *   dist/scene-runtime    the modules of the scene editing view, with the import map that names them
+ * The build ID covers both, so a page never mixes files of two builds.
+ */
 async function main() {
     const root = path.resolve(__dirname, '..');
-    const out = path.join(root, 'dist/scene-runtime');
+    const loaderOut = path.join(root, 'dist/browser-runtime');
+    const sceneOut = path.join(root, 'dist/scene-runtime');
     const fs = require('fs');
     const { createHash } = require('crypto');
-    if (path.relative(root, out).replace(/\\/g, '/') !== 'dist/scene-runtime') throw new Error('Invalid runtime output directory');
-    fs.rmSync(out, { recursive: true, force: true });
-    fs.mkdirSync(out, { recursive: true });
+    const relativeToRoot = directory => path.relative(root, directory).replace(/\\/g, '/');
+    if (relativeToRoot(loaderOut) !== 'dist/browser-runtime' || relativeToRoot(sceneOut) !== 'dist/scene-runtime') throw new Error('Invalid runtime output directory');
+    for (const out of [loaderOut, sceneOut]) {
+        fs.rmSync(out, { recursive: true, force: true });
+        fs.mkdirSync(out, { recursive: true });
+    }
     await buildEditorExtends();
     await buildSceneRuntime();
-    require('./build-scene-polyfills').buildScenePolyfills(out);
+    require('./build-scene-polyfills').buildScenePolyfills(loaderOut);
     for (const name of ['editor-stub-preload.js', 'module-map-runtime.js', 'runtime-resources.js', 'loader.js', 'host.js']) {
-        fs.copyFileSync(path.join(root, 'src/core/scene/runtime/browser-assets', name), path.join(out, name));
+        fs.copyFileSync(path.join(root, 'src/core/preview/browser', name), path.join(loaderOut, name));
     }
     const files = [];
-    function collect(dir) { for (const item of fs.readdirSync(dir, { withFileTypes: true }).sort((a,b) => a.name.localeCompare(b.name))) { const file = path.join(dir, item.name); if (item.isDirectory()) collect(file); else if (item.name !== 'manifest.json' && item.name !== 'import-map.json' && !item.name.endsWith('.map')) files.push(file); } }
-    collect(out);
+    function collect(out, dir = out) { for (const item of fs.readdirSync(dir, { withFileTypes: true }).sort((a,b) => a.name.localeCompare(b.name))) { const file = path.join(dir, item.name); if (item.isDirectory()) collect(out, file); else if (!item.name.endsWith('.map')) files.push({ name: path.relative(out, file), file }); } }
+    collect(loaderOut);
+    collect(sceneOut);
+    // Both directories answer under the same address, so a name may exist in only one of them.
+    files.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    const repeated = files.find((item, index) => index && files[index - 1].name === item.name);
+    if (repeated) throw new Error(`${repeated.name} is in both dist/browser-runtime and dist/scene-runtime`);
     const hash = createHash('sha256');
-    for (const file of files) hash.update(path.relative(out, file)).update(fs.readFileSync(file));
+    for (const item of files) hash.update(item.name).update(fs.readFileSync(item.file));
     const buildId = hash.digest('hex').slice(0, 16);
-    fs.writeFileSync(path.join(out, 'import-map.json'), JSON.stringify({ imports: Object.fromEntries(Object.keys(browserEntries).map(id => ['cocos-cli/browser/' + id, './' + id + '.js'])) }, null, 2));
+    fs.writeFileSync(path.join(sceneOut, 'import-map.json'), JSON.stringify({ imports: Object.fromEntries(Object.keys(browserEntries).map(id => ['cocos-cli/browser/' + id, './' + id + '.js'])) }, null, 2));
     // loadEngine remains API 1. Capability injection is an additive, independently
     // versioned feature so existing protocol 2 extensions can keep using this manifest.
-    fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify({ apiVersion: 1, capabilitiesApiVersion: 1, cliVersion: require('../package.json').version, buildId, loader: './' + buildId + '/loader.js', importMap: './' + buildId + '/import-map.json' }, null, 2));
+    fs.writeFileSync(path.join(loaderOut, 'manifest.json'), JSON.stringify({ apiVersion: 1, capabilitiesApiVersion: 1, cliVersion: require('../package.json').version, buildId, loader: './' + buildId + '/loader.js', importMap: './' + buildId + '/import-map.json' }, null, 2));
 }
 module.exports = { createBrowserRuntimeFacade, buildSceneRuntime, buildEditorExtends, main };
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
