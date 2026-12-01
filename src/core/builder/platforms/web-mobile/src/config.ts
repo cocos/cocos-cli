@@ -53,13 +53,19 @@ const config: IPlatformBuildPluginConfig = {
         debug: {
             default: false,
         },
+        buildScriptTargets: {
+            hidden: false,
+            default: '',
+        },
         polyfills: {
             default: {
                 asyncFunctions: true,
             },
+            hidden: false
         },
         nativeCodeBundleMode: {
             default: 'both',
+            hidden: false
         },
         overwriteProjectSettings: {
             default: {
