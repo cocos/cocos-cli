@@ -53,6 +53,7 @@ cocos start-preview-server --project /path/to/project --port 8080
 - **改动怎么生效**：改完脚本、图片或场景后刷新页面。服务在每次打开页面时把 `assets/` 里的改动导入，有脚本改动时等脚本编译完再返回页面。服务不监听文件，页面不会自己刷新。
 - **预览哪个场景**：默认是项目设置里的启动场景，没有设置时是项目里的第一个场景。在地址后面加 `?scene=<uuid 或 db:// 地址>` 可以指定。
 - **怎么停止**：在运行它的终端里按 Ctrl+C，或者在另一个终端执行 `cocos stop-preview-server`。向进程发 SIGTERM、SIGHUP 也会正常停止。停止超过 20 秒没有完成时强制退出；再按一次 Ctrl+C 立即退出。
+- **和构建出来的差别**：预览不显示引擎的启动画面。预览用的是包含全部引擎模块、没有压缩的引擎，不按项目的模块配置裁剪；要在浏览器里调试引擎源码，先执行 `cocos engine install browser-engine-maps` 下载它的 source map。
 - **一个项目一个预览服务**：同一个项目已经有预览服务在运行时，再次启动会失败，并打印正在运行的那个服务的地址和进程号。预览服务和 MCP 服务可以同时对同一个项目运行。
 - **运行记录**：服务的地址和进程号记在 `<项目>/temp/.cocos-cli-backend/preview-server.json`，停止时删除。进程被强制杀掉后留下的记录，下次启动时会被忽略。
 
@@ -177,7 +178,7 @@ cocos engine install [parts...] [options]
 ```bash
 cocos engine list
 cocos engine install -p android web-mobile
-cocos engine install editor-web
+cocos engine install browser-engine-maps
 ```
 
 下载源通过环境变量 `COCOS_ENGINE_REGISTRY` 或 `config.local.json` 的 `engineRegistry` 配置。

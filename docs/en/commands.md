@@ -53,6 +53,7 @@ What to know when using it:
 - **Picking up changes**: reload the page after changing a script, an image or a scene. Each time the page is opened the server imports what changed under `assets/`, and waits for scripts to compile before it returns the page. The server does not watch files and the page does not reload by itself.
 - **Which scene runs**: the start scene from the project settings, or the first scene of the project when none is set. Append `?scene=<uuid or db:// URL>` to the address to choose another one.
 - **Stopping**: press Ctrl+C in the terminal that runs it, or run `cocos stop-preview-server` from another terminal. SIGTERM and SIGHUP also stop it cleanly. If shutting down takes longer than 20 seconds the process exits anyway; a second Ctrl+C exits immediately.
+- **Differences from a build**: the preview does not show the engine splash screen. It runs an unminified engine with every engine module, not one trimmed to the modules the project selects. To debug engine sources in the browser, download its source maps first with `cocos engine install browser-engine-maps`.
 - **One preview server per project**: starting a second one for the same project fails and prints the address and process id of the one that is running. A preview server and an MCP server can run for the same project at the same time.
 - **Record of the running server**: its address and process id are kept in `<project>/temp/.cocos-cli-backend/preview-server.json`, which is removed when the server stops. A record left behind by a killed process is ignored on the next start.
 
@@ -177,7 +178,7 @@ cocos engine install [parts...] [options]
 ```bash
 cocos engine list
 cocos engine install -p android web-mobile
-cocos engine install editor-web
+cocos engine install browser-engine-maps
 ```
 
 The registry is set with the `COCOS_ENGINE_REGISTRY` environment variable or `engineRegistry` in `config.local.json`.
