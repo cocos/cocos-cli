@@ -24,6 +24,8 @@ const { resolveEngineSelection } = require('../../../../workflow/engine-path') a
     resolveEngineSelection(root: string, options: object): { path: string; version: string; revision?: string; source: string };
 };
 const { hostKey } = require('../../../../workflow/engine-parts') as { hostKey(): string };
+// require 拿到的是模块自己的导出对象，替换它上面的函数才对被测代码生效
+const components = require('../../../entry/components') as typeof import('../../../entry/components');
 
 const VERSION = '4.0.0';
 const environment = ['COCOS_ENGINE_REGISTRY', 'COCOS_ENGINE_STORE', 'COCOS_ENGINE_LOCK_TIMEOUT_MS', 'ENGINE_PARTS_TEST_ROOT'] as const;
@@ -250,6 +252,19 @@ describe('adding parts to an engine', () => {
         const engine = await managedEngine();
         delete process.env.COCOS_ENGINE_REGISTRY;
         expect(await ensureEngineParts(['editor-web'], { enginePath: engine })).toEqual(['editor-web']);
+    });
+
+    it('uses the engine registry the CLI was installed with when none is configured', async () => {
+        const engine = await managedEngine();
+        write(engine, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: VERSION, revision });
+        delete process.env.COCOS_ENGINE_REGISTRY;
+        const install = jest.spyOn(components, 'cliInstall').mockReturnValue({ managed: true, root: base, cliVersion: '1.0.0', command: 'cocos', engineRegistry: registry });
+        try {
+            expect(describeEngineParts(engine).registry).toBe(registry);
+            expect(await ensureEngineParts(['editor-web'], { enginePath: engine })).toEqual(['editor-web']);
+        } finally {
+            install.mockRestore();
+        }
     });
 });
 

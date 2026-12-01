@@ -8,6 +8,7 @@ import { existsSync } from 'fs';
 import { readdir } from 'fs/promises';
 import { join } from 'path';
 import { getEngineSelection, GlobalPaths } from '../../../global';
+import { cliInstall } from '../../../entry/components';
 import { installArchive, megabytes, queued, withDirectoryLock, writeJson } from '../../../entry/store';
 import { downloadRegistryFile, readEngineIndex, readRegistryIndex, readRegistryJson, registryFile, type EngineArtifact, type EngineRegistryIndex } from './registry';
 
@@ -76,6 +77,11 @@ function currentEnginePath(enginePath?: string): string {
     return enginePath ?? getEngineSelection()?.path ?? GlobalPaths.enginePath;
 }
 
+/** 引擎下载源：环境变量和本机配置里写的优先，没写就用装这份 CLI 时带的默认地址 */
+function configuredRegistry(): string | undefined {
+    return shared.engineRegistry(GlobalPaths.workspace) ?? cliInstall().engineRegistry;
+}
+
 /** 同一个引擎目录一次只让一个进程装分包。占着锁的进程已经不在了就接手 */
 function withEngineLock<T>(enginePath: string, action: () => Promise<T>): Promise<T> {
     return withDirectoryLock(join(enginePath, shared.STATE_DIR, 'lock'), {
@@ -113,7 +119,7 @@ export async function ensureEngineParts(names: readonly string[], options: Ensur
         const missing = shared.missingParts(parts, enginePath, names);
         if (!missing.length) return [];
         const managed = shared.readManagedEngine(enginePath)!;
-        const registry = shared.engineRegistry(GlobalPaths.workspace) ?? managed.registry;
+        const registry = configuredRegistry() ?? managed.registry;
         if (!registry) {
             throw new Error(`Engine ${managed.engineVersion} at ${enginePath} does not have the parts ${missing.join(', ')} yet, and no engine registry is configured to download them from. Set COCOS_ENGINE_REGISTRY, or engineRegistry in config.local.json.`);
         }
@@ -194,7 +200,7 @@ export async function prepareEngine(request: EngineRequest = {}): Promise<void> 
         return;
     }
     if (existsSync(join(located.path, 'package.json'))) return;
-    const registry = shared.engineRegistry(root);
+    const registry = configuredRegistry();
     if (!registry) return; // 没有下载源：交给选引擎那一步报“引擎不存在”
     if (located.configured && !await isEmptyOrAbsent(located.path)) return;
     const index = await readRegistryIndex(registry);
@@ -222,7 +228,7 @@ export function describeEngineParts(enginePath?: string): EnginePartsReport {
     return {
         enginePath: directory, managed: !!managed,
         engineVersion: managed?.engineVersion, revision: managed?.revision,
-        registry: shared.engineRegistry(GlobalPaths.workspace) ?? managed?.registry,
+        registry: configuredRegistry() ?? managed?.registry,
         parts: Object.keys(parts.parts).map(name => {
             const state = managed ? shared.readInstalledPart(directory, name) : undefined;
             return { name, deps: parts.parts[name].deps, installed: managed ? !!state : null, files: state?.files, unpackedBytes: state?.unpackedBytes, installedAt: state?.installedAt };
