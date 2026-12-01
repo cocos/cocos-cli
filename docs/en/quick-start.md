@@ -59,20 +59,17 @@ cocos build --project ./my-game --platform web-mobile
 cocos build --project ./my-game --platform web-mobile --debug
 ```
 
-## 🎨 Interactive Wizard
-
-Use the interactive wizard to easily complete various operations:
+### 👀 Preview Project
 
 ```bash
-# Start wizard
-cocos wizard
+# Start the preview server, then open the Preview URL it prints in a browser
+cocos start-preview-server --project ./my-game
+
+# Stop it: press Ctrl+C in the terminal that runs it, or from another terminal
+cocos stop-preview-server --project ./my-game
 ```
 
-The wizard will guide you through:
-
-- Project building
-- Starting MCP server
-- Viewing help information
+After changing a script, an image or a scene, reload the page to see the change. No build is needed.
 
 ## 🔌 MCP Server
 
