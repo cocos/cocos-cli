@@ -50,6 +50,9 @@ const config: IPlatformBuildPluginConfig = {
         platformType: 'web',
     },
     commonOptions: {
+        debug: {
+            default: false,
+        },
         polyfills: {
             default: {
                 asyncFunctions: true,
