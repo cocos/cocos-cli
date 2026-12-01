@@ -5,6 +5,7 @@ import { getAvailablePort } from '../src/server/utils';
 jest.mock('../src/server/socket', () => ({ socketService: { startup: jest.fn() } }));
 jest.mock('../src/server/console-log', () => ({ consoleLogService: {
     startup: jest.fn(),
+    disconnect: jest.fn(),
     injectMiddleware: (_req: unknown, _res: unknown, next: () => void) => next(),
 } }));
 
