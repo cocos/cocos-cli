@@ -1,5 +1,5 @@
 import { currentProjectOwnership, releaseProjectOwnership, type ProjectBackendLease } from './ownership';
-import { loadPack, packNames, resolvePackOrder } from '../packs';
+import { isPackInstalled, loadPack, packNames, resolvePackOrder } from '../packs';
 
 /**
  * 导入工程要启动的包，连同它们依赖的包。
@@ -16,9 +16,9 @@ export async function publishMcpEndpoint(mcpUrl: string): Promise<void> {
 export async function shutdownProjectResources(lease: ProjectBackendLease): Promise<void> {
     const errors: unknown[] = [];
     const attempt = async (action: () => Promise<unknown>) => { try { await action(); } catch (error) { errors.push(error); } };
-    // 宿主是直接调各个模块启动的，这里不知道启动过哪些包，所以每个包都关一遍
+    // 宿主是直接调各个模块启动的，这里不知道启动过哪些包，所以本机有的每个包都关一遍。不在本机的包不可能启动过，不要为了关它去下载
     const stopPacks = async (names: string[]) => {
-        for (const name of [...names].reverse()) await attempt(async () => (await loadPack(name))?.stop?.());
+        for (const name of [...names].reverse().filter(isPackInstalled)) await attempt(async () => (await loadPack(name))?.stop?.());
     };
     const importPacks = resolvePackOrder(IMPORT_PACKS);
     await attempt(() => lease.publish({ state: 'stopping' }));

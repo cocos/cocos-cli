@@ -1,26 +1,26 @@
 import { existsSync } from 'fs';
 import { join } from 'path';
 import catalog from '../packs.json';
-import { importPackModule, loadPack, packEngineParts, packNames, requirePackModule, resolvePackOrder } from '../index';
+import { importPackModule, isPackInstalled, loadPack, loadPackContributions, packEngineParts, packNames, requirePackModule, resolvePackOrder } from '../index';
 
 const SRC = join(__dirname, '../../..');
 
 describe('pack catalog', () => {
     it('orders packs so that dependencies come first', () => {
-        expect(resolvePackOrder(['asset-pipeline'])).toEqual(['kernel', 'backend', 'engine', 'scripting', 'asset-pipeline']);
+        expect(resolvePackOrder(['asset-pipeline'])).toEqual(['entry', 'kernel', 'backend', 'engine', 'scripting', 'asset-pipeline']);
         // 预览用 web-desktop 的平台定义和构建器的共用层生成 settings，不需要产出文件的那一层
         expect(resolvePackOrder(['scene'])).toEqual([
-            'kernel', 'backend', 'engine', 'scripting', 'asset-pipeline',
+            'entry', 'kernel', 'backend', 'engine', 'scripting', 'asset-pipeline',
             'build-core', 'platform-web-desktop', 'preview', 'scene',
         ]);
         // 构建 web-desktop 才需要构建执行层和这个平台的钩子
         expect(resolvePackOrder(['builder-web-desktop'])).toEqual([
-            'kernel', 'backend', 'engine', 'scripting', 'asset-pipeline',
+            'entry', 'kernel', 'backend', 'engine', 'scripting', 'asset-pipeline',
             'build-core', 'builder-common', 'builder-web-common', 'platform-web-desktop', 'builder-web-desktop',
         ]);
         // 没有依赖关系的包保持调用方给的先后
-        expect(resolvePackOrder(['mcp', 'simulator'])).toEqual(['kernel', 'backend', 'mcp', 'engine', 'simulator']);
-        expect(resolvePackOrder(['simulator', 'mcp'])).toEqual(['kernel', 'backend', 'engine', 'simulator', 'mcp']);
+        expect(resolvePackOrder(['mcp', 'simulator'])).toEqual(['entry', 'kernel', 'backend', 'mcp', 'engine', 'simulator']);
+        expect(resolvePackOrder(['simulator', 'mcp'])).toEqual(['entry', 'kernel', 'backend', 'engine', 'simulator', 'mcp']);
     });
 
     it('keeps the build executor and platform builders out of what preview and scene depend on', () => {
@@ -70,9 +70,56 @@ describe('pack catalog', () => {
         expect(await loadPack('kernel')).toBeUndefined();
     });
 
+    it('finds every pack in a complete CLI, and lists what each pack contributes with its owner', () => {
+        expect(packNames().every(isPackInstalled)).toBe(true);
+        expect(() => isPackInstalled('missing')).toThrow('Unknown pack "missing"');
+        const commands = loadPackContributions<new (...args: unknown[]) => unknown>('commands');
+        const declared: Record<string, { deps: string[]; commands?: string[] }> = catalog.packs;
+        expect(commands.map(item => item.pack)).toEqual(packNames().flatMap(name => (declared[name].commands ?? []).map(() => name)));
+        expect(commands.every(item => typeof item.contribution === 'function')).toBe(true);
+        expect(commands[0].pack).toBe('entry');
+    });
+
     it('loads the entry of a pack without starting it', async () => {
         const pack = await loadPack('asset-pipeline');
         expect(typeof pack?.start).toBe('function');
         expect(typeof pack?.stop).toBe('function');
+    });
+});
+
+describe('packs of a CLI that downloads its components', () => {
+    // 只装了放运行时的那个组件：entry、kernel、backend 在本机，其余的包不在
+    const installed = new Set(['entry', 'kernel', 'backend']);
+    const ensurePack = jest.fn(async (pack: string) => { installed.add(pack); });
+    let packs: typeof import('../index');
+
+    beforeAll(() => {
+        jest.isolateModules(() => {
+            jest.doMock('../../../entry/components', () => ({
+                isPackInstalled: (pack: string) => installed.has(pack),
+                ensurePack,
+                describeMissingPack: (pack: string) => `The pack "${pack}" is not installed.`,
+            }));
+            packs = require('../index');
+        });
+    });
+    afterAll(() => jest.dontMock('../../../entry/components'));
+
+    it('lists only the contributions of packs that are on this machine, without installing anything', () => {
+        expect(packs.loadPackContributions('commands').map(item => item.pack)).toEqual(['entry', 'kernel', 'backend', 'backend']);
+        expect(packs.loadPackContributions('mcp')).toEqual([]);
+        expect(packs.isPackInstalled('scene')).toBe(false);
+        expect(ensurePack).not.toHaveBeenCalled();
+    });
+
+    it('refuses a synchronous load of a pack that is not installed, and installs it first when the caller can wait', async () => {
+        expect(() => packs.requirePackModule('simulator', 'lib/simulator/simulator')).toThrow('The pack "simulator" is not installed.');
+        expect(ensurePack).not.toHaveBeenCalled();
+        const pack = await packs.loadPack('asset-pipeline');
+        expect(ensurePack).toHaveBeenCalledWith('asset-pipeline');
+        expect(typeof pack?.start).toBe('function');
+        // 没有入口的包不用加载，也就不用装
+        expect(await packs.loadPack('simulator')).toBeUndefined();
+        expect(ensurePack).toHaveBeenCalledTimes(1);
     });
 });
