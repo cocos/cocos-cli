@@ -163,6 +163,16 @@ test('packing gives every file to one component, and every installed package to 
     const manifest = read(path.join(unpacked, 'package/package.json'));
     assert.deepEqual(manifest.bin, { cocos: './dist/entry/cli.js' });
     assert.deepEqual(manifest.dependencies, { commander: '3.2.1', tar: '3.2.1' });
+    // 换一个包名发布：包名和命令名跟着换，包有自己的版本号，标记里带上引擎下载源
+    const renamed = await packCliComponents({ source: root, output, registry: 'https://example.test/cli', engineRegistry: 'https://example.test/engines', name: 'other', packageVersion: '0.0.1' });
+    assert.equal(renamed.entry.file, path.join(output, 'npm', 'other-0.0.1.tgz'));
+    fs.rmSync(unpacked, { recursive: true });
+    fs.mkdirSync(unpacked);
+    await tar.extract({ file: renamed.entry.file, cwd: unpacked });
+    assert.deepEqual(read(path.join(unpacked, 'package/cli-entry.json')),
+        { schemaVersion: 1, cliVersion: '1.2.3', revision: summary.revision, registry: 'https://example.test/cli', engineRegistry: 'https://example.test/engines', command: 'other' });
+    const other = read(path.join(unpacked, 'package/package.json'));
+    assert.deepEqual(other, { name: 'other', version: '0.0.1', license: 'MIT', bin: { other: './dist/entry/cli.js' }, dependencies: { commander: '3.2.1', tar: '3.2.1' } });
 
     // 修订号没变：已有的压缩包不重写
     const before = fs.statSync(path.join(directory, 'base.tgz')).mtimeMs;
@@ -218,7 +228,10 @@ test('components are installed on demand with the components they depend on, onc
     const { root, output, entry, env, summary } = await installedEntry(t);
     const install = resolveCliInstall(entry, env);
     const tag = summary.revision.slice('sha256:'.length, 'sha256:'.length + 12);
-    assert.deepEqual(install, { managed: true, root: path.join(root, 'store', `1.2.3-${tag}`), cliVersion: '1.2.3', revision: summary.revision, registry: output });
+    assert.deepEqual(install, {
+        managed: true, root: path.join(root, 'store', `1.2.3-${tag}`), cliVersion: '1.2.3', revision: summary.revision,
+        registry: output, engineRegistry: undefined, command: 'cocos',
+    });
     assert.equal(isPackInstalled('kernel', install), false);
     assert.ok(!fs.existsSync(path.join(root, 'store')), 'looking does not create the store');
 
@@ -251,7 +264,7 @@ test('a complete CLI never downloads components', needsBuild, async t => {
     const root = temporary(t);
     write(root, 'package.json', { version: '9.9.9' });
     const install = resolveCliInstall(root, { COCOS_CLI_REGISTRY: path.join(root, 'missing') });
-    assert.deepEqual(install, { managed: false, root, cliVersion: '9.9.9' });
+    assert.deepEqual(install, { managed: false, root, cliVersion: '9.9.9', command: 'cocos' });
     assert.deepEqual(await ensureComponents(['anything'], install), []);
     assert.equal(isPackInstalled('anything', install), true);
     const report = await describeComponents(install);
@@ -312,7 +325,7 @@ test('the entry shows help without downloading, and installs what a command need
     for (const file of fs.readdirSync(path.join(cli, 'dist', 'entry'))) {
         if (/\.(js|json)$/.test(file)) fs.cpSync(path.join(cli, 'dist', 'entry', file), path.join(entry, 'dist', 'entry', file));
     }
-    write(entry, 'cli-entry.json', { schemaVersion: 1, cliVersion: '0.2.0', revision });
+    write(entry, 'cli-entry.json', { schemaVersion: 1, cliVersion: '0.2.0', revision, engineRegistry: 'https://example.test/engines', command: 'other' });
     const store = path.join(root, 'store');
     const run = (args, registryPath = registry) => spawnSync(process.execPath, [path.join(entry, 'dist', 'entry', 'cli.js'), ...args], {
         encoding: 'utf8',
@@ -322,6 +335,7 @@ test('the entry shows help without downloading, and installs what a command need
 
     const help = run(['--help']);
     assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /^Usage: other /, 'the command goes by the name it was published under');
     for (const command of ['build', 'create', 'doctor', 'engine', 'component', 'start-mcp-server']) assert.match(help.stdout, new RegExp(`^  ${command}\\b`, 'm'));
     assert.match(run(['build', '--help']).stdout, /-p, --platform <platform>/);
     assert.equal(run(['--version']).stdout.trim(), '0.2.0');
@@ -337,6 +351,9 @@ test('the entry shows help without downloading, and installs what a command need
     assert.equal(doctor.stdout, 'RUNTIME --debug doctor --json\n', 'progress goes to stderr, the command line reaches the runtime unchanged');
     assert.match(doctor.stderr, /Installed component project/);
     assert.deepEqual(installed(), ['project.json']);
+    // 运行时从组件目录里的记录知道下载源和命令名
+    const state = () => read(path.join(store, '0.2.0-abababababab', '.cli-components', 'cli.json'));
+    assert.deepEqual(state(), { schemaVersion: 1, cliVersion: '0.2.0', revision, registry, engineRegistry: 'https://example.test/engines', command: 'other' });
 
     const build = run(['build', '-j', root, '-p', 'android']);
     assert.equal(build.stdout, `RUNTIME build -j ${root} -p android\n`);
@@ -360,5 +377,12 @@ test('the entry shows help without downloading, and installs what a command need
     assert.deepEqual(list.components.map(component => [component.name, component.installed]), [['project', true], ['build-web', true], ['native-android', true], ['mcp', false]]);
     assert.match(run(['component', 'install', 'mcp']).stdout, /Installed CLI components: mcp/);
     assert.match(run(['component', 'install', '--all']).stdout, /Nothing to install/);
-    assert.equal(run(['component', 'install']).status, 1);
+    const unnamed = run(['component', 'install']);
+    assert.equal(unnamed.status, 1);
+    assert.match(unnamed.stderr, /See: other component list/);
+
+    // 同一个修订号换了入口包：记录跟着入口走
+    write(entry, 'cli-entry.json', { schemaVersion: 1, cliVersion: '0.2.0', revision, engineRegistry: 'https://example.test/moved', command: 'other' });
+    assert.equal(run(['doctor']).status, 0);
+    assert.equal(state().engineRegistry, 'https://example.test/moved');
 });

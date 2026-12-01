@@ -23,6 +23,10 @@ export interface ManagedCli {
     cliVersion: string;
     revision: string;
     registry?: string;
+    /** 引擎分包默认从哪里下载 */
+    engineRegistry?: string;
+    /** 命令叫什么名字，不写就是 cocos */
+    command?: string;
 }
 
 export interface CliComponent {
@@ -64,8 +68,13 @@ export interface CliInstall {
     cliVersion: string;
     revision?: string;
     registry?: string;
+    /** 没有另外配置引擎下载源时用的地址 */
+    engineRegistry?: string;
+    /** 命令的名字，用在帮助和提示里 */
+    command: string;
 }
 
+const DEFAULT_COMMAND = 'cocos';
 const PACKAGE_ROOT = join(__dirname, '..', '..');
 const client = registryClient('CLI');
 
@@ -91,18 +100,18 @@ export function cliStoreRoot(env: NodeJS.ProcessEnv = process.env): string {
 /** 这份 CLI 是怎么装的。packageRoot、env 只在测试里传 */
 export function resolveCliInstall(packageRoot: string = PACKAGE_ROOT, env: NodeJS.ProcessEnv = process.env): CliInstall {
     const registry = env.COCOS_CLI_REGISTRY || undefined;
+    const managed = (found: ManagedCli, root: string): CliInstall => ({
+        managed: true, root, cliVersion: found.cliVersion, revision: found.revision,
+        registry: registry ?? found.registry, engineRegistry: found.engineRegistry, command: found.command || DEFAULT_COMMAND,
+    });
     const marker = readJson<ManagedCli>(join(packageRoot, ENTRY_MARKER));
-    if (isManagedCli(marker)) {
-        return {
-            managed: true, root: join(cliStoreRoot(env), `${marker.cliVersion}-${revisionTag(marker.revision)}`),
-            cliVersion: marker.cliVersion, revision: marker.revision, registry: registry ?? marker.registry,
-        };
-    }
+    if (isManagedCli(marker)) return managed(marker, join(cliStoreRoot(env), `${marker.cliVersion}-${revisionTag(marker.revision)}`));
     const state = readJson<ManagedCli>(join(packageRoot, STATE_DIR, 'cli.json'));
-    if (isManagedCli(state)) {
-        return { managed: true, root: packageRoot, cliVersion: state.cliVersion, revision: state.revision, registry: registry ?? state.registry };
-    }
-    return { managed: false, root: packageRoot, cliVersion: readJson<{ version: string }>(join(packageRoot, 'package.json'))?.version ?? 'unknown' };
+    if (isManagedCli(state)) return managed(state, packageRoot);
+    return {
+        managed: false, root: packageRoot, command: DEFAULT_COMMAND,
+        cliVersion: readJson<{ version: string }>(join(packageRoot, 'package.json'))?.version ?? 'unknown',
+    };
 }
 
 let current: CliInstall | undefined;
@@ -139,6 +148,20 @@ function requireRegistry(install: CliInstall, purpose: string): string {
     return install.registry;
 }
 
+/**
+ * 把下载源和命令名记在组件目录里，运行时从这份记录里读。
+ * 入口把命令交给运行时之前调用：同一个修订号换了一个入口包（比如下载源搬了地方）时，记录跟着入口走。
+ */
+export async function recordInstall(install: CliInstall = cliInstall()): Promise<void> {
+    if (!install.managed) return;
+    const state: ManagedCli = {
+        schemaVersion: 1, cliVersion: install.cliVersion, revision: install.revision!, registry: install.registry,
+        engineRegistry: install.engineRegistry, command: install.command,
+    };
+    const file = join(install.root, STATE_DIR, 'cli.json');
+    if (JSON.stringify(readJson(file)) !== JSON.stringify(state)) await writeJson(file, state);
+}
+
 /** 这个修订号的索引：本机有就用本机的，没有就从下载源读，并记到本机 */
 async function loadIndex(install: CliInstall): Promise<CliIndex> {
     const cached = cachedIndex(install);
@@ -149,8 +172,7 @@ async function loadIndex(install: CliInstall): Promise<CliIndex> {
     if (!isCliIndex(index, install)) {
         throw new Error(`CLI registry ${registry} has an invalid index for CLI ${install.cliVersion} (${install.revision}): ${relative}`);
     }
-    const state: ManagedCli = { schemaVersion: 1, cliVersion: install.cliVersion, revision: install.revision!, registry };
-    await writeJson(join(install.root, STATE_DIR, 'cli.json'), state);
+    await recordInstall({ ...install, registry });
     await writeJson(join(install.root, STATE_DIR, 'index.json'), index);
     cachedIndexes.set(install.root, index);
     return index;
@@ -277,7 +299,7 @@ export async function ensurePlatformComponents(platform: string, install: CliIns
 export function describeMissingPack(pack: string, install: CliInstall = cliInstall()): string {
     const index = install.managed ? cachedIndex(install) : undefined;
     const name = index && componentOf(index.components, pack);
-    return `The pack "${pack}" is not installed.${name ? ` Run: cocos component install ${name}` : ''}`;
+    return `The pack "${pack}" is not installed.${name ? ` Run: ${install.command} component install ${name}` : ''}`;
 }
 
 export interface ComponentsReport {

@@ -299,12 +299,16 @@ async function cliRevision(planned) {
 }
 
 /** npm 装的包：只有入口代码、命令清单、组件目录，依赖只有 commander 和 tar */
-async function packEntry({ planned, revision, registry, output }) {
+/**
+ * npm 装的那个包。name 换掉包名和命令名（不写就是 CLI 自己的包名和 cocos），这时不带 CLI 的介绍、仓库地址、宿主版本要求和说明文档；
+ * version 是这个包自己的版本号，不写就和 CLI 版本一样。
+ */
+async function packEntry({ planned, revision, registry, engineRegistry, name, version, output }) {
     const tar = require('tar');
     const manifest = readJson(path.join(planned.root, 'package.json'));
-    const installed = name => {
-        const node = planned.entryDependencies.find(candidate => candidate.destination === `node_modules/${name}`);
-        if (!node) throw new Error(`The entry needs ${name}, which is not installed`);
+    const installed = dependency => {
+        const node = planned.entryDependencies.find(candidate => candidate.destination === `node_modules/${dependency}`);
+        if (!node) throw new Error(`The entry needs ${dependency}, which is not installed`);
         return node.manifest.version;
     };
     const staging = await fsp.mkdtemp(path.join(os.tmpdir(), 'cli-entry-'));
@@ -317,17 +321,23 @@ async function packEntry({ planned, revision, registry, output }) {
             await fsp.copyFile(file.source, destination);
         }
         await fsp.chmod(path.join(target, 'dist', 'entry', 'cli.js'), 0o755);
-        for (const name of ['LICENSE', 'readme.md', 'README-zh.md']) {
-            if (fs.existsSync(path.join(planned.root, name))) await fsp.copyFile(path.join(planned.root, name), path.join(target, name));
+        for (const document of name ? ['LICENSE'] : ['LICENSE', 'readme.md', 'README-zh.md']) {
+            if (fs.existsSync(path.join(planned.root, document))) await fsp.copyFile(path.join(planned.root, document), path.join(target, document));
         }
+        const packageName = name || manifest.name;
+        const packageVersion = version || manifest.version;
         await writeJson(path.join(target, 'package.json'), {
-            name: manifest.name, version: manifest.version, description: manifest.description, license: manifest.license,
-            repository: manifest.repository, engines: manifest.engines,
-            bin: { cocos: './dist/entry/cli.js' },
+            name: packageName, version: packageVersion,
+            ...(name ? {} : { description: manifest.description, repository: manifest.repository, engines: manifest.engines }),
+            license: manifest.license,
+            bin: { [name || 'cocos']: './dist/entry/cli.js' },
             dependencies: { commander: installed('commander'), tar: installed('tar') },
         });
-        await writeJson(path.join(target, 'cli-entry.json'), { schemaVersion: 1, cliVersion: planned.version, revision, ...(registry ? { registry } : {}) });
-        const file = path.join(output, 'npm', `${manifest.name.replace(/^@/, '').replace('/', '-')}-${manifest.version}.tgz`);
+        await writeJson(path.join(target, 'cli-entry.json'), {
+            schemaVersion: 1, cliVersion: planned.version, revision,
+            ...(registry ? { registry } : {}), ...(engineRegistry ? { engineRegistry } : {}), ...(name ? { command: name } : {}),
+        });
+        const file = path.join(output, 'npm', `${packageName.replace(/^@/, '').replace('/', '-')}-${packageVersion}.tgz`);
         await fsp.mkdir(path.dirname(file), { recursive: true });
         await tar.create({ file, gzip: true, portable: true, cwd: staging }, ['package']);
         return { file, bytes: (await fsp.stat(file)).size, files: entryFiles.length };
@@ -388,20 +398,28 @@ async function packCliComponents(options) {
     registry.latest = planned.version;
     await writeJson(registryFile, registry);
 
-    summary.entry = await packEntry({ planned, revision: summary.revision, registry: options.registry, output: summary.output });
+    summary.entry = await packEntry({
+        planned, revision: summary.revision, registry: options.registry, engineRegistry: options.engineRegistry,
+        name: options.name, version: options.packageVersion, output: summary.output,
+    });
     return summary;
 }
 
 async function main() {
     const { values } = parseArgs({ options: {
         source: { type: 'string' }, output: { type: 'string' }, registry: { type: 'string' }, platforms: { type: 'string' },
+        'engine-registry': { type: 'string' }, name: { type: 'string' }, 'package-version': { type: 'string' },
         components: { type: 'string' }, force: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' },
     } });
     if (values.help) {
-        console.log('node workflow/pack-cli-components.js [--source CLI] [--output DIRECTORY] [--registry URL] [--platforms DIRECTORY] [--components a,b] [--force] [--dry-run]\n'
+        console.log('node workflow/pack-cli-components.js [--source CLI] [--output DIRECTORY] [--registry URL] [--engine-registry URL]\n'
+            + '    [--name NAME] [--package-version VERSION] [--platforms DIRECTORY] [--components a,b] [--force] [--dry-run]\n'
             + 'Cuts a built CLI with installed dependencies into the components of src/entry/catalog.json, writes a download registry,\n'
             + 'and writes the npm package that holds only the command entry (npm/<name>-<version>.tgz in the output).\n'
             + '--registry is the address the entry downloads from when COCOS_CLI_REGISTRY is not set.\n'
+            + '--engine-registry is the address engine parts are downloaded from when no engine registry is configured.\n'
+            + '--name publishes the entry under another npm package name, which is also the name of the command (default: cocos).\n'
+            + '--package-version is the version of the npm package when it differs from the CLI version.\n'
             + '--platforms is a directory of platform plugins; each becomes a component of its own. Default: packages/platforms of the CLI, if present.\n'
             + 'Archives already published for the same revision are kept unless --force is given.');
         return;
@@ -409,7 +427,8 @@ async function main() {
     const root = path.join(__dirname, '..');
     const summary = await packCliComponents({
         source: values.source || root, output: values.output || path.join(root, '.publish', 'cli-registry'),
-        registry: values.registry, platforms: values.platforms, force: values.force, dryRun: values['dry-run'],
+        registry: values.registry, engineRegistry: values['engine-registry'], name: values.name, packageVersion: values['package-version'],
+        platforms: values.platforms, force: values.force, dryRun: values['dry-run'],
         components: values.components?.split(',').map(name => name.trim()).filter(Boolean),
         onProgress: item => console.error(`[${item.name}] ${item.files} files, ${megabytes(item.unpackedBytes)}`),
     });

@@ -10,7 +10,7 @@ import { Command } from 'commander';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import ComponentCommand from './command';
-import { cliInstall, componentsFor, ensureComponents, type CliInstall } from './components';
+import { cliInstall, componentsFor, ensureComponents, recordInstall, type CliInstall } from './components';
 
 interface OptionManifest {
     flags: string;
@@ -69,6 +69,7 @@ function addCommand(parent: Command, spec: CommandManifest): void {
     command.action(async () => {
         const platform: unknown = targetsPlatform ? command.opts().platform : undefined;
         await ensureComponents(await componentsFor([spec.pack], typeof platform === 'string' ? [platform] : []));
+        await recordInstall();
         runRuntime(cliInstall());
     });
 }
@@ -81,7 +82,7 @@ async function main(): Promise<void> {
     }
     const manifest = readManifest();
     const program = new Command();
-    program.name(manifest.program.name).description(manifest.program.description).version(install.cliVersion);
+    program.name(install.command).description(manifest.program.description).version(install.cliVersion);
     addOptions(program, manifest.program.options);
     program.configureHelp({ sortSubcommands: true, subcommandTerm: command => command.name() });
     // 组件管理的命令在入口里，不用下载
