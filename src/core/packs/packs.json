@@ -94,6 +94,12 @@
             "deps": ["platform-web-desktop"],
             "paths": ["src/core/scene/runtime/resources/"]
         },
+        "preview-server": {
+            "deps": ["preview"],
+            "paths": ["src/core/preview-server/", "src/commands/preview-server.ts"],
+            "entry": "core/preview-server/pack",
+            "commands": ["commands/preview-server"]
+        },
         "builder-common": {
             "deps": ["build-core"],
             "paths": [
