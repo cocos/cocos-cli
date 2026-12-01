@@ -4,13 +4,12 @@
  * 分包怎么切写在 engine-parts.json 里。装好之后引擎目录的结构和完整引擎一样，读引擎文件的代码不用改。
  * 只有由这里装出来的引擎目录才会被补装；其它引擎目录（源码目录、整包 Engine SDK）当作完整的，不下载也不检查。
  */
-import { randomUUID } from 'crypto';
 import { existsSync } from 'fs';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'fs/promises';
-import { hostname } from 'os';
+import { readdir } from 'fs/promises';
 import { join } from 'path';
 import { getEngineSelection, GlobalPaths } from '../../../global';
-import { downloadRegistryFile, readEngineIndex, readRegistryIndex, type EngineArtifact, type EngineRegistryIndex } from './registry';
+import { installArchive, megabytes, queued, withDirectoryLock, writeJson } from '../../../entry/store';
+import { downloadRegistryFile, readEngineIndex, readRegistryIndex, readRegistryJson, registryFile, type EngineArtifact, type EngineRegistryIndex } from './registry';
 
 export interface EnginePartsCatalog {
     base: string[];
@@ -77,91 +76,29 @@ function currentEnginePath(enginePath?: string): string {
     return enginePath ?? getEngineSelection()?.path ?? GlobalPaths.enginePath;
 }
 
-const megabytes = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MB`;
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
-async function writeJson(file: string, value: unknown): Promise<void> {
-    await mkdir(join(file, '..'), { recursive: true });
-    const temporary = `${file}.${randomUUID()}.tmp`;
-    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`);
-    await rename(temporary, file);
-}
-
-function isAlive(pid: number): boolean {
-    try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
-}
-
 /** 同一个引擎目录一次只让一个进程装分包。占着锁的进程已经不在了就接手 */
-async function withEngineLock<T>(enginePath: string, action: () => Promise<T>): Promise<T> {
-    const lock = join(enginePath, shared.STATE_DIR, 'lock');
-    const ownerFile = join(lock, 'owner.json');
-    const deadline = Date.now() + Number(process.env.COCOS_ENGINE_LOCK_TIMEOUT_MS || 60 * 60 * 1000);
-    let announced = false;
-    let unreadableSince: number | undefined;
-    for (;;) {
-        try { await mkdir(lock); break; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-        const owner = await readFile(ownerFile, 'utf8').then(text => JSON.parse(text) as { pid: number; host: string }, () => undefined);
-        // 刚建好锁、还没写下占用者的那一瞬间读不到；连续 10 秒都读不到，就是建完锁进程就没了
-        if (owner) unreadableSince = undefined; else unreadableSince ??= Date.now();
-        const abandoned = owner ? owner.host === hostname() && !isAlive(owner.pid) : Date.now() - unreadableSince! > 10_000;
-        if (abandoned) { await rm(lock, { recursive: true, force: true }); continue; }
-        if (Date.now() > deadline) throw new Error(`Timed out waiting for another process${owner ? ` (pid ${owner.pid})` : ''} to finish installing engine parts into ${enginePath}`);
-        if (!announced) { console.log(`[Engine] Waiting for another process to finish installing engine parts into ${enginePath}`); announced = true; }
-        await sleep(250);
-    }
-    try {
-        await writeFile(ownerFile, JSON.stringify({ pid: process.pid, host: hostname(), since: Date.now() }));
-        return await action();
-    } finally {
-        await rm(lock, { recursive: true, force: true });
-    }
+function withEngineLock<T>(enginePath: string, action: () => Promise<T>): Promise<T> {
+    return withDirectoryLock(join(enginePath, shared.STATE_DIR, 'lock'), {
+        timeoutMs: Number(process.env.COCOS_ENGINE_LOCK_TIMEOUT_MS || 60 * 60 * 1000),
+        waiting: `[Engine] Waiting for another process to finish installing engine parts into ${enginePath}`,
+        timedOut: owner => `Timed out waiting for another process${owner} to finish installing engine parts into ${enginePath}`,
+    }, action);
 }
 
 async function installPart(enginePath: string, name: string, key: string, artifact: EngineArtifact, registry: string): Promise<void> {
     const stateDir = join(enginePath, shared.STATE_DIR);
-    const archive = join(stateDir, 'tmp', `${name}-${randomUUID()}.tgz`);
     console.log(`[Engine] Downloading part ${name} (${megabytes(artifact.bytes)}) from ${registry}`);
-    let reported = Date.now();
-    try {
-        await downloadRegistryFile(registry, artifact.file, archive, artifact, received => {
-            if (Date.now() - reported < 5000) return;
-            reported = Date.now();
-            console.log(`[Engine] Downloading part ${name}: ${Math.floor(received / artifact.bytes * 100)}%`);
-        });
-        const tar = await import('tar');
-        let files = 0;
-        const rejected: string[] = [];
-        await tar.extract({
-            file: archive, cwd: enginePath, strict: true,
-            // 分包里只有普通文件。链接之类的条目一律不解，并且算安装失败
-            filter: (path, entry) => {
-                const type = (entry as { type?: string }).type;
-                if (type === 'File') { files++; return true; }
-                if (type === 'Directory') return true;
-                rejected.push(`${path} (${type})`);
-                return false;
-            },
-        });
-        if (rejected.length) throw new Error(`Engine part ${name} contains entries that are not plain files: ${rejected.slice(0, 5).join(', ')}`);
-        if (files !== artifact.files) throw new Error(`Engine part ${name} unpacked ${files} files; its index entry lists ${artifact.files}`);
-        const state: InstalledEnginePart = {
-            schemaVersion: 1, name, artifact: key, sha256: artifact.sha256, bytes: artifact.bytes,
-            files: artifact.files, unpackedBytes: artifact.unpackedBytes, installedAt: new Date().toISOString(),
-        };
-        await writeJson(join(stateDir, 'parts', `${name}.json`), state);
-        console.log(`[Engine] Installed part ${name} (${artifact.files} files, ${megabytes(artifact.unpackedBytes)})`);
-    } finally {
-        await rm(archive, { force: true });
-    }
-}
-
-const queues = new Map<string, Promise<unknown>>();
-/** 同一个进程里对同一个引擎目录的安装排队做 */
-function queued<T>(enginePath: string, action: () => Promise<T>): Promise<T> {
-    const task = (queues.get(enginePath) ?? Promise.resolve()).catch(() => undefined).then(action);
-    queues.set(enginePath, task);
-    void task.catch(() => undefined).then(() => { if (queues.get(enginePath) === task) queues.delete(enginePath); });
-    return task;
+    await installArchive({
+        client: { registryFile, readRegistryJson, downloadRegistryFile }, registry, artifact,
+        target: enginePath, temporary: join(stateDir, 'tmp'), label: `Engine part ${name}`,
+        onProgress: percent => console.log(`[Engine] Downloading part ${name}: ${percent}%`),
+    });
+    const state: InstalledEnginePart = {
+        schemaVersion: 1, name, artifact: key, sha256: artifact.sha256, bytes: artifact.bytes,
+        files: artifact.files, unpackedBytes: artifact.unpackedBytes, installedAt: new Date().toISOString(),
+    };
+    await writeJson(join(stateDir, 'parts', `${name}.json`), state);
+    console.log(`[Engine] Installed part ${name} (${artifact.files} files, ${megabytes(artifact.unpackedBytes)})`);
 }
 
 /**
