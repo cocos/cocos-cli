@@ -55,7 +55,7 @@ export class McpMiddleware {
     private contributions: McpContribution[];
 
     constructor() {
-        this.contributions = loadPackContributions<new () => McpContribution>('mcp').map(Contribution => new Contribution());
+        this.contributions = loadPackContributions<new () => McpContribution>('mcp').map(({ contribution: Contribution }) => new Contribution());
         // 创建 MCP server
         this.server = new McpServer({
             name: 'cocos-cli',

@@ -11,7 +11,7 @@
         "pink": ">=0.0.2.4"
     },
     "bin": {
-        "cocos": "./dist/cli.js"
+        "cocos": "./dist/entry/cli.js"
     },
     "scripts": {
         "init": "node workflow/init.js",
@@ -55,8 +55,8 @@
         "build:simulator:native": "node workflow/build-simulator.js",
         "build:simulator:runtime": "node workflow/build-simulator-runtime.js",
         "build:simulator": "npm run build:simulator:native && npm run build:simulator:runtime",
-        "build": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && node workflow/generate-schema.js && npm run generate:dts && npm run build:platform-views && npm run build:scene-runtime",
-        "compile": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && npm run build:platform-views && node workflow/generate-schema.js && npm run build:scene-runtime && npm run generate:dts:ci",
+        "build": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && npm run generate:commands && node workflow/generate-schema.js && npm run generate:dts && npm run build:platform-views && npm run build:scene-runtime",
+        "compile": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && npm run generate:commands && npm run build:platform-views && node workflow/generate-schema.js && npm run build:scene-runtime && npm run generate:dts:ci",
         "build:clear": "node workflow/build-clear.js",
         "build:watch": "tsc -b --watch",
         "postinstall": "node workflow/postinstall.js",
@@ -66,6 +66,9 @@
         "pack:engine-sdk": "node workflow/pack-sdk.js --kind engine",
         "pack:engine-parts": "node workflow/pack-engine-parts.js",
         "test:engine-parts": "node --test workflow/test/engine-parts.test.cjs",
+        "generate:commands": "node workflow/generate-command-manifest.js",
+        "pack:cli-components": "node workflow/pack-cli-components.js",
+        "test:cli-components": "node --test workflow/test/cli-components.test.cjs",
         "test:pack-sdk": "node --test workflow/test/pack-sdk.test.cjs",
         "release": "npx --yes gulp release --gulpfile workflow/release.js",
         "upload:release-info": "node workflow/upload-release-info.js",

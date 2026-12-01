@@ -3,10 +3,12 @@
  *
  * packs.json 写明每个包由哪些源码组成、依赖哪些包、入口模块在哪。
  * 包之间只能按依赖方向直接 import；反方向、以及调用方不要求对方一定存在的引用，
- * 都要经过这里按包名加载，这样包不在本机时有一个统一的地方去处理。
+ * 都要经过这里按包名加载，这样包不在本机时有一个统一的地方去处理：
+ * 按组件下载的 CLI（见 src/entry/components.ts）里，importPackModule 会先把包所在的组件装上。
  */
 import { join } from 'path';
 import catalog from './packs.json';
+import { describeMissingPack, ensurePack, isPackInstalled as isPackOnDisk } from '../../entry/components';
 
 /** 工程后台启动一个包时交给它的信息 */
 export interface PackStartContext {
@@ -50,7 +52,7 @@ function manifest(name: string): PackManifest {
 
 /**
  * 包的安装目录，对应源码里的 src、发布后的 dist。
- * 现在所有包随 CLI 一起分发，都在同一个目录里。
+ * 所有包都在同一个目录里：完整的 CLI 自带全部，按组件下载的 CLI 把组件都解压到这一个目录。
  */
 function packRoot(name: string): string {
     manifest(name);
@@ -81,12 +83,22 @@ export function packEngineParts(names: readonly string[]): string[] {
     return [...new Set(resolvePackOrder(names).flatMap(name => packs[name].engine ?? []))];
 }
 
-/** 加载各包在 packs.json 里声明的某一类模块，返回每个模块的默认导出 */
-export function loadPackContributions<T>(kind: 'commands' | 'mcp'): T[] {
-    return packNames().flatMap(name => (packs[name][kind] ?? []).map(module => requirePackModule<{ default: T }>(name, module).default));
+/** 这个包的代码在不在本机。完整的 CLI 里都在；按组件下载的 CLI 里，要它所在的组件装过才在 */
+export function isPackInstalled(name: string): boolean {
+    manifest(name);
+    return isPackOnDisk(name);
 }
 
-/** 加载包的入口。包没有入口时返回 undefined */
+/**
+ * 加载本机已有的各个包在 packs.json 里声明的某一类模块，返回每个模块的默认导出和它属于哪个包。
+ * 不在本机的包跳过，不为了列举去下载。
+ */
+export function loadPackContributions<T>(kind: 'commands' | 'mcp'): Array<{ pack: string; contribution: T }> {
+    return packNames().filter(isPackInstalled).flatMap(pack =>
+        (packs[pack][kind] ?? []).map(module => ({ pack, contribution: requirePackModule<{ default: T }>(pack, module).default })));
+}
+
+/** 加载包的入口。包没有入口时返回 undefined。包不在本机时会先把它所在的组件装上 */
 export async function loadPack(name: string): Promise<PackEntry | undefined> {
     const { entry } = manifest(name);
     if (!entry) {
@@ -98,12 +110,16 @@ export async function loadPack(name: string): Promise<PackEntry | undefined> {
 /**
  * 按包名加载包里的一个模块。modulePath 相对 src（发布后是 dist）目录，不带扩展名。
  * 类型参数写成 typeof import('…')，指向同一个模块。
+ * 包不在本机时先把它所在的组件装上。
  */
 export async function importPackModule<T>(pack: string, modulePath: string): Promise<T> {
+    manifest(pack);
+    await ensurePack(pack);
     return requirePackModule<T>(pack, modulePath);
 }
 
-/** importPackModule 的同步版本，只在调用方必须同步拿到模块时用 */
+/** importPackModule 的同步版本，只在调用方必须同步拿到模块时用。它不能等下载，包不在本机时报错 */
 export function requirePackModule<T>(pack: string, modulePath: string): T {
+    if (!isPackInstalled(pack)) throw new Error(describeMissingPack(pack));
     return require(join(packRoot(pack), modulePath));
 }

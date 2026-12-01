@@ -1,7 +1,12 @@
 {
     "packs": {
-        "kernel": {
+        "entry": {
             "deps": [],
+            "paths": ["src/entry/"],
+            "commands": ["entry/command"]
+        },
+        "kernel": {
+            "deps": ["entry"],
             "paths": [
                 "src/cli.ts",
                 "src/index.ts",
