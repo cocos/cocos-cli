@@ -2409,11 +2409,10 @@ import { BuilderCache as BuilderCache_2 } from './builder';
 import { BuildExitCode as BuildExitCode_2 } from './builder';
 import { BuildHook as BuildHook_2 } from './builder';
 import { BuildPlugin as BuildPlugin_2 } from './builder';
-import { BuildResult as BuildResult_2 } from './builder';
 import { BuildStageProgressCallback as BuildStageProgressCallback_2 } from './builder';
 import { BuildStageTask as BuildStageTask_2 } from './builder';
+import { BuildTask as BuildTask_2 } from './builder';
 import { BuildTaskBase as BuildTaskBase_2 } from './builder';
-import { BuildTemplate as BuildTemplate_2 } from './builder';
 import { BuildTemplateConfig as BuildTemplateConfig_2 } from './builder';
 import { BuiltinBundleName as BuiltinBundleName_3 } from './builder';
 import { BundleCompressionType as BundleCompressionType_2 } from './builder';
@@ -2435,8 +2434,8 @@ import { CustomBundleConfig as CustomBundleConfig_2 } from './builder';
 import { CustomBundleConfigItem as CustomBundleConfigItem_2 } from './builder';
 import { CustomConsole as CustomConsole_2 } from './builder';
 import { DependencyManager as DependencyManager_2 } from './builder';
-import { EventEmitter } from 'events';
-import { EventEmitter as EventEmitter_2 } from 'stream';
+import { EventEmitter } from 'stream';
+import { EventEmitter as EventEmitter_2 } from 'events';
 import { ExecuteHookTaskOption as ExecuteHookTaskOption_2 } from './builder';
 import { fileMap as fileMap_2 } from './builder';
 import { IAssetDeleteOptions as IAssetDeleteOptions_2 } from '@cocos/asset-db';
@@ -2647,7 +2646,6 @@ import { ScriptAssetUserData as ScriptAssetUserData_2 } from './builder';
 import { ScriptBuilder as ScriptBuilder_3 } from './builder';
 import { SpriteFrame } from 'cc';
 import { TaskAddResult as TaskAddResult_2 } from './builder';
-import { TaskManager as TaskManager_2 } from './builder';
 import { TextureCompress as TextureCompress_3 } from './builder';
 import { TextureCompressFullRenderConfig as TextureCompressFullRenderConfig_2 } from './builder';
 import { TextureCompressRenderConfig as TextureCompressRenderConfig_2 } from './builder';
@@ -2757,7 +2755,7 @@ export declare class Asset_2 extends Asset {
     setData(name: 'output', data: IExportData): void;
     setData(name: string, data: any): void;
 }
-declare class Asset_3 extends VirtualAsset_4 {
+declare class Asset_3 extends VirtualAsset_3 {
     _source: string;
     get source(): string;
     _url: string;
@@ -2782,7 +2780,7 @@ export declare enum AssetActionEnum {
     'delete' = 2,
     'none' = 3
 }
-export declare class AssetDB extends EventEmitter {
+export declare class AssetDB extends EventEmitter_2 {
     static readonly version = "1.0.1";
     options: AssetDBOptions;
     flag: {
@@ -2828,7 +2826,7 @@ export declare class AssetDB extends EventEmitter {
     private _checkAssetsStatSync;
     private _checkAssetStat;
 }
-declare class AssetDB_2 extends EventEmitter {
+declare class AssetDB_2 extends EventEmitter_2 {
     static readonly version = "1.0.1";
     options: AssetDBOptions_2;
     flag: {
@@ -2842,7 +2840,7 @@ declare class AssetDB_2 extends EventEmitter {
     console: CustomConsole_2;
     infoManager: InfoManager_2;
     dependencyManager: DependencyManager_2;
-    taskManager: ParallelQueue_2<VirtualAsset_4, boolean>;
+    taskManager: ParallelQueue_2<VirtualAsset_3, boolean>;
     dataManager: DataManager_2;
     _lock: boolean;
     _waitLockHandler: Function[];
@@ -2866,8 +2864,8 @@ declare class AssetDB_2 extends EventEmitter {
     stop(): Promise<void>;
     pathToUuid(path: string): string | null;
     uuidToPath(uuid: string): string | null;
-    getAsset(uuid: string): VirtualAsset_4 | null;
-    reimport(fileOrUUID: string): Promise<VirtualAsset_4 | null>;
+    getAsset(uuid: string): VirtualAsset_3 | null;
+    reimport(fileOrUUID: string): Promise<VirtualAsset_3 | null>;
     refresh(path: string, options?: AssetDBRefreshOptions_2): Promise<number>;
     private _replaceUUID;
     private _updateAssetPathCase;
@@ -3142,33 +3140,17 @@ export declare class BuildStageTask extends BuildTaskBase implements IBuildStage
     handleHook(func: Function, internal: boolean): Promise<void>;
     saveOptions(): Promise<void>;
 }
-export declare class BuildTask extends BuildTaskBase implements IBuilder {
-    cache: BuilderAssetCache;
-    result: InternalBuildResult_2;
+export declare class BuildTask extends BuildTaskCore {
     buildTemplate: BuildTemplate;
     buildResult?: BuildResult;
-    options: IInternalBuildOptions;
-    hooksInfo: IBuildHooksInfo;
     taskManager: TaskManager;
-    private mainTaskWeight;
     static isCommandBuild: boolean;
     private currentStageTask?;
     private currentSubTask?;
     private subTaskBuildOptions;
-    bundleManager: BundleManager;
-    hookMap: Record<IPluginHookName, IPluginHookName>;
     pipeline: (string | Function | IBuildTask[])[];
-    private taskResMap;
-    static utils: IBuildUtils;
-    get utils(): IBuildUtils;
     constructor(id: string, options: IBuildOptionBase);
     get stage(): string;
-    getTaskResult(name: keyof ITaskResultMap_2): {
-        projectJs: string;
-        systemJs: string;
-        polyfillsJs: string | null;
-    } | IBuildPacResult_2 | undefined;
-    init(): Promise<void>;
     run(): Promise<boolean>;
     buildBundleOnly(): Promise<void>;
     private postBuild;
@@ -3180,67 +3162,14 @@ export declare class BuildTask extends BuildTaskBase implements IBuilder {
     private getStagePlatforms;
     private createChildStageOptions;
     private runStageForPlatform;
-    private initBundleManager;
     break(reason: string): void;
     lockAssetDB(): Promise<void>;
     unLockAssetDB(): void;
-    getPreviewSettings(): Promise<ISettings>;
-    private initOptions;
-    private runBuildTask;
+    protected initOptions(): Promise<void>;
     handleHook(func: Function, internal: boolean, ...args: any[]): Promise<void>;
-    onError(error: Error, throwError?: boolean): void;
     runErrorHook(): Promise<void>;
 }
-declare class BuildTask_2 extends BuildTaskBase_2 implements IBuilder_2 {
-    cache: BuilderAssetCache_2;
-    result: InternalBuildResult_4;
-    buildTemplate: BuildTemplate_2;
-    buildResult?: BuildResult_2;
-    options: IInternalBuildOptions_2;
-    hooksInfo: IBuildHooksInfo_2;
-    taskManager: TaskManager_2;
-    private mainTaskWeight;
-    static isCommandBuild: boolean;
-    private currentStageTask?;
-    private currentSubTask?;
-    private subTaskBuildOptions;
-    bundleManager: BundleManager_2;
-    hookMap: Record<IPluginHookName_2, IPluginHookName_2>;
-    pipeline: (string | Function | IBuildTask_2[])[];
-    private taskResMap;
-    static utils: IBuildUtils_2;
-    get utils(): IBuildUtils_2;
-    constructor(id: string, options: IBuildOptionBase_2);
-    get stage(): string;
-    getTaskResult(name: keyof ITaskResultMap_3): {
-        projectJs: string;
-        systemJs: string;
-        polyfillsJs: string | null;
-    } | IBuildPacResult_3 | undefined;
-    init(): Promise<void>;
-    run(): Promise<boolean>;
-    buildBundleOnly(): Promise<void>;
-    private postBuild;
-    private runSubTaskBuilds;
-    private syncSubTaskPackageOptions;
-    private createSubTaskOptions;
-    private getCompileConfigOptions;
-    private handleBuildStageTask;
-    private getStagePlatforms;
-    private createChildStageOptions;
-    private runStageForPlatform;
-    private initBundleManager;
-    break(reason: string): void;
-    lockAssetDB(): Promise<void>;
-    unLockAssetDB(): void;
-    getPreviewSettings(): Promise<ISettings_2>;
-    private initOptions;
-    private runBuildTask;
-    handleHook(func: Function, internal: boolean, ...args: any[]): Promise<void>;
-    onError(error: Error, throwError?: boolean): void;
-    runErrorHook(): Promise<void>;
-}
-export declare abstract class BuildTaskBase extends EventEmitter {
+export declare abstract class BuildTaskBase extends EventEmitter_2 {
     breakReason?: string;
     name: string;
     progress: number;
@@ -3271,6 +3200,30 @@ export declare abstract class BuildTaskBase extends EventEmitter {
     abstract handleHook(func: Function, internal: boolean, ...args: any[]): Promise<void>;
     abstract run(): Promise<boolean>;
     runPluginTask(funcName: string, weight?: number): Promise<void>;
+}
+export declare abstract class BuildTaskCore extends BuildTaskBase implements IBuilder {
+    cache: BuilderAssetCache;
+    result: InternalBuildResult_2;
+    buildTemplate: IBuildTemplate;
+    options: IInternalBuildOptions;
+    hooksInfo: IBuildHooksInfo;
+    protected mainTaskWeight: number;
+    bundleManager: BundleManager;
+    hookMap: Record<IPluginHookName, IPluginHookName>;
+    private taskResMap;
+    static utils: IBuildUtils;
+    get utils(): IBuildUtils;
+    constructor(id: string, options: IBuildOptionBase);
+    getTaskResult(name: keyof ITaskResultMap_2): {
+        projectJs: string;
+        systemJs: string;
+        polyfillsJs: string | null;
+    } | IBuildPacResult_2 | undefined;
+    init(): Promise<void>;
+    protected initBundleManager(): Promise<void>;
+    protected initOptions(): Promise<void>;
+    protected runBuildTask(buildTasks: IBuildTask[], weight: number, ...args: any): Promise<void>;
+    onError(error: Error, throwError?: boolean): void;
 }
 export declare class BuildTemplate implements IBuildTemplate {
     _buildTemplateDirs: string[];
@@ -3615,6 +3568,7 @@ export declare interface Context {
 }
 export declare namespace CoreBuilderIndex {
     export {
+        registerBuildMiddleware,
         init_2 as init,
         createBuildTask_2 as createBuildTask,
         build_2 as build,
@@ -3622,7 +3576,6 @@ export declare namespace CoreBuilderIndex {
         buildBundleOnly_2 as buildBundleOnly,
         createBuildStageTask_2 as createBuildStageTask,
         executeBuildStageTask_2 as executeBuildStageTask,
-        getPreviewSettings_2 as getPreviewSettings,
         queryBuildConfig_2 as queryBuildConfig,
         queryBundleConfig_2 as queryBundleConfig,
         queryTextureCompressConfig_2 as queryTextureCompressConfig,
@@ -3634,11 +3587,12 @@ export declare namespace CoreBuilderIndex {
         checkBuildOptions_2 as checkBuildOptions,
         queryAssetsInBundle_2 as queryAssetsInBundle,
         getRegisteredPlatforms_2 as getRegisteredPlatforms,
-        queryDefaultBuildConfigByPlatform_2 as queryDefaultBuildConfigByPlatform,
         clearCache_2 as clearCache,
         BuildCacheScope_2 as BuildCacheScope,
         ClearCacheOptions_2 as ClearCacheOptions,
-        ClearCacheResult_2 as ClearCacheResult
+        ClearCacheResult_2 as ClearCacheResult,
+        getPreviewSettings_2 as getPreviewSettings,
+        queryDefaultBuildConfigByPlatform_2 as queryDefaultBuildConfigByPlatform
     }
 }
 export declare namespace CoreBuilderPlatformsWebCommonUtils {
@@ -3977,12 +3931,12 @@ declare class DataManager_2 {
     setRecordJSON(json: string): Promise<void>;
     save(): void;
     saveImmediate(): void;
-    has(asset: VirtualAsset_4): boolean;
-    empty(asset: VirtualAsset_4): void;
-    update(asset: VirtualAsset_4): void;
-    setValue(asset: VirtualAsset_4, key: string, value: any): void;
-    getValue(asset: VirtualAsset_4, key: string): any;
-    get(asset: VirtualAsset_4, key?: keyof IData_2): null | any;
+    has(asset: VirtualAsset_3): boolean;
+    empty(asset: VirtualAsset_3): void;
+    update(asset: VirtualAsset_3): void;
+    setValue(asset: VirtualAsset_3, key: string, value: any): void;
+    getValue(asset: VirtualAsset_3, key: string): any;
+    get(asset: VirtualAsset_3, key?: keyof IData_2): null | any;
 }
 export declare type DecodedSourceMapOrMissing =
     | {
@@ -4310,7 +4264,7 @@ export declare namespace Host {
     }
 }
 export declare type IAsset = VirtualAsset | Asset_2;
-declare type IAsset_2 = VirtualAsset_3 | Asset_4;
+declare type IAsset_2 = VirtualAsset_4 | Asset_4;
 export declare interface IAssetDeleteOptions extends IAssetOperationOptionsBase {
     recursive?: boolean;
     useTrash?: boolean;
@@ -4610,11 +4564,6 @@ export declare interface IBuildPacResult {
     imageToPac: Record<string, string>;
 }
 export declare interface IBuildPacResult_2 {
-    spriteToImage: Record<string, string>;
-    textureToImage: Record<string, string>;
-    imageToPac: Record<string, string>;
-}
-declare interface IBuildPacResult_3 {
     spriteToImage: Record<string, string>;
     textureToImage: Record<string, string>;
     imageToPac: Record<string, string>;
@@ -5539,7 +5488,7 @@ export declare interface InternalBuildResult {
     compileOptions?: any;
     separateEngineResult?: IBuildSeparateEngineResult;
 }
-export declare class InternalBuildResult_2 extends EventEmitter implements InternalBuildResult {
+export declare class InternalBuildResult_2 extends EventEmitter_2 implements InternalBuildResult {
     settings: ISettings;
     scriptPackages: string[];
     pluginVers: Record<string, string>;
@@ -5557,25 +5506,6 @@ export declare class InternalBuildResult_2 extends EventEmitter implements Inter
     separateEngineResult?: IBuildSeparateEngineResult;
     get dest(): string;
     constructor(task: IBuilder, preview: boolean);
-}
-declare class InternalBuildResult_4 extends EventEmitter implements InternalBuildResult_3 {
-    settings: ISettings_2;
-    scriptPackages: string[];
-    pluginVers: Record<string, string>;
-    compressImageResult: ICompressImageResult_2;
-    importMap: ImportMapWithImports_2;
-    rawOptions: IBuildOptionBase_2;
-    paths: IBuildPaths_2;
-    compileOptions: any;
-    private __task;
-    pluginScripts: Array<{
-        uuid: string;
-        url: string;
-        file: string;
-    }>;
-    separateEngineResult?: IBuildSeparateEngineResult_2;
-    get dest(): string;
-    constructor(task: IBuilder_2, preview: boolean);
 }
 export declare type InternalModuleFormat = 'amd' | 'cjs' | 'es' | 'iife' | 'system' | 'umd';
 export declare type InternalNativePlatform = 'mac' | 'android' | 'google-play' | 'huawei-agc' | 'windows' | 'ios' | 'ohos' | 'harmonyos-next';
@@ -6005,14 +5935,6 @@ export declare interface ITaskResultMap_2 {
         polyfillsJs: string | null;
     };
     'build-task/pac'?: IBuildPacResult_2;
-}
-declare interface ITaskResultMap_3 {
-    'build-task/script'?: {
-        projectJs: string;
-        systemJs: string;
-        polyfillsJs: string | null;
-    };
-    'build-task/pac'?: IBuildPacResult_3;
 }
 export declare type ITaskState = 'waiting' | 'success' | 'failure' | 'cancel' | 'processing' | 'none';
 export declare interface ITextureCompressConfig {
@@ -6699,7 +6621,7 @@ export declare type PluginHooks = {
         >;
 };
 export declare type PluginImpl<O extends object = object> = (options?: O) => Plugin_2;
-export declare class PluginManager extends EventEmitter {
+export declare class PluginManager extends EventEmitter_2 {
     bundleConfigs: Record<string, PlatformBundleConfig>;
     commonOptionConfig: Record<string, Record<string, IBuilderConfigItem & {
         verifyKey: string;
@@ -6720,6 +6642,7 @@ export declare class PluginManager extends EventEmitter {
     packageRegisterInfo: Map<string, InternalPackageInfo>;
     private platformRegisterInfoPool;
     constructor();
+    private scanPlatforms;
     init(): Promise<void>;
     registerAllPlatform(): Promise<void>;
     register(platform: string): Promise<void>;
@@ -6839,6 +6762,7 @@ export declare function queryTextureCompressConfig(): Promise<TextureCompressFul
 declare function queryTextureCompressConfig_2(): TextureCompressFullRenderConfig_2;
 export declare function refreshDisplayI18nFields(): Promise<void>;
 declare function refreshDisplayI18nFields_2(): void;
+declare function registerBuildMiddleware(): void;
 export declare type RenderChunkHook = (
     this: PluginContext,
     code: string,
@@ -7495,7 +7419,7 @@ export declare interface TextureCompress {
     addTask(assetInfo: IAssetInfo): IImageTaskInfo;
     run(): Promise<void>;
 }
-export declare class TextureCompress_2 extends EventEmitter_2 {
+export declare class TextureCompress_2 extends EventEmitter {
     _taskMap: Record<string, IImageTaskInfo>;
     platform: string;
     static overwriteFormats: Record<string, string>;
@@ -7549,7 +7473,7 @@ export declare class TextureCompress_2 extends EventEmitter_2 {
     private customCompressImage;
     compressImageByConfig(optionItem: ICompressConfig): Promise<void>;
 }
-declare class TextureCompress_4 extends EventEmitter_2 {
+declare class TextureCompress_4 extends EventEmitter {
     _taskMap: Record<string, IImageTaskInfo_2>;
     platform: string;
     static overwriteFormats: Record<string, string>;
@@ -7570,7 +7494,7 @@ declare class TextureCompress_4 extends EventEmitter_2 {
     updateUserConfig(): Promise<void>;
     static queryTextureCompressCache(uuid: string): CompressCacheInfo_2;
     addTask(uuid: string, task: IImageTaskInfo_2): IImageTaskInfo_2;
-    addTaskWithAssetInfo(assetInfo: Asset_3 | VirtualAsset_4): IImageTaskInfo_2 | {
+    addTaskWithAssetInfo(assetInfo: Asset_3 | VirtualAsset_3): IImageTaskInfo_2 | {
         src: string;
         presetId: any;
         compressOptions: Record<string, Record<string, string | number>>;
@@ -7580,7 +7504,7 @@ declare class TextureCompress_4 extends EventEmitter_2 {
         dest: never[];
         suffix: never[];
     } | undefined;
-    genTaskInfoFromAssetInfo(assetInfo: Asset_3 | VirtualAsset_4): IImageTaskInfo_2 | {
+    genTaskInfoFromAssetInfo(assetInfo: Asset_3 | VirtualAsset_3): IImageTaskInfo_2 | {
         src: string;
         presetId: any;
         compressOptions: Record<string, Record<string, string | number>>;
@@ -7763,13 +7687,7 @@ export declare class VirtualAsset_2 {
     depend(fileOrUuidOrUrl: string): void;
     getSwapSpace<T>(): T;
 }
-declare class VirtualAsset_3 extends VirtualAsset_4 {
-    getData(name: 'output'): IExportData_2;
-    getData(name: string): any;
-    setData(name: 'output', data: IExportData_2): void;
-    setData(name: string, data: any): void;
-}
-declare class VirtualAsset_4 {
+declare class VirtualAsset_3 {
     versionCode: number;
     _init: boolean;
     importError: Error | any;
@@ -7794,7 +7712,7 @@ declare class VirtualAsset_4 {
     generate(): void;
     meta: Meta_2;
     subAssets: {
-        [name: string]: VirtualAsset_4;
+        [name: string]: VirtualAsset_3;
     };
     set imported(imported: boolean);
     get imported(): boolean;
@@ -7803,12 +7721,12 @@ declare class VirtualAsset_4 {
     lock(): Promise<unknown>;
     unlock(): void;
     _assetDB: AssetDB_2;
-    _parent: VirtualAsset_4 | Asset_3 | null;
+    _parent: VirtualAsset_3 | Asset_3 | null;
     _name: string;
     _id: string;
     _swapSpace: any;
     _isDirectory?: boolean;
-    get parent(): Asset_3 | VirtualAsset_4 | null;
+    get parent(): Asset_3 | VirtualAsset_3 | null;
     get userData(): {
         [index: string]: any;
     };
@@ -7825,9 +7743,15 @@ declare class VirtualAsset_4 {
     createSubAsset(name: string, importer: string, options?: {
         displayName?: string;
         id?: string;
-    }): Promise<VirtualAsset_4>;
+    }): Promise<VirtualAsset_3>;
     depend(fileOrUuidOrUrl: string): void;
     getSwapSpace<T>(): T;
+}
+declare class VirtualAsset_4 extends VirtualAsset_3 {
+    getData(name: 'output'): IExportData_2;
+    getData(name: string): any;
+    setData(name: 'output', data: IExportData_2): void;
+    setData(name: string, data: any): void;
 }
 export declare type WarningHandler = (warning: RollupWarning) => void;
 export declare type WarningHandlerWithDefault = (
