@@ -83,7 +83,10 @@ async function writeArchive(files, root, archive) {
     const direct = files.filter(file => file.source && path.relative(path.join(root, ...file.path.split('/')), file.source) === '');
     const overlaid = files.filter(file => !direct.includes(file));
     // Links are stored as the files they point to, like the Engine SDK snapshot does.
-    const options = { file: unpacked, portable: true, follow: true };
+    // Hard links too: with nothing remembered, two names of one file are written as two plain files.
+    const linkCache = new Map();
+    linkCache.set = () => linkCache;
+    const options = { file: unpacked, portable: true, follow: true, linkCache };
     if (direct.length) await tar.create({ ...options, cwd: root }, names(direct));
     if (overlaid.length) {
         // Generated files and files that live outside their place in the engine are staged first.
@@ -188,4 +191,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { packEngineParts, planEngineParts };
+module.exports = { packEngineParts, planEngineParts, writeArchive };
