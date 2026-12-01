@@ -8,6 +8,8 @@ const identity = Object.freeze({});
  * 这样没装对应的包也能建出宿主能力表，只有读到这一项时才报错。
  */
 const optionalModules = {
+    'core/builder/index': () => requirePackModule('builder-common', 'core/builder/index'),
+    'core/builder/platforms/web-common/utils': () => requirePackModule('builder-web-common', 'core/builder/platforms/web-common/utils'),
     'lib/simulator/simulator': () => requirePackModule('simulator', 'lib/simulator/simulator'),
 } satisfies { [K in keyof HostModules]?: () => HostModules[K] };
 
@@ -33,8 +35,6 @@ export function createSceneEditorHostCapabilities(): HostCapabilities {
             'core/base/i18n': require('../../base/i18n'),
             'core/base/utils/uuid': require('../../base/utils/uuid'),
             'core/builder/@types/protected': require('../../builder/@types/protected'),
-            'core/builder/index': require('../../builder/index'),
-            'core/builder/platforms/web-common/utils': require('../../builder/platforms/web-common/utils'),
             'core/builder/share/common-options-validator': require('../../builder/share/common-options-validator'),
             'core/configuration/index': require('../../configuration/index'),
             'core/configuration/script/interface': require('../../configuration/script/interface'),
