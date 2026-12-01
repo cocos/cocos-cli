@@ -210,10 +210,11 @@ export async function isPreviewSettingsReady(startScene = ''): Promise<boolean> 
  */
 async function resolveDefaultStartScene(): Promise<string> {
     try {
-        const { assetManager } = await import('../../../assets/index');
-        const scenes = assetManager.queryAssetInfos({ ccType: 'cc.SceneAsset' });
-        if (scenes && scenes.length) {
-            return scenes[0].uuid;
+        // 引擎自带的新建场景模板（db://internal/default_file_content）也是场景资源，不能当成工程的场景
+        const { getDefaultScenes, getDefaultStartScene } = await import('../../../builder/share/common-options-validator');
+        const scene = getDefaultStartScene() || getDefaultScenes()[0]?.uuid;
+        if (scene) {
+            return scene;
         }
         console.warn('[Preview Server] No scene asset found in project; launch scene will be empty.');
     } catch (err) {
