@@ -79,15 +79,49 @@
             "entry": "core/assets/pack",
             "mcp": ["api/assets/mcp"]
         },
+        "build-core": {
+            "deps": ["asset-pipeline"],
+            "paths": ["src/core/builder/"],
+            "entry": "core/builder/core-pack"
+        },
+        "platform-web-desktop": {
+            "deps": ["build-core"],
+            "paths": [
+                "src/core/builder/platforms/web-desktop/package.json",
+                "src/core/builder/platforms/web-desktop/src/config.ts",
+                "src/core/builder/platforms/web-desktop/i18n/",
+                "src/core/builder/platforms/web-desktop/static/"
+            ]
+        },
         "preview": {
-            "deps": ["builder-web-desktop"],
+            "deps": ["platform-web-desktop"],
             "paths": ["src/core/scene/runtime/resources/"],
             "engine": ["editor-web"]
         },
         "builder-common": {
-            "deps": ["asset-pipeline"],
+            "deps": ["build-core"],
             "paths": [
-                "src/core/builder/",
+                "src/core/builder/index.ts",
+                "src/core/builder/pack.ts",
+                "src/core/builder/build.middleware.ts",
+                "src/core/builder/cache.ts",
+                "src/core/builder/error-map.ts",
+                "src/core/builder/options.ts",
+                "src/core/builder/worker/builder/index.ts",
+                "src/core/builder/worker/builder/task-config.ts",
+                "src/core/builder/worker/builder/stage-task-manager.ts",
+                "src/core/builder/worker/builder/manager/build-template.ts",
+                "src/core/builder/worker/builder/asset-handler/script/build-engine.ts",
+                "src/core/builder/worker/builder/asset-handler/script/default-mangle-config.ts",
+                "src/core/builder/worker/builder/asset-handler/script/engine.ts",
+                "src/core/builder/worker/builder/asset-handler/script/mangle-config-parser.ts",
+                "src/core/builder/worker/builder/asset-handler/script/separate-engine.ts",
+                "src/core/builder/worker/builder/tasks/build-task/",
+                "src/core/builder/worker/builder/tasks/postprocess-task/",
+                "src/core/builder/worker/builder/tasks/setting-task/cache.ts",
+                "src/core/builder/worker/builder/tasks/setting-task/utils/cache.ts",
+                "src/core/builder/worker/builder/utils/compress.ts",
+                "src/core/builder/worker/builder/utils/memory-track.ts",
                 "src/api/builder/",
                 "src/lib/builder/",
                 "src/commands/build.ts",
@@ -112,7 +146,7 @@
             "paths": ["src/core/builder/platforms/web-common/"]
         },
         "builder-web-desktop": {
-            "deps": ["builder-web-common"],
+            "deps": ["builder-web-common", "platform-web-desktop"],
             "paths": ["src/core/builder/platforms/web-desktop/"]
         },
         "builder-web-mobile": {
