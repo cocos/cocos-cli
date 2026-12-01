@@ -2,7 +2,7 @@ import { readJSONSync } from 'fs-extra';
 import i18n from '../base/i18n';
 import { BuildExitCode, BuildStageProgressCallback, IBuildCommandOption, IBuildResultData, IBuildStageOptions, IBuildTaskOption, IBundleBuildOptions, IPreviewSettingsResult, Platform } from './@types/private';
 import { pluginManager } from './manager/plugin';
-import { cloneConfigValue, formatMSTime } from './share/utils';
+import { cloneConfigValue, formatMSTime, getBuildPath } from './share/utils';
 import { newConsole } from '../base/console';
 import { basename, extname, isAbsolute, join } from 'path';
 import assetManager from '../assets/manager/asset';
@@ -11,7 +11,7 @@ import builderConfig from './share/builder-config';
 import { BuildConfiguration } from './@types/config-export';
 import utils from '../base/utils';
 import { middlewareService } from '../../server/middleware/core';
-import BuildMiddleware from './build.middleware';
+import BuildMiddleware, { registerOpenPaasRemoteBundles, unregisterOpenPaasRemoteBundles } from './build.middleware';
 import { BuildGlobalInfo } from './share/global';
 export { clearCache } from './cache';
 export type { BuildCacheScope, ClearCacheOptions, ClearCacheResult } from './cache';
@@ -85,8 +85,25 @@ export async function createBuildTask<P extends Platform>(platform: P, options?:
 
     realOptions.logDest = options.logDest;
 
+    let builtinServerUrl: string | undefined;
+    if (platform === 'openpaas' && realOptions.buildPath === 'project://build') {
+        const name = realOptions.outputName || platform;
+        if (realOptions.useBuiltinServer === true) {
+            const { getUrl } = await import('../../lib/server/server');
+            const serverUrl = getUrl();
+            if (!serverUrl) throw new Error('The built-in build server is not running');
+            if (basename(name) !== name || name === '.' || name === '..') {
+                throw new Error('The built-in build server requires a single output directory name');
+            }
+            builtinServerUrl = new URL(`/build/openpaas/${encodeURIComponent(name)}/`, serverUrl).href;
+            registerOpenPaasRemoteBundles(name, getBuildPath(realOptions));
+        } else {
+            unregisterOpenPaasRemoteBundles(name);
+        }
+    }
+
     const { BuildTask } = await import('./worker/builder');
-    return new BuildTask(options.taskId, realOptions);
+    return new BuildTask(options.taskId, realOptions, builtinServerUrl);
 }
 
 export async function build<P extends Platform>(platform: P, options?: IBuildCommandOption): Promise<IBuildResultData> {

@@ -1120,6 +1120,14 @@ export class PluginManager extends EventEmitter {
                 common[key] = this.cloneConfigItem(platformCommonOptions[key]);
             }
         }
+        if (platform === 'openpaas') {
+            common.useBuiltinServer ??= {
+                label: 'Use Built-in Build Server',
+                description: 'Serve remote bundles from the local build server',
+                type: 'boolean',
+                default: false,
+            };
+        }
         // 应用支持的压缩类型
         this.applySupportedCompressionTypes(platform, common);
 

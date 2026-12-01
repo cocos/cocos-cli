@@ -322,6 +322,9 @@ export async function checkBuildCommonOptionsByKey(key: string, value: any, opti
             break;
         case 'server':
             {
+                if (options.platform === 'openpaas' && options.useBuiltinServer === true && options.buildPath === 'project://build') {
+                    return res;
+                }
                 const message = await validatorManager.check(
                     value,
                     builderConfig.commonOptionConfigs.server.verifyRules || [],

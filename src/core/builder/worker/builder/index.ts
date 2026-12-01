@@ -85,7 +85,7 @@ export class BuildTask extends BuildTaskBase implements IBuilder {
         return BuildTask.utils;
     }
 
-    constructor(id: string, options: IBuildOptionBase) {
+    constructor(id: string, options: IBuildOptionBase, private readonly builtinServerUrl?: string) {
         super(id, 'build');
         this.taskManager = new TaskManager();
         this.taskManager.activeTask('dataTasks');
@@ -181,6 +181,8 @@ export class BuildTask extends BuildTaskBase implements IBuilder {
             return false;
         }
 
+        const manualServer = this.options.server;
+        if (this.builtinServerUrl) this.options.server = this.builtinServerUrl;
         try {
             if (this.options.buildMode === 'bundle') {
                 await this.buildBundleOnly();
@@ -240,6 +242,11 @@ export class BuildTask extends BuildTaskBase implements IBuilder {
             failed = true;
             throw error;
         } finally {
+            if (this.builtinServerUrl) {
+                // The host uses the finished task's options to reopen the editable form.
+                this.options.server = manualServer;
+                if (this.result.compileOptions) this.result.compileOptions.server = manualServer;
+            }
             this.stopProgressHeartbeat();
             if (failed || this.error) {
                 newConsole.stopRecord();
