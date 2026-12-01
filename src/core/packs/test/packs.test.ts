@@ -8,14 +8,26 @@ const SRC = join(__dirname, '../../..');
 describe('pack catalog', () => {
     it('orders packs so that dependencies come first', () => {
         expect(resolvePackOrder(['asset-pipeline'])).toEqual(['kernel', 'backend', 'engine', 'scripting', 'asset-pipeline']);
-        // 预览要用 web-desktop 的构建配置生成 settings，所以场景排在构建后面
+        // 预览用 web-desktop 的平台定义和构建器的共用层生成 settings，不需要产出文件的那一层
         expect(resolvePackOrder(['scene'])).toEqual([
             'kernel', 'backend', 'engine', 'scripting', 'asset-pipeline',
-            'builder-common', 'builder-web-common', 'builder-web-desktop', 'preview', 'scene',
+            'build-core', 'platform-web-desktop', 'preview', 'scene',
+        ]);
+        // 构建 web-desktop 才需要构建执行层和这个平台的钩子
+        expect(resolvePackOrder(['builder-web-desktop'])).toEqual([
+            'kernel', 'backend', 'engine', 'scripting', 'asset-pipeline',
+            'build-core', 'builder-common', 'builder-web-common', 'platform-web-desktop', 'builder-web-desktop',
         ]);
         // 没有依赖关系的包保持调用方给的先后
         expect(resolvePackOrder(['mcp', 'simulator'])).toEqual(['kernel', 'backend', 'mcp', 'engine', 'simulator']);
         expect(resolvePackOrder(['simulator', 'mcp'])).toEqual(['kernel', 'backend', 'engine', 'simulator', 'mcp']);
+    });
+
+    it('keeps the build executor and platform builders out of what preview and scene depend on', () => {
+        for (const name of ['preview', 'scene', 'asset-pipeline', 'simulator', 'mcp']) {
+            const builders = resolvePackOrder([name]).filter(pack => pack.startsWith('builder-'));
+            expect({ name, builders }).toEqual({ name, builders: [] });
+        }
     });
 
     it('lists the engine parts a set of packs reads, including those of the packs they depend on', () => {
