@@ -66,6 +66,8 @@ function loadScene(cc, json, assetId) {
 async function boot() {
     report('loading');
     const settings = await fetchSettings();
+    // 预览不放引擎的启动画面：它每次加载固定占 2 秒，页面在后台标签里还会一直停在这一步
+    if (settings.splashScreen) settings.splashScreen.totalTime = 0;
     window._CCSettings = settings;
 
     // 预览模式：EDITOR=false、PREVIEW=true
