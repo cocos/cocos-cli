@@ -92,14 +92,15 @@ Engine 源码打包前先安装引擎依赖并准备声明文件和 adapter。�
 | 分包 | 内容 | 什么时候下载 |
 | --- | --- | --- |
 | `core` | 编辑器引擎（Node 用）、声明文件、功能配置、wasm | 打开工程 |
-| `editor-web` | 浏览器用的编辑器引擎 | 启动预览或场景 |
+| `browser-engine` | 编译好、给浏览器加载的引擎，包含全部引擎模块 | 启动预览或场景 |
+| `browser-engine-maps` | 上面这份引擎的 source map | 不会自动下载，`cocos engine install browser-engine-maps` |
 | `build-tools` | 引擎的 node_modules，随系统和 CPU 架构不同 | 第一次构建 |
 | `source` | 引擎 TypeScript 源码、Web 模板 | 第一次构建 |
 | `native-common` | 原生引擎源码、各原生平台共用的模板 | 构建任一原生平台 |
 | `native-<平台>` | 该平台的预编译库和模板 | 构建该平台 |
 | `simulator` | 编译好的模拟器，随系统和 CPU 架构不同 | 构建模拟器；下载源没有时照旧在本机编译 |
 
-分包解压到同一个引擎目录，还原成完整引擎的目录结构。构建平台对应哪些分包写在 `engine-parts.json` 的 `platforms` 里；没有列出的平台只要引擎源码。
+分包解压到同一个引擎目录，还原成完整引擎的目录结构。一个分包按路径前缀认领文件，最长的前缀胜出；写了 `extensions` 的分包只认领它路径下以这些后缀结尾的文件，优先于认领同一个前缀的分包，`browser-engine-maps` 就是这样把 `.map` 从 `browser-engine` 里分出来的。构建平台对应哪些分包写在 `engine-parts.json` 的 `platforms` 里；没有列出的平台只要引擎源码。
 
 生成下载源：
 

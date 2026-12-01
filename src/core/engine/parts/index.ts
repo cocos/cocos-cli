@@ -14,7 +14,7 @@ import { downloadRegistryFile, readEngineIndex, readRegistryIndex, readRegistryJ
 
 export interface EnginePartsCatalog {
     base: string[];
-    parts: Record<string, { deps: string[]; paths: string[]; host?: boolean }>;
+    parts: Record<string, { deps: string[]; paths: string[]; host?: boolean; extensions?: string[] }>;
     platforms: Record<string, string[]>;
     defaultPlatform: string[];
 }
