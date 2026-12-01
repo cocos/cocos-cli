@@ -40,9 +40,9 @@ describe('pack catalog', () => {
         expect(packEngineParts(['asset-pipeline'])).toEqual(['core']);
         expect(packEngineParts(['builder-android'])).toEqual(['core']);
         // 只有预览和依赖预览的场景要浏览器用的那份编辑器引擎
-        expect(packEngineParts(['preview'])).toEqual(['core', 'editor-web']);
-        expect(packEngineParts(['preview-server'])).toEqual(['core', 'editor-web']);
-        expect(packEngineParts(['scene', 'simulator'])).toEqual(['core', 'editor-web']);
+        expect(packEngineParts(['preview'])).toEqual(['core', 'browser-engine']);
+        expect(packEngineParts(['preview-server'])).toEqual(['core', 'browser-engine']);
+        expect(packEngineParts(['scene', 'simulator'])).toEqual(['core', 'browser-engine']);
         expect(() => packEngineParts(['missing'])).toThrow('Unknown pack "missing"');
     });
 

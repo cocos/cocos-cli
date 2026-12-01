@@ -222,10 +222,10 @@ describe('adding parts to an engine', () => {
     it('uses the selected engine when no directory is given', async () => {
         const engine = await managedEngine();
         mockSelection = { path: engine };
-        expect(await ensureEngineParts(['editor-web'])).toEqual(['editor-web']);
+        expect(await ensureEngineParts(['browser-engine'])).toEqual(['browser-engine']);
         expect(existsSync(join(engine, 'bin/.cache/dev-cli/web/loader.js'))).toBe(true);
         expect(describeEngineParts()).toMatchObject({ enginePath: engine, managed: true, engineVersion: VERSION, revision, registry });
-        expect(describeEngineParts().parts.filter(part => part.installed).map(part => part.name)).toEqual(['core', 'editor-web']);
+        expect(describeEngineParts().parts.filter(part => part.installed).map(part => part.name)).toEqual(['core', 'browser-engine']);
     });
 
     it('installs each part once when several callers ask at the same time', async () => {
@@ -234,9 +234,9 @@ describe('adding parts to an engine', () => {
         const results = await Promise.all([
             ensureEngineParts(['source'], { enginePath: engine }),
             ensureEnginePlatform('mac', { enginePath: engine }),
-            ensureEngineParts(['source', 'editor-web'], { enginePath: engine }),
+            ensureEngineParts(['source', 'browser-engine'], { enginePath: engine }),
         ]);
-        expect(results).toEqual([['build-tools', 'source'], ['native-common', 'native-mac'], ['editor-web']]);
+        expect(results).toEqual([['build-tools', 'source'], ['native-common', 'native-mac'], ['browser-engine']]);
         expect(logged().filter(line => line.startsWith('[Engine] Installed part'))).toHaveLength(5);
     });
 
@@ -251,7 +251,7 @@ describe('adding parts to an engine', () => {
     it('falls back to the registry the engine was installed from', async () => {
         const engine = await managedEngine();
         delete process.env.COCOS_ENGINE_REGISTRY;
-        expect(await ensureEngineParts(['editor-web'], { enginePath: engine })).toEqual(['editor-web']);
+        expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);
     });
 
     it('uses the engine registry the CLI was installed with when none is configured', async () => {
@@ -261,7 +261,7 @@ describe('adding parts to an engine', () => {
         const install = jest.spyOn(components, 'cliInstall').mockReturnValue({ managed: true, root: base, cliVersion: '1.0.0', command: 'cocos', engineRegistry: registry });
         try {
             expect(describeEngineParts(engine).registry).toBe(registry);
-            expect(await ensureEngineParts(['editor-web'], { enginePath: engine })).toEqual(['editor-web']);
+            expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);
         } finally {
             install.mockRestore();
         }
@@ -315,12 +315,12 @@ describe('failures leave the engine without the part', () => {
         symlinkSync('/etc/hosts', join(content, 'cocos/2d/link.ts'));
         await tar.create({ file: join(tampered, VERSION, 'source.tgz'), cwd: content, gzip: true }, ['cocos']);
         reindex(tampered, 'source');
-        reindex(tampered, 'editor-web', artifact => { artifact.files += 1; });
+        reindex(tampered, 'browser-engine', artifact => { artifact.files += 1; });
 
         const engine = await managedEngine([], tampered);
         await expect(ensureEngineParts(['source'], { enginePath: engine })).rejects.toThrow(/Engine part source contains entries that are not plain files: .*link\.ts \(SymbolicLink\)/);
         expect(existsSync(join(engine, 'cocos/2d/link.ts'))).toBe(false);
-        await expect(ensureEngineParts(['editor-web'], { enginePath: engine })).rejects.toThrow('Engine part editor-web unpacked 1 files; its index entry lists 2');
+        await expect(ensureEngineParts(['browser-engine'], { enginePath: engine })).rejects.toThrow('Engine part browser-engine unpacked 1 files; its index entry lists 2');
         expect(installed(engine)).toEqual(['build-tools', 'core']);
     });
 
@@ -343,7 +343,7 @@ describe('failures leave the engine without the part', () => {
         const engine = await managedEngine();
         await expect(ensureEngineParts(['simulator'], { enginePath: engine }))
             .rejects.toThrow(`has no part simulator for ${hostKey()} of engine ${VERSION}`);
-        expect(await ensureEngineParts(['simulator', 'editor-web'], { enginePath: engine, ifAvailable: true })).toEqual(['editor-web']);
+        expect(await ensureEngineParts(['simulator', 'browser-engine'], { enginePath: engine, ifAvailable: true })).toEqual(['browser-engine']);
         expect(hasInstalledEnginePart('simulator', engine)).toBe(false);
 
         // 依赖的分包装不上时，依赖它的也跳过
@@ -362,7 +362,7 @@ describe('two processes installing into one engine directory', () => {
         const engine = await managedEngine();
         const dead = spawnSync(process.execPath, ['-e', '']).pid;
         write(engine, '.engine-parts/lock/owner.json', { pid: dead, host: hostname(), since: Date.now() });
-        expect(await ensureEngineParts(['editor-web'], { enginePath: engine })).toEqual(['editor-web']);
+        expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);
         expect(existsSync(state(engine, 'lock'))).toBe(false);
     });
 
@@ -371,10 +371,10 @@ describe('two processes installing into one engine directory', () => {
         write(engine, '.engine-parts/lock/owner.json', { pid: process.pid, host: hostname(), since: Date.now() });
 
         // 另一个进程在等待期间装完并放开了锁
-        const waiting = ensureEngineParts(['editor-web'], { enginePath: engine });
+        const waiting = ensureEngineParts(['browser-engine'], { enginePath: engine });
         await new Promise(resolve => setTimeout(resolve, 400));
         expect(logged()).toContain(`[Engine] Waiting for another process to finish installing engine parts into ${engine}`);
-        write(engine, '.engine-parts/parts/editor-web.json', { schemaVersion: 1, name: 'editor-web' });
+        write(engine, '.engine-parts/parts/browser-engine.json', { schemaVersion: 1, name: 'browser-engine' });
         rmSync(state(engine, 'lock'), { recursive: true });
         expect(await waiting).toEqual([]);
         expect(existsSync(join(engine, 'bin/.cache/dev-cli/web'))).toBe(false);
