@@ -100,6 +100,11 @@ jobs:
         id: type-check
         run: npx tsc -b
 
+      - name: Test the command entry and CLI components
+        run: |
+          npm run generate:commands
+          npm run test:cli-components
+
       - name: Build simulator runtime artifacts
         run: npm run build:simulator:runtime
 
