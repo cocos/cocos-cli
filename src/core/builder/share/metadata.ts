@@ -41,6 +41,9 @@ const PLATFORM_HIDDEN_SCHEMA_OPTIONS: Record<string, string[]> = {
         'skipCompressTexture',
         'packAutoAtlas',
     ],
+    wechatgame: [
+        'packAutoAtlas',
+    ],
     android: [
         'nativeCodeBundleMode',
         'gfx-webgl2'
