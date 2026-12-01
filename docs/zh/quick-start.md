@@ -59,20 +59,17 @@ cocos build --project ./my-game --platform web-mobile
 cocos build --project ./my-game --platform web-mobile --debug
 ```
 
-## 🎨 交互式向导
-
-使用交互式向导可以更轻松地完成各种操作：
+### 👀 预览项目
 
 ```bash
-# 启动向导
-cocos wizard
+# 启动预览服务，按打印出来的 Preview URL 在浏览器里打开
+cocos start-preview-server --project ./my-game
+
+# 停止：在运行它的终端里按 Ctrl+C，或者在另一个终端执行
+cocos stop-preview-server --project ./my-game
 ```
 
-向导将引导您完成：
-
-- 项目构建
-- 启动 MCP 服务器
-- 查看帮助信息
+改完脚本、图片或场景后刷新页面即可看到改动，不需要重新构建。
 
 ## 🔌 MCP 服务器
 
