@@ -73,8 +73,8 @@ type SceneSessionDescriptor = Editor.Browser.SceneSessionProtocol.SceneSessionDe
 
 生成器按原始编译符号和完整声明识别可复用的公共类型，剩余声明及必要依赖由 API Extractor 按领域合并到原有 `.d.ts`。编辑器全局扩展并入共用的 `cc.editor.d.ts`，`scene.d.ts` 引用这份引擎声明。类型包不再包含 `scene-editor/` 目录、`scene-editor.d.ts` 或内部模块路径兼容层。生成时的临时依赖图在完成后清理，不参与发布。
 
-浏览器实际执行的 JavaScript 仍由 `npm run build:scene-runtime` 生成到 `dist/scene-runtime/`。
+浏览器实际执行的 JavaScript 仍由 `npm run build:scene-runtime` 生成，分在两个目录里：`dist/browser-runtime/` 是把引擎加载进页面的加载器，预览页面和场景编辑视图都用；`dist/scene-runtime/` 是场景编辑视图的模块和列出这些模块的 import map。两个目录在同一个地址 `/scripting/browser-runtime/` 下提供，改名之前的地址 `/scripting/scene-runtime/` 继续可用。
 
 运行时打包和编辑器声明共用 `workflow/scene-api-entries.json`：`host` 定义宿主类型入口，`browser` 定义浏览器模块到实际实现的映射，`browserOptions` 描述默认导出、仅类型导出及副作用入口。普通实现路径相对 `src`，`cc/...` 保留引擎模块标识。
 
-`workflow/scene-browser-api.js` 据此自动生成 `dist/core/scene/runtime/browser` 下的兼容 JS 和声明，保持 `cocos-cli/browser/*` 包出口与浏览器运行时入口不变；`prepare-dts`、运行时构建和编辑器类型生成都会准备这份产物。源码中不再维护 `src/core/scene/runtime/browser` 转发文件。配置入口直接复用 `scene-configs`，由 `typeOnly` 选项生成类型导出，运行时不加载宿主配置实例。`runtime/browser-assets` 中的宿主适配器、加载器等实际实现继续保留。
+`workflow/scene-browser-api.js` 据此自动生成 `dist/core/scene/runtime/browser` 下的兼容 JS 和声明，保持 `cocos-cli/browser/*` 包出口与浏览器运行时入口不变；`prepare-dts`、运行时构建和编辑器类型生成都会准备这份产物。源码中不再维护 `src/core/scene/runtime/browser` 转发文件。配置入口直接复用 `scene-configs`，由 `typeOnly` 选项生成类型导出，运行时不加载宿主配置实例。宿主适配器、加载器等实际实现在 `src/core/preview/browser`。

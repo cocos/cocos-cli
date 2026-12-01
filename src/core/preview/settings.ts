@@ -1,4 +1,4 @@
-import type { IPreviewSettingsResult } from '../../../builder/@types/private/index';
+import type { IPreviewSettingsResult } from '../builder/@types/private/index';
 
 /**
  * 动态预览的 settings 缓存。
@@ -61,7 +61,7 @@ async function getCachedSettings(startScene: string, sceneEditor: boolean): Prom
         return cached;
     }
     // 第一道门禁：asset-db 连 ready 标志都没置位，必然未就绪，直接快速失败（省去无谓的生成尝试）。
-    const { assetDBManager } = await import('../../../assets/index');
+    const { assetDBManager } = await import('../assets/index');
     if (!assetDBManager.ready) {
         throw new PreviewNotReadyError();
     }
@@ -110,12 +110,12 @@ async function runSettingsGeneration<T>(task: () => Promise<T>): Promise<T> {
  * 抽出为独立函数，供 getCachedPreviewSettings 与 live-reload 的就绪探测复用；不写缓存。
  */
 async function generatePreviewSettings(startScene: string, sceneEditor: boolean): Promise<IPreviewSettingsResult> {
-    const { assetManager } = await import('../../../assets/index');
+    const { assetManager } = await import('../assets/index');
     let result: IPreviewSettingsResult;
     try {
         // 只引用构建器里和预览共用的那一层，不引用产出文件的 builder/index
-        const { getPreviewSettings, queryDefaultBuildConfigByPlatform } = await import('../../../builder/core');
-        const { fillIncludeModulesFromProjectConfig } = await import('../../../builder/share/common-options-validator');
+        const { getPreviewSettings, queryDefaultBuildConfigByPlatform } = await import('../builder/core');
+        const { fillIncludeModulesFromProjectConfig } = await import('../builder/share/common-options-validator');
         const tmp = await queryDefaultBuildConfigByPlatform('web-desktop');
         const options = JSON.parse(JSON.stringify(tmp));
         // 预览必须 debug=true，否则内置 bundle 加载即崩（Cannot read properties of undefined (reading 'cc.EffectAsset')）。
@@ -211,7 +211,7 @@ export async function isPreviewSettingsReady(startScene = ''): Promise<boolean> 
 async function resolveDefaultStartScene(): Promise<string> {
     try {
         // 引擎自带的新建场景模板（db://internal/default_file_content）也是场景资源，不能当成工程的场景
-        const { getDefaultScenes, getDefaultStartScene } = await import('../../../builder/share/common-options-validator');
+        const { getDefaultScenes, getDefaultStartScene } = await import('../builder/share/common-options-validator');
         const scene = getDefaultStartScene() || getDefaultScenes()[0]?.uuid;
         if (scene) {
             return scene;

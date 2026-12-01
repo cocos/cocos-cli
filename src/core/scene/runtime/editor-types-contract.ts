@@ -21,8 +21,8 @@ export interface HostModules {
     'core/scene/main-process/index': typeof import('../main-process/index');
     'core/scene/main-process/rpc': typeof import('../main-process/rpc');
     'core/scene/runtime/resources/scene-routes': typeof import('./resources/scene-routes');
-    'core/scene/runtime/resources/scripting-routes': typeof import('./resources/scripting-routes');
-    'core/scene/runtime/resources/settings': typeof import('./resources/settings');
+    'core/scene/runtime/resources/scripting-routes': typeof import('../../preview/scripting-routes');
+    'core/scene/runtime/resources/settings': typeof import('../../preview/settings');
     'core/scripting/index': typeof import('../../scripting/index');
     'global': typeof import('../../../global');
     'lib/simulator/simulator': typeof import('../../../lib/simulator/simulator');

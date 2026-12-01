@@ -1,10 +1,10 @@
-import { compilationState } from '../../../scripting/event-emitter';
+import { compilationState } from '../scripting/event-emitter';
 import { describeChunkImport } from './module-diagnostic';
 import { browserRuntimeRoutes } from './browser-runtime';
 import type { Request, Response, NextFunction } from 'express';
 import path, { isAbsolute, join, relative } from 'path';
 import { pathExists, stat, readFile } from 'fs-extra';
-import { GlobalPaths } from '../../../../global';
+import { GlobalPaths } from '../../global';
 
 import { readFileSync } from 'fs';
 import {
@@ -13,7 +13,7 @@ import {
     hasOwnConfigKey,
     mergeGraphicsConfigWithModules,
     normalizeIncludeModulesWithGraphics,
-} from '../../../engine/graphics-config';
+} from '../engine/graphics-config';
 
 function sendQuickPackChunk(res: Response, filePath: string): void {
     // QuickPack may emit chunks under project temp paths used by smoke workspaces.
@@ -27,7 +27,7 @@ async function getLibraryDirs(): Promise<string[]> {
     if (libraryDirsCache) {
         return libraryDirsCache;
     }
-    const { assetDBManager } = await import('../../../assets/index');
+    const { assetDBManager } = await import('../assets/index');
     const dirs = Object.values(assetDBManager.assetDBInfo)
         .map((info: any) => info.library)
         .filter((v): v is string => !!v);
@@ -61,7 +61,7 @@ function decodePathParam(value: string): string {
 async function queryFreshEngineModules(fallbackModules: string[]): Promise<string[]> {
     try {
         let modules = fallbackModules;
-        const { configurationManager } = await import('../../../configuration/index');
+        const { configurationManager } = await import('../configuration/index');
         const fse = await import('fs-extra');
         const configPath = await configurationManager.getConfigPath();
         if (await fse.pathExists(configPath)) {
@@ -123,7 +123,7 @@ export const scriptingRoutes = [
             res.setHeader('Cache-Control', 'no-store');
             if (typeof req.query.chunk !== 'string' || typeof req.query.specifier !== 'string') return res.sendStatus(400);
             try {
-                const { default: scripting } = await import('../../../scripting/index');
+                const { default: scripting } = await import('../scripting/index');
                 const recordPath = join(scripting.projectPath, 'temp/programming/packer-driver/targets/preview/main-record.json');
                 const record = JSON.parse(await readFile(recordPath, 'utf8'));
                 const diagnostic = describeChunkImport(record, req.query.chunk, req.query.specifier);
@@ -135,7 +135,7 @@ export const scriptingRoutes = [
         url: '/userland/macro',
         async handler(req: Request, res: Response, next: NextFunction): Promise<Response | void> {
             try {
-                const { default: scripting } = await import('../../../scripting/index');
+                const { default: scripting } = await import('../scripting/index');
                 const macroPath = join(scripting.projectPath, 'temp', 'programming', 'custom-macro.js');
                 if (!(await pathExists(macroPath))) {
                     return next();
@@ -151,9 +151,9 @@ export const scriptingRoutes = [
         url: '/scripting/web-env',
         async handler(req: Request, res: Response, next: NextFunction): Promise<Response | void> {
             try {
-                const { Engine } = await import('../../../engine/index');
+                const { Engine } = await import('../engine/index');
                 const enginePath = Engine.getInfo().typescript.path;
-                const { default: scripting } = await import('../../../scripting/index');
+                const { default: scripting } = await import('../scripting/index');
                 res.json({
                     projectPath: scripting.projectPath.replace(/\\/g, '/'),
                     enginePath: enginePath.replace(/\\/g, '/'),
@@ -170,7 +170,7 @@ export const scriptingRoutes = [
         url: /^\/external\//,
         async handler(req: Request, res: Response, next: NextFunction): Promise<Response | void> {
             try {
-                const { waitForProgrammingFacet } = await import('../../../scripting/programming/FacetInstance');
+                const { waitForProgrammingFacet } = await import('../scripting/programming/FacetInstance');
                 const facet = await waitForProgrammingFacet();
                 const rawPath = req.originalUrl.split('?')[0];
                 const relPath = decodeURIComponent(rawPath.substring('/external'.length));
@@ -191,7 +191,7 @@ export const scriptingRoutes = [
         url: '/engine/query-engine-info',
         async handler(req: Request, res: Response, next: NextFunction): Promise<Response | void> {
             try {
-                const { Engine } = await import('../../../engine/index');
+                const { Engine } = await import('../engine/index');
                 res.status(200).send(Engine.getInfo());
             } catch (err) {
                 next(err);
@@ -218,9 +218,9 @@ export const scriptingRoutes = [
                 // 目录白名单：只允许读取引擎目录 + 当前项目目录下的文件，拒绝任意系统文件读取。
                 // editor-stub 的请求来自两处：引擎 native/typescript 路径（wasm 等），以及场景编辑器
                 // 预览的 ScriptService.init 通过 window.require 读取项目编译脚本（<project>/library/**）。
-                const { Engine } = await import('../../../engine/index');
+                const { Engine } = await import('../engine/index');
                 const info: any = Engine.getInfo();
-                const { default: scripting } = await import('../../../scripting/index');
+                const { default: scripting } = await import('../scripting/index');
                 const allowedRoots = [GlobalPaths.enginePath, info?.native?.path, info?.typescript?.path, scripting.projectPath]
                     .filter((p): p is string => !!p)
                     .map((p) => path.resolve(p));
@@ -247,7 +247,7 @@ export const scriptingRoutes = [
                 const url = req.query.url;
                 const externalProtocol = 'external:';
                 if (typeof url === 'string' && url.startsWith(externalProtocol)) {
-                    const { Engine } = await import('../../../engine/index');
+                    const { Engine } = await import('../engine/index');
                     const nativeEnginePath = Engine.getInfo().native.path;
                     const externalFilePath = url.replace(externalProtocol, join(nativeEnginePath, 'external/'));
                     res.status(200).send(await readFile(externalFilePath));
@@ -265,7 +265,7 @@ export const scriptingRoutes = [
         async handler(req: Request, res: Response, next: NextFunction): Promise<Response | void> {
             try {
                 const uuid = decodePathParam(req.params[0]);
-                const { assetManager } = await import('../../../assets/index');
+                const { assetManager } = await import('../assets/index');
                 const assetInfo = assetManager.queryAssetInfo(uuid);
                 if (assetInfo) {
                     res.status(200).json(assetInfo);
@@ -282,7 +282,7 @@ export const scriptingRoutes = [
         async handler(req: Request, res: Response, next: NextFunction): Promise<Response | void> {
             try {
                 const ccType = req.params.cctype;
-                const { assetManager } = await import('../../../assets/index');
+                const { assetManager } = await import('../assets/index');
                 const assetInfos = assetManager.queryAssetInfos({ ccType });
                 if (assetInfos) {
                     res.status(200).json(assetInfos);
@@ -309,7 +309,7 @@ export const scriptingRoutes = [
                 const libraryKey = filename || `.${ext}`;
                 const relativePath = filename ? `${dir}/${uuid}/${filename}` : `${dir}/${uuid}.${ext}`;
 
-                const { assetManager } = await import('../../../assets/index');
+                const { assetManager } = await import('../assets/index');
                 const file = assetManager.queryAssetInfo(uuid)?.library?.[libraryKey]
                     ?? await findLibraryFileByRelativePath(relativePath);
                 if (!file) {
@@ -328,7 +328,7 @@ export const scriptingRoutes = [
         async handler(req: Request, res: Response, next: NextFunction): Promise<Response | void> {
             try {
                 const uuid = decodePathParam(req.params[0]);
-                const { assetManager } = await import('../../../assets/index');
+                const { assetManager } = await import('../assets/index');
                 const assetInfo = assetManager.queryAssetInfo(uuid);
                 if (assetInfo?.library?.['.bin'] && Object.keys(assetInfo.library).length === 1) {
                     res.status(200).send('.cconb');
@@ -353,7 +353,7 @@ export const scriptingRoutes = [
                 } catch {
                     // 保留原值
                 }
-                const { assetManager } = await import('../../../assets/index');
+                const { assetManager } = await import('../assets/index');
                 const info = assetManager.queryAssetInfo(`db://${relPath}`);
                 const file = info?.library?.['.js'];
                 if (file && await pathExists(file) && (await stat(file)).isFile()) {
@@ -372,7 +372,7 @@ export const scriptingRoutes = [
         url: /^\/scripting\/engine-dist/,
         async handler(req: Request, res: Response, next: NextFunction): Promise<Response | void> {
             try {
-                const { waitForProgrammingFacet } = await import('../../../scripting/programming/FacetInstance');
+                const { waitForProgrammingFacet } = await import('../scripting/programming/FacetInstance');
                 const facet = await waitForProgrammingFacet();
                 let relPath = req.path.substring('/scripting/engine-dist'.length);
                 relPath = decodeURIComponent(relPath);
@@ -390,7 +390,7 @@ export const scriptingRoutes = [
 {
         url: '/scripting/engine/game-config',
         async handler(req: Request, res: Response): Promise<Response | void> {
-            const { Engine } = await import('../../../engine/index');
+            const { Engine } = await import('../engine/index');
             const serverBaseUrl = `${req.protocol}://${req.get('host')}`;
             const assetLibraryBaseUrl = getAssetLibraryBaseUrl(serverBaseUrl);
             const config = await Engine.getGameConfig(serverBaseUrl, assetLibraryBaseUrl, assetLibraryBaseUrl);
@@ -401,7 +401,7 @@ export const scriptingRoutes = [
             // 原因同 design-resolution / modules 路由：Engine._config 只在 configuration:save 时刷新，
             // 改分组后不读盘兜底，预览重载仍会按旧枚举构建 cc.PhysicsGroup，导致新分组在预览里不生效。
             try {
-                const { configurationManager } = await import('../../../configuration/index');
+                const { configurationManager } = await import('../configuration/index');
                 const fse = await import('fs-extra');
                 const modules = await queryFreshEngineModules(Engine.getModules());
                 const customPipeline = modules.includes(CUSTOM_PIPELINE_MODULE);
@@ -431,11 +431,11 @@ export const scriptingRoutes = [
         // Engine._config 也只在 configuration:save 时刷新，两者都可能慢一拍（改分辨率后要新建两次才生效的根因）。
         url: '/scripting/engine/design-resolution',
         async handler(req: Request, res: Response): Promise<Response | void> {
-            const { Engine } = await import('../../../engine/index');
+            const { Engine } = await import('../engine/index');
             // 兜底：缓存/默认合并值
             let dr = Engine.getConfig().designResolution as { width?: number; height?: number; fitWidth?: boolean; fitHeight?: boolean };
             try {
-                const { configurationManager } = await import('../../../configuration/index');
+                const { configurationManager } = await import('../configuration/index');
                 const fse = await import('fs-extra');
                 const configPath = await configurationManager.getConfigPath();
                 if (await fse.pathExists(configPath)) {
@@ -455,7 +455,7 @@ export const scriptingRoutes = [
 {
         url: '/scripting/engine/modules',
         async handler(req: Request, res: Response): Promise<Response | void> {
-            const { Engine } = await import('../../../engine/index');
+            const { Engine } = await import('../engine/index');
             const modules = await queryFreshEngineModules(Engine.getModules());
             res.json(modules);
         },
@@ -467,7 +467,7 @@ export const scriptingRoutes = [
             if (typeof filename !== 'string') {
                 return res.status(400).send('Invalid filename');
             }
-            const { Engine } = await import('../../../engine/index');
+            const { Engine } = await import('../engine/index');
             const enginePath = Engine.getInfo().typescript.path;
             const engineFilePath = path.join(enginePath, 'bin', '.editor', filename);
 
@@ -484,7 +484,7 @@ export const scriptingRoutes = [
         url: '/scripting/engine/effect-settings',
         async handler(req: Request, res: Response, next: NextFunction): Promise<Response | void> {
             try {
-                const { default: scripting } = await import('../../../scripting/index');
+                const { default: scripting } = await import('../scripting/index');
                 const effectBinPath = join(scripting.projectPath, 'temp', 'asset-db', 'effect', 'effect.bin');
                 if (await pathExists(effectBinPath) && (await stat(effectBinPath)).isFile()) {
                     res.sendFile(effectBinPath, { dotfiles: 'allow' });
@@ -499,7 +499,7 @@ export const scriptingRoutes = [
 {
         url: '/scripting/import-map-global',
         async handler(req: Request, res: Response): Promise<Response | void> {
-            const { waitForProgrammingFacet } = await import('../../../scripting/programming/FacetInstance');
+            const { waitForProgrammingFacet } = await import('../scripting/programming/FacetInstance');
             const facet = await waitForProgrammingFacet();
             const importMap = await facet.getGlobalImportMap();
             res.json(importMap);
@@ -508,7 +508,7 @@ export const scriptingRoutes = [
 {
         url: /^\/scripting\/x/,
         async handler(req: Request, res: Response, next: NextFunction): Promise<Response | void> {
-            const { waitForProgrammingFacet } = await import('../../../scripting/programming/FacetInstance');
+            const { waitForProgrammingFacet } = await import('../scripting/programming/FacetInstance');
             const facet = await waitForProgrammingFacet();
 
             const url = req.path.substring('/scripting/x'.length).replace(/^\//, '');
@@ -585,7 +585,7 @@ export const scriptingRoutes = [
 {
         url: /^\/chunks\//,
         async handler(req: Request, res: Response, next: NextFunction): Promise<Response | void> {
-            const { waitForProgrammingFacet } = await import('../../../scripting/programming/FacetInstance');
+            const { waitForProgrammingFacet } = await import('../scripting/programming/FacetInstance');
             const facet = await waitForProgrammingFacet();
             const url = req.path.substring(1);
             try {
@@ -606,7 +606,7 @@ export const scriptingRoutes = [
         url: /^\/scripting\/engine/,
         async handler(req: Request, res: Response, next: NextFunction): Promise<Response | void> {
             try {
-                const { Engine } = await import('../../../engine/index');
+                const { Engine } = await import('../engine/index');
                 const enginePath = Engine.getInfo().typescript.path;
                 // Use req.originalUrl because some directories have percent-encoded
                 // names on disk (e.g. "external%3Aemscripten"). Express decodes
@@ -616,7 +616,7 @@ export const scriptingRoutes = [
                 const rawPath = req.originalUrl.split('?')[0];
                 let relPath = rawPath.substring('/scripting/engine'.length);
                 relPath = decodeURIComponent(relPath);
-                const { default: scripting } = await import('../../../scripting/index');
+                const { default: scripting } = await import('../scripting/index');
                 // Try engine root first — preserve percent-encoded dir names
                 let resourcePath = join(enginePath, relPath);
 
@@ -692,7 +692,7 @@ export const scriptingRoutes = [
 {
         url: /^\/scripting\/systemjs/,
         async handler(req: Request, res: Response, next: NextFunction): Promise<Response | void> {
-            const { waitForProgrammingFacet } = await import('../../../scripting/programming/FacetInstance');
+            const { waitForProgrammingFacet } = await import('../scripting/programming/FacetInstance');
             const facet = await waitForProgrammingFacet();
             const relPath = req.path.substring('/scripting/systemjs'.length);
             if (relPath.startsWith('/extras/')) {
