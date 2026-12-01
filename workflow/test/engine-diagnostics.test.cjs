@@ -141,10 +141,10 @@ test('an engine assembled from parts lists them, and is complete without the bro
     assert.equal(report.compatibility.profile, 'runtime');
     assert.equal(report.parts.registry, 'https://example.invalid/engines');
     assert.deepEqual(report.parts.installed, ['core']);
-    assert.ok(report.parts.notInstalled.includes('editor-web') && report.parts.notInstalled.includes('native-android'));
+    assert.ok(report.parts.notInstalled.includes('browser-engine') && report.parts.notInstalled.includes('native-android'));
 
     // Once the browser build is recorded as installed, its files are required again.
-    write(engine, '.engine-parts/parts/editor-web.json', { name: 'editor-web' });
+    write(engine, '.engine-parts/parts/browser-engine.json', { name: 'browser-engine' });
     process.env.COCOS_ENGINE_REGISTRY = '/mirror/engines';
     report = diagnose(root);
     assert.match(report.errors[0], /Missing required web file/);

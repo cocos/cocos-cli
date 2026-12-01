@@ -161,7 +161,7 @@ cocos engine install [parts...] [options]
 ```bash
 cocos engine list
 cocos engine install -p android web-mobile
-cocos engine install editor-web
+cocos engine install browser-engine
 ```
 
 下载源通过环境变量 `COCOS_ENGINE_REGISTRY` 或 `config.local.json` 的 `engineRegistry` 配置。

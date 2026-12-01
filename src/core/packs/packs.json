@@ -133,7 +133,7 @@
                 "src/core/scene/runtime/resources/"
             ],
             "engine": [
-                "editor-web"
+                "browser-engine"
             ]
         },
         "builder-common": {

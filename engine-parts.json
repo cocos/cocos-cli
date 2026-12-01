@@ -13,9 +13,14 @@
         "native/external/emscripten"
       ]
     },
-    "editor-web": {
+    "browser-engine": {
       "deps": ["core"],
       "paths": ["bin/.cache/dev-cli/web"]
+    },
+    "browser-engine-maps": {
+      "deps": ["browser-engine"],
+      "paths": ["bin/.cache/dev-cli/web"],
+      "extensions": [".map"]
     },
     "build-tools": {
       "deps": ["core"],

@@ -50,9 +50,9 @@ function diagnose(root, { projectRoot, explicitPath } = {}) {
         const projectConfig = projectEngineSettings(report.project);
         const selection = resolveEngineSelection(root, { explicitPath, projectRoot: report.project, projectConfig });
         report.engine = engineIdentity(selection);
-        // The browser build of the editor engine is a part of its own; a downloaded engine has it only once preview or scene was used.
+        // The engine built for the browser is a part of its own; a downloaded engine has it only once preview or scene was used.
         report.parts = describeParts(root, selection.path) ?? null;
-        if (report.parts && !report.parts.installed.includes('editor-web')) report.compatibility.profile = 'runtime';
+        if (report.parts && !report.parts.installed.includes('browser-engine')) report.compatibility.profile = 'runtime';
         const match = checkEngineCompatibility(selection, root, report.compatibility.profile);
         report.compatibility.passed = true;
         if (match.experimental) report.warnings.push('Experimental successor engine; full compatibility is not guaranteed.');

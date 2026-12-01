@@ -104,7 +104,7 @@ describe('Launcher ownership boundary', () => {
         launcher = new Launcher(project);
         await launcher.startup();
         // 浏览器用的那份编辑器引擎到启动预览和场景时才要
-        expect(mockEnsureEngineParts.mock.calls.map(([names]) => names)).toEqual([['core'], ['core', 'editor-web']]);
+        expect(mockEnsureEngineParts.mock.calls.map(([names]) => names)).toEqual([['core'], ['core', 'browser-engine']]);
         expect(mockEnsureEngineParts.mock.invocationCallOrder[1]).toBeGreaterThan(mockAssetsStart.mock.invocationCallOrder[0]);
         expect(mockEnsureEngineParts.mock.invocationCallOrder[1]).toBeLessThan(mockSceneStart.mock.invocationCallOrder[0]);
     });

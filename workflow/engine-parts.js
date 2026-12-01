@@ -14,8 +14,12 @@ const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFE
 const isNames = value => Array.isArray(value) && value.every(name => typeof name === 'string' && NAME.test(name));
 const isRelative = value => typeof value === 'string' && !!value && !path.isAbsolute(value) && !/^[a-zA-Z]:/.test(value)
     && value.split(/[\\/]/).every(segment => segment && segment !== '.' && segment !== '..');
+const isExtension = value => typeof value === 'string' && /^\.[^\\/]+$/.test(value);
 
-/** engine-parts.json: parts own path prefixes of the engine directory; a file belongs to the longest matching prefix. */
+/**
+ * engine-parts.json: parts own path prefixes of the engine directory; a file belongs to the longest matching prefix.
+ * A part with `extensions` takes only the files with those endings under its paths, ahead of a part that owns the same prefix.
+ */
 function readEngineParts(root) {
     const file = path.join(root, 'engine-parts.json');
     const catalog = readJson(file);
@@ -26,10 +30,13 @@ function readEngineParts(root) {
         if (!NAME.test(name)) throw fail(`bad part name ${name}`);
         if (!part || !isNames(part.deps) || !Array.isArray(part.paths) || !part.paths.length || !part.paths.every(isRelative)) throw fail(`part ${name} needs deps and relative paths`);
         if (part.host !== undefined && typeof part.host !== 'boolean') throw fail(`part ${name}: host must be a boolean`);
+        if (part.extensions !== undefined && !(Array.isArray(part.extensions) && part.extensions.length && part.extensions.every(isExtension))) throw fail(`part ${name}: extensions must list file endings such as ".map"`);
         for (const prefix of part.paths) {
             const normalized = prefix.split(/[\\/]/).join('/');
-            if (owners.has(normalized)) throw fail(`${normalized} belongs to both ${owners.get(normalized)} and ${name}`);
-            owners.set(normalized, name);
+            const claims = owners.get(normalized) ?? [];
+            const other = claims.find(claim => part.extensions ? claim.extensions?.some(ending => part.extensions.includes(ending)) : !claim.extensions);
+            if (other) throw fail(`${normalized} belongs to both ${other.name} and ${name}`);
+            owners.set(normalized, [...claims, { name, extensions: part.extensions }]);
         }
     }
     const known = names => isNames(names) && names.every(name => Object.hasOwn(catalog.parts, name));
@@ -46,8 +53,9 @@ function readEngineParts(root) {
 function partOf(catalog, relative) {
     const segments = relative.split(/[\\/]/);
     for (let length = segments.length; length > 0; length--) {
-        const owner = catalog.owners.get(segments.slice(0, length).join('/'));
-        if (owner) return owner;
+        const claims = catalog.owners.get(segments.slice(0, length).join('/'));
+        const owner = claims?.find(claim => claim.extensions?.some(ending => relative.endsWith(ending))) ?? claims?.find(claim => !claim.extensions);
+        if (owner) return owner.name;
     }
     return undefined;
 }

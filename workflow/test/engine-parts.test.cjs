@@ -79,6 +79,33 @@ test('a file belongs to the longest matching prefix, on whole path segments', t 
     assert.equal(partOf(parts, 'package.json.orig'), undefined);
 });
 
+test('a part with extensions takes only those files, ahead of the part that owns the same prefix', t => {
+    const root = temporary(t);
+    const value = structuredClone(catalog);
+    value.parts.browser = { deps: ['core'], paths: ['bin/web'] };
+    value.parts.maps = { deps: ['browser'], paths: ['bin/web'], extensions: ['.map'] };
+    write(root, 'engine-parts.json', value);
+    const parts = readEngineParts(root);
+    assert.equal(partOf(parts, 'bin/web/bundled/index.js'), 'browser');
+    assert.equal(partOf(parts, 'bin/web/bundled/index.js.map'), 'maps');
+    // Outside its paths the ending means nothing.
+    assert.equal(partOf(parts, 'bin/editor/index.js.map'), 'core');
+    assert.equal(partOf(parts, 'cocos/2d/sprite.js.map'), 'source');
+
+    // Without a part for the rest of that prefix, the other files fall to the part of a shorter prefix.
+    delete value.parts.browser;
+    value.parts.maps.deps = ['core'];
+    write(root, 'engine-parts.json', value);
+    assert.equal(partOf(readEngineParts(root), 'bin/web/bundled/index.js'), 'core');
+    assert.equal(partOf(readEngineParts(root), 'bin/web/bundled/index.js.map'), 'maps');
+
+    // The repository catalog keeps source maps of the browser engine out of the part that preview downloads.
+    const shipped = readEngineParts(cli);
+    assert.equal(partOf(shipped, 'bin/.cache/dev-cli/web/bundled/index.js'), 'browser-engine');
+    assert.equal(partOf(shipped, 'bin/.cache/dev-cli/web/bundled/index.js.map'), 'browser-engine-maps');
+    assert.equal(partOf(shipped, 'bin/.cache/dev-cli/editor/bundled/index.js.map'), 'core');
+});
+
 test('parts are ordered with their dependencies first, and platforms without an entry build from source', t => {
     const { root } = fixture(t);
     const parts = readEngineParts(root);
@@ -98,6 +125,13 @@ test('invalid catalogs are rejected', t => {
     };
     assert.throws(invalid(value => { value.parts.source.paths.push('bin'); }), /bin belongs to both core and source/);
     assert.throws(invalid(value => { value.parts.source.paths = ['../outside']; }), /relative paths/);
+    assert.throws(invalid(value => { value.parts.source.extensions = ['map']; }), /extensions must list file endings/);
+    assert.throws(invalid(value => { value.parts.source.extensions = []; }), /extensions must list file endings/);
+    assert.throws(invalid(value => {
+        value.parts.source.extensions = ['.map'];
+        value.parts.android.paths.push('cocos');
+        value.parts.android.extensions = ['.d.ts', '.map'];
+    }), /cocos belongs to both source and android/);
     assert.throws(invalid(value => { value.parts.source.deps = ['missing']; }), /unknown part/);
     assert.throws(invalid(value => { value.parts.core.deps = ['android']; }), /cycle/);
     assert.throws(invalid(value => { value.base = []; }), /base/);

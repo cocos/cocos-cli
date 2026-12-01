@@ -129,7 +129,7 @@ cocos engine install [parts...] [options]
 ```bash
 cocos engine list
 cocos engine install -p android web-mobile
-cocos engine install editor-web
+cocos engine install browser-engine
 ```
 
 The registry is set with the `COCOS_ENGINE_REGISTRY` environment variable or `engineRegistry` in `config.local.json`.
