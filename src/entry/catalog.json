@@ -24,10 +24,15 @@
             "packs": ["build-core", "platform-web-desktop"],
             "files": ["static/build-templates/"]
         },
+        "preview": {
+            "title": "Browser preview and the preview server",
+            "packs": ["preview", "preview-server"],
+            "files": ["dist/scene-runtime/", "static/preview/"]
+        },
         "scene": {
-            "title": "Browser preview and scene editing",
-            "packs": ["preview", "scene"],
-            "files": ["dist/scene-runtime/", "static/tools/lightmap-tools/"]
+            "title": "Scene editing",
+            "packs": ["scene"],
+            "files": ["static/tools/lightmap-tools/"]
         },
         "build-web": {
             "title": "Build pipeline and the web-desktop and web-mobile targets",

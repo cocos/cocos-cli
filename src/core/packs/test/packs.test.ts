@@ -13,6 +13,11 @@ describe('pack catalog', () => {
             'entry', 'kernel', 'backend', 'engine', 'scripting', 'asset-pipeline',
             'build-core', 'platform-web-desktop', 'preview', 'scene',
         ]);
+        // 预览服务只在预览之上加页面和命令，不带场景编辑
+        expect(resolvePackOrder(['preview-server'])).toEqual([
+            'entry', 'kernel', 'backend', 'engine', 'scripting', 'asset-pipeline',
+            'build-core', 'platform-web-desktop', 'preview', 'preview-server',
+        ]);
         // 构建 web-desktop 才需要构建执行层和这个平台的钩子
         expect(resolvePackOrder(['builder-web-desktop'])).toEqual([
             'entry', 'kernel', 'backend', 'engine', 'scripting', 'asset-pipeline',
@@ -24,7 +29,7 @@ describe('pack catalog', () => {
     });
 
     it('keeps the build executor and platform builders out of what preview and scene depend on', () => {
-        for (const name of ['preview', 'scene', 'asset-pipeline', 'simulator', 'mcp']) {
+        for (const name of ['preview', 'preview-server', 'scene', 'asset-pipeline', 'simulator', 'mcp']) {
             const builders = resolvePackOrder([name]).filter(pack => pack.startsWith('builder-'));
             expect({ name, builders }).toEqual({ name, builders: [] });
         }
@@ -36,6 +41,7 @@ describe('pack catalog', () => {
         expect(packEngineParts(['builder-android'])).toEqual(['core']);
         // 只有预览和依赖预览的场景要浏览器用的那份编辑器引擎
         expect(packEngineParts(['preview'])).toEqual(['core', 'editor-web']);
+        expect(packEngineParts(['preview-server'])).toEqual(['core', 'editor-web']);
         expect(packEngineParts(['scene', 'simulator'])).toEqual(['core', 'editor-web']);
         expect(() => packEngineParts(['missing'])).toThrow('Unknown pack "missing"');
     });
