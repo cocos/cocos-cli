@@ -13,7 +13,7 @@
 - 📦 **资源管理**：导入导出资源，批量处理
 - ⚡ **构建系统**：多平台构建支持
 - 🖥️ **模拟器预览**：从 CLI 构建并启动 Cocos 模拟器
-- 🎨 **交互式界面**：向导式操作流程
+- 👀 **浏览器预览**：预览服务，在浏览器里运行项目
 
 ## 📋 环境要求
 
@@ -74,20 +74,18 @@
 # 创建项目
 cocos create --project ./my-project
 
+# 启动预览服务，在浏览器里运行项目；停止用 Ctrl+C 或 stop-preview-server
+cocos start-preview-server --project ./my-project
+cocos stop-preview-server --project ./my-project
+
 # 构建项目
 cocos build --project ./my-project --platform web-mobile
-
-# 导入项目
-cocos import --project ./my-project
-
-# 显示项目信息
-cocos info --project ./my-project
 
 # 启动 MCP 服务器
 cocos start-mcp-server --project ./my-project --port 9527
 
-# 交互式向导
-cocos wizard
+# 检查 CLI 和引擎是否齐全
+cocos doctor --project ./my-project
 
 # 显示帮助
 cocos --help

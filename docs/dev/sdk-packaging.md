@@ -127,6 +127,58 @@ npm run test:engine-parts
 
 `cocos engine list` 查看已装的分包，`cocos engine install [分包...] [-p 平台...] [--all]` 提前下载，`cocos doctor` 也会列出分包。
 
+## CLI 组件与按需下载
+
+CLI 自己也可以按需下载：npm 只装一个命令入口，里面是命令清单和组件管理，装完连依赖约 4 MB；其余代码和它们用到的第三方依赖分成组件，第一次执行某个命令时下载它需要的组件。
+
+代码先按引用关系分成能力包，写在 `src/core/packs/packs.json` 里，每个包写明自己的源码路径、依赖哪些包、提供哪些命令。下载的单位是组件，写在 `src/entry/catalog.json` 里，一个组件包含一个或几个能力包，外加按路径前缀指定的其它文件。主要的组件：
+
+| 组件 | 能力包 | 什么时候下载 |
+| --- | --- | --- |
+| `project` | `entry`、`kernel`、`backend` | `create`、`doctor`、`engine`，以及下面所有命令 |
+| `assets` | `engine`、`scripting`、`asset-pipeline` | 要打开工程、导入资源的命令 |
+| `build-base` | `build-core`、`platform-web-desktop` | 预览或构建。预览和构建共用的部分在这里 |
+| `preview` | `preview`、`preview-server` | `start-preview-server`、`stop-preview-server` |
+| `scene` | `scene` | `start-mcp-server` |
+| `build-web` | `builder-common`、`builder-web-*` | `build`、`make`、`run`、`upload`、`publish`；`start-mcp-server` |
+| `mcp` | `mcp` | `start-mcp-server` |
+| `native-common`、`native-<平台>` | `builder-native-common`、`builder-<平台>` | 构建对应的原生平台 |
+| `native-cmake` | 无，只有 `static/tools/cmake/` | 构建 mac、ios、windows |
+| `platform-<名字>` | 无，是 `packages/platforms` 下的一个平台插件 | 构建这个平台 |
+| `extras` | 无，是没有任何组件引用的依赖和工具 | 不会自动下载 |
+
+预览服务只需要 `project`、`assets`、`build-base`、`preview` 四个组件，不需要执行构建的 `build-web` 和场景编辑的 `scene`。
+
+生成下载源和 npm 入口包（需要一份已编译、依赖已安装的 CLI）：
+
+```sh
+npm run pack:cli-components -- --dry-run
+npm run pack:cli-components                                  # 输出到 .publish/cli-registry
+npm run pack:cli-components -- --registry <组件下载源地址> --engine-registry <引擎下载源地址>
+npm run test:cli-components
+```
+
+```text
+<下载源>/index.json                               有哪些 CLI 版本，各自的 revision
+<下载源>/<CLI 版本>/<revision 前 12 位>/index.json   每个组件的依赖、能力包、压缩包大小和 SHA-256
+<下载源>/<CLI 版本>/<revision 前 12 位>/<组件>[-<系统>-<架构>].tgz
+<下载源>/npm/<包名>-<版本>.tgz                     只有命令入口的 npm 包
+```
+
+- `--registry`、`--engine-registry` 写进入口包的 `cli-entry.json`，是没有设置环境变量时默认使用的下载源。`--name` 换一个 npm 包名，同时也是命令的名字（默认 `cocos`）；`--package-version` 让 npm 包的版本和 CLI 版本不同。
+- 每个文件必须恰好归一个组件，否则打包失败。`node_modules` 里的包归到引用它的组件，被多个组件引用时归到这些组件共同依赖的那个，宁可多算不漏。
+- 含有原生模块、可执行文件或 `static/tools` 的组件按 `<系统>-<架构>` 发布，其余的各种机器通用。同一个 revision 下已有的压缩包保留不重写，别的机器可以往同一个下载源里补自己的那一份；`--force` 强制重写。
+- 把输出目录原样放到任意静态文件服务即可，入口包用 `npm publish <下载源>/npm/<包名>-<版本>.tgz` 发布。
+
+使用：
+
+- 组件装在 `~/.cocos/cli/<CLI 版本>-<revision 前 12 位>`（`COCOS_CLI_STORE` 可改根目录），不同 revision 互不影响。所有组件解压进同一个目录，结构和一份完整的 CLI 一样。
+- 下载源取环境变量 `COCOS_CLI_REGISTRY`，没有设置时取入口包 `cli-entry.json` 里的地址，值是 http(s) 地址或本机目录。
+- 下载按索引核对大小和 SHA-256。同一个目录同时只有一个进程在装，其它进程等它装完。
+- 只有 npm 装的命令入口、以及由它装出来的目录会下载组件。源码目录和整包 CLI SDK 当作完整的 CLI，不下载也不检查。
+
+`cocos component list` 查看已装的组件，`cocos component install [组件...] [-p 平台...] [--all]` 提前下载。
+
 ## 清单与校验
 
 每份产物包含 `cli-sdk.json` 或 `engine-sdk.json`：
