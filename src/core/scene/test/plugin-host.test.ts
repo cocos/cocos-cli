@@ -39,7 +39,8 @@ jest.mock('../session/client', () => mockModule('scene/session/client'));
 jest.mock('../session/methods', () => mockModule('scene/session/methods'));
 jest.mock('../session/protocol', () => mockModule('scene/session/protocol'));
 
-const OPTIONAL = ['lib/simulator/simulator'] as const;
+// 构建执行层和模拟器不在 scene 的依赖里，场景和预览不装它们也要能启动
+const OPTIONAL = ['core/builder/index', 'core/builder/platforms/web-common/utils', 'lib/simulator/simulator'] as const;
 
 describe('scene editor host capabilities', () => {
     // 放在这里加载，上面的记录数组才已经建好

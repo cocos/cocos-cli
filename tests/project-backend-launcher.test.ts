@@ -15,7 +15,8 @@ const mockServerStop = jest.fn(async () => undefined);
 const mockSceneStart = jest.fn(async () => undefined);
 const mockSceneStop = jest.fn(async () => true);
 const mockEngineInit = jest.fn(async () => undefined);
-const mockBuilderInit = jest.fn(async (_platforms?: string[]) => undefined);
+const mockBuildCoreInit = jest.fn(async (_platforms?: string[]) => undefined);
+const mockBuildMiddleware = jest.fn();
 const mockSessionEnsure = jest.fn(async (_options: { project: string; allowedOrigins?: string[] }) => undefined);
 const mockSessionClose = jest.fn(async () => undefined);
 const mockMcpUnregister = jest.fn(async () => undefined);
@@ -34,7 +35,8 @@ jest.mock('../src/core/engine', () => ({ initEngine: mockEngineInit, Engine: { g
 jest.mock('../src/core/scripting', () => ({ __esModule: true, default: { initialize: mockScriptInit, close: mockScriptClose, projectPath: 'project' } }));
 jest.mock('../src/core/scripting/programming/FacetInstance', () => ({ createProgrammingFacet: jest.fn(async () => undefined) }));
 jest.mock('../src/core/assets', () => ({ initAssetDB: mockAssetsInit, startAssetDB: mockAssetsStart, stopAssetDB: mockAssetsStop }));
-jest.mock('../src/core/builder', () => ({ init: mockBuilderInit }));
+jest.mock('../src/core/builder/core', () => ({ initBuildCore: mockBuildCoreInit }));
+jest.mock('../src/core/builder', () => ({ registerBuildMiddleware: mockBuildMiddleware }));
 jest.mock('../src/core/scene', () => ({ startupScene: mockSceneStart }));
 jest.mock('../src/core/scene/main-process/scene-worker', () => ({ sceneWorker: { stop: mockSceneStop } }));
 jest.mock('../src/core/scene/session/owned-session', () => ({ ensureOwnedSceneSession: mockSessionEnsure, closeOwnedSceneSession: mockSessionClose }));
@@ -80,9 +82,9 @@ describe('Launcher ownership boundary', () => {
 
     it('starts packs in dependency order and stops them in reverse around the server', async () => {
         await launcher.startup(undefined, { allowedOrigins: ['vscode-webview://editor'] });
-        const started = [mockConfiguration, mockProjectOpen, mockEngineInit, mockScriptInit, mockAssetsInit, mockAssetsStart, mockServerStart, mockBuilderInit, mockSceneStart, mockSessionEnsure];
+        const started = [mockConfiguration, mockProjectOpen, mockEngineInit, mockScriptInit, mockAssetsInit, mockAssetsStart, mockServerStart, mockBuildCoreInit, mockBuildMiddleware, mockSceneStart, mockSessionEnsure];
         expect(callOrder(...started)).toEqual(ascending(callOrder(...started)));
-        expect(mockBuilderInit).toHaveBeenCalledWith(undefined);
+        expect(mockBuildCoreInit).toHaveBeenCalledWith(undefined);
         expect(mockSessionEnsure).toHaveBeenCalledWith(expect.objectContaining({ allowedOrigins: ['vscode-webview://editor'] }));
         await launcher.close();
         const stopped = [mockSessionClose, mockSceneStop, mockServerStop, mockAssetsStop, mockScriptClose, mockProjectClose];
@@ -96,7 +98,7 @@ describe('Launcher ownership boundary', () => {
         expect(mockAssetsStop).toHaveBeenCalledTimes(1);
         expect(mockScriptClose).toHaveBeenCalledTimes(1);
         expect(mockProjectClose).toHaveBeenCalledTimes(1);
-        for (const mock of [mockServerStart, mockBuilderInit, mockSceneStart, mockSessionClose, mockSceneStop, mockServerStop]) expect(mock).not.toHaveBeenCalled();
+        for (const mock of [mockServerStart, mockBuildCoreInit, mockBuildMiddleware, mockSceneStart, mockSessionClose, mockSceneStop, mockServerStop]) expect(mock).not.toHaveBeenCalled();
     });
 
     it('keeps stopping the remaining packs and retains ownership when one fails', async () => {
