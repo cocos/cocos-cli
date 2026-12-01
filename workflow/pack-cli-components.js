@@ -1,0 +1,420 @@
+/**
+ * 把一份准备好的 CLI（已编译、依赖已安装）切成 src/entry/catalog.json 里的组件，写出下载源，
+ * 再生成 npm 装的那个只有命令入口的包。不安装、不编译、不上传。
+ *
+ * 归组件的规则：
+ * - dist 下的文件按 src/core/packs/packs.json 归能力包，再归到包含这个包的组件；
+ * - 其它文件按组件目录里的 files 前缀归，最长的前缀胜出；
+ * - node_modules 里的每个包，归到引用它的组件；被多个组件引用时归到这些组件共同依赖的那个，
+ *   没有任何组件引用的归 extras。“引用”是指组件自己的代码里出现了这个包名的字符串，
+ *   以及由此按 package.json 的依赖能走到的包——宁可多算，不漏。
+ * - 每个文件必须恰好归一个组件，否则报错。
+ *
+ * 含有本机专用文件（原生模块、可执行文件、static/tools）的组件按 <系统>-<CPU 架构> 发布，其余是 any。
+ * 同一个修订号下已有的压缩包保留不重写，所以别的机器可以往同一个下载源里补自己的那一份。
+ */
+'use strict';
+
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { parseArgs } = require('node:util');
+const { planSdk } = require('./pack-sdk');
+const { writeArchive } = require('./pack-engine-parts');
+
+const EXTRAS = 'extras';
+const PLATFORMS_DIR = 'packages/platforms';
+const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+const hostKey = () => `${process.platform}-${process.arch}`;
+const megabytes = bytes => `${(bytes / 1048576).toFixed(1)} MB`;
+
+async function writeJson(file, value) {
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    await fsp.writeFile(file, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+async function fileHash(file) {
+    if (file.content) return crypto.createHash('sha256').update(file.content).digest('hex');
+    const hash = crypto.createHash('sha256');
+    for await (const chunk of fs.createReadStream(file.source)) hash.update(chunk);
+    return hash.digest('hex');
+}
+
+async function mapLimit(items, action, concurrency = 16) {
+    let cursor = 0;
+    const results = new Array(items.length);
+    await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+        while (cursor < items.length) {
+            const index = cursor++;
+            results[index] = await action(items[index]);
+        }
+    }));
+    return results;
+}
+
+/** 每个能力包恰好在一个组件里；组件之间的依赖 = 能力包的依赖推出来的 + 目录里写明的 */
+function resolveComponents(catalog, packs) {
+    const owner = {};
+    for (const [name, component] of Object.entries(catalog.components)) {
+        if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) throw new Error(`Invalid component name: ${name}`);
+        for (const pack of component.packs) {
+            if (!packs[pack]) throw new Error(`Component "${name}" lists unknown pack "${pack}"`);
+            if (owner[pack]) throw new Error(`Pack "${pack}" is in both components "${owner[pack]}" and "${name}"`);
+            owner[pack] = name;
+        }
+    }
+    const unowned = Object.keys(packs).filter(pack => !owner[pack]);
+    if (unowned.length) throw new Error(`Packs not in any component of src/entry/catalog.json: ${unowned.join(', ')}`);
+
+    const deps = {};
+    for (const [name, component] of Object.entries(catalog.components)) {
+        const direct = new Set(component.deps || []);
+        for (const dep of direct) if (!catalog.components[dep]) throw new Error(`Component "${name}" depends on unknown component "${dep}"`);
+        for (const pack of component.packs) for (const dep of packs[pack].deps) if (owner[dep] !== name) direct.add(owner[dep]);
+        deps[name] = [...direct].sort();
+    }
+    const closure = {};
+    const visit = (name, seen) => {
+        if (closure[name]) return closure[name];
+        if (seen.has(name)) throw new Error(`Component dependency cycle through "${name}"`);
+        seen.add(name);
+        const result = new Set();
+        for (const dep of deps[name]) { result.add(dep); for (const transitive of visit(dep, seen)) result.add(transitive); }
+        seen.delete(name);
+        return closure[name] = result;
+    };
+    for (const name of Object.keys(deps)) visit(name, new Set());
+    for (const platform of Object.keys(catalog.platforms)) {
+        if (!catalog.components[catalog.platforms[platform]]) throw new Error(`Platform "${platform}" names unknown component "${catalog.platforms[platform]}"`);
+    }
+    return { owner, deps, closure };
+}
+
+const stem = file => file.replace(/(\.d\.ts|\.js\.map|\.[cm]?[jt]sx?|\.json|\.map)$/, '');
+
+/** dist 下的文件属于哪个能力包。packs.json 里写的是 src 下的路径，路径最长的声明胜出 */
+function createPackResolver(packs) {
+    const rules = [];
+    for (const [name, pack] of Object.entries(packs)) for (const rule of pack.paths) rules.push({ name, rule, directory: rule.endsWith('/'), stem: stem(rule) });
+    rules.sort((a, b) => b.rule.length - a.rule.length);
+    return distFile => {
+        const source = `src/${distFile.slice('dist/'.length)}`;
+        const sourceStem = stem(source);
+        return rules.find(rule => rule.directory ? source.startsWith(rule.rule) : sourceStem === rule.stem)?.name;
+    };
+}
+
+function createFileResolver(catalog) {
+    const rules = [];
+    for (const [name, component] of Object.entries(catalog.components)) for (const rule of component.files || []) rules.push({ name, rule });
+    rules.sort((a, b) => b.rule.length - a.rule.length);
+    return file => rules.find(rule => rule.rule.endsWith('/') ? file.startsWith(rule.rule) : file === rule.rule)?.name;
+}
+
+const MAGIC = ['feedface', 'feedfacf', 'cefaedfe', 'cffaedfe', 'cafebabe', '7f454c46'];
+/** 原生模块、动态库、可执行文件：换一种机器就不能用 */
+function isHostBinary(file) {
+    if (/\.(node|dylib|so|dll|exe)$/i.test(file.path) || /\.so\.\d/.test(file.path)) return true;
+    if (!file.source || !(file.mode & 0o111) || file.bytes < 4) return false;
+    const header = Buffer.alloc(4);
+    const descriptor = fs.openSync(file.source, 'r');
+    try { fs.readSync(descriptor, header, 0, 4, 0); } finally { fs.closeSync(descriptor); }
+    return MAGIC.includes(header.toString('hex')) || header.toString('latin1', 0, 2) === 'MZ';
+}
+
+const LITERAL = /(["'`])((?:@[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+)(?:\/[^"'`\\\s]*)?\1/g;
+/** 代码里出现过的、可能是包名的字符串 */
+function literals(text) {
+    const names = new Set();
+    for (const match of text.replace(/\/\/# sourceMappingURL=.*$/gm, '').matchAll(LITERAL)) names.add(match[2]);
+    return names;
+}
+
+/** 把 node_modules 里的每个包归到一个组件 */
+async function attributePackages({ files, nodes, assigned, closure }) {
+    const packages = new Map(nodes.map(node => [node.destination, node]));
+    // 和 Node 找模块一样，从引用它的目录一层层往上找 node_modules
+    const resolve = (name, from) => {
+        for (let directory = from; ; directory = path.posix.dirname(directory)) {
+            const candidate = path.posix.join(directory === '.' ? '' : directory, 'node_modules', name);
+            if (packages.has(candidate)) return candidate;
+            if (directory === '.' || directory === '/' || directory === '') return undefined;
+        }
+    };
+    const reach = new Map(); // 包 → 引用到它的组件
+    const queues = new Map(); // 组件 → 待展开的包
+    const touch = (component, destination) => {
+        if (!reach.has(destination)) reach.set(destination, new Set());
+        if (reach.get(destination).has(component)) return;
+        reach.get(destination).add(component);
+        if (!queues.has(component)) queues.set(component, []);
+        queues.get(component).push(destination);
+    };
+    // static/tools 下是独立的工具，不算 CLI 自己的代码
+    const scripts = files.filter(file => assigned.has(file.path) && /\.[cm]?js$/.test(file.path) && !file.path.startsWith('static/tools/'));
+    await mapLimit(scripts, async file => {
+        const text = file.content ? file.content.toString('utf8') : await fsp.readFile(file.source, 'utf8');
+        const component = assigned.get(file.path);
+        for (const name of literals(text)) {
+            const destination = resolve(name, path.posix.dirname(file.path));
+            if (destination) touch(component, destination);
+        }
+    });
+    for (const [component, queue] of queues) {
+        for (let index = 0; index < queue.length; index++) {
+            const node = packages.get(queue[index]);
+            const specs = { ...node.manifest.peerDependencies, ...node.manifest.dependencies, ...node.manifest.optionalDependencies };
+            for (const name of Object.keys(specs)) {
+                const destination = resolve(name, node.destination);
+                if (destination) touch(component, destination);
+            }
+        }
+    }
+    const owners = new Map();
+    for (const destination of packages.keys()) {
+        const users = [...(reach.get(destination) || [])];
+        if (!users.length) { owners.set(destination, EXTRAS); continue; }
+        if (users.length === 1) { owners.set(destination, users[0]); continue; }
+        // 所有引用方都依赖（或者就是）它的组件里，最靠上的那个
+        const common = Object.keys(closure).filter(candidate => users.every(user => user === candidate || closure[user].has(candidate)));
+        const lowest = common.find(candidate => common.every(other => other === candidate || closure[candidate].has(other)));
+        if (!lowest) throw new Error(`Components ${users.join(', ')} share ${destination} but have no component in common to hold it`);
+        owners.set(destination, lowest);
+    }
+    return owners;
+}
+
+/** 目录里的平台插件：每个一个组件，原样放进 packages/platforms/<目录名> */
+async function planPlatformPlugins(directory) {
+    const plugins = [];
+    for (const entry of (await fsp.readdir(directory)).sort()) {
+        const root = path.join(directory, entry);
+        const manifestFile = path.join(root, 'package.json');
+        if (!fs.existsSync(manifestFile)) continue;
+        const platform = readJson(manifestFile).contributes?.builder?.platform;
+        if (typeof platform !== 'string' || !platform) continue;
+        const component = `platform-${entry.toLowerCase().replace(/[^a-z0-9-]/g, '-')}`;
+        const files = [];
+        const walk = async (source, relative, ancestors) => {
+            const name = path.basename(source);
+            if (['.git', '.bin', '.DS_Store', '.github', '.vscode', '.idea'].includes(name)) return;
+            const real = await fsp.realpath(source).catch(() => undefined);
+            if (!real) return; // 断掉的链接
+            const stat = await fsp.stat(real);
+            if (stat.isDirectory()) {
+                if (ancestors.has(real)) throw new Error(`Circular link: ${source}`);
+                const next = new Set(ancestors).add(real);
+                for (const child of (await fsp.readdir(real)).sort()) await walk(path.join(source, child), `${relative}/${child}`, next);
+            } else if (stat.isFile()) {
+                files.push({ source: real, path: `${PLATFORMS_DIR}/${entry}${relative}`, bytes: stat.size, mode: stat.mode & 0o777 });
+            }
+        };
+        await walk(root, '', new Set());
+        plugins.push({ component, platform, title: `${platform} target (platform plugin ${entry})`, files });
+    }
+    return plugins;
+}
+
+async function planCliComponents({ source, platforms }) {
+    const plan = await planSdk({ kind: 'cli', source });
+    const root = plan.root;
+    // 入口靠命令清单认命令；清单和实际的命令对不上，装出来的入口就会认错命令
+    const { generateCommandManifest, serialize } = require('./generate-command-manifest');
+    const manifestFile = path.join(root, 'dist', 'entry', 'commands.json');
+    if (!fs.existsSync(manifestFile) || fs.readFileSync(manifestFile, 'utf8') !== serialize(generateCommandManifest(root))) {
+        throw new Error('dist/entry/commands.json is missing or does not match the commands of this CLI. Run: npm run generate:commands');
+    }
+    const catalog = readJson(path.join(root, 'dist', 'entry', 'catalog.json'));
+    const packs = readJson(path.join(root, 'dist', 'core', 'packs', 'packs.json')).packs;
+    const graph = resolveComponents(catalog, packs);
+    const packOf = createPackResolver(packs);
+    const ruleOf = createFileResolver(catalog);
+
+    // 平台插件不走 SDK 那套规则（它会丢掉插件自带的 node_modules），单独处理
+    const files = plan.files.filter(file => !file.path.startsWith(`${PLATFORMS_DIR}/`));
+    const assigned = new Map();
+    const unassigned = [];
+    for (const file of files) {
+        if (file.path.startsWith('node_modules/')) continue;
+        const component = ruleOf(file.path) ?? (file.path.startsWith('dist/') ? graph.owner[packOf(file.path)] : undefined);
+        if (component) assigned.set(file.path, component); else unassigned.push(file.path);
+    }
+    if (unassigned.length) {
+        throw new Error(`Files not assigned to any component (add them to a pack in src/core/packs/packs.json or to files in src/entry/catalog.json):\n  ${unassigned.slice(0, 40).join('\n  ')}${unassigned.length > 40 ? `\n  … ${unassigned.length - 40} more` : ''}`);
+    }
+
+    const owners = await attributePackages({ files, nodes: plan.graph.nodes, assigned, closure: graph.closure });
+    const destinations = [...owners.keys()].sort((a, b) => b.length - a.length);
+    const restricted = new Set(plan.graph.nodes.filter(node => node.manifest.os || node.manifest.cpu).map(node => node.destination));
+    const hostFiles = new Set();
+    for (const file of files) {
+        if (file.path.startsWith('node_modules/')) {
+            const destination = destinations.find(candidate => file.path.startsWith(`${candidate}/`));
+            if (!destination) throw new Error(`File outside every installed package: ${file.path}`);
+            assigned.set(file.path, owners.get(destination));
+            if (restricted.has(destination)) hostFiles.add(file.path);
+        }
+        if (file.path.startsWith('static/tools/') || isHostBinary(file)) hostFiles.add(file.path);
+    }
+
+    const components = {};
+    for (const [name, component] of Object.entries(catalog.components)) {
+        components[name] = { title: component.title, deps: graph.deps[name], packs: component.packs, files: [], packages: [] };
+    }
+    for (const file of files) components[assigned.get(file.path)].files.push(file);
+    for (const [destination, component] of owners) components[component].packages.push(destination);
+    const platformMap = { ...catalog.platforms };
+
+    const directory = platforms ?? (fs.existsSync(path.join(root, PLATFORMS_DIR)) ? path.join(root, PLATFORMS_DIR) : undefined);
+    for (const plugin of directory ? await planPlatformPlugins(directory) : []) {
+        if (components[plugin.component]) throw new Error(`Platform plugin component name is taken: ${plugin.component}`);
+        if (platformMap[plugin.platform]) throw new Error(`Platform "${plugin.platform}" is provided by both ${platformMap[plugin.platform]} and ${plugin.component}`);
+        // 插件挂在构建流程上
+        components[plugin.component] = { title: plugin.title, deps: [graph.owner['builder-common']], packs: [], files: plugin.files, packages: [], plugin: true };
+        platformMap[plugin.platform] = plugin.component;
+        for (const file of plugin.files) if (isHostBinary(file)) hostFiles.add(file.path);
+    }
+
+    for (const component of Object.values(components)) {
+        component.files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+        component.packages.sort();
+        component.artifact = component.files.some(file => hostFiles.has(file.path)) ? hostKey() : 'any';
+        component.unpackedBytes = component.files.reduce((sum, file) => sum + file.bytes, 0);
+    }
+    return { root, version: plan.version, components, platforms: platformMap, hostFiles, files, entryDependencies: plan.graph.nodes };
+}
+
+/**
+ * 修订号：这份 CLI 里与机器无关的文件的内容。同一份源码和依赖在不同机器上打出来的是同一个修订号，
+ * 各台机器的本机专用压缩包才能放进同一个目录。
+ */
+async function cliRevision(planned) {
+    const portable = planned.files.filter(file => !planned.hostFiles.has(file.path));
+    const hashes = await mapLimit(portable, fileHash);
+    const hash = crypto.createHash('sha256');
+    hash.update(JSON.stringify(portable.map((file, index) => [file.path, hashes[index]]).sort((a, b) => a[0] < b[0] ? -1 : 1)));
+    return `sha256:${hash.digest('hex')}`;
+}
+
+/** npm 装的包：只有入口代码、命令清单、组件目录，依赖只有 commander 和 tar */
+async function packEntry({ planned, revision, registry, output }) {
+    const tar = require('tar');
+    const manifest = readJson(path.join(planned.root, 'package.json'));
+    const installed = name => {
+        const node = planned.entryDependencies.find(candidate => candidate.destination === `node_modules/${name}`);
+        if (!node) throw new Error(`The entry needs ${name}, which is not installed`);
+        return node.manifest.version;
+    };
+    const staging = await fsp.mkdtemp(path.join(os.tmpdir(), 'cli-entry-'));
+    try {
+        const target = path.join(staging, 'package');
+        const entryFiles = planned.files.filter(file => file.path.startsWith('dist/entry/') && /\.(js|json)$/.test(file.path));
+        for (const file of entryFiles) {
+            const destination = path.join(target, ...file.path.split('/'));
+            await fsp.mkdir(path.dirname(destination), { recursive: true });
+            await fsp.copyFile(file.source, destination);
+        }
+        await fsp.chmod(path.join(target, 'dist', 'entry', 'cli.js'), 0o755);
+        for (const name of ['LICENSE', 'readme.md', 'README-zh.md']) {
+            if (fs.existsSync(path.join(planned.root, name))) await fsp.copyFile(path.join(planned.root, name), path.join(target, name));
+        }
+        await writeJson(path.join(target, 'package.json'), {
+            name: manifest.name, version: manifest.version, description: manifest.description, license: manifest.license,
+            repository: manifest.repository, engines: manifest.engines,
+            bin: { cocos: './dist/entry/cli.js' },
+            dependencies: { commander: installed('commander'), tar: installed('tar') },
+        });
+        await writeJson(path.join(target, 'cli-entry.json'), { schemaVersion: 1, cliVersion: planned.version, revision, ...(registry ? { registry } : {}) });
+        const file = path.join(output, 'npm', `${manifest.name.replace(/^@/, '').replace('/', '-')}-${manifest.version}.tgz`);
+        await fsp.mkdir(path.dirname(file), { recursive: true });
+        await tar.create({ file, gzip: true, portable: true, cwd: staging }, ['package']);
+        return { file, bytes: (await fsp.stat(file)).size, files: entryFiles.length };
+    } finally {
+        await fsp.rm(staging, { recursive: true, force: true });
+    }
+}
+
+async function packCliComponents(options) {
+    const source = options.source || path.join(__dirname, '..');
+    const planned = await planCliComponents({ source, platforms: options.platforms });
+    const requested = options.components?.length ? options.components : Object.keys(planned.components);
+    for (const name of requested) if (!planned.components[name]) throw new Error(`Unknown CLI component: ${name}`);
+    const summary = {
+        cliVersion: planned.version, output: path.resolve(options.output),
+        components: requested.map(name => {
+            const component = planned.components[name];
+            return { name, artifact: component.artifact, deps: component.deps, files: component.files.length, unpackedBytes: component.unpackedBytes, packages: component.packages.length };
+        }),
+    };
+    if (options.dryRun) return summary;
+
+    summary.revision = await cliRevision(planned);
+    const tag = summary.revision.replace(/^sha256:/, '').slice(0, 12);
+    const relative = `${planned.version}/${tag}`;
+    const directory = path.join(summary.output, planned.version, tag);
+    const indexFile = path.join(directory, 'index.json');
+    await fsp.mkdir(directory, { recursive: true });
+    const index = fs.existsSync(indexFile) ? readJson(indexFile) : { schemaVersion: 1, cliVersion: planned.version, revision: summary.revision, components: {}, platforms: {} };
+    if (index.revision !== summary.revision) throw new Error(`${indexFile} belongs to another revision: ${index.revision}`);
+    index.platforms = { ...index.platforms, ...planned.platforms };
+    for (const item of summary.components) {
+        const component = planned.components[item.name];
+        // 没有文件的组件（这台机器没有的工具）不发布
+        if (!item.files) { item.skipped = 'no files'; continue; }
+        const entry = index.components[item.name] ??= { title: component.title, deps: component.deps, packs: component.packs, artifacts: {} };
+        Object.assign(entry, { title: component.title, deps: component.deps, packs: component.packs });
+        const file = `${item.name}${item.artifact === 'any' ? '' : `-${item.artifact}`}.tgz`;
+        const existing = entry.artifacts[item.artifact];
+        if (existing && !options.force && fs.existsSync(path.join(directory, file))) {
+            // 修订号相同，内容就相同；已经发布的压缩包不重写，装过它的机器记着它的摘要
+            Object.assign(item, { sha256: existing.sha256, bytes: existing.bytes, kept: true });
+            continue;
+        }
+        options.onProgress?.(item);
+        const archive = await writeArchive(component.files, planned.root, path.join(directory, file));
+        Object.assign(item, archive);
+        entry.artifacts[item.artifact] = { file: `${relative}/${file}`, ...archive, files: item.files, unpackedBytes: item.unpackedBytes };
+        await writeJson(indexFile, index); // 每写完一个就落盘，中途打断也留下可用的索引
+    }
+    await writeJson(indexFile, index);
+    // 每个组件里有哪些第三方包，查归属用；运行时不读
+    await writeJson(path.join(directory, 'packages.json'), Object.fromEntries(Object.entries(planned.components).map(([name, component]) => [name, component.packages])));
+
+    const registryFile = path.join(summary.output, 'index.json');
+    const registry = fs.existsSync(registryFile) ? readJson(registryFile) : { schemaVersion: 1, latest: planned.version, versions: {} };
+    registry.versions[planned.version] = { revision: summary.revision, index: `${relative}/index.json` };
+    registry.latest = planned.version;
+    await writeJson(registryFile, registry);
+
+    summary.entry = await packEntry({ planned, revision: summary.revision, registry: options.registry, output: summary.output });
+    return summary;
+}
+
+async function main() {
+    const { values } = parseArgs({ options: {
+        source: { type: 'string' }, output: { type: 'string' }, registry: { type: 'string' }, platforms: { type: 'string' },
+        components: { type: 'string' }, force: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' },
+    } });
+    if (values.help) {
+        console.log('node workflow/pack-cli-components.js [--source CLI] [--output DIRECTORY] [--registry URL] [--platforms DIRECTORY] [--components a,b] [--force] [--dry-run]\n'
+            + 'Cuts a built CLI with installed dependencies into the components of src/entry/catalog.json, writes a download registry,\n'
+            + 'and writes the npm package that holds only the command entry (npm/<name>-<version>.tgz in the output).\n'
+            + '--registry is the address the entry downloads from when COCOS_CLI_REGISTRY is not set.\n'
+            + '--platforms is a directory of platform plugins; each becomes a component of its own. Default: packages/platforms of the CLI, if present.\n'
+            + 'Archives already published for the same revision are kept unless --force is given.');
+        return;
+    }
+    const root = path.join(__dirname, '..');
+    const summary = await packCliComponents({
+        source: values.source || root, output: values.output || path.join(root, '.publish', 'cli-registry'),
+        registry: values.registry, platforms: values.platforms, force: values.force, dryRun: values['dry-run'],
+        components: values.components?.split(',').map(name => name.trim()).filter(Boolean),
+        onProgress: item => console.error(`[${item.name}] ${item.files} files, ${megabytes(item.unpackedBytes)}`),
+    });
+    console.log(JSON.stringify(summary, null, 2));
+}
+
+if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
+module.exports = { packCliComponents, planCliComponents, resolveComponents, createPackResolver };
