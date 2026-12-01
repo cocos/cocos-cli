@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 /* global require, process, __dirname */
 require('./release-engine-sdk.test.cjs');
+require('./build-simulator-runtime.test.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

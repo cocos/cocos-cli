@@ -1,0 +1,51 @@
+/* eslint-disable @typescript-eslint/no-require-imports */
+/* global require, process, __dirname */
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+
+test('simulator runtime command exits after writing artifacts even if a dependency keeps Node alive', t => {
+    const temporary = fs.realpathSync(os.tmpdir());
+    const engine = fs.realpathSync(fs.mkdtempSync(path.join(temporary, 'cocos simulator runtime ')));
+    assert.equal(path.dirname(engine), temporary);
+    t.after(() => fs.rmSync(engine, { recursive: true, force: true }));
+    const write = (name, contents) => {
+        const file = path.join(engine, name);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, contents);
+    };
+
+    write('package.json', JSON.stringify({ version: '4.0.0' }));
+    write('node_modules/@cocos/ccbuild/index.js', `
+        setInterval(() => {}, 60_000);
+        const fs = require('node:fs');
+        const path = require('node:path');
+        exports.StatsQuery = { create: async () => ({
+            getFeatures: () => ['spine-3.8'],
+            getUnitsOfFeatures: () => ['core'],
+        }) };
+        exports.buildEngine = async ({ out }) => fs.writeFileSync(path.join(out, 'core.js'), 'engine');
+    `);
+    write('node_modules/@cocos/module-system/index.js', `
+        exports.build = async ({ out }) => require('node:fs').writeFileSync(out, 'system');
+    `);
+    write('node_modules/@cocos/build-polyfills/index.js', `
+        module.exports = async ({ file }) => require('node:fs').writeFileSync(file, 'polyfills');
+    `);
+
+    const script = path.join(__dirname, '../build-simulator-runtime.js');
+    const result = spawnSync(process.execPath, [script, '--enginePath', engine, '--spineFeature=spine-3.8'], {
+        encoding: 'utf8',
+        timeout: 10000,
+        env: { ...process.env, SKIP_SIMULATOR_BUILD: '0', SKIP_SIMULATOR_RUNTIME_BUILD: '0' },
+    });
+
+    const manifest = JSON.parse(fs.readFileSync(path.join(engine, 'bin/simulator/simulator-artifact.json'), 'utf8'));
+    assert.equal(manifest.kind, 'runtime');
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Simulator static assets prepared at:/);
+});
