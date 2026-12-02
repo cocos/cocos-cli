@@ -47,9 +47,9 @@ this.options.includeModules = this.options.includeModules.filter((module: string
 !this.options.includeModules.includes('legacy-pipeline') && this.options.includeModules.push('legacy-pipeline');
 ```
 
-### 删除自动加入 debug-renderer 的行为
+### 保留 debug-renderer 默认配置并删除构建强制追加
 
-已删除 `common-options-validator.ts` 中无条件追加 `debug-renderer` 的代码，并从 `src/core/engine/index.ts` 的 `createFallbackDefaultConfig` 兜底模块列表中移除该项。用户或项目显式选择的 `debug-renderer` 仍会保留；面板关闭该模块后，不再被构建校验自动加回。引擎的模块定义和功能支持保持不变。
+`src/core/engine/index.ts` 的 `createFallbackDefaultConfig` 兜底模块列表保留 `debug-renderer`，使用兜底配置时默认包含该模块。仅删除 `common-options-validator.ts` 中无条件追加 `debug-renderer` 的代码。用户或项目显式选择仍会保留；面板关闭该模块后，不再被构建校验自动加回。引擎的模块定义和功能支持保持不变。
 
 ### 验证结果
 
