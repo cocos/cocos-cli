@@ -144,7 +144,11 @@ export class Project implements IProject {
         return this._libraryDir;
     }
 
-    public static async create(projectPath: string, type: ProjectType = '3d'): Promise<boolean> {
+    public static async create(
+        projectPath: string,
+        type: ProjectType = '3d',
+        explicitSceneFormat?: 'text' | 'json',
+    ): Promise<boolean> {
         try {
             const packageJSONPath = Project.getPackageJsonPath(projectPath);
             if (existsSync(packageJSONPath)) {
@@ -166,6 +170,25 @@ export class Project implements IProject {
             const settingsDir = join(projectPath, 'settings', 'v2', 'packages');
             await safeOutputJSON(join(settingsDir, 'engine.json'), createDefaultEngineSettings(GlobalPaths.enginePath));
             await safeOutputJSON(join(settingsDir, 'project.json'), defaultProjectSettings);
+            const sceneFormat: 'text' | 'json' = explicitSceneFormat
+                ?? (process.env.COCOS_PROJECT_SCENE_FORMAT?.trim().toLowerCase() === 'json' ? 'json' : 'text');
+            const cocosConfig: Record<string, unknown> = {
+                sceneFormat,
+                engine: {
+                    designResolution: {
+                        width: defaultProjectSettings.general.designResolution.width,
+                        height: defaultProjectSettings.general.designResolution.height,
+                        fitWidth: true,
+                        fitHeight: false,
+                    },
+                },
+            };
+            await safeOutputJSON(join(projectPath, 'settings', 'cocos.config.json'), cocosConfig);
+            const { createSceneFile } = await import('../../tscene/template');
+            createSceneFile(projectPath, {
+                file: sceneFormat === 'json' ? 'assets/Main.scene' : 'assets/Main.tscene',
+                template: type === '2d' ? '2d' : '3d',
+            });
 
             return true;
         } catch (error) {

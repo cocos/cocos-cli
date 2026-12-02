@@ -3,7 +3,18 @@ import { initSentry } from './core/base/sentry';
 initSentry();
 
 import { Command } from 'commander';
-import { BuildCommand, McpServerCommand, CommandRegistry, CreateCommand, MakeCommand, RunCommand, UploadCommand, PublishCommand } from './commands';
+import {
+    BuildCommand,
+    McpServerCommand,
+    CommandRegistry,
+    CreateCommand,
+    MakeCommand,
+    RunCommand,
+    UploadCommand,
+    PublishCommand,
+    ValidateCommand,
+    SceneCommand,
+} from './commands';
 import { config } from './display/config';
 import { setEnginePathOverride } from './global';
 import { DoctorCommand } from './commands/doctor';
@@ -37,6 +48,8 @@ commandRegistry.register(new RunCommand(program));
 commandRegistry.register(new UploadCommand(program));
 commandRegistry.register(new PublishCommand(program));
 commandRegistry.register(new DoctorCommand(program));
+commandRegistry.register(new ValidateCommand(program));
+commandRegistry.register(new SceneCommand(program));
 
 // 注册所有命令
 commandRegistry.registerAll();

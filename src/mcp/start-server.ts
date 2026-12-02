@@ -8,7 +8,7 @@ export async function startServer(folder: string, port?: number, options: { scen
     const cocosAPI = await CocosAPI.create();
     await cocosAPI.startup(folder, port, { allowedOrigins: options.sceneSessionOrigins ?? (options.sceneSessionOrigin ? [options.sceneSessionOrigin] : undefined), publishReady: false });
     try {
-    const middleware = new McpMiddleware();
+    const middleware = new McpMiddleware(folder);
     register('mcp', middleware.getMiddlewareContribution());
     if (options.sceneSessionFile) {
         const { startSessionServer } = await import('../lib/scene/scene');

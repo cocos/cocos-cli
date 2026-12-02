@@ -3,7 +3,7 @@
  */
 
 import { refresh, reimport, queryUrl, Asset, type AssetDBRefreshOptions } from '@cocos/asset-db';
-import { copy as fsCopy, move, remove, existsSync } from 'fs-extra';
+import { copy as fsCopy, move, remove, existsSync, readFile } from 'fs-extra';
 import { isAbsolute, basename, dirname, join, relative, extname, resolve } from 'path';
 import { lstatSync, realpathSync, statSync } from 'fs';
 import { IMoveOptions } from '../@types/private';
@@ -21,6 +21,8 @@ import assetQuery, { ASSET_TREE_INFO_DATA_KEYS } from './query';
 import utils from '../../base/utils';
 import EventEmitter from 'events';
 import { mergeMeta } from '../asset-handler/utils';
+import { findConflictingSibling, isTextSceneFile } from '../../tscene/format-registry';
+import { isTsceneSource, tsceneTextToSave, withoutTsceneExtras } from '../asset-handler/assets/scene/tscene';
 import * as lodash from 'lodash';
 
 const REIMPORT_BUSY_TIMEOUT_MS = 10_000;
@@ -69,13 +71,22 @@ function isScriptAsset(asset: IAsset) {
 function getSceneOrPrefabAssetKind(asset: IAsset): 'scene' | 'prefab' | null {
     const importer = asset.meta?.importer;
     const source = asset.source || '';
-    if (importer === 'scene' || /\.scene$/i.test(source)) {
+    if (importer === 'scene' || /\.(?:scene|fire|tscene)$/i.test(source)) {
         return 'scene';
     }
-    if (importer === 'prefab' || /\.prefab$/i.test(source)) {
+    if (importer === 'prefab' || /\.(?:prefab|tprefab)$/i.test(source)) {
         return 'prefab';
     }
     return null;
+}
+
+function assertNoConflictingSceneSibling(targetPath: string): void {
+    const sibling = findConflictingSibling(targetPath);
+    if (sibling && (isTextSceneFile(targetPath) || isTextSceneFile(sibling))) {
+        throw new Error(
+            `[ASSET_FORMAT_COLLISION] Cannot write ${basename(targetPath)} because conflicting sibling ${basename(sibling)} exists in the same directory.`,
+        );
+    }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -409,9 +420,58 @@ class AssetOperation extends EventEmitter {
         return this._saveAssetContent(asset, content);
     }
 
+    private readonly _tsceneSaveQueues = new Map<string, Promise<unknown>>();
+
+    private async _withTsceneSaveLock<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+        const key = resolve(filePath);
+        const prev = this._tsceneSaveQueues.get(key) ?? Promise.resolve();
+        let release!: () => void;
+        const gate = new Promise<void>(r => { release = r; });
+        const tail = prev.then(() => gate, () => gate);
+        this._tsceneSaveQueues.set(key, tail);
+        await prev.catch(() => undefined);
+        try {
+            return await fn();
+        } finally {
+            release();
+            if (this._tsceneSaveQueues.get(key) === tail) {
+                this._tsceneSaveQueues.delete(key);
+            }
+        }
+    }
+
     private async _saveAssetContent(asset: IAsset, content: string | Buffer) {
-        this._validateAssetContentBeforeSave(asset, content);
-        const res = await assetHandlerManager.saveAsset(asset, content);
+        const kind = getSceneOrPrefabAssetKind(asset);
+        if (kind && isTsceneSource(asset.source)) {
+            return this._withTsceneSaveLock(asset.source, async () => {
+                const contentToWrite = tsceneTextToSave(
+                    {
+                        uuid: asset.uuid,
+                        url: asset.url,
+                        basename: basename(asset.source, extname(asset.source)),
+                        source: asset.source,
+                        getData: typeof (asset as any).getData === 'function' ? (key: any) => (asset as any).getData(key) : undefined,
+                    },
+                    kind,
+                    content,
+                    (jsonText) => getSceneOrPrefabJsonError(asset, jsonText),
+                );
+                const res = await assetHandlerManager.saveAsset(asset, contentToWrite);
+                if (res) {
+                    await asset._assetDB.reimport(asset.uuid);
+                }
+                if (asset && (!asset.imported || asset.invalid)) {
+                    throw asset.importError || new Error(`Save asset ${asset.source} failed`);
+                }
+                return assetQuery.encodeAsset(asset);
+            });
+        }
+        let contentToWrite = content;
+        if (kind) {
+            contentToWrite = withoutTsceneExtras(content);
+        }
+        this._validateAssetContentBeforeSave(asset, contentToWrite);
+        const res = await assetHandlerManager.saveAsset(asset, contentToWrite);
         if (res) {
             await asset._assetDB.reimport(asset.uuid);
         }
@@ -473,6 +533,7 @@ class AssetOperation extends EventEmitter {
             options.target = url2path(options.target);
         }
         options.target = this._checkOverwrite(options.target, options);
+        assertNoConflictingSceneSibling(options.target);
         const affectedGraphs = this._queryAnimationGraphAssetsAt(options.target);
         return this._runAnimationGraphExternalWrites(affectedGraphs, async () => {
             const assetPath = await assetHandlerManager.createAsset(options);
@@ -512,14 +573,38 @@ class AssetOperation extends EventEmitter {
         const extName = extname(createInfo.fullFileName);
         const fileName = extName && baseName.endsWith(extName) ? baseName : baseName + extName;
         const target = join(dir, fileName);
+        // Check format collisions BEFORE encoding templates so failed creates never mutate referenced `.meta` aliases.
+        assertNoConflictingSceneSibling(target);
+
+        let content = options?.content;
+        let template = createInfo.template;
+        if (isTsceneSource(target) && content === undefined && template) {
+            const templatePath = url2path(template);
+            if (existsSync(templatePath)) {
+                const rawTemplate = await readFile(templatePath, 'utf8');
+                const kind = type === 'scene' ? 'scene' : 'prefab';
+                content = tsceneTextToSave(
+                    {
+                        uuid: '',
+                        url: this._pathToDbUrlIfInsideAssetDB(target),
+                        basename: basename(target, extname(target)),
+                    },
+                    kind,
+                    rawTemplate,
+                    () => null,
+                    { rekey: true },
+                );
+                template = undefined;
+            }
+        }
 
         const assetInfo = await this.createAsset({
             handler: createInfo.handler,
             target,
             overwrite: options?.overwrite ?? false,
             rename: options?.rename ?? false,
-            template: createInfo.template,
-            content: options?.content,
+            template,
+            content,
         });
         if (type === 'scene' && ['2d', '3d', 'quality'].includes(createInfo.name || '') && options?.content === undefined) {
             const { sceneConfigInstance } = await import('../../scene/scene-configs');
@@ -1042,6 +1127,7 @@ class AssetOperation extends EventEmitter {
         const sourceUuid = asset.uuid;
         const requestedTarget = target;
         target = this._checkOverwrite(target, option, this._isMoveTargetOccupied);
+        assertNoConflictingSceneSibling(target);
         const queryTarget = (): IAsset | null => {
             if (request && target === request.target) {
                 return request.targetUuid ? assetQuery.queryAsset(request.targetUuid) : null;
@@ -1129,6 +1215,7 @@ class AssetOperation extends EventEmitter {
 
         let target = join(dirname(source), newName);
         target = this._checkOverwrite(target, option);
+        assertNoConflictingSceneSibling(target);
         // 源地址不能被目标地址包含，也不能相等
         if (target.startsWith(join(source, '/'))) {
             throw new Error(`${i18n.t('assets.rename_asset.fail.parent')} \nsource: ${source}\ntarget: ${target}`);

@@ -1,6 +1,7 @@
 'use strict';
 
 import i18n from '../../../../../base/i18n';
+import { toRuntimeSceneUrl } from '../../../../../tscene/format-registry';
 import { IBuilder, IInternalBuildOptions, IBundle } from '../../../../@types/protected';
 import { BuiltinBundleName } from '../../../../share/bundle-utils';
 import { BuilderAssetCache } from '../../manager/asset';
@@ -43,7 +44,7 @@ export async function handle(this: IBuilder, options: IInternalBuildOptions, res
             // 理论上进入构建前应该已经校验过，这里还是校验一下给一个可阅读的报错
             throw new Error('can not find start scene asset by uuid or url: ' + options.startScene);
         }
-        options.startScene = startSceneAsset.url;
+        options.startScene = toRuntimeSceneUrl(startSceneAsset.url);
     }
     if (!options.debug) {
         result.settings.rendering.renderPipeline = compressUuid(result.settings.rendering.renderPipeline, true);

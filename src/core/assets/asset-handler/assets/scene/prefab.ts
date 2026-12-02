@@ -1,28 +1,50 @@
 'use strict';
 
 import { Asset } from '@cocos/asset-db';
-import { version, versionCode } from './index';
 import { readJSON } from 'fs-extra';
+import { basename } from 'path';
 
 import { AssetHandler } from '../../../@types/protected';
-import { getDependList, removeNull } from '../../utils';
 import { writePath } from '../../../manager/filesystem';
+import { getDependList, removeNull } from '../../utils';
+import { resolveAssetReferencesForImporter } from '../../utils/resolve-asset-references';
+import {
+    findConflictingSibling,
+    isTextSceneFile,
+    resolveProjectFormatMode,
+    TEXT_PREFAB_EXT,
+} from '../../../../tscene/format-registry';
+import { version, versionCode } from './index';
+import {
+    compileTsceneSource,
+    CONSUMED_FACTS_KEY,
+    isTsceneSource,
+    resolveLiveProjectPaths,
+    SOURCE_DIGEST_KEY,
+    UNKNOWN_FIELDS_KEY,
+    UNRESOLVED_TYPES_KEY,
+} from './tscene';
 
 export const PrefabHandler: AssetHandler = {
-    // Handler 的名字，用于指定 Handler as 等
     name: 'prefab',
-    // 引擎内对应的类型
     assetType: 'cc.Prefab',
-    open(asset) {
-        // TODO: 实现打开预制体资产
+    open() {
         return false;
     },
     createInfo: {
         generateMenuInfo() {
+            let useText = false;
+            try {
+                const { projectPath } = resolveLiveProjectPaths();
+                useText = resolveProjectFormatMode(projectPath) === 'text';
+            } catch {
+                useText = false;
+            }
+            const ext = useText ? TEXT_PREFAB_EXT : '.prefab';
             return [
                 {
                     label: 'i18n:ENGINE.assets.newPrefab',
-                    fullFileName: 'Node.prefab',
+                    fullFileName: `Node${ext}`,
                     template: `db://internal/default_file_content/${PrefabHandler.name}/default.prefab`,
                     group: 'scene',
                     name: 'default',
@@ -35,57 +57,58 @@ export const PrefabHandler: AssetHandler = {
         version,
         versionCode,
 
-        /**
-         * 实际导入流程
-         * 需要自己控制是否生成、拷贝文件
-         *
-         * 返回是否导入成功的标记
-         * 如果返回 false，则 imported 标记不会变成 true
-         * 后续的一系列操作都不会执行
-         * @param asset 资源
-         */
         async import(asset: Asset) {
-            /**
-             * 为了保持生成的 prefab 根节点的 nodeName 与 prefab 资源 baseName 一致
-             * 在 meta 文件 userData 中增加一个标记 syncNodeName
-             * 当 prefab 资源的文件名称与 syncNodeName 不一致时，更新资源和 library 中的数据
-             */
-            const source = await readJSON(asset.source);
-
-            const basename = asset.basename || '';
-            let dirty =
-                source[0]._name !== basename || source[1]._name !== basename || source[0].persistent !== !!asset.userData.persistent;
-
-            if (dirty) {
-                // 更新资源的 name
-                source[0]._name = basename || '';
-                source[1]._name = basename || '';
-                source[0].persistent = !!asset.userData.persistent;
-            }
-            try {
-                // HACK 过去版本场景 prefab 资源可能会出现节点组件数据为空的情况
-                dirty = dirty || removeNull(source, asset.uuid);
-            } catch (error) {
-                console.debug(error);
-            }
-            // 同步到存档文件
-            if (dirty) {
-                try {
-                    const serializeJSON = JSON.stringify(source, undefined, 2);
-                    await writePath(asset.source, serializeJSON);
-                } catch (error) {
-                    // 有可能只读，只读的话就不管源文件了
+            const sibling = findConflictingSibling(asset.source);
+            if (sibling) {
+                asset.depend(sibling);
+                if (isTextSceneFile(asset.source) || isTextSceneFile(sibling)) {
+                    throw new Error(
+                        `[ASSET_FORMAT_COLLISION] Conflicting prefab formats coexist in the same directory: ${basename(asset.source)} and ${basename(sibling)}`,
+                    );
                 }
             }
+
+            const isText = isTsceneSource(asset.source);
+            const base = asset.basename || '';
+            let source: any[];
+            if (isText) {
+                const compiled = compileTsceneSource(asset, 'prefab');
+                source = compiled.objects;
+                asset.setData(UNRESOLVED_TYPES_KEY as any, compiled.unresolvedTypes);
+                asset.setData(UNKNOWN_FIELDS_KEY as any, compiled.unknownFields);
+                asset.setData(CONSUMED_FACTS_KEY as any, compiled.consumedFacts);
+                asset.setData(SOURCE_DIGEST_KEY as any, compiled.sourceDigest);
+            } else {
+                source = await readJSON(asset.source);
+                let dirty =
+                    source[0]._name !== base || source[1]._name !== base || source[0].persistent !== !!asset.userData.persistent;
+                if (dirty) {
+                    source[0]._name = base;
+                    source[1]._name = base;
+                    source[0].persistent = !!asset.userData.persistent;
+                }
+                try {
+                    dirty = dirty || removeNull(source, asset.uuid);
+                } catch (error) {
+                    console.debug(error);
+                }
+                if (dirty) {
+                    try {
+                        await writePath(asset.source, JSON.stringify(source, undefined, 2));
+                    } catch {
+                        // Ignore read-only source files.
+                    }
+                }
+            }
+
+            resolveAssetReferencesForImporter(asset, source);
 
             const serializeJSON = JSON.stringify(source, undefined, 2);
             await asset.saveToLibrary('.json', serializeJSON);
             const dependInfo = getDependList(serializeJSON);
             asset.setData('depends', dependInfo.uuids);
             asset.setData('dependScripts', dependInfo.dependScriptUuids);
-
-            // 最后更改标记
-            asset.userData.syncNodeName = basename;
+            asset.userData.syncNodeName = base;
 
             return true;
         },

@@ -9,6 +9,7 @@ import { restoreComponentSnapshotDump, restoreNodeSnapshotDump, snapshotMapsEqua
 import dumpUtil from './dump';
 import { beginLightProbeRestore, captureLightProbeData, captureLightProbeGroup, getLightProbeSnapshotScenes, restoreLightProbeData, restoreLightProbeGroup, type LightProbeDataSnapshot, type LightProbeGroupSnapshot } from './scene/light-probe-snapshot';
 import { deletedLightmapAssets } from './baking/lightfx/deleted-lightmap-assets';
+import { captureTsceneExtras, restoreTsceneExtras, type TsceneComponentExtras } from './component/explicit-state';
 
 interface IRecordingComponentSnapshot {
     uuid: string;
@@ -290,6 +291,7 @@ export class UndoService extends BaseService<IUndoEvents> implements IUndoServic
         }
 
         const lightProbeGroup = captureLightProbeGroup(component);
+        const tsceneExtras = captureTsceneExtras(component);
         return {
             uuid: component.uuid,
             path: this._getComponentPath(component),
@@ -299,6 +301,7 @@ export class UndoService extends BaseService<IUndoEvents> implements IUndoServic
             type: this._getComponentType(component),
             dump: lightProbeGroup ? null : deletedLightmapAssets.capture(component.node.scene, this._cloneDump(dumpUtil.dumpComponent(component))),
             ...(lightProbeGroup ? { lightProbeGroup } : {}),
+            ...(tsceneExtras ? { tsceneExtras } : {}),
         };
     }
 
@@ -380,9 +383,10 @@ export class UndoService extends BaseService<IUndoEvents> implements IUndoServic
         ServiceEvents.emit('node:change', node, { source: EventSourceType.UNDO, type: NodeEventType.SET_PROPERTY });
     }
 
-    private async _restoreComponentSnapshot(component: Component, snapshot: IRecordingComponentSnapshot): Promise<void> {
+    private async _restoreComponentSnapshot(component: Component, snapshot: IRecordingComponentSnapshot & { tsceneExtras?: TsceneComponentExtras }): Promise<void> {
         if (snapshot.lightProbeGroup) restoreLightProbeGroup(component, snapshot.lightProbeGroup);
         else await this._restoreComponentDump(component, snapshot.dump);
+        restoreTsceneExtras(component, snapshot.tsceneExtras);
     }
 
     private async _restoreNodeDump(node: Node, dump: any): Promise<void> {

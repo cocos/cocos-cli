@@ -5,6 +5,7 @@ import { editorPrefabUtils } from '../prefab/prefab-editor-utils';
 import { BaseEditor } from './base-editor';
 import { sceneUtils } from '../scene/utils';
 import { createShouldHideInHierarchyCanvasNode } from '../node/node-create';
+import { mergeNonDefaultFields, updateRootSourceDigest, withoutInheritedFields } from '../component/explicit-state';
 
 import type { IAssetInfo } from '../../../../assets/@types/public';
 
@@ -73,11 +74,13 @@ export class PrefabEditor extends BaseEditor {
         if (!this.entity) {
             throw new Error('没有打开预制体');
         }
+        mergeNonDefaultFields(this.entity.instance);
         const serializedData = editorPrefabUtils.serialize(this.entity.instance);
         const saved = await Rpc.getInstance().request('assetManager', 'saveAsset', [assetUuid, serializedData]);
         if (!saved || saved.uuid !== assetUuid) {
             throw new Error(`保存目标资源标识不一致: 期望 ${assetUuid}，实际 ${saved?.uuid ?? 'undefined'}`);
         }
+        updateRootSourceDigest(this.entity.instance, saved.file);
         return saved;
     }
 
@@ -86,11 +89,12 @@ export class PrefabEditor extends BaseEditor {
             throw new Error('没有打开预制体');
         }
 
+        mergeNonDefaultFields(this.entity.instance);
         const prefabName = this.entity.instance.name;
         const prefabUuid = this.entity.instance.uuid;
         const prefabUUIDMap = editorPrefabUtils.storePrefabUUID(this.virtualScene);
         const sceneAsset = editorPrefabUtils.generateSceneAsset(this.virtualScene, this.getRootNode());
-        const json = EditorExtends.serialize(sceneAsset);
+        const json = withoutInheritedFields(EditorExtends.serialize(sceneAsset));
         this.virtualScene = await sceneUtils.runSceneImmediateByJson(json);
         editorPrefabUtils.removePrefabInstanceRoots(this.virtualScene);
         editorPrefabUtils.restorePrefabUUID(this.virtualScene, prefabUUIDMap);

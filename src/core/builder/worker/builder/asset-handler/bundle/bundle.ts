@@ -13,6 +13,7 @@ import { IVersionMap, IGroup, IAtlasResult, IImageTaskInfo, IBundleInitOptions, 
 import assetManager from '../../../../../assets/manager/asset';
 import { IAsset } from '../../../../../assets/@types/protected';
 import { initBundleConfig } from './utils';
+import { toRuntimeSceneUrl } from '../../../../../tscene/format-registry';
 import i18n from '../../../../../base/i18n';
 import utils from '../../../../../base/utils';
 import { BuildGlobalInfo } from '../../../../share/global';
@@ -278,7 +279,7 @@ export class Bundle {
             redirect.push(uuid, String(this.config.deps.indexOf(this.redirect[uuid])));
         }
         this.scenes.forEach((sceneItem) => {
-            this.config.scenes[sceneItem.url] = sceneItem.uuid;
+            this.config.scenes[toRuntimeSceneUrl(sceneItem.url)] = sceneItem.uuid;
         });
     }
 
