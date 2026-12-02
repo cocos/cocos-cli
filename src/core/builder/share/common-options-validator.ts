@@ -12,6 +12,8 @@ import i18n from '../../base/i18n';
 import Utils from '../../base/utils';
 import assetManager from '../../assets/manager/asset';
 import { Engine } from '../../engine';
+import type { IEngineProjectConfig } from '../../engine/@types/config';
+import { normalizeIncludeModulesWithGraphics } from '../../engine/graphics-config';
 import builderConfig from './builder-config';
 import { cloneConfigValue } from './utils';
 import { validatorManager } from './validator-manager';
@@ -410,7 +412,10 @@ function resolveIncludeModulesFromEngineConfig(
         if (!includeModules?.length) {
             throw new Error(`Invalid engineModulesConfigKey: ${engineModulesConfigKey}`);
         }
-        return [...includeModules];
+        // 配置组保存的是原始模块列表，需要聚合项目的图形管线与后处理配置。
+        return engineConfig.graphics
+            ? normalizeIncludeModulesWithGraphics(includeModules, engineConfig.graphics)
+            : [...includeModules];
     }
 
     if (engineConfig.includeModules?.length) {
@@ -419,7 +424,10 @@ function resolveIncludeModulesFromEngineConfig(
 
     const selectedConfigKey = engineConfig.globalConfigKey || Object.keys(engineConfig.configs || {})[0];
     const includeModules = selectedConfigKey ? engineConfig.configs?.[selectedConfigKey]?.includeModules : undefined;
-    return includeModules?.length ? [...includeModules] : [];
+    // 回退到默认配置组时也应用 graphics，保持与显式选择配置组的行为一致。
+    return engineConfig.graphics
+        ? normalizeIncludeModulesWithGraphics(includeModules || [], engineConfig.graphics)
+        : [...(includeModules || [])];
 }
 
 /**
@@ -438,7 +446,7 @@ export async function fillIncludeModulesFromProjectConfig(
 export async function checkProjectSetting(options: IInternalBuildOptions | IInternalBundleBuildOptions) {
     options.engineInfo = options.engineInfo || cloneConfigValue(Engine.getInfo());
 
-    const engineConfig = Engine.getConfig();
+    const engineConfig = Engine.getConfig() as ReturnType<typeof Engine.getConfig> & IEngineProjectConfig;
     const { designResolution, renderPipeline, physicsConfig, customLayers, sortingLayers, macroConfig } = engineConfig;
     // 默认 Canvas 设置
     if (!options.designResolution) {
@@ -479,24 +487,51 @@ export async function checkProjectSetting(options: IInternalBuildOptions | IInte
         }
     }
 
-    if (!options.includeModules || !options.includeModules.length) {
+    if (options.engineModulesConfigKey) {
+        // 指定配置组时，每次根据当前项目配置重新解析。
         options.includeModules = resolveIncludeModulesFromEngineConfig(engineConfig, options.engineModulesConfigKey);
+    } else if (!options.includeModules?.length) {
+        // 未指定配置组且没有显式模块列表时，使用项目配置。
+        options.includeModules = resolveIncludeModulesFromEngineConfig(engineConfig);
     }
 
-    // 确保 includeModules 中包含 'debug-renderer'
-    if (!options.includeModules.includes('debug-renderer')) {
-        options.includeModules.push('debug-renderer');
+    // 与 Editor 一致：先按构建模式和平台过滤基础模块，环境查询不传入构建 flags。
+    // 配置组解析出的模块和显式传入的模块均经过此步骤，面板覆盖在过滤之后应用。
+    const filtered = await Engine.filterEngineModules(options.includeModules, {
+        mode: options.preview ? 'PREVIEW' : 'BUILD',
+        platform: options.platformType,
+        flags: {},
+    });
+    options.includeModules = filtered.includeModules;
+    // 告知用户基础模块发生回退或移除，便于定位平台差异。
+    for (const [moduleId, fallback] of Object.entries(filtered.moduleToFallBack)) {
+        console.warn(`[builder] Module "${moduleId}" is unavailable on ${options.platformType}; ${fallback ? `using "${fallback}"` : 'removed'}.`);
     }
 
-    // 自定义管线配置
-    options.customPipeline = options.customPipeline || options.includeModules.includes('custom-pipeline');
+    // 显式配置组优先；未指定时使用 Engine 已解析的全局 flags。
+    const selectedConfigKey = options.engineModulesConfigKey || engineConfig.globalConfigKey
+        || Object.keys(engineConfig.configs || {})[0];
+    const selectedConfig = selectedConfigKey ? engineConfig.configs?.[selectedConfigKey] : undefined;
+    // 优先级：显式构建 flags > 配置 flags > 加载宏缺省值，避免修改项目配置对象。
+    options.flags = {
+        LOAD_BULLET_MANUALLY: false,
+        LOAD_SPINE_MANUALLY: false,
+        ...cloneConfigValue(options.engineModulesConfigKey ? selectedConfig?.flags : engineConfig.flags ?? selectedConfig?.flags),
+        ...options.flags,
+    };
 
-    if (!options.flags) {
-        options.flags = {
-            LOAD_BULLET_MANUALLY: false,
-            LOAD_SPINE_MANUALLY: false,
-        };
+    // 仅 on/off 覆盖图片缓存宏；继承项目设置时保留原值，且不修改原宏对象。
+    const cleanupImageCache = options.overwriteProjectSettings?.macroConfig?.cleanupImageCache;
+    if (cleanupImageCache === 'on' || cleanupImageCache === 'off') {
+        options.macroConfig = { ...options.macroConfig, CLEANUP_IMAGE_CACHE: cleanupImageCache === 'on' };
     }
+
+    // 与 Editor 一致，在基础模块过滤和宏处理后应用面板覆盖，不再重复过滤覆盖结果。
+    // 不强制追加 debug-renderer，保留项目选择以及面板关闭该模块的结果。
+    handleOverwriteProjectSettings(options);
+
+    // 最终模块列表决定管线状态，不能用旧的 true 把已关闭的自定义管线重新启用。
+    options.customPipeline = options.includeModules.includes('custom-pipeline');
 
     if (!options.splashScreen) {
         options.splashScreen = cloneConfigValue(engineConfig.splashScreen);
