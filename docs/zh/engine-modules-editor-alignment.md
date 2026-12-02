@@ -53,7 +53,7 @@ this.options.includeModules = this.options.includeModules.filter((module: string
 
 ### 验证结果
 
-- `src/core/builder/test/common-options-validator.spec.ts` 和 `filter-engine-modules.spec.ts` 共 24 项测试通过，覆盖模块覆盖、配置组 flags、图形配置聚合、平台过滤、缓存宏及 debug-renderer 选择。
+- `src/core/builder/test/common-options-validator.spec.ts` 和 `filter-engine-modules.spec.ts` 共 26 项测试通过，覆盖模块覆盖、配置组 flags、图形配置聚合、平台过滤、缓存宏及 debug-renderer 选择。
 - `node node_modules/typescript/bin/tsc -b` 编译通过。
 - `git diff --check` 通过。
 - 尚未执行实际游戏打包验证。
@@ -64,7 +64,7 @@ this.options.includeModules = this.options.includeModules.filter((module: string
 | --- | --- | --- | --- |
 | 高 | 配置组 flags 合并 | 已完成 | 指定配置组时读取该组 flags；未指定时使用 Engine 有效 flags。显式 `options.flags` 优先，保留两个加载宏的缺省值，并避免修改源配置 |
 | 高 | 平台模块限制与 fallback | 已完成 | 与 Editor 一致，在 flags 合并和面板覆盖之前调用 `Engine.filterEngineModules`，传入 BUILD/PREVIEW、目标平台及空 flags。根据引擎环境限制回退或移除基础模块，并输出提示；不再次过滤面板覆盖结果 |
-| 高 | 指定配置组的图形管线聚合 | 已完成 | `resolveIncludeModulesFromEngineConfig` 读取配置组时复用 `normalizeIncludeModulesWithGraphics`，聚合 graphics 中的管线和后处理配置；显式模块列表仍有优先权 |
+| 高 | 指定配置组的图形管线聚合 | 已完成 | `resolveIncludeModulesFromEngineConfig` 读取配置组时复用 `normalizeIncludeModulesWithGraphics`，聚合 graphics 中的管线和后处理配置；指定配置组优先重新解析；无 key 时保留显式模块列表 |
 | 中 | 图片缓存宏覆盖 | 已完成 | on/off 分别设置 `CLEANUP_IMAGE_CACHE` 为 true/false；inherit-project-setting 保留原值 |
 | 低 | 宏配置清理 | 待处理 | 在应用面板宏覆盖前清理 undefined 和与默认值相同的宏；先核对 CLI 默认宏来源和运行时合并语义 |
 
@@ -74,7 +74,7 @@ this.options.includeModules = this.options.includeModules.filter((module: string
 
 `handleOverwriteProjectSettings` 在找不到待替换的物理模块时直接 `return`，可能跳过后续覆盖项。Editor 也存在同类逻辑，这属于共同缺陷，不能通过直接照搬解决。建议单独明确“原列表没有物理后端”时的替换规则，并避免提前退出整个覆盖流程。
 
-显式传入非空 `includeModules` 的优先级保持不变。Editor 同样支持显式列表，不应无条件用项目配置覆盖它。
+未指定 `engineModulesConfigKey` 时，保留显式非空 `includeModules`。指定 key 时，每次按对应配置组重新解析，避免历史任务中的非空列表阻止更新；这是为处理历史任务复用而明确调整的优先级。
 
 ## 对照源码
 

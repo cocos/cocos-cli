@@ -487,8 +487,12 @@ export async function checkProjectSetting(options: IInternalBuildOptions | IInte
         }
     }
 
-    if (!options.includeModules || !options.includeModules.length) {
+    if (options.engineModulesConfigKey) {
+        // 指定配置组时，每次根据当前项目配置重新解析。
         options.includeModules = resolveIncludeModulesFromEngineConfig(engineConfig, options.engineModulesConfigKey);
+    } else if (!options.includeModules?.length) {
+        // 未指定配置组且没有显式模块列表时，使用项目配置。
+        options.includeModules = resolveIncludeModulesFromEngineConfig(engineConfig);
     }
 
     // 与 Editor 一致：先按构建模式和平台过滤基础模块，环境查询不传入构建 flags。

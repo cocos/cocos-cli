@@ -234,7 +234,7 @@ describe('common-options-validator', () => {
             expect(options.includeModules).toEqual(['2d', '3d', 'base']);
         });
 
-        it('does not override explicitly provided includeModules', async () => {
+        it('replaces stale includeModules when a profile is selected', async () => {
             mockGetConfig.mockReturnValue(createEngineConfig({
                 configs: {
                     custom: {
@@ -251,7 +251,34 @@ describe('common-options-validator', () => {
 
             await checkProjectSetting(options);
 
+            expect(options.includeModules).toEqual(['custom-module']);
+        });
+
+        it('preserves explicit modules when no profile key is provided', async () => {
+            mockGetConfig.mockReturnValue(createEngineConfig());
+            const { checkProjectSetting } = await import('../share/common-options-validator');
+            const options = { includeModules: ['explicit-module'] } as any;
+            await checkProjectSetting(options);
             expect(options.includeModules).toEqual(['explicit-module']);
+        });
+
+        it('refreshes modules when the profile key or profile contents change', async () => {
+            const configs = {
+                first: { includeModules: ['base', 'first-module'] },
+                second: { includeModules: ['base', 'second-module'] },
+            };
+            const config = createEngineConfig({ configs });
+            mockGetConfig.mockReturnValue(config);
+            const { checkProjectSetting } = await import('../share/common-options-validator');
+            const options = { engineModulesConfigKey: 'first' } as any;
+            await checkProjectSetting(options);
+            expect(options.includeModules).toEqual(['base', 'first-module']);
+            options.engineModulesConfigKey = 'second';
+            await checkProjectSetting(options);
+            expect(options.includeModules).toEqual(['base', 'second-module']);
+            configs.second.includeModules = ['base', 'updated-module'];
+            await checkProjectSetting(options);
+            expect(options.includeModules).toEqual(['base', 'updated-module']);
         });
 
         it('throws when engineModulesConfigKey does not exist', async () => {
