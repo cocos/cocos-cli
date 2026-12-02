@@ -11,6 +11,7 @@ const { execFileSync } = require('node:child_process');
 const { resolveEnginePath } = require('../engine-path');
 const { setupDev } = require('../setup-dev');
 const { installEngine } = require('../install-engine');
+const { init } = require('../init');
 const UpdateRepo = require('../update-repo');
 const { getToolsForPlatform } = require('../download-tools');
 const { collectReleaseFiles, toolManifestPath } = require('../release-files');
@@ -130,6 +131,54 @@ test('CLI setup reports missing engine outputs before running commands', async t
     assert.equal(count, 0);
 });
 
+test('init reuses a prepared Engine SDK without running Git', async t => {
+    const root = fixture(t);
+    repoConfig(root);
+    const engine = prepared(root, 'packages/engine');
+    write(engine, 'engine-sdk.json', '{}');
+    const calls = [];
+    await init({ root, exec: () => assert.fail('must not invoke Git'), run: async (...args) => calls.push(args) });
+    assert.equal(calls.length, 3);
+    assert.equal(path.basename(calls[0][1][0]), 'build-cc-module.js');
+});
+
+test('init keeps development branches by default and hard mode can switch mixed-protocol checkouts', async t => {
+    const root = fixture(t);
+    const engine = prepared(root, 'packages/engine');
+    const external = path.join(engine, 'native/external');
+    write(engine, '.git/HEAD', 'ref: refs/heads/development');
+    write(external, '.git/HEAD', 'ref: refs/heads/development');
+    write(root, 'repo.json', {
+        engine: { repo: 'https://github.com/cocos/cocos4.git', dist: 'packages/engine', tag: '4.0.0' },
+        external: { repo: 'git@github.com:cocos/cocos-engine-external.git', dist: 'packages/engine/native/external', tag: '1.0.0' },
+    });
+    const gitCalls = [];
+    const runCalls = [];
+    const exec = (_cmd, args, { cwd }) => {
+        if (args[0] === 'status') return '';
+        if (args[0] === 'config') return cwd === engine ? 'ssh://git@github.com/cocos/cocos4.git' : 'https://github.com/cocos/cocos-engine-external';
+        if (args[0] === 'branch') return 'development';
+        gitCalls.push([cwd, args]);
+        return '';
+    };
+    const run = async (...args) => runCalls.push(args);
+    await init({ root, exec, run });
+    assert.deepEqual(gitCalls, []);
+    assert.equal(path.basename(runCalls[0][1][0]), 'build-cc-module.js');
+
+    runCalls.length = 0;
+    await init({ root, checkout: 'hard', protocol: 'https', exec, run });
+    assert.deepEqual(gitCalls, [
+        [engine, ['fetch', 'origin', '--tags']],
+        [engine, ['checkout', '--detach', 'refs/tags/4.0.0']],
+        [external, ['fetch', 'origin', '--tags']],
+        [external, ['checkout', '--detach', 'refs/tags/1.0.0']],
+    ]);
+    assert.deepEqual(runCalls[0], ['npm', ['install'], { cwd: engine }]);
+    assert.ok(runCalls[1][1].some(arg => arg.endsWith('compiler-engine.js')));
+    assert.ok(runCalls[1][1].includes('--force'));
+});
+
 test('explicit engine install uses local path and refuses prepared SDKs', async t => {
     const root = fixture(t);
     const engine = prepared(root);
@@ -204,7 +253,7 @@ test('update refuses dirty sources and custom origins before any remote operatio
         const exec = (_cmd, args) => {
             calls.push(args[0]);
             if (args[0] === 'status') return dirty ? ' M local.cpp\n' : '';
-            if (args[0] === 'remote') return 'https://example.invalid/custom.git';
+            if (args[0] === 'config') return 'https://example.invalid/custom.git';
             assert.fail('must not invoke remote operations');
         };
         await assert.rejects(new UpdateRepo({ rootDir: root, update: true, exec }).run(), dirty ? /Local changes/ : /Origin differs/);
@@ -216,12 +265,44 @@ test('fresh acquisition clones configured engine and external refs with argument
     const root = fixture(t);
     repoConfig(root);
     const calls = [];
-    await new UpdateRepo({ rootDir: root, exec: (cmd, args, options) => { calls.push({ cmd, args, options }); return ''; } }).run();
+    await new UpdateRepo({ rootDir: root, exec: (cmd, args, options) => {
+        if (args[0] === 'clone') calls.push({ cmd, args, options });
+        return '';
+    } }).run();
     assert.equal(calls.length, 2);
     assert.deepEqual(calls[0].args.slice(0, 6), ['clone', '--branch', '4.0.0', '--depth', '1', '--']);
     assert.equal(calls[0].args.at(-1), path.join(root, 'packages/engine'));
     assert.equal(calls[1].args.at(-1), path.join(root, 'packages/engine/native/external'));
     assert.equal(calls[0].options.shell, false);
+});
+
+test('init clones with the requested protocol and selects a tag if the clone checks out a same-named branch', async t => {
+    const root = fixture(t);
+    write(root, 'repo.json', { engine: { repo: 'https://github.com/cocos/cocos4.git', dist: 'packages/engine', tag: '4.0.0' } });
+    const engine = path.join(root, 'packages/engine');
+    const calls = [];
+    const run = async () => {};
+    const exec = (_cmd, args) => {
+        calls.push(args);
+        if (args[0] === 'clone') write(engine, 'package.json', {});
+        return args[0] === 'branch' ? '4.0.0' : '';
+    };
+    await init({ root, protocol: 'git', exec, run });
+    assert.deepEqual(calls, [
+        ['clone', '--branch', '4.0.0', '--depth', '1', '--', 'git@github.com:cocos/cocos4.git', engine],
+        ['branch', '--show-current'],
+        ['fetch', '--depth', '1', 'origin', 'refs/tags/4.0.0:refs/tags/4.0.0'],
+        ['checkout', '--detach', 'refs/tags/4.0.0'],
+    ]);
+
+    const mirrorRoot = fixture(t);
+    write(mirrorRoot, 'repo.json', { engine: { repo: 'git@github.com:cocos/cocos4.git', dist: 'packages/engine', tag: '4.0.0' } });
+    const cloneUrls = [];
+    await new UpdateRepo({ rootDir: mirrorRoot, protocol: 'https', exec: (_cmd, args) => {
+        if (args[0] === 'clone') cloneUrls.push(args.at(-2));
+        return '';
+    } }).run();
+    assert.deepEqual(cloneUrls, ['https://github.com/cocos/cocos4.git']);
 });
 
 test('DTS retries only known Windows native crashes and preserves failures', async () => {
