@@ -82,6 +82,13 @@ export default class Launcher {
             newConsole.init(join(this.projectPath, 'temp', 'logs', 'cocos.log'), true);
             newConsole.record();
             await this.init();
+            const { MetadataProvider } = await import('./metadata');
+            await MetadataProvider.prepare({
+                projectPath: this.projectPath,
+                enginePath: GlobalPaths.enginePath,
+            }).catch((error) => {
+                console.warn('[Metadata] Builtin manifest preparation warning:', error instanceof Error ? error.message : String(error));
+            });
             // 在导入资源之前，初始化 scripting 模块，才能正常导入编译脚本
             const { Engine } = await import('./engine');
             this.scriptsStarted = true;

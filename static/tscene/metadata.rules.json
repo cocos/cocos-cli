@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "classes": {
+    "cc.Object": {
+      "fields": {
+        "_name": { "public": "name", "type": { "kind": "primitive", "name": "string" } },
+        "_objFlags": { "type": { "kind": "primitive", "name": "number" } }
+      }
+    },
+    "cc.Node": {
+      "serializer": "node",
+      "fields": {
+        "_id": { "structural": true, "type": { "kind": "primitive", "name": "string" }, "defaultUnknown": "Generated node identity" },
+        "_parent": { "public": "parent", "type": { "kind": "class", "cid": "cc.Node" } },
+        "_children": { "public": "children", "type": { "kind": "array", "element": { "kind": "class", "cid": "cc.Node" } } },
+        "_components": { "type": { "kind": "array", "element": { "kind": "class", "cid": "cc.Component" } } },
+        "_active": { "public": "active" },
+        "_lpos": { "public": "position", "type": { "kind": "class", "cid": "cc.Vec3" } },
+        "_lrot": { "public": "rotation", "type": { "kind": "class", "cid": "cc.Quat" } },
+        "_lscale": { "public": "scale", "type": { "kind": "class", "cid": "cc.Vec3" } },
+        "_euler": { "type": { "kind": "class", "cid": "cc.Vec3" } },
+        "_layer": { "public": "layer", "enumSource": "Layers.Enum", "dynamic": true },
+        "_mobility": { "public": "mobility", "metadataFrom": "mobility" },
+        "_prefab": { "type": { "kind": "class", "cid": "cc.PrefabInfo" } }
+      }
+    },
+    "cc.Component": {
+      "fields": {
+        "_id": { "structural": true, "type": { "kind": "primitive", "name": "string" }, "defaultUnknown": "Generated component identity" },
+        "node": { "type": { "kind": "class", "cid": "cc.Node" } },
+        "_enabled": { "public": "enabled" },
+        "__prefab": { "type": { "kind": "class", "cid": "cc.CompPrefabInfo" } }
+      }
+    },
+    "cc.PrefabInfo": {
+      "fields": {
+        "root": { "type": { "kind": "class", "cid": "cc.Node" } },
+        "asset": { "type": { "kind": "class", "cid": "cc.Prefab" } },
+        "instance": { "type": { "kind": "class", "cid": "cc.PrefabInstance" } }
+      }
+    },
+    "cc.LightProbeInfo": {
+      "fields": {
+        "_data": { "type": { "kind": "class", "cid": "cc.LightProbesData" } }
+      }
+    },
+    "cc.Sprite": {
+      "fields": {
+        "_type": { "public": "type", "enumSource": "Sprite.Type" },
+        "_fillType": { "public": "fillType", "enumSource": "Sprite.FillType" },
+        "_sizeMode": { "public": "sizeMode", "enumSource": "Sprite.SizeMode" },
+        "_spriteFrame": { "public": "spriteFrame", "metadataFrom": "spriteFrame" },
+        "_fillCenter": { "public": "fillCenter", "type": { "kind": "class", "cid": "cc.Vec2" } },
+        "_fillStart": { "public": "fillStart" },
+        "_fillRange": { "public": "fillRange" },
+        "_isTrimmedMode": { "public": "trim" },
+        "_useGrayscale": { "public": "grayscale" },
+        "_atlas": { "public": "spriteAtlas", "metadataFrom": "spriteAtlas" }
+      }
+    },
+    "cc.Widget": {
+      "fields": {
+        "_alignFlags": { "type": { "kind": "bitmask", "symbols": { "TOP": 1, "MID": 2, "BOT": 4, "LEFT": 8, "CENTER": 16, "RIGHT": 32, "HORIZONTAL": 56, "VERTICAL": 7 }, "dynamic": false } },
+        "_target": { "public": "target", "type": { "kind": "class", "cid": "cc.Node" } }
+      }
+    }
+  }
+}

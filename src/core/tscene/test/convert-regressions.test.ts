@@ -1,0 +1,368 @@
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { convertAssets, rewriteAssetUrlReferences } from '../convert';
+import { resolveProjectFormatMode } from '../format-registry';
+
+const ENGINE_PATH = resolve(__dirname, '../../../../packages/engine');
+
+const EMPTY_SCENE_JSON = (name = 'Main') =>
+    `${JSON.stringify([
+        { __type__: 'cc.SceneAsset', _name: name, scene: { __id__: 1 } },
+        { __type__: 'cc.Scene', _name: name, _children: [], autoReleaseAssets: false },
+    ], null, 2)}\n`;
+
+const SIMPLE_PREFAB_JSON = (name = 'Enemy', fileId = 'enemyRootFileId123456') =>
+    `${JSON.stringify([
+        { __type__: 'cc.Prefab', _name: name, data: { __id__: 1 } },
+        {
+            __type__: 'cc.Node',
+            _name: name,
+            _children: [],
+            _components: [],
+            _prefab: { __id__: 2 },
+        },
+        {
+            __type__: 'cc.PrefabInfo',
+            root: { __id__: 1 },
+            asset: { __id__: 0 },
+            fileId,
+        },
+    ], null, 2)}\n`;
+
+function createTempProject(config?: Record<string, unknown>): string {
+    const dir = mkdtempSync(join(tmpdir(), 'cocos-convert-reg-'));
+    mkdirSync(join(dir, 'assets'), { recursive: true });
+    if (config !== undefined) {
+        mkdirSync(join(dir, 'settings'), { recursive: true });
+        writeFileSync(join(dir, 'settings/cocos.config.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+    }
+    return dir;
+}
+
+describe('convertAssets migration regressions and safety invariants', () => {
+    const tempDirs: string[] = [];
+
+    afterEach(() => {
+        while (tempDirs.length > 0) {
+            const dir = tempDirs.pop()!;
+            try {
+                // Ensure any chmod 444/555 files/dirs in tests can be removed cleanly
+                chmodSync(dir, 0o755);
+            } catch { /* ignore */ }
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    test('rewriteAssetUrlReferences matches exact JSON/YAML tokens without corrupting prefix siblings or quoted spaces', () => {
+        const renames: [string, string][] = [['db://assets/Main.scene', 'db://assets/Main.tscene']];
+
+        const jsonInput = [
+            '{',
+            '  "db://assets/Main.scene": "keep-key",',
+            '  "startScene": "db://assets/Main.scene",',
+            '  "escaped": "db:\\/\\/assets\\/Main.scene",',
+            '  "sub": "db://assets/Main.scene@sub1",',
+            '  "prefixDir": "db://assets/Main.scene-extras/Bonus.tscene",',
+            '  "spaceName": "db://assets/Main.scene bonus.png",',
+            '  "cover": "db://assets/Main.scene-cover.png"',
+            '}',
+        ].join('\n');
+
+        const jsonOut = rewriteAssetUrlReferences(jsonInput, '.json', renames);
+        const parsed = JSON.parse(jsonOut);
+        expect(parsed['db://assets/Main.scene']).toBe('keep-key');
+        expect(parsed.startScene).toBe('db://assets/Main.tscene');
+        expect(parsed.escaped).toBe('db://assets/Main.tscene');
+        expect(parsed.sub).toBe('db://assets/Main.tscene@sub1');
+        expect(parsed.prefixDir).toBe('db://assets/Main.scene-extras/Bonus.tscene');
+        expect(parsed.spaceName).toBe('db://assets/Main.scene bonus.png');
+        expect(parsed.cover).toBe('db://assets/Main.scene-cover.png');
+
+        const yamlInput = [
+            'format: tscene',
+            'Canvas/Main.scene:',
+            '  unquoted: db://assets/Main.scene # keep comment',
+            '  sub: db://assets/Main.scene@sub1',
+            '  quotedSpace: "db://assets/Main.scene bonus.png"',
+            '  singleQuoted: \'db://assets/Main.scene\'',
+            '  prefixSibling: db://assets/Main.scene-extras/Bonus.tscene',
+            '  unquotedSpace: db://assets/Main.scene bonus.png',
+            '  flow: {ref: db://assets/Main.scene, other: "db://assets/Main.scene,copy.png"}',
+            '  list:',
+            '    - db://assets/Main.scene',
+            '    - "db://assets/Main.scene bonus.png"',
+        ].join('\n');
+
+        const yamlOut = rewriteAssetUrlReferences(yamlInput, '.tscene', renames);
+        expect(yamlOut).toContain('Canvas/Main.scene:');
+        expect(yamlOut).toContain('  unquoted: db://assets/Main.tscene # keep comment');
+        expect(yamlOut).toContain('  sub: db://assets/Main.tscene@sub1');
+        expect(yamlOut).toContain('  quotedSpace: "db://assets/Main.scene bonus.png"');
+        expect(yamlOut).toContain('  singleQuoted: \'db://assets/Main.tscene\'');
+        expect(yamlOut).toContain('  prefixSibling: db://assets/Main.scene-extras/Bonus.tscene');
+        expect(yamlOut).toContain('  unquotedSpace: db://assets/Main.scene bonus.png');
+        expect(yamlOut).toContain('  flow: {ref: db://assets/Main.tscene, other: "db://assets/Main.scene,copy.png"}');
+        expect(yamlOut).toContain('    - db://assets/Main.tscene');
+        expect(yamlOut).toContain('    - "db://assets/Main.scene bonus.png"');
+    });
+
+    test('QA Bug 1: whole-project conversion does not corrupt prefix-matching sibling paths in build-config.json', () => {
+        const projectPath = createTempProject({ sceneFormat: 'json' });
+        tempDirs.push(projectPath);
+
+        writeFileSync(join(projectPath, 'assets/Main.scene'), EMPTY_SCENE_JSON('Main'), 'utf8');
+        writeFileSync(
+            join(projectPath, 'assets/Main.scene.meta'),
+            JSON.stringify({ ver: '1.1.50', importer: 'scene', uuid: '8f9f621e-600f-4ec4-b854-dfdbaa77e54b', userData: {} }),
+            'utf8',
+        );
+        mkdirSync(join(projectPath, 'assets/Main.scene-extras'), { recursive: true });
+        writeFileSync(join(projectPath, 'assets/Main.scene-extras/Bonus.tscene'), 'format: tscene\n\n.:\n  name: Bonus\n', 'utf8');
+        writeFileSync(
+            join(projectPath, 'assets/Main.scene-extras/Bonus.tscene.meta'),
+            JSON.stringify({ ver: '1.1.50', importer: 'scene', uuid: '11112222-0000-4000-8111-112233445566', userData: {} }),
+            'utf8',
+        );
+        writeFileSync(
+            join(projectPath, 'build-config.json'),
+            JSON.stringify({
+                startScene: 'db://assets/Main.scene',
+                scenes: [
+                    { url: 'db://assets/Main.scene' },
+                    { url: 'db://assets/Main.scene-extras/Bonus.tscene' },
+                ],
+            }, null, 2),
+            'utf8',
+        );
+
+        const res = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { to: 'text', inPlace: true });
+        expect(res.status).toBe('ok');
+
+        const buildCfg = JSON.parse(readFileSync(join(projectPath, 'build-config.json'), 'utf8'));
+        expect(buildCfg.startScene).toBe('db://assets/Main.tscene');
+        expect(buildCfg.scenes.map((s: { url: string }) => s.url)).toEqual([
+            'db://assets/Main.tscene',
+            'db://assets/Main.scene-extras/Bonus.tscene',
+        ]);
+        expect(existsSync(join(projectPath, 'assets/Main.scene-extras/Bonus.tscene'))).toBe(true);
+    });
+
+    test('QA Bug 2: mid-loop write failure rolls back already-written settings/cocos.config.json cleanly', () => {
+        const projectPath = createTempProject({ sceneFormat: 'json' });
+        tempDirs.push(projectPath);
+
+        const sceneBefore = EMPTY_SCENE_JSON('Main');
+        const metaBefore = JSON.stringify({ ver: '1.1.50', importer: 'scene', uuid: '8f9f621e-600f-4ec4-b854-dfdbaa77e54b', userData: {} });
+        const configBefore = readFileSync(join(projectPath, 'settings/cocos.config.json'), 'utf8');
+        const buildBefore = `${JSON.stringify({ startScene: 'db://assets/Main.scene' }, null, 2)}\n`;
+
+        writeFileSync(join(projectPath, 'assets/Main.scene'), sceneBefore, 'utf8');
+        writeFileSync(join(projectPath, 'assets/Main.scene.meta'), metaBefore, 'utf8');
+        writeFileSync(join(projectPath, 'build-config.json'), buildBefore, 'utf8');
+        chmodSync(join(projectPath, 'build-config.json'), 0o444);
+
+        try {
+            const res = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { to: 'text', inPlace: true });
+            expect(res.status).toBe('error');
+            expect(res.message).toContain('Nothing was changed');
+        } finally {
+            chmodSync(join(projectPath, 'build-config.json'), 0o644);
+        }
+
+        expect(existsSync(join(projectPath, 'assets/Main.scene'))).toBe(true);
+        expect(existsSync(join(projectPath, 'assets/Main.tscene'))).toBe(false);
+        expect(readFileSync(join(projectPath, 'assets/Main.scene'), 'utf8')).toBe(sceneBefore);
+        expect(readFileSync(join(projectPath, 'assets/Main.scene.meta'), 'utf8')).toBe(metaBefore);
+        expect(readFileSync(join(projectPath, 'settings/cocos.config.json'), 'utf8')).toBe(configBefore);
+        expect(readFileSync(join(projectPath, 'build-config.json'), 'utf8')).toBe(buildBefore);
+        expect(resolveProjectFormatMode(projectPath)).toBe('json');
+    });
+
+    test('QA Bug 3: bidirectional whole-project conversion switches sceneFormat both ways, reconciles zero-source projects, and preserves mode on partial conversion', () => {
+        const projectPath = createTempProject();
+        tempDirs.push(projectPath);
+
+        // Empty legacy project with no cocos.config.json: whole-project --to text creates canonical config
+        const emptyToText = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { to: 'text', inPlace: true });
+        expect(emptyToText.status).toBe('ok');
+        expect(emptyToText.migration?.scope).toBe('project');
+        expect(resolveProjectFormatMode(projectPath)).toBe('text');
+        expect(JSON.parse(readFileSync(join(projectPath, 'settings/cocos.config.json'), 'utf8')).sceneFormat).toBe('text');
+
+        // Add v2 project.json with explicit sceneFormat and a scene
+        mkdirSync(join(projectPath, 'settings/v2/packages'), { recursive: true });
+        writeFileSync(
+            join(projectPath, 'settings/v2/packages/project.json'),
+            JSON.stringify({ project: { sceneFormat: 'text' } }, null, 2),
+            'utf8',
+        );
+        writeFileSync(join(projectPath, 'assets/Main.tscene'), 'format: tscene\n\n.:\n  name: Main\n', 'utf8');
+        writeFileSync(
+            join(projectPath, 'assets/Main.tscene.meta'),
+            JSON.stringify({ ver: '1.1.50', importer: 'scene', uuid: '8f9f621e-600f-4ec4-b854-dfdbaa77e54b', userData: {} }),
+            'utf8',
+        );
+        writeFileSync(join(projectPath, 'assets/Sub.tscene'), 'format: tscene\n\n.:\n  name: Sub\n', 'utf8');
+        writeFileSync(
+            join(projectPath, 'assets/Sub.tscene.meta'),
+            JSON.stringify({ ver: '1.1.50', importer: 'scene', uuid: '8f9f621e-600f-4ec4-b854-dfdbaa77e54c', userData: {} }),
+            'utf8',
+        );
+
+        // Partial conversion to JSON MUST preserve text project mode
+        const partial = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { target: 'assets/Sub.tscene', to: 'json', inPlace: true });
+        expect(partial.status).toBe('ok');
+        expect(partial.migration?.scope).toBe('partial');
+        expect(resolveProjectFormatMode(projectPath)).toBe('text');
+
+        // Whole-project conversion to JSON switches BOTH configs back to json
+        const backToJson = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { to: 'json', inPlace: true });
+        expect(backToJson.status).toBe('ok');
+        expect(backToJson.migration?.scope).toBe('project');
+        expect(existsSync(join(projectPath, 'assets/Main.scene'))).toBe(true);
+        expect(existsSync(join(projectPath, 'assets/Main.tscene'))).toBe(false);
+        expect(resolveProjectFormatMode(projectPath)).toBe('json');
+        expect(JSON.parse(readFileSync(join(projectPath, 'settings/cocos.config.json'), 'utf8')).sceneFormat).toBe('json');
+        expect(JSON.parse(readFileSync(join(projectPath, 'settings/v2/packages/project.json'), 'utf8')).project.sceneFormat).toBe('json');
+    });
+
+    test('reverse migration (--to json --in-place) rewrites db:// .tprefab refs in the same batch while preserving UUIDs', () => {
+        const projectPath = createTempProject({ sceneFormat: 'text' });
+        tempDirs.push(projectPath);
+
+        const prefabUuid = 'aaaa1111-2222-4333-8444-555566667777';
+        const sceneUuid = 'bbbb1111-2222-4333-8444-555566667777';
+        writeFileSync(join(projectPath, 'assets/Enemy.tprefab'), 'format: tprefab\n\n.:\n  name: Enemy\n', 'utf8');
+        writeFileSync(
+            join(projectPath, 'assets/Enemy.tprefab.meta'),
+            JSON.stringify({ ver: '1.1.50', importer: 'prefab', uuid: prefabUuid, userData: {} }),
+            'utf8',
+        );
+        writeFileSync(
+            join(projectPath, 'assets/Level.tscene'),
+            'format: tscene\n\n.:\n  name: Level\n\nEnemyInst:\n  instance: db://assets/Enemy.tprefab\n',
+            'utf8',
+        );
+        writeFileSync(
+            join(projectPath, 'assets/Level.tscene.meta'),
+            JSON.stringify({ ver: '1.1.50', importer: 'scene', uuid: sceneUuid, userData: {} }),
+            'utf8',
+        );
+
+        const res = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { to: 'json', inPlace: true });
+        expect(res.status).toBe('ok');
+        expect(existsSync(join(projectPath, 'assets/Enemy.prefab'))).toBe(true);
+        expect(existsSync(join(projectPath, 'assets/Level.scene'))).toBe(true);
+
+        const sceneJson = JSON.parse(readFileSync(join(projectPath, 'assets/Level.scene'), 'utf8')) as Record<string, any>[];
+        const prefabInfo = sceneJson.find(obj => obj.__type__ === 'cc.PrefabInfo' && obj.asset);
+        expect(prefabInfo?.asset?.__uuid__).toBe(prefabUuid);
+        expect(prefabInfo?.asset?.__path__).toBe('db://assets/Enemy.prefab');
+    });
+
+    test('preflight rejects malformed config, target outside assets/, unsupported explicit file, copied UUID, mutually exclusive options, and export collisions', () => {
+        const projectPath = createTempProject({ sceneFormat: 'json' });
+        tempDirs.push(projectPath);
+
+        writeFileSync(join(projectPath, 'assets/Main.scene'), EMPTY_SCENE_JSON('Main'), 'utf8');
+        writeFileSync(
+            join(projectPath, 'assets/Main.scene.meta'),
+            JSON.stringify({ ver: '1.1.50', importer: 'scene', uuid: '8f9f621e-600f-4ec4-b854-dfdbaa77e54b', userData: {} }),
+            'utf8',
+        );
+        writeFileSync(join(projectPath, 'assets/notes.txt'), 'hello', 'utf8');
+
+        // Mutually exclusive --out and --in-place
+        const mutex = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { target: 'assets/Main.scene', out: 'tmp', inPlace: true });
+        expect(mutex.status).toBe('error');
+        expect(mutex.message).toContain('mutually exclusive');
+
+        // Target outside assets/
+        const outside = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { target: 'settings/cocos.config.json', inPlace: true });
+        expect(outside.status).toBe('error');
+        expect(outside.message).toContain('inside assets/');
+
+        // Unsupported explicit file
+        const unsupported = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { target: 'assets/notes.txt', inPlace: true });
+        expect(unsupported.status).toBe('error');
+        expect(unsupported.message).toContain('Not a scene or prefab');
+
+        // Export destination aliasing input source
+        const aliasOut = convertAssets(
+            { projectPath, enginePath: ENGINE_PATH },
+            { target: 'assets/Main.scene', out: join(projectPath, 'assets/Main.scene'), to: 'text' },
+        );
+        expect(aliasOut.status).toBe('error');
+        expect(aliasOut.message).toContain('aliases an input source');
+
+        // Duplicate export destinations (.scene + .fire)
+        writeFileSync(join(projectPath, 'assets/Main.fire'), EMPTY_SCENE_JSON('Main'), 'utf8');
+        const dupOut = convertAssets(
+            { projectPath, enginePath: ENGINE_PATH },
+            { target: 'assets', out: join(projectPath, 'exported'), to: 'text' },
+        );
+        expect(dupOut.status).toBe('error');
+        expect(dupOut.message).toContain('same output destination');
+        rmSync(join(projectPath, 'assets/Main.fire'));
+
+        // Malformed cocos.config.json fails preflight before mutating scenes
+        writeFileSync(join(projectPath, 'settings/cocos.config.json'), '{ invalid json', 'utf8');
+        const badCfg = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { to: 'text', inPlace: true });
+        expect(badCfg.status).toBe('error');
+        expect(existsSync(join(projectPath, 'assets/Main.scene'))).toBe(true);
+        expect(existsSync(join(projectPath, 'assets/Main.tscene'))).toBe(false);
+    });
+
+    test('mixed-format whole-project migration preserves prefab fileIds when pre-existing .tscene exists', () => {
+        const projectPath = createTempProject({ sceneFormat: 'json' });
+        tempDirs.push(projectPath);
+
+        const customFileId = 'customStableId_999888';
+        writeFileSync(join(projectPath, 'assets/Enemy.prefab'), SIMPLE_PREFAB_JSON('Enemy', customFileId), 'utf8');
+        writeFileSync(
+            join(projectPath, 'assets/Enemy.prefab.meta'),
+            JSON.stringify({ ver: '1.1.50', importer: 'prefab', uuid: 'cccc1111-2222-4333-8444-555566667777', userData: {} }),
+            'utf8',
+        );
+        writeFileSync(join(projectPath, 'assets/Existing.tscene'), 'format: tscene\n\n.:\n  name: Existing\n', 'utf8');
+        writeFileSync(
+            join(projectPath, 'assets/Existing.tscene.meta'),
+            JSON.stringify({ ver: '1.1.50', importer: 'scene', uuid: 'dddd1111-2222-4333-8444-555566667777', userData: {} }),
+            'utf8',
+        );
+
+        const res = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { to: 'text', inPlace: true });
+        expect(res.status).toBe('ok');
+        expect(res.migration?.scope).toBe('project');
+        expect(res.migration?.rekeyed).toBe(false);
+    });
+
+    test('stale lock reclamation, same-PID lock protection, and unresolved journal guard', () => {
+        const projectPath = createTempProject({ sceneFormat: 'json' });
+        tempDirs.push(projectPath);
+        mkdirSync(join(projectPath, 'temp'), { recursive: true });
+
+        // Same-PID active lock is rejected and NOT unlinked
+        const lockFile = join(projectPath, 'temp/tscene-convert.lock');
+        writeFileSync(lockFile, `${process.pid}:test-token`, 'utf8');
+        const blockedBySelf = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { to: 'text', inPlace: true });
+        expect(blockedBySelf.status).toBe('error');
+        expect(blockedBySelf.message).toContain('already running');
+        expect(existsSync(lockFile)).toBe(true);
+        rmSync(lockFile);
+
+        // Stale dead-PID lock is reclaimed cleanly
+        writeFileSync(lockFile, '99999999:dead-token', 'utf8');
+        const reclaimed = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { to: 'text', inPlace: true });
+        expect(reclaimed.status).toBe('ok');
+        expect(existsSync(lockFile)).toBe(false);
+
+        // Unresolved journal blocks new in-place conversion
+        const journal = join(projectPath, 'temp/tscene-convert-journal-999-1.json');
+        writeFileSync(journal, JSON.stringify({ version: 1, status: 'pending' }), 'utf8');
+        const blockedByJournal = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { to: 'json', inPlace: true });
+        expect(blockedByJournal.status).toBe('error');
+        expect(blockedByJournal.message).toContain('Unresolved conversion journal');
+    });
+});

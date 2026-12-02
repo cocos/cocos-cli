@@ -166,6 +166,74 @@ class ScriptManager {
     }
 
     /**
+     * Flushes any debounced or in-flight script compilation so callers (such as Layer R
+     * metadata extraction during build) observe up-to-date compiled chunks.
+     */
+    async flushCompilation(): Promise<{
+        revision: number;
+        loaderContext: unknown;
+        cceModuleMap: CCEModuleMap;
+    }> {
+        if (!this._initialized) {
+            return {
+                revision: this._scriptRevision,
+                loaderContext: undefined,
+                cceModuleMap: PackerDriver.queryCCEModuleMap(),
+            };
+        }
+
+        let hadPendingTimer = false;
+        let pendingTaskId: string | undefined;
+        if (this._pendingCompileTimer) {
+            clearTimeout(this._pendingCompileTimer);
+            this._pendingCompileTimer = null;
+            pendingTaskId = this._pendingCompileTaskId ?? undefined;
+            this._pendingCompileTaskId = null;
+            hadPendingTimer = true;
+        }
+
+        if (this.isCompiling()) {
+            const FLUSH_COMPILATION_TIMEOUT_MS = 60_000;
+            await new Promise<void>((resolve, reject) => {
+                let settled = false;
+                const cleanup = () => {
+                    clearTimeout(timer);
+                    eventEmitter.off('compiled', onFinished);
+                    eventEmitter.off('compilation-status', onFinished);
+                };
+                const onFinished = () => {
+                    if (!settled && !this.isCompiling()) {
+                        settled = true;
+                        cleanup();
+                        resolve();
+                    }
+                };
+                const timer = setTimeout(() => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    reject(new Error(`Script compilation flush timed out after ${FLUSH_COMPILATION_TIMEOUT_MS}ms`));
+                }, FLUSH_COMPILATION_TIMEOUT_MS);
+                timer.unref();
+                eventEmitter.on('compiled', onFinished);
+                eventEmitter.on('compilation-status', onFinished);
+                onFinished();
+            });
+        }
+
+        const packerDriver = PackerDriver.getInstance();
+        if (hadPendingTimer || !packerDriver.isReady('editor')) {
+            await packerDriver.build(undefined, pendingTaskId);
+        }
+
+        return {
+            revision: this._scriptRevision,
+            loaderContext: packerDriver.getQuickPackLoaderContext('editor')?.serialize(),
+            cceModuleMap: PackerDriver.queryCCEModuleMap(),
+        };
+    }
+
+    /**
      * 确保当前编辑器编译产物已在本进程执行；并发调用共享加载，编译变化后重新加载。
      * @param scriptUuids 项目全部脚本的 UUID。
      * @param pluginScripts 项目插件脚本。

@@ -1,0 +1,271 @@
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { toolRegistry } from '../src/api/decorator/decorator';
+import { assetManager } from '../src/core/assets';
+import { McpMiddleware } from '../src/mcp/mcp.middleware';
+import { LEGACY_LIVE_SCENE_TOOLS, resolveMcpFormatMode, shouldExposeDecoratorTool } from '../src/mcp/project-mode';
+import { createTsceneMcpTools } from '../src/mcp/tscene-tools';
+
+const EXPECTED_HIDDEN_SCENE_AUTHORING_TOOLS = new Set([
+    'scene-query-current',
+    'scene-open',
+    'scene-close',
+    'scene-save',
+    'scene-create',
+    'scene-reload',
+    'scene-serialize-nodes',
+    'scene-create-nodes-by-serialized-data',
+    'scene-create-node-by-type',
+    'scene-create-node-by-asset',
+    'scene-delete-node',
+    'scene-update-node',
+    'scene-query-node',
+    'scene-add-component',
+    'scene-delete-component',
+    'scene-query-component',
+    'scene-set-component-property',
+    'scene-query-all-component',
+    'create-prefab-from-node',
+    'apply-prefab-changes',
+    'revert-prefab',
+    'unpack-prefab',
+    'is-prefab-instance',
+]);
+
+const EXPECTED_RETAINED_SCENE_RUNTIME_TOOLS = new Set([
+    'scene-regenerate-polygon-2d-points',
+    'scene-recalculate-lod-group-bounds',
+    'scene-insert-lod',
+    'scene-erase-lod',
+    'scene-query-lod-group-relative-height',
+    'reference-image-query',
+    'reference-image-add',
+    'reference-image-delete',
+    'reference-image-select',
+    'reference-image-clear-binding',
+    'reference-image-set-visible',
+    'reference-image-refresh',
+    'reference-image-set-parameters',
+    'particle-query-play-info',
+    'particle-set-play-speed',
+    'particle-play',
+    'particle-pause',
+    'particle-stop',
+    'particle-restart',
+    'scene-start-reflection-probe-bake',
+    'scene-query-reflection-probe-bake',
+    'scene-cancel-reflection-probe-bake',
+    'scene-bake-reflection-probe',
+    'scene-bake-reflection-probes',
+    'scene-clear-reflection-probes',
+    'scene-query-light-probe-settings',
+    'scene-bake-light-probes',
+    'scene-clear-light-probes',
+    'scene-bake-lightmap',
+    'scene-query-lightmap-bake-info',
+    'scene-clear-lightmap',
+    'scene-cancel-lightfx-bake',
+]);
+
+function makeProject(setup: (dir: string) => void): string {
+    const dir = mkdtempSync(join(tmpdir(), 'cocos-mcp-mode-test-'));
+    mkdirSync(join(dir, 'assets'), { recursive: true });
+    mkdirSync(join(dir, 'settings'), { recursive: true });
+    setup(dir);
+    return dir;
+}
+
+describe('Route Y MCP Isolation and tscene-* Tools', () => {
+    const tempDirs: string[] = [];
+    const registeredMocks: string[] = [];
+
+    const seededHidden = [
+        'scene-add-component',
+        'scene-create-node-by-type',
+        'scene-open',
+        'scene-save',
+        'create-prefab-from-node',
+    ];
+    const seededRetainedRuntime = [
+        'scene-bake-lightmap',
+        'scene-bake-reflection-probe',
+        'scene-insert-lod',
+        'scene-regenerate-polygon-2d-points',
+        'particle-play',
+        'reference-image-query',
+    ];
+    const seededNonScene = ['assets-query-asset-info', 'builder-build'];
+
+    beforeAll(() => {
+        for (const name of [...seededHidden, ...seededRetainedRuntime, ...seededNonScene]) {
+            if (!toolRegistry.has(name)) {
+                toolRegistry.set(name, {
+                    target: {},
+                    meta: {
+                        toolName: name,
+                        methodName: name,
+                        description: `Mock ${name}`,
+                        paramSchemas: [],
+                    },
+                });
+                registeredMocks.push(name);
+            }
+        }
+    });
+
+    afterAll(() => {
+        for (const name of registeredMocks) {
+            toolRegistry.delete(name);
+        }
+    });
+
+    afterEach(() => {
+        jest.restoreAllMocks();
+        while (tempDirs.length > 0) {
+            rmSync(tempDirs.pop()!, { recursive: true, force: true });
+        }
+    });
+
+    test('text-mode project hides legacy live scene authoring tools, retains runtime utilities, and exposes exactly 2 tscene tools', () => {
+        const textProject = makeProject((dir) => {
+            writeFileSync(join(dir, 'settings/cocos.config.json'), JSON.stringify({ sceneFormat: 'text' }), 'utf8');
+        });
+        tempDirs.push(textProject);
+
+        const middleware = new McpMiddleware(textProject);
+        expect(middleware.getFormatMode()).toBe('text');
+
+        const customNames = createTsceneMcpTools(textProject).map((t) => t.name).sort();
+        expect(customNames).toEqual(['tscene-convert', 'tscene-validate']);
+
+        const tools = new Set(middleware.getExposedToolNames());
+        expect(tools.has('tscene-validate')).toBe(true);
+        expect(tools.has('tscene-convert')).toBe(true);
+
+        // Seeded legacy live scene authoring tools MUST be hidden in text mode
+        for (const legacyTool of seededHidden) {
+            expect(toolRegistry.has(legacyTool)).toBe(true);
+            expect(tools.has(legacyTool)).toBe(false);
+        }
+
+        // Seeded runtime utilities under src/api/scene/ and non-scene tools MUST stay exposed
+        for (const keptTool of [...seededRetainedRuntime, ...seededNonScene]) {
+            expect(toolRegistry.has(keptTool)).toBe(true);
+            expect(tools.has(keptTool)).toBe(true);
+        }
+    });
+
+    test('legacy JSON project retains live scene tools and does not expose tscene-* tools', () => {
+        const legacyProject = makeProject((dir) => {
+            writeFileSync(
+                join(dir, 'assets/Legacy.scene'),
+                JSON.stringify([{ __type__: 'cc.SceneAsset', _name: 'Legacy', scene: { __id__: 1 } }, { __type__: 'cc.Scene', _name: 'Legacy', _children: [] }]),
+                'utf8',
+            );
+        });
+        tempDirs.push(legacyProject);
+
+        const middleware = new McpMiddleware(legacyProject);
+        expect(middleware.getFormatMode()).toBe('json');
+
+        const tools = new Set(middleware.getExposedToolNames());
+        for (const toolName of [...seededHidden, ...seededRetainedRuntime, ...seededNonScene]) {
+            expect(tools.has(toolName)).toBe(true);
+        }
+
+        expect(tools.has('tscene-validate')).toBe(false);
+        expect(tools.has('tscene-convert')).toBe(false);
+    });
+
+    test('detects text mode automatically when .tscene exists without explicit cocos.config.json', () => {
+        const autoProject = makeProject((dir) => {
+            writeFileSync(join(dir, 'assets/Auto.tscene'), 'format: tscene\n\n.:\n  name: Auto\n', 'utf8');
+        });
+        tempDirs.push(autoProject);
+
+        expect(resolveMcpFormatMode(autoProject)).toBe('text');
+        expect(shouldExposeDecoratorTool('scene-add-component', 'text')).toBe(false);
+        expect(shouldExposeDecoratorTool('scene-add-component', 'json')).toBe(true);
+        expect(shouldExposeDecoratorTool('scene-bake-lightmap', 'text')).toBe(true);
+    });
+
+    test('tscene-validate and tscene-convert work end-to-end and switch middleware mode on whole-project text->json migration', async () => {
+        const project = makeProject((dir) => {
+            writeFileSync(join(dir, 'settings/cocos.config.json'), JSON.stringify({ sceneFormat: 'text' }, null, 2), 'utf8');
+            writeFileSync(
+                join(dir, 'assets/Main.tscene'),
+                'format: tscene\n\n.:\n  name: Main\n\nMain Camera:\n  Camera:\n    projection: PERSPECTIVE\n',
+                'utf8',
+            );
+            writeFileSync(
+                join(dir, 'assets/Main.tscene.meta'),
+                JSON.stringify({ ver: '1.1.50', importer: 'scene', uuid: '8f9f621e-600f-4ec4-b854-dfdbaa77e54b', userData: {} }),
+                'utf8',
+            );
+        });
+        tempDirs.push(project);
+
+        const refreshSpy = jest.spyOn(assetManager, 'refreshAsset').mockResolvedValue(undefined as never);
+        const middleware = new McpMiddleware(project);
+        const tools = new Map(createTsceneMcpTools(project).map((t) => [t.name, t]));
+
+        expect(middleware.getFormatMode()).toBe('text');
+        expect(new Set(middleware.getExposedToolNames()).has('scene-open')).toBe(false);
+
+        const validated = await tools.get('tscene-validate')!.handler({});
+        expect(validated.status).toBe('valid');
+
+        // Single-file preview without `to` infers json, returns converted text, and does NOT refresh AssetDB
+        const preview = await tools.get('tscene-convert')!.handler({ target: 'assets/Main.tscene' });
+        expect(preview.status).toBe('ok');
+        expect(typeof preview.text).toBe('string');
+        expect(JSON.parse(preview.text as string)[0].__type__).toBe('cc.SceneAsset');
+        expect(refreshSpy).not.toHaveBeenCalled();
+
+        // Omitted target without inPlace fails clearly instead of mutating
+        const noTargetNoInPlace = await tools.get('tscene-convert')!.handler({ to: 'json' });
+        expect(noTargetNoInPlace.status).toBe('error');
+        expect(refreshSpy).not.toHaveBeenCalled();
+
+        // Whole-project in-place switch back to JSON updates files, config, and same middleware instance's mode
+        const migrated = await tools.get('tscene-convert')!.handler({ to: 'json', inPlace: true });
+        expect(migrated.status).toBe('ok');
+        expect(existsSync(join(project, 'assets/Main.scene'))).toBe(true);
+        expect(existsSync(join(project, 'assets/Main.tscene'))).toBe(false);
+        expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+        expect(middleware.getFormatMode()).toBe('json');
+        const exposedAfter = new Set(middleware.getExposedToolNames());
+        expect(exposedAfter.has('scene-open')).toBe(true);
+        expect(exposedAfter.has('scene-add-component')).toBe(true);
+        expect(exposedAfter.has('tscene-validate')).toBe(false);
+        expect(exposedAfter.has('tscene-convert')).toBe(false);
+    });
+
+    test('src/api/scene/ tools partition cleanly into LEGACY_LIVE_SCENE_TOOLS and retained runtime utilities', () => {
+        const sceneApiDir = resolve(__dirname, '../src/api/scene');
+        const discovered = new Set<string>();
+        for (const entry of readdirSync(sceneApiDir)) {
+            if (!entry.endsWith('.ts')) continue;
+            const source = readFileSync(join(sceneApiDir, entry), 'utf8');
+            for (const line of source.split(/\r?\n/)) {
+                if (/^\s*\/\//.test(line)) continue;
+                const match = /@tool\(['"]([^'"]+)['"]\)/.exec(line);
+                if (match) discovered.add(match[1]);
+            }
+        }
+
+        expect(new Set(LEGACY_LIVE_SCENE_TOOLS)).toEqual(EXPECTED_HIDDEN_SCENE_AUTHORING_TOOLS);
+        const overlap = [...EXPECTED_HIDDEN_SCENE_AUTHORING_TOOLS].filter((name) =>
+            EXPECTED_RETAINED_SCENE_RUNTIME_TOOLS.has(name),
+        );
+        expect(overlap).toEqual([]);
+
+        const expectedAll = new Set([
+            ...EXPECTED_HIDDEN_SCENE_AUTHORING_TOOLS,
+            ...EXPECTED_RETAINED_SCENE_RUNTIME_TOOLS,
+        ]);
+        expect(discovered).toEqual(expectedAll);
+    });
+});

@@ -76,9 +76,13 @@ export class CocosAPI {
      * @param projectPath 
      * @param type 
      */
-    public static async createProject(@param(SchemaProjectPath) projectPath: TProjectPath, @param(SchemaProjectType) type: TProjectType) {
+    public static async createProject(
+        @param(SchemaProjectPath) projectPath: TProjectPath,
+        @param(SchemaProjectType) type: TProjectType,
+        sceneFormat?: 'text' | 'json',
+    ) {
         const { projectManager } = await import('../core/project-manager');
-        return await projectManager.create(projectPath, type);
+        return await projectManager.create(projectPath, type, undefined, sceneFormat);
     }
 
     /**

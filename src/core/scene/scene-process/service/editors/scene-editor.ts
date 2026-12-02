@@ -7,6 +7,7 @@ import { BaseEditor } from './base-editor';
 import type { IAssetInfo } from '../../../../assets/@types/public';
 import { editorPrefabUtils } from '../prefab/prefab-editor-utils';
 import { deletedLightmapAssets } from '../baking/lightfx/deleted-lightmap-assets';
+import { mergeNonDefaultFields, updateRootSourceDigest, withoutInheritedFields } from '../component/explicit-state';
 
 /**
  * SceneEditor - 场景编辑器
@@ -72,7 +73,9 @@ export class SceneEditor extends BaseEditor {
         if (!this.entity) {
             throw new Error('[serializeCurrent] 没有打开场景');
         }
-        return sceneUtils.serialize(this.entity.instance as Scene) as string;
+        const scene = this.entity.instance as Scene;
+        mergeNonDefaultFields(scene);
+        return sceneUtils.serialize(scene) as string;
     }
 
     async saveAs(asset: IAssetInfo): Promise<IAssetInfo> {
@@ -83,11 +86,14 @@ export class SceneEditor extends BaseEditor {
         if (!this.entity) {
             throw new Error('[save] 没有打开场景');
         }
-        const serializedData = sceneUtils.serialize(this.entity.instance as Scene);
+        const scene = this.entity.instance as Scene;
+        mergeNonDefaultFields(scene);
+        const serializedData = sceneUtils.serialize(scene);
         const saved = await Rpc.getInstance().request('assetManager', 'saveAsset', [assetUuid, serializedData]);
         if (!saved || saved.uuid !== assetUuid) {
             throw new Error(`保存目标资源标识不一致: 期望 ${assetUuid}，实际 ${saved?.uuid ?? 'undefined'}`);
         }
+        updateRootSourceDigest(scene, saved.file);
         return saved;
     }
 
@@ -96,8 +102,9 @@ export class SceneEditor extends BaseEditor {
             throw new Error('[reload] 没有打开场景');
         }
         const scene = this.entity.instance as Scene;
+        mergeNonDefaultFields(scene);
         const prefabUUIDMap = editorPrefabUtils.storePrefabUUID(scene);
-        const serializeJSON = sceneUtils.serialize(scene);
+        const serializeJSON = withoutInheritedFields(sceneUtils.serialize(scene));
         const sceneAfterLoad = await sceneUtils.runSceneImmediateByJson(serializeJSON);
         deletedLightmapAssets.transfer(scene, sceneAfterLoad);
         editorPrefabUtils.restorePrefabUUID(sceneAfterLoad, prefabUUIDMap);
