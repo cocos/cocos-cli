@@ -674,6 +674,7 @@ export class BuildTask extends BuildTaskBase implements IBuilder {
                 }
             }
         } else {
+            // 切换到传统管线时同时移除自定义管线及其内置脚本，防止旧构建配置残留。
             this.options.includeModules = this.options.includeModules.filter((module: string) =>
                 module !== 'custom-pipeline' && module !== 'custom-pipeline-builtin-scripts');
             !this.options.includeModules.includes('legacy-pipeline') && this.options.includeModules.push('legacy-pipeline');
