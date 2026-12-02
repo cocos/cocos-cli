@@ -674,10 +674,8 @@ export class BuildTask extends BuildTaskBase implements IBuilder {
                 }
             }
         } else {
-            const customPipelineIndex = this.options.includeModules.findIndex((module: string) => module === 'custom-pipeline');
-            if (customPipelineIndex !== -1) {
-                this.options.includeModules.splice(customPipelineIndex, 1);
-            }
+            this.options.includeModules = this.options.includeModules.filter((module: string) =>
+                module !== 'custom-pipeline' && module !== 'custom-pipeline-builtin-scripts');
             !this.options.includeModules.includes('legacy-pipeline') && this.options.includeModules.push('legacy-pipeline');
         }
         if (this.options.preview) {

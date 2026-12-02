@@ -1,10 +1,12 @@
 const mockGetConfig = jest.fn();
 const mockGetInfo = jest.fn();
+const mockFilterEngineModules = jest.fn();
 
 jest.mock('../../engine', () => ({
     Engine: {
         getConfig: mockGetConfig,
         getInfo: mockGetInfo,
+        filterEngineModules: mockFilterEngineModules,
     },
 }));
 
@@ -35,9 +37,151 @@ describe('common-options-validator', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         mockGetInfo.mockReturnValue({ version: 'test' });
+        mockFilterEngineModules.mockImplementation(async (includeModules) => ({
+            includeModules: [...includeModules], moduleToFallBack: {},
+        }));
     });
 
     describe('checkProjectSetting', () => {
+        it.each([false, true])('respects explicit debug-renderer selection: %s', async (enabled) => {
+            mockGetConfig.mockReturnValue(createEngineConfig());
+            const { checkProjectSetting } = await import('../share/common-options-validator');
+            const options = { includeModules: enabled ? ['base', 'debug-renderer'] : ['base'] } as any;
+            await checkProjectSetting(options);
+            expect(options.includeModules.includes('debug-renderer')).toBe(enabled);
+        });
+
+        it('keeps debug-renderer disabled by a panel override', async () => {
+            mockGetConfig.mockReturnValue(createEngineConfig({ includeModules: ['base', 'debug-renderer'] }));
+            const { checkProjectSetting } = await import('../share/common-options-validator');
+            const options = { overwriteProjectSettings: { includeModules: { 'debug-renderer': 'off' } } } as any;
+            await checkProjectSetting(options);
+            expect(options.includeModules).toEqual(['base']);
+        });
+
+        it('merges selected profile flags with explicit flags without changing the profile', async () => {
+            const flags = { LOAD_SPINE_MANUALLY: true, LOAD_BULLET_MANUALLY: true };
+            mockGetConfig.mockReturnValue(createEngineConfig({
+                flags: { LOAD_SPINE_MANUALLY: false },
+                configs: { selected: { includeModules: ['base'], flags } },
+            }));
+            const { checkProjectSetting } = await import('../share/common-options-validator');
+            const options = { engineModulesConfigKey: 'selected', flags: { LOAD_BULLET_MANUALLY: false } } as any;
+            await checkProjectSetting(options);
+            expect(options.flags).toEqual({ LOAD_SPINE_MANUALLY: true, LOAD_BULLET_MANUALLY: false });
+            expect(flags).toEqual({ LOAD_SPINE_MANUALLY: true, LOAD_BULLET_MANUALLY: true });
+        });
+
+        it('uses effective global flags when no profile is selected', async () => {
+            mockGetConfig.mockReturnValue(createEngineConfig({ flags: { LOAD_SPINE_MANUALLY: true } }));
+            const { checkProjectSetting } = await import('../share/common-options-validator');
+            const options = {} as any;
+            await checkProjectSetting(options);
+            expect(options.flags.LOAD_SPINE_MANUALLY).toBe(true);
+        });
+
+        it('aggregates graphics for a selected profile before applying panel overrides', async () => {
+            mockGetConfig.mockReturnValue(createEngineConfig({
+                graphics: { pipeline: 'legacy-pipeline', 'custom-pipeline-post-process': false },
+                configs: { selected: { includeModules: ['base', 'custom-pipeline', 'custom-pipeline-post-process'] } },
+            }));
+            const { checkProjectSetting } = await import('../share/common-options-validator');
+            const options = { engineModulesConfigKey: 'selected' } as any;
+            await checkProjectSetting(options);
+            expect(options.includeModules).toEqual(['base', 'legacy-pipeline']);
+            expect(options.customPipeline).toBe(false);
+        });
+
+        it.each([false, true])('filters panel selections with build environment, preview: %s', async (preview) => {
+            mockGetConfig.mockReturnValue(createEngineConfig());
+            mockFilterEngineModules.mockResolvedValue({ includeModules: ['base'], moduleToFallBack: { webview: '' } });
+            const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                const { checkProjectSetting } = await import('../share/common-options-validator');
+                const options = {
+                    includeModules: ['base'], platformType: 'WECHAT', preview,
+                    overwriteProjectSettings: { includeModules: { webview: 'on' } },
+                } as any;
+                await checkProjectSetting(options);
+                expect(mockFilterEngineModules).toHaveBeenCalledWith(['base', 'webview'], {
+                    mode: preview ? 'PREVIEW' : 'BUILD', platform: 'WECHAT', flags: options.flags,
+                });
+                expect(options.includeModules).not.toContain('webview');
+                expect(warn).toHaveBeenCalledWith(expect.stringContaining('webview'));
+            } finally {
+                warn.mockRestore();
+            }
+        });
+
+        it.each([
+            ['on', false, true], ['off', true, false], ['inherit-project-setting', true, true],
+        ])('applies cleanupImageCache %s', async (setting, initial, expected) => {
+            const macroConfig = { CLEANUP_IMAGE_CACHE: initial };
+            mockGetConfig.mockReturnValue(createEngineConfig({ macroConfig }));
+            const { checkProjectSetting } = await import('../share/common-options-validator');
+            const options = { overwriteProjectSettings: { macroConfig: { cleanupImageCache: setting } } } as any;
+            await checkProjectSetting(options);
+            expect(options.macroConfig.CLEANUP_IMAGE_CACHE).toBe(expected);
+            expect(macroConfig.CLEANUP_IMAGE_CACHE).toBe(initial);
+        });
+
+        it.each([
+            { customPipeline: true, modules: ['base', 'legacy-pipeline'], expected: false },
+            { customPipeline: false, modules: ['base', 'custom-pipeline'], expected: true },
+        ])('derives customPipeline from final modules: $expected', async ({ customPipeline, modules, expected }) => {
+            mockGetConfig.mockReturnValue(createEngineConfig());
+            const { checkProjectSetting } = await import('../share/common-options-validator');
+            const options = { includeModules: modules, customPipeline } as any;
+
+            await checkProjectSetting(options);
+
+            expect(options.customPipeline).toBe(expected);
+        });
+
+        it('does not restore custom pipeline after a panel override disables it', async () => {
+            mockGetConfig.mockReturnValue(createEngineConfig());
+            const { checkProjectSetting } = await import('../share/common-options-validator');
+            const options = {
+                includeModules: ['base', 'custom-pipeline', 'custom-pipeline-builtin-scripts'],
+                customPipeline: true,
+                overwriteProjectSettings: { includeModules: { 'custom-pipeline': 'off' } },
+            } as any;
+
+            await checkProjectSetting(options);
+
+            expect(options.customPipeline).toBe(false);
+            expect(options.includeModules).not.toContain('custom-pipeline');
+        });
+
+        it.each([false, true])('applies panel overrides with explicit modules: %s', async (explicit) => {
+            const modules = ['base', 'physics-ammo', 'gfx-webgl', 'webview'];
+            mockGetConfig.mockReturnValue(createEngineConfig({
+                configs: { selected: { includeModules: modules } },
+            }));
+            const { checkProjectSetting } = await import('../share/common-options-validator');
+            const options = {
+                engineModulesConfigKey: 'selected',
+                ...(explicit ? { includeModules: modules } : {}),
+                overwriteProjectSettings: {
+                    includeModules: {
+                        physics: 'physics-builtin',
+                        'gfx-webgl2': 'on',
+                        webview: 'off',
+                        'gfx-webgl': 'inherit-project-setting',
+                        'custom-pipeline': 'on',
+                    },
+                },
+            } as any;
+
+            await checkProjectSetting(options);
+
+            expect(options.includeModules).toEqual([
+                'base', 'physics-builtin', 'gfx-webgl', 'gfx-webgl2', 'custom-pipeline',
+            ]);
+            expect(options.customPipeline).toBe(true);
+            expect(modules).toEqual(['base', 'physics-ammo', 'gfx-webgl', 'webview']);
+        });
+
         it('uses engineModulesConfigKey to select includeModules from Engine config', async () => {
             mockGetConfig.mockReturnValue(createEngineConfig({
                 configs: {
@@ -61,7 +205,7 @@ describe('common-options-validator', () => {
 
             await checkProjectSetting(options);
 
-            expect(options.includeModules).toEqual(['base', 'gfx-webgl', 'webview', 'debug-renderer']);
+            expect(options.includeModules).toEqual(['base', 'gfx-webgl', 'webview']);
         });
 
         it('uses Engine includeModules when engineModulesConfigKey is not specified', async () => {
@@ -83,7 +227,7 @@ describe('common-options-validator', () => {
 
             await checkProjectSetting(options);
 
-            expect(options.includeModules).toEqual(['2d', '3d', 'base', 'debug-renderer']);
+            expect(options.includeModules).toEqual(['2d', '3d', 'base']);
         });
 
         it('does not override explicitly provided includeModules', async () => {
@@ -103,7 +247,7 @@ describe('common-options-validator', () => {
 
             await checkProjectSetting(options);
 
-            expect(options.includeModules).toEqual(['explicit-module', 'debug-renderer']);
+            expect(options.includeModules).toEqual(['explicit-module']);
         });
 
         it('throws when engineModulesConfigKey does not exist', async () => {

@@ -12,6 +12,8 @@ import i18n from '../../base/i18n';
 import Utils from '../../base/utils';
 import assetManager from '../../assets/manager/asset';
 import { Engine } from '../../engine';
+import type { IEngineProjectConfig } from '../../engine/@types/config';
+import { normalizeIncludeModulesWithGraphics } from '../../engine/graphics-config';
 import builderConfig from './builder-config';
 import { cloneConfigValue } from './utils';
 import { validatorManager } from './validator-manager';
@@ -410,7 +412,9 @@ function resolveIncludeModulesFromEngineConfig(
         if (!includeModules?.length) {
             throw new Error(`Invalid engineModulesConfigKey: ${engineModulesConfigKey}`);
         }
-        return [...includeModules];
+        return engineConfig.graphics
+            ? normalizeIncludeModulesWithGraphics(includeModules, engineConfig.graphics)
+            : [...includeModules];
     }
 
     if (engineConfig.includeModules?.length) {
@@ -419,7 +423,9 @@ function resolveIncludeModulesFromEngineConfig(
 
     const selectedConfigKey = engineConfig.globalConfigKey || Object.keys(engineConfig.configs || {})[0];
     const includeModules = selectedConfigKey ? engineConfig.configs?.[selectedConfigKey]?.includeModules : undefined;
-    return includeModules?.length ? [...includeModules] : [];
+    return engineConfig.graphics
+        ? normalizeIncludeModulesWithGraphics(includeModules || [], engineConfig.graphics)
+        : [...(includeModules || [])];
 }
 
 /**
@@ -438,7 +444,7 @@ export async function fillIncludeModulesFromProjectConfig(
 export async function checkProjectSetting(options: IInternalBuildOptions | IInternalBundleBuildOptions) {
     options.engineInfo = options.engineInfo || cloneConfigValue(Engine.getInfo());
 
-    const engineConfig = Engine.getConfig();
+    const engineConfig = Engine.getConfig() as ReturnType<typeof Engine.getConfig> & IEngineProjectConfig;
     const { designResolution, renderPipeline, physicsConfig, customLayers, sortingLayers, macroConfig } = engineConfig;
     // 默认 Canvas 设置
     if (!options.designResolution) {
@@ -483,20 +489,36 @@ export async function checkProjectSetting(options: IInternalBuildOptions | IInte
         options.includeModules = resolveIncludeModulesFromEngineConfig(engineConfig, options.engineModulesConfigKey);
     }
 
-    // 确保 includeModules 中包含 'debug-renderer'
-    if (!options.includeModules.includes('debug-renderer')) {
-        options.includeModules.push('debug-renderer');
+    // Apply build-panel module overrides before deriving pipeline and engine build options.
+    handleOverwriteProjectSettings(options);
+
+    const selectedConfigKey = options.engineModulesConfigKey || engineConfig.globalConfigKey
+        || Object.keys(engineConfig.configs || {})[0];
+    const selectedConfig = selectedConfigKey ? engineConfig.configs?.[selectedConfigKey] : undefined;
+    options.flags = {
+        LOAD_BULLET_MANUALLY: false,
+        LOAD_SPINE_MANUALLY: false,
+        ...cloneConfigValue(options.engineModulesConfigKey ? selectedConfig?.flags : engineConfig.flags ?? selectedConfig?.flags),
+        ...options.flags,
+    };
+
+    const filtered = await Engine.filterEngineModules(options.includeModules, {
+        mode: options.preview ? 'PREVIEW' : 'BUILD',
+        platform: options.platformType,
+        flags: options.flags,
+    });
+    options.includeModules = filtered.includeModules;
+    for (const [moduleId, fallback] of Object.entries(filtered.moduleToFallBack)) {
+        console.warn(`[builder] Module "${moduleId}" is unavailable on ${options.platformType}; ${fallback ? `using "${fallback}"` : 'removed'}.`);
+    }
+
+    const cleanupImageCache = options.overwriteProjectSettings?.macroConfig?.cleanupImageCache;
+    if (cleanupImageCache === 'on' || cleanupImageCache === 'off') {
+        options.macroConfig = { ...options.macroConfig, CLEANUP_IMAGE_CACHE: cleanupImageCache === 'on' };
     }
 
     // 自定义管线配置
-    options.customPipeline = options.customPipeline || options.includeModules.includes('custom-pipeline');
-
-    if (!options.flags) {
-        options.flags = {
-            LOAD_BULLET_MANUALLY: false,
-            LOAD_SPINE_MANUALLY: false,
-        };
-    }
+    options.customPipeline = options.includeModules.includes('custom-pipeline');
 
     if (!options.splashScreen) {
         options.splashScreen = cloneConfigValue(engineConfig.splashScreen);

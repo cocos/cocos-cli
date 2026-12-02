@@ -1,4 +1,6 @@
 import fse from 'fs-extra';
+import type { StatsQuery } from '@cocos/ccbuild';
+import { filterModulesByEnvironment } from './filter-modules';
 import { existsSync, readdirSync, statSync } from 'fs';
 import { EngineInfo } from './@types/public';
 import type { IEngineConfig, IEngineProjectConfig, IInitEngineInfo, IJointTextureLayoutPreviewResult } from './@types/config';
@@ -138,7 +140,6 @@ class EngineManager implements IEngine {
         const includeModules = [
             '2d',
             '3d',
-            'debug-renderer',
             'affine-transform',
             'animation',
             'audio',
@@ -683,6 +684,16 @@ class EngineManager implements IEngine {
      */
     queryModuleConfig() {
         return this.moduleConfigCache;
+    }
+
+    async filterEngineModules(includeModules: string[], env: StatsQuery.ConstantManager.ConstantOptions) {
+        const limits = this.moduleConfigCache.envLimitModule;
+        if (!Object.keys(limits).length) {
+            return { includeModules: Array.from(new Set(includeModules)), moduleToFallBack: {} as Record<string, string> };
+        }
+        const { StatsQuery } = await import('@cocos/ccbuild');
+        const query = await StatsQuery.create(this._info.typescript.path);
+        return filterModulesByEnvironment(includeModules, limits, query.constantManager.genCCEnvConstants(env));
     }
 
     queryRenderConfig(): ModuleRenderConfig {
