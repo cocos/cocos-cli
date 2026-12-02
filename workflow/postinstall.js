@@ -7,7 +7,28 @@ if (process.env.COCOS_SKIP_POSTINSTALL_PREPARE === 'true') {
 const readline = require('readline');
 const utils = require('./utils');
 
-if (!utils.hasDevelopmentEnvironment()) return;
+if (!utils.hasDevelopmentEnvironment()) {
+    prepareSdkEngine().catch(error => { console.error(error); process.exitCode = 1; });
+    return;
+}
+
+async function prepareSdkEngine() {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const { resolveConfiguredEnginePath } = require('./engine-path');
+    const root = path.resolve(__dirname, '..');
+    const engine = resolveConfiguredEnginePath(root);
+    if (!engine || fs.existsSync(path.join(engine, 'engine-sdk.json'))) return;
+    if (!fs.existsSync(path.join(engine, 'cc.config.json'))) {
+        throw new Error(`Engine source not found at ${engine}. Set enginePath to a Cocos engine source directory.`);
+    }
+
+    const { installEngine } = require('./install-engine');
+    await installEngine({ root, enginePath: engine, prepareNativeExternal: true });
+    await utils.runCommand(process.execPath, [
+        '--max-old-space-size=8192', path.join(__dirname, 'compiler-engine.js'), '--engine-path', engine,
+    ], { cwd: root, shell: false });
+}
 
 /**
  * 询问用户是否强制更新全部模块

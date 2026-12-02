@@ -195,6 +195,11 @@ async function buildSimulatorRuntime(enginePath, options = {}) {
 if (require.main === module) {
     buildSimulatorRuntime(parseCliEnginePath(), {
         spineFeature: parseSimulatorSpineFeature(),
+    }).then(() => {
+        // Build dependencies can leave handles active after all artifacts are written.
+        process.stdout.write('', () => {
+            process.stderr.write('', () => process.exit(0));
+        });
     }).catch((error) => {
         console.error('[build-simulator-runtime] failed:', error);
         process.exit(1);

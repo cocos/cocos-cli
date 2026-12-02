@@ -95,6 +95,14 @@ npm run setup:dev
 
 自定义引擎源码先配置本机路径，再执行 `install:engine` 和 `setup:dev`。不要在预装 Engine SDK 中重新安装依赖。`setup:cli` 要求引擎已有声明文件和 dev-cli loader；源码缺少产物时使用 `setup:dev`。
 
+## 在 CLI 发布包中编译自定义引擎
+
+解压 `npm run release` 生成的 CLI 发布包，在包根目录的 `config.local.json` 中显式设置 `enginePath`，指向自定义引擎源码目录，然后在同一目录执行 `npm install`。安装会先准备引擎依赖，再生成引擎目录下 `bin/.cache/dev-cli` 的编辑器和 Web 产物。
+
+源码 ZIP 缺少 `native/external` 时，安装会用 Git 下载引擎 `native/external-config.json` 中指定的 GitHub 仓库和引用。已有的外部依赖目录会被保留。
+
+未设置 `enginePath`、指向带 `engine-sdk.json` 的预编译引擎、或设置 `COCOS_SKIP_POSTINSTALL_PREPARE=true` 时，发布包的安装会跳过引擎编译。引擎依赖已准备好时，可用 `npm run compiler:engine -- --engine-path "D:/engines/custom-engine"` 单独重编。
+
 ## CI 与旧发布入口
 
 共享 CI action 设置 `COCOS_SKIP_POSTINSTALL_PREPARE=true`，依次执行 `npm ci`、安装与打包脚本回归测试、`npm run update:repos`、`npm run install:engine`、`npm run setup:dev -- --force`，显式准备引擎。CI 使用独立、干净的源码目录；自定义引擎任务应改用自行准备的引擎和本机配置。这些脚本测试属于基础回归，全量受支持 Engine SDK 的兼容性验证见源码仓库中的 `docs/dev/sdk-tag-matrix.md`。
