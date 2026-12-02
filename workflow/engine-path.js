@@ -8,13 +8,17 @@ function resolveEnginePath(root, explicitPath) {
         if (typeof explicitPath !== 'string' || !explicitPath.trim()) throw new Error('engine-path must be a non-empty path');
         return path.resolve(explicitPath);
     }
+    return resolveConfiguredEnginePath(cliRoot) ?? path.join(cliRoot, 'packages', 'engine');
+}
+
+function resolveConfiguredEnginePath(cliRoot) {
     const configPath = path.join(cliRoot, 'config.local.json');
-    if (!fs.existsSync(configPath)) return path.join(cliRoot, 'packages', 'engine');
+    if (!fs.existsSync(configPath)) return undefined;
     let config;
     try { config = JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, '')); }
     catch (error) { throw new Error(`Cannot read CLI local configuration ${configPath}: ${error.message}`); }
     if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error(`Expected an object in ${configPath}`);
-    if (!Object.hasOwn(config, 'enginePath')) return path.join(cliRoot, 'packages', 'engine');
+    if (!Object.hasOwn(config, 'enginePath')) return undefined;
     if (typeof config.enginePath !== 'string' || !config.enginePath.trim()) throw new Error(`enginePath in ${configPath} must be a non-empty path`);
     return path.resolve(cliRoot, config.enginePath);
 }
@@ -60,4 +64,4 @@ function resolveEngineSelection(root, { explicitPath, projectRoot, projectConfig
     }
 }
 
-module.exports = { resolveEnginePath, resolveEngineSelection };
+module.exports = { resolveConfiguredEnginePath, resolveEnginePath, resolveEngineSelection };
