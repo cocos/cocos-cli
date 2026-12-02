@@ -69,6 +69,8 @@
         "pack:cli-components": "node workflow/pack-cli-components.js",
         "test:cli-components": "node --test workflow/test/cli-components.test.cjs",
         "test:pack-sdk": "node --test workflow/test/pack-sdk.test.cjs",
+        "check:pink-host-contract": "node workflow/pink-host-contract.js",
+        "test:pink-host-contract": "node --test workflow/test/pink-host-contract.test.cjs",
         "release": "npx --yes gulp release --gulpfile workflow/release.js",
         "upload:release-info": "node workflow/upload-release-info.js",
         "start:mcp-debug": "node ./dist/cli.js start-mcp-server --project=./tests/fixtures/projects/asset-operation",
