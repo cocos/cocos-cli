@@ -63,12 +63,12 @@ this.options.includeModules = this.options.includeModules.filter((module: string
 | 优先级 | 内容 | 状态 | 实现或后续处理 |
 | --- | --- | --- | --- |
 | 高 | 配置组 flags 合并 | 已完成 | 指定配置组时读取该组 flags；未指定时使用 Engine 有效 flags。显式 `options.flags` 优先，保留两个加载宏的缺省值，并避免修改源配置 |
-| 高 | 平台模块限制与 fallback | 已完成 | `Engine.filterEngineModules` 使用 ccbuild 环境常量及模块限制，替换或移除不支持的模块并去重。构建校验在面板覆盖之后调用，输出回退提示，覆盖 BUILD 和 PREVIEW 模式 |
+| 高 | 平台模块限制与 fallback | 已完成 | 与 Editor 一致，在 flags 合并和面板覆盖之前调用 `Engine.filterEngineModules`，传入 BUILD/PREVIEW、目标平台及空 flags。根据引擎环境限制回退或移除基础模块，并输出提示；不再次过滤面板覆盖结果 |
 | 高 | 指定配置组的图形管线聚合 | 已完成 | `resolveIncludeModulesFromEngineConfig` 读取配置组时复用 `normalizeIncludeModulesWithGraphics`，聚合 graphics 中的管线和后处理配置；显式模块列表仍有优先权 |
 | 中 | 图片缓存宏覆盖 | 已完成 | on/off 分别设置 `CLEANUP_IMAGE_CACHE` 为 true/false；inherit-project-setting 保留原值 |
 | 低 | 宏配置清理 | 待处理 | 在应用面板宏覆盖前清理 undefined 和与默认值相同的宏；先核对 CLI 默认宏来源和运行时合并语义 |
 
-上述项目集中在引擎模块及相邻构建配置流程，不代表整个 Editor 与 CLI 的完整差异清单。平台过滤放在面板覆盖之后，确保新增模块也经过环境校验。
+上述项目集中在引擎模块及相邻构建配置流程，不代表整个 Editor 与 CLI 的完整差异清单。处理顺序为：解析基础模块 → 使用空 flags 进行平台过滤 → 合并构建 flags → 应用图片缓存宏覆盖 → 应用面板模块覆盖 → 确定最终管线状态。显式传入的模块和配置组模块均参与基础过滤，面板覆盖后的模块不再过滤，与 Editor 的调用顺序一致。
 
 ## 需要单独处理的问题
 

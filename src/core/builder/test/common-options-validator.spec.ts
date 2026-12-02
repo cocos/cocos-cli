@@ -92,21 +92,25 @@ describe('common-options-validator', () => {
             expect(options.customPipeline).toBe(false);
         });
 
-        it.each([false, true])('filters panel selections with build environment, preview: %s', async (preview) => {
+        it.each([false, true])('filters before panel overrides with empty flags like Editor, preview: %s', async (preview) => {
             mockGetConfig.mockReturnValue(createEngineConfig());
             mockFilterEngineModules.mockResolvedValue({ includeModules: ['base'], moduleToFallBack: { webview: '' } });
             const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
             try {
                 const { checkProjectSetting } = await import('../share/common-options-validator');
                 const options = {
-                    includeModules: ['base'], platformType: 'WECHAT', preview,
+                    includeModules: ['base', 'webview'], platformType: 'WECHAT', preview,
+                    flags: { LOAD_SPINE_MANUALLY: true },
                     overwriteProjectSettings: { includeModules: { webview: 'on' } },
                 } as any;
                 await checkProjectSetting(options);
                 expect(mockFilterEngineModules).toHaveBeenCalledWith(['base', 'webview'], {
-                    mode: preview ? 'PREVIEW' : 'BUILD', platform: 'WECHAT', flags: options.flags,
+                    mode: preview ? 'PREVIEW' : 'BUILD', platform: 'WECHAT', flags: {},
                 });
-                expect(options.includeModules).not.toContain('webview');
+                // Editor 允许面板在基础过滤之后重新开启模块，不再次过滤面板结果。
+                expect(options.includeModules).toContain('webview');
+                expect(options.flags.LOAD_SPINE_MANUALLY).toBe(true);
+                expect(mockFilterEngineModules).toHaveBeenCalledTimes(1);
                 expect(warn).toHaveBeenCalledWith(expect.stringContaining('webview'));
             } finally {
                 warn.mockRestore();

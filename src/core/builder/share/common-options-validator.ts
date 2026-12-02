@@ -491,9 +491,18 @@ export async function checkProjectSetting(options: IInternalBuildOptions | IInte
         options.includeModules = resolveIncludeModulesFromEngineConfig(engineConfig, options.engineModulesConfigKey);
     }
 
-    // 先应用面板覆盖，再过滤平台模块和推导管线状态，确保覆盖结果进入 buildEngineParam。
-    // 不强制追加 debug-renderer，保留项目选择以及面板关闭该模块的结果。
-    handleOverwriteProjectSettings(options);
+    // 与 Editor 一致：先按构建模式和平台过滤基础模块，环境查询不传入构建 flags。
+    // 配置组解析出的模块和显式传入的模块均经过此步骤，面板覆盖在过滤之后应用。
+    const filtered = await Engine.filterEngineModules(options.includeModules, {
+        mode: options.preview ? 'PREVIEW' : 'BUILD',
+        platform: options.platformType,
+        flags: {},
+    });
+    options.includeModules = filtered.includeModules;
+    // 告知用户基础模块发生回退或移除，便于定位平台差异。
+    for (const [moduleId, fallback] of Object.entries(filtered.moduleToFallBack)) {
+        console.warn(`[builder] Module "${moduleId}" is unavailable on ${options.platformType}; ${fallback ? `using "${fallback}"` : 'removed'}.`);
+    }
 
     // 显式配置组优先；未指定时使用 Engine 已解析的全局 flags。
     const selectedConfigKey = options.engineModulesConfigKey || engineConfig.globalConfigKey
@@ -507,23 +516,15 @@ export async function checkProjectSetting(options: IInternalBuildOptions | IInte
         ...options.flags,
     };
 
-    // 面板新增的模块也必须通过环境校验；使用本次构建的模式、平台和合并后的宏。
-    const filtered = await Engine.filterEngineModules(options.includeModules, {
-        mode: options.preview ? 'PREVIEW' : 'BUILD',
-        platform: options.platformType,
-        flags: options.flags,
-    });
-    options.includeModules = filtered.includeModules;
-    // 告知用户模块发生回退或移除，避免面板选择与实际产物不一致时无法定位。
-    for (const [moduleId, fallback] of Object.entries(filtered.moduleToFallBack)) {
-        console.warn(`[builder] Module "${moduleId}" is unavailable on ${options.platformType}; ${fallback ? `using "${fallback}"` : 'removed'}.`);
-    }
-
     // 仅 on/off 覆盖图片缓存宏；继承项目设置时保留原值，且不修改原宏对象。
     const cleanupImageCache = options.overwriteProjectSettings?.macroConfig?.cleanupImageCache;
     if (cleanupImageCache === 'on' || cleanupImageCache === 'off') {
         options.macroConfig = { ...options.macroConfig, CLEANUP_IMAGE_CACHE: cleanupImageCache === 'on' };
     }
+
+    // 与 Editor 一致，在基础模块过滤和宏处理后应用面板覆盖，不再重复过滤覆盖结果。
+    // 不强制追加 debug-renderer，保留项目选择以及面板关闭该模块的结果。
+    handleOverwriteProjectSettings(options);
 
     // 最终模块列表决定管线状态，不能用旧的 true 把已关闭的自定义管线重新启用。
     options.customPipeline = options.includeModules.includes('custom-pipeline');
