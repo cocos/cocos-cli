@@ -52,6 +52,7 @@
     },
     "create_asset": {
         "title": "Create Asset",
+        "folder": "Folder",
         "fail": {
             "unknown": "Failed to create asset ({target}): unknown error",
             "type": "Failed to create asset: unrecognized asset type ({type})",

@@ -52,6 +52,7 @@
     },
     "create_asset": {
         "title": "创建资源",
+        "folder": "文件夹",
         "fail": {
             "unknown": "创建资源 ({target}) 失败: 未知错误",
             "type": "创建资源失败: 传入的资源类型 ({type}) 无法识别",
