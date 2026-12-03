@@ -4,7 +4,19 @@
 
 This branch is a documentation-only handoff for the next engineer or machine. It captures the current investigation, the exact remaining gap, the relevant code paths, the proposed minimal implementation, and the acceptance criteria.
 
-No production code has been changed on this branch yet.
+## Code included in this draft
+
+This draft now includes the existing, deliberately partial CLI-side work from the Localization integration branch:
+
+- `cb346d6f` — cherry-pick of `3800dc43` (`[break] refactor: consume generic extension sources and mounts`)
+  - Introduces shared extension contribution/source resolution.
+  - Moves AssetDB mount discovery and runtime reconciliation toward generic extension sources.
+  - Updates Builder extension discovery to consume the same contribution model.
+  - Updates scripting database paths and related tests.
+
+This code was carried over as-is from the existing local implementation, with conflicts resolved toward current `upstream/main`. It is a partial handoff, not a claim that the implementation is complete or fully verified.
+
+The companion plugin-side work is tracked as the Localization generic extension mount change (`2dbefd1` in `pink-extensions`) and should be linked from this PR when available.
 
 ## Current state
 
