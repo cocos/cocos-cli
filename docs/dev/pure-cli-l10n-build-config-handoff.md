@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This branch is a documentation-only handoff for the next engineer or machine. It captures the current investigation, the exact remaining gap, the relevant code paths, the proposed minimal implementation, and the acceptance criteria.
+This branch is a draft handoff containing the existing partial CLI implementation plus the current investigation, the remaining gap, relevant code paths, the proposed completion, and acceptance criteria.
 
 ## Code included in this draft
 
@@ -16,7 +16,7 @@ This draft now includes the existing, deliberately partial CLI-side work from th
 
 This code was carried over as-is from the existing local implementation, with conflicts resolved toward current `upstream/main`. It is a partial handoff, not a claim that the implementation is complete or fully verified.
 
-The companion plugin-side work is tracked as the Localization generic extension mount change (`2dbefd1` in `pink-extensions`) and should be linked from this PR when available.
+The companion plugin-side work is tracked in `SUD-GLOBAL/pink-extensions#36`, based on the existing `2dbefd1` Localization generic extension mount change.
 
 ## Current state
 
