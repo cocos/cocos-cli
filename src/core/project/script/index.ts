@@ -144,6 +144,8 @@ export class Project implements IProject {
         return this._libraryDir;
     }
 
+    public static create(projectPath: string, type?: ProjectType): Promise<boolean>;
+    public static create(projectPath: string, type?: ProjectType, explicitSceneFormat?: 'text' | 'json'): Promise<boolean>;
     public static async create(
         projectPath: string,
         type: ProjectType = '3d',
