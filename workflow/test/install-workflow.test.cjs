@@ -169,14 +169,42 @@ test('init keeps development branches by default and hard mode can switch mixed-
     runCalls.length = 0;
     await init({ root, checkout: 'hard', protocol: 'https', exec, run });
     assert.deepEqual(gitCalls, [
-        [engine, ['fetch', 'origin', '--tags']],
-        [engine, ['checkout', '--detach', 'refs/tags/4.0.0']],
-        [external, ['fetch', 'origin', '--tags']],
-        [external, ['checkout', '--detach', 'refs/tags/1.0.0']],
+        [engine, ['for-each-ref', '--format=%(refname)', 'refs/tags/4.0.0']],
+        [engine, ['fetch', '--no-tags', 'origin', '+refs/tags/4.0.0:refs/cocos/repo-tags/4.0.0', 'refs/tags/4.0.0:refs/tags/4.0.0']],
+        [engine, ['checkout', '--detach', 'refs/cocos/repo-tags/4.0.0']],
+        [external, ['for-each-ref', '--format=%(refname)', 'refs/tags/1.0.0']],
+        [external, ['fetch', '--no-tags', 'origin', '+refs/tags/1.0.0:refs/cocos/repo-tags/1.0.0', 'refs/tags/1.0.0:refs/tags/1.0.0']],
+        [external, ['checkout', '--detach', 'refs/cocos/repo-tags/1.0.0']],
     ]);
     assert.deepEqual(runCalls[0], ['npm', ['install'], { cwd: engine }]);
     assert.ok(runCalls[1][1].some(arg => arg.endsWith('compiler-engine.js')));
     assert.ok(runCalls[1][1].includes('--force'));
+});
+
+test('sync follows a moved configured tag on repeated updates and keeps existing local tags', async t => {
+    const root = fixture(t);
+    const remote = path.join(root, 'upstream');
+    fs.mkdirSync(remote);
+    const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args],
+        { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    git(remote, 'init');
+    git(remote, 'commit', '--no-gpg-sign', '--allow-empty', '-m', 'first');
+    git(remote, 'tag', 'release');
+    git(remote, 'tag', 'other');
+    const first = git(remote, 'rev-parse', 'HEAD');
+    write(root, 'repo.json', { dependency: { repo: remote, dist: 'dependency', tag: 'release' } });
+    const target = path.join(root, 'dependency');
+    git(root, 'clone', '--branch', 'release', remote, target);
+    const updater = new UpdateRepo({ rootDir: root, update: true, checkout: 'soft' });
+    for (const label of ['second', 'third']) {
+        git(remote, 'commit', '--no-gpg-sign', '--allow-empty', '-m', label);
+        git(remote, 'tag', '-fa', 'release', '-m', label);
+        git(remote, 'tag', '-f', 'other');
+        await updater.run();
+        assert.equal(git(target, 'rev-parse', 'HEAD'), git(remote, 'rev-parse', 'HEAD'));
+        assert.equal(git(target, 'rev-parse', 'refs/tags/release'), first);
+        assert.equal(git(target, 'rev-parse', 'refs/tags/other'), first);
+    }
 });
 
 test('explicit engine install uses local path and refuses prepared SDKs', async t => {
@@ -197,7 +225,8 @@ test('release copies only matching host tools and keeps shared tools and target 
     const macFiles = ['static/tools/PVRTexTool_darwin/PVRTexToolCLI', 'static/tools/process-info/mac_arm.node'];
     const sharedFiles = ['static/tools/cmake/bin/tool', 'static/tools/keystore/debug.keystore',
         'static/build-templates/android/marker', 'packages/platforms/wechatgame/dist/index.js'];
-    const excludedFiles = ['static/tools/.sdk-tool-integrity.json', 'static/tools/unknown/old-tool', '.publish/old-release/file'];
+    const excludedFiles = ['static/tools/.sdk-tool-integrity.json', 'static/tools/unknown/old-tool', '.publish/old-release/file',
+        'temp/engine-sdk/old/bin/loader.js', 'packages/engine/bin/loader.js', 'config.local.json'];
     for (const file of [...windowsFiles, ...macFiles, ...sharedFiles, ...excludedFiles]) write(root, file);
 
     for (const [platform, keep, remove] of [['win32', windowsFiles, macFiles], ['darwin', macFiles, windowsFiles]]) {

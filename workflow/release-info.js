@@ -2,6 +2,7 @@ const fs = require('fs-extra');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { readGitCommit } = require('./utils');
+const { sdkArchiveUrl, cliIconUrl } = require('./sdk-archive-url');
 
 async function hashReleaseZip(zipFile) {
     const md5 = createHash('md5');
@@ -13,7 +14,7 @@ async function hashReleaseZip(zipFile) {
     return { md5: md5.digest('hex'), sha256: sha256.digest('hex') };
 }
 
-async function writeReleaseInfo(releaseDir, { enginePath, receipt, zipSha256 }) {
+async function writeReleaseInfo(releaseDir, { type, enginePath, receipt, zipSha256, downloadBase = process.env.DOWNLOAD_BASE_URL }) {
     const cli = await fs.readJson(path.join(releaseDir, 'package.json'));
     const host = { platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules };
     const suffix = { win32: 'win', darwin: 'mac' }[host.platform] ?? host.platform;
@@ -29,17 +30,17 @@ async function writeReleaseInfo(releaseDir, { enginePath, receipt, zipSha256 }) 
         platform: engine.platform,
         arch: engine.arch,
         nodeAbi: engine.nodeAbi,
-        url: '',
+        url: sdkArchiveUrl(downloadBase, 'engine', receipt?.artifactName),
         sha256: /^sha256:[a-f0-9]{64}$/.test(engine.zipSha256) ? engine.zipSha256.slice(7) : '',
     }, { spaces: 2 });
     await fs.writeJson(path.join(releaseDir, `cli-info-${suffix}.json`), {
         version: cli.version,
         platform: host.platform,
         arch: host.arch,
-        download_url: '',
+        download_url: sdkArchiveUrl(downloadBase, type, zipSha256 && path.basename(releaseDir) + '.zip'),
         name: cli.displayName ?? cli.name,
         description: cli.description ?? '',
-        icon: '',
+        icon: cliIconUrl(downloadBase),
         author: typeof cli.author === 'string' ? cli.author : cli.author?.name ?? '',
         pink_version: cli.engines?.pink ?? '',
         vscode_version_range: cli.engines?.vscode ?? '',

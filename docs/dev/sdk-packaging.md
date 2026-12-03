@@ -4,30 +4,40 @@
 
 ## 使用预编译 Engine SDK 发布 CLI
 
-本地可以指定已解压的 Engine SDK：
+发布 CLI 时，可以指定已解压的 Engine SDK：
 
 ```powershell
 npm run release -- --nodejs --zip --engine-sdk D:/sdk/cocos-engine-sdk
 ```
 
-GitHub Actions 的 `Publish` 默认从同仓库的 `Engine tag SDK matrix` 选包。先在默认分支手动运行矩阵，保持 `cli_ref` 为空。验证通过后，`cocos-engine-sdk-*` ZIP 可用于发布，保留 3 天。自动选包根据平台、架构、Node ABI 和当前 CLI 的兼容规则，选择最高的非实验版本；同版本取最新制品。再次发布时可以填 `engine-sdk-artifact-id` 复用原制品。
+GitHub Actions 的 `Publish` 默认从同仓库的 `Engine tag SDK matrix` 选包。验证通过的 `cocos-engine-sdk-*` ZIP 使用仓库默认的 Actions 制品保留期限。自动选包根据平台、架构、Node ABI 和 CLI 兼容规则选择最高的非实验制品版本，再查找与当前引擎 tag（或矩阵基线分支）提交一致的 SDK。
+
+如果 Actions 和配置的归档中都没有匹配的 SDK，`Publish` 会在默认分支触发一次引擎矩阵。发布页面的 `build-engine` 作业会显示构建链接。矩阵成功后，原发布流程会校验该次运行生成的 SDK，并自动继续构建 CLI。矩阵失败、超时或产物校验失败时，发布终止。手动填写 `engine-sdk-artifact-id` 时只使用指定制品。
+
+本地使用 `--engine-sdk` 时同样会核对 SDK 内的 `commitId`。离线构建、复现历史版本或使用自定义引擎时，可用 `--engine-commit <完整 Git SHA>` 明确指定本次要发布的源码提交。
 
 发布会用所选 SDK 构建 CLI，并用隔离副本跑 Node.js 发布 E2E。CLI 输出中的 `engine-sdk-selection.json` 记录使用的引擎版本和 revision；Actions 下载方式还记录 run ID、artifact ID 和 ZIP 的 SHA-256。
 
-如果已有 Engine SDK 的归档目录，可以在 GitHub 仓库变量 `ENGINE_SDK_FTP_ROOT` 填写可匿名读取的 FTP、FTPS 或 HTTPS 父目录，例如 `https://downloads.example.com/CocosSDK/engine-sdk/`。将原始 ZIP 按 GitHub 制品的文件名直接存入这个目录。GitHub ZIP 过期或被清理时，`Publish` 从仍可读取的制品信息或上传步骤日志取得原文件名和 SHA-256，再从归档目录下载同名文件。
+GitHub 制品过期后，发布流程先在归档中查找 GitHub 原文件名。文件已删除或不存在时，再按 GitHub 记录的 ZIP SHA-256 查找本地发布格式的文件名。两种方式都校验 ZIP 摘要。
+
+发布到 FTP 时，如果同名 Engine ZIP 的 SHA-256 相同，流程会跳过该 ZIP 的上传并继续发布 CLI。同名文件摘要不同时会中止发布，保留已有文件。新矩阵生成的发布 ZIP 在文件名中包含引擎提交 SHA，同版本的不同提交可以分别下载。
 
 填写 `engine-sdk-artifact-id` 时，回退仍按同一 ID 查找。使用归档目录下载的 SDK 同样要求原 Actions 运行通过发布门禁，并校验 ZIP 的 SHA-256 和 SDK manifest。如果 GitHub 也已清理上传步骤的日志，且制品信息无法读取，自动回退会报错。`engine-sdk-selection.json` 中的 `downloadSource` 记录实际下载渠道。
 
 ## 发布元数据
 
+| 发布包 | 内容 | 下载目录 |
+| --- | --- | --- |
+| `cocos-cli-*.zip` | Node.js CLI，内置 `packages/engine/`，解压后可独立验证 | `CocosSDK/` |
+| `cocos-sdk-*.zip` | PinK 使用的 Electron CLI，运行时选择配套的 Engine SDK | `pink/cli-sdk/` |
+| `cocos-engine-sdk-*.zip` | 独立 Engine SDK | `pink/engine-sdk/` |
+
+自动发布时，PinK 管理服务的 CLI 版本记录使用 Electron 包的下载地址。
+
 `npm run release` 在 `.publish/<发布目录>/` 保存发布元数据。Windows 生成 `cli-info-win.json` 和 `engine-info-win.json`，macOS 生成 `cli-info-mac.json` 和 `engine-info-mac.json`。每个发布目标各有一份，文件在 ZIP 生成后写入发布目录，供上传脚本读取。
 
 - `cli-info-*.json` 从 CLI 的 `package.json` 读取版本、名称、作者和兼容范围，`recommended_engine_version` 记录本次构建实际使用的引擎版本。生成 ZIP 时，`hash` 记录带 `sha256:` 前缀的 ZIP 摘要。
-- `engine-info-*.json` 记录本次使用的引擎版本、源码 commit、SDK revision、平台、架构和 Node ABI。`sha256` 来自已校验的 Engine SDK ZIP 下载记录。本地复用下载的 SDK 时，可搭配 `--engine-sdk-receipt` 指定该记录。
-
-旧 SDK 或源码 ZIP 缺少 commit 时，`commitId` 留空。直接从引擎源码发布 CLI 时，独立 Engine SDK 的 `revision` 和 `sha256` 留空。未生成对应 ZIP 时，ZIP 摘要也留空。上传脚本可在取得公网地址后填入 `download_url`、`icon` 和 `url`。
-
-服务端支持批量上传时，上传脚本可以按 SDK 类型把多个平台的记录汇总成数组，保留每条记录自己的 `platform`、`arch`、下载地址和 ZIP 摘要。
+- `engine-info-*.json` 记录本次使用的引擎版本、源码 commit、SDK revision、平台、架构和 Node ABI。`sha256` 是实际发布的 Engine ZIP 摘要。本地复用下载的 SDK 时，可搭配 `--engine-sdk-receipt` 指定下载记录，并将原始 ZIP 以记录中的文件名放在记录旁。
 
 ## 使用方式
 
@@ -73,7 +83,7 @@ Engine 源码打包前先安装引擎依赖并准备声明文件和 adapter。�
 - workspace 链接物化为目录，使产物不依赖源码位置。指向 SDK 源码根之外的依赖链接或从外部目录解析到的依赖会被拒绝，应先在 SDK 源目录准备正确依赖。
 - 产物顶层 package.json 移除开发脚本、devDependencies 和 workspaces，标记 private；这是预安装目录快照，不是用于发布到 npm registry 的包，不应在产物中重新运行 npm install。
 
-CLI SDK 不包含 `packages/engine`。可将独立 Engine SDK 放入 `<CLI SDK>/packages/engine`，或在 CLI 根目录的 `config.local.json` 中配置 `enginePath`。该本机配置不会打包，解压后的 CLI SDK 如需外部引擎地址，应在其根目录另建配置。`pack:engine-sdk` 默认使用配置路径，`--source` 可覆盖它。CLI 运行时还可以用项目的 `engineSdk.path` 或命令行 `--engine-path` 选引擎，详见[环境配置](environment-setup.md)。CLI SDK 包含 engine-compatibility.json 及其检查脚本，加载引擎时执行支持范围、必需文件和接口检查。自动安装及全版本矩阵仍属于后续工作。
+`pack:cli-sdk` 生成独立 CLI 快照。可将配套 Engine SDK 放入 `<CLI SDK>/packages/engine`，或在 CLI 根目录的 `config.local.json` 中配置 `enginePath`。该本机配置不会打包，解压后的 CLI SDK 如需外部引擎地址，应在其根目录另建配置。`pack:engine-sdk` 默认使用配置路径，`--source` 可覆盖它。CLI 运行时还可以用项目的 `engineSdk.path` 或命令行 `--engine-path` 选引擎，详见[环境配置](environment-setup.md)。CLI SDK 包含 engine-compatibility.json 及其检查脚本，加载引擎时执行支持范围、必需文件和接口检查。自动安装及全版本矩阵仍属于后续工作。
 
 ## 清单与校验
 

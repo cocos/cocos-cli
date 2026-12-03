@@ -10,6 +10,10 @@ on:
         type: string
   workflow_dispatch:
     inputs:
+      required_engine_commit:
+        description: 'Include this supported Engine source commit in addition to normal matrix coverage'
+        required: false
+        type: string
       cli_ref:
         description: 'CLI branch, tag or commit to test (empty uses the selected workflow commit)'
         required: false
@@ -51,6 +55,7 @@ jobs:
     uses: ./.github/workflows/sdk-target-tests.yml
     with:
       target: ${{ toJson(matrix.target) }}
+      required_engine_commit: ${{ inputs.required_engine_commit || '' }}
       release_timestamp: ${{ needs.targets.outputs.timestamp }}
 
   gate:

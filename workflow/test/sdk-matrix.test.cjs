@@ -335,6 +335,9 @@ test('automatic source matrix keeps the latest prerelease per core without a dup
     assert.deepEqual(withNext.map(entry => entry.version).sort(), ['4.0.0-alpha.100', '4.1.0-alpha.1']);
     const withBeta = text + '\n' + commit + '\trefs/tags/4.0.0-beta.0\n' + commit + '\trefs/tags/4.0.0-beta.2';
     assert.deepEqual(selectRefs(withBeta, [policy], config).map(entry => entry.version), ['4.0.0-beta.2']);
+    assert.deepEqual(selectRefs(withBeta, [policy], config, undefined, peeled).map(entry => entry.version),
+        ['4.0.0-alpha.100', '4.0.0-beta.2']);
+    assert.throws(() => selectRefs(withBeta, [policy], config, undefined, 'c'.repeat(40)), /no longer referenced/);
     assert.equal(selectRefs(withBeta, [policy], config, '4.0.0-alpha.33')[0].version, '4.0.0-alpha.33');
 });
 

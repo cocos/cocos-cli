@@ -75,6 +75,8 @@ test('one source shard restores shared inputs, builds only its commit and immedi
         for (const file of REQUIRED.engine) write(path.join(engine, file), 'prepared');
         const sdk = path.join(dir, 'sdk');
         await packSdk({ kind: 'engine', source: engine, output: sdk });
+        const sdkManifest = path.join(sdk, 'engine-sdk.json');
+        write(sdkManifest, { ...read(sdkManifest), commitId: job.engineCommit });
         const descriptor = await describeArtifact(sdk, 'engine');
         const report = { status: 'prepared', refs: [{ ...manifest.engines[1].source, sdk: descriptor }] };
         write(path.join(options.output, 'source-report.json'), report);
@@ -94,6 +96,10 @@ test('one source shard restores shared inputs, builds only its commit and immedi
     assert.equal(aggregate({ include: [job] }, [result]).count, 1);
     const zipPath = await zipVerifiedEngine(output);
     assert.equal(path.basename(zipPath), `engine-sdk-4.0.1-${process.platform}-${process.arch}-node${process.versions.modules}-${job.id}.zip`);
+    if (['win32', 'darwin'].includes(process.platform)) {
+        const releaseZip = await zipVerifiedEngine(output, '26120212');
+        assert(path.basename(releaseZip).endsWith('-' + job.engineCommit + '.zip'));
+    }
     const zip = await require('jszip').loadAsync(fs.readFileSync(zipPath));
     const metadata = JSON.parse(await zip.file('engine-sdk.json').async('string'));
     assert.equal(metadata.revision, result.engineRevision);

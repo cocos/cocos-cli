@@ -109,7 +109,7 @@ async function main() {
                     releaseDir: releaseInfo.releaseDir,
                     zipFile: releaseInfo.zipFile || null,
                     zipFilename: releaseInfo.zipFile ? path.basename(releaseInfo.zipFile) : null,
-                    zipUrl: releaseInfo.zipFile ? generateZipUrl(releaseInfo.zipFile, publishDir, reportServerUrl, workspaceRoot) : null,
+                    zipUrl: releaseInfo.zipUrl || (releaseInfo.zipFile ? generateZipUrl(releaseInfo.zipFile, publishDir, reportServerUrl, workspaceRoot) : null),
                     success: true
                 };
                 console.log(`✅ Node.js 发布成功`);
@@ -133,7 +133,7 @@ async function main() {
                     releaseDir: releaseInfo.releaseDir,
                     zipFile: releaseInfo.zipFile || null,
                     zipFilename: releaseInfo.zipFile ? path.basename(releaseInfo.zipFile) : null,
-                    zipUrl: releaseInfo.zipFile ? generateZipUrl(releaseInfo.zipFile, publishDir, reportServerUrl, workspaceRoot) : null,
+                    zipUrl: releaseInfo.zipUrl || (releaseInfo.zipFile ? generateZipUrl(releaseInfo.zipFile, publishDir, reportServerUrl, workspaceRoot) : null),
                     success: true
                 };
                 console.log(`✅ Electron 发布成功`);

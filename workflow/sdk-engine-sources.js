@@ -10,7 +10,7 @@ const { describeArtifact, runMatrix } = require('./sdk-matrix');
 const root = path.resolve(__dirname, '..');
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
 
-function selectRefs(text, policies, sourcePolicy, validationTag) {
+function selectRefs(text, policies, sourcePolicy, validationTag, requiredCommit) {
     const refs = new Map();
     for (const line of text.trim().split(/\r?\n/)) {
         const [commit, ref] = line.split(/\s+/);
@@ -35,7 +35,7 @@ function selectRefs(text, policies, sourcePolicy, validationTag) {
             const core = version.major + '.' + version.minor + '.' + version.patch;
             if (!newest.has(core)) newest.set(core, entry);
         }
-        selected = selected.filter(entry => !isPrerelease(entry) || [...newest.values()].includes(entry));
+        selected = selected.filter(entry => !isPrerelease(entry) || entry.commit === requiredCommit || [...newest.values()].includes(entry));
     }
     const baseline = sourcePolicy.baseline;
     if (validationTag === undefined && !selected.some(isPrerelease) && baseline && supported(baseline.untilStableTag) && !refs.has(`refs/tags/${baseline.untilStableTag}`) && !refs.has(`refs/tags/v${baseline.untilStableTag}`)) {
@@ -48,6 +48,9 @@ function selectRefs(text, policies, sourcePolicy, validationTag) {
         const single = selected.filter(entry => entry.tag === validationTag);
         if (single.length !== 1) throw new Error('Validation tag must be an existing, supported exact tag');
         return single;
+    }
+    if (requiredCommit && !selected.some(entry => entry.commit === requiredCommit)) {
+        throw new Error(`Expected Engine commit ${requiredCommit} is no longer referenced by a supported tag or baseline branch`);
     }
     if (!selected.length) throw new Error('No supported tags or baseline branch');
     return selected.sort((a, b) => a.ref.localeCompare(b.ref));
@@ -123,7 +126,7 @@ async function prepareSources(options) {
             : options.frozenRefs ?? execFileSync('git', ['ls-remote', '--heads', '--tags', sourcePolicy.repository], { encoding: 'utf8', timeout: 120000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
         if (!options.resume) {
             fs.writeFileSync(path.join(output, 'git-refs.snapshot.txt'), refs);
-            let selected = selectRefs(refs, policies, sourcePolicy, options.validationTag);
+            let selected = selectRefs(refs, policies, sourcePolicy, options.validationTag, process.env.SDK_REQUIRED_ENGINE_COMMIT);
             if (options.refIndex !== undefined) {
                 if (!options.frozenRefs || !Number.isInteger(options.refIndex) || !selected[options.refIndex]) throw Error('Invalid frozen source index');
                 selected = [selected[options.refIndex]];

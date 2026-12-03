@@ -47,7 +47,7 @@ async function prepare(job, directory, output, dependencies = { prepareSources }
     await extract(directory, 'cli.tar', cli, manifest.archives['cli.tar']);
     if ((await describeArtifact(cli, 'cli')).manifestSha256 !== manifest.cli.manifestSha256) throw Error('CLI manifest mismatch');
     const policy = read(path.join(__dirname, 'engine-source-policy.json'));
-    const refs = selectRefs(manifest.sourceSnapshot, [readPolicy(cli)], policy);
+    const refs = selectRefs(manifest.sourceSnapshot, [readPolicy(cli)], policy, undefined, process.env.SDK_REQUIRED_ENGINE_COMMIT);
     if (manifest.repository !== policy.repository || refs.length !== manifest.engines.length
         || refs.some((ref, index) => ref.commit !== manifest.engines[index].source.commit || ref.ref !== manifest.engines[index].source.ref)) throw Error('Frozen source plan mismatch');
     const report = await dependencies.prepareSources({ cli, output: path.join(output, 'sources'), prepareOnly: true, preparedCache: process.env.SDK_PREPARED_CACHE === 'true',
@@ -86,7 +86,11 @@ async function zipVerifiedEngine(output, releaseTimestamp) {
     if (engine.manifestSha256 !== sdk.manifestSha256 || engine.revision !== result.engineRevision) {
         throw Error('Verified Engine SDK identity changed before archiving');
     }
-    const name = releaseTimestamp ? releaseArtifactName(engine, releaseTimestamp, result.id)
+    if (releaseTimestamp) {
+        const manifest = read(path.join(engine.location, 'engine-sdk.json'));
+        if (!result.engineCommit || manifest.commitId !== result.engineCommit) throw Error('Verified Engine SDK source commit mismatch');
+    }
+    const name = releaseTimestamp ? releaseArtifactName(engine, releaseTimestamp, result.id, result.engineCommit)
         : `engine-sdk-${engine.version}-${engine.platform}-${engine.arch}-node${engine.nodeAbi}-${result.id}.zip`;
     return zipArchive(engine.location, path.join(output, name), { exclude: [], includeRoot: false });
 }

@@ -11,7 +11,7 @@ const { readPolicy } = require('../engine-compatibility');
 const { packSdk, REQUIRED } = require('../pack-sdk');
 const { zipArchive } = require('../utils');
 const { hashReleaseZip, writeReleaseInfo } = require('../release-info');
-const { downloadEngineSdk, findEngineArtifact, releaseArtifactName, selectEngineArtifact } = require('../release-engine-sdk');
+const { expectedEngineCommit, downloadEngineSdk, selectForPublish, findEngineArtifact, prepareReleaseEngineArchive, releaseArtifactName, selectEngineArtifact } = require('../release-engine-sdk');
 
 const root = path.resolve(__dirname, '../..');
 const policy = readPolicy(root);
@@ -28,6 +28,24 @@ function artifact(id, version, platform = windows, extra = {}) {
         digest: 'sha256:' + 'a'.repeat(64), size_in_bytes: 10, expired: false, created_at: '2026-11-27T08:00:00Z',
         workflow_run: { id: trustedRun.id }, ...extra };
 }
+
+test('release resolves the current target of annotated and moved engine tags', t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-engine-ref-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args],
+        { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    git('init');
+    git('commit', '--allow-empty', '--no-gpg-sign', '-m', 'first');
+    const first = git('rev-parse', 'HEAD');
+    const version = '4.0.0-beta.3';
+    git('tag', '--no-sign', '-a', 'v' + version, '-m', 'annotated');
+    assert.equal(expectedEngineCommit(root, version, undefined, dir), first);
+    git('commit', '--allow-empty', '--no-gpg-sign', '-m', 'fix');
+    git('tag', '-f', 'v' + version);
+    assert.equal(expectedEngineCommit(root, version, undefined, dir), git('rev-parse', 'HEAD'));
+    assert.equal(expectedEngineCommit(root, version, first, 'unused'), first);
+    assert.throws(() => expectedEngineCommit(root, version, 'main'), /40-character/);
+});
 
 test('release selects the highest compatible non-experimental version and newest matching build', () => {
     const candidates = [
@@ -89,10 +107,18 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     const released = artifact(20, packed.version, platform, {
         size_in_bytes: payload.length, digest: 'sha256:' + crypto.createHash('sha256').update(payload).digest('hex'),
     });
+    let listed = [];
+    const stale = 'b'.repeat(40);
+    const newerStale = artifact(21, packed.version, platform, {
+        name: releaseArtifactName({ ...platform, version: packed.version }, '26112713', 'target-0-engine-0', stale),
+    });
     let artifactStatus = 200;
     let downloadStatus = 302;
     let logsStatus = 302;
     let archivedBytes = payload;
+    let originalMirrorStatus = 200;
+    const mirrorNames = [];
+    const hashedName = `cocos-engine-sdk-${packed.version}-${platform.platform}-${platform.arch}-node${platform.nodeAbi}-${released.digest.slice(7)}.zip`;
     let approved = true;
     const logRequests = [];
     const uploadJob = { id: 9, conclusion: 'success', steps: [
@@ -102,7 +128,11 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
         const request = new URL(url);
         if (request.hostname === 'mirror.example') {
             assert.equal(options.headers, undefined, 'Do not forward the GitHub token to the archive mirror');
-            assert.equal(request.pathname, `/CocosSDK/engine-sdk/${encodeURIComponent(released.name)}`);
+            const name = path.posix.basename(request.pathname);
+            assert.equal(request.pathname, '/cdn/pink/engine-sdk/' + name);
+            assert([released.name, hashedName].includes(name));
+            mirrorNames.push(name);
+            if (name === released.name && originalMirrorStatus !== 200) return new Response(null, { status: originalMirrorStatus });
             return new Response(archivedBytes);
         }
         if (request.hostname === 'storage.example') {
@@ -124,7 +154,7 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
             return logsStatus === 302 ? Response.redirect('https://storage.example/upload.log') : new Response(null, { status: logsStatus });
         }
         if (request.pathname.endsWith('/workflows/sdk-tag-matrix.yml/runs')) return Response.json({ workflow_runs: [trustedRun] });
-        if (request.pathname.endsWith('/runs/1/artifacts')) return Response.json({ artifacts: [] });
+        if (request.pathname.endsWith('/runs/1/artifacts')) return Response.json({ artifacts: listed });
         if (request.pathname.endsWith('/runs/1')) return Response.json(trustedRun);
         if (request.pathname.endsWith('/runs/1/jobs')) return Response.json({ jobs: approved ? [approvalJob, uploadJob] : [uploadJob] });
         assert.fail('Unexpected request: ' + request.pathname);
@@ -132,13 +162,13 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     const mirrorDigest = released.digest;
     const calls = [];
     const mirrorDownload = async (ftpRoot, remote, destination) => {
-        assert.equal(ftpRoot, 'ftp://mirror.example/CocosSDK/engine-sdk/');
+        assert.equal(ftpRoot, 'ftp://mirror.example/pink/engine-sdk/');
         assert.equal(remote, released.name);
         calls.push(remote);
         fs.writeFileSync(destination, archivedBytes);
         return 'ftp';
     };
-    const args = { ...api, root, artifactId: '20', tempDir: work, fetcher, mirrorDownload, ftpRoot: 'ftp://mirror.example/CocosSDK/engine-sdk/' };
+    const args = { ...api, root, engineCommit: commitId, artifactId: '20', tempDir: work, fetcher, mirrorDownload, downloadBase: 'ftp://mirror.example/' };
     const { sdkPath, receiptPath, receipt } = await downloadEngineSdk(args);
     assert(fs.existsSync(path.join(sdkPath, 'bin/.cache/dev-cli/web/loader.js')));
     assert.equal(receipt.revision, packed.revision);
@@ -147,6 +177,52 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     assert.equal(receipt.artifactName, released.name);
     assert.equal(receipt.downloadSource, 'github');
     assert.deepEqual(JSON.parse(fs.readFileSync(receiptPath)), receipt);
+    await assert.rejects(downloadEngineSdk({ ...args, engineCommit: stale }), error =>
+        error.message.includes(stale) && error.message.includes(commitId) && error.message.includes('Rebuild'));
+    listed = [newerStale, released];
+    assert.equal((await downloadEngineSdk({ ...args, artifactId: undefined })).receipt.artifactId, released.id);
+    listed = [newerStale];
+    await assert.rejects(downloadEngineSdk({ ...args, artifactId: undefined, downloadBase: '' }), /Rebuild the Engine SDK/);
+    const automatic = { ...args, artifactId: undefined, downloadBase: '' };
+    assert.deepEqual(await selectForPublish(automatic, true), { build: { version: packed.version, commit: commitId } });
+    await assert.rejects(selectForPublish({ ...args, engineCommit: stale }, true), /Rebuild/);
+    const resumed = { ...automatic, runId: '1', engineVersion: packed.version };
+    await assert.rejects(selectForPublish(resumed, true), /Rebuild/);
+    listed = [released];
+    assert.equal((await selectForPublish(resumed, false)).receipt.artifactId, released.id);
+    approved = false;
+    await assert.rejects(selectForPublish(resumed, true), /did not pass the release gate/);
+    approved = true;
+    const validDigest = released.digest;
+    released.digest = 'sha256:' + '0'.repeat(64);
+    await assert.rejects(selectForPublish(automatic, true), /ZIP SHA-256 mismatch/);
+    released.digest = validDigest;
+    listed = [];
+    const original = await prepareReleaseEngineArchive({ receiptPath, receipt });
+    const nodeDir = path.join(work, 'node-release');
+    const bundledEngine = path.join(nodeDir, 'packages', 'engine');
+    fs.mkdirSync(path.dirname(bundledEngine), { recursive: true });
+    await require('../release-engine-sdk').stageReleaseEngine({ archive: original, destination: bundledEngine });
+    const bundled = require('../engine-path').resolveEngineSelection(nodeDir);
+    assert.equal(bundled.source, 'default');
+    assert.equal(bundled.revision, receipt.revision);
+    assert(fs.existsSync(path.join(bundled.path, 'bin/.cache/dev-cli/web/loader.js')));
+    assert.equal(path.basename(original.file), released.name);
+    assert.deepEqual(fs.readFileSync(original.file), payload);
+    await assert.rejects(prepareReleaseEngineArchive({ receiptPath, receipt: { ...receipt, zipSha256: 'sha256:' + '0'.repeat(64) } }), /SHA-256 mismatch/);
+    await assert.rejects(prepareReleaseEngineArchive({ receiptPath, receipt: { ...receipt, artifactName: '../elsewhere.zip' } }), /filename/);
+    // An extracted SDK can have local runtime caches. Rebuild its ZIP from the manifest.
+    fs.writeFileSync(path.join(sdkPath, 'untracked-cache.txt'), 'cache');
+    const standalone = await prepareReleaseEngineArchive({ root, source: sdkPath, receipt, publishDir: work });
+    assert.equal(standalone.receipt.revision, receipt.revision);
+    assert.equal(standalone.receipt.zipSha256, 'sha256:' + crypto.createHash('sha256').update(fs.readFileSync(standalone.file)).digest('hex'));
+    fs.writeFileSync(path.join(engine, 'build-min.cjs'),
+        "require('fs').mkdirSync('bin/dev/cc-min', {recursive:true}); require('fs').writeFileSync('bin/dev/cc-min/min.js', 'minified');");
+    fs.writeFileSync(path.join(engine, 'package.json'), JSON.stringify({ name: 'engine', version: packed.version, scripts: { 'build:min': 'node build-min.cjs' } }));
+    const fromSource = await prepareReleaseEngineArchive({ root, source: engine, publishDir: work });
+    assert.equal(fromSource.receipt.commitId, commitId);
+    assert.equal(fromSource.receipt.artifactName, path.basename(fromSource.file));
+    assert.match(fromSource.receipt.zipSha256, /^sha256:[a-f0-9]{64}$/);
     const infoDir = path.join(work, 'cli-release');
     fs.mkdirSync(infoDir);
     fs.writeFileSync(path.join(infoDir, 'package.json'), JSON.stringify({ name: 'cocos-cli', displayName: 'Cocos CLI', version: '0.2.0',
@@ -155,13 +231,18 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     assert.equal(md5, crypto.createHash('md5').update(payload).digest('hex'));
     const suffix = process.platform === 'win32' ? 'win' : 'mac';
     const readInfo = (dir, kind) => JSON.parse(fs.readFileSync(path.join(dir, `${kind}-info-${suffix}.json`)));
-    await writeReleaseInfo(infoDir, { receipt, zipSha256: sha256 });
+    const downloadBase = 'https://mirror.example/cdn/';
+    await writeReleaseInfo(infoDir, { type: 'nodejs', receipt, zipSha256: sha256, downloadBase });
+    assert.equal(readInfo(infoDir, 'cli').download_url, downloadBase + 'CocosSDK/cli-release.zip');
+    await writeReleaseInfo(infoDir, { type: 'electron', receipt, zipSha256: sha256, downloadBase });
     assert.deepEqual(readInfo(infoDir, 'engine'), {
-        engineVersion: packed.version, commitId, revision: packed.revision, ...platform, url: '', sha256: released.digest.slice(7),
+        engineVersion: packed.version, commitId, revision: packed.revision, ...platform,
+        url: downloadBase + 'pink/engine-sdk/' + released.name, sha256: released.digest.slice(7),
     });
     const cliInfo = readInfo(infoDir, 'cli');
     assert.equal(cliInfo.hash, released.digest);
-    assert.equal(cliInfo.download_url, '');
+    assert.equal(cliInfo.download_url, downloadBase + 'pink/cli-sdk/cli-release.zip');
+    assert.equal(cliInfo.icon, downloadBase + 'pink/icons/cocos-icon-for-pink.png');
     assert.equal(cliInfo.recommended_engine_version, packed.version);
     assert.equal(cliInfo.version, '0.2.0');
     assert.equal(cliInfo.pink_version, '>=0.0.2.3');
@@ -170,11 +251,12 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     const unpackedInfo = path.join(work, 'directory-only-release');
     fs.mkdirSync(unpackedInfo);
     fs.copyFileSync(path.join(infoDir, 'package.json'), path.join(unpackedInfo, 'package.json'));
-    await writeReleaseInfo(unpackedInfo, { enginePath: engine });
+    await writeReleaseInfo(unpackedInfo, { enginePath: engine, downloadBase });
     assert.deepEqual(readInfo(unpackedInfo, 'engine'), {
         engineVersion: packed.version, commitId, revision: '', ...platform, url: '', sha256: '',
     });
     assert.equal(readInfo(unpackedInfo, 'cli').hash, '');
+    assert.equal(readInfo(unpackedInfo, 'cli').download_url, '');
     assert.equal(readInfo(infoDir, 'cli').hash, released.digest);
     assert.deepEqual(calls, []);
     released.digest = 'sha256:' + '0'.repeat(64);
@@ -183,12 +265,29 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     released.digest = mirrorDigest;
 
     downloadStatus = 410;
+    await assert.rejects(downloadEngineSdk({ ...args, engineCommit: stale }), /Rebuild the Engine SDK/);
+    assert.deepEqual(calls.splice(0), [released.name]);
     assert.equal((await downloadEngineSdk(args)).receipt.downloadSource, 'ftp');
     assert.deepEqual(calls.splice(0), [released.name]);
     assert.deepEqual(logRequests, []);
-    const https = await downloadEngineSdk({ ...args, mirrorDownload: undefined, ftpRoot: 'https://mirror.example/CocosSDK/engine-sdk' });
+    const https = await downloadEngineSdk({ ...args, mirrorDownload: undefined, downloadBase });
     assert.equal(https.receipt.downloadSource, 'https');
     assert.equal(https.receipt.zipSha256, mirrorDigest);
+    assert.deepEqual(mirrorNames.splice(0), [released.name]);
+    originalMirrorStatus = 404;
+    const hashed = await downloadEngineSdk({ ...args, mirrorDownload: undefined, downloadBase });
+    assert.deepEqual(mirrorNames.splice(0), [released.name, hashedName]);
+    assert.equal(hashed.receipt.artifactName, hashedName);
+    assert.equal(hashed.receipt.githubArtifactName, released.name);
+    assert.equal(path.basename((await prepareReleaseEngineArchive(hashed)).file), hashedName);
+    archivedBytes = Buffer.from('wrong zip');
+    await assert.rejects(downloadEngineSdk({ ...args, mirrorDownload: undefined, downloadBase }), /ZIP SHA-256 mismatch/);
+    assert.deepEqual(mirrorNames.splice(0), [released.name, hashedName]);
+    archivedBytes = payload;
+    originalMirrorStatus = 403;
+    await assert.rejects(downloadEngineSdk({ ...args, mirrorDownload: undefined, downloadBase }), /403/);
+    assert.deepEqual(mirrorNames.splice(0), [released.name]);
+    originalMirrorStatus = 200;
 
     downloadStatus = 302;
     released.expired = true;
@@ -224,14 +323,26 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
 test('Publish skips Engine source preparation and passes the selected SDK and receipt to release', () => {
     const yaml = require('js-yaml');
     const workflow = yaml.load(fs.readFileSync(path.join(root, '.github/workflows/publish.yml'), 'utf8'));
-    const steps = workflow.jobs.publish.steps;
+    const attempt = yaml.load(fs.readFileSync(path.join(root, '.github/workflows/publish-cli.yml'), 'utf8'));
+    const steps = attempt.jobs.publish.steps;
+    assert.equal(workflow.jobs.publish.with['allow-build'], true);
+    const build = workflow.jobs['build-engine'];
+    assert.equal(build.if, "needs.publish.outputs.build == 'true'");
+    assert.equal(build.permissions.actions, 'write');
+    assert.equal(build['runs-on'], 'ubuntu-latest');
+    const resume = workflow.jobs['resume-publish'];
+    assert.deepEqual(resume.needs, ['publish', 'build-engine']);
+    assert.equal(resume.with['matrix-run'], '${{ needs.build-engine.outputs.run-id }}');
+    assert.equal(resume.with['expected-commit'], '${{ needs.publish.outputs.commit }}');
+    assert.equal(attempt.on.workflow_call.inputs['allow-build'].default, false);
+    assert.equal(resume.with['allow-build'], undefined);
     const setup = steps.findIndex(step => step.uses === './.github/actions/setup-env');
     const download = steps.findIndex(step => step.id === 'engine-sdk');
     const release = steps.findIndex(step => step.id === 'release');
     assert(setup >= 0 && setup < download && download < release);
     assert.equal(workflow.permissions.actions, 'read');
     assert.equal(steps[setup].with['prepare-engine-source'], 'false');
-    assert.equal(steps[download].env.ENGINE_SDK_FTP_ROOT, '${{ vars.ENGINE_SDK_FTP_ROOT }}');
+    assert.equal(steps[download].env.DOWNLOAD_BASE_URL, undefined, 'inherit the archive base from the runner');
     assert.equal(steps[release].with['engine-sdk'], '${{ steps.engine-sdk.outputs.path }}');
     assert.equal(steps[release].with['engine-sdk-receipt'], '${{ steps.engine-sdk.outputs.receipt }}');
 });
