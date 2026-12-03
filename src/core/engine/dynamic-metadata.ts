@@ -1,16 +1,16 @@
-import { existsSync, readFileSync } from 'fs';
+import { readFileSync } from 'fs';
 import path from 'path';
 import lodash from 'lodash';
 import ts from 'typescript';
 import i18n from '../base/i18n';
 import type { ICocosConfigurationPropertySchema } from '../configuration/script/metadata';
-import { objectSchema, translateMetadataText } from '../configuration/script/metadata';
+import { objectSchema } from '../configuration/script/metadata';
+import { translateEngineDisplayText } from './i18n';
 import type { IEngineConfig } from './@types/config';
 import type { IFeatureItem, IModuleItem, ModuleRenderConfig } from './@types/modules';
 
 type Primitive = string | number | boolean;
 type FlagValue = boolean | number;
-type LocalizationValue = Record<string, unknown>;
 export interface IEngineDynamicMetadataSchemas {
     includeModules: ICocosConfigurationPropertySchema;
     flagProperties: Record<string, ICocosConfigurationPropertySchema>;
@@ -64,16 +64,34 @@ export function getEngineRenderConfig(engineRoot: string): ModuleRenderConfig {
 }
 
 export function getLocalizedEngineRenderConfig(engineRoot: string): ModuleRenderConfig {
-    const locale = i18n._lang ?? 'zh';
     const renderConfig = getEngineRenderConfig(engineRoot);
-    const localization = loadLocalization(engineRoot, locale);
-    return localizeRenderConfig(renderConfig, localization);
+    Object.values(renderConfig.categories ?? {}).forEach(localizeDisplayFields);
+    Object.values(renderConfig.features ?? {}).forEach(localizeModuleItem);
+    return renderConfig;
+}
+
+function localizeDisplayFields(item: { label?: string; description?: string }): void {
+    if (typeof item.label === 'string') {
+        item.label = translateEngineDisplayText(item.label);
+    }
+    if (typeof item.description === 'string') {
+        item.description = translateEngineDisplayText(item.description);
+    }
+}
+
+function localizeModuleItem(item: IModuleItem): void {
+    localizeDisplayFields(item);
+    if (isFeatureGroup(item)) {
+        Object.values(item.options).forEach(localizeModuleItem);
+    } else {
+        Object.values(item.flags ?? {}).forEach(localizeDisplayFields);
+    }
 }
 
 export function getEngineDynamicConfigContribution(options: IEngineDynamicConfigOptions): IEngineDynamicConfigContribution {
     try {
         const locale = i18n._lang ?? 'zh';
-        const renderConfig = getEngineRenderConfig(options.engineRoot);
+        const renderConfig = getLocalizedEngineRenderConfig(options.engineRoot);
         const features = collectFeatureDescriptors(renderConfig);
         const macros = collectMacroDescriptors(options.engineRoot, locale);
         const flagDescriptors = collectFlagDescriptors(features);
@@ -96,30 +114,6 @@ export function getEngineDynamicConfigContribution(options: IEngineDynamicConfig
         console.warn('[Engine] Failed to build dynamic configuration metadata from engine source, fallback to static defaults.', error);
         return createFallbackContribution(options.fallbackConfig);
     }
-}
-
-function loadLocalization(engineRoot: string, locale: string): LocalizationValue | undefined {
-    const locales = Array.from(new Set([locale, 'zh', 'en']));
-    for (const candidate of locales) {
-        const localizationPath = path.join(engineRoot, 'editor', 'i18n', candidate, 'localization.js');
-        if (!existsSync(localizationPath)) {
-            continue;
-        }
-
-        try {
-            return loadCommonJsModuleFresh(localizationPath) as LocalizationValue;
-        } catch (error) {
-            console.warn(`[Engine] Failed to load engine localization: ${localizationPath}`, error);
-        }
-    }
-
-    return undefined;
-}
-
-function loadCommonJsModuleFresh(filePath: string): unknown {
-    const resolved = require.resolve(filePath);
-    delete require.cache[resolved];
-    return require(resolved);
 }
 
 function collectFeatureDescriptors(
@@ -153,16 +147,16 @@ function createFeatureDescriptor(
     for (const [flagKey, flagItem] of Object.entries(featureItem.flags ?? {})) {
         flags.push({
             key: flagKey,
-            label: resolveLocalizationText(flagItem.label, undefined, lodash.startCase(flagKey)) ?? lodash.startCase(flagKey),
-            description: resolveLocalizationText(flagItem.description, undefined),
+            label: flagItem.label || lodash.startCase(flagKey),
+            description: flagItem.description || undefined,
             default: normalizeFlagValue(flagItem.default),
         });
     }
 
     return {
         id: featureKey,
-        label: resolveLocalizationText(featureItem.label, undefined, lodash.startCase(featureKey)) ?? lodash.startCase(featureKey),
-        description: resolveLocalizationText(featureItem.description, undefined),
+        label: featureItem.label || lodash.startCase(featureKey),
+        description: featureItem.description || undefined,
         default: Boolean(featureItem.default),
         flags,
     };
@@ -185,93 +179,6 @@ function collectFlagDescriptors(features: IFeatureDescriptor[]): IFlagDescriptor
     }
 
     return Array.from(propertyMap.values());
-}
-
-function resolveLocalizationText(
-    value: string | undefined,
-    localization?: LocalizationValue,
-    fallback?: string
-): string | undefined {
-    if (!value) {
-        return fallback;
-    }
-
-    if (!value.startsWith('i18n:')) {
-        return value;
-    }
-
-    const key = value.slice('i18n:'.length);
-    const resolved = getByPath(localization, key)
-        ?? getByPath(localization, key.split('.').slice(1).join('.'));
-    if (typeof resolved === 'string') {
-        return resolved;
-    }
-
-    const translated = translateMetadataText(value);
-    if (translated && translated !== key) {
-        return translated;
-    }
-
-    return fallback;
-}
-
-function localizeRenderConfig(
-    renderConfig: ModuleRenderConfig,
-    localization?: LocalizationValue
-): ModuleRenderConfig {
-    return translateRenderConfigValue(renderConfig, localization);
-}
-
-function translateRenderConfigValue<T>(value: T, localization?: LocalizationValue): T {
-    if (Array.isArray(value)) {
-        return value.map((item) => translateRenderConfigValue(item, localization)) as T;
-    }
-
-    if (value && typeof value === 'object') {
-        return Object.fromEntries(
-            Object.entries(value as Record<string, unknown>).map(([key, childValue]) => [
-                key,
-                translateRenderConfigValue(childValue, localization),
-            ])
-        ) as T;
-    }
-
-    if (typeof value === 'string') {
-        return translateRenderConfigText(value, localization) as T;
-    }
-
-    return value;
-}
-
-function translateRenderConfigText(value: string, localization?: LocalizationValue): string {
-    if (!value.startsWith('i18n:')) {
-        return value;
-    }
-
-    return resolveLocalizationText(value, localization, value.slice('i18n:'.length))
-        ?? value.slice('i18n:'.length);
-}
-
-function getByPath(target: unknown, keyPath: string): unknown {
-    if (!target) {
-        return undefined;
-    }
-
-    const segments = keyPath.split('.');
-    let current: unknown = target;
-    for (const segment of segments) {
-        if (!segment) {
-            return undefined;
-        }
-
-        if (!current || typeof current !== 'object' || !(segment in current)) {
-            return undefined;
-        }
-
-        current = (current as Record<string, unknown>)[segment];
-    }
-
-    return current;
 }
 
 function buildIncludeModulesSchema(features: IFeatureDescriptor[]): ICocosConfigurationPropertySchema {
