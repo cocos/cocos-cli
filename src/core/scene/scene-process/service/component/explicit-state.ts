@@ -1,7 +1,9 @@
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { createHash } from 'crypto';
+import { existsSync, readFileSync } from 'fs';
 import { CCClass, Component, Node, js } from 'cc';
-import { isTextSceneFile, TEXT_EXTRAS_KEY } from '../../../../tscene/format-registry';
+
+const TEXT_EXTRAS_KEY = 'tscene';
+const TEXT_SCENE_FILE_RE = /\.(?:tscene|tprefab)$/i;
 
 export interface TsceneComponentExtras {
     explicitFields?: string[];
@@ -89,7 +91,16 @@ export function clearExplicitFields(component: unknown): void {
 }
 
 export function updateRootSourceDigest(root: unknown, filePath: string | undefined): void {
-    if (!root || typeof root !== 'object' || !filePath || !isTextSceneFile(filePath) || !existsSync(filePath)) {
+    if (
+        !root ||
+        typeof root !== 'object' ||
+        !filePath ||
+        !TEXT_SCENE_FILE_RE.test(filePath) ||
+        typeof existsSync !== 'function' ||
+        typeof readFileSync !== 'function' ||
+        typeof createHash !== 'function' ||
+        !existsSync(filePath)
+    ) {
         return;
     }
     try {

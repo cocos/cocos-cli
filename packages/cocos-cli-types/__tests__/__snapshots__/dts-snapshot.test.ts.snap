@@ -586,6 +586,7 @@ declare class AssetDB extends EventEmitter {
     refresh(path: string, options?: AssetDBRefreshOptions): Promise<number>;
     private _replaceUUID;
     private _updateAssetPathCase;
+    private _isConflictingSceneFormatPair;
     private _checkAssetsStatSync;
     private _checkAssetStat;
 }
@@ -914,6 +915,9 @@ declare class AssetManager extends EventEmitter {
     _onAssetAdd: (asset: IAsset) => Promise<void>;
     _onAssetChange: (asset: IAsset) => Promise<void>;
     _onAssetDelete: (asset: IAsset) => Promise<void>;
+    private _isMetadataScriptAsset;
+    private _reconcileAfterAssetMutation;
+    private _ensureEagerAlias;
     _onAssetAdded: (asset: IAsset) => Promise<void>;
     _onAssetChanged: (asset: IAsset) => Promise<void>;
     _onAssetDeleted: (asset: IAsset) => Promise<void>;
@@ -952,6 +956,8 @@ declare class AssetOperation extends EventEmitter {
     updateUserDataByPath<T extends keyof AssetUserDataMap_2 = 'unknown'>(uuidOrURLOrPath: string, path: string, value: any): Promise<AssetUserDataMap_2[T] | undefined>;
     saveAsset(uuidOrURLOrPath: string, content: string | Buffer): Promise<IAssetInfo_2>;
     saveAnimationGraphDocument(uuidOrURLOrPath: string, content: string | Buffer): Promise<IAssetInfo_2>;
+    private readonly _tsceneSaveQueues;
+    private _withTsceneSaveLock;
     private _saveAssetContent;
     private _validateAssetContentBeforeSave;
     private _validateScriptContentBeforeSave;
@@ -2825,6 +2831,7 @@ export declare class AssetDB extends EventEmitter {
     refresh(path: string, options?: AssetDBRefreshOptions): Promise<number>;
     private _replaceUUID;
     private _updateAssetPathCase;
+    private _isConflictingSceneFormatPair;
     private _checkAssetsStatSync;
     private _checkAssetStat;
 }
@@ -2871,6 +2878,7 @@ declare class AssetDB_2 extends EventEmitter {
     refresh(path: string, options?: AssetDBRefreshOptions_2): Promise<number>;
     private _replaceUUID;
     private _updateAssetPathCase;
+    private _isConflictingSceneFormatPair;
     private _checkAssetsStatSync;
     private _checkAssetStat;
 }
@@ -13673,6 +13681,7 @@ export declare class Project_2 implements IProject {
     get tmpDir(): string;
     get libraryDir(): string;
     static create(projectPath: string, type?: ProjectType): Promise<boolean>;
+    static create(projectPath: string, type?: ProjectType, explicitSceneFormat?: 'text' | 'json'): Promise<boolean>;
     getInfo(): ProjectInfo;
     getInfo(key: string): any;
     updateInfo<T>(keyOrValue: string | ProjectInfo, value?: T): Promise<boolean>;
@@ -14197,6 +14206,7 @@ export declare class Project implements IProject {
     get tmpDir(): string;
     get libraryDir(): string;
     static create(projectPath: string, type?: ProjectType): Promise<boolean>;
+    static create(projectPath: string, type?: ProjectType, explicitSceneFormat?: 'text' | 'json'): Promise<boolean>;
     getInfo(): ProjectInfo;
     getInfo(key: string): any;
     updateInfo<T>(keyOrValue: string | ProjectInfo, value?: T): Promise<boolean>;
@@ -14814,6 +14824,7 @@ declare class AssetDB extends EventEmitter {
     refresh(path: string, options?: AssetDBRefreshOptions): Promise<number>;
     private _replaceUUID;
     private _updateAssetPathCase;
+    private _isConflictingSceneFormatPair;
     private _checkAssetsStatSync;
     private _checkAssetStat;
 }
@@ -14987,6 +14998,9 @@ declare class AssetManager extends EventEmitter {
     _onAssetAdd: (asset: IAsset) => Promise<void>;
     _onAssetChange: (asset: IAsset) => Promise<void>;
     _onAssetDelete: (asset: IAsset) => Promise<void>;
+    private _isMetadataScriptAsset;
+    private _reconcileAfterAssetMutation;
+    private _ensureEagerAlias;
     _onAssetAdded: (asset: IAsset) => Promise<void>;
     _onAssetChanged: (asset: IAsset) => Promise<void>;
     _onAssetDeleted: (asset: IAsset) => Promise<void>;
@@ -15022,6 +15036,8 @@ declare class AssetOperation extends EventEmitter {
     updateUserDataByPath<T extends keyof AssetUserDataMap = 'unknown'>(uuidOrURLOrPath: string, path: string, value: any): Promise<AssetUserDataMap[T] | undefined>;
     saveAsset(uuidOrURLOrPath: string, content: string | Buffer): Promise<IAssetInfo>;
     saveAnimationGraphDocument(uuidOrURLOrPath: string, content: string | Buffer): Promise<IAssetInfo>;
+    private readonly _tsceneSaveQueues;
+    private _withTsceneSaveLock;
     private _saveAssetContent;
     private _validateAssetContentBeforeSave;
     private _validateScriptContentBeforeSave;
@@ -18780,6 +18796,11 @@ declare class ScriptManager {
     isCompiling(): boolean;
     getCurrentTaskId(): string | null;
     isTargetReady(targetName: string): boolean;
+    flushCompilation(): Promise<{
+        revision: number;
+        loaderContext: unknown;
+        cceModuleMap: CCEModuleMap;
+    }>;
     ensureScriptsLoaded(scriptUuids: string[], pluginScripts?: IPluginScriptInfo[]): Promise<void>;
     loadScript(scriptUuids: string[], pluginScripts?: IPluginScriptInfo[]): Promise<void>;
     queryCCEModuleMap(): CCEModuleMap;
@@ -19477,6 +19498,11 @@ declare class ScriptManager {
     isCompiling(): boolean;
     getCurrentTaskId(): string | null;
     isTargetReady(targetName: string): boolean;
+    flushCompilation(): Promise<{
+        revision: number;
+        loaderContext: unknown;
+        cceModuleMap: CCEModuleMap;
+    }>;
     ensureScriptsLoaded(scriptUuids: string[], pluginScripts?: IPluginScriptInfo_2[]): Promise<void>;
     loadScript(scriptUuids: string[], pluginScripts?: IPluginScriptInfo_2[]): Promise<void>;
     queryCCEModuleMap(): CCEModuleMap;
