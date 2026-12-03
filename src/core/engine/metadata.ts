@@ -1,7 +1,7 @@
 import type { IEngineConfig } from './@types/config';
 import type { ICocosConfigurationNode, ICocosConfigurationPropertySchema } from '../configuration/script/metadata';
-import { arraySchema, createNode, objectSchema } from '../configuration/script/metadata';
-import { getEngineDynamicConfigContribution } from './dynamic-metadata';
+import { arraySchema, createNode, createPropertySchema, objectSchema, translateMetadataText } from '../configuration/script/metadata';
+import { getEngineDynamicConfigMetadata } from './dynamic-metadata';
 import { createDefaultEngineModuleProjectDefaults } from './module-config-defaults';
 
 const CUSTOM_PIPELINE_NAME_KEY = 'CUSTOM_PIPELINE_NAME';
@@ -13,17 +13,53 @@ interface IEngineMetadataOptions {
 }
 
 export function createEngineMetadataNodes(options: IEngineMetadataOptions): ICocosConfigurationNode[] {
-    const dynamicMetadata = getEngineDynamicConfigContribution({
+    const dynamicMetadata = getEngineDynamicConfigMetadata({
         engineRoot: options.engineRoot,
         fallbackConfig: {
             includeModules: options.defaultConfig.includeModules,
             flags: options.defaultConfig.flags,
             macroConfig: options.defaultConfig.macroConfig,
         },
-    }).metadata;
+    });
     const moduleProjectDefaults = createDefaultEngineModuleProjectDefaults(options.engineRoot);
     const macroProperties = omitProperties(dynamicMetadata.macroProperties, [CUSTOM_PIPELINE_NAME_KEY]);
     const customPipelineNameDefault = options.defaultConfig.macroConfig?.[CUSTOM_PIPELINE_NAME_KEY];
+
+    const moduleConfigNode = createNode('engine.moduleConfig', 'i18n:configuration.engine.moduleConfig.title', 'engine', {
+        'engine.globalConfigKey': {
+            type: 'string',
+            default: moduleProjectDefaults.globalConfigKey,
+            title: 'i18n:configuration.engine.projectConfig.globalConfigKey.title',
+        },
+        'engine.configs': objectSchema(undefined, {
+            default: moduleProjectDefaults.configs,
+            title: 'i18n:configuration.engine.projectConfig.configs.title',
+        }),
+    }, 4);
+
+    // Engine text has already been resolved against the Engine dictionary.
+    moduleConfigNode.properties['engine.configs'].additionalProperties = objectSchema({
+        name: createPropertySchema({
+            type: 'string',
+            title: 'i18n:builder.options.name',
+        }),
+        includeModules: dynamicMetadata.includeModules,
+        flags: dynamicMetadata.flagsObject,
+        noDeprecatedFeatures: createPropertySchema(objectSchema({
+            value: {
+                type: 'boolean',
+                title: 'i18n:configuration.engine.projectConfig.noDeprecatedFeatureConfig.value.title',
+            },
+            version: {
+                type: 'string',
+                title: 'i18n:configuration.engine.projectConfig.noDeprecatedFeatureConfig.version.title',
+            },
+        }, {
+            title: 'i18n:configuration.engine.projectConfig.noDeprecatedFeatureConfig.title',
+        })),
+    }, {
+        title: translateMetadataText('i18n:configuration.engine.projectConfig.configItem.title'),
+    });
 
     return [
         createNode('engine.physicsConfig', 'i18n:configuration.engine.physicsConfig.title', 'engine', {
@@ -180,39 +216,7 @@ export function createEngineMetadataNodes(options: IEngineMetadataOptions): ICoc
             },
         }, 3),
 
-        createNode('engine.moduleConfig', 'i18n:configuration.engine.moduleConfig.title', 'engine', {
-            'engine.globalConfigKey': {
-                type: 'string',
-                default: moduleProjectDefaults.globalConfigKey,
-                title: 'i18n:configuration.engine.projectConfig.globalConfigKey.title',
-            },
-            'engine.configs': objectSchema(undefined, {
-                default: moduleProjectDefaults.configs,
-                title: 'i18n:configuration.engine.projectConfig.configs.title',
-                additionalProperties: objectSchema({
-                    name: {
-                        type: 'string',
-                        title: 'i18n:builder.options.name',
-                    },
-                    includeModules: dynamicMetadata.includeModules,
-                    flags: dynamicMetadata.flagsObject,
-                    noDeprecatedFeatures: objectSchema({
-                        value: {
-                            type: 'boolean',
-                            title: 'i18n:configuration.engine.projectConfig.noDeprecatedFeatureConfig.value.title',
-                        },
-                        version: {
-                            type: 'string',
-                            title: 'i18n:configuration.engine.projectConfig.noDeprecatedFeatureConfig.version.title',
-                        },
-                    }, {
-                        title: 'i18n:configuration.engine.projectConfig.noDeprecatedFeatureConfig.title',
-                    }),
-                }, {
-                    title: 'i18n:configuration.engine.projectConfig.configItem.title',
-                }),
-            }),
-        }, 4),
+        moduleConfigNode,
 
         createNode('engine.graphics', 'i18n:configuration.engine.graphics.title', 'engine', {
             'engine.graphics.pipeline': {

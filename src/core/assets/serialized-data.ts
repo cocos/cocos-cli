@@ -12,6 +12,7 @@ import type { IProperty } from '../base/property';
 import assetOperation from './manager/operation';
 import assetQuery from './manager/query';
 import { serialize as editorSerialize } from '../engine/editor-extends';
+import { localizePropertyDisplay } from '../engine/i18n';
 import i18n from '../base/i18n';
 
 export type SerializedAssetDump = Record<string, IProperty> | IProperty;
@@ -62,14 +63,6 @@ const ATTRIBUTE_PROPS = [
     'radian',
     'displayOrder',
 ];
-
-const AUTO_I18N_ATTRIBUTE_NAMES = [
-    'displayName',
-    'tooltip',
-] as const;
-
-const MAX_CLASS_NAME_LOOKUP_DEPTH = 10;
-const AUTO_I18N_CLASS_PREFIXES = ['cc.', 'sp.'];
 
 export async function querySerializedData(uuidOrUrlOrPath: string): Promise<SerializedAssetQueryResult> {
     const { asset, assetInfo } = resolveSerializedAsset(uuidOrUrlOrPath);
@@ -694,8 +687,7 @@ function applyPropertyAttributes(data: IProperty, attributes: any, owner: any) {
         }
     });
 
-    applyAutoI18nAttributes(data, attributes, owner);
-    translateI18nStringsDeep(data);
+    localizePropertyDisplay(i18n, data, attributes, owner, (value) => cc.js.getClassName(value));
 }
 
 function resolveAttributeValue(attributeName: string, attributes: any, owner: any) {
@@ -749,69 +741,6 @@ function encodeKnownPropertyType(type: string | undefined, object: any, data: IP
         }
         default:
             return false;
-    }
-}
-
-function applyAutoI18nAttributes(data: IProperty, attributes: any, owner: any) {
-    if (typeof data.name !== 'string' || !owner || typeof owner !== 'object') {
-        return;
-    }
-
-    const ownerTypeName = findClassName(owner, data.name);
-    if (!ownerTypeName) {
-        return;
-    }
-
-    AUTO_I18N_ATTRIBUTE_NAMES.forEach((attributeName) => {
-        if (Object.prototype.hasOwnProperty.call(attributes, attributeName)) {
-            return;
-        }
-        (data as any)[attributeName] = `i18n:ENGINE.classes.${ownerTypeName}.properties.${data.name}.${attributeName}`;
-    });
-}
-
-function findClassName(ccClassObject: any, property: string): string {
-    let depth = 0;
-    let proto = ccClassObject;
-    while (proto && depth < MAX_CLASS_NAME_LOOKUP_DEPTH) {
-        const className = cc.js.getClassName(proto);
-        if (
-            className
-            && AUTO_I18N_CLASS_PREFIXES.some((prefix) => className.startsWith(prefix))
-            && Object.prototype.hasOwnProperty.call(proto, property)
-        ) {
-            return className;
-        }
-        proto = Object.getPrototypeOf(proto);
-        depth++;
-    }
-
-    return '';
-}
-
-function translateI18nStringsDeep(obj: any, depth = 0): void {
-    if (!obj || typeof obj !== 'object') {
-        return;
-    }
-    if (depth > 10) {
-        console.warn('[translateI18nStringsDeep] Max recursion depth exceeded; nested i18n strings at this level will not be translated:', obj);
-        return;
-    }
-    for (const key of Object.keys(obj)) {
-        const value = obj[key];
-        if (typeof value === 'string') {
-            obj[key] = i18n.transI18nName(value);
-        } else if (Array.isArray(value)) {
-            for (let i = 0; i < value.length; i++) {
-                if (typeof value[i] === 'string') {
-                    value[i] = i18n.transI18nName(value[i]);
-                } else {
-                    translateI18nStringsDeep(value[i], depth + 1);
-                }
-            }
-        } else {
-            translateI18nStringsDeep(value, depth + 1);
-        }
     }
 }
 

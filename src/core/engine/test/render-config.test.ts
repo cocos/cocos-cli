@@ -3,7 +3,8 @@ import { join } from 'path';
 import i18n from '../../base/i18n';
 import { TestGlobalEnv } from '../../../tests/global-env';
 import { Engine } from '..';
-import { getEngineDynamicConfigContribution } from '../dynamic-metadata';
+import { getEngineDynamicConfigDefaults, getEngineDynamicConfigMetadata } from '../dynamic-metadata';
+import { createEngineMetadataNodes } from '../metadata';
 
 describe('engine render-config localization', () => {
     beforeAll(async () => {
@@ -35,7 +36,7 @@ describe('engine render-config localization', () => {
         try {
             i18n.registerLanguagePatch('en', 'ENGINE.features.core', { label });
             const details = Engine.queryLocalizedRenderConfig().features.base;
-            const { metadata } = getEngineDynamicConfigContribution({
+            const metadata = getEngineDynamicConfigMetadata({
                 engineRoot: TestGlobalEnv.engineRoot,
                 fallbackConfig: Engine.getConfig(true),
             });
@@ -63,6 +64,74 @@ describe('engine render-config localization', () => {
         try {
             expect(Engine.queryLocalizedRenderConfig()).toEqual({
                 ...input, features: { base: { ...feature, label } },
+            });
+        } finally {
+            read.mockRestore();
+        }
+    });
+
+    it('computes defaults from raw data even when a display category is invalid', () => {
+        const options = { engineRoot: TestGlobalEnv.engineRoot, fallbackConfig: { includeModules: ['fallback-only'], flags: {} } };
+        const expected = getEngineDynamicConfigDefaults(options);
+        expect(expected.includeModules).not.toContain('fallback-only');
+        const input = Engine.queryRenderConfig();
+        const damaged = JSON.stringify({ ...input, categories: { ...input.categories, broken: null } });
+        const read = jest.spyOn(fs, 'readFileSync').mockReturnValueOnce(damaged);
+        const translate = jest.spyOn(i18n.instance, 't');
+        try {
+            expect(getEngineDynamicConfigDefaults(options)).toEqual(expected);
+            expect(translate).not.toHaveBeenCalled();
+            read.mockReturnValueOnce(damaged);
+            expect(Engine.queryLocalizedRenderConfig().categories.broken).toBeNull();
+        } finally {
+            translate.mockRestore();
+            read.mockRestore();
+        }
+    });
+
+    it('keeps Engine references and returned text within the selected Engine word lookup', async () => {
+        await i18n.setLanguage('zh');
+        expect(i18n.transI18nName('i18n:common.save')).toBe('保存');
+        i18n.registerLanguagePatch('en', 'ENGINE.common', { save: 'Engine save', reviewLiteral: 'i18n:common.save' });
+        const config = Engine.queryRenderConfig();
+        const base = config.features.base;
+        if ('options' in base) throw new Error('Expected a single base feature');
+        config.features.base = {
+            ...base,
+            label: 'i18n:common.save',
+            description: undefined,
+            flags: {
+                ...base.flags,
+                scopeTest: {
+                    ['ui-type']: 'checkbox',
+                    default: true,
+                    label: 'i18n:common.reviewLiteral',
+                    description: 'i18n:common.cancel',
+                },
+            },
+        };
+        const filename = join(TestGlobalEnv.engineRoot, 'editor', 'engine-features', 'render-config.json');
+        const raw = JSON.stringify(config);
+        const readFile = fs.readFileSync;
+        const read = jest.spyOn(fs, 'readFileSync').mockImplementation((...args) => (
+            args[0] === filename ? raw : Reflect.apply(readFile, fs, args)
+        ));
+        try {
+            const details = Engine.queryLocalizedRenderConfig();
+            expect(details.features.base.label).toBe('Engine save');
+            const moduleConfig = createEngineMetadataNodes({
+                engineRoot: TestGlobalEnv.engineRoot,
+                defaultConfig: Engine.getConfig(true),
+            }).find((node) => node.id === 'engine.moduleConfig');
+            const options = moduleConfig?.properties['engine.configs'].additionalProperties;
+            if (!options || typeof options === 'boolean') throw new Error('Expected module options');
+            const items = options.properties?.includeModules.items;
+            if (!items || Array.isArray(items)) throw new Error('Expected module choices');
+            expect(items.enumDescriptions?.[items.enum!.indexOf('base')]).toBe('Engine save');
+            expect(options.properties?.flags.properties?.scopeTest).toMatchObject({
+                title: 'i18n:common.save',
+                description: 'i18n:common.cancel',
+                default: true,
             });
         } finally {
             read.mockRestore();

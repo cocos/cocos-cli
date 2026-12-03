@@ -33,6 +33,7 @@ import animationGraph from '../animation-graph-service';
 import type { IProperty } from '../../scene/@types/public';
 import type { IAssetInfo } from '../@types/public';
 import scriptManager from '../../scripting';
+import i18n from '../../base/i18n';
 
 describe('animation graph asset service', () => {
     const name = `animation-graph-service-${Date.now()}`;
@@ -804,7 +805,7 @@ describe('animation graph asset service', () => {
         const motionNode = snapshot.graph.layers[0].stashPoseGraphs.find((stash) => stash.name === 'Nested')!
             .poseGraph.nodes.find((node) => node.type.includes('PoseNodePlayMotion'))!;
         expect(motionNode.motion?.type).toBe('blend-1d');
-        expect(motionNode.title).toBe('Play Unnamed Animation Blend');
+        expect(motionNode.title).toBe('Play Animation');
         snapshot = await assetManager.executeAnimationGraphCommand(asset.uuid, {
             command: { type: 'add-motion-child', target: motionNode.motion!.target, motionType: 'clip' },
             expected: snapshot,
@@ -1202,6 +1203,7 @@ describe('animation graph asset service', () => {
         const original = snapshot.graph.layers[0].stateMachine.states[stateIndex].poseGraph!;
         const useStashNode = original.nodes.find((node) => node.type.includes('PoseNodeUseStashedPose'))!;
         expect(useStashNode.editorData).toEqual({ centerX: 160, centerY: 24 });
+        expect(useStashNode.title).toBe('Use Stashed Pose');
         expect(useStashNode.enterInfo).toEqual({ type: 'stash', stashName: 'Locomotion' });
         expect(original.nodes).toHaveLength(2);
         const document = (animationGraph as unknown as {
@@ -1209,6 +1211,18 @@ describe('animation graph asset service', () => {
         })._documents.get(asset.uuid)!;
         expect(document.nodesById.has(blendNode.id)).toBe(false);
         expect(document.nodesById.has(transformNode.id)).toBe(false);
+
+        const instance = document.nodesById.get(useStashNode.id) as { getTitle?: () => [string, Record<string, string>] };
+        i18n.registerLanguagePatch('en', 'ENGINE.animationTitleTest', { onLayer: '{clip} ({layer})' });
+        instance.getTitle = () => ['animationTitleTest.onLayer', { clip: 'Locomotion', layer: 'Upper $& Body' }];
+        try {
+            const withTitle = await assetManager.queryAnimationGraph(asset.uuid);
+            const node = withTitle.graph.layers[0].stateMachine.states[stateIndex].poseGraph!.nodes
+                .find((entry) => entry.id === useStashNode.id);
+            expect(node).toEqual({ ...useStashNode, title: 'Locomotion (Upper $& Body)' });
+        } finally {
+            delete instance.getTitle;
+        }
 
         await expect(assetManager.executeAnimationGraphCommand(asset.uuid, {
             command: {
