@@ -11,7 +11,7 @@ import { selectEnginePath } from './selection';
 import { cloneDeep, mergeWith } from 'lodash';
 import { configurationRegistry, IBaseConfiguration } from '../configuration';
 import { getEngineAssetSource } from './asset-source';
-import { getEngineDynamicConfigContribution, getEngineRenderConfig, getLocalizedEngineRenderConfig } from './dynamic-metadata';
+import { getEngineDynamicConfigDefaults, getEngineRenderConfig, getLocalizedEngineRenderConfig } from './dynamic-metadata';
 import { createEngineMetadataNodes } from './metadata';
 import i18n from '../base/i18n';
 import {
@@ -251,7 +251,7 @@ class EngineManager implements IEngine {
 
     private resolveDefaultConfig(engineRoot: string): IEngineConfig {
         const fallbackConfig = this.createFallbackDefaultConfig();
-        const contribution = getEngineDynamicConfigContribution({
+        const defaults = getEngineDynamicConfigDefaults({
             engineRoot,
             fallbackConfig: {
                 includeModules: fallbackConfig.includeModules,
@@ -259,13 +259,13 @@ class EngineManager implements IEngine {
                 macroConfig: fallbackConfig.macroConfig,
             },
         });
-        const includeModules = contribution.defaults.includeModules;
+        const includeModules = defaults.includeModules;
 
         return {
             ...fallbackConfig,
             includeModules,
-            flags: contribution.defaults.flags,
-            macroConfig: ensureCustomPipelineMacroConfig(contribution.defaults.macroConfig),
+            flags: defaults.flags,
+            macroConfig: ensureCustomPipelineMacroConfig(defaults.macroConfig),
             graphics: deriveGraphicsConfigFromModules(includeModules),
         };
     }
