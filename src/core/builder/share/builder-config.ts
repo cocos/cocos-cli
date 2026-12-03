@@ -121,7 +121,7 @@ class BuilderConfig {
         debug: {
             label: 'i18n:builder.options.debug',
             description: 'i18n:builder.options.debugTips',
-            default: true,
+            default: false,
             type: 'boolean',
         },
         mangleProperties: {
