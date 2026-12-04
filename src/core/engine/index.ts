@@ -1,4 +1,6 @@
 import fse from 'fs-extra';
+import type { StatsQuery } from '@cocos/ccbuild';
+import { filterModulesByEnvironment } from './filter-modules';
 import { existsSync, readdirSync, statSync } from 'fs';
 import { EngineInfo } from './@types/public';
 import type { IEngineConfig, IEngineProjectConfig, IInitEngineInfo, IJointTextureLayoutPreviewResult } from './@types/config';
@@ -138,6 +140,7 @@ class EngineManager implements IEngine {
         const includeModules = [
             '2d',
             '3d',
+            // 兜底配置默认包含此模块；构建校验仍允许项目或面板关闭它。
             'debug-renderer',
             'affine-transform',
             'animation',
@@ -683,6 +686,19 @@ class EngineManager implements IEngine {
      */
     queryModuleConfig() {
         return this.moduleConfigCache;
+    }
+
+    /** 按引擎声明的环境限制筛选模块，并返回回退映射供构建流程提示用户。 */
+    async filterEngineModules(includeModules: string[], env: StatsQuery.ConstantManager.ConstantOptions) {
+        const limits = this.moduleConfigCache.envLimitModule;
+        if (!Object.keys(limits).length) {
+            // 没有环境限制时无需加载编译器，返回去重副本以保护调用方的模块数组。
+            return { includeModules: Array.from(new Set(includeModules)), moduleToFallBack: {} as Record<string, string> };
+        }
+        // 使用当前引擎的常量定义解析环境，避免自行推断平台能力而偏离引擎编译结果。
+        const { StatsQuery } = await import('@cocos/ccbuild');
+        const query = await StatsQuery.create(this._info.typescript.path);
+        return filterModulesByEnvironment(includeModules, limits, query.constantManager.genCCEnvConstants(env));
     }
 
     queryRenderConfig(): ModuleRenderConfig {
