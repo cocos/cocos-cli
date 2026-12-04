@@ -68,7 +68,7 @@ describe('serialized asset data', function () {
             value: reference,
             displayName: label,
             tooltip: '',
-            group: { id: reference, name: '$t(common.save)' },
+            group: { id: reference, name: 'Save' },
             bitmaskList: [{ name: label, value: reference }],
             userData: { resourceId: reference },
         });

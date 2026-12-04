@@ -1223,7 +1223,8 @@ describe('animation graph asset service', () => {
             const withTitle = await assetManager.queryAnimationGraph(asset.uuid);
             const node = withTitle.graph.layers[0].stateMachine.states[stateIndex].poseGraph!.nodes
                 .find((entry) => entry.id === useStashNode.id);
-            expect(node).toEqual({ ...useStashNode, title: 'Locomotion (Upper $& Body) $t(ENGINE.animationTitleTest.suffix)' });
+            expect(node).toEqual({ ...useStashNode, title: 'Locomotion (Upper $& Body) Animation' });
+            expect(titleParameters).toEqual({ clip: 'Locomotion', layer: 'Upper $& Body' });
         } finally {
             delete instance.getTitle;
         }
