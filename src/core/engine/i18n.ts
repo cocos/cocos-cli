@@ -8,11 +8,11 @@ const automaticDisplayFields = ['displayName', 'tooltip'] as const;
 export function translateEngineKey(
     i18n: I18n,
     key: string,
-    parameters?: Record<string, string>,
+    parameters?: Readonly<Record<string, string>>,
 ): string | undefined {
     const engineKey = key.startsWith(enginePrefix) ? key : enginePrefix + key;
-    // Nested lookups use the shared registry and may modify the replacement object.
-    const options = { nsSeparator: false as const, nest: false, replace: parameters };
+    // i18next may modify the replacement object while expanding nested translations.
+    const options = { nsSeparator: false as const, replace: parameters && { ...parameters } };
     const translated = i18n.instance.t(engineKey, options);
     return translated === engineKey ? undefined : translated;
 }
