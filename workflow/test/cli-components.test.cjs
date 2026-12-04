@@ -9,7 +9,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const tar = require('tar');
 const { REQUIRED } = require('../pack-sdk');
-const { packCliComponents, resolveComponents } = require('../pack-cli-components');
+const { packCliComponents, resolveComponents, PUBLIC_COMPONENTS } = require('../pack-cli-components');
 const { generateCommandManifest, serialize, OUTPUT } = require('../generate-command-manifest');
 
 const cli = path.join(__dirname, '..', '..');
@@ -53,6 +53,44 @@ test('the repository catalog puts every pack in one component and names a compon
     assert.ok(!graph.closure[preview].has(graph.owner.scene));
     assert.ok(!graph.closure[preview].has(graph.owner['builder-common']));
     assert.ok(graph.closure[graph.owner.scene].has(preview), 'scene editing loads its runtime from the preview component');
+});
+
+test('the public release profile lists only game preview and MCP components and closes under their deps', () => {
+    const catalog = read(path.join(cli, 'src/entry/catalog.json'));
+    const packs = read(path.join(cli, 'src/core/packs/packs.json')).packs;
+    const graph = resolveComponents(catalog, packs);
+    assert.deepEqual(PUBLIC_COMPONENTS, ['project', 'assets', 'build-base', 'preview', 'mcp', 'scene', 'build-web']);
+    for (const name of PUBLIC_COMPONENTS) assert.ok(catalog.components[name], name);
+    const publicSet = new Set(PUBLIC_COMPONENTS);
+    for (const name of PUBLIC_COMPONENTS) {
+        for (const dep of graph.closure[name]) assert.ok(publicSet.has(dep), `${name} depends on non-public ${dep}`);
+    }
+    assert.ok(!publicSet.has('simulator'));
+    assert.ok(!publicSet.has('sdk'));
+    assert.ok(!publicSet.has('extras'));
+    assert.ok(![...publicSet].some(name => name.startsWith('native-')));
+});
+
+test('public profile dry-run selects only the public components of the built CLI', needsBuild, async t => {
+    const summary = await packCliComponents({ source: cli, output: temporary(t), profile: 'public', dryRun: true });
+    assert.equal(summary.profile, 'public');
+    assert.deepEqual(summary.components.map(item => item.name), PUBLIC_COMPONENTS);
+});
+
+test('public profile writes a clean index without leftover components', needsBuild, async t => {
+    const { root, output } = fixture(t);
+    const full = path.join(output, 'full');
+    const pub = path.join(output, 'public');
+    await packCliComponents({ source: root, output: full });
+    const summary = await packCliComponents({
+        source: root, output: pub, profile: 'public', components: ['base', 'a', 'build'],
+    });
+    const tag = summary.revision.slice('sha256:'.length, 'sha256:'.length + 12);
+    const index = read(path.join(pub, '1.2.3', tag, 'index.json'));
+    assert.deepEqual(Object.keys(index.components).sort(), ['a', 'base', 'build']);
+    assert.deepEqual(index.platforms, { web: 'build' });
+    assert.deepEqual(Object.keys(read(path.join(pub, '1.2.3', tag, 'packages.json'))).sort(), ['a', 'base', 'build']);
+    assert.ok(read(path.join(full, '1.2.3', tag, 'index.json')).components.extras);
 });
 
 test('invalid catalogs are rejected', () => {
