@@ -38,7 +38,7 @@ class UpdateRepo {
             if (!entry || typeof entry.repo !== 'string' || !entry.repo || typeof entry.dist !== 'string' || !entry.dist) throw new Error(`Invalid repository configuration: ${name}`);
             if (entry.tag && entry.branch) throw new Error(`Specify either tag or branch for ${name}`);
             for (const ref of [entry.tag, entry.branch]) {
-                if (ref !== undefined && (typeof ref !== 'string' || !ref || ref.startsWith('-'))) throw new Error(`Invalid ref for ${name}`);
+                if (ref !== undefined && (typeof ref !== 'string' || !ref || ref.startsWith('-') || /[:*]/.test(ref))) throw new Error(`Invalid ref for ${name}`);
             }
             const target = path.resolve(this.rootDir, entry.dist);
             if (!isWithin(this.rootDir, target) || path.relative(this.rootDir, target).split(path.sep).some(part => part.toLowerCase() === '.git')) throw new Error(`Repository destination must stay inside the CLI root: ${entry.dist}`);
@@ -77,11 +77,25 @@ class UpdateRepo {
         if (this.checkout === 'soft') {
             const branch = this.git(['branch', '--show-current'], entry.target);
             const managed = entry.tag
-                ? !branch && Boolean(this.git(['tag', '--points-at', 'HEAD'], entry.target))
+                ? !branch && Boolean(this.git(['for-each-ref', '--points-at=HEAD', '--format=%(refname)', 'refs/tags', 'refs/cocos/repo-tags'], entry.target))
                 : entry.branch && branch === entry.branch;
             if (!managed) return `Preserving checkout at ${entry.target}. Run npm run init -- --checkout=hard to switch to the configured ref.`;
         }
         return undefined;
+    }
+
+    fetchRef(entry, refspecs) {
+        const fetch = remote => this.git(['fetch', '--no-tags', remote, ...refspecs], entry.target);
+        try {
+            fetch('origin');
+        } catch (error) {
+            const origin = this.git(['config', '--get', 'remote.origin.url'], entry.target);
+            const repository = githubRepository(origin);
+            const fallback = this.cloneUrl(entry);
+            if (!repository || origin === fallback || githubRepository(fallback)?.toLowerCase() !== repository.toLowerCase()) throw error;
+            console.warn(`Fetch from origin failed in ${entry.target}; retrying with the configured URL for the same GitHub repository.`);
+            fetch(fallback);
+        }
     }
 
     async run({ entries = this.readRepoConfig() } = {}) {
@@ -115,10 +129,18 @@ class UpdateRepo {
                     preserved.push(entry.target);
                     continue;
                 }
-                const branch = entry.tag ? undefined : (entry.branch || this.git(['symbolic-ref', '--short', 'HEAD'], entry.target));
-                this.git(['fetch', 'origin', '--tags'], entry.target);
-                if (entry.tag) this.git(['checkout', '--detach', `refs/tags/${entry.tag}`], entry.target);
-                else {
+                if (entry.tag) {
+                    const tag = `refs/tags/${entry.tag}`;
+                    const tracked = `refs/cocos/repo-tags/${entry.tag}`;
+                    const refs = [`+${tag}:${tracked}`];
+                    // Publish a newly discovered tag locally, but preserve an existing tag if upstream moves it.
+                    const local = this.git(['for-each-ref', '--format=%(refname)', tag], entry.target);
+                    if (!local.split(/\r?\n/).includes(tag)) refs.push(`${tag}:${tag}`);
+                    this.fetchRef(entry, refs);
+                    this.git(['checkout', '--detach', tracked], entry.target);
+                } else {
+                    const branch = entry.branch || this.git(['symbolic-ref', '--short', 'HEAD'], entry.target);
+                    this.fetchRef(entry, [`+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
                     this.git(['checkout', branch], entry.target);
                     this.git(['merge', '--ff-only', `refs/remotes/origin/${branch}`], entry.target);
                 }

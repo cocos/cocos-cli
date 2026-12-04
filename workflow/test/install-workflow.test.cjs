@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 /* global require, process, __dirname */
+require('./release-engine-sdk.test.cjs');
 require('./build-simulator-runtime.test.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -13,6 +14,8 @@ const { installEngine } = require('../install-engine');
 const { materializeAssetDbWorkspace } = require('../materialize-asset-db-workspace');
 const { init } = require('../init');
 const UpdateRepo = require('../update-repo');
+const { getToolsForPlatform } = require('../download-tools');
+const { collectReleaseFiles, toolManifestPath } = require('../release-files');
 
 function fixture(t) {
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cocos install workflow ')));
@@ -179,6 +182,7 @@ test('CLI setup uses a prepared custom engine without compiling or installing it
     assert.deepEqual(calls[0][1].slice(1), ['--engine-path', engine]);
     assert.equal(calls[0][2].shell, false);
     assert.deepEqual(calls[1].slice(0, 2), ['npm', ['run', 'build']]);
+    assert.equal(calls[1][2].env.COCOS_BUILD_ENGINE_PATH, engine);
     assert.ok(calls[2][1].includes('--minimal'));
     assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'config.local.json'))).project, 'preserve-me');
 });
@@ -245,14 +249,42 @@ test('init keeps development branches by default and hard mode can switch mixed-
     runCalls.length = 0;
     await init({ root, checkout: 'hard', protocol: 'https', exec, run });
     assert.deepEqual(gitCalls, [
-        [engine, ['fetch', 'origin', '--tags']],
-        [engine, ['checkout', '--detach', 'refs/tags/4.0.0']],
-        [external, ['fetch', 'origin', '--tags']],
-        [external, ['checkout', '--detach', 'refs/tags/1.0.0']],
+        [engine, ['for-each-ref', '--format=%(refname)', 'refs/tags/4.0.0']],
+        [engine, ['fetch', '--no-tags', 'origin', '+refs/tags/4.0.0:refs/cocos/repo-tags/4.0.0', 'refs/tags/4.0.0:refs/tags/4.0.0']],
+        [engine, ['checkout', '--detach', 'refs/cocos/repo-tags/4.0.0']],
+        [external, ['for-each-ref', '--format=%(refname)', 'refs/tags/1.0.0']],
+        [external, ['fetch', '--no-tags', 'origin', '+refs/tags/1.0.0:refs/cocos/repo-tags/1.0.0', 'refs/tags/1.0.0:refs/tags/1.0.0']],
+        [external, ['checkout', '--detach', 'refs/cocos/repo-tags/1.0.0']],
     ]);
     assert.deepEqual(runCalls[0], ['npm', ['install', '--include=dev'], { cwd: engine }]);
     assert.ok(runCalls[1][1].some(arg => arg.endsWith('compiler-engine.js')));
     assert.ok(runCalls[1][1].includes('--force'));
+});
+
+test('sync follows a moved configured tag on repeated updates and keeps existing local tags', async t => {
+    const root = fixture(t);
+    const remote = path.join(root, 'upstream');
+    fs.mkdirSync(remote);
+    const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args],
+        { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    git(remote, 'init');
+    git(remote, 'commit', '--no-gpg-sign', '--allow-empty', '-m', 'first');
+    git(remote, 'tag', 'release');
+    git(remote, 'tag', 'other');
+    const first = git(remote, 'rev-parse', 'HEAD');
+    write(root, 'repo.json', { dependency: { repo: remote, dist: 'dependency', tag: 'release' } });
+    const target = path.join(root, 'dependency');
+    git(root, 'clone', '--branch', 'release', remote, target);
+    const updater = new UpdateRepo({ rootDir: root, update: true, checkout: 'soft' });
+    for (const label of ['second', 'third']) {
+        git(remote, 'commit', '--no-gpg-sign', '--allow-empty', '-m', label);
+        git(remote, 'tag', '-fa', 'release', '-m', label);
+        git(remote, 'tag', '-f', 'other');
+        await updater.run();
+        assert.equal(git(target, 'rev-parse', 'HEAD'), git(remote, 'rev-parse', 'HEAD'));
+        assert.equal(git(target, 'rev-parse', 'refs/tags/release'), first);
+        assert.equal(git(target, 'rev-parse', 'refs/tags/other'), first);
+    }
 });
 
 test('explicit engine install uses local path and refuses prepared SDKs', async t => {
@@ -265,6 +297,39 @@ test('explicit engine install uses local path and refuses prepared SDKs', async 
     write(engine, 'engine-sdk.json', '{}');
     await assert.rejects(installEngine({ root, run }), /prepared Engine SDK/);
     assert.equal(calls.length, 1);
+});
+
+test('release copies only matching host tools and keeps shared tools and target plugins', async t => {
+    const root = fixture(t);
+    const windowsFiles = ['static/tools/PVRTexTool_win32/PVRTexToolCLI.exe', 'static/tools/unzip.exe/unzip.exe'];
+    const macFiles = ['static/tools/PVRTexTool_darwin/PVRTexToolCLI', 'static/tools/process-info/mac_arm.node'];
+    const sharedFiles = ['static/tools/cmake/bin/tool', 'static/tools/keystore/debug.keystore',
+        'static/build-templates/android/marker', 'packages/platforms/wechatgame/dist/index.js'];
+    const excludedFiles = ['static/tools/.sdk-tool-integrity.json', 'static/tools/unknown/old-tool', '.publish/old-release/file',
+        'temp/engine-sdk/old/bin/loader.js', 'packages/engine/bin/loader.js', 'config.local.json'];
+    for (const file of [...windowsFiles, ...macFiles, ...sharedFiles, ...excludedFiles]) write(root, file);
+
+    for (const [platform, keep, remove] of [['win32', windowsFiles, macFiles], ['darwin', macFiles, windowsFiles]]) {
+        const other = platform === 'win32' ? 'darwin' : 'win32';
+        const manifest = Object.fromEntries([...getToolsForPlatform(other), ...getToolsForPlatform(platform)]
+            .map(({ dist, url }) => [dist, { url }]));
+        write(root, toolManifestPath, manifest);
+        const result = await collectReleaseFiles(root, ['.publish/**'], platform);
+        assert.deepEqual(result.files.sort(), [toolManifestPath, ...keep, ...sharedFiles].sort());
+        const names = [...keep, ...sharedFiles.filter(file => file.startsWith('static/tools/'))].map(file => file.split('/')[2]);
+        assert.deepEqual(result.toolManifest, Object.fromEntries(names.map(name => [name, manifest[name]])));
+        assert(remove.every(file => fs.existsSync(path.join(root, file))));
+        assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, toolManifestPath))), manifest);
+    }
+});
+
+test('release rejects an installed tool whose shared directory belongs to the other host', async t => {
+    const root = fixture(t);
+    const { url } = getToolsForPlatform('win32').find(tool => tool.dist === 'cmake');
+    write(root, 'static/tools/cmake/bin/cmake.exe');
+    await assert.rejects(collectReleaseFiles(root, [], 'darwin'), /cmake.*darwin/);
+    write(root, toolManifestPath, { cmake: { url } });
+    await assert.rejects(collectReleaseFiles(root, [], 'darwin'), /cmake.*darwin/);
 });
 
 test('SDK engine install uses the external ref from engine source and preserves existing files', async t => {
