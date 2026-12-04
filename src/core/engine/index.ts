@@ -77,6 +77,7 @@ function extractMacros(expression: string): string[] {
 
 class EngineManager implements IEngine {
     private _init: boolean = false;
+    private _hasEnglishLocalization = false;
     private _info: EngineInfo = {
         version: '3.8.8',
         tmpDir: '',
@@ -104,12 +105,14 @@ class EngineManager implements IEngine {
      * 将 packages/engine/editor/i18n/{lang}/*.js 注册到 ENGINE.* 命名空间
      * 递归处理子目录（如 modules/physics.js → ENGINE.physics.*）
      */
-    private _loadEngineI18n(enginePath: string) {
+    private _loadEngineI18n(enginePath: string): boolean {
         const i18nDir = join(enginePath, 'editor', 'i18n');
         if (!existsSync(i18nDir)) {
-            return;
+            return false;
         }
 
+        const englishLocalizationPath = join(i18nDir, 'en', 'localization.js');
+        let hasEnglishLocalization = false;
         const loadDir = (dir: string, lang: string, prefix: string) => {
             readdirSync(dir).forEach((entry) => {
                 const fullPath = join(dir, entry);
@@ -118,6 +121,9 @@ class EngineManager implements IEngine {
                         const resolved = require.resolve(fullPath);
                         const data = require(resolved);
                         i18n.registerLanguagePatch(lang, prefix, data);
+                        if (fullPath === englishLocalizationPath) {
+                            hasEnglishLocalization = true;
+                        }
                     } catch (error) {
                         console.warn(`[i18n] Failed to load engine i18n: ${fullPath}`, error);
                     }
@@ -134,6 +140,7 @@ class EngineManager implements IEngine {
             }
             loadDir(langDir, lang, 'ENGINE');
         }
+        return hasEnglishLocalization;
     }
 
     private createFallbackDefaultConfig(): IEngineConfig {
@@ -409,7 +416,7 @@ class EngineManager implements IEngine {
         this._info.version = selection.version;
         this._info.revision = selection.revision;
         this._info.tmpDir = join(enginePath, '.temp');
-        this._loadEngineI18n(enginePath);
+        this._hasEnglishLocalization = this._loadEngineI18n(enginePath);
         this.initModuleConfigCache(this._info.typescript.path);
         this._defaultConfig = this.resolveDefaultConfig(this._info.typescript.path);
         const configInstance = await configurationRegistry.register('engine', {
@@ -712,7 +719,9 @@ class EngineManager implements IEngine {
         if (!this._init) {
             throw new Error('Engine not init');
         }
-        return getLocalizedEngineRenderConfig(this._info.typescript.path);
+        // Engine details traditionally fall back to Chinese if the English primary catalog cannot be loaded.
+        const languages = i18n._lang === 'en' && !this._hasEnglishLocalization ? ['zh', 'en'] : undefined;
+        return getLocalizedEngineRenderConfig(this._info.typescript.path, languages);
     }
 
     async queryJointTextureLayoutPreview(): Promise<IJointTextureLayoutPreviewResult> {

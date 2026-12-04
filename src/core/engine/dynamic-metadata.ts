@@ -59,31 +59,31 @@ export function getEngineRenderConfig(engineRoot: string): ModuleRenderConfig {
     return JSON.parse(readUtf8File(renderConfigPath)) as ModuleRenderConfig;
 }
 
-export function getLocalizedEngineRenderConfig(engineRoot: string): ModuleRenderConfig {
+export function getLocalizedEngineRenderConfig(engineRoot: string, languages?: readonly string[]): ModuleRenderConfig {
     const renderConfig = getEngineRenderConfig(engineRoot);
-    Object.values(renderConfig.categories ?? {}).forEach(localizeDisplayFields);
-    Object.values(renderConfig.features ?? {}).forEach(localizeModuleItem);
+    Object.values(renderConfig.categories ?? {}).forEach((item) => localizeDisplayFields(item, languages));
+    Object.values(renderConfig.features ?? {}).forEach((item) => localizeModuleItem(item, languages));
     return renderConfig;
 }
 
-function localizeDisplayFields(item: DisplayFields | null): void {
+function localizeDisplayFields(item: DisplayFields | null, languages?: readonly string[]): void {
     if (typeof item?.label === 'string') {
-        item.label = translateEngineDisplayText(i18n, item.label);
+        item.label = translateEngineDisplayText(i18n, item.label, languages);
     }
     if (typeof item?.description === 'string') {
-        item.description = translateEngineDisplayText(i18n, item.description);
+        item.description = translateEngineDisplayText(i18n, item.description, languages);
     }
 }
 
-function localizeModuleItem(item: IModuleItem): void {
+function localizeModuleItem(item: IModuleItem, languages: readonly string[] | undefined): void {
     if (!item || typeof item !== 'object') {
         return;
     }
-    localizeDisplayFields(item);
+    localizeDisplayFields(item, languages);
     if (isFeatureGroup(item)) {
-        Object.values(item.options ?? {}).forEach(localizeModuleItem);
+        Object.values(item.options ?? {}).forEach((option) => localizeModuleItem(option, languages));
     } else {
-        Object.values(item.flags ?? {}).forEach(localizeDisplayFields);
+        Object.values(item.flags ?? {}).forEach((flag) => localizeDisplayFields(flag, languages));
     }
 }
 
