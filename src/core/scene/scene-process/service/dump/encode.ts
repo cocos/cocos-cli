@@ -16,6 +16,7 @@ import { prefabUtils } from './../prefab/utils';
 import { Service } from './../core';
 import { MobilityMode, Node, Prefab, Component, js } from 'cc';
 import i18n from '../../i18n';
+import { localizePropertyDisplay } from '../../../../engine/i18n';
 
 const attributeProps = [
     'enumList',
@@ -32,11 +33,6 @@ const attributeProps = [
     'radian',
     'displayOrder',
 ];
-
-const autoI18nAttributeNames = [
-    'displayName',
-    'tooltip',
-] as const;
 
 export function encodePrefab(node: Node): IPrefab | null {
     if (!node['_prefab']) return null;
@@ -458,80 +454,7 @@ function _checkAttributes(data: IProperty, attributes: any, owner: any) {
         }
     });
 
-    // 如果对象类型名以 `cc.` 开始，也就是引擎对象。
-    // 则自动按规则组装出要 i18n 的特性（比如显示名和工具提示）的 i18n 路径，作为 Dump 数据。
-    //
-    // 组装规则如下。对于某个引擎类的某个属性的某个特性，编辑器会按以下的字典路径去查找该特性的 i18n 字符串：
-    // `i18n:ENGINE.classes.<类的 cc-class 名称>.properties.<属性的名称>.<特性的名称>`
-    //
-    if (typeof data.name === 'string' && owner && typeof owner === 'object') {
-        const ownerTypeName = findClassName(owner, data.name);
-        if (ownerTypeName) {
-            for (const autoI18nAttributeName of autoI18nAttributeNames) {
-                // 如果该特性已经被声明，比如 `@property({ tooltip: '' })`，跳过组装。
-                if (Object.prototype.hasOwnProperty.call(attributes, autoI18nAttributeName)) {
-                    continue;
-                }
-                data[autoI18nAttributeName] = `i18n:ENGINE.classes.${ownerTypeName}.properties.${data.name}.${autoI18nAttributeName}`;
-            }
-        }
-    }
-
-    translateI18nStringsDeep(data);
-}
-
-// Engine property attributes are user-defined and their structure is unpredictable.
-// For example, @group({ name: 'i18n:...', displayOrder: 0 }) or any custom decorator
-// can embed i18n strings at arbitrary nesting levels. Checking only top-level fields
-// (displayName / tooltip) would silently miss these. We therefore traverse the entire
-// attribute object and translate every string that carries the 'i18n:' prefix.
-function translateI18nStringsDeep(obj: any, depth = 0): void {
-    if (!obj || typeof obj !== 'object') return;
-    if (depth > 10) {
-        console.warn('[translateI18nStringsDeep] Max recursion depth exceeded; nested i18n strings at this level will not be translated:', obj);
-        return;
-    }
-    for (const key of Object.keys(obj)) {
-        const value = obj[key];
-        if (typeof value === 'string') {
-            obj[key] = i18n.transI18nName(value);
-        } else if (Array.isArray(value)) {
-            for (let i = 0; i < value.length; i++) {
-                if (typeof value[i] === 'string') {
-                    value[i] = i18n.transI18nName(value[i]);
-                } else {
-                    translateI18nStringsDeep(value[i], depth + 1);
-                }
-            }
-        } else {
-            translateI18nStringsDeep(value, depth + 1);
-        }
-    }
-}
-
-/**
- * 查询指定类名，如果自身没有就向上查询
- * @param ccClassObject
- */
-const MAX_RECURSION_DEPTH = 10;// 递归中增加最大递归深度限制，避免无限循环或性能问题
-const TARGET_CLASS_NAME = ['cc.', 'sp.'];
-function findClassName(ccClassObject: any, property: string): string {
-    let depth = 0;
-    let proto = ccClassObject;
-    while (proto && depth < MAX_RECURSION_DEPTH) {
-        const className = js.getClassName(proto);
-
-        if (className &&
-            TARGET_CLASS_NAME.find(key => className.startsWith(key)) &&
-            Object.prototype.hasOwnProperty.call(proto, property)) {
-            return className;
-        }
-        // 通过原型链向上查找
-        proto = Object.getPrototypeOf(proto);
-        depth++;
-    }
-
-    return '';
+    localizePropertyDisplay(i18n, data, attributes, owner, (value) => js.getClassName(value));
 }
 
 function _encodeByType(type: string | undefined, object: any, data: IProperty, opts?: any) {

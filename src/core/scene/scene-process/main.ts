@@ -5,6 +5,7 @@ import { Engine } from '../../engine';
 import { join } from 'path';
 import { serviceManager } from './service/service-manager';
 import { installSceneEditorShim } from './editor-shim';
+import { initLocalI18n } from './i18n';
 
 async function startup() {
     // 监听进程退出事件
@@ -54,6 +55,7 @@ async function startup() {
         console.log('[Scene] import service');
         await Rpc.startup();
         console.log('[Scene] startup Rpc');
+        await initLocalI18n();
 
         const { Service } = await import('./service/core/decorator');
         (globalThis.cce as any) = {

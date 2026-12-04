@@ -10,9 +10,7 @@ jest.mock('../../assets', () => ({
     },
 }));
 jest.mock('../../engine/dynamic-metadata', () => ({
-    getEngineDynamicConfigContribution: jest.fn(() => ({
-        defaults: { includeModules: [], flags: {}, macroConfig: {} },
-    })),
+    getEngineDynamicConfigDefaults: jest.fn(() => ({ includeModules: [], flags: {}, macroConfig: {} })),
     getEngineRenderConfig: jest.fn(() => ({})),
 }));
 jest.mock('../../engine/metadata', () => ({

@@ -1,16 +1,16 @@
-import { existsSync, readFileSync } from 'fs';
+import { readFileSync } from 'fs';
 import path from 'path';
 import lodash from 'lodash';
 import ts from 'typescript';
 import i18n from '../base/i18n';
 import type { ICocosConfigurationPropertySchema } from '../configuration/script/metadata';
 import { objectSchema, translateMetadataText } from '../configuration/script/metadata';
+import { translateEngineDisplayText } from './i18n';
 import type { IEngineConfig } from './@types/config';
 import type { IFeatureItem, IModuleItem, ModuleRenderConfig } from './@types/modules';
 
 type Primitive = string | number | boolean;
 type FlagValue = boolean | number;
-type LocalizationValue = Record<string, unknown>;
 export interface IEngineDynamicMetadataSchemas {
     includeModules: ICocosConfigurationPropertySchema;
     flagProperties: Record<string, ICocosConfigurationPropertySchema>;
@@ -24,34 +24,30 @@ export interface IEngineDynamicConfigDefaults {
     macroConfig: Record<string, Primitive>;
 }
 
-export interface IEngineDynamicConfigContribution {
-    defaults: IEngineDynamicConfigDefaults;
-    metadata: IEngineDynamicMetadataSchemas;
-}
-
 export interface IEngineDynamicConfigOptions {
     engineRoot: string;
     fallbackConfig: Pick<IEngineConfig, 'includeModules' | 'flags' | 'macroConfig'>;
 }
 
-interface IFeatureDescriptor {
-    id: string;
-    label: string;
+interface DisplayFields {
+    label?: string;
     description?: string;
+}
+
+interface IFeatureDescriptor extends DisplayFields {
+    id: string;
     default: boolean;
     flags: IFlagDescriptor[];
 }
 
-interface IFlagDescriptor {
+interface IFlagDescriptor extends DisplayFields {
     key: string;
-    label: string;
-    description?: string;
     default: FlagValue;
 }
 
 interface IMacroDescriptor {
     key: string;
-    description?: string;
+    descriptions: { en?: string; zh?: string };
     default: Primitive;
 }
 
@@ -63,63 +59,85 @@ export function getEngineRenderConfig(engineRoot: string): ModuleRenderConfig {
     return JSON.parse(readUtf8File(renderConfigPath)) as ModuleRenderConfig;
 }
 
-export function getLocalizedEngineRenderConfig(engineRoot: string): ModuleRenderConfig {
-    const locale = i18n._lang ?? 'zh';
+export function getLocalizedEngineRenderConfig(engineRoot: string, languages?: readonly string[]): ModuleRenderConfig {
     const renderConfig = getEngineRenderConfig(engineRoot);
-    const localization = loadLocalization(engineRoot, locale);
-    return localizeRenderConfig(renderConfig, localization);
+    Object.values(renderConfig.categories ?? {}).forEach((item) => localizeDisplayFields(item, languages));
+    Object.values(renderConfig.features ?? {}).forEach((item) => localizeModuleItem(item, languages));
+    return renderConfig;
 }
 
-export function getEngineDynamicConfigContribution(options: IEngineDynamicConfigOptions): IEngineDynamicConfigContribution {
-    try {
-        const locale = i18n._lang ?? 'zh';
-        const renderConfig = getEngineRenderConfig(options.engineRoot);
-        const features = collectFeatureDescriptors(renderConfig);
-        const macros = collectMacroDescriptors(options.engineRoot, locale);
-        const flagDescriptors = collectFlagDescriptors(features);
-        const flagProperties = buildFlagProperties(flagDescriptors);
+function localizeDisplayFields(item: DisplayFields | null, languages?: readonly string[]): void {
+    if (typeof item?.label === 'string') {
+        item.label = translateEngineDisplayText(i18n, item.label, languages);
+    }
+    if (typeof item?.description === 'string') {
+        item.description = translateEngineDisplayText(i18n, item.description, languages);
+    }
+}
 
+function localizeModuleItem(item: IModuleItem, languages: readonly string[] | undefined): void {
+    if (!item || typeof item !== 'object') {
+        return;
+    }
+    localizeDisplayFields(item, languages);
+    if (isFeatureGroup(item)) {
+        Object.values(item.options ?? {}).forEach((option) => localizeModuleItem(option, languages));
+    } else {
+        Object.values(item.flags ?? {}).forEach((flag) => localizeDisplayFields(flag, languages));
+    }
+}
+
+function readDynamicConfig(engineRoot: string) {
+    try {
         return {
-            defaults: {
-                includeModules: features.filter((feature) => feature.default).map((feature) => feature.id),
-                flags: buildFlagDefaults(flagDescriptors),
-                macroConfig: buildMacroDefaults(macros),
-            },
-            metadata: {
-                includeModules: buildIncludeModulesSchema(features),
-                flagProperties,
-                flagsObject: buildFlagsObjectSchema(flagProperties),
-                macroProperties: buildMacroProperties(macros),
-            },
+            features: collectFeatureDescriptors(getEngineRenderConfig(engineRoot)),
+            macros: collectMacroDescriptors(engineRoot),
         };
     } catch (error) {
-        console.warn('[Engine] Failed to build dynamic configuration metadata from engine source, fallback to static defaults.', error);
-        return createFallbackContribution(options.fallbackConfig);
+        console.warn('[Engine] Failed to read dynamic configuration from engine source, fallback to static defaults.', error);
+        return undefined;
     }
 }
 
-function loadLocalization(engineRoot: string, locale: string): LocalizationValue | undefined {
-    const locales = Array.from(new Set([locale, 'zh', 'en']));
-    for (const candidate of locales) {
-        const localizationPath = path.join(engineRoot, 'editor', 'i18n', candidate, 'localization.js');
-        if (!existsSync(localizationPath)) {
-            continue;
-        }
-
-        try {
-            return loadCommonJsModuleFresh(localizationPath) as LocalizationValue;
-        } catch (error) {
-            console.warn(`[Engine] Failed to load engine localization: ${localizationPath}`, error);
-        }
+export function getEngineDynamicConfigDefaults(options: IEngineDynamicConfigOptions): IEngineDynamicConfigDefaults {
+    const config = readDynamicConfig(options.engineRoot);
+    if (!config) {
+        return normalizeFallbackConfig(options.fallbackConfig);
     }
-
-    return undefined;
+    return {
+        includeModules: getDefaultModules(config.features),
+        flags: buildFlagDefaults(collectFlagDescriptors(config.features)),
+        macroConfig: buildMacroDefaults(config.macros),
+    };
 }
 
-function loadCommonJsModuleFresh(filePath: string): unknown {
-    const resolved = require.resolve(filePath);
-    delete require.cache[resolved];
-    return require(resolved);
+export function getEngineDynamicConfigMetadata(options: IEngineDynamicConfigOptions): IEngineDynamicMetadataSchemas {
+    const config = readDynamicConfig(options.engineRoot);
+    if (!config) {
+        return createFallbackMetadata(normalizeFallbackConfig(options.fallbackConfig));
+    }
+
+    const features = config.features.map((feature) => ({
+        ...localizeDescriptor(feature, feature.id),
+        flags: feature.flags.map((flag) => localizeDescriptor(flag, flag.key)),
+    }));
+    const flagProperties = buildFlagProperties(collectFlagDescriptors(features));
+    return {
+        includeModules: buildIncludeModulesSchema(getDefaultModules(features), features),
+        flagProperties,
+        flagsObject: buildFlagsObjectSchema(flagProperties),
+        macroProperties: buildMacroProperties(config.macros),
+    };
+}
+
+function localizeDescriptor<T extends DisplayFields>(descriptor: T, id: string): T & { label: string } {
+    const localized = { ...descriptor };
+    localizeDisplayFields(localized);
+    return {
+        ...localized,
+        label: typeof localized.label === 'string' && localized.label ? localized.label : lodash.startCase(id),
+        description: typeof localized.description === 'string' ? localized.description || undefined : undefined,
+    };
 }
 
 function collectFeatureDescriptors(
@@ -153,16 +171,16 @@ function createFeatureDescriptor(
     for (const [flagKey, flagItem] of Object.entries(featureItem.flags ?? {})) {
         flags.push({
             key: flagKey,
-            label: resolveLocalizationText(flagItem.label, undefined, lodash.startCase(flagKey)) ?? lodash.startCase(flagKey),
-            description: resolveLocalizationText(flagItem.description, undefined),
+            label: flagItem.label,
+            description: flagItem.description,
             default: normalizeFlagValue(flagItem.default),
         });
     }
 
     return {
         id: featureKey,
-        label: resolveLocalizationText(featureItem.label, undefined, lodash.startCase(featureKey)) ?? lodash.startCase(featureKey),
-        description: resolveLocalizationText(featureItem.description, undefined),
+        label: featureItem.label,
+        description: featureItem.description,
         default: Boolean(featureItem.default),
         flags,
     };
@@ -187,104 +205,24 @@ function collectFlagDescriptors(features: IFeatureDescriptor[]): IFlagDescriptor
     return Array.from(propertyMap.values());
 }
 
-function resolveLocalizationText(
-    value: string | undefined,
-    localization?: LocalizationValue,
-    fallback?: string
-): string | undefined {
-    if (!value) {
-        return fallback;
-    }
-
-    if (!value.startsWith('i18n:')) {
-        return value;
-    }
-
-    const key = value.slice('i18n:'.length);
-    const resolved = getByPath(localization, key)
-        ?? getByPath(localization, key.split('.').slice(1).join('.'));
-    if (typeof resolved === 'string') {
-        return resolved;
-    }
-
-    const translated = translateMetadataText(value);
-    if (translated && translated !== key) {
-        return translated;
-    }
-
-    return fallback;
+function getDefaultModules(features: IFeatureDescriptor[]): string[] {
+    return features.filter((feature) => feature.default).map((feature) => feature.id);
 }
 
-function localizeRenderConfig(
-    renderConfig: ModuleRenderConfig,
-    localization?: LocalizationValue
-): ModuleRenderConfig {
-    return translateRenderConfigValue(renderConfig, localization);
-}
-
-function translateRenderConfigValue<T>(value: T, localization?: LocalizationValue): T {
-    if (Array.isArray(value)) {
-        return value.map((item) => translateRenderConfigValue(item, localization)) as T;
-    }
-
-    if (value && typeof value === 'object') {
-        return Object.fromEntries(
-            Object.entries(value as Record<string, unknown>).map(([key, childValue]) => [
-                key,
-                translateRenderConfigValue(childValue, localization),
-            ])
-        ) as T;
-    }
-
-    if (typeof value === 'string') {
-        return translateRenderConfigText(value, localization) as T;
-    }
-
-    return value;
-}
-
-function translateRenderConfigText(value: string, localization?: LocalizationValue): string {
-    if (!value.startsWith('i18n:')) {
-        return value;
-    }
-
-    return resolveLocalizationText(value, localization, value.slice('i18n:'.length))
-        ?? value.slice('i18n:'.length);
-}
-
-function getByPath(target: unknown, keyPath: string): unknown {
-    if (!target) {
-        return undefined;
-    }
-
-    const segments = keyPath.split('.');
-    let current: unknown = target;
-    for (const segment of segments) {
-        if (!segment) {
-            return undefined;
-        }
-
-        if (!current || typeof current !== 'object' || !(segment in current)) {
-            return undefined;
-        }
-
-        current = (current as Record<string, unknown>)[segment];
-    }
-
-    return current;
-}
-
-function buildIncludeModulesSchema(features: IFeatureDescriptor[]): ICocosConfigurationPropertySchema {
+function buildIncludeModulesSchema(
+    defaults: string[],
+    features?: (IFeatureDescriptor & { label: string })[],
+): ICocosConfigurationPropertySchema {
     return {
         type: 'array',
-        default: features.filter((feature) => feature.default).map((feature) => feature.id),
-        title: 'i18n:configuration.engine.dynamic.includeModules.title',
-        description: 'i18n:configuration.engine.dynamic.includeModules.description',
+        default: defaults,
+        title: translateMetadataText('i18n:configuration.engine.dynamic.includeModules.title'),
+        description: translateMetadataText('i18n:configuration.engine.dynamic.includeModules.description'),
         items: {
             type: 'string',
-            title: 'i18n:configuration.engine.dynamic.includeModules.itemTitle',
-            enum: features.map((feature) => feature.id),
-            enumDescriptions: features.map((feature) => {
+            title: translateMetadataText('i18n:configuration.engine.dynamic.includeModules.itemTitle'),
+            enum: features?.map((feature) => feature.id),
+            enumDescriptions: features?.map((feature) => {
                 if (feature.description && feature.description !== feature.label) {
                     return `${feature.label} - ${feature.description}`;
                 }
@@ -323,20 +261,22 @@ function buildFlagsObjectSchema(
 
     return objectSchema(flagProperties, {
         default: defaults,
-        title: 'i18n:configuration.engine.dynamic.flags.title',
-        description: 'i18n:configuration.engine.dynamic.flags.description',
+        title: translateMetadataText('i18n:configuration.engine.dynamic.flags.title'),
+        description: translateMetadataText('i18n:configuration.engine.dynamic.flags.description'),
     });
 }
 
 function buildMacroProperties(macros: IMacroDescriptor[]): Record<string, ICocosConfigurationPropertySchema> {
     const properties: Record<string, ICocosConfigurationPropertySchema> = {};
+    const locale = i18n._lang ?? 'zh';
 
     for (const macro of macros) {
+        const { en, zh } = macro.descriptions;
         properties[macro.key] = {
             type: inferPrimitiveSchemaType(macro.default),
             default: macro.default,
             title: macro.key,
-            description: macro.description,
+            description: locale === 'en' ? en ?? zh : zh ?? en,
         };
     }
 
@@ -349,7 +289,7 @@ function buildMacroDefaults(macros: IMacroDescriptor[]): Record<string, Primitiv
     );
 }
 
-function collectMacroDescriptors(engineRoot: string, locale: string): IMacroDescriptor[] {
+function collectMacroDescriptors(engineRoot: string): IMacroDescriptor[] {
     const macroPath = path.join(engineRoot, ENGINE_MACRO_SOURCE_PATH);
     const source = readUtf8File(macroPath);
     const sourceFile = ts.createSourceFile(macroPath, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -380,7 +320,7 @@ function collectMacroDescriptors(engineRoot: string, locale: string): IMacroDesc
 
         descriptors.push({
             key,
-            description: locale === 'en' ? docs.en ?? docs.zh : docs.zh ?? docs.en,
+            descriptions: { en: docs.en, zh: docs.zh },
             default: macroDefaults.get(key)!,
         });
     }
@@ -571,12 +511,9 @@ function normalizeFallbackConfig(
     };
 }
 
-function createFallbackContribution(
-    fallbackConfig: Pick<IEngineConfig, 'includeModules' | 'flags' | 'macroConfig'>
-): IEngineDynamicConfigContribution {
-    const normalizedFallback = normalizeFallbackConfig(fallbackConfig);
+function createFallbackMetadata(defaults: IEngineDynamicConfigDefaults): IEngineDynamicMetadataSchemas {
     const flagProperties = Object.fromEntries(
-        Object.entries(normalizedFallback.flags).map(([key, value]) => [key, {
+        Object.entries(defaults.flags).map(([key, value]) => [key, {
             type: typeof value === 'number' ? 'number' : 'boolean',
             default: value,
             title: key,
@@ -584,7 +521,7 @@ function createFallbackContribution(
     );
 
     const macroProperties = Object.fromEntries(
-        Object.entries(normalizedFallback.macroConfig).map(([key, value]) => [key, {
+        Object.entries(defaults.macroConfig).map(([key, value]) => [key, {
             type: inferPrimitiveSchemaType(value),
             default: value,
             title: key,
@@ -592,21 +529,9 @@ function createFallbackContribution(
     );
 
     return {
-        defaults: normalizedFallback,
-        metadata: {
-            includeModules: {
-                type: 'array',
-                default: normalizedFallback.includeModules,
-                title: 'i18n:configuration.engine.dynamic.includeModules.title',
-                description: 'i18n:configuration.engine.dynamic.includeModules.description',
-                items: {
-                    type: 'string',
-                    title: 'i18n:configuration.engine.dynamic.includeModules.itemTitle',
-                },
-            },
-            flagProperties,
-            flagsObject: buildFlagsObjectSchema(flagProperties),
-            macroProperties,
-        },
+        includeModules: buildIncludeModulesSchema(defaults.includeModules),
+        flagProperties,
+        flagsObject: buildFlagsObjectSchema(flagProperties),
+        macroProperties,
     };
 }
