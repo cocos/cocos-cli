@@ -606,10 +606,10 @@ async function buildEditorExtends() {
 }
 
 /**
- * Two output directories, served under one address (src/core/preview/browser-runtime.ts):
- *   dist/browser-runtime  loads the engine into a page; game preview needs nothing else
+ * Two output directories (src/core/preview/browser-runtime.ts):
+ *   dist/browser-runtime  loads the engine into a page; standalone game preview serves only this
  *   dist/scene-runtime    the modules of the scene editing view, with the import map that names them
- * The build ID covers both, so a page never mixes files of two builds.
+ * Scene / MCP hosts serve both under one address; the build ID covers both so a page never mixes builds.
  */
 async function main() {
     const root = path.resolve(__dirname, '..');
