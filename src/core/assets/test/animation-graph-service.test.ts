@@ -1213,13 +1213,17 @@ describe('animation graph asset service', () => {
         expect(document.nodesById.has(transformNode.id)).toBe(false);
 
         const instance = document.nodesById.get(useStashNode.id) as { getTitle?: () => [string, Record<string, string>] };
-        i18n.registerLanguagePatch('en', 'ENGINE.animationTitleTest', { onLayer: '{clip} ({layer})' });
-        instance.getTitle = () => ['animationTitleTest.onLayer', { clip: 'Locomotion', layer: 'Upper $& Body' }];
+        i18n.registerLanguagePatch('en', 'ENGINE.animationTitleTest', {
+            onLayer: '{clip} ({layer}) $t(ENGINE.animationTitleTest.suffix)',
+            suffix: 'Animation',
+        });
+        const titleParameters = Object.freeze({ clip: 'Locomotion', layer: 'Upper $& Body' });
+        instance.getTitle = () => ['animationTitleTest.onLayer', titleParameters];
         try {
             const withTitle = await assetManager.queryAnimationGraph(asset.uuid);
             const node = withTitle.graph.layers[0].stateMachine.states[stateIndex].poseGraph!.nodes
                 .find((entry) => entry.id === useStashNode.id);
-            expect(node).toEqual({ ...useStashNode, title: 'Locomotion (Upper $& Body)' });
+            expect(node).toEqual({ ...useStashNode, title: 'Locomotion (Upper $& Body) $t(ENGINE.animationTitleTest.suffix)' });
         } finally {
             delete instance.getTitle;
         }

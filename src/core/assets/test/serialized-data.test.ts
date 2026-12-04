@@ -51,11 +51,13 @@ describe('serialized asset data', function () {
 
     it('resolves property labels while preserving marker-like data', () => {
         const reference = 'i18n:assets.create_asset.folder';
+        const engineReference = 'i18n:ENGINE.testProperty.label';
+        i18n.registerLanguagePatch('en', 'ENGINE.testProperty', { label: '$t(common.save)' });
         const attributes = {
             default: reference,
             displayName: reference,
             tooltip: '',
-            group: { id: reference, name: reference },
+            group: { id: reference, name: engineReference },
             bitmaskList: [{ name: reference, value: reference }],
             userData: { resourceId: reference },
         };
@@ -66,11 +68,11 @@ describe('serialized asset data', function () {
             value: reference,
             displayName: label,
             tooltip: '',
-            group: { id: reference, name: label },
+            group: { id: reference, name: '$t(common.save)' },
             bitmaskList: [{ name: label, value: reference }],
             userData: { resourceId: reference },
         });
-        expect(attributes.group.name).toBe(reference);
+        expect(attributes.group.name).toBe(engineReference);
         expect(attributes.bitmaskList[0].name).toBe(reference);
         expect(attributes.userData.resourceId).toBe(reference);
     });

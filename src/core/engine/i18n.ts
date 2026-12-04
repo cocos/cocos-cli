@@ -11,7 +11,8 @@ export function translateEngineKey(
     parameters?: Record<string, string>,
 ): string | undefined {
     const engineKey = key.startsWith(enginePrefix) ? key : enginePrefix + key;
-    const options = { nsSeparator: false as const, replace: parameters };
+    // Nested lookups use the shared registry and may modify the replacement object.
+    const options = { nsSeparator: false as const, nest: false, replace: parameters };
     const translated = i18n.instance.t(engineKey, options);
     return translated === engineKey ? undefined : translated;
 }
@@ -35,7 +36,7 @@ export function localizePropertyDisplay(
 ): void {
     for (const field of automaticDisplayFields) {
         if (typeof dump[field] === 'string') {
-            dump[field] = i18n.transI18nName(dump[field]);
+            dump[field] = translatePropertyText(i18n, dump[field]);
         }
     }
     if (typeof dump.name === 'string' && owner && typeof owner === 'object'
@@ -45,31 +46,39 @@ export function localizePropertyDisplay(
             for (const field of automaticDisplayFields) {
                 if (!Object.prototype.hasOwnProperty.call(attributes, field)) {
                     const reference = `i18n:ENGINE.classes.${className}.properties.${dump.name}.${field}`;
-                    dump[field] = i18n.transI18nName(reference);
+                    dump[field] = translatePropertyText(i18n, reference);
                 }
             }
         }
     }
 
     if (typeof dump.unit === 'string') {
-        dump.unit = i18n.transI18nName(dump.unit);
+        dump.unit = translatePropertyText(i18n, dump.unit);
     }
     if (dump.group && typeof dump.group.name === 'string') {
-        dump.group = localizeDisplayName(i18n, dump.group);
+        dump.group = withDisplayName(dump.group, translatePropertyText(i18n, dump.group.name));
     }
+    // The particle inspector matches enum names to select options. Revisit their
+    // localization once option selection uses the underlying values.
     for (const field of ['enumList', 'bitmaskList'] as const) {
         if (Array.isArray(dump[field])) {
             dump[field] = dump[field].map((item) => (
                 item && typeof item === 'object' && 'value' in item && typeof item.name === 'string'
-                    ? localizeDisplayName(i18n, item)
+                    ? withDisplayName(item, i18n.transI18nName(item.name))
                     : item
             ));
         }
     }
 }
 
-function localizeDisplayName<T extends { name: string }>(i18n: I18n, metadata: T): T {
-    const name = i18n.transI18nName(metadata.name);
+function translatePropertyText(i18n: I18n, value: string): string {
+    if (value.startsWith(referencePrefix + enginePrefix)) {
+        return translateEngineKey(i18n, value.slice(referencePrefix.length)) || value;
+    }
+    return i18n.transI18nName(value);
+}
+
+function withDisplayName<T extends { name: string }>(metadata: T, name: string): T {
     return name === metadata.name ? metadata : { ...metadata, name };
 }
 
