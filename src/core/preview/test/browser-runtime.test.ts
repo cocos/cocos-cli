@@ -2,7 +2,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { GlobalPaths } from '../../../global';
-import { browserRuntimeRoutes } from '../browser-runtime';
+import { browserRuntimeRoutes, gameBrowserRuntimeRoutes } from '../browser-runtime';
+import { gamePreviewScriptingRoutes, scriptingRoutes } from '../scripting-routes';
 
 describe('CLI browser runtime resources', () => {
     const original = GlobalPaths.workspace;
@@ -20,11 +21,11 @@ describe('CLI browser runtime resources', () => {
     function manifest() {
         writeFileSync(join(directory, 'dist/browser-runtime/manifest.json'), JSON.stringify({ apiVersion: 1, buildId }));
     }
-    async function request(path: string) {
+    async function request(path: string, routes = browserRuntimeRoutes) {
         const res: any = { setHeader: jest.fn(), json: jest.fn(), sendFile: jest.fn(), sendStatus: jest.fn() };
         res.status = jest.fn(() => res);
         const next = jest.fn();
-        await browserRuntimeRoutes[0].handler({ path } as any, res, next);
+        await routes[0].handler({ path } as any, res, next);
         expect(next).not.toHaveBeenCalled();
         return res;
     }
@@ -88,5 +89,44 @@ describe('CLI browser runtime resources', () => {
         writeFileSync(join(directory, 'dist/secret.json'), '{}');
         expect((await request(`/scripting/browser-runtime/${buildId}/%2e%2e%2fsecret.json`)).sendStatus).toHaveBeenCalledWith(403);
         expect((await request(`/scripting/browser-runtime/${buildId}/%2e%2e%2fscene-runtime%2fmanifest.json`)).sendStatus).toHaveBeenCalledWith(403);
+    });
+    async function dispatch(routes: typeof scriptingRoutes, path: string) {
+        for (const route of routes) {
+            const matched = typeof route.url === 'string' ? route.url === path : route.url.test(path);
+            if (!matched) continue;
+            const res: any = { setHeader: jest.fn(), json: jest.fn(), sendFile: jest.fn(), sendStatus: jest.fn() };
+            res.status = jest.fn(() => res);
+            const next = jest.fn();
+            await route.handler({ path } as any, res, next);
+            if (!next.mock.calls.length) return res;
+        }
+        return null;
+    }
+    it('keeps game preview scoped to browser-runtime even when scene editing modules are installed', async () => {
+        manifest();
+        mkdirSync(join(directory, 'dist/scene-runtime/chunks'), { recursive: true });
+        mkdirSync(join(directory, 'dist/core/scene'), { recursive: true });
+        writeFileSync(join(directory, 'dist/scene-runtime/import-map.json'), JSON.stringify({ imports: { 'cocos-cli/browser/scene.js': './scene.js' } }));
+        writeFileSync(join(directory, 'dist/scene-runtime/chunks/index-1.js'), 'export {};');
+        writeFileSync(join(directory, 'dist/core/scene/editor-session.js'), 'export {};');
+
+        // Full scripting routes (scene / MCP host) still serve editor modules.
+        expect((await request(`/scripting/browser-runtime/${buildId}/import-map.json`)).sendFile)
+            .toHaveBeenCalledWith(join(directory, 'dist/scene-runtime/import-map.json'), { dotfiles: 'allow' });
+        expect(browserRuntimeRoutes[0].url.test('/scripting/scene-runtime/manifest.json')).toBe(true);
+        expect((await dispatch(scriptingRoutes, '/scripting/scene/editor-session.js'))?.sendFile)
+            .toHaveBeenCalledWith(join(directory, 'dist/core/scene/editor-session.js'), { dotfiles: 'allow' });
+
+        // Standalone game preview must not expose them through either runtime alias or scene-module route.
+        expect(gameBrowserRuntimeRoutes[0].url.test('/scripting/scene-runtime/manifest.json')).toBe(false);
+        expect(gameBrowserRuntimeRoutes[0].url.test('/scripting/browser-runtime/manifest.json')).toBe(true);
+        expect(await dispatch(gamePreviewScriptingRoutes, '/scripting/scene/editor-session.js')).toBeNull();
+        expect(await dispatch(gamePreviewScriptingRoutes, `/scripting/scene-runtime/${buildId}/chunks/index-1.js`)).toBeNull();
+
+        const empty = await request(`/scripting/browser-runtime/${buildId}/import-map.json`, gameBrowserRuntimeRoutes);
+        expect(empty.json).toHaveBeenCalledWith({ imports: {} });
+        expect(empty.sendFile).not.toHaveBeenCalled();
+        expect((await request(`/scripting/browser-runtime/${buildId}/chunks/index-1.js`, gameBrowserRuntimeRoutes)).sendStatus)
+            .toHaveBeenCalledWith(404);
     });
 });

@@ -1,6 +1,6 @@
 import { compilationState } from '../scripting/event-emitter';
 import { describeChunkImport } from './module-diagnostic';
-import { browserRuntimeRoutes } from './browser-runtime';
+import { browserRuntimeRoutes, gameBrowserRuntimeRoutes } from './browser-runtime';
 import type { Request, Response, NextFunction } from 'express';
 import path, { isAbsolute, join, relative } from 'path';
 import { pathExists, stat, readFile } from 'fs-extra';
@@ -102,14 +102,10 @@ function getAssetLibraryBaseUrl(serverBaseUrl: string): string {
 }
 
 /**
- * 动态预览的共享资源路由。
- *
- * 这些路由负责按请求动态托管「引擎 / 脚本(QuickPack) / SystemJS / import-map」等资源，
- * 游戏预览（game-preview.middleware）和场景编辑器预览（scene.scripting.middleware）共用，
- * 不包含各自专属的 `/` 入口路由。
+ * 引擎 / 脚本(QuickPack) / SystemJS 等运行游戏共用的路由。
+ * 不含 browser/scene runtime 产物，也不含 `/scripting/scene/*` 编辑器模块。
  */
-export const scriptingRoutes = [
-    ...browserRuntimeRoutes,
+const sharedScriptingRoutes = [
     {
         url: '/scripting/compilation-status',
         handler: async (_req: Request, res: Response) => {
@@ -711,26 +707,46 @@ export const scriptingRoutes = [
             }
         },
     },
-{
-        url: /^\/scripting\/scene/,
-        async handler(req: Request, res: Response, next: NextFunction): Promise<Response | void> {
-            let relPath = req.path.substring('/scripting/scene'.length);
-            try {
-                relPath = decodeURIComponent(relPath);
-            } catch {
-                // Ignore error
-            }
-            const resourcePath = join(GlobalPaths.workspace, 'dist', 'core', 'scene', relPath);
-            let finalPath = resourcePath;
-            if (!(await pathExists(finalPath))) {
-                finalPath = `${finalPath}.js`;
-            }
+];
 
-            if (await pathExists(finalPath) && (await stat(finalPath)).isFile()) {
-                res.sendFile(finalPath, { dotfiles: 'allow' });
-            } else {
-                next();
-            }
-        },
-    }
+/** 场景编辑视图从 dist/core/scene 取模块；独立游戏预览不挂这条路由 */
+const sceneModuleRoutes = [{
+    url: /^\/scripting\/scene/,
+    async handler(req: Request, res: Response, next: NextFunction): Promise<Response | void> {
+        let relPath = req.path.substring('/scripting/scene'.length);
+        try {
+            relPath = decodeURIComponent(relPath);
+        } catch {
+            // Ignore error
+        }
+        const resourcePath = join(GlobalPaths.workspace, 'dist', 'core', 'scene', relPath);
+        let finalPath = resourcePath;
+        if (!(await pathExists(finalPath))) {
+            finalPath = `${finalPath}.js`;
+        }
+
+        if (await pathExists(finalPath) && (await stat(finalPath)).isFile()) {
+            res.sendFile(finalPath, { dotfiles: 'allow' });
+        } else {
+            next();
+        }
+    },
+}];
+
+/**
+ * 场景编辑 / MCP 宿主用的完整路由：含 scene-runtime 与 `/scripting/scene/*`。
+ */
+export const scriptingRoutes = [
+    ...browserRuntimeRoutes,
+    ...sharedScriptingRoutes,
+    ...sceneModuleRoutes,
+];
+
+/**
+ * 独立游戏预览用的路由：只服务跑游戏需要的 loader、脚本和资源，
+ * 即使本机装了 scene/mcp，也不通过 runtime 别名或 scene 模块路由暴露编辑器模块。
+ */
+export const gamePreviewScriptingRoutes = [
+    ...gameBrowserRuntimeRoutes,
+    ...sharedScriptingRoutes,
 ];
