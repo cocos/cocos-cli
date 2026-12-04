@@ -27,10 +27,10 @@ const COMPONENT_PROP_PATH_RE = /^__comps__\.(\d+)\.([^.]+)/;
 export function isUserComponent(component: unknown): component is Component {
     if (!component || typeof component !== 'object') return false;
     const ctor = (component as Component).constructor;
-    if (!ctor) return false;
+    if (!ctor || typeof js?.getClassId !== 'function') return false;
     const cid = js.getClassId(ctor, false);
     if (!cid || cid.startsWith('cc.')) return false;
-    const className = js.getClassName(ctor);
+    const className = typeof js.getClassName === 'function' ? js.getClassName(ctor) : '';
     if (className === 'cc.MissingScript') return false;
     return true;
 }
@@ -168,8 +168,9 @@ function valuesEqual(a: unknown, b: unknown): boolean {
 
 function serializedPropertyKeys(ctor: any): string[] {
     const props = (ctor?.__props__ as string[] | undefined) ?? [];
+    if (typeof CCClass?.Attr?.getClassAttrs !== 'function') return [];
     const attrs = (CCClass.Attr.getClassAttrs(ctor) ?? {}) as Record<string, unknown>;
-    const delim = CCClass.Attr.DELIMETER;
+    const delim = CCClass.Attr.DELIMETER ?? '$_$';
     const out: string[] = [];
     for (const prop of props) {
         if (STRUCTURAL_KEYS.has(prop)) continue;

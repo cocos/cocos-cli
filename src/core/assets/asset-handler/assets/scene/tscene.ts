@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Asset, queryAsset } from '@cocos/asset-db';
 import * as manager from '@cocos/asset-db/dist/libs/manager';
 import { ClassInfo, MetadataProvider, MetadataView } from '../../../../metadata';
@@ -62,10 +62,26 @@ export function computeSourceDigest(text: string): string {
 
 export function resolveLiveProjectPaths(): { projectPath: string; enginePath: string } {
     const assetConfig = require('../../../asset-config').default;
-    const projectPath: string = assetConfig.data.root;
-    const internal = (assetConfig.data.assetDBList as { name: string; target: string }[] | undefined)?.find(db => db.name === 'internal');
-    const enginePath: string = internal
-        ? join(internal.target, '..', '..')
+    let projectPath: string | undefined;
+    let internalTarget: string | undefined;
+    try {
+        const data = assetConfig.data;
+        projectPath = data?.root;
+        internalTarget = (data?.assetDBList as { name: string; target: string }[] | undefined)?.find(db => db.name === 'internal')?.target;
+    } catch {
+        const assetDBInfo = require('../../../manager/asset-db').assetDBManager?.assetDBInfo as
+            | Record<string, { target?: string }>
+            | undefined;
+        if (assetDBInfo?.assets?.target) {
+            projectPath = dirname(assetDBInfo.assets.target);
+        }
+        internalTarget = assetDBInfo?.internal?.target;
+    }
+    if (!projectPath) {
+        throw new Error('Unable to resolve live project root for tscene metadata');
+    }
+    const enginePath: string = internalTarget
+        ? join(internalTarget, '..', '..')
         : require('../../../../engine').Engine.getInfo().typescript.path;
     return { projectPath, enginePath };
 }

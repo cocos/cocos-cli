@@ -670,7 +670,11 @@ export class FieldChecker {
         if ('__uuid__' in value || '__path__' in value) {
             const entry = resolveAssetEntry(value, this.assets);
             if (!entry) return;
-            const actual = entry.type;
+            const actual = entry.importer === 'typescript'
+                ? 'cc.TypeScript'
+                : entry.importer === 'javascript'
+                    ? 'cc.JavaScript'
+                    : entry.type;
             const ok = actual === null ? undefined : this.compatible(actual, cid);
             if (ok === false) {
                 this.reporter.report(DiagnosticCode.TYPE_MISMATCH, `Expected ${cid}, ${entry.url} is ${actual}`, path);

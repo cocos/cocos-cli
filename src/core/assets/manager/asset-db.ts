@@ -975,12 +975,24 @@ export function reconcileStaleTsceneAssets(): Promise<void> {
                 }
                 invalidateLiveMetadata();
                 invalidateMetaAliasCache();
-                const metadata = getLiveMetadata();
-                const staleAssets = new Map<string, { uuid: string; url: string; isPrefab: boolean; depends: string[] }>();
+                const tsceneAssets: any[] = [];
                 for (const asset of assetsDb.path2asset.values()) {
-                    if (!asset || !asset.source || !isTsceneSource(asset.source)) {
-                        continue;
+                    if (asset && asset.source && isTsceneSource(asset.source)) {
+                        tsceneAssets.push(asset);
                     }
+                }
+                if (tsceneAssets.length === 0) {
+                    continue;
+                }
+                let metadata;
+                try {
+                    metadata = getLiveMetadata();
+                } catch (error) {
+                    console.warn('[tscene] Skipping stale asset reconciliation:', error);
+                    continue;
+                }
+                const staleAssets = new Map<string, { uuid: string; url: string; isPrefab: boolean; depends: string[] }>();
+                for (const asset of tsceneAssets) {
                     if (isTsceneAssetStale(asset, metadata)) {
                         const rawDepends = typeof asset.getData === 'function' ? asset.getData('depends') : undefined;
                         staleAssets.set(asset.uuid, {
