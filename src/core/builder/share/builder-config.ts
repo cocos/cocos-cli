@@ -136,6 +136,13 @@ class BuilderConfig {
             default: true,
             type: 'boolean',
         },
+        useBuiltinServer: {
+            label: 'i18n:builder.options.use_builtin_server',
+            description: 'i18n:builder.options.use_builtin_server_tips',
+            default: false,
+            hidden: true,
+            type: 'boolean',
+        },
         md5Cache: {
             label: 'i18n:builder.options.md5_cache',
             description: 'i18n:builder.options.md5CacheTips',
@@ -204,6 +211,7 @@ class BuilderConfig {
             verifyRules: ['required', 'normalName'],
         },
         taskName: {
+            label: 'i18n:builder.options.taskName',
             default: '',
             type: 'string',
             verifyRules: ['required'],
@@ -251,10 +259,12 @@ class BuilderConfig {
             },
         },
         nativeCodeBundleMode: {
+            label: 'i18n:builder.options.nativeCodeBundleMode',
             default: 'asmjs',
             type: 'string',
         },
         wasmCompressionMode: {
+            label: 'i18n:builder.options.wasmCompressionMode',
             hidden: true,
             default: false,
             type: 'boolean',
