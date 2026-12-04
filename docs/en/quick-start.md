@@ -101,6 +101,11 @@ Get detailed execution information:
 cocos --debug build --project ./my-game
 ```
 
+Build heartbeats update panel progress every 10 seconds without appending repeated `Still running: ...` logs by default.
+To diagnose a build with no new progress, set the environment variable `COCOS_BUILD_HEARTBEAT_LOG=true`
+before starting the process and enable debug mode as shown above. A heartbeat indicates that the process can still
+send updates; it does not indicate actual build progress.
+
 ## 🔧 Troubleshooting
 
 ### ❌ Command Not Found

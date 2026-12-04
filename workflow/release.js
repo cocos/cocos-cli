@@ -513,7 +513,9 @@ function createReleasePipeline(config) {
 
     const installProd = async () => {
         const dir = extensionDir();
-        await runCommand('npm', ['install', '--production'], { cwd: dir });
+        await runCommand('npm', ['install', '--production'], {
+            cwd: dir, env: { ...process.env, COCOS_SKIP_POSTINSTALL_PREPARE: 'true' },
+        });
     };
 
     const materializeWorkspaces = async () => {
