@@ -2,7 +2,8 @@ import type { PackEntry } from '../packs';
 import type { IMiddlewareContribution } from '../../server/interfaces';
 
 const pack: PackEntry = {
-    // 把预览页面和它要取的资源挂到已经启动的 HTTP 服务上
+    // 把预览页面和它要取的资源挂到已经启动的 HTTP 服务上。
+    // previewResources 是游戏预览专用路由，不含 scene-runtime /scripting/scene 编辑器模块。
     async start() {
         const { middlewareService } = await import('../../server/middleware');
         const { previewServerRoutes } = await import('./routes');

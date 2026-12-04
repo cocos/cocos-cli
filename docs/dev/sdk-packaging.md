@@ -148,13 +148,14 @@ CLI 自己也可以按需下载：npm 只装一个命令入口，里面是命令
 | `platform-<名字>` | 无，是 `packages/platforms` 下的一个平台插件 | 构建这个平台 |
 | `extras` | 无，是没有任何组件引用的依赖和工具 | 不会自动下载 |
 
-预览服务只需要 `project`、`assets`、`build-base`、`preview` 四个组件，不需要执行构建的 `build-web` 和场景编辑的 `scene`。
+预览服务只需要 `project`、`assets`、`build-base`、`preview` 四个组件，不需要执行构建的 `build-web` 和场景编辑的 `scene`。公开 npm 入口默认提供的组件是游戏预览 + MCP：`project`、`assets`、`build-base`、`preview`、`mcp`、`scene`、`build-web`（`assets` 只覆盖游戏资源导入与加载，不含独立资源查看器）。PinK 宿主继续打全量组件，输出到另一目录。
 
 生成下载源和 npm 入口包（需要一份已编译、依赖已安装的 CLI）：
 
 ```sh
 npm run pack:cli-components -- --dry-run
-npm run pack:cli-components                                  # 输出到 .publish/cli-registry
+npm run pack:cli-components                                  # 公开版 → .publish/cli-registry
+npm run pack:cli-components:pink                             # PinK 全量 → .publish/pink-cli-registry
 npm run pack:cli-components -- --registry <组件下载源地址> --engine-registry <引擎下载源地址>
 npm run test:cli-components
 ```
@@ -166,10 +167,11 @@ npm run test:cli-components
 <下载源>/npm/<包名>-<版本>.tgz                     只有命令入口的 npm 包
 ```
 
-- `--registry`、`--engine-registry` 写进入口包的 `cli-entry.json`，是没有设置环境变量时默认使用的下载源。`--name` 换一个 npm 包名，同时也是命令的名字（默认 `cocos`）；`--package-version` 让 npm 包的版本和 CLI 版本不同。
+- `--profile public`（默认）只发布公开组件到 `.publish/cli-registry`；`--profile pink` 发布全部组件到 `.publish/pink-cli-registry`。两套 registry 必须分目录，不要混写。
+- `--components a,b` 覆盖 profile 清单。`--registry`、`--engine-registry` 写进入口包的 `cli-entry.json`，是没有设置环境变量时默认使用的下载源。`--name` 换一个 npm 包名，同时也是命令的名字（默认 `cocos`）；`--package-version` 让 npm 包的版本和 CLI 版本不同。
 - 每个文件必须恰好归一个组件，否则打包失败。`node_modules` 里的包归到引用它的组件，被多个组件引用时归到这些组件共同依赖的那个，宁可多算不漏。
 - 含有原生模块、可执行文件或 `static/tools` 的组件按 `<系统>-<架构>` 发布，其余的各种机器通用。同一个 revision 下已有的压缩包保留不重写，别的机器可以往同一个下载源里补自己的那一份；`--force` 强制重写。
-- 把输出目录原样放到任意静态文件服务即可，入口包用 `npm publish <下载源>/npm/<包名>-<版本>.tgz` 发布。
+- 把输出目录原样放到任意静态文件服务即可，入口包用 `npm publish <下载源>/npm/<包名>-<版本>.tgz` 发布。首次公开发布时应用干净安装对公开 index 跑 `component install --all`，确认只有上述公开组件且 preview / MCP 可用。
 
 使用：
 
