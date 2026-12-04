@@ -1,7 +1,7 @@
 import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
 import { mkdtemp, outputFile, outputJSON, remove } from 'fs-extra';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import { tmpdir } from 'os';
 const spawn = jest.fn();
 jest.mock('child_process', () => ({ spawn: (...args: any[]) => spawn(...args) }));
@@ -40,9 +40,11 @@ it('deduplicates builds, serializes steps for one engine, and recovers after a f
         expect(spawn.mock.calls[0][1][0]).toMatch(/build-simulator\.js$/);
         expect(spawn.mock.calls[1][1][0]).toMatch(/build-simulator-runtime\.js$/);
         // 编译之前先装齐要读的引擎分包：模拟器本体是本机平台的原生构建，运行时从引擎源码编译
+        // enqueue() 会对 enginePath 做 path.resolve，Windows 上 '/engine-test' 会变成盘符绝对路径
         const host = ({ darwin: 'mac', win32: 'windows' } as Record<string, string>)[process.platform];
-        expect(ensureEnginePlatform.mock.calls).toEqual(host ? [[host, { enginePath: '/engine-test' }]] : []);
-        expect(ensureEngineParts.mock.calls).toEqual([[['source'], { enginePath: '/engine-test' }]]);
+        const enginePath = resolve('/engine-test');
+        expect(ensureEnginePlatform.mock.calls).toEqual(host ? [[host, { enginePath }]] : []);
+        expect(ensureEngineParts.mock.calls).toEqual([[['source'], { enginePath }]]);
         expect(simulatorBuilder).not.toHaveProperty('launchPreview');
         expect(simulatorBuilder).not.toHaveProperty('prepareResources');
     } finally { dispose(); }
