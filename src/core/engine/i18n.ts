@@ -9,21 +9,22 @@ export function translateEngineKey(
     i18n: I18n,
     key: string,
     parameters?: Readonly<Record<string, string>>,
+    languages?: readonly string[],
 ): string | undefined {
     const engineKey = key.startsWith(enginePrefix) ? key : enginePrefix + key;
     // i18next may modify the replacement object while expanding nested translations.
-    const options = { nsSeparator: false as const, replace: parameters && { ...parameters } };
+    const options = { nsSeparator: false as const, replace: parameters && { ...parameters }, lngs: languages };
     const translated = i18n.instance.t(engineKey, options);
     return translated === engineKey ? undefined : translated;
 }
 
 /** Resolve an Engine display field against the resources registered during Engine.init(). */
-export function translateEngineDisplayText(i18n: I18n, value: string): string {
+export function translateEngineDisplayText(i18n: I18n, value: string, languages?: readonly string[]): string {
     if (!value.startsWith(referencePrefix)) {
         return value;
     }
 
-    return translateEngineKey(i18n, value.slice(referencePrefix.length)) ?? value;
+    return translateEngineKey(i18n, value.slice(referencePrefix.length), undefined, languages) ?? value;
 }
 
 /** Translate display metadata on the dump. The property data and its attributes may share references. */

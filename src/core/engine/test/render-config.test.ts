@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
 import i18n from '../../base/i18n';
 import { TestGlobalEnv } from '../../../tests/global-env';
@@ -142,4 +143,55 @@ describe('engine render-config localization', () => {
             read.mockRestore();
         }
     });
+});
+
+describe('engine details language fallback', () => {
+    it.each(['missing', 'unloadable', 'available'] as const)(
+        'handles an English primary catalog that is %s',
+        async (catalog) => {
+            const engineRoot = fs.mkdtempSync(join(tmpdir(), 'cocos-engine-details-'));
+            const write = (file: string, data: string) => {
+                const segments = file.split('/');
+                const name = segments.pop()!;
+                const directory = join(engineRoot, ...segments);
+                fs.mkdirSync(directory, { recursive: true });
+                fs.writeFileSync(join(directory, name), data);
+            };
+            const label = 'i18n:ENGINE.renderConfigFallback.label';
+            const description = 'i18n:ENGINE.renderConfigFallback.description';
+            try {
+                write('package.json', JSON.stringify({ version: '4.0.0-beta.3' }));
+                write('cc.config.json', '{}');
+                write('cocos/core/platform/macro.ts', 'export {};');
+                write('editor/engine-features/render-config.json', JSON.stringify({
+                    version: '1', categories: {}, features: { base: { label, description, default: true, flags: {} } },
+                }));
+                write('editor/i18n/zh/localization.js', 'module.exports = { renderConfigFallback: { label: "核心功能", description: "中文说明" } };');
+                if (catalog === 'available') {
+                    write('editor/i18n/en/localization.js', 'module.exports = { renderConfigFallback: { label: "Core feature" } };');
+                } else {
+                    write('editor/i18n/en/supplement.js', 'module.exports = { supplementalLabel: "English supplement" };');
+                    if (catalog === 'unloadable') {
+                        write('editor/i18n/en/localization.js', 'throw new Error("Broken English primary catalog");');
+                    }
+                }
+
+                await jest.isolateModulesAsync(async () => {
+                    const { Engine: engine } = await import('..');
+                    const { default: language } = await import('../../base/i18n');
+                    await language.setLanguage('en');
+                    await engine.init(engineRoot);
+                    expect(engine.queryLocalizedRenderConfig().features.base).toMatchObject({
+                        label: catalog === 'available' ? 'Core feature' : '核心功能',
+                        description: catalog === 'available' ? description : '中文说明',
+                        default: true,
+                    });
+                    expect(language.transI18nName(label)).toBe(catalog === 'available' ? 'Core feature' : label);
+                    expect(language._lang).toBe('en');
+                });
+            } finally {
+                fs.rmSync(engineRoot, { recursive: true, force: true });
+            }
+        },
+    );
 });
