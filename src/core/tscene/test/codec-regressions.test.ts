@@ -632,4 +632,68 @@ describe('Phase A/B Critical Audit Regressions (BUG-01 ~ BUG-12, D1/D3/Route Y)'
             (assetDbManager as any).map = prevMap;
         }
     });
+
+    it('validates typescript/javascript script asset references against cc.TypeScript, cc.JavaScript, and cc.Script', () => {
+        const root = createTempProject();
+        try {
+            const scriptsDir = join(root, 'assets', 'scripts');
+            mkdirSync(scriptsDir, { recursive: true });
+            writeFileSync(join(scriptsDir, 'Holder.ts'), [
+                "import { _decorator, Component, JavaScript, Script, TypeScript } from 'cc';",
+                "const { ccclass, property } = _decorator;",
+                "@ccclass('ScriptHolder')",
+                "export class ScriptHolder extends Component {",
+                "    @property(Script) anyScript: Script | null = null;",
+                "    @property(TypeScript) tsScript: TypeScript | null = null;",
+                "    @property(JavaScript) jsScript: JavaScript | null = null;",
+                "}",
+                '',
+            ].join('\n'), 'utf8');
+            writeFileSync(join(scriptsDir, 'Holder.ts.meta'), JSON.stringify({
+                ver: '4.0.25',
+                importer: 'typescript',
+                uuid: '11111111-1111-4111-8111-111111111111',
+                userData: { alias: 'holder_ts' },
+            }, null, 2), 'utf8');
+            writeFileSync(join(scriptsDir, 'Legacy.js'), 'export const legacy = true;\n', 'utf8');
+            writeFileSync(join(scriptsDir, 'Legacy.js.meta'), JSON.stringify({
+                ver: '4.0.25',
+                importer: 'javascript',
+                uuid: '22222222-2222-4222-8222-222222222222',
+                userData: { alias: 'legacy_js' },
+            }, null, 2), 'utf8');
+
+            writeFileSync(join(root, 'assets', 'ValidScripts.tscene'), [
+                'format: tscene',
+                'HolderNode:',
+                '  ScriptHolder:',
+                '    anyScript: asset://holder_ts',
+                '    tsScript: asset://holder_ts',
+                '    jsScript: asset://legacy_js',
+                '',
+            ].join('\n'), 'utf8');
+
+            writeFileSync(join(root, 'assets', 'MismatchScripts.tscene'), [
+                'format: tscene',
+                'HolderNode:',
+                '  ScriptHolder:',
+                '    jsScript: asset://holder_ts',
+                '',
+            ].join('\n'), 'utf8');
+
+            const okRes = validate({ projectPath: root, enginePath: ENGINE_PATH, files: ['assets/ValidScripts.tscene'] });
+            expect(okRes.status).toBe('valid');
+            if (okRes.status !== 'error') {
+                expect(okRes.files.flatMap(f => f.diagnostics).filter(d => d.severity === 'error')).toEqual([]);
+            }
+
+            const badRes = validate({ projectPath: root, enginePath: ENGINE_PATH, files: ['assets/MismatchScripts.tscene'] });
+            expect(badRes.status).toBe('incomplete');
+            if (badRes.status !== 'error') {
+                expect(badRes.files.flatMap(f => f.diagnostics).some(d => d.code === DiagnosticCode.REFERENCE_UNDETERMINED)).toBe(true);
+            }
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
 });
