@@ -35,7 +35,7 @@ describe('asset-config builtin Localization mount reconcile', () => {
         await assetConfig.init();
 
         const coldInfo = assetConfig.data.assetDBList.find((info: { name: string }) => info.name === 'localization-editor');
-        const hotInfo = assetConfig.resolveBuiltinLocalizationMount();
+        const hotInfo = assetConfig.resolveExtensionMount({ name: 'pink-localization-editor', directory: join(fixtureRoot, 'resources', 'app', 'extensions', '@pink-localization-editor') });
         expect(hotInfo).toEqual(coldInfo);
         expect(assetConfig.data.assetDBList.some((info: { name: string }) => info.name === 'other-assets')).toBe(true);
     });
@@ -45,7 +45,7 @@ describe('asset-config builtin Localization mount reconcile', () => {
         const assetConfig = await loadAssetConfig();
         await assetConfig.init();
 
-        expect(() => assetConfig.resolveBuiltinLocalizationMount()).toThrow('unavailable or disabled');
+        expect(() => assetConfig.resolveExtensionMount({ name: 'pink-localization-editor', directory: join(fixtureRoot, 'resources', 'app', 'extensions', '@pink-localization-editor') })).toThrow('unavailable or disabled');
         expect(assetConfig.data.assetDBList.map((info: { name: string }) => info.name)).toEqual([
             'assets',
             'internal',
@@ -63,23 +63,18 @@ describe('asset-config builtin Localization mount reconcile', () => {
         const assetConfig = await loadAssetConfig();
         await assetConfig.init();
 
-        const canonical = assetConfig.resolveBuiltinLocalizationMount();
+        const canonical = assetConfig.resolveExtensionMount({ name: 'pink-localization-editor', directory: join(fixtureRoot, 'resources', 'app', 'extensions', '@pink-localization-editor') });
         expect(canonical.target).toBe(join(fixtureRoot, 'resources', 'app', 'extensions', '@pink-localization-editor', 'static', 'assets'));
         expect(assetConfig.data.assetDBList.filter((info: { name: string }) => info.name === 'localization-editor')).toEqual([canonical]);
     });
 
-    it('fails closed when builtin identity and mount contribution are not unique', async () => {
+    it('rejects conflicting mounts before starting databases', async () => {
         await createMount('duplicate-localization-editor', {
-            name: 'localization-editor',
-            readonly: true,
-            visible: true,
-            enable: 'L10nEnable',
+            name: 'localization-editor', readonly: true, visible: true, enable: 'L10nEnable',
         }, 'pink-localization-editor');
         await writeEnable(true);
         const assetConfig = await loadAssetConfig();
-        await assetConfig.init();
-
-        expect(() => assetConfig.resolveBuiltinLocalizationMount()).toThrow('not unique');
+        await expect(assetConfig.init()).rejects.toThrow('mount conflict');
     });
 
     async function loadAssetConfig(): Promise<any> {
@@ -118,6 +113,7 @@ describe('asset-config builtin Localization mount reconcile', () => {
         await outputJSON(join(extensionRoot, 'package.json'), {
             name: packageName,
             contributions: {
+                ...(packageName === 'pink-localization-editor' ? { replacesProjectExtensions: ['localization-editor'] } : {}),
                 'asset-db': {
                     mount: {
                         ...mount,

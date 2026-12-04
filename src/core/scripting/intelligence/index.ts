@@ -31,7 +31,9 @@ export class TypeScriptConfigBuilder {
     }
 
     setDbURLInfos(dbInfos: DBInfo[]) {
-        this._dbInfos = dbInfos;
+        this._dbInfos = dbInfos.slice();
+        this.internalTsConfig = {};
+        this.internalDbURLInfos = [];
     }
 
     getTempPath(): string {
