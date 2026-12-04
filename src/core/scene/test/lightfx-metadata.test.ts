@@ -31,7 +31,13 @@ jest.mock('../scene-process/service/dump/service-access', () => ({}));
 jest.mock('../scene-process/service/dump/particle-inspector-metadata', () => ({ applyParticleInspectorMetadata: jest.fn() }));
 jest.mock('../scene-process/service/prefab/utils', () => ({}));
 jest.mock('../scene-process/service/core', () => ({ Service: {} }));
-jest.mock('../scene-process/i18n', () => ({ __esModule: true, default: { transI18nName: (value: string) => value } }));
+jest.mock('../scene-process/i18n', () => ({
+    __esModule: true,
+    default: {
+        instance: { t: (key: string) => key },
+        transI18nName: (value: string) => value,
+    },
+}));
 
 import { Vec3, Texture2D } from 'cc';
 import * as engine from 'cc';

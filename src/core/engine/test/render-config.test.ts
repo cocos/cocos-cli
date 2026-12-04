@@ -92,14 +92,18 @@ describe('engine render-config localization', () => {
     it('keeps Engine references and returned text within the selected Engine word lookup', async () => {
         await i18n.setLanguage('zh');
         expect(i18n.transI18nName('i18n:common.save')).toBe('保存');
-        i18n.registerLanguagePatch('en', 'ENGINE.common', { save: 'Engine save', reviewLiteral: 'i18n:common.save' });
+        i18n.registerLanguagePatch('en', 'ENGINE.common', {
+            save: 'Engine save',
+            reviewLiteral: 'i18n:common.save',
+            reviewNested: '$t(common.save)',
+        });
         const config = Engine.queryRenderConfig();
         const base = config.features.base;
         if ('options' in base) throw new Error('Expected a single base feature');
         config.features.base = {
             ...base,
             label: 'i18n:common.save',
-            description: undefined,
+            description: 'i18n:common.reviewNested',
             flags: {
                 ...base.flags,
                 scopeTest: {
@@ -119,6 +123,7 @@ describe('engine render-config localization', () => {
         try {
             const details = Engine.queryLocalizedRenderConfig();
             expect(details.features.base.label).toBe('Engine save');
+            expect(details.features.base.description).toBe('$t(common.save)');
             const moduleConfig = createEngineMetadataNodes({
                 engineRoot: TestGlobalEnv.engineRoot,
                 defaultConfig: Engine.getConfig(true),
@@ -127,7 +132,7 @@ describe('engine render-config localization', () => {
             if (!options || typeof options === 'boolean') throw new Error('Expected module options');
             const items = options.properties?.includeModules.items;
             if (!items || Array.isArray(items)) throw new Error('Expected module choices');
-            expect(items.enumDescriptions?.[items.enum!.indexOf('base')]).toBe('Engine save');
+            expect(items.enumDescriptions?.[items.enum!.indexOf('base')]).toBe('Engine save - $t(common.save)');
             expect(options.properties?.flags.properties?.scopeTest).toMatchObject({
                 title: 'i18n:common.save',
                 description: 'i18n:common.cancel',
