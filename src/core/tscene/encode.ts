@@ -1088,7 +1088,7 @@ class Encoder {
         const extra = new WMap();
         const entries: { path: string[]; value: WValue }[] = [];
         const storage = (path: string[]) => {
-            const field = table?.byName.get(path[0]) ?? table?.byAlias.get(path[0]) ?? table?.byPublic?.get(path[0]);
+            const field = table?.byName.get(path[0]) ?? table?.byPublic?.get(path[0]);
             return [field ? field.name : path[0], ...path.slice(1)];
         };
         const targetPaths = [...references?.values() ?? []].map(({ path }) => storage(path));
@@ -1098,7 +1098,7 @@ class Encoder {
         };
         for (const override of overrides) {
             if (dead(override.path)) continue;
-            const field = table?.byName.get(override.path[0]) ?? table?.byAlias.get(override.path[0]);
+            const field = table?.byName.get(override.path[0]) ?? table?.byPublic?.get(override.path[0]);
             const rawKind = field ? this.applyLayerOverlay(field, fieldKindOf(field)) : null;
             const kind: FieldKind = override.path.length === 1
                 ? rawKind
@@ -1113,17 +1113,21 @@ class Encoder {
             entries.push({ path: override.path, value: encoded });
         }
         for (const { path, target } of references?.values() ?? []) entries.push({ path, value: this.targetReference(target) });
+        const blockFields = new Map<string, WValue>();
+        const extraFields = new Map<string, WValue>();
         for (const { path, value } of entries) {
-            const field = table?.byName.get(path[0]) ?? table?.byAlias.get(path[0]) ?? table?.byPublic?.get(path[0]);
+            const field = table?.byName.get(path[0]) ?? table?.byPublic?.get(path[0]);
             const head = field ? field.public : path[0];
             const key = head + path.slice(1).map(segment => (/^\d+$/.test(segment) ? `[${segment}]` : `.${segment}`)).join('');
             const builtinMiss = table && !field;
             if (builtinMiss || reserved.has(head) || head.startsWith('$') || head.startsWith('+') || head.startsWith('-')) {
-                extra.set(path.join('.'), value);
+                extraFields.set(path.join('.'), value);
             } else {
-                block.set(key, value);
+                blockFields.set(key, value);
             }
         }
+        for (const [key, value] of blockFields) block.set(key, value);
+        for (const [key, value] of extraFields) extra.set(key, value);
         if (extra.size) block.set('$fields', extra);
     }
 
@@ -1608,9 +1612,10 @@ class Encoder {
         const storageKey = (owner: Json, key: string): string => {
             if (!isObject(owner) || typeof owner.__type__ !== 'string') return key;
             const table = this.defaults.classes.get(owner.__type__);
-            if (!table || table.custom || table.byName.has(key)) return key;
-            const found = table.byPublic.get(key);
-            return found ? found.alias ?? found.name : key;
+            if (!table || table.custom) return key;
+            const found = table.byName.get(key) ?? table.byPublic.get(key);
+            if (!found) return key;
+            return found.alias && Object.prototype.hasOwnProperty.call(owner, found.alias) ? found.alias : found.name;
         };
         for (const { path, target } of references.values()) {
             if (path[0] !== field && path[0] !== publicName) continue;

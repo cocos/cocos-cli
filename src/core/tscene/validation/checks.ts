@@ -1,4 +1,4 @@
-import type { ClassInfo, CoverageReason, FieldInfo, FieldType, MetadataView } from '../../metadata';
+import { BUILTIN_LAYER_SYMBOLS, MAX_USER_LAYER_BIT, type ClassInfo, type CoverageReason, type FieldInfo, type FieldType, type MetadataView } from '../../metadata';
 import { AssetEntry, AssetIndex, normalizeAssetUuid } from '../asset-index';
 import { DiagnosticCode } from '../codes';
 import { loadFormatDefaults } from '../defaults';
@@ -6,6 +6,9 @@ import { JsonDocument, JsonObject, JsonValue, jsonPointer } from '../document';
 import { createAssetIndexLookup, isAssetReferenceObject, ReferenceDiagnostic, resolveAssetReferences } from '../ref-resolver';
 import { intendedFields } from '../suggest';
 import { Diagnostic, diagnostic, locateInJson, Path, Reporter } from './diagnostic';
+
+const MAX_ARRAY_LENGTH = 0xffffffff;
+const USER_LAYER_MASK = ((1 << (MAX_USER_LAYER_BIT + 1)) - 1) >>> 0;
 
 const isObject = (value: JsonValue | undefined): value is JsonObject =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -322,6 +325,16 @@ export class FieldChecker {
                 return;
             }
             if (type.kind === 'array') {
+                if (segment === 'length' && i === names.length - 1) {
+                    if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > MAX_ARRAY_LENGTH) {
+                        this.reporter.report(
+                            DiagnosticCode.OVERRIDE_FIELD_INVALID,
+                            `${cid}.${at}.length must be a non-negative integer; found ${describe(value)}`,
+                            path,
+                        );
+                    }
+                    return;
+                }
                 if (!/^(0|[1-9]\d*)$/.test(segment)) {
                     this.reporter.report(DiagnosticCode.OVERRIDE_FIELD_INVALID, `${cid}.${at} is an array; "${segment}" is not an index`, path);
                     return;
@@ -616,8 +629,16 @@ export class FieldChecker {
                     );
                     return;
                 }
-                const allowed = Object.values(type.symbols).reduce((mask, flag) => (mask | flag) >>> 0, 0);
-                if (value < -0x80000000 || value > 0xffffffff || ((value >>> 0) & ~allowed) >>> 0) {
+                const symbolValues = Object.values(type.symbols);
+                const hasAll = symbolValues.includes(-1) || symbolValues.includes(0xffffffff);
+                if (hasAll && (value === -1 || value === 0xffffffff)) return;
+                let allowed = symbolValues
+                    .filter(flag => flag !== -1 && flag !== 0xffffffff)
+                    .reduce((mask, flag) => (mask | flag) >>> 0, 0);
+                if (type.symbols.DEFAULT === BUILTIN_LAYER_SYMBOLS.DEFAULT && type.symbols.UI_2D === BUILTIN_LAYER_SYMBOLS.UI_2D) {
+                    allowed = (allowed | USER_LAYER_MASK) >>> 0;
+                }
+                if (value < 0 || value > 0xffffffff || ((value >>> 0) & ~allowed) >>> 0) {
                     this.reporter.report(DiagnosticCode.BITMASK_INVALID, `${value} has flags outside ${Object.keys(type.symbols).join(' | ')}`, path);
                 }
                 return;

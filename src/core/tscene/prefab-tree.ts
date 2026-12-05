@@ -1,6 +1,6 @@
 import { DiagnosticCode } from './codes';
 import { isObject, isReference, Json, JsonObject, normalizeAssetUuid } from './common';
-import { loadFormatDefaults } from './defaults';
+import { FormatField, loadFormatDefaults } from './defaults';
 
 /**
  * Offline prefab instance expansion on saved JSON, following the engine's `cocos/scene-graph/prefab/utils.ts`
@@ -259,6 +259,7 @@ export class PrefabExpander {
         for (const key of Object.keys(node)) delete node[key];
         const clones = cloneInto(source, node);
         for (const [key, value] of preserved) node[key] = value;
+        for (const cloned of clones) normalizeDeserializedObject(cloned);
         const clonedInfo = deref(node._prefab);
         // The instance keeps the reference as saved (both keys), not the loader key it was expanded from.
         if (clonedInfo) { clonedInfo.instance = instance; clonedInfo.asset = info.asset; }
@@ -316,11 +317,15 @@ export class PrefabExpander {
             if (!last) return; // As the engine: an empty path ends the whole loop.
             let owner: LiveValue | undefined = source;
             for (const segment of path) {
-                owner = step(owner, segment);
+                let next = step(owner, segment);
+                if (next === undefined && isLiveObject(owner)) {
+                    next = materializeDefaultObject(owner, segment);
+                }
+                owner = next;
                 if (!owner) break;
             }
             if (!owner || typeof owner !== 'object') continue;
-            (owner as Record<string, LiveValue>)[storageKey(owner as LiveValue, last)] = new LiveRef(target);
+            (owner as Record<string, LiveValue>)[runtimeOverrideKey(owner as LiveValue, last)] = new LiveRef(target);
         }
     }
 }
@@ -414,7 +419,17 @@ export function getTarget(localID: readonly string[], targetMap: TargetMap): Liv
 function step(owner: LiveValue | undefined, segment: string): LiveValue | undefined {
     if (owner instanceof LiveRef) owner = owner.target;
     if (Array.isArray(owner)) return deref(owner[Number(segment)]) ?? owner[Number(segment)];
-    if (isLiveObject(owner)) { const value = owner[storageKey(owner, segment)]; return value instanceof LiveRef ? value.target : value; }
+    if (isLiveObject(owner)) {
+        const key = runtimeOverrideKey(owner, segment);
+        let value = owner[key];
+        if (value === undefined) {
+            const field = runtimeAccessorField(owner, segment);
+            if (field?.alias && Object.prototype.hasOwnProperty.call(owner, field.alias)) {
+                value = owner[field.alias];
+            }
+        }
+        return value instanceof LiveRef ? value.target : value;
+    }
     return undefined;
 }
 
@@ -459,26 +474,32 @@ function applyPropertyOverrides(overrides: LiveValue[], targetMap: TargetMap): v
         const last = path.pop()!;
         let owner: LiveValue | undefined = target;
         for (const segment of path) {
-            owner = step(owner, segment);
+            let next = step(owner, segment);
+            if (next === undefined && isLiveObject(owner)) {
+                next = materializeDefaultObject(owner, segment);
+            }
+            owner = next;
             if (!owner) break;
         }
         if (!owner || typeof owner !== 'object') continue;
         const value = override.value === undefined ? null : override.value;
         if (Array.isArray(owner)) {
-            if (last === 'length') owner.length = Number(value);
-            else {
+            if (last === 'length') {
+                const len = Number(value);
+                if (Number.isInteger(len) && len >= 0 && len <= MAX_ARRAY_LENGTH) owner.length = len;
+            } else {
                 const index = Number.parseInt(last, 10);
-                if (Number.isInteger(index) && index < owner.length) owner[index] = value;
+                if (Number.isInteger(index) && index >= 0 && index < owner.length) owner[index] = value;
             }
             continue;
         }
         const record = owner as Record<string, LiveValue>;
-        const key = storageKey(owner, last);
+        const key = runtimeOverrideKey(owner, last);
         const current = record[key];
         if (isLiveObject(current) && typeof current.__type__ === 'string' && VALUE_TYPES.has(current.__type__) && isLiveObject(value)) {
             // `ValueType.set`: the components are copied into the existing value.
             const copy: LiveObject = { ...current };
-            for (const key of Object.keys(value)) if (key !== '__type__') copy[key] = value[key];
+            for (const prop of Object.keys(value)) if (prop !== '__type__') copy[prop] = value[prop];
             record[key] = copy;
         } else {
             record[key] = value;
@@ -486,15 +507,86 @@ function applyPropertyOverrides(overrides: LiveValue[], targetMap: TargetMap): v
     }
 }
 
-/** The key a loader resolves for an asset reference: its UUID, else its `__path__`. */
+const MAX_ARRAY_LENGTH = 0xffffffff;
+
 /**
- * The saved key an assignment to `name` ends up in: an accessor of a builtin class (`target` of `cc.Button`)
- * stores into its serialized field (`_target`), as the engine's setter does.
+ * Resolves a verified runtime override target on a builtin class: either the serialized field name
+ * (`_lpos`, `startSizeX`) or its live public accessor (`position`, `name`, `target`, `axis`).
+ * Deserialization-only `@formerlySerializedAs` aliases (`startSize`, `axisA`) are intentionally NOT
+ * resolved here because the live JS object has no runtime accessor for them.
  */
-function storageKey(owner: LiveValue, name: string): string {
-    if (!isLiveObject(owner) || typeof owner.__type__ !== 'string') return name;
+export function runtimeAccessorField(owner: LiveValue, name: string): FormatField | undefined {
+    if (!isLiveObject(owner) || typeof owner.__type__ !== 'string') return undefined;
     const table = loadFormatDefaults().classes.get(owner.__type__);
-    if (!table || table.custom || table.byName.has(name)) return name;
-    const field = table.byPublic.get(name);
-    return field ? field.alias ?? field.name : name;
+    if (!table || table.custom) return undefined;
+    return table.byName.get(name) ?? table.byPublic.get(name);
+}
+
+/** The runtime property key written on a deserialized live object for override segment `name`. */
+export function runtimeOverrideKey(owner: LiveValue, name: string): string {
+    return runtimeAccessorField(owner, name)?.name ?? name;
+}
+
+/** Walks `path` on a live object using runtime override semantics and returns the leaf value. */
+export function resolveLivePathValue(root: LiveObject, path: readonly string[]): LiveValue | undefined {
+    if (!path.length) return undefined;
+    let owner: LiveValue | undefined = root;
+    for (let i = 0; i < path.length - 1; i++) {
+        owner = step(owner, path[i]);
+        if (!owner) return undefined;
+    }
+    const last = path[path.length - 1];
+    if (owner instanceof LiveRef) owner = owner.target;
+    if (Array.isArray(owner)) return owner[Number(last)];
+    if (isLiveObject(owner)) return owner[runtimeOverrideKey(owner, last)];
+    return undefined;
+}
+
+function normalizeDeserializedObject(object: LiveObject): void {
+    if (typeof object.__type__ !== 'string') return;
+    const table = loadFormatDefaults().classes.get(object.__type__);
+    if (!table || table.custom) return;
+    for (const field of table.fields) {
+        if (!field.alias || field.alias === field.name) continue;
+        if (Object.prototype.hasOwnProperty.call(object, field.alias)) {
+            object[field.name] = object[field.alias];
+            delete object[field.alias];
+        }
+    }
+}
+
+/**
+ * Mirrors Cocos `deserialize-dynamic.ts`: reads `@formerlySerializedAs` (`field.alias`) into the live
+ * `field.name` slot across the reachable object graph so subsequent overrides operate on live fields.
+ */
+export function normalizeDeserializedAliases(root: LiveObject): void {
+    const seen = new Set<LiveObject>();
+    const visit = (value: LiveValue | undefined): void => {
+        if (value instanceof LiveRef) { visit(value.target); return; }
+        if (Array.isArray(value)) { value.forEach(visit); return; }
+        if (!isLiveObject(value) || seen.has(value)) return;
+        seen.add(value);
+        normalizeDeserializedObject(value);
+        for (const key of Object.keys(value)) visit(value[key]);
+    };
+    visit(root);
+}
+
+function liveFromDefault(value: unknown): LiveValue {
+    if (Array.isArray(value)) return value.map(item => liveFromDefault(item));
+    if (!isObject(value)) return value as LiveValue;
+    if (isObject(value.$object)) return new LiveRef(liveFromDefault(value.$object) as LiveObject);
+    const out: LiveObject = {};
+    for (const key in value) out[key] = liveFromDefault(value[key]);
+    return out;
+}
+
+function materializeDefaultObject(owner: LiveObject, segment: string): LiveValue | undefined {
+    const field = runtimeAccessorField(owner, segment);
+    if (!field || !('value' in field.default)) return undefined;
+    const def = field.default.value;
+    if (!isObject(def) && !Array.isArray(def)) return undefined;
+    const materialized = liveFromDefault(def);
+    owner[field.name] = materialized;
+    return materialized instanceof LiveRef ? materialized.target : materialized;
 }

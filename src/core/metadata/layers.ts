@@ -119,7 +119,7 @@ export function applyProjectLayersOverlay(
             _layer: {
                 ...nodeClass.fields._layer,
                 type: {
-                    kind: 'enum',
+                    kind: 'bitmask',
                     symbols: { ...layers.symbols },
                     dynamic: false,
                 },

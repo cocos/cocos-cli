@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { basename } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { MetadataProvider, MetadataView, TriStateFieldClass } from '../metadata';
 import { AssetIndex, buildAssetIndex } from './asset-index';
 import { backfillAssetUuids } from './backfill';
@@ -19,6 +19,7 @@ import type { PrefabLoader } from './prefab-tree';
 import { closest } from './suggest';
 
 export interface ProjectLookups {
+    readonly projectPath: string;
     readonly assets: AssetIndex;
     readonly metadata: MetadataView;
     assetUrl(uuid: string): string | undefined;
@@ -52,6 +53,17 @@ export function metaUuidOf(file: string): string | undefined {
     }
 }
 
+const SAFE_LIBRARY_UUID_RE = /^[0-9a-zA-Z-]+(?:@[0-9a-zA-Z_-]+)*$/;
+
+function resolveSafeLibraryJson(projectPath: string, uuid: string): string | undefined {
+    if (!SAFE_LIBRARY_UUID_RE.test(uuid) || uuid.length < 2) return undefined;
+    const libRoot = resolve(projectPath, 'library');
+    const candidate = resolve(libRoot, uuid.slice(0, 2), `${uuid}.json`);
+    const rel = relative(libRoot, candidate);
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) return undefined;
+    return candidate;
+}
+
 export function createProjectLookups(options: {
     projectPath: string;
     enginePath: string;
@@ -64,6 +76,7 @@ export function createProjectLookups(options: {
     const getMetadata = () => metaSnapshot ??= MetadataProvider.open({ projectPath: options.projectPath, enginePath: options.enginePath });
 
     return {
+        projectPath: options.projectPath,
         get assets() {
             return getAssets();
         },
@@ -160,13 +173,25 @@ export function createPrefabLoader(
         let result: JsonObject[] | undefined;
         try {
             const found = find(key);
-            if (found.status === 'found' && found.entry.mainUrl === undefined) {
-                const file = found.entry.sourceFile;
-                try {
-                    const text = readFileSync(file, 'utf8');
-                    result = isTextSceneFile(file) ? compile(file, text, found.entry.uuid) : JSON.parse(text);
-                } catch {
-                    result = undefined;
+            if (found.status === 'found') {
+                if (found.entry.mainUrl === undefined) {
+                    const file = found.entry.sourceFile;
+                    try {
+                        const text = readFileSync(file, 'utf8');
+                        result = isTextSceneFile(file) ? compile(file, text, found.entry.uuid) : JSON.parse(text);
+                    } catch {
+                        result = undefined;
+                    }
+                } else if (found.entry.type === 'cc.Prefab') {
+                    const libFile = resolveSafeLibraryJson(lookups.projectPath, found.entry.uuid);
+                    if (libFile && existsSync(libFile)) {
+                        try {
+                            const parsed = JSON.parse(readFileSync(libFile, 'utf8'));
+                            if (Array.isArray(parsed)) result = parsed;
+                        } catch {
+                            result = undefined;
+                        }
+                    }
                 }
             }
         } finally {
