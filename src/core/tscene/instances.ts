@@ -1,5 +1,5 @@
 import { isObject, Json, JsonObject } from './common';
-import { children, components, deref, getTarget, isLiveObject, LiveObject, LiveRef, LiveValue, PrefabExpander, PrefabLoader, toLive } from './prefab-tree';
+import { children, components, deref, getTarget, isLiveObject, LiveObject, LiveRef, LiveValue, PrefabExpander, PrefabLoader, runtimeOverrideKey, toLive } from './prefab-tree';
 
 /**
  * Prefab instances of a saved document seen through its expansion: where every inherited, mounted and saved
@@ -125,7 +125,8 @@ export function buildInstanceLayout(objects: JsonObject[], rootIndex: number, lo
             const target = resolve(override.targetInfo);
             const index = indexOf.get(override)!;
             if (!target) { unresolved.push(`override ${JSON.stringify(objects[index].propertyPath)}`); continue; }
-            const path = (list(override.propertyPath) as string[]).map(String);
+            const rawPath = (list(override.propertyPath) as string[]).map(String);
+            const path = rawPath.length ? [runtimeOverrideKey(target, rawPath[0]), ...rawPath.slice(1)] : rawPath;
             const byPath = overrides.get(target) ?? new Map<string, Override>();
             const key = pathKey(path);
             // Keep array `.length` resize in its earliest slot so later index assignments stay in bounds.
@@ -187,9 +188,12 @@ export function buildInstanceLayout(objects: JsonObject[], rootIndex: number, lo
         const found = map ? getTarget(list(deref(override.targetInfo)?.localID) as string[], map) : undefined;
         const target = found instanceof Map ? undefined : found;
         if (!source || !target) { unresolved.push(`target override ${JSON.stringify(list(override.propertyPath))}`); continue; }
-        const path = (list(override.propertyPath) as string[]).map(String);
+        const rawPath = (list(override.propertyPath) as string[]).map(String);
+        const path = rawPath.length ? [runtimeOverrideKey(source, rawPath[0]), ...rawPath.slice(1)] : rawPath;
         const byPath = references.get(source) ?? new Map();
-        byPath.set(pathKey(path), { path, target });
+        const key = pathKey(path);
+        byPath.delete(key);
+        byPath.set(key, { path, target });
         references.set(source, byPath);
     }
     return { expander, live, indexOf, root, reachable, instances, mountedNodes, mountedComponents, overrides, removed, references, targetChains, mountedParentChains, structural, unresolved };

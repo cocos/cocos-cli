@@ -2,7 +2,23 @@ import { isObject, isReference, Json, JsonObject } from './common';
 import { TEXT_EXTRAS_KEY } from './format-registry';
 import { loadFormatDefaults } from './defaults';
 import { readField, withFill } from './encode';
-import { children, components, deref, flattenLive, getTarget, isLiveObject, LiveObject, LiveRef, LiveValue, PrefabExpander, PrefabLoader, toLive } from './prefab-tree';
+import {
+    children,
+    components,
+    deref,
+    flattenLive,
+    getTarget,
+    isLiveObject,
+    LiveObject,
+    LiveRef,
+    LiveValue,
+    normalizeDeserializedAliases,
+    PrefabExpander,
+    PrefabLoader,
+    resolveLivePathValue,
+    runtimeOverrideKey,
+    toLive,
+} from './prefab-tree';
 
 /**
  * Semantic equivalence of two flat scene/prefab JSON arrays: the object graphs from the head are compared
@@ -41,7 +57,7 @@ export function semanticDifferences(a: JsonObject[], b: JsonObject[], options: E
     const [left, right] = typeof options.prefabLoader === 'function' ? [options.prefabLoader, options.prefabLoader] : options.prefabLoader;
     const x = loadedDocument(a, left, !!options.rekeyed), y = loadedDocument(b, right, !!options.rekeyed);
     const diffs = x.issues.join('\n') === y.issues.join('\n') ? [] : [`$: expansion issues differ (${x.issues.join('; ') || 'none'} vs ${y.issues.join('; ') || 'none'})`];
-    return [...diffs, ...compareDocuments(x.objects, y.objects, options, !hasInstances(a) && !hasInstances(b))];
+    return [...diffs, ...compareDocuments(x.objects, y.objects, options, !hasInstances(a) && !hasInstances(b), true)];
 }
 
 /** A document as loaded: instances expanded, their operation lists canonical, only what the head reaches. */
@@ -50,6 +66,7 @@ function loadedDocument(json: JsonObject[], loader: PrefabLoader, rekeyed: boole
     const head = live[0];
     const root = head ? deref(head.scene) ?? deref(head.data) : undefined;
     if (!head || !root) return { objects: json, issues: [] };
+    normalizeDeserializedAliases(head);
     const expander = new PrefabExpander(loader);
     expander.expandDocument(root);
     // The scene's own PrefabInfo `fileId` is derived from the asset (older editors leave it out).
@@ -93,17 +110,36 @@ function canonicalizeInstances(head: LiveObject, root: LiveObject, expander: Pre
         return found instanceof Map ? undefined : found;
     };
     // The document's target overrides apply last: a property override at or under one of their paths is dead.
-    const storage = (object: LiveObject, path: string[]) => {
-        const table = typeof object.__type__ === 'string' ? loadFormatDefaults().classes.get(object.__type__) : undefined;
-        const field = table && !table.custom ? table.byName.get(path[0]) ?? table.byPublic.get(path[0]) ?? table.byAlias.get(path[0]) : undefined;
-        return [field ? field.name : path[0], ...path.slice(1)];
-    };
+    const storage = (object: LiveObject, path: string[]) => (path.length ? [runtimeOverrideKey(object, path[0]), ...path.slice(1)] : []);
+    const foldedOverrides = new Map<LiveObject, LiveValue[]>();
+    const synthesizedFolded = new WeakSet<LiveObject>();
+    const foldedTargets = new Set<LiveObject>();
     const covered = new Map<LiveObject, string[][]>();
     for (const ref of list(deref(root._prefab)?.targetOverrides)) {
         const entry = deref(ref);
         const source = entry && (entry.sourceInfo ? resolveIn(instanceOf(entry.source), entry.sourceInfo) : deref(entry.source));
         if (!entry || !source || !Array.isArray(entry.propertyPath)) continue;
-        covered.set(source, [...covered.get(source) ?? [], storage(source, entry.propertyPath.map(String))]);
+        const propPath = entry.propertyPath.map(String);
+        const normPath = storage(source, propPath);
+        covered.set(source, [...covered.get(source) ?? [], normPath]);
+        const targetNode = deref(entry.target);
+        const resolvedTarget = resolveIn(instanceOf(entry.target), entry.targetInfo);
+        if (rekeyed && targetNode && resolvedTarget === targetNode && deref(resolveLivePathValue(source, propPath)) === targetNode) {
+            foldedTargets.add(entry);
+            const sourceInstance = entry.sourceInfo ? instanceOf(entry.source) : undefined;
+            if (sourceInstance) {
+                const synthesized: LiveObject = {
+                    __type__: 'CCPropertyOverrideInfo',
+                    targetInfo: entry.sourceInfo,
+                    propertyPath: normPath,
+                    value: entry.target,
+                };
+                synthesizedFolded.add(synthesized);
+                const listForInst = foldedOverrides.get(sourceInstance) ?? [];
+                listForInst.push(new LiveRef(synthesized));
+                foldedOverrides.set(sourceInstance, listForInst);
+            }
+        }
     }
     const dead = (target: LiveObject | undefined, path: LiveValue | undefined) => {
         if (!target || !Array.isArray(path) || !path.length) return false;
@@ -167,11 +203,19 @@ function canonicalizeInstances(head: LiveObject, root: LiveObject, expander: Pre
                 }
                 return segs.join('.');
             };
-            object.propertyOverrides = byKey(list(object.propertyOverrides).filter(ref => resolves(deref(ref)?.targetInfo) && !dead(resolveIn(object, deref(ref)?.targetInfo), deref(ref)?.propertyPath)).map(ref => {
+            const allPropOverrides = [...list(object.propertyOverrides), ...(foldedOverrides.get(object) ?? [])];
+            object.propertyOverrides = byKey(allPropOverrides.filter(ref => {
+                const entry = deref(ref);
+                if (!entry || !resolves(entry.targetInfo)) return false;
+                if (synthesizedFolded.has(entry)) return true;
+                return !dead(resolveIn(object, entry.targetInfo), entry.propertyPath);
+            }).map(ref => {
                 const entry = deref(ref);
                 if (!entry) return ['', ref];
-                const key = `${localKey(entry.targetInfo, object)}|${propOrderKey(entry.propertyPath)}`;
-                return [key, new LiveRef({ ...entry, targetInfo: inline(entry.targetInfo, object) })];
+                const target = resolveIn(object, entry.targetInfo);
+                const normPath = target && Array.isArray(entry.propertyPath) ? storage(target, entry.propertyPath.map(String)) : entry.propertyPath;
+                const key = `${localKey(entry.targetInfo, object)}|${propOrderKey(normPath)}`;
+                return [key, new LiveRef({ ...entry, propertyPath: normPath, targetInfo: inline(entry.targetInfo, object) })];
             }));
             object.mountedChildren = merged(object.mountedChildren, 'nodes', object);
             object.mountedComponents = merged(object.mountedComponents, 'components', object);
@@ -182,6 +226,7 @@ function canonicalizeInstances(head: LiveObject, root: LiveObject, expander: Pre
             if (Array.isArray(object.targetOverrides)) {
                 const resolved = (ref: LiveValue) => {
                     const entry = deref(ref);
+                    if (entry && foldedTargets.has(entry)) return false;
                     const source = entry && (entry.sourceInfo ? resolveIn(instanceOf(entry.source), entry.sourceInfo) : deref(entry.source));
                     return !!source && !!resolveIn(instanceOf(entry.target), entry.targetInfo);
                 };
@@ -189,9 +234,11 @@ function canonicalizeInstances(head: LiveObject, root: LiveObject, expander: Pre
                     const entry = deref(ref);
                     if (!entry) return ['', ref];
                     const sourceInstance = instanceOf(entry.source), targetInstance = instanceOf(entry.target);
+                    const source = entry.sourceInfo ? resolveIn(sourceInstance, entry.sourceInfo) : deref(entry.source);
+                    const normPath = source && Array.isArray(entry.propertyPath) ? storage(source, entry.propertyPath.map(String)) : entry.propertyPath;
                     // The last assignment to a source path wins.
-                    const key = [at(entry.source), localKey(entry.sourceInfo, sourceInstance), pathKey(entry.propertyPath)].join('|');
-                    return [key, new LiveRef({ ...entry, sourceInfo: entry.sourceInfo ? inline(entry.sourceInfo, sourceInstance) : null, targetInfo: inline(entry.targetInfo, targetInstance) })];
+                    const key = [at(entry.source), localKey(entry.sourceInfo, sourceInstance), pathKey(normPath)].join('|');
+                    return [key, new LiveRef({ ...entry, propertyPath: normPath, sourceInfo: entry.sourceInfo ? inline(entry.sourceInfo, sourceInstance) : null, targetInfo: inline(entry.targetInfo, targetInstance) })];
                 }));
             }
             if (Array.isArray(object.targetOverrides) && !object.targetOverrides.length) delete object.targetOverrides;
@@ -246,7 +293,7 @@ function canonicalizeInstances(head: LiveObject, root: LiveObject, expander: Pre
  * Graph comparison from the head. `withoutInstances`: documents without Prefab instances, where a scene's
  * PrefabInfo (derived) and PrefabInfo instance lists (they act on nothing) are not compared.
  */
-function compareDocuments(a: JsonObject[], b: JsonObject[], options: EquivalenceOptions, withoutInstances: boolean): string[] {
+function compareDocuments(a: JsonObject[], b: JsonObject[], options: EquivalenceOptions, withoutInstances: boolean, deserialized = false): string[] {
     const defaults = loadFormatDefaults();
     const limit = options.limit ?? 20;
     const diffs: string[] = [];
@@ -335,13 +382,18 @@ function compareDocuments(a: JsonObject[], b: JsonObject[], options: Equivalence
         // A click event's legacy `component` name is read only to fill an empty `_componentId`.
         const componentId = type === 'cc.ClickEvent' ? known?.byName.get('_componentId') : undefined;
         if (componentId && (readField(x, componentId) || readField(y, componentId))) ignored.add('component');
+        const readBuiltin = (obj: JsonObject, field: { name: string; alias?: string }) => (
+            deserialized
+                ? (Object.prototype.hasOwnProperty.call(obj, field.name) ? obj[field.name] : undefined)
+                : readField(obj, field as any)
+        );
         if (known && !known.custom) {
             // A builtin class compares as the engine loads it: each field from its read key, else the v1 default.
             for (const field of known.fields) {
                 if (ignored.has(field.name)) continue;
                 const fill = 'value' in field.default ? field.default.value as Json : undefined;
-                const vx = withFill(readField(x, field), fill);
-                const vy = withFill(readField(y, field), fill);
+                const vx = withFill(readBuiltin(x, field), fill);
+                const vy = withFill(readBuiltin(y, field), fill);
                 if (vx === undefined && vy === undefined) continue;
                 // A reference that a fresh instance leaves unset loads as no object whether it is saved as `null` or
                 // not at all (Creator saves a scene instance's `prefabRootNode: null`; `.tscene` does not write it).

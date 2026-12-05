@@ -422,6 +422,7 @@ export function decode(input: unknown, fieldType?: FieldType | null, ctx?: Value
         case 'bitmask': {
             if (input === null) return null;
             if (typeof input === 'number' && Number.isInteger(input)) return input;
+            if (typeof input === 'string' && has(type.symbols, input.trim())) return type.symbols[input.trim()];
             if (Array.isArray(input)) {
                 const decoded = decodeBitmask(type.symbols, input);
                 if (decoded !== undefined) return decoded;
