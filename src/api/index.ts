@@ -7,7 +7,8 @@ import type { SceneApi } from '../api/scene/scene';
 import type { SystemApi } from '../api/system/system';
 import { SchemaProjectPath, SchemaPort, SchemaProjectType, TProjectPath, TPort, TProjectType } from './schema';
 import { param } from './decorator/decorator';
-import { SchemaPlatform, TPlatform, SchemaBuildOption, TBuildOption, SchemaPlatformCanMake, TPlatformCanMake, SchemaBuildDest, TBuildDest, SchemaUploadAccessToken, TUploadAccessToken } from './builder/schema';
+import type { TPlatform, TBuildOption, TPlatformCanMake, TBuildDest, TUploadAccessToken } from './builder/schema';
+import { importPackModule } from '../core/packs';
 
 export class CocosAPI {
     private launcher?: import('../core/launcher').default;
@@ -33,20 +34,23 @@ export class CocosAPI {
      * 初始化 API 实例，主要是为了实现按需加载
      */
     private async _init() {
-        const { SceneApi } = await import('../api/scene/scene');
+        // 创建的先后决定 MCP 工具的登记顺序，不要调整
+        const { SceneApi } = await importPackModule<typeof import('../api/scene/scene')>('scene', 'api/scene/scene');
         this.scene = new SceneApi();
-        const { EngineApi } = await import('../api/engine/engine');
+        const { EngineApi } = await importPackModule<typeof import('../api/engine/engine')>('engine', 'api/engine/engine');
         this.engine = new EngineApi();
         const { ProjectApi } = await import('../api/project/project');
         this.project = new ProjectApi();
-        const { AssetsApi } = await import('../api/assets/assets');
+        const { AssetsApi } = await importPackModule<typeof import('../api/assets/assets')>('asset-pipeline', 'api/assets/assets');
         this.assets = new AssetsApi();
-        const { BuilderApi } = await import('../api/builder/builder');
+        const { BuilderApi } = await importPackModule<typeof import('../api/builder/builder')>('builder-common', 'api/builder/builder');
         this.builder = new BuilderApi();
         const { ConfigurationApi } = await import('../api/configuration/configuration');
         this.configuration = new ConfigurationApi();
+        // 文件编辑的工具排在系统工具前面
+        const { FileEditorApi } = await importPackModule<typeof import('../api/system/file-editor')>('asset-pipeline', 'api/system/file-editor');
         const { SystemApi } = await import('../api/system/system');
-        this.system = new SystemApi();
+        this.system = new SystemApi(new FileEditorApi());
     }
 
     /**
@@ -86,7 +90,7 @@ export class CocosAPI {
      * @param platform 
      * @param options 
      */
-    public static async buildProject(projectPath: string, @param(SchemaPlatform) platform: TPlatform, @param(SchemaBuildOption) options: TBuildOption) {
+    public static async buildProject(projectPath: string, platform: TPlatform, options: TBuildOption) {
         const { default: Launcher } = await import('../core/launcher');
         const launcher = new Launcher(projectPath);
         try { return await launcher.build(platform, options as any); }
@@ -98,7 +102,7 @@ export class CocosAPI {
      * @param platform 
      * @param dest 
      */
-    public static async makeProject(@param(SchemaPlatformCanMake) platform: TPlatformCanMake, @param(SchemaBuildDest) dest: TBuildDest) {
+    public static async makeProject(platform: TPlatformCanMake, dest: TBuildDest) {
         const { default: Launcher } = await import('../core/launcher');
         return await Launcher.make(platform, dest);
     }
@@ -108,7 +112,7 @@ export class CocosAPI {
      * @param platform 
      * @param dest 
      */
-    public static async runProject(@param(SchemaPlatform) platform: TPlatform, @param(SchemaBuildDest) dest: TBuildDest) {
+    public static async runProject(platform: TPlatform, dest: TBuildDest) {
         const { default: Launcher } = await import('../core/launcher');
         return await Launcher.run(platform, dest);
     }
@@ -118,7 +122,7 @@ export class CocosAPI {
      * @param platform
      * @param dest
      */
-    public static async uploadProject(@param(SchemaPlatform) platform: TPlatform, @param(SchemaBuildDest) dest: TBuildDest, @param(SchemaUploadAccessToken) accessToken?: TUploadAccessToken) {
+    public static async uploadProject(platform: TPlatform, dest: TBuildDest, accessToken?: TUploadAccessToken) {
         const { default: Launcher } = await import('../core/launcher');
         return await Launcher.upload(platform, dest, accessToken);
     }
@@ -128,7 +132,7 @@ export class CocosAPI {
      * @param platform
      * @param dest
      */
-    public static async publishProject(@param(SchemaPlatform) platform: TPlatform, @param(SchemaBuildDest) dest: TBuildDest) {
+    public static async publishProject(platform: TPlatform, dest: TBuildDest) {
         const { default: Launcher } = await import('../core/launcher');
         return await Launcher.publish(platform, dest);
     }

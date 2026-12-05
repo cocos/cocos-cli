@@ -1,7 +1,7 @@
 /**
  * Note: Do not use non-native nodejs modules here
  */
-const { spawn, spawnSync } = require('child_process');
+const { execFileSync, spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -10,6 +10,18 @@ const path = require('path');
  */
 function hasDevelopmentEnvironment() {
     return fs.existsSync(path.join(__dirname, '../repo.json'));
+}
+
+function readGitCommit(directory) {
+    if (!fs.existsSync(path.join(directory, '.git'))) return undefined;
+    try {
+        const commit = execFileSync('git', ['rev-parse', '--verify', 'HEAD'], {
+            cwd: directory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim();
+        return /^[a-f0-9]{40}$/.test(commit) ? commit : undefined;
+    } catch {
+        return undefined;
+    }
 }
 
 /**
@@ -189,6 +201,7 @@ async function create7ZipArchive(sourceDir, outputPath, options = {}) {
  * @param {number} [options.compressionLevel=5] Compression level (0-9)
  * @param {string[]} [options.exclude] Glob patterns to exclude
  * @param {boolean} [options.preserveSymlinks=true] Preserve symbolic links
+ * @param {boolean} [options.includeRoot=true] Include the source directory in the archive
  * @returns {Promise<string>} The generated archive path
  */
 async function createMacZipArchive(sourceDir, outputPath, options = {}) {
@@ -199,7 +212,8 @@ async function createMacZipArchive(sourceDir, outputPath, options = {}) {
     const {
         compressionLevel = 5,
         exclude = ['*.DS_Store'],
-        preserveSymlinks = true
+        preserveSymlinks = true,
+        includeRoot = true
     } = options;
 
     const resolvedSourceDir = path.resolve(sourceDir);
@@ -223,7 +237,7 @@ async function createMacZipArchive(sourceDir, outputPath, options = {}) {
     }
 
     zipArgs.push(resolvedOutputPath);
-    zipArgs.push(sourceDirName);
+    zipArgs.push(includeRoot ? sourceDirName : '.');
 
     exclude.forEach(pattern => {
         zipArgs.push('-x', pattern);
@@ -234,7 +248,7 @@ async function createMacZipArchive(sourceDir, outputPath, options = {}) {
     console.log(`Output file: ${resolvedOutputPath}`);
 
     await runCommand('zip', zipArgs, {
-        cwd: parentDir,
+        cwd: includeRoot ? parentDir : resolvedSourceDir,
         shell: false,
         stdio: ['ignore', 'ignore', 'inherit'],
         debug: false
@@ -289,6 +303,7 @@ module.exports = {
     runTscCommand,
     logTitle,
     hasDevelopmentEnvironment,
+    readGitCommit,
     create7ZipArchive,
     createMacZipArchive,
     zipArchive,

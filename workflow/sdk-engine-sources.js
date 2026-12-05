@@ -10,7 +10,7 @@ const { describeArtifact, runMatrix } = require('./sdk-matrix');
 const root = path.resolve(__dirname, '..');
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
 
-function selectRefs(text, policies, sourcePolicy, validationTag) {
+function selectRefs(text, policies, sourcePolicy, validationTag, requiredCommit) {
     const refs = new Map();
     for (const line of text.trim().split(/\r?\n/)) {
         const [commit, ref] = line.split(/\s+/);
@@ -35,7 +35,7 @@ function selectRefs(text, policies, sourcePolicy, validationTag) {
             const core = version.major + '.' + version.minor + '.' + version.patch;
             if (!newest.has(core)) newest.set(core, entry);
         }
-        selected = selected.filter(entry => !isPrerelease(entry) || [...newest.values()].includes(entry));
+        selected = selected.filter(entry => !isPrerelease(entry) || entry.commit === requiredCommit || [...newest.values()].includes(entry));
     }
     const baseline = sourcePolicy.baseline;
     if (validationTag === undefined && !selected.some(isPrerelease) && baseline && supported(baseline.untilStableTag) && !refs.has(`refs/tags/${baseline.untilStableTag}`) && !refs.has(`refs/tags/v${baseline.untilStableTag}`)) {
@@ -48,6 +48,9 @@ function selectRefs(text, policies, sourcePolicy, validationTag) {
         const single = selected.filter(entry => entry.tag === validationTag);
         if (single.length !== 1) throw new Error('Validation tag must be an existing, supported exact tag');
         return single;
+    }
+    if (requiredCommit && !selected.some(entry => entry.commit === requiredCommit)) {
+        throw new Error(`Expected Engine commit ${requiredCommit} is no longer referenced by a supported tag or baseline branch`);
     }
     if (!selected.length) throw new Error('No supported tags or baseline branch');
     return selected.sort((a, b) => a.ref.localeCompare(b.ref));
@@ -123,7 +126,7 @@ async function prepareSources(options) {
             : options.frozenRefs ?? execFileSync('git', ['ls-remote', '--heads', '--tags', sourcePolicy.repository], { encoding: 'utf8', timeout: 120000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
         if (!options.resume) {
             fs.writeFileSync(path.join(output, 'git-refs.snapshot.txt'), refs);
-            let selected = selectRefs(refs, policies, sourcePolicy, options.validationTag);
+            let selected = selectRefs(refs, policies, sourcePolicy, options.validationTag, process.env.SDK_REQUIRED_ENGINE_COMMIT);
             if (options.refIndex !== undefined) {
                 if (!options.frozenRefs || !Number.isInteger(options.refIndex) || !selected[options.refIndex]) throw Error('Invalid frozen source index');
                 selected = [selected[options.refIndex]];
@@ -145,7 +148,7 @@ async function prepareSources(options) {
         const cliManifest = options.preparedCache ? JSON.parse(fs.readFileSync(path.join(options.cli, 'cli-sdk.json'), 'utf8')) : null;
         const buildInputs = options.preparedCache ? require('./sdk-compiler-dependencies').compilerDependencies(options.cli, cliManifest) : null;
         const toolSources = options.preparedCache ? preparedCache.readToolSources(options.cli, cliManifest) : {};
-        const scripts = options.preparedCache ? ['sdk-source-compile.cjs', 'build-simulator-runtime.js', 'build-simulator.js', 'pack-sdk.js', 'sdk-engine-sources.js', 'sdk-prepared-cache.js', 'sdk-compiler-dependencies.js', 'engine-path.js'].map(file => [file, fs.readFileSync(path.join(__dirname, file), 'utf8')]) : [];
+        const scripts = options.preparedCache ? ['sdk-source-compile.cjs', 'build-simulator-runtime.js', 'build-simulator.js', 'pack-sdk.js', 'sdk-engine-sources.js', 'sdk-prepared-cache.js', 'sdk-compiler-dependencies.js', 'engine-path.js', 'engine-parts.js', 'engine-compatibility.js'].map(file => [file, fs.readFileSync(path.join(__dirname, file), 'utf8')]) : [];
         if (options.preparedCache) scripts.push(['harness-lock', fs.readFileSync(path.join(__dirname, '../package-lock.json'), 'utf8')]);
         if (options.preparedCache && (process.env.SKIP_SIMULATOR_BUILD === '1' || process.env.SKIP_SIMULATOR_RUNTIME_BUILD === '1')) throw Error('Prepared SDK caching requires complete simulator builds');
         for (let index = 0; index < report.refs.length; index++) {

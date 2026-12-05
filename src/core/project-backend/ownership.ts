@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { mkdir, readFile, writeFile, unlink, rename, realpath, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SceneSessionDescriptor } from '../scene/session/protocol';
+import { importPackModule } from '../packs';
 
 export interface ProjectBackendDescriptor {
     protocol: 1;
@@ -15,6 +16,8 @@ export interface ProjectBackendDescriptor {
     state: 'initializing' | 'ready' | 'stopping' | 'failed';
     sceneSession?: SceneSessionDescriptor;
     mcpUrl?: string;
+    /** Set by a preview server (start-preview-server) once its page can be opened. */
+    previewUrl?: string;
 }
 export class ProjectBackendError extends Error {
     constructor(public readonly code: string, message: string, public readonly backend?: ProjectBackendDescriptor) {
@@ -180,7 +183,7 @@ export class ProjectBackendLease {
             catch (error) { this.descriptor.state = 'failed'; this.server.ref(); throw error; }
         })();
     }
-    async publish(patch: Partial<Pick<ProjectBackendDescriptor, 'state' | 'sceneSession' | 'mcpUrl'>>): Promise<void> {
+    async publish(patch: Partial<Pick<ProjectBackendDescriptor, 'state' | 'sceneSession' | 'mcpUrl' | 'previewUrl'>>): Promise<void> {
         if (this.released) throw new Error('Backend ownership has been released');
         Object.assign(this.descriptor, patch);
         if (patch.state === 'failed') this.server.ref();
@@ -211,7 +214,7 @@ export async function ensureProjectOwnership(project: string): Promise<ProjectBa
         const pending = ProjectBackendLease.acquire(canonical).then(lease => {
             // Low-level SDK initialization has the same lifetime guarantee as Launcher startup.
             lease.onShutdown(async () => {
-                const { shutdownProjectResources } = await import('./runtime');
+                const { shutdownProjectResources } = await importPackModule<typeof import('./runtime')>('backend', 'core/project-backend/runtime');
                 await shutdownProjectResources(lease);
             });
             return lease;

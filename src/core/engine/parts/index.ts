@@ -1,0 +1,237 @@
+/**
+ * 引擎按分包下载：用到哪个分包，才把它装进引擎目录。
+ *
+ * 分包怎么切写在 engine-parts.json 里。装好之后引擎目录的结构和完整引擎一样，读引擎文件的代码不用改。
+ * 只有由这里装出来的引擎目录才会被补装；其它引擎目录（源码目录、整包 Engine SDK）当作完整的，不下载也不检查。
+ */
+import { existsSync } from 'fs';
+import { readdir } from 'fs/promises';
+import { join } from 'path';
+import { getEngineSelection, GlobalPaths } from '../../../global';
+import { cliInstall } from '../../../entry/components';
+import { installArchive, megabytes, queued, withDirectoryLock, writeJson } from '../../../entry/store';
+import { downloadRegistryFile, readEngineIndex, readRegistryIndex, readRegistryJson, registryFile, type EngineArtifact, type EngineRegistryIndex } from './registry';
+
+export interface EnginePartsCatalog {
+    base: string[];
+    parts: Record<string, { deps: string[]; paths: string[]; host?: boolean; extensions?: string[] }>;
+    platforms: Record<string, string[]>;
+    defaultPlatform: string[];
+}
+
+/** 由分包装出来的引擎目录里记的：它是哪个引擎、从哪里下的 */
+export interface ManagedEngine {
+    schemaVersion: 1;
+    engineVersion: string;
+    revision: string;
+    registry?: string;
+}
+
+export interface InstalledEnginePart {
+    schemaVersion: 1;
+    name: string;
+    artifact: string;
+    sha256: string;
+    bytes: number;
+    files: number;
+    unpackedBytes: number;
+    installedAt: string;
+}
+
+const shared = require('../../../../workflow/engine-parts') as {
+    STATE_DIR: string;
+    readEngineParts(root: string): EnginePartsCatalog;
+    resolvePartOrder(catalog: EnginePartsCatalog, names: readonly string[]): string[];
+    platformParts(catalog: EnginePartsCatalog, platform: string): string[];
+    artifactKey(catalog: EnginePartsCatalog, name: string): string;
+    readManagedEngine(enginePath: string): ManagedEngine | undefined;
+    readInstalledPart(enginePath: string, name: string): InstalledEnginePart | undefined;
+    missingParts(catalog: EnginePartsCatalog, enginePath: string, names: readonly string[]): string[];
+    engineStoreRoot(env?: NodeJS.ProcessEnv): string;
+    engineRegistry(root: string, env?: NodeJS.ProcessEnv): string | undefined;
+};
+const { locateEngine } = require('../../../../workflow/engine-path') as {
+    locateEngine(root: string, options: EngineRequest): { path: string; source: string; configured: boolean };
+};
+const { readPolicy, matchEngineVersion, describePolicy } = require('../../../../workflow/engine-compatibility');
+
+export interface EngineRequest {
+    explicitPath?: string;
+    projectRoot?: string;
+    projectConfig?: { path?: string; version?: string; revision?: string };
+}
+
+export interface EnsureEnginePartsOptions {
+    /** 引擎目录，默认是当前选中的引擎 */
+    enginePath?: string;
+    /** 下载源没有给这台机器提供的分包跳过不装，连同依赖它的分包；默认是报错 */
+    ifAvailable?: boolean;
+}
+
+let catalog: EnginePartsCatalog | undefined;
+export function enginePartsCatalog(): EnginePartsCatalog {
+    return catalog ??= shared.readEngineParts(GlobalPaths.workspace);
+}
+
+function currentEnginePath(enginePath?: string): string {
+    return enginePath ?? getEngineSelection()?.path ?? GlobalPaths.enginePath;
+}
+
+/** 引擎下载源：环境变量和本机配置里写的优先，没写就用装这份 CLI 时带的默认地址 */
+function configuredRegistry(): string | undefined {
+    return shared.engineRegistry(GlobalPaths.workspace) ?? cliInstall().engineRegistry;
+}
+
+/** 同一个引擎目录一次只让一个进程装分包。占着锁的进程已经不在了就接手 */
+function withEngineLock<T>(enginePath: string, action: () => Promise<T>): Promise<T> {
+    return withDirectoryLock(join(enginePath, shared.STATE_DIR, 'lock'), {
+        timeoutMs: Number(process.env.COCOS_ENGINE_LOCK_TIMEOUT_MS || 60 * 60 * 1000),
+        waiting: `[Engine] Waiting for another process to finish installing engine parts into ${enginePath}`,
+        timedOut: owner => `Timed out waiting for another process${owner} to finish installing engine parts into ${enginePath}`,
+    }, action);
+}
+
+async function installPart(enginePath: string, name: string, key: string, artifact: EngineArtifact, registry: string): Promise<void> {
+    const stateDir = join(enginePath, shared.STATE_DIR);
+    console.log(`[Engine] Downloading part ${name} (${megabytes(artifact.bytes)}) from ${registry}`);
+    await installArchive({
+        client: { registryFile, readRegistryJson, downloadRegistryFile }, registry, artifact,
+        target: enginePath, temporary: join(stateDir, 'tmp'), label: `Engine part ${name}`,
+        onProgress: percent => console.log(`[Engine] Downloading part ${name}: ${percent}%`),
+    });
+    const state: InstalledEnginePart = {
+        schemaVersion: 1, name, artifact: key, sha256: artifact.sha256, bytes: artifact.bytes,
+        files: artifact.files, unpackedBytes: artifact.unpackedBytes, installedAt: new Date().toISOString(),
+    };
+    await writeJson(join(stateDir, 'parts', `${name}.json`), state);
+    console.log(`[Engine] Installed part ${name} (${artifact.files} files, ${megabytes(artifact.unpackedBytes)})`);
+}
+
+/**
+ * 保证引擎目录里有这些分包和它们依赖的分包，缺的从下载源装上。返回这次新装的分包。
+ * 已经齐了就不访问下载源。不是由分包装出来的引擎目录直接返回。
+ */
+export async function ensureEngineParts(names: readonly string[], options: EnsureEnginePartsOptions = {}): Promise<string[]> {
+    const enginePath = currentEnginePath(options.enginePath);
+    const parts = enginePartsCatalog();
+    if (!shared.missingParts(parts, enginePath, names).length) return [];
+    return queued(enginePath, async () => {
+        const missing = shared.missingParts(parts, enginePath, names);
+        if (!missing.length) return [];
+        const managed = shared.readManagedEngine(enginePath)!;
+        const registry = configuredRegistry() ?? managed.registry;
+        if (!registry) {
+            throw new Error(`Engine ${managed.engineVersion} at ${enginePath} does not have the parts ${missing.join(', ')} yet, and no engine registry is configured to download them from. Set COCOS_ENGINE_REGISTRY, or engineRegistry in config.local.json.`);
+        }
+        const index = await readEngineIndex(registry, managed.engineVersion);
+        if (index.revision !== managed.revision) {
+            throw new Error(`Engine ${managed.engineVersion} at ${enginePath} was installed from revision ${managed.revision}, but ${registry} now publishes ${index.revision}. Parts of different revisions cannot be mixed; delete ${enginePath} to install the engine again.`);
+        }
+        return withEngineLock(enginePath, async () => {
+            const installed: string[] = [];
+            const skipped = new Set<string>();
+            for (const name of shared.missingParts(parts, enginePath, names)) {
+                const key = shared.artifactKey(parts, name);
+                const artifact = index.parts[name]?.artifacts?.[key];
+                if (!artifact || parts.parts[name].deps.some(dep => skipped.has(dep))) {
+                    if (options.ifAvailable) { skipped.add(name); continue; }
+                    throw new Error(`Engine registry ${registry} has no part ${name}${key === 'any' ? '' : ` for ${key}`} of engine ${managed.engineVersion}`);
+                }
+                await installPart(enginePath, name, key, artifact, registry);
+                installed.push(name);
+            }
+            return installed;
+        });
+    });
+}
+
+/** 这个分包是不是下载装好的。不是由分包装出来的引擎目录一律返回 false */
+export function hasInstalledEnginePart(name: string, enginePath?: string): boolean {
+    const directory = currentEnginePath(enginePath);
+    return !!shared.readManagedEngine(directory) && !!shared.readInstalledPart(directory, name);
+}
+
+/** 构建这个目标平台要读的引擎分包 */
+export function enginePartsForPlatform(platform: string): string[] {
+    return shared.platformParts(enginePartsCatalog(), platform);
+}
+
+/** 构建、生成、运行这个目标平台之前调用 */
+export function ensureEnginePlatform(platform: string, options?: EnsureEnginePartsOptions): Promise<string[]> {
+    return ensureEngineParts(enginePartsForPlatform(platform), options);
+}
+
+async function isEmptyOrAbsent(directory: string): Promise<boolean> {
+    return readdir(directory).then(entries => entries.length === 0, error => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+        throw error;
+    });
+}
+
+/** 在一个空目录里开始装某个版本的引擎：记下版本和修订号，再装基础分包 */
+export async function installEngine(target: string, version: string, registry: string, root?: EngineRegistryIndex): Promise<void> {
+    const policy = readPolicy(GlobalPaths.workspace);
+    if (!matchEngineVersion(version, policy).supported) {
+        throw new Error(`Engine ${version} from ${registry} is not supported by this CLI. Supported: ${describePolicy(policy)}`);
+    }
+    const index = await readEngineIndex(registry, version, root);
+    const managed = shared.readManagedEngine(target);
+    if (managed) {
+        if (managed.engineVersion !== version || managed.revision !== index.revision) {
+            throw new Error(`${target} already holds engine ${managed.engineVersion} (${managed.revision}); ${registry} publishes ${version} (${index.revision}). Delete ${target} to install the engine again.`);
+        }
+    } else {
+        if (!await isEmptyOrAbsent(target)) throw new Error(`Cannot install engine ${version} into ${target}: the directory is not empty and was not created by cocos-cli`);
+        const state: ManagedEngine = { schemaVersion: 1, engineVersion: version, revision: index.revision, registry };
+        await writeJson(join(target, shared.STATE_DIR, 'engine.json'), state);
+    }
+    await ensureEngineParts(enginePartsCatalog().base, { enginePath: target });
+}
+
+/**
+ * 选引擎之前调用：要用的引擎目录里还没有引擎、又配置了下载源时，先把基础分包装好。
+ * 没有人指定引擎目录时装到本机的引擎存放目录，按版本分开；指定了一个空目录就装在那个目录里。
+ */
+export async function prepareEngine(request: EngineRequest = {}): Promise<void> {
+    const root = GlobalPaths.workspace;
+    const located = locateEngine(root, request);
+    if (shared.readManagedEngine(located.path)) {
+        await ensureEngineParts(enginePartsCatalog().base, { enginePath: located.path });
+        return;
+    }
+    if (existsSync(join(located.path, 'package.json'))) return;
+    const registry = configuredRegistry();
+    if (!registry) return; // 没有下载源：交给选引擎那一步报“引擎不存在”
+    if (located.configured && !await isEmptyOrAbsent(located.path)) return;
+    const index = await readRegistryIndex(registry);
+    const pinned = request.projectConfig?.version;
+    const version = typeof pinned === 'string' && pinned.trim() ? pinned : index.default;
+    await installEngine(located.configured ? located.path : join(shared.engineStoreRoot(), version), version, registry, index);
+}
+
+export interface EnginePartsReport {
+    enginePath: string;
+    /** false：不是由分包装出来的引擎目录，当作完整的 */
+    managed: boolean;
+    engineVersion?: string;
+    revision?: string;
+    registry?: string;
+    /** installed 为 null：引擎目录不是分包装出来的，没有逐个分包的记录 */
+    parts: Array<{ name: string; deps: string[]; installed: boolean | null; files?: number; unpackedBytes?: number; installedAt?: string }>;
+}
+
+/** 引擎目录里每个分包装没装。只读本机，不访问下载源 */
+export function describeEngineParts(enginePath?: string): EnginePartsReport {
+    const directory = currentEnginePath(enginePath);
+    const managed = shared.readManagedEngine(directory);
+    const parts = enginePartsCatalog();
+    return {
+        enginePath: directory, managed: !!managed,
+        engineVersion: managed?.engineVersion, revision: managed?.revision,
+        registry: configuredRegistry() ?? managed?.registry,
+        parts: Object.keys(parts.parts).map(name => {
+            const state = managed ? shared.readInstalledPart(directory, name) : undefined;
+            return { name, deps: parts.parts[name].deps, installed: managed ? !!state : null, files: state?.files, unpackedBytes: state?.unpackedBytes, installedAt: state?.installedAt };
+        }),
+    };
+}

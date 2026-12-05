@@ -8,7 +8,7 @@
 
 - `cocos-cli/host/core/scene/runtime/core`：导入并注册公开内核，不注册 Operation、Camera、Gizmo、Preview 等私有服务。
 - `cocos-cli/host/core/scene/runtime/context`：共享 Service registry、BaseService、事件总线、视图更新注册、地形会话适配及 registerNodeCreateDragFactory。私有服务必须使用这一份内核，不能另打入一份 registry。拖拽预览和落点计算由私有工厂提供，NodeService 保留节点创建、Canvas/Prefab 事务及撤销能力；无视图的 CLI 拖拽接口明确返回 NOT_EDITABLE，不加载私有实现。
-- `cocos-cli/host/core/scene/runtime/resources/index`：公开引擎/脚本/场景数据路由和 settings 缓存失效接口。没有编辑页面和私有 bundle，也不启动项目、Worker 或服务器。
+- `cocos-cli/host/core/scene/runtime/resources/index`：公开引擎/脚本/场景数据路由和 settings 缓存失效接口。没有编辑页面和私有 bundle，也不启动项目、Worker 或服务器。其中引擎、脚本和 settings 的实现在 `src/core/preview`，预览服务用的是同一份；`resources/scripting-routes`、`resources/settings` 这两个出口的名字不变，指向新的位置。
 
 CLI 的 `host/*` 通配出口已替换为明确的出口清单，包含构建、模拟器及配对版本内部适配。本轮增加节点事务工具、探针快照等私有 runtime 消费的明确出口；这不是已完成精简的通用 SDK。新增场景装配优先使用 runtime 入口；后续继续将细粒度旧引用收敛。历史 `dist/*` 仍为兼容保留，不应视作稳定 API。
 

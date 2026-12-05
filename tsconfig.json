@@ -37,6 +37,6 @@
         "src/core/builder/platforms/**/src/view/**",
         "tests/**",
         "e2e/**",
-        "src/core/scene/runtime/browser-assets/**"
+        "src/core/preview/browser/**"
     ]
 }

@@ -1,14 +1,13 @@
 import { IBuildTask, IPluginHookName } from '../../@types/protected';
+import { settingsTaskNames } from './settings-task-list';
 
 type TaskType = 'dataTasks' | 'settingTasks' | 'buildTasks' | 'md5Tasks' | 'postprocessTasks' | string;
 
 export class TaskManager {
 
     private static readonly tasks: Record<TaskType, string[]> = {
-        dataTasks: [
-            'data-task/asset',
-            'data-task/script',
-        ],
+        // 生成 settings 的两组任务和预览共用同一份名单
+        dataTasks: settingsTaskNames.dataTasks,
         // 注意先后顺序，不可随意调整，具体参考XXX（TODO）
         buildTasks: [
             // 资源处理，先脚本，后资源，资源包含 Bundle
@@ -19,11 +18,7 @@ export class TaskManager {
             // 项目处理
             'postprocess-task/suffix', // TODO 需要允许用户在 md5 注入之前修改内容
         ],
-        settingTasks: [
-            'setting-task/asset',
-            'setting-task/script',
-            'setting-task/options',
-        ],
+        settingTasks: settingsTaskNames.settingTasks,
         postprocessTasks: [
             'postprocess-task/template',
         ],

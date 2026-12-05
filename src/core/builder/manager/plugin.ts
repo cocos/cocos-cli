@@ -17,6 +17,7 @@ import { createBuilderPlatformMetadataNodes, createBuilderRenderSchema } from '.
 import { configurationRegistry } from '../../configuration';
 import type { ICocosConfigurationPropertySchema } from '../../configuration/script/metadata';
 import { GlobalPaths } from '../../../global';
+import { ensurePlatformComponents } from '../../../entry/components';
 import { existsSync, readdirSync, realpathSync, statSync } from 'fs';
 import utils from '../../base/utils';
 import { copy, outputJSON, readJSON, readJSONSync } from 'fs-extra';
@@ -282,18 +283,26 @@ export class PluginManager extends EventEmitter {
         });
     }
 
-    async init() {
+    /** 扫一遍本机的平台目录，把还没见过的平台记下来 */
+    private async scanPlatforms() {
         for (const root of pluginRoots) {
             if (!existsSync(root)) {
                 continue;
             }
             const infos = await scanPluginRoot(root);
             for (const info of infos) {
+                if (this.platformRegisterInfoPool.has(info.platform)) {
+                    continue;
+                }
                 this._registerI18n(info);
                 this.translateConfigDisplayFields(info.config);
                 this.platformRegisterInfoPool.set(info.platform, info);
             }
         }
+    }
+
+    async init() {
+        await this.scanPlatforms();
         const builtinExtensionsRoot = resolveBuiltinExtensionsRoot();
         this.extensionBuilderHooks = builtinExtensionsRoot ? this.scanBuiltinExtensionBuilderHooks(builtinExtensionsRoot) : [];
         this.translateConfigItemsDisplayFields(builderConfig.commonOptionConfigs);
@@ -315,7 +324,12 @@ export class PluginManager extends EventEmitter {
             console.debug(`platform ${platform} has register already!`);
             return;
         }
-        const info = this.platformRegisterInfoPool.get(platform);
+        let info = this.platformRegisterInfoPool.get(platform);
+        if (!info && (await ensurePlatformComponents(platform)).length) {
+            // 按组件下载的 CLI：这个平台的组件刚装上，重新扫一遍
+            await this.scanPlatforms();
+            info = this.platformRegisterInfoPool.get(platform);
+        }
         if (!info) {
             throw new Error(`Can not find platform register info for ${platform}`);
         }

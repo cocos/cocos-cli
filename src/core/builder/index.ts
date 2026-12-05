@@ -1,32 +1,31 @@
 import { readJSONSync } from 'fs-extra';
 import i18n from '../base/i18n';
-import { BuildExitCode, BuildStageProgressCallback, IBuildCommandOption, IBuildResultData, IBuildStageOptions, IBuildTaskOption, IBundleBuildOptions, IPreviewSettingsResult, Platform } from './@types/private';
+import { BuildExitCode, BuildStageProgressCallback, IBuildCommandOption, IBuildResultData, IBuildStageOptions, IBuildTaskOption, IBundleBuildOptions, Platform } from './@types/private';
 import { pluginManager } from './manager/plugin';
-import { cloneConfigValue, formatMSTime } from './share/utils';
+import { formatMSTime } from './share/utils';
 import { newConsole } from '../base/console';
 import { basename, extname, isAbsolute, join } from 'path';
-import assetManager from '../assets/manager/asset';
-import { removeDbHeader } from './worker/builder/utils';
 import builderConfig from './share/builder-config';
 import { BuildConfiguration } from './@types/config-export';
 import utils from '../base/utils';
 import { middlewareService } from '../../server/middleware/core';
 import BuildMiddleware from './build.middleware';
 import { BuildGlobalInfo } from './share/global';
+import { ensureEnginePlatform } from '../engine/parts';
+import { initBuildCore } from './core';
 export { clearCache } from './cache';
 export type { BuildCacheScope, ClearCacheOptions, ClearCacheResult } from './cache';
+// 预览也要用的两个接口实现在 core 里，这里照原样导出
+export { getPreviewSettings, queryDefaultBuildConfigByPlatform } from './core';
+
+/** 提供 /build/<平台>/<输出名>/… 的访问路由，run 阶段用它打开构建产物 */
+export function registerBuildMiddleware() {
+    middlewareService.register('Build', BuildMiddleware);
+}
 
 export async function init(platform?: string[]) {
-    await builderConfig.init();
-    await pluginManager.init();
-    middlewareService.register('Build', BuildMiddleware);
-    if (platform?.length) {
-        for (const platformName of platform) {
-            await pluginManager.register(platformName);
-        }
-    } else {
-        await pluginManager.registerAllPlatform();
-    }
+    await initBuildCore(platform);
+    registerBuildMiddleware();
 }
 
 function getBuilderLogRoot() {
@@ -96,6 +95,8 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
 
     // 显示构建开始信息
     try {
+        // 构建这个平台要读的引擎分包还没装的话，先装上
+        await ensureEnginePlatform(platform);
         const builder = await createBuildTask(platform, options);
         newConsole.buildStart(platform);
 
@@ -145,6 +146,7 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
 
     try {
         bundleOptions.logDest = ensureBuildLogSink({ platform: options.platform }, tasksLabel, bundleOptions.logDest);
+        await ensureEnginePlatform(options.platform);
         newConsole.stage('BUNDLE', `${tasksLabel} (${options.platform}) starting...`);
         console.debug('Start build task, options:', options);
         newConsole.trackMemoryStart(`builder:build-bundle-total`);
@@ -240,6 +242,8 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
     ensureBuildLogSink(options, options.taskName, options.logDest);
 
     try {
+        // 生成、运行这些后续阶段同样要读这个平台的引擎分包
+        await ensureEnginePlatform(options.platform);
         options.dest = utils.Path.resolveToRaw(options.dest);
         const buildOptions = readBuildTaskOptions(options.dest);
         if (!buildOptions) {
@@ -381,37 +385,6 @@ function readBuildTaskOptions(root: string): IBuildTaskOption<any> {
     return readJSONSync(configFile);
 }
 
-export async function getPreviewSettings<P extends Platform>(options?: IBuildTaskOption<P>): Promise<IPreviewSettingsResult> {
-    const temp = options || (await pluginManager.getOptionsByPlatform('web-desktop'));
-    const buildOptions = JSON.parse(JSON.stringify(temp));
-    buildOptions.preview = true;
-    // TODO 预览 settings 的排队之类的
-    const { BuildTask } = await import('./worker/builder/index');
-    const buildTask = new BuildTask(buildOptions.taskId || 'v', buildOptions as unknown as IBuildTaskOption<Platform>);
-    const previewSettingsStart = Date.now();
-
-    // 拿出 settings 信息
-    const settings = await buildTask.getPreviewSettings();
-
-    // 拼接脚本对应文件的 map
-    const script2library: { [index: string]: string } = {};
-    for (const uuid of buildTask.cache.scriptUuids) {
-        const asset = assetManager.queryAsset(uuid);
-        if (!asset) {
-            console.error('unknown script uuid: ' + uuid);
-            continue;
-        }
-        script2library[removeDbHeader(asset.url).replace(/.ts$/, '.js')] = asset.library + '.js';
-    }
-    console.log(`Get settings.js in preview: ${Date.now() - previewSettingsStart}ms`);
-    // 返回数据
-    return {
-        settings,
-        script2library,
-        bundleConfigs: buildTask.bundleManager.bundles.map((x) => x.config),
-    };
-}
-
 export function queryBuildConfig() {
     return builderConfig.getProject<BuildConfiguration>();
 }
@@ -455,8 +428,4 @@ export async function queryAssetsInBundle(uuid: string, bundleFilterConfig?: imp
 
 export function getRegisteredPlatforms() {
     return pluginManager.getRegisteredPlatforms();
-}
-
-export async function queryDefaultBuildConfigByPlatform(platform: Platform) {
-    return cloneConfigValue(await pluginManager.getOptionsByPlatform(platform));
 }

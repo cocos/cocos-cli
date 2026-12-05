@@ -13,7 +13,7 @@
 - 📦 **资源管理**：导入导出资源，批量处理
 - ⚡ **构建系统**：多平台构建支持
 - 🖥️ **模拟器预览**：从 CLI 构建并启动 Cocos 模拟器
-- 🎨 **交互式界面**：向导式操作流程
+- 👀 **浏览器预览**：预览服务，在浏览器里运行项目
 
 ## 📋 环境要求
 
@@ -66,7 +66,7 @@
 
 查看 [快速开始指南](docs/zh/quick-start.md) 了解详细使用步骤。
 
-运行时可用 `--engine-path "D:/engines/custom engine"` 覆盖引擎；优先级为命令行 > 项目 `settings/cocos.config.json` 的 `engineSdk.path` > 本机 `config.local.json.enginePath` > 默认 `packages/engine`。项目可以用 `engineSdk.version` / `revision` 锁定精确身份，详见[环境配置说明](docs/dev/environment-setup.md)。
+运行时可用 `--engine-path "D:/engines/custom engine"` 指定引擎。CLI 依次使用命令行路径、项目的 `engineSdk.path`、CLI 根目录 `config.local.json` 的 `enginePath`、默认的 `packages/engine`。项目可用 `engineSdk.version` 校验所选引擎的版本。详见[环境配置说明](docs/dev/environment-setup.md)。
 
 ## 📚 基本命令
 
@@ -74,20 +74,18 @@
 # 创建项目
 cocos create --project ./my-project
 
+# 启动预览服务，在浏览器里运行项目；停止用 Ctrl+C 或 stop-preview-server
+cocos start-preview-server --project ./my-project
+cocos stop-preview-server --project ./my-project
+
 # 构建项目
 cocos build --project ./my-project --platform web-mobile
-
-# 导入项目
-cocos import --project ./my-project
-
-# 显示项目信息
-cocos info --project ./my-project
 
 # 启动 MCP 服务器
 cocos start-mcp-server --project ./my-project --port 9527
 
-# 交互式向导
-cocos wizard
+# 检查 CLI 和引擎是否齐全
+cocos doctor --project ./my-project
 
 # 显示帮助
 cocos --help
