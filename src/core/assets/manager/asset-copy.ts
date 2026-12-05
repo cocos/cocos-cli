@@ -1,7 +1,12 @@
-import { existsSync, readdir, stat } from 'fs-extra';
-import { basename, dirname, extname, join, relative } from 'path';
+import { existsSync, readdir, readFileSync, stat } from 'fs-extra';
+import { basename, dirname, extname, join, relative, resolve } from 'path';
 import type { AssetOperationOption } from '../@types/public';
 import utils from '../../base/utils';
+import { allocateFreshCopyAlias, isValidAlias, parseAssetAliasRef, readMetaAlias } from '../../tscene/alias';
+import { editTsceneAssets, remapTsceneUuidValues } from '../../tscene/asset-paths';
+import { findConflictingSibling, isTextSceneFile } from '../../tscene/format-registry';
+import { getReservedLiveAliases } from '../asset-handler/utils/resolve-asset-references';
+import assetDBManager from './asset-db';
 import { copyPath, deletePath, readPath, renamePath, writePath } from './filesystem';
 
 type JsonRecord = Record<string, unknown>;
@@ -154,10 +159,121 @@ async function collectMetaCopyEntries(source: string): Promise<{ entries: MetaCo
     return { entries, paths: metaPaths };
 }
 
+function stripMetaAlias(meta: JsonRecord): void {
+    if ('alias' in meta) {
+        delete meta.alias;
+    }
+    if (isRecord(meta.userData) && 'alias' in meta.userData) {
+        delete meta.userData.alias;
+    }
+}
+
+function setMetaAlias(meta: JsonRecord, alias: string): void {
+    if (!isRecord(meta.userData)) {
+        meta.userData = {};
+    }
+    (meta.userData as JsonRecord).alias = alias;
+    if ('alias' in meta) {
+        delete meta.alias;
+    }
+}
+
+function findAssetsRoot(targetPath: string): string | undefined {
+    const dbTarget = assetDBManager.assetDBMap.assets?.options?.target;
+    if (typeof dbTarget === 'string' && dbTarget.length > 0 && utils.Path.contains(dbTarget, targetPath)) {
+        return resolve(dbTarget);
+    }
+    let cur = resolve(dirname(targetPath));
+    let outermostAssets: string | undefined;
+    while (true) {
+        if (basename(cur) === 'assets') {
+            if (existsSync(join(dirname(cur), 'settings')) || existsSync(join(dirname(cur), 'package.json'))) {
+                return cur;
+            }
+            outermostAssets = cur;
+        }
+        const parent = dirname(cur);
+        if (parent === cur) {
+            return outermostAssets;
+        }
+        cur = parent;
+    }
+}
+
+async function collectReservedAliases(assetsRoot: string | undefined): Promise<Set<string>> {
+    const assetsDb = assetDBManager.assetDBMap.assets;
+    if (assetsDb?.path2asset && assetsDb.path2asset.size > 0) {
+        return getReservedLiveAliases(assetsDb);
+    }
+    const reserved = new Set<string>();
+    if (!assetsRoot || !existsSync(assetsRoot)) {
+        return reserved;
+    }
+    const metaPaths: string[] = [];
+    await collectNestedMetaPaths(assetsRoot, metaPaths);
+    for (const metaPath of metaPaths) {
+        try {
+            const parsed = JSON.parse(readFileSync(metaPath, 'utf8'));
+            const alias = readMetaAlias(parsed);
+            if (alias) {
+                reserved.add(alias);
+            }
+        } catch {
+            // Ignore unreadable meta files while scanning reserved aliases.
+        }
+    }
+    return reserved;
+}
+
+function toDbAssetsUrl(filePath: string, assetsRoot: string | undefined): string {
+    if (assetsRoot) {
+        const rel = relative(assetsRoot, filePath).replace(/\\/g, '/');
+        if (rel && !rel.startsWith('..')) {
+            return `db://assets/${rel}`;
+        }
+    }
+    return `db://assets/${basename(filePath)}`;
+}
+
+function replaceMappedTsceneContent(
+    content: string,
+    uuidMap: Map<string, string>,
+    aliasMap: Map<string, string>,
+): string | null {
+    let working = content;
+    let changed = false;
+
+    if (aliasMap.size > 0) {
+        const edited = editTsceneAssets(working, (assetPath) => {
+            if (!assetPath.startsWith('asset://')) return undefined;
+            const parsed = parseAssetAliasRef(assetPath);
+            if (!parsed || !parsed.valid) return undefined;
+            const mapped = aliasMap.get(parsed.alias);
+            if (!mapped || mapped === parsed.alias) return undefined;
+            return { path: parsed.hasAt ? `asset://${mapped}@${parsed.subSuffix}` : `asset://${mapped}` };
+        });
+        if (edited && edited.edits.length > 0) {
+            working = edited.text;
+            changed = true;
+        }
+    }
+
+    if (uuidMap.size > 0) {
+        const remapped = remapTsceneUuidValues(working, (uuid) => uuidMap.get(uuid));
+        if (remapped && remapped.count > 0) {
+            working = remapped.text;
+            changed = true;
+        }
+    }
+
+    return changed ? working : null;
+}
+
 async function collectAssetContentCopyEntries(
     source: string,
     metaPaths: string[],
     uuidMap: Map<string, string>,
+    aliasMap: Map<string, string>,
 ): Promise<AssetContentCopyEntry[]> {
     const entries: AssetContentCopyEntry[] = [];
     for (const metaPath of metaPaths) {
@@ -165,13 +281,16 @@ async function collectAssetContentCopyEntries(
         if (!existsSync(assetPath) || (await stat(assetPath)).isDirectory()) {
             continue;
         }
-        if (!JSON_ASSET_EXTENSIONS.has(extname(assetPath).toLowerCase())) {
+        const isText = isTextSceneFile(assetPath);
+        if (!isText && !JSON_ASSET_EXTENSIONS.has(extname(assetPath).toLowerCase())) {
             continue;
         }
 
         const content = await readPath(assetPath, 'utf8');
         const text = typeof content === 'string' ? content : content.toString('utf8');
-        const rewritten = replaceMappedJsonStrings(text, uuidMap);
+        const rewritten = isText
+            ? replaceMappedTsceneContent(text, uuidMap, aliasMap)
+            : replaceMappedJsonStrings(text, uuidMap);
         if (rewritten === null) {
             continue;
         }
@@ -221,18 +340,46 @@ export async function copyAssetSource(
     target: string,
     options?: AssetOperationOption,
 ): Promise<AssetCopyTransaction> {
+    const conflictingSibling = findConflictingSibling(target);
+    if (conflictingSibling && (isTextSceneFile(target) || isTextSceneFile(conflictingSibling))) {
+        throw new Error(
+            `[ASSET_FORMAT_COLLISION] Cannot copy to ${basename(target)} because conflicting sibling ${basename(conflictingSibling)} exists in the same directory.`,
+        );
+    }
+
     const { entries: metaEntries, paths: metaPaths } = await collectMetaCopyEntries(source);
     const uuidMap = new Map<string, string>();
+    const hasCopiedTextScenes = metaPaths.some((metaPath) => isTextSceneFile(metaPath.slice(0, -'.meta'.length)));
+    const assetsRoot = hasCopiedTextScenes ? findAssetsRoot(target) : undefined;
+    const reservedAliases = hasCopiedTextScenes ? await collectReservedAliases(assetsRoot) : new Set<string>();
+    const aliasMap = new Map<string, string>();
 
     for (const entry of metaEntries) {
         collectMetaUuidMap(entry.meta, utils.UUID.generate(false), uuidMap);
     }
 
-    const rewrittenMetas = metaEntries.map((entry) => ({
-        relativePath: entry.relativePath,
-        content: `${JSON.stringify(replaceMappedUuids(entry.meta, uuidMap), null, 2)}\n`,
-    }));
-    const rewrittenAssets = await collectAssetContentCopyEntries(source, metaPaths, uuidMap);
+    const rewrittenMetas = metaEntries.map((entry) => {
+        const cloned = replaceMappedUuids(entry.meta, uuidMap) as JsonRecord;
+        const oldAlias = readMetaAlias(entry.meta);
+        stripMetaAlias(cloned);
+        if (hasCopiedTextScenes && oldAlias && isValidAlias(oldAlias) && typeof cloned.uuid === 'string') {
+            const targetAssetPath = entry.relativePath === null
+                ? target
+                : join(target, entry.relativePath.slice(0, -'.meta'.length));
+            const targetUrl = toDbAssetsUrl(targetAssetPath, assetsRoot);
+            const importer = typeof cloned.importer === 'string' ? cloned.importer : '';
+            if (importer !== 'directory' && importer !== 'typescript' && importer !== 'javascript') {
+                const freshAlias = allocateFreshCopyAlias(targetUrl, cloned.uuid, reservedAliases);
+                setMetaAlias(cloned, freshAlias);
+                aliasMap.set(oldAlias, freshAlias);
+            }
+        }
+        return {
+            relativePath: entry.relativePath,
+            content: `${JSON.stringify(cloned, null, 2)}\n`,
+        };
+    });
+    const rewrittenAssets = await collectAssetContentCopyEntries(source, metaPaths, uuidMap, aliasMap);
 
     const transactionId = utils.UUID.generate(false);
     const targetDirectory = dirname(target);

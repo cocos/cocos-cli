@@ -9,6 +9,9 @@ import { v4 } from 'node-uuid';
 jest.mock('fs-extra');
 jest.mock('node-uuid');
 jest.mock('../utils');
+jest.mock('../../tscene/template', () => ({
+    createSceneFile: jest.fn(() => ({ ok: true })),
+}));
 
 const mockExistsSync = existsSync as jest.MockedFunction<typeof existsSync>;
 const mockReadJSON = readJSON as unknown as jest.MockedFunction<(file: string) => Promise<any>>;

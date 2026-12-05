@@ -17,6 +17,13 @@ import assetConfig from '../asset-config';
 import scripting from '../../scripting';
 import { AssetChangeInfo, DBChangeType } from '../../scripting/packer-driver/asset-db-interop';
 import { AssetActionEnum } from '@cocos/asset-db';
+import {
+    getLiveMetadata,
+    invalidateLiveMetadata,
+    isTsceneAssetStale,
+    isTsceneSource,
+} from '../asset-handler/assets/scene/tscene';
+import { invalidateMetaAliasCache } from '../asset-handler/utils/resolve-asset-references';
 
 const AssetDBPriority: Record<string, number> = {
     internal: 99,
@@ -628,6 +635,7 @@ class AssetDBManager extends EventEmitter {
             });
             console.debug(`refresh db ${name} success`);
         }
+        await reconcileStaleTsceneAssets();
         newConsole.trackTimeEnd('asset-db:refresh-all-database', { output: true });
         this.emit('assets:refresh-finish');
         this.state = 'free';
@@ -945,4 +953,92 @@ async function afterStartDB(dbInfoMap: Record<string, IAssetDBInfo>) {
             }
         }
     }
+
+    await reconcileStaleTsceneAssets();
+}
+
+let inflightReconcile: Promise<void> | undefined;
+let reconcileDirty = false;
+
+export function reconcileStaleTsceneAssets(): Promise<void> {
+    if (inflightReconcile) {
+        reconcileDirty = true;
+        return inflightReconcile;
+    }
+    inflightReconcile = (async () => {
+        try {
+            do {
+                reconcileDirty = false;
+                const assetsDb = assetDBManager.assetDBMap.assets;
+                if (!assetsDb || !assetsDb.path2asset) {
+                    return;
+                }
+                invalidateLiveMetadata();
+                invalidateMetaAliasCache();
+                const tsceneAssets: any[] = [];
+                for (const asset of assetsDb.path2asset.values()) {
+                    if (asset && asset.source && isTsceneSource(asset.source)) {
+                        tsceneAssets.push(asset);
+                    }
+                }
+                if (tsceneAssets.length === 0) {
+                    continue;
+                }
+                let metadata;
+                try {
+                    metadata = getLiveMetadata();
+                } catch (error) {
+                    console.warn('[tscene] Skipping stale asset reconciliation:', error);
+                    continue;
+                }
+                const staleAssets = new Map<string, { uuid: string; url: string; isPrefab: boolean; depends: string[] }>();
+                for (const asset of tsceneAssets) {
+                    if (isTsceneAssetStale(asset, metadata)) {
+                        const rawDepends = typeof asset.getData === 'function' ? asset.getData('depends') : undefined;
+                        staleAssets.set(asset.uuid, {
+                            uuid: asset.uuid,
+                            url: asset.url || asset.uuid,
+                            isPrefab: asset.source.toLowerCase().endsWith('.tprefab'),
+                            depends: Array.isArray(rawDepends) ? rawDepends.filter((d: unknown): d is string => typeof d === 'string') : [],
+                        });
+                    }
+                }
+                // Reimport `.tprefab` assets in dependency-first topological order before `.tscene` assets.
+                const orderedUuids: string[] = [];
+                const visited = new Set<string>();
+                const visiting = new Set<string>();
+                const visitPrefab = (uuid: string) => {
+                    if (visited.has(uuid) || visiting.has(uuid)) return;
+                    const entry = staleAssets.get(uuid);
+                    if (!entry || !entry.isPrefab) return;
+                    visiting.add(uuid);
+                    for (const depUuid of entry.depends) {
+                        if (staleAssets.has(depUuid) && staleAssets.get(depUuid)!.isPrefab) {
+                            visitPrefab(depUuid);
+                        }
+                    }
+                    visiting.delete(uuid);
+                    visited.add(uuid);
+                    orderedUuids.push(uuid);
+                };
+                const sortedEntries = [...staleAssets.values()].sort((a, b) => (a.url < b.url ? -1 : a.url > b.url ? 1 : 0));
+                for (const entry of sortedEntries) {
+                    if (entry.isPrefab) visitPrefab(entry.uuid);
+                }
+                for (const entry of sortedEntries) {
+                    if (!entry.isPrefab) orderedUuids.push(entry.uuid);
+                }
+                for (const uuid of orderedUuids) {
+                    try {
+                        await assetsDb.reimport(uuid);
+                    } catch (error) {
+                        console.warn(`[tscene] Failed to reconcile stale asset ${uuid}:`, error);
+                    }
+                }
+            } while (reconcileDirty);
+        } finally {
+            inflightReconcile = undefined;
+        }
+    })();
+    return inflightReconcile;
 }

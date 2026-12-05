@@ -9,11 +9,21 @@ function isWithin(root, target) {
     return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
+function githubRepository(remote) {
+    const match = /^(?:https:\/\/github\.com(?::443)?\/|ssh:\/\/git@github\.com(?::22)?\/|git@github\.com:)([a-z0-9-]+)\/([\w.-]+)\/?$/i.exec(remote ?? '');
+    if (!match) return undefined;
+    return `${match[1]}/${match[2].replace(/\.git$/i, '')}`;
+}
+
 /** Explicit source acquisition. Existing SDKs and local source changes are preserved. */
 class UpdateRepo {
-    constructor({ rootDir = path.resolve(__dirname, '..'), update = false, exec = execFileSync } = {}) {
+    constructor({ rootDir = path.resolve(__dirname, '..'), update = false, checkout = 'hard', protocol, exec = execFileSync } = {}) {
+        if (!['soft', 'hard'].includes(checkout)) throw new Error('Checkout mode must be soft or hard');
+        if (protocol !== undefined && !['git', 'https'].includes(protocol)) throw new Error('Protocol must be git or https');
         this.rootDir = fs.realpathSync(rootDir);
         this.update = update;
+        this.checkout = checkout;
+        this.protocol = protocol;
         this.exec = exec;
     }
 
@@ -40,24 +50,65 @@ class UpdateRepo {
         }).sort((a, b) => a.target.length - b.target.length);
     }
 
-    async run() {
-        const entries = this.readRepoConfig();
+    cloneUrl(entry) {
+        if (!this.protocol) return entry.repo;
+        const repository = githubRepository(entry.repo);
+        if (!repository) throw new Error(`Cannot select a GitHub protocol for ${entry.name} in repo.json`);
+        const prefix = this.protocol === 'git' ? 'git@github.com:' : 'https://github.com/';
+        return `${prefix}${repository}.git`;
+    }
+
+    checkUpdate(entry) {
+        if (!fs.existsSync(path.join(entry.target, '.git'))) return `Preserving non-Git directory: ${entry.target}`;
+        if (this.git(['status', '--porcelain', '--untracked-files=all'], entry.target)) {
+            return `Local changes found; preserve or commit them before updating: ${entry.target}`;
+        }
+        let origin;
+        try {
+            origin = this.git(['config', '--get', 'remote.origin.url'], entry.target);
+        } catch (error) {
+            if (this.checkout === 'hard') throw error;
+            return `Cannot read origin; preserving repository: ${entry.target}`;
+        }
+        const repository = githubRepository(entry.repo)?.toLowerCase();
+        if (origin !== entry.repo && (!repository || repository !== githubRepository(origin)?.toLowerCase())) {
+            return `Origin differs from repo.json; preserving custom repository: ${entry.target}`;
+        }
+        if (this.checkout === 'soft') {
+            const branch = this.git(['branch', '--show-current'], entry.target);
+            const managed = entry.tag
+                ? !branch && Boolean(this.git(['tag', '--points-at', 'HEAD'], entry.target))
+                : entry.branch && branch === entry.branch;
+            if (!managed) return `Preserving checkout at ${entry.target}. Run npm run init -- --checkout=hard to switch to the configured ref.`;
+        }
+        return undefined;
+    }
+
+    async run({ entries = this.readRepoConfig() } = {}) {
         const engine = entries.find(entry => entry.name === 'engine');
         if (engine && path.relative(engine.target, resolveEnginePath(this.rootDir)) !== '') {
             throw new Error('A custom enginePath is configured. Manage that engine separately; fetch:engine/update:repos only manage repo.json destinations.');
         }
         // Preflight every existing repository before any fetch or checkout.
+        const blocked = [];
         if (this.update) {
             for (const entry of entries) {
                 if (!fs.existsSync(entry.target)) continue;
-                if (!fs.existsSync(path.join(entry.target, '.git'))) throw new Error(`Preserving non-Git directory: ${entry.target}`);
-                if (this.git(['status', '--porcelain', '--untracked-files=all'], entry.target)) throw new Error(`Local changes found; preserve or commit them before updating: ${entry.target}`);
-                if (this.git(['remote', 'get-url', 'origin'], entry.target) !== entry.repo) throw new Error(`Origin differs from repo.json; preserving custom repository: ${entry.target}`);
+                const reason = this.checkUpdate(entry);
+                if (!reason) continue;
+                if (this.checkout === 'hard') throw new Error(reason);
+                console.log(reason);
+                blocked.push(entry.target);
             }
         }
         const preserved = [];
+        const synchronized = new Set();
         for (const entry of entries) {
             if (preserved.some(parent => isWithin(parent, entry.target))) continue;
+            if (blocked.some(target => target === entry.target || isWithin(entry.target, target))) {
+                preserved.push(entry.target);
+                continue;
+            }
             if (fs.existsSync(entry.target)) {
                 if (!this.update) {
                     console.log(`Preserving existing directory: ${entry.target}`);
@@ -74,14 +125,24 @@ class UpdateRepo {
             } else {
                 fs.mkdirSync(path.dirname(entry.target), { recursive: true });
                 const ref = entry.tag || entry.branch;
-                this.git(['clone', ...(ref ? ['--branch', ref] : []), ...(entry.tag ? ['--depth', '1'] : []), '--', entry.repo, entry.target], this.rootDir);
+                this.git(['clone', ...(ref ? ['--branch', ref] : []), ...(entry.tag ? ['--depth', '1'] : []), '--', this.cloneUrl(entry), entry.target], this.rootDir);
+                if (entry.tag && this.git(['branch', '--show-current'], entry.target)) {
+                    // A same-named remote branch can take precedence over the configured tag during clone.
+                    const tagRef = `refs/tags/${entry.tag}`;
+                    this.git(['fetch', '--depth', '1', 'origin', `${tagRef}:${tagRef}`], entry.target);
+                    this.git(['checkout', '--detach', tagRef], entry.target);
+                }
             }
+            synchronized.add(entry.name);
         }
+        return synchronized;
     }
 }
 
 if (require.main === module) {
-    const { values } = parseArgs({ options: { update: { type: 'boolean' } } });
-    new UpdateRepo({ update: values.update }).run().catch(error => { console.error(error.message); process.exitCode = 1; });
+    (async () => {
+        const { values } = parseArgs({ options: { update: { type: 'boolean' }, protocol: { type: 'string' } } });
+        await new UpdateRepo({ update: values.update, protocol: values.protocol }).run();
+    })().catch(error => { console.error(error.message); process.exitCode = 1; });
 }
 module.exports = UpdateRepo;
