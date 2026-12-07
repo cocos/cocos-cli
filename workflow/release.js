@@ -7,7 +7,7 @@ const { Command } = require('commander');
 const gulp = require('gulp');
 const { runCommand, runTscCommand, create7ZipArchive, zipArchive, publishArchive } = require('./utils');
 const { materializeAssetDbWorkspace } = require('./materialize-asset-db-workspace');
-const { collectReleaseFiles, copyReleaseFile, toolManifestPath } = require('./release-files');
+const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, toolManifestPath } = require('./release-files');
 const { sourceIdentity, downloadEngineSdk, validateReleaseEngine, prepareReleaseEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
 const { sdkArchiveUrl } = require('./sdk-archive-url');
 const { resolveEnginePath } = require('./engine-path');
@@ -549,13 +549,11 @@ function createReleasePipeline(config) {
             }
             copiedCount++;
         }
-        if (context.engine || config.type === 'electron') {
-            // Both packages/cc-module and the archived node_modules/cc are two levels deep.
-            // The public editor declarations already include the cc-module globals.
-            const declarations = ['cc.d.ts', 'cc.editor.d.ts']
-                .map(name => `/// <reference path="../../packages/cocos-cli-types/${name}" />\n`).join('');
-            await fs.writeFile(path.join(dir, 'packages/cc-module/cc.d.ts'), declarations);
-        }
+        // Both packages/cc-module and node_modules/cc are two levels deep. Never ship
+        // build-cc-module's reference to the machine's custom engine checkout.
+        const declarations = ['cc.d.ts', 'cc.editor.d.ts']
+            .map(name => `/// <reference path="../../packages/cocos-cli-types/${name}" />\n`).join('');
+        await fs.writeFile(path.join(dir, 'packages/cc-module/cc.d.ts'), declarations);
         console.log(`Successfully copied ${copiedCount} files`);
     };
 
@@ -623,6 +621,7 @@ function createReleasePipeline(config) {
     };
 
     const pack = async () => {
+        await removePrivateReleaseFiles(extensionDir());
         if (config.zip) {
             console.log('Creating ZIP archive...');
             const dir = extensionDir();

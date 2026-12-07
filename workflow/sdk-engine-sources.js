@@ -148,7 +148,7 @@ async function prepareSources(options) {
         const cliManifest = options.preparedCache ? JSON.parse(fs.readFileSync(path.join(options.cli, 'cli-sdk.json'), 'utf8')) : null;
         const buildInputs = options.preparedCache ? require('./sdk-compiler-dependencies').compilerDependencies(options.cli, cliManifest) : null;
         const toolSources = options.preparedCache ? preparedCache.readToolSources(options.cli, cliManifest) : {};
-        const scripts = options.preparedCache ? ['sdk-source-compile.cjs', 'build-simulator-runtime.js', 'build-simulator.js', 'pack-sdk.js', 'sdk-engine-sources.js', 'sdk-prepared-cache.js', 'sdk-compiler-dependencies.js', 'engine-path.js'].map(file => [file, fs.readFileSync(path.join(__dirname, file), 'utf8')]) : [];
+        const scripts = options.preparedCache ? ['sdk-source-compile.cjs', 'build-simulator-runtime.js', 'build-simulator.js', 'simulator-artifact.js', 'pack-sdk.js', 'sdk-engine-sources.js', 'sdk-prepared-cache.js', 'sdk-compiler-dependencies.js', 'engine-path.js'].map(file => [file, fs.readFileSync(path.join(__dirname, file), 'utf8')]) : [];
         if (options.preparedCache) scripts.push(['harness-lock', fs.readFileSync(path.join(__dirname, '../package-lock.json'), 'utf8')]);
         if (options.preparedCache && (process.env.SKIP_SIMULATOR_BUILD === '1' || process.env.SKIP_SIMULATOR_RUNTIME_BUILD === '1')) throw Error('Prepared SDK caching requires complete simulator builds');
         for (let index = 0; index < report.refs.length; index++) {

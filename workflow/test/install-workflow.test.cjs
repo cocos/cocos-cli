@@ -15,7 +15,7 @@ const { materializeAssetDbWorkspace } = require('../materialize-asset-db-workspa
 const { init } = require('../init');
 const UpdateRepo = require('../update-repo');
 const { getToolsForPlatform } = require('../download-tools');
-const { collectReleaseFiles, toolManifestPath } = require('../release-files');
+const { collectReleaseFiles, removePrivateReleaseFiles, toolManifestPath } = require('../release-files');
 
 function fixture(t) {
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cocos install workflow ')));
@@ -306,7 +306,10 @@ test('release copies only matching host tools and keeps shared tools and target 
     const sharedFiles = ['static/tools/cmake/bin/tool', 'static/tools/keystore/debug.keystore',
         'static/build-templates/android/marker', 'packages/platforms/wechatgame/dist/index.js'];
     const excludedFiles = ['static/tools/.sdk-tool-integrity.json', 'static/tools/unknown/old-tool', '.publish/old-release/file',
-        'temp/engine-sdk/old/bin/loader.js', 'packages/engine/bin/loader.js', 'config.local.json'];
+        'temp/engine-sdk/old/bin/loader.js', 'packages/engine/bin/loader.js', 'config.local.json',
+        '.npmrc', '.env', '.env.local', 'workflow/test/example.test.cjs', 'workflow/postinstall.test.cjs',
+        'packages/platforms/wechatgame/node_modules/demo/.npmrc', 'packages/platforms/wechatgame/dist/.env.test',
+        'static/tools/cmake/.npmrc'];
     for (const file of [...windowsFiles, ...macFiles, ...sharedFiles, ...excludedFiles]) write(root, file);
 
     for (const [platform, keep, remove] of [['win32', windowsFiles, macFiles], ['darwin', macFiles, windowsFiles]]) {
@@ -321,6 +324,23 @@ test('release copies only matching host tools and keeps shared tools and target 
         assert(remove.every(file => fs.existsSync(path.join(root, file))));
         assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, toolManifestPath))), manifest);
     }
+});
+
+test('release cleanup leaves linked workspaces and verified engine files intact', async t => {
+    const root = fixture(t);
+    const dir = path.join(root, 'release');
+    const external = path.join(root, 'external');
+    const original = write(external, '.npmrc', 'keep');
+    const local = write(dir, 'node_modules/package/.npmrc', 'remove');
+    const keep = write(dir, 'node_modules/package/.environment.js', 'runtime');
+    fs.symlinkSync(external, path.join(dir, 'node_modules/workspace'), process.platform === 'win32' ? 'junction' : 'dir');
+    await removePrivateReleaseFiles(dir);
+    assert.equal(fs.existsSync(local), false);
+    assert.equal(fs.readFileSync(original, 'utf8'), 'keep');
+    assert.equal(fs.readFileSync(keep, 'utf8'), 'runtime');
+    const embedded = write(dir, 'packages/engine/.npmrc', 'immutable');
+    await assert.rejects(removePrivateReleaseFiles(dir), /Private configuration in Engine SDK/);
+    assert.equal(fs.readFileSync(embedded, 'utf8'), 'immutable');
 });
 
 test('release rejects an installed tool whose shared directory belongs to the other host', async t => {

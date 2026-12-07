@@ -31,13 +31,15 @@ test('CLI snapshot omits engine, secrets, test outputs and source lifecycle scri
     write(options.source, 'dist/core/test/example.js', 'test');
     write(options.source, 'config.local.json', 'private');
     write(options.source, '.npmrc', 'private');
+    write(options.source, 'packages/cc-module/.env.local', 'private');
+    write(options.source, 'dist/.npmrc', 'private');
     write(options.source, 'docs/en/guide.md', 'MCP documentation');
     write(options.source, 'docs/dev/internal.md', 'internal');
     write(options.source, 'docs/dev/environment-setup.md', 'environment guide');
     write(options.source, 'config.local.example.json', { enginePath: 'packages/engine' });
     const result = await packSdk(options);
     assert.equal(result.version, '4.0.0');
-    for (const file of ['packages/engine', 'packages/cc-module/src', 'dist/core/test', 'config.local.json', '.npmrc', '.sdk-incomplete', 'docs/dev/internal.md']) assert.equal(fs.existsSync(path.join(options.output, file)), false, file);
+    for (const file of ['packages/engine', 'packages/cc-module/src', 'dist/core/test', 'config.local.json', '.npmrc', 'dist/.npmrc', 'packages/cc-module/.env.local', '.sdk-incomplete', 'docs/dev/internal.md']) assert.equal(fs.existsSync(path.join(options.output, file)), false, file);
     assert.equal(fs.readFileSync(path.join(options.output, 'docs/en/guide.md'), 'utf8'), 'MCP documentation');
     assert.equal(fs.readFileSync(path.join(options.output, 'workflow/engine-path.js'), 'utf8'), 'prepared');
     assert.equal(fs.readFileSync(path.join(options.output, 'docs/dev/environment-setup.md'), 'utf8'), 'environment guide');
@@ -52,9 +54,10 @@ test('Engine snapshot uses actual engine version and includes prepared adapters'
     write(options.source, 'editor/library/required.bin', 'asset');
     write(options.source, 'bin/dev/cc-min/base.js', 'minified');
     write(options.source, 'native/external/ios-xcframework/CMakeLists.txt', 'provided by the engine external');
-    const gitMetadata = ['native/.gitmodules', 'native/external/.gitignore', 'templates/android/template/.gitignore',
-        'scripts/native-pack-tool/xcode/node_modules/plist/.gitignore', 'scripts/native-pack-tool/xcode/node_modules/plist/.gitmodules'];
-    for (const file of gitMetadata) write(options.source, file, '');
+    const excludedMetadata = ['native/.gitmodules', 'native/external/.gitignore', 'templates/android/template/.gitignore',
+        'scripts/native-pack-tool/xcode/node_modules/plist/.gitignore', 'scripts/native-pack-tool/xcode/node_modules/plist/.gitmodules',
+        'scripts/native-pack-tool/xcode/node_modules/plist/.env', 'scripts/native-pack-tool/xcode/node_modules/plist/.npmrc'];
+    for (const file of excludedMetadata) write(options.source, file, '');
     write(options.source, 'templates/android/template/settings.gradle', 'build template');
     const xcode = 'scripts/native-pack-tool/xcode';
     write(options.source, `${xcode}/package.json`, { name: 'xcode', version: '1.0.0', dependencies: { plist: '*' } });
@@ -71,7 +74,7 @@ test('Engine snapshot uses actual engine version and includes prepared adapters'
     assert.equal(fs.readFileSync(path.join(options.output, 'bin/dev/cc-min/base.js'), 'utf8'), 'minified');
     assert.equal(fs.existsSync(path.join(options.output, 'native/external/ios-xcframework/CMakeLists.txt')), true);
     assert.equal(fs.readFileSync(path.join(options.output, 'templates/android/template/settings.gradle'), 'utf8'), 'build template');
-    for (const file of gitMetadata) {
+    for (const file of excludedMetadata) {
         assert.equal(fs.existsSync(path.join(options.source, file)), true, file);
         assert.equal(fs.existsSync(path.join(options.output, file)), false, file);
         assert.equal(manifest.files.some(entry => entry.path === file), false, file);

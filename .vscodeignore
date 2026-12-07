@@ -32,7 +32,9 @@ packages/engine-compiler/tsconfig.json
 .gitmodules
 **/.gitmodules
 .user.json
-.npmmrc
+**/.npmrc
+**/.env
+**/.env.*
 repo.json
 config.local.json
 
@@ -57,6 +59,8 @@ packages/asset-db/.gitignore
 # 测试和覆盖率
 # ===========================================
 tests/**
+workflow/test/**
+workflow/*.test.cjs
 jest/**
 coverage/**
 

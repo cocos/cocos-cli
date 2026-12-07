@@ -84,7 +84,8 @@ function dependencies(root, manifest, bundledPackages = []) {
 
 function excluded(relative, kind, dependency) {
     const parts = relative.split('/');
-    if (parts.some(part => ['node_modules', '.git', '.github', '.idea', '.vscode', '.omc', '.npmrc', '.DS_Store'].includes(part))) return true;
+    if (parts.some(part => ['node_modules', '.git', '.github', '.idea', '.vscode', '.omc', '.DS_Store'].includes(part)
+        || /^\.(?:npmrc$|env(?:\.|$))/i.test(part))) return true;
     if (kind === 'engine' && ['.gitignore', '.gitmodules'].includes(parts.at(-1))) return true;
     if (dependency) return false;
     if (kind === 'cli' && (parts.includes('test') || parts.includes('tests') || parts.includes('__tests__'))) return true;
@@ -228,6 +229,14 @@ async function prepareEngineSdk({ source, pkg, skipSimulator, compiledInThisRun,
     validateEngineOutputs(source, pkg.version, skipSimulator);
 }
 
+const simulatorDirectories = [['bin/simulator', 'runtime'], ['native/simulator/Release', 'native']];
+
+function checkSimulatorCommit(artifact, expected, relative) {
+    if (expected && artifact.commitId !== expected) {
+        throw new Error(`Simulator commit mismatch in ${relative}: expected ${expected}, found ${artifact.commitId || '(missing)'}. Rebuild the simulator without skip flags.`);
+    }
+}
+
 function validateEngineOutputs(source, version, skipSimulator = false, manifest) {
     const listed = manifest && new Set(manifest.files.map(entry => entry.path));
     function requireListed(relative) {
@@ -251,11 +260,13 @@ function validateEngineOutputs(source, version, skipSimulator = false, manifest)
         try { fs.accessSync(entry, fs.constants.X_OK); }
         catch { throw new Error('Engine simulator is not executable: ' + entry); }
     }
-    for (const [directory, kind] of [['bin/simulator', 'runtime'], ['native/simulator/Release', 'native']]) {
+    for (const [directory, kind] of simulatorDirectories) {
         const relative = `${directory}/simulator-artifact.json`;
         requireBuildArtifact(source, relative);
         requireListed(relative);
         const artifact = readJson(path.join(source, relative));
+        // Existing, verified SDKs may predate per-simulator commit stamps.
+        if (artifact.commitId) checkSimulatorCommit(artifact, manifest?.commitId, relative);
         if (artifact.formatVersion !== 1 || artifact.kind !== kind || artifact.engineVersion !== version || artifact.platform !== process.platform || artifact.arch !== process.arch) {
             throw new Error(`Simulator artifact does not match this Engine SDK: ${relative}`);
         }
@@ -284,6 +295,14 @@ async function packSdk(options) {
         validateManifest(previous, { version: pkg.version, revision: previous.revision,
             platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules }, kind);
         await verifySdkFiles(root, previous);
+    }
+    if (initialCommit && !dirtyAtStart && !previous) {
+        // Git ignores simulator outputs. A clean checkout alone cannot prove their provenance.
+        for (const [directory] of simulatorDirectories) {
+            const relative = directory + '/simulator-artifact.json';
+            const file = path.join(root, relative);
+            if (fs.existsSync(file)) checkSimulatorCommit(readJson(file), initialCommit, relative);
+        }
     }
     const plan = await planSdk({ kind, source: root });
     const summary = { kind: plan.kind, version: plan.version, output, files: plan.files.length, bytes: plan.files.reduce((sum, entry) => sum + entry.bytes, 0), dependencies: plan.graph.nodes.length, dependencyWarnings: plan.graph.warnings };

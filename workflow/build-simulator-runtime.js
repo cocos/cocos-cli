@@ -99,6 +99,8 @@ async function buildSimulatorRuntime(enginePath, options = {}) {
     }
 
     const engineDir = normalizeEngineDir(resolveEngineDir(enginePath));
+    const { simulatorSourceCommit, writeArtifactManifest } = require('./simulator-artifact');
+    const initialCommit = simulatorSourceCommit(engineDir);
     const staticDir = getSimulatorStaticDir(engineDir);
     const engineOutput = path.join(engineDir, 'bin', 'native-preview');
 
@@ -188,7 +190,7 @@ async function buildSimulatorRuntime(enginePath, options = {}) {
     });
 
     console.log(`Simulator runtime prepared at: ${engineOutput}`);
-    await require('./simulator-artifact').writeArtifactManifest(staticDir, engineDir, 'runtime');
+    await writeArtifactManifest(staticDir, engineDir, 'runtime', initialCommit);
     console.log(`Simulator static assets prepared at: ${staticDir}`);
 }
 

@@ -4,6 +4,7 @@ const { copy } = require('fs-extra');
 const { globby } = require('globby');
 const { getToolsForPlatform, platformVariantToolDirs } = require('./download-tools');
 
+const privateFiles = ['**/.npmrc', '**/.env', '**/.env.*', 'workflow/test/**', 'workflow/*.test.cjs'];
 const toolsDir = 'static/tools';
 const toolManifestPath = `${toolsDir}/manifest.json`;
 const platformsDir = 'packages/platforms';
@@ -14,6 +15,7 @@ const platformSourceMapPatterns = platformRuntimeDirs.map(dir => `${platformsDir
 const inlineSourceMap = /^[\t ]*\/\/[#@][\t ]*sourceMappingURL[\t ]*=[\t ]*data:[^\r\n]*$|\/\*[#@][\t ]*sourceMappingURL[\t ]*=[\t ]*data:[^*\r\n]*\*\/[\t ]*$/gm;
 
 async function collectReleaseFiles(rootDir, ignore, platform = process.platform) {
+    ignore = [...ignore, ...privateFiles];
     const tools = getToolsForPlatform(platform);
     const toolPatterns = tools.flatMap(({ dist }) => [`${toolsDir}/${dist}`, `${toolsDir}/${dist}/**`]);
     const options = { cwd: rootDir, dot: true, onlyFiles: true, expandDirectories: false, ignore };
@@ -52,4 +54,16 @@ async function copyReleaseFile(source, destination, file) {
     await copy(source, destination);
 }
 
-module.exports = { collectReleaseFiles, copyReleaseFile, toolManifestPath };
+// npm install and rebuild may add files that weren't present during the initial scan.
+// Never traverse workspace links or alter a verified embedded Engine SDK.
+async function removePrivateReleaseFiles(dir) {
+    const files = await globby(privateFiles, {
+        cwd: dir, dot: true, caseSensitiveMatch: false, followSymbolicLinks: false, expandDirectories: false,
+    });
+    for (const file of files) {
+        if (file.startsWith('packages/engine/')) throw new Error('Private configuration in Engine SDK: ' + file);
+        await fs.unlink(path.join(dir, file));
+    }
+}
+
+module.exports = { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, toolManifestPath };

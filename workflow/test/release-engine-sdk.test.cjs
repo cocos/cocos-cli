@@ -16,6 +16,15 @@ const { validateReleaseEngine, expectedEngineCommit, downloadEngineSdk, sourceId
 
 const root = path.resolve(__dirname, '../..');
 const policy = readPolicy(root);
+
+async function stampSimulator(engine) {
+    const { simulatorSourceCommit, writeArtifactManifest } = require('../simulator-artifact');
+    const commit = simulatorSourceCommit(engine);
+    assert.ok(commit);
+    await writeArtifactManifest(path.join(engine, 'bin/simulator'), engine, 'runtime', commit);
+    await writeArtifactManifest(path.join(engine, 'native/simulator/Release'), engine, 'native', commit);
+}
+
 test('both simulator builds receive the selected custom engine path as a single argument', async t => {
     const cli = fs.mkdtempSync(path.join(os.tmpdir(), 'simulator-release-'));
     t.after(() => fs.rmSync(cli, { recursive: true, force: true }));
@@ -110,10 +119,11 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     fs.writeFileSync(path.join(engine, 'build-min.cjs'),
         "require('fs').mkdirSync('bin/dev/cc-min', {recursive:true}); require('fs').writeFileSync('bin/dev/cc-min/min.js', 'minified');");
     fs.writeFileSync(path.join(engine, 'package.json'), JSON.stringify({ name: 'engine', version: '4.0.0-beta.3', scripts: { 'build:min': 'node build-min.cjs' } }));
-    fs.writeFileSync(path.join(engine, '.gitignore'), 'native/simulator/Release/\n');
+    fs.writeFileSync(path.join(engine, '.gitignore'), 'native/simulator/Release/\nbin/simulator/\n');
     git('add', '.');
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '-m', 'Engine fixture');
     const commitId = git('rev-parse', 'HEAD');
+    await stampSimulator(engine);
     const sdk = path.join(work, 'sdk');
     const packed = await packSdk({ kind: 'engine', source: engine, output: sdk });
     const declaration = path.join(sdk, 'bin/.declarations/cc.d.ts');
@@ -334,16 +344,27 @@ test('Electron release validates source, protects existing outputs and creates Z
     require('./engine-output-fixture.cjs')(source, version);
     const git = (...args) => execFileSync('git', args, { cwd: source, stdio: 'pipe' });
     git('init');
+    fs.writeFileSync(path.join(source, '.gitignore'), 'native/simulator/Release/\nbin/simulator/\n');
     git('add', '.');
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '-m', 'test');
+    await stampSimulator(source);
     // Run the real Gulp pipeline and ZIP writer, substituting only network and build prerequisites.
     const run = (output, mode = 'zip') => spawnSync(process.execPath, ['-e', `
         const [source, publishDir, mode] = process.argv.slice(1);
         require('./workflow/engine-path').resolveEnginePath = () => source;
-        require('./workflow/utils').runCommand = async () => {};
+        require('./workflow/utils').runCommand = async (cmd, args, options) => {
+            if (!args.includes('--production')) return;
+            const fs = require('node:fs'), path = require('node:path');
+            for (const name of ['.npmrc', 'node_modules/example/.env', 'node_modules/example/.env.local', 'node_modules/example/.npmrc']) {
+                const file = path.join(options.cwd, name);
+                fs.mkdirSync(path.dirname(file), { recursive: true });
+                fs.writeFileSync(file, 'private');
+            }
+        };
         require('./workflow/materialize-asset-db-workspace').materializeAssetDbWorkspace = async () => {};
         const releaseFiles = require('./workflow/release-files');
-        releaseFiles.collectReleaseFiles = async () => ({ files: ['package.json', 'packages/cc-module/package.json', 'dist/cli.js'] });
+        releaseFiles.collectReleaseFiles = async () => ({ files: ['package.json', 'packages/cc-module/package.json', 'packages/cc-module/cc.d.ts',
+            'packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts', 'dist/cli.js'] });
         releaseFiles.copyReleaseFile = async (_, dest) => require('node:fs').writeFileSync(dest, '{}');
         global.fetch = async url => {
             if (!url.href?.startsWith('https://cdn.example.test/pink/engine-sdk/')) throw Error('Unexpected request');
@@ -358,9 +379,9 @@ test('Electron release validates source, protects existing outputs and creates Z
         require('./workflow/upload-release-info').publishBuiltReleases = async () => {};
         const gulp = require('./workflow/release');
         const failed = error => { if (error) { console.error(error); process.exitCode = 1; } };
-        if (mode === 'zip') {
+        if (mode === 'zip' || mode === 'nodejs') {
             gulp.release({ publishDir, dependenciesInstalled: true,
-                configs: [{ type: 'electron', zip: true, upload: false, notarize: false }],
+                configs: [{ type: mode === 'nodejs' ? 'nodejs' : 'electron', zip: true, upload: false, notarize: false }],
             }).catch(failed);
         } else {
             process.argv = ['node', 'release', '--publish-dir', publishDir, '--publish-name', 'custom',
@@ -390,6 +411,20 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.equal(info.revision, selection.revision);
     assert.equal(info.sha256, '');
     assert.equal(info.url, '');
+    const nodeDir = path.join(work, 'nodejs');
+    const node = run(nodeDir, 'nodejs');
+    assert.equal(node.status, 0, node.stdout + node.stderr);
+    const nodeFile = fs.readdirSync(nodeDir).find(name => name.endsWith('.zip'));
+    const nodeZip = await require('jszip').loadAsync(fs.readFileSync(path.join(nodeDir, nodeFile)));
+    for (const archive of [zip, nodeZip]) {
+        assert.deepEqual(archive.file(/(^|\/)\.(?:npmrc$|env(?:\.|$))/i), []);
+        const [declarations] = archive.file(/packages\/cc-module\/cc\.d\.ts$/);
+        const references = [...(await declarations.async('string')).matchAll(/reference path="([^"]+)"/g)];
+        assert.equal(references.length, 2);
+        for (const [, target] of references) {
+            assert(archive.file(path.posix.join(path.posix.dirname(declarations.name), target)), target);
+        }
+    }
     const customDir = path.join(output, 'custom');
     fs.mkdirSync(customDir);
     const important = path.join(customDir, 'my-file.txt');
@@ -401,6 +436,26 @@ test('Electron release validates source, protects existing outputs and creates Z
     const upload = run(path.join(work, 'upload'), 'upload');
     assert.equal(upload.status, 0, upload.stdout + upload.stderr);
     assert.match(upload.stdout, /Both ZIPs ready for FTP/);
+    fs.writeFileSync(path.join(source, 'cocos/core/platform/macro.ts'), '// changed without bumping version');
+    git('add', '.');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '-m', 'engine fix');
+    const staleDir = path.join(work, 'stale');
+    const stale = run(staleDir, 'upload');
+    assert.notEqual(stale.status, 0);
+    assert.match(stale.stdout + stale.stderr, /Simulator commit mismatch/);
+    assert(!fs.readdirSync(staleDir).some(name => name.endsWith('.zip')));
+    const { simulatorSourceCommit, writeArtifactManifest } = require('../simulator-artifact');
+    await writeArtifactManifest(path.join(source, 'bin/simulator'), source, 'runtime', simulatorSourceCommit(source));
+    const raw = { kind: 'engine', source, output: path.join(work, 'stale-native'), build: false };
+    await assert.rejects(packSdk(raw), /Simulator commit mismatch in native\/simulator/);
+    assert(!fs.existsSync(raw.output));
+    await stampSimulator(source);
+    const marker = path.join(source, 'bin/simulator/simulator-artifact.json');
+    const legacy = JSON.parse(fs.readFileSync(marker));
+    delete legacy.commitId;
+    fs.writeFileSync(marker, JSON.stringify(legacy));
+    await assert.rejects(packSdk(raw), /Simulator commit mismatch in bin\/simulator.*missing/);
+    await stampSimulator(source);
     fs.rmSync(path.join(source, 'native/simulator/Release'), { recursive: true });
     const invalid = path.join(work, 'invalid');
     const failed = run(invalid);
