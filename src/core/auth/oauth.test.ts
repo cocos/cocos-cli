@@ -1,0 +1,116 @@
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import {
+    OAUTH_CHANNEL,
+    buildAuthorizeUrl,
+    clearSession,
+    createLoginCallbackServer,
+    exchangeAuthCode,
+    readSession,
+    resolveOAuthEnv,
+    startLogin,
+    writeSession,
+    type TokenSession,
+} from './oauth';
+
+function tokenResponse(data: Record<string, unknown>, status = 200): Response {
+    return new Response(JSON.stringify({ ret_code: 0, ret_msg: '成功', data }), { status });
+}
+
+describe('oauth login', () => {
+    it('hardcodes the authorize channel to cocos_cli', () => {
+        const url = new URL(buildAuthorizeUrl('https://fat-auth.sud.tech/', 'http://localhost:9/cb', 'state-1'));
+        expect(OAUTH_CHANNEL).toBe('cocos_cli');
+        expect(url.origin + url.pathname).toBe('https://fat-auth.sud.tech/authorization');
+        expect(url.searchParams.get('channel')).toBe('cocos_cli');
+        expect(url.searchParams.get('redirect_uri')).toBe('http://localhost:9/cb');
+        expect(url.searchParams.get('state')).toBe('state-1');
+        expect(url.search).not.toContain('pink_ide');
+    });
+
+    it('rejects an unknown environment', () => {
+        expect(resolveOAuthEnv(undefined)).toBe('prod');
+        expect(() => resolveOAuthEnv('cocos_cli')).toThrow('Unknown environment');
+    });
+
+    it('rejects a callback whose state does not match', async () => {
+        const server = await createLoginCallbackServer('expected');
+        try {
+            const rejected = await fetch(`${server.redirectUri}?state=other&sud_auth_code=code-1`);
+            expect(rejected.status).toBe(400);
+            const accepted = fetch(`${server.redirectUri}?state=expected&sud_auth_code=code-1`);
+            await expect(server.waitForCode()).resolves.toBe('code-1');
+            expect((await accepted).status).toBe(200);
+        } finally {
+            await server.close();
+        }
+    });
+
+    it('stores the exchanged session without printing the token', async () => {
+        const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-oauth-'));
+        const sessionFile = join(directory, 'auth.json');
+        const lines: string[] = [];
+        const secret = 'secret-access-token';
+        try {
+            await startLogin({
+                env: 'prod',
+                sessionFile,
+                timeoutMs: 5000,
+                log: (line) => lines.push(line),
+                fetchImpl: async (input, init) => {
+                    expect(String(input)).toBe('https://cn-000-agent-api.s01.tech/api/token/create');
+                    expect(init?.method).toBe('POST');
+                    const headers = new Headers(init?.headers);
+                    expect(headers.get('x-sud-encrypt-request')).toBe('1');
+                    expect(JSON.parse(String(init?.body))).toEqual({ code: 'the-code' });
+                    return tokenResponse({
+                        access_token: secret,
+                        refresh_token: 'secret-refresh-token',
+                        expire_at: 1_796_631_027_148,
+                    });
+                },
+                open: (url) => {
+                    const parsed = new URL(url);
+                    expect(parsed.searchParams.get('channel')).toBe('cocos_cli');
+                    const redirectUri = parsed.searchParams.get('redirect_uri');
+                    const state = parsed.searchParams.get('state');
+                    void fetch(`${redirectUri}?state=${state}&sud_auth_code=the-code`);
+                },
+            });
+            const saved = JSON.parse(readFileSync(sessionFile, 'utf8')) as TokenSession;
+            expect(saved.access_token).toBe(secret);
+            expect(saved.env).toBe('prod');
+            expect(statSync(sessionFile).mode & 0o777).toBe(0o600);
+            expect(lines.join('\n')).not.toContain(secret);
+            expect(lines.join('\n')).toContain('Signed in.');
+        } finally {
+            rmSync(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('writes and clears a session file', () => {
+        const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-session-'));
+        const sessionFile = join(directory, 'nested', 'auth.json');
+        const session: TokenSession = {
+            access_token: 'a',
+            refresh_token: 'r',
+            expire_at: 10,
+            env: 'fat',
+        };
+        try {
+            writeSession(sessionFile, session);
+            expect(readSession(sessionFile)).toEqual(session);
+            expect(clearSession(sessionFile)).toBe(true);
+            expect(readSession(sessionFile)).toBeUndefined();
+            expect(clearSession(sessionFile)).toBe(false);
+        } finally {
+            rmSync(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('fails token exchange without echoing the response token', async () => {
+        const fetchImpl = async () => tokenResponse({ access_token: 'hidden' });
+        await expect(exchangeAuthCode('https://auth.example', 'code', fetchImpl)).rejects.toThrow('Token response is incomplete.');
+    });
+});
