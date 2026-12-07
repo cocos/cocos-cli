@@ -48,6 +48,27 @@ test('CLI snapshot omits engine, secrets, test outputs and source lifecycle scri
     assert.equal(fs.readFileSync(path.join(options.source, 'dist/cli.js'), 'utf8'), 'prepared');
 });
 
+test('CLI snapshot keeps platform runtime assets while omitting adapter sources, maps and foreign tools', async t => {
+    const options = fixture(t);
+    const platform = 'packages/platforms/example/';
+    for (const file of ['adapter/src.js', 'scripts/build.ts', 'dist/index.js.map', 'tsconfig.json', 'static/__MACOSX/._example']) {
+        write(options.source, platform + file, 'private');
+    }
+    write(options.source, platform + 'dist/index.js', 'run();\n//# sourceMappingURL=data:application/json;base64,e30=');
+    for (const file of ['package.json', 'i18n/en.js', 'tools/runtime.zip']) write(options.source, platform + file, 'keep');
+    write(options.source, 'static/tools/foreign/tool', 'omit');
+    write(options.source, 'static/tools/keystore/debug.keystore', 'keep');
+    write(options.source, 'static/tools/manifest.json', { foreign: { url: 'old' }, keystore: { url: 'current' } });
+    await packSdk(options);
+    const manifest = JSON.parse(fs.readFileSync(path.join(options.output, 'cli-sdk.json')));
+    const files = manifest.files.map(entry => entry.path);
+    assert.deepEqual(files.filter(file => file.startsWith(platform)).map(file => file.slice(platform.length)),
+        ['dist/index.js', 'i18n/en.js', 'package.json', 'tools/runtime.zip']);
+    assert.equal(fs.readFileSync(path.join(options.output, platform, 'dist/index.js'), 'utf8'), 'run();\n');
+    assert(!files.includes('static/tools/foreign/tool'));
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.output, 'static/tools/manifest.json'))), { keystore: { url: 'current' } });
+});
+
 test('CLI snapshot resolves both cc declaration proxies without the original engine checkout', async t => {
     const options = fixture(t);
     const { source, output } = options;
@@ -242,6 +263,23 @@ test('dry run writes no output', async t => {
     const result = await packSdk({ ...options, dryRun: true });
     assert.ok(result.files > 0);
     assert.equal(fs.existsSync(options.output), false);
+});
+
+test('CLI and Engine snapshots reject empty files and directories for every required input', async t => {
+    for (const kind of ['cli', 'engine']) {
+        const options = fixture(t, kind);
+        for (const name of REQUIRED[kind]) {
+            const file = path.join(options.source, name);
+            fs.writeFileSync(file, '');
+            await assert.rejects(packSdk(options), /Expected a nonempty file/);
+            fs.unlinkSync(file);
+            fs.mkdirSync(file);
+            await assert.rejects(packSdk(options), /Expected a nonempty file/);
+            fs.rmdirSync(file);
+            fs.writeFileSync(file, 'prepared');
+        }
+        assert(!fs.existsSync(options.output));
+    }
 });
 
 test('missing build input and invalid version fail early', async t => {

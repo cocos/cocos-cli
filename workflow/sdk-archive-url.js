@@ -3,6 +3,10 @@ function downloadRoot(base) {
     if (!['https:', 'ftp:', 'ftps:'].includes(root.protocol) || root.username || root.password || root.search || root.hash) {
         throw new Error('DOWNLOAD_BASE_URL must be an anonymous HTTPS, FTP or FTPS directory URL');
     }
+    const directory = decodeURIComponent(root.pathname);
+    if (/[\\\x00-\x1f\x7f]/.test(directory) || /%2f/i.test(root.pathname)) {
+        throw new Error('Invalid DOWNLOAD_BASE_URL directory');
+    }
     root.pathname = root.pathname.replace(/\/+$/, '') + '/';
     return root;
 }

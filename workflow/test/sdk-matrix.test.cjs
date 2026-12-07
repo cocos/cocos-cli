@@ -17,6 +17,16 @@ const { runCiTests } = require('../sdk-ci-tests');
 const root = path.resolve(__dirname, '../..');
 const policy = readPolicy(root);
 const hash = 'a'.repeat(64);
+test('a matching revision cannot authorize reserved SDK entries or invalid modes', () => {
+    for (const [name, mode] of [['.sdk-incomplete', 0o644], ['engine-sdk.json', 0o644], ['file', -1], ['file', 0o4755]]) {
+        const files = [{ path: name, mode, bytes: 1, sha256: hash }];
+        const revision = 'sha256:' + crypto.createHash('sha256').update(JSON.stringify(files)).digest('hex');
+        const descriptor = { version: '4.0.0', platform: 'win32', arch: 'x64', nodeAbi: '127', revision };
+        const metadata = { ...descriptor, kind: 'engine', schemaVersion: 1, engineVersion: descriptor.version, files };
+        assert.throws(() => require('../sdk-matrix').validateManifest(metadata, descriptor, 'engine'), /Invalid SDK file manifest/);
+    }
+});
+
 test('full CI gate keeps unit failure, still runs E2E, and binds copied tests to the selected SDK', async t => {
     const dir = fixture(t);
     const source = path.join(dir, 'source');

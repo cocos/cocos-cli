@@ -71,8 +71,10 @@ async function prepare(downloader, output = process.env.GITHUB_OUTPUT, minimal =
         }
         const result = await processTool(tool, index, total);
         if (!result.success) { counts.failed++; return result; }
-        records[tool.dist] = { url: tool.url, files: valid ? cachedFiles : await inventory(target) };
-        if (valid) counts.reused++; else counts.downloaded++;
+        // A newly required entry can invalidate a previously consistent cache inventory.
+        const reused = valid && result.skipped;
+        records[tool.dist] = { url: tool.url, files: reused ? cachedFiles : await inventory(target) };
+        if (reused) counts.reused++; else counts.downloaded++;
         return result;
     };
     await downloader.run();

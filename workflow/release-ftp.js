@@ -148,11 +148,18 @@ async function publishEngine(session, archive, name) {
     });
 }
 
+function validateFtpEnvironment(env = process.env) {
+    if (!env.ORG_UPLOAD_URL || !env.ORG_FTP_USER || !env.ORG_FTP_PASS || !env.DOWNLOAD_BASE_URL) {
+        throw new Error('FTP publishing requires ORG_UPLOAD_URL, ORG_FTP_USER, ORG_FTP_PASS and DOWNLOAD_BASE_URL');
+    }
+    const port = Number(env.ORG_FTP_PORT || 21);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid ORG_FTP_PORT');
+    sdkArchiveRoot(env.DOWNLOAD_BASE_URL, 'engine');
+}
+
 async function uploadReleaseArchives(archive, cliReleases, env = process.env, client = new Client()) {
     try {
-        if (!env.ORG_UPLOAD_URL || !env.ORG_FTP_USER || !env.ORG_FTP_PASS || !env.DOWNLOAD_BASE_URL) {
-            throw new Error('FTP publishing requires ORG_UPLOAD_URL, ORG_FTP_USER, ORG_FTP_PASS and DOWNLOAD_BASE_URL');
-        }
+        validateFtpEnvironment(env);
         const connect = () => client.access({
             host: env.ORG_UPLOAD_URL, port: Number(env.ORG_FTP_PORT || 21),
             user: env.ORG_FTP_USER, password: env.ORG_FTP_PASS, secure: env.FTP_SECURE === 'true',
@@ -190,4 +197,4 @@ async function uploadReleaseArchives(archive, cliReleases, env = process.env, cl
     }
 }
 
-module.exports = { uploadReleaseArchives };
+module.exports = { uploadReleaseArchives, validateFtpEnvironment };

@@ -1,8 +1,9 @@
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
+const { pipeline } = require('node:stream/promises');
 const http = require('http');
-const { execFileSync, execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const { windowsTar } = require('./utils');
 
 // 工具配置
@@ -11,6 +12,7 @@ const tools = {
         {
             url: 'http://download.cocos.com/CocosSDK/tools/unzip.exe',
             dist: 'unzip.exe',
+            requiredFile: 'unzip.exe',
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/PVRTexToolCLI_win32_20251028.zip',
@@ -21,48 +23,58 @@ const tools = {
         {
             url: 'http://download.cocos.com/CocosSDK/tools/mali_win32.zip',
             dist: 'mali_win32',
+            requiredFile: 'etcpack.exe',
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/libwebp_win32.zip',
             dist: 'libwebp_win32',
+            requiredFile: 'bin/cwebp.exe',
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/openSSLWin64.zip',
             dist: 'openSSLWin64',
+            requiredFile: 'bin/openssl.exe',
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/Python27-win32.zip',
             dist: 'Python27-win32',
+            requiredFile: 'Python27/python.exe',
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/astcenc/astcenc-win32-5.2.0-250220.zip',
             dist: 'astc-encoder',
+            requiredFile: 'astcenc.exe',
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/xiaomi-pack-tools-win32-202404.zip',
             dist: 'xiaomi-pack-tools',
+            requiredFile: 'package.json',
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/lightmap-tools-win32-230525.zip',
             dist: 'lightmap-tools',
+            requiredFile: 'LightFX.exe',
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/uvunwrap_win32_221025.zip',
             dist: 'LightFX',
+            requiredFile: 'uvunwrap.exe',
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/cmft_win32_x64-20230323.zip',
             dist: 'cmft',
+            requiredFile: 'cmftRelease64.exe',
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/cmake-4.4.2-windows-x86_64.zip',
             dist: 'cmake',
+            requiredFile: 'bin/cmake.exe',
             essential: true,
         },
         // 注意：windows-process-tree 的 URL 可能已失效，暂时注释
@@ -75,64 +87,77 @@ const tools = {
         {
             url: 'http://download.cocos.com/CocosSDK/tools/PVRTexToolCLI_darwin_20251028.zip',
             dist: 'PVRTexTool_darwin',
+            requiredFile: 'PVRTexToolCLI',
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/mali_darwin.zip',
             dist: 'mali_darwin',
+            requiredFile: 'etcpack',
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/libwebp-1.4.0-mac-universal.zip',
             dist: 'libwebp_darwin',
+            requiredFile: 'bin/cwebp',
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/astcenc/astcenc-darwin-5.2.0-250220.zip',
             dist: 'astc-encoder',
+            requiredFile: 'astcenc',
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/xiaomi-pack-tools-darwin-202404.zip',
             dist: 'xiaomi-pack-tools',
+            requiredFile: 'package.json',
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/lightmap-tools-darwin-20241217.zip',
             dist: 'lightmap-tools',
+            requiredFile: 'LightFX',
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/uvunwrap_darwin_20241217.zip',
             dist: 'LightFX',
+            requiredFile: 'uvunwrap',
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/cmft-darwin-20231124.zip',
             dist: 'cmft',
+            requiredFile: 'cmftRelease64',
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/cmake-4.4.2-macos-universal.zip',
             dist: 'cmake',
+            requiredFile: 'bin/cmake',
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/process-info-20231116-darwin.zip',
-            dist: 'process-info'
+            dist: 'process-info',
+            requiredFile: process.arch === 'arm64' ? 'mac_arm.node' : 'mac_x64.node',
         }
     ],
     common: [
         {
             url: 'http://download.cocos.com/CocosSDK/tools/quickgame-toolkit.zip',
             dist: 'quickgame-toolkit',
+            requiredFile: 'package.json',
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/huawei-rpk-tools.zip',
             dist: 'huawei-rpk-tools',
+            requiredFile: 'index.js',
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/debug.keystore-201112.zip',
             dist: 'keystore',
+            requiredFile: 'debug.keystore',
         }
     ]
 };
@@ -146,8 +171,13 @@ function getToolsForPlatform(platform = process.platform) {
 }
 
 function containsToolFiles(directory, requiredFile) {
-    if (!fs.statSync(directory, { throwIfNoEntry: false })?.isDirectory()) return false;
+    if (!fs.lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) return false;
     if (requiredFile) {
+        let parent = directory;
+        for (const part of requiredFile.split('/').slice(0, -1)) {
+            parent = path.join(parent, part);
+            if (!fs.lstatSync(parent, { throwIfNoEntry: false })?.isDirectory()) return false;
+        }
         const file = fs.lstatSync(path.join(directory, requiredFile), { throwIfNoEntry: false });
         return Boolean(file?.isFile() && file.size > 0);
     }
@@ -217,16 +247,18 @@ class ToolDownloader {
     // 下载文件（带重试机制）
     async downloadFile(url, destPath, retries = 3) {
         for (let attempt = 1; attempt <= retries; attempt++) {
+            const partial = destPath + '.' + require('node:crypto').randomUUID() + '.part';
             try {
-                await this._downloadFileSingle(url, destPath);
+                await this._downloadFileSingle(url, partial);
+                const size = fs.statSync(partial).size;
+                fs.renameSync(partial, destPath);
+                console.log(`Downloaded ${path.basename(destPath)} (${this.formatBytes(size)})`);
                 return; // 成功则退出
             } catch (error) {
                 console.log(`\n⚠️  下载失败 (尝试 ${attempt}/${retries}): ${error.message}`);
 
                 // 清理失败的文件
-                if (fs.existsSync(destPath)) {
-                    fs.unlinkSync(destPath);
-                }
+                fs.rmSync(partial, { force: true });
 
                 if (attempt === retries) {
                     throw error; // 最后一次尝试失败，抛出错误
@@ -241,70 +273,28 @@ class ToolDownloader {
     }
 
     // 单次下载文件
-    async _downloadFileSingle(url, destPath) {
-        return new Promise((resolve, reject) => {
-            console.log(`📥 下载: ${url}`);
-
-            const protocol = url.startsWith('https:') ? https : http;
-            const file = fs.createWriteStream(destPath);
-            let downloadedSize = 0;
-            let totalSize = 0;
-
-            const request = protocol.get(url, (response) => {
-                if (response.statusCode === 200) {
-                    totalSize = parseInt(response.headers['content-length'], 10) || 0;
-
-                    response.on('data', (chunk) => {
-                        downloadedSize += chunk.length;
-                        if (totalSize > 0) {
-                            const progress = ((downloadedSize / totalSize) * 100).toFixed(1);
-                            process.stdout.write(`\r📥 下载进度: ${progress}% (${this.formatBytes(downloadedSize)}/${this.formatBytes(totalSize)})`);
-                        }
-                    });
-
-                    response.pipe(file);
-
-                    file.on('finish', () => {
-                        file.close();
-                        console.log(`\n✅ 下载完成: ${path.basename(destPath)}`);
-                        resolve();
-                    });
-                } else if (response.statusCode === 302 || response.statusCode === 301) {
-                    // 处理重定向
-                    file.close();
-                    if (fs.existsSync(destPath)) {
-                        fs.unlinkSync(destPath);
-                    }
-                    this._downloadFileSingle(response.headers.location, destPath).then(resolve).catch(reject);
-                } else if (response.statusCode === 404) {
-                    file.close();
-                    if (fs.existsSync(destPath)) {
-                        fs.unlinkSync(destPath);
-                    }
-                    reject(new Error(`文件不存在 (404): ${url}`));
-                } else {
-                    file.close();
-                    if (fs.existsSync(destPath)) {
-                        fs.unlinkSync(destPath);
-                    }
-                    reject(new Error(`HTTP ${response.statusCode}: ${response.statusMessage}`));
-                }
-            });
-
-            request.on('error', (err) => {
-                file.close();
-                if (fs.existsSync(destPath)) {
-                    fs.unlinkSync(destPath);
-                }
-                reject(err);
-            });
-
-            // 设置超时
-            request.setTimeout(120000, () => {
-                request.destroy();
-                reject(new Error('下载超时 (120秒)'));
-            });
+    async _downloadFileSingle(url, destPath, redirects = 0) {
+        const address = new URL(url);
+        if (!['http:', 'https:'].includes(address.protocol)) throw new Error('Unsupported tool URL protocol');
+        const transport = address.protocol === 'https:' ? https : http;
+        const response = await new Promise((resolve, reject) => {
+            const request = transport.get(address, resolve);
+            request.on('error', reject);
+            request.setTimeout(120000, () => request.destroy(new Error('Tool download timed out')));
         });
+        if (response.statusCode !== 200) {
+            response.resume();
+            if ([301, 302, 303, 307, 308].includes(response.statusCode) && response.headers.location) {
+                if (redirects >= 5) throw new Error('Too many tool download redirects');
+                const next = new URL(response.headers.location, address);
+                if (address.protocol === 'https:' && next.protocol !== 'https:') throw new Error('Insecure tool download redirect');
+                return this._downloadFileSingle(next, destPath, redirects + 1);
+            }
+            throw new Error(`HTTP ${response.statusCode}: ${response.statusMessage}`);
+        }
+        // Wait for the file to close and propagate interrupted responses and disk errors to the retry loop.
+        await pipeline(response, fs.createWriteStream(destPath, { flags: 'wx' }));
+        if (!fs.statSync(destPath).size) throw new Error('Empty tool download: ' + path.basename(destPath));
     }
 
     // 解压文件
@@ -405,6 +395,11 @@ class ToolDownloader {
         try {
             const fileName = path.basename(sourcePath);
             const targetPath = path.join(targetDir, fileName);
+            const target = fs.lstatSync(targetDir, { throwIfNoEntry: false });
+            if (target && !target.isDirectory()) throw new Error('Invalid tool directory: ' + targetDir);
+            const existing = fs.lstatSync(targetPath, { throwIfNoEntry: false });
+            if (existing && !existing.isFile()) throw new Error('Invalid tool file: ' + targetPath);
+            if (!fs.statSync(sourcePath).size) throw new Error('Empty tool download: ' + fileName);
 
             // 确保目标目录存在
             this.ensureDir(targetDir);
@@ -452,6 +447,7 @@ class ToolDownloader {
             } else {
                 // 直接复制文件
                 await this.copyFile(tempFilePath, targetDir);
+                if (!containsToolFiles(targetDir, tool.requiredFile)) throw new Error('Missing or empty tool: ' + tool.dist);
             }
 
             // 清理临时文件
@@ -460,8 +456,7 @@ class ToolDownloader {
             // macOS 下修复权限
             if (this.platform === 'darwin') {
                 try {
-                    const { execSync } = require('child_process');
-                    execSync(`chmod -R +x "${targetDir}"`, { stdio: 'pipe' });
+                    execFileSync('chmod', ['-R', '+x', targetDir], { stdio: 'pipe' });
                     console.log(`🔑 已修复权限: ${tool.dist}`);
                 } catch (err) {
                     console.warn(`⚠️ 权限修复失败: ${err.message}`);

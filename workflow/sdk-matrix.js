@@ -97,8 +97,10 @@ function validateManifest(metadata, descriptor, kind) {
     for (const entry of metadata.files) {
         safeFile(entry.path);
         const normalized = process.platform === 'win32' ? entry.path.toLowerCase() : entry.path;
-        if (seen.has(normalized) || entry.path === `${kind}-sdk.json` || (kind === 'cli' && entry.path.startsWith('packages/engine/'))
-            || !/^[a-f0-9]{64}$/.test(entry.sha256) || !Number.isSafeInteger(entry.bytes) || entry.bytes < 0 || !Number.isInteger(entry.mode)) throw new Error('Invalid SDK file manifest');
+        if (seen.has(normalized) || normalized === `${kind}-sdk.json` || normalized === '.sdk-incomplete'
+            || (kind === 'cli' && normalized.startsWith('packages/engine/'))
+            || !/^[a-f0-9]{64}$/.test(entry.sha256) || !Number.isSafeInteger(entry.bytes) || entry.bytes < 0 || !Number.isInteger(entry.mode)
+            || entry.mode < 0 || entry.mode > 0o777) throw new Error('Invalid SDK file manifest');
         seen.add(normalized);
     }
 }

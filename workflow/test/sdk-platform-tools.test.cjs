@@ -22,11 +22,38 @@ function downloader(root, fail = false) {
     value.checkExtractTools = () => true;
     value.downloadFile = async (url, file) => { if (fail) throw Error('Test download failure'); fs.writeFileSync(file, url); };
     value.extractFile = async (file, target, requiredFile) => {
-        fs.mkdirSync(target, { recursive: true });
-        fs.copyFileSync(file, path.join(target, requiredFile ?? 'tool.bin'));
+        const entry = path.join(target, requiredFile ?? 'tool.bin');
+        fs.mkdirSync(path.dirname(entry), { recursive: true });
+        fs.copyFileSync(file, entry);
     };
     return value;
 }
+test('tool downloads handle relative redirects, empty responses and interrupted streams without partial files', async t => {
+    const root = fixture(t);
+    const server = require('node:http').createServer((req, res) => {
+        if (req.url === '/redirect') return res.writeHead(307, { location: './tool' }).end();
+        if (req.url === '/loop') return res.writeHead(302, { location: '/loop' }).end();
+        if (req.url === '/empty') return res.end();
+        if (req.url === '/broken') {
+            res.writeHead(200, { 'content-length': '50' });
+            res.write('partial');
+            return setImmediate(() => res.destroy());
+        }
+        res.end('complete');
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const base = 'http://127.0.0.1:' + server.address().port;
+    const file = path.join(root, 'tool.zip');
+    const value = new ToolDownloader();
+    await value.downloadFile(base + '/redirect', file, 1);
+    for (const route of ['/empty', '/broken', '/loop']) {
+        await assert.rejects(value.downloadFile(base + route, file, 1));
+        assert.equal(fs.readFileSync(file, 'utf8'), 'complete');
+        assert.deepEqual(fs.readdirSync(root), ['tool.zip']);
+    }
+});
+
 test('cold tools cache downloads the full set; warm cache validates and reuses every tool', async t => {
     const root = fixture(t), output = path.join(root, 'output');
     const first = await prepareFull(downloader(root), output);
@@ -36,6 +63,23 @@ test('cold tools cache downloads the full set; warm cache validates and reuses e
     assert.equal(second.reused, first.downloaded); assert.equal(second.downloaded, 0);
     assert.equal(fs.readFileSync(output, 'utf8'), 'changed=true\nchanged=false\n');
 });
+test('a warm cache containing only a README is repaired and its new inventory is reused', async t => {
+    const root = fixture(t);
+    await prepareFull(downloader(root), null);
+    const tool = getToolsForPlatform().find(entry => entry.dist.startsWith('libwebp_'));
+    if (!tool) return;
+    const folder = path.join(root, 'tools', tool.dist);
+    fs.unlinkSync(path.join(folder, tool.requiredFile));
+    fs.writeFileSync(path.join(folder, 'README.txt'), 'stale');
+    const file = path.join(root, 'tools/.sdk-tool-integrity.json');
+    const cache = JSON.parse(fs.readFileSync(file));
+    cache.tools[tool.dist].files = await require('../sdk-platform-tools').inventory(folder);
+    fs.writeFileSync(file, JSON.stringify(cache));
+    assert.equal((await prepareFull(downloader(root), null)).downloaded, 1);
+    assert(fs.statSync(path.join(folder, tool.requiredFile)).size);
+    assert.equal((await prepareFull(downloader(root, true), null)).downloaded, 0);
+});
+
 test('missing, modified and outdated tool records are selectively repaired', async t => {
     const root = fixture(t);
     const first = await prepareFull(downloader(root), null);

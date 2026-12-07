@@ -28,7 +28,9 @@ Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作�
 
 `pack:cli-sdk` 生成的独立快照和 Node.js、Electron 发布包都使用包内 `packages/cocos-cli-types/` 的声明文件。独立快照中的 `packages/cc-module/cc.d.ts` 和 `node_modules/cc/cc.d.ts`（如有）共用相同的相对引用。自定义引擎源码目录移动或删除后，这些引用仍能解析。使用临时 Engine SDK 时，构建结束后会恢复工作区原有的 `packages/cc-module/cc.d.ts`。如果构建前没有该文件，则删除临时生成的文件。
 
-本地和 Actions 发布都会准备当前平台的完整工具集，忽略测试环境的 `MINIMAL_DOWNLOAD_TOOLS=true`。工具下载或解压失败时会中止发布。下载暂存目录 `.temp/` 不会进入 CLI 包。
+本地和 Actions 发布都会准备当前平台的完整工具集，忽略测试环境的 `MINIMAL_DOWNLOAD_TOOLS=true`。发布前会检查工具入口文件是否存在且非空。工具下载、解压或校验失败时会中止发布。下载暂存目录 `.temp/`、指定的引擎下载记录及其同目录下对应的 ZIP 不会进入 CLI 包。
+
+`pack:cli-sdk` 和 `npm run release` 都保留小游戏平台的运行文件和工具 ZIP，排除平台根目录下的 `adapter/`、`scripts/` 及构建产物中的源码映射。
 
 CLI 发布时会在收集文件和安装依赖之后分别过滤 `.npmrc`、`.env`、`.env.*`、`workflow/test/` 和 `workflow/*.test.cjs`。清理只作用于发布目录，不沿工作区链接修改源码。本地预编译和 CDN 下载的 Engine SDK 也会检查文件清单。若清单包含 `.npmrc`、`.env` 或 `.env.*`，即使摘要正确也会停止发布，须重新打包引擎。
 
@@ -36,7 +38,7 @@ CLI 发布时会在收集文件和安装依赖之后分别过滤 `.npmrc`、`.en
 
 Actions 发布前会保留最近 6 个已完成的 CLI 发布目录。每个目录及其 ZIP、MD5 校验文件计为一组，仍被保留组引用的 Engine ZIP 会一起保留。
 
-启用上传后，所有发布目标构建和测试成功才开始上传。首次发布先上传独立 Engine ZIP，再写入对应的 CDN 记录，最后上传 CLI 包并登记元数据。CDN 命中时跳过 Engine 文件上传。旧 ZIP 缺少对应记录时，首次发布会从源码重新构建。只打包不上传可执行 `npm run release -- --nodejs --zip` 或 `npm run release -- --electron --zip`。
+启用上传后，发布流程先检查 FTP 和三个管理服务的环境变量。所有发布目标构建和测试成功后，流程会在上传前核对 ZIP 摘要、推荐引擎版本和架构。首次发布先上传独立 Engine ZIP，再写入对应的 CDN 记录，最后上传 CLI 包并登记元数据。CDN 命中时跳过 Engine 文件上传。旧 ZIP 缺少对应记录时，首次发布会从源码重新构建。只打包不上传可执行 `npm run release -- --nodejs --zip` 或 `npm run release -- --electron --zip`。
 
 命令行指定 `--upload` 或 Actions 勾选 FTP 上传时会自动创建 ZIP。CLI 默认文件名中的时间精确到秒（YYMMDDHHmmss）。FTP 上已有同名 ZIP 时，SHA-256 一致则复用，内容不同则停止上传并保留旧文件。
 

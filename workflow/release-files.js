@@ -14,8 +14,17 @@ const platformPatterns = [...platformRuntimeDirs.map(dir => `${dir}/**`), 'node_
 const platformSourceMapPatterns = platformRuntimeDirs.map(dir => `${platformsDir}/*/${dir}/**/*.{cjs,css,js,jsx,mjs,ts,tsx}.map`);
 const inlineSourceMap = /^[\t ]*\/\/[#@][\t ]*sourceMappingURL[\t ]*=[\t ]*data:[^\r\n]*$|\/\*[#@][\t ]*sourceMappingURL[\t ]*=[\t ]*data:[^*\r\n]*\*\/[\t ]*$/gm;
 
-async function collectReleaseFiles(rootDir, ignore, platform = process.platform) {
-    ignore = [...ignore, ...privateFiles];
+function platformRuntimePath(file) {
+    const parts = file.split('/');
+    if (parts.length < 4) return true;
+    if (!platformRuntimeDirs.includes(parts[3])) {
+        return parts.length === 4 && /^(?:package\.json$|README|LICENSE|NOTICE)/.test(parts[3]);
+    }
+    return !/\.(?:[cm]?js|jsx|css|tsx?)\.map$/i.test(file);
+}
+
+async function collectReleaseFiles(rootDir, ignore, platform = process.platform, { receiptPath, artifactName, requireTools = false } = {}) {
+    ignore = [...ignore, ...privateFiles, '**/__MACOSX/**', '**/.DS_Store'];
     const tools = getToolsForPlatform(platform);
     const toolPatterns = tools.flatMap(({ dist }) => [`${toolsDir}/${dist}`, `${toolsDir}/${dist}/**`]);
     const options = { cwd: rootDir, dot: true, onlyFiles: true, expandDirectories: false, ignore };
@@ -25,12 +34,30 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform)
         globby([...toolPatterns, toolManifestPath], options),
         globby(platformPatterns, { ...options, ignore: [...ignore, ...platformSourceMapPatterns] }),
     ]);
-    const files = [...projectFiles, ...toolFiles, ...platformFiles];
+    // The receipt and its sibling ZIP can live inside the CLI checkout, outside the extracted SDK.
+    const inputs = receiptPath ? [path.resolve(receiptPath), path.resolve(path.dirname(receiptPath), artifactName)] : [];
+    const files = [...projectFiles, ...toolFiles, ...platformFiles].filter(file =>
+        !inputs.some(input => path.relative(input, path.join(rootDir, file)) === ''));
     const sourceManifest = toolFiles.includes(toolManifestPath)
         ? JSON.parse(await fs.readFile(path.join(rootDir, toolManifestPath), 'utf8')) : {};
     const installed = new Set(toolFiles.map(file => file.split('/')[2]));
+    const included = new Set(toolFiles);
+    for (const { dist, requiredFile } of tools) {
+        if (requireTools && requiredFile) {
+            const entry = `${toolsDir}/${dist}/${requiredFile}`;
+            const stat = included.has(entry) && await fs.lstat(path.join(rootDir, entry));
+            if (!stat || !stat.isFile() || !stat.size) throw new Error('Missing or empty release tool: ' + entry);
+            if (platform === 'darwin' && process.platform !== 'win32' && !path.extname(requiredFile) && !(stat.mode & 0o111)) {
+                throw new Error('Release tool is not executable: ' + entry);
+            }
+        }
+    }
+    return { files, toolManifest: filterToolManifest(platform, installed, sourceManifest) };
+}
+
+function filterToolManifest(platform, installed, sourceManifest) {
     const toolManifest = {};
-    for (const { dist, url } of tools) {
+    for (const { dist, url } of getToolsForPlatform(platform)) {
         if (!installed.has(dist)) continue;
         const record = sourceManifest[dist];
         if (platformVariantToolDirs.has(dist) && record?.url !== url) {
@@ -38,18 +65,23 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform)
         }
         if (record) toolManifest[dist] = record;
     }
-    return { files, toolManifest };
+    return toolManifest;
 }
 
-async function copyReleaseFile(source, destination, file) {
+async function platformRuntimeContent(source, file) {
     if (file.startsWith(`${platformsDir}/`) && platformRuntimeDirs.includes(file.split('/', 4)[3]) && /\.(?:[cm]?js|css)$/i.test(file)) {
         const text = await fs.readFile(source, 'utf8');
         const contents = text.replace(inlineSourceMap, '');
-        if (contents !== text) {
-            const { mode } = await fs.stat(source);
-            await fs.writeFile(destination, contents, { mode: mode & 0o777 });
-            return;
-        }
+        if (contents !== text) return Buffer.from(contents);
+    }
+}
+
+async function copyReleaseFile(source, destination, file) {
+    const content = await platformRuntimeContent(source, file);
+    if (content) {
+        const { mode } = await fs.stat(source);
+        await fs.writeFile(destination, content, { mode: mode & 0o777 });
+        return;
     }
     await copy(source, destination);
 }
@@ -83,4 +115,4 @@ async function withTemporaryCcDeclaration(root, build) {
     }
 }
 
-module.exports = { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, toolManifestPath };
+module.exports = { filterToolManifest, platformRuntimePath, platformRuntimeContent, collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, toolManifestPath };

@@ -187,6 +187,21 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
         }
         fs.unlinkSync(privateFile);
     }
+    // A valid digest does not make a truncated build output usable.
+    for (const relative of ['bin/.cache/dev-cli/web/loader.js', 'bin/.declarations/cc.d.ts']) {
+        const damaged = JSON.parse(originalManifest);
+        const file = path.join(sdk, relative);
+        const original = fs.readFileSync(file);
+        fs.writeFileSync(file, '');
+        Object.assign(damaged.files.find(entry => entry.path === relative),
+            { bytes: 0, sha256: crypto.createHash('sha256').digest('hex') });
+        damaged.revision = 'sha256:' + crypto.createHash('sha256').update(JSON.stringify(damaged.files)).digest('hex');
+        fs.writeFileSync(manifestFile, JSON.stringify(damaged));
+        await assert.rejects(validateReleaseEngine(root, sdk, undefined, { strict: true }), /Missing Engine SDK build artifact/);
+        await assert.rejects(prepareReleaseEngineArchive({ root, source: sdk, receipt: { ...receipt, revision: damaged.revision }, publishDir: work }),
+            /Missing Engine SDK build artifact/);
+        fs.writeFileSync(file, original);
+    }
     const incomplete = JSON.parse(originalManifest);
     incomplete.files = incomplete.files.filter(entry => !entry.path.startsWith('native/simulator/Release/'));
     incomplete.revision = 'sha256:' + crypto.createHash('sha256').update(JSON.stringify(incomplete.files)).digest('hex');
@@ -411,9 +426,13 @@ test('Electron release validates source, protects existing outputs and creates Z
         };
         require('./workflow/materialize-asset-db-workspace').materializeAssetDbWorkspace = async () => {};
         const releaseFiles = require('./workflow/release-files');
-        releaseFiles.collectReleaseFiles = async () => ({ files: ['package.json', 'packages/cc-module/package.json', 'packages/cc-module/cc.d.ts',
+        releaseFiles.collectReleaseFiles = async () => ({ files: ['package.json', 'engine-compatibility.json', 'packages/cc-module/package.json', 'packages/cc-module/cc.d.ts',
             'packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts', 'dist/cli.js'] });
-        releaseFiles.copyReleaseFile = async (_, dest) => require('node:fs').writeFileSync(dest, '{}');
+        releaseFiles.copyReleaseFile = async (src, dest, relative) => {
+            const fs = require('node:fs');
+            if (relative === 'package.json' || relative === 'engine-compatibility.json') fs.copyFileSync(src, dest);
+            else fs.writeFileSync(dest, '{}');
+        };
         global.fetch = async url => {
             if (!url.href?.startsWith('https://cdn.example.test/pink/engine-sdk/')) throw Error('Unexpected request');
             console.log('CDN miss');
@@ -424,7 +443,10 @@ test('Electron release validates source, protects existing outputs and creates Z
                 || !require('fs').existsSync(releases[0].zipFile)) throw Error('Unexpected FTP upload');
             console.log('Both ZIPs ready for FTP');
         };
-        require('./workflow/upload-release-info').publishBuiltReleases = async () => {};
+        require('./workflow/upload-release-info').sendRequests = async requests => {
+            if (mode !== 'upload' || requests.length !== 3) throw Error('Unexpected registration');
+            console.log('Validated metadata ready');
+        };
         const gulp = require('./workflow/release');
         const failed = error => { if (error) { console.error(error); process.exitCode = 1; } };
         if (mode === 'zip' || mode === 'nodejs') {
@@ -433,13 +455,20 @@ test('Electron release validates source, protects existing outputs and creates Z
             }).catch(failed);
         } else {
             process.argv = ['node', 'release', '--publish-dir', publishDir, '--publish-name', 'custom',
-                '--electron', mode === 'upload' ? '--upload' : '--zip'];
+                '--electron', ['upload', 'invalid-env'].includes(mode) ? '--upload' : '--zip'];
             gulp.series('release')(failed);
         }
     `, source, output, mode], { cwd: root, encoding: 'utf8', timeout: 60000, env: { ...process.env,
+        ORG_UPLOAD_URL: 'ftp.invalid', ORG_FTP_PORT: '21', ORG_FTP_USER: 'test', ORG_FTP_PASS: 'test',
+        SUD_AUTH_CLIENT_SECRET: 'test', MANAGEMENT_URL_DEV: 'https://dev.invalid', MANAGEMENT_URL_FAT: 'https://fat.invalid',
+        MANAGEMENT_URL_RELEASE: mode === 'invalid-env' ? 'invalid' : 'https://release.invalid',
         COCOS_STRICT_TOOL_DOWNLOADS: 'false', MINIMAL_DOWNLOAD_TOOLS: 'true',
         SKIP_SIMULATOR_BUILD: '1', DOWNLOAD_BASE_URL: 'https://cdn.example.test/', CODESIGN_IDENTITY: '', APPLE_DEVELOPER_ID: '',
     } });
+    const invalidEnv = run(path.join(work, 'invalid-env'), 'invalid-env');
+    assert.notEqual(invalidEnv.status, 0);
+    assert.match(invalidEnv.stderr, /Invalid URL in MANAGEMENT_URL_RELEASE/);
+    assert.doesNotMatch(invalidEnv.stdout, /CDN miss|Both ZIPs ready|Validated metadata/);
     const brokenDir = path.join(work, 'broken-tools');
     const broken = run(brokenDir, 'broken-tools');
     assert.ifError(broken.error);
@@ -490,7 +519,7 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.equal(fs.readFileSync(important, 'utf8'), 'preserve');
     const upload = run(path.join(work, 'upload with spaces'), 'upload');
     assert.equal(upload.status, 0, upload.stdout + upload.stderr);
-    assert.match(upload.stdout, /Both ZIPs ready for FTP/);
+    assert.match(upload.stdout, /Both ZIPs ready for FTP[\s\S]*Validated metadata ready/);
     fs.writeFileSync(path.join(source, 'cocos/core/platform/macro.ts'), '// changed without bumping version');
     git('add', '.');
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '-m', 'engine fix');

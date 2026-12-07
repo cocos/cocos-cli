@@ -326,6 +326,61 @@ test('release copies only matching host tools and keeps shared tools and target 
     }
 });
 
+test('instantiation asset importer uses the bundled Windows executable and supports legacy flat installs', async t => {
+    const root = fixture(t);
+    const ts = require('typescript');
+    const source = fs.readFileSync(path.resolve(__dirname, '../../src/core/assets/asset-handler/assets/instantiation-asset/asset.ts'), 'utf8');
+    const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
+    for (const [platform, relative] of [['win32', 'tools/unzip.exe/unzip.exe'], ['win32', 'tools/unzip.exe'], ['darwin', null]]) {
+        const base = fs.mkdtempSync(path.join(root, 'install-'));
+        const expected = relative ? write(base, relative, 'binary') : 'unzip';
+        const importer = {};
+        let launched;
+        const load = name => {
+            if (name.endsWith('/global')) return { GlobalPaths: { staticDir: base } };
+            if (name.endsWith('/utils')) return { default: { Process: { quickSpawn: async (command, args) => {
+                launched = { command, args };
+                fs.mkdirSync(args[2]);
+            } } } };
+            return require(name);
+        };
+        require('node:vm').runInNewContext(outputText, { require: load, exports: importer, process: { platform } });
+        await importer.default.importer.import({ _assetDB: { options: { temp: base } }, uuid: 'asset', source: 'sample.zip' });
+        assert.equal(launched.command, expected);
+        assert.deepEqual(Array.from(launched.args), ['sample.zip', '-d', path.join(base, 'asset')]);
+    }
+});
+
+test('release excludes only the selected Engine ZIP and original receipt inside the workspace', async t => {
+    const root = fixture(t);
+    const receiptPath = write(root, 'downloads [local]/engine-sdk-selection.json', '{}');
+    const artifactName = 'original-engine.zip';
+    write(root, 'downloads [local]/' + artifactName, 'engine');
+    write(root, 'downloads [local]/runtime.zip', 'keep');
+    write(root, 'static/original-engine.zip', 'keep');
+    const { files } = await collectReleaseFiles(root, [], 'win32', { receiptPath, artifactName });
+    assert.deepEqual(files.sort(), ['downloads [local]/runtime.zip', 'static/original-engine.zip']);
+});
+
+test('release checks the final file list for platform tool entries', async t => {
+    for (const platform of ['win32', 'darwin']) {
+        const root = fixture(t);
+        const manifest = {};
+        for (const { dist, url, requiredFile } of getToolsForPlatform(platform)) {
+            manifest[dist] = { url };
+            const file = write(root, 'static/tools/' + dist + '/' + requiredFile, 'tool');
+            fs.chmodSync(file, 0o755);
+        }
+        write(root, toolManifestPath, manifest);
+        const check = ignore => collectReleaseFiles(root, ignore, platform, { requireTools: true });
+        const webp = platform === 'win32' ? 'static/tools/libwebp_win32/bin/cwebp.exe' : 'static/tools/libwebp_darwin/bin/cwebp';
+        await check([]);
+        await assert.rejects(check([webp]), /Missing or empty release tool/);
+        write(root, webp, '');
+        await assert.rejects(check([]), /Missing or empty release tool/);
+    }
+});
+
 test('release cleanup leaves linked workspaces and verified engine files intact', async t => {
     const root = fixture(t);
     const dir = path.join(root, 'release');

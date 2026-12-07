@@ -9,6 +9,19 @@ const { engineRecordName } = require('../release-engine-sdk');
 const receipt = { version: '4.0.0-beta.3', platform: 'win32', arch: 'x64', nodeAbi: '127', commitId: 'a'.repeat(40),
     revision: 'sha256:' + 'b'.repeat(64), zipSha256: 'sha256:' + 'c'.repeat(64) };
 
+test('rejects invalid FTP ports and unsafe decoded paths before connecting', async () => {
+    const env = { ORG_UPLOAD_URL: 'ftp.example.test', ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture',
+        DOWNLOAD_BASE_URL: 'https://cdn.example.test/' };
+    const client = { access: () => assert.fail('unexpected FTP connection'), close() {} };
+    for (const port of ['invalid', '0', '65536']) {
+        await assert.rejects(uploadReleaseArchives({ reused: true }, [], { ...env, ORG_FTP_PORT: port }, client), /ORG_FTP_PORT/);
+    }
+    for (const suffix of ['abc%0d%0a', '%2f..%2f', '%5c']) {
+        await assert.rejects(uploadReleaseArchives({ reused: true }, [],
+            { ...env, DOWNLOAD_BASE_URL: env.DOWNLOAD_BASE_URL + suffix }, client), /DOWNLOAD_BASE_URL/);
+    }
+});
+
 test('publishes the original Engine ZIP once and both CLI ZIPs to their download directories', async () => {
     const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/releases/', ORG_UPLOAD_URL: 'ftp.example.test',
         ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };

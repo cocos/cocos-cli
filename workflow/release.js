@@ -1,7 +1,7 @@
 const fs = require('fs-extra');
 const path = require('path');
 const os = require('node:os');
-const { execSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const { globby, convertPathToPattern } = require('globby');
 const { Command } = require('commander');
 const gulp = require('gulp');
@@ -12,8 +12,8 @@ const { sourceIdentity, downloadEngineSdk, validateReleaseEngine, prepareRelease
 const { sdkArchiveUrl } = require('./sdk-archive-url');
 const { resolveEnginePath } = require('./engine-path');
 const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
-const { publishBuiltReleases } = require('./upload-release-info');
-const { uploadReleaseArchives } = require('./release-ftp');
+const { prepareBuiltReleases, validateManagementEnvironment, sendRequests } = require('./upload-release-info');
+const { uploadReleaseArchives, validateFtpEnvironment } = require('./release-ftp');
 const { buildEngineSimulator, portableCcDeclarations } = require('./pack-sdk');
 
 // Global context to share state between tasks
@@ -214,7 +214,11 @@ async function scanProjectFiles() {
     if (isInside(context.rootDir, source)) {
         ignore.push(`${convertPathToPattern(path.relative(context.rootDir, source))}/**`);
     }
-    const { files, toolManifest } = await collectReleaseFiles(context.rootDir, ignore);
+    const { files, toolManifest } = await collectReleaseFiles(context.rootDir, ignore, process.platform, {
+        receiptPath: context.args.engineSdkReceipt,
+        artifactName: context.engineArchive?.receipt.artifactName,
+        requireTools: true,
+    });
     console.log(`Found ${files.length} files to copy`);
     context.allFiles = files;
     context.toolManifest = toolManifest;
@@ -390,7 +394,7 @@ async function findNativeBinaries(extensionDir) {
 async function signBinaryFile(filePath, identity) {
     try {
         console.log(`Signing: ${path.basename(filePath)}`);
-        execSync(`codesign --force --options runtime --sign "${identity}" "${filePath}"`, {
+        execFileSync('codesign', ['--force', '--options', 'runtime', '--sign', identity, filePath], {
             stdio: 'pipe'
         });
         console.log(`Signing completed: ${path.basename(filePath)}`);
@@ -429,7 +433,7 @@ async function signAndNotarizeNativeBinaries(extensionDir, config) {
         console.log('Setting executable permissions on binary files...');
         for (const binaryFile of binaryFiles) {
             try {
-                await runCommand('chmod', ['+x', binaryFile], { stdio: 'pipe' });
+                await fs.chmod(binaryFile, (await fs.stat(binaryFile)).mode | 0o111);
             } catch (error) {
                 console.warn(`Failed to set permissions: ${path.relative(extensionDir, binaryFile)}`);
             }
@@ -479,8 +483,10 @@ async function notarizationNativeBinaries (extensionDir, binaryFiles) {
             });
 
             console.log('Submitting notarization request...');
-            const notarizeCommand = `xcrun notarytool submit "${tempZipPath}" --apple-id "${appleId}" --password "${appPassword}" --team-id "${teamId}" --wait`;
-            execSync(notarizeCommand, { stdio: 'inherit', timeout: 6000000 });
+            // Never include the password-bearing command line in an exception or CI log.
+            const result = spawnSync('xcrun', ['notarytool', 'submit', tempZipPath, '--apple-id', appleId,
+                '--password', appPassword, '--team-id', teamId, '--wait'], { stdio: 'inherit', timeout: 6000000 });
+            if (result.status !== 0) throw new Error('notarytool failed: ' + (result.error?.code ?? result.signal ?? result.status));
 
             console.log('Native binary notarization completed');
         } catch (error) {
@@ -503,7 +509,7 @@ async function setCliExecutablePermissions(extensionDir) {
     if (await fs.pathExists(cliJsPath)) {
         try {
             console.log('Setting CLI executable permissions...');
-            execSync(`chmod +x "${cliJsPath}"`, { stdio: 'pipe' });
+            await fs.chmod(cliJsPath, (await fs.stat(cliJsPath)).mode | 0o111);
         } catch (error) {
             console.warn(`Failed to set CLI permissions: ${error.message}`);
         }
@@ -732,19 +738,27 @@ async function uploadArchives() {
             throw new Error('Engine source changed during release. Rebuild before publishing.');
         }
     }
+    const targets = releases.map(release => ({ ...release,
+        zipUrl: sdkArchiveUrl(process.env.DOWNLOAD_BASE_URL, release.type, path.basename(release.zipFile)),
+    }));
+    // Validate and freeze the registration payloads before the first remote write.
+    context.requests = prepareBuiltReleases(targets, context.engineArchive.receipt);
     await uploadReleaseArchives(context.engineArchive, releases);
-    for (const release of releases) {
-        release.zipUrl = sdkArchiveUrl(process.env.DOWNLOAD_BASE_URL, release.type, path.basename(release.zipFile));
-    }
+    for (const target of targets) context.results[target.type] = target;
 }
 
 async function publishReleaseMetadata() {
-    await publishBuiltReleases(context.configs.map(config => context.results[config.type]), context.engineArchive?.receipt ?? context.engine?.receipt);
+    if (context.requests.length) await sendRequests(context.requests);
 }
 
 const releaseSteps = gulp.series(prepareTask, initTask, prepareEngineArchive, collectFilesTask, runReleasePipelines, uploadArchives, publishReleaseMetadata);
 async function releaseTask() {
     // Both Gulp and the GitHub Action use this entry point.
+    context.requests = [];
+    if (context.configs.some(config => config.upload)) {
+        validateFtpEnvironment();
+        validateManagementEnvironment();
+    }
     for (const config of context.configs) {
         if (config.upload) config.zip = true;
     }

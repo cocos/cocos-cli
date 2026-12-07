@@ -27,6 +27,12 @@ function checkUrl(value, field, protocols = ['http:', 'https:', 'ftp:', 'ftps:']
     }
 }
 
+function validatePair(engine, cli) {
+    if (engine && cli && (cli.recommended_engine_version !== engine.engineVersion || cli.arch !== engine.arch)) {
+        throw new Error('CLI and Engine release metadata disagree on engine version or architecture');
+    }
+}
+
 function prepareRequests(options) {
     const dir = options['release-dir'];
     const platform = options.platform ?? process.platform;
@@ -87,6 +93,7 @@ function prepareRequests(options) {
             });
         }
     }
+    if (only === 'all') validatePair(requests[0].body, requests[1].body);
     return requests;
 }
 
@@ -101,6 +108,10 @@ function targetFor(name, dryRun) {
     const secret = process.env[`SUD_AUTH_CLIENT_SECRET_${name}`] || process.env.SUD_AUTH_CLIENT_SECRET;
     if (!dryRun && !secret) throw new Error(`Set SUD_AUTH_CLIENT_SECRET_${name} or SUD_AUTH_CLIENT_SECRET`);
     return { name, base, secret };
+}
+
+function validateManagementEnvironment() {
+    for (const name of environments) targetFor(name, false);
 }
 
 async function upload({ name, base, secret }, requests) {
@@ -132,9 +143,9 @@ async function sendRequests(requests, { env, 'dry-run': dryRun } = {}) {
 }
 
 // All targets in one release share the selected Engine and the CLI compatibility policy.
-async function publishBuiltReleases(results, engineReceipt) {
+function prepareBuiltReleases(results, engineReceipt) {
     const archives = results.filter(result => result.zipFile && result.zipUrl);
-    if (!archives.length) return;
+    if (!archives.length) return [];
     const shared = { 'release-dir': archives[0].releaseDir };
     const requests = [];
     if (engineReceipt?.artifactName || engineReceipt?.zipSha256) {
@@ -145,6 +156,16 @@ async function publishBuiltReleases(results, engineReceipt) {
         requests.push(...prepareRequests({ 'release-dir': pink.releaseDir, only: 'cli', 'cli-url': pink.zipUrl }));
         requests.push(...prepareRequests({ 'release-dir': pink.releaseDir, only: 'compatibility' }));
     }
+    const engine = requests.find(request => request.route === '/v1/engine-sdk-artifacts')?.body;
+    const cli = requests.find(request => request.route === '/v1/cli-releases')?.body;
+    if (engine && engineReceipt.zipSha256 !== 'sha256:' + engine.sha256) throw new Error('Engine ZIP hash changed before publishing');
+    if (cli && pink.zipSha256 && cli.hash !== 'sha256:' + pink.zipSha256) throw new Error('CLI ZIP hash changed before publishing');
+    validatePair(engine, cli);
+    return requests;
+}
+
+async function publishBuiltReleases(results, engineReceipt) {
+    const requests = prepareBuiltReleases(results, engineReceipt);
     if (requests.length) await sendRequests(requests);
 }
 
@@ -162,4 +183,4 @@ if (require.main === module) main().catch(error => {
     process.exitCode = 1;
 });
 
-module.exports = { publishBuiltReleases };
+module.exports = { publishBuiltReleases, prepareBuiltReleases, validateManagementEnvironment, sendRequests };

@@ -51,6 +51,11 @@ test('publishes the release to each environment and can retry a single failed re
     await save('cli-info-mac.json', { ...cli, releaseType: undefined, download_url: 'https://cdn.example.test/legacy.zip' });
     await assert.rejects(upload('--only', 'cli', '--dry-run'), /requires releaseType "electron"/);
     await save('cli-info-mac.json', cli);
+    for (const mismatch of [{ arch: 'x64' }, { recommended_engine_version: '4.0.1' }]) {
+        await save('cli-info-mac.json', { ...cli, ...mismatch });
+        await assert.rejects(upload('--dry-run'), /metadata disagree/);
+    }
+    await save('cli-info-mac.json', cli);
     const custom = JSON.parse((await upload('--only', 'cli', '--dry-run')).stdout).requests[0].body;
     assert.equal(Object.hasOwn(custom, 'releaseType'), false);
     const url = 'https://cdn.example.test/engine.zip';
@@ -113,6 +118,8 @@ test('publishes the release to each environment and can retry a single failed re
     for (const records of Object.values(calls)) assert.equal(records.length, 3);
     targets[0].zipUrl = 'https://cdn.example.test/node.zip';
     targets[1].zipUrl = 'https://cdn.example.test/electron.zip';
+    await assert.rejects(publish(targets, { ...receipt, zipSha256: 'sha256:' + 'e'.repeat(64) }), /Engine ZIP hash changed/);
+    await assert.rejects(publish([targets[0], { ...targets[1], zipSha256: 'e'.repeat(64) }], receipt), /CLI ZIP hash changed/);
     await publish(targets, receipt);
     for (const records of Object.values(calls)) {
         assert.deepEqual(records.slice(3).map(r => r.route), routes);

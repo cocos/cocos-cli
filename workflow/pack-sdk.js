@@ -11,6 +11,8 @@ const { assertSdkComplete, resolveEnginePath } = require('./engine-path');
 const { readGitCommit, hasGitChanges, runCommand } = require('./utils');
 const { platformArtifacts } = require('./build-simulator');
 
+const { filterToolManifest, platformRuntimePath, platformRuntimeContent } = require('./release-files');
+const hostToolDirs = new Set(require('./download-tools').getToolsForPlatform().map(tool => tool.dist));
 const CLI_TYPES = ['packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts'];
 // Both packages/cc-module and node_modules/cc are two levels below the SDK root.
 const portableCcDeclarations = CLI_TYPES.map(file => `/// <reference path="../../${file}" />\n`).join('');
@@ -95,6 +97,9 @@ function excluded(relative, kind, dependency) {
         || isPrivateConfigName(part))) return true;
     if (kind === 'engine' && ['.gitignore', '.gitmodules'].includes(parts.at(-1))) return true;
     if (dependency) return false;
+    if (kind === 'cli' && parts.includes('__MACOSX')) return true;
+    if (kind === 'cli' && relative.startsWith('packages/platforms/') && !platformRuntimePath(relative)) return true;
+    if (kind === 'cli' && relative.startsWith('static/tools/') && parts[2] !== 'manifest.json' && !hostToolDirs.has(parts[2])) return true;
     if (kind === 'cli' && (parts.includes('test') || parts.includes('tests') || parts.includes('__tests__'))) return true;
     if (kind === 'cli' && relative.startsWith('packages/') && parts.includes('src')) return true;
     if (kind === 'engine' && (
@@ -116,7 +121,9 @@ async function scanUnit(unit, kind) {
             const next = new Set(ancestors).add(real);
             for (const entry of await fsp.readdir(source)) await walk(path.join(source, entry), relative ? `${relative}/${entry}` : entry, next);
         } else if (stat.isFile()) {
-            files.push({ source, path: slash(path.join(unit.destination, relative)), bytes: stat.size, mode: stat.mode & 0o777 });
+            const file = slash(path.join(unit.destination, relative));
+            const content = kind === 'cli' && file.startsWith('packages/platforms/') ? await platformRuntimeContent(source, file) : undefined;
+            files.push({ source, path: file, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777 });
         }
     }
     await walk(unit.source, '', new Set());
@@ -147,7 +154,8 @@ function resolveSdkSource(kind, source) {
 async function planSdk({ kind, source }) {
     const { root, pkg } = resolveSdkSource(kind, source);
     for (const required of REQUIRED[kind]) {
-        if (!fs.existsSync(path.join(root, required))) throw new Error(`Missing ${kind} SDK build input: ${required}. Build this SDK before packing.`);
+        const stat = fs.statSync(path.join(root, required), { throwIfNoEntry: false });
+        if (!stat?.isFile() || !stat.size) throw new Error(`Missing ${kind} SDK build input: ${required}. Expected a nonempty file.`);
     }
     const bundledPackages = kind === 'engine' && fs.existsSync(path.join(root, XCODE_TOOL, 'package.json')) ? [XCODE_TOOL] : [];
     const graph = dependencies(root, pkg, bundledPackages);
@@ -162,6 +170,14 @@ async function planSdk({ kind, source }) {
         files.set(entry.path, entry);
     }
     if (kind === 'cli') {
+        const toolManifest = files.get('static/tools/manifest.json');
+        if (toolManifest) {
+            const records = readJson(toolManifest.source);
+            const installed = new Set([...files.keys()].filter(file => file.startsWith('static/tools/')).map(file => file.split('/')[2]));
+            const filtered = filterToolManifest(process.platform, installed, records);
+            toolManifest.content = Buffer.from(JSON.stringify(filtered, null, 2));
+            toolManifest.bytes = toolManifest.content.length;
+        }
         const content = Buffer.from(portableCcDeclarations);
         const proxies = ['packages/cc-module/cc.d.ts'];
         if (files.has('node_modules/cc/package.json')) proxies.push('node_modules/cc/cc.d.ts');
@@ -258,7 +274,10 @@ function validateEngineOutputs(source, version, skipSimulator = false, manifest)
     function requireListed(relative) {
         if (listed && !listed.has(relative)) throw new Error('Missing Engine SDK manifest entry: ' + relative);
     }
-    for (const relative of ['package.json', ...REQUIRED.engine]) requireListed(relative);
+    for (const relative of ['package.json', ...REQUIRED.engine]) {
+        requireListed(relative);
+        requireBuildArtifact(source, relative);
+    }
     const ccMin = path.join(source, 'bin/dev/cc-min');
     if (!fs.existsSync(ccMin) || !fs.readdirSync(ccMin, { withFileTypes: true }).some(entry =>
         entry.isFile() && entry.name.endsWith('.js') && (!listed || listed.has('bin/dev/cc-min/' + entry.name))
