@@ -11,11 +11,12 @@
                 "src/i18n/",
                 "src/lib/cli.ts",
                 "src/core/base/",
+                "src/core/auth/",
                 "src/core/packs/",
                 "src/core/project-backend/client.ts",
                 "src/core/project-backend/ownership.ts"
             ],
-            "commands": ["commands/doctor"]
+            "commands": ["commands/doctor", "commands/login"]
         },
         "backend": {
             "deps": ["kernel"],
