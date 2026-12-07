@@ -95,6 +95,26 @@ cocos --help
 
 For detailed command documentation, see [Commands Documentation](docs/en/commands.md).
 
+## Cocos game development Agent
+
+Run this command in an existing game repository with Python 3.9 or later.
+
+```bash
+cocos agent install
+```
+
+On a new computer, use `cocos agent install --with-browser` to prepare browser playtests in the same step. It reuses existing tools. On a new machine it uses Node.js 20 or later and npm to provision Playwright 1.62.1 and Chromium.
+
+Teams can also commit the distribution's `static/game-agent/` directory to their game repository as `docs/game-agent/`. After cloning the game, run `python3 -B docs/game-agent/setup.py . --with-browser` from its root to import the same Agent.
+
+The CLI ships the project instructions, on-demand engine references, PinK hooks and a Web playtest client. You can describe a game in PinK and have the Agent check the engine version, implement the requested features and exercise them in a browser. Use `--project <path>` from another directory.
+
+The installer finds the CLI bound to or declared by the project. Use `--sdk <CLI installation>` to select one explicitly. For a separate Engine SDK, it reads the project's `engineSdk.path` or the CLI's `config.local.json`. Use `--engine-path <engine directory>` for an explicit override. Older distributions with `packages/engine` also work.
+
+The installer enables project hooks and respects existing explicit settings. Open the game as a trusted PinK workspace. For browser playtests, start the host in the game directory with `python3 -I -B bench-preview.py --serve`. The host needs Node, Playwright and Chromium. Run `cocos agent install --help` for tool paths and `cocos agent install --upgrade` to apply updates while preserving local edits.
+
+To refresh the bundled distribution, run `python3 workflow/sync-game-agent.py <cocos4-checkout>`. Append `--check` to verify it against the engine repository.
+
 ## 🖥️ Simulator Preview
 
 The simulator is not part of `npm run build` — `npm run release` builds it automatically, or you can build it directly:

@@ -1,0 +1,13 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "type": "command",
+        "command": "python3 .agents/skills/cocos-game-development/hooks/pink_startup_check.py",
+        "windows": "py -3 .agents/skills/cocos-game-development/hooks/pink_startup_check.py",
+        "cwd": ".",
+        "timeout": 50
+      }
+    ]
+  }
+}
