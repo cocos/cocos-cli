@@ -94,12 +94,18 @@ test('Engine SDK build prepares a custom source before snapshotting and validate
     write(options.source, 'bin/adapter/nodejs/engine-adapter.js', 'adapter');
     write(options.source, 'native/external/CMakeLists.txt', 'prepared');
     write(options.source, 'scripts/native-pack-tool/xcode/package.json', { name: 'xcode', version: '1.0.0' });
-    fs.unlinkSync(path.join(options.source, webLoader));
+    write(options.source, webLoader, 'stale loader');
     const steps = [];
     const artifactInfo = { formatVersion: 1, engineVersion: version, platform: process.platform, arch: process.arch };
     const skipSimulator = process.platform === 'win32' && process.arch !== 'x64';
     const run = async (command, args, optionsForStep) => {
         if (command === 'npm') {
+            if (args[1] === 'build:declaration') {
+                assert.equal(optionsForStep.cwd, fs.realpathSync.native(options.source));
+                steps.push(args[1]);
+                write(options.source, 'bin/.declarations/cc.d.ts', 'fresh declarations');
+                return;
+            }
             assert.deepEqual(args, ['run', 'build:min']);
             assert.equal(optionsForStep.cwd, fs.realpathSync.native(options.source));
             steps.push('build:min');
@@ -112,6 +118,7 @@ test('Engine SDK build prepares a custom source before snapshotting and validate
         const script = path.basename(args.find(arg => arg.endsWith('.js')));
         steps.push(script);
         if (script === 'compiler-engine.js') {
+            assert(args.includes('--force'));
             write(options.source, webLoader, 'compiled');
         } else if (script === 'build-simulator-runtime.js') {
             for (const file of ['bin/native-preview/base.js', 'bin/simulator/import-map.json', 'bin/simulator/system.bundle.js', 'bin/simulator/polyfills.bundle.js']) write(options.source, file, 'runtime');
@@ -122,10 +129,11 @@ test('Engine SDK build prepares a custom source before snapshotting and validate
             write(options.source, 'native/simulator/Release/simulator-artifact.json', { ...artifactInfo, kind: 'native' });
         }
     };
-    const expected = ['compiler-engine.js', 'build:min'];
+    const expected = ['build:declaration', 'compiler-engine.js', 'build:min'];
     if (simulator && !skipSimulator) expected.push('build-simulator-runtime.js', 'build-simulator.js');
     await packSdk({ ...options, build: true, skipSimulator, run });
     assert.deepEqual(steps, expected);
+    assert.equal(fs.readFileSync(path.join(options.output, 'bin/.declarations/cc.d.ts'), 'utf8'), 'fresh declarations');
     assert.equal(fs.readFileSync(path.join(options.output, webLoader), 'utf8'), 'compiled');
     if (simulator && !skipSimulator) {
         assert.equal(fs.existsSync(path.join(options.output, `native/simulator/Release/${simulator.entry}`)), true);
@@ -261,4 +269,25 @@ test('dependency scanning and output checks normalize aliased source roots', asy
     await assert.rejects(packSdk({ ...options, source: alias, output: path.join(alias, 'dist/packed') }), /inside an SDK input/);
     await packSdk({ ...options, source: alias });
     assert.equal(fs.existsSync(path.join(options.output, 'node_modules/a/package.json')), true);
+});
+
+test('repacking a prepared SDK verifies the original manifest before inheriting its commit', async t => {
+    const options = fixture(t, 'engine');
+    await packSdk(options);
+    const source = options.output;
+    const manifestPath = path.join(source, 'engine-sdk.json');
+    const original = JSON.parse(fs.readFileSync(manifestPath));
+    const commitId = 'a'.repeat(40);
+    write(source, 'engine-sdk.json', { ...original, commitId });
+    const output = source + '-copy';
+    const copy = await packSdk({ kind: 'engine', source, output, build: false });
+    assert.equal(copy.revision, original.revision);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(output, 'engine-sdk.json'))).commitId, commitId);
+    write(source, 'cocos/core/platform/macro.ts', 'local change');
+    const modified = { kind: 'engine', source, output: source + '-modified', build: false };
+    await assert.rejects(packSdk(modified), /SHA256 mismatch.*macro.ts/);
+    assert(!fs.existsSync(modified.output));
+    write(source, 'engine-sdk.json', { ...original, commitId, files: original.files.slice(1) });
+    await assert.rejects(packSdk(modified), /revision does not match/);
+    assert(!fs.existsSync(modified.output));
 });

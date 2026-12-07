@@ -40,8 +40,8 @@ async function main() {
         let publishDir = process.env.PUBLISH_DIR;
         const nodejs = process.env.NODEJS === 'true';
         const electron = process.env.ELECTRON === 'true';
-        const createZip = process.env.CREATE_ZIP === 'true';
         const upload = process.env.UPLOAD === 'true';
+        const createZip = upload || process.env.CREATE_ZIP === 'true';
         const reportServerUrl = process.env.REPORT_SERVER_URL || 'http://192.168.52.77:8080';
         
         // 验证配置

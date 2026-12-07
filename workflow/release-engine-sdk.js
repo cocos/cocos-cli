@@ -12,7 +12,7 @@ const { resolveEngineSelection } = require('./engine-path');
 const { describeArtifact, validateManifest, verifySdkFiles, materialize } = require('./sdk-matrix');
 const { packSdk, validateEngineOutputs } = require('./pack-sdk');
 const { hashReleaseZip } = require('./release-info');
-const { zipArchive, windowsTar, readGitCommit } = require('./utils');
+const { zipArchive, publishArchive, windowsTar, readGitCommit, hasGitChanges } = require('./utils');
 
 const sourcePolicy = require('./engine-source-policy.json');
 const { selectRefs } = require('./sdk-engine-sources');
@@ -68,7 +68,7 @@ function engineRecordName({ version, commitId, platform, arch, nodeAbi }) {
 
 function sourceIdentity(source, publishing) {
     const commitId = readGitCommit(source);
-    if (!commitId || execFileSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd: source, encoding: 'utf8' }).trim()) {
+    if (!commitId || hasGitChanges(source)) {
         if (publishing) throw new Error('Publishing an Engine SDK requires a clean Engine Git checkout with a commit: ' + source);
         return undefined;
     }
@@ -110,11 +110,14 @@ async function downloadFromMirror(root, name, destination, fetcher) {
     }
 }
 
-async function validateReleaseEngine(root, sdkPath, selected) {
+async function validateReleaseEngine(root, sdkPath, selected, { requireClean = false } = {}) {
     const selection = resolveEngineSelection(root, { explicitPath: sdkPath });
     const engine = await describeArtifact(selection.path, 'engine');
     const manifest = JSON.parse(await fs.promises.readFile(path.join(engine.location, 'engine-sdk.json'), 'utf8'));
     validateManifest(manifest, engine, 'engine');
+    if (requireClean && manifest.sourceDirty) {
+        throw new Error('Engine SDK contains uncommitted changes or was built across commits. Repack from a clean Engine Git checkout before publishing.');
+    }
     if (selection.version !== engine.version || !sameHost(engine, host())) {
         throw new Error(`Engine SDK identity or Node host mismatch: ${engine.location}`);
     }
@@ -167,7 +170,7 @@ async function verifyArchive(root, workspace, file, receipt) {
     const snapshot = path.join(workspace, 'engine');
     await fs.promises.mkdir(snapshot);
     extractEngineArchive(file, snapshot);
-    const identity = await validateReleaseEngine(root, snapshot);
+    const identity = await validateReleaseEngine(root, snapshot, undefined, { requireClean: true });
     if (Object.entries(identity).some(([key, value]) => receipt[key] !== value) || identity.commitId !== receipt.commitId) {
         throw new Error('Engine SDK ZIP does not match the release receipt');
     }
@@ -192,8 +195,8 @@ async function stageReleaseEngine({ source, receipt, archive, destination }) {
             await fs.promises.rm(cache, { recursive: true, force: true });
         }
     } else {
-        // The release preparation has already built the simulator.
-        await packSdk({ kind: 'engine', source, output: destination, build: true, skipSimulator: true });
+        // install:engine and setup:dev --force already prepared declarations and dev-cli.
+        await packSdk({ kind: 'engine', source, output: destination, build: true, compiledInThisRun: true, skipSimulator: true });
     }
 }
 
@@ -219,7 +222,7 @@ async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'
     try {
         const snapshot = path.join(stage, 'engine');
         await stageReleaseEngine({ source, receipt, destination: snapshot });
-        const identity = await validateReleaseEngine(root, snapshot, receipt);
+        const identity = await validateReleaseEngine(root, snapshot, receipt, { requireClean: true });
         const archive = await zipArchive(snapshot, path.join(stage, 'engine.zip'), { includeRoot: false, exclude: [] });
         const { sha256 } = await hashReleaseZip(archive);
         const artifactName = hashedArchiveName(identity, sha256);
@@ -227,9 +230,15 @@ async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'
         await fs.promises.rm(snapshot, { recursive: true });
         await fs.promises.mkdir(snapshot);
         extractEngineArchive(archive, snapshot);
-        await validateReleaseEngine(root, snapshot, identity);
+        await validateReleaseEngine(root, snapshot, identity, { requireClean: true });
         const file = path.join(publishDir, artifactName);
-        await fs.promises.rename(archive, file);
+        try {
+            await publishArchive(archive, file);
+        } catch (error) {
+            // A retry may find the same content-addressed archive in the publish directory.
+            if (error.code !== 'EEXIST' || !(await fs.promises.lstat(file)).isFile()
+                || (await hashReleaseZip(file)).sha256 !== sha256) throw error;
+        }
         return { file, receipt: { ...identity, artifactName, zipSha256: `sha256:${sha256}` } };
     } finally {
         await fs.promises.rm(stage, { recursive: true, force: true });

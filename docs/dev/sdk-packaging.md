@@ -12,17 +12,39 @@ npm run release -- --nodejs --zip --engine-sdk D:/sdk/cocos-engine-sdk
 
 `npm run release` 和 GitHub Actions 的 `Publish` 使用同一流程。默认按引擎源码的版本、完整 Git commit、平台、架构和 Node ABI，在 `DOWNLOAD_BASE_URL` 下的 `pink/engine-sdk/` 查询对应的 JSON 记录。每个组合有独立记录，文件名为 `cocos-engine-sdk-<version>-<platform>-<arch>-node<abi>-<commit>.json`。记录包含 ZIP 文件名、SHA-256 和 SDK 身份信息。无需查询 GitHub 制品或日志。
 
-记录或 ZIP 不存在时，在当前机器编译引擎，需要准备下文列出的原生构建工具。网络异常、身份不匹配或摘要错误会中止发布。未配置下载根地址时仍可本地构建。引擎源码有未提交修改或缺少 Git 提交时，只允许本地构建，不复用 CDN 或发布该引擎。
+记录或 ZIP 不存在时，在当前机器编译引擎，需要准备下文列出的原生构建工具。网络异常、身份不匹配或摘要错误会中止发布。未配置下载根地址时仍可本地构建。默认的 `packages/engine` 会先执行 `update:repos`。该目录有未提交修改时，即使只打包也会停止。若要验证本地修改，可在 `config.local.json` 中将 `enginePath` 指向另一个自定义源码目录。自定义源码有未提交修改或缺少 Git 提交时，允许只打包，不复用 CDN，也不能上传该引擎。
 
 本地使用 `--engine-sdk` 和 `--engine-sdk-receipt` 时，相对路径从执行命令的目录解析。发布前会逐文件校验 SDK 清单。`cc-min` 和当前平台的模拟器等必要产物必须同时存在于清单和实际目录中。指定下载记录时，发布流程还会校验原始 ZIP 的摘要和引擎身份，用该 ZIP 的独立副本构建、测试和打包。
+
+打包前后检测到引擎工作区有未提交修改，或打包期间 Git 提交发生变化时，`pack:engine-sdk` 会在 `engine-sdk.json` 中标记 `sourceDirty: true`。此类 SDK 可用于本地验证，正式上传前需要从干净的引擎仓库重新打包。
+
+使用 `--skip-build` 直接打包源码目录时，请先确认本地编译产物与当前提交一致。重新打包已解压的 SDK 时，脚本会校验原始清单、文件摘要和打包后的 revision，内容变化时需要从源码重新构建。
 
 本地发布同样会核对 SDK 内的 `commitId`。离线构建、复现历史版本或使用自定义引擎时，可用 `--engine-commit <完整 Git SHA>` 明确指定本次要发布的源码提交。
 
 发布会用所选 SDK 构建 CLI，并用隔离副本跑 Node.js 发布 E2E。`engine-sdk-selection.json` 记录使用的引擎版本和 revision。macOS 会核对清单中的 Unix 权限，并检查模拟器入口是否可执行。
 
-启用上传后，所有发布目标构建和测试成功才开始上传。首次发布先上传独立 Engine ZIP，再写入对应的 CDN 记录，最后上传 CLI 包并登记元数据。CDN 命中时跳过 Engine 文件上传。旧 ZIP 缺少对应记录时，首次发布会从源码重新构建。只打包不上传可执行 `npm run release -- --nodejs --zip`。
+启用上传后，所有发布目标构建和测试成功才开始上传。首次发布先上传独立 Engine ZIP，再写入对应的 CDN 记录，最后上传 CLI 包并登记元数据。CDN 命中时跳过 Engine 文件上传。旧 ZIP 缺少对应记录时，首次发布会从源码重新构建。只打包不上传可执行 `npm run release -- --nodejs --zip` 或 `npm run release -- --electron --zip`。
+
+命令行指定 `--upload` 或 Actions 勾选 FTP 上传时会自动创建 ZIP。CLI 默认文件名中的时间精确到秒（YYMMDDHHmmss）。FTP 上已有同名 ZIP 时，SHA-256 一致则复用，内容不同则停止上传并保留旧文件。
+
+使用 `--publish-name` 自定义产物名称时，请只指定 `--nodejs` 或 `--electron` 其中一个目标。已有同名输出目录、ZIP 或校验文件时，请换一个名称或发布位置。Actions 仅清理默认命名且可通过发布元数据识别的旧产物。
+
+仅打包 Electron 时，如果 CDN 未命中，发布流程会生成临时 Engine SDK 快照并验证必要产物。Electron ZIP 包含 `engine-sdk-selection.json`，不内置引擎。发布目录下的 `engine-info-*.json` 记录同一个 revision。未生成独立 Engine ZIP 时，记录中的引擎下载地址和 ZIP 摘要留空。
 
 使用 `config.local.json` 的 `enginePath` 指定自定义源码时，原生模拟器和模拟器运行时均使用该目录。发布时按 CDN 记录加锁，同一记录的并发发布会提示锁冲突，可等当前任务完成后重试。已有记录和 ZIP 一致时直接复用。如果记录指向其他制品且源站上的 ZIP 仍在，发布会停止并保留原记录。只有确认原 ZIP 在 FTP 源站缺失时，才允许用重新构建的 ZIP 修复记录。
+
+### FTP 断线恢复
+
+Engine 和 CLI 的 ZIP 上传到临时文件后，脚本会核对 SHA-256。FTP 服务器不支持 HASH 命令时，脚本会回读文件计算摘要。校验通过后才会改为正式文件名。
+
+上传任务会在每个锁目录内创建唯一的 `owner-<UUID>` 子目录。断线后，脚本尝试重新连接并清理本次任务的 `.upload-<UUID>` 临时文件和锁。若清理失败，日志会保留原始错误和需要检查的远端路径。传输失败仍会报错，恢复连接后请重新执行发布。脚本不会根据锁的存在时间强制解锁。
+
+如果报错提示 `Cannot release FTP lock` 或重试时仍提示锁冲突，请由发布管理员执行以下检查。
+
+1. 根据错误中的目录名，在 FTP 源站的 `pink/engine-sdk/` 下定位对应的 `.lock-<文件名>`。先暂停同一制品的新发布，确认所有相关的本地任务和 CI 任务都已结束。
+2. 核对日志里的 `owner-<UUID>` 与锁内标记。标记不匹配、目录里有其他文件或无法确认归属时，保留该锁并联系原发布人。
+3. 确认任务已终止后，仅移除对应的空标记目录和空锁目录。标记已清理时，只需移除已确认归属的空锁目录。记录锁和 ZIP 锁应分别核对。保留已有 ZIP 和 JSON，然后重试发布。
 
 `Engine tag SDK matrix` 仍可独立运行和下载测试产物。`Publish` 不会触发该矩阵或等待矩阵完成。
 
@@ -73,7 +95,7 @@ npm run pack:engine-sdk -- --source D:/engines/my-engine --output .publish/sdk/c
 
 `--source` 指向对应 SDK 的根目录。Engine 版本读取该目录的 `package.json`，不读取 CLI 版本或 `repo.json` 中的目标 tag。CLI 打包不读取或重编 Engine；更新 CLI 后可只重新打包 CLI。
 
-Engine 源码打包前先安装引擎依赖并准备声明文件和 adapter。默认打包会补编缺失的 editor/Web `dev-cli`，运行引擎自己的 `build:min` 生成 `bin/dev/cc-min`，并在 Windows x64 或 macOS 上调用现有模拟器脚本生成 `bin/simulator`、`bin/native-preview` 和 `native/simulator/Release`。原生部分需要引擎版本匹配的 `native/external` 及本机构建工具（CMake 和 Visual Studio 2022 或 Xcode）。所需编译产物验证通过后才写 SDK 目录。`--skip-simulator` 只跳过这个编译步骤，源目录已有的模拟器产物仍会打包。
+Engine 源码打包前先安装引擎依赖并准备 adapter。独立执行 `pack:engine-sdk` 会重新生成声明文件并强制编译 editor/Web `dev-cli`，运行引擎自己的 `build:min` 生成 `bin/dev/cc-min`，并在 Windows x64 或 macOS 上调用现有模拟器脚本生成 `bin/simulator`、`bin/native-preview` 和 `native/simulator/Release`。原生部分需要引擎版本匹配的 `native/external` 及本机构建工具（CMake 和 Visual Studio 2022 或 Xcode）。所需编译产物验证通过后才写 SDK 目录。`--skip-simulator` 只跳过这个编译步骤，源目录已有的模拟器产物仍会打包。
 
 `--dry-run` 只预览当前已有文件；它不会执行构建，也不会把尚未编译的文件计入预览。已有预编译产物时可用 `--skip-build` 直接打包。
 

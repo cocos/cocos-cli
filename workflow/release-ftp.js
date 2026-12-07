@@ -1,7 +1,6 @@
 const path = require('node:path');
 const { engineRecordName } = require('./release-engine-sdk');
 const { Readable, Writable } = require('node:stream');
-const { hashReleaseZip } = require('./release-info');
 const { createHash, randomUUID } = require('node:crypto');
 const { Client } = require('basic-ftp');
 const { sdkArchiveRoot, sdkArchiveUrl } = require('./sdk-archive-url');
@@ -22,46 +21,93 @@ async function remoteSha256(client, name) {
     return hash.digest('hex');
 }
 
-async function existingEngineMatches(client, file, name) {
+async function existingZipMatches(client, name, sha256) {
     if (!(await client.list()).some(entry => entry.name === name)) return false;
-    const { sha256 } = await hashReleaseZip(file);
     if (await remoteSha256(client, name) !== sha256) {
-        throw new Error(`Engine SDK ZIP already exists with different contents: ${name}. Publish the new build under a different filename.`);
+        throw new Error(`SDK ZIP already exists with different contents: ${name}. Publish the new build under a different filename.`);
     }
     return true;
 }
 
-async function uploadFile(client, file, name) {
+async function removeTemporary({ client, reconnect }, temporary) {
+    if (!client.closed) {
+        try {
+            await client.remove(temporary);
+            return;
+        } catch (error) {
+            if (!client.closed) throw error;
+        }
+    }
+    await reconnect();
+    await client.remove(temporary);
+}
+
+async function uploadFile(session, file, name, expectedSha256) {
+    const { client, directory } = session;
     const temporary = `.upload-${randomUUID()}`;
     try {
         await client.uploadFrom(file, temporary);
+        if (expectedSha256 && await remoteSha256(client, temporary) !== expectedSha256) {
+            throw new Error('Uploaded ZIP SHA-256 mismatch: ' + name);
+        }
         await client.rename(temporary, name);
     } catch (error) {
-        await client.remove(temporary, true).catch(() => {});
+        try {
+            await removeTemporary(session, temporary);
+        } catch (cleanupError) {
+            const message = error.message + ' Cannot remove temporary FTP file ' + directory + temporary + ': ' + cleanupError.message;
+            throw new AggregateError([error, cleanupError], message);
+        }
         throw error;
     }
 }
 
-async function withUploadLock(client, name, action) {
-    // FTP rename may replace its destination. MKD serializes writers across runners.
+async function withUploadLock(session, name, action) {
+    const { client, reconnect, directory } = session;
     const lock = '.lock-' + name;
+    const owner = lock + '/owner-' + randomUUID();
     try {
         await client.send('MKD ' + lock);
     } catch (error) {
-        throw new Error(`Cannot lock Engine SDK upload: ${name}. ${error.message}`);
+        throw new Error(`Cannot lock SDK upload: ${directory}${lock}. ${error.message}`);
     }
+    let marked = false;
+    let failure;
     try {
+        await client.send('MKD ' + owner);
+        marked = true;
         return await action();
+    } catch (error) {
+        failure = error;
+        throw error;
     } finally {
-        await client.removeEmptyDir(lock);
+        try {
+            if (marked || client.closed) {
+                // Removing our unique marker proves ownership even after reconnecting.
+                // Never retry RMD on the shared directory if its reply was lost.
+                try {
+                    await client.removeEmptyDir(owner);
+                } catch (error) {
+                    if (!client.closed) throw error;
+                    await reconnect();
+                    await client.removeEmptyDir(owner);
+                }
+            }
+            await client.removeEmptyDir(lock);
+        } catch (error) {
+            const detail = `Cannot release FTP lock ${directory}${lock} (${path.posix.basename(owner)}). ${error.message} Check active publishers before manual cleanup.`;
+            if (failure) throw new AggregateError([failure, error], failure.message + ' ' + detail);
+            throw new Error(detail, { cause: error });
+        }
     }
 }
 
-async function uploadEngineZip(client, file, name) {
-    if (await existingEngineMatches(client, file, name)) return false;
-    return withUploadLock(client, name, async () => {
-        if (await existingEngineMatches(client, file, name)) return false;
-        await uploadFile(client, file, name);
+async function uploadZip(session, file, name, sha256) {
+    const { client } = session;
+    if (await existingZipMatches(client, name, sha256)) return false;
+    return withUploadLock(session, name, async () => {
+        if (await existingZipMatches(client, name, sha256)) return false;
+        await uploadFile(session, file, name, sha256);
         return true;
     });
 }
@@ -87,16 +133,17 @@ async function hasMatchingRecord(client, key, record) {
     throw new Error(`Conflicting Engine SDK record: ${key}. The existing release has been preserved.`);
 }
 
-async function publishEngine(client, archive, name) {
+async function publishEngine(session, archive, name) {
+    const { client } = session;
     if (!/^[\w.+-]+\.zip$/i.test(name)) throw new Error('Invalid Engine SDK ZIP filename');
     const { version, commitId, platform, arch, nodeAbi, revision, zipSha256 } = archive.receipt;
     const record = { version, commitId, platform, arch, nodeAbi, revision, zipSha256, artifactName: name };
     const key = engineRecordName(record);
     // Different ZIP digests can correspond to a single source commit. Lock the record first.
-    return withUploadLock(client, key, async () => {
+    return withUploadLock(session, key, async () => {
         const matches = await hasMatchingRecord(client, key, record);
-        const uploaded = await uploadEngineZip(client, archive.file, name);
-        if (!matches) await uploadFile(client, Readable.from([JSON.stringify(record)]), key);
+        const uploaded = await uploadZip(session, archive.file, name, zipSha256.slice(7));
+        if (!matches) await uploadFile(session, Readable.from([JSON.stringify(record)]), key);
         return uploaded;
     });
 }
@@ -106,22 +153,35 @@ async function uploadReleaseArchives(archive, cliReleases, env = process.env, cl
         if (!env.ORG_UPLOAD_URL || !env.ORG_FTP_USER || !env.ORG_FTP_PASS || !env.DOWNLOAD_BASE_URL) {
             throw new Error('FTP publishing requires ORG_UPLOAD_URL, ORG_FTP_USER, ORG_FTP_PASS and DOWNLOAD_BASE_URL');
         }
-        await client.access({
+        const connect = () => client.access({
             host: env.ORG_UPLOAD_URL, port: Number(env.ORG_FTP_PORT || 21),
             user: env.ORG_FTP_USER, password: env.ORG_FTP_PASS, secure: env.FTP_SECURE === 'true',
         });
+        if (!archive.reused && !/^sha256:[a-f0-9]{64}$/.test(archive.receipt.zipSha256)) throw new Error('Missing Engine ZIP SHA-256');
+        for (const release of cliReleases) {
+            sdkArchiveUrl(env.DOWNLOAD_BASE_URL, release.type, path.basename(release.zipFile));
+            if (!/^[a-f0-9]{64}$/.test(release.zipSha256)) throw new Error('Missing CLI ZIP SHA-256: ' + release.zipFile);
+        }
+        await connect();
         const targets = archive.reused ? cliReleases : [{ type: 'engine', zipFile: archive.file }, ...cliReleases];
-        for (const { type: kind, zipFile: file } of targets) {
+        for (const { type: kind, zipFile: file, zipSha256 } of targets) {
             const root = sdkArchiveRoot(env.DOWNLOAD_BASE_URL, kind);
-            await client.ensureDir(decodeURIComponent(root.pathname));
+            const directory = decodeURIComponent(root.pathname);
+            await client.ensureDir(directory);
             const name = path.basename(file);
+            const reconnect = async () => {
+                await connect();
+                await client.cd(directory);
+            };
+            const session = { client, reconnect, directory };
             if (kind === 'engine') {
-                if (!await publishEngine(client, archive, name)) {
+                if (!await publishEngine(session, archive, name)) {
                     console.log(`Reusing existing Engine SDK ZIP (SHA-256 verified): ${name}`);
                     continue;
                 }
-            } else {
-                await uploadFile(client, file, name);
+            } else if (!await uploadZip(session, file, name, zipSha256)) {
+                console.log(`Reusing existing ${kind} ZIP (SHA-256 verified): ${name}`);
+                continue;
             }
             console.log(`Uploaded ${kind} SDK: ${sdkArchiveUrl(env.DOWNLOAD_BASE_URL, kind, name)}`);
         }

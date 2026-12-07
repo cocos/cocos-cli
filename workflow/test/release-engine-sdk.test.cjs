@@ -104,12 +104,16 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
         fs.mkdirSync(path.dirname(destination), { recursive: true });
         fs.writeFileSync(destination, '{}');
     }
-    fs.writeFileSync(path.join(engine, 'package.json'), JSON.stringify({ name: 'engine', version: '4.0.0-beta.3' }));
     const git = (...args) => execFileSync('git', args, { cwd: engine, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
     git('init');
-    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '--allow-empty', '-m', 'Engine fixture');
-    const commitId = git('rev-parse', 'HEAD');
     require('./engine-output-fixture.cjs')(engine, '4.0.0-beta.3');
+    fs.writeFileSync(path.join(engine, 'build-min.cjs'),
+        "require('fs').mkdirSync('bin/dev/cc-min', {recursive:true}); require('fs').writeFileSync('bin/dev/cc-min/min.js', 'minified');");
+    fs.writeFileSync(path.join(engine, 'package.json'), JSON.stringify({ name: 'engine', version: '4.0.0-beta.3', scripts: { 'build:min': 'node build-min.cjs' } }));
+    fs.writeFileSync(path.join(engine, '.gitignore'), 'native/simulator/Release/\n');
+    git('add', '.');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '-m', 'Engine fixture');
+    const commitId = git('rev-parse', 'HEAD');
     const sdk = path.join(work, 'sdk');
     const packed = await packSdk({ kind: 'engine', source: engine, output: sdk });
     const declaration = path.join(sdk, 'bin/.declarations/cc.d.ts');
@@ -198,9 +202,6 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     const standalone = await prepareReleaseEngineArchive({ root, source: sdkPath, receipt, publishDir: work });
     assert.equal(standalone.receipt.revision, receipt.revision);
     assert.equal(standalone.receipt.zipSha256, 'sha256:' + crypto.createHash('sha256').update(fs.readFileSync(standalone.file)).digest('hex'));
-    fs.writeFileSync(path.join(engine, 'build-min.cjs'),
-        "require('fs').mkdirSync('bin/dev/cc-min', {recursive:true}); require('fs').writeFileSync('bin/dev/cc-min/min.js', 'minified');");
-    fs.writeFileSync(path.join(engine, 'package.json'), JSON.stringify({ name: 'engine', version: packed.version, scripts: { 'build:min': 'node build-min.cjs' } }));
     const fromSource = await prepareReleaseEngineArchive({ root, source: engine, publishDir: work });
     assert.equal(fromSource.receipt.commitId, commitId);
     assert.equal(fromSource.receipt.artifactName, path.basename(fromSource.file));
@@ -209,7 +210,11 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     const { uploadReleaseArchives } = require('../release-ftp');
     const ftp = {
         async access() {}, async ensureDir(dir) { assert.equal(dir, '/cdn/pink/engine-sdk/'); },
-        async list() { return []; }, async send() {}, async removeEmptyDir() {}, close() {},
+        async list() { return []; }, async send(command) {
+            if (command.startsWith('HASH ')) throw Object.assign(new Error('unsupported'), { code: 502 });
+        },
+        async downloadTo(output, name) { output.end(Buffer.from(await objects.get(base + name)().arrayBuffer())); },
+        async removeEmptyDir() {}, close() {},
         async uploadFrom(file, tmp) {
             const bytes = typeof file === 'string' ? fs.readFileSync(file) : await require('node:stream/consumers').buffer(file);
             objects.set(base + tmp, () => new Response(bytes));
@@ -224,6 +229,15 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     const reused = await downloadEngineSdk(args);
     assert.equal(reused.receipt.revision, fromSource.receipt.revision);
     assert.deepEqual(fs.readFileSync(reused.file), fs.readFileSync(fromSource.file));
+    // A prepacked SDK must not bypass the clean-checkout gate, even with the expected HEAD.
+    fs.writeFileSync(path.join(engine, 'bin/.declarations/cc.d.ts'), 'uncommitted');
+    const dirty = path.join(work, 'dirty-sdk');
+    await packSdk({ kind: 'engine', source: engine, output: dirty });
+    const local = await validateReleaseEngine(root, dirty);
+    assert.equal(local.commitId, commitId);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dirty, 'engine-sdk.json'))).sourceDirty, true);
+    await assert.rejects(prepareReleaseEngineArchive({ root, source: dirty, receipt: local, publishDir: work }), /uncommitted changes/);
+    fs.writeFileSync(path.join(engine, 'bin/.declarations/cc.d.ts'), originalDeclaration);
     fs.rmSync(path.join(engine, 'native/simulator/Release'), { recursive: true });
     const before = fs.readdirSync(work);
     await assert.rejects(prepareReleaseEngineArchive({ root, source: engine, publishDir: work }), /Missing Engine SDK build artifact: native\/simulator/);
@@ -292,4 +306,148 @@ test('Publish delegates SDK reuse and compilation to release without Actions art
     assert.equal(steps.some(step => step.id === 'engine-sdk'), false);
     assert.equal(steps.find(step => step.id === 'release').with['engine-sdk'], undefined);
     assert.equal(steps.find(step => step.uses === './.github/actions/setup-env').with['prepare-engine-source'], 'false');
+});
+
+test('Electron release validates source, protects existing outputs and creates ZIPs for uploads', {
+    skip: !['win32', 'darwin'].includes(process.platform),
+}, async t => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'electron-zip-'));
+    t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+    const source = path.join(work, 'engine');
+    const version = '4.0.0-beta.3';
+    for (const file of [...REQUIRED.engine, ...policy.requiredFiles.source]) {
+        fs.mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
+        fs.writeFileSync(path.join(source, file), '{}');
+    }
+    fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ version, scripts: { 'build:min': 'stub' } }));
+    require('./engine-output-fixture.cjs')(source, version);
+    const git = (...args) => execFileSync('git', args, { cwd: source, stdio: 'pipe' });
+    git('init');
+    git('add', '.');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '-m', 'test');
+    // Run the real Gulp pipeline and ZIP writer, substituting only network and build prerequisites.
+    const run = (output, mode = 'zip') => spawnSync(process.execPath, ['-e', `
+        const [source, publishDir, mode] = process.argv.slice(1);
+        require('./workflow/engine-path').resolveEnginePath = () => source;
+        require('./workflow/utils').runCommand = async () => {};
+        require('./workflow/materialize-asset-db-workspace').materializeAssetDbWorkspace = async () => {};
+        const releaseFiles = require('./workflow/release-files');
+        releaseFiles.collectReleaseFiles = async () => ({ files: ['package.json', 'packages/cc-module/package.json', 'dist/cli.js'] });
+        releaseFiles.copyReleaseFile = async (_, dest) => require('node:fs').writeFileSync(dest, '{}');
+        global.fetch = async url => {
+            if (!url.href?.startsWith('https://cdn.example.test/pink/engine-sdk/')) throw Error('Unexpected request');
+            console.log('CDN miss');
+            return new Response(null, { status: 404 });
+        };
+        require('./workflow/release-ftp').uploadReleaseArchives = async (archive, releases) => {
+            if (mode !== 'upload' || !require('fs').existsSync(archive.file)
+                || !require('fs').existsSync(releases[0].zipFile)) throw Error('Unexpected FTP upload');
+            console.log('Both ZIPs ready for FTP');
+        };
+        require('./workflow/upload-release-info').publishBuiltReleases = async () => {};
+        const gulp = require('./workflow/release');
+        const failed = error => { if (error) { console.error(error); process.exitCode = 1; } };
+        if (mode === 'zip') {
+            gulp.release({ publishDir, dependenciesInstalled: true,
+                configs: [{ type: 'electron', zip: true, upload: false, notarize: false }],
+            }).catch(failed);
+        } else {
+            process.argv = ['node', 'release', '--publish-dir', publishDir, '--publish-name', 'custom',
+                '--electron', mode === 'upload' ? '--upload' : '--zip'];
+            gulp.series('release')(failed);
+        }
+    `, source, output, mode], { cwd: root, encoding: 'utf8', timeout: 60000, env: { ...process.env,
+        SKIP_SIMULATOR_BUILD: '1', DOWNLOAD_BASE_URL: 'https://cdn.example.test/', CODESIGN_IDENTITY: '', APPLE_DEVELOPER_ID: '',
+    } });
+    const output = path.join(work, 'valid');
+    const result = run(output);
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /CDN miss/);
+    const archives = fs.readdirSync(output).filter(name => name.endsWith('.zip'));
+    assert.equal(archives.length, 1);
+    assert.match(archives[0], /^cocos-sdk-(win|mac)-\d{12}-/);
+    const zip = await require('jszip').loadAsync(fs.readFileSync(path.join(output, archives[0])));
+    const entries = zip.file(/(^|\/)engine-sdk-selection\.json$/);
+    assert.equal(entries.length, 1);
+    const selection = JSON.parse(await entries[0].async('string'));
+    assert.match(selection.revision, /^sha256:[a-f0-9]{64}$/);
+    assert.equal(selection.commitId, git('rev-parse', 'HEAD').toString().trim());
+    assert(!Object.keys(zip.files).some(name => name.includes('packages/engine/')));
+    const suffix = process.platform === 'win32' ? 'win' : 'mac';
+    const info = JSON.parse(fs.readFileSync(path.join(output, path.basename(archives[0], '.zip'), 'engine-info-' + suffix + '.json')));
+    assert.equal(info.revision, selection.revision);
+    assert.equal(info.sha256, '');
+    assert.equal(info.url, '');
+    const customDir = path.join(output, 'custom');
+    fs.mkdirSync(customDir);
+    const important = path.join(customDir, 'my-file.txt');
+    fs.writeFileSync(important, 'preserve');
+    const collision = run(output, 'custom');
+    assert.notEqual(collision.status, 0);
+    assert.match(collision.stdout + collision.stderr, /EEXIST|already exists/);
+    assert.equal(fs.readFileSync(important, 'utf8'), 'preserve');
+    const upload = run(path.join(work, 'upload'), 'upload');
+    assert.equal(upload.status, 0, upload.stdout + upload.stderr);
+    assert.match(upload.stdout, /Both ZIPs ready for FTP/);
+    fs.rmSync(path.join(source, 'native/simulator/Release'), { recursive: true });
+    const invalid = path.join(work, 'invalid');
+    const failed = run(invalid);
+    assert.ifError(failed.error);
+    assert.notEqual(failed.status, 0);
+    assert.match(failed.stdout + failed.stderr, /Missing Engine SDK build artifact/);
+    assert(!fs.readdirSync(invalid).some(name => name.endsWith('.zip')));
+});
+
+test('custom publish names require a single release target before any build starts', () => {
+    for (const flags of [[], ['--nodejs', '--electron', '--zip']]) {
+        const result = spawnSync(process.execPath, [path.join(root, 'node_modules/gulp/bin/gulp.js'), 'release',
+            '--gulpfile', 'workflow/release.js', '--publish-name', 'shared', ...flags, '--engine-commit', 'invalid'],
+        { cwd: root, encoding: 'utf8', timeout: 30000 });
+        assert.ifError(result.error);
+        assert.notEqual(result.status, 0);
+        assert.match(result.stdout + result.stderr, /--publish-name requires exactly one target/);
+        assert.doesNotMatch(result.stdout, /Starting 'selectPreparedEngine'/);
+    }
+});
+
+test('cleanup preserves unrelated outputs and an Engine ZIP shared with a newer release', t => {
+    const { cleanupOldPublishFiles } = require('../../.github/scripts/cleanup-publish-dir');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-retention-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const sha256 = 'a'.repeat(64);
+    const engine = 'cocos-engine-sdk-4.0.0-win32-x64-node127-' + sha256 + '.zip';
+    const older = 'cocos-cli-win-26120208-0.2.0';
+    const newer = 'cocos-sdk-win-261202090102-0.2.0';
+    for (const name of [older, newer]) {
+        const output = path.join(dir, name);
+        fs.mkdirSync(output);
+        const info = path.join(output, 'cli-info-win.json');
+        fs.writeFileSync(info, JSON.stringify({ platform: 'win32', version: '0.2.0',
+            releaseType: name === older ? 'nodejs' : 'electron', hash: 'sha256:' + sha256 }));
+        fs.writeFileSync(path.join(output, 'engine-info-win.json'), JSON.stringify({
+            platform: 'win32', arch: 'x64', nodeAbi: '127', engineVersion: '4.0.0', sha256,
+        }));
+        fs.writeFileSync(output + '.zip', 'archive');
+        if (name === older) fs.utimesSync(info, 10000, 10000);
+    }
+    fs.writeFileSync(path.join(dir, engine), 'engine');
+    const other = 'cocos-sdk-win-26120111-0.2.0';
+    fs.mkdirSync(path.join(dir, other));
+    fs.writeFileSync(path.join(dir, 'unrelated.zip'), 'user file');
+    cleanupOldPublishFiles(dir, 1);
+    assert.deepEqual(fs.readdirSync(dir).sort(), [engine, newer, newer + '.zip', other, 'unrelated.zip'].sort());
+    cleanupOldPublishFiles(dir, 0);
+    assert.deepEqual(fs.readdirSync(dir).sort(), [other, 'unrelated.zip'].sort());
+});
+
+test('a concurrent ZIP cannot be overwritten when promoting a staged CLI archive', async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-archive-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const staged = path.join(dir, 'staged.zip');
+    const destination = path.join(dir, 'final.zip');
+    fs.writeFileSync(staged, 'new');
+    fs.writeFileSync(destination, 'old');
+    await assert.rejects(require('../utils').publishArchive(staged, destination), { code: 'EEXIST' });
+    assert.equal(fs.readFileSync(destination, 'utf8'), 'old');
 });

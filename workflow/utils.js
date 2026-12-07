@@ -12,6 +12,12 @@ function hasDevelopmentEnvironment() {
     return fs.existsSync(path.join(__dirname, '../repo.json'));
 }
 
+function hasGitChanges(directory) {
+    return !!execFileSync('git', ['status', '--porcelain', '--untracked-files=normal'], {
+        cwd: directory, encoding: 'utf8',
+    }).trim();
+}
+
 function readGitCommit(directory) {
     if (!fs.existsSync(path.join(directory, '.git'))) return undefined;
     try {
@@ -300,13 +306,24 @@ function formatBytes(bytes) {
 
 const windowsTar = process.env.SystemRoot ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar.exe';
 
+// Publish a completed archive without replacing a concurrent release or following a symlink.
+async function publishArchive(staged, destination) {
+    try {
+        await fs.promises.link(staged, destination);
+    } catch (error) {
+        if (!['EXDEV', 'ENOSYS', 'ENOTSUP', 'EPERM'].includes(error.code)) throw error;
+        await fs.promises.copyFile(staged, destination, fs.constants.COPYFILE_EXCL);
+    }
+}
+
 module.exports = {
+    publishArchive,
     windowsTar,
     runCommand,
     runTscCommand,
     logTitle,
     hasDevelopmentEnvironment,
-    readGitCommit,
+    readGitCommit, hasGitChanges,
     create7ZipArchive,
     createMacZipArchive,
     zipArchive,

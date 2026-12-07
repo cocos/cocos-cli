@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 const { parseArgs } = require('node:util');
 const semver = require('semver');
 const { resolveEnginePath } = require('./engine-path');
-const { readGitCommit, runCommand } = require('./utils');
+const { readGitCommit, hasGitChanges, runCommand } = require('./utils');
 const { platformArtifacts } = require('./build-simulator');
 
 const CLI_ROOTS = ['dist', 'static', 'docs/en', 'docs/zh', 'docs/dev/environment-setup.md', 'readme.md', 'README-zh.md', 'config.local.example.json', 'engine-compatibility.json', 'workflow/engine-path.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'packages/cc-module', 'packages/engine-compiler/dist', 'packages/platforms', 'LICENSE'];
@@ -189,7 +189,7 @@ async function buildEngineSimulator(source, run = runCommand, env = process.env)
     }
 }
 
-async function prepareEngineSdk({ source, pkg, skipSimulator, run = runCommand }) {
+async function prepareEngineSdk({ source, pkg, skipSimulator, compiledInThisRun, run = runCommand }) {
     if (!pkg.scripts?.['build:min'] || fs.existsSync(path.join(source, 'engine-sdk.json'))) {
         throw new Error(`Engine SDK build requires an installed Engine source checkout with build:min: ${source}. Use --skip-build for a prepared snapshot.`);
     }
@@ -197,9 +197,10 @@ async function prepareEngineSdk({ source, pkg, skipSimulator, run = runCommand }
     if (simulator && process.platform === 'win32' && process.arch !== 'x64') {
         throw new Error('The Windows simulator build targets x64. Use an x64 build environment or --skip-simulator.');
     }
-    const needsCompiler = ENGINE_COMPILER_OUTPUTS.some(relative => !fs.existsSync(path.join(source, relative)));
+    // Ignored bin/ outputs can survive a Git checkout, even when HEAD is clean.
+    const needsCompiler = !compiledInThisRun;
     const buildDirectories = ['bin/dev/cc-min', 'pal'];
-    if (needsCompiler) buildDirectories.push('bin/.cache/dev-cli', 'bin/.cache/logs', 'bin/.editor');
+    if (needsCompiler) buildDirectories.push('bin/.declarations', 'bin/.cache/dev-cli', 'bin/.cache/logs', 'bin/.editor');
     if (simulator) buildDirectories.push('native/simulator', 'bin/simulator', 'bin/native-preview');
     for (const relative of buildDirectories) {
         if (!inside(source, canonicalDestination(path.join(source, relative)))) throw new Error(`Engine SDK build directory escapes source: ${relative}`);
@@ -218,6 +219,7 @@ async function prepareEngineSdk({ source, pkg, skipSimulator, run = runCommand }
     const env = { ...process.env, NODE_OPTIONS: process.env.NODE_OPTIONS || '--max-old-space-size=8192' };
     const nodeOptions = { cwd: cliRoot, shell: false, env };
     if (needsCompiler) {
+        await run('npm', ['run', 'build:declaration'], { cwd: source, env });
         for (const name of ['web-adapter.js', 'engine-adapter.js']) requireBuildArtifact(source, `bin/adapter/nodejs/${name}`);
         await run(process.execPath, ['--max-old-space-size=8192', path.join(__dirname, 'compiler-engine.js'), '--force', '--engine-path', source], nodeOptions);
     }
@@ -268,8 +270,20 @@ async function packSdk(options) {
     const reserved = [...(kind === 'cli' ? CLI_ROOTS : ENGINE_ROOTS), 'node_modules'];
     if (reserved.some(relative => inside(path.join(root, relative), output))) throw new Error('Output cannot be inside an SDK input directory');
     if (!dryRun && fs.existsSync(output)) throw new Error(`EEXIST: SDK output already exists: ${output}`);
+    const gitSource = !dryRun && kind === 'engine' && fs.existsSync(path.join(root, '.git'));
+    const initialCommit = gitSource && readGitCommit(root);
+    const dirtyAtStart = gitSource && (!initialCommit || hasGitChanges(root));
     if (!dryRun && kind === 'engine' && options.build) {
-        await prepareEngineSdk({ source: root, pkg, skipSimulator: options.skipSimulator, run: options.run });
+        await prepareEngineSdk({ source: root, pkg, skipSimulator: options.skipSimulator,
+            compiledInThisRun: options.compiledInThisRun, run: options.run });
+    }
+    const engineManifest = path.join(root, 'engine-sdk.json');
+    const previous = kind === 'engine' && fs.existsSync(engineManifest) ? readJson(engineManifest) : undefined;
+    if (previous) {
+        const { validateManifest, verifySdkFiles } = require('./sdk-matrix');
+        validateManifest(previous, { version: pkg.version, revision: previous.revision,
+            platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules }, kind);
+        await verifySdkFiles(root, previous);
     }
     const plan = await planSdk({ kind, source: root });
     const summary = { kind: plan.kind, version: plan.version, output, files: plan.files.length, bytes: plan.files.reduce((sum, entry) => sum + entry.bytes, 0), dependencies: plan.graph.nodes.length, dependencyWarnings: plan.graph.warnings };
@@ -300,13 +314,15 @@ async function packSdk(options) {
         return { path: entry.path, bytes, mode: entry.mode, sha256 };
     });
     const revision = `sha256:${crypto.createHash('sha256').update(JSON.stringify(manifestFiles)).digest('hex')}`;
-    const engineManifest = path.join(root, 'engine-sdk.json');
-    const commitId = kind === 'engine'
-        ? readGitCommit(root) ?? (fs.existsSync(engineManifest) ? readJson(engineManifest).commitId : undefined)
-        : undefined;
+    if (previous && previous.revision !== revision) {
+        throw new Error('Repacked Engine SDK differs from its original manifest. Rebuild from the engine source.');
+    }
+    const commitId = previous ? previous.commitId : gitSource ? readGitCommit(root) : undefined;
+    const sourceDirty = previous?.sourceDirty || (gitSource && (dirtyAtStart || commitId !== initialCommit || hasGitChanges(root)));
     const metadata = {
         schemaVersion: 1, kind: plan.kind, ...(plan.kind === 'engine' ? { engineVersion: plan.version } : { cliVersion: plan.version }),
         ...(/^[a-f0-9]{40}$/.test(commitId) ? { commitId } : {}),
+        ...(sourceDirty ? { sourceDirty: true } : {}),
         revision, capabilities: [],
         platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules,
         dependencies: plan.graph.nodes.map(node => ({ path: node.destination, name: node.manifest.name, version: node.manifest.version })).sort((a, b) => a.path.localeCompare(b.path)),
@@ -321,7 +337,7 @@ async function packSdk(options) {
 async function main() {
     const { values } = parseArgs({ options: { kind: { type: 'string' }, source: { type: 'string' }, output: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'skip-build': { type: 'boolean' }, 'skip-simulator': { type: 'boolean' }, help: { type: 'boolean' } } });
     if (values.help) {
-        console.log('node workflow/pack-sdk.js --kind cli|engine [--source PATH] [--output NEW_DIRECTORY] [--dry-run] [--skip-build] [--skip-simulator]\nFor Engine SDKs, build missing dev-cli output, cc-min, and the Windows/macOS simulator before packing. --skip-build and --dry-run use existing inputs only.');
+        console.log('node workflow/pack-sdk.js --kind cli|engine [--source PATH] [--output NEW_DIRECTORY] [--dry-run] [--skip-build] [--skip-simulator]\nFor Engine SDKs, rebuild declarations, dev-cli, cc-min, and the Windows/macOS simulator before packing. --skip-build and --dry-run use existing inputs only.');
         return;
     }
     const root = path.join(__dirname, '..');

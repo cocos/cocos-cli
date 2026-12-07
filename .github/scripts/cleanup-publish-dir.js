@@ -1,80 +1,61 @@
 #!/usr/bin/env node
-/**
- * 清理发布目录中的旧文件
- * 保留最新的 N 个文件，删除其余的
- * 复用 e2e/setup.ts 中的清理逻辑
- */
-
 const fs = require('fs');
 const path = require('path');
 
-/**
- * 清理旧的发布文件
- * @param {string} publishDir 发布目录路径
- * @param {number} keepCount 保留的文件数量（默认 6）
- */
+// Only completed releases with matching metadata are eligible for cleanup.
+function releaseGroups(publishDir) {
+    const entries = new Map(fs.readdirSync(publishDir, { withFileTypes: true }).map(item => [item.name, item]));
+    const groups = [];
+    for (const [name, entry] of entries) {
+        const match = /^cocos-(cli|sdk)-(win|mac)-(?:\d{8}|\d{12})-(.+)$/.exec(name);
+        if (!match || !entry.isDirectory() || entry.isSymbolicLink()) continue;
+        const [, kind, host, version] = match;
+        const dir = path.join(publishDir, name);
+        try {
+            const info = path.join(dir, `cli-info-${host}.json`);
+            const stat = fs.lstatSync(info);
+            if (!stat.isFile()) continue;
+            const cli = JSON.parse(fs.readFileSync(info, 'utf8'));
+            if (cli.version !== version || cli.releaseType !== (kind === 'cli' ? 'nodejs' : 'electron')
+                || cli.platform !== (host === 'win' ? 'win32' : 'darwin')) continue;
+            const engine = JSON.parse(fs.readFileSync(path.join(dir, `engine-info-${host}.json`), 'utf8'));
+            const files = [];
+            if (/^sha256:[a-f0-9]{64}$/.test(cli.hash)) files.push(name + '.zip');
+            if (/^[a-f0-9]{64}$/.test(engine.sha256)) {
+                files.push(`cocos-engine-sdk-${engine.engineVersion}-${engine.platform}-${engine.arch}-node${engine.nodeAbi}-${engine.sha256}.zip`);
+            }
+            // Resolve only direct, regular children from the directory listing.
+            groups.push({ mtime: stat.mtimeMs, name, files: files.filter(file => entries.get(file)?.isFile()) });
+        } catch {
+            // Leave incomplete or unrecognized releases alone.
+        }
+    }
+    return groups.sort((a, b) => b.mtime - a.mtime);
+}
+
 function cleanupOldPublishFiles(publishDir, keepCount = 6) {
     try {
-        // 确保发布目录存在
-        if (!fs.existsSync(publishDir)) {
-            fs.mkdirSync(publishDir, { recursive: true });
-            console.log(`📁 创建发布目录: ${publishDir}`);
-            return;
+        if (!Number.isSafeInteger(keepCount) || keepCount < 0) throw new Error('Invalid release retention count');
+        fs.mkdirSync(publishDir, { recursive: true });
+        if (!fs.lstatSync(publishDir).isDirectory()) throw new Error('Expected a release directory');
+        const retained = new Set();
+        const obsolete = new Set();
+        // Keep each directory with its ZIPs, including Engine ZIPs shared by multiple targets.
+        for (const { name, files } of releaseGroups(publishDir)) {
+            const target = retained.size < keepCount ? retained : obsolete;
+            for (const file of [...files, name]) target.add(file);
         }
-
-        // 读取所有文件（包括目录和文件）
-        const items = fs.readdirSync(publishDir);
-        
-        // 过滤出目录和 zip 文件
-        const files = items
-            .filter(item => {
-                const itemPath = path.join(publishDir, item);
-                const stats = fs.statSync(itemPath);
-                // 包含目录和 zip 文件
-                return stats.isDirectory() || item.endsWith('.zip');
-            })
-            .map(item => {
-                const itemPath = path.join(publishDir, item);
-                const stats = fs.statSync(itemPath);
-                return {
-                    path: itemPath,
-                    name: item,
-                    mtime: stats.mtime.getTime(),
-                    isDirectory: stats.isDirectory()
-                };
-            })
-            .sort((a, b) => b.mtime - a.mtime); // 按修改时间降序排序
-
-        // 如果文件数量超过保留数量，删除多余的
-        if (files.length > keepCount) {
-            const filesToDelete = files.slice(keepCount);
-            console.log(`📋 发现 ${files.length} 个发布文件/目录，保留最新的 ${keepCount} 个`);
-
-            filesToDelete.forEach(file => {
-                try {
-                    if (file.isDirectory) {
-                        // 删除目录及其内容
-                        fs.rmSync(file.path, { recursive: true, force: true });
-                        console.log(`   已删除目录: ${file.name}`);
-                    } else {
-                        // 删除文件
-                        fs.unlinkSync(file.path);
-                        console.log(`   已删除文件: ${file.name}`);
-                    }
-                } catch (error) {
-                    console.log(`   ⚠️  删除失败: ${file.name} - ${error.message}`);
-                }
-            });
-
-            console.log(`✅ 已清理 ${filesToDelete.length} 个旧发布文件/目录\n`);
-        } else if (files.length > 0) {
-            console.log(`📋 当前有 ${files.length} 个发布文件/目录\n`);
-        } else {
-            console.log(`📋 发布目录为空\n`);
+        for (const name of obsolete) {
+            if (retained.has(name)) continue;
+            const file = path.join(publishDir, name);
+            const stat = fs.lstatSync(file);
+            if (stat.isDirectory() && !name.endsWith('.zip')) fs.rmSync(file, { recursive: true });
+            else if (stat.isFile() && name.endsWith('.zip')) fs.unlinkSync(file);
+            else continue;
+            console.log('已清理旧发布产物 ' + name);
         }
     } catch (error) {
-        // 清理失败不影响发布流程
-        console.log(`⚠️  清理旧发布文件时出错: ${error.message}，继续执行发布\n`);
+        console.log('清理旧发布产物失败，继续执行发布 ' + error.message);
     }
 }
 

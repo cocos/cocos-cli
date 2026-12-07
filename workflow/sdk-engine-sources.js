@@ -206,7 +206,7 @@ async function prepareSources(options) {
                 await timed('compileMs', () => run(process.execPath, [path.join(__dirname, 'sdk-source-compile.cjs'), path.resolve(options.cli), source], work, log));
                 const artifact = path.join(work, `engine-sdk-${Date.now()}`);
                 await timed('packMs', () => packSdk({
-                    kind: 'engine', source, output: artifact, build: true,
+                    kind: 'engine', source, output: artifact, build: true, compiledInThisRun: true,
                     run: (command, args, { cwd, env }) => {
                         const argv = command === 'npm' ? [npmCli, ...args] : args;
                         return run(process.execPath, argv, cwd, log, 60 * 60 * 1000, env);
