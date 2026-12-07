@@ -16,6 +16,10 @@ export function resolveAuthUrl(env: NodeJS.ProcessEnv = process.env): string {
     return readServiceUrl(env.COCOS_AUTH_URL, OAUTH_ENDPOINTS.auth, 'COCOS_AUTH_URL');
 }
 
+export function resolveApiUrl(env: NodeJS.ProcessEnv = process.env): string {
+    return readServiceUrl(env.COCOS_API_URL, OAUTH_ENDPOINTS.api, 'COCOS_API_URL');
+}
+
 export interface TokenSession {
     access_token: string;
     refresh_token: string;
@@ -204,7 +208,7 @@ export async function startLogin(options: {
                 timer = setTimeout(() => reject(new Error('Login timed out. Run cocos login again.')), options.timeoutMs);
             }),
         ]);
-        const tokens = await exchangeAuthCode(OAUTH_ENDPOINTS.api, code, options.fetchImpl);
+        const tokens = await exchangeAuthCode(resolveApiUrl(), code, options.fetchImpl);
         writeSession(options.sessionFile, tokens);
         log('Signed in.');
         log(`Expires: ${new Date(tokens.expire_at).toISOString()}`);
@@ -238,10 +242,10 @@ export async function runWhoami(options: {
     const now = options.now ?? Date.now();
     let current = session;
     if (now >= session.expire_at - 60_000) {
-        current = await refreshAuthToken(OAUTH_ENDPOINTS.api, session.refresh_token, options.fetchImpl);
+        current = await refreshAuthToken(resolveApiUrl(), session.refresh_token, options.fetchImpl);
         writeSession(options.sessionFile, current);
     }
-    const label = await fetchIdentityLabel(OAUTH_ENDPOINTS.api, current.access_token, options.fetchImpl);
+    const label = await fetchIdentityLabel(resolveApiUrl(), current.access_token, options.fetchImpl);
     log('Signed in.');
     if (label) {
         log(`Identity: ${label}`);
