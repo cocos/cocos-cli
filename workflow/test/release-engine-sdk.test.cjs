@@ -156,6 +156,17 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     objects.set(base + released.name, () => new Response(loose));
     await assert.rejects(downloadEngineSdk(args), /Missing Engine SDK manifest entry: native\/simulator/);
     fs.writeFileSync(manifestFile, originalManifest);
+    // The ZIP hash can be correct even when the archive contains files outside the SDK manifest.
+    const withExtra = await require('jszip').loadAsync(payload);
+    withExtra.file('bin/.unlisted.js', 'unexpected');
+    const extraBytes = await withExtra.generateAsync({ type: 'nodebuffer', platform: 'UNIX' });
+    const extraReceipt = { ...receipt, zipSha256: 'sha256:' + crypto.createHash('sha256').update(extraBytes).digest('hex') };
+    objects.set(base + key, () => Response.json(extraReceipt));
+    objects.set(base + released.name, () => new Response(extraBytes));
+    await assert.rejects(downloadEngineSdk(args), /Unexpected SDK archive entry: bin\/\.unlisted.js/);
+    fs.writeFileSync(path.join(work, released.name), extraBytes);
+    await assert.rejects(prepareReleaseEngineArchive({ root, receiptPath: path.join(work, key), receipt: extraReceipt }),
+        /Unexpected SDK archive entry: bin\/\.unlisted.js/);
     objects.set(base + key, () => Response.json(receipt));
     objects.set(base + released.name, () => new Response(payload));
     const downloaded = await downloadEngineSdk(args);

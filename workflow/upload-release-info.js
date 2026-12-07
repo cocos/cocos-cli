@@ -40,13 +40,18 @@ function prepareRequests(options) {
     if (only === 'all' || only === 'engine') {
         const engine = readInfo(dir, 'engine', platform);
         engine.url = options['engine-url'] ?? engine.url;
-        if (!engine.url && downloadBase) {
-            const receiptPath = path.join(dir, 'engine-sdk-selection.json');
-            if (fs.existsSync(receiptPath)) {
-                const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
-                if (receipt.zipSha256 !== `sha256:${engine.sha256}`) throw new Error('Engine ZIP hash differs from the selection record');
-                engine.url = sdkArchiveUrl(downloadBase, 'engine', receipt.artifactName);
+        const receiptPath = path.join(dir, 'engine-sdk-selection.json');
+        if (fs.existsSync(receiptPath)) {
+            const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+            if (receipt?.zipSha256 !== `sha256:${engine.sha256}`) throw new Error('Engine ZIP hash differs from the selection record');
+            // Older receipts only recorded the archive name and digest.
+            for (const field of ['version', 'commitId', 'revision', 'platform', 'arch', 'nodeAbi']) {
+                const value = field === 'version' ? engine.engineVersion : engine[field];
+                if (Object.hasOwn(receipt, field) && receipt[field] !== value) {
+                    throw new Error('Engine ' + field + ' differs from the selection record');
+                }
             }
+            if (!engine.url && downloadBase) engine.url = sdkArchiveUrl(downloadBase, 'engine', receipt.artifactName);
         }
         requireFields(engine, ['engineVersion', 'arch', 'nodeAbi', 'commitId', 'revision', 'sha256']);
         if (!/^[a-f0-9]{40}$/i.test(engine.commitId)) throw new Error('Expected a full Git SHA in commitId');
@@ -58,10 +63,12 @@ function prepareRequests(options) {
         const { releaseType, ...cli } = readInfo(dir, 'cli', platform);
         requireFields(cli, ['version']);
         if (only === 'all' || only === 'cli') {
+            if (releaseType !== 'electron') {
+                throw new Error('PinK CLI registration requires releaseType "electron". Use the Electron release directory or --only engine.');
+            }
             cli.download_url = options['cli-url'] ?? cli.download_url;
             if (!cli.download_url) {
                 const name = path.basename(path.resolve(dir));
-                if (!['nodejs', 'electron'].includes(releaseType)) throw new Error('Unknown release type. Specify --cli-url for this legacy release.');
                 cli.download_url = sdkArchiveUrl(downloadBase, releaseType, name + '.zip');
             }
             cli.icon = options.icon ?? (cli.icon || cliIconUrl(downloadBase));

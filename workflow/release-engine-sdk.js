@@ -110,14 +110,19 @@ async function downloadFromMirror(root, name, destination, fetcher) {
     }
 }
 
-async function validateReleaseEngine(root, sdkPath, selected, { requireClean = false } = {}) {
-    const selection = resolveEngineSelection(root, { explicitPath: sdkPath });
-    const engine = await describeArtifact(selection.path, 'engine');
-    const manifest = JSON.parse(await fs.promises.readFile(path.join(engine.location, 'engine-sdk.json'), 'utf8'));
+async function verifyEnginePayload(engine, manifest, { requireClean = false, strict = false } = {}) {
     validateManifest(manifest, engine, 'engine');
     if (requireClean && manifest.sourceDirty) {
         throw new Error('Engine SDK contains uncommitted changes or was built across commits. Repack from a clean Engine Git checkout before publishing.');
     }
+    validateEngineOutputs(engine.location, engine.version, false, manifest);
+    await verifySdkFiles(engine.location, manifest, { strict });
+}
+
+async function validateReleaseEngine(root, sdkPath, selected, options) {
+    const selection = resolveEngineSelection(root, { explicitPath: sdkPath });
+    const engine = await describeArtifact(selection.path, 'engine');
+    const manifest = JSON.parse(await fs.promises.readFile(path.join(engine.location, 'engine-sdk.json'), 'utf8'));
     if (selection.version !== engine.version || !sameHost(engine, host())) {
         throw new Error(`Engine SDK identity or Node host mismatch: ${engine.location}`);
     }
@@ -126,8 +131,7 @@ async function validateReleaseEngine(root, sdkPath, selected, { requireClean = f
         throw new Error('Downloaded Engine SDK manifest does not match the selected artifact');
     }
     checkEngineCompatibility(selection, root, 'web');
-    validateEngineOutputs(engine.location, engine.version, false, manifest);
-    await verifySdkFiles(engine.location, manifest);
+    await verifyEnginePayload(engine, manifest, options);
     return { version: engine.version, platform: engine.platform, arch: engine.arch, nodeAbi: engine.nodeAbi, revision: engine.revision,
         ...(/^[a-f0-9]{40}$/.test(manifest.commitId) ? { commitId: manifest.commitId } : {}) };
 }
@@ -170,7 +174,7 @@ async function verifyArchive(root, workspace, file, receipt) {
     const snapshot = path.join(workspace, 'engine');
     await fs.promises.mkdir(snapshot);
     extractEngineArchive(file, snapshot);
-    const identity = await validateReleaseEngine(root, snapshot, undefined, { requireClean: true });
+    const identity = await validateReleaseEngine(root, snapshot, undefined, { requireClean: true, strict: true });
     if (Object.entries(identity).some(([key, value]) => receipt[key] !== value) || identity.commitId !== receipt.commitId) {
         throw new Error('Engine SDK ZIP does not match the release receipt');
     }
@@ -222,7 +226,7 @@ async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'
     try {
         const snapshot = path.join(stage, 'engine');
         await stageReleaseEngine({ source, receipt, destination: snapshot });
-        const identity = await validateReleaseEngine(root, snapshot, receipt, { requireClean: true });
+        const identity = await validateReleaseEngine(root, snapshot, receipt, { requireClean: true, strict: true });
         const archive = await zipArchive(snapshot, path.join(stage, 'engine.zip'), { includeRoot: false, exclude: [] });
         const { sha256 } = await hashReleaseZip(archive);
         const artifactName = hashedArchiveName(identity, sha256);
@@ -230,7 +234,7 @@ async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'
         await fs.promises.rm(snapshot, { recursive: true });
         await fs.promises.mkdir(snapshot);
         extractEngineArchive(archive, snapshot);
-        await validateReleaseEngine(root, snapshot, identity, { requireClean: true });
+        await validateReleaseEngine(root, snapshot, identity, { requireClean: true, strict: true });
         const file = path.join(publishDir, artifactName);
         try {
             await publishArchive(archive, file);
@@ -245,5 +249,5 @@ async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'
     }
 }
 
-module.exports = { expectedEngineCommit, commitMismatch, releaseArtifactName, validateReleaseEngine, downloadEngineSdk,
+module.exports = { expectedEngineCommit, commitMismatch, releaseArtifactName, verifyEnginePayload, validateReleaseEngine, downloadEngineSdk,
     sourceIdentity, engineRecordName, prepareReleaseEngineArchive, stageReleaseEngine };

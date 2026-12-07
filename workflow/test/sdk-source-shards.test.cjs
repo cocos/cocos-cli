@@ -107,6 +107,28 @@ test('one source shard restores shared inputs, builds only its commit and immedi
     assert.deepEqual(Object.values(zip.files).filter(entry => !entry.dir).map(entry => entry.name).sort(),
         [...metadata.files.map(file => file.path), 'engine-sdk.json'].sort());
     const preparedPath = read(path.join(output, 'sources/source-report.json')).refs[0].sdk.location;
+    const declaration = path.join(preparedPath, 'bin/.declarations/cc.d.ts');
+    const original = fs.readFileSync(declaration);
+    const originalZip = fs.readFileSync(zipPath);
+    write(declaration, 'modified');
+    await assert.rejects(zipVerifiedEngine(output), /SHA256 mismatch: .*cc\.d\.ts/);
+    fs.writeFileSync(declaration, original);
+    const extra = path.join(preparedPath, 'bin/extra.js');
+    write(extra, 'unexpected');
+    await assert.rejects(zipVerifiedEngine(output), /Unexpected SDK archive entry: bin\/extra.js/);
+    fs.unlinkSync(extra);
+    const sdkManifest = path.join(preparedPath, 'engine-sdk.json');
+    const originalManifest = fs.readFileSync(sdkManifest);
+    const reportPath = path.join(output, 'sources/source-report.json');
+    const originalReport = fs.readFileSync(reportPath);
+    const dirtyReport = read(reportPath);
+    write(sdkManifest, { ...metadata, sourceDirty: true });
+    dirtyReport.refs[0].sdk = await describeArtifact(preparedPath, 'engine');
+    write(reportPath, dirtyReport);
+    await assert.rejects(zipVerifiedEngine(output), /uncommitted changes/);
+    fs.writeFileSync(sdkManifest, originalManifest);
+    fs.writeFileSync(reportPath, originalReport);
+    assert.deepEqual(fs.readFileSync(zipPath), originalZip);
     const simulator = require('../build-simulator').platformArtifacts[process.platform];
     if (simulator) {
         fs.unlinkSync(path.join(preparedPath, 'native/simulator/Release', simulator.entry));

@@ -16,6 +16,8 @@ npm run release -- --nodejs --zip --engine-sdk D:/sdk/cocos-engine-sdk
 
 本地使用 `--engine-sdk` 和 `--engine-sdk-receipt` 时，相对路径从执行命令的目录解析。发布前会逐文件校验 SDK 清单。`cc-min` 和当前平台的模拟器等必要产物必须同时存在于清单和实际目录中。指定下载记录时，发布流程还会校验原始 ZIP 的摘要和引擎身份，用该 ZIP 的独立副本构建、测试和打包。
 
+Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作区标记、必要产物和清单中的文件摘要。归档和解压校验会拒绝清单以外的文件及符号链接，清单本身 `engine-sdk.json` 除外。直接指定本地 SDK 目录时，运行缓存可以保留在原目录，发布快照只复制清单内的文件。
+
 打包前后检测到引擎工作区有未提交修改，或打包期间 Git 提交发生变化时，`pack:engine-sdk` 会在 `engine-sdk.json` 中标记 `sourceDirty: true`。此类 SDK 可用于本地验证，正式上传前需要从干净的引擎仓库重新打包。
 
 使用 `--skip-build` 直接打包源码目录时，请先确认本地编译产物与当前提交一致。重新打包已解压的 SDK 时，脚本会校验原始清单、文件摘要和打包后的 revision，内容变化时需要从源码重新构建。
@@ -60,8 +62,8 @@ Engine 和 CLI 的 ZIP 上传到临时文件后，脚本会核对 SHA-256。FTP 
 
 `npm run release` 在 `.publish/<发布目录>/` 保存发布元数据。Windows 生成 `cli-info-win.json` 和 `engine-info-win.json`，macOS 生成 `cli-info-mac.json` 和 `engine-info-mac.json`。每个发布目标各有一份，文件在 ZIP 生成后写入发布目录，供上传脚本读取。
 
-- `cli-info-*.json` 从 CLI 的 `package.json` 读取版本、名称、作者和兼容范围，`recommended_engine_version` 记录本次构建实际使用的引擎版本。本地字段 `releaseType` 用于补发时确定下载目录。旧记录同时缺少发布类型和下载地址时，需用 `--cli-url` 指定完整地址。生成 ZIP 时，`hash` 记录带 `sha256:` 前缀的 ZIP 摘要。
-- `engine-info-*.json` 记录本次使用的引擎版本、源码 commit、SDK revision、平台、架构和 Node ABI。`sha256` 是实际发布的 Engine ZIP 摘要。本地复用下载的 SDK 时，可搭配 `--engine-sdk-receipt` 指定下载记录，并将原始 ZIP 以记录中的文件名放在记录旁。
+- `cli-info-*.json` 从 CLI 的 `package.json` 读取版本、名称、作者和兼容范围，`recommended_engine_version` 记录本次构建实际使用的引擎版本。补发 CLI 时只接受 `releaseType` 为 `electron` 的记录，`--cli-url` 只能覆盖地址。旧记录缺少该字段时，请先核实产物属于 Electron，再在本地记录中补上 `"releaseType": "electron"`。Node.js 发布目录可用 `--only engine` 单独补发引擎。生成 ZIP 时，`hash` 记录带 `sha256:` 前缀的 ZIP 摘要。
+- `engine-info-*.json` 记录本次使用的引擎版本、源码 commit、SDK revision、平台、架构和 Node ABI。`sha256` 是实际发布的 Engine ZIP 摘要。目录中存在 `engine-sdk-selection.json` 时，补发前始终核对 ZIP 摘要及记录中已有的引擎身份字段，填写 URL 或使用 `--engine-url` 不会跳过检查。本地复用下载的 SDK 时，可搭配 `--engine-sdk-receipt` 指定下载记录，并将原始 ZIP 以记录中的文件名放在记录旁。
 
 ## 使用方式
 

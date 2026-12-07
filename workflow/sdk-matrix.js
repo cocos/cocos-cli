@@ -120,7 +120,28 @@ async function mapLimit(entries, action, limit = 12) {
     }));
     if (failure) throw failure;
 }
-async function verifySdkFiles(root, manifest) {
+async function checkArchiveContents(root, manifest) {
+    const normalize = name => process.platform === 'darwin' ? name.normalize('NFC') : name;
+    const allowed = new Set(manifest.files.map(entry => normalize(entry.path)));
+    allowed.add(manifest.kind + '-sdk.json');
+    const pending = [''];
+    while (pending.length) {
+        const dir = pending.pop();
+        for (const entry of await fsp.readdir(path.join(root, dir), { withFileTypes: true })) {
+            const relative = dir ? dir + '/' + entry.name : entry.name;
+            if (entry.isDirectory() && !entry.isSymbolicLink()) {
+                pending.push(relative);
+            } else if (!entry.isFile() || !allowed.delete(normalize(relative))) {
+                throw new Error('Unexpected SDK archive entry: ' + relative);
+            }
+        }
+    }
+    if (allowed.size) throw new Error('Missing SDK archive entry: ' + allowed.values().next().value);
+}
+
+async function verifySdkFiles(root, manifest, { strict = false } = {}) {
+    // Local SDKs can have runtime caches. A distribution archive must match the manifest exactly.
+    if (strict) await checkArchiveContents(root, manifest);
     await mapLimit(manifest.files, async entry => {
         const file = path.join(root, entry.path);
         if (!await validFile(file, entry)) throw new Error('SDK content SHA256 mismatch: ' + entry.path);

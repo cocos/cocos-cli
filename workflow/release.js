@@ -585,7 +585,7 @@ function createReleasePipeline(config) {
             source: context.engine?.snapshot ?? resolveEnginePath(context.rootDir), receipt: context.engine?.receipt,
             archive: context.engineArchive, destination,
         });
-        const bundled = await validateReleaseEngine(context.rootDir, destination, engineReceipt);
+        const bundled = await validateReleaseEngine(context.rootDir, destination, engineReceipt, { strict: true });
         engineReceipt ??= bundled;
     };
 
