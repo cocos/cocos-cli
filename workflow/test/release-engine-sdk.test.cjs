@@ -155,6 +155,29 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     objects.set(base + released.name, () => new Response(payload));
     const manifestFile = path.join(sdk, 'engine-sdk.json');
     const originalManifest = fs.readFileSync(manifestFile);
+    // Model an older SDK that legitimately recorded private files, including their correct hashes.
+    for (const relative of ['node_modules/sample/.npmrc', '.env', 'nested/.ENV.local']) {
+        const legacy = JSON.parse(originalManifest);
+        const privateFile = path.join(sdk, relative);
+        fs.mkdirSync(path.dirname(privateFile), { recursive: true });
+        fs.writeFileSync(privateFile, 'dummy');
+        legacy.files.push({ path: relative, bytes: 5, mode: fs.statSync(privateFile).mode & 0o777,
+            sha256: crypto.createHash('sha256').update('dummy').digest('hex') });
+        legacy.revision = 'sha256:' + crypto.createHash('sha256').update(JSON.stringify(legacy.files)).digest('hex');
+        fs.writeFileSync(manifestFile, JSON.stringify(legacy));
+        const selected = { ...receipt, revision: legacy.revision };
+        await assert.rejects(validateReleaseEngine(root, sdk), /Private configuration in Engine SDK/);
+        if (relative.endsWith('.npmrc')) {
+            await assert.rejects(prepareReleaseEngineArchive({ root, source: sdk, receipt: selected, publishDir: work }),
+                /Private configuration in Engine SDK/);
+            const bytes = fs.readFileSync(await zipArchive(sdk, path.join(work, 'private.zip'), { includeRoot: false }));
+            selected.zipSha256 = 'sha256:' + crypto.createHash('sha256').update(bytes).digest('hex');
+            objects.set(base + key, () => Response.json(selected));
+            objects.set(base + released.name, () => new Response(bytes));
+            await assert.rejects(downloadEngineSdk(args), /Private configuration in Engine SDK/);
+        }
+        fs.unlinkSync(privateFile);
+    }
     const incomplete = JSON.parse(originalManifest);
     incomplete.files = incomplete.files.filter(entry => !entry.path.startsWith('native/simulator/Release/'));
     incomplete.revision = 'sha256:' + crypto.createHash('sha256').update(JSON.stringify(incomplete.files)).digest('hex');
@@ -468,9 +491,30 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert(!fs.readdirSync(invalid).some(name => name.endsWith('.zip')));
 });
 
+test('temporary engine setup restores workspace declarations after success or failure', async t => {
+    const { withTemporaryCcDeclaration } = require('../release-files');
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'release-cc-'));
+    t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+    const file = path.join(workspace, 'packages/cc-module/cc.d.ts');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    for (const original of [undefined, Buffer.alloc(0), Buffer.from('/// <reference path="../engine/cc.d.ts"/>\r\n')]) {
+        for (const fail of [false, true]) {
+            if (original) fs.writeFileSync(file, original);
+            const build = withTemporaryCcDeclaration(workspace, async () => {
+                fs.writeFileSync(file, '/// <reference path="../../temporary/engine/cc.d.ts"/>');
+                if (fail) throw new Error('setup failed');
+            });
+            if (fail) await assert.rejects(build, /setup failed/);
+            else await build;
+            if (original) assert.deepEqual(fs.readFileSync(file), original);
+            else assert.equal(fs.existsSync(file), false);
+        }
+    }
+});
+
 test('only a release without business options defaults to uploading both targets', () => {
     // Stop the actual Gulp task immediately after parsing, even if a bad flag is accepted.
-    const run = (flags, dryRun = 'false') => spawnSync(process.execPath, ['-e', `
+    const run = (flags, env = {}) => spawnSync(process.execPath, ['-e', `
         const gulp = require('gulp');
         const series = gulp.series;
         gulp.series = function (...steps) {
@@ -484,7 +528,7 @@ test('only a release without business options defaults to uploading both targets
             if (err) { console.error(err); process.exitCode = 1; }
         });
     `, 'gulp', 'release', '--gulpfile', 'workflow/release.js', ...flags], {
-        cwd: root, encoding: 'utf8', timeout: 15000, env: { ...process.env, npm_config_dry_run: dryRun },
+        cwd: root, encoding: 'utf8', timeout: 15000, env: { ...process.env, npm_config_dry_run: 'false', ...env },
     });
     const implicit = run([]);
     assert.equal(implicit.status, 0, implicit.stderr);
@@ -494,9 +538,17 @@ test('only a release without business options defaults to uploading both targets
     assert.equal(explicit.status, 0, explicit.stderr);
     assert.match(explicit.stdout, /OPTIONS ACCEPTED/);
     assert.doesNotMatch(explicit.stdout, /enabling default mode/);
+    for (const env of [{ npm_config_upload: '' }, { npm_config_nodejs: 'true', npm_config_zip: 'true' },
+        { npm_config_engine_sdk: 'custom' }, { npm_config_publish_dir: 'custom' }]) {
+        const result = run([], env);
+        assert.ifError(result.error);
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, /npm consumed a release option.*npm run release --/);
+        assert.doesNotMatch(result.stdout, /enabling default mode|OPTIONS ACCEPTED/);
+    }
     for (const flags of [['--dry-run'], ['--no-upload'], ['--elecron'], ['--nodejs', '--upload', '--dry-run'],
         ['typo'], ['--publish-dir', 'custom'], []]) {
-        const result = run(flags, flags.length ? 'false' : 'true');
+        const result = run(flags, flags.length ? {} : { npm_config_dry_run: 'true' });
         assert.ifError(result.error);
         assert.notEqual(result.status, 0, flags.join(' '));
         assert.match(result.stderr, /unknown option|too many arguments|specify a release type|does not support --dry-run/i);

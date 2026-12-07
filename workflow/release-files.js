@@ -66,4 +66,21 @@ async function removePrivateReleaseFiles(dir) {
     }
 }
 
-module.exports = { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, toolManifestPath };
+// setup-dev writes references to the temporary Engine SDK into the developer's workspace.
+// Restore the original bytes even if the build subprocess exits unsuccessfully.
+async function withTemporaryCcDeclaration(root, build) {
+    const file = path.join(root, 'packages/cc-module/cc.d.ts');
+    const stat = await fs.lstat(file).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+    });
+    if (stat && !stat.isFile()) throw new Error('Expected a regular cc declaration file: ' + file);
+    const original = stat && await fs.readFile(file);
+    try {
+        await build();
+    } finally {
+        if (original) await fs.writeFile(file, original);
+        else await fs.rm(file, { force: true });
+    }
+}
+
+module.exports = { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, toolManifestPath };

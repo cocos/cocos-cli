@@ -10,7 +10,7 @@ const { sdkArchiveRoot } = require('./sdk-archive-url');
 const { checkEngineCompatibility, readPolicy } = require('./engine-compatibility');
 const { resolveEngineSelection } = require('./engine-path');
 const { describeArtifact, validateManifest, verifySdkFiles, materialize } = require('./sdk-matrix');
-const { packSdk, validateEngineOutputs } = require('./pack-sdk');
+const { packSdk, validateEngineOutputs, isPrivateConfigName } = require('./pack-sdk');
 const { hashReleaseZip } = require('./release-info');
 const { zipArchive, publishArchive, windowsTar, readGitCommit, hasGitChanges } = require('./utils');
 
@@ -114,6 +114,12 @@ async function verifyEnginePayload(engine, manifest, { requireClean = false, str
     validateManifest(manifest, engine, 'engine');
     if (requireClean && manifest.sourceDirty) {
         throw new Error('Engine SDK contains uncommitted changes or was built across commits. Repack from a clean Engine Git checkout before publishing.');
+    }
+    // Older SDKs may list private files with valid hashes. Reject them before reusing the archive.
+    for (const entry of manifest.files) {
+        if (entry.path.split('/').some(isPrivateConfigName)) {
+            throw new Error('Private configuration in Engine SDK: ' + entry.path);
+        }
     }
     validateEngineOutputs(engine.location, engine.version, false, manifest);
     await verifySdkFiles(engine.location, manifest, { strict });

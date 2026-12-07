@@ -85,10 +85,14 @@ function dependencies(root, manifest, bundledPackages = []) {
     return { nodes: [...nodes.values()], warnings: [...new Set(warnings)].sort(), skippedOptional: [...new Set(skippedOptional)].sort() };
 }
 
+function isPrivateConfigName(name) {
+    return /^\.(?:npmrc$|env(?:\.|$))/i.test(name);
+}
+
 function excluded(relative, kind, dependency) {
     const parts = relative.split('/');
     if (parts.some(part => ['node_modules', '.git', '.github', '.idea', '.vscode', '.omc', '.DS_Store'].includes(part)
-        || /^\.(?:npmrc$|env(?:\.|$))/i.test(part))) return true;
+        || isPrivateConfigName(part))) return true;
     if (kind === 'engine' && ['.gitignore', '.gitmodules'].includes(parts.at(-1))) return true;
     if (dependency) return false;
     if (kind === 'cli' && (parts.includes('test') || parts.includes('tests') || parts.includes('__tests__'))) return true;
@@ -381,4 +385,4 @@ async function main() {
     }), null, 2));
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { portableCcDeclarations, packSdk, planSdk, dependencies, REQUIRED, buildEngineSimulator, validateEngineOutputs };
+module.exports = { isPrivateConfigName, portableCcDeclarations, packSdk, planSdk, dependencies, REQUIRED, buildEngineSimulator, validateEngineOutputs };

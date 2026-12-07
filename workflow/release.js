@@ -7,7 +7,7 @@ const { Command } = require('commander');
 const gulp = require('gulp');
 const { runCommand, runTscCommand, create7ZipArchive, zipArchive, publishArchive } = require('./utils');
 const { materializeAssetDbWorkspace } = require('./materialize-asset-db-workspace');
-const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, toolManifestPath } = require('./release-files');
+const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, toolManifestPath } = require('./release-files');
 const { sourceIdentity, downloadEngineSdk, validateReleaseEngine, prepareReleaseEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
 const { sdkArchiveUrl } = require('./sdk-archive-url');
 const { resolveEnginePath } = require('./engine-path');
@@ -52,7 +52,19 @@ function parseArgs(cb) {
         .option('--engine-sdk <path>', 'Use an extracted Engine SDK for building and testing the CLI')
         .option('--engine-commit <sha>', 'Expected full source commit for a precompiled Engine SDK')
         .option('--engine-sdk-receipt <path>', 'Use the selection record from the Engine SDK downloader')
-        .option('--skip-notarization', 'Skip notarization process')
+        .option('--skip-notarization', 'Skip notarization process');
+
+    // Without the npm separator, even --no-upload can arrive as an empty environment
+    // variable and leave argv looking like an intentional full release.
+    for (const { long } of program.options) {
+        if (long === '--version') continue;
+        const key = 'npm_config_' + long.slice(2).replaceAll('-', '_');
+        if (Object.hasOwn(process.env, key)) {
+            return cb(new Error(`npm consumed a release option (${key}). Use npm run release -- --nodejs --zip or npm run release -- --electron --zip to package without uploading.`));
+        }
+    }
+
+    program
         .option('-f, --gulpfile <file>')
         .option('--cwd <dir>')
         .option('--silent')
@@ -252,9 +264,9 @@ async function installDeps() {
         const compilerDir = path.join(context.rootDir, 'packages', 'engine-compiler');
         await fs.remove(path.join(compilerDir, 'dist'));
         runTscCommand(compilerDir);
-        await runCommand(process.execPath, [
+        await withTemporaryCcDeclaration(context.rootDir, () => runCommand(process.execPath, [
             path.join(__dirname, 'setup-dev.js'), '--skip-engine', '--engine-path', context.engine.snapshot,
-        ], { cwd: context.rootDir, env, shell: false });
+        ], { cwd: context.rootDir, env, shell: false }));
     } else {
         await runCommand('npm', ['run', 'install:engine'], { cwd: context.rootDir });
         await runCommand('npm', ['run', 'setup:dev', '--', '--force'], { cwd: context.rootDir, env });

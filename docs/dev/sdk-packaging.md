@@ -26,11 +26,11 @@ Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作�
 
 发布会用所选 SDK 构建 CLI，并用隔离副本跑 Node.js 发布 E2E。`engine-sdk-selection.json` 记录使用的引擎版本和 revision。macOS 会核对清单中的 Unix 权限，并检查模拟器入口是否可执行。
 
-`pack:cli-sdk` 生成的独立快照和 Node.js、Electron 发布包都使用包内 `packages/cocos-cli-types/` 的声明文件。独立快照中的 `packages/cc-module/cc.d.ts` 和 `node_modules/cc/cc.d.ts`（如有）共用相同的相对引用。自定义引擎源码目录移动或删除后，这些引用仍能解析。
+`pack:cli-sdk` 生成的独立快照和 Node.js、Electron 发布包都使用包内 `packages/cocos-cli-types/` 的声明文件。独立快照中的 `packages/cc-module/cc.d.ts` 和 `node_modules/cc/cc.d.ts`（如有）共用相同的相对引用。自定义引擎源码目录移动或删除后，这些引用仍能解析。使用临时 Engine SDK 时，构建结束后会恢复工作区原有的 `packages/cc-module/cc.d.ts`。如果构建前没有该文件，则删除临时生成的文件。
 
-CLI 发布时会在收集文件和安装依赖之后分别过滤 `.npmrc`、`.env`、`.env.*`、`workflow/test/` 和 `workflow/*.test.cjs`。清理只作用于发布目录，不沿工作区链接修改源码。若已校验的内置 Engine SDK 含有这些本机配置，发布会停止，须重新打包引擎。
+CLI 发布时会在收集文件和安装依赖之后分别过滤 `.npmrc`、`.env`、`.env.*`、`workflow/test/` 和 `workflow/*.test.cjs`。清理只作用于发布目录，不沿工作区链接修改源码。本地预编译和 CDN 下载的 Engine SDK 也会检查文件清单。若清单包含 `.npmrc`、`.env` 或 `.env.*`，即使摘要正确也会停止发布，须重新打包引擎。
 
-无参数执行 `npm run release` 会构建两个目标并上传。指定参数时请使用 `npm run release --` 传递参数，并明确选择 `--nodejs` 或 `--electron`。发布脚本收到未知选项时会终止，不支持 `--dry-run` 或 `--no-upload`。
+无参数执行 `npm run release` 会构建两个目标并上传。指定参数时请使用 `npm run release --` 传递参数，并明确选择 `--nodejs` 或 `--electron`。发布脚本不支持 `--dry-run` 或 `--no-upload`。收到未知选项，或检测到 npm 将发布选项转成了 `npm_config_*` 环境变量时，脚本会在构建前退出。
 
 启用上传后，所有发布目标构建和测试成功才开始上传。首次发布先上传独立 Engine ZIP，再写入对应的 CDN 记录，最后上传 CLI 包并登记元数据。CDN 命中时跳过 Engine 文件上传。旧 ZIP 缺少对应记录时，首次发布会从源码重新构建。只打包不上传可执行 `npm run release -- --nodejs --zip` 或 `npm run release -- --electron --zip`。
 
