@@ -29,6 +29,53 @@ cocos create --path /path/to/MyGame --type 3d
 cocos create --path ./My2dGame --type 2d
 ```
 
+### `cocos start-preview-server`
+
+启动预览服务，在浏览器里运行项目。准备好后打印 `Preview URL`，之后一直运行到被停止。它不会替你打开浏览器。
+
+**用法:**
+
+```bash
+cocos start-preview-server --project <project-path> [options]
+```
+
+**必需参数:**
+
+- `-j, --project <path>` - Cocos 项目路径
+
+**可选参数:**
+
+- `-p, --port <number>` - 监听的端口（默认: `7456`）。端口被占用时会改用下一个空闲端口，以打印出来的地址为准
+
+**示例:**
+
+```bash
+cocos start-preview-server --project /path/to/project
+cocos start-preview-server --project /path/to/project --port 8080
+```
+
+**说明:**
+
+- 改完脚本、图片或场景后刷新页面。服务在每次打开页面时把 `assets/` 里的改动导入，有脚本改动时等脚本编译完再返回页面。服务不监听文件，页面不会自己刷新。
+- 页面运行项目设置里的启动场景，没有设置时运行项目里的第一个场景。在地址后面加 `?scene=<uuid 或 db:// 地址>` 可以指定。
+- 按 Ctrl+C 停止，或者在另一个终端执行 `cocos stop-preview-server`。向进程发 SIGTERM、SIGHUP 也会正常停止。停止超过 20 秒没有完成时强制退出。
+- 和构建出来的不同：预览不显示引擎的启动画面，用的是包含全部引擎模块、没有压缩的引擎。
+- 一个项目只能有一个预览服务；再启动一个会打印正在运行的那个的地址和进程号。预览服务和 MCP 服务可以同时对同一个项目运行。
+
+### `cocos stop-preview-server`
+
+停止 `start-preview-server` 为一个项目启动的预览服务。没有预览服务在运行时，命令照常成功退出。
+
+**用法:**
+
+```bash
+cocos stop-preview-server --project <project-path>
+```
+
+**必需参数:**
+
+- `-j, --project <path>` - Cocos 项目路径
+
 ### `cocos build`
 
 构建 Cocos 项目
