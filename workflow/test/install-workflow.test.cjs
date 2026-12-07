@@ -218,7 +218,7 @@ test('init reuses a prepared Engine SDK without running Git', async t => {
     assert.equal(path.basename(calls[0][1][0]), 'build-cc-module.js');
 });
 
-test('init keeps development branches by default and hard mode can switch mixed-protocol checkouts', async t => {
+test('init switches clean mixed-protocol checkouts by default and preserves development branches in soft mode', async t => {
     const root = fixture(t);
     const engine = prepared(root, 'packages/engine');
     const external = path.join(engine, 'native/external');
@@ -238,21 +238,66 @@ test('init keeps development branches by default and hard mode can switch mixed-
         return '';
     };
     const run = async (...args) => runCalls.push(args);
-    await init({ root, exec, run });
+    await init({ root, checkout: 'soft', exec, run });
     assert.deepEqual(gitCalls, []);
     assert.equal(path.basename(runCalls[0][1][0]), 'build-cc-module.js');
 
     runCalls.length = 0;
-    await init({ root, checkout: 'hard', protocol: 'https', exec, run });
+    await init({ root, protocol: 'https', exec, run });
     assert.deepEqual(gitCalls, [
-        [engine, ['fetch', 'origin', '--tags']],
+        [engine, ['check-ref-format', 'refs/tags/4.0.0']],
+        [engine, ['fetch', '--no-tags', 'origin', '+refs/tags/4.0.0:refs/tags/4.0.0']],
         [engine, ['checkout', '--detach', 'refs/tags/4.0.0']],
-        [external, ['fetch', 'origin', '--tags']],
+        [external, ['check-ref-format', 'refs/tags/1.0.0']],
+        [external, ['fetch', '--no-tags', 'origin', '+refs/tags/1.0.0:refs/tags/1.0.0']],
         [external, ['checkout', '--detach', 'refs/tags/1.0.0']],
     ]);
     assert.deepEqual(runCalls[0], ['npm', ['install', '--include=dev'], { cwd: engine }]);
     assert.ok(runCalls[1][1].some(arg => arg.endsWith('compiler-engine.js')));
     assert.ok(runCalls[1][1].includes('--force'));
+});
+
+test('init follows the current remote tag and branch while keeping unrelated tags and local commits', async t => {
+    const root = fixture(t);
+    const upstream = path.join(root, 'upstream');
+    const engine = path.join(root, 'packages/engine');
+    const platform = path.join(root, 'packages/platforms/test');
+    const git = (cwd, ...args) => execFileSync('git', [
+        '-c', 'user.name=Cocos Test',
+        '-c', 'user.email=cocos-test@example.invalid',
+        '-c', 'commit.gpgsign=false',
+        '-c', 'tag.gpgsign=false',
+        ...args,
+    ], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    write(upstream, 'package.json', '{}');
+    git(upstream, 'init', '-b', 'development');
+    git(upstream, 'add', 'package.json');
+    git(upstream, 'commit', '-m', 'Initial source');
+    const initialCommit = git(upstream, 'rev-parse', 'HEAD');
+    git(upstream, 'tag', '-a', '4.0.0', '-m', 'Initial release');
+    git(upstream, 'tag', 'unrelated');
+    git(root, 'clone', upstream, engine);
+    git(root, 'clone', upstream, platform);
+    git(upstream, 'commit', '--allow-empty', '-m', 'Update source');
+    const updatedCommit = git(upstream, 'rev-parse', 'HEAD');
+    git(upstream, 'tag', '-fa', '4.0.0', '-m', 'Updated release');
+    git(upstream, 'tag', '-f', 'unrelated');
+    write(root, 'repo.json', {
+        engine: { repo: upstream, dist: 'packages/engine', tag: '4.0.0' },
+        platform: { repo: upstream, dist: 'packages/platforms/test', branch: 'development' },
+    });
+
+    await init({ root, run: async () => {} });
+    assert.equal(git(engine, 'rev-parse', 'HEAD'), updatedCommit);
+    assert.equal(git(engine, 'rev-parse', 'refs/tags/4.0.0^{commit}'), updatedCommit);
+    assert.equal(git(engine, 'rev-parse', 'refs/tags/unrelated'), initialCommit);
+    assert.equal(git(engine, 'rev-parse', 'refs/heads/development'), initialCommit);
+    assert.equal(git(platform, 'rev-parse', 'HEAD'), updatedCommit);
+
+    git(platform, 'commit', '--allow-empty', '-m', 'Local platform change');
+    const localCommit = git(platform, 'rev-parse', 'HEAD');
+    await assert.rejects(init({ root, run: async () => assert.fail('must not build with local commits') }), /ahead of origin/);
+    assert.equal(git(platform, 'rev-parse', 'HEAD'), localCommit);
 });
 
 test('explicit engine install uses local path and refuses prepared SDKs', async t => {

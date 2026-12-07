@@ -115,12 +115,24 @@ class UpdateRepo {
                     preserved.push(entry.target);
                     continue;
                 }
-                const branch = entry.tag ? undefined : (entry.branch || this.git(['symbolic-ref', '--short', 'HEAD'], entry.target));
-                this.git(['fetch', 'origin', '--tags'], entry.target);
-                if (entry.tag) this.git(['checkout', '--detach', `refs/tags/${entry.tag}`], entry.target);
-                else {
+                if (entry.tag) {
+                    const tagRef = `refs/tags/${entry.tag}`;
+                    this.git(['check-ref-format', tagRef], entry.target);
+                    // Follow a moved release tag without replacing unrelated local tags.
+                    const force = this.checkout === 'hard' ? '+' : '';
+                    this.git(['fetch', '--no-tags', 'origin', `${force}${tagRef}:${tagRef}`], entry.target);
+                    this.git(['checkout', '--detach', tagRef], entry.target);
+                } else {
+                    const branch = entry.branch || this.git(['symbolic-ref', '--short', 'HEAD'], entry.target);
+                    const branchRef = `refs/heads/${branch}`;
+                    const remoteRef = `refs/remotes/origin/${branch}`;
+                    this.git(['check-ref-format', branchRef], entry.target);
+                    this.git(['fetch', '--no-tags', 'origin', `+${branchRef}:${remoteRef}`], entry.target);
                     this.git(['checkout', branch], entry.target);
-                    this.git(['merge', '--ff-only', `refs/remotes/origin/${branch}`], entry.target);
+                    this.git(['merge', '--ff-only', remoteRef], entry.target);
+                    if (this.checkout === 'hard' && this.git(['rev-parse', 'HEAD'], entry.target) !== this.git(['rev-parse', remoteRef], entry.target)) {
+                        throw new Error(`Local branch "${branch}" is ahead of origin; preserve or publish its commits before updating: ${entry.target}`);
+                    }
                 }
             } else {
                 fs.mkdirSync(path.dirname(entry.target), { recursive: true });

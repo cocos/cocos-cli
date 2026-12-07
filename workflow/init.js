@@ -6,18 +6,20 @@ const { resolveEnginePath } = require('./engine-path');
 const { installEngine } = require('./install-engine');
 const { setupDev } = require('./setup-dev');
 
-async function init({ root = path.resolve(__dirname, '..'), checkout = 'soft', protocol, minimalTools = false, run, exec } = {}) {
+async function init({ root = path.resolve(__dirname, '..'), checkout = 'hard', protocol, minimalTools = false, run, exec } = {}) {
     const updater = new UpdateRepo({ rootDir: root, update: true, checkout, protocol, exec });
     root = updater.rootDir;
     const enginePath = resolveEnginePath(root);
     const setupOptions = { root, minimalTools, run };
     if (!fs.existsSync(path.join(root, 'repo.json')) || fs.existsSync(path.join(enginePath, 'engine-sdk.json'))) {
+        console.log(`Reusing the prepared engine at ${enginePath}.`);
         return setupDev({ ...setupOptions, compileEngine: false });
     }
 
     const entries = updater.readRepoConfig();
     const engine = entries.find(entry => entry.name === 'engine');
     if (engine && path.relative(engine.target, enginePath) !== '') {
+        console.log(`Reusing the custom engine at ${enginePath}. Update its source separately.`);
         return setupDev({ ...setupOptions, compileEngine: false });
     }
 
