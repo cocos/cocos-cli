@@ -12,6 +12,13 @@ export const OAUTH_ENDPOINTS = {
     api: 'https://cn-000-agent-api.s01.tech',
 };
 
+export function resolveOAuthEndpoints(env: NodeJS.ProcessEnv = process.env): { auth: string; api: string } {
+    return {
+        auth: readServiceUrl(env.COCOS_AUTH_URL, OAUTH_ENDPOINTS.auth, 'COCOS_AUTH_URL'),
+        api: readServiceUrl(env.COCOS_API_URL, OAUTH_ENDPOINTS.api, 'COCOS_API_URL'),
+    };
+}
+
 export interface TokenSession {
     access_token: string;
     refresh_token: string;
@@ -184,7 +191,8 @@ export async function startLogin(options: {
     const callback = await createLoginCallbackServer(state);
     const codePromise = callback.waitForCode();
     void codePromise.catch(() => undefined);
-    const authorizeUrl = buildAuthorizeUrl(OAUTH_ENDPOINTS.auth, callback.redirectUri, state);
+    const endpoints = resolveOAuthEndpoints();
+    const authorizeUrl = buildAuthorizeUrl(endpoints.auth, callback.redirectUri, state);
     log('Opening the browser to sign in.');
     log(authorizeUrl);
     try {
@@ -200,7 +208,7 @@ export async function startLogin(options: {
                 timer = setTimeout(() => reject(new Error('Login timed out. Run cocos login again.')), options.timeoutMs);
             }),
         ]);
-        const tokens = await exchangeAuthCode(OAUTH_ENDPOINTS.api, code, options.fetchImpl);
+        const tokens = await exchangeAuthCode(endpoints.api, code, options.fetchImpl);
         writeSession(options.sessionFile, tokens);
         log('Signed in.');
         log(`Expires: ${new Date(tokens.expire_at).toISOString()}`);
@@ -233,11 +241,12 @@ export async function runWhoami(options: {
     }
     const now = options.now ?? Date.now();
     let current = session;
+    const endpoints = resolveOAuthEndpoints();
     if (now >= session.expire_at - 60_000) {
-        current = await refreshAuthToken(OAUTH_ENDPOINTS.api, session.refresh_token, options.fetchImpl);
+        current = await refreshAuthToken(endpoints.api, session.refresh_token, options.fetchImpl);
         writeSession(options.sessionFile, current);
     }
-    const label = await fetchIdentityLabel(OAUTH_ENDPOINTS.api, current.access_token, options.fetchImpl);
+    const label = await fetchIdentityLabel(endpoints.api, current.access_token, options.fetchImpl);
     log('Signed in.');
     if (label) {
         log(`Identity: ${label}`);
@@ -278,6 +287,23 @@ function isTokenSession(value: Partial<TokenSession>): value is TokenSession {
         && typeof value.refresh_token === 'string'
         && value.refresh_token.length > 0
         && typeof value.expire_at === 'number';
+}
+
+function readServiceUrl(value: string | undefined, fallback: string, name: string): string {
+    const trimmed = value?.trim();
+    if (!trimmed) {
+        return fallback;
+    }
+    let url: URL;
+    try {
+        url = new URL(trimmed);
+    } catch {
+        throw new Error(`${name} is not a valid URL.`);
+    }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+        throw new Error(`${name} must use http or https.`);
+    }
+    return trimmed.replace(/\/$/, '');
 }
 
 function trimSlash(value: string): string {

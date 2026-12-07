@@ -9,7 +9,7 @@ export class LoginCommand extends BaseCommand {
     register(): void {
         this.program
             .command('login')
-            .description('Sign in through a local OAuth callback (channel cocos_cli)')
+            .description('Sign in through a local OAuth callback (channel cocos_cli). COCOS_AUTH_URL and COCOS_API_URL override the service.')
             .option('--timeout <seconds>', 'Seconds to wait for the browser callback', '180')
             .action(async (options: { timeout?: string }) => {
                 try {
