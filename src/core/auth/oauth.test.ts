@@ -9,7 +9,7 @@ import {
     exchangeAuthCode,
     OAUTH_ENDPOINTS,
     readSession,
-    resolveOAuthEndpoints,
+    resolveAuthUrl,
     startLogin,
     writeSession,
     type TokenSession,
@@ -30,17 +30,10 @@ describe('oauth login', () => {
         expect(url.search).not.toContain('pink_ide');
     });
 
-    it('uses COCOS_AUTH_URL and COCOS_API_URL when they are set', () => {
-        const endpoints = resolveOAuthEndpoints({
-            COCOS_AUTH_URL: 'https://auth.example.test/',
-            COCOS_API_URL: 'https://api.example.test/',
-        } as NodeJS.ProcessEnv);
-        expect(endpoints).toEqual({
-            auth: 'https://auth.example.test',
-            api: 'https://api.example.test',
-        });
-        expect(resolveOAuthEndpoints({} as NodeJS.ProcessEnv)).toEqual(OAUTH_ENDPOINTS);
-        expect(() => resolveOAuthEndpoints({ COCOS_AUTH_URL: 'not a url' } as NodeJS.ProcessEnv)).toThrow('COCOS_AUTH_URL');
+    it('uses COCOS_AUTH_URL when it is set', () => {
+        expect(resolveAuthUrl({ COCOS_AUTH_URL: 'https://auth.example.test/' } as NodeJS.ProcessEnv)).toBe('https://auth.example.test');
+        expect(resolveAuthUrl({} as NodeJS.ProcessEnv)).toBe(OAUTH_ENDPOINTS.auth);
+        expect(() => resolveAuthUrl({ COCOS_AUTH_URL: 'not a url' } as NodeJS.ProcessEnv)).toThrow('COCOS_AUTH_URL');
     });
 
     it('rejects a callback whose state does not match', async () => {
