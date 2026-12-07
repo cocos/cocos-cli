@@ -116,3 +116,16 @@ export class I18n {
         this._instance.addResources(language, 'translation', entries);
     }
 }
+
+/** Look up a literal key with optional replacements and an explicit language order. */
+export function lookupTranslation(
+    i18n: I18n,
+    key: string,
+    parameters?: Readonly<Record<string, string>>,
+    languages?: readonly string[],
+): string | undefined {
+    // i18next may modify the replacement object while expanding nested translations.
+    const options = { nsSeparator: false as const, replace: parameters && { ...parameters }, lngs: languages };
+    const translated = i18n.instance.t(key, options);
+    return translated === key ? undefined : translated;
+}

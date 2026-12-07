@@ -1,4 +1,4 @@
-import type { I18n } from '../base/i18n-class';
+import { lookupTranslation, type I18n } from '../base/i18n-class';
 import type { IProperty } from '../base/property';
 
 const referencePrefix = 'i18n:';
@@ -12,10 +12,7 @@ export function translateEngineKey(
     languages?: readonly string[],
 ): string | undefined {
     const engineKey = key.startsWith(enginePrefix) ? key : enginePrefix + key;
-    // i18next may modify the replacement object while expanding nested translations.
-    const options = { nsSeparator: false as const, replace: parameters && { ...parameters }, lngs: languages };
-    const translated = i18n.instance.t(engineKey, options);
-    return translated === engineKey ? undefined : translated;
+    return lookupTranslation(i18n, engineKey, parameters, languages);
 }
 
 /** Resolve an Engine display field against the resources registered during Engine.init(). */
