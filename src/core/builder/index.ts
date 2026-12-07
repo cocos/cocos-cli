@@ -70,8 +70,6 @@ export async function createBuildTask<P extends Platform>(platform: P, options?:
     if (!pluginManager.checkPlatform(platform)) {
         throw new Error(`Unsupported platform ${platform} for build command!`);
     }
-    // PinK 直接调这个工厂再自己 run()，所以准备引擎分包要在这里做，不能只放在 build() 里
-    await ensureEnginePlatform(platform);
     // @ts-ignore
     let realOptions: IBuildTaskOption<any> = options;
     if (!options.skipCheck) {
@@ -97,7 +95,8 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
 
     // 显示构建开始信息
     try {
-        // createBuildTask 里会先装好这个平台要读的引擎分包
+        // 构建这个平台要读的引擎分包还没装的话，先装上
+        await ensureEnginePlatform(platform);
         const builder = await createBuildTask(platform, options);
         newConsole.buildStart(platform);
 
@@ -133,7 +132,6 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
 }
 
 export async function createBundleBuildTask(bundleOptions: IBundleBuildOptions) {
-    await ensureEnginePlatform(bundleOptions.buildTaskOptions.platform);
     const { BundleManager } = await import('./worker/builder/asset-handler/bundle');
     const options = bundleOptions.buildTaskOptions;
     return await BundleManager.create(options);
@@ -148,6 +146,7 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
 
     try {
         bundleOptions.logDest = ensureBuildLogSink({ platform: options.platform }, tasksLabel, bundleOptions.logDest);
+        await ensureEnginePlatform(options.platform);
         newConsole.stage('BUNDLE', `${tasksLabel} (${options.platform}) starting...`);
         console.debug('Start build task, options:', options);
         newConsole.trackMemoryStart(`builder:build-bundle-total`);
@@ -183,8 +182,6 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
 }
 
 export async function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions) {
-    // 和 createBuildTask 一样，PinK 直接用这个工厂，准备引擎分包要在这里做
-    await ensureEnginePlatform(options.platform);
     return createBuildStageTaskWithBuildOptions(taskId, stageName, options, readBuildOptionsForBuildStage(options));
 }
 
