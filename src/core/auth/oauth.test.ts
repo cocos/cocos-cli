@@ -7,8 +7,8 @@ import {
     clearSession,
     createLoginCallbackServer,
     exchangeAuthCode,
+    OAUTH_ENDPOINTS,
     readSession,
-    resolveOAuthEnv,
     startLogin,
     writeSession,
     type TokenSession,
@@ -20,18 +20,13 @@ function tokenResponse(data: Record<string, unknown>, status = 200): Response {
 
 describe('oauth login', () => {
     it('hardcodes the authorize channel to cocos_cli', () => {
-        const url = new URL(buildAuthorizeUrl('https://fat-auth.sud.tech/', 'http://localhost:9/cb', 'state-1'));
+        const url = new URL(buildAuthorizeUrl(`${OAUTH_ENDPOINTS.auth}/`, 'http://localhost:9/cb', 'state-1'));
         expect(OAUTH_CHANNEL).toBe('cocos_cli');
-        expect(url.origin + url.pathname).toBe('https://fat-auth.sud.tech/authorization');
+        expect(url.origin + url.pathname).toBe(`${OAUTH_ENDPOINTS.auth}/authorization`);
         expect(url.searchParams.get('channel')).toBe('cocos_cli');
         expect(url.searchParams.get('redirect_uri')).toBe('http://localhost:9/cb');
         expect(url.searchParams.get('state')).toBe('state-1');
         expect(url.search).not.toContain('pink_ide');
-    });
-
-    it('rejects an unknown environment', () => {
-        expect(resolveOAuthEnv(undefined)).toBe('prod');
-        expect(() => resolveOAuthEnv('cocos_cli')).toThrow('Unknown environment');
     });
 
     it('rejects a callback whose state does not match', async () => {
@@ -54,12 +49,11 @@ describe('oauth login', () => {
         const secret = 'secret-access-token';
         try {
             await startLogin({
-                env: 'prod',
                 sessionFile,
                 timeoutMs: 5000,
                 log: (line) => lines.push(line),
                 fetchImpl: async (input, init) => {
-                    expect(String(input)).toBe('https://cn-000-agent-api.s01.tech/api/token/create');
+                    expect(String(input)).toBe(`${OAUTH_ENDPOINTS.api}/api/token/create`);
                     expect(init?.method).toBe('POST');
                     const headers = new Headers(init?.headers);
                     expect(headers.get('x-sud-encrypt-request')).toBe('1');
@@ -80,7 +74,6 @@ describe('oauth login', () => {
             });
             const saved = JSON.parse(readFileSync(sessionFile, 'utf8')) as TokenSession;
             expect(saved.access_token).toBe(secret);
-            expect(saved.env).toBe('prod');
             expect(statSync(sessionFile).mode & 0o777).toBe(0o600);
             expect(lines.join('\n')).not.toContain(secret);
             expect(lines.join('\n')).toContain('Signed in.');
@@ -96,7 +89,6 @@ describe('oauth login', () => {
             access_token: 'a',
             refresh_token: 'r',
             expire_at: 10,
-            env: 'fat',
         };
         try {
             writeSession(sessionFile, session);

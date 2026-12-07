@@ -1,6 +1,6 @@
 import chalk from 'chalk';
 import { BaseCommand } from './base';
-import { defaultSessionFile, resolveOAuthEnv, runLogout, runWhoami, startLogin } from '../core/auth/oauth';
+import { defaultSessionFile, runLogout, runWhoami, startLogin } from '../core/auth/oauth';
 
 /**
  * Local OAuth login. The channel is fixed to cocos_cli.
@@ -10,17 +10,14 @@ export class LoginCommand extends BaseCommand {
         this.program
             .command('login')
             .description('Sign in through a local OAuth callback (channel cocos_cli)')
-            .option('--env <env>', 'Auth environment: dev, fat, or prod', 'prod')
             .option('--timeout <seconds>', 'Seconds to wait for the browser callback', '180')
-            .action(async (options: { env?: string; timeout?: string }) => {
+            .action(async (options: { timeout?: string }) => {
                 try {
-                    const env = resolveOAuthEnv(options.env);
                     const timeoutSeconds = Number(options.timeout);
                     if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
                         throw new Error('Timeout must be a positive number of seconds.');
                     }
                     await startLogin({
-                        env,
                         sessionFile: defaultSessionFile(),
                         timeoutMs: timeoutSeconds * 1000,
                     });

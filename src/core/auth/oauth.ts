@@ -7,43 +7,15 @@ import { dirname, join } from 'path';
 
 export const OAUTH_CHANNEL = 'cocos_cli';
 
-export type OAuthEnv = 'dev' | 'fat' | 'prod';
-
-export interface OAuthEndpoints {
-    auth: string;
-    api: string;
-}
-
-export const OAUTH_ENVIRONMENTS: Record<OAuthEnv, OAuthEndpoints> = {
-    dev: {
-        auth: 'https://dev-auth.sud.tech',
-        api: 'https://dev-agent-api.s00.tech',
-    },
-    fat: {
-        auth: 'https://fat-auth.sud.tech',
-        api: 'https://fat-agent-api.s00.tech',
-    },
-    prod: {
-        auth: 'https://auth.sud.tech',
-        api: 'https://cn-000-agent-api.s01.tech',
-    },
+export const OAUTH_ENDPOINTS = {
+    auth: 'https://auth.sud.tech',
+    api: 'https://cn-000-agent-api.s01.tech',
 };
 
 export interface TokenSession {
     access_token: string;
     refresh_token: string;
     expire_at: number;
-    env: OAuthEnv;
-}
-
-export function resolveOAuthEnv(value: string | undefined): OAuthEnv {
-    if (value === undefined || value === '') {
-        return 'prod';
-    }
-    if (value === 'dev' || value === 'fat' || value === 'prod') {
-        return value;
-    }
-    throw new Error(`Unknown environment "${value}". Use dev, fat, or prod.`);
 }
 
 export function defaultSessionFile(): string {
@@ -154,7 +126,7 @@ export async function createLoginCallbackServer(expectedState: string): Promise<
     };
 }
 
-export async function exchangeAuthCode(apiBase: string, code: string, fetchImpl: typeof fetch = fetch): Promise<Omit<TokenSession, 'env'>> {
+export async function exchangeAuthCode(apiBase: string, code: string, fetchImpl: typeof fetch = fetch): Promise<TokenSession> {
     return requestToken(apiBase, '/api/token/create', {
         method: 'POST',
         headers: {
@@ -165,7 +137,7 @@ export async function exchangeAuthCode(apiBase: string, code: string, fetchImpl:
     }, fetchImpl);
 }
 
-export async function refreshAuthToken(apiBase: string, refreshToken: string, fetchImpl: typeof fetch = fetch): Promise<Omit<TokenSession, 'env'>> {
+export async function refreshAuthToken(apiBase: string, refreshToken: string, fetchImpl: typeof fetch = fetch): Promise<TokenSession> {
     return requestToken(apiBase, '/api/token/refresh', {
         method: 'POST',
         headers: {
@@ -201,7 +173,6 @@ export async function fetchIdentityLabel(apiBase: string, accessToken: string, f
 }
 
 export async function startLogin(options: {
-    env: OAuthEnv;
     sessionFile: string;
     timeoutMs: number;
     open?: (url: string) => void;
@@ -209,12 +180,11 @@ export async function startLogin(options: {
     log?: (line: string) => void;
 }): Promise<void> {
     const log = options.log ?? ((line: string) => console.log(line));
-    const endpoints = OAUTH_ENVIRONMENTS[options.env];
     const state = randomUUID();
     const callback = await createLoginCallbackServer(state);
     const codePromise = callback.waitForCode();
     void codePromise.catch(() => undefined);
-    const authorizeUrl = buildAuthorizeUrl(endpoints.auth, callback.redirectUri, state);
+    const authorizeUrl = buildAuthorizeUrl(OAUTH_ENDPOINTS.auth, callback.redirectUri, state);
     log('Opening the browser to sign in.');
     log(authorizeUrl);
     try {
@@ -230,10 +200,9 @@ export async function startLogin(options: {
                 timer = setTimeout(() => reject(new Error('Login timed out. Run cocos login again.')), options.timeoutMs);
             }),
         ]);
-        const tokens = await exchangeAuthCode(endpoints.api, code, options.fetchImpl);
-        writeSession(options.sessionFile, { ...tokens, env: options.env });
+        const tokens = await exchangeAuthCode(OAUTH_ENDPOINTS.api, code, options.fetchImpl);
+        writeSession(options.sessionFile, tokens);
         log('Signed in.');
-        log(`Environment: ${options.env}`);
         log(`Expires: ${new Date(tokens.expire_at).toISOString()}`);
     } finally {
         if (timer) {
@@ -265,21 +234,18 @@ export async function runWhoami(options: {
     const now = options.now ?? Date.now();
     let current = session;
     if (now >= session.expire_at - 60_000) {
-        const endpoints = OAUTH_ENVIRONMENTS[session.env];
-        const tokens = await refreshAuthToken(endpoints.api, session.refresh_token, options.fetchImpl);
-        current = { ...tokens, env: session.env };
+        current = await refreshAuthToken(OAUTH_ENDPOINTS.api, session.refresh_token, options.fetchImpl);
         writeSession(options.sessionFile, current);
     }
-    const label = await fetchIdentityLabel(OAUTH_ENVIRONMENTS[current.env].api, current.access_token, options.fetchImpl);
+    const label = await fetchIdentityLabel(OAUTH_ENDPOINTS.api, current.access_token, options.fetchImpl);
     log('Signed in.');
     if (label) {
         log(`Identity: ${label}`);
     }
-    log(`Environment: ${current.env}`);
     log(`Expires: ${new Date(current.expire_at).toISOString()}`);
 }
 
-async function requestToken(apiBase: string, path: string, init: RequestInit, fetchImpl: typeof fetch): Promise<Omit<TokenSession, 'env'>> {
+async function requestToken(apiBase: string, path: string, init: RequestInit, fetchImpl: typeof fetch): Promise<TokenSession> {
     const response = await fetchImpl(`${trimSlash(apiBase)}${path}`, init);
     if (!response.ok) {
         throw new Error(`Token request failed: HTTP ${response.status}`);
@@ -307,8 +273,7 @@ async function readApiBody(response: Response): Promise<{ ret_code?: number; ret
 }
 
 function isTokenSession(value: Partial<TokenSession>): value is TokenSession {
-    return (value.env === 'dev' || value.env === 'fat' || value.env === 'prod')
-        && typeof value.access_token === 'string'
+    return typeof value.access_token === 'string'
         && value.access_token.length > 0
         && typeof value.refresh_token === 'string'
         && value.refresh_token.length > 0
