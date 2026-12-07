@@ -110,7 +110,8 @@ export abstract class BuildTaskBase extends EventEmitter {
             ? `Still running: ${this.lastProgressMessage}`
             : `Still running: ${this.name}`;
         this.displayProgress = this.getNextHeartbeatProgress();
-        this.emitProgressUpdate(message, 'debug');
+        // Keep UI progress alive without appending repetitive logs. Opt in when diagnosing a stalled build.
+        this.emitProgressUpdate(message, process.env.COCOS_BUILD_HEARTBEAT_LOG === 'true' ? 'debug' : undefined);
         this.scheduleProgressHeartbeat();
     }
 
@@ -124,12 +125,14 @@ export abstract class BuildTaskBase extends EventEmitter {
         this.displayProgress = Math.max(this.displayProgress, this.progress);
     }
 
-    private emitProgressUpdate(message: string, outputType: IConsoleType) {
+    private emitProgressUpdate(message: string, outputType?: IConsoleType) {
         const progress = this.displayProgress;
         this.emit('update', message, progress);
 
-        const percentage = Math.round(progress * 100);
-        newConsole[outputType](`${message} (${percentage}%)`);
+        if (outputType) {
+            const percentage = Math.round(progress * 100);
+            newConsole[outputType](`${message} (${percentage}%)`);
+        }
     }
 
     private getNextHeartbeatProgress() {

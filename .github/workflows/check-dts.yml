@@ -67,6 +67,9 @@ jobs:
           fi
           echo "DTS typecheck passed."
 
+      - name: Test DTS compatibility normalization
+        run: node --test workflow/test/normalize-dts-api-lines.test.cjs
+
       - name: Check DTS API compatibility
         shell: bash
         env:
@@ -90,15 +93,16 @@ jobs:
             local diff_output="$1"
             local noise_filter='grep -v "^exports\[" | grep -v "^$" | grep -v "^[[:space:]]*$" | grep -v "^\`;" | grep -v "^[[:space:]]*}[;,]\?$" | grep -v "^export { }$" | grep -v "^[[:space:]]*static readonly version" | grep -v "^[[:space:]]*private[[:space:]]" | grep -v "^export { .*_[0-9]\+ as "'
 
-            # Extract deleted lines (strip leading -, normalize non-semantic syntax differences)
+            # Extract both sides before normalizing, so a failed normalizer fails the check.
             local deleted
-            deleted=$(echo "$diff_output" | grep '^-' | grep -v '^---' | sed 's/^-//' \
-              | eval "$noise_filter" | sed "s/\"/'/g; s/\bObject\b/object/g; s/,[[:space:]]*$//" | sort -u || true)
+            deleted=$(printf '%s\n' "$diff_output" | grep '^-' | grep -v '^---' | sed 's/^-//' \
+              | eval "$noise_filter" || true)
+            deleted=$(printf '%s\n' "$deleted" | node workflow/normalize-dts-api-lines.cjs | sort -u) || return 1
 
-            # Extract added lines (strip leading +, normalize non-semantic syntax differences)
             local added
-            added=$(echo "$diff_output" | grep '^+' | grep -v '^+++' | sed 's/^+//' \
-              | eval "$noise_filter" | sed "s/\"/'/g; s/\bObject\b/object/g; s/,[[:space:]]*$//" | sort -u || true)
+            added=$(printf '%s\n' "$diff_output" | grep '^+' | grep -v '^+++' | sed 's/^+//' \
+              | eval "$noise_filter" || true)
+            added=$(printf '%s\n' "$added" | node workflow/normalize-dts-api-lines.cjs | sort -u) || return 1
 
             # Lines in deleted but NOT in added = truly removed
             if [ -n "$deleted" ]; then

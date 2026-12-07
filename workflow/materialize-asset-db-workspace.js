@@ -20,9 +20,8 @@ async function collectRuntimeFiles(root, current = root, files = []) {
 }
 
 /**
- * Replace the AssetDB workspace link with one self-contained runtime copy.
- * Release archives must not depend on the workspace source tree or contain
- * duplicate package contents when a Windows junction is dereferenced.
+ * Give release archives a physical AssetDB installation for direct execution.
+ * The filtered workspace remains available for npm to relink on later installs.
  */
 async function materializeAssetDbWorkspace(extensionDir) {
     const workspacePath = path.join(extensionDir, 'packages', 'asset-db');
@@ -43,7 +42,6 @@ async function materializeAssetDbWorkspace(extensionDir) {
     await fs.copy(workspacePath, temporaryPath, { dereference: true });
     await fs.remove(installedPath);
     await fs.move(temporaryPath, installedPath);
-    await fs.remove(workspacePath);
 
     const installedStat = await fs.lstat(installedPath);
     if (installedStat.isSymbolicLink()) {
@@ -72,7 +70,7 @@ async function materializeAssetDbWorkspace(extensionDir) {
     ], { cwd: extensionDir, shell: false });
     const runtimeFiles = await collectRuntimeFiles(installedPath);
     const runtimeBytes = runtimeFiles.reduce((total, file) => total + file.bytes, 0);
-    console.log(`AssetDB workspace materialized as a single runtime package (${runtimeFiles.length} files, ${runtimeBytes} bytes)`);
+    console.log(`AssetDB release runtime prepared (${runtimeFiles.length} files, ${runtimeBytes} bytes)`);
     runtimeFiles.forEach((file) => console.log(`  ${file.path} (${file.bytes} bytes)`));
 }
 

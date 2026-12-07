@@ -37,8 +37,10 @@ const DEFAULT_TEXTURE_COMPRESS_CONFIG: BuildConfiguration['textureCompressConfig
 
 const PLATFORM_HIDDEN_SCHEMA_OPTIONS: Record<string, string[]> = {
     'web-mobile': [
-        'binGroupConfig',
         'skipCompressTexture',
+        'packAutoAtlas',
+    ],
+    wechatgame: [
         'packAutoAtlas',
     ],
     android: [

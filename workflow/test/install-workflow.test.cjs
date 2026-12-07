@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 /* global require, process, __dirname */
+require('./build-simulator-runtime.test.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -9,6 +10,8 @@ const { execFileSync } = require('node:child_process');
 const { resolveEnginePath } = require('../engine-path');
 const { setupDev } = require('../setup-dev');
 const { installEngine } = require('../install-engine');
+const { materializeAssetDbWorkspace } = require('../materialize-asset-db-workspace');
+const { init } = require('../init');
 const UpdateRepo = require('../update-repo');
 
 function fixture(t) {
@@ -87,6 +90,85 @@ test('SDK opt-out runs the actual npm install lifecycle without engine or build 
     for (const name of ['dist', 'packages/engine/bin', 'packages/cc-module']) assert.equal(fs.existsSync(path.join(root, name)), false);
 });
 
+test('published SDK installs and compiles only an explicitly configured engine source', t => {
+    const root = fixture(t);
+    const cli = path.join(root, 'cli');
+    const engine = path.join(root, 'custom engine');
+    const cliRoot = path.resolve(__dirname, '../..');
+    const { scripts } = JSON.parse(fs.readFileSync(path.join(cliRoot, 'package.json'), 'utf8'));
+    write(cli, 'package.json', { name: 'cocos-sdk-install-test', version: '1.0.0', private: true, scripts: { postinstall: scripts.postinstall } });
+    for (const file of ['postinstall', 'utils', 'engine-path', 'install-engine', 'compiler-engine']) {
+        const script = `workflow/${file}.js`;
+        write(cli, script, fs.readFileSync(path.join(cliRoot, script), 'utf8'));
+    }
+    write(cli, 'packages/engine-compiler/dist/index.js', `
+        const fs = require('node:fs');
+        const path = require('node:path');
+        exports.compileEngine = async (engine, web) => {
+            const installed = fs.readFileSync(path.join(engine, 'installed.txt'), 'utf8');
+            const cache = path.join(engine, 'bin/.cache/dev-cli', web ? 'web' : 'editor');
+            fs.mkdirSync(cache, { recursive: true });
+            fs.writeFileSync(path.join(cache, 'loader.js'), installed);
+        };
+    `);
+    write(root, 'engine-test-dependency/package.json', { name: 'engine-test-dependency', version: '1.0.0' });
+    write(root, 'engine-test-dependency/index.js', "module.exports = 'compiled after install';");
+    write(engine, 'package.json', {
+        name: 'engine-install-test', version: '1.0.0', scripts: { postinstall: 'node prepare.cjs' },
+        devDependencies: { 'engine-test-dependency': 'file:../engine-test-dependency' },
+    });
+    write(engine, 'prepare.cjs', "require('node:fs').writeFileSync('installed.txt', require('engine-test-dependency'));");
+    write(engine, 'cc.config.json', '{}');
+    const npm = process.env.npm_execpath || path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js');
+    const install = () => execFileSync(process.execPath, [npm, 'install', '--offline', '--no-audit', '--no-fund', '--omit=dev', '--ignore-scripts=false'], {
+        cwd: cli, encoding: 'utf8', timeout: 60000,
+        env: { ...process.env, NODE_PATH: path.join(cliRoot, 'node_modules'), COCOS_SKIP_POSTINSTALL_PREPARE: 'false', npm_config_cache: path.join(root, 'npm-cache') },
+    });
+
+    // An unrelated local setting does not cause the bundled engine to be installed.
+    write(cli, 'config.local.json', { project: 'a game' });
+    write(cli, 'packages/engine/package.json', { name: 'bundled-engine', version: '1.0.0', scripts: { postinstall: 'node -e "process.exit(1)"' } });
+    write(cli, 'packages/engine/cc.config.json', '{}');
+    install();
+
+    write(cli, 'config.local.json', { enginePath: '../custom engine' });
+    const manifest = write(engine, 'engine-sdk.json', '{}');
+    install();
+    assert.equal(fs.existsSync(path.join(engine, 'installed.txt')), false);
+
+    fs.unlinkSync(manifest);
+    write(engine, 'native/external/emscripten/external-wasm.d.ts');
+    write(engine, 'bin/.cache/dev-cli/VERSION', '4');
+    write(engine, 'bin/.cache/dev-cli/editor/loader.js', 'stale');
+    install();
+    for (const target of ['editor', 'web']) {
+        const loader = path.join(engine, 'bin/.cache/dev-cli', target, 'loader.js');
+        assert.equal(fs.readFileSync(loader, 'utf8'), 'compiled after install');
+    }
+});
+
+test('npm install in a release keeps the packaged AssetDB runtime available', async t => {
+    const root = fixture(t);
+    write(root, 'package.json', {
+        name: 'cocos-release-asset-db-test', version: '1.0.0', private: true,
+        workspaces: ['packages/asset-db'], dependencies: { '@cocos/asset-db': '1.0.0' },
+    });
+    write(root, 'packages/asset-db/package.json', { name: '@cocos/asset-db', version: '1.0.0', main: 'dist/index.js' });
+    write(root, 'packages/asset-db/dist/index.js', 'exports.create = () => 42;');
+    const npm = process.env.npm_execpath || path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js');
+    const install = () => execFileSync(process.execPath, [npm, 'install', '--offline', '--no-audit', '--no-fund'], {
+        cwd: root, encoding: 'utf8', timeout: 60000, env: { ...process.env, npm_config_cache: path.join(root, 'npm-cache') },
+    });
+
+    install();
+    await materializeAssetDbWorkspace(root);
+    assert.equal(fs.lstatSync(path.join(root, 'node_modules/@cocos/asset-db')).isSymbolicLink(), false);
+    install();
+    assert.equal(execFileSync(process.execPath, ['-p', "require('@cocos/asset-db').create()"], {
+        cwd: root, encoding: 'utf8',
+    }).trim(), '42');
+});
+
 test('CLI setup prepares native tools before importing assets with a custom engine', async t => {
     const root = fixture(t);
     const engine = prepared(root);
@@ -131,16 +213,88 @@ test('CLI setup reports missing engine outputs before running commands', async t
     assert.equal(count, 0);
 });
 
+test('init reuses a prepared Engine SDK without running Git', async t => {
+    const root = fixture(t);
+    repoConfig(root);
+    const engine = prepared(root, 'packages/engine');
+    write(engine, 'engine-sdk.json', '{}');
+    const calls = [];
+    await init({ root, exec: () => assert.fail('must not invoke Git'), run: async (...args) => calls.push(args) });
+    assert.equal(calls.length, 3);
+    assert.equal(path.basename(calls[0][1][0]), 'build-cc-module.js');
+});
+
+test('init keeps development branches by default and hard mode can switch mixed-protocol checkouts', async t => {
+    const root = fixture(t);
+    const engine = prepared(root, 'packages/engine');
+    const external = path.join(engine, 'native/external');
+    write(engine, '.git/HEAD', 'ref: refs/heads/development');
+    write(external, '.git/HEAD', 'ref: refs/heads/development');
+    write(root, 'repo.json', {
+        engine: { repo: 'https://github.com/cocos/cocos4.git', dist: 'packages/engine', tag: '4.0.0' },
+        external: { repo: 'git@github.com:cocos/cocos-engine-external.git', dist: 'packages/engine/native/external', tag: '1.0.0' },
+    });
+    const gitCalls = [];
+    const runCalls = [];
+    const exec = (_cmd, args, { cwd }) => {
+        if (args[0] === 'status') return '';
+        if (args[0] === 'config') return cwd === engine ? 'ssh://git@github.com/cocos/cocos4.git' : 'https://github.com/cocos/cocos-engine-external';
+        if (args[0] === 'branch') return 'development';
+        gitCalls.push([cwd, args]);
+        return '';
+    };
+    const run = async (...args) => runCalls.push(args);
+    await init({ root, exec, run });
+    assert.deepEqual(gitCalls, []);
+    assert.equal(path.basename(runCalls[0][1][0]), 'build-cc-module.js');
+
+    runCalls.length = 0;
+    await init({ root, checkout: 'hard', protocol: 'https', exec, run });
+    assert.deepEqual(gitCalls, [
+        [engine, ['fetch', 'origin', '--tags']],
+        [engine, ['checkout', '--detach', 'refs/tags/4.0.0']],
+        [external, ['fetch', 'origin', '--tags']],
+        [external, ['checkout', '--detach', 'refs/tags/1.0.0']],
+    ]);
+    assert.deepEqual(runCalls[0], ['npm', ['install', '--include=dev'], { cwd: engine }]);
+    assert.ok(runCalls[1][1].some(arg => arg.endsWith('compiler-engine.js')));
+    assert.ok(runCalls[1][1].includes('--force'));
+});
+
 test('explicit engine install uses local path and refuses prepared SDKs', async t => {
     const root = fixture(t);
     const engine = prepared(root);
     const calls = [];
     const run = async (...args) => calls.push(args);
     await installEngine({ root, run });
-    assert.deepEqual(calls, [['npm', ['install'], { cwd: engine }]]);
+    assert.deepEqual(calls, [['npm', ['install', '--include=dev'], { cwd: engine }]]);
     write(engine, 'engine-sdk.json', '{}');
     await assert.rejects(installEngine({ root, run }), /prepared Engine SDK/);
     assert.equal(calls.length, 1);
+});
+
+test('SDK engine install uses the external ref from engine source and preserves existing files', async t => {
+    const root = fixture(t);
+    const engine = path.join(root, 'custom engine');
+    const target = path.join(engine, 'native', 'external');
+    write(engine, 'package.json', {});
+    write(engine, 'native/external-config.json', { from: { type: 'github', owner: 'cocos', name: 'cocos-engine-external', checkout: 'v4.0.0-10' } });
+    const sentinel = write(target, 'custom-build.txt', 'preserve');
+    const calls = [];
+    const options = { root, enginePath: engine, prepareNativeExternal: true, run: async (cmd, args, opts) => {
+        calls.push([cmd, args, opts.cwd, opts.shell]);
+        if (cmd === 'git') write(target, 'emscripten/external-wasm.d.ts');
+    } };
+    await assert.rejects(installEngine(options), /Incomplete native external dependencies/);
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), 'preserve');
+    assert.deepEqual(calls, []);
+
+    fs.unlinkSync(sentinel);
+    await installEngine(options);
+    assert.deepEqual(calls, [
+        ['git', ['clone', '--depth', '1', '--branch', 'v4.0.0-10', '--', 'https://github.com/cocos/cocos-engine-external.git', target], engine, false],
+        ['npm', ['install', '--include=dev'], engine, undefined],
+    ]);
 });
 
 test('fetch preserves existing SDK and never populates its nested source directories', async t => {
@@ -173,7 +327,7 @@ test('update refuses dirty sources and custom origins before any remote operatio
         const exec = (_cmd, args) => {
             calls.push(args[0]);
             if (args[0] === 'status') return dirty ? ' M local.cpp\n' : '';
-            if (args[0] === 'remote') return 'https://example.invalid/custom.git';
+            if (args[0] === 'config') return 'https://example.invalid/custom.git';
             assert.fail('must not invoke remote operations');
         };
         await assert.rejects(new UpdateRepo({ rootDir: root, update: true, exec }).run(), dirty ? /Local changes/ : /Origin differs/);
@@ -185,12 +339,44 @@ test('fresh acquisition clones configured engine and external refs with argument
     const root = fixture(t);
     repoConfig(root);
     const calls = [];
-    await new UpdateRepo({ rootDir: root, exec: (cmd, args, options) => { calls.push({ cmd, args, options }); return ''; } }).run();
+    await new UpdateRepo({ rootDir: root, exec: (cmd, args, options) => {
+        if (args[0] === 'clone') calls.push({ cmd, args, options });
+        return '';
+    } }).run();
     assert.equal(calls.length, 2);
     assert.deepEqual(calls[0].args.slice(0, 6), ['clone', '--branch', '4.0.0', '--depth', '1', '--']);
     assert.equal(calls[0].args.at(-1), path.join(root, 'packages/engine'));
     assert.equal(calls[1].args.at(-1), path.join(root, 'packages/engine/native/external'));
     assert.equal(calls[0].options.shell, false);
+});
+
+test('init clones with the requested protocol and selects a tag if the clone checks out a same-named branch', async t => {
+    const root = fixture(t);
+    write(root, 'repo.json', { engine: { repo: 'https://github.com/cocos/cocos4.git', dist: 'packages/engine', tag: '4.0.0' } });
+    const engine = path.join(root, 'packages/engine');
+    const calls = [];
+    const run = async () => {};
+    const exec = (_cmd, args) => {
+        calls.push(args);
+        if (args[0] === 'clone') write(engine, 'package.json', {});
+        return args[0] === 'branch' ? '4.0.0' : '';
+    };
+    await init({ root, protocol: 'git', exec, run });
+    assert.deepEqual(calls, [
+        ['clone', '--branch', '4.0.0', '--depth', '1', '--', 'git@github.com:cocos/cocos4.git', engine],
+        ['branch', '--show-current'],
+        ['fetch', '--depth', '1', 'origin', 'refs/tags/4.0.0:refs/tags/4.0.0'],
+        ['checkout', '--detach', 'refs/tags/4.0.0'],
+    ]);
+
+    const mirrorRoot = fixture(t);
+    write(mirrorRoot, 'repo.json', { engine: { repo: 'git@github.com:cocos/cocos4.git', dist: 'packages/engine', tag: '4.0.0' } });
+    const cloneUrls = [];
+    await new UpdateRepo({ rootDir: mirrorRoot, protocol: 'https', exec: (_cmd, args) => {
+        if (args[0] === 'clone') cloneUrls.push(args.at(-2));
+        return '';
+    } }).run();
+    assert.deepEqual(cloneUrls, ['https://github.com/cocos/cocos4.git']);
 });
 
 test('DTS retries only known Windows native crashes and preserves failures', async () => {
