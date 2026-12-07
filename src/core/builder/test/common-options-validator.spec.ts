@@ -34,6 +34,20 @@ function createEngineConfig(overrides: Record<string, any> = {}) {
 }
 
 describe('common-options-validator', () => {
+    describe('built-in server options', () => {
+        it.each([[undefined, false], ['false', false], ['true', true]])('normalizes %s to %s', async (value, expected) => {
+            const { checkBuildCommonOptionsByKey } = await import('../share/common-options-validator');
+            expect(await checkBuildCommonOptionsByKey('useBuiltinServer', value, {} as any)).toMatchObject({ valid: true, fixedValue: expected });
+        });
+        it.each([0, 1, null, {}, 'yes'])('rejects invalid value %s', async value => {
+            const { checkBuildCommonOptionsByKey } = await import('../share/common-options-validator');
+            expect(await checkBuildCommonOptionsByKey('useBuiltinServer', value, {} as any)).toMatchObject({ valid: false });
+        });
+        it.each([true, 'true'])('skips unused manual server when enabled: %s', async useBuiltinServer => {
+            const { checkBuildCommonOptionsByKey } = await import('../share/common-options-validator');
+            expect(await checkBuildCommonOptionsByKey('server', 'old-invalid-url', { useBuiltinServer } as any)).toMatchObject({ valid: true });
+        });
+    });
     beforeEach(() => {
         jest.clearAllMocks();
         mockGetInfo.mockReturnValue({ version: 'test' });

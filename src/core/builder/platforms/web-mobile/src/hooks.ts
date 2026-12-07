@@ -14,6 +14,8 @@ export async function onAfterInit(options: IInterBuildTaskOption<'web-mobile'>, 
     // 添加统计信息
     options.buildEngineParam.split = false;
     options.buildEngineParam.assetURLFormat = 'runtime-resolved';
+    // 与 Editor 一致：统一资源服务器地址的尾斜杠，供引擎拼接 remote/<bundle>。
+    // useBuiltinServer 的地址已由公共构建初始化流程写入，无需在平台重复生成。
     if (options.server && !options.server.endsWith('/')) {
         options.server += '/';
     }

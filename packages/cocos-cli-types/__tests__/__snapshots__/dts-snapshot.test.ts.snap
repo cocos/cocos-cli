@@ -4505,6 +4505,7 @@ export declare interface IBuildCommonOptions {
     mainBundleCompressionType: BundleCompressionType;
     mainBundleIsRemote: boolean;
     server?: string;
+    useBuiltinServer?: boolean;
     startSceneAssetBundle: boolean;
     bundleCommonJs?: string;
     binGroupConfig?: IBinGroupConfig;
