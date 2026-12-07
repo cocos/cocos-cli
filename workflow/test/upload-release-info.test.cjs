@@ -11,7 +11,7 @@ const run = promisify(execFile);
 const root = path.resolve(__dirname, '../..');
 
 test('publishes the release to each environment and can retry a single failed request', async t => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cli-release-'));
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cocos-cli-'));
     t.after(() => fs.rm(dir, { force: true, recursive: true }));
     const hash = 'a'.repeat(64);
     const engine = { engineVersion: '4.0.0', platform: 'darwin', arch: 'arm64', nodeAbi: '127', commitId: 'a'.repeat(40),

@@ -11,7 +11,7 @@ const semver = require('semver');
 const { sdkArchiveRoot } = require('./sdk-archive-url');
 const { checkEngineCompatibility, matchEngineVersion, readPolicy } = require('./engine-compatibility');
 const { resolveEngineSelection } = require('./engine-path');
-const { describeArtifact, validateManifest, materialize } = require('./sdk-matrix');
+const { describeArtifact, validateManifest, verifySdkFiles, materialize } = require('./sdk-matrix');
 const { packSdk, validateEngineOutputs } = require('./pack-sdk');
 const { hashReleaseZip } = require('./release-info');
 const { zipArchive, windowsTar } = require('./utils');
@@ -267,10 +267,18 @@ async function validateReleaseEngine(root, sdkPath, selected) {
     if (selection.version !== engine.version || !sameHost(engine, host())) {
         throw new Error(`Engine SDK identity or Node host mismatch: ${engine.location}`);
     }
-    if (selected && (selected.version !== engine.version || !sameHost(engine, selected) || (selected.commitId && selected.commitId !== manifest.commitId))) {
+    if (selected && (selected.version !== engine.version || !sameHost(engine, selected)
+        || (selected.revision && selected.revision !== engine.revision) || (selected.commitId && selected.commitId !== manifest.commitId))) {
         throw new Error('Downloaded Engine SDK manifest does not match the selected artifact');
     }
     checkEngineCompatibility(selection, root, 'web');
+    try {
+        validateEngineOutputs(engine.location, engine.version);
+    } catch (error) {
+        if (!selected?.name) throw error;
+        throw new EngineArtifactUnavailable('Incomplete Engine SDK ' + selected.name + ': ' + error.message, selected);
+    }
+    await verifySdkFiles(engine.location, manifest);
     return { version: engine.version, platform: engine.platform, arch: engine.arch, nodeAbi: engine.nodeAbi, revision: engine.revision,
         ...(/^[a-f0-9]{40}$/.test(manifest.commitId) ? { commitId: manifest.commitId } : {}) };
 }
@@ -294,13 +302,21 @@ async function downloadEngineSdk({ root, repo, apiUrl, token, branch, artifactId
         archivedOnly = true;
     }
     if (!candidates.length) throw new EngineArtifactUnavailable('No compatible Engine SDK artifact in the retained logs of approved GitHub Actions runs');
-    const version = engineVersion || candidates[0].version;
-    const expected = expectedEngineCommit(root, version, engineCommit);
+    let version = engineVersion || candidates[0].version;
+    let expected;
     const visited = new Set();
     let mismatch;
     let missing;
     for (;;) {
+        try {
+            expected ??= expectedEngineCommit(root, version, engineCommit);
+        } catch (error) {
+            if (archivedOnly || artifactId || runId || engineVersion || !downloadBase || !(error instanceof EngineArtifactUnavailable)) throw error;
+            // A retired baseline can still be listed after a newer release was archived.
+            missing = error;
+        }
         for (const selected of candidates) {
+            if (!expected) break;
             if (selected.version !== version || visited.has(selected.artifactId)) continue;
             visited.add(selected.artifactId);
             if (selected.commitId && selected.commitId !== expected) {
@@ -323,10 +339,19 @@ async function downloadEngineSdk({ root, repo, apiUrl, token, branch, artifactId
         }
         if (archivedOnly || artifactId || runId || !downloadBase) {
             const error = mismatch ?? missing ?? new EngineArtifactUnavailable(`Matrix run ${runId} did not produce Engine SDK ${version} for ${expected}`);
-            error.target = { version, commit: expected };
+            if (expected) error.target = { version, commit: expected };
             throw error;
         }
         candidates = await findArchivedEngineArtifacts(options);
+        // Retained logs can include a newer version whose Actions artifact has expired.
+        if (!engineVersion && candidates.length && semver.gt(candidates[0].version, version)) {
+            version = candidates[0].version;
+            expected = undefined;
+            mismatch = undefined;
+            missing = undefined;
+        } else if (!expected) {
+            throw missing;
+        }
         archivedOnly = true;
     }
 }
@@ -365,11 +390,6 @@ async function readSelectedSdk({ root, selected, workspace, options, archivedOnl
     await fs.promises.mkdir(sdkPath);
     extractEngineArchive(archive, sdkPath);
     const metadata = await validateReleaseEngine(root, sdkPath, selected);
-    try {
-        validateEngineOutputs(sdkPath, metadata.version);
-    } catch (error) {
-        throw new EngineArtifactUnavailable('Incomplete Engine SDK ' + selected.name + ': ' + error.message, selected);
-    }
     await fs.promises.rename(archive, path.join(workspace, artifactName));
     const receipt = { ...metadata, repository: options.repo, runId: selected.runId, artifactId: selected.artifactId,
         artifactName, zipSha256: selected.digest, downloadSource,
@@ -402,22 +422,38 @@ async function stageReleaseEngine({ source, receipt, archive, destination }) {
     }
 }
 
-async function prepareReleaseEngineArchive({ root, source, receiptPath, receipt, publishDir }) {
+async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'), source, receiptPath, receipt, publishDir }) {
     if (receiptPath) {
         if (!/^[\w.+-]+\.zip$/i.test(receipt?.artifactName) || !digestPattern.test(receipt.zipSha256)) {
             throw new Error('Engine SDK receipt must identify the original ZIP filename and SHA-256 for release metadata');
         }
-        const file = path.join(path.dirname(path.resolve(receiptPath)), receipt.artifactName);
-        const { sha256 } = await hashReleaseZip(file);
-        if (`sha256:${sha256}` !== receipt.zipSha256) throw new Error(`Engine SDK ZIP SHA-256 mismatch: ${file}`);
-        return { file, receipt };
+        const original = path.join(path.dirname(path.resolve(receiptPath)), receipt.artifactName);
+        const workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cocos-release-engine-'));
+        try {
+            // Keep the exact validated ZIP for bundling and upload, even if the download directory changes.
+            const file = path.join(workspace, receipt.artifactName);
+            await fs.promises.copyFile(original, file, fs.constants.COPYFILE_FICLONE);
+            const { sha256 } = await hashReleaseZip(file);
+            if (`sha256:${sha256}` !== receipt.zipSha256) throw new Error(`Engine SDK ZIP SHA-256 mismatch: ${file}`);
+            const snapshot = path.join(workspace, 'engine');
+            await fs.promises.mkdir(snapshot);
+            extractEngineArchive(file, snapshot);
+            const identity = await validateReleaseEngine(root, snapshot);
+            if (Object.entries(identity).some(([key, value]) => receipt[key] !== value) || identity.commitId !== receipt.commitId) {
+                throw new Error('Engine SDK ZIP does not match the release receipt');
+            }
+            return { file, receipt, snapshot, workspace };
+        } catch (error) {
+            await fs.promises.rm(workspace, { recursive: true, force: true });
+            throw error;
+        }
     }
 
     const stage = await fs.promises.mkdtemp(path.join(publishDir, '.engine-zip-'));
     try {
         const snapshot = path.join(stage, 'engine');
         await stageReleaseEngine({ source, receipt, destination: snapshot });
-        const identity = await validateReleaseEngine(root, snapshot);
+        const identity = await validateReleaseEngine(root, snapshot, receipt);
         const archive = await zipArchive(snapshot, path.join(stage, 'engine.zip'), { includeRoot: false, exclude: [] });
         const { sha256 } = await hashReleaseZip(archive);
         const artifactName = hashedArchiveName(identity, sha256);

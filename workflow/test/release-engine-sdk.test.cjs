@@ -6,12 +6,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const { readPolicy } = require('../engine-compatibility');
 const { packSdk, REQUIRED } = require('../pack-sdk');
 const { zipArchive } = require('../utils');
 const { hashReleaseZip, writeReleaseInfo } = require('../release-info');
-const { expectedEngineCommit, downloadEngineSdk, selectForPublish, findEngineArtifact, prepareReleaseEngineArchive, releaseArtifactName, selectEngineArtifact } = require('../release-engine-sdk');
+const { validateReleaseEngine, expectedEngineCommit, downloadEngineSdk, selectForPublish, findEngineArtifact, prepareReleaseEngineArchive, releaseArtifactName, selectEngineArtifact } = require('../release-engine-sdk');
 
 const root = path.resolve(__dirname, '../..');
 const policy = readPolicy(root);
@@ -85,6 +85,42 @@ test('release consumes artifacts only from successful default-branch runs and su
     await assert.rejects(findEngineArtifact({ ...api, policy, platform: mac, artifactId: '20', fetcher }), /No compatible Engine SDK artifact/);
 });
 
+test('release resolves relative SDK and receipt paths before installing dependencies', { skip: !['win32', 'darwin'].includes(process.platform) }, async t => {
+    const work = fs.mkdtempSync(path.join(root, '.release-test-'));
+    t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+    const source = path.join(work, 'source');
+    const sdk = path.join(work, 'local sdk');
+    const receipt = path.join(work, 'selection record.json');
+    for (const file of [...REQUIRED.engine, ...policy.requiredFiles.source]) {
+        fs.mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
+        fs.writeFileSync(path.join(source, file), '{}');
+    }
+    const version = '4.0.0-beta.3';
+    fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ name: 'engine', version }));
+    require('./engine-output-fixture.cjs')(source, version);
+    const commitId = 'a'.repeat(40);
+    const check = pattern => {
+        const result = spawnSync(process.execPath, [path.join(root, 'node_modules/gulp/bin/gulp.js'), 'release',
+            '--gulpfile', 'workflow/release.js', '--nodejs', '--zip', '--engine-sdk', path.relative(root, sdk),
+            '--engine-sdk-receipt', path.relative(root, receipt), '--engine-commit', commitId],
+        { cwd: root, encoding: 'utf8', env: { ...process.env, INIT_CWD: root }, timeout: 30000 });
+        assert.ifError(result.error);
+        assert.notEqual(result.status, 0);
+        const log = result.stdout + result.stderr;
+        assert.match(log, pattern);
+        assert.doesNotMatch(log, /Starting 'installDeps'/);
+    };
+    await packSdk({ kind: 'engine', source, output: sdk });
+    const file = path.join(sdk, 'engine-sdk.json');
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), commitId }));
+    fs.writeFileSync(receipt, '{}');
+    check(/no longer matches the downloaded artifact/);
+    fs.rmSync(sdk, { recursive: true });
+    fs.rmSync(path.join(source, 'native/simulator/Release'), { recursive: true });
+    await packSdk({ kind: 'engine', source, output: sdk });
+    check(/Missing Engine SDK build artifact: native\/simulator/);
+});
+
 test('release verifies the downloaded ZIP digest, manifest and host, and records its provenance', { skip: !['win32', 'darwin'].includes(process.platform) }, async t => {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'release-engine-test-'));
     t.after(() => fs.rmSync(work, { recursive: true, force: true }));
@@ -102,6 +138,11 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     require('./engine-output-fixture.cjs')(engine, '4.0.0-beta.3');
     const sdk = path.join(work, 'sdk');
     const packed = await packSdk({ kind: 'engine', source: engine, output: sdk });
+    const declaration = path.join(sdk, 'bin/.declarations/cc.d.ts');
+    const originalDeclaration = fs.readFileSync(declaration);
+    fs.writeFileSync(declaration, '[]');
+    await assert.rejects(validateReleaseEngine(root, sdk), /SHA256 mismatch: .*cc\.d\.ts/);
+    fs.writeFileSync(declaration, originalDeclaration);
     const archive = await zipArchive(sdk, path.join(work, 'sdk.zip'), { includeRoot: false });
     const payload = fs.readFileSync(archive);
     const platform = { platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules };
@@ -195,6 +236,16 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
         await assert.rejects(selectForPublish(unpinned, false), /Cannot resolve the engine source ref/);
         assert.deepEqual(await selectForPublish(unpinned, true), { build: { version: '4.0.0', commit: commitId } });
         await assert.rejects(selectForPublish({ ...unpinned, artifactId: '20' }, true), /Cannot resolve/);
+        git('tag', '--no-sign', '4.0.0-beta.2');
+        git('tag', '--no-sign', packed.version);
+        listed = [artifact(22, '4.0.0-beta.2', platform, {
+            name: releaseArtifactName({ ...platform, version: '4.0.0-beta.2' }, '26112713', 'target-0-engine-0', stale),
+        })];
+        const recovered = await selectForPublish({ ...unpinned, downloadBase: args.downloadBase }, true);
+        assert.equal(recovered.receipt.version, packed.version);
+        assert.deepEqual(calls.splice(0), [released.name]);
+        assert.equal(logRequests.splice(0).length, 1);
+        listed = [newerStale];
     } finally {
         sourcePolicy.repository = repository;
     }
@@ -213,6 +264,11 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     released.digest = validDigest;
     listed = [];
     const original = await prepareReleaseEngineArchive({ receiptPath, receipt });
+    t.after(() => fs.rmSync(original.workspace, { recursive: true, force: true }));
+    assert.deepEqual(fs.readFileSync(path.join(original.snapshot, 'bin/.declarations/cc.d.ts')), originalDeclaration);
+    await assert.rejects(prepareReleaseEngineArchive({ receiptPath, receipt: { ...receipt, revision: 'sha256:' + '0'.repeat(64) } }),
+        /ZIP does not match/);
+    assert.notEqual(original.file, path.join(path.dirname(receiptPath), receipt.artifactName));
     const nodeDir = path.join(work, 'node-release');
     const bundledEngine = path.join(nodeDir, 'packages', 'engine');
     fs.mkdirSync(path.dirname(bundledEngine), { recursive: true });
@@ -238,6 +294,10 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     assert.equal(fromSource.receipt.commitId, commitId);
     assert.equal(fromSource.receipt.artifactName, path.basename(fromSource.file));
     assert.match(fromSource.receipt.zipSha256, /^sha256:[a-f0-9]{64}$/);
+    fs.rmSync(path.join(engine, 'native/simulator/Release'), { recursive: true });
+    const before = fs.readdirSync(work);
+    await assert.rejects(prepareReleaseEngineArchive({ root, source: engine, publishDir: work }), /Missing Engine SDK build artifact: native\/simulator/);
+    assert.deepEqual(fs.readdirSync(work), before, 'an incomplete SDK must not produce a ZIP');
     const infoDir = path.join(work, 'cli-release');
     fs.mkdirSync(infoDir);
     fs.writeFileSync(path.join(infoDir, 'package.json'), JSON.stringify({ name: 'cocos-cli', displayName: 'Cocos CLI', version: '0.2.0',

@@ -14,7 +14,9 @@ GitHub Actions 的 `Publish` 默认从同仓库的 `Engine tag SDK matrix` 选�
 
 如果 Actions 和配置的归档中都没有匹配的 SDK，`Publish` 会在默认分支触发一次引擎矩阵。发布页面的 `build-engine` 作业会显示构建链接。矩阵成功后，原发布流程会校验该次运行生成的 SDK，并自动继续构建 CLI。矩阵失败、超时或产物校验失败时，发布终止。手动填写 `engine-sdk-artifact-id` 时只使用指定制品。
 
-本地使用 `--engine-sdk` 时同样会核对 SDK 内的 `commitId`。离线构建、复现历史版本或使用自定义引擎时，可用 `--engine-commit <完整 Git SHA>` 明确指定本次要发布的源码提交。
+本地使用 `--engine-sdk` 和 `--engine-sdk-receipt` 时，相对路径从执行命令的目录解析。发布前会逐文件校验 SDK 清单，并检查 `cc-min` 和当前平台的模拟器产物。指定下载记录时，发布流程还会校验原始 ZIP 的摘要和引擎身份，用该 ZIP 的独立副本构建、测试和打包。
+
+本地发布同样会核对 SDK 内的 `commitId`。离线构建、复现历史版本或使用自定义引擎时，可用 `--engine-commit <完整 Git SHA>` 明确指定本次要发布的源码提交。
 
 发布会用所选 SDK 构建 CLI，并用隔离副本跑 Node.js 发布 E2E。CLI 输出中的 `engine-sdk-selection.json` 记录使用的引擎版本和 revision；Actions 下载方式还记录 run ID、artifact ID 和 ZIP 的 SHA-256。
 
@@ -36,7 +38,7 @@ GitHub 制品过期后，发布流程先在归档中查找 GitHub 原文件名�
 
 `npm run release` 在 `.publish/<发布目录>/` 保存发布元数据。Windows 生成 `cli-info-win.json` 和 `engine-info-win.json`，macOS 生成 `cli-info-mac.json` 和 `engine-info-mac.json`。每个发布目标各有一份，文件在 ZIP 生成后写入发布目录，供上传脚本读取。
 
-- `cli-info-*.json` 从 CLI 的 `package.json` 读取版本、名称、作者和兼容范围，`recommended_engine_version` 记录本次构建实际使用的引擎版本。本地字段 `releaseType` 用于补发时确定自定义包名的下载目录。生成 ZIP 时，`hash` 记录带 `sha256:` 前缀的 ZIP 摘要。
+- `cli-info-*.json` 从 CLI 的 `package.json` 读取版本、名称、作者和兼容范围，`recommended_engine_version` 记录本次构建实际使用的引擎版本。本地字段 `releaseType` 用于补发时确定下载目录。旧记录同时缺少发布类型和下载地址时，需用 `--cli-url` 指定完整地址。生成 ZIP 时，`hash` 记录带 `sha256:` 前缀的 ZIP 摘要。
 - `engine-info-*.json` 记录本次使用的引擎版本、源码 commit、SDK revision、平台、架构和 Node ABI。`sha256` 是实际发布的 Engine ZIP 摘要。本地复用下载的 SDK 时，可搭配 `--engine-sdk-receipt` 指定下载记录，并将原始 ZIP 以记录中的文件名放在记录旁。
 
 ## 使用方式

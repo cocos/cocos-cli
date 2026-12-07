@@ -61,11 +61,8 @@ function prepareRequests(options) {
             cli.download_url = options['cli-url'] ?? cli.download_url;
             if (!cli.download_url) {
                 const name = path.basename(path.resolve(dir));
-                let type = releaseType;
-                if (!type && name.startsWith('cocos-cli-')) type = 'nodejs';
-                if (!type && name.startsWith('cocos-sdk-')) type = 'electron';
-                if (!['nodejs', 'electron'].includes(type)) throw new Error('Unknown release type. Specify --cli-url for this legacy release.');
-                cli.download_url = sdkArchiveUrl(downloadBase, type, name + '.zip');
+                if (!['nodejs', 'electron'].includes(releaseType)) throw new Error('Unknown release type. Specify --cli-url for this legacy release.');
+                cli.download_url = sdkArchiveUrl(downloadBase, releaseType, name + '.zip');
             }
             cli.icon = options.icon ?? (cli.icon || cliIconUrl(downloadBase));
             requireFields(cli, ['arch', 'name', 'pink_version', 'vscode_version_range', 'recommended_engine_version']);

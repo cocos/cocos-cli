@@ -52,7 +52,8 @@ test('Engine snapshot uses actual engine version and includes prepared adapters'
     write(options.source, 'editor/library/required.bin', 'asset');
     write(options.source, 'bin/dev/cc-min/base.js', 'minified');
     write(options.source, 'native/external/ios-xcframework/CMakeLists.txt', 'provided by the engine external');
-    const gitMetadata = ['native/.gitmodules', 'native/external/.gitignore', 'templates/android/template/.gitignore'];
+    const gitMetadata = ['native/.gitmodules', 'native/external/.gitignore', 'templates/android/template/.gitignore',
+        'scripts/native-pack-tool/xcode/node_modules/plist/.gitignore', 'scripts/native-pack-tool/xcode/node_modules/plist/.gitmodules'];
     for (const file of gitMetadata) write(options.source, file, '');
     write(options.source, 'templates/android/template/settings.gradle', 'build template');
     const xcode = 'scripts/native-pack-tool/xcode';

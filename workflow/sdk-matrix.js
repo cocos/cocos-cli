@@ -120,6 +120,11 @@ async function mapLimit(entries, action, limit = 12) {
     }));
     if (failure) throw failure;
 }
+async function verifySdkFiles(root, manifest) {
+    await mapLimit(manifest.files, async entry => {
+        if (!await validFile(path.join(root, entry.path), entry)) throw new Error('SDK content SHA256 mismatch: ' + entry.path);
+    });
+}
 async function materialize(descriptor, kind, cacheRoot, destination) {
     const manifestBytes = await bytesAt(descriptor.location, `${kind}-sdk.json`);
     if (sha(manifestBytes) !== descriptor.manifestSha256) throw new Error('SDK manifest SHA256 mismatch');
@@ -234,4 +239,4 @@ async function main() {
     process.exitCode = report.status === 'passed' ? 0 : 1;
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { validateCatalog, loadCatalog, selectEngines, describeArtifact, validateManifest, materialize, runMatrix, executePair, safeFile };
+module.exports = { validateCatalog, loadCatalog, selectEngines, describeArtifact, validateManifest, verifySdkFiles, materialize, runMatrix, executePair, safeFile };

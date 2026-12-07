@@ -60,6 +60,10 @@ function parseArgs(cb) {
     program.parse(process.argv);
 
     const options = program.opts();
+    // Gulp changes cwd to the gulpfile directory before parsing these arguments.
+    for (const key of ['engineSdk', 'engineSdkReceipt']) {
+        if (options[key]) options[key] = path.resolve(process.env.INIT_CWD || context.rootDir, options[key]);
+    }
     context.args = options;
     context.publishDir = options.publishDir || '.publish';
 
@@ -227,7 +231,7 @@ async function installDeps() {
         await fs.remove(path.join(compilerDir, 'dist'));
         runTscCommand(compilerDir);
         await runCommand(process.execPath, [
-            path.join(__dirname, 'setup-dev.js'), '--skip-engine', '--engine-path', context.engine.path,
+            path.join(__dirname, 'setup-dev.js'), '--skip-engine', '--engine-path', context.engineArchive?.snapshot ?? context.engine.path,
         ], { cwd: context.rootDir, env, shell: false });
     } else {
         await runCommand('npm', ['run', 'install:engine'], { cwd: context.rootDir });
@@ -237,6 +241,7 @@ async function installDeps() {
 
 async function selectPreparedEngine() {
     context.engine = undefined;
+    context.engineArchive = undefined;
     if (!context.args.engineSdk) {
         if (context.args.engineCommit) throw new Error('--engine-commit requires --engine-sdk');
         if (context.args.engineSdkReceipt) throw new Error('--engine-sdk-receipt requires --engine-sdk');
@@ -248,8 +253,13 @@ async function selectPreparedEngine() {
     const expected = expectedEngineCommit(context.rootDir, identity.version, context.args.engineCommit);
     if (identity.commitId !== expected) throw commitMismatch(identity.version, expected, identity.commitId);
     const selection = context.args.engineSdkReceipt ? await fs.readJson(context.args.engineSdkReceipt) : undefined;
-    if (selection && Object.entries(identity).some(([key, value]) => selection[key] !== value)) {
+    if (context.args.engineSdkReceipt && Object.entries(identity).some(([key, value]) => selection?.[key] !== value)) {
         throw new Error('Release Engine SDK no longer matches the downloaded artifact');
+    }
+    if (selection) {
+        context.engineArchive = await prepareReleaseEngineArchive({
+            root: context.rootDir, receiptPath: context.args.engineSdkReceipt, receipt: selection,
+        });
     }
     context.engine = { path: sdk, receipt: selection ?? identity };
     console.log(`Using prepared Engine SDK ${identity.version}, ${identity.revision}`);
@@ -454,11 +464,10 @@ async function setCliExecutablePermissions(extensionDir) {
 }
 
 async function prepareEngineArchive() {
-    context.engineArchive = undefined;
-    if (context.args.engineSdkReceipt || context.configs.some(config => config.zip && config.upload)) {
+    if (!context.engineArchive && context.configs.some(config => config.zip && config.upload)) {
         context.engineArchive = await prepareReleaseEngineArchive({
             root: context.rootDir, source: context.engine?.path ?? resolveEnginePath(context.rootDir),
-            receiptPath: context.args.engineSdkReceipt, receipt: context.engine?.receipt, publishDir: context.publishDir,
+            receipt: context.engine?.receipt, publishDir: context.publishDir,
         });
     }
 }
@@ -604,7 +613,7 @@ function createReleasePipeline(config) {
 
     const writeInfo = async () => {
         await writeReleaseInfo(extensionDir(), {
-            enginePath: context.engine?.path ?? resolveEnginePath(context.rootDir),
+            enginePath: context.engineArchive?.snapshot ?? context.engine?.path ?? resolveEnginePath(context.rootDir),
             receipt: engineReceipt,
             type: config.type, zipSha256,
         });
@@ -672,16 +681,21 @@ async function publishReleaseMetadata() {
     await publishBuiltReleases(context.configs.map(config => context.results[config.type]), context.engineArchive?.receipt ?? context.engine?.receipt);
 }
 
-const releaseTask = gulp.series(prepareTask, initTask, prepareEngineArchive, collectFilesTask, runReleasePipelines, uploadArchives, publishReleaseMetadata);
+const releaseSteps = gulp.series(prepareTask, initTask, prepareEngineArchive, collectFilesTask, runReleasePipelines, uploadArchives, publishReleaseMetadata);
+async function releaseTask() {
+    try {
+        await new Promise((resolve, reject) => releaseSteps(error => error ? reject(error) : resolve()));
+    } finally {
+        if (context.engineArchive?.workspace) await fs.remove(context.engineArchive.workspace);
+    }
+}
 gulp.task('release', gulp.series(parseArgs, releaseTask));
 
 async function release({ publishDir, configs, engineSdk, engineSdkReceipt, engineCommit, dependenciesInstalled }) {
     context.publishDir = path.resolve(context.rootDir, publishDir);
     context.configs = configs.map(config => ({ notarize: true, ...config }));
     context.args = { engineSdk, engineSdkReceipt, engineCommit, dependenciesInstalled };
-    await new Promise((resolve, reject) => {
-        releaseTask(error => error ? reject(error) : resolve());
-    });
+    await releaseTask();
     return context.results;
 }
 
