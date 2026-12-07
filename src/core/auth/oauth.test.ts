@@ -9,6 +9,7 @@ import {
     exchangeAuthCode,
     OAUTH_ENDPOINTS,
     readSession,
+    resolveApiUrl,
     resolveAuthUrl,
     startLogin,
     writeSession,
@@ -34,6 +35,8 @@ describe('oauth login', () => {
         expect(resolveAuthUrl({ COCOS_AUTH_URL: 'https://auth.example.test/' } as NodeJS.ProcessEnv)).toBe('https://auth.example.test');
         expect(resolveAuthUrl({} as NodeJS.ProcessEnv)).toBe(OAUTH_ENDPOINTS.auth);
         expect(() => resolveAuthUrl({ COCOS_AUTH_URL: 'not a url' } as NodeJS.ProcessEnv)).toThrow('COCOS_AUTH_URL');
+        expect(resolveApiUrl({ COCOS_API_URL: 'https://api.example.test/' } as NodeJS.ProcessEnv)).toBe('https://api.example.test');
+        expect(resolveApiUrl({} as NodeJS.ProcessEnv)).toBe(OAUTH_ENDPOINTS.api);
     });
 
     it('rejects a callback whose state does not match', async () => {
