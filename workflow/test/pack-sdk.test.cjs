@@ -118,6 +118,7 @@ test('Engine SDK build prepares a custom source before snapshotting and validate
             write(options.source, 'bin/simulator/simulator-artifact.json', { ...artifactInfo, kind: 'runtime' });
         } else if (script === 'build-simulator.js') {
             write(options.source, `native/simulator/Release/${simulator.entry}`, 'executable');
+            if (process.platform === 'darwin') fs.chmodSync(path.join(options.source, 'native/simulator/Release', simulator.entry), 0o755);
             write(options.source, 'native/simulator/Release/simulator-artifact.json', { ...artifactInfo, kind: 'native' });
         }
     };

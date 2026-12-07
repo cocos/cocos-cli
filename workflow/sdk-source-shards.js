@@ -87,9 +87,9 @@ async function zipVerifiedEngine(output, releaseTimestamp) {
     if (engine.manifestSha256 !== sdk.manifestSha256 || engine.revision !== result.engineRevision) {
         throw Error('Verified Engine SDK identity changed before archiving');
     }
-    validateEngineOutputs(engine.location, engine.version);
+    const manifest = read(path.join(engine.location, 'engine-sdk.json'));
+    validateEngineOutputs(engine.location, engine.version, false, manifest);
     if (releaseTimestamp) {
-        const manifest = read(path.join(engine.location, 'engine-sdk.json'));
         if (!result.engineCommit || manifest.commitId !== result.engineCommit) throw Error('Verified Engine SDK source commit mismatch');
     }
     const name = releaseTimestamp ? releaseArtifactName(engine, releaseTimestamp, result.id, result.engineCommit)

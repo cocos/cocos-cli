@@ -28,42 +28,17 @@ on:
         required: true
         default: false
         type: boolean
-      engine-sdk-artifact-id:
-        description: '指定 Engine SDK 制品 ID，留空时自动选择最新的兼容版本'
-        required: false
-        type: string
-      allow-build:
-        type: boolean
-        default: false
-      matrix-run:
-        type: string
-      expected-commit:
-        type: string
-      expected-version:
-        type: string
-    outputs:
-      build:
-        value: ${{ jobs.publish.outputs.build }}
-      commit:
-        value: ${{ jobs.publish.outputs.commit }}
-      version:
-        value: ${{ jobs.publish.outputs.version }}
     secrets:
       FEISHU_WEBHOOK_URL:
         required: false
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
   publish:
     runs-on: [ macOS ]
 
-    outputs:
-      build: ${{ steps.engine-sdk.outputs.build }}
-      commit: ${{ steps.engine-sdk.outputs.commit }}
-      version: ${{ steps.engine-sdk.outputs.version }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -87,21 +62,9 @@ jobs:
         with:
           prepare-engine-source: 'false'
 
-      - name: Download compatible Engine SDK
-        id: engine-sdk
-        if: inputs.nodejs || inputs.electron
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ENGINE_SDK_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          ENGINE_SDK_ARTIFACT_ID: ${{ inputs.engine-sdk-artifact-id }}
-          ENGINE_SDK_BUILD_RUN: ${{ inputs.matrix-run }}
-          ENGINE_SDK_EXPECTED_COMMIT: ${{ inputs.expected-commit }}
-          ENGINE_SDK_EXPECTED_VERSION: ${{ inputs.expected-version }}
-        run: node workflow/release-engine-sdk.js --artifact-id "$ENGINE_SDK_ARTIFACT_ID" ${{ inputs.allow-build && '--allow-build' || '' }}
-
       - name: Release build
         id: release
-        if: (inputs.nodejs || inputs.electron) && steps.engine-sdk.outputs.build != 'true'
+        if: (inputs.nodejs || inputs.electron)
         uses: ./.github/actions/release
         env:
           COCOS_STRICT_TOOL_DOWNLOADS: 'true'
@@ -112,12 +75,10 @@ jobs:
           create-zip: ${{ inputs.create-zip == true && 'true' || 'false' }}
           upload: ${{ inputs.upload-ftp == true && 'true' || 'false' }}
           report-server-url: ${{ steps.setup-config.outputs.REPORT_SERVER_URL }}
-          engine-sdk: ${{ steps.engine-sdk.outputs.path }}
-          engine-sdk-receipt: ${{ steps.engine-sdk.outputs.receipt }}
           dependencies-installed: 'true'
 
       - name: Summary
-        if: always() && steps.engine-sdk.outputs.build != 'true'
+        if: always()
         env:
           RELEASE_RESULTS: ${{ steps.release.outputs.release_results }}
         run: |
@@ -168,7 +129,7 @@ jobs:
           "
 
       - name: Send to Feishu
-        if: always() && steps.engine-sdk.outputs.build != 'true' && inputs.send-feishu == true
+        if: always() && inputs.send-feishu == true
         continue-on-error: true
         run: node .github/scripts/send-release-to-feishu.js
         env:
@@ -180,5 +141,5 @@ jobs:
           COMMIT: ${{ github.sha }}
 
       - name: Require successful release
-        if: always() && steps.engine-sdk.outputs.build != 'true' && (inputs.nodejs || inputs.electron) && steps.release.outputs.release_success != 'true'
+        if: always() && (inputs.nodejs || inputs.electron) && steps.release.outputs.release_success != 'true'
         run: exit 1

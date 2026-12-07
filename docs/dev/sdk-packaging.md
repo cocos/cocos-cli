@@ -10,21 +10,21 @@
 npm run release -- --nodejs --zip --engine-sdk D:/sdk/cocos-engine-sdk
 ```
 
-GitHub Actions 的 `Publish` 默认从同仓库的 `Engine tag SDK matrix` 选包。验证通过的 `cocos-engine-sdk-*` ZIP 使用仓库默认的 Actions 制品保留期限。自动选包根据平台、架构、Node ABI 和 CLI 兼容规则选择最高的非实验制品版本，再查找与当前引擎 tag（或矩阵基线分支）提交一致的 SDK。
+`npm run release` 和 GitHub Actions 的 `Publish` 使用同一流程。默认按引擎源码的版本、完整 Git commit、平台、架构和 Node ABI，在 `DOWNLOAD_BASE_URL` 下的 `pink/engine-sdk/` 查询对应的 JSON 记录。每个组合有独立记录，文件名为 `cocos-engine-sdk-<version>-<platform>-<arch>-node<abi>-<commit>.json`。记录包含 ZIP 文件名、SHA-256 和 SDK 身份信息。无需查询 GitHub 制品或日志。
 
-如果 Actions 和配置的归档中都没有匹配的 SDK，`Publish` 会在默认分支触发一次引擎矩阵。发布页面的 `build-engine` 作业会显示构建链接。矩阵成功后，原发布流程会校验该次运行生成的 SDK，并自动继续构建 CLI。矩阵失败、超时或产物校验失败时，发布终止。手动填写 `engine-sdk-artifact-id` 时只使用指定制品。
+记录或 ZIP 不存在时，在当前机器编译引擎，需要准备下文列出的原生构建工具。网络异常、身份不匹配或摘要错误会中止发布。未配置下载根地址时仍可本地构建。引擎源码有未提交修改或缺少 Git 提交时，只允许本地构建，不复用 CDN 或发布该引擎。
 
-本地使用 `--engine-sdk` 和 `--engine-sdk-receipt` 时，相对路径从执行命令的目录解析。发布前会逐文件校验 SDK 清单，并检查 `cc-min` 和当前平台的模拟器产物。指定下载记录时，发布流程还会校验原始 ZIP 的摘要和引擎身份，用该 ZIP 的独立副本构建、测试和打包。
+本地使用 `--engine-sdk` 和 `--engine-sdk-receipt` 时，相对路径从执行命令的目录解析。发布前会逐文件校验 SDK 清单。`cc-min` 和当前平台的模拟器等必要产物必须同时存在于清单和实际目录中。指定下载记录时，发布流程还会校验原始 ZIP 的摘要和引擎身份，用该 ZIP 的独立副本构建、测试和打包。
 
 本地发布同样会核对 SDK 内的 `commitId`。离线构建、复现历史版本或使用自定义引擎时，可用 `--engine-commit <完整 Git SHA>` 明确指定本次要发布的源码提交。
 
-发布会用所选 SDK 构建 CLI，并用隔离副本跑 Node.js 发布 E2E。CLI 输出中的 `engine-sdk-selection.json` 记录使用的引擎版本和 revision；Actions 下载方式还记录 run ID、artifact ID 和 ZIP 的 SHA-256。
+发布会用所选 SDK 构建 CLI，并用隔离副本跑 Node.js 发布 E2E。`engine-sdk-selection.json` 记录使用的引擎版本和 revision。macOS 会核对清单中的 Unix 权限，并检查模拟器入口是否可执行。
 
-GitHub 制品过期后，发布流程先在归档中查找 GitHub 原文件名。文件已删除或不存在时，再按 GitHub 记录的 ZIP SHA-256 查找本地发布格式的文件名。两种方式都校验 ZIP 摘要。
+启用上传后，所有发布目标构建和测试成功才开始上传。首次发布先上传独立 Engine ZIP，再写入对应的 CDN 记录，最后上传 CLI 包并登记元数据。CDN 命中时跳过 Engine 文件上传。旧 ZIP 缺少对应记录时，首次发布会从源码重新构建。只打包不上传可执行 `npm run release -- --nodejs --zip`。
 
-发布到 FTP 时，如果同名 Engine ZIP 的 SHA-256 相同，流程会跳过该 ZIP 的上传并继续发布 CLI。同名文件摘要不同时会中止发布，保留已有文件。新矩阵生成的发布 ZIP 在文件名中包含引擎提交 SHA，同版本的不同提交可以分别下载。
+使用 `config.local.json` 的 `enginePath` 指定自定义源码时，原生模拟器和模拟器运行时均使用该目录。发布时按 CDN 记录加锁，同一记录的并发发布会提示锁冲突，可等当前任务完成后重试。已有记录和 ZIP 一致时直接复用。如果记录指向其他制品且源站上的 ZIP 仍在，发布会停止并保留原记录。只有确认原 ZIP 在 FTP 源站缺失时，才允许用重新构建的 ZIP 修复记录。
 
-填写 `engine-sdk-artifact-id` 时，回退仍按同一 ID 查找。使用归档目录下载的 SDK 同样要求原 Actions 运行通过发布门禁，并校验 ZIP 的 SHA-256 和 SDK manifest。如果 GitHub 也已清理上传步骤的日志，且制品信息无法读取，自动回退会报错。`engine-sdk-selection.json` 中的 `downloadSource` 记录实际下载渠道。
+`Engine tag SDK matrix` 仍可独立运行和下载测试产物。`Publish` 不会触发该矩阵或等待矩阵完成。
 
 ## 发布元数据
 

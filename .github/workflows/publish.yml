@@ -39,14 +39,8 @@ on:
         required: true
         default: false
         type: boolean
-      engine-sdk-artifact-id:
-        description: '指定 Engine SDK 制品 ID，留空时自动选择最新的兼容版本'
-        required: false
-        type: string
-
 permissions:
   contents: read          # 读取代码
-  actions: read          # 读取 Actions
 
 jobs:
   publish:
@@ -54,70 +48,6 @@ jobs:
     secrets:
       FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
     with:
-      allow-build: true
-      nodejs: ${{ inputs.nodejs }}
-      electron: ${{ inputs.electron }}
-      create-zip: ${{ inputs.create-zip }}
-      upload-ftp: ${{ inputs.upload-ftp }}
-      send-feishu: ${{ inputs.send-feishu }}
-      engine-sdk-artifact-id: ${{ inputs.engine-sdk-artifact-id }}
-
-  build-engine:
-    needs: publish
-    if: needs.publish.outputs.build == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 355
-    permissions:
-      actions: write
-    outputs:
-      run-id: ${{ steps.dispatch.outputs.run-id }}
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - name: Start Engine tag SDK matrix
-        id: dispatch
-        env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          EXPECTED_COMMIT: ${{ needs.publish.outputs.commit }}
-        run: |
-          id=$(gh api --method POST "repos/$GH_REPO/actions/workflows/sdk-tag-matrix.yml/dispatches" \
-            -H 'X-GitHub-Api-Version: 2026-03-10' -f ref="$DEFAULT_BRANCH" \
-            -f "inputs[required_engine_commit]=$EXPECTED_COMMIT" --jq '.workflow_run_id')
-          [[ "$id" =~ ^[1-9][0-9]*$ ]]
-          echo "run-id=$id" >> "$GITHUB_OUTPUT"
-          url="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$id"
-          echo "Waiting for Engine SDK build for $EXPECTED_COMMIT: $url"
-          echo "Waiting for [Engine SDK build $id]($url) for commit $EXPECTED_COMMIT." >> "$GITHUB_STEP_SUMMARY"
-      - name: Wait for the dispatched matrix
-        env:
-          MATRIX_RUN: ${{ steps.dispatch.outputs.run-id }}
-        run: |
-          failures=0
-          while true; do
-            if state=$(gh api "repos/$GH_REPO/actions/runs/$MATRIX_RUN" --jq 'if .status == "completed" then .conclusion else "waiting" end'); then
-              failures=0
-              case "$state" in
-                success) exit 0 ;;
-                waiting) ;;
-                *) echo "::error::Engine SDK matrix $MATRIX_RUN ended with $state"; exit 1 ;;
-              esac
-            else
-              failures=$((failures + 1))
-              if (( failures >= 3 )); then exit 1; fi
-            fi
-            sleep 60
-          done
-
-  resume-publish:
-    needs: [publish, build-engine]
-    uses: ./.github/workflows/publish-cli.yml
-    secrets:
-      FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
-    with:
-      matrix-run: ${{ needs.build-engine.outputs.run-id }}
-      expected-commit: ${{ needs.publish.outputs.commit }}
-      expected-version: ${{ needs.publish.outputs.version }}
       nodejs: ${{ inputs.nodejs }}
       electron: ${{ inputs.electron }}
       create-zip: ${{ inputs.create-zip }}

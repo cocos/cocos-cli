@@ -1,5 +1,6 @@
 const fs = require('fs-extra');
 const path = require('path');
+const os = require('node:os');
 const { execSync } = require('child_process');
 const { globby, convertPathToPattern } = require('globby');
 const { Command } = require('commander');
@@ -7,12 +8,13 @@ const gulp = require('gulp');
 const { runCommand, runTscCommand, create7ZipArchive, zipArchive } = require('./utils');
 const { materializeAssetDbWorkspace } = require('./materialize-asset-db-workspace');
 const { collectReleaseFiles, copyReleaseFile, toolManifestPath } = require('./release-files');
-const { validateReleaseEngine, prepareReleaseEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
+const { sourceIdentity, downloadEngineSdk, validateReleaseEngine, prepareReleaseEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
 const { sdkArchiveUrl } = require('./sdk-archive-url');
 const { resolveEnginePath } = require('./engine-path');
 const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
 const { publishBuiltReleases } = require('./upload-release-info');
 const { uploadReleaseArchives } = require('./release-ftp');
+const { buildEngineSimulator } = require('./pack-sdk');
 
 // Global context to share state between tasks
 const context = {
@@ -199,7 +201,7 @@ async function scanProjectFiles() {
 }
 
 /**
- * Build simulator artifacts under packages/engine before file scanning.
+ * Build the simulator in the same source checkout used by setup:dev.
  */
 async function buildSimulatorArtifacts() {
     if (context.engine || process.env.SKIP_SIMULATOR_BUILD === '1') {
@@ -207,14 +209,26 @@ async function buildSimulatorArtifacts() {
         return;
     }
 
-    await runCommand('npm', ['run', 'build:simulator'], { cwd: context.rootDir });
+    await buildEngineSimulator(resolveEnginePath(context.rootDir));
 }
 
 /**
  * Update Repos
  */
 async function updateRepos() {
-    if (!context.engine) await runCommand('npm', ['run', 'update:repos'], { cwd: context.rootDir });
+    if (context.engine) return;
+    const source = resolveEnginePath(context.rootDir);
+    if (path.relative(source, path.join(context.rootDir, 'packages/engine')) === '') {
+        await runCommand('npm', ['run', 'update:repos'], { cwd: context.rootDir });
+    }
+    const publishing = context.configs.some(config => config.zip && config.upload);
+    context.source = sourceIdentity(source, publishing);
+    const archive = await downloadEngineSdk({ root: context.rootDir, identity: context.source });
+    if (archive) {
+        console.log('Using verified CDN Engine SDK: ' + archive.receipt.artifactName);
+        context.engineArchive = { ...archive, reused: true };
+        context.engine = { path: source, snapshot: archive.snapshot, receipt: archive.receipt };
+    }
 }
 
 /**
@@ -231,7 +245,7 @@ async function installDeps() {
         await fs.remove(path.join(compilerDir, 'dist'));
         runTscCommand(compilerDir);
         await runCommand(process.execPath, [
-            path.join(__dirname, 'setup-dev.js'), '--skip-engine', '--engine-path', context.engineArchive?.snapshot ?? context.engine.path,
+            path.join(__dirname, 'setup-dev.js'), '--skip-engine', '--engine-path', context.engine.snapshot,
         ], { cwd: context.rootDir, env, shell: false });
     } else {
         await runCommand('npm', ['run', 'install:engine'], { cwd: context.rootDir });
@@ -242,6 +256,8 @@ async function installDeps() {
 async function selectPreparedEngine() {
     context.engine = undefined;
     context.engineArchive = undefined;
+    context.source = undefined;
+    context.snapshotDir = undefined;
     if (!context.args.engineSdk) {
         if (context.args.engineCommit) throw new Error('--engine-commit requires --engine-sdk');
         if (context.args.engineSdkReceipt) throw new Error('--engine-sdk-receipt requires --engine-sdk');
@@ -256,12 +272,20 @@ async function selectPreparedEngine() {
     if (context.args.engineSdkReceipt && Object.entries(identity).some(([key, value]) => selection?.[key] !== value)) {
         throw new Error('Release Engine SDK no longer matches the downloaded artifact');
     }
+    let snapshot;
     if (selection) {
         context.engineArchive = await prepareReleaseEngineArchive({
             root: context.rootDir, receiptPath: context.args.engineSdkReceipt, receipt: selection,
         });
+        snapshot = context.engineArchive.snapshot;
+    } else {
+        // Ignore local extras. Only files in the manifest will reach the published SDK.
+        context.snapshotDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cocos-local-engine-'));
+        snapshot = path.join(context.snapshotDir, 'engine');
+        await stageReleaseEngine({ source: sdk, receipt: identity, destination: snapshot });
+        await validateReleaseEngine(context.rootDir, snapshot, identity);
     }
-    context.engine = { path: sdk, receipt: selection ?? identity };
+    context.engine = { path: sdk, snapshot, receipt: selection ?? identity };
     console.log(`Using prepared Engine SDK ${identity.version}, ${identity.revision}`);
 }
 
@@ -466,7 +490,7 @@ async function setCliExecutablePermissions(extensionDir) {
 async function prepareEngineArchive() {
     if (!context.engineArchive && context.configs.some(config => config.zip && config.upload)) {
         context.engineArchive = await prepareReleaseEngineArchive({
-            root: context.rootDir, source: context.engine?.path ?? resolveEnginePath(context.rootDir),
+            root: context.rootDir, source: context.engine?.snapshot ?? resolveEnginePath(context.rootDir),
             receipt: context.engine?.receipt, publishDir: context.publishDir,
         });
     }
@@ -545,10 +569,11 @@ function createReleasePipeline(config) {
         if (config.type !== 'nodejs') return;
         const destination = path.join(extensionDir(), 'packages/engine');
         await stageReleaseEngine({
-            source: context.engine?.path ?? resolveEnginePath(context.rootDir), receipt: context.engine?.receipt,
+            source: context.engine?.snapshot ?? resolveEnginePath(context.rootDir), receipt: context.engine?.receipt,
             archive: context.engineArchive, destination,
         });
-        engineReceipt ??= await validateReleaseEngine(context.rootDir, destination);
+        const bundled = await validateReleaseEngine(context.rootDir, destination, engineReceipt);
+        engineReceipt ??= bundled;
     };
 
     const test = async () => {
@@ -613,7 +638,7 @@ function createReleasePipeline(config) {
 
     const writeInfo = async () => {
         await writeReleaseInfo(extensionDir(), {
-            enginePath: context.engineArchive?.snapshot ?? context.engine?.path ?? resolveEnginePath(context.rootDir),
+            enginePath: context.engine?.snapshot ?? resolveEnginePath(context.rootDir),
             receipt: engineReceipt,
             type: config.type, zipSha256,
         });
@@ -671,7 +696,14 @@ function runReleasePipelines(cb) {
 async function uploadArchives() {
     const releases = context.configs.filter(config => config.zip && config.upload).map(config => context.results[config.type]);
     if (!releases.length) return;
-    await uploadReleaseArchives(context.engineArchive.file, releases);
+    if (context.source && !context.engineArchive.reused) {
+        const source = sourceIdentity(resolveEnginePath(context.rootDir), true);
+        if (source.commitId !== context.source.commitId || source.version !== context.source.version
+            || context.engineArchive.receipt.commitId !== source.commitId || context.engineArchive.receipt.version !== source.version) {
+            throw new Error('Engine source changed during release. Rebuild before publishing.');
+        }
+    }
+    await uploadReleaseArchives(context.engineArchive, releases);
     for (const release of releases) {
         release.zipUrl = sdkArchiveUrl(process.env.DOWNLOAD_BASE_URL, release.type, path.basename(release.zipFile));
     }
@@ -686,6 +718,7 @@ async function releaseTask() {
     try {
         await new Promise((resolve, reject) => releaseSteps(error => error ? reject(error) : resolve()));
     } finally {
+        if (context.snapshotDir) await fs.remove(context.snapshotDir);
         if (context.engineArchive?.workspace) await fs.remove(context.engineArchive.workspace);
     }
 }

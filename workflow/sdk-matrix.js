@@ -122,7 +122,11 @@ async function mapLimit(entries, action, limit = 12) {
 }
 async function verifySdkFiles(root, manifest) {
     await mapLimit(manifest.files, async entry => {
-        if (!await validFile(path.join(root, entry.path), entry)) throw new Error('SDK content SHA256 mismatch: ' + entry.path);
+        const file = path.join(root, entry.path);
+        if (!await validFile(file, entry)) throw new Error('SDK content SHA256 mismatch: ' + entry.path);
+        if (process.platform !== 'win32' && ((await fsp.stat(file)).mode & 0o777) !== entry.mode) {
+            throw new Error('SDK file permissions mismatch: ' + entry.path);
+        }
     });
 }
 async function materialize(descriptor, kind, cacheRoot, destination) {

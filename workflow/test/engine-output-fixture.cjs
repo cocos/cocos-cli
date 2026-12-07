@@ -18,5 +18,6 @@ module.exports = function writeEngineOutputs(root, engineVersion) {
     write('bin/simulator/polyfills.bundle.js', 'polyfills');
     write('bin/simulator/simulator-artifact.json', JSON.stringify({ ...identity, kind: 'runtime' }));
     write('native/simulator/Release/' + simulator.entry, 'executable');
+    if (process.platform === 'darwin') fs.chmodSync(path.join(root, 'native/simulator/Release', simulator.entry), 0o755);
     write('native/simulator/Release/simulator-artifact.json', JSON.stringify({ ...identity, kind: 'native' }));
 };

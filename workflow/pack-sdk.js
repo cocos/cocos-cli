@@ -182,6 +182,13 @@ function requireBuildArtifact(source, relative) {
     if (!stat?.isFile() || !stat.size) throw new Error(`Missing Engine SDK build artifact: ${relative} in ${source}`);
 }
 
+async function buildEngineSimulator(source, run = runCommand, env = process.env) {
+    const options = { cwd: path.join(__dirname, '..'), shell: false, env };
+    for (const script of ['build-simulator-runtime.js', 'build-simulator.js']) {
+        await run(process.execPath, [path.join(__dirname, script), '--enginePath', source], options);
+    }
+}
+
 async function prepareEngineSdk({ source, pkg, skipSimulator, run = runCommand }) {
     if (!pkg.scripts?.['build:min'] || fs.existsSync(path.join(source, 'engine-sdk.json'))) {
         throw new Error(`Engine SDK build requires an installed Engine source checkout with build:min: ${source}. Use --skip-build for a prepared snapshot.`);
@@ -215,27 +222,37 @@ async function prepareEngineSdk({ source, pkg, skipSimulator, run = runCommand }
         await run(process.execPath, ['--max-old-space-size=8192', path.join(__dirname, 'compiler-engine.js'), '--force', '--engine-path', source], nodeOptions);
     }
     await run('npm', ['run', 'build:min'], { cwd: source, env });
-    if (simulator) {
-        await run(process.execPath, [path.join(__dirname, 'build-simulator-runtime.js'), '--enginePath', source], nodeOptions);
-        await run(process.execPath, [path.join(__dirname, 'build-simulator.js'), '--enginePath', source], nodeOptions);
-    }
+    if (simulator) await buildEngineSimulator(source, run, env);
     validateEngineOutputs(source, pkg.version, skipSimulator);
 }
 
-function validateEngineOutputs(source, version, skipSimulator = false) {
+function validateEngineOutputs(source, version, skipSimulator = false, manifest) {
+    const listed = manifest && new Set(manifest.files.map(entry => entry.path));
+    function requireListed(relative) {
+        if (listed && !listed.has(relative)) throw new Error('Missing Engine SDK manifest entry: ' + relative);
+    }
+    for (const relative of ['package.json', ...REQUIRED.engine]) requireListed(relative);
     const ccMin = path.join(source, 'bin/dev/cc-min');
     if (!fs.existsSync(ccMin) || !fs.readdirSync(ccMin, { withFileTypes: true }).some(entry =>
-        entry.isFile() && entry.name.endsWith('.js') && fs.statSync(path.join(ccMin, entry.name)).size > 0)) {
+        entry.isFile() && entry.name.endsWith('.js') && (!listed || listed.has('bin/dev/cc-min/' + entry.name))
+        && fs.statSync(path.join(ccMin, entry.name)).size > 0)) {
         throw new Error('Missing Engine SDK build output: ' + ccMin + '/*.js');
     }
     const simulator = platformArtifacts[process.platform];
     if (skipSimulator || !simulator) return;
     for (const relative of ['bin/native-preview/base.js', 'bin/simulator/import-map.json', 'bin/simulator/system.bundle.js', 'bin/simulator/polyfills.bundle.js', `native/simulator/Release/${simulator.entry}`]) {
         requireBuildArtifact(source, relative);
+        requireListed(relative);
+    }
+    if (process.platform === 'darwin') {
+        const entry = path.join(source, 'native/simulator/Release', simulator.entry);
+        try { fs.accessSync(entry, fs.constants.X_OK); }
+        catch { throw new Error('Engine simulator is not executable: ' + entry); }
     }
     for (const [directory, kind] of [['bin/simulator', 'runtime'], ['native/simulator/Release', 'native']]) {
         const relative = `${directory}/simulator-artifact.json`;
         requireBuildArtifact(source, relative);
+        requireListed(relative);
         const artifact = readJson(path.join(source, relative));
         if (artifact.formatVersion !== 1 || artifact.kind !== kind || artifact.engineVersion !== version || artifact.platform !== process.platform || artifact.arch !== process.arch) {
             throw new Error(`Simulator artifact does not match this Engine SDK: ${relative}`);
@@ -315,4 +332,4 @@ async function main() {
     }), null, 2));
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { packSdk, planSdk, dependencies, REQUIRED, validateEngineOutputs };
+module.exports = { packSdk, planSdk, dependencies, REQUIRED, buildEngineSimulator, validateEngineOutputs };
