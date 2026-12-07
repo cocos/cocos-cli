@@ -145,41 +145,6 @@ export async function exchangeAuthCode(apiBase: string, code: string, fetchImpl:
     }, fetchImpl);
 }
 
-export async function refreshAuthToken(apiBase: string, refreshToken: string, fetchImpl: typeof fetch = fetch): Promise<TokenSession> {
-    return requestToken(apiBase, '/api/token/refresh', {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            'x-sud-encrypt-request': '1',
-            'x-sud-rt': refreshToken,
-        },
-    }, fetchImpl);
-}
-
-export async function fetchIdentityLabel(apiBase: string, accessToken: string, fetchImpl: typeof fetch = fetch): Promise<string | undefined> {
-    const response = await fetchImpl(`${trimSlash(apiBase)}/api/user/info`, {
-        method: 'GET',
-        headers: {
-            'x-sud-at': accessToken,
-            'x-sud-encrypt-request': '1',
-        },
-    });
-    if (!response.ok) {
-        return undefined;
-    }
-    const body = await readApiBody(response);
-    if (body.ret_code !== 0 || !body.data) {
-        return undefined;
-    }
-    for (const key of ['name', 'nick', 'user_name', 'uid', 'user_id']) {
-        const value = body.data[key];
-        if (typeof value === 'string' && value.trim()) {
-            return value.trim();
-        }
-    }
-    return undefined;
-}
-
 export async function startLogin(options: {
     sessionFile: string;
     timeoutMs: number;
@@ -226,31 +191,6 @@ export function runLogout(sessionFile: string, log: (line: string) => void = con
         return;
     }
     log('Not signed in.');
-}
-
-export async function runWhoami(options: {
-    sessionFile: string;
-    fetchImpl?: typeof fetch;
-    log?: (line: string) => void;
-    now?: number;
-}): Promise<void> {
-    const log = options.log ?? ((line: string) => console.log(line));
-    const session = readSession(options.sessionFile);
-    if (!session) {
-        throw new Error('Not signed in.');
-    }
-    const now = options.now ?? Date.now();
-    let current = session;
-    if (now >= session.expire_at - 60_000) {
-        current = await refreshAuthToken(resolveApiUrl(), session.refresh_token, options.fetchImpl);
-        writeSession(options.sessionFile, current);
-    }
-    const label = await fetchIdentityLabel(resolveApiUrl(), current.access_token, options.fetchImpl);
-    log('Signed in.');
-    if (label) {
-        log(`Identity: ${label}`);
-    }
-    log(`Expires: ${new Date(current.expire_at).toISOString()}`);
 }
 
 async function requestToken(apiBase: string, path: string, init: RequestInit, fetchImpl: typeof fetch): Promise<TokenSession> {
