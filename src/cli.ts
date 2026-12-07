@@ -3,7 +3,7 @@ import { initSentry } from './core/base/sentry';
 initSentry();
 
 import { Command } from 'commander';
-import { BuildCommand, McpServerCommand, CommandRegistry, CreateCommand, MakeCommand, RunCommand, UploadCommand, PublishCommand } from './commands';
+import { AgentCommand, BuildCommand, McpServerCommand, CommandRegistry, CreateCommand, MakeCommand, RunCommand, UploadCommand, PublishCommand } from './commands';
 import { config } from './display/config';
 import { setEnginePathOverride } from './global';
 import { DoctorCommand } from './commands/doctor';
@@ -30,6 +30,7 @@ program.exitOverride();
 // 注册命令
 const commandRegistry = new CommandRegistry();
 commandRegistry.register(new CreateCommand(program));
+commandRegistry.register(new AgentCommand(program));
 commandRegistry.register(new BuildCommand(program));
 commandRegistry.register(new McpServerCommand(program));
 commandRegistry.register(new MakeCommand(program));

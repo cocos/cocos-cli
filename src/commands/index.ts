@@ -2,6 +2,7 @@
  * 命令模块导出
  */
 
+import { AgentCommand } from './agent';
 import { BuildCommand } from './build';
 import { McpServerCommand } from './mcp-server';
 import { CreateCommand } from './create';
@@ -10,6 +11,7 @@ import { RunCommand } from './run';
 import { UploadCommand } from './upload';
 import { PublishCommand } from './publish';
 
+export { AgentCommand } from './agent';
 export { BaseCommand, CommandUtils } from './base';
 export { BuildCommand } from './build';
 export { McpServerCommand } from './mcp-server';
@@ -22,7 +24,7 @@ export { PublishCommand } from './publish';
 /**
  * 所有命令类的类型
  */
-export type CommandClass = BuildCommand | McpServerCommand | CreateCommand | MakeCommand | RunCommand | UploadCommand | PublishCommand;
+export type CommandClass = AgentCommand | BuildCommand | McpServerCommand | CreateCommand | MakeCommand | RunCommand | UploadCommand | PublishCommand;
 
 /**
  * 命令注册器

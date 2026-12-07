@@ -95,6 +95,26 @@ cocos --help
 
 详细命令说明请查看 [Commands 文档](docs/zh/commands.md)。
 
+## Cocos 游戏开发 Agent
+
+在已有游戏的仓库根目录执行以下命令，开发机需要 Python 3.9 或以上。
+
+```bash
+cocos agent install
+```
+
+新电脑需要同时准备试玩浏览器时，使用 `cocos agent install --with-browser`。此选项会复用现有工具，缺少时使用 Node.js 20 或以上和 npm 准备 Playwright 1.62.1 与 Chromium。
+
+团队也可以将本分发包的 `static/game-agent/` 目录提交到游戏仓库的 `docs/game-agent/`。克隆游戏后，在游戏根执行 `python3 -B docs/game-agent/setup.py . --with-browser` 即可导入同一套 Agent。
+
+CLI 随包提供项目指令、按需读取的引擎知识、PinK Hook 和 Web 试玩客户端。接入后在 PinK 描述游戏，Agent 会按当前引擎核对能力、实现玩法，并通过浏览器操作验证。可以从其他目录用 `--project <路径>` 指定游戏。
+
+安装器会查找项目已绑定或声明的 CLI，也可用 `--sdk <CLI 安装目录>` 指定。使用分离的 Engine SDK 时，读取项目的 `engineSdk.path` 或 CLI 的 `config.local.json`。使用 `--engine-path <引擎目录>` 显式指定引擎。旧版随 CLI 提供的 `packages/engine` 也可以使用。
+
+安装器会启用项目 Hook，并保留已有的显式设置。要实际试玩，在受信任的 PinK 工作区打开工程，从游戏目录执行 `python3 -I -B bench-preview.py --serve` 启动宿主。宿主需要 Node、Playwright 和 Chromium。`cocos agent install --help` 列出本机工具路径选项，`cocos agent install --upgrade` 用于更新分发内容并保留开发者的本地修改。
+
+维护 CLI 分发包时执行 `python3 workflow/sync-game-agent.py <cocos4 仓库路径>`，追加 `--check` 可检查仓库副本是否一致。
+
 ## 🖥️ 模拟器预览
 
 模拟器构建不在 `npm run build` 内 —— `npm run release` 会自动构建，也可以单独构建：

@@ -1,0 +1,18 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [{
+      "type": "command",
+      "command": "python3 .agents/skills/cocos-game-development/hooks/pink_delivery_stop.py --preview-command python3 bench-preview.py",
+      "windows": "py -3 .agents/skills/cocos-game-development/hooks/pink_delivery_stop.py --preview-command py -3 bench-preview.py",
+      "cwd": ".",
+      "timeout": 75
+    }],
+    "Stop": [{
+      "type": "command",
+      "command": "python3 .agents/skills/cocos-game-development/hooks/pink_delivery_stop.py --preview-command python3 bench-preview.py",
+      "windows": "py -3 .agents/skills/cocos-game-development/hooks/pink_delivery_stop.py --preview-command py -3 bench-preview.py",
+      "cwd": ".",
+      "timeout": 570
+    }]
+  }
+}

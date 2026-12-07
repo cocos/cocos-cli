@@ -1,0 +1,14 @@
+{
+  "SKILL.md": "f77bea1ee9992aa059267755f0a50a8257f64a41e896b08ab47966cf146439a8",
+  "references/cli.md": "15210f193f6fc74bab02c92efb09a3800f144b6c3ab955d0a55dc67250443254",
+  "references/gameplay.md": "19ad43e8445185b88c52f1d08b461db2bd0c1ace345b74fdb08dacdeca82609e",
+  "references/platform-api.md": "915d2fed0bcb6be0b672f1e09c606d28bddffbb6ef0a1293efda47b17834bd0b",
+  "references/render-engine.md": "4e2c7522fc0c976847e58e239dea4e503dc5c283e0547613b2d9ba8e186f627c",
+  "references/rules.md": "0c505a202eb5e0451fc6a9ad9a78a590c0154184231c671913b96c4d8d251b0d",
+  "examples/TapRound.ts": "6331122d0eb4576de44949e33e55b8f12ad39460c1bbd818d511bd50449bfb88",
+  "hooks/pre-commit": "f530c3743b0b1728e938683995ebe84c3b3b41f846c62930b2be127fe15737f3",
+  "hooks/claude-post-tool-use.md": "5752eaed30b0f88911f689120b440b53476ac8f5e2df260fbaf876d974af4fac",
+  "hooks/claude_asset_review.py": "cb1c39ad6f5b72538cd005df31972c02e6b80d48668a9db99b0e0016c3b0eaf4",
+  "hooks/test_claude_asset_review.py": "e8f34efa45368e71a9ab29e11ac119343fb7637e3fc5ad4bbe65accc5f1dfc00",
+  "scripts/check-assets.py": "ece4d17f2f25995741ca5ed8f09337d8928facc19b9c980014128cd6badfd797"
+}
