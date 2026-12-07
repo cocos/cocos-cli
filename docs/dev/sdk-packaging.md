@@ -32,11 +32,11 @@ GitHub 制品过期后，发布流程先在归档中查找 GitHub 原文件名�
 | `cocos-sdk-*.zip` | PinK 使用的 Electron CLI，运行时选择配套的 Engine SDK | `pink/cli-sdk/` |
 | `cocos-engine-sdk-*.zip` | 独立 Engine SDK | `pink/engine-sdk/` |
 
-自动发布时，PinK 管理服务的 CLI 版本记录使用 Electron 包的下载地址。
+只有成功上传或校验复用 ZIP 后，发布流程才会向管理服务登记对应的元数据。仅生成 ZIP 时只写本地文件。PinK 管理服务的 CLI 版本记录使用 Electron 包的下载地址。
 
 `npm run release` 在 `.publish/<发布目录>/` 保存发布元数据。Windows 生成 `cli-info-win.json` 和 `engine-info-win.json`，macOS 生成 `cli-info-mac.json` 和 `engine-info-mac.json`。每个发布目标各有一份，文件在 ZIP 生成后写入发布目录，供上传脚本读取。
 
-- `cli-info-*.json` 从 CLI 的 `package.json` 读取版本、名称、作者和兼容范围，`recommended_engine_version` 记录本次构建实际使用的引擎版本。生成 ZIP 时，`hash` 记录带 `sha256:` 前缀的 ZIP 摘要。
+- `cli-info-*.json` 从 CLI 的 `package.json` 读取版本、名称、作者和兼容范围，`recommended_engine_version` 记录本次构建实际使用的引擎版本。本地字段 `releaseType` 用于补发时确定自定义包名的下载目录。生成 ZIP 时，`hash` 记录带 `sha256:` 前缀的 ZIP 摘要。
 - `engine-info-*.json` 记录本次使用的引擎版本、源码 commit、SDK revision、平台、架构和 Node ABI。`sha256` 是实际发布的 Engine ZIP 摘要。本地复用下载的 SDK 时，可搭配 `--engine-sdk-receipt` 指定下载记录，并将原始 ZIP 以记录中的文件名放在记录旁。
 
 ## 使用方式

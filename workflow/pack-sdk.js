@@ -215,14 +215,21 @@ async function prepareEngineSdk({ source, pkg, skipSimulator, run = runCommand }
         await run(process.execPath, ['--max-old-space-size=8192', path.join(__dirname, 'compiler-engine.js'), '--force', '--engine-path', source], nodeOptions);
     }
     await run('npm', ['run', 'build:min'], { cwd: source, env });
-    const ccMin = path.join(source, 'bin/dev/cc-min');
-    if (!fs.existsSync(ccMin) || !fs.readdirSync(ccMin, { withFileTypes: true }).some(entry => entry.isFile() && entry.name.endsWith('.js'))) {
-        throw new Error(`Missing Engine SDK build output: ${ccMin}/*.js`);
+    if (simulator) {
+        await run(process.execPath, [path.join(__dirname, 'build-simulator-runtime.js'), '--enginePath', source], nodeOptions);
+        await run(process.execPath, [path.join(__dirname, 'build-simulator.js'), '--enginePath', source], nodeOptions);
     }
-    if (!simulator) return;
+    validateEngineOutputs(source, pkg.version, skipSimulator);
+}
 
-    await run(process.execPath, [path.join(__dirname, 'build-simulator-runtime.js'), '--enginePath', source], nodeOptions);
-    await run(process.execPath, [path.join(__dirname, 'build-simulator.js'), '--enginePath', source], nodeOptions);
+function validateEngineOutputs(source, version, skipSimulator = false) {
+    const ccMin = path.join(source, 'bin/dev/cc-min');
+    if (!fs.existsSync(ccMin) || !fs.readdirSync(ccMin, { withFileTypes: true }).some(entry =>
+        entry.isFile() && entry.name.endsWith('.js') && fs.statSync(path.join(ccMin, entry.name)).size > 0)) {
+        throw new Error('Missing Engine SDK build output: ' + ccMin + '/*.js');
+    }
+    const simulator = platformArtifacts[process.platform];
+    if (skipSimulator || !simulator) return;
     for (const relative of ['bin/native-preview/base.js', 'bin/simulator/import-map.json', 'bin/simulator/system.bundle.js', 'bin/simulator/polyfills.bundle.js', `native/simulator/Release/${simulator.entry}`]) {
         requireBuildArtifact(source, relative);
     }
@@ -230,7 +237,7 @@ async function prepareEngineSdk({ source, pkg, skipSimulator, run = runCommand }
         const relative = `${directory}/simulator-artifact.json`;
         requireBuildArtifact(source, relative);
         const artifact = readJson(path.join(source, relative));
-        if (artifact.formatVersion !== 1 || artifact.kind !== kind || artifact.engineVersion !== pkg.version || artifact.platform !== process.platform || artifact.arch !== process.arch) {
+        if (artifact.formatVersion !== 1 || artifact.kind !== kind || artifact.engineVersion !== version || artifact.platform !== process.platform || artifact.arch !== process.arch) {
             throw new Error(`Simulator artifact does not match this Engine SDK: ${relative}`);
         }
     }
@@ -308,4 +315,4 @@ async function main() {
     }), null, 2));
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { packSdk, planSdk, dependencies, REQUIRED };
+module.exports = { packSdk, planSdk, dependencies, REQUIRED, validateEngineOutputs };

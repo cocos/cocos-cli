@@ -99,6 +99,7 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     git('init');
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '--allow-empty', '-m', 'Engine fixture');
     const commitId = git('rev-parse', 'HEAD');
+    require('./engine-output-fixture.cjs')(engine, '4.0.0-beta.3');
     const sdk = path.join(work, 'sdk');
     const packed = await packSdk({ kind: 'engine', source: engine, output: sdk });
     const archive = await zipArchive(sdk, path.join(work, 'sdk.zip'), { includeRoot: false });
@@ -184,6 +185,19 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     listed = [newerStale];
     await assert.rejects(downloadEngineSdk({ ...args, artifactId: undefined, downloadBase: '' }), /Rebuild the Engine SDK/);
     const automatic = { ...args, artifactId: undefined, downloadBase: '' };
+    // A stable tag retires the untagged baseline that produced the beta artifact.
+    const sourcePolicy = require('../engine-source-policy.json');
+    const repository = sourcePolicy.repository;
+    try {
+        sourcePolicy.repository = engine;
+        git('tag', '--no-sign', '4.0.0');
+        const unpinned = { ...automatic, engineCommit: undefined };
+        await assert.rejects(selectForPublish(unpinned, false), /Cannot resolve the engine source ref/);
+        assert.deepEqual(await selectForPublish(unpinned, true), { build: { version: '4.0.0', commit: commitId } });
+        await assert.rejects(selectForPublish({ ...unpinned, artifactId: '20' }, true), /Cannot resolve/);
+    } finally {
+        sourcePolicy.repository = repository;
+    }
     assert.deepEqual(await selectForPublish(automatic, true), { build: { version: packed.version, commit: commitId } });
     await assert.rejects(selectForPublish({ ...args, engineCommit: stale }, true), /Rebuild/);
     const resumed = { ...automatic, runId: '1', engineVersion: packed.version };
@@ -211,6 +225,7 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     assert.deepEqual(fs.readFileSync(original.file), payload);
     await assert.rejects(prepareReleaseEngineArchive({ receiptPath, receipt: { ...receipt, zipSha256: 'sha256:' + '0'.repeat(64) } }), /SHA-256 mismatch/);
     await assert.rejects(prepareReleaseEngineArchive({ receiptPath, receipt: { ...receipt, artifactName: '../elsewhere.zip' } }), /filename/);
+    await assert.rejects(prepareReleaseEngineArchive({ receiptPath, receipt: { ...receipt, artifactName: 'missing.zip' } }), /ENOENT/);
     // An extracted SDK can have local runtime caches. Rebuild its ZIP from the manifest.
     fs.writeFileSync(path.join(sdkPath, 'untracked-cache.txt'), 'cache');
     const standalone = await prepareReleaseEngineArchive({ root, source: sdkPath, receipt, publishDir: work });
@@ -233,6 +248,7 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     const readInfo = (dir, kind) => JSON.parse(fs.readFileSync(path.join(dir, `${kind}-info-${suffix}.json`)));
     const downloadBase = 'https://mirror.example/cdn/';
     await writeReleaseInfo(infoDir, { type: 'nodejs', receipt, zipSha256: sha256, downloadBase });
+    assert.equal(readInfo(infoDir, 'cli').releaseType, 'nodejs');
     assert.equal(readInfo(infoDir, 'cli').download_url, downloadBase + 'CocosSDK/cli-release.zip');
     await writeReleaseInfo(infoDir, { type: 'electron', receipt, zipSha256: sha256, downloadBase });
     assert.deepEqual(readInfo(infoDir, 'engine'), {

@@ -16,7 +16,7 @@ test('publishes the release to each environment and can retry a single failed re
     const hash = 'a'.repeat(64);
     const engine = { engineVersion: '4.0.0', platform: 'darwin', arch: 'arm64', nodeAbi: '127', commitId: 'a'.repeat(40),
         revision: 'sha256:' + hash, sha256: hash, url: '' };
-    const cli = { version: '0.2.0', platform: 'darwin', arch: 'arm64', name: 'CLI', hash: 'sha256:' + hash,
+    const cli = { releaseType: 'electron', version: '0.2.0', platform: 'darwin', arch: 'arm64', name: 'CLI', hash: 'sha256:' + hash,
         pink_version: '>=0.0.2.3', vscode_version_range: '>=1.107.1', recommended_engine_version: '4.0.0', download_url: '' };
     const save = (name, data) => fs.writeFile(path.join(dir, name), JSON.stringify(data));
     await save('engine-info-mac.json', engine);
@@ -44,6 +44,13 @@ test('publishes the release to each environment and can retry a single failed re
     const upload = (...args) => run(process.execPath, [path.join(root, 'workflow/upload-release-info.js'),
         '--platform', 'darwin', '--release-dir', dir, ...args], { env });
     assert.equal(JSON.parse((await upload('--dry-run')).stdout).targets.length, 3);
+    await save('cli-info-mac.json', { ...cli, releaseType: 'nodejs' });
+    const custom = JSON.parse((await upload('--only', 'cli', '--dry-run')).stdout).requests[0].body;
+    assert.equal(custom.download_url, env.DOWNLOAD_BASE_URL + 'CocosSDK/' + path.basename(dir) + '.zip');
+    assert.equal(Object.hasOwn(custom, 'releaseType'), false);
+    await save('cli-info-mac.json', { ...cli, releaseType: undefined });
+    await assert.rejects(upload('--only', 'cli', '--dry-run'), /--cli-url/);
+    await save('cli-info-mac.json', cli);
     const release = env.MANAGEMENT_URL_RELEASE;
     delete env.MANAGEMENT_URL_RELEASE;
     await assert.rejects(upload(), /Set MANAGEMENT_URL_RELEASE/);
@@ -90,6 +97,11 @@ test('publishes the release to each environment and can retry a single failed re
     const targets = [{ type: 'nodejs', releaseDir: dir, zipFile: dir + '.zip' },
         { type: 'electron', releaseDir: electron, zipFile: electron + '.zip' }];
     const receipt = { artifactName: 'original-engine.zip', zipSha256: engine.revision };
+    // ZIP-only builds must never contact management, even with a downloaded engine.
+    await publish(targets, receipt);
+    for (const records of Object.values(calls)) assert.equal(records.length, 3);
+    targets[0].zipUrl = 'https://cdn.example.test/node.zip';
+    targets[1].zipUrl = 'https://cdn.example.test/electron.zip';
     await publish(targets, receipt);
     for (const records of Object.values(calls)) {
         assert.deepEqual(records.slice(3).map(r => r.route), routes);

@@ -55,13 +55,17 @@ function prepareRequests(options) {
         requests.push({ method: 'POST', route: '/v1/engine-sdk-artifacts', body: engine });
     }
     if (only !== 'engine') {
-        const cli = readInfo(dir, 'cli', platform);
+        const { releaseType, ...cli } = readInfo(dir, 'cli', platform);
         requireFields(cli, ['version']);
         if (only === 'all' || only === 'cli') {
             cli.download_url = options['cli-url'] ?? cli.download_url;
             if (!cli.download_url) {
                 const name = path.basename(path.resolve(dir));
-                cli.download_url = sdkArchiveUrl(downloadBase, name.startsWith('cocos-cli-') ? 'nodejs' : 'electron', name + '.zip');
+                let type = releaseType;
+                if (!type && name.startsWith('cocos-cli-')) type = 'nodejs';
+                if (!type && name.startsWith('cocos-sdk-')) type = 'electron';
+                if (!['nodejs', 'electron'].includes(type)) throw new Error('Unknown release type. Specify --cli-url for this legacy release.');
+                cli.download_url = sdkArchiveUrl(downloadBase, type, name + '.zip');
             }
             cli.icon = options.icon ?? (cli.icon || cliIconUrl(downloadBase));
             requireFields(cli, ['arch', 'name', 'pink_version', 'vscode_version_range', 'recommended_engine_version']);
@@ -125,7 +129,7 @@ async function sendRequests(requests, { env, 'dry-run': dryRun } = {}) {
 
 // All targets in one release share the selected Engine and the CLI compatibility policy.
 async function publishBuiltReleases(results, engineReceipt) {
-    const archives = results.filter(result => result.zipFile);
+    const archives = results.filter(result => result.zipFile && result.zipUrl);
     if (!archives.length) return;
     const shared = { 'release-dir': archives[0].releaseDir };
     const requests = [];
@@ -134,7 +138,7 @@ async function publishBuiltReleases(results, engineReceipt) {
     }
     const pink = archives.find(result => result.type === 'electron');
     if (pink) {
-        requests.push(...prepareRequests({ 'release-dir': pink.releaseDir, only: 'cli' }));
+        requests.push(...prepareRequests({ 'release-dir': pink.releaseDir, only: 'cli', 'cli-url': pink.zipUrl }));
         requests.push(...prepareRequests({ 'release-dir': pink.releaseDir, only: 'compatibility' }));
     }
     if (requests.length) await sendRequests(requests);

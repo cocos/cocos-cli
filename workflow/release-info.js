@@ -35,6 +35,7 @@ async function writeReleaseInfo(releaseDir, { type, enginePath, receipt, zipSha2
     }, { spaces: 2 });
     await fs.writeJson(path.join(releaseDir, `cli-info-${suffix}.json`), {
         version: cli.version,
+        releaseType: type,
         platform: host.platform,
         arch: host.arch,
         download_url: sdkArchiveUrl(downloadBase, type, zipSha256 && path.basename(releaseDir) + '.zip'),

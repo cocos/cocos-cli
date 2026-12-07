@@ -298,7 +298,10 @@ function formatBytes(bytes) {
 }
 
 
+const windowsTar = process.env.SystemRoot ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar.exe';
+
 module.exports = {
+    windowsTar,
     runCommand,
     runTscCommand,
     logTitle,

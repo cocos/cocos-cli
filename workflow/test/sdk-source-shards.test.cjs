@@ -73,6 +73,7 @@ test('one source shard restores shared inputs, builds only its commit and immedi
         const engine = path.join(dir, 'engine');
         write(path.join(engine, 'package.json'), { name: 'engine', version: '4.0.1' });
         for (const file of REQUIRED.engine) write(path.join(engine, file), 'prepared');
+        require('./engine-output-fixture.cjs')(engine, '4.0.1');
         const sdk = path.join(dir, 'sdk');
         await packSdk({ kind: 'engine', source: engine, output: sdk });
         const sdkManifest = path.join(sdk, 'engine-sdk.json');
@@ -105,6 +106,14 @@ test('one source shard restores shared inputs, builds only its commit and immedi
     assert.equal(metadata.revision, result.engineRevision);
     assert.deepEqual(Object.values(zip.files).filter(entry => !entry.dir).map(entry => entry.name).sort(),
         [...metadata.files.map(file => file.path), 'engine-sdk.json'].sort());
+    const preparedPath = read(path.join(output, 'sources/source-report.json')).refs[0].sdk.location;
+    const simulator = require('../build-simulator').platformArtifacts[process.platform];
+    if (simulator) {
+        fs.unlinkSync(path.join(preparedPath, 'native/simulator/Release', simulator.entry));
+        await assert.rejects(zipVerifiedEngine(output), /Missing Engine SDK build artifact/);
+    }
+    fs.unlinkSync(path.join(preparedPath, 'bin/dev/cc-min/min.js'));
+    await assert.rejects(zipVerifiedEngine(output), /cc-min/);
     await assert.rejects(verify(job, bundle, output, { runMatrix: async () => ({ status: 'failed', pairs: [] }) }), /unit\/E2E/);
     assert.equal(read(path.join(output, 'shard-result.json')).status, 'failed');
     await assert.rejects(zipVerifiedEngine(output), /must pass/);

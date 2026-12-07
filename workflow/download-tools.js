@@ -3,7 +3,7 @@ const path = require('path');
 const https = require('https');
 const http = require('http');
 const { execFileSync, execSync } = require('child_process');
-const windowsTar = process.env.SystemRoot ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar.exe';
+const { windowsTar } = require('./utils');
 
 // 工具配置
 const tools = {

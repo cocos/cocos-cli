@@ -12,9 +12,9 @@ const { sdkArchiveRoot } = require('./sdk-archive-url');
 const { checkEngineCompatibility, matchEngineVersion, readPolicy } = require('./engine-compatibility');
 const { resolveEngineSelection } = require('./engine-path');
 const { describeArtifact, validateManifest, materialize } = require('./sdk-matrix');
-const { packSdk } = require('./pack-sdk');
+const { packSdk, validateEngineOutputs } = require('./pack-sdk');
 const { hashReleaseZip } = require('./release-info');
-const { zipArchive } = require('./utils');
+const { zipArchive, windowsTar } = require('./utils');
 
 const sourcePolicy = require('./engine-source-policy.json');
 const { selectRefs } = require('./sdk-engine-sources');
@@ -38,7 +38,7 @@ function expectedEngineCommit(root, version, pinnedCommit, repository = sourcePo
     if (tag) return selectRefs(refs, [policy], sourcePolicy, tag)[0].commit;
     const baseline = selectRefs(refs, [policy], sourcePolicy).find(entry => entry.baseline);
     if (baseline && semver.eq(version.split('-')[0], sourcePolicy.baseline.untilStableTag)) return baseline.commit;
-    throw new Error(`Cannot resolve the engine source ref for ${version}. Specify its full Git SHA with --engine-commit.`);
+    throw new EngineArtifactUnavailable(`Cannot resolve the engine source ref for ${version}. Specify its full Git SHA with --engine-commit.`);
 }
 
 function commitMismatch(version, expected, actual) {
@@ -365,6 +365,11 @@ async function readSelectedSdk({ root, selected, workspace, options, archivedOnl
     await fs.promises.mkdir(sdkPath);
     extractEngineArchive(archive, sdkPath);
     const metadata = await validateReleaseEngine(root, sdkPath, selected);
+    try {
+        validateEngineOutputs(sdkPath, metadata.version);
+    } catch (error) {
+        throw new EngineArtifactUnavailable('Incomplete Engine SDK ' + selected.name + ': ' + error.message, selected);
+    }
     await fs.promises.rename(archive, path.join(workspace, artifactName));
     const receipt = { ...metadata, repository: options.repo, runId: selected.runId, artifactId: selected.artifactId,
         artifactName, zipSha256: selected.digest, downloadSource,
@@ -376,7 +381,7 @@ async function readSelectedSdk({ root, selected, workspace, options, archivedOnl
 
 function extractEngineArchive(archive, destination) {
     // Git for Windows can put GNU tar ahead of the ZIP-capable Windows tar.
-    const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
+    const tar = process.platform === 'win32' ? windowsTar : 'tar';
     execFileSync(tar, ['-xf', archive, '-C', destination], { stdio: 'inherit' });
 }
 
@@ -400,7 +405,7 @@ async function stageReleaseEngine({ source, receipt, archive, destination }) {
 async function prepareReleaseEngineArchive({ root, source, receiptPath, receipt, publishDir }) {
     if (receiptPath) {
         if (!/^[\w.+-]+\.zip$/i.test(receipt?.artifactName) || !digestPattern.test(receipt.zipSha256)) {
-            throw new Error('Engine SDK receipt must identify the original ZIP filename and SHA-256 for FTP upload');
+            throw new Error('Engine SDK receipt must identify the original ZIP filename and SHA-256 for release metadata');
         }
         const file = path.join(path.dirname(path.resolve(receiptPath)), receipt.artifactName);
         const { sha256 } = await hashReleaseZip(file);

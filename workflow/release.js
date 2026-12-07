@@ -220,18 +220,19 @@ async function installDeps() {
     if (!context.args.dependenciesInstalled) {
         await runCommand('npm', ['install'], { cwd: context.rootDir, env: { ...process.env, COCOS_SKIP_POSTINSTALL_PREPARE: 'true' } });
     }
-    const setup = context.engine ? ['setup:cli', '--', '--engine-path', context.engine.path] : ['setup:dev', '--', '--force'];
+    const env = { ...process.env, COCOS_RELEASE_TOOLS: 'true' };
     if (context.engine) {
         // setup:cli reuses the prepared engine and skips building the compiler.
         const compilerDir = path.join(context.rootDir, 'packages', 'engine-compiler');
         await fs.remove(path.join(compilerDir, 'dist'));
         runTscCommand(compilerDir);
+        await runCommand(process.execPath, [
+            path.join(__dirname, 'setup-dev.js'), '--skip-engine', '--engine-path', context.engine.path,
+        ], { cwd: context.rootDir, env, shell: false });
     } else {
         await runCommand('npm', ['run', 'install:engine'], { cwd: context.rootDir });
+        await runCommand('npm', ['run', 'setup:dev', '--', '--force'], { cwd: context.rootDir, env });
     }
-    await runCommand('npm', ['run', ...setup], {
-        cwd: context.rootDir, env: { ...process.env, COCOS_RELEASE_TOOLS: 'true' },
-    });
 }
 
 async function selectPreparedEngine() {
@@ -454,7 +455,7 @@ async function setCliExecutablePermissions(extensionDir) {
 
 async function prepareEngineArchive() {
     context.engineArchive = undefined;
-    if (context.configs.some(config => config.zip && config.upload)) {
+    if (context.args.engineSdkReceipt || context.configs.some(config => config.zip && config.upload)) {
         context.engineArchive = await prepareReleaseEngineArchive({
             root: context.rootDir, source: context.engine?.path ?? resolveEnginePath(context.rootDir),
             receiptPath: context.args.engineSdkReceipt, receipt: context.engine?.receipt, publishDir: context.publishDir,
@@ -471,6 +472,7 @@ function createReleasePipeline(config) {
     const extensionDir = () => path.join(context.publishDir, releaseDirName());
     let zipFilePath = null;
     let zipSha256;
+    let engineReceipt = context.engineArchive?.receipt ?? context.engine?.receipt;
 
     const prepareDir = async () => {
         const name = releaseDirName();
@@ -532,10 +534,12 @@ function createReleasePipeline(config) {
 
     const bundleEngine = async () => {
         if (config.type !== 'nodejs') return;
+        const destination = path.join(extensionDir(), 'packages/engine');
         await stageReleaseEngine({
             source: context.engine?.path ?? resolveEnginePath(context.rootDir), receipt: context.engine?.receipt,
-            archive: context.engineArchive, destination: path.join(extensionDir(), 'packages/engine'),
+            archive: context.engineArchive, destination,
         });
+        engineReceipt ??= await validateReleaseEngine(context.rootDir, destination);
     };
 
     const test = async () => {
@@ -568,8 +572,7 @@ function createReleasePipeline(config) {
     };
 
     const writeSelection = async () => {
-        const receipt = context.engineArchive?.receipt ?? context.engine?.receipt;
-        if (receipt) await fs.writeJson(path.join(extensionDir(), 'engine-sdk-selection.json'), receipt, { spaces: 2 });
+        if (engineReceipt) await fs.writeJson(path.join(extensionDir(), 'engine-sdk-selection.json'), engineReceipt, { spaces: 2 });
     };
 
     const pack = async () => {
@@ -602,14 +605,14 @@ function createReleasePipeline(config) {
     const writeInfo = async () => {
         await writeReleaseInfo(extensionDir(), {
             enginePath: context.engine?.path ?? resolveEnginePath(context.rootDir),
-            receipt: context.engineArchive?.receipt ?? context.engine?.receipt,
+            receipt: engineReceipt,
             type: config.type, zipSha256,
         });
     };
 
     const recordResult = async () => {
         context.results[config.type] = { type: config.type, releaseDir: extensionDir(), zipFile: zipFilePath,
-            zipUrl: config.upload && zipFilePath ? sdkArchiveUrl(process.env.DOWNLOAD_BASE_URL, config.type, path.basename(zipFilePath)) : null };
+            zipUrl: null };
     };
 
     // Define task name for logging
@@ -657,9 +660,12 @@ function runReleasePipelines(cb) {
 }
 
 async function uploadArchives() {
-    if (!context.engineArchive) return;
     const releases = context.configs.filter(config => config.zip && config.upload).map(config => context.results[config.type]);
+    if (!releases.length) return;
     await uploadReleaseArchives(context.engineArchive.file, releases);
+    for (const release of releases) {
+        release.zipUrl = sdkArchiveUrl(process.env.DOWNLOAD_BASE_URL, release.type, path.basename(release.zipFile));
+    }
 }
 
 async function publishReleaseMetadata() {

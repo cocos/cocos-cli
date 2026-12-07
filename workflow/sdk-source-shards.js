@@ -4,6 +4,7 @@ const { archive, extract, plan } = require('./sdk-ci-shards');
 const { prepareSources, selectRefs } = require('./sdk-engine-sources');
 const { describeArtifact, runMatrix } = require('./sdk-matrix');
 const { readPolicy } = require('./engine-compatibility');
+const { validateEngineOutputs } = require('./pack-sdk');
 const { zipArchive } = require('./utils');
 const { releaseArtifactName } = require('./release-engine-sdk');
 const crypto = require('node:crypto');
@@ -86,6 +87,7 @@ async function zipVerifiedEngine(output, releaseTimestamp) {
     if (engine.manifestSha256 !== sdk.manifestSha256 || engine.revision !== result.engineRevision) {
         throw Error('Verified Engine SDK identity changed before archiving');
     }
+    validateEngineOutputs(engine.location, engine.version);
     if (releaseTimestamp) {
         const manifest = read(path.join(engine.location, 'engine-sdk.json'));
         if (!result.engineCommit || manifest.commitId !== result.engineCommit) throw Error('Verified Engine SDK source commit mismatch');

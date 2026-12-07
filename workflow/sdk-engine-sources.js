@@ -56,12 +56,12 @@ function selectRefs(text, policies, sourcePolicy, validationTag, requiredCommit)
     return selected.sort((a, b) => a.ref.localeCompare(b.ref));
 }
 
-function run(command, args, cwd, logFile, timeoutMs = 30 * 60 * 1000) {
+function run(command, args, cwd, logFile, timeoutMs = 30 * 60 * 1000, env = process.env) {
     return new Promise((resolve, reject) => {
         const fd = fs.openSync(logFile, 'a');
         const started = Date.now();
         fs.writeSync(fd, `\n[${new Date(started).toISOString()}] ${command} ${args.join(' ')}\n`);
-        const child = spawn(command, args, { cwd, stdio: ['ignore', fd, fd], windowsHide: true, detached: process.platform !== 'win32', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+        const child = spawn(command, args, { cwd, stdio: ['ignore', fd, fd], windowsHide: true, detached: process.platform !== 'win32', env: { ...env, GIT_TERMINAL_PROMPT: '0' } });
         let expired = false;
         const timer = setTimeout(() => {
             expired = true;
@@ -204,9 +204,14 @@ async function prepareSources(options) {
                 await timed('installMs', () => run(process.execPath, [npmCli, 'ci'], source, log));
                 // Compile through the prepared CLI toolchain; never rebuild in the developer checkout.
                 await timed('compileMs', () => run(process.execPath, [path.join(__dirname, 'sdk-source-compile.cjs'), path.resolve(options.cli), source], work, log));
-                await timed('simulatorMs', () => run(process.execPath, [path.join(__dirname, 'build-simulator-runtime.js'), '--enginePath', source], work, log));
                 const artifact = path.join(work, `engine-sdk-${Date.now()}`);
-                await timed('packMs', () => packSdk({ kind: 'engine', source, output: artifact }));
+                await timed('packMs', () => packSdk({
+                    kind: 'engine', source, output: artifact, build: true,
+                    run: (command, args, { cwd, env }) => {
+                        const argv = command === 'npm' ? [npmCli, ...args] : args;
+                        return run(process.execPath, argv, cwd, log, 60 * 60 * 1000, env);
+                    },
+                }));
                 const descriptor = await describeArtifact(artifact, 'engine');
                 if (key) descriptor.preparedArchive = await timed('cacheSaveMs', () => preparedCache.save(key, cacheDirectory, descriptor));
                 entry.sdk = descriptor; entry.status = 'passed';
