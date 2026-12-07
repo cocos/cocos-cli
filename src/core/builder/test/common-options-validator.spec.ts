@@ -351,3 +351,22 @@ describe('common-options-validator', () => {
         });
     });
 });
+
+
+describe('registered native platform validation', () => {
+    it.each(['outputName', 'buildPath'])('validates %s by registered capability, not platform ID', async key => {
+        const { pluginManager } = await import('../manager/plugin');
+        const { checkBuildCommonOptionsByKey } = await import('../share/common-options-validator');
+        const platform = 'partner-native-review';
+        const options = { platform } as any;
+        const value = key === 'outputName' ? '测试' : 'C:/测试/build';
+        try {
+            pluginManager.platformConfig[platform] = { type: 'native' } as any;
+            expect(await checkBuildCommonOptionsByKey(key, value, options)).toMatchObject({
+                valid: false, level: 'error',
+            });
+            pluginManager.platformConfig[platform].type = 'web';
+            expect(await checkBuildCommonOptionsByKey(key, value, options)).toMatchObject({ valid: true });
+        } finally { delete pluginManager.platformConfig[platform]; }
+    });
+});
