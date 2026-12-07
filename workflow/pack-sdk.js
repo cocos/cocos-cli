@@ -11,12 +11,15 @@ const { resolveEnginePath } = require('./engine-path');
 const { readGitCommit, hasGitChanges, runCommand } = require('./utils');
 const { platformArtifacts } = require('./build-simulator');
 
-const CLI_ROOTS = ['dist', 'static', 'docs/en', 'docs/zh', 'docs/dev/environment-setup.md', 'readme.md', 'README-zh.md', 'config.local.example.json', 'engine-compatibility.json', 'workflow/engine-path.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'packages/cc-module', 'packages/engine-compiler/dist', 'packages/platforms', 'LICENSE'];
+const CLI_TYPES = ['packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts'];
+// Both packages/cc-module and node_modules/cc are two levels below the SDK root.
+const portableCcDeclarations = CLI_TYPES.map(file => `/// <reference path="../../${file}" />\n`).join('');
+const CLI_ROOTS = [...CLI_TYPES, 'dist', 'static', 'docs/en', 'docs/zh', 'docs/dev/environment-setup.md', 'readme.md', 'README-zh.md', 'config.local.example.json', 'engine-compatibility.json', 'workflow/engine-path.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'packages/cc-module', 'packages/engine-compiler/dist', 'packages/platforms', 'LICENSE'];
 const XCODE_TOOL = 'scripts/native-pack-tool/xcode';
 const ENGINE_COMPILER_OUTPUTS = ['bin/.cache/dev-cli/editor/loader.js', 'bin/.cache/dev-cli/web/loader.js', 'bin/.editor/web-adapter.js', 'bin/.editor/engine-adapter.js'];
 const ENGINE_ROOTS = ['cocos', 'editor', 'exports', 'extensions', 'external', 'native', 'pal', 'templates', 'vendor', 'licenses', '@types', XCODE_TOOL, 'bin/.cache/dev-cli', 'bin/.declarations', 'bin/.editor', 'bin/adapter', 'bin/dev/cc-min', 'bin/simulator', 'bin/native-preview', 'cc.config.json', 'cc.config.schema.json', 'DebugInfos.json', 'DebugInfos.d.ts', 'predefine.ts', 'tsconfig.json', 'LICENSE', 'AUTHORS.txt'];
 const REQUIRED = {
-    cli: ['dist/cli.js', 'dist/index.js', 'workflow/engine-path.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'engine-compatibility.json', 'packages/cc-module/loader.js', 'packages/cc-module/preload.js', 'packages/engine-compiler/dist/index.js'],
+    cli: [...CLI_TYPES, 'dist/cli.js', 'dist/index.js', 'workflow/engine-path.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'engine-compatibility.json', 'packages/cc-module/loader.js', 'packages/cc-module/preload.js', 'packages/engine-compiler/dist/index.js'],
     engine: ['cc.config.json', 'cocos/core/platform/macro.ts', 'editor/engine-features/render-config.json', ...ENGINE_COMPILER_OUTPUTS, 'bin/.declarations/cc.d.ts', 'bin/.declarations/cc.editor.d.ts'],
 };
 const slash = value => value.split(path.sep).join('/');
@@ -152,6 +155,14 @@ async function planSdk({ kind, source }) {
     for (const entry of scans.flat()) {
         if (files.has(entry.path)) throw new Error(`Duplicate SDK file: ${entry.path}`);
         files.set(entry.path, entry);
+    }
+    if (kind === 'cli') {
+        const content = Buffer.from(portableCcDeclarations);
+        const proxies = ['packages/cc-module/cc.d.ts'];
+        if (files.has('node_modules/cc/package.json')) proxies.push('node_modules/cc/cc.d.ts');
+        for (const file of proxies) {
+            files.set(file, { path: file, content, bytes: content.length, mode: 0o644 });
+        }
     }
     // Source-only build commands must never run when a prepared SDK is installed.
     const artifactPackage = { ...pkg, private: true };
@@ -296,15 +307,18 @@ async function packSdk(options) {
             platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules }, kind);
         await verifySdkFiles(root, previous);
     }
+    const plan = await planSdk({ kind, source: root });
     if (initialCommit && !dirtyAtStart && !previous) {
         // Git ignores simulator outputs. A clean checkout alone cannot prove their provenance.
-        for (const [directory] of simulatorDirectories) {
+        for (const [directory, artifactKind] of simulatorDirectories) {
+            const hasOutput = plan.files.some(entry => entry.path.startsWith(directory + '/')
+                || (artifactKind === 'runtime' && entry.path.startsWith('bin/native-preview/')));
+            if (!hasOutput) continue;
             const relative = directory + '/simulator-artifact.json';
-            const file = path.join(root, relative);
-            if (fs.existsSync(file)) checkSimulatorCommit(readJson(file), initialCommit, relative);
+            requireBuildArtifact(root, relative);
+            checkSimulatorCommit(readJson(path.join(root, relative)), initialCommit, relative);
         }
     }
-    const plan = await planSdk({ kind, source: root });
     const summary = { kind: plan.kind, version: plan.version, output, files: plan.files.length, bytes: plan.files.reduce((sum, entry) => sum + entry.bytes, 0), dependencies: plan.graph.nodes.length, dependencyWarnings: plan.graph.warnings };
     if (dryRun) return summary;
     await fsp.mkdir(path.dirname(output), { recursive: true });
@@ -367,4 +381,4 @@ async function main() {
     }), null, 2));
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { packSdk, planSdk, dependencies, REQUIRED, buildEngineSimulator, validateEngineOutputs };
+module.exports = { portableCcDeclarations, packSdk, planSdk, dependencies, REQUIRED, buildEngineSimulator, validateEngineOutputs };

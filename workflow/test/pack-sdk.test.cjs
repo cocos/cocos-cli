@@ -48,6 +48,30 @@ test('CLI snapshot omits engine, secrets, test outputs and source lifecycle scri
     assert.equal(fs.readFileSync(path.join(options.source, 'dist/cli.js'), 'utf8'), 'prepared');
 });
 
+test('CLI snapshot resolves both cc declaration proxies without the original engine checkout', async t => {
+    const options = fixture(t);
+    const { source, output } = options;
+    write(source, 'package.json', { name: 'test-cli', version: '4.0.0', dependencies: { cc: 'file:./packages/cc-module' } });
+    write(source, 'packages/cc-module/package.json', { name: 'cc', version: '4.0.0' });
+    const original = '/// <reference path="../../../custom-engine/bin/.declarations/cc.d.ts" />';
+    write(source, 'packages/cc-module/cc.d.ts', original);
+    fs.mkdirSync(path.join(source, 'node_modules'));
+    fs.symlinkSync(path.join(source, 'packages/cc-module'), path.join(source, 'node_modules/cc'), process.platform === 'win32' ? 'junction' : 'dir');
+    await packSdk(options);
+    const manifest = JSON.parse(fs.readFileSync(path.join(output, 'cli-sdk.json')));
+    for (const relative of ['packages/cc-module/cc.d.ts', 'node_modules/cc/cc.d.ts']) {
+        const file = path.join(output, relative);
+        const text = fs.readFileSync(file, 'utf8');
+        const targets = [...text.matchAll(/<reference path="([^"]+)"/g)].map(match => path.resolve(path.dirname(file), match[1]));
+        assert.deepEqual(targets, ['cc.d.ts', 'cc.editor.d.ts'].map(name => path.join(output, 'packages/cocos-cli-types', name)));
+        for (const target of targets) assert.equal(fs.readFileSync(target, 'utf8'), 'prepared');
+        assert.equal(manifest.files.find(entry => entry.path === relative).sha256, crypto.createHash('sha256').update(text).digest('hex'));
+    }
+    assert.equal(fs.readFileSync(path.join(source, 'packages/cc-module/cc.d.ts'), 'utf8'), original);
+    fs.unlinkSync(path.join(source, 'packages/cocos-cli-types/cc.editor.d.ts'));
+    await assert.rejects(packSdk({ ...options, dryRun: true }), /Missing cli SDK build input: packages\/cocos-cli-types\/cc.editor.d.ts/);
+});
+
 test('Engine snapshot uses actual engine version and includes prepared adapters', async t => {
     const options = fixture(t, 'engine', '4.0.0-alpha.32');
     write(options.source, 'bin/.cache/dev-cli/editor/transform-cache/unused.js', 'cache');

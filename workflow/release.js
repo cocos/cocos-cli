@@ -14,7 +14,7 @@ const { resolveEnginePath } = require('./engine-path');
 const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
 const { publishBuiltReleases } = require('./upload-release-info');
 const { uploadReleaseArchives } = require('./release-ftp');
-const { buildEngineSimulator } = require('./pack-sdk');
+const { buildEngineSimulator, portableCcDeclarations } = require('./pack-sdk');
 
 // Global context to share state between tasks
 const context = {
@@ -53,15 +53,25 @@ function parseArgs(cb) {
         .option('--engine-commit <sha>', 'Expected full source commit for a precompiled Engine SDK')
         .option('--engine-sdk-receipt <path>', 'Use the selection record from the Engine SDK downloader')
         .option('--skip-notarization', 'Skip notarization process')
-        .allowUnknownOption(); // Allow Gulp flags
+        .option('-f, --gulpfile <file>')
+        .option('--cwd <dir>')
+        .option('--silent')
+        .option('--color')
+        .option('--no-color')
+        .allowExcessArguments(false);
 
-    // Parse arguments
-    // Note: When running via gulp, we need to be careful about which args we parse.
-    // Gulp itself consumes some args. We rely on the user passing args after -- if needed,
-    // or just parsing process.argv and ignoring unknown options.
-    program.parse(process.argv);
-
+    // Only Gulp's task name and launcher options may accompany an implicit full release.
+    const args = process.argv.slice(2);
+    if (args[0] === 'release') args.shift();
+    program.parse(args, { from: 'user' });
     const options = program.opts();
+    for (const key of ['gulpfile', 'cwd', 'silent', 'color']) delete options[key];
+    if (process.env.npm_config_dry_run === 'true') {
+        return cb(new Error('Release does not support --dry-run'));
+    }
+    if (options.publishName !== undefined && !!options.nodejs === !!options.electron) {
+        return cb(new Error('--publish-name requires exactly one target: --nodejs or --electron'));
+    }
     // Gulp changes cwd to the gulpfile directory before parsing these arguments.
     for (const key of ['engineSdk', 'engineSdkReceipt']) {
         if (options[key]) options[key] = path.resolve(process.env.INIT_CWD || context.rootDir, options[key]);
@@ -69,11 +79,7 @@ function parseArgs(cb) {
     context.args = options;
     context.publishDir = options.publishDir || '.publish';
 
-    // Check whether any arguments were provided
-    const hasAnyArgs = options.nodejs || options.electron || options.zip || options.upload || options.skipNotarization || options.engineSdk;
-
-    // Enable all features when no arguments are passed
-    if (!hasAnyArgs) {
+    if (Object.keys(options).length === 0) {
         console.log('No arguments specified; enabling default mode: build all targets + ZIP packaging + FTP upload');
         context.configs = [
             { type: 'nodejs', zip: true, upload: true, notarize: true },
@@ -96,10 +102,6 @@ function parseArgs(cb) {
             upload: !!options.upload,
             notarize: !options.skipNotarization,
         }));
-    }
-
-    if (options.publishName && context.configs.length !== 1) {
-        return cb(new Error('--publish-name requires exactly one target: --nodejs or --electron'));
     }
 
     // Convert publish directory to an absolute path
@@ -549,11 +551,7 @@ function createReleasePipeline(config) {
             }
             copiedCount++;
         }
-        // Both packages/cc-module and node_modules/cc are two levels deep. Never ship
-        // build-cc-module's reference to the machine's custom engine checkout.
-        const declarations = ['cc.d.ts', 'cc.editor.d.ts']
-            .map(name => `/// <reference path="../../packages/cocos-cli-types/${name}" />\n`).join('');
-        await fs.writeFile(path.join(dir, 'packages/cc-module/cc.d.ts'), declarations);
+        await fs.writeFile(path.join(dir, 'packages/cc-module/cc.d.ts'), portableCcDeclarations);
         console.log(`Successfully copied ${copiedCount} files`);
     };
 

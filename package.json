@@ -39,7 +39,7 @@
         "compiler": "npm run build",
         "setup:cli": "node workflow/setup-dev.js --skip-engine",
         "setup:dev": "node workflow/setup-dev.js",
-        "test:install-workflow": "node --test workflow/test/install-workflow.test.cjs",
+        "test:install-workflow": "node --test workflow/test/install-workflow.test.cjs workflow/test/release-ftp.test.cjs workflow/test/upload-release-info.test.cjs",
         "test:sdk-matrix": "node --test workflow/test/sdk-matrix.test.cjs",
         "test:sdk-tags": "node workflow/sdk-engine-sources.js",
         "test:engine-diagnostics": "node --test workflow/test/engine-diagnostics.test.cjs",

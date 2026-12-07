@@ -452,6 +452,9 @@ test('Electron release validates source, protects existing outputs and creates Z
     await stampSimulator(source);
     const marker = path.join(source, 'bin/simulator/simulator-artifact.json');
     const legacy = JSON.parse(fs.readFileSync(marker));
+    fs.unlinkSync(marker);
+    await assert.rejects(packSdk(raw), /Missing Engine SDK build artifact.*simulator-artifact/);
+    assert(!fs.existsSync(raw.output));
     delete legacy.commitId;
     fs.writeFileSync(marker, JSON.stringify(legacy));
     await assert.rejects(packSdk(raw), /Simulator commit mismatch in bin\/simulator.*missing/);
@@ -463,6 +466,42 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.notEqual(failed.status, 0);
     assert.match(failed.stdout + failed.stderr, /Missing Engine SDK build artifact/);
     assert(!fs.readdirSync(invalid).some(name => name.endsWith('.zip')));
+});
+
+test('only a release without business options defaults to uploading both targets', () => {
+    // Stop the actual Gulp task immediately after parsing, even if a bad flag is accepted.
+    const run = (flags, dryRun = 'false') => spawnSync(process.execPath, ['-e', `
+        const gulp = require('gulp');
+        const series = gulp.series;
+        gulp.series = function (...steps) {
+            if (steps[0]?.name === 'parseArgs') {
+                return series.call(this, steps[0], function parsed(cb) { console.log('OPTIONS ACCEPTED'); cb(); });
+            }
+            return series.apply(this, steps);
+        };
+        require('./workflow/utils').runCommand = async () => { throw Error('Unexpected build'); };
+        require('./workflow/release').series('release')(err => {
+            if (err) { console.error(err); process.exitCode = 1; }
+        });
+    `, 'gulp', 'release', '--gulpfile', 'workflow/release.js', ...flags], {
+        cwd: root, encoding: 'utf8', timeout: 15000, env: { ...process.env, npm_config_dry_run: dryRun },
+    });
+    const implicit = run([]);
+    assert.equal(implicit.status, 0, implicit.stderr);
+    assert.match(implicit.stdout, /enabling default mode/);
+    assert.match(implicit.stdout, /OPTIONS ACCEPTED/);
+    const explicit = run(['--nodejs', '--zip']);
+    assert.equal(explicit.status, 0, explicit.stderr);
+    assert.match(explicit.stdout, /OPTIONS ACCEPTED/);
+    assert.doesNotMatch(explicit.stdout, /enabling default mode/);
+    for (const flags of [['--dry-run'], ['--no-upload'], ['--elecron'], ['--nodejs', '--upload', '--dry-run'],
+        ['typo'], ['--publish-dir', 'custom'], []]) {
+        const result = run(flags, flags.length ? 'false' : 'true');
+        assert.ifError(result.error);
+        assert.notEqual(result.status, 0, flags.join(' '));
+        assert.match(result.stderr, /unknown option|too many arguments|specify a release type|does not support --dry-run/i);
+        assert.doesNotMatch(result.stdout, /enabling default mode|OPTIONS ACCEPTED/);
+    }
 });
 
 test('custom publish names require a single release target before any build starts', () => {

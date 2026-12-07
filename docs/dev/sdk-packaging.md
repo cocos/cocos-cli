@@ -26,9 +26,11 @@ Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作�
 
 发布会用所选 SDK 构建 CLI，并用隔离副本跑 Node.js 发布 E2E。`engine-sdk-selection.json` 记录使用的引擎版本和 revision。macOS 会核对清单中的 Unix 权限，并检查模拟器入口是否可执行。
 
-Node.js 和 Electron 发布包中的 `packages/cc-module/cc.d.ts` 都引用包内 `packages/cocos-cli-types/` 的声明文件。自定义引擎源码目录移动或删除后，这些引用仍能解析。
+`pack:cli-sdk` 生成的独立快照和 Node.js、Electron 发布包都使用包内 `packages/cocos-cli-types/` 的声明文件。独立快照中的 `packages/cc-module/cc.d.ts` 和 `node_modules/cc/cc.d.ts`（如有）共用相同的相对引用。自定义引擎源码目录移动或删除后，这些引用仍能解析。
 
 CLI 发布时会在收集文件和安装依赖之后分别过滤 `.npmrc`、`.env`、`.env.*`、`workflow/test/` 和 `workflow/*.test.cjs`。清理只作用于发布目录，不沿工作区链接修改源码。若已校验的内置 Engine SDK 含有这些本机配置，发布会停止，须重新打包引擎。
+
+无参数执行 `npm run release` 会构建两个目标并上传。指定参数时请使用 `npm run release --` 传递参数，并明确选择 `--nodejs` 或 `--electron`。发布脚本收到未知选项时会终止，不支持 `--dry-run` 或 `--no-upload`。
 
 启用上传后，所有发布目标构建和测试成功才开始上传。首次发布先上传独立 Engine ZIP，再写入对应的 CDN 记录，最后上传 CLI 包并登记元数据。CDN 命中时跳过 Engine 文件上传。旧 ZIP 缺少对应记录时，首次发布会从源码重新构建。只打包不上传可执行 `npm run release -- --nodejs --zip` 或 `npm run release -- --electron --zip`。
 
@@ -103,7 +105,7 @@ npm run pack:engine-sdk -- --source D:/engines/my-engine --output .publish/sdk/c
 
 Engine 源码打包前先安装引擎依赖并准备 adapter。独立执行 `pack:engine-sdk` 会重新生成声明文件并强制编译 editor/Web `dev-cli`，运行引擎自己的 `build:min` 生成 `bin/dev/cc-min`，并在 Windows x64 或 macOS 上调用现有模拟器脚本生成 `bin/simulator`、`bin/native-preview` 和 `native/simulator/Release`。原生部分需要引擎版本匹配的 `native/external` 及本机构建工具（CMake 和 Visual Studio 2022 或 Xcode）。所需编译产物验证通过后才写 SDK 目录。`--skip-simulator` 只跳过模拟器编译，已有产物仍需匹配当前源码。
 
-在干净的引擎 Git 仓库中构建时，原生模拟器和运行时各自把引擎提交写入 `simulator-artifact.json`。切换提交后，即使引擎版本号不变，使用 `SKIP_SIMULATOR_BUILD=1`、`SKIP_SIMULATOR_RUNTIME_BUILD=1` 或跳过编译的参数也不能复用其他提交或缺少提交记录的旧产物。遇到 `Simulator commit mismatch` 时，清除跳过编译的环境变量和参数，重新运行构建。此前发布的完整 SDK 仍可按原有清单校验。
+在干净的引擎 Git 仓库中构建时，原生模拟器和运行时各自把引擎提交写入 `simulator-artifact.json`。每次实际重建前都会删除对应的旧标记，构建成功后重新写入。若重建中断并留下不完整产物，须先重新构建。切换提交后，即使引擎版本号不变，使用 `SKIP_SIMULATOR_BUILD=1`、`SKIP_SIMULATOR_RUNTIME_BUILD=1` 或跳过编译的参数也不能复用其他提交或缺少提交记录的旧产物。遇到 `Simulator commit mismatch` 时，清除跳过编译的环境变量和参数，重新运行构建。此前发布的完整 SDK 仍可按原有清单校验。
 
 `--dry-run` 只预览当前已有文件；它不会执行构建，也不会把尚未编译的文件计入预览。已有预编译产物时可用 `--skip-build` 直接打包。
 

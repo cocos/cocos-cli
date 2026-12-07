@@ -99,9 +99,9 @@ async function buildSimulatorRuntime(enginePath, options = {}) {
     }
 
     const engineDir = normalizeEngineDir(resolveEngineDir(enginePath));
-    const { simulatorSourceCommit, writeArtifactManifest } = require('./simulator-artifact');
-    const initialCommit = simulatorSourceCommit(engineDir);
+    const { beginSimulatorBuild, writeArtifactManifest } = require('./simulator-artifact');
     const staticDir = getSimulatorStaticDir(engineDir);
+    const initialCommit = await beginSimulatorBuild(staticDir, engineDir);
     const engineOutput = path.join(engineDir, 'bin', 'native-preview');
 
     const ccbuildModule = resolveModule('@cocos/ccbuild', engineDir);
