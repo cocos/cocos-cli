@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { copy } = require('fs-extra');
+const { matchesInstallation } = require('./tool-integrity');
 const { globby } = require('globby');
 const { getToolsForPlatform, platformVariantToolDirs } = require('./download-tools');
 
@@ -49,11 +50,15 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform,
         ? JSON.parse(await fs.readFile(path.join(rootDir, toolManifestPath), 'utf8')) : {};
     const installed = new Set(toolFiles.map(file => file.split('/')[2]));
     const included = new Set(toolFiles);
-    for (const { dist, requiredFile } of tools) {
+    for (const tool of tools) {
+        const { dist, requiredFile } = tool;
         if (requireTools && requiredFile) {
             const entry = `${toolsDir}/${dist}/${requiredFile}`;
             const stat = included.has(entry) && await fs.lstat(path.join(rootDir, entry));
             if (!stat || !stat.isFile() || !stat.size) throw new Error('Missing or empty release tool: ' + entry);
+            if (!await matchesInstallation(path.join(rootDir, toolsDir, dist), tool, sourceManifest[dist])) {
+                throw new Error('Release tool integrity mismatch: ' + dist + '. Run npm run download-tools.');
+            }
             if (platform === 'darwin' && process.platform !== 'win32' && !path.extname(requiredFile) && !(stat.mode & 0o111)) {
                 throw new Error('Release tool is not executable: ' + entry);
             }
@@ -62,12 +67,13 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform,
     return { files, toolManifest: filterToolManifest(platform, installed, sourceManifest) };
 }
 
-function filterToolManifest(platform, installed, sourceManifest) {
+function filterToolManifest(platform, installed, sourceManifest, { dryRun = false } = {}) {
     const toolManifest = {};
     for (const { dist, url } of getToolsForPlatform(platform)) {
         if (!installed.has(dist)) continue;
         const record = sourceManifest[dist];
-        if (platformVariantToolDirs.has(dist) && record?.url !== url) {
+        const legacy = dryRun && record?.url === url.replace('https:', 'http:');
+        if (platformVariantToolDirs.has(dist) && record?.url !== url && !legacy) {
             throw new Error(`Tool ${dist} has no matching download record for ${platform}. Check the setup:dev tool download log.`);
         }
         if (record) toolManifest[dist] = record;

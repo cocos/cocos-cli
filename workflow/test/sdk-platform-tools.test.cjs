@@ -28,6 +28,49 @@ function downloader(root, fail = false) {
     };
     return value;
 }
+test('tool upgrade and CI repair reject linked roots before touching outside files', async t => {
+    for (const relative of ['static', 'static/tools', 'static/tools/cmake', '.temp']) {
+        const root = fixture(t);
+        const outside = fixture(t);
+        const d = new ToolDownloader({ projectRoot: root });
+        const tool = getToolsForPlatform('win32').find(item => item.dist === 'cmake');
+        const link = path.join(root, relative);
+        fs.mkdirSync(path.dirname(link), { recursive: true });
+        fs.symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+        const marker = path.join(outside, 'marker');
+        fs.writeFileSync(marker, 'keep');
+        d.downloadFile = async () => assert.fail('unexpected download');
+        const result = await d.processTool(tool, 0, 1);
+        assert.match(result.error, /Unsafe tool directory/);
+        await assert.rejects(d.run(), /Unsafe tool directory/);
+        if (relative === 'static' || relative === 'static/tools') {
+            await assert.rejects(prepareFull(d, null), /Unsafe tool directory/);
+        }
+        assert.deepEqual(fs.readdirSync(outside), ['marker']);
+        assert.equal(fs.readFileSync(marker, 'utf8'), 'keep');
+    }
+});
+
+test('local downloads repair modified contents and preserve the previous install if a refresh fails', async t => {
+    const root = fixture(t);
+    const d = downloader(root);
+    const tool = getToolsForPlatform().find(item => item.dist === 'keystore');
+    fs.mkdirSync(d.tempDir);
+    fs.mkdirSync(d.toolsDir);
+    const target = path.join(d.toolsDir, tool.dist, tool.requiredFile);
+    const run = () => d.processTool(tool, 0, 1);
+    assert.equal((await run()).skipped, false);
+    assert.equal((await run()).skipped, true);
+    fs.writeFileSync(target, 'x'.repeat(tool.url.length));
+    assert.equal((await run()).skipped, false);
+    assert.equal(fs.readFileSync(target, 'utf8'), tool.url);
+    assert.equal((await run()).skipped, true);
+    fs.writeFileSync(path.join(path.dirname(target), 'unexpected'), 'extra');
+    d.downloadFile = async () => { throw Error('offline'); };
+    assert.equal((await run()).success, false);
+    assert.equal(fs.readFileSync(target, 'utf8'), tool.url);
+});
+
 test('tool downloads handle relative redirects, empty responses and interrupted streams without partial files', async t => {
     const root = fixture(t);
     const server = require('node:http').createServer((req, res) => {

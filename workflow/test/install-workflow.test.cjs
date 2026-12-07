@@ -380,16 +380,19 @@ test('release checks the final file list for platform tool entries', async t => 
     for (const platform of ['win32', 'darwin']) {
         const root = fixture(t);
         const manifest = {};
-        for (const { dist, url, requiredFile } of getToolsForPlatform(platform)) {
-            manifest[dist] = { url };
+        for (const { dist, url, requiredFile, sha256 } of getToolsForPlatform(platform)) {
+            manifest[dist] = { url, sha256 };
             const file = write(root, 'static/tools/' + dist + '/' + requiredFile, 'tool');
             fs.chmodSync(file, 0o755);
+            manifest[dist].installedSha256 = await require('../tool-integrity').installedDigest(path.join(root, 'static/tools', dist));
         }
         write(root, toolManifestPath, manifest);
         const check = ignore => collectReleaseFiles(root, ignore, platform, { requireTools: true });
         const webp = platform === 'win32' ? 'static/tools/libwebp_win32/bin/cwebp.exe' : 'static/tools/libwebp_darwin/bin/cwebp';
         await check([]);
         await assert.rejects(check([webp]), /Missing or empty release tool/);
+        write(root, webp, 'fake');
+        await assert.rejects(check([]), /integrity mismatch/);
         write(root, webp, '');
         await assert.rejects(check([]), /Missing or empty release tool/);
     }

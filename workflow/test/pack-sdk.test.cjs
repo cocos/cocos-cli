@@ -48,6 +48,36 @@ test('CLI snapshot omits engine, secrets, test outputs and source lifecycle scri
     assert.equal(fs.readFileSync(path.join(options.source, 'dist/cli.js'), 'utf8'), 'prepared');
 });
 
+test('CLI dry-run leaves legacy HTTP tools untouched and packing upgrades only installed tools', async t => {
+    const options = fixture(t);
+    const { ToolDownloader, getToolsForPlatform } = require('../download-tools');
+    const tool = getToolsForPlatform().find(item => item.dist === 'keystore');
+    const manifest = 'static/tools/manifest.json';
+    const key = 'static/tools/keystore/' + tool.requiredFile;
+    const legacy = { keystore: { url: tool.url.replace('https:', 'http:') } };
+    write(options.source, manifest, legacy);
+    write(options.source, key, 'old');
+    const calls = [];
+    t.mock.method(ToolDownloader.prototype, 'downloadFile', async (url, file, retries, digest) => {
+        calls.push([url, digest]);
+        fs.writeFileSync(file, 'verified');
+    });
+    t.mock.method(ToolDownloader.prototype, 'extractFile', async (file, folder, entry) => {
+        fs.copyFileSync(file, path.join(folder, entry));
+    });
+    await packSdk({ ...options, dryRun: true });
+    assert.deepEqual(calls, []);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.source, manifest))), legacy);
+    await packSdk(options);
+    assert.deepEqual(calls, [[tool.url, tool.sha256]]);
+    assert.equal(fs.readFileSync(path.join(options.output, key), 'utf8'), 'verified');
+    const updated = JSON.parse(fs.readFileSync(path.join(options.output, manifest))).keystore;
+    assert.equal(updated.url, tool.url);
+    assert.match(updated.installedSha256, /^[a-f0-9]{64}$/);
+    await packSdk({ ...options, output: options.output + '-warm' });
+    assert.equal(calls.length, 1);
+});
+
 test('CLI snapshot keeps platform runtime assets while omitting adapter sources, maps and foreign tools', async t => {
     const options = fixture(t);
     const platform = 'packages/platforms/example/';
@@ -58,7 +88,10 @@ test('CLI snapshot keeps platform runtime assets while omitting adapter sources,
     for (const file of ['package.json', 'i18n/en.js', 'tools/runtime.zip']) write(options.source, platform + file, 'keep');
     write(options.source, 'static/tools/foreign/tool', 'omit');
     write(options.source, 'static/tools/keystore/debug.keystore', 'keep');
-    write(options.source, 'static/tools/manifest.json', { foreign: { url: 'old' }, keystore: { url: 'current' } });
+    const { url, sha256 } = require('../download-tools').getToolsForPlatform().find(t => t.dist === 'keystore');
+    const installedSha256 = await require('../tool-integrity').installedDigest(path.join(options.source, 'static/tools/keystore'));
+    const keystore = { url, sha256, installedSha256 };
+    write(options.source, 'static/tools/manifest.json', { foreign: { url: 'old' }, keystore });
     await packSdk(options);
     const manifest = JSON.parse(fs.readFileSync(path.join(options.output, 'cli-sdk.json')));
     const files = manifest.files.map(entry => entry.path);
@@ -66,7 +99,7 @@ test('CLI snapshot keeps platform runtime assets while omitting adapter sources,
         ['dist/index.js', 'i18n/en.js', 'package.json', 'tools/runtime.zip']);
     assert.equal(fs.readFileSync(path.join(options.output, platform, 'dist/index.js'), 'utf8'), 'run();\n');
     assert(!files.includes('static/tools/foreign/tool'));
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.output, 'static/tools/manifest.json'))), { keystore: { url: 'current' } });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.output, 'static/tools/manifest.json'))), { keystore });
 });
 
 test('CLI snapshot resolves both cc declaration proxies without the original engine checkout', async t => {

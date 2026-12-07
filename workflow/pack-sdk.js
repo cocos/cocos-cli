@@ -12,7 +12,8 @@ const { readGitCommit, hasGitChanges, runCommand } = require('./utils');
 const { platformArtifacts } = require('./build-simulator');
 
 const { filterToolManifest, platformRuntimePath, platformRuntimeContent } = require('./release-files');
-const hostToolDirs = new Set(require('./download-tools').getToolsForPlatform().map(tool => tool.dist));
+const { ToolDownloader, getToolsForPlatform } = require('./download-tools');
+const hostToolDirs = new Set(getToolsForPlatform().map(tool => tool.dist));
 const CLI_TYPES = ['packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts'];
 // Both packages/cc-module and node_modules/cc are two levels below the SDK root.
 const portableCcDeclarations = CLI_TYPES.map(file => `/// <reference path="../../${file}" />\n`).join('');
@@ -151,12 +152,37 @@ function resolveSdkSource(kind, source) {
     return { root, pkg };
 }
 
-async function planSdk({ kind, source }) {
+async function prepareSnapshotTools(root, dryRun) {
+    const downloader = new ToolDownloader({ projectRoot: root });
+    const tools = getToolsForPlatform().filter(tool => fs.existsSync(path.join(downloader.toolsDir, tool.dist)));
+    const refresh = [];
+    for (const [index, tool] of tools.entries()) {
+        const record = downloader.manifest[tool.dist];
+        if (!record || ![tool.url, tool.url.replace('https:', 'http:')].includes(record.url)) {
+            throw new Error('Unexpected tool origin for ' + tool.dist + '. Run npm run download-tools.');
+        }
+        downloader.checkPaths(path.join(downloader.toolsDir, tool.dist));
+        if (dryRun) {
+            if (record.url !== tool.url || record.sha256 !== tool.sha256 || !record.installedSha256) refresh.push(tool.dist);
+        } else {
+            // Only refresh tools already installed for this host. Keep minimal CI snapshots minimal.
+            downloader.ensureDir(downloader.tempDir);
+            const result = await downloader.processTool(tool, index, tools.length);
+            if (!result.success) throw new Error('Unable to prepare ' + tool.dist + ': ' + result.error);
+        }
+    }
+    if (refresh.length) console.warn('Tools requiring verified download before packing: ' + refresh.join(', '));
+    if (downloader.manifestDirty) downloader.saveManifest();
+    if (!dryRun && tools.length) downloader.cleanupTempDir();
+}
+
+async function planSdk({ kind, source, dryRun = true }) {
     const { root, pkg } = resolveSdkSource(kind, source);
     for (const required of REQUIRED[kind]) {
         const stat = fs.statSync(path.join(root, required), { throwIfNoEntry: false });
         if (!stat?.isFile() || !stat.size) throw new Error(`Missing ${kind} SDK build input: ${required}. Expected a nonempty file.`);
     }
+    if (kind === 'cli') await prepareSnapshotTools(root, dryRun);
     const bundledPackages = kind === 'engine' && fs.existsSync(path.join(root, XCODE_TOOL, 'package.json')) ? [XCODE_TOOL] : [];
     const graph = dependencies(root, pkg, bundledPackages);
     const units = (kind === 'cli' ? CLI_ROOTS : ENGINE_ROOTS)
@@ -174,7 +200,7 @@ async function planSdk({ kind, source }) {
         if (toolManifest) {
             const records = readJson(toolManifest.source);
             const installed = new Set([...files.keys()].filter(file => file.startsWith('static/tools/')).map(file => file.split('/')[2]));
-            const filtered = filterToolManifest(process.platform, installed, records);
+            const filtered = filterToolManifest(process.platform, installed, records, { dryRun });
             toolManifest.content = Buffer.from(JSON.stringify(filtered, null, 2));
             toolManifest.bytes = toolManifest.content.length;
         }
@@ -339,7 +365,7 @@ async function packSdk(options) {
             platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules }, kind);
         await verifySdkFiles(root, previous);
     }
-    const plan = await planSdk({ kind, source: root });
+    const plan = await planSdk({ kind, source: root, dryRun: Boolean(dryRun) });
     if (initialCommit && !dirtyAtStart && !previous) {
         // Git ignores simulator outputs. A clean checkout alone cannot prove their provenance.
         for (const [directory, artifactKind] of simulatorDirectories) {

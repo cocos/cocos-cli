@@ -5,6 +5,7 @@ const https = require('https');
 const { pipeline } = require('node:stream/promises');
 const http = require('http');
 const { execFileSync } = require('child_process');
+const { assertToolDirectory, installedDigest, matchesInstallation, writeManifest } = require('./tool-integrity');
 const { windowsTar } = require('./utils');
 
 // 工具配置
@@ -217,10 +218,10 @@ function containsToolFiles(directory, requiredFile) {
 
 // 工具类
 class ToolDownloader {
-    constructor({ execFile = execFileSync } = {}) {
+    constructor({ execFile = execFileSync, projectRoot = path.dirname(__dirname) } = {}) {
         this.execFile = execFile;
         this.scriptDir = __dirname;
-        this.projectRoot = path.dirname(this.scriptDir);
+        this.projectRoot = path.resolve(projectRoot);
         this.toolsDir = path.join(this.projectRoot, 'static', 'tools');
         this.tempDir = path.join(this.projectRoot, '.temp');
         this.platform = process.platform;
@@ -244,12 +245,23 @@ class ToolDownloader {
         }
     }
 
-    // 加载 manifest
+    // Check each directory before following any path through the workspace.
+    checkPaths(target) {
+        assertToolDirectory(this.projectRoot, this.toolsDir);
+        assertToolDirectory(this.projectRoot, this.tempDir);
+        if (target) {
+            if (path.dirname(path.resolve(target)) !== path.resolve(this.toolsDir)) throw Error('Invalid tool destination: ' + target);
+            assertToolDirectory(this.projectRoot, target);
+        }
+    }
+
     loadManifestLocalFile() {
-        if (fs.existsSync(this.manifestPath)) {
+        this.checkPaths();
+        if (fs.lstatSync(this.manifestPath, { throwIfNoEntry: false })?.isFile()) {
             try {
                 const data = fs.readFileSync(this.manifestPath, 'utf-8');
-                return JSON.parse(data);
+                const manifest = JSON.parse(data);
+                return manifest && typeof manifest === 'object' && !Array.isArray(manifest) ? manifest : {};
             } catch (error) {
                 console.warn(`⚠️  无法读取 manifest.json: ${error.message}`);
                 return {};
@@ -258,15 +270,14 @@ class ToolDownloader {
         return {};
     }
 
-    recordTool(tool) {
-        this.manifest[tool.dist] = { url: tool.url, sha256: tool.sha256, timestamp: new Date().toISOString() };
+    recordTool(tool, installedSha256) {
+        this.manifest[tool.dist] = { url: tool.url, sha256: tool.sha256, installedSha256, timestamp: new Date().toISOString() };
         this.manifestDirty = true;
     }
 
     saveManifest() { // 先写临时文件，再 rename，避免写入一半导致文件损坏
-        const tempManifestPath = this.manifestPath + '.tmp';
-        fs.writeFileSync(tempManifestPath, JSON.stringify(this.manifest, null, 2), 'utf-8');
-        fs.renameSync(tempManifestPath, this.manifestPath);
+        this.checkPaths();
+        writeManifest(this.manifestPath, JSON.stringify(this.manifest, null, 2));
         console.log(`📝 更新 manifest.json`);
     }
 
@@ -332,6 +343,7 @@ class ToolDownloader {
     async extractFile(zipPath, extractDir, requiredFile) {
         console.log(`📦 解压: ${path.basename(zipPath)}`);
 
+        this.checkPaths(extractDir);
         const root = fs.realpathSync.native(this.toolsDir);
         const target = path.resolve(extractDir);
         if (path.relative(root, fs.realpathSync.native(path.dirname(target))) !== '' || target === path.dirname(target)) {
@@ -351,7 +363,7 @@ class ToolDownloader {
 
         const failures = [];
         for (const [name, extract] of extractors) {
-            const staging = fs.mkdtempSync(path.join(root, '.extract-'));
+            const staging = fs.mkdtempSync(path.join(this.toolsDir, '.extract-'));
             try {
                 try {
                     extract(staging);
@@ -365,17 +377,11 @@ class ToolDownloader {
                     continue;
                 }
 
-                const old = fs.lstatSync(target, { throwIfNoEntry: false });
-                if (old) {
-                    if (!old.isDirectory() || old.isSymbolicLink() || path.dirname(fs.realpathSync.native(target)) !== root) {
-                        throw new Error(`Invalid existing tool directory: ${target}`);
-                    }
-                    fs.rmSync(target, { recursive: true, force: true });
-                }
-                fs.renameSync(staging, target);
+                this.installDirectory(staging, target);
                 console.log(`✅ 解压完成 (${name}): ${path.basename(zipPath)}`);
                 return;
             } finally {
+                this.checkPaths(staging);
                 if (fs.existsSync(staging) && path.dirname(fs.realpathSync.native(staging)) === root) {
                     fs.rmSync(staging, { recursive: true, force: true });
                 }
@@ -419,27 +425,34 @@ class ToolDownloader {
         return ['.zip', '.tar', '.gz', '.7z', '.rar'].includes(ext);
     }
 
-    // 复制文件到目标目录
-    async copyFile(sourcePath, targetDir) {
-        console.log(`📋 复制: ${path.basename(sourcePath)}`);
-
+    // Keep the previous install until the verified replacement is in place.
+    installDirectory(staging, target) {
+        this.checkPaths(target);
+        this.checkPaths(staging);
+        const previous = fs.existsSync(target) ? path.join(this.toolsDir, '.previous-' + randomUUID()) : undefined;
+        if (previous) fs.renameSync(target, previous);
         try {
-            const fileName = path.basename(sourcePath);
-            const targetPath = path.join(targetDir, fileName);
-            const target = fs.lstatSync(targetDir, { throwIfNoEntry: false });
-            if (target && !target.isDirectory()) throw new Error('Invalid tool directory: ' + targetDir);
-            const existing = fs.lstatSync(targetPath, { throwIfNoEntry: false });
-            if (existing && !existing.isFile()) throw new Error('Invalid tool file: ' + targetPath);
-            if (!fs.statSync(sourcePath).size) throw new Error('Empty tool download: ' + fileName);
-
-            // 确保目标目录存在
-            this.ensureDir(targetDir);
-
-            // 复制文件
-            fs.copyFileSync(sourcePath, targetPath);
-            console.log(`✅ 复制完成: ${fileName}`);
+            fs.renameSync(staging, target);
         } catch (error) {
-            throw new Error(`复制失败: ${error.message}`);
+            if (previous) fs.renameSync(previous, target);
+            throw error;
+        }
+        if (previous) {
+            this.checkPaths(previous);
+            fs.rmSync(previous, { recursive: true, force: true });
+        }
+    }
+
+    async copyFile(sourcePath, targetDir, requiredFile) {
+        this.checkPaths(targetDir);
+        const staging = fs.mkdtempSync(path.join(this.toolsDir, '.extract-'));
+        try {
+            fs.copyFileSync(sourcePath, path.join(staging, path.basename(sourcePath)));
+            if (!containsToolFiles(staging, requiredFile)) throw new Error('Missing or empty tool: ' + targetDir);
+            this.installDirectory(staging, targetDir);
+        } finally {
+            this.checkPaths(staging);
+            fs.rmSync(staging, { recursive: true, force: true });
         }
     }
 
@@ -454,21 +467,13 @@ class ToolDownloader {
             const tempFilePath = path.join(this.tempDir, fileName);
             const targetDir = path.join(this.toolsDir, tool.dist);
 
-            // 发布时以下载记录区分共用目录名的不同宿主版本。
-            if (containsToolFiles(targetDir, tool.requiredFile)) {
-                const existing = this.manifest[tool.dist];
-                const requiresRecord = process.env.COCOS_RELEASE_TOOLS === 'true' && platformVariantToolDirs.has(tool.dist);
-                if ((existing?.url === tool.url && existing.sha256 === tool.sha256) || (!existing && !requiresRecord && !tool.sha256)) {
-                    if (!existing) {
-                        // 老用户首次升级：以当前 url 建立基线，不重新下载
-                        this.recordTool(tool);
-                    }
-                    console.log(`⏭️  跳过 ${tool.dist} (未变化)`);
-                    return { success: true, skipped: true };
-                }
+            this.checkPaths(targetDir);
+            if (containsToolFiles(targetDir, tool.requiredFile)
+                && await matchesInstallation(targetDir, tool, this.manifest[tool.dist])) {
+                console.log('Reusing verified tool: ' + tool.dist);
+                return { success: true, skipped: true };
             }
 
-            // 下载
             await this.downloadFile(tool.url, tempFilePath, 3, tool.sha256);
 
             // 判断是否需要解压
@@ -477,7 +482,7 @@ class ToolDownloader {
                 await this.extractFile(tempFilePath, targetDir, tool.requiredFile);
             } else {
                 // 直接复制文件
-                await this.copyFile(tempFilePath, targetDir);
+                await this.copyFile(tempFilePath, targetDir, tool.requiredFile);
                 if (!containsToolFiles(targetDir, tool.requiredFile)) throw new Error('Missing or empty tool: ' + tool.dist);
             }
 
@@ -495,7 +500,8 @@ class ToolDownloader {
             }
 
             console.log(`✅ ${tool.dist} 处理完成`);
-            this.recordTool(tool);
+            this.checkPaths(targetDir);
+            this.recordTool(tool, await installedDigest(targetDir));
 
             // 在 CI 环境下打印目录结构，方便调试
             if (process.env.GITHUB_ACTIONS) {
@@ -532,6 +538,10 @@ class ToolDownloader {
 
     // 主函数
     async run() {
+        this.checkPaths();
+        for (const tool of getToolsForPlatform(this.platform)) {
+            if (!this.minimal || tool.essential) this.checkPaths(path.join(this.toolsDir, tool.dist));
+        }
         console.log(`🖥️  当前平台: ${this.platform}`);
 
         // 检查解压工具

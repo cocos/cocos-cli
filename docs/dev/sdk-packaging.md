@@ -28,7 +28,9 @@ Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作�
 
 `pack:cli-sdk` 生成的独立快照和 Node.js、Electron 发布包都使用包内 `packages/cocos-cli-types/` 的声明文件。独立快照中的 `packages/cc-module/cc.d.ts` 和 `node_modules/cc/cc.d.ts`（如有）共用相同的相对引用。自定义引擎源码目录移动或删除后，这些引用仍能解析。使用临时 Engine SDK 时，构建结束后会恢复工作区原有的 `packages/cc-module/cc.d.ts`。如果构建前没有该文件，则删除临时生成的文件。
 
-本地和 Actions 发布都会准备当前平台的完整工具集，忽略测试环境的 `MINIMAL_DOWNLOAD_TOOLS=true`。工具通过 HTTPS 下载，解压前校验预先记录的 SHA-256。首次使用新版流程时会重新下载没有匹配摘要记录的工具。发布前会检查工具入口文件是否存在且非空。工具下载、解压或校验失败时会中止发布。macOS 启用并配置公证后，只有公证结果为 `Accepted` 才会继续发布。下载暂存目录 `.temp/`、指定的引擎下载记录及其同目录下对应的 ZIP 不会进入 CLI 包。
+本地和 Actions 发布都会准备当前平台的完整工具集，忽略测试环境的 `MINIMAL_DOWNLOAD_TOOLS=true`。工具通过 HTTPS 下载，解压前校验预先记录的 SHA-256。下载器会记录解压后文件清单的摘要，复用时核对文件路径、内容和权限。缺少匹配记录或校验失败时，只重新下载受影响的工具。发布前再次检查入口文件和安装目录摘要。工具目录、上级目录或下载暂存目录使用符号链接或 Windows Junction 时会停止处理。工具下载、解压或校验失败时会中止发布。macOS 启用并配置公证后，只有公证结果为 `Accepted` 才会继续发布。下载暂存目录 `.temp/`、指定的引擎下载记录及其同目录下对应的 ZIP 不会进入 CLI 包。
+
+`pack:cli-sdk -- --dry-run` 只提示需要升级的旧 HTTP 工具记录，不下载或修改文件。实际执行 `npm run pack:cli-sdk` 时会在所选源码目录更新已安装的工具，首次升级需要联网。工具来源与当前平台不符时，先执行 `npm run download-tools`。
 
 `pack:cli-sdk` 和 `npm run release` 都保留小游戏平台的运行文件和工具 ZIP，排除平台根目录下的 `adapter/`、`scripts/` 及构建产物中的源码映射。
 
