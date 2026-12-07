@@ -1,6 +1,6 @@
 import chalk from 'chalk';
 import { BaseCommand } from './base';
-import { defaultSessionFile, runLogout, runWhoami, startLogin } from '../core/auth/oauth';
+import { defaultSessionFile, runLogout, startLogin } from '../core/auth/oauth';
 
 /**
  * Local OAuth login. The channel is fixed to cocos_cli.
@@ -34,19 +34,6 @@ export class LoginCommand extends BaseCommand {
             .action(() => {
                 runLogout(defaultSessionFile());
                 process.exit(0);
-            });
-
-        this.program
-            .command('whoami')
-            .description('Show the current CLI login')
-            .action(async () => {
-                try {
-                    await runWhoami({ sessionFile: defaultSessionFile() });
-                    process.exit(0);
-                } catch (error) {
-                    console.error(chalk.red(error instanceof Error ? error.message : String(error)));
-                    process.exit(1);
-                }
             });
     }
 }
