@@ -15,6 +15,7 @@
     },
     "scripts": {
         "init": "node workflow/init.js",
+        "init:update": "node workflow/init.js --checkout=stash",
         "clear": "node workflow/clear.js",
         "fetch:engine": "node workflow/update-repo.js",
         "update:repos": "node workflow/update-repo.js --update",
