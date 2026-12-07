@@ -178,7 +178,8 @@ async function create7ZipArchive(sourceDir, outputPath, options = {}) {
 
     try {
         await runCommand(sevenBin.path7za, args, {
-            stdio: 'pipe',
+            shell: false,
+            stdio: ['ignore', 'ignore', 'inherit'],
             timeout: timeout,
             debug: true
         });

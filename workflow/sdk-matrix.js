@@ -8,6 +8,7 @@ const { parseArgs } = require('node:util');
 const { readPolicy, matchEngineVersion } = require('./engine-compatibility');
 const semver = require('semver');
 const { runCiTests } = require('./sdk-ci-tests');
+const { assertSdkComplete } = require('./engine-path');
 
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const host = () => ({ platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules });
@@ -82,6 +83,7 @@ function selectEngines(catalog, policy) {
     return supported.filter(sameHost).sort((a, b) => semver.compare(a.version, b.version) || a.revision.localeCompare(b.revision));
 }
 async function describeArtifact(location, kind) {
+    if (!remote(location)) assertSdkComplete(location);
     const bytes = await bytesAt(location, `${kind}-sdk.json`);
     const metadata = JSON.parse(bytes.toString('utf8'));
     return { location: path.resolve(location), version: metadata[`${kind}Version`], revision: metadata.revision, manifestSha256: sha(bytes),
@@ -140,6 +142,7 @@ async function checkArchiveContents(root, manifest) {
 }
 
 async function verifySdkFiles(root, manifest, { strict = false } = {}) {
+    assertSdkComplete(root);
     // Local SDKs can have runtime caches. A distribution archive must match the manifest exactly.
     if (strict) await checkArchiveContents(root, manifest);
     await mapLimit(manifest.files, async entry => {
@@ -151,6 +154,7 @@ async function verifySdkFiles(root, manifest, { strict = false } = {}) {
     });
 }
 async function materialize(descriptor, kind, cacheRoot, destination) {
+    if (!remote(descriptor.location)) assertSdkComplete(descriptor.location);
     const manifestBytes = await bytesAt(descriptor.location, `${kind}-sdk.json`);
     if (sha(manifestBytes) !== descriptor.manifestSha256) throw new Error('SDK manifest SHA256 mismatch');
     const metadata = JSON.parse(manifestBytes.toString('utf8'));

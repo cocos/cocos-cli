@@ -258,7 +258,8 @@ async function installDeps() {
     if (!context.args.dependenciesInstalled) {
         await runCommand('npm', ['install'], { cwd: context.rootDir, env: { ...process.env, COCOS_SKIP_POSTINSTALL_PREPARE: 'true' } });
     }
-    const env = { ...process.env, COCOS_RELEASE_TOOLS: 'true' };
+    // A developer's minimal test setup must not produce a partial release.
+    const env = { ...process.env, COCOS_RELEASE_TOOLS: 'true', COCOS_STRICT_TOOL_DOWNLOADS: 'true', MINIMAL_DOWNLOAD_TOOLS: 'false' };
     if (context.engine) {
         // setup:cli reuses the prepared engine and skips building the compiler.
         const compilerDir = path.join(context.rootDir, 'packages', 'engine-compiler');

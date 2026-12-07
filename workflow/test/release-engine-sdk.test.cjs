@@ -126,6 +126,15 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     await stampSimulator(engine);
     const sdk = path.join(work, 'sdk');
     const packed = await packSdk({ kind: 'engine', source: engine, output: sdk });
+    const incompleteMarker = path.join(sdk, '.sdk-incomplete');
+    const descriptor = await require('../sdk-matrix').describeArtifact(sdk, 'engine');
+    fs.writeFileSync(incompleteMarker, 'Packing in progress');
+    await assert.rejects(validateReleaseEngine(root, sdk), /Incomplete SDK.*sdk-incomplete/);
+    await assert.rejects(prepareReleaseEngineArchive({ root, source: sdk, receipt: descriptor, publishDir: work }), /Incomplete SDK/);
+    await assert.rejects(packSdk({ kind: 'engine', source: sdk, output: path.join(work, 'repack') }), /Incomplete SDK/);
+    await assert.rejects(require('../sdk-matrix').materialize(descriptor, 'engine', path.join(work, 'cache'), path.join(work, 'copy')), /Incomplete SDK/);
+    assert(!fs.readdirSync(work).some(name => name.endsWith('.zip')));
+    fs.unlinkSync(incompleteMarker);
     const declaration = path.join(sdk, 'bin/.declarations/cc.d.ts');
     const originalDeclaration = fs.readFileSync(declaration);
     fs.writeFileSync(declaration, '[]');
@@ -376,6 +385,22 @@ test('Electron release validates source, protects existing outputs and creates Z
         const [source, publishDir, mode] = process.argv.slice(1);
         require('./workflow/engine-path').resolveEnginePath = () => source;
         require('./workflow/utils').runCommand = async (cmd, args, options) => {
+            if (args.includes('setup:dev')) {
+                if (options.env.COCOS_STRICT_TOOL_DOWNLOADS !== 'true' || options.env.MINIMAL_DOWNLOAD_TOOLS !== 'false') {
+                    throw Error('Release must prepare the full tool set in strict mode');
+                }
+                if (mode === 'broken-tools') {
+                    const { ToolDownloader } = require('./workflow/download-tools');
+                    const downloader = new ToolDownloader();
+                    const path = require('node:path');
+                    Object.assign(downloader, {
+                        toolsDir: path.join(publishDir, 'tools'), tempDir: path.join(publishDir, '.temp'),
+                        checkExtractTools: () => true, processTool: async () => ({ success: false }),
+                    });
+                    process.env.COCOS_STRICT_TOOL_DOWNLOADS = options.env.COCOS_STRICT_TOOL_DOWNLOADS;
+                    await downloader.run();
+                }
+            }
             if (!args.includes('--production')) return;
             const fs = require('node:fs'), path = require('node:path');
             for (const name of ['.npmrc', 'node_modules/example/.env', 'node_modules/example/.env.local', 'node_modules/example/.npmrc']) {
@@ -412,9 +437,16 @@ test('Electron release validates source, protects existing outputs and creates Z
             gulp.series('release')(failed);
         }
     `, source, output, mode], { cwd: root, encoding: 'utf8', timeout: 60000, env: { ...process.env,
+        COCOS_STRICT_TOOL_DOWNLOADS: 'false', MINIMAL_DOWNLOAD_TOOLS: 'true',
         SKIP_SIMULATOR_BUILD: '1', DOWNLOAD_BASE_URL: 'https://cdn.example.test/', CODESIGN_IDENTITY: '', APPLE_DEVELOPER_ID: '',
     } });
-    const output = path.join(work, 'valid');
+    const brokenDir = path.join(work, 'broken-tools');
+    const broken = run(brokenDir, 'broken-tools');
+    assert.ifError(broken.error);
+    assert.notEqual(broken.status, 0);
+    assert.match(broken.stdout + broken.stderr, /ToolDownloader.run/);
+    assert(!fs.readdirSync(brokenDir).some(name => name.endsWith('.zip')));
+    const output = path.join(work, 'valid release');
     const result = run(output);
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -456,7 +488,7 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.notEqual(collision.status, 0);
     assert.match(collision.stdout + collision.stderr, /EEXIST|already exists/);
     assert.equal(fs.readFileSync(important, 'utf8'), 'preserve');
-    const upload = run(path.join(work, 'upload'), 'upload');
+    const upload = run(path.join(work, 'upload with spaces'), 'upload');
     assert.equal(upload.status, 0, upload.stdout + upload.stderr);
     assert.match(upload.stdout, /Both ZIPs ready for FTP/);
     fs.writeFileSync(path.join(source, 'cocos/core/platform/macro.ts'), '// changed without bumping version');
@@ -586,14 +618,18 @@ test('cleanup preserves unrelated outputs and an Engine ZIP shared with a newer 
             platform: 'win32', arch: 'x64', nodeAbi: '127', engineVersion: '4.0.0', sha256,
         }));
         fs.writeFileSync(output + '.zip', 'archive');
+        fs.writeFileSync(output + '.txt', 'a'.repeat(32));
         if (name === older) fs.utimesSync(info, 10000, 10000);
     }
     fs.writeFileSync(path.join(dir, engine), 'engine');
     const other = 'cocos-sdk-win-26120111-0.2.0';
     fs.mkdirSync(path.join(dir, other));
     fs.writeFileSync(path.join(dir, 'unrelated.zip'), 'user file');
+    const before = fs.readdirSync(dir).sort();
+    cleanupOldPublishFiles(dir, 2);
+    assert.deepEqual(fs.readdirSync(dir).sort(), before);
     cleanupOldPublishFiles(dir, 1);
-    assert.deepEqual(fs.readdirSync(dir).sort(), [engine, newer, newer + '.zip', other, 'unrelated.zip'].sort());
+    assert.deepEqual(fs.readdirSync(dir).sort(), [engine, newer, newer + '.zip', newer + '.txt', other, 'unrelated.zip'].sort());
     cleanupOldPublishFiles(dir, 0);
     assert.deepEqual(fs.readdirSync(dir).sort(), [other, 'unrelated.zip'].sort());
 });

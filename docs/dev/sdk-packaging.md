@@ -14,7 +14,7 @@ npm run release -- --nodejs --zip --engine-sdk D:/sdk/cocos-engine-sdk
 
 记录或 ZIP 不存在时，在当前机器编译引擎，需要准备下文列出的原生构建工具。网络异常、身份不匹配或摘要错误会中止发布。未配置下载根地址时仍可本地构建。默认的 `packages/engine` 会先执行 `update:repos`。该目录有未提交修改时，即使只打包也会停止。若要验证本地修改，可在 `config.local.json` 中将 `enginePath` 指向另一个自定义源码目录。自定义源码有未提交修改或缺少 Git 提交时，允许只打包，不复用 CDN，也不能上传该引擎。
 
-本地使用 `--engine-sdk` 和 `--engine-sdk-receipt` 时，相对路径从执行命令的目录解析。发布前会逐文件校验 SDK 清单。`cc-min` 和当前平台的模拟器等必要产物必须同时存在于清单和实际目录中。指定下载记录时，发布流程还会校验原始 ZIP 的摘要和引擎身份，用该 ZIP 的独立副本构建、测试和打包。
+本地使用 `--engine-sdk` 和 `--engine-sdk-receipt` 时，相对路径从执行命令的目录解析。发布前会逐文件校验 SDK 清单。目录中仍有 `.sdk-incomplete` 时，即使清单已经写入，也不能使用或重新打包该 SDK。`cc-min` 和当前平台的模拟器等必要产物必须同时存在于清单和实际目录中。指定下载记录时，发布流程还会校验原始 ZIP 的摘要和引擎身份，用该 ZIP 的独立副本构建、测试和打包。
 
 Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作区标记、必要产物和清单中的文件摘要。归档和解压校验会拒绝清单以外的文件及符号链接，清单本身 `engine-sdk.json` 除外。直接指定本地 SDK 目录时，运行缓存可以保留在原目录，发布快照只复制清单内的文件。
 
@@ -28,9 +28,13 @@ Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作�
 
 `pack:cli-sdk` 生成的独立快照和 Node.js、Electron 发布包都使用包内 `packages/cocos-cli-types/` 的声明文件。独立快照中的 `packages/cc-module/cc.d.ts` 和 `node_modules/cc/cc.d.ts`（如有）共用相同的相对引用。自定义引擎源码目录移动或删除后，这些引用仍能解析。使用临时 Engine SDK 时，构建结束后会恢复工作区原有的 `packages/cc-module/cc.d.ts`。如果构建前没有该文件，则删除临时生成的文件。
 
+本地和 Actions 发布都会准备当前平台的完整工具集，忽略测试环境的 `MINIMAL_DOWNLOAD_TOOLS=true`。工具下载或解压失败时会中止发布。下载暂存目录 `.temp/` 不会进入 CLI 包。
+
 CLI 发布时会在收集文件和安装依赖之后分别过滤 `.npmrc`、`.env`、`.env.*`、`workflow/test/` 和 `workflow/*.test.cjs`。清理只作用于发布目录，不沿工作区链接修改源码。本地预编译和 CDN 下载的 Engine SDK 也会检查文件清单。若清单包含 `.npmrc`、`.env` 或 `.env.*`，即使摘要正确也会停止发布，须重新打包引擎。
 
 无参数执行 `npm run release` 会构建两个目标并上传。指定参数时请使用 `npm run release --` 传递参数，并明确选择 `--nodejs` 或 `--electron`。发布脚本不支持 `--dry-run` 或 `--no-upload`。收到未知选项，或检测到 npm 将发布选项转成了 `npm_config_*` 环境变量时，脚本会在构建前退出。
+
+Actions 发布前会保留最近 6 个已完成的 CLI 发布目录。每个目录及其 ZIP、MD5 校验文件计为一组，仍被保留组引用的 Engine ZIP 会一起保留。
 
 启用上传后，所有发布目标构建和测试成功才开始上传。首次发布先上传独立 Engine ZIP，再写入对应的 CDN 记录，最后上传 CLI 包并登记元数据。CDN 命中时跳过 Engine 文件上传。旧 ZIP 缺少对应记录时，首次发布会从源码重新构建。只打包不上传可执行 `npm run release -- --nodejs --zip` 或 `npm run release -- --electron --zip`。
 

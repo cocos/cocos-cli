@@ -7,7 +7,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseArgs } = require('node:util');
 const semver = require('semver');
-const { resolveEnginePath } = require('./engine-path');
+const { assertSdkComplete, resolveEnginePath } = require('./engine-path');
 const { readGitCommit, hasGitChanges, runCommand } = require('./utils');
 const { platformArtifacts } = require('./build-simulator');
 
@@ -138,6 +138,7 @@ async function mapLimit(items, action, concurrency = 8) {
 function resolveSdkSource(kind, source) {
     if (!Object.hasOwn(REQUIRED, kind)) throw new Error('kind must be cli or engine');
     const root = fs.realpathSync.native(source);
+    assertSdkComplete(root);
     const pkg = readJson(path.join(root, 'package.json'));
     if (!semver.valid(pkg.version)) throw new Error(`Invalid ${kind} version: ${pkg.version}`);
     return { root, pkg };

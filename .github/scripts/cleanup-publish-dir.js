@@ -20,7 +20,15 @@ function releaseGroups(publishDir) {
                 || cli.platform !== (host === 'win' ? 'win32' : 'darwin')) continue;
             const engine = JSON.parse(fs.readFileSync(path.join(dir, `engine-info-${host}.json`), 'utf8'));
             const files = [];
-            if (/^sha256:[a-f0-9]{64}$/.test(cli.hash)) files.push(name + '.zip');
+            if (/^sha256:[a-f0-9]{64}$/.test(cli.hash)) {
+                files.push(name + '.zip');
+                // Only claim the MD5 sidecar written by the release workflow.
+                const sidecar = name + '.txt';
+                if (entries.get(sidecar)?.isFile() && fs.statSync(path.join(publishDir, sidecar)).size === 32
+                    && /^[a-f0-9]{32}$/.test(fs.readFileSync(path.join(publishDir, sidecar), 'utf8'))) {
+                    files.push(sidecar);
+                }
+            }
             if (/^[a-f0-9]{64}$/.test(engine.sha256)) {
                 files.push(`cocos-engine-sdk-${engine.engineVersion}-${engine.platform}-${engine.arch}-node${engine.nodeAbi}-${engine.sha256}.zip`);
             }
@@ -41,8 +49,8 @@ function cleanupOldPublishFiles(publishDir, keepCount = 6) {
         const retained = new Set();
         const obsolete = new Set();
         // Keep each directory with its ZIPs, including Engine ZIPs shared by multiple targets.
-        for (const { name, files } of releaseGroups(publishDir)) {
-            const target = retained.size < keepCount ? retained : obsolete;
+        for (const [index, { name, files }] of releaseGroups(publishDir).entries()) {
+            const target = index < keepCount ? retained : obsolete;
             for (const file of [...files, name]) target.add(file);
         }
         for (const name of obsolete) {
@@ -50,7 +58,7 @@ function cleanupOldPublishFiles(publishDir, keepCount = 6) {
             const file = path.join(publishDir, name);
             const stat = fs.lstatSync(file);
             if (stat.isDirectory() && !name.endsWith('.zip')) fs.rmSync(file, { recursive: true });
-            else if (stat.isFile() && name.endsWith('.zip')) fs.unlinkSync(file);
+            else if (stat.isFile() && (name.endsWith('.zip') || name.endsWith('.txt'))) fs.unlinkSync(file);
             else continue;
             console.log('已清理旧发布产物 ' + name);
         }

@@ -19,7 +19,7 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform)
     const tools = getToolsForPlatform(platform);
     const toolPatterns = tools.flatMap(({ dist }) => [`${toolsDir}/${dist}`, `${toolsDir}/${dist}/**`]);
     const options = { cwd: rootDir, dot: true, onlyFiles: true, expandDirectories: false, ignore };
-    const projectIgnore = [...ignore, `${toolsDir}/**`, `${platformsDir}/**`, 'packages/engine/**', 'temp/engine-sdk/**', 'config.local.json'];
+    const projectIgnore = [...ignore, `${toolsDir}/**`, `${platformsDir}/**`, 'packages/engine/**', '.temp/**', 'temp/engine-sdk/**', 'config.local.json'];
     const [projectFiles, toolFiles, platformFiles] = await Promise.all([
         globby(['**/*'], { ...options, ignore: projectIgnore }),
         globby([...toolPatterns, toolManifestPath], options),

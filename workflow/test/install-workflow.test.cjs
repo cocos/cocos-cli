@@ -306,7 +306,7 @@ test('release copies only matching host tools and keeps shared tools and target 
     const sharedFiles = ['static/tools/cmake/bin/tool', 'static/tools/keystore/debug.keystore',
         'static/build-templates/android/marker', 'packages/platforms/wechatgame/dist/index.js'];
     const excludedFiles = ['static/tools/.sdk-tool-integrity.json', 'static/tools/unknown/old-tool', '.publish/old-release/file',
-        'temp/engine-sdk/old/bin/loader.js', 'packages/engine/bin/loader.js', 'config.local.json',
+        '.temp/broken-tool.zip', 'temp/engine-sdk/old/bin/loader.js', 'packages/engine/bin/loader.js', 'config.local.json',
         '.npmrc', '.env', '.env.local', 'workflow/test/example.test.cjs', 'workflow/postinstall.test.cjs',
         'packages/platforms/wechatgame/node_modules/demo/.npmrc', 'packages/platforms/wechatgame/dist/.env.test',
         'static/tools/cmake/.npmrc'];

@@ -23,6 +23,13 @@ function resolveConfiguredEnginePath(cliRoot) {
     return path.resolve(cliRoot, config.enginePath);
 }
 
+function assertSdkComplete(root) {
+    const marker = path.join(root, '.sdk-incomplete');
+    if (fs.lstatSync(marker, { throwIfNoEntry: false })) {
+        throw new Error(`Incomplete SDK at ${root}: .sdk-incomplete is present. Finish packing or rebuild the SDK.`);
+    }
+}
+
 /** Resolve one SDK identity without loading engine code or writing project files. */
 function resolveEngineSelection(root, { explicitPath, projectRoot, projectConfig = {} } = {}) {
     if (!projectConfig || typeof projectConfig !== 'object' || Array.isArray(projectConfig)) throw new Error('engineSdk must be an object');
@@ -43,6 +50,7 @@ function resolveEngineSelection(root, { explicitPath, projectRoot, projectConfig
     const read = filename => JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, ''));
     try {
         selected = fs.realpathSync(selected);
+        assertSdkComplete(selected);
         const pkg = read(path.join(selected, 'package.json'));
         if (typeof pkg.version !== 'string' || !pkg.version.trim()) throw new Error('package.json.version is missing');
         const metadataPath = path.join(selected, 'engine-sdk.json');
@@ -64,4 +72,4 @@ function resolveEngineSelection(root, { explicitPath, projectRoot, projectConfig
     }
 }
 
-module.exports = { resolveConfiguredEnginePath, resolveEnginePath, resolveEngineSelection };
+module.exports = { assertSdkComplete, resolveConfiguredEnginePath, resolveEnginePath, resolveEngineSelection };
