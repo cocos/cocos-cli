@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { createHash, randomUUID } = require('node:crypto');
 const path = require('path');
 const https = require('https');
 const { pipeline } = require('node:stream/promises');
@@ -10,69 +11,81 @@ const { windowsTar } = require('./utils');
 const tools = {
     win32: [
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/unzip.exe',
+            url: 'https://download.cocos.com/CocosSDK/tools/unzip.exe',
+            sha256: '2122557d350fd1c59fb0ef32125330bde673e9331eb9371b454c2ad2d82091ac',
             dist: 'unzip.exe',
             requiredFile: 'unzip.exe',
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/PVRTexToolCLI_win32_20251028.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/PVRTexToolCLI_win32_20251028.zip',
+            sha256: '27fc256847cb6d0e5b155cf0400aa6ffa6e56af15b08cf4bd6ed81fa5222756a',
             dist: 'PVRTexTool_win32',
             requiredFile: 'PVRTexToolCLI.exe',
             essential: true,
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/mali_win32.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/mali_win32.zip',
+            sha256: '6c157698f9e43267e08d995160ce5e121a3432732d021d3ae57a450c3672e47d',
             dist: 'mali_win32',
             requiredFile: 'etcpack.exe',
             essential: true,
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/libwebp_win32.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/libwebp_win32.zip',
+            sha256: 'e012f17d148e9bc0985ae1987c64df93efd7b68b28408dc1d87292fa64a55351',
             dist: 'libwebp_win32',
             requiredFile: 'bin/cwebp.exe',
             essential: true,
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/openSSLWin64.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/openSSLWin64.zip',
+            sha256: '7fff2b822a74f11835e7bd3c0e686cb20a669dc8ca1e80d5e512d9ce5a1038cf',
             dist: 'openSSLWin64',
             requiredFile: 'bin/openssl.exe',
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/Python27-win32.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/Python27-win32.zip',
+            sha256: 'd06cbee4dc0f80e00e4f4d51f8b79b1fde9245098cd985f004e1361b0de51f30',
             dist: 'Python27-win32',
             requiredFile: 'Python27/python.exe',
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/astcenc/astcenc-win32-5.2.0-250220.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/astcenc/astcenc-win32-5.2.0-250220.zip',
+            sha256: 'b048ca840c909e98d3acdcdbfe130dd335f89b0886985705ef92e657f9e48533',
             dist: 'astc-encoder',
             requiredFile: 'astcenc.exe',
             essential: true,
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/xiaomi-pack-tools-win32-202404.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/xiaomi-pack-tools-win32-202404.zip',
+            sha256: '0b3afd10061690ef1f0f04c51f38a6ecfe30982e152fe3dbb366726c977569c7',
             dist: 'xiaomi-pack-tools',
             requiredFile: 'package.json',
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/lightmap-tools-win32-230525.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/lightmap-tools-win32-230525.zip',
+            sha256: '4b5e3c1d4c429ac8d1b828da7b580946d7b5189c9496a4a478a9cc711a079001',
             dist: 'lightmap-tools',
             requiredFile: 'LightFX.exe',
             essential: true,
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/uvunwrap_win32_221025.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/uvunwrap_win32_221025.zip',
+            sha256: '397ae7dd4aeddb1163b8f6744f9fe2c955810c3358b8336685b3f4e01e4639c6',
             dist: 'LightFX',
             requiredFile: 'uvunwrap.exe',
             essential: true,
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/cmft_win32_x64-20230323.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/cmft_win32_x64-20230323.zip',
+            sha256: '56b7d214a43838793be6c89ef1336c23cb15e67e50b47b3b6b8ea713aa3db502',
             dist: 'cmft',
             requiredFile: 'cmftRelease64.exe',
             essential: true,
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/cmake-4.4.2-windows-x86_64.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/cmake-4.4.2-windows-x86_64.zip',
+            sha256: 'd488edf80097f9756f7e09d4ff54a74a028af27ddb63a0a9f8cfe78cb89d322f',
             dist: 'cmake',
             requiredFile: 'bin/cmake.exe',
             essential: true,
@@ -85,77 +98,90 @@ const tools = {
     ],
     darwin: [
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/PVRTexToolCLI_darwin_20251028.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/PVRTexToolCLI_darwin_20251028.zip',
+            sha256: 'f9fbc9c4c06821d3c0a73fff491f07a84069269c34f9518dd94640e73956c69a',
             dist: 'PVRTexTool_darwin',
             requiredFile: 'PVRTexToolCLI',
             essential: true,
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/mali_darwin.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/mali_darwin.zip',
+            sha256: 'ba4a5805513824823bf33f4d2e6d96666501544dca85749d4d1c85511187a29d',
             dist: 'mali_darwin',
             requiredFile: 'etcpack',
             essential: true,
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/libwebp-1.4.0-mac-universal.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/libwebp-1.4.0-mac-universal.zip',
+            sha256: '3a08efdc7ba1b513f15ef9a7cb80c4b9ad8bc4a57ced4d8c6ff4145677fd85fa',
             dist: 'libwebp_darwin',
             requiredFile: 'bin/cwebp',
             essential: true,
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/astcenc/astcenc-darwin-5.2.0-250220.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/astcenc/astcenc-darwin-5.2.0-250220.zip',
+            sha256: 'c950b11cb97734f80f341c725ef018c0eadbafe77862c0ec4df41a9bf551d820',
             dist: 'astc-encoder',
             requiredFile: 'astcenc',
             essential: true,
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/xiaomi-pack-tools-darwin-202404.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/xiaomi-pack-tools-darwin-202404.zip',
+            sha256: '6e62fbc1169d00c5ce8cbe9ecc732477650d4614c8fa5788879dd5985ccee97e',
             dist: 'xiaomi-pack-tools',
             requiredFile: 'package.json',
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/lightmap-tools-darwin-20241217.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/lightmap-tools-darwin-20241217.zip',
+            sha256: 'e758ec83fe9f73f49193a4387018ec4ad9eeac8ddd615897de884091bd809e6e',
             dist: 'lightmap-tools',
             requiredFile: 'LightFX',
             essential: true,
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/uvunwrap_darwin_20241217.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/uvunwrap_darwin_20241217.zip',
+            sha256: 'efacc8fdf347e8673fb65dfb0ad22c16870fcb1df4ef5b5966418044b6ad5d70',
             dist: 'LightFX',
             requiredFile: 'uvunwrap',
             essential: true,
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/cmft-darwin-20231124.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/cmft-darwin-20231124.zip',
+            sha256: '9172228e35c87e4677aa0d07724fa54313da1f97d19d9cec7f318fb9235b128e',
             dist: 'cmft',
             requiredFile: 'cmftRelease64',
             essential: true,
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/cmake-4.4.2-macos-universal.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/cmake-4.4.2-macos-universal.zip',
+            sha256: '1b5c15807e1422957162279c3aab3dfd8e87b79764da2cc070ef0e258201e5ea',
             dist: 'cmake',
             requiredFile: 'bin/cmake',
             essential: true,
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/process-info-20231116-darwin.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/process-info-20231116-darwin.zip',
+            sha256: 'e89fa48429595f6a99781d39649163efc76cb97046566de2ce2ba0700c5c13f9',
             dist: 'process-info',
             requiredFile: process.arch === 'arm64' ? 'mac_arm.node' : 'mac_x64.node',
         }
     ],
     common: [
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/quickgame-toolkit.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/quickgame-toolkit.zip',
+            sha256: 'ba3b9c72c0507eb840adf892fa9b41cfb304c7c0a1113dd763915ed64979c3e8',
             dist: 'quickgame-toolkit',
             requiredFile: 'package.json',
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/huawei-rpk-tools.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/huawei-rpk-tools.zip',
+            sha256: 'd35bb6fed2fe3703416d76654a9d62028b20bc4999b0ad1bd013f028cb344949',
             dist: 'huawei-rpk-tools',
             requiredFile: 'index.js',
         },
         {
-            url: 'http://download.cocos.com/CocosSDK/tools/debug.keystore-201112.zip',
+            url: 'https://download.cocos.com/CocosSDK/tools/debug.keystore-201112.zip',
+            sha256: '4eee025958612797984779e2c49bc4a810de58331e4d02b3ca1b0a658cf9f5d9',
             dist: 'keystore',
             requiredFile: 'debug.keystore',
         }
@@ -233,7 +259,7 @@ class ToolDownloader {
     }
 
     recordTool(tool) {
-        this.manifest[tool.dist] = { url: tool.url, timestamp: new Date().toISOString() };
+        this.manifest[tool.dist] = { url: tool.url, sha256: tool.sha256, timestamp: new Date().toISOString() };
         this.manifestDirty = true;
     }
 
@@ -245,11 +271,16 @@ class ToolDownloader {
     }
 
     // 下载文件（带重试机制）
-    async downloadFile(url, destPath, retries = 3) {
+    async downloadFile(url, destPath, retries = 3, expectedSha256) {
         for (let attempt = 1; attempt <= retries; attempt++) {
-            const partial = destPath + '.' + require('node:crypto').randomUUID() + '.part';
+            const partial = destPath + '.' + randomUUID() + '.part';
             try {
                 await this._downloadFileSingle(url, partial);
+                if (expectedSha256) {
+                    const hash = createHash('sha256');
+                    for await (const chunk of fs.createReadStream(partial)) hash.update(chunk);
+                    if (hash.digest('hex') !== expectedSha256) throw new Error('Tool SHA-256 mismatch: ' + path.basename(destPath));
+                }
                 const size = fs.statSync(partial).size;
                 fs.renameSync(partial, destPath);
                 console.log(`Downloaded ${path.basename(destPath)} (${this.formatBytes(size)})`);
@@ -427,7 +458,7 @@ class ToolDownloader {
             if (containsToolFiles(targetDir, tool.requiredFile)) {
                 const existing = this.manifest[tool.dist];
                 const requiresRecord = process.env.COCOS_RELEASE_TOOLS === 'true' && platformVariantToolDirs.has(tool.dist);
-                if (existing?.url === tool.url || (!existing && !requiresRecord)) {
+                if ((existing?.url === tool.url && existing.sha256 === tool.sha256) || (!existing && !requiresRecord && !tool.sha256)) {
                     if (!existing) {
                         // 老用户首次升级：以当前 url 建立基线，不重新下载
                         this.recordTool(tool);
@@ -438,7 +469,7 @@ class ToolDownloader {
             }
 
             // 下载
-            await this.downloadFile(tool.url, tempFilePath);
+            await this.downloadFile(tool.url, tempFilePath, 3, tool.sha256);
 
             // 判断是否需要解压
             if (this.isArchiveFile(tempFilePath)) {

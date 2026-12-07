@@ -142,6 +142,7 @@ test('Engine SDK build prepares a custom source before snapshotting and validate
     write(options.source, 'bin/adapter/nodejs/engine-adapter.js', 'adapter');
     write(options.source, 'native/external/CMakeLists.txt', 'prepared');
     write(options.source, 'scripts/native-pack-tool/xcode/package.json', { name: 'xcode', version: '1.0.0' });
+    write(options.source, 'scripts/native-pack-tool/xcode/index.js', 'module.exports = {};');
     write(options.source, webLoader, 'stale loader');
     const steps = [];
     const artifactInfo = { formatVersion: 1, engineVersion: version, platform: process.platform, arch: process.arch };

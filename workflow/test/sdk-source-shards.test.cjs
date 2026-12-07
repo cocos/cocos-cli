@@ -77,7 +77,8 @@ test('one source shard restores shared inputs, builds only its commit and immedi
         const sdk = path.join(dir, 'sdk');
         await packSdk({ kind: 'engine', source: engine, output: sdk });
         const sdkManifest = path.join(sdk, 'engine-sdk.json');
-        write(sdkManifest, { ...read(sdkManifest), commitId: job.engineCommit });
+        write(sdkManifest, { ...read(sdkManifest), commitId: job.engineCommit,
+            buildProvenance: { commitId: job.engineCommit, revision: read(sdkManifest).revision } });
         const descriptor = await describeArtifact(sdk, 'engine');
         const report = { status: 'prepared', refs: [{ ...manifest.engines[1].source, sdk: descriptor }] };
         write(path.join(options.output, 'source-report.json'), report);

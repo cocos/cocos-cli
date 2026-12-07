@@ -125,7 +125,17 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     const commitId = git('rev-parse', 'HEAD');
     await stampSimulator(engine);
     const sdk = path.join(work, 'sdk');
-    const packed = await packSdk({ kind: 'engine', source: engine, output: sdk });
+    const packed = await packSdk({ kind: 'engine', source: engine, output: sdk,
+        build: true, compiledInThisRun: true, skipSimulator: true });
+    // A clean Git checkout can still contain stale ignored loader files.
+    const raw = path.join(work, 'unverified');
+    await packSdk({ kind: 'engine', source: engine, output: raw, build: false });
+    const rawIdentity = await validateReleaseEngine(root, raw);
+    assert.equal(rawIdentity.commitId, commitId);
+    await assert.rejects(prepareReleaseEngineArchive({ root, source: raw, receipt: rawIdentity, publishDir: work }), /build provenance/);
+    const repacked = path.join(work, 'repacked');
+    await packSdk({ kind: 'engine', source: raw, output: repacked, build: false });
+    await assert.rejects(validateReleaseEngine(root, repacked, undefined, { requireClean: true }), /build provenance/);
     const incompleteMarker = path.join(sdk, '.sdk-incomplete');
     const descriptor = await require('../sdk-matrix').describeArtifact(sdk, 'engine');
     fs.writeFileSync(incompleteMarker, 'Packing in progress');
@@ -164,6 +174,26 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     objects.set(base + released.name, () => new Response(payload));
     const manifestFile = path.join(sdk, 'engine-sdk.json');
     const originalManifest = fs.readFileSync(manifestFile);
+    const unstamped = JSON.parse(originalManifest);
+    delete unstamped.buildProvenance;
+    fs.writeFileSync(manifestFile, JSON.stringify(unstamped));
+    await assert.rejects(validateReleaseEngine(root, sdk, undefined, { requireClean: true }), /build provenance/);
+    const legacyZip = fs.readFileSync(await zipArchive(sdk, path.join(work, 'legacy.zip'), { includeRoot: false }));
+    objects.set(base + key, () => Response.json({ ...receipt, zipSha256: 'sha256:' + crypto.createHash('sha256').update(legacyZip).digest('hex') }));
+    objects.set(base + released.name, () => new Response(legacyZip));
+    const legacyArchive = await downloadEngineSdk(args);
+    fs.rmSync(legacyArchive.workspace, { recursive: true });
+    for (const relative of ['native/external/CMakeLists.txt', ...(process.platform === 'darwin'
+        ? ['scripts/native-pack-tool/xcode/package.json', 'scripts/native-pack-tool/xcode/index.js'] : [])]) {
+        const missing = JSON.parse(originalManifest);
+        missing.files = missing.files.filter(entry => entry.path !== relative);
+        missing.revision = 'sha256:' + crypto.createHash('sha256').update(JSON.stringify(missing.files)).digest('hex');
+        fs.writeFileSync(manifestFile, JSON.stringify(missing));
+        await assert.rejects(validateReleaseEngine(root, sdk), /Missing Engine SDK manifest entry/);
+        await assert.rejects(prepareReleaseEngineArchive({ root, source: sdk, receipt: { ...receipt, revision: missing.revision }, publishDir: work }),
+            /Missing Engine SDK manifest entry/);
+    }
+    fs.writeFileSync(manifestFile, originalManifest);
     // Model an older SDK that legitimately recorded private files, including their correct hashes.
     for (const relative of ['node_modules/sample/.npmrc', '.env', 'nested/.ENV.local']) {
         const legacy = JSON.parse(originalManifest);
@@ -418,6 +448,7 @@ test('Electron release validates source, protects existing outputs and creates Z
             }
             if (!args.includes('--production')) return;
             const fs = require('node:fs'), path = require('node:path');
+            fs.cpSync(path.dirname(require.resolve('semver/package.json')), path.join(options.cwd, 'node_modules/semver'), { recursive: true });
             for (const name of ['.npmrc', 'node_modules/example/.env', 'node_modules/example/.env.local', 'node_modules/example/.npmrc']) {
                 const file = path.join(options.cwd, name);
                 fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -427,10 +458,13 @@ test('Electron release validates source, protects existing outputs and creates Z
         require('./workflow/materialize-asset-db-workspace').materializeAssetDbWorkspace = async () => {};
         const releaseFiles = require('./workflow/release-files');
         releaseFiles.collectReleaseFiles = async () => ({ files: ['package.json', 'engine-compatibility.json', 'packages/cc-module/package.json', 'packages/cc-module/cc.d.ts',
-            'packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts', 'dist/cli.js'] });
+            'packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts', 'dist/cli.js', 'dist/core/engine/selection.js',
+            'workflow/engine-compatibility.js', 'workflow/engine-path.js'] });
         releaseFiles.copyReleaseFile = async (src, dest, relative) => {
             const fs = require('node:fs');
-            if (relative === 'package.json' || relative === 'engine-compatibility.json') fs.copyFileSync(src, dest);
+            if (relative === 'package.json' || relative === 'engine-compatibility.json' || relative.startsWith('workflow/')) fs.copyFileSync(src, dest);
+            else if (relative.endsWith('selection.js')) fs.writeFileSync(dest, mode === 'broken-selection' ? 'module.exports = {}'
+                : "exports.selectEnginePath = explicitPath => require('../../../workflow/engine-path').resolveEngineSelection(process.cwd(), { explicitPath });");
             else fs.writeFileSync(dest, '{}');
         };
         global.fetch = async url => {
@@ -475,6 +509,11 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.notEqual(broken.status, 0);
     assert.match(broken.stdout + broken.stderr, /ToolDownloader.run/);
     assert(!fs.readdirSync(brokenDir).some(name => name.endsWith('.zip')));
+    const brokenSelectionDir = path.join(work, 'broken-selection');
+    const brokenSelection = run(brokenSelectionDir, 'broken-selection');
+    assert.notEqual(brokenSelection.status, 0);
+    assert.match(brokenSelection.stdout + brokenSelection.stderr, /selectEnginePath/);
+    assert(!fs.readdirSync(brokenSelectionDir).some(name => name.endsWith('.zip')));
     const output = path.join(work, 'valid release');
     const result = run(output);
     assert.ifError(result.error);

@@ -28,7 +28,7 @@ Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作�
 
 `pack:cli-sdk` 生成的独立快照和 Node.js、Electron 发布包都使用包内 `packages/cocos-cli-types/` 的声明文件。独立快照中的 `packages/cc-module/cc.d.ts` 和 `node_modules/cc/cc.d.ts`（如有）共用相同的相对引用。自定义引擎源码目录移动或删除后，这些引用仍能解析。使用临时 Engine SDK 时，构建结束后会恢复工作区原有的 `packages/cc-module/cc.d.ts`。如果构建前没有该文件，则删除临时生成的文件。
 
-本地和 Actions 发布都会准备当前平台的完整工具集，忽略测试环境的 `MINIMAL_DOWNLOAD_TOOLS=true`。发布前会检查工具入口文件是否存在且非空。工具下载、解压或校验失败时会中止发布。下载暂存目录 `.temp/`、指定的引擎下载记录及其同目录下对应的 ZIP 不会进入 CLI 包。
+本地和 Actions 发布都会准备当前平台的完整工具集，忽略测试环境的 `MINIMAL_DOWNLOAD_TOOLS=true`。工具通过 HTTPS 下载，解压前校验预先记录的 SHA-256。首次使用新版流程时会重新下载没有匹配摘要记录的工具。发布前会检查工具入口文件是否存在且非空。工具下载、解压或校验失败时会中止发布。macOS 启用并配置公证后，只有公证结果为 `Accepted` 才会继续发布。下载暂存目录 `.temp/`、指定的引擎下载记录及其同目录下对应的 ZIP 不会进入 CLI 包。
 
 `pack:cli-sdk` 和 `npm run release` 都保留小游戏平台的运行文件和工具 ZIP，排除平台根目录下的 `adapter/`、`scripts/` 及构建产物中的源码映射。
 
@@ -44,7 +44,7 @@ Actions 发布前会保留最近 6 个已完成的 CLI 发布目录。每个目�
 
 使用 `--publish-name` 自定义产物名称时，请只指定 `--nodejs` 或 `--electron` 其中一个目标。已有同名输出目录、ZIP 或校验文件时，请换一个名称或发布位置。Actions 仅清理默认命名且可通过发布元数据识别的旧产物。
 
-仅打包 Electron 时，如果 CDN 未命中，发布流程会生成临时 Engine SDK 快照并验证必要产物。Electron ZIP 包含 `engine-sdk-selection.json`，不内置引擎。发布目录下的 `engine-info-*.json` 记录同一个 revision。未生成独立 Engine ZIP 时，记录中的引擎下载地址和 ZIP 摘要留空。
+仅打包 Electron 时，如果 CDN 未命中，发布流程会生成临时 Engine SDK 快照并验证必要产物。Electron ZIP 包含 `engine-sdk-selection.json`，不内置引擎。打包前会用发布目录中的 CLI 选择外部引擎，并检查路径、版本、内容摘要和 Web 运行所需的文件。发布目录下的 `engine-info-*.json` 记录同一个 revision。未生成独立 Engine ZIP 时，记录中的引擎下载地址和 ZIP 摘要留空。
 
 使用 `config.local.json` 的 `enginePath` 指定自定义源码时，原生模拟器和模拟器运行时均使用该目录。发布时按 CDN 记录加锁，同一记录的并发发布会提示锁冲突，可等当前任务完成后重试。已有记录和 ZIP 一致时直接复用。如果记录指向其他制品且源站上的 ZIP 仍在，发布会停止并保留原记录。只有确认原 ZIP 在 FTP 源站缺失时，才允许用重新构建的 ZIP 修复记录。
 
@@ -113,7 +113,7 @@ Engine 源码打包前先安装引擎依赖并准备 adapter。独立执行 `pac
 
 在干净的引擎 Git 仓库中构建时，原生模拟器和运行时各自把引擎提交写入 `simulator-artifact.json`。每次实际重建前都会删除对应的旧标记，构建成功后重新写入。若重建中断并留下不完整产物，须先重新构建。切换提交后，即使引擎版本号不变，使用 `SKIP_SIMULATOR_BUILD=1`、`SKIP_SIMULATOR_RUNTIME_BUILD=1` 或跳过编译的参数也不能复用其他提交或缺少提交记录的旧产物。遇到 `Simulator commit mismatch` 时，清除跳过编译的环境变量和参数，重新运行构建。此前发布的完整 SDK 仍可按原有清单校验。
 
-`--dry-run` 只预览当前已有文件；它不会执行构建，也不会把尚未编译的文件计入预览。已有预编译产物时可用 `--skip-build` 直接打包。
+`--dry-run` 只预览当前已有文件；它不会执行构建，也不会把尚未编译的文件计入预览。已有预编译产物时可用 `--skip-build` 生成本地快照。直接从源码跳过构建生成的快照不能正式上传。正式发布请使用干净的 Git 工作区执行 `npm run pack:engine-sdk`，或直接运行 `npm run release`。新制品的 `buildProvenance` 必须与引擎提交和文件清单摘要一致。已登记在 CDN 的旧包可以继续复用。
 
 ## 打包内容
 

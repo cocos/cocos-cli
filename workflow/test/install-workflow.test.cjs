@@ -28,6 +28,20 @@ function write(root, name, content = '') {
     fs.writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content));
     return file;
 }
+test('release scan cannot import outside files through junctions or fixed tool globs', async t => {
+    const root = fixture(t);
+    const outside = fixture(t);
+    write(outside, 'config.local.json', 'private');
+    write(outside, 'mock.key', 'private');
+    fs.symlinkSync(outside, path.join(root, 'assets-link'), 'junction');
+    fs.mkdirSync(path.join(root, 'packages/platforms/demo'), { recursive: true });
+    fs.symlinkSync(outside, path.join(root, 'packages/platforms/demo/dist'), 'junction');
+    assert.deepEqual((await collectReleaseFiles(root, [], 'win32')).files, []);
+    fs.mkdirSync(path.join(root, 'static/tools'), { recursive: true });
+    fs.symlinkSync(outside, path.join(root, 'static/tools/keystore'), 'junction');
+    await assert.rejects(collectReleaseFiles(root, [], 'win32'), /Refusing linked release input: static\/tools\/keystore/);
+});
+
 function prepared(root, engine = 'my engine') {
     write(root, 'config.local.json', { project: 'preserve-me', enginePath: engine });
     for (const file of ['package.json', 'bin/.declarations/cc.d.ts', 'bin/.declarations/cc.editor.d.ts', 'bin/.cache/dev-cli/editor/loader.js']) write(root, `${engine}/${file}`, '{}');

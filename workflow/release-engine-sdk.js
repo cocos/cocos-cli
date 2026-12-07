@@ -110,7 +110,7 @@ async function downloadFromMirror(root, name, destination, fetcher) {
     }
 }
 
-async function verifyEnginePayload(engine, manifest, { requireClean = false, strict = false } = {}) {
+async function verifyEnginePayload(engine, manifest, { requireClean = false, strict = false, existingCdnRecord = false } = {}) {
     validateManifest(manifest, engine, 'engine');
     if (requireClean && manifest.sourceDirty) {
         throw new Error('Engine SDK contains uncommitted changes or was built across commits. Repack from a clean Engine Git checkout before publishing.');
@@ -122,6 +122,12 @@ async function verifyEnginePayload(engine, manifest, { requireClean = false, str
         }
     }
     validateEngineOutputs(engine.location, engine.version, false, manifest);
+    // Only already registered CDN archives may predate build provenance.
+    const legacyCdn = existingCdnRecord && !Object.hasOwn(manifest, 'buildProvenance');
+    if (requireClean && !legacyCdn && (!commitPattern.test(manifest.commitId)
+        || manifest.buildProvenance?.commitId !== manifest.commitId || manifest.buildProvenance?.revision !== manifest.revision)) {
+        throw new Error('Engine SDK has no matching build provenance. Run npm run pack:engine-sdk without --skip-build before publishing.');
+    }
     await verifySdkFiles(engine.location, manifest, { strict });
 }
 
@@ -161,7 +167,7 @@ async function downloadEngineSdk({ root, identity, downloadBase = process.env.DO
             || !/^[\w.+-]+\.zip$/i.test(receipt.artifactName)) throw new Error('Invalid Engine SDK CDN record: ' + record);
         const file = path.join(workspace, receipt.artifactName);
         await downloadFromMirror(base, receipt.artifactName, file, fetcher);
-        const archive = await verifyArchive(root, workspace, file, receipt);
+        const archive = await verifyArchive(root, workspace, file, receipt, true);
         archive.receipt.downloadSource = 'cdn';
         keep = true;
         return archive;
@@ -174,13 +180,13 @@ async function downloadEngineSdk({ root, identity, downloadBase = process.env.DO
     }
 }
 
-async function verifyArchive(root, workspace, file, receipt) {
+async function verifyArchive(root, workspace, file, receipt, existingCdnRecord = false) {
     const { sha256 } = await hashReleaseZip(file);
     if (`sha256:${sha256}` !== receipt.zipSha256) throw new Error(`Engine SDK ZIP SHA-256 mismatch: ${file}`);
     const snapshot = path.join(workspace, 'engine');
     await fs.promises.mkdir(snapshot);
     extractEngineArchive(file, snapshot);
-    const identity = await validateReleaseEngine(root, snapshot, undefined, { requireClean: true, strict: true });
+    const identity = await validateReleaseEngine(root, snapshot, undefined, { requireClean: true, strict: true, existingCdnRecord });
     if (Object.entries(identity).some(([key, value]) => receipt[key] !== value) || identity.commitId !== receipt.commitId) {
         throw new Error('Engine SDK ZIP does not match the release receipt');
     }
@@ -210,7 +216,7 @@ async function stageReleaseEngine({ source, receipt, archive, destination }) {
     }
 }
 
-async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'), source, receiptPath, receipt, publishDir }) {
+async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'), source, receiptPath, receipt, publishDir, keepSnapshot = false }) {
     if (receiptPath) {
         if (!/^[\w.+-]+\.zip$/i.test(receipt?.artifactName) || !digestPattern.test(receipt.zipSha256)) {
             throw new Error('Engine SDK receipt must identify the original ZIP filename and SHA-256 for release metadata');
@@ -229,6 +235,7 @@ async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'
     }
 
     const stage = await fs.promises.mkdtemp(path.join(publishDir, '.engine-zip-'));
+    let retained = false;
     try {
         const snapshot = path.join(stage, 'engine');
         await stageReleaseEngine({ source, receipt, destination: snapshot });
@@ -249,9 +256,11 @@ async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'
             if (error.code !== 'EEXIST' || !(await fs.promises.lstat(file)).isFile()
                 || (await hashReleaseZip(file)).sha256 !== sha256) throw error;
         }
-        return { file, receipt: { ...identity, artifactName, zipSha256: `sha256:${sha256}` } };
+        retained = keepSnapshot;
+        return { file, receipt: { ...identity, artifactName, zipSha256: `sha256:${sha256}` },
+            ...(retained ? { workspace: stage, snapshot } : {}) };
     } finally {
-        await fs.promises.rm(stage, { recursive: true, force: true });
+        if (!retained) await fs.promises.rm(stage, { recursive: true, force: true });
     }
 }
 

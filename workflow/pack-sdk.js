@@ -238,16 +238,7 @@ async function prepareEngineSdk({ source, pkg, skipSimulator, compiledInThisRun,
     for (const relative of buildDirectories) {
         if (!inside(source, canonicalDestination(path.join(source, relative)))) throw new Error(`Engine SDK build directory escapes source: ${relative}`);
     }
-    if (simulator) {
-        requireBuildArtifact(source, 'native/external/CMakeLists.txt');
-        if (process.platform === 'darwin') {
-            requireBuildArtifact(source, `${XCODE_TOOL}/package.json`);
-            const externalCmake = fs.readFileSync(path.join(source, 'native/external/CMakeLists.txt'), 'utf8');
-            if (/^\s*include\s*\([^\r\n)]*\/ios-xcframework\/CMakeLists\.txt\s*\)/mi.test(externalCmake)) {
-                requireBuildArtifact(source, 'native/external/ios-xcframework/CMakeLists.txt');
-            }
-        }
-    }
+    if (simulator) validateNativeInputs(source);
     const cliRoot = path.join(__dirname, '..');
     const env = { ...process.env, NODE_OPTIONS: process.env.NODE_OPTIONS || '--max-old-space-size=8192' };
     const nodeOptions = { cwd: cliRoot, shell: false, env };
@@ -269,6 +260,22 @@ function checkSimulatorCommit(artifact, expected, relative) {
     }
 }
 
+function validateNativeInputs(source, requireListed = () => {}) {
+    function requireNative(relative) {
+        requireListed(relative);
+        requireBuildArtifact(source, relative);
+    }
+    requireNative('native/external/CMakeLists.txt');
+    if (process.platform === 'darwin') {
+        requireNative(`${XCODE_TOOL}/package.json`);
+        requireNative(`${XCODE_TOOL}/index.js`);
+        const externalCmake = fs.readFileSync(path.join(source, 'native/external/CMakeLists.txt'), 'utf8');
+        if (/^\s*include\s*\([^\r\n)]*\/ios-xcframework\/CMakeLists\.txt\s*\)/mi.test(externalCmake)) {
+            requireNative('native/external/ios-xcframework/CMakeLists.txt');
+        }
+    }
+}
+
 function validateEngineOutputs(source, version, skipSimulator = false, manifest) {
     const listed = manifest && new Set(manifest.files.map(entry => entry.path));
     function requireListed(relative) {
@@ -286,6 +293,7 @@ function validateEngineOutputs(source, version, skipSimulator = false, manifest)
     }
     const simulator = platformArtifacts[process.platform];
     if (skipSimulator || !simulator) return;
+    validateNativeInputs(source, requireListed);
     for (const relative of ['bin/native-preview/base.js', 'bin/simulator/import-map.json', 'bin/simulator/system.bundle.js', 'bin/simulator/polyfills.bundle.js', `native/simulator/Release/${simulator.entry}`]) {
         requireBuildArtifact(source, relative);
         requireListed(relative);
@@ -376,7 +384,12 @@ async function packSdk(options) {
     }
     const commitId = previous ? previous.commitId : gitSource ? readGitCommit(root) : undefined;
     const sourceDirty = previous?.sourceDirty || (gitSource && (dirtyAtStart || commitId !== initialCommit || hasGitChanges(root)));
+    // A clean checkout does not establish the origin of ignored compiler output.
+    // Preserve provenance across repacks, never upgrade a snapshot built with --skip-build.
+    const buildProvenance = previous ? previous.buildProvenance
+        : options.build && commitId && !sourceDirty ? { commitId, revision } : null;
     const metadata = {
+        ...(kind === 'engine' ? { buildProvenance: buildProvenance ?? null } : {}),
         schemaVersion: 1, kind: plan.kind, ...(plan.kind === 'engine' ? { engineVersion: plan.version } : { cliVersion: plan.version }),
         ...(/^[a-f0-9]{40}$/.test(commitId) ? { commitId } : {}),
         ...(sourceDirty ? { sourceDirty: true } : {}),

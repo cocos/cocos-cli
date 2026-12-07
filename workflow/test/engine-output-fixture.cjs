@@ -11,6 +11,9 @@ module.exports = function writeEngineOutputs(root, engineVersion) {
     write('bin/dev/cc-min/min.js', 'minified');
     const simulator = platformArtifacts[process.platform];
     if (!simulator) return;
+    write('native/external/CMakeLists.txt', 'project(fixture)');
+    write('scripts/native-pack-tool/xcode/package.json', JSON.stringify({ name: 'xcode', version: '1.0.0' }));
+    write('scripts/native-pack-tool/xcode/index.js', 'module.exports = {};');
     const identity = { formatVersion: 1, engineVersion, platform: process.platform, arch: process.arch };
     write('bin/native-preview/base.js', 'preview');
     write('bin/simulator/import-map.json', '{}');

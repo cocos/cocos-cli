@@ -46,7 +46,17 @@ test('tool downloads handle relative redirects, empty responses and interrupted 
     const base = 'http://127.0.0.1:' + server.address().port;
     const file = path.join(root, 'tool.zip');
     const value = new ToolDownloader();
-    await value.downloadFile(base + '/redirect', file, 1);
+    const digest = require('node:crypto').createHash('sha256').update('complete').digest('hex');
+    await value.downloadFile(base + '/redirect', file, 1, digest);
+    await assert.rejects(value.downloadFile(base + '/tool', file, 1, '0'.repeat(64)), /SHA-256 mismatch/);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'complete');
+    assert.deepEqual(fs.readdirSync(root), ['tool.zip']);
+    for (const platform of ['darwin', 'win32']) {
+        for (const tool of getToolsForPlatform(platform)) {
+            assert.equal(new URL(tool.url).protocol, 'https:');
+            assert.match(tool.sha256, /^[0-9a-f]{64}$/);
+        }
+    }
     for (const route of ['/empty', '/broken', '/loop']) {
         await assert.rejects(value.downloadFile(base + route, file, 1));
         assert.equal(fs.readFileSync(file, 'utf8'), 'complete');

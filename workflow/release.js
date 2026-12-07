@@ -485,12 +485,15 @@ async function notarizationNativeBinaries (extensionDir, binaryFiles) {
             console.log('Submitting notarization request...');
             // Never include the password-bearing command line in an exception or CI log.
             const result = spawnSync('xcrun', ['notarytool', 'submit', tempZipPath, '--apple-id', appleId,
-                '--password', appPassword, '--team-id', teamId, '--wait'], { stdio: 'inherit', timeout: 6000000 });
+                '--password', appPassword, '--team-id', teamId, '--wait', '--output-format', 'json'],
+            { stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', timeout: 6000000 });
             if (result.status !== 0) throw new Error('notarytool failed: ' + (result.error?.code ?? result.signal ?? result.status));
 
+            const status = JSON.parse(result.stdout).status;
+            if (status !== 'Accepted') throw new Error('notarytool status: ' + status);
             console.log('Native binary notarization completed');
         } catch (error) {
-            console.error('Notarization failed:', error.message);
+            throw new Error('Notarization failed: ' + error.message, { cause: error });
         } finally {
             await fs.remove(workspace);
         }
@@ -521,6 +524,7 @@ async function prepareEngineArchive() {
         context.engineArchive = await prepareReleaseEngineArchive({
             root: context.rootDir, source: context.engine?.snapshot ?? resolveEnginePath(context.rootDir),
             receipt: context.engine?.receipt, publishDir: context.publishDir,
+            keepSnapshot: context.configs.some(config => config.type === 'electron' && config.zip),
         });
     } else if (!context.engine && context.configs.some(config => config.type === 'electron' && config.zip)) {
         // Electron ships without an embedded engine. Validate the pairing before writing its ZIP.
@@ -605,7 +609,16 @@ function createReleasePipeline(config) {
     };
 
     const test = async () => {
-        if (config.type !== 'nodejs') return;
+        if (config.type === 'electron') {
+            if (!config.zip) return;
+            const snapshot = context.engineArchive?.snapshot ?? context.engine?.snapshot;
+            // Electron rebuilds native modules for a different ABI. Test the packaged JS selection path in isolation.
+            execFileSync(process.execPath, [path.join(__dirname, 'test/electron-engine-selection.cjs'),
+                extensionDir(), snapshot, engineReceipt.version, engineReceipt.revision], {
+                cwd: extensionDir(), stdio: 'inherit', timeout: 60000, env: { ...process.env, NODE_PATH: '' },
+            });
+            return;
+        }
         const dir = extensionDir();
         // Exercise the default packages/engine path while keeping the SDK pristine for the ZIP.
         const bundled = path.join(dir, 'packages/engine');

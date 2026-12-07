@@ -26,8 +26,15 @@ function platformRuntimePath(file) {
 async function collectReleaseFiles(rootDir, ignore, platform = process.platform, { receiptPath, artifactName, requireTools = false } = {}) {
     ignore = [...ignore, ...privateFiles, '**/__MACOSX/**', '**/.DS_Store'];
     const tools = getToolsForPlatform(platform);
+    // Globs with a literal prefix start inside that directory, even with link traversal disabled.
+    for (const prefix of ['static', toolsDir, 'packages', platformsDir, ...tools.map(tool => toolsDir + '/' + tool.dist)]) {
+        const stat = await fs.lstat(path.join(rootDir, prefix)).catch(error => {
+            if (error.code !== 'ENOENT') throw error;
+        });
+        if (stat?.isSymbolicLink()) throw new Error('Refusing linked release input: ' + prefix);
+    }
     const toolPatterns = tools.flatMap(({ dist }) => [`${toolsDir}/${dist}`, `${toolsDir}/${dist}/**`]);
-    const options = { cwd: rootDir, dot: true, onlyFiles: true, expandDirectories: false, ignore };
+    const options = { cwd: rootDir, dot: true, onlyFiles: true, followSymbolicLinks: false, expandDirectories: false, ignore };
     const projectIgnore = [...ignore, `${toolsDir}/**`, `${platformsDir}/**`, 'packages/engine/**', '.temp/**', 'temp/engine-sdk/**', 'config.local.json'];
     const [projectFiles, toolFiles, platformFiles] = await Promise.all([
         globby(['**/*'], { ...options, ignore: projectIgnore }),
