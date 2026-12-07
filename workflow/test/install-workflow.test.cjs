@@ -276,15 +276,17 @@ test('init follows the current remote tag and branch while keeping unrelated tag
     const initialCommit = git(upstream, 'rev-parse', 'HEAD');
     git(upstream, 'tag', '-a', '4.0.0', '-m', 'Initial release');
     git(upstream, 'tag', 'unrelated');
+    git(upstream, 'tag', 'qa');
     git(root, 'clone', upstream, engine);
-    git(root, 'clone', upstream, platform);
+    git(root, 'clone', '--single-branch', upstream, platform);
     git(upstream, 'commit', '--allow-empty', '-m', 'Update source');
     const updatedCommit = git(upstream, 'rev-parse', 'HEAD');
     git(upstream, 'tag', '-fa', '4.0.0', '-m', 'Updated release');
     git(upstream, 'tag', '-f', 'unrelated');
+    git(upstream, 'branch', 'qa');
     write(root, 'repo.json', {
         engine: { repo: upstream, dist: 'packages/engine', tag: '4.0.0' },
-        platform: { repo: upstream, dist: 'packages/platforms/test', branch: 'development' },
+        platform: { repo: upstream, dist: 'packages/platforms/test', branch: 'qa' },
     });
 
     await init({ root, run: async () => {} });
@@ -292,7 +294,13 @@ test('init follows the current remote tag and branch while keeping unrelated tag
     assert.equal(git(engine, 'rev-parse', 'refs/tags/4.0.0^{commit}'), updatedCommit);
     assert.equal(git(engine, 'rev-parse', 'refs/tags/unrelated'), initialCommit);
     assert.equal(git(engine, 'rev-parse', 'refs/heads/development'), initialCommit);
+    assert.equal(git(platform, 'branch', '--show-current'), 'qa');
     assert.equal(git(platform, 'rev-parse', 'HEAD'), updatedCommit);
+
+    git(upstream, 'commit', '--allow-empty', '-m', 'Update platform');
+    git(upstream, 'branch', '-f', 'qa');
+    await init({ root, run: async () => {} });
+    assert.equal(git(platform, 'rev-parse', 'HEAD'), git(upstream, 'rev-parse', 'refs/heads/qa'));
 
     git(platform, 'commit', '--allow-empty', '-m', 'Local platform change');
     const localCommit = git(platform, 'rev-parse', 'HEAD');

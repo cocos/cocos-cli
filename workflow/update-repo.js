@@ -128,8 +128,13 @@ class UpdateRepo {
                     const remoteRef = `refs/remotes/origin/${branch}`;
                     this.git(['check-ref-format', branchRef], entry.target);
                     this.git(['fetch', '--no-tags', 'origin', `+${branchRef}:${remoteRef}`], entry.target);
-                    this.git(['checkout', branch], entry.target);
-                    this.git(['merge', '--ff-only', remoteRef], entry.target);
+                    const localRef = this.git(['for-each-ref', '--format=%(refname)', branchRef], entry.target);
+                    if (localRef === branchRef) {
+                        this.git(['checkout', branch], entry.target);
+                        this.git(['merge', '--ff-only', remoteRef], entry.target);
+                    } else {
+                        this.git(['checkout', '-b', branch, remoteRef], entry.target);
+                    }
                     if (this.checkout === 'hard' && this.git(['rev-parse', 'HEAD'], entry.target) !== this.git(['rev-parse', remoteRef], entry.target)) {
                         throw new Error(`Local branch "${branch}" is ahead of origin; preserve or publish its commits before updating: ${entry.target}`);
                     }
