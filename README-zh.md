@@ -60,7 +60,7 @@
 
    开发引擎源码时，显式执行 `npm run fetch:engine`（仅缺少源码时）、`npm run install:engine`，然后用 `npm run setup:dev` 替代 `setup:cli`。自定义引擎自行管理源码，跳过 `fetch:engine`。
 
-`npm install` / `npm ci` 默认保留旧的自动编译和工具准备行为。上述 SDK 安装示例使用 `COCOS_SKIP_POSTINSTALL_PREPARE=true` 显式跳过自动准备，之后按所选引擎执行 setup。`setup:cli` 使用准备好的引擎构建 CLI、下载开发工具；`setup:dev` 额外编译引擎源码。`npm run init` 保留为 `setup:cli` 的兼容入口。CI 与更新规则见[环境配置说明](docs/dev/environment-setup.md)。
+`npm install` / `npm ci` 默认保留旧的自动编译和工具准备行为。上述 SDK 安装示例使用 `COCOS_SKIP_POSTINSTALL_PREPARE=true` 显式跳过自动准备，之后按所选引擎执行 setup。`setup:cli` 使用准备好的引擎构建 CLI、下载开发工具；`setup:dev` 额外编译引擎源码。`npm run init` 默认保留开发分支和本地改动。`npm run init:update` 会将子仓库的改动分别保存到 Git stash，然后切换到 `repo.json` 指定的版本并重新构建。改动需手动恢复。CI 与更新规则见[环境配置说明](docs/dev/environment-setup.md)。
 
 ## 🚀 快速开始
 
