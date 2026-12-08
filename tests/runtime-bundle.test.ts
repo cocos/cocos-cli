@@ -15,6 +15,9 @@ jest.mock('vm', () => {
 const nodeFs = require('fs') as typeof import('fs');
 const nodeModule = require('module') as typeof import('module');
 
+// join() yields "\" on Windows, so compare a separator-normalized suffix.
+const isRuntimeIndexModule = (filePath: string): boolean => filePath.replaceAll('\\', '/').endsWith('/runtime/index.js');
+
 describe('RuntimeBundler', () => {
     let tempRoot: string;
     let bundler: RuntimeBundler | undefined;
@@ -208,7 +211,7 @@ describe('RuntimeBundler', () => {
 
         bundler = new RuntimeBundler({
             cachePath,
-            isRuntimeBundle: (filePath) => filePath.endsWith('/runtime/index.js'),
+            isRuntimeBundle: isRuntimeIndexModule,
         });
         const originalLoad = (nodeModule.prototype as any).load;
         bundler.install();
@@ -235,7 +238,7 @@ describe('RuntimeBundler', () => {
 
         bundler = new RuntimeBundler({
             cachePath,
-            isRuntimeBundle: (filePath) => filePath.endsWith('/runtime/index.js'),
+            isRuntimeBundle: isRuntimeIndexModule,
         });
         bundler.install();
         expect(requireFresh(sourcePath)).toBe('first');
@@ -250,7 +253,7 @@ describe('RuntimeBundler', () => {
         runtimeBundler.uninstall();
         bundler = new RuntimeBundler({
             cachePath,
-            isRuntimeBundle: (filePath) => filePath.endsWith('/runtime/index.js'),
+            isRuntimeBundle: isRuntimeIndexModule,
         });
         bundler.install();
         expect(requireFresh(sourcePath)).toBe('compiled');
@@ -268,7 +271,7 @@ describe('RuntimeBundler', () => {
 
         bundler = new RuntimeBundler({
             cachePath,
-            isRuntimeBundle: (filePath) => filePath.endsWith('/runtime/index.js'),
+            isRuntimeBundle: isRuntimeIndexModule,
         });
         bundler.install();
         const compile = jest.spyOn((nodeModule.prototype as any), '_compile');
@@ -286,7 +289,7 @@ describe('RuntimeBundler', () => {
         runtimeBundler.uninstall();
         bundler = new RuntimeBundler({
             cachePath,
-            isRuntimeBundle: (filePath) => filePath.endsWith('/runtime/index.js'),
+            isRuntimeBundle: isRuntimeIndexModule,
         });
         const compileFunction = vm.compileFunction as jest.MockedFunction<typeof vm.compileFunction>;
         compileFunction.mockClear();
@@ -457,7 +460,7 @@ describe('RuntimeBundler', () => {
 
         bundler = new RuntimeBundler({
             cachePath,
-            isRuntimeBundle: (filePath) => filePath.endsWith('/runtime/index.js'),
+            isRuntimeBundle: isRuntimeIndexModule,
         });
         bundler.install();
         expect(requireFresh(sourcePath)).toBe('first');
@@ -469,7 +472,7 @@ describe('RuntimeBundler', () => {
         utimesSync(sourcePath, new Date(changedMtime), new Date(changedMtime));
         bundler = new RuntimeBundler({
             cachePath,
-            isRuntimeBundle: (filePath) => filePath.endsWith('/runtime/index.js'),
+            isRuntimeBundle: isRuntimeIndexModule,
         });
         bundler.install();
 
@@ -509,7 +512,7 @@ describe('RuntimeBundler', () => {
         try {
             bundler = new RuntimeBundler({
                 cachePath: join(tempRoot, '.runtime-bundle-cache'),
-                isRuntimeBundle: (filePath) => filePath.endsWith('/runtime/index.js'),
+                isRuntimeBundle: isRuntimeIndexModule,
             });
             bundler.install();
 
@@ -533,7 +536,7 @@ describe('RuntimeBundler', () => {
 
         bundler = new RuntimeBundler({
             cachePath,
-            isRuntimeBundle: (filePath) => filePath.endsWith('/runtime/index.js'),
+            isRuntimeBundle: isRuntimeIndexModule,
         });
         bundler.install();
         const writeCache = jest.spyOn(bundler as any, 'writeCache').mockRejectedValue(new Error('write failed'));
@@ -547,7 +550,7 @@ describe('RuntimeBundler', () => {
 
         bundler = new RuntimeBundler({
             cachePath,
-            isRuntimeBundle: (filePath) => filePath.endsWith('/runtime/index.js'),
+            isRuntimeBundle: isRuntimeIndexModule,
         });
         bundler.install();
         expect(requireFresh(sourcePath)).toBe('content');
