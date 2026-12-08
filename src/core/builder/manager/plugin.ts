@@ -266,7 +266,9 @@ export class PluginManager extends EventEmitter {
     private assetHandlers = {} as IAssetHandlers;
     private readonly platformAssetHandlers = new Map<string, IAssetHandlers>();
     // Priorities belong to a platform/plugin pair, just like hooks and configuration.
-    protected pkgPriorities: Record<string, Record<string, number>> = {};
+    private platformPkgPriorities: Record<string, Record<string, number>> = {};
+    // Retain the protected map for legacy unscoped handlers and subclasses.
+    protected readonly pkgPriorities: Record<string, number> = {};
 
     // 记录已注册的插件名称
     public packageRegisterInfo: Map<string, InternalPackageInfo> = new Map();
@@ -349,7 +351,7 @@ export class PluginManager extends EventEmitter {
         const fields = [
             'bundleConfigs', 'commonOptionConfig', 'pkgOptionConfigs', 'platformConfig',
             'buildTemplateConfigMap', 'configMap', 'builderPathsMap', 'customBuildStagesMap',
-            'customBuildStages', 'pkgPriorities',
+            'customBuildStages', 'platformPkgPriorities',
         ] as const;
         for (const field of fields) { Object.assign(draft, { [field]: lodash.cloneDeep(this[field]) }); }
         if (info.type === 'register') { draft.registerPlatform(info); }
@@ -452,7 +454,7 @@ export class PluginManager extends EventEmitter {
             }
             platformPaths[extensionName] = path;
             extensionSlots.add(extensionName);
-            (this.pkgPriorities[platform] ??= {})[extensionName] = 0;
+            (this.platformPkgPriorities[platform] ??= {})[extensionName] = 0;
         }
     }
 
@@ -566,7 +568,7 @@ export class PluginManager extends EventEmitter {
             platformDefaults.generateCompileConfig = this.shouldGenerateOptions(platform);
         }
 
-        (this.pkgPriorities[platform] ??= {})[pkgName] = config.priority ?? 0;
+        (this.platformPkgPriorities[platform] ??= {})[pkgName] = config.priority ?? 0;
         this.configMap[platform][pkgName] = config;
         // 注册 hooks 路径
         if (registerInfo.hooks) {
@@ -1385,7 +1387,8 @@ export class PluginManager extends EventEmitter {
             } else if (a === platform && b !== platform) {
                 return -1;
             }
-            return (this.pkgPriorities[platform ?? '']?.[b] ?? 0) - (this.pkgPriorities[platform ?? '']?.[a] ?? 0);
+            const priorities = platform ? this.platformPkgPriorities[platform] : this.pkgPriorities;
+            return (priorities?.[b] ?? 0) - (priorities?.[a] ?? 0);
         });
     }
 

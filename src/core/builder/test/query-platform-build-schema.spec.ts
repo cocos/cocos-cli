@@ -1,4 +1,5 @@
 import { PluginManager } from '../manager/plugin';
+import type { BuildRegistration } from '../registration';
 import builderConfig from '../share/builder-config';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -204,11 +205,15 @@ describe('PluginManager platform config schema queries', () => {
     });
 
     it('queryPlatformConfig returns custom build stages registered from platform config', async () => {
-        await (pm as any).internalRegister({
+        pm = createPluginManager();
+        await pm.registerContribution({
             platform: TEST_PLATFORM,
-            path: '/plugins/test',
-            type: 'register',
+            root: '/plugins/test',
+            kind: 'platform',
+            extensionId: 'test.platforms',
             config: {
+                displayName: 'Test Platform',
+                platformType: 'HTML5',
                 priority: 0,
                 customBuildStages: [{
                     name: 'make',
@@ -218,11 +223,11 @@ describe('PluginManager platform config schema queries', () => {
                 }],
             },
         });
-        await (pm as any).internalRegister({
+        await pm.registerContribution({
             platform: TEST_PLATFORM,
-            path: '/plugins/custom',
-            type: 'plugin',
-            pkgName: 'custom',
+            root: '/plugins/custom',
+            kind: 'plugin',
+            extensionId: 'custom',
             config: {
                 priority: 10,
                 customBuildStages: [{
@@ -238,20 +243,20 @@ describe('PluginManager platform config schema queries', () => {
         const [result] = pm.queryPlatformConfig();
 
         expect(result.customBuildStages).toEqual([{
+            name: 'make',
+            displayName: 'Make',
+            description: 'Make Description',
+            hook: 'make',
+        }, {
             name: 'deploy',
             displayName: 'Deploy',
             description: 'Deploy Description',
             hook: 'deploy',
             hidden: true,
-        }, {
-            name: 'make',
-            displayName: 'Make',
-            description: 'Make Description',
-            hook: 'make',
         }]);
 
-        result.customBuildStages![0].displayName = 'Changed';
-        expect((pm as any).customBuildStages[TEST_PLATFORM].custom[0].displayName).toBe('Deploy');
+        result.customBuildStages![1].displayName = 'Changed';
+        expect(pm.queryPlatformConfig()[0].customBuildStages![1].displayName).toBe('Deploy');
     });
 
     it('returns common options and platform options for a platform', () => {
@@ -367,9 +372,10 @@ describe('PluginManager platform config schema queries', () => {
     });
 
     it('checkBuildOption verifies platform options declared with verifyRuleMap', async () => {
-        const config = {
+        pm = createPluginManager();
+        const config: Extract<BuildRegistration, { kind: 'platform' }>['config'] = {
             displayName: 'Test Platform',
-            platformType: 'WEB',
+            platformType: 'HTML5',
             options: {
                 customCode: {
                     label: 'Custom Code',
@@ -386,10 +392,11 @@ describe('PluginManager platform config schema queries', () => {
             },
         };
 
-        await (pm as any).internalRegister({
+        await pm.registerContribution({
             platform: TEST_PLATFORM,
-            path: '/plugins/test',
-            type: 'register',
+            root: '/plugins/test',
+            kind: 'platform',
+            extensionId: 'test.platforms',
             config,
         });
 
