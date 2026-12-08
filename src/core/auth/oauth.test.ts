@@ -84,7 +84,10 @@ describe('oauth login', () => {
             });
             const saved = JSON.parse(readFileSync(sessionFile, 'utf8')) as TokenSession;
             expect(saved.access_token).toBe(secret);
-            expect(statSync(sessionFile).mode & 0o777).toBe(0o600);
+            // Windows stat keeps 0666 after chmod 0600; only Unix reports the mode we set.
+            if (process.platform !== 'win32') {
+                expect(statSync(sessionFile).mode & 0o777).toBe(0o600);
+            }
             expect(lines.join('\n')).not.toContain(secret);
             expect(lines.join('\n')).toContain('Signed in.');
         } finally {
