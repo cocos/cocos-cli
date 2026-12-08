@@ -84,8 +84,11 @@ async function writeArchive(files, root, archive) {
     const direct = files.filter(file => !file.content && file.source && path.relative(path.join(root, ...file.path.split('/')), file.source) === '');
     const overlaid = files.filter(file => !direct.includes(file));
     // Links are stored as the files they point to, like the Engine SDK snapshot does.
-    // Hard links too: with nothing remembered, two names of one file are written as two plain files.
+    // Hard links too: the cache answers every file with a name outside any directory, so each name is written as a
+    // plain file. An empty answer would make tar hold back a second name until the first one finishes, which it
+    // already has: the archive never completes and the process exits with nothing pending.
     const linkCache = new Map();
+    linkCache.get = () => '\0';
     linkCache.set = () => linkCache;
     const options = { file: unpacked, portable: true, follow: true, linkCache };
     if (direct.length) await tar.create({ ...options, cwd: root }, names(direct));

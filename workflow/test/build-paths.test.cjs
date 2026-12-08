@@ -2,6 +2,7 @@
 /* global require, process, Buffer */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -80,6 +81,28 @@ test('a file that still names a directory of this machine stops packing, and say
     const root = temporary(t);
     const files = [plain(root, 'bin/index.js', `//# sourceMappingURL=file://${root}/bin/index.js.map`), plain(root, 'bin/ok.js', 'ok')];
     await assert.rejects(scrubMachinePaths(files, [root], { what: 'engine parts' }), /1 files of the engine parts contain directories of this machine[\s\S]*bin\/index\.js/);
+});
+
+test('two names of one file are both archived as plain files, laid out like the libraries of gl', async t => {
+    const root = temporary(t);
+    // The second name of libEGL is looked at after the first is done, while libGLESv2 is still being written
+    const files = ['a', 'b', 'c', 'd'].map(name => plain(root, name, name));
+    const egl = plain(root, 'build/Release/libEGL.dylib', crypto.randomBytes(480 << 10));
+    const gles = plain(root, 'build/Release/libGLESv2.dylib', crypto.randomBytes(15 << 20));
+    files.push(egl, gles, plain(root, 'build/Release/webgl.node', crypto.randomBytes(640 << 10)));
+    fs.mkdirSync(path.join(root, 'deps', 'darwin'), { recursive: true });
+    for (const library of [egl, gles]) {
+        const name = `deps/darwin/${path.basename(library.path)}`;
+        fs.linkSync(library.source, path.join(root, ...name.split('/')));
+        files.push({ ...library, source: path.join(root, ...name.split('/')), path: name });
+    }
+    files.push(plain(root, 'deps/z1', 'z'), plain(root, 'deps/z2', 'z'));
+    const archive = path.join(root, 'out.tgz');
+    await writeArchive(files, root, archive);
+    const types = {};
+    await tar.list({ file: archive, onReadEntry: entry => { types[entry.path.replace(/^\.\//, '')] = entry.type; } });
+    for (const name of ['build/Release/libEGL.dylib', 'deps/darwin/libEGL.dylib', 'deps/darwin/libGLESv2.dylib']) assert.equal(types[name], 'File', name);
+    assert.equal(Object.keys(types).length, files.length);
 });
 
 test('an archive takes the replaced content of a file, not the file on disk', async t => {
