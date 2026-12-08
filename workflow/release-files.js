@@ -37,11 +37,30 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform,
     const toolPatterns = tools.flatMap(({ dist }) => [`${toolsDir}/${dist}`, `${toolsDir}/${dist}/**`]);
     const options = { cwd: rootDir, dot: true, onlyFiles: true, followSymbolicLinks: false, expandDirectories: false, ignore };
     const projectIgnore = [...ignore, `${toolsDir}/**`, `${platformsDir}/**`, 'packages/engine/**', '.temp/**', 'temp/engine-sdk/**', 'config.local.json'];
-    const [projectFiles, toolFiles, platformFiles] = await Promise.all([
+    const [projectFiles, toolEntries, platformFiles] = await Promise.all([
         globby(['**/*'], { ...options, ignore: projectIgnore }),
-        globby([...toolPatterns, toolManifestPath], options),
+        globby([...toolPatterns, toolManifestPath], { ...options, onlyFiles: false, objectMode: true }),
         globby(platformPatterns, { ...options, ignore: [...ignore, ...platformSourceMapPatterns] }),
     ]);
+    const toolFiles = toolEntries.filter(entry => entry.dirent.isFile()).map(entry => entry.path);
+    const toolPaths = new Set(toolEntries.map(entry => entry.path));
+    const realRoot = await fs.realpath(rootDir);
+    for (const entry of toolEntries.filter(entry => entry.dirent.isSymbolicLink())) {
+        const file = entry.path;
+        const toolDir = file.split('/').slice(0, 3).join('/');
+        const source = path.join(realRoot, file);
+        const target = await fs.readlink(source);
+        const relativeTarget = path.relative(realRoot, path.resolve(path.dirname(source), target)).split(path.sep).join('/');
+        if (path.isAbsolute(target) || !relativeTarget.startsWith(toolDir + '/')) {
+            throw new Error('Refusing external release tool link: ' + file);
+        }
+        const resolved = await fs.realpath(source);
+        const resolvedTarget = path.relative(realRoot, resolved).split(path.sep).join('/');
+        if (!resolvedTarget.startsWith(toolDir + '/') || !toolPaths.has(resolvedTarget)) {
+            throw new Error('Release tool link target is outside the packaged tool files: ' + file);
+        }
+        toolFiles.push(file);
+    }
     // The receipt and its sibling ZIP can live inside the CLI checkout, outside the extracted SDK.
     const inputs = receiptPath ? [path.resolve(receiptPath), path.resolve(path.dirname(receiptPath), artifactName)] : [];
     const files = [...projectFiles, ...toolFiles, ...platformFiles].filter(file =>
