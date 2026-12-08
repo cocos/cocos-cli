@@ -146,7 +146,7 @@ describe('RuntimeBundler', () => {
                 },
             });
             bundler.install();
-            await new Promise<void>((resolvePromise) => setImmediate(() => setImmediate(resolvePromise)));
+            await bundler.flush();
 
             expect(movedFiles.sort()).toEqual([legacyPath, stalePath].sort());
             expect(existsSync(legacyPath)).toBe(false);
@@ -185,7 +185,7 @@ describe('RuntimeBundler', () => {
                 },
             });
             bundler.install();
-            await new Promise<void>((resolvePromise) => setImmediate(() => setImmediate(resolvePromise)));
+            await bundler.flush();
 
             expect(existsSync(stalePath)).toBe(true);
         } finally {

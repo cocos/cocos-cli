@@ -120,6 +120,7 @@ export class RuntimeBundler {
     private freshnessChecks = new Map<string, Promise<void>>();
     private resolutionChecks = new Map<string, Promise<void>>();
     private flushPromise: Promise<void> | undefined;
+    private staleCacheCleanup: Promise<void> | undefined;
     private flushScheduled = false;
     private installed = false;
     private originalModuleLoad: ModuleLoad | undefined;
@@ -142,7 +143,7 @@ export class RuntimeBundler {
 
         this.loadCacheSync();
         if (this.cleanupStaleCaches) {
-            scheduleStaleCacheCleanup(this.cachePath, this.moveToTrash);
+            this.staleCacheCleanup = scheduleStaleCacheCleanup(this.cachePath, this.moveToTrash);
         }
         this.originalModuleLoad = nodeModule.prototype.load;
         this.originalResolveFilename = nodeModule._resolveFilename;
@@ -184,6 +185,9 @@ export class RuntimeBundler {
     }
 
     async flush(): Promise<void> {
+        if (this.staleCacheCleanup) {
+            await this.staleCacheCleanup;
+        }
         const checks = [...this.freshnessChecks.values(), ...this.resolutionChecks.values()];
         if (checks.length > 0) {
             await Promise.all(checks);
@@ -759,9 +763,11 @@ sequenceDiagram
     Runtime->>Trash: 异步移入回收站
 ```
 */
-function scheduleStaleCacheCleanup(cachePath: string, moveToTrash: (filePath: string) => Promise<void>): void {
-    setImmediate(() => {
-        void cleanupStaleCacheFiles(cachePath, moveToTrash).catch(() => undefined);
+function scheduleStaleCacheCleanup(cachePath: string, moveToTrash: (filePath: string) => Promise<void>): Promise<void> {
+    return new Promise<void>((resolve) => {
+        setImmediate(() => {
+            void cleanupStaleCacheFiles(cachePath, moveToTrash).catch(() => undefined).finally(() => resolve());
+        });
     });
 }
 
