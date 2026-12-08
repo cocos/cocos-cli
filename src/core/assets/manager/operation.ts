@@ -2,17 +2,19 @@
  * 资源操作类，会调用 assetManager/assetDB/assetHandler 等模块
  */
 
-import { refresh, reimport, queryUrl, Asset } from '@cocos/asset-db';
+import { refresh, reimport, queryUrl, Asset, type AssetDBRefreshOptions } from '@cocos/asset-db';
 import { copy as fsCopy, move, remove, existsSync } from 'fs-extra';
-import { isAbsolute, dirname, join, relative, extname } from 'path';
+import { isAbsolute, basename, dirname, join, relative, extname, resolve } from 'path';
+import { lstatSync, realpathSync, statSync } from 'fs';
 import { IMoveOptions } from '../@types/private';
 import { IAsset, CreateAssetOptions, IExportOptions, IExportData, CreateAssetByTypeOptions, ICreateMenuInfo } from '../@types/protected';
-import { AssetOperationOption, AssetUserDataMap, DeleteAssetOptions, IAssetInfo, IAssetMeta, ISupportCreateType } from '../@types/public';
+import { AssetOperationOption, AssetMoveOptions, IAssetMovePreflightResult, AssetUserDataMap, DeleteAssetOptions, IAssetInfo, IAssetMeta, ISupportCreateType } from '../@types/public';
 import assetConfig from '../asset-config';
 import { url2path, ensureOutputData, url2uuid, pathToDbUrlIfAssetDBPath, dirnameForDbUrlOrPath } from '../utils';
 import assetDBManager from './asset-db';
 import assetHandlerManager from './asset-handler';
 import { copyAssetSource } from './asset-copy';
+import { AssetMovePreflights, type ResolvedAssetMove } from './asset-move/preflight';
 import { copyPath, moveAssetSource, removeAssetSource, renamePath } from './filesystem';
 import i18n from '../../base/i18n';
 import assetQuery, { ASSET_TREE_INFO_DATA_KEYS } from './query';
@@ -22,6 +24,24 @@ import { mergeMeta } from '../asset-handler/utils';
 import * as lodash from 'lodash';
 
 const REIMPORT_BUSY_TIMEOUT_MS = 10_000;
+
+/** A symlink occupies its name even when the referenced path does not exist. */
+function hasPathEntrySync(path: string): boolean {
+    try {
+        lstatSync(path);
+        return true;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            return false;
+        }
+        throw error;
+    }
+}
+
+/** Resolve parent aliases while retaining the entry being moved or replaced. */
+function resolveMoveEntryPath(path: string): string {
+    return join(realpathSync(dirname(path)), basename(path));
+}
 
 function waitForAssetInit(asset: IAsset, timeoutMs: number, pathOrUrlOrUUID: string): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -231,6 +251,22 @@ function getSceneOrPrefabJsonError(asset: IAsset, content: string | Buffer): str
 
 class AssetOperation extends EventEmitter {
 
+    private readonly _importTaskByTargetPath = new Map<string, Promise<void>>();
+    private readonly _reservedImportTargetPaths = new Map<string, number>();
+    private readonly _movePreflights = new AssetMovePreflights();
+    private _moveQueue: Promise<void> = Promise.resolve();
+
+    /** Invalidates both pending tokens and guards already waiting to write. */
+    resetMovePreflights(): void {
+        this._movePreflights.clear();
+    }
+
+    private _enqueueMove<T>(task: () => Promise<T>): Promise<T> {
+        const result = this._moveQueue.then(task);
+        this._moveQueue = result.then(() => undefined, () => undefined);
+        return result;
+    }
+
     /**
      * 检查一个资源文件夹是否为只读
      */
@@ -251,10 +287,10 @@ class AssetOperation extends EventEmitter {
      * @param option 
      * @returns 返回新的文件路径
      */
-    _checkOverwrite(path: string, option?: AssetOperationOption) {
-        if (existsSync(path) && !option?.overwrite) {
+    _checkOverwrite(path: string, option?: AssetOperationOption, isOccupied: (path: string) => boolean = existsSync) {
+        if (isOccupied(path) && !option?.overwrite) {
             if (option?.rename) {
-                return utils.File.getName(path);
+                return utils.File.getName(path, isOccupied);
             }
             throw new Error(`file ${path} already exists, please use overwrite option to overwrite it or use rename option to auto rename it first.`);
         }
@@ -353,6 +389,27 @@ class AssetOperation extends EventEmitter {
             throw new Error(`${i18n.t('assets.save_asset.fail.uuid')}`);
         }
 
+        return this._runAnimationGraphExternalWrite(asset, () => this._saveAssetContent(asset, content));
+    }
+
+    async saveAnimationGraphDocument(uuidOrURLOrPath: string, content: string | Buffer) {
+        const asset = assetQuery.queryAsset(uuidOrURLOrPath);
+        if (!asset) {
+            throw new Error(`${i18n.t('assets.save_asset.fail.asset', { asset: uuidOrURLOrPath })}`);
+        }
+        if (asset._assetDB.options.readonly) {
+            throw new Error(`${i18n.t('assets.operation.readonly')} \n  url: ${asset.url}`);
+        }
+        if (content === undefined) {
+            throw new Error(`${i18n.t('assets.save_asset.fail.content')}`);
+        }
+        if (!asset.source) {
+            throw new Error(`${i18n.t('assets.save_asset.fail.uuid')}`);
+        }
+        return this._saveAssetContent(asset, content);
+    }
+
+    private async _saveAssetContent(asset: IAsset, content: string | Buffer) {
         this._validateAssetContentBeforeSave(asset, content);
         const res = await assetHandlerManager.saveAsset(asset, content);
         if (res) {
@@ -416,16 +473,19 @@ class AssetOperation extends EventEmitter {
             options.target = url2path(options.target);
         }
         options.target = this._checkOverwrite(options.target, options);
-        const assetPath = await assetHandlerManager.createAsset(options);
-        await this.refreshAsset(assetPath);
-        const asset = assetQuery.queryAsset(assetPath);
-        if (!asset) {
-            throw new Error(`Create asset in ${options.target} failed`);
-        }
-        if (asset && (!asset.imported || asset.invalid)) {
-            throw asset.importError || new Error(`Create asset in ${options.target} failed`);
-        }
-        return assetQuery.encodeAsset(asset);
+        const affectedGraphs = this._queryAnimationGraphAssetsAt(options.target);
+        return this._runAnimationGraphExternalWrites(affectedGraphs, async () => {
+            const assetPath = await assetHandlerManager.createAsset(options);
+            await assetDBManager.addTask(this._refreshAsset.bind(this), [assetPath]);
+            const asset = assetQuery.queryAsset(assetPath);
+            if (!asset) {
+                throw new Error(`Create asset in ${options.target} failed`);
+            }
+            if (!asset.imported || asset.invalid) {
+                throw asset.importError || new Error(`Create asset in ${options.target} failed`);
+            }
+            return assetQuery.encodeAsset(asset);
+        });
     }
 
     /**
@@ -453,7 +513,7 @@ class AssetOperation extends EventEmitter {
         const fileName = extName && baseName.endsWith(extName) ? baseName : baseName + extName;
         const target = join(dir, fileName);
 
-        return await this.createAsset({
+        const assetInfo = await this.createAsset({
             handler: createInfo.handler,
             target,
             overwrite: options?.overwrite ?? false,
@@ -461,6 +521,11 @@ class AssetOperation extends EventEmitter {
             template: createInfo.template,
             content: options?.content,
         });
+        if (type === 'scene' && ['2d', '3d', 'quality'].includes(createInfo.name || '') && options?.content === undefined) {
+            const { sceneConfigInstance } = await import('../../scene/scene-configs');
+            await sceneConfigInstance.recordInitialView(assetInfo.uuid, createInfo.name === '2d' ? '2d' : '3d');
+        }
+        return assetInfo;
     }
 
     private _resolveCreateAssetDir(dirOrUrl: string) {
@@ -478,23 +543,89 @@ class AssetOperation extends EventEmitter {
      * @param options 
      */
     async importAsset(source: string, target: string, options?: AssetOperationOption): Promise<IAssetInfo[]> {
-        const targetPath = target.startsWith('db://') ? url2path(target) : target;
-        const assetTarget = this._pathToDbUrlIfInsideAssetDB(target);
+        const targetUrl = this._pathToDbUrlIfInsideAssetDB(target);
+        const targetPath = targetUrl.startsWith('db://') ? url2path(targetUrl) : target;
+        return this._queueImportByTargetPath(targetPath, () => this._importAsset(source, targetPath, options));
+    }
 
-        if (!this._isSameFilesystemPath(source, targetPath)) {
-            await copyPath(source, targetPath, options);
+    private async _importAsset(source: string, targetPath: string, options?: AssetOperationOption): Promise<IAssetInfo[]> {
+        const isSamePath = this._isSameFilesystemPath(source, targetPath);
+        const reservation = isSamePath ? undefined : this._reserveImportTargetPath(targetPath, options);
+        targetPath = reservation?.targetPath ?? targetPath;
+        const affectedGraphs = this._queryAnimationGraphAssetsAt(targetPath);
+
+        try {
+            return await this._runAnimationGraphExternalWrites(affectedGraphs, async () => {
+                if (!isSamePath) {
+                    const copyOptions = options?.overwrite === undefined ? undefined : { overwrite: options.overwrite };
+                    await copyPath(source, targetPath, copyOptions);
+                }
+
+                const assetTarget = this._pathToDbUrlIfInsideAssetDB(targetPath);
+                await assetDBManager.addTask(this._refreshAsset.bind(this), [assetTarget]);
+                const assetInfo = assetQuery.queryAssetInfo(assetTarget);
+                if (!assetInfo) {
+                    return [];
+                }
+                if (!assetInfo.isDirectory) {
+                    return [assetInfo];
+                }
+                return assetQuery.queryAssetInfos({
+                    pattern: `${assetInfo.url}/**/*`
+                });
+            });
+        } finally {
+            reservation?.release();
         }
-        await this.refreshAsset(assetTarget);
-        const assetInfo = assetQuery.queryAssetInfo(assetTarget);
-        if (!assetInfo) {
-            return [];
-        }
-        if (!assetInfo.isDirectory) {
-            return [assetInfo];
-        }
-        return assetQuery.queryAssetInfos({
-            pattern: `${assetInfo.url}/**/*`
+    }
+
+    private _queueImportByTargetPath<T = unknown>(targetPath: string, task: () => Promise<T>): Promise<T> {
+        const targetKey = this._getImportTargetKey(targetPath);
+
+        const previousTask = this._importTaskByTargetPath.get(targetKey) ?? Promise.resolve();
+        const taskResult = previousTask.then(task);
+        const taskTail = taskResult.then(() => undefined, () => undefined); // never reject
+        this._importTaskByTargetPath.set(targetKey, taskTail);
+
+        return taskResult.finally(() => {
+            if (this._importTaskByTargetPath.get(targetKey) === taskTail) {
+                this._importTaskByTargetPath.delete(targetKey);
+            }
         });
+    }
+
+    private _isPathOccupied = (path: string) => {
+        return hasPathEntrySync(path) || this._reservedImportTargetPaths.has(this._getImportTargetKey(path));
+    };
+
+    private _isMoveTargetOccupied = (path: string): boolean => {
+        return this._isPathOccupied(path) || hasPathEntrySync(`${path}.meta`);
+    };
+
+    private _reserveImportTargetPath(targetPath: string, options?: AssetOperationOption) {
+        const resolvedTargetPath = this._checkOverwrite(targetPath, options, this._isPathOccupied);
+        const targetKey = this._getImportTargetKey(resolvedTargetPath);
+        this._reservedImportTargetPaths.set(targetKey, (this._reservedImportTargetPaths.get(targetKey) ?? 0) + 1);
+
+        return {
+            targetPath: resolvedTargetPath,
+            release: () => {
+                const reservationCount = this._reservedImportTargetPaths.get(targetKey);
+                if (reservationCount === undefined || reservationCount <= 1) {
+                    this._reservedImportTargetPaths.delete(targetKey);
+                } else {
+                    this._reservedImportTargetPaths.set(targetKey, reservationCount - 1);
+                }
+            },
+        };
+    }
+
+    private _getImportTargetKey(targetPath: string) {
+        let targetKey = utils.Path.normalize(targetPath);
+        if (process.platform === 'win32') {
+            targetKey = targetKey.toLowerCase();
+        }
+        return targetKey;
     }
 
     /**
@@ -531,6 +662,11 @@ class AssetOperation extends EventEmitter {
             throw new Error(`Cannot copy an asset into or over itself.\nsource: ${source}\ntarget: ${target}`);
         }
 
+        const affectedGraphs = this._queryAnimationGraphAssetsAt(target);
+        return this._runAnimationGraphExternalWrites(affectedGraphs, () => this._copyAssetSource(source, target, options));
+    }
+
+    private async _copyAssetSource(source: string, target: string, options?: AssetOperationOption): Promise<IAssetInfo> {
         const transaction = await copyAssetSource(source, target, options);
         let copiedAsset: IAsset | null = null;
         try {
@@ -624,14 +760,25 @@ class AssetOperation extends EventEmitter {
      * @returns boolean
      */
     async refreshAsset(pathOrUrlOrUUID: string): Promise<number> {
-        // 将实际的刷新任务塞到 db 管理器的队列内等待执行
-        return await assetDBManager.addTask(this._refreshAsset.bind(this), [pathOrUrlOrUUID]);
+        return this._runAnimationGraphExternalWrites(this._queryAnimationGraphAssetsAt(pathOrUrlOrUUID), async () => {
+            // 将实际的刷新任务塞到 db 管理器的队列内等待执行
+            return await assetDBManager.addTask(this._refreshAsset.bind(this), [pathOrUrlOrUUID]);
+        });
     }
 
-    private async _refreshAsset(pathOrUrlOrUUID: string, autoRefreshDir = true): Promise<number> {
+    /**
+     * Refreshes only the requested target. This is intended for generated
+     * assets whose importer writes sibling files while it is running; a
+     * follow-up parent-directory refresh would recursively observe that work.
+     */
+    async refreshAssetOnly(pathOrUrlOrUUID: string): Promise<number> {
+        return await assetDBManager.addTask(this._refreshAsset.bind(this), [pathOrUrlOrUUID, false]);
+    }
+
+    private async _refreshAsset(pathOrUrlOrUUID: string, autoRefreshDir = true, options?: AssetDBRefreshOptions): Promise<number> {
         const refreshTarget = this._pathToDbUrlIfInsideAssetDB(pathOrUrlOrUUID);
         const refreshDir = this._dirnameForRefresh(refreshTarget);
-        const result = await refresh(refreshTarget);
+        const result = await refresh(refreshTarget, options);
         if (result === undefined) {
             throw new Error(`can not find asset ${pathOrUrlOrUUID}`);
         }
@@ -674,7 +821,9 @@ class AssetOperation extends EventEmitter {
      * @returns 
      */
     async reimportAsset(pathOrUrlOrUUID: string): Promise<IAssetInfo> {
-        return await assetDBManager.addTask(this._reimportAsset.bind(this), [pathOrUrlOrUUID]);
+        return this._runAnimationGraphExternalWrites(this._queryAnimationGraphAssetsAt(pathOrUrlOrUUID), async () => {
+            return await assetDBManager.addTask(this._reimportAsset.bind(this), [pathOrUrlOrUUID]);
+        });
     }
 
     private async _reimportAsset(pathOrUrlOrUUID: string): Promise<IAssetInfo> {
@@ -715,13 +864,173 @@ class AssetOperation extends EventEmitter {
      * @param option 导入资源的参数 { overwrite, xxx, rename }
      * @returns {Promise<IAssetInfo | null>}
      */
-    async moveAsset(source: string, target: string, option?: AssetOperationOption) {
-        return await assetDBManager.addTask(this._moveAsset.bind(this), [source, target, option]);
+    async preflightMoveAsset(source: string, target: string): Promise<IAssetMovePreflightResult> {
+        return this._enqueueMove(() => assetDBManager.addTask(async () => {
+            return this._movePreflights.create(this._resolveMoveRequest(source, target));
+        }, []));
     }
 
-    private async _moveAsset(source: string, target: string, option?: AssetOperationOption) {
+    async moveAsset(source: string, target: string, option?: AssetMoveOptions): Promise<IAssetInfo> {
+        const options = option ? { ...option } : undefined;
+        return this._enqueueMove(() => assetDBManager.addTask(this._moveAsset.bind(this), [source, target, options]));
+    }
+
+    private _getMoveTargetDB(target: string): IAsset['_assetDB'] | undefined {
+        return Object.values(assetDBManager.assetDBMap)
+            .filter(db => db && utils.Path.contains(resolve(db.options.target), resolve(target)))
+            .sort((left, right) => right.options.target.length - left.options.target.length)[0];
+    }
+
+    /** Resolves filesystem and mount facts once for both preflight and guarded submission. */
+    private _resolveMoveRequest(source: string, target: string): ResolvedAssetMove {
+        const asset = assetQuery.queryAsset(source);
+        if (!asset || asset._parent || !isAbsolute(asset.source)) {
+            throw new Error('The move source must be an existing main asset.');
+        }
+        const sourceDB = asset._assetDB;
+        if (assetDBManager.assetDBMap[sourceDB.options.name] !== sourceDB || sourceDB.flag.started === false) {
+            throw new Error('The source Asset DB is no longer active.');
+        }
+        this._checkReadonly(asset);
+        const sourcePath = resolve(asset.source);
+        const urlMatch = /^db:\/\/([^/]+)(?:\/(.*))?$/.exec(target);
+        const requestedDB = urlMatch ? assetDBManager.assetDBMap[urlMatch[1]] : undefined;
+        if (target.startsWith('db://') && !requestedDB) {
+            throw new Error(`Unknown move destination Asset DB: ${target}`);
+        }
+        if (!urlMatch && !isAbsolute(target)) {
+            throw new Error('The move target must be an Asset DB URL or an absolute path.');
+        }
+        const targetPath = urlMatch
+            ? resolve(url2path(target))
+            : resolve(target);
+        const targetDB = this._getMoveTargetDB(targetPath);
+        if (!targetDB || (requestedDB && targetDB !== requestedDB) || targetDB.flag.started === false) {
+            throw new Error(`Move destination is outside its active Asset DB: ${target}`);
+        }
+        if (targetDB.options.readonly) {
+            throw new Error(`Move destination Asset DB is readonly: ${target}`);
+        }
+        const sourceEntryPath = resolveMoveEntryPath(sourcePath);
+        const targetEntryPath = resolveMoveEntryPath(targetPath);
+        const databases = Object.values(assetDBManager.assetDBMap).filter(db => db);
+        if (databases.some(db => {
+            const root = resolve(db.options.target);
+            return utils.Path.contains(sourcePath, root) || utils.Path.contains(targetPath, root);
+        })) {
+            throw new Error('Asset DB roots cannot be moved or replaced.');
+        }
+        const mounts: Array<{ db: IAsset['_assetDB']; root: string | undefined; entry: string }> = [];
+        for (const db of databases) {
+            try {
+                const entry = resolveMoveEntryPath(db.options.target);
+                let root: string | undefined;
+                try {
+                    root = realpathSync(db.options.target);
+                } catch (error) {
+                    if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+                        throw error;
+                    }
+                }
+                mounts.push({ db, root, entry });
+            } catch (error) {
+                if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+                    continue;
+                }
+                throw error;
+            }
+        }
+        mounts.sort((left, right) => (right.root?.length ?? 0) - (left.root?.length ?? 0));
+        if (mounts.some(({ root, entry }) =>
+            (root && utils.Path.contains(sourceEntryPath, root)) || utils.Path.contains(sourceEntryPath, entry)
+            || (root && utils.Path.contains(targetEntryPath, root)) || utils.Path.contains(targetEntryPath, entry))) {
+            throw new Error('Asset DB roots cannot be moved or replaced.');
+        }
+        if (mounts.find(({ root }) => root && utils.Path.contains(root, sourceEntryPath))?.db !== sourceDB
+            || mounts.find(({ root }) => root && utils.Path.contains(root, targetEntryPath))?.db !== targetDB) {
+            throw new Error('The move entry is outside its owning Asset DB.');
+        }
+        if (utils.Path.contains(sourcePath, targetPath) || utils.Path.contains(targetPath, sourcePath)) {
+            throw new Error('Cannot move an asset into or over itself.');
+        }
+        if (utils.Path.contains(sourceEntryPath, targetEntryPath) || utils.Path.contains(targetEntryPath, sourceEntryPath)) {
+            throw new Error('Cannot move an asset into or over itself.');
+        }
+        const roots = new Map(mounts.map(({ db, root }) => [db, root]));
+        const expectedEntry = (file: string, db: IAsset['_assetDB']) => {
+            const root = roots.get(db);
+            return root ? join(root, relative(resolve(db.options.target), file)) : undefined;
+        };
+        if (!this._isSameFilesystemPath(sourceEntryPath, expectedEntry(sourcePath, sourceDB) ?? '')
+            || !this._isSameFilesystemPath(targetEntryPath, expectedEntry(targetPath, targetDB) ?? '')) {
+            throw new Error('Asset move preflight does not support parent directory aliases inside an Asset DB.');
+        }
+
+        // Reject ambiguous indexed identities instead of reconciling aliases during refresh.
+        // This lookup is local to a move check; ordinary refreshes do not resolve the full index.
+        const parents = new Map<string, string | null>([
+            [dirname(sourcePath), dirname(sourceEntryPath)],
+            [dirname(targetPath), dirname(targetEntryPath)],
+        ]);
+        for (const indexed of assetQuery.queryAssets()) {
+            if (indexed._parent || !isAbsolute(indexed.source)) {
+                continue;
+            }
+            const parent = dirname(indexed.source);
+            if (!parents.has(parent)) {
+                try {
+                    parents.set(parent, realpathSync(parent));
+                } catch (error) {
+                    if (!['ENOENT', 'ENOTDIR', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+                        throw error;
+                    }
+                    parents.set(parent, null);
+                }
+            }
+            const resolvedParent = parents.get(parent);
+            const entry = resolvedParent ? join(resolvedParent, basename(indexed.source)) : null;
+            const expected = expectedEntry(indexed.source, indexed._assetDB);
+            if (entry && expected && this._isSameFilesystemPath(entry, expected)) {
+                continue;
+            }
+            if (utils.Path.contains(sourcePath, indexed.source) || utils.Path.contains(targetPath, indexed.source)
+                || (entry && (utils.Path.contains(sourceEntryPath, entry) || utils.Path.contains(targetEntryPath, entry)))) {
+                throw new Error(`Asset move preflight does not support aliased asset indexes: ${indexed.source}`);
+            }
+        }
+        const parent = dirname(targetPath);
+        if (!statSync(parent).isDirectory()
+            || !utils.Path.contains(realpathSync(targetDB.options.target), realpathSync(parent))) {
+            throw new Error('The move destination parent must be a directory inside its Asset DB.');
+        }
+        if (this._reservedImportTargetPaths.has(this._getImportTargetKey(targetPath))) {
+            throw new Error('The move destination is currently reserved by an asset import.');
+        }
+        return {
+            source: sourcePath,
+            target: targetPath,
+            sourceUrl: asset.url,
+            targetUrl: `db://${targetDB.options.name}/${relative(targetDB.options.target, targetPath).replace(/\\/g, '/')}`,
+            sourceUuid: asset.uuid,
+            sourceIsDirectory: asset.isDirectory(),
+            sourceDB,
+            targetDB,
+            targetUuid: assetQuery.queryAsset(targetPath)?.uuid ?? null,
+        };
+    }
+
+    private async _moveAsset(source: string, target: string, option?: AssetMoveOptions): Promise<IAssetInfo> {
         console.debug(`start move asset from ${source} -> ${target}...`);
-        if (target.startsWith('db://')) {
+        const sourceRequest = source;
+        const targetRequest = target;
+        const guard = option?.preflightToken !== undefined ? this._movePreflights.take(option.preflightToken) : undefined;
+        let request: ResolvedAssetMove | undefined;
+        if (guard) {
+            request = this._resolveMoveRequest(sourceRequest, targetRequest);
+            guard(request);
+            source = request.source;
+            target = request.target;
+        } else if (target.startsWith('db://')) {
             target = url2path(target);
         }
         const asset = assetQuery.queryAsset(source);
@@ -730,23 +1039,72 @@ class AssetOperation extends EventEmitter {
         }
         this._checkReadonly(asset);
         source = asset.source;
-        target = this._checkOverwrite(target, option);
-        await moveAssetSource(source, target, option);
+        const sourceUuid = asset.uuid;
+        const requestedTarget = target;
+        target = this._checkOverwrite(target, option, this._isMoveTargetOccupied);
+        const queryTarget = (): IAsset | null => {
+            if (request && target === request.target) {
+                return request.targetUuid ? assetQuery.queryAsset(request.targetUuid) : null;
+            }
+            return assetQuery.queryAsset(target);
+        };
+        let indexedTarget = queryTarget();
+        const affectedGraphs = this._queryAnimationGraphAssetsAt(source, indexedTarget?.uuid ?? target);
+        return this._runAnimationGraphExternalWrites(affectedGraphs, async () => {
+            if (affectedGraphs.length > 0) {
+                if (guard) {
+                    request = this._resolveMoveRequest(sourceRequest, targetRequest);
+                    guard(request);
+                }
+                indexedTarget = queryTarget();
+            }
+            if (target !== requestedTarget && this._isMoveTargetOccupied(target)) {
+                throw new Error('The generated asset move destination changed before writing. Run preflightMoveAsset again.');
+            }
+            if (this._reservedImportTargetPaths.has(this._getImportTargetKey(target))) {
+                throw new Error('The move destination is currently reserved by an asset import.');
+            }
+            if (guard && target !== requestedTarget) {
+                // The generated name must satisfy the same indexed-scope restriction.
+                this._resolveMoveRequest(sourceRequest, target);
+            }
+            const fileOptions = option ? { ...option } : undefined;
+            if (fileOptions) {
+                delete fileOptions.preflightToken;
+            }
+            const targetIndexed = indexedTarget !== null;
+            const targetDB = this._getMoveTargetDB(target);
+            await moveAssetSource(source, target, fileOptions);
 
-        const url = queryUrl(target);
-        const reg = /db:\/\/[^/]+/.exec(url);
-        // 常规的资源移动：期望只有 change 消息
-        if (reg && reg[0] && url.startsWith(reg[0])) {
-            await this.refreshAsset(target);
-            // 因为文件被移走之后，文件夹的 mtime 会变化，所以要主动刷新一次被移走文件的文件夹
-            // 必须在目标位置文件刷新完成后再刷新，如果放到前面，会导致先识别到文件被删除，触发 delete 后再发送 add
-            await this.refreshAsset(dirname(source));
-        } else {
-            // 跨数据库移动资源或者覆盖操作时需要先刷目标文件，触发 delete 后再发送 add
-            await this.refreshAsset(source);
-            await this.refreshAsset(target);
-        }
-        console.debug(`move asset from ${source} -> ${target} success`);
+            if (!targetIndexed && targetDB === asset._assetDB) {
+                // An unoccupied same-DB destination can reuse the source asset
+                // and publish its normal change notification.
+                await assetDBManager.addTask(this._refreshAsset.bind(this), [target]);
+                // 因为文件被移走之后，文件夹的 mtime 会变化，所以要主动刷新一次被移走文件的文件夹
+                // 必须在目标位置文件刷新完成后再刷新，如果放到前面，会导致先识别到文件被删除，触发 delete 后再发送 add
+                await assetDBManager.addTask(this._refreshAsset.bind(this), [dirname(source)]);
+            } else {
+                // Release the source UUID before replacing an indexed target or
+                // importing into another DB. Otherwise Asset DB rewrites the UUID
+                // as a duplicate, or reuses an asset owned by the wrong DB.
+                await assetDBManager.addTask(this._refreshAsset.bind(this), [source, false]);
+                await assetDBManager.addTask(this._refreshAsset.bind(this), [target, true, { reloadMetadata: targetIndexed }]);
+            }
+            console.debug(`move asset from ${source} -> ${target} success`);
+            const moved = assetQuery.queryAssetInfo(sourceUuid, ASSET_TREE_INFO_DATA_KEYS);
+            const expectedUrl = targetDB
+                ? `db://${targetDB.options.name}/${relative(targetDB.options.target, target).replace(/\\/g, '/')}`
+                : queryUrl(target);
+            const expectedDatabaseUrl = /^db:\/\/[^/]+/.exec(expectedUrl)?.[0];
+            const matchesDestination = moved && (moved.url === expectedUrl || (
+                expectedDatabaseUrl && moved.url.startsWith(`${expectedDatabaseUrl}/`)
+                && this._isSameFilesystemPath(url2path(moved.url), target)
+            ));
+            if (!moved || moved.uuid !== sourceUuid || !matchesDestination) {
+                throw new Error(`Asset was moved but its refreshed information is unavailable: ${target}`);
+            }
+            return moved;
+        });
     }
 
     /**
@@ -776,19 +1134,22 @@ class AssetOperation extends EventEmitter {
             throw new Error(`${i18n.t('assets.rename_asset.fail.parent')} \nsource: ${source}\ntarget: ${target}`);
         }
 
-        const temp = join(dirname(target), '.rename_temp');
+        const affectedGraphs = this._queryAnimationGraphAssetsAt(source, target);
+        await this._runAnimationGraphExternalWrites(affectedGraphs, async () => {
+            const temp = join(dirname(target), '.rename_temp');
 
-        // 改到临时路径，然后刷新，删除原来的缓存
-        await renamePath(source + '.meta', temp + '.meta');
-        await renamePath(source, temp);
-        await this._refreshAsset(source, false);
+            // 改到临时路径，然后刷新，删除原来的缓存
+            await renamePath(source + '.meta', temp + '.meta');
+            await renamePath(source, temp);
+            await this._refreshAsset(source, false);
 
-        // 改为真正的路径，然后刷新，用新名字重新导入
-        await renamePath(temp + '.meta', target + '.meta');
-        await renamePath(temp, target);
-        await this._refreshAsset(target);
-        // TODO 返回资源信息
-        console.debug(`rename asset from ${source} -> ${target} success`);
+            // 改为真正的路径，然后刷新，用新名字重新导入
+            await renamePath(temp + '.meta', target + '.meta');
+            await renamePath(temp, target);
+            await this._refreshAsset(target);
+            // TODO 返回资源信息
+            console.debug(`rename asset from ${source} -> ${target} success`);
+        });
     }
 
     /**
@@ -807,14 +1168,91 @@ class AssetOperation extends EventEmitter {
             throw new Error(`子资源无法单独删除，请传递父资源的 URL 地址`);
         }
         const path = asset.source;
-        const res = await assetDBManager.addTask(this._removeAsset.bind(this), [path, options]);
-        return res ? assetQuery.encodeAsset(asset) : null;
+        return this._runAnimationGraphExternalWrites(this._queryAnimationGraphAssetsAt(asset.source), async () => {
+            const res = await assetDBManager.addTask(this._removeAsset.bind(this), [path, options]);
+            return res ? assetQuery.encodeAsset(asset) : null;
+        });
+    }
+
+    private async _runAnimationGraphExternalWrite<T>(asset: IAsset | null | undefined, write: () => Promise<T>): Promise<T> {
+        return this._runAnimationGraphExternalWrites(asset ? [asset] : [], write);
+    }
+
+    private _queryAnimationGraphAssetsAt(...pathsOrUrlsOrUuids: string[]): IAsset[] {
+        const result = new Map<string, IAsset>();
+        let allAssets: IAsset[] | undefined;
+        const queryAllAssets = () => {
+            if (allAssets) {
+                return allAssets;
+            }
+            // Some embedders and tests expose only the single-asset query surface.
+            // File operations do not need a full database scan in that case.
+            allAssets = typeof assetQuery.queryAssets === 'function'
+                ? assetQuery.queryAssets()
+                : [];
+            return allAssets;
+        };
+        for (const pathOrUrlOrUuid of pathsOrUrlsOrUuids) {
+            const root = assetQuery.queryAsset(pathOrUrlOrUuid);
+            if (!root) {
+                continue;
+            }
+            const candidates = root.meta?.importer === 'database'
+                ? queryAllAssets().filter((asset) => this._isAssetInDatabase(root, asset))
+                : this._isAssetDirectory(root)
+                    ? queryAllAssets().filter((asset) => this._isSameFilesystemPath(root.source, asset.source) || utils.Path.contains(root.source, asset.source))
+                    : [root];
+            for (const asset of candidates) {
+                if (this._isAnimationGraphAsset(asset)) {
+                    result.set(asset.uuid, asset);
+                }
+            }
+        }
+        return Array.from(result.values()).sort((left, right) => left.uuid.localeCompare(right.uuid));
+    }
+
+    private _isAssetDirectory(asset: IAsset): boolean {
+        try {
+            return typeof asset.isDirectory === 'function' && asset.isDirectory();
+        } catch {
+            return false;
+        }
+    }
+
+    private _isAssetInDatabase(databaseRoot: IAsset, asset: IAsset): boolean {
+        const databaseUrl = databaseRoot.source.replace(/[\\/]+$/, '');
+        const assetUrl = typeof asset.url === 'string' ? asset.url : '';
+        if (assetUrl === databaseUrl || assetUrl.startsWith(`${databaseUrl}/`) || assetUrl.startsWith(`${databaseUrl}@`)) {
+            return true;
+        }
+
+        const databaseName = databaseRoot.meta?.name || databaseRoot.meta?.id || databaseUrl.slice('db://'.length);
+        return asset._assetDB?.options?.name === databaseName;
+    }
+
+    private _isAnimationGraphAsset(asset: IAsset): boolean {
+        return asset.meta?.importer === 'animation-graph' || (asset as any).type === 'cc.animation.AnimationGraph';
+    }
+
+    private async _runAnimationGraphExternalWrites<T>(assets: IAsset[], write: () => Promise<T>): Promise<T> {
+        if (!assets.length) {
+            return write();
+        }
+        // Dynamically require the service to keep the asset operation module independent from
+        // the document service during module initialization.
+        const animationGraph = require('../animation-graph-service').default as {
+            runExternalWrites<TResult>(uuids: string[], task: () => Promise<TResult>): Promise<TResult>;
+        };
+        return animationGraph.runExternalWrites(assets.map((asset) => asset.uuid), write);
     }
 
     private async _removeAsset(path: string, options: DeleteAssetOptions = { useTrash: true }): Promise<boolean> {
         let res = false;
         await removeAssetSource(path, { useTrash: options.useTrash !== false });
-        await this.refreshAsset(path);
+        // removeAsset() may already be running inside the Animation Graph document queue.
+        // Calling the public refreshAsset() here would enqueue the same graph again and
+        // deadlock while the outer delete waits for this refresh to finish.
+        await assetDBManager.addTask(this._refreshAsset.bind(this), [path]);
         res = true;
         console.debug(`remove asset ${path} success`);
         return res;

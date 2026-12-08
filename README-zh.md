@@ -12,6 +12,7 @@
 - 🏗️ **项目管理**：创建、导入、构建 Cocos 项目
 - 📦 **资源管理**：导入导出资源，批量处理
 - ⚡ **构建系统**：多平台构建支持
+- 🖥️ **模拟器预览**：从 CLI 构建并启动 Cocos 模拟器
 - 🎨 **交互式界面**：向导式操作流程
 
 ## 📋 环境要求
@@ -36,20 +37,36 @@
 
    ```bash
    npm install -g node-gyp
-   npm run init
-   npm install
+   COCOS_SKIP_POSTINSTALL_PREPARE=true npm install
    ```
 
-3. **构建并链接到全局**
+3. **配置引擎，准备 CLI 并链接到全局**
+
+   将已准备好的 Engine SDK 放到 `packages/engine`，或在 CLI 根目录被 Git 忽略的 `config.local.json` 中配置本机地址：
+
+   ```json
+   {
+     "project": "D:/Demo/cocos/NewProject",
+     "enginePath": "D:/Cocos/code/cocos-cli/packages/engine"
+   }
+   ```
+
+   相对路径以 CLI 仓库根目录为基准，与启动命令的工作目录无关。不填 `enginePath` 时使用 `packages/engine`。已有 `project` 按原值保留。
 
    ```bash
-   npm run build
+   npm run setup:cli
    npm link
    ```
+
+   开发引擎源码时，显式执行 `npm run fetch:engine`（仅缺少源码时）、`npm run install:engine`，然后用 `npm run setup:dev` 替代 `setup:cli`。自定义引擎自行管理源码，跳过 `fetch:engine`。
+
+`npm install` / `npm ci` 默认保留旧的自动编译和工具准备行为。上述 SDK 安装示例使用 `COCOS_SKIP_POSTINSTALL_PREPARE=true` 显式跳过自动准备，之后按所选引擎执行 setup。`setup:cli` 使用准备好的引擎构建 CLI、下载开发工具；`setup:dev` 额外编译引擎源码。`npm run init` 默认保留开发分支和本地改动。`npm run init:update` 会将子仓库的改动分别保存到 Git stash，然后切换到 `repo.json` 指定的版本并重新构建。改动需手动恢复。CI 与更新规则见[环境配置说明](docs/dev/environment-setup.md)。
 
 ## 🚀 快速开始
 
 查看 [快速开始指南](docs/zh/quick-start.md) 了解详细使用步骤。
+
+运行时可用 `--engine-path "D:/engines/custom engine"` 覆盖引擎；优先级为命令行 > 项目 `settings/cocos.config.json` 的 `engineSdk.path` > 本机 `config.local.json.enginePath` > 默认 `packages/engine`。项目可以用 `engineSdk.version` / `revision` 锁定精确身份，详见[环境配置说明](docs/dev/environment-setup.md)。
 
 ## 📚 基本命令
 
@@ -77,6 +94,23 @@ cocos --help
 ```
 
 详细命令说明请查看 [Commands 文档](docs/zh/commands.md)。
+
+## 🖥️ 模拟器预览
+
+模拟器构建不在 `npm run build` 内 —— `npm run release` 会自动构建，也可以单独构建：
+
+```bash
+# 构建模拟器 native 可执行程序 + runtime 产物
+npm run build:simulator
+
+# 只构建 native 可执行程序
+npm run build:simulator:native
+
+# 只构建 runtime 产物
+npm run build:simulator:runtime
+```
+
+CLI 仅保留模拟器编译、产物查询与构建事件；预览和会话 API 已抽离到私有编辑器包。对外接口在 `src/lib/simulator/simulator.ts`（类型声明生成在 `packages/cocos-cli-types/simulator.d.ts`）。简介见 [docs/zh/simulator.md](docs/zh/simulator.md)。
 
 ## 🛠️ 开发
 
@@ -133,6 +167,9 @@ npm run update:repos
 ```bash
 # 运行所有单元测试
 npm test
+
+# 运行 asset-db workspace 测试
+npm run test:asset-db
 
 # 监听模式运行测试
 npm run test:watch

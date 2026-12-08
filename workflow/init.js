@@ -1,16 +1,37 @@
-const utils = require('./utils');
+const fs = require('node:fs');
+const path = require('node:path');
+const { parseArgs } = require('node:util');
+const UpdateRepo = require('./update-repo');
+const { resolveEnginePath } = require('./engine-path');
+const { installEngine } = require('./install-engine');
+const { setupDev } = require('./setup-dev');
 
-/**
- * 初始化，更新仓库以及同步代码等操作，目前强制更新
- * @returns {Promise<void>}
- */
-(async () => {
-    console.log('初始化\n');
-    const forceFlag = '--force';
-    // update repo
-    await utils.runCommand('node', ['./workflow/update-repo.js', forceFlag].filter(Boolean));
+async function init({ root = path.resolve(__dirname, '..'), checkout = 'soft', protocol, minimalTools = false, run, exec } = {}) {
+    const updater = new UpdateRepo({ rootDir: root, update: true, checkout, protocol, exec });
+    root = updater.rootDir;
+    const enginePath = resolveEnginePath(root);
+    const setupOptions = { root, minimalTools, run };
+    if (!fs.existsSync(path.join(root, 'repo.json')) || fs.existsSync(path.join(enginePath, 'engine-sdk.json'))) {
+        return setupDev({ ...setupOptions, compileEngine: false });
+    }
 
-    await utils.runCommand('npm run install:engine');
+    const entries = updater.readRepoConfig();
+    const engine = entries.find(entry => entry.name === 'engine');
+    if (engine && path.relative(engine.target, enginePath) !== '') {
+        return setupDev({ ...setupOptions, compileEngine: false });
+    }
 
-    console.log('\n初始化完成\n');
-})();
+    const synchronized = await updater.run({ entries });
+    const compileEngine = synchronized.has('engine');
+    if (compileEngine) await installEngine({ root, run });
+    await setupDev({ ...setupOptions, compileEngine, force: compileEngine });
+}
+
+if (require.main === module) {
+    (async () => {
+        const { values } = parseArgs({ options: { checkout: { type: 'string' }, protocol: { type: 'string' } } });
+        await init({ ...values, minimalTools: process.env.MINIMAL_DOWNLOAD_TOOLS === 'true' });
+    })().catch(error => { console.error(error); process.exitCode = 1; });
+}
+
+module.exports = { init };

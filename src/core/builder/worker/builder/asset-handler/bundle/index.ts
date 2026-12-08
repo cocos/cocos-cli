@@ -11,10 +11,10 @@ import { ScriptBuilder } from '../script';
 import { BuiltinBundleName, BundleCompressionTypes, DefaultBundleConfig, getBundleDefaultName, transformPlatformSettings } from '../../../../share/bundle-utils';
 import { buildAssetLibrary } from '../../manager/asset-library';
 import { BuilderAssetCache } from '../../manager/asset';
-import { getLibraryDir, queryImageAssetFromSubAssetByUuid } from '../../utils';
+import { getLibraryDir } from '../../utils';
 import { handleJsonGroup, outputJsonGroup } from './json-group';
 import { defaultsDeep } from '../../../../share/utils';
-import { EffectAsset, Material } from 'cc';
+import { EffectAsset, JavaScript, Material, Script, TypeScript } from 'cc';
 import { BuildTaskBase } from '../../manager/task-base';
 import { compareUUID } from '../../../../share/utils';
 import { handleBinGroup, outputBinGroup } from './bin-group';
@@ -32,6 +32,11 @@ import assetQuery from '../../../../../assets/manager/query';
 import { BuildGlobalInfo } from '../../../../share/global';
 
 const { MAIN, START_SCENE, INTERNAL, RESOURCES } = BuiltinBundleName;
+const scriptAssetConstructors = new Map([
+    ['javascript', JavaScript],
+    ['typescript', TypeScript],
+]);
+
 // 只 Bundle 构建时，可走此类的生成执行函数
 export class BundleManager extends BuildTaskBase implements IBundleManager {
     static BuiltinBundleName = BuiltinBundleName;
@@ -246,6 +251,12 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
      * @returns 
      */
     public async run() {
+        // A Bundle nested in BuildTask shares its parent's lifecycle and error notification.
+        if (this._task) { return this.runTask(); }
+        return this.withHookLifecycle(() => this.runTask());
+    }
+
+    private async runTask() {
         try {
             // 独立构建 Bundle 时，不能抽取公共脚本到 src
             this.options.bundleCommonChunk = true;
@@ -566,7 +577,10 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
     private addSceneEditorAssets(bundle: IBundle) {
         for (const uuid of this.cache.assetUuids) {
             const asset = buildAssetLibrary.getAsset(uuid);
-            if (asset) {
+            // 引擎内置资源已经由 internal bundle 统一收集。Scene Editor 预览若再把它们
+            // 加入启动 bundle，会让同一资源进入两个 bundle；例如 default_skybox 的 HDR
+            // 与 PNG 会在主 bundle 中得到相同的动态加载 URL。
+            if (asset && !asset.url.startsWith('db://internal/')) {
                 bundle.addRootAsset(asset);
             }
         }
@@ -605,6 +619,13 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
             }
             checked.add(uuid);
             bundle.addAsset(asset);
+
+            if (fatherUuid && buildAssetLibrary.getAssetProperty(asset, 'type') === 'cc.Script') {
+                // 场景资源引用按 UUID 加载，脚本模块仍由脚本构建流程输出。
+                const ScriptAsset = scriptAssetConstructors.get(asset.meta.importer) ?? Script;
+                manager.cache.addInstance(EditorExtends.serialize.asAsset(uuid, ScriptAsset));
+                bundle.addAssetWithUuid(uuid);
+            }
 
             if (hasCCONFormatAssetInLibrary(asset)) {
                 // TODO 需要优化流程，后续可能被 removeAsset
@@ -752,13 +773,14 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
                     if (!dependedAssets[spriteFrameInfo.imageUuid].length) {
                         delete dependedAssets[spriteFrameInfo.imageUuid];
                     }
-                    imageCompressManager && imageCompressManager.removeTask(queryImageAssetFromSubAssetByUuid(spriteFrameInfo.uuid));
                 }
             }
+            // Dependency collection does not decide retention; sortBundleInPac removes compression jobs only when it prunes the original image.
             console.debug('start sort bundle in pac', pacRes.uuid);
-            await Promise.all((atlases).map(async (atlas) => {
-                await sortBundleInPac(this.bundles, atlas, pacRes, dependedAssets, imageCompressManager);
-            }));
+            const retainedOriginals = await Promise.all(atlases.map((atlas) => sortBundleInPac(this.bundles, atlas, pacRes, dependedAssets, imageCompressManager)));
+            if (retainedOriginals.some(Boolean)) {
+                console.warn(i18n.t('builder.warn.retained_originals_with_atlas', { info: `{asset(${pacRes.path})}` }));
+            }
             console.debug('end sort bundle in pac', pacRes.uuid);
         }));
         await newConsole.trackTimeEnd('builder:pack-auto-atlas-image', { output: true });
@@ -880,6 +902,9 @@ const preloadAssets: string[] = []; // 预加载资源 uuid 数组（包含脚�
  * @param asset
  */
 function copyAssetFile(asset: IAsset, bundle: IBundle, options: IInternalBundleBuildOptions): Promise<any> {
+    if (buildAssetLibrary.getAssetProperty(asset, 'type') === 'cc.Script') {
+        return Promise.resolve();
+    }
     const cconFormatSource = getCCONFormatAssetInLibrary(asset);
 
     if (cconFormatSource) {

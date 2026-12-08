@@ -51,3 +51,8 @@ config.local.json
 
 # 个人/本机配置（local 作用域），不进版本库
 profiles/cocos.config.json
+
+# performance profiling artifacts
+perf/
+
+static/scene-runtime/

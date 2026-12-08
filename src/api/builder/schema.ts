@@ -46,7 +46,20 @@ export type TBuildTemplateName = z.infer<typeof SchemaBuildTemplateName>;
 // ==================== Platform Specific Packages Configuration ==================== // 平台特定的 Packages 配置
 
 // Web Desktop Platform Configuration // Web Desktop 平台配置
-export const SchemaWebDesktopPackages = z.object({
+const SchemaOpenPaasWebPackageRuntimeFields = z.object({
+    appid: z.string().optional().describe('OpenPaaS game id'),
+    app_id: z.string().optional().describe('Legacy OpenPaaS game id field'),
+    versionName: z.string().optional().describe('OpenPaaS web package version name'),
+    uploadEnv: z.enum(['dev', 'fat', 'prod']).optional().describe('OpenPaaS upload environment'),
+    accessToken: z.string().optional().describe('OpenPaaS access token'),
+    codeVersion: z.string().optional().describe('OpenPaaS code version'),
+    bridgeLink: z.string().optional().describe('OpenPaaS web bridge script link'),
+    bridgeBuildToken: z.string().optional().describe('OpenPaaS web bridge build token'),
+    entryPath: z.string().optional().describe('Web package entry path'),
+    encryptKey: z.string().optional().describe('OpenPaaS web package encryption key'),
+});
+
+export const SchemaWebDesktopPackages = SchemaOpenPaasWebPackageRuntimeFields.extend({
     useWebGPU: z.boolean().default(false).describe('Whether to use WebGPU rendering backend'), // 是否使用 WEBGPU 渲染后端
     resolution: z.object({
         designHeight: z.number().describe('Design Height'), // 设计高度
@@ -55,7 +68,7 @@ export const SchemaWebDesktopPackages = z.object({
 }).describe('Web Desktop Platform Configuration'); // Web Desktop 平台配置
 
 // Web Mobile Platform Configuration // Web Mobile 平台配置
-export const SchemaWebMobilePackages = z.object({
+export const SchemaWebMobilePackages = SchemaOpenPaasWebPackageRuntimeFields.extend({
     useWebGPU: z.boolean().default(false).describe('Whether to use WebGPU rendering backend'), // 是否使用 WEBGPU 渲染后端
     orientation: z.enum(['portrait', 'landscape', 'auto']).default('auto').describe('Device Orientation'), // 设备方向
     embedWebDebugger: z.boolean().default(false).describe('Whether to embed Web debugger'), // 是否嵌入 Web 端调试工具
@@ -112,6 +125,14 @@ export const SchemaGooglePlayPackage = z.object({
         .describe('Google Play application package name (required)'), // Google Play应用包名（必填）
 }).describe('Google Play platform specific configuration'); // Google Play平台特定配置
 
+// Huawei AGC Packages Configuration // Huawei AGC Packages 配置
+// 注意: huawei-agc 的 packageName 不是直接入参, 而是在构建时由 onBeforeBuild 钩子从
+// agconnect-services.json 的 client.package_name 读取后回填, 故此处不要求 packageName。
+export const SchemaHuaweiAgcPackage = z.object({
+    serviceConfigPath: z.string().optional()
+        .describe('Path to agconnect-services.json; the package name is read from this file at build time'), // agconnect-services.json 路径，包名在构建时从该文件读取
+}).describe('Huawei AGC platform specific configuration'); // Huawei AGC平台特定配置
+
 // ==================== Basic Build Configuration ==================== // 基础构建配置
 
 // Core Build Field Definitions (excluding platform and packages, defined in platform-specific configurations) // 核心构建字段定义（不包含 platform 和 packages，这些在平台特定配置中定义）
@@ -157,7 +178,7 @@ const BuildConfigCoreFields = z.object({
     useSplashScreen: z.boolean().describe('Whether to use custom splash screen'), // 是否使用自定义启动画面
 
     // Build Stages // 构建阶段
-    nextStages: z.array(z.enum(['make', 'run', 'upload'])).describe('Specify subsequent combined build stages, multiple can be specified'), // 指定后续联合的构建阶段，可指定多个
+    nextStages: z.array(z.enum(['make', 'run', 'upload', 'publish'])).describe('Specify subsequent combined build stages, multiple can be specified'), // 指定后续联合的构建阶段，可指定多个
 
     // Cache Configuration // 缓存配置
     useCacheConfig: z.object({
@@ -191,7 +212,7 @@ export const SchemaWebDesktopBuildOption = SchemaBuildBaseOption
     .extend({
         platform: z.literal('web-desktop').describe('Build Platform'), // 构建平台
         packages: z.object({
-            'web-desktop': SchemaWebDesktopPackages.partial()
+            'web-desktop': SchemaWebDesktopPackages.partial().catchall(z.any())
         }).optional().describe('Web Desktop Platform Specific Configuration') // Web Desktop 平台特定配置
     })
     .describe('Web Desktop Complete Build Options (all fields optional)'); // Web Desktop 完整构建选项（所有字段可选）
@@ -201,7 +222,7 @@ export const SchemaWebMobileBuildOption = SchemaBuildBaseOption
     .extend({
         platform: z.literal('web-mobile').describe('Build Platform'), // 构建平台
         packages: z.object({
-            'web-mobile': SchemaWebMobilePackages.partial()
+            'web-mobile': SchemaWebMobilePackages.partial().catchall(z.any())
         }).optional().describe('Web Mobile Platform Specific Configuration') // Web Mobile 平台特定配置
     })
     .describe('Web Mobile Complete Build Options (all fields optional)'); // Web Mobile 完整构建选项（所有字段可选）
@@ -286,6 +307,18 @@ export const SchemaGooglePlayBuildOption = SchemaBuildBaseOption
     })
     .describe('Google Play Platform Build Options'); // Google Play平台构建选项
 
+// Huawei AGC Build Options // Huawei AGC 构建选项
+export const SchemaHuaweiAgcBuildOption = SchemaBuildBaseOption
+    .extend({
+        platform: z.literal('huawei-agc').describe('Build Platform'), // 构建平台
+        packages: z.object({
+            'huawei-agc': SchemaHuaweiAgcPackage
+                .catchall(z.any())  // 允许其他任意字段
+                .optional()
+        }).optional().describe('Huawei AGC Platform Configuration') // Huawei AGC平台配置
+    })
+    .describe('Huawei AGC Platform Build Options'); // Huawei AGC平台构建选项
+
 // Mac Build Options // Mac 构建选项
 export const SchemaMacBuildOption = SchemaBuildBaseOption
     .extend({
@@ -316,7 +349,8 @@ export const SchemaKnownBuildOptions = [
     SchemaAndroidBuildOption,
     SchemaOhosBuildOption,
     SchemaHarmonyOSNextBuildOption,
-    SchemaGooglePlayBuildOption
+    SchemaGooglePlayBuildOption,
+    SchemaHuaweiAgcBuildOption
 ];
 
 // ==================== Create discriminatedUnion ==================== //
@@ -354,6 +388,12 @@ export const SchemaUploadResult = SchemaResultBase.extend({
         upload: z.any().optional().describe('Platform upload result'), // 平台上传结果
     }).passthrough().optional().describe('Custom fields after uploading the build package, in object format'), // 上传构建产物后的自定义字段
 }).nullable().describe('Result after uploading the build package'); // 上传构建产物后的结果
+
+export const SchemaPublishResult = SchemaResultBase.extend({
+    custom: z.object({
+        publish: z.any().optional().describe('Platform publish result'), // 平台发布结果
+    }).passthrough().optional().describe('Custom fields after publishing the build package, in object format'), // 发布构建产物后的自定义字段
+}).nullable().describe('Result after publishing the build package'); // 发布构建产物后的结果
 
 export const SchemaPreviewSettingsResult = z.object({
     settings: z.object({
@@ -403,6 +443,7 @@ export const SchemaBuildConfigResult = z.union([
     SchemaOhosBuildOption.omit({ configPath: true, skipCheck: true, taskId: true, taskName: true, logDest: true }),
     SchemaHarmonyOSNextBuildOption.omit({ configPath: true, skipCheck: true, taskId: true, taskName: true, logDest: true }),
     SchemaGooglePlayBuildOption.omit({ configPath: true, skipCheck: true, taskId: true, taskName: true, logDest: true }),
+    SchemaHuaweiAgcBuildOption.omit({ configPath: true, skipCheck: true, taskId: true, taskName: true, logDest: true }),
     SchemaOtherPlatformBuildOption.omit({ configPath: true, skipCheck: true, taskId: true, taskName: true, logDest: true }),
 ]).nullable().describe('Build configuration query result (all fields required, including packages)'); // 构建配置查询结果（所有字段必填，包含 packages）
 
@@ -415,6 +456,7 @@ export type TBuildResultData = z.infer<typeof SchemaBuildResult>;
 export type IMakeResultData = z.infer<typeof SchemaMakeResult>;
 export type IRunResultData = z.infer<typeof SchemaBuildResult>;
 export type IUploadResultData = z.infer<typeof SchemaUploadResult>;
+export type IPublishResultData = z.infer<typeof SchemaPublishResult>;
 export type TBundleConfig = z.infer<typeof SchemaBundleConfig>;
 export type TPolyfills = z.infer<typeof SchemaPolyfills>;
 export type TSceneRef = z.infer<typeof SchemaSceneRef>;

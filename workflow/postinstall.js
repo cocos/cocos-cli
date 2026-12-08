@@ -1,7 +1,34 @@
+// SDK and compatibility jobs prepare their selected engine explicitly.
+if (process.env.COCOS_SKIP_POSTINSTALL_PREPARE === 'true') {
+    console.log('Dependencies installed. Skipping automatic preparation (COCOS_SKIP_POSTINSTALL_PREPARE=true).');
+    return;
+}
+
 const readline = require('readline');
 const utils = require('./utils');
 
-if (!utils.hasDevelopmentEnvironment()) return;
+if (!utils.hasDevelopmentEnvironment()) {
+    prepareSdkEngine().catch(error => { console.error(error); process.exitCode = 1; });
+    return;
+}
+
+async function prepareSdkEngine() {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const { resolveConfiguredEnginePath } = require('./engine-path');
+    const root = path.resolve(__dirname, '..');
+    const engine = resolveConfiguredEnginePath(root);
+    if (!engine || fs.existsSync(path.join(engine, 'engine-sdk.json'))) return;
+    if (!fs.existsSync(path.join(engine, 'cc.config.json'))) {
+        throw new Error(`Engine source not found at ${engine}. Set enginePath to a Cocos engine source directory.`);
+    }
+
+    const { installEngine } = require('./install-engine');
+    await installEngine({ root, enginePath: engine, prepareNativeExternal: true });
+    await utils.runCommand(process.execPath, [
+        '--max-old-space-size=8192', path.join(__dirname, 'compiler-engine.js'), '--engine-path', engine,
+    ], { cwd: root, shell: false });
+}
 
 /**
  * 询问用户是否强制更新全部模块
@@ -41,9 +68,9 @@ async function mockNpmModules() {
     } else {
         forceUpdate = await askForForceUpdate();
     }
-    
+
     const forceFlag = forceUpdate ? '--force' : '';
-    
+
     console.log(`开始构建${forceUpdate ? ' (强制更新)' : ''}...`);
     // compiler engine
     await utils.runCommand('node', ['--max-old-space-size=8192', './workflow/compiler-engine.js', forceFlag].filter(Boolean));
@@ -51,8 +78,13 @@ async function mockNpmModules() {
     await utils.runCommand('node', ['./workflow/build-cc-module.js', forceFlag].filter(Boolean));
     // generate i18n types
     await utils.runCommand('node', ['./workflow/generate-i18n-types.js', forceFlag].filter(Boolean));
-    // tsc cli
-    await utils.runCommand('node', ['./workflow/build-ts.js', forceFlag].filter(Boolean));
+    // CI setup runs an explicit build after installation and tool downloads.
+    // Keep local installation behavior unless that caller explicitly defers it.
+    if (process.env.COCOS_SKIP_POSTINSTALL_BUILD === 'true') {
+        console.log('跳过 postinstall 中的 CLI 构建，交由后续显式构建步骤执行');
+    } else {
+        await utils.runCommand('node', ['./workflow/build-ts.js', forceFlag].filter(Boolean));
+    }
     //download tools
     const minimalFlag = process.env.MINIMAL_DOWNLOAD_TOOLS ? '--minimal' : '';
     await utils.runCommand('node', ['./workflow/download-tools.js', forceFlag, minimalFlag].filter(Boolean));

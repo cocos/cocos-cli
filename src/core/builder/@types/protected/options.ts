@@ -1,7 +1,7 @@
 import { StatsQuery } from '@cocos/ccbuild';
 import * as rollup from 'rollup';
 import type { PluginItem } from '@babel/core';
-import { IPolyFills, IBuildOptionBase, ITaskItemJSON, BundleCompressionType, IPhysicsConfig, IBundleOptions, Platform, BundleFilterConfig, MakeRequired, IPlatformType } from '../public';
+import { IPolyFills, IBuildOptionBase, ITaskItemJSON, BundleCompressionType, IPhysicsConfig, IBundleOptions, Platform, BundleFilterConfig, MakeRequired, IPlatformType, ISubTaskBuildOutput } from '../public';
 export { IPlatformType };
 import { IAssetInfo as IAssetInfoFromDB, IAssetMeta } from '../../../assets/@types/private';
 import { BuiltinBundleName } from './bundle-config';
@@ -42,7 +42,7 @@ export interface fileMap {
 export type Physics = 'cannon' | 'ammo' | 'builtin';
 export type Url = string; // 需要的是符合 url 标准的字符串
 export type AssetInfoArr = Array<string | number>; // 固定两位或三位数组 [url,ccType,isSubAsset]
-export const enum TaskAddResult {
+export enum TaskAddResult {
     BUSY,
     SUCCESS,
     PARAM_ERROR,
@@ -370,11 +370,14 @@ export interface IBuildStageOptions {
     taskName?: string;
     logDest?: string;
     packages?: Record<string, Record<string, unknown>>;
+    subTaskPlatforms?: string[];
+    subTaskBuildOutputs?: Record<string, ISubTaskBuildOutput>;
+    childTaskIds?: string[];
 }
 
 export type BuildStageProgressCallback = (message: string, progress: number) => void;
 
-export const enum BuildExitCode {
+export enum BuildExitCode {
     PARAM_ERROR = 32,
     BUILD_FAILED = 34,
     BUILD_SUCCESS = 0,

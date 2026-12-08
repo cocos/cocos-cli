@@ -12,6 +12,7 @@
 - 🏗️ **Project Management**: Create, import, and build Cocos projects
 - 📦 **Resource Management**: Import/export resources, batch processing
 - ⚡ **Build System**: Multi-platform build support
+- 🖥️ **Simulator Preview**: Build and launch the Cocos simulator from the CLI
 - 🎨 **Interactive Interface**: Wizard-guided operations
 
 ## 📋 Prerequisites
@@ -36,20 +37,36 @@ For native development, please refer to the [Native Development Setup Guide](htt
 
    ```bash
    npm install -g node-gyp
-   npm run init
-   npm install
+   COCOS_SKIP_POSTINSTALL_PREPARE=true npm install
    ```
 
-3. **Build and link globally**
+3. **Select an engine, prepare the CLI and link globally**
+
+   Put a prepared Engine SDK in `packages/engine`, or set `enginePath` in the CLI root's ignored `config.local.json`:
+
+   ```json
+   {
+     "project": "D:/Demo/cocos/NewProject",
+     "enginePath": "D:/Cocos/code/cocos-cli/packages/engine"
+   }
+   ```
+
+   Relative engine paths resolve from the CLI root, regardless of the current working directory. Omit `enginePath` to use `packages/engine`. Preserve your existing `project` value.
 
    ```bash
-   npm run build
+   npm run setup:cli
    npm link
    ```
+
+   For engine source development, explicitly run `npm run fetch:engine` (only when source is missing), `npm run install:engine`, then `npm run setup:dev` instead of `setup:cli`. A custom engine is managed separately; skip `fetch:engine` for it.
+
+`npm install` / `npm ci` preserve the legacy automatic engine/CLI build and tool preparation. The SDK example uses `COCOS_SKIP_POSTINSTALL_PREPARE=true` to skip root preparation before explicitly setting up the selected engine. `setup:cli` builds the CLI and downloads development tools using a prepared engine; `setup:dev` also compiles engine source. `npm run init` preserves development branches and local changes by default. `npm run init:update` stashes changes in each managed repository, checks out the refs in `repo.json`, and rebuilds. Restore your changes manually using the stash IDs printed by the command. See [environment setup](docs/dev/environment-setup.md) for CI and update behavior.
 
 ## 🚀 Quick Start
 
 See [Quick Start Guide](docs/en/quick-start.md) for detailed usage steps.
+
+Use `--engine-path "D:/engines/custom engine"` to override the runtime engine. Precedence: command line > `engineSdk.path` in the project's `settings/cocos.config.json` > the CLI's local `enginePath` > `packages/engine`. Optional project `engineSdk.version` / `revision` pin the exact SDK identity. See [environment setup](docs/dev/environment-setup.md).
 
 ## 📚 Commands
 
@@ -78,6 +95,23 @@ cocos --help
 
 For detailed command documentation, see [Commands Documentation](docs/en/commands.md).
 
+## 🖥️ Simulator Preview
+
+The simulator is not part of `npm run build` — `npm run release` builds it automatically, or you can build it directly:
+
+```bash
+# Build the native simulator executable + runtime artifacts
+npm run build:simulator
+
+# Build only the native executable
+npm run build:simulator:native
+
+# Build only the runtime artifacts
+npm run build:simulator:runtime
+```
+
+The public API lives in `src/lib/simulator/simulator.ts` (generated types in `packages/cocos-cli-types/simulator.d.ts`). See [docs/en/simulator.md](docs/en/simulator.md) for an overview.
+
 ## 🧪 Testing
 
 ### Unit Tests
@@ -86,8 +120,8 @@ For detailed command documentation, see [Commands Documentation](docs/en/command
 # Run all unit tests (core)
 npm test
 
-# Run only core tests
-npm run test:core
+# Run asset-db workspace tests
+npm run test:asset-db
 
 # Run tests in watch mode
 npm run test:watch

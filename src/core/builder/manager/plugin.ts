@@ -1,7 +1,8 @@
+import type { BuildRegistration } from '../registration';
 import EventEmitter from 'events';
-import { basename, join } from 'path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'path';
 import { checkBuildCommonOptionsByKey, checkBundleCompressionSetting } from '../share/common-options-validator';
-import { NATIVE_PLATFORM, PLATFORMS } from '../share/platforms-options';
+import { PLATFORMS } from '../share/platforms-options';
 import { validator, validatorManager } from '../share/validator-manager';
 import { checkConfigDefault, cloneConfigValue, defaultMerge, defaultsDeep, getOptionsDefault, resolveToRaw } from '../share/utils';
 import { Platform, IDisplayOptions, IBuildTaskOption, IConsoleType, TextureCompressRenderConfig, TextureCompressFullRenderConfig } from '../@types';
@@ -13,13 +14,14 @@ import { configGroups, textureFormatConfigs, formatsInfo, defaultSupport } from 
 import { BundlecompressionTypeMap, BundlePlatformTypes } from '../share/bundle-utils';
 import { newConsole } from '../../base/console';
 import builderConfig from '../share/builder-config';
-import { createBuilderPlatformMetadataNodes } from '../share/metadata';
+import { createBuilderPlatformMetadataNodes, createBuilderRenderSchema } from '../share/metadata';
 import { configurationRegistry } from '../../configuration';
-import { convertConfigItem, ICocosConfigurationPropertySchema } from '../../configuration/script/metadata';
+import type { ICocosConfigurationPropertySchema } from '../../configuration/script/metadata';
 import { GlobalPaths } from '../../../global';
-import { existsSync, readdirSync } from 'fs';
+import { existsSync, readdirSync, realpathSync, statSync } from 'fs';
 import utils from '../../base/utils';
 import { copy, outputJSON, readJSON, readJSONSync } from 'fs-extra';
+import { resolveBuiltinExtensionsRoot } from '../../extension-roots';
 
 export interface InternalPackageInfo {
     name: string; // 插件名
@@ -34,6 +36,22 @@ type ICustomAssetHandlerType = 'compressTextures';
 type IAssetHandlers = Record<ICustomAssetHandlerType, Record<string, (...args: unknown[]) => unknown>>;
 // 对外支持的对外公开的资源处理方法汇总
 const CustomAssetHandlerTypes: ICustomAssetHandlerType[] = ['compressTextures'];
+const SUPPORT_PLATFORM_PARENT_OPTION_MAPPINGS = [{
+    childKey: 'appid',
+    parentKeys: ['appid'],
+}, {
+    childKey: 'versionName',
+    parentKeys: ['versionName'],
+}, {
+    childKey: 'uploadEnv',
+    parentKeys: ['uploadEnv'],
+}, {
+    childKey: 'accessToken',
+    parentKeys: ['accessToken'],
+}, {
+    childKey: 'codeVersion',
+    parentKeys: ['codeVersion'],
+}];
 
 type DisplayValueField = 'displayName' | 'label' | 'description';
 type I18nDisplayRecord = Record<string, any>;
@@ -64,6 +82,112 @@ const pluginRoots = [
     join(__dirname, '../platforms'),
     join(GlobalPaths.workspace, 'packages/platforms'),
 ];
+
+interface ExtensionBuilderHook {
+    extensionName: string;
+    path: string;
+    root: string;
+}
+
+interface ExtensionManifest {
+    name?: unknown;
+    contributions?: {
+        builder?: unknown;
+    };
+}
+
+function isPathInsideRoot(root: string, target: string): boolean {
+    const relativeTarget = relative(root, target);
+    return relativeTarget !== ''
+        && relativeTarget !== '..'
+        && !relativeTarget.startsWith(`..${sep}`)
+        && !isAbsolute(relativeTarget);
+}
+
+function scanExtensionBuilderHooks(root: string): ExtensionBuilderHook[] {
+    if (!existsSync(root)) {
+        return [];
+    }
+
+    let entries: import('fs').Dirent[];
+    try {
+        entries = readdirSync(root, { withFileTypes: true })
+            .filter((entry) => entry.isDirectory())
+            .sort((a, b) => a.name.localeCompare(b.name));
+    } catch (error) {
+        console.warn(`[Build] Failed to scan builtin extension root ${root}: ${String(error)}`);
+        return [];
+    }
+
+    const result: ExtensionBuilderHook[] = [];
+    for (const entry of entries) {
+        const extensionDir = resolve(root, entry.name);
+        const manifestPath = join(extensionDir, 'package.json');
+        if (!existsSync(manifestPath)) {
+            continue;
+        }
+
+        let manifest: ExtensionManifest;
+        try {
+            manifest = readJSONSync(manifestPath) as ExtensionManifest;
+        } catch (error) {
+            console.warn(`[Build] Skip builtin extension manifest for ${extensionDir}: ${String(error)}`);
+            continue;
+        }
+
+        const declaredBuilder = manifest?.contributions?.builder;
+        if (declaredBuilder === undefined) {
+            continue;
+        }
+        if (typeof declaredBuilder !== 'string' || !declaredBuilder.trim()) {
+            console.warn(`[Build] Skip builtin extension with invalid contributions.builder: extension=${String(manifest?.name)}, root=${root}, directory=${extensionDir}, declaration=${JSON.stringify(declaredBuilder)}`);
+            continue;
+        }
+
+        const extensionName = typeof manifest.name === 'string' ? manifest.name.trim() : '';
+        if (!extensionName) {
+            console.warn(`[Build] Skip builtin extension with invalid manifest.name: root=${root}, directory=${extensionDir}`);
+            continue;
+        }
+
+        const declaredEntry = resolve(extensionDir, declaredBuilder);
+        let extensionRoot: string;
+        let entryPath: string;
+        try {
+            extensionRoot = realpathSync(extensionDir);
+            entryPath = realpathSync(declaredEntry);
+        } catch (error) {
+            console.warn(`[Build] Skip builtin extension builder entry: extension=${extensionName}, root=${root}, directory=${extensionDir}, declaration=${declaredBuilder}, reason=${String(error)}`);
+            continue;
+        }
+
+        const relativeEntry = relative(extensionRoot, entryPath);
+        if (!isPathInsideRoot(extensionRoot, entryPath)) {
+            console.warn(`[Build] Reject builtin extension builder entry outside extension root: extension=${extensionName}, root=${root}, directory=${extensionDir}, declaration=${declaredBuilder}, resolved=${declaredEntry}, relative=${relativeEntry}`);
+            continue;
+        }
+        try {
+            if (!statSync(entryPath).isFile()) {
+                console.warn(`[Build] Reject builtin extension builder entry that is not a regular file: extension=${extensionName}, root=${root}, directory=${extensionDir}, declaration=${declaredBuilder}, resolved=${declaredEntry}`);
+                continue;
+            }
+        } catch (error) {
+            console.warn(`[Build] Skip builtin extension builder entry: extension=${extensionName}, root=${root}, directory=${extensionDir}, declaration=${declaredBuilder}, reason=${String(error)}`);
+            continue;
+        }
+
+        if (result.some((item) => item.extensionName === extensionName)) {
+            console.warn(`[Build] Skip duplicate builtin extension builder hook: extension=${extensionName}, root=${root}, directory=${extensionDir}, declaration=${declaredBuilder}`);
+            continue;
+        }
+        result.push({
+            extensionName,
+            path: declaredEntry,
+            root,
+        });
+    }
+    return result;
+}
 
 function getRegisterInfo(root: string, dirName: string) : IPlatformRegisterInfo | null {
     const packageJSONPath = join(root, 'package.json');
@@ -126,6 +250,9 @@ export class PluginManager extends EventEmitter {
     public configMap: Record<string, Record<string, IInternalBuildPluginConfig>>; // 存储注入进来的 config
     // 存储注册进来的，带有 hooks 的插件路径，[pkgName][platform]: hooks
     private builderPathsMap: Record<string, Record<string, string>> = {};
+    // 仅记录精确的 builtin extension hook slot，避免把同名平台 hook 误判为 extension hook。
+    private extensionBuilderHookSlots: Record<string, Set<string>> = {};
+    private extensionBuilderHooks: ExtensionBuilderHook[] = [];
     private customBuildStagesMap: {
         [pkgName: string]: {
             [platform: string]: IBuildStageItem[];
@@ -137,7 +264,10 @@ export class PluginManager extends EventEmitter {
 
     // 存储注册进来的，带有 assetHandlers 配置的一些方法 [ICustomAssetHandlerType][pkgName]: Function
     private assetHandlers = {} as IAssetHandlers;
-    // 存储插件优先级（TODO 目前优先级记录在 config 内，针对不同平台可能有不同的优先级）
+    private readonly platformAssetHandlers = new Map<string, IAssetHandlers>();
+    // Priorities belong to a platform/plugin pair, just like hooks and configuration.
+    private platformPkgPriorities: Record<string, Record<string, number>> = {};
+    // Retain the protected map for legacy unscoped handlers and subclasses.
     protected readonly pkgPriorities: Record<string, number> = {};
 
     // 记录已注册的插件名称
@@ -156,6 +286,111 @@ export class PluginManager extends EventEmitter {
         });
     }
 
+    private readonly registrationOwners = new Map<string, string>();
+    private registrationQueue: Promise<void> = Promise.resolve();
+
+    /** Serialize registrations so concurrent callers cannot claim the same slot. */
+    public registerContribution(input: BuildRegistration): Promise<void> {
+        const prepared = lodash.cloneDeep(input);
+        const operation = this.registrationQueue.then(() => this.applyRegistration(prepared));
+        this.registrationQueue = operation.catch(() => undefined);
+        return operation;
+    }
+
+    private async applyRegistration(input: BuildRegistration): Promise<void> {
+        if (input.kind !== 'platform' && input.kind !== 'plugin') { throw new Error('Unsupported build registration kind.'); }
+        const { platform, extensionId, root } = input;
+        if (!platform || !extensionId || !root || ['__proto__', 'prototype', 'constructor'].includes(platform)
+            || ['__proto__', 'prototype', 'constructor'].includes(extensionId)) {
+            throw new Error('Build registration requires a platform, extensionId and root.');
+        }
+        const pkgName = input.kind === 'platform' ? platform : extensionId;
+        const slot = JSON.stringify([platform, pkgName]);
+        if (this.registrationOwners.has(slot) || this.configMap[platform]?.[pkgName]) {
+            throw new Error(`Build registration conflict: platform=${platform} slot=${pkgName} providers=${this.registrationOwners.get(slot) || platform},${extensionId}`);
+        }
+        if (input.kind === 'plugin' && !this.platformConfig[platform]) {
+            throw new Error(`Build platform is not registered: ${platform}`);
+        }
+        if (input.kind === 'platform' && this.platformConfig[platform]) {
+            throw new Error(`Build platform is already registered: ${platform}`);
+        }
+        if (input.kind === 'platform' && (!input.config?.platformType || !input.config.displayName)) {
+            throw new Error(`Build platform requires platformType and displayName: ${platform}`);
+        }
+        const config = input.config || {};
+        if (input.kind === 'platform' && input.config.textureCompressConfig !== undefined) {
+            const texture = input.config.textureCompressConfig;
+            const validFormats = (formats: unknown): boolean => Array.isArray(formats) && formats.every(format => typeof format === 'string' && format.length > 0);
+            if (!texture || !Object.hasOwn(configGroups, texture.platformType)
+                || !validFormats(texture.support?.rgb) || !validFormats(texture.support?.rgba)) {
+                throw new Error(`Invalid build platform config: platform=${platform} provider=${extensionId} root=${root} field=textureCompressConfig; expected a known platformType and support.rgb/support.rgba string arrays.`);
+            }
+        }
+        const processors: Record<string, (...args: unknown[]) => unknown> = {};
+        if (input.assetHandlers) {
+            const module = Utils.File.requireFile(input.assetHandlers);
+            for (const name of CustomAssetHandlerTypes) {
+                if (module[name] !== undefined && typeof module[name] !== 'function') {
+                    throw new Error(`Invalid asset handler ${extensionId}:${name}`);
+                }
+                if (module[name]) { processors[name] = module[name]; }
+            }
+            if (!Object.keys(processors).length) { throw new Error(`No supported asset handlers in ${input.assetHandlers}`); }
+        }
+        for (const [language, translations] of Object.entries(input.translations || {})) {
+            i18n.registerLanguagePatch(language, pkgName, translations);
+        }
+        this.translateConfigDisplayFields(config);
+        const info: IBuilderRegisterInfo = input.kind === 'platform'
+            ? { type: 'register', platform, path: root, conifgPath: '', config: input.config, hooks: input.hooks }
+            : { type: 'plugin', platform, path: root, pkgName, config, hooks: input.hooks };
+        // Prepare on a private copy. Queries continue to see the last successful registration
+        // while configuration defaults/metadata are being validated.
+        const draft = new PluginManager();
+        const fields = [
+            'bundleConfigs', 'commonOptionConfig', 'pkgOptionConfigs', 'platformConfig',
+            'buildTemplateConfigMap', 'configMap', 'builderPathsMap', 'customBuildStagesMap',
+            'customBuildStages', 'platformPkgPriorities',
+        ] as const;
+        for (const field of fields) { Object.assign(draft, { [field]: lodash.cloneDeep(this[field]) }); }
+        if (info.type === 'register') { draft.registerPlatform(info); }
+        const defaults = draft.prepareInternalRegistration(info);
+        const nodes = createBuilderPlatformMetadataNodes(platform, {
+            commonOptionConfigs: builderConfig.commonOptionConfigs as unknown as Record<string, ICocosConfigurationPropertySchema>,
+            useCacheDefaults: {},
+            commonOptionConfig: draft.commonOptionConfig as unknown as Record<string, Record<string, ICocosConfigurationPropertySchema>>,
+            configMap: draft.configMap as unknown as Record<string, Record<string, {
+                displayName?: string; options?: Record<string, ICocosConfigurationPropertySchema>;
+            }>>,
+            platformTitles: { [platform]: draft.platformConfig[platform]?.name || platform },
+        });
+        // The configuration registry publishes defaults and metadata together. No separate
+        // setProject writes may survive a failed registration.
+        await configurationRegistry.register('builder', { defaults, nodes });
+        for (const field of fields) { Object.assign(this, { [field]: draft[field] }); }
+        if (info.type === 'register') {
+            this.platformRegisterInfoPool.set(platform, info);
+            const texture = info.config.textureCompressConfig;
+            if (texture) {
+                const group = configGroups[texture.platformType];
+                group.support.rgb = lodash.union(group.support.rgb, texture.support.rgb);
+                group.support.rgba = lodash.union(group.support.rgba, texture.support.rgba);
+            }
+        }
+        for (const [ruleName, rule] of Object.entries(config.verifyRuleMap || {})) {
+            validatorManager.addRule(ruleName, rule, platform + pkgName);
+        }
+        if (Object.keys(processors).length) {
+            let handlers = this.platformAssetHandlers.get(platform);
+            if (!handlers) { handlers = { compressTextures: {} }; this.platformAssetHandlers.set(platform, handlers); }
+            for (const name of CustomAssetHandlerTypes) {
+                if (processors[name]) { handlers[name][pkgName] = processors[name]; }
+            }
+        }
+        this.registrationOwners.set(slot, extensionId);
+    }
+
     async init() {
         for (const root of pluginRoots) {
             if (!existsSync(root)) {
@@ -168,6 +403,8 @@ export class PluginManager extends EventEmitter {
                 this.platformRegisterInfoPool.set(info.platform, info);
             }
         }
+        const builtinExtensionsRoot = resolveBuiltinExtensionsRoot();
+        this.extensionBuilderHooks = builtinExtensionsRoot ? this.scanBuiltinExtensionBuilderHooks(builtinExtensionsRoot) : [];
         this.translateConfigItemsDisplayFields(builderConfig.commonOptionConfigs);
     }
 
@@ -191,9 +428,38 @@ export class PluginManager extends EventEmitter {
         if (!info) {
             throw new Error(`Can not find platform register info for ${platform}`);
         }
-        await this.registerPlatform(info);
-        await this.internalRegister(info);
+        await this.registerContribution({
+            kind: 'platform', platform, extensionId: info.pkgName || platform,
+            root: info.path, config: info.config, hooks: info.hooks,
+        });
+        this.registerExtensionBuilderHooks(platform);
         console.log(`register platform ${platform} success!`);
+    }
+
+    private registerExtensionBuilderHooks(platform: string): void {
+        if (!this.extensionBuilderHooks.length) {
+            return;
+        }
+        const platformPaths = this.builderPathsMap[platform] || (this.builderPathsMap[platform] = {});
+        const extensionSlots = this.extensionBuilderHookSlots[platform] || (this.extensionBuilderHookSlots[platform] = new Set<string>());
+        for (const extensionHook of this.extensionBuilderHooks) {
+            const { extensionName, path } = extensionHook;
+            if (this.platformConfig[extensionName] || this.platformRegisterInfoPool.has(extensionName)) {
+                console.warn(`[Build] Skip builtin extension builder hook with platform name conflict: extension=${extensionName}, platform=${platform}`);
+                continue;
+            }
+            if (Object.prototype.hasOwnProperty.call(platformPaths, extensionName)) {
+                console.warn(`[Build] Skip builtin extension builder hook because the platform hook slot is occupied: extension=${extensionName}, platform=${platform}`);
+                continue;
+            }
+            platformPaths[extensionName] = path;
+            extensionSlots.add(extensionName);
+            (this.platformPkgPriorities[platform] ??= {})[extensionName] = 0;
+        }
+    }
+
+    private scanBuiltinExtensionBuilderHooks(root: string): ExtensionBuilderHook[] {
+        return scanExtensionBuilderHooks(root);
     }
 
     public checkPlatform(platform: string) {
@@ -204,7 +470,7 @@ export class PluginManager extends EventEmitter {
         }
     }
 
-    private async registerPlatform(registerInfo: IPlatformRegisterInfo) {
+    private registerPlatform(registerInfo: IPlatformRegisterInfo) {
         const { platform, config } = registerInfo;
         if (this.platformConfig[platform]) {
             console.error(`platform ${platform} has register already!`);
@@ -226,8 +492,6 @@ export class PluginManager extends EventEmitter {
             if (!configGroupsInfo) {
                 console.error(`Invalid platformType ${config.textureCompressConfig.platformType}`);
             } else {
-                configGroupsInfo.support.rgb = lodash.union(configGroupsInfo.support.rgb, config.textureCompressConfig.support.rgb);
-                configGroupsInfo.support.rgba = lodash.union(configGroupsInfo.support.rgba, config.textureCompressConfig.support.rgba);
                 if (configGroupsInfo.defaultSupport) {
                     config.textureCompressConfig.support.rgb = lodash.union(
                         config.textureCompressConfig.support.rgb,
@@ -263,28 +527,20 @@ export class PluginManager extends EventEmitter {
         }
     }
 
-    private async internalRegister(registerInfo: IBuilderRegisterInfo): Promise<void> {
-        const { platform, config, path } = registerInfo;
+    private prepareInternalRegistration(registerInfo: IBuilderRegisterInfo): Record<string, unknown> {
+        const { platform, config } = registerInfo;
         if (!this.platformConfig[platform] || !this.platformConfig[platform].name) {
             throw new Error(`platform ${platform} has been registered!`);
         }
 
         const pkgName = registerInfo.pkgName || platform;
-        this.pkgPriorities[pkgName] = config.priority || (path.includes(GlobalPaths.workspace) ? 1 : 0);
-        // 注册校验方法
-        if (typeof config.verifyRuleMap === 'object') {
-            for (const [ruleName, item] of Object.entries(config.verifyRuleMap)) {
-                // 添加以 平台 + 插件 作为 key 的校验规则
-                validatorManager.addRule(ruleName, item, platform + pkgName);
-            }
-        }
-
+        const platformDefaults: Record<string, unknown> = {};
         if (typeof config.options === 'object') {
-            lodash.set(this.pkgOptionConfigs, `${registerInfo.platform}.${pkgName}`, config.options);
+            lodash.set(this.pkgOptionConfigs, [platform, pkgName], config.options);
             Object.keys(config.options).forEach((key) => {
                 checkConfigDefault(config.options![key]);
             });
-            await builderConfig.setProject(`platforms.${platform}.packages.${platform}`, getOptionsDefault(config.options), 'default');
+            platformDefaults.packages = { [pkgName]: getOptionsDefault(config.options) };
         }
 
         // 整理通用构建选项的校验规则
@@ -307,36 +563,20 @@ export class PluginManager extends EventEmitter {
         }
         if (config.customBuildStages) {
             // 注册构建阶段性任务
-            lodash.set(this.customBuildStages, `${platform}.${pkgName}`, config.customBuildStages);
-            lodash.set(this.customBuildStagesMap, `${pkgName}.${platform}`, config.customBuildStages);
-            await builderConfig.setProject(`platforms.${platform}.generateCompileConfig`, this.shouldGenerateOptions(platform), 'default');
+            lodash.set(this.customBuildStages, [platform, pkgName], config.customBuildStages);
+            lodash.set(this.customBuildStagesMap, [pkgName, platform], config.customBuildStages);
+            platformDefaults.generateCompileConfig = this.shouldGenerateOptions(platform);
         }
 
-        this.pkgPriorities[pkgName] = config.priority || 0;
+        (this.platformPkgPriorities[platform] ??= {})[pkgName] = config.priority ?? 0;
         this.configMap[platform][pkgName] = config;
-        await configurationRegistry.register('builder', {
-            nodes: () => createBuilderPlatformMetadataNodes(platform, {
-                commonOptionConfigs: builderConfig.commonOptionConfigs as unknown as Record<string, ICocosConfigurationPropertySchema>,
-                useCacheDefaults: {},
-                commonOptionConfig: this.commonOptionConfig as unknown as Record<string, Record<string, ICocosConfigurationPropertySchema>>,
-                configMap: {
-                    [platform]: this.configMap[platform],
-                } as unknown as Record<string, Record<string, {
-                    displayName?: string;
-                    options?: Record<string, ICocosConfigurationPropertySchema>;
-                }>>,
-                platformTitles: {
-                    [platform]: this.platformConfig[platform]?.name || platform,
-                },
-            }),
-        });
         // 注册 hooks 路径
         if (registerInfo.hooks) {
             config.hooks = registerInfo.hooks;
-            lodash.set(this.builderPathsMap, `${pkgName}.${platform}`, config.hooks);
+            lodash.set(this.builderPathsMap, [platform, pkgName], config.hooks);
         }
         // 注册构建模板菜单项
-        console.debug(`[Build] internalRegister pkg(${pkgName}) in ${platform} platform success!`);
+        return { platforms: { [platform]: platformDefaults } };
     }
 
     _registerI18n(registerInfo: IBuilderRegisterInfo) {
@@ -546,7 +786,13 @@ export class PluginManager extends EventEmitter {
         } else {
             console.debug(`Can not find bundle config with platform ${options.platform}`);
         }
-
+        if (options.packages) {
+            // 处理 packages 相关的校验逻辑
+            const result = await this.checkPluginOptions(options as IBuildTaskOption);
+            if (!result) {
+                return;
+            }
+        }
         // (校验处已经做了错误数据使用默认值的处理)检验数据通过后做一次数据融合
         const defaultOptions = await this.getOptionsByPlatform(options.platform);
         // lodash 的 defaultsDeep 会对数组也进行深度合并，不符合我们的使用预期，需要自己编写该函数
@@ -555,6 +801,7 @@ export class PluginManager extends EventEmitter {
         if ('buildStageGroup' in options) {
             rightOptions.buildStageGroup = options.buildStageGroup;
         }
+        await this.completeSupportPlatformOptions(rightOptions);
         // 通用参数的构建校验, 需要使用默认值补全所有的 key
         for (const key of Object.keys(rightOptions)) {
             if (key === 'packages') {
@@ -585,12 +832,89 @@ export class PluginManager extends EventEmitter {
             }
             rightOptions[key] = fixedValue;
         }
-        const result = await this.checkPluginOptions(rightOptions);
-        if (!result) {
-            checkRes = false;
-        }
         if (checkRes) {
             return rightOptions;
+        }
+    }
+
+    private getPlatformBuildPluginConfig(platform: Platform | string): IPlatformBuildPluginConfig | undefined {
+        return (this.configMap[platform]?.[platform] || this.platformRegisterInfoPool.get(platform)?.config) as IPlatformBuildPluginConfig | undefined;
+    }
+
+    private async ensurePlatformRegistered(platform: string) {
+        if (this.checkPlatform(platform)) {
+            return;
+        }
+        if (!this.platformRegisterInfoPool.has(platform)) {
+            throw new Error(`Support platform ${platform} is not registered`);
+        }
+        await this.register(platform);
+    }
+
+    /**
+     * Complete child platform build options for platforms that support combined builds.
+     *
+     * When the parent platform enables `supportPlatforms`, this method:
+     * - registers and enables configured child platforms;
+     * - merges each child platform's own default package options;
+     * - synchronizes parent OpenPaaS upload identity fields into child packages
+     *   so web upload stages use the same app/version/environment/session.
+     */
+    private async completeSupportPlatformOptions(options: IBuildTaskOption) {
+        const platform = String(options.platform);
+        const config = this.getPlatformBuildPluginConfig(platform);
+        const supportPlatforms = config?.supportPlatforms;
+        if (!supportPlatforms?.platforms?.length) {
+            delete options.subTaskPlatforms;
+            delete options.subTaskBuildOutputs;
+            delete options.childTaskIds;
+            return;
+        }
+
+        const enabled = !!lodash.get(options, ['packages', platform, supportPlatforms.controlledBy]);
+        if (!enabled) {
+            delete options.subTaskPlatforms;
+            delete options.subTaskBuildOutputs;
+            delete options.childTaskIds;
+            return;
+        }
+
+        options.packages = options.packages || {};
+        const parentPackageOptions = options.packages[platform] || {};
+        options.subTaskPlatforms = [];
+        delete options.subTaskBuildOutputs;
+        delete options.childTaskIds;
+
+        for (const childPlatform of supportPlatforms.platforms) {
+            await this.ensurePlatformRegistered(childPlatform);
+            const childDefaultOptions = await this.getOptionsByPlatform(childPlatform);
+            const childPackageDefaults = lodash.get(childDefaultOptions, ['packages', childPlatform], {});
+            const childPackageOptions = defaultsDeep(
+                cloneConfigValue(options.packages[childPlatform] || {}),
+                cloneConfigValue(childPackageDefaults),
+            );
+            this.syncParentOptionsToSupportPlatformPackage(parentPackageOptions, childPackageOptions);
+            options.packages[childPlatform] = childPackageOptions;
+            options.subTaskPlatforms.push(childPlatform);
+        }
+    }
+
+    /**
+     * Copy parent OpenPaaS upload fields to a support-platform package.
+     *
+     * OpenPaaS and web packages both consume `appid`. `app_id` is accepted as a
+     * legacy parent key for compatibility. The remaining fields share the same
+     * key names and must stay aligned across parent and child builds for web
+     * package upload.
+     */
+    private syncParentOptionsToSupportPlatformPackage(parentPackageOptions: Record<string, any>, childPackageOptions: Record<string, any>) {
+        for (const { childKey, parentKeys } of SUPPORT_PLATFORM_PARENT_OPTION_MAPPINGS) {
+            for (const parentKey of parentKeys) {
+                if (Object.prototype.hasOwnProperty.call(parentPackageOptions, parentKey) && parentPackageOptions[parentKey] !== undefined) {
+                    childPackageOptions[childKey] = cloneConfigValue(parentPackageOptions[parentKey]);
+                    break;
+                }
+            }
         }
     }
 
@@ -789,6 +1113,7 @@ export class PluginManager extends EventEmitter {
                     checkRes = false;
                     continue;
                 } else {
+                    if (verifyLevel === 'error') checkRes = false;
                     const consoleType = (verifyLevel !== 'error' && newConsole[verifyLevel]) ? verifyLevel : 'warn';
                     // 有报错信息，但有默认值，报错后填充默认值
                     newConsole[consoleType](i18n.t('builder.warn.check_failed_with_new_value', {
@@ -868,6 +1193,7 @@ export class PluginManager extends EventEmitter {
     private collectPlatformConfigItems(platform: Platform | string): {
         common: Record<string, IBuilderConfigItem>;
         platformOptions: Record<string, IBuilderConfigItem>;
+        supportPlatforms?: IPlatformBuildPluginConfig['supportPlatforms'];
     } {
         const common: Record<string, IBuilderConfigItem> = {};
         const platformCommonOptions = this.commonOptionConfig[platform] || {};
@@ -882,36 +1208,12 @@ export class PluginManager extends EventEmitter {
         // 应用支持的压缩类型
         this.applySupportedCompressionTypes(platform, common);
 
-        const config = this.configMap[platform]?.[platform] || this.platformRegisterInfoPool.get(platform)?.config;
+        const config = (this.configMap[platform]?.[platform] || this.platformRegisterInfoPool.get(platform)?.config) as IPlatformBuildPluginConfig | undefined;
         return {
             common,
             platformOptions: this.cloneDisplayOptions(config?.options),
+            supportPlatforms: lodash.cloneDeep(config?.supportPlatforms),
         };
-    }
-
-    /**
-     * 把 IBuilderConfigItem 映射成配置系统 schema(ICocosConfigurationPropertySchema)。
-     * 复用配置系统的 convertConfigItem(label->title、type:'enum'->string|number+enum、对象/数组递归、i18n 翻译)。
-     * hidden 项直接过滤(配置系统 schema 无 hidden 字段;如 md5CacheOptions 不渲染,其值仍随构建参数透传)。
-     */
-    private toRenderSchema(items: Record<string, IBuilderConfigItem>): ICocosConfigurationPropertySchema {
-        const properties: Record<string, ICocosConfigurationPropertySchema> = {};
-        const required: string[] = [];
-        for (const [key, item] of Object.entries(items)) {
-            if (!item || item.hidden) {
-                continue;
-            }
-            properties[key] = convertConfigItem(item, key);
-            // 必填:从 verifyRules:['required'] 派生,收进父对象节点的 required(JSON Schema 对象级);拦构建仍由 checkBuildOption 负责
-            if (item.verifyRules?.includes('required')) {
-                required.push(key);
-            }
-        }
-        const node: ICocosConfigurationPropertySchema = { type: 'object', properties };
-        if (required.length) {
-            node.required = required;
-        }
-        return node;
     }
 
     public getPlatformBuildSchema(platform: Platform | string): PlatformBuildSchema {
@@ -919,10 +1221,11 @@ export class PluginManager extends EventEmitter {
             throw new Error(`Can not find platform config for ${platform}`);
         }
 
-        const { common, platformOptions } = this.collectPlatformConfigItems(platform);
+        const { common, platformOptions, supportPlatforms } = this.collectPlatformConfigItems(platform);
         return {
-            common: this.toRenderSchema(common),
-            platformOptions: this.toRenderSchema(platformOptions),
+            common: createBuilderRenderSchema(common, String(platform)),
+            platformOptions: createBuilderRenderSchema(platformOptions, String(platform)),
+            supportPlatforms,
         };
     }
 
@@ -936,7 +1239,7 @@ export class PluginManager extends EventEmitter {
             .map(([platform, config]) => {
             const customStages = this.customBuildStages[platform];
             const stageConfigs = customStages
-                ? this.sortPkgNameWidthPriority(Object.keys(customStages))
+                ? this.sortPkgNameWidthPriority(Object.keys(customStages), platform)
                     .flatMap((pkgName) => customStages[pkgName] || [])
                     .map((stage) => lodash.cloneDeep(stage))
                 : undefined;
@@ -945,7 +1248,7 @@ export class PluginManager extends EventEmitter {
                 platform,
                 displayName: translateDisplayValue(config.name || platform) || platform,
                 platformType: config.platformType,
-                isNative: NATIVE_PLATFORM.includes(platform as Platform),
+                isNative: config.type === 'native',
                 doc: config.doc,
                 // 打包平台路径
                 pluginPath: config.pluginPath || this.platformRegisterInfoPool.get(platform)?.path || '',
@@ -1034,7 +1337,7 @@ export class PluginManager extends EventEmitter {
         if (!customStages) {
             return null;
         }
-        const pkgNameOrder = this.sortPkgNameWidthPriority(Object.keys(customStages));
+        const pkgNameOrder = this.sortPkgNameWidthPriority(Object.keys(customStages), platform);
         for (const pkgName of pkgNameOrder) {
             const stage = customStages[pkgName].find((item: IBuildStageItem) => item.hook === taskName);
             if (stage) {
@@ -1057,7 +1360,7 @@ export class PluginManager extends EventEmitter {
             result.buttons = [];
             const pkgNames = Object.keys(this.customBuildStages[platform]);
             if (pkgNames.length) {
-                pkgNames.sort((a, b) => this.pkgPriorities[b] - this.pkgPriorities[a]);
+                this.sortPkgNameWidthPriority(pkgNames, platform);
                 pkgNames.forEach((pkgName) => {
                     const buttons = this.customBuildStages[platform][pkgName]
                         .filter((config) => !config.hidden)
@@ -1076,15 +1379,16 @@ export class PluginManager extends EventEmitter {
      * @param pkgNames 
      * @returns 
      */
-    private sortPkgNameWidthPriority(pkgNames: string[]) {
+    private sortPkgNameWidthPriority(pkgNames: string[], platform?: string) {
         return pkgNames.sort((a, b) => {
             // 平台构建插件的顺序始终在外部注册的任意插件之上
-            if (!PLATFORMS.includes(a) && PLATFORMS.includes(b)) {
+            if (a !== platform && b === platform) {
                 return 1;
-            } else if (PLATFORMS.includes(a) && !PLATFORMS.includes(b)) {
+            } else if (a === platform && b !== platform) {
                 return -1;
             }
-            return this.pkgPriorities[b] - this.pkgPriorities[a];
+            const priorities = platform ? this.platformPkgPriorities[platform] : this.pkgPriorities;
+            return (priorities?.[b] ?? 0) - (priorities?.[a] ?? 0);
         });
     }
 
@@ -1098,13 +1402,17 @@ export class PluginManager extends EventEmitter {
             pkgNameOrder: [],
             infos: {},
         };
-        Object.keys(this.builderPathsMap[platform]).forEach((pkgName) => {
+        const platformPaths = this.builderPathsMap[platform] || {};
+        const extensionSlots = this.extensionBuilderHookSlots[platform];
+        Object.keys(platformPaths).forEach((pkgName) => {
+            const isExtensionHook = !!extensionSlots?.has(pkgName);
+            const internal = isExtensionHook || pkgName === platform;
             result.infos[pkgName] = {
-                path: this.builderPathsMap[platform][pkgName],
-                internal: pkgName === platform,
+                path: platformPaths[pkgName],
+                internal,
             };
         });
-        result.pkgNameOrder = this.sortPkgNameWidthPriority(Object.keys(result.infos));
+        result.pkgNameOrder = this.sortPkgNameWidthPriority(Object.keys(result.infos), platform);
         return result;
     }
 
@@ -1163,11 +1471,23 @@ export class PluginManager extends EventEmitter {
         console.log(`${versionKey} ${i18n.t('builder.tips.create_template_success')}({link(${target})})`);
     }
 
-    public getAssetHandlers(type: ICustomAssetHandlerType) {
-        const pkgNames = Object.keys(this.assetHandlers[type]);
+    public getAssetHandlers(type: ICustomAssetHandlerType): {
+        pkgNameOrder: string[];
+        handles: Record<string, (...args: unknown[]) => unknown>;
+    };
+    public getAssetHandlers(type: ICustomAssetHandlerType, platform?: string): {
+        pkgNameOrder: string[];
+        handles: Record<string, (...args: unknown[]) => unknown>;
+        required: string[];
+    };
+    public getAssetHandlers(type: ICustomAssetHandlerType, platform?: string) {
+        const scoped = platform ? this.platformAssetHandlers.get(platform)?.[type] : undefined;
+        const handles = { ...this.assetHandlers[type], ...scoped };
+        const pkgNames = Object.keys(handles);
         return {
-            pkgNameOrder: this.sortPkgNameWidthPriority(pkgNames),
-            handles: this.assetHandlers[type],
+            pkgNameOrder: this.sortPkgNameWidthPriority(pkgNames, platform),
+            handles,
+            required: Object.keys(scoped ?? {}),
         };
     }
 }

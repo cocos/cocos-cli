@@ -17,16 +17,17 @@ git clone <repository-url>
 cd cocos-cli
 
 # 安装依赖
-npm run init
-npm install
+COCOS_SKIP_POSTINSTALL_PREPARE=true npm install
 
-# 下载开发工具（首次运行）
-npm run download-tools
+# 将已准备好的 Engine SDK 放入 packages/engine，或在 CLI 根目录
+# config.local.json 中配置 enginePath；相对路径以该根目录为基准
+npm run setup:cli
 
-# 构建并链接到全局
-npm run build
+# 链接到全局
 npm link
 ```
+
+开发引擎源码时，在缺少源码的情况下显式运行 `npm run fetch:engine`，再运行 `npm run install:engine`，用 `npm run setup:dev` 替代 `setup:cli`。自定义引擎跳过下载。默认安装保留自动编译；SDK 示例通过 COCOS_SKIP_POSTINSTALL_PREPARE=true 显式跳过自动准备，本机默认地址与 CI 配置见[环境配置说明](../dev/environment-setup.md)。
 
 ### 3. ✅ 验证安装
 
@@ -100,6 +101,10 @@ cocos --no-interactive build --project ./my-game
 cocos --debug build --project ./my-game
 ```
 
+构建心跳每 10 秒更新面板进度，默认不追加重复的 `Still running: ...` 日志。
+排查长时间无新进度的构建时，可在启动进程前设置环境变量 `COCOS_BUILD_HEARTBEAT_LOG=true`，
+并启用上述调试模式以查看心跳日志。心跳只表示进程仍能发送更新，不代表实际构建进度。
+
 ## 🔧 故障排除
 
 ### ❌ 命令找不到
@@ -111,6 +116,14 @@ npm list -g --depth=0
 # 重新链接
 npm unlink -g cocos-cli
 npm link
+```
+
+### ❌ Permission Denied (macOS / Linux)
+
+`npm link` 后运行 `cocos` 提示权限不足：
+
+```bash
+npm run chmod
 ```
 
 ### ⚠️ 构建错误

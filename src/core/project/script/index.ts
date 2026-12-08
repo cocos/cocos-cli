@@ -147,9 +147,11 @@ export class Project implements IProject {
     public static async create(projectPath: string, type: ProjectType = '3d'): Promise<boolean> {
         try {
             const packageJSONPath = Project.getPackageJsonPath(projectPath);
-            if (existsSync(projectPath) || existsSync(packageJSONPath)) {
+            if (existsSync(packageJSONPath)) {
                 throw new Error('Failed to create project, project exist');
             }
+            const { selectProjectEngine } = await import('../../engine/selection');
+            await selectProjectEngine();
             await mkdir(projectPath, { recursive: true });
             const requiredDirs = [
                 join(projectPath, 'temp'),

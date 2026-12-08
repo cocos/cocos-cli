@@ -1,10 +1,14 @@
 import fse from 'fs-extra';
+import type { StatsQuery } from '@cocos/ccbuild';
+import { filterModulesByEnvironment } from './filter-modules';
 import { existsSync, readdirSync, statSync } from 'fs';
 import { EngineInfo } from './@types/public';
 import type { IEngineConfig, IEngineProjectConfig, IInitEngineInfo, IJointTextureLayoutPreviewResult } from './@types/config';
 import type { CategoryDetail, IFeatureItem, IModuleConfig, IModuleItem, ModuleRenderConfig } from './@types/modules';
 import { join } from 'path';
-import { cloneDeep, merge } from 'lodash';
+import { GlobalPaths } from '../../global';
+import { selectEnginePath } from './selection';
+import { cloneDeep, mergeWith } from 'lodash';
 import { configurationRegistry, IBaseConfiguration } from '../configuration';
 import { assetManager } from '../assets';
 import { getEngineDynamicConfigContribution, getEngineRenderConfig, getLocalizedEngineRenderConfig } from './dynamic-metadata';
@@ -136,6 +140,7 @@ class EngineManager implements IEngine {
         const includeModules = [
             '2d',
             '3d',
+            // 兜底配置默认包含此模块；构建校验仍允许项目或面板关闭它。
             'debug-renderer',
             'affine-transform',
             'animation',
@@ -390,12 +395,19 @@ class EngineManager implements IEngine {
      * TODO 初始化配置等
      */
     async init(enginePath: string) {
+        const selection = selectEnginePath(enginePath);
+        enginePath = selection.path;
         if (this._init) {
             return this;
         }
-        this._info.typescript.builtin = this._info.typescript.path = enginePath;
-        this._info.native.builtin = this._info.native.path = join(enginePath, 'native');
-        this._info.version = await import(join(enginePath, 'package.json')).then((pkg) => pkg.version);
+        this._info.typescript.builtin = join(GlobalPaths.workspace, 'packages', 'engine');
+        this._info.typescript.path = enginePath;
+        this._info.typescript.type = enginePath === this._info.typescript.builtin ? 'builtin' : 'custom';
+        this._info.native.builtin = join(this._info.typescript.builtin, 'native');
+        this._info.native.path = join(enginePath, 'native');
+        this._info.native.type = this._info.typescript.type;
+        this._info.version = selection.version;
+        this._info.revision = selection.revision;
         this._info.tmpDir = join(enginePath, '.temp');
         this._loadEngineI18n(enginePath);
         this.initModuleConfigCache(this._info.typescript.path);
@@ -410,9 +422,11 @@ class EngineManager implements IEngine {
         this._configInstance = configInstance;
         const syncConfig = () => {
             const projectConfig = configInstance.getAll() || {};
-            const mergedConfig = merge(
+            const mergedConfig = mergeWith(
                 cloneDeep(configInstance.getDefaultConfig() || {}),
                 projectConfig,
+                // Module selections replace default arrays; undefined still inherits defaults.
+                (_defaultValue: unknown, projectValue: unknown) => Array.isArray(projectValue) ? cloneDeep(projectValue) : undefined,
             ) as IEngineConfig & IEngineProjectConfig;
             const moduleConfig = this.getSelectedModuleProjectConfig(mergedConfig);
 
@@ -457,6 +471,10 @@ class EngineManager implements IEngine {
         // 注意：目前 utils 用的是 UUID，EditorExtends 用的是 Uuid 
         // @ts-ignore
         globalThis.EditorExtends.UuidUtils.compressUuid = globalThis.EditorExtends.UuidUtils.compressUUID;
+        const uuidUtils = (globalThis as any).EditorExtends.UuidUtils;
+        uuidUtils.uuid = uuidUtils.generate;
+        uuidUtils.decompressUuid = uuidUtils.decompressUUID;
+        uuidUtils.isUuid = uuidUtils.isUUID;
     }
 
     async initEditorExtensions() {
@@ -471,12 +489,18 @@ class EngineManager implements IEngine {
      * @param onAfterGameInit - 在初始化之后需要做的工作
      */
     async initEngine(info: IInitEngineInfo, onBeforeGameInit?: () => Promise<void>, onAfterGameInit?: () => Promise<void>) {
+        const { checkEngineCompatibility, assertRuntimeInterfaces, compatibilityError, readPolicy } = require('../../../workflow/engine-compatibility');
+        const selection = selectEnginePath(this._info.typescript.path);
+        checkEngineCompatibility(selection, GlobalPaths.workspace, 'runtime');
         const { default: preload } = await import('cc/preload');
         await this.importEditorExtensions();
         await preload({
+            editorMode: info.editorMode ?? false,
+            previewMode: info.previewMode ?? false,
             engineRoot: this._info.typescript.path,
             engineDev: join(this._info.typescript.path, 'bin', '.cache', 'dev-cli'),
             writablePath: info.writablePath,
+            validateEngine: (engine: unknown) => assertRuntimeInterfaces(engine, selection, GlobalPaths.workspace),
             requiredModules: [
                 'cc',
                 'cc/editor/populate-internal-constants',
@@ -493,8 +517,15 @@ class EngineManager implements IEngine {
                 'cc/editor/exotic-animation',
                 'cc/editor/color-utils',
             ]
+        }).catch((error: unknown) => {
+            if (error instanceof Error && error.message.startsWith('[Engine compatibility]')) throw error;
+            throw compatibilityError(selection, readPolicy(GlobalPaths.workspace), `Engine preload failed: ${error instanceof Error ? error.message : String(error)}`);
         });
         await this.initEditorExtensions();
+
+        const offscreenRendering = info.enableOffscreenRendering
+            ? (await import('./offscreen-context')).installOffscreenContext()
+            : false;
 
         const modules = this.getConfig().includeModules || [];
         const { physicsConfig, macroConfig, customLayers, sortingLayers, highQuality, renderPipeline, customPipeline, customJointTextureLayouts } = this.getConfig();
@@ -525,7 +556,7 @@ class EngineManager implements IEngine {
                     exactFitScreen: true,
                 },
                 rendering: {
-                    renderMode: 3,
+                    renderMode: offscreenRendering ? 2 : 3,
                     renderPipeline,
                     customPipeline: enableCustomPipeline,
                     highQualityMode: highQuality,
@@ -657,6 +688,19 @@ class EngineManager implements IEngine {
         return this.moduleConfigCache;
     }
 
+    /** 按引擎声明的环境限制筛选模块，并返回回退映射供构建流程提示用户。 */
+    async filterEngineModules(includeModules: string[], env: StatsQuery.ConstantManager.ConstantOptions) {
+        const limits = this.moduleConfigCache.envLimitModule;
+        if (!Object.keys(limits).length) {
+            // 没有环境限制时无需加载编译器，返回去重副本以保护调用方的模块数组。
+            return { includeModules: Array.from(new Set(includeModules)), moduleToFallBack: {} as Record<string, string> };
+        }
+        // 使用当前引擎的常量定义解析环境，避免自行推断平台能力而偏离引擎编译结果。
+        const { StatsQuery } = await import('@cocos/ccbuild');
+        const query = await StatsQuery.create(this._info.typescript.path);
+        return filterModulesByEnvironment(includeModules, limits, query.constantManager.genCCEnvConstants(env));
+    }
+
     queryRenderConfig(): ModuleRenderConfig {
         if (!this._init) {
             throw new Error('Engine not init');
@@ -689,9 +733,9 @@ class EngineManager implements IEngine {
     }
 
     async querySortingLayerBuiltin() {
-        const { SortingLayers } = await import('cc');
-
-        return SortingLayers.getBuiltinLayers();
+        const engine = await import('cc');
+        const { queryOptionalSortingLayers } = require('../../../workflow/engine-compatibility');
+        return queryOptionalSortingLayers(engine) as ReadonlyArray<{ id: number; name: string; value: number }>;
     }
 }
 
@@ -714,4 +758,9 @@ export async function initEngine(enginePath: string, projectPath: string, server
         nativeBase: serverURL ?? join(projectPath, 'library'),
         writablePath: join(projectPath, 'temp'),
     });
+    const { getEngineSelection } = require('../../global');
+    const { recordInitialization } = require('../../../workflow/engine-diagnostics');
+    const selection = getEngineSelection();
+    const record = recordInitialization(GlobalPaths.workspace, projectPath, selection);
+    console.log(`[Engine SDK] CLI ${record.cli.version}; Engine ${selection.version}; path=${selection.path}; revision=${selection.revision ?? 'unrecorded'}`);
 }

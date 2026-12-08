@@ -3,8 +3,9 @@ import { register } from './core/decorator';
 import { ServiceEvents } from './core/global-events';
 import type { ISelectionService, ISelectionEvents, IChangeNodeOptions } from '../../common';
 import { NodeEventType } from '../../common';
-import type { Node } from 'cc';
-import { getEditorNodeByUuid, getEditorNodePath, getEditorNodeUuidByPath } from './gizmo/utils/editor-node';
+import { ParticleSystem2D, type Node } from 'cc';
+import { getEditorNodeByUuid, getEditorNodePath, getEditorNodeUuidByPath } from './utils/editor-node';
+import { normalizeNodePath } from '../../../engine/editor-extends/manager/path-utils';
 
 function pathToUuid(path: string): string {
     return getEditorNodeUuidByPath(path);
@@ -27,11 +28,15 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
     private _onNodeChangedHandler?: (node: Node, opts?: IChangeNodeOptions) => void;
 
     init() {
-        this._onNodeChangedHandler = (node: Node, opts: IChangeNodeOptions = {}) => {
-            if (opts.type === NodeEventType.SET_PROPERTY && opts.propPath === 'name') {
-                this._onNodePathChanged(node);
-            } else if (opts.type === NodeEventType.PARENT_CHANGED) {
-                this._onNodePathChanged(node);
+        if (this._onNodeChangedHandler) return;
+        this._onNodeChangedHandler = (_node, opts = {}) => {
+            if (opts.type === NodeEventType.PARENT_CHANGED
+                || (opts.type === NodeEventType.SET_PROPERTY && opts.propPath === 'name')
+                || opts.source === 'undo') {
+                // Retain addresses before nodes leave the index; the changed node may be an ancestor.
+                for (const entry of this._selections) {
+                    this._getPath(entry);
+                }
             }
         };
         ServiceEvents.on('node:change', this._onNodeChangedHandler);
@@ -44,38 +49,26 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
         }
     }
 
-    private _onNodePathChanged(node: Node) {
-        const uuid = node.uuid;
-        const newPath = uuidToPath(uuid);
-        if (!newPath) return;
-
-        for (const entry of this._selections) {
-            if (entry.uuid === uuid) {
-                entry.path = newPath;
-            }
-        }
-    }
-
     select(path: string): void {
-        const index = this._selections.findIndex(e => e.path === path);
+        const entry = this._resolveEntry(path);
+        const index = this._findSelection(entry);
         if (index !== -1) return;
-        const uuid = pathToUuid(path);
-        this._selections.unshift({ path, uuid });
-        if (uuid) {
-            this._callFocusInEditor(uuid);
+        this._selections.unshift(entry);
+        if (entry.uuid) {
+            this._callFocusInEditor(entry.uuid);
         }
-        this.broadcast('selection:select', path, this._getPaths());
+        this.broadcast('selection:select', this._getPath(entry), this._getPaths());
     }
 
     unselect(path: string): void {
-        const index = this._selections.findIndex(e => e.path === path);
+        const index = this._findSelection(this._resolveEntry(path));
         if (index === -1) return;
         const entry = this._selections[index];
         this._selections.splice(index, 1);
         if (entry.uuid) {
             this._callLostFocusInEditor(entry.uuid);
         }
-        this.broadcast('selection:unselect', path, this._getPaths());
+        this.broadcast('selection:unselect', this._getPath(entry), this._getPaths());
     }
 
     clear(): void {
@@ -85,26 +78,55 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
                 if (entry.uuid) {
                     this._callLostFocusInEditor(entry.uuid);
                 }
-                this.emit('selection:unselect', entry.path, this._getPaths());
+                this.emit('selection:unselect', this._getPath(entry), this._getPaths());
             }
         }
         this.broadcast('selection:clear');
     }
 
     query(): string[] {
-        return this._selections.map(e => e.path);
+        return this._getPaths();
     }
 
     isSelect(path: string): boolean {
-        return this._selections.some(e => e.path === path);
+        return this._findSelection(this._resolveEntry(path)) !== -1;
     }
 
     reset(): void {
         this._selections.length = 0;
     }
 
+    private _resolveEntry(path: string): SelectionEntry {
+        const normalized = normalizeNodePath(path);
+        return { path: normalized, uuid: pathToUuid(normalized) };
+    }
+
+    private _findSelection(target: SelectionEntry): number {
+        return this._selections.findIndex(entry => {
+            // UUID-only lookups must also retain the last address before a node leaves the index.
+            const currentPath = this._getPath(entry);
+            // Prefab-relative aliases can resolve to the same node as an absolute path.
+            if (target.uuid && entry.uuid) {
+                return entry.uuid === target.uuid;
+            }
+            return currentPath === target.path;
+        });
+    }
+
     private _getPaths(): string[] {
-        return this._selections.map(e => e.path);
+        return this._selections.map(entry => this._getPath(entry));
+    }
+
+    private _getPath(entry: SelectionEntry): string {
+        // Resolve at the point of use: ancestor edits and Undo can change the address
+        // without a matching name/parent event for this selected node.
+        const path = uuidToPath(entry.uuid);
+        if (path) {
+            entry.path = normalizeNodePath(path);
+        }
+        // Preserve unresolved selections and the last address of temporarily missing nodes.
+        // Never bind a known UUID to another node that now occupies its old path.
+        return entry.path;
     }
 
     private _callFocusInEditor(uuid: string): void {
@@ -114,6 +136,19 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
             for (const comp of node.components) {
                 if (comp?.onFocusInEditor) {
                     comp.onFocusInEditor();
+                    if (comp instanceof ParticleSystem2D) {
+                        // Match ParticleSystem2D's focus group: climb through emitter nodes,
+                        // then include every emitter below the first non-emitter ancestor.
+                        let root = comp.node;
+                        while (root.parent && root.getComponent(ParticleSystem2D)) {
+                            root = root.parent;
+                        }
+                        for (const emitter of root.getComponentsInChildren(ParticleSystem2D)) {
+                            if (emitter.enabledInHierarchy && emitter.preview && !emitter.active) {
+                                emitter.resetSystem();
+                            }
+                        }
+                    }
                 }
             }
         } catch (e) {

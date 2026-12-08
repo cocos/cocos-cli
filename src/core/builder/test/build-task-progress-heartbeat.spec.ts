@@ -44,12 +44,20 @@ class TestBuildTask extends BuildTaskBase {
 }
 
 describe('BuildTaskBase progress heartbeat', () => {
+    const originalHeartbeatLog = process.env.COCOS_BUILD_HEARTBEAT_LOG;
+
     beforeEach(() => {
+        delete process.env.COCOS_BUILD_HEARTBEAT_LOG;
         jest.useFakeTimers();
         jest.clearAllMocks();
     });
 
     afterEach(() => {
+        if (originalHeartbeatLog === undefined) {
+            delete process.env.COCOS_BUILD_HEARTBEAT_LOG;
+        } else {
+            process.env.COCOS_BUILD_HEARTBEAT_LOG = originalHeartbeatLog;
+        }
         jest.useRealTimers();
     });
 
@@ -74,7 +82,8 @@ describe('BuildTaskBase progress heartbeat', () => {
             { message: 'Still running: Build assets', progress: 0.01 },
         ]);
         expect(task.progress).toBe(0);
-        expect(mockDebug).toHaveBeenLastCalledWith('Still running: Build assets (1%)');
+        expect(mockDebug).toHaveBeenCalledTimes(1);
+        expect(mockDebug).toHaveBeenLastCalledWith('Build assets (0%)');
 
         jest.advanceTimersByTime(10 * 1000);
 
@@ -85,6 +94,8 @@ describe('BuildTaskBase progress heartbeat', () => {
         ]);
 
         task.updateProcess('Build assets success', 0.25);
+        expect(mockDebug).toHaveBeenCalledTimes(2);
+        expect(mockDebug).toHaveBeenLastCalledWith('Build assets success (25%)');
 
         expect(updates[updates.length - 1]).toEqual({
             message: 'Build assets success',
@@ -92,6 +103,21 @@ describe('BuildTaskBase progress heartbeat', () => {
         });
         expect(task.progress).toBe(0.25);
 
+        task.break('stop heartbeat');
+    });
+
+    it('logs heartbeat only when explicitly enabled', () => {
+        process.env.COCOS_BUILD_HEARTBEAT_LOG = 'true';
+        const task = new TestBuildTask('task-id', 'build');
+        task.startStep('Build assets', 0.25);
+        jest.advanceTimersByTime(10 * 1000);
+        expect(mockDebug).toHaveBeenLastCalledWith('Still running: Build assets (1%)');
+        expect(task.progress).toBe(0);
+
+        process.env.COCOS_BUILD_HEARTBEAT_LOG = 'false';
+        mockDebug.mockClear();
+        jest.advanceTimersByTime(10 * 1000);
+        expect(mockDebug).not.toHaveBeenCalled();
         task.break('stop heartbeat');
     });
 
