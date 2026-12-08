@@ -435,6 +435,10 @@ export class GltfConverter {
 
     private _fbxMissingImagesId: number[] = [];
 
+    private _bakedTextureTransformMaterials = new Set<number>();
+
+    private _remappedBaseColorUvSlot = new Map<number, number>();
+
     constructor(private _gltf: GlTf, private _buffers: Buffer[], private _gltfFilePath: string, options?: GltfConverter.Options) {
         options = options || {};
         this._logger = options.logger || GltfConverter._defaultLogger;
@@ -491,6 +495,7 @@ export class GltfConverter {
                         // If there are more than 4 joints, we should reduce it
                         // since our engine currently can process only up to 4 joints.
                         ppGeometry.reduceJointInfluences();
+                        this._applyPrimitiveTextureTransform(gltfPrimitive, ppGeometry);
 
                         this._applySettings(ppGeometry, normals, tangents, morphNormals, primitiveIndex, i);
                         this._readBounds(gltfPrimitive, v3Min, v3Max);
@@ -967,21 +972,30 @@ export class GltfConverter {
             depthStencilState: {},
         };
 
+        const texcoord1Semantic = PPGeometry.StdSemantics.set(PPGeometry.StdSemantics.texcoord, 1);
+        let hasTexcoord1 = false;
         if (this._gltf.meshes) {
             for (let i = 0; i < this._gltf.meshes.length; i++) {
                 const mesh = this._gltf.meshes[i];
+                const processedMesh = this._processedMeshes[i];
                 for (let j = 0; j < mesh.primitives.length; j++) {
                     const prim = mesh.primitives[j];
                     if (prim.material === iGltfMaterial) {
                         if (prim.attributes[GltfSemanticName.COLOR_0] && useVertexColors) {
                             defines['USE_VERTEX_COLOR'] = true;
                         }
-                        if (prim.attributes[GltfSemanticName.TEXCOORD_1]) {
-                            defines['HAS_SECOND_UV'] = true;
+                        if (prim.attributes[GltfSemanticName.TEXCOORD_1] !== undefined) {
+                            hasTexcoord1 = true;
                         }
                     }
                 }
+                if (processedMesh?.geometries.some((g, k) => mesh.primitives[processedMesh.materialIndices[k]]?.material === iGltfMaterial && g.hasAttribute(texcoord1Semantic))) {
+                    hasTexcoord1 = true;
+                }
             }
+        }
+        if (hasTexcoord1 && !isUnlit) {
+            defines['HAS_SECOND_UV'] = true;
         }
         // gltf Materials: https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Archived/KHR_materials_pbrSpecularGlossiness/README.md
         let hasPbrMetallicRoughness = false;
@@ -992,15 +1006,14 @@ export class GltfConverter {
                 const mainTexture = gltfAssetFinder.find('textures', pbrMetallicRoughness.baseColorTexture.index, cc.Texture2D);
                 defines[isUnlit ? 'USE_TEXTURE' : 'USE_ALBEDO_MAP'] = mainTexture ? true : false;
                 props['mainTexture'] = mainTexture;
-                if (pbrMetallicRoughness.baseColorTexture.texCoord) {
+                const baseColorTransform = getKHRTextureTransform(pbrMetallicRoughness.baseColorTexture);
+                const effectiveAlbedoUv = this._remappedBaseColorUvSlot.get(iGltfMaterial)
+                    ?? ((baseColorTransform?.texCoord ?? pbrMetallicRoughness.baseColorTexture.texCoord) ? 1 : 0);
+                if (!isUnlit && effectiveAlbedoUv === 1) {
                     defines['ALBEDO_UV'] = 'v_uv1';
                 }
-                if (pbrMetallicRoughness.baseColorTexture.extensions !== undefined) {
-                    if (pbrMetallicRoughness.baseColorTexture.extensions.KHR_texture_transform) {
-                        props['tilingOffset'] = this._khrTextureTransformToTiling(
-                            pbrMetallicRoughness.baseColorTexture.extensions.KHR_texture_transform,
-                        );
-                    }
+                if (baseColorTransform && !this._bakedTextureTransformMaterials.has(iGltfMaterial)) {
+                    props['tilingOffset'] = this._khrTextureTransformToTiling(baseColorTransform);
                 }
             }
             if (pbrMetallicRoughness.baseColorFactor) {
@@ -2759,6 +2772,77 @@ export class GltfConverter {
         return material;
     }
 
+    private _applyPrimitiveTextureTransform(gltfPrimitive: MeshPrimitive, ppGeometry: PPGeometry): void {
+        if (gltfPrimitive.material === undefined) {
+            return;
+        }
+        const gltfMaterial = this._gltf.materials?.[gltfPrimitive.material];
+        const pbr = gltfMaterial?.pbrMetallicRoughness;
+        const baseColorTexture = pbr?.baseColorTexture;
+        if (!gltfMaterial || !pbr || !baseColorTexture) {
+            return;
+        }
+        const isUnlit = Boolean(gltfMaterial.extensions?.KHR_materials_unlit);
+        const transform = getKHRTextureTransform(baseColorTexture);
+        const sourceUv = transform?.texCoord ?? baseColorTexture.texCoord ?? 0;
+        const bakeTransform = Boolean(transform?.rotation);
+
+        let targetUv = isUnlit ? 0 : (sourceUv ? 1 : 0);
+        if (!isUnlit && bakeTransform && sourceUv === 0) {
+            const sharesTransform = (tex: { texCoord?: number; extensions?: unknown }) => {
+                const texTransform = getKHRTextureTransform(tex);
+                return (texTransform?.texCoord ?? tex.texCoord ?? 0) === 0 && isSameTextureTransform(transform, texTransform);
+            };
+            const hasUnrotatedUv0Map =
+                (pbr.metallicRoughnessTexture !== undefined && !sharesTransform(pbr.metallicRoughnessTexture)) ||
+                (gltfMaterial.normalTexture?.index !== undefined && !sharesTransform(gltfMaterial.normalTexture)) ||
+                (gltfMaterial.occlusionTexture?.index !== undefined && !sharesTransform(gltfMaterial.occlusionTexture)) ||
+                (gltfMaterial.emissiveTexture !== undefined && !gltfMaterial.emissiveTexture.texCoord && !sharesTransform(gltfMaterial.emissiveTexture));
+            if (hasUnrotatedUv0Map && !gltfMaterial.emissiveTexture?.texCoord) {
+                targetUv = 1;
+            }
+        }
+
+        if (!bakeTransform && sourceUv === targetUv) {
+            return;
+        }
+        const srcSemantic = PPGeometry.StdSemantics.set(PPGeometry.StdSemantics.texcoord, sourceUv);
+        if (!ppGeometry.hasAttribute(srcSemantic)) {
+            return;
+        }
+        const srcAttr = ppGeometry.getAttribute(srcSemantic);
+        if (srcAttr.components < 2) {
+            return;
+        }
+        const normalized = srcAttr.isNormalized ? this._normalizeTypedArrayAsFloat(srcAttr.data) : srcAttr.data;
+        const dstSemantic = PPGeometry.StdSemantics.set(PPGeometry.StdSemantics.texcoord, targetUv);
+        const canMutateInPlace =
+            dstSemantic === srcSemantic &&
+            normalized === srcAttr.data &&
+            normalized instanceof Float32Array &&
+            srcAttr.components === 2;
+        const out = canMutateInPlace ? normalized : new Float32Array(ppGeometry.vertexCount * 2);
+        const [sx, sy] = bakeTransform ? (transform?.scale ?? [1, 1]) : [1, 1];
+        const [ox, oy] = bakeTransform ? (transform?.offset ?? [0, 0]) : [0, 0];
+        const rot = bakeTransform ? (transform?.rotation ?? 0) : 0;
+        const cosR = Math.cos(rot);
+        const sinR = Math.sin(rot);
+        for (let i = 0; i < ppGeometry.vertexCount; ++i) {
+            const base = i * srcAttr.components;
+            const u = normalized[base];
+            const v = normalized[base + 1];
+            out[i * 2] = sx * cosR * u - sy * sinR * v + ox;
+            out[i * 2 + 1] = sx * sinR * u + sy * cosR * v + oy;
+        }
+        if (!canMutateInPlace) {
+            ppGeometry.setAttribute(dstSemantic, out, 2, false);
+        }
+        this._remappedBaseColorUvSlot.set(gltfPrimitive.material, targetUv);
+        if (bakeTransform) {
+            this._bakedTextureTransformMaterials.add(gltfPrimitive.material);
+        }
+    }
+
     private _khrTextureTransformToTiling(khrTextureTransform: { scale?: [number, number]; offset?: [number, number] }) {
         const result = new Vec4(1, 1, 0, 0);
         if (khrTextureTransform.scale) {
@@ -2776,6 +2860,29 @@ export class GltfConverter {
 interface KHRTextureTransformExtension {
     scale?: [number, number];
     offset?: [number, number];
+    rotation?: number;
+    texCoord?: number;
+}
+
+function getKHRTextureTransform(obj: { extensions?: unknown } | undefined): KHRTextureTransformExtension | undefined {
+    return obj && hasKHRTextureTransformExtension(obj) ? obj.extensions.KHR_texture_transform : undefined;
+}
+
+function isSameTextureTransform(
+    a: KHRTextureTransformExtension | undefined,
+    b: KHRTextureTransformExtension | undefined,
+): boolean {
+    const [asx, asy] = a?.scale ?? [1, 1];
+    const [bsx, bsy] = b?.scale ?? [1, 1];
+    const [aox, aoy] = a?.offset ?? [0, 0];
+    const [box, boy] = b?.offset ?? [0, 0];
+    return (
+        asx === bsx &&
+        asy === bsy &&
+        aox === box &&
+        aoy === boy &&
+        (a?.rotation ?? 0) === (b?.rotation ?? 0)
+    );
 }
 
 function hasKHRTextureTransformExtension(obj: { extensions?: unknown }): obj is {
@@ -2787,7 +2894,8 @@ function hasKHRTextureTransformExtension(obj: { extensions?: unknown }): obj is 
     return (
         typeof extensions === 'object' &&
         extensions !== null &&
-        typeof (extensions as { KHR_texture_transform?: unknown })['KHR_texture_transform'] === 'object'
+        typeof (extensions as { KHR_texture_transform?: unknown })['KHR_texture_transform'] === 'object' &&
+        (extensions as { KHR_texture_transform?: unknown })['KHR_texture_transform'] !== null
     );
 }
 function setTechniqueIndex(material: cc.Material, index: number) {

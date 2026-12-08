@@ -100,6 +100,28 @@ describe('ConfigurationRegistry', () => {
         });
     });
 
+    it('keeps committed metadata and defaults when a new provider fails, then permits retry', async () => {
+        await registry.register(moduleName, { defaults: { existing: true }, nodes: [] });
+        const instance = registry.getInstance(moduleName)!;
+        await expect(registry.register(moduleName, {
+            defaults: { leaked: true }, nodes: async () => { throw new Error('provider failed'); },
+        })).rejects.toThrow('provider failed');
+        expect(instance.getDefaultConfig()).toEqual({ existing: true });
+        expect(await registry.getMetadata()).toEqual([]);
+        await registry.register(moduleName, { defaults: { retried: true }, nodes: [] });
+        expect(instance.getDefaultConfig()).toEqual({ existing: true, retried: true });
+    });
+
+    it('retains concurrent contributions to the same module', async () => {
+        await Promise.all(['first', 'second'].map(id => registry.register(moduleName, {
+            nodes: async () => [{ id, title: id, group: 'test', properties: {
+                [`${moduleName}.${id}`]: { type: 'boolean', default: true },
+            } }],
+        })));
+        expect(registry.getInstance(moduleName)!.getDefaultConfig()).toEqual({ first: true, second: true });
+        expect((await registry.getMetadata()).map(node => node.id)).toEqual(['first', 'second']);
+    });
+
     describe('unregister', () => {
         it('should unregister configurations and emit events', async () => {
             const emitSpy = jest.spyOn(registry, 'emit');

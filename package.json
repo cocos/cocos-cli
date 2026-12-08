@@ -1,6 +1,6 @@
 {
     "name": "cocos-cli",
-    "version": "0.2.0-beta.3",
+    "version": "0.2.0-beta.4",
     "displayName": "COCOS CLI",
     "icon": "static/logo/logo.png",
     "description": "COCOS CLI",
@@ -8,13 +8,14 @@
     "engines": {
         "vscode": ">=1.107.1",
         "electron": "43.8.3",
-        "pink": ">=0.0.2.3"
+        "pink": ">=0.0.2.4"
     },
     "bin": {
         "cocos": "./dist/cli.js"
     },
     "scripts": {
         "init": "node workflow/init.js",
+        "init:update": "node workflow/init.js --checkout=stash",
         "clear": "node workflow/clear.js",
         "fetch:engine": "node workflow/update-repo.js",
         "update:repos": "node workflow/update-repo.js --update",
@@ -161,7 +162,7 @@
         "@babel/core": "7.22.20",
         "@cocos/asset-db": "3.0.0-alpha.10",
         "@cocos/build-polyfills": "2.0.0",
-        "@cocos/ccbuild": "2.3.19",
+        "@cocos/ccbuild": "2.3.24",
         "@cocos/creator-programming-rollup-plugin-mod-lo": "1.4.6",
         "@cocos/data-uri": "^1.0.6",
         "@cocos/fbx-gltf-conv": "^1.0.0-alpha.49.editor.1",
