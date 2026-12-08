@@ -8,6 +8,7 @@ const { parseArgs } = require('node:util');
 const { readPolicy, matchEngineVersion } = require('./engine-compatibility');
 const semver = require('semver');
 const { runCiTests } = require('./sdk-ci-tests');
+const { assertSdkComplete } = require('./engine-path');
 
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const host = () => ({ platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules });
@@ -82,6 +83,7 @@ function selectEngines(catalog, policy) {
     return supported.filter(sameHost).sort((a, b) => semver.compare(a.version, b.version) || a.revision.localeCompare(b.revision));
 }
 async function describeArtifact(location, kind) {
+    if (!remote(location)) assertSdkComplete(location);
     const bytes = await bytesAt(location, `${kind}-sdk.json`);
     const metadata = JSON.parse(bytes.toString('utf8'));
     return { location: path.resolve(location), version: metadata[`${kind}Version`], revision: metadata.revision, manifestSha256: sha(bytes),
@@ -95,8 +97,10 @@ function validateManifest(metadata, descriptor, kind) {
     for (const entry of metadata.files) {
         safeFile(entry.path);
         const normalized = process.platform === 'win32' ? entry.path.toLowerCase() : entry.path;
-        if (seen.has(normalized) || entry.path === `${kind}-sdk.json` || (kind === 'cli' && entry.path.startsWith('packages/engine/'))
-            || !/^[a-f0-9]{64}$/.test(entry.sha256) || !Number.isSafeInteger(entry.bytes) || entry.bytes < 0 || !Number.isInteger(entry.mode)) throw new Error('Invalid SDK file manifest');
+        if (seen.has(normalized) || normalized === `${kind}-sdk.json` || normalized === '.sdk-incomplete'
+            || (kind === 'cli' && normalized.startsWith('packages/engine/'))
+            || !/^[a-f0-9]{64}$/.test(entry.sha256) || !Number.isSafeInteger(entry.bytes) || entry.bytes < 0 || !Number.isInteger(entry.mode)
+            || entry.mode < 0 || entry.mode > 0o777) throw new Error('Invalid SDK file manifest');
         seen.add(normalized);
     }
 }
@@ -120,7 +124,39 @@ async function mapLimit(entries, action, limit = 12) {
     }));
     if (failure) throw failure;
 }
+async function checkArchiveContents(root, manifest) {
+    const normalize = name => process.platform === 'darwin' ? name.normalize('NFC') : name;
+    const allowed = new Set(manifest.files.map(entry => normalize(entry.path)));
+    allowed.add(manifest.kind + '-sdk.json');
+    const pending = [''];
+    while (pending.length) {
+        const dir = pending.pop();
+        for (const entry of await fsp.readdir(path.join(root, dir), { withFileTypes: true })) {
+            const relative = dir ? dir + '/' + entry.name : entry.name;
+            if (entry.isDirectory() && !entry.isSymbolicLink()) {
+                pending.push(relative);
+            } else if (!entry.isFile() || !allowed.delete(normalize(relative))) {
+                throw new Error('Unexpected SDK archive entry: ' + relative);
+            }
+        }
+    }
+    if (allowed.size) throw new Error('Missing SDK archive entry: ' + allowed.values().next().value);
+}
+
+async function verifySdkFiles(root, manifest, { strict = false } = {}) {
+    assertSdkComplete(root);
+    // Local SDKs can have runtime caches. A distribution archive must match the manifest exactly.
+    if (strict) await checkArchiveContents(root, manifest);
+    await mapLimit(manifest.files, async entry => {
+        const file = path.join(root, entry.path);
+        if (!await validFile(file, entry)) throw new Error('SDK content SHA256 mismatch: ' + entry.path);
+        if (process.platform !== 'win32' && ((await fsp.stat(file)).mode & 0o777) !== entry.mode) {
+            throw new Error('SDK file permissions mismatch: ' + entry.path);
+        }
+    });
+}
 async function materialize(descriptor, kind, cacheRoot, destination) {
+    if (!remote(descriptor.location)) assertSdkComplete(descriptor.location);
     const manifestBytes = await bytesAt(descriptor.location, `${kind}-sdk.json`);
     if (sha(manifestBytes) !== descriptor.manifestSha256) throw new Error('SDK manifest SHA256 mismatch');
     const metadata = JSON.parse(manifestBytes.toString('utf8'));
@@ -234,4 +270,4 @@ async function main() {
     process.exitCode = report.status === 'passed' ? 0 : 1;
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { validateCatalog, loadCatalog, selectEngines, describeArtifact, validateManifest, materialize, runMatrix, executePair, safeFile };
+module.exports = { validateCatalog, loadCatalog, selectEngines, describeArtifact, validateManifest, verifySdkFiles, materialize, runMatrix, executePair, safeFile };

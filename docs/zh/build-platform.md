@@ -11,9 +11,10 @@ Cocos CLI 支持通过插件包的形式扩展构建平台。开发者可以开�
 ```text
 [platform]/
 ├── package.json    # 插件描述文件，包含注册信息
-├── adapter/        # 平台适配器（可选，通常原生和小游戏平台需要）
+├── adapter/        # 适配器源码（可选，不随 CLI 发布）
 ├── i18n/           # 多语言文件（可选）
 ├── dist/           # 编译后的输出目录
+│   ├── adapter/    # 构建钩子需要的适配器产物（可选）
 │   ├── config.js   # 构建配置
 │   └── hooks.js    # 构建钩子
 ├── src/            # 源码目录
@@ -21,6 +22,8 @@ Cocos CLI 支持通过插件包的形式扩展构建平台。开发者可以开�
 │   └── hooks.ts
 └── static/         # 静态资源模板（可选，按照 hooks 实际需求准备）
 ```
+
+如果钩子需要适配器，请在插件构建时将运行文件输出到 `dist/adapter/`。在 `dist/hooks.js` 中使用 `path.join(__dirname, 'adapter', 文件名)` 访问这些文件。CLI 发布包不包含插件根目录下的 `adapter/` 源码。
 
 **package.json 配置:**
 

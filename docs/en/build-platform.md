@@ -11,9 +11,10 @@ A standard platform adapter package should contain a `package.json` file and dec
 ```text
 [platform]/
 ├── package.json    # Plugin description file, containing registration information
-├── adapter/        # Platform adapter (optional, usually required for native and mini-game platforms)
+├── adapter/        # Optional adapter sources, excluded from CLI releases
 ├── i18n/           # Internationalization files (optional)
 ├── dist/           # Compiled output directory
+│   ├── adapter/    # Optional runtime files used by build hooks
 │   ├── config.js   # Build configuration
 │   └── hooks.js    # Build hooks
 ├── src/            # Source directory
@@ -21,6 +22,8 @@ A standard platform adapter package should contain a `package.json` file and dec
 │   └── hooks.ts
 └── static/         # Static resource templates (optional, prepared according to actual hook needs)
 ```
+
+If a hook needs an adapter, have the plugin build emit its runtime files into `dist/adapter/`. In `dist/hooks.js`, load them with `path.join(__dirname, 'adapter', filename)`. CLI releases omit the source files in the plugin's top-level `adapter/` directory.
 
 **package.json Configuration:**
 
