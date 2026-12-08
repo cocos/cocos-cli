@@ -224,6 +224,8 @@ async function scanProjectFiles() {
         root: context.rootDir, files: files.map(file => ({ path: file })), target: 'release',
     });
     context.allFiles = prepared.files;
+    context.installPlatformDependencies = process.env.COCOS_PLATFORM_NPM_FROM_CDN === '1'
+        ? prepared.metadata.installPlatformDependencies : [];
     context.toolManifest = toolManifest;
     console.log(`Found ${context.allFiles.length} files to copy`);
 }
@@ -588,6 +590,11 @@ async function buildRelease(config, outputs) {
         await runCommand('npm', ['install', '--production'], {
             cwd: dir, env: { ...process.env, COCOS_SKIP_POSTINSTALL_PREPARE: 'true' },
         });
+        for (const relative of context.installPlatformDependencies) {
+            await runCommand('npm', ['install', '--omit=dev', '--no-package-lock'], {
+                cwd: path.join(dir, relative), env: { ...process.env, COCOS_SKIP_POSTINSTALL_PREPARE: 'true' },
+            });
+        }
     };
 
     const materializeWorkspaces = async () => {

@@ -44,6 +44,10 @@ function validateResult(result) {
 }
 
 async function prepareReleaseFiles({ root, files, target, dryRun = false }) {
+    if (process.env.COCOS_PLATFORM_NPM_FROM_CDN === '1') {
+        const { preparePlatformNpmFiles } = require('./release-platform-npm.cjs');
+        return validateResult(await preparePlatformNpmFiles({ root, files, dryRun, allowArchivedPlatforms: target === 'release' }));
+    }
     const directory = process.env.COCOS_RELEASE_EXTENSION_DIR;
     const repository = process.env.COCOS_RELEASE_EXTENSION_REPO;
     const revision = process.env.COCOS_RELEASE_EXTENSION_REVISION;

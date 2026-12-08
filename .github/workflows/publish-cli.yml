@@ -68,6 +68,8 @@ jobs:
         uses: ./.github/actions/release
         env:
           COCOS_STRICT_TOOL_DOWNLOADS: 'true'
+          COCOS_PLATFORM_NPM_FROM_CDN: '${{ vars.COCOS_PLATFORM_NPM_FROM_CDN }}'
+          COCOS_PLATFORM_RELEASE_LOCK_SHA256: '${{ vars.COCOS_PLATFORM_RELEASE_LOCK_SHA256 }}'
         with:
           publish-dir: .publish
           nodejs: ${{ inputs.nodejs == true && 'true' || 'false' }}

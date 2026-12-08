@@ -12,7 +12,7 @@ function downloadRoot(base) {
 }
 
 function sdkArchiveRoot(base, kind) {
-    const directories = { nodejs: 'CocosSDK/', electron: 'pink/cli-sdk/', engine: 'pink/engine-sdk/' };
+    const directories = { nodejs: 'CocosSDK/', electron: 'pink/cli-sdk/', engine: 'pink/engine-sdk/', platformNpm: 'pink/npm/v1/' };
     if (!Object.hasOwn(directories, kind)) throw new Error(`Unknown SDK release target: ${kind}`);
     return new URL(directories[kind], downloadRoot(base));
 }
