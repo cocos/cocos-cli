@@ -610,7 +610,7 @@ async function buildRelease(config, outputs) {
         if (config.type === 'electron') {
             if (!config.zip) return;
             const snapshot = context.engineArchive?.snapshot ?? context.engine?.snapshot;
-            // Electron rebuilds native modules for a different ABI. Test the packaged JS selection path in isolation.
+            // Validate packaged engine selection without loading Electron-hosted native dependencies.
             execFileSync(process.execPath, [path.join(__dirname, 'test/electron-engine-selection.cjs'),
                 extensionDir(), snapshot, engineReceipt.version, engineReceipt.revision], {
                 cwd: extensionDir(), stdio: 'inherit', timeout: 60000, env: { ...process.env, NODE_PATH: '' },
