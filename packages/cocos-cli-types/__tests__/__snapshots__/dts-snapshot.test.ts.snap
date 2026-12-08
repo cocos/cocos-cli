@@ -640,9 +640,9 @@ declare class AssetDBManager extends EventEmitter {
     private state;
     assetDBInfo: Record<string, IAssetDBInfo_2>;
     private waitingTaskQueue;
-    private waitingRefreshAsset;
-    private pendingAutoRefreshResolves;
-    private autoRefreshTimer?;
+    private waringRefreshAsset;
+    private autoRefreshAssetLazyPending;
+    private waringRefreshAssetPendingMap;
     private get assetBusy();
     private reimportCheck;
     private assetBusyTask;
@@ -675,7 +675,7 @@ declare class AssetDBManager extends EventEmitter {
     private _removeDB;
     refresh(): Promise<unknown>;
     private _refresh;
-    autoRefreshAssetLazy(pathOrUrlOrUUID: string): Promise<unknown>;
+    autoRefreshAssetLazy(pathOrUrlOrUUID: string): Promise<boolean>;
     resume(): Promise<boolean>;
     addTask(func: Function, args: any[]): Promise<any>;
     private _addTaskToQueue;
