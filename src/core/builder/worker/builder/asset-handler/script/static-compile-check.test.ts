@@ -34,4 +34,20 @@ describe('runStaticCompileCheck', () => {
         roots.push(root);
         await expect(runStaticCompileCheck(root, false, join(root, 'tsconfig.json'))).resolves.toEqual({ passed: true });
     }, 60000);
+
+    it('passes a project without scripts quietly, instead of reporting TS18003', async () => {
+        const root = project('');
+        roots.push(root);
+        rmSync(join(root, 'assets', 'main.ts'));
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+        jest.spyOn(console, 'log').mockImplementation(() => {});
+        try {
+            await expect(runStaticCompileCheck(root, true, join(root, 'tsconfig.json'))).resolves.toEqual({ passed: true });
+            expect(warn).not.toHaveBeenCalled();
+            expect(error).not.toHaveBeenCalled();
+        } finally {
+            jest.restoreAllMocks();
+        }
+    }, 60000);
 });

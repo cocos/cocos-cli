@@ -62,6 +62,14 @@ function filterAssetsErrors(output: string): string {
 }
 
 /**
+ * 输出是否只有 TS18003 (No inputs were found)：项目没有 ts 文件，这是正常的，不视为错误
+ */
+function isOnlyNoInputs(output: string): boolean {
+    const lines = output.split('\n').filter(line => line.trim());
+    return lines.length > 0 && lines.every(line => line.includes('TS18003'));
+}
+
+/**
  * 执行静态编译检查
  * @param projectPath 项目路径
  * @param showOutput 是否显示输出信息（默认 true）
@@ -106,7 +114,7 @@ export async function runStaticCompileCheck(projectPath: string, showOutput: boo
         const { stdout, stderr } = await execFileAsync(process.execPath, [tsc, '--noEmit', '--project', finalTsconfigPath], execOptions);
         const output = `${stdout || ''}${stderr || ''}`.trim();
 
-        if (!output) {
+        if (!output || isOnlyNoInputs(output)) {
             // 没有输出，说明编译成功
             if (showOutput) {
                 console.log(chalk.green('✓ No assets-related TypeScript errors found!'));
@@ -116,9 +124,7 @@ export async function runStaticCompileCheck(projectPath: string, showOutput: boo
 
         // 过滤出包含 "assets" 的错误
         let filteredOutput = filterAssetsErrors(output);
-
-        // 如果输出只包含 TS18003 (No inputs were found)，说明项目没有 ts 文件，这是正常的，不视为错误
-        if (filteredOutput && filteredOutput.includes('TS18003') && filteredOutput.split('\n').every(line => line.includes('TS18003') || !line.trim())) {
+        if (isOnlyNoInputs(filteredOutput)) {
             filteredOutput = '';
         }
 
@@ -153,8 +159,8 @@ export async function runStaticCompileCheck(projectPath: string, showOutput: boo
         const errorStderr = String(error.stderr || '').trim();
         const fullOutput = (errorStdout + (errorStdout && errorStderr ? '\n' : '') + errorStderr).trim();
 
-        if (!fullOutput) {
-            // 没有输出，说明可能是其他错误（比如 tsc 命令不存在）
+        if (!fullOutput || isOnlyNoInputs(fullOutput)) {
+            // 没有输出，或项目里没有 ts 文件
             if (showOutput) {
                 console.log(chalk.green('✓ No assets-related TypeScript errors found!'));
             }
@@ -163,9 +169,7 @@ export async function runStaticCompileCheck(projectPath: string, showOutput: boo
 
         // 过滤出包含 "assets" 的错误
         let filteredOutput = filterAssetsErrors(fullOutput);
-
-        // 如果输出只包含 TS18003 (No inputs were found)，说明项目没有 ts 文件，这是正常的，不视为错误
-        if (filteredOutput && filteredOutput.includes('TS18003') && filteredOutput.split('\n').every(line => line.includes('TS18003') || !line.trim())) {
+        if (isOnlyNoInputs(filteredOutput)) {
             filteredOutput = '';
         }
 
