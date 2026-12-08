@@ -7,7 +7,7 @@
  *
  * 只有 npm 装的命令入口、以及由它装出来的目录才会下载组件；源码目录和整包 CLI SDK 当作完整的，不下载也不检查。
  */
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, readdirSync, rmSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
 import catalog from './catalog.json';
@@ -338,6 +338,37 @@ export async function describeComponents(install: CliInstall = cliInstall()): Pr
             };
         }),
     };
+}
+
+const PLATFORMS_DIR = 'packages/platforms';
+/** 平台插件组件的名字，和 workflow/pack-cli-components.js 里保持一致 */
+const platformComponentName = (dir: string) => `platform-${dir.toLowerCase().replace(/[^a-z0-9-]/g, '-')}`;
+
+/** 本机 packages/platforms 下提供这个构建平台的插件目录名 */
+function platformPluginDir(install: CliInstall, platform: string): string | undefined {
+    const root = join(install.root, PLATFORMS_DIR);
+    if (!existsSync(root)) return undefined;
+    for (const dir of readdirSync(root)) {
+        const manifest = readJson<{ contributes?: { builder?: { platform?: string } } }>(join(root, dir, 'package.json'));
+        if (manifest?.contributes?.builder?.platform === platform) return dir;
+    }
+    return undefined;
+}
+
+/**
+ * 删掉某个构建平台的本机插件包和它的组件安装记录。返回是否真的删了东西。
+ * 构建授权被拒绝时用它清掉合作平台包。完整的 CLI 不按组件管理，不动。
+ */
+export function removePlatformPackage(platform: string, install: CliInstall = cliInstall()): boolean {
+    if (!install.managed) return false;
+    const dir = platformPluginDir(install, platform);
+    if (!dir) return false;
+    const name = platformComponentName(dir);
+    rmSync(join(install.root, PLATFORMS_DIR, dir), { recursive: true, force: true });
+    rmSync(join(install.root, STATE_DIR, 'components', `${name}.json`), { force: true });
+    installedNames.get(install.root)?.delete(name);
+    console.error(`[CLI] Removed the local build package for platform ${platform}`);
+    return true;
 }
 
 /** 下载源给这台机器提供的所有组件 */

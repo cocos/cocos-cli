@@ -11,6 +11,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import ComponentCommand from './command';
 import { cliInstall, componentsFor, ensureComponents, recordInstall, type CliInstall } from './components';
+import { partnerOf } from './partners';
 
 interface OptionManifest {
     flags: string;
@@ -68,7 +69,9 @@ function addCommand(parent: Command, spec: CommandManifest): void {
     const targetsPlatform = spec.options.some(option => option.mandatory && /--platform </.test(option.flags));
     command.action(async () => {
         const platform: unknown = targetsPlatform ? command.opts().platform : undefined;
-        await ensureComponents(await componentsFor([spec.pack], typeof platform === 'string' ? [platform] : []));
+        // 合作平台的包等运行时过了构建授权再下载，入口这里先不装
+        const platforms = typeof platform === 'string' && !partnerOf(platform) ? [platform] : [];
+        await ensureComponents(await componentsFor([spec.pack], platforms));
         await recordInstall();
         runRuntime(cliInstall());
     });

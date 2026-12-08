@@ -3,6 +3,7 @@
  * 这里不能引用产出文件的那一层（./index、BuildTask、各平台的钩子），预览只装这一层也要能工作。
  */
 import type { IBuildTaskOption, IPreviewSettingsResult, Platform } from './@types/private';
+import { authorizePartnerBuild } from '../auth/build-authorization';
 import { pluginManager } from './manager/plugin';
 import { cloneConfigValue } from './share/utils';
 import assetManager from '../assets/manager/asset';
@@ -15,6 +16,8 @@ export async function initBuildCore(platform?: string[]) {
     await pluginManager.init();
     if (platform?.length) {
         for (const platformName of platform) {
+            // 合作平台：注册（会按需下载平台包）之前先确认服务器开通了这个平台
+            await authorizePartnerBuild(platformName);
             await pluginManager.register(platformName);
         }
     } else {

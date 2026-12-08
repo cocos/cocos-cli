@@ -1,0 +1,120 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import type { CliInstall } from '../../entry/components';
+import {
+    AuthorizationUnavailableError,
+    authorizePartnerBuild,
+    BuildNotAuthorizedError,
+    LoginRequiredError,
+    queryBuildAuthorization,
+    SessionExpiredError,
+} from './build-authorization';
+import type { TokenSession } from './oauth';
+
+const session: TokenSession = { access_token: 'at-1', refresh_token: 'rt-1', expire_at: 1 };
+const apiBase = 'https://api.example.test';
+
+function okResponse(platforms: unknown): Response {
+    return new Response(JSON.stringify({ ret_code: 0, data: { platforms } }), { status: 200 });
+}
+
+describe('queryBuildAuthorization', () => {
+    it('refuses when there is no session', async () => {
+        await expect(queryBuildAuthorization('opengame', 'cocos', { apiBase, session: undefined, fetchImpl: async () => okResponse([]) }))
+            .rejects.toBeInstanceOf(LoginRequiredError);
+    });
+
+    it('sends the partner and the token, and returns the allowed platforms', async () => {
+        const auth = await queryBuildAuthorization('opengame', 'cocos', {
+            apiBase, session,
+            fetchImpl: async (input, init) => {
+                expect(String(input)).toBe(`${apiBase}/api/cli/platform/build-authorization`);
+                expect(init?.method).toBe('POST');
+                const headers = new Headers(init?.headers);
+                expect(headers.get('x-sud-at')).toBe('at-1');
+                expect(headers.get('content-type')).toBe('application/json');
+                expect(JSON.parse(String(init?.body))).toEqual({ partner: 'opengame' });
+                return okResponse(['openpaas']);
+            },
+        });
+        expect(auth.platforms).toEqual(['openpaas']);
+    });
+
+    it('treats a missing or non-string list as empty', async () => {
+        await expect(queryBuildAuthorization('opengame', 'cocos', { apiBase, session, fetchImpl: async () => okResponse(undefined) }))
+            .resolves.toEqual({ platforms: [] });
+        await expect(queryBuildAuthorization('opengame', 'cocos', { apiBase, session, fetchImpl: async () => okResponse([1, 'openpaas', null]) }))
+            .resolves.toEqual({ platforms: ['openpaas'] });
+    });
+
+    it('maps 401 to an expired session', async () => {
+        await expect(queryBuildAuthorization('opengame', 'cocos', { apiBase, session, fetchImpl: async () => new Response('', { status: 401 }) }))
+            .rejects.toBeInstanceOf(SessionExpiredError);
+    });
+
+    it('gives no conclusion on 5xx, network errors, bad JSON, or ret_code', async () => {
+        await expect(queryBuildAuthorization('opengame', 'cocos', { apiBase, session, fetchImpl: async () => new Response('', { status: 500 }) }))
+            .rejects.toBeInstanceOf(AuthorizationUnavailableError);
+        await expect(queryBuildAuthorization('opengame', 'cocos', { apiBase, session, fetchImpl: async () => { throw new Error('offline'); } }))
+            .rejects.toBeInstanceOf(AuthorizationUnavailableError);
+        await expect(queryBuildAuthorization('opengame', 'cocos', { apiBase, session, fetchImpl: async () => new Response('not json', { status: 200 }) }))
+            .rejects.toBeInstanceOf(AuthorizationUnavailableError);
+        await expect(queryBuildAuthorization('opengame', 'cocos', { apiBase, session, fetchImpl: async () => new Response(JSON.stringify({ ret_code: 1001 }), { status: 200 }) }))
+            .rejects.toBeInstanceOf(AuthorizationUnavailableError);
+    });
+});
+
+describe('authorizePartnerBuild', () => {
+    let directory: string;
+    let install: CliInstall;
+
+    const platformDir = (platform: string, dir: string) => {
+        const root = join(directory, 'packages', 'platforms', dir);
+        mkdirSync(root, { recursive: true });
+        writeFileSync(join(root, 'package.json'), JSON.stringify({ contributes: { builder: { platform, register: true } } }));
+        mkdirSync(join(directory, '.cli-components', 'components'), { recursive: true });
+        writeFileSync(join(directory, '.cli-components', 'components', `platform-${dir}.json`), '{}');
+    };
+    const installed = (dir: string) =>
+        existsSync(join(directory, 'packages', 'platforms', dir))
+        && existsSync(join(directory, '.cli-components', 'components', `platform-${dir}.json`));
+
+    beforeEach(() => {
+        directory = mkdtempSync(join(tmpdir(), 'cocos-cli-auth-'));
+        install = { managed: true, root: directory, cliVersion: '1.0.0', revision: 'sha256:abc', command: 'cocos' };
+    });
+    afterEach(() => rmSync(directory, { recursive: true, force: true }));
+
+    it('does nothing for a non-partner platform', async () => {
+        let called = false;
+        await authorizePartnerBuild('web-mobile', install, { apiBase, session, fetchImpl: async () => { called = true; return okResponse([]); } });
+        expect(called).toBe(false);
+    });
+
+    it('does nothing for a full SDK install', async () => {
+        let called = false;
+        await authorizePartnerBuild('openpaas', { ...install, managed: false }, { apiBase, session, fetchImpl: async () => { called = true; return okResponse([]); } });
+        expect(called).toBe(false);
+    });
+
+    it('allows the build and keeps the package when the platform is enabled', async () => {
+        platformDir('openpaas', 'sudv2');
+        await authorizePartnerBuild('openpaas', install, { apiBase, session, fetchImpl: async () => okResponse(['openpaas']) });
+        expect(installed('sudv2')).toBe(true);
+    });
+
+    it('fails and deletes the package when the platform is not enabled', async () => {
+        platformDir('openpaas', 'sudv2');
+        await expect(authorizePartnerBuild('openpaas', install, { apiBase, session, fetchImpl: async () => okResponse([]) }))
+            .rejects.toBeInstanceOf(BuildNotAuthorizedError);
+        expect(installed('sudv2')).toBe(false);
+    });
+
+    it('does not delete the package when the service gives no conclusion', async () => {
+        platformDir('openpaas', 'sudv2');
+        await expect(authorizePartnerBuild('openpaas', install, { apiBase, session, fetchImpl: async () => new Response('', { status: 500 }) }))
+            .rejects.toBeInstanceOf(AuthorizationUnavailableError);
+        expect(installed('sudv2')).toBe(true);
+    });
+});
