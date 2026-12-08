@@ -234,6 +234,16 @@ test('packing gives every file to one component, and every installed package to 
     assert.ok(fs.existsSync(path.join(directory, 'index.json')));
 });
 
+test('a package with a native binary is machine-specific as a whole, so what its install generates stays out of the revision', needsBuild, async t => {
+    const { root, output } = fixture(t);
+    const first = await packCliComponents({ source: root, output });
+    write(root, 'node_modules/native/build/config.gypi', '{ "variables": { "nodedir": "/Users/someone/.node-gyp" } }');
+    write(root, 'node_modules/native/vendor/include/header.h', '// downloaded for this machine');
+    const second = await packCliComponents({ source: root, output });
+    assert.equal(second.revision, first.revision);
+    assert.equal(second.components.find(component => component.name === 'build').artifact, host);
+});
+
 test('a file that no component claims, and a stale command manifest, stop packing', needsBuild, async t => {
     const { root, output } = fixture(t);
     write(root, 'static/readme.txt');

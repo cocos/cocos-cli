@@ -257,15 +257,23 @@ async function planCliComponents({ source, platforms }) {
     const destinations = [...owners.keys()].sort((a, b) => b.length - a.length);
     const restricted = new Set(plan.graph.nodes.filter(node => node.manifest.os || node.manifest.cpu).map(node => node.destination));
     const hostFiles = new Set();
+    const packageOf = new Map();
+    const nativePackages = new Set();
     for (const file of files) {
         if (file.path.startsWith('node_modules/')) {
             const destination = destinations.find(candidate => file.path.startsWith(`${candidate}/`));
             if (!destination) throw new Error(`File outside every installed package: ${file.path}`);
             assigned.set(file.path, owners.get(destination));
+            packageOf.set(file.path, destination);
             if (restricted.has(destination)) hostFiles.add(file.path);
         }
-        if (file.path.startsWith('static/tools/') || isHostBinary(file)) hostFiles.add(file.path);
+        if (file.path.startsWith('static/tools/') || isHostBinary(file)) {
+            hostFiles.add(file.path);
+            if (packageOf.has(file.path)) nativePackages.add(packageOf.get(file.path));
+        }
     }
+    // 安装时编译或下载了原生代码的包（gl、sharp），头文件和编译中间文件也随机器而变：整个包都按机器算
+    for (const [file, destination] of packageOf) if (nativePackages.has(destination)) hostFiles.add(file);
 
     const components = {};
     for (const [name, component] of Object.entries(catalog.components)) {
