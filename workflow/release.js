@@ -15,6 +15,7 @@ const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
 const { prepareBuiltReleases, validateManagementEnvironment, sendRequests } = require('./upload-release-info');
 const { uploadReleaseArchives, validateFtpEnvironment } = require('./release-ftp');
 const { buildEngineSimulator, portableCcDeclarations } = require('./pack-sdk');
+const { prepareReleaseFiles } = require('./release-extension.cjs');
 
 // Global context to share state between tasks
 const context = {
@@ -219,9 +220,12 @@ async function scanProjectFiles() {
         artifactName: context.engineArchive?.receipt.artifactName,
         requireTools: true,
     });
-    console.log(`Found ${files.length} files to copy`);
-    context.allFiles = files;
+    const prepared = await prepareReleaseFiles({
+        root: context.rootDir, files: files.map(file => ({ path: file })), target: 'release',
+    });
+    context.allFiles = prepared.files;
     context.toolManifest = toolManifest;
+    console.log(`Found ${context.allFiles.length} files to copy`);
 }
 
 /**
@@ -562,12 +566,14 @@ async function buildRelease(config, outputs) {
         console.log('Copying files into release directory...');
         const dir = extensionDir();
         let copiedCount = 0;
-        for (const file of context.allFiles) {
+        for (const { path: file, content, mode } of context.allFiles) {
             const srcPath = path.join(context.rootDir, file);
             const destPath = path.join(dir, file);
             await fs.ensureDir(path.dirname(destPath));
             if (file === toolManifestPath) {
                 await fs.writeJson(destPath, context.toolManifest, { spaces: 2 });
+            } else if (content) {
+                await fs.writeFile(destPath, content, { mode });
             } else {
                 await copyReleaseFile(srcPath, destPath, file);
             }

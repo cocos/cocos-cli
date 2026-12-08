@@ -1,0 +1,88 @@
+'use strict';
+
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join, resolve } = require('node:path');
+
+const cliRoot = resolve(__dirname, '..');
+
+async function readLocalDirectory() {
+    try {
+        const config = JSON.parse(await fs.readFile(join(cliRoot, 'config.local.json'), 'utf8'));
+        return config?.releaseExtensionDir;
+    } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+    }
+}
+
+function git(directory, args) {
+    try {
+        return execFileSync('git', ['-C', directory, '-c', 'protocol.ext.allow=never', ...args], {
+            encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 45000,
+            env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+        }).trim();
+    } catch (error) {
+        // Git URLs and credential helper output can contain release credentials.
+        throw new Error(`Could not ${args[0]} the release extension (${error.code || error.status || 'Git error'})`);
+    }
+}
+
+function validateResult(result) {
+    if (!Array.isArray(result?.files)) throw new Error('Release extension must return a file list');
+    const paths = new Set();
+    for (const file of result.files) {
+        if (typeof file?.path !== 'string' || /[\\:\0]/.test(file.path)
+            || file.path.split('/').some(part => !part || part === '.' || part === '..')) {
+            throw new Error(`Invalid release extension file path: ${file?.path}`);
+        }
+        const key = process.platform === 'win32' ? file.path.toLowerCase() : file.path;
+        if (paths.has(key)) throw new Error(`Duplicate release extension file path: ${file.path}`);
+        paths.add(key);
+    }
+    return result;
+}
+
+async function prepareReleaseFiles({ root, files, target, dryRun = false }) {
+    const directory = process.env.COCOS_RELEASE_EXTENSION_DIR;
+    const repository = process.env.COCOS_RELEASE_EXTENSION_REPO;
+    const revision = process.env.COCOS_RELEASE_EXTENSION_REVISION;
+    const remote = repository || revision;
+    const required = process.env.COCOS_RELEASE_EXTENSION_REQUIRED === '1' || remote;
+    if (directory && remote) throw new Error('Choose a local release extension directory or a pinned Git revision');
+
+    let checkout;
+    try {
+        if (remote) {
+            if (!repository || !/^[a-f0-9]{40}$/i.test(revision || '')) {
+                throw new Error('Set COCOS_RELEASE_EXTENSION_REPO and a full Git commit SHA in COCOS_RELEASE_EXTENSION_REVISION');
+            }
+            checkout = await fs.mkdtemp(join(tmpdir(), 'cocos-release-extension-'));
+            git(checkout, ['init', '--quiet']);
+            git(checkout, ['fetch', '--quiet', '--no-tags', '--depth=1', '--', repository, revision]);
+            git(checkout, ['checkout', '--quiet', '--detach', 'FETCH_HEAD']);
+            if (git(checkout, ['rev-parse', 'HEAD']) !== revision.toLowerCase()) {
+                throw new Error('Release extension checkout does not match the pinned SHA');
+            }
+        }
+        const location = checkout || directory || await readLocalDirectory();
+        if (!location) {
+            if (required) throw new Error('A release extension is required. Configure COCOS_RELEASE_EXTENSION_DIR or COCOS_RELEASE_EXTENSION_REPO.');
+            return { files };
+        }
+        const entry = resolve(cliRoot, location, 'release-extension.cjs');
+        try { await fs.lstat(entry); }
+        catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+            if (required) throw new Error(`Required release extension entry not found: ${entry}`);
+            return { files };
+        }
+        const prepare = require(entry);
+        if (typeof prepare !== 'function') throw new Error(`Invalid release extension entry: ${entry}`);
+        return validateResult(await prepare({ root, files, target, dryRun }));
+    } finally {
+        if (checkout) await fs.rm(checkout, { recursive: true, force: true });
+    }
+}
+
+module.exports = { prepareReleaseFiles };
