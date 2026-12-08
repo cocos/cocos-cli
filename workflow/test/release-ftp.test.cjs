@@ -1,0 +1,381 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const { createHash } = require('node:crypto');
+const path = require('node:path');
+const { test } = require('node:test');
+const { uploadReleaseArchives } = require('../release-ftp');
+const { engineRecordName } = require('../release-engine-sdk');
+const receipt = { version: '4.0.0-beta.3', platform: 'win32', arch: 'x64', nodeAbi: '127', commitId: 'a'.repeat(40),
+    revision: 'sha256:' + 'b'.repeat(64), zipSha256: 'sha256:' + 'c'.repeat(64) };
+
+test('rejects invalid FTP ports and unsafe decoded paths before connecting', async () => {
+    const env = { ORG_UPLOAD_URL: 'ftp.example.test', ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture',
+        DOWNLOAD_BASE_URL: 'https://cdn.example.test/' };
+    const client = { access: () => assert.fail('unexpected FTP connection'), close() {} };
+    for (const port of ['invalid', '0', '65536']) {
+        await assert.rejects(uploadReleaseArchives({ reused: true }, [], { ...env, ORG_FTP_PORT: port }, client), /ORG_FTP_PORT/);
+    }
+    for (const suffix of ['abc%0d%0a', '%2f..%2f', '%5c']) {
+        await assert.rejects(uploadReleaseArchives({ reused: true }, [],
+            { ...env, DOWNLOAD_BASE_URL: env.DOWNLOAD_BASE_URL + suffix }, client), /DOWNLOAD_BASE_URL/);
+    }
+});
+
+test('publishes the original Engine ZIP once and both CLI ZIPs to their download directories', async () => {
+    const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/releases/', ORG_UPLOAD_URL: 'ftp.example.test',
+        ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };
+    const uploaded = [];
+    const locks = [];
+    let directory, pending, closed;
+    const client = {
+        async access(options) { assert.equal(options.host, env.ORG_UPLOAD_URL); },
+        async ensureDir(dir) { directory = dir; },
+        async list() { return []; },
+        async send(command) {
+            if (command === 'OPTS HASH SHA-256') return;
+            if (command.startsWith('HASH ')) {
+                assert.equal(command, 'HASH ' + pending.temp);
+                return { message: '213 ' + (pending.source.endsWith('original.zip') ? 'c' : 'd').repeat(64) };
+            }
+            if (locks.length % 2 === 0) {
+                const target = directory.endsWith('/CocosSDK/') ? 'node.zip'
+                    : directory.endsWith('/cli-sdk/') ? 'electron.zip' : locks.length ? 'original.zip' : engineRecordName(receipt);
+                assert.equal(command, 'MKD .lock-' + target);
+            } else {
+                assert(command.startsWith('MKD ' + locks.at(-1) + '/owner-'));
+            }
+            locks.push(command.slice(4));
+        },
+        async removeEmptyDir(name) { assert.equal(locks.pop(), name); },
+        async uploadFrom(source, temp) {
+            if (typeof source !== 'string') {
+                let json = '';
+                for await (const data of source) json += data;
+                assert.deepEqual(JSON.parse(json), { ...receipt, artifactName: 'original.zip' });
+                source = 'record';
+            }
+            pending = { source, temp };
+        },
+        async rename(temp, name) {
+            assert.equal(temp, pending.temp);
+            assert.notEqual(temp, name);
+            uploaded.push([pending.source, path.posix.join(directory, name)]);
+            pending = undefined;
+        },
+        async remove(temp) { assert.equal(temp, pending.temp); pending = undefined; },
+        close() { closed = true; },
+    };
+    const cli = [{ type: 'nodejs', zipFile: 'out/node.zip', zipSha256: 'd'.repeat(64) }, { type: 'electron', zipFile: 'out/electron.zip', zipSha256: 'd'.repeat(64) }];
+    await uploadReleaseArchives({ file: 'download/original.zip', receipt }, cli, env, client);
+    assert.deepEqual(uploaded, [
+        ['download/original.zip', '/releases/pink/engine-sdk/original.zip'],
+        ['record', '/releases/pink/engine-sdk/' + engineRecordName(receipt)],
+        ['out/node.zip', '/releases/CocosSDK/node.zip'],
+        ['out/electron.zip', '/releases/pink/cli-sdk/electron.zip'],
+    ]);
+    assert.equal(closed, true);
+    uploaded.length = 0;
+    await uploadReleaseArchives({ reused: true }, cli, env, client);
+    assert.deepEqual(uploaded.map(([source]) => source), ['out/node.zip', 'out/electron.zip']);
+    client.rename = async () => { throw new Error('FTP denied rename'); };
+    closed = false;
+    await assert.rejects(uploadReleaseArchives({ file: 'download/original.zip', receipt }, cli, env, client), /denied rename/);
+    assert.equal(pending, undefined);
+    assert.deepEqual(locks, []);
+    assert.equal(uploaded.length, 2);
+    assert.equal(closed, true);
+});
+
+test('reuses verified remote ZIPs and refuses same-name collisions even during upload setup', async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ftp-engine-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const name = 'engine.zip', file = path.join(dir, name);
+    fs.writeFileSync(file, 'original');
+    const digest = createHash('sha256').update('original').digest('hex');
+    const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/', ORG_UPLOAD_URL: 'ftp.example.test',
+        ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };
+    const matchingReceipt = { ...receipt, zipSha256: 'sha256:' + digest };
+    let hashSupported = true, remote = 'original', visible = true, downloads = 0;
+    const locks = new Set();
+    const client = {
+        async access() {}, async ensureDir() {}, close() {},
+        async list() { return visible ? [{ name }] : []; },
+        async send(command) {
+            if (command.startsWith('MKD ')) {
+                locks.add(command.slice(4));
+                if (command.endsWith('.zip')) visible = true;
+                return;
+            }
+            if (!hashSupported) throw Object.assign(new Error('unsupported'), { code: 502 });
+            if (command === 'OPTS HASH SHA-256') return;
+            assert.equal(command, 'HASH ' + name);
+            return { message: '213 SHA-256 0-8 ' + digest + ' ' + name };
+        },
+        async downloadTo(output) { downloads++; output.end(Buffer.from(remote)); },
+        async removeEmptyDir(lock) { assert(locks.delete(lock)); },
+        async uploadFrom(source) { assert.notEqual(typeof source, 'string', 'must not overwrite an existing ZIP'); },
+        async rename(temp, key) { assert.equal(key, engineRecordName(receipt)); },
+    };
+    await uploadReleaseArchives({ file, receipt: matchingReceipt }, [], env, client);
+    assert.equal(downloads, 0);
+    hashSupported = false;
+    await uploadReleaseArchives({ file, receipt: matchingReceipt }, [], env, client);
+    assert.equal(downloads, 1);
+    remote = 'modified';
+    visible = false;
+    await assert.rejects(uploadReleaseArchives({ file, receipt: matchingReceipt }, [], env, client), /different contents/);
+    assert.equal(downloads, 2);
+    assert.equal(locks.size, 0);
+});
+
+test('the first publisher owns the CDN record across retries and competing ZIP names', async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ftp-record-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/', ORG_UPLOAD_URL: 'ftp.example.test',
+        ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };
+    const key = engineRecordName(receipt);
+    const files = new Map();
+    const locks = new Set();
+    const writes = [];
+    const client = {
+        async access() {}, async ensureDir() {}, close() {},
+        async list() { return [...files.keys()].map(name => ({ name })); },
+        async send(command) {
+            if (!command.startsWith('MKD ')) throw Object.assign(new Error('unsupported'), { code: 502 });
+            const lock = command.slice(4);
+            if (locks.has(lock)) throw Object.assign(new Error('busy'), { code: 550 });
+            locks.add(lock);
+        },
+        async removeEmptyDir(lock) { assert(locks.delete(lock)); },
+        async downloadTo(out, name) { out.end(files.get(name)); },
+        async uploadFrom(source, tmp) {
+            assert(locks.has('.lock-' + key));
+            files.set(tmp, typeof source === 'string' ? fs.readFileSync(source) : await require('node:stream/consumers').buffer(source));
+        },
+        async rename(tmp, name) {
+            writes.push(name);
+            files.set(name, files.get(tmp));
+            files.delete(tmp);
+        },
+    };
+    const publish = name => {
+        const file = path.join(dir, name);
+        fs.writeFileSync(file, name);
+        const zipSha256 = 'sha256:' + createHash('sha256').update(name).digest('hex');
+        return uploadReleaseArchives({ file, receipt: { ...receipt, zipSha256 } }, [], env, client);
+    };
+    const competing = await Promise.allSettled([publish('first.zip'), publish('other.zip')]);
+    assert.equal(competing[0].status, 'fulfilled');
+    assert.match(competing[1].reason.message, /Cannot lock SDK upload/);
+    await publish('first.zip');
+    await assert.rejects(publish('other.zip'), /Conflicting Engine SDK record/);
+    assert.deepEqual(writes, ['first.zip', key]);
+    assert.equal(JSON.parse(files.get(key)).artifactName, 'first.zip');
+    assert.equal(locks.size, 0);
+    files.delete('first.zip');
+    await publish('repaired.zip');
+    assert.deepEqual(writes, ['first.zip', key, 'repaired.zip', key]);
+    assert.equal(JSON.parse(files.get(key)).artifactName, 'repaired.zip');
+    assert.equal(locks.size, 0);
+});
+
+test('losing the first MKD reply reports the unconfirmed lock and leaves it untouched', async () => {
+    const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/', ORG_UPLOAD_URL: 'ftp.example.test',
+        ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };
+    const key = '.lock-' + engineRecordName(receipt);
+    const locks = new Set();
+    const replyLost = new Error('connection closed before MKD reply');
+    const client = {
+        closed: false,
+        async access() {},
+        async ensureDir() {},
+        async send(command) {
+            assert.equal(command, 'MKD ' + key);
+            locks.add(key);
+            this.closed = true;
+            throw replyLost;
+        },
+        async removeEmptyDir() { assert.fail('must not remove a lock without proof of ownership'); },
+        async uploadFrom() { assert.fail('must not publish without the lock'); },
+        close() {},
+    };
+    await assert.rejects(uploadReleaseArchives({ file: 'original.zip', receipt }, [], env, client), error => {
+        assert(error.message.includes('/pink/engine-sdk/' + key));
+        assert.match(error.message, /Check active publishers before manual cleanup/);
+        assert.equal(error.cause, replyLost);
+        return true;
+    });
+    assert.deepEqual([...locks], [key]);
+});
+
+test('FTP reconnect releases both owned locks without deleting a replacement lock', async () => {
+    const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/releases/', ORG_UPLOAD_URL: 'ftp.example.test',
+        ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };
+    const archive = { file: 'original.zip', receipt };
+    for (const scenario of ['disconnect', 'replacement', 'offline', 'lost-reply']) {
+        const locks = new Set();
+        const outer = '.lock-' + engineRecordName(receipt);
+        const inner = '.lock-original.zip';
+        let temporary;
+        let connections = 0;
+        let directory;
+        const client = {
+            closed: false,
+            async access(options) {
+                assert.equal(options.host, env.ORG_UPLOAD_URL);
+                if (++connections > 1 && scenario === 'offline') throw new Error('server offline');
+                this.closed = false;
+                directory = '/';
+            },
+            async ensureDir(dir) { directory = dir; },
+            async cd(dir) { directory = dir; },
+            async list() { return []; },
+            async send(command) {
+                if (command === 'OPTS HASH SHA-256') return;
+                if (command.startsWith('HASH ')) return { message: '213 ' + receipt.zipSha256.slice(7) };
+                assert.match(command, /^MKD /);
+                locks.add(command.slice(4));
+            },
+            async uploadFrom(file, tmp) {
+                temporary = tmp;
+                if (scenario === 'lost-reply') return;
+                this.closed = true;
+                if (scenario === 'replacement') {
+                    for (const name of locks) if (name.startsWith(inner + '/')) locks.delete(name);
+                    locks.add(inner + '/owner-another-job');
+                }
+                throw new Error('transfer interrupted');
+            },
+            async rename() { temporary = undefined; },
+            async remove(name) {
+                assert.equal(this.closed, false);
+                assert.equal(directory, '/releases/pink/engine-sdk/');
+                assert.equal(name, temporary);
+                temporary = undefined;
+            },
+            async removeEmptyDir(name) {
+                if (this.closed) throw new Error('closed');
+                assert.equal(directory, '/releases/pink/engine-sdk/');
+                if (!locks.delete(name)) throw new Error('not owner');
+                if (scenario === 'lost-reply' && name === inner) {
+                    locks.add(inner);
+                    locks.add(inner + '/owner-another-job');
+                    this.closed = true;
+                    throw new Error('reply lost');
+                }
+            },
+            close() { this.closed = true; },
+        };
+        await assert.rejects(uploadReleaseArchives(archive, [], env, client), error => {
+            if (scenario !== 'lost-reply') assert.match(error.message, /transfer interrupted/);
+            if (scenario !== 'disconnect') assert.match(error.message, /Cannot release FTP lock .*\.lock-original\.zip/);
+            return true;
+        });
+        assert(connections >= 2);
+        if (scenario !== 'offline') assert.equal(temporary, undefined);
+        if (scenario === 'offline') {
+            assert(locks.has(outer) && locks.has(inner));
+        } else if (scenario === 'disconnect') {
+            assert.equal(locks.size, 0);
+        } else {
+            assert.deepEqual(locks, new Set([inner, inner + '/owner-another-job']));
+        }
+    }
+});
+
+test('corrupt ZIPs are never renamed or registered and CLI cleanup reconnects to the right directory', async () => {
+    const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/', ORG_UPLOAD_URL: 'ftp.example.test',
+        ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };
+    for (const scenario of ['engine', 'electron', 'disconnect', 'cleanup-disconnect']) {
+        const engine = scenario === 'engine';
+        const archive = engine ? { file: 'engine.zip', receipt } : { reused: true };
+        const cli = engine ? [] : [{ type: 'electron', zipFile: 'cli.zip', zipSha256: 'd'.repeat(64) }];
+        const locks = new Set();
+        let directory, pending, uploads = 0, renames = 0, removals = 0;
+        const client = {
+            async access() { this.closed = false; directory = '/'; },
+            async ensureDir(dir) { directory = dir; },
+            async cd(dir) { directory = dir; },
+            async list() { return []; },
+            async send(command) {
+                if (command.startsWith('MKD ')) locks.add(command.slice(4));
+                if (command.startsWith('HASH ')) {
+                    assert.equal(command, 'HASH ' + pending);
+                    return { message: '213 ' + '0'.repeat(64) };
+                }
+            },
+            async uploadFrom(file, tmp) {
+                uploads++;
+                pending = tmp;
+                if (scenario === 'disconnect') {
+                    this.closed = true;
+                    throw new Error('CLI disconnected');
+                }
+            },
+            async rename() { renames++; },
+            async remove(tmp) {
+                assert.equal(this.closed, false);
+                if (++removals === 1 && scenario === 'cleanup-disconnect') {
+                    this.closed = true;
+                    throw new Error('connection lost during cleanup');
+                }
+                assert.equal(directory, engine ? '/pink/engine-sdk/' : '/pink/cli-sdk/');
+                assert.match(tmp, /^\.upload-/);
+                assert.equal(tmp, pending);
+                pending = undefined;
+            },
+            async removeEmptyDir(name) { assert(locks.delete(name)); },
+            close() {},
+        };
+        await assert.rejects(uploadReleaseArchives(archive, cli, env, client),
+            scenario === 'disconnect' ? /CLI disconnected/ : /ZIP SHA-256 mismatch/);
+        assert.equal(removals, scenario === 'cleanup-disconnect' ? 2 : 1);
+        assert.equal(uploads, 1);
+        assert.equal(renames, 0);
+        assert.equal(pending, undefined);
+        assert.equal(locks.size, 0);
+    }
+});
+
+test('CLI ZIP names are immutable across retries and competing uploads', async () => {
+    const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/', ORG_UPLOAD_URL: 'ftp.example.test',
+        ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };
+    const name = 'same-name.zip';
+    const files = new Map();
+    const locks = new Set();
+    let writes = 0;
+    const client = {
+        async access() {}, async ensureDir() {}, close() {},
+        async list() { return [...files.keys()].map(name => ({ name })); },
+        async send(command) {
+            if (command.startsWith('HASH ')) return { message: '213 ' + files.get(command.slice(5)) };
+            if (!command.startsWith('MKD ')) return;
+            const lock = command.slice(4);
+            if (locks.has(lock)) throw new Error('busy');
+            locks.add(lock);
+        },
+        async removeEmptyDir(lock) { assert(locks.delete(lock)); },
+        async uploadFrom(source, tmp) {
+            assert(locks.has('.lock-' + name));
+            files.set(tmp, source.split('/')[0]);
+        },
+        async rename(tmp, dest) {
+            writes++;
+            files.set(dest, files.get(tmp));
+            files.delete(tmp);
+        },
+    };
+    const publish = zipSha256 => uploadReleaseArchives({ reused: true }, [
+        { type: 'electron', zipFile: zipSha256 + '/' + name, zipSha256 },
+    ], env, client);
+    const first = 'a'.repeat(64), second = 'b'.repeat(64);
+    const results = await Promise.allSettled([publish(first), publish(second)]);
+    assert.equal(results[0].status, 'fulfilled');
+    assert.match(results[1].reason.message, /Cannot lock SDK upload/);
+    await publish(first);
+    await assert.rejects(publish(second), /different contents/);
+    assert.equal(writes, 1);
+    assert.equal(files.get(name), first);
+    assert.equal(locks.size, 0);
+});
