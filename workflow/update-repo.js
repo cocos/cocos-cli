@@ -18,7 +18,7 @@ function githubRepository(remote) {
 /** Explicit source acquisition. Existing SDKs and local source changes are preserved. */
 class UpdateRepo {
     constructor({ rootDir = path.resolve(__dirname, '..'), update = false, checkout = 'hard', protocol, exec = execFileSync } = {}) {
-        if (!['soft', 'hard'].includes(checkout)) throw new Error('Checkout mode must be soft or hard');
+        if (!['soft', 'hard', 'stash'].includes(checkout)) throw new Error('Checkout mode must be soft, hard or stash');
         if (protocol !== undefined && !['git', 'https'].includes(protocol)) throw new Error('Protocol must be git or https');
         this.rootDir = fs.realpathSync(rootDir);
         this.update = update;
@@ -58,16 +58,45 @@ class UpdateRepo {
         return `${prefix}${repository}.git`;
     }
 
+    stashChanges({ target }) {
+        if (!this.git(['status', '--porcelain', '--untracked-files=normal'], target)) return;
+        const head = this.git(['rev-parse', 'HEAD'], target);
+        const branch = this.git(['branch', '--show-current'], target);
+        const original = branch ? branch + ' (' + head + ')' : head;
+        const latest = () => this.git(['stash', 'list', '-1', '--format=%H'], target);
+        const before = latest();
+        // Git may create the stash and then fail to clean the working tree.
+        let saved;
+        try {
+            this.git(['stash', 'push', '--include-untracked', '-m', 'init:update from ' + original], target);
+        } finally {
+            saved = latest();
+            if (saved && saved !== before) {
+                console.log(`Saved local changes in ${target} from ${original} as stash@{0} (${saved})`);
+                console.log(`After returning to the original checkout, run git stash apply --index ${saved} in that repository.`);
+            }
+        }
+        if (!saved || saved === before || this.git(['status', '--porcelain', '--untracked-files=normal'], target)) {
+            throw new Error('Could not safely stash all changes. Check git status and git stash list in ' + target);
+        }
+    }
+
     checkUpdate(entry) {
         if (!fs.existsSync(path.join(entry.target, '.git'))) return `Preserving non-Git directory: ${entry.target}`;
-        if (this.git(['status', '--porcelain', '--untracked-files=all'], entry.target)) {
+        if (this.checkout === 'stash') {
+            const gitDir = this.git(['rev-parse', '--absolute-git-dir'], entry.target);
+            const operations = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer'];
+            if (operations.some(name => fs.existsSync(path.join(gitDir, name)))) {
+                return 'Finish the in-progress Git operation before updating ' + entry.target;
+            }
+        } else if (this.git(['status', '--porcelain', '--untracked-files=all'], entry.target)) {
             return `Local changes found; preserve or commit them before updating: ${entry.target}`;
         }
         let origin;
         try {
             origin = this.git(['config', '--get', 'remote.origin.url'], entry.target);
         } catch (error) {
-            if (this.checkout === 'hard') throw error;
+            if (this.checkout !== 'soft') throw error;
             return `Cannot read origin; preserving repository: ${entry.target}`;
         }
         const repository = githubRepository(entry.repo)?.toLowerCase();
@@ -96,9 +125,15 @@ class UpdateRepo {
                 if (!fs.existsSync(entry.target)) continue;
                 const reason = this.checkUpdate(entry);
                 if (!reason) continue;
-                if (this.checkout === 'hard') throw new Error(reason);
+                if (this.checkout !== 'soft') throw new Error(reason);
                 console.log(reason);
                 blocked.push(entry.target);
+            }
+            if (this.checkout === 'stash') {
+                // Validate all origins first, then save nested repositories before their parents.
+                for (const entry of [...entries].reverse()) {
+                    if (fs.existsSync(entry.target)) this.stashChanges(entry);
+                }
             }
         }
         const preserved = [];

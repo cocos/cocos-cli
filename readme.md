@@ -60,7 +60,7 @@ For native development, please refer to the [Native Development Setup Guide](htt
 
    For engine source development, explicitly run `npm run fetch:engine` (only when source is missing), `npm run install:engine`, then `npm run setup:dev` instead of `setup:cli`. A custom engine is managed separately; skip `fetch:engine` for it.
 
-`npm install` / `npm ci` preserve the legacy automatic engine/CLI build and tool preparation. The SDK example uses `COCOS_SKIP_POSTINSTALL_PREPARE=true` to skip root preparation before explicitly setting up the selected engine. `setup:cli` builds the CLI and downloads development tools using a prepared engine; `setup:dev` also compiles engine source. `npm run init` is a compatibility alias for `setup:cli`. See [environment setup](docs/dev/environment-setup.md) for CI and update behavior.
+`npm install` / `npm ci` preserve the legacy automatic engine/CLI build and tool preparation. The SDK example uses `COCOS_SKIP_POSTINSTALL_PREPARE=true` to skip root preparation before explicitly setting up the selected engine. `setup:cli` builds the CLI and downloads development tools using a prepared engine; `setup:dev` also compiles engine source. `npm run init` preserves development branches and local changes by default. `npm run init:update` stashes changes in each managed repository, checks out the refs in `repo.json`, and rebuilds. Restore your changes manually using the stash IDs printed by the command. See [environment setup](docs/dev/environment-setup.md) for CI and update behavior.
 
 ## 🚀 Quick Start
 

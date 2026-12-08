@@ -213,6 +213,121 @@ test('CLI setup reports missing engine outputs before running commands', async t
     assert.equal(count, 0);
 });
 
+function gitAt(cwd, ...args) {
+    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+}
+
+function initRepositories(t) {
+    const root = fixture(t);
+    const upstream = path.join(root, 'upstream').replaceAll('\\', '/');
+    const engine = path.join(root, 'packages/engine');
+    const external = path.join(engine, 'native/external');
+    write(upstream, 'package.json', '{}');
+    write(upstream, '.gitignore', '/native/external/\n/ignored.txt\n');
+    write(upstream, 'tracked.txt', 'original');
+    gitAt(upstream, 'init', '-b', 'main');
+    const identify = cwd => {
+        gitAt(cwd, 'config', 'user.email', 'test@example.invalid');
+        gitAt(cwd, 'config', 'user.name', 'Test');
+    };
+    identify(upstream);
+    gitAt(upstream, 'add', '.');
+    gitAt(upstream, 'commit', '--no-gpg-sign', '-m', 'original');
+    for (const cwd of [engine, external]) {
+        gitAt(root, 'clone', upstream, cwd);
+        identify(cwd);
+        gitAt(cwd, 'checkout', '-b', 'development');
+    }
+    write(upstream, 'tracked.txt', 'updated');
+    gitAt(upstream, 'commit', '--no-gpg-sign', '-am', 'updated');
+    gitAt(upstream, 'tag', 'v2');
+    const config = {
+        engine: { repo: upstream, dist: 'packages/engine', tag: 'v2' },
+        external: { repo: upstream, dist: 'packages/engine/native/external', branch: 'main' },
+    };
+    write(root, 'repo.json', config);
+    return { root, upstream, engine, external, config };
+}
+
+test('init:update stashes each checkout, updates a tag and a branch, and leaves changes recoverable', async t => {
+    const { root, upstream, engine, external } = initRepositories(t);
+    write(engine, 'tracked.txt', 'earlier');
+    gitAt(engine, 'stash', 'push', '-m', 'existing stash');
+    const previous = gitAt(engine, 'rev-parse', 'refs/stash');
+    write(engine, 'tracked.txt', 'staged');
+    gitAt(engine, 'add', 'tracked.txt');
+    write(engine, 'tracked.txt', 'unstaged');
+    write(engine, 'new file.txt', 'new');
+    write(engine, 'ignored.txt', 'ignored');
+    write(external, 'tracked.txt', 'external change');
+    const script = require('../../package.json').scripts['init:update'];
+    write(root, 'package.json', { private: true, scripts: { 'init:update': script } });
+    for (const name of ['init.js', 'update-repo.js', 'engine-path.js']) {
+        write(root, 'workflow/' + name, fs.readFileSync(path.join(__dirname, '..', name), 'utf8'));
+    }
+    write(root, 'workflow/install-engine.js', 'exports.installEngine = async () => console.log("install called");');
+    write(root, 'workflow/setup-dev.js', 'exports.setupDev = async opts => { if (!opts.force || !opts.compileEngine) throw Error("expected rebuild"); };');
+    const command = process.env.npm_execpath ? [process.env.npm_execpath, 'run', 'init:update'] : script.split(' ').slice(1);
+    const output = execFileSync(process.execPath, command, { cwd: root, encoding: 'utf8', stdio: 'pipe' });
+    assert.match(output, /install called/);
+    assert.match(output, /stash@\{0\}/);
+    assert.match(output, /development/);
+    for (const cwd of [engine, external]) {
+        assert.equal(gitAt(cwd, 'rev-parse', 'HEAD'), gitAt(upstream, 'rev-parse', 'v2'));
+        assert.equal(gitAt(cwd, 'status', '--porcelain'), '');
+        assert.ok(output.includes(gitAt(cwd, 'rev-parse', 'refs/stash')));
+    }
+    assert.equal(gitAt(engine, 'branch', '--show-current'), '');
+    assert.equal(gitAt(external, 'branch', '--show-current'), 'main');
+    assert.equal(gitAt(engine, 'rev-parse', 'stash@{1}'), previous);
+    assert.equal(fs.readFileSync(path.join(engine, 'ignored.txt'), 'utf8'), 'ignored');
+    // A repeat on clean checkouts must not create new stashes.
+    const saved = gitAt(engine, 'rev-parse', 'refs/stash');
+    await init({ root, checkout: 'stash', run: async () => {} });
+    assert.equal(gitAt(engine, 'rev-parse', 'refs/stash'), saved);
+    gitAt(engine, 'checkout', 'development');
+    gitAt(engine, 'stash', 'apply', '--index', saved);
+    assert.equal(gitAt(engine, 'show', ':tracked.txt'), 'staged');
+    assert.equal(fs.readFileSync(path.join(engine, 'tracked.txt'), 'utf8'), 'unstaged');
+    assert.equal(fs.readFileSync(path.join(engine, 'new file.txt'), 'utf8'), 'new');
+    assert.equal(gitAt(external, 'show', 'refs/stash:tracked.txt'), 'external change');
+});
+
+test('init:update preflights all origins and keeps stashes when checkout fails', async t => {
+    const { root, engine, external, config } = initRepositories(t);
+    const update = () => init({ root, checkout: 'stash', run: async () => assert.fail('unexpected build') });
+    write(engine, 'tracked.txt', 'mine');
+    write(external, 'new.txt', 'nested');
+    write(root, 'repo.json', { ...config, external: { ...config.external, repo: 'https://example.invalid/fork' } });
+    await assert.rejects(update(), /Origin differs/);
+    assert.equal(gitAt(engine, 'stash', 'list'), '');
+    assert.equal(gitAt(external, 'stash', 'list'), '');
+    assert.equal(fs.readFileSync(path.join(engine, 'tracked.txt'), 'utf8'), 'mine');
+    write(root, 'repo.json', { ...config, engine: { ...config.engine, tag: 'missing-tag' } });
+    await assert.rejects(update(), /missing-tag/);
+    assert.equal(gitAt(engine, 'show', 'refs/stash:tracked.txt'), 'mine');
+    assert.equal(gitAt(external, 'show', 'refs/stash^3:new.txt'), 'nested');
+});
+
+test('init:update stops before checkout on in-progress Git operations or stash failure', async t => {
+    const { root, engine, external } = initRepositories(t);
+    write(engine, 'tracked.txt', 'mine');
+    write(external, 'untracked.txt', 'nested');
+    const marker = write(engine, '.git/MERGE_HEAD', gitAt(engine, 'rev-parse', 'HEAD'));
+    const run = async () => assert.fail('unexpected build');
+    await assert.rejects(init({ root, checkout: 'stash', run }), /in-progress Git operation/);
+    assert.equal(gitAt(external, 'stash', 'list'), '');
+    fs.unlinkSync(marker);
+    const exec = (cmd, args, options) => {
+        if (args[0] === 'stash' && args[1] === 'push') throw Error('stash failed');
+        if (['fetch', 'checkout', 'merge'].includes(args[0])) assert.fail('unexpected update');
+        return execFileSync(cmd, args, options);
+    };
+    await assert.rejects(init({ root, checkout: 'stash', run, exec }), /stash failed/);
+    assert.equal(fs.readFileSync(path.join(engine, 'tracked.txt'), 'utf8'), 'mine');
+    assert.equal(fs.readFileSync(path.join(external, 'untracked.txt'), 'utf8'), 'nested');
+});
+
 test('init reuses a prepared Engine SDK without running Git', async t => {
     const root = fixture(t);
     repoConfig(root);

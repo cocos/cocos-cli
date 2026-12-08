@@ -66,6 +66,7 @@ SDK 的 engine 模块支持 `init(projectPath, { enginePath })`；已有 `initEn
 | `npm run setup:cli` | 要求现成 Engine SDK，生成 CLI 的 cc-module、下载开发工具、构建 CLI 并预热内置资源，不编译引擎 |
 | `npm run setup:dev` | 显式编译引擎并准备 CLI；`-- --force` 强制重编，`-- --minimal-tools` 仅下载最小工具集 |
 | `npm run init` | 默认同步缺失仓库和 CLI 管理的干净检出，然后安装引擎依赖并构建。现成 SDK 和自定义引擎产物会直接复用 |
+| `npm run init:update` | 先将各子仓库的本地改动保存到各自的 Git stash，再切换到 `repo.json` 指定的 tag 或分支，安装依赖并重新构建 |
 | `npm run fetch:engine` | 按 repo.json 下载缺失源码；已有目录及其子仓库保持原样 |
 | `npm run update:repos` | 显式更新官方源码；拒绝非 Git 目录、未提交改动和 origin 不匹配的自定义仓库；分支仅允许快进 |
 | `npm run install:engine` | 在配置的引擎源码目录安装依赖；拒绝对带 engine-sdk.json 的预装 SDK 重装 |
@@ -75,6 +76,10 @@ SDK 的 engine 模块支持 `init(projectPath, { enginePath })`；已有 `initEn
 `fetch:engine` / `update:repos` 只管理 repo.json 的官方源码地址。当 enginePath 指向别处时会报错，外部或自定义源码由开发者自行管理。更新不使用 reset --hard，不删除目录，失败后不回退到重新克隆。若首次下载中断留下不完整目录，先检查并自行处理该目录再重试。
 
 `init` 默认使用 `soft`。对配置了 tag 的仓库，只会同步已经检出在 tag 上的干净 detached HEAD。对配置了分支的仓库，只会快进当前位于该分支的干净检出。开发分支、本地修改或不同的远端仓库会被保留，其引擎需要已有编译产物。`npm run init -- --checkout=hard` 可以把干净的官方子仓库切到 `repo.json` 指定的 tag 或分支。
+
+需要保留本地改动并切换版本时，执行 `npm run init:update`。命令先检查所有已有子仓库的 `origin` 和 Git 操作状态，再由内向外执行 `git stash push --include-untracked`。保存范围包括已暂存、未暂存和未跟踪的文件，不包括 Git 忽略的文件。干净的仓库会跳过 stash。CLI 主仓库、另行配置的引擎和预编译 SDK 不会被 stash。
+
+指定 tag 时会进入 detached HEAD，指定分支时只允许快进。更新成功或失败后，命令都会保留已创建的 stash，不会自动应用。请在日志标明的子仓库中切回原分支（原先处于 detached HEAD 时切回原提交），再执行 `git stash apply --index <日志中的 stash SHA>`。可用 `git stash list` 查看记录。分支更新后恢复改动可能出现冲突，确认恢复成功后再清理对应的 stash。
 
 已有 GitHub 子仓库沿用配置的 `origin`，SSH 和 HTTPS 地址只要指向同一个仓库就可以更新。首次克隆使用 `repo.json` 的地址。可用 `npm run init -- --protocol=git` 选择 SSH，或用 `npm run init -- --protocol=https` 选择 HTTPS。`fetch:engine` 和 `update:repos` 也接收 `--protocol`。
 
