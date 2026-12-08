@@ -15,7 +15,7 @@ const { materializeAssetDbWorkspace } = require('../materialize-asset-db-workspa
 const { init } = require('../init');
 const UpdateRepo = require('../update-repo');
 const { getToolsForPlatform } = require('../download-tools');
-const { collectReleaseFiles, removePrivateReleaseFiles, toolManifestPath } = require('../release-files');
+const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, toolManifestPath } = require('../release-files');
 
 function fixture(t) {
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cocos install workflow ')));
@@ -40,6 +40,35 @@ test('release scan cannot import outside files through junctions or fixed tool g
     fs.mkdirSync(path.join(root, 'static/tools'), { recursive: true });
     fs.symlinkSync(outside, path.join(root, 'static/tools/keystore'), 'junction');
     await assert.rejects(collectReleaseFiles(root, [], 'win32'), /Refusing linked release input: static\/tools\/keystore/);
+});
+
+test('macOS release preserves internal executable and framework links', { skip: process.platform === 'win32' }, async t => {
+    const root = fixture(t);
+    const destination = fixture(t);
+    const tool = 'static/tools/xiaomi-pack-tools';
+    const binary = `${tool}/node_modules/quickgame-cli/bin/index.js`;
+    const entry = `${tool}/node_modules/.bin/quickgame`;
+    const current = `${tool}/framework/Versions/Current`;
+    const frameworkEntry = `${tool}/framework/tool`;
+    fs.chmodSync(write(root, binary, '#!/bin/sh\necho 0.1.23\n'), 0o755);
+    fs.mkdirSync(path.dirname(path.join(root, entry)), { recursive: true });
+    fs.symlinkSync('../quickgame-cli/bin/index.js', path.join(root, entry));
+    write(root, `${tool}/framework/Versions/A/tool`, 'framework');
+    fs.symlinkSync('A', path.join(root, current));
+    fs.symlinkSync('Versions/Current/tool', path.join(root, frameworkEntry));
+    const url = getToolsForPlatform('darwin').find(item => item.dist === 'xiaomi-pack-tools').url;
+    write(root, toolManifestPath, { 'xiaomi-pack-tools': { url } });
+
+    const { files } = await collectReleaseFiles(root, [], 'darwin');
+    for (const file of files) {
+        await copyReleaseFile(path.join(root, file), path.join(destination, file), file);
+    }
+    assert.equal(fs.readlinkSync(path.join(destination, entry)), '../quickgame-cli/bin/index.js');
+    assert.equal(execFileSync(path.join(destination, entry), ['--version'], { encoding: 'utf8' }).trim(), '0.1.23');
+    assert.equal(fs.readFileSync(path.join(destination, frameworkEntry), 'utf8'), 'framework');
+
+    fs.symlinkSync('../../../outside', path.join(root, tool, 'external'));
+    await assert.rejects(collectReleaseFiles(root, [], 'darwin'), /Refusing external release tool link/);
 });
 
 function prepared(root, engine = 'my engine') {
