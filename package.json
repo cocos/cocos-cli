@@ -70,6 +70,7 @@
         "pack:cli-components": "node workflow/pack-cli-components.js --profile public",
         "pack:cli-components:pink": "node workflow/pack-cli-components.js --profile pink",
         "test:cli-components": "node --test workflow/test/cli-components.test.cjs",
+        "test:build-paths": "node --test workflow/test/build-paths.test.cjs",
         "test:pack-sdk": "node --test workflow/test/pack-sdk.test.cjs",
         "check:pink-host-contract": "node workflow/pink-host-contract.js",
         "test:pink-host-contract": "node --test workflow/test/pink-host-contract.test.cjs",

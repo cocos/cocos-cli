@@ -244,6 +244,23 @@ test('a package with a native binary is machine-specific as a whole, so what its
     assert.equal(second.components.find(component => component.name === 'build').artifact, host);
 });
 
+test('what node-gyp leaves in build/ is not packed, and a file that names a directory of this machine stops packing', needsBuild, async t => {
+    const { root, output } = fixture(t);
+    write(root, 'node_modules/native/binding.gyp', '{}');
+    const intermediates = ['build/Makefile', 'build/config.gypi', 'build/native.target.mk', 'build/binding.sln', 'build/native.vcxproj',
+        'build/native.vcxproj.filters', 'build/Release/obj.target/native/src/native.o', 'build/Release/.deps/Release/native.node.d',
+        'build/Release/obj/native/native.tlog/CL.read.1.tlog', 'build/Release/native.pdb', 'build/Release/native.lib', 'build/Release/native.exp'];
+    for (const file of intermediates) write(root, `node_modules/native/${file}`, `${root}/node_modules/native/src/native.cc`);
+    const summary = await packCliComponents({ source: root, output });
+    const tag = summary.revision.slice('sha256:'.length, 'sha256:'.length + 12);
+    const packed = (await entries(path.join(output, '1.2.3', tag, `build-${host}.tgz`))).filter(file => file.startsWith('node_modules/native/'));
+    assert.deepEqual(packed, ['node_modules/native/binding.gyp', 'node_modules/native/build/binding.node', 'node_modules/native/index.js', 'node_modules/native/package.json']);
+
+    write(root, 'dist/build/leak.js', `//# sourceMappingURL=file://${root}/dist/build/leak.js.map`);
+    await assert.rejects(packCliComponents({ source: root, output: path.join(root, 'other') }), /directories of this machine[\s\S]*dist\/build\/leak\.js/);
+    assert.ok(!fs.existsSync(path.join(root, 'other')));
+});
+
 test('a file that no component claims, and a stale command manifest, stop packing', needsBuild, async t => {
     const { root, output } = fixture(t);
     write(root, 'static/readme.txt');

@@ -92,12 +92,25 @@ function isPrivateConfigName(name) {
     return /^\.(?:npmrc$|env(?:\.|$))/i.test(name);
 }
 
-function excluded(relative, kind, dependency) {
+const GYP_DIRECTORIES = new Set(['obj', 'obj.target', '.deps', 'node_gyp_bins']);
+const GYP_FILES = new Set(['Makefile', 'config.gypi', 'gyp-mac-tool', 'gyp-win-tool']);
+const GYP_EXTENSIONS = new Set(['.Makefile', '.mk', '.sln', '.vcxproj', '.filters', '.user', '.o', '.d', '.obj', '.pdb', '.iobj', '.ipdb',
+    '.ilk', '.lib', '.exp', '.tlog', '.lastbuildstate', '.dSYM']);
+/**
+ * 装依赖时现场编译的原生包，node-gyp 在包内 build/ 下留下的工程文件和编译中间文件。
+ * 运行时只用 .node 和它旁边的动态库；这些文件里记着编译机器上的目录。
+ */
+function nativeBuildIntermediate(parts) {
+    if (parts[0] !== 'build' || parts.length < 2) return false;
+    return GYP_FILES.has(parts.at(-1)) || parts.slice(1).some(part => GYP_DIRECTORIES.has(part) || GYP_EXTENSIONS.has(path.extname(part)));
+}
+
+function excluded(relative, kind, dependency, nativeBuild = false) {
     const parts = relative.split('/');
     if (parts.some(part => ['node_modules', '.git', '.github', '.idea', '.vscode', '.omc', '.DS_Store'].includes(part)
         || isPrivateConfigName(part))) return true;
     if (kind === 'engine' && ['.gitignore', '.gitmodules'].includes(parts.at(-1))) return true;
-    if (dependency) return false;
+    if (dependency) return nativeBuild && nativeBuildIntermediate(parts);
     if (kind === 'cli' && parts.includes('__MACOSX')) return true;
     if (kind === 'cli' && relative.startsWith('packages/platforms/') && !platformRuntimePath(relative)) return true;
     if (kind === 'cli' && relative.startsWith('static/tools/') && parts[2] !== 'manifest.json' && !hostToolDirs.has(parts[2])) return true;
@@ -112,8 +125,9 @@ function excluded(relative, kind, dependency) {
 
 async function scanUnit(unit, kind) {
     const files = [];
+    const nativeBuild = unit.dependency && fs.existsSync(path.join(unit.source, 'binding.gyp'));
     async function walk(source, relative, ancestors) {
-        if (excluded(unit.dependency ? relative : slash(path.join(unit.destination, relative)), kind, unit.dependency)) return;
+        if (excluded(unit.dependency ? relative : slash(path.join(unit.destination, relative)), kind, unit.dependency, nativeBuild)) return;
         const real = await fsp.realpath(source);
         if (!inside(unit.root, real)) throw new Error(`SDK input link escapes source: ${source} -> ${real}`);
         if (ancestors.has(real)) throw new Error(`Circular link: ${source}`);

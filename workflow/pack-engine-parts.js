@@ -20,6 +20,7 @@ const { parseArgs } = require('node:util');
 const { planSdk } = require('./pack-sdk');
 const { readEngineParts, partOf, artifactKey } = require('./engine-parts');
 const { resolveEnginePath } = require('./engine-path');
+const { machineDirectories, scrubMachinePaths } = require('./build-paths');
 
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const writeJson = (file, value) => fsp.writeFile(file, `${JSON.stringify(value, null, 2)}\n`);
@@ -80,7 +81,7 @@ async function writeArchive(files, root, archive) {
     const unpacked = `${archive}.tar`;
     // Leading ./ keeps names such as @types/... from being read as "@archive" arguments.
     const names = entries => entries.map(file => `./${file.path}`);
-    const direct = files.filter(file => file.source && path.relative(path.join(root, ...file.path.split('/')), file.source) === '');
+    const direct = files.filter(file => !file.content && file.source && path.relative(path.join(root, ...file.path.split('/')), file.source) === '');
     const overlaid = files.filter(file => !direct.includes(file));
     // Links are stored as the files they point to, like the Engine SDK snapshot does.
     // Hard links too: with nothing remembered, two names of one file are written as two plain files.
@@ -129,12 +130,15 @@ async function packEngineParts(options) {
     const { catalog, plan, groups } = planned;
     const requested = options.parts?.length ? options.parts : Object.keys(catalog.parts);
     for (const name of requested) if (!groups.has(name)) throw new Error(`Unknown engine part: ${name}`);
+    const { stripped } = await scrubMachinePaths(requested.flatMap(name => groups.get(name)),
+        machineDirectories([plan.root, options.source, root]), { what: 'engine parts' });
     const summary = {
         engineVersion: plan.version, output: path.resolve(options.output),
         parts: requested.map(name => {
             const files = groups.get(name);
             return { name, artifact: artifactKey(catalog, name), files: files.length, unpackedBytes: files.reduce((sum, file) => sum + file.bytes, 0) };
         }),
+        ...(stripped.length ? { strippedDebugInfo: stripped } : {}),
     };
     if (options.dryRun) return summary;
 

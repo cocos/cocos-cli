@@ -23,6 +23,12 @@ const crypto = require('node:crypto');
 const { parseArgs } = require('node:util');
 const { planSdk } = require('./pack-sdk');
 const { writeArchive } = require('./pack-engine-parts');
+const { machineDirectories, scrubMachinePaths } = require('./build-paths');
+
+/** config.local.json 里指的引擎目录；没配或读不了时不算 */
+function configuredEnginePath(root) {
+    try { return require('./engine-path').resolveConfiguredEnginePath(root); } catch { return undefined; }
+}
 
 const EXTRAS = 'extras';
 const PLATFORMS_DIR = 'packages/platforms';
@@ -368,6 +374,11 @@ async function packCliComponents(options) {
     const requested = resolveRequestedComponents(planned, options);
     for (const name of requested) if (!planned.components[name]) throw new Error(`Unknown CLI component: ${name}`);
     const selected = new Set(requested);
+    const { stripped } = await scrubMachinePaths(requested.flatMap(name => planned.components[name].files),
+        machineDirectories([planned.root, source, configuredEnginePath(planned.root)]), { what: 'CLI components' });
+    for (const name of requested) {
+        planned.components[name].unpackedBytes = planned.components[name].files.reduce((sum, file) => sum + file.bytes, 0);
+    }
     const selectedPlatforms = Object.fromEntries(Object.entries(planned.platforms).filter(([, name]) => selected.has(name)));
     // 公开索引单独目录、单独写干净，避免和 PinK 全量 registry 混在一起留下多余组件
     const publicProfile = options.profile === 'public';
@@ -377,6 +388,7 @@ async function packCliComponents(options) {
             const component = planned.components[name];
             return { name, artifact: component.artifact, deps: component.deps, files: component.files.length, unpackedBytes: component.unpackedBytes, packages: component.packages.length };
         }),
+        ...(stripped.length ? { strippedDebugInfo: stripped } : {}),
     };
     if (options.dryRun) return summary;
 
