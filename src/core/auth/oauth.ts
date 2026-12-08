@@ -1,5 +1,5 @@
 import { randomUUID, timingSafeEqual } from 'crypto';
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { createServer, type Server } from 'http';
 import { homedir } from 'os';
@@ -53,9 +53,41 @@ export function readSession(file: string): TokenSession | undefined {
     }
 }
 
+export function loginPlatformError(platform: NodeJS.Platform = process.platform): string | undefined {
+    if (platform === 'linux') {
+        return 'cocos login does not support Linux yet.';
+    }
+    return undefined;
+}
+
+/** icacls arguments that drop inherited entries and leave only this account. */
+export function windowsAclArguments(target: string, account: string, directory: boolean): string[] {
+    const rights = directory ? '(OI)(CI)(M)' : '(M)';
+    return [target, '/inheritance:r', '/grant:r', `${account}:${rights}`];
+}
+
 export function writeSession(file: string, session: TokenSession): void {
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    const unsupported = loginPlatformError();
+    if (unsupported) {
+        throw new Error(unsupported);
+    }
+    const directory = dirname(file);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    if (process.platform === 'win32') {
+        restrictToCurrentUser(directory, true);
+    } else {
+        chmodSync(directory, 0o700);
+    }
     writeFileSync(file, JSON.stringify(session), { encoding: 'utf8', mode: 0o600 });
+    if (process.platform === 'win32') {
+        try {
+            restrictToCurrentUser(file, false);
+        } catch (error) {
+            rmSync(file, { force: true });
+            throw error;
+        }
+        return;
+    }
     chmodSync(file, 0o600);
 }
 
@@ -95,7 +127,8 @@ export function openBrowser(url: string): void {
         }).unref();
         return;
     }
-    spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+    const unsupported = loginPlatformError();
+    throw new Error(unsupported ?? `Cannot open a browser on ${process.platform}.`);
 }
 
 interface LoginServer {
@@ -171,6 +204,10 @@ export async function startLogin(options: {
     fetchImpl?: typeof fetch;
     log?: (line: string) => void;
 }): Promise<void> {
+    const unsupported = loginPlatformError();
+    if (unsupported) {
+        throw new Error(unsupported);
+    }
     const log = options.log ?? ((line: string) => console.log(line));
     const state = randomUUID();
     const callback = await createLoginCallbackServer(state);
@@ -262,6 +299,22 @@ function readServiceUrl(value: string | undefined, fallback: string, name: strin
         throw new Error(`${name} must use http or https.`);
     }
     return trimmed.replace(/\/$/, '');
+}
+
+function restrictToCurrentUser(target: string, directory: boolean): void {
+    const whoami = spawnSync('whoami', [], { encoding: 'utf8', windowsHide: true });
+    const account = whoami.stdout.trim();
+    if (whoami.status !== 0 || !account) {
+        throw new Error('Could not determine the Windows account for the session file.');
+    }
+    const result = spawnSync('icacls', windowsAclArguments(target, account, directory), {
+        encoding: 'utf8',
+        windowsHide: true,
+    });
+    if (result.status !== 0) {
+        const detail = (result.stderr || result.stdout || '').trim();
+        throw new Error(detail ? `Could not restrict access to ${target}: ${detail}` : `Could not restrict access to ${target}.`);
+    }
 }
 
 function trimSlash(value: string): string {

@@ -8,10 +8,12 @@ import {
     createLoginCallbackServer,
     exchangeAuthCode,
     OAUTH_ENDPOINTS,
+    loginPlatformError,
     readSession,
     resolveApiUrl,
     resolveAuthUrl,
     startLogin,
+    windowsAclArguments,
     windowsBrowserLaunch,
     writeSession,
     type TokenSession,
@@ -42,6 +44,24 @@ describe('oauth login', () => {
         expect(launch.args[3]).toContain('&state=');
     });
 
+    it('refuses Linux and locks a Windows session to the current account', () => {
+        expect(loginPlatformError('linux')).toBe('cocos login does not support Linux yet.');
+        expect(loginPlatformError('darwin')).toBeUndefined();
+        expect(loginPlatformError('win32')).toBeUndefined();
+        expect(windowsAclArguments('C:\\Users\\me\\.cocos-cli', 'DESKTOP\\me', true)).toEqual([
+            'C:\\Users\\me\\.cocos-cli',
+            '/inheritance:r',
+            '/grant:r',
+            'DESKTOP\\me:(OI)(CI)(M)',
+        ]);
+        expect(windowsAclArguments('C:\\Users\\me\\.cocos-cli\\auth.json', 'DESKTOP\\me', false)).toEqual([
+            'C:\\Users\\me\\.cocos-cli\\auth.json',
+            '/inheritance:r',
+            '/grant:r',
+            'DESKTOP\\me:(M)',
+        ]);
+    });
+
     it('uses COCOS_AUTH_URL when it is set', () => {
         expect(resolveAuthUrl({ COCOS_AUTH_URL: 'https://auth.example.test/' } as NodeJS.ProcessEnv)).toBe('https://auth.example.test');
         expect(resolveAuthUrl({} as NodeJS.ProcessEnv)).toBe(OAUTH_ENDPOINTS.auth);
@@ -68,6 +88,14 @@ describe('oauth login', () => {
     });
 
     it('stores the exchanged session without printing the token', async () => {
+        if (process.platform === 'linux') {
+            await expect(startLogin({
+                sessionFile: join(tmpdir(), 'unused-auth.json'),
+                timeoutMs: 1000,
+                open: () => undefined,
+            })).rejects.toThrow('cocos login does not support Linux yet.');
+            return;
+        }
         const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-oauth-'));
         const sessionFile = join(directory, 'auth.json');
         const lines: string[] = [];
@@ -99,9 +127,9 @@ describe('oauth login', () => {
             });
             const saved = JSON.parse(readFileSync(sessionFile, 'utf8')) as TokenSession;
             expect(saved.access_token).toBe(secret);
-            // Windows stat keeps 0666 after chmod 0600; only Unix reports the mode we set.
-            if (process.platform !== 'win32') {
+            if (process.platform === 'darwin') {
                 expect(statSync(sessionFile).mode & 0o777).toBe(0o600);
+                expect(statSync(directory).mode & 0o777).toBe(0o700);
             }
             expect(lines.join('\n')).not.toContain(secret);
             expect(lines.join('\n')).toContain('Signed in.');
@@ -119,6 +147,10 @@ describe('oauth login', () => {
             expire_at: 10,
         };
         try {
+            if (process.platform === 'linux') {
+                expect(() => writeSession(sessionFile, session)).toThrow('cocos login does not support Linux yet.');
+                return;
+            }
             writeSession(sessionFile, session);
             expect(readSession(sessionFile)).toEqual(session);
             expect(clearSession(sessionFile)).toBe(true);
