@@ -1,12 +1,20 @@
 const fs = require('fs-extra');
 const path = require('path');
-const { execSync } = require('child_process');
-const { globby } = require('globby');
-const { Client } = require('basic-ftp');
+const os = require('node:os');
+const { execFileSync, spawnSync } = require('child_process');
+const { globby, convertPathToPattern } = require('globby');
 const { Command } = require('commander');
 const gulp = require('gulp');
-const { runCommand, create7ZipArchive, zipArchive } = require('./utils');
+const { runCommand, runTscCommand, create7ZipArchive, zipArchive, publishArchive } = require('./utils');
 const { materializeAssetDbWorkspace } = require('./materialize-asset-db-workspace');
+const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, toolManifestPath } = require('./release-files');
+const { sourceIdentity, downloadEngineSdk, validateReleaseEngine, prepareReleaseEngineArchive, publishEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
+const { sdkArchiveUrl } = require('./sdk-archive-url');
+const { resolveEnginePath } = require('./engine-path');
+const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
+const { prepareBuiltReleases, validateManagementEnvironment, sendRequests } = require('./upload-release-info');
+const { uploadReleaseArchives, validateFtpEnvironment } = require('./release-ftp');
+const { buildEngineSimulator, portableCcDeclarations } = require('./pack-sdk');
 
 // Global context to share state between tasks
 const context = {
@@ -15,9 +23,15 @@ const context = {
     version: '',
     ignorePatterns: [],
     allFiles: [],
+    toolManifest: undefined,
     configs: [],
     args: {}
 };
+
+function isInside(parent, child) {
+    const relative = path.relative(parent, child);
+    return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
 
 /**
  * Parse command-line arguments
@@ -32,27 +46,52 @@ function parseArgs(cb) {
         .option('--nodejs', 'Create Node.js release package')
         .option('--electron', 'Create Electron release package')
         .option('--zip', 'Create ZIP archive')
-        .option('--upload', 'Upload to FTP server')
+        .option('--upload', 'Create ZIP archives and upload to FTP server')
         .option('--publish-dir <dir>', 'Specify release directory (defaults to .publish)')
         .option('--publish-name <name>', 'Custom name for the release artifact')
-        .option('--skip-notarization', 'Skip notarization process')
-        .allowUnknownOption(); // Allow Gulp flags
+        .option('--engine-sdk <path>', 'Use an extracted Engine SDK for building and testing the CLI')
+        .option('--engine-commit <sha>', 'Expected full source commit for a precompiled Engine SDK')
+        .option('--engine-sdk-receipt <path>', 'Use the selection record from the Engine SDK downloader')
+        .option('--skip-notarization', 'Skip notarization process');
 
-    // Parse arguments
-    // Note: When running via gulp, we need to be careful about which args we parse.
-    // Gulp itself consumes some args. We rely on the user passing args after -- if needed,
-    // or just parsing process.argv and ignoring unknown options.
-    program.parse(process.argv);
+    // Without the npm separator, even --no-upload can arrive as an empty environment
+    // variable and leave argv looking like an intentional full release.
+    for (const { long } of program.options) {
+        if (long === '--version') continue;
+        const key = 'npm_config_' + long.slice(2).replaceAll('-', '_');
+        if (Object.hasOwn(process.env, key)) {
+            return cb(new Error(`npm consumed a release option (${key}). Use npm run release -- --nodejs --zip or npm run release -- --electron --zip to package without uploading.`));
+        }
+    }
 
+    program
+        .option('-f, --gulpfile <file>')
+        .option('--cwd <dir>')
+        .option('--silent')
+        .option('--color')
+        .option('--no-color')
+        .allowExcessArguments(false);
+
+    // Only Gulp's task name and launcher options may accompany an implicit full release.
+    const args = process.argv.slice(2);
+    if (args[0] === 'release') args.shift();
+    program.parse(args, { from: 'user' });
     const options = program.opts();
+    for (const key of ['gulpfile', 'cwd', 'silent', 'color']) delete options[key];
+    if (process.env.npm_config_dry_run === 'true') {
+        return cb(new Error('Release does not support --dry-run'));
+    }
+    if (options.publishName !== undefined && !!options.nodejs === !!options.electron) {
+        return cb(new Error('--publish-name requires exactly one target: --nodejs or --electron'));
+    }
+    // Gulp changes cwd to the gulpfile directory before parsing these arguments.
+    for (const key of ['engineSdk', 'engineSdkReceipt']) {
+        if (options[key]) options[key] = path.resolve(process.env.INIT_CWD || context.rootDir, options[key]);
+    }
     context.args = options;
     context.publishDir = options.publishDir || '.publish';
 
-    // Check whether any arguments were provided
-    const hasAnyArgs = options.nodejs || options.electron || options.zip || options.upload || options.skipNotarization;
-
-    // Enable all features when no arguments are passed
-    if (!hasAnyArgs) {
+    if (Object.keys(options).length === 0) {
         console.log('No arguments specified; enabling default mode: build all targets + ZIP packaging + FTP upload');
         context.configs = [
             { type: 'nodejs', zip: true, upload: true, notarize: true },
@@ -93,6 +132,8 @@ async function getProjectVersion() {
     const packageJsonPath = path.join(context.rootDir, 'package.json');
     const packageJson = await fs.readJson(packageJsonPath);
     context.version = packageJson.version;
+    storeReleaseDirName.nodejs = '';
+    storeReleaseDirName.electron = '';
     console.log(`Project Version: ${context.version}`);
 }
 
@@ -116,12 +157,14 @@ function generateReleaseDirectoryName(type, version) {
 
     const platformSuffix = process.platform === 'darwin' ? 'mac' : 'win';
 
-    // Generate timestamp (format: YYMMDDHH)
+    // Generate timestamp (format: YYMMDDHHmmss)
     const now = new Date();
     const timestamp = now.getFullYear().toString().slice(-2) +
                      (now.getMonth() + 1).toString().padStart(2, '0') +
                      now.getDate().toString().padStart(2, '0') +
-                     now.getHours().toString().padStart(2, '0');
+                     now.getHours().toString().padStart(2, '0') +
+                     now.getMinutes().toString().padStart(2, '0') +
+                     now.getSeconds().toString().padStart(2, '0');
 
     if (type === 'nodejs') {
         storeReleaseDirName[type] = `cocos-cli-${platformSuffix}-${timestamp}-${version}`;
@@ -161,44 +204,120 @@ async function readIgnorePatterns() {
  * Scan project files to copy
  */
 async function scanProjectFiles() {
-    console.log('Scanning project files...');
-    const allFiles = await globby(['**/*'], {
-        cwd: context.rootDir,
-        dot: true,
-        ignore: context.ignorePatterns,
-        onlyFiles: true
+    console.log(`Scanning project files and ${process.platform} tools...`);
+    const ignore = [...context.ignorePatterns];
+    const publishRelative = path.relative(context.rootDir, context.publishDir);
+    if (publishRelative && isInside(context.rootDir, context.publishDir)) {
+        ignore.push(`${convertPathToPattern(publishRelative)}/**`);
+    }
+    const source = context.engine?.path ?? resolveEnginePath(context.rootDir);
+    if (isInside(context.rootDir, source)) {
+        ignore.push(`${convertPathToPattern(path.relative(context.rootDir, source))}/**`);
+    }
+    const { files, toolManifest } = await collectReleaseFiles(context.rootDir, ignore, process.platform, {
+        receiptPath: context.args.engineSdkReceipt,
+        artifactName: context.engineArchive?.receipt.artifactName,
+        requireTools: true,
     });
-
-    console.log(`Found ${allFiles.length} files to copy`);
-    context.allFiles = allFiles;
+    console.log(`Found ${files.length} files to copy`);
+    context.allFiles = files;
+    context.toolManifest = toolManifest;
 }
 
 /**
- * Build simulator artifacts under packages/engine before file scanning.
+ * Build the simulator in the same source checkout used by setup:dev.
  */
 async function buildSimulatorArtifacts() {
-    if (process.env.SKIP_SIMULATOR_BUILD === '1') {
-        console.log('Skipping simulator build in release because SKIP_SIMULATOR_BUILD=1');
+    if (context.engine || process.env.SKIP_SIMULATOR_BUILD === '1') {
+        console.log('Skipping simulator build in release');
         return;
     }
 
-    await runCommand('npm', ['run', 'build:simulator'], { cwd: context.rootDir });
+    await buildEngineSimulator(resolveEnginePath(context.rootDir));
 }
 
 /**
  * Update Repos
  */
 async function updateRepos() {
-    await runCommand('npm', ['run', 'update:repos'], { cwd: context.rootDir });
+    if (context.engine) return;
+    const source = resolveEnginePath(context.rootDir);
+    if (path.relative(source, path.join(context.rootDir, 'packages/engine')) === '') {
+        await runCommand('npm', ['run', 'update:repos', '--', '--verify-engine-external'], { cwd: context.rootDir });
+    }
+    const publishing = context.configs.some(config => config.zip && config.upload);
+    context.source = sourceIdentity(source, publishing);
+    const archive = await downloadEngineSdk({ root: context.rootDir, identity: context.source });
+    if (archive) {
+        console.log('Using verified CDN Engine SDK: ' + archive.receipt.artifactName);
+        context.engineArchive = { ...archive, reused: true };
+        context.engine = { path: source, snapshot: archive.snapshot, receipt: archive.receipt };
+    }
 }
 
 /**
  * Install Dependencies
  */
 async function installDeps() {
-    await runCommand('npm', ['install'], { cwd: context.rootDir, env: { ...process.env, COCOS_SKIP_POSTINSTALL_PREPARE: 'true' } });
-    await runCommand('npm', ['run', 'install:engine'], { cwd: context.rootDir });
-    await runCommand('npm', ['run', 'setup:dev', '--', '--force'], { cwd: context.rootDir });
+    if (!context.args.dependenciesInstalled) {
+        await runCommand('npm', ['install'], { cwd: context.rootDir, env: { ...process.env, COCOS_SKIP_POSTINSTALL_PREPARE: 'true' } });
+    }
+    // A developer's minimal test setup must not produce a partial release.
+    const env = { ...process.env, COCOS_RELEASE_TOOLS: 'true', COCOS_STRICT_TOOL_DOWNLOADS: 'true', MINIMAL_DOWNLOAD_TOOLS: 'false' };
+    if (context.engine) {
+        // setup:cli reuses the prepared engine and skips building the compiler.
+        const compilerDir = path.join(context.rootDir, 'packages', 'engine-compiler');
+        await fs.remove(path.join(compilerDir, 'dist'));
+        runTscCommand(compilerDir);
+        await withTemporaryCcDeclaration(context.rootDir, () => runCommand(process.execPath, [
+            path.join(__dirname, 'setup-dev.js'), '--skip-engine', '--engine-path', context.engine.snapshot,
+        ], { cwd: context.rootDir, env, shell: false }));
+    } else {
+        await runCommand('npm', ['run', 'install:engine'], { cwd: context.rootDir });
+        await runCommand('npm', ['run', 'setup:dev', '--', '--force'], { cwd: context.rootDir, env });
+    }
+}
+
+async function prepareLocalSnapshot(source, identity) {
+    context.snapshotDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cocos-local-engine-'));
+    const snapshot = path.join(context.snapshotDir, 'engine');
+    await stageReleaseEngine({ source, receipt: identity, destination: snapshot });
+    const receipt = await validateReleaseEngine(context.rootDir, snapshot, identity);
+    context.engine = { path: source, snapshot, receipt };
+}
+
+async function selectPreparedEngine() {
+    context.engine = undefined;
+    context.engineArchive = undefined;
+    context.source = undefined;
+    context.snapshotDir = undefined;
+    if (!context.args.engineSdk) {
+        if (context.args.engineCommit) throw new Error('--engine-commit requires --engine-sdk');
+        if (context.args.engineSdkReceipt) throw new Error('--engine-sdk-receipt requires --engine-sdk');
+        return;
+    }
+    const sdk = await fs.realpath(context.args.engineSdk);
+    if (path.relative(context.rootDir, sdk) === '') throw new Error('The Engine SDK must be a separate directory from the CLI workspace');
+    const publishing = context.configs.some(config => config.upload);
+    const identity = await validateReleaseEngine(context.rootDir, sdk, undefined, {
+        requireClean: publishing,
+    });
+    const expected = expectedEngineCommit(context.rootDir, identity.version, context.args.engineCommit);
+    if (identity.commitId !== expected) throw commitMismatch(identity.version, expected, identity.commitId);
+    const selection = context.args.engineSdkReceipt ? await fs.readJson(context.args.engineSdkReceipt) : undefined;
+    if (context.args.engineSdkReceipt && Object.entries(identity).some(([key, value]) => selection?.[key] !== value)) {
+        throw new Error('Release Engine SDK no longer matches the downloaded artifact');
+    }
+    if (selection) {
+        context.engineArchive = await prepareReleaseEngineArchive({
+            root: context.rootDir, receiptPath: context.args.engineSdkReceipt, receipt: selection, localOnly: !publishing,
+        });
+        context.engine = { path: sdk, snapshot: context.engineArchive.snapshot, receipt: selection };
+    } else {
+        // Ignore local extras. Only files in the manifest will reach the published SDK.
+        await prepareLocalSnapshot(sdk, identity);
+    }
+    console.log(`Using prepared Engine SDK ${identity.version}, ${identity.revision}`);
 }
 
 /**
@@ -276,7 +395,7 @@ async function findNativeBinaries(extensionDir) {
 async function signBinaryFile(filePath, identity) {
     try {
         console.log(`Signing: ${path.basename(filePath)}`);
-        execSync(`codesign --force --options runtime --sign "${identity}" "${filePath}"`, {
+        execFileSync('codesign', ['--force', '--options', 'runtime', '--sign', identity, filePath], {
             stdio: 'pipe'
         });
         console.log(`Signing completed: ${path.basename(filePath)}`);
@@ -315,7 +434,7 @@ async function signAndNotarizeNativeBinaries(extensionDir, config) {
         console.log('Setting executable permissions on binary files...');
         for (const binaryFile of binaryFiles) {
             try {
-                await runCommand('chmod', ['+x', binaryFile], { stdio: 'pipe' });
+                await fs.chmod(binaryFile, (await fs.stat(binaryFile)).mode | 0o111);
             } catch (error) {
                 console.warn(`Failed to set permissions: ${path.relative(extensionDir, binaryFile)}`);
             }
@@ -344,8 +463,9 @@ async function notarizationNativeBinaries (extensionDir, binaryFiles) {
 
     if (shouldNotarize && appleId && appPassword && teamId) {
         console.log('Starting notarization for native binaries...');
-        const tempZipPath = path.join(extensionDir, '..', 'temp-notarize.zip');
-        const tempDir = path.join(extensionDir, '..', 'temp-notarize-files');
+        const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'cocos-notarize-'));
+        const tempZipPath = path.join(workspace, 'binaries.zip');
+        const tempDir = path.join(workspace, 'files');
 
         try {
             await fs.ensureDir(tempDir);
@@ -363,19 +483,20 @@ async function notarizationNativeBinaries (extensionDir, binaryFiles) {
                 preserveSymlinks: true
             });
 
-            await fs.remove(tempDir);
-
             console.log('Submitting notarization request...');
-            const notarizeCommand = `xcrun notarytool submit "${tempZipPath}" --apple-id "${appleId}" --password "${appPassword}" --team-id "${teamId}" --wait`;
-            execSync(notarizeCommand, { stdio: 'inherit', timeout: 6000000 });
+            // Never include the password-bearing command line in an exception or CI log.
+            const result = spawnSync('xcrun', ['notarytool', 'submit', tempZipPath, '--apple-id', appleId,
+                '--password', appPassword, '--team-id', teamId, '--wait', '--output-format', 'json'],
+            { stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', timeout: 6000000 });
+            if (result.status !== 0) throw new Error('notarytool failed: ' + (result.error?.code ?? result.signal ?? result.status));
 
+            const status = JSON.parse(result.stdout).status;
+            if (status !== 'Accepted') throw new Error('notarytool status: ' + status);
             console.log('Native binary notarization completed');
         } catch (error) {
-            console.error('Notarization failed:', error.message);
+            throw new Error('Notarization failed: ' + error.message, { cause: error });
         } finally {
-            if (await fs.pathExists(tempZipPath)) {
-                await fs.remove(tempZipPath);
-            }
+            await fs.remove(workspace);
         }
     } else {
         console.log('Skipping notarization (not configured)');
@@ -392,77 +513,49 @@ async function setCliExecutablePermissions(extensionDir) {
     if (await fs.pathExists(cliJsPath)) {
         try {
             console.log('Setting CLI executable permissions...');
-            execSync(`chmod +x "${cliJsPath}"`, { stdio: 'pipe' });
+            await fs.chmod(cliJsPath, (await fs.stat(cliJsPath)).mode | 0o111);
         } catch (error) {
             console.warn(`Failed to set CLI permissions: ${error.message}`);
         }
     }
 }
 
-/**
- * Upload to FTP
- */
-async function uploadToFTP(filePath, type) {
-    console.log('Starting FTP upload...');
-    const ftpUser = process.env.ORG_FTP_USER;
-    const ftpPass = process.env.ORG_FTP_PASS;
-    const ftpHost = process.env.ORG_UPLOAD_URL;
-    const ftpPort = process.env.ORG_FTP_PORT ? parseInt(process.env.ORG_FTP_PORT) : 21;
-    const ftpSecure = process.env.FTP_SECURE === 'true';
-    const defaultRemoteDir = (type === 'electron') ? `/pink` : `/CocosSDK`;
-    const ftpRemoteDir = process.env.ORG_FTP_REMOTE_DIR || defaultRemoteDir;
-
-    if (!ftpUser || !ftpPass) {
-        console.error('Missing FTP credentials: set environment variables FTP_USER and FTP_PASS');
-        return;
-    }
-
-    const client = new Client();
-    client.ftp.verbose = false;
-
-    try {
-        await client.access({
-            host: ftpHost,
-            port: ftpPort,
-            user: ftpUser,
-            password: ftpPass,
-            secure: ftpSecure
+async function prepareEngineArchive() {
+    if (!context.engineArchive && context.configs.some(config => config.zip && config.upload)) {
+        context.engineArchive = await prepareReleaseEngineArchive({
+            root: context.rootDir, source: context.engine?.snapshot ?? resolveEnginePath(context.rootDir),
+            receipt: context.engine?.receipt, publishDir: context.publishDir,
+            keepSnapshot: context.configs.some(config => config.type === 'electron' && config.zip),
+            deferPublish: true,
         });
-
-        if (ftpRemoteDir) {
-            await client.ensureDir(ftpRemoteDir);
-            await client.cd(ftpRemoteDir);
-        }
-
-        const fileName = path.basename(filePath);
-        await client.uploadFrom(filePath, fileName);
-
-        const downloadBase = process.env.DOWNLOAD_BASE_URL;
-        const downloadUrl = `${downloadBase}${ftpRemoteDir || ''}/${fileName}`;
-        console.log(`File uploaded successfully: ${downloadUrl}`);
-    } catch (error) {
-        console.error('FTP upload failed:', error.message);
-    } finally {
-        client.close();
+    } else if (!context.engine && context.configs.some(config => config.type === 'electron' && config.zip)) {
+        // Electron ships without an embedded engine. Validate the pairing before writing its ZIP.
+        await prepareLocalSnapshot(resolveEnginePath(context.rootDir));
     }
 }
 
-/**
- * Factory to create a release pipeline for a specific config
- */
-function createReleasePipeline(config) {
-    console.log('start createReleasePipeline with config', config);
+async function buildRelease(config, outputs) {
     const releaseDirName = () => generateReleaseDirectoryName(config.type, context.version);
     const extensionDir = () => path.join(context.publishDir, releaseDirName());
     let zipFilePath = null;
+    let zipSha256;
+    let engineReceipt = context.engineArchive?.receipt ?? context.engine?.receipt;
 
     const prepareDir = async () => {
+        const name = releaseDirName();
+        if (name === '.' || name === '..' || path.basename(name) !== name || /[\x00-\x1f\\/]/.test(name)) {
+            throw new Error('Publish name must be a directory name');
+        }
         const dir = extensionDir();
         console.log(`Starting release ${config.type} version ${context.version}...`);
-        if (await fs.pathExists(dir)) {
-            await fs.remove(dir);
+        // A caller-supplied name is not proof that we own the directory or its sibling files.
+        if (config.zip) {
+            for (const file of [dir + '.zip', dir + '.txt']) {
+                if (fs.lstatSync(file, { throwIfNoEntry: false })) throw new Error('Release output already exists: ' + file);
+            }
         }
-        await fs.ensureDir(dir);
+        await fs.mkdir(dir);
+        outputs.push(dir);
     };
 
     const copyFiles = async () => {
@@ -473,9 +566,14 @@ function createReleasePipeline(config) {
             const srcPath = path.join(context.rootDir, file);
             const destPath = path.join(dir, file);
             await fs.ensureDir(path.dirname(destPath));
-            await fs.copy(srcPath, destPath);
+            if (file === toolManifestPath) {
+                await fs.writeJson(destPath, context.toolManifest, { spaces: 2 });
+            } else {
+                await copyReleaseFile(srcPath, destPath, file);
+            }
             copiedCount++;
         }
+        await fs.writeFile(path.join(dir, 'packages/cc-module/cc.d.ts'), portableCcDeclarations);
         console.log(`Successfully copied ${copiedCount} files`);
     };
 
@@ -484,7 +582,6 @@ function createReleasePipeline(config) {
         await runCommand('npm', ['install', '--production'], {
             cwd: dir, env: { ...process.env, COCOS_SKIP_POSTINSTALL_PREPARE: 'true' },
         });
-        await runCommand('npm', ['install', '--production', '--ignore-scripts'], { cwd: path.join(dir, 'packages/engine') });
     };
 
     const materializeWorkspaces = async () => {
@@ -499,9 +596,44 @@ function createReleasePipeline(config) {
         }
     };
 
+    const bundleEngine = async () => {
+        if (config.type !== 'nodejs') return;
+        const destination = path.join(extensionDir(), 'packages/engine');
+        await stageReleaseEngine({
+            source: context.engine?.snapshot ?? resolveEnginePath(context.rootDir), receipt: context.engine?.receipt,
+            archive: context.engineArchive, destination,
+        });
+        const bundled = await validateReleaseEngine(context.rootDir, destination, engineReceipt, { strict: true });
+        engineReceipt ??= bundled;
+    };
+
     const test = async () => {
-        if (config.type === 'nodejs') {
-            await runCommand('npm', ['run', `test:e2e -- --cli ${extensionDir()}/dist/cli.js`], { cwd: context.rootDir });
+        if (config.type === 'electron') {
+            if (!config.zip) return;
+            const snapshot = context.engineArchive?.snapshot ?? context.engine?.snapshot;
+            // Electron rebuilds native modules for a different ABI. Test the packaged JS selection path in isolation.
+            execFileSync(process.execPath, [path.join(__dirname, 'test/electron-engine-selection.cjs'),
+                extensionDir(), snapshot, engineReceipt.version, engineReceipt.revision], {
+                cwd: extensionDir(), stdio: 'inherit', timeout: 60000, env: { ...process.env, NODE_PATH: '' },
+            });
+            return;
+        }
+        const dir = extensionDir();
+        // Exercise the default packages/engine path while keeping the SDK pristine for the ZIP.
+        const bundled = path.join(dir, 'packages/engine');
+        const workspace = await fs.mkdtemp(path.join(dir, '.e2e-'));
+        const original = path.join(workspace, 'engine');
+        await fs.rename(bundled, original);
+        try {
+            await fs.promises.cp(original, bundled, { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
+            await runCommand('npm', ['run', 'test:e2e'], {
+                cwd: context.rootDir, env: { ...process.env, E2E_CLI_PATH: path.join(dir, 'dist', 'cli.js') },
+            });
+        } finally {
+            await fs.remove(bundled);
+            await fs.rename(original, bundled);
+            await fs.rmdir(workspace);
+            await fs.remove(path.join(dir, 'temp/engine-sdk'));
         }
     };
 
@@ -513,7 +645,12 @@ function createReleasePipeline(config) {
         await setCliExecutablePermissions(extensionDir());
     };
 
+    const writeSelection = async () => {
+        if (engineReceipt) await fs.writeJson(path.join(extensionDir(), 'engine-sdk-selection.json'), engineReceipt, { spaces: 2 });
+    };
+
     const pack = async () => {
+        await removePrivateReleaseFiles(extensionDir());
         if (config.zip) {
             console.log('Creating ZIP archive...');
             const dir = extensionDir();
@@ -522,89 +659,133 @@ function createReleasePipeline(config) {
             zipFilePath = path.join(path.dirname(dir), zipName);
 
             const preserveSymlinks = process.platform !== 'win32';
-            await zipArchive(dir, zipFilePath, {
-                compressionLevel: 9,
-                format: 'zip',
-                exclude: ['*.DS_Store', '*.Thumbs.db'],
-                preserveSymlinks,
-                timeout: 1800000
-            });
-            console.log(`ZIP file: ${zipFilePath}`);
-
-            // Calculate and print MD5
-            const crypto = require('crypto');
-            const fileBuffer = await fs.readFile(zipFilePath);
-            const hashSum = crypto.createHash('md5');
-            hashSum.update(fileBuffer);
-            const hex = hashSum.digest('hex');
-            console.log(`MD5: ${hex}`);
-
-            const md5FilePath = path.join(path.dirname(dir), `${name}.txt`);
-            await fs.writeFile(md5FilePath, hex);
+            const staging = await fs.mkdtemp(path.join(context.publishDir, '.cli-zip-'));
+            try {
+                const staged = await zipArchive(dir, path.join(staging, zipName), {
+                    compressionLevel: 9,
+                    format: 'zip',
+                    exclude: ['*.DS_Store', '*.Thumbs.db'],
+                    preserveSymlinks,
+                    timeout: 1800000
+                });
+                const { md5, sha256 } = await hashReleaseZip(staged);
+                const md5File = `${name}.txt`;
+                const stagedMd5 = path.join(staging, md5File);
+                await fs.writeFile(stagedMd5, md5, { flag: 'wx' });
+                await publishArchive(staged, zipFilePath);
+                outputs.push(zipFilePath);
+                const md5FilePath = path.join(path.dirname(dir), md5File);
+                await publishArchive(stagedMd5, md5FilePath);
+                outputs.push(md5FilePath);
+                zipSha256 = sha256;
+                console.log(`ZIP file: ${zipFilePath}`);
+                console.log(`MD5: ${md5}`);
+            } finally {
+                await fs.remove(staging);
+            }
         }
     };
 
-    const upload = async () => {
-        if (config.upload && zipFilePath) {
-            await uploadToFTP(zipFilePath, config.type);
-        }
+    const writeInfo = async () => {
+        await writeReleaseInfo(extensionDir(), {
+            enginePath: context.engine?.snapshot ?? resolveEnginePath(context.rootDir),
+            receipt: engineReceipt,
+            type: config.type, zipSha256,
+        });
     };
 
-    // Define task name for logging
-    const taskName = `release:${config.type}`;
-    const pipeline = gulp.series(
-        prepareDir,
-        copyFiles,
-        installProd,
-        materializeWorkspaces,
-        rebuild,
-        test,
-        sign,
-        setPerms,
-        pack,
-        upload
-    );
-    pipeline.displayName = taskName;
-    return pipeline;
+    for (const step of [prepareDir, copyFiles, installProd, materializeWorkspaces, rebuild, bundleEngine,
+        test, writeSelection, sign, setPerms, pack, writeInfo]) {
+        await step();
+    }
+    return { type: config.type, releaseDir: extensionDir(), zipFile: zipFilePath, zipSha256, zipUrl: null };
 }
 
-// Define base tasks
-const initTask = gulp.series(
-    async () => await getProjectVersion(),
-    async () => await readIgnorePatterns()
-);
+async function buildReleaseTargets(outputs) {
+    // All targets share the same Engine snapshot, including while another target fails.
+    const builds = await Promise.allSettled(context.configs.map(config => buildRelease(config, outputs)));
+    const errors = builds.filter(result => result.status === 'rejected').map(result => result.reason);
+    if (errors.length === 1) throw errors[0];
+    if (errors.length) throw new AggregateError(errors, errors.map(error => error.message).join('\n'));
+    return Object.fromEntries(builds.map(({ value }) => [value.type, value]));
+}
 
-const prepareTask = gulp.series(
-    clean,
-    updateRepos,
-    installDeps,
-    buildSimulatorArtifacts
-);
-
-const collectFilesTask = gulp.series(
-    async () => await scanProjectFiles()
-);
-
-// Main release task
-gulp.task('release', gulp.series(
-    (cb) => parseArgs(cb),
-    prepareTask,
-    initTask,
-    collectFilesTask,
-    async (cb) => {
-        // Dynamically create and execute pipelines based on configs
-        const pipelines = context.configs.map(config => createReleasePipeline(config));
-        if (pipelines.length > 0) {
-            // Run pipelines in parallel
-            const parallelRelease = gulp.parallel(...pipelines);
-            return new Promise((resolve, reject) => {
-                parallelRelease(cb);
-                resolve();
-            });
-        } else {
-            cb();
+async function uploadArchives() {
+    const releases = context.configs.filter(config => config.zip && config.upload).map(config => context.results[config.type]);
+    if (!releases.length) return;
+    if (context.source && !context.engineArchive.reused) {
+        const source = sourceIdentity(resolveEnginePath(context.rootDir), true);
+        if (source.commitId !== context.source.commitId || source.version !== context.source.version
+            || context.engineArchive.receipt.commitId !== source.commitId || context.engineArchive.receipt.version !== source.version) {
+            throw new Error('Engine source changed during release. Rebuild before publishing.');
         }
     }
-));
+    const targets = releases.map(release => ({ ...release,
+        zipUrl: sdkArchiveUrl(process.env.DOWNLOAD_BASE_URL, release.type, path.basename(release.zipFile)),
+    }));
+    // Validate and freeze the registration payloads before the first remote write.
+    context.requests = prepareBuiltReleases(targets, context.engineArchive.receipt);
+    await uploadReleaseArchives(context.engineArchive, releases);
+    for (const target of targets) context.results[target.type] = target;
+}
+
+async function publishReleaseMetadata() {
+    if (context.requests.length) await sendRequests(context.requests);
+}
+
+async function releaseTask() {
+    // Both Gulp and the GitHub Action use this entry point.
+    context.requests = [];
+    if (context.configs.some(config => config.upload)) {
+        validateFtpEnvironment();
+        validateManagementEnvironment();
+    }
+    for (const config of context.configs) {
+        if (config.upload) config.zip = true;
+    }
+    const outputs = [];
+    let buildsComplete = false;
+    let failure;
+    try {
+        await selectPreparedEngine();
+        await clean();
+        await updateRepos();
+        await installDeps();
+        await buildSimulatorArtifacts();
+        await getProjectVersion();
+        await readIgnorePatterns();
+        await prepareEngineArchive();
+        await scanProjectFiles();
+        context.results = await buildReleaseTargets(outputs);
+        if (context.engineArchive?.pendingPublish) {
+            context.engineArchive.file = await publishEngineArchive(context.engineArchive, context.publishDir);
+        }
+        // Keep complete local builds for retry if FTP or metadata registration fails.
+        buildsComplete = true;
+        await uploadArchives();
+        await publishReleaseMetadata();
+    } catch (error) {
+        failure = error;
+    }
+    const cleanupPaths = [context.snapshotDir, context.engineArchive?.workspace, ...(buildsComplete ? [] : outputs)].filter(Boolean);
+    const cleanup = await Promise.allSettled(cleanupPaths.map(file => fs.remove(file)));
+    const cleanupErrors = cleanup.flatMap((result, index) => result.status === 'rejected'
+        ? [new Error(`Cannot remove ${cleanupPaths[index]}: ${result.reason.message}`, { cause: result.reason })] : []);
+    if (cleanupErrors.length) {
+        const errors = failure ? [failure, ...cleanupErrors] : cleanupErrors;
+        throw new AggregateError(errors, errors.map(error => error.message).join('\n'));
+    }
+    if (failure) throw failure;
+}
+gulp.task('release', gulp.series(parseArgs, releaseTask));
+
+async function release({ publishDir, configs, engineSdk, engineSdkReceipt, engineCommit, dependenciesInstalled }) {
+    context.publishDir = path.resolve(context.rootDir, publishDir);
+    context.configs = configs.map(config => ({ notarize: true, ...config }));
+    context.args = { engineSdk, engineSdkReceipt, engineCommit, dependenciesInstalled };
+    await releaseTask();
+    return context.results;
+}
 
 module.exports = gulp;
+Object.defineProperty(module.exports, 'release', { value: release });
