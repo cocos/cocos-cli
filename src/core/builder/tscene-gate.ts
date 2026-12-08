@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { dirname, relative, resolve } from 'node:path';
+import path, { dirname, resolve } from 'node:path';
 import assetManager from '../assets/manager/asset';
 import { reconcileStaleTsceneAssets } from '../assets/manager/asset-db';
 import {
@@ -44,11 +44,21 @@ const DIVERGENT_SCRIPT_CODES = new Set<DiagnosticCode>([
     DiagnosticCode.NOTIFY_DEV_UNSUPPORTED,
 ]);
 
+const BUILD_TOLERATED_CODES = new Set<DiagnosticCode>([
+    DiagnosticCode.OVERRIDE_TARGET_MISSING,
+    DiagnosticCode.SCENE_NO_CAMERA,
+    DiagnosticCode.SCENE_2D_NO_CANVAS,
+]);
+
 const NOOP_HANDLE: TsceneBuildGateHandle = { releaseOverlay: () => undefined };
 
-function isUnderDirectory(parentDir: string, candidatePath: string): boolean {
-    const rel = relative(resolve(parentDir), resolve(candidatePath));
-    return rel === '' || (!rel.startsWith('..') && !rel.startsWith('/'));
+export function isUnderDirectory(
+    parentDir: string,
+    candidatePath: string,
+    p: Pick<typeof path, 'relative' | 'resolve' | 'isAbsolute' | 'sep'> = path,
+): boolean {
+    const rel = p.relative(p.resolve(parentDir), p.resolve(candidatePath));
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${p.sep}`) && !p.isAbsolute(rel));
 }
 
 function collectDynamicRuntimeSeeds(projectPath: string, options?: TsceneBuildGateOptions): string[] {
@@ -78,7 +88,7 @@ function collectDynamicRuntimeSeeds(projectPath: string, options?: TsceneBuildGa
     const seeds: string[] = [];
     try {
         for (const asset of assetManager.queryAssets()) {
-            if (!asset?.source || sceneKindOfAny(asset.source) === undefined) continue;
+            if (!asset?.source || asset.url?.startsWith('db://internal/') || sceneKindOfAny(asset.source) === undefined) continue;
             if (dynamicRoots.some((root) => isUnderDirectory(root, asset.source))) {
                 seeds.push(asset.uuid);
             }
@@ -94,7 +104,7 @@ function collectDynamicRuntimeSeeds(projectPath: string, options?: TsceneBuildGa
     return seeds;
 }
 
-function collectBuildClosureFiles(projectPath: string, options?: TsceneBuildGateOptions): string[] {
+export function collectBuildClosureFiles(projectPath: string, options?: TsceneBuildGateOptions): string[] {
     const seeds: string[] = [];
     if (options?.startScene) {
         seeds.push(options.startScene);
@@ -132,6 +142,7 @@ function collectBuildClosureFiles(projectPath: string, options?: TsceneBuildGate
         }
         if (visitedUuids.has(asset.uuid)) continue;
         visitedUuids.add(asset.uuid);
+        if (asset.url?.startsWith('db://internal/')) continue;
 
         if (asset.source && existsSync(asset.source) && sceneKindOfAny(asset.source) !== undefined) {
             files.add(asset.source);
@@ -173,7 +184,15 @@ function buildRuntimeCompilationContext(
     };
 }
 
-function isBlockingDiagnostic(diag: Diagnostic): boolean {
+export function isBuildToleratedDiagnostic(diag: Diagnostic): boolean {
+    return BUILD_TOLERATED_CODES.has(diag.code)
+        || (diag.code === DiagnosticCode.REF_BROKEN && diag.prefabInternal === true);
+}
+
+export function isBlockingDiagnostic(diag: Diagnostic): boolean {
+    if (isBuildToleratedDiagnostic(diag)) {
+        return false;
+    }
     if (diag.severity === 'error') {
         return true;
     }
@@ -293,7 +312,7 @@ export async function runTsceneBuildGate(options?: TsceneBuildGateOptions): Prom
                     for (const file of textFilesInClosure) {
                         const asset = assetManager.queryAsset(file);
                         if (asset?.uuid) {
-                            await assetManager.reimportAsset(asset.uuid);
+                            await assetManager.reimportAsset(asset.uuid, { origin: 'build-gate' });
                         }
                     }
                     const overlayMetadata = MetadataProvider.open({
@@ -328,6 +347,14 @@ export async function runTsceneBuildGate(options?: TsceneBuildGateOptions): Prom
         throw new Error(
             `[tscene] Build blocked by ${blockingLines.length} issue(s) in scene/prefab closure:\n${blockingLines.slice(0, 20).join('\n')}`,
         );
+    }
+
+    for (const file of result.files) {
+        for (const diag of file.diagnostics) {
+            if (!isBuildToleratedDiagnostic(diag)) continue;
+            const loc = diag.line !== null ? `:${diag.line}${diag.column !== null ? `:${diag.column}` : ''}` : '';
+            console.warn(`[tscene] Build gate (non-blocking): [${diag.code}] ${diag.file}${loc}: ${diag.message}`);
+        }
     }
 
     return overlayActive

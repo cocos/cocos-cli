@@ -123,5 +123,8 @@ export abstract class BaseEditor {
      * 执行实际的重载操作，子类需要实现具体的重载逻辑
      */
     protected abstract _doReload(): Promise<TEditorEntity>;
+    abstract prepareReloadFromDisk(asset: IAssetInfo): Promise<unknown>;
+    abstract commitReloadFromDisk(prepared: unknown, asset: IAssetInfo): Promise<{ entity: TEditorEntity; sourceDigest?: string }>;
+    abstract rollbackReloadFromDisk(prepared: unknown): Promise<void>;
     abstract create(params: ICreateOptions): Promise<IBaseIdentifier>;
 }

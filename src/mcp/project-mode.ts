@@ -8,14 +8,13 @@ import { type ProjectFormatMode, resolveProjectFormatMode } from '../core/tscene
  * particle preview controls, and reference images) remain available in both modes.
  */
 export const LEGACY_LIVE_SCENE_TOOLS: ReadonlySet<string> = new Set([
-    // Scene lifecycle
-    'scene-query-current',
+    // Scene lifecycle (5)
     'scene-open',
     'scene-close',
     'scene-save',
     'scene-create',
     'scene-reload',
-    // Node authoring
+    // Node authoring (7)
     'scene-serialize-nodes',
     'scene-create-nodes-by-serialized-data',
     'scene-create-node-by-type',
@@ -23,13 +22,12 @@ export const LEGACY_LIVE_SCENE_TOOLS: ReadonlySet<string> = new Set([
     'scene-delete-node',
     'scene-update-node',
     'scene-query-node',
-    // Component authoring
+    // Component authoring (4)
     'scene-add-component',
     'scene-delete-component',
     'scene-query-component',
     'scene-set-component-property',
-    'scene-query-all-component',
-    // Prefab live authoring operations
+    // Prefab live authoring operations (5)
     'create-prefab-from-node',
     'apply-prefab-changes',
     'revert-prefab',
@@ -49,6 +47,6 @@ export function shouldExposeDecoratorTool(toolName: string, mode: ProjectFormatM
     return true;
 }
 
-export function shouldExposeTsceneCustomTool(_toolName: string, mode: ProjectFormatMode): boolean {
-    return mode === 'text';
+export function shouldExposeTsceneCustomTool(toolName: string, mode: ProjectFormatMode): boolean {
+    return mode === 'text' && toolName === 'tscene-validate';
 }

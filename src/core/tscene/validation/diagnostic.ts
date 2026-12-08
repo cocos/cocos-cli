@@ -20,6 +20,7 @@ export interface Diagnostic {
     candidates?: string[];
     coverageReason?: CoverageReason;
     byteAffecting?: boolean;
+    prefabInternal?: true;
 }
 
 export type Path = (string | number)[];

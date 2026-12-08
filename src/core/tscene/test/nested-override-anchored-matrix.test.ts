@@ -262,13 +262,16 @@ Top/Title:
 `;
         const newStore = { [UUID_B]: compilePrefab(B_MOVED_AND_RECREATED, UUID_B, 'PrefabB'), [UUID_A]: store[UUID_A] };
         const decS = decodeScene(anchoredSceneText, newStore);
-        expect(decS.ok).toBe(false);
-        expect(decS.diagnostics.some(d => d.code === DiagnosticCode.OVERRIDE_TARGET_CONFLICT && d.severity === 'error')).toBe(true);
+        expect(decS.ok).toBe(true);
+        if (!decS.ok) return;
+        expect(decS.diagnostics.some(d => d.code === DiagnosticCode.OVERRIDE_PATH_STALE && d.severity === 'warning')).toBe(true);
+        expect(decS.diagnostics.some(d => d.code === DiagnosticCode.OVERRIDE_TARGET_CONFLICT)).toBe(false);
+        expect(semanticDifferences(sceneJson, decS.objects, { prefabLoader: makeLoader(newStore) })).toEqual([]);
 
         const decTolerant = decodeScene(anchoredSceneText, newStore, { tolerantOverrides: true });
         expect(decTolerant.ok).toBe(true);
         if (!decTolerant.ok) return;
-        expect(decTolerant.diagnostics.some(d => d.code === DiagnosticCode.OVERRIDE_TARGET_CONFLICT && d.severity === 'warning')).toBe(true);
+        expect(decTolerant.diagnostics.some(d => d.code === DiagnosticCode.OVERRIDE_PATH_STALE && d.severity === 'warning')).toBe(true);
         expect(semanticDifferences(sceneJson, decTolerant.objects, { prefabLoader: makeLoader(newStore) })).toEqual([]);
     });
 
@@ -779,7 +782,10 @@ InstA/InstB/Mid/Leaf:
 `, store, { tolerantOverrides: true, unresolved: 'keep' });
         expect(decConflict.ok).toBe(true);
         if (!decConflict.ok) return;
-        expect(decConflict.diagnostics.some(d => d.code === DiagnosticCode.OVERRIDE_TARGET_CONFLICT)).toBe(true);
+        const staleDiag = decConflict.diagnostics.find(d => d.code === DiagnosticCode.OVERRIDE_PATH_STALE);
+        expect(staleDiag?.severity).toBe('warning');
+        // Component mismatch (Label does not exist on Mid) suppresses automatic renameKey fix.
+        expect(staleDiag?.fix).toBeUndefined();
         expect(decConflict.diagnostics.filter(d => d.code === DiagnosticCode.OVERRIDE_TARGET_MISSING).every(d => !d.fix)).toBe(true);
 
         // 4) Renamed block with dead component override records emittedBlockKey so save produces no duplicate/ghost block

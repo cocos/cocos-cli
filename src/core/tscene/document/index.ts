@@ -30,6 +30,7 @@ export interface TextSceneDiagnostic {
     offset: number | null;
     candidates?: string[];
     fix?: { start: number; end: number; text: string }[];
+    prefabInternal?: true;
 }
 
 export interface TextSceneSource {

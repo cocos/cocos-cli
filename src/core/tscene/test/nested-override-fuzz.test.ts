@@ -905,7 +905,7 @@ function chooseAndApplyMutations(
                     });
                     mutatedFiles.add(innerKey);
                     innerRenamedOrMoved = true;
-                    if (sceneTouchesLeaf && !instRenamed && !midRenamed && !isZeroId) expectSceneBrokenOrConflict = true;
+                    // v1 Item 1.2: unique same-kind id match after move + same-name recreate downgrades to OVERRIDE_PATH_STALE warning in strict & tolerant modes.
                 }
                 break;
             }
@@ -929,7 +929,7 @@ function chooseAndApplyMutations(
                     });
                     mutatedFiles.add(innerKey);
                     innerRenamedOrMoved = true;
-                    if (sceneTouchesMid && !instRenamed && !isZeroId) expectSceneBrokenOrConflict = true;
+                    // v1 Item 1.2: unique same-kind id match after move + same-name recreate downgrades to OVERRIDE_PATH_STALE warning in strict & tolerant modes.
                 }
                 break;
             }

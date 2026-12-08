@@ -58,7 +58,7 @@ export interface AppliedFix {
     file: string;
     pointer: string;
     code: DiagnosticCode;
-    kind: 'update-uuid' | 'update-path' | 'fix-case' | 'canonical-path' | 'update-address' | 'update-id' | 'prune-override' | 'backfill-types' | 'backfill-id';
+    kind: 'update-uuid' | 'update-path' | 'fix-case' | 'canonical-path' | 'update-address' | 'update-id' | 'backfill-types' | 'backfill-id';
     before: { __path__?: unknown; __uuid__?: unknown; text?: string };
     after: { __path__?: string; __uuid__?: string; text?: string };
 }
@@ -168,7 +168,10 @@ function fromCompiler(
     pointerAt: (offset: number | null) => string | null,
 ): Diagnostic {
     const message = item.message.replace(/; kept unresolved$/, '');
-    const extra = item.candidates?.length ? { candidates: item.candidates } : {};
+    const extra: Partial<Diagnostic> = {
+        ...(item.candidates?.length ? { candidates: item.candidates } : {}),
+        ...(item.prefabInternal ? { prefabInternal: true } : {}),
+    };
     if (item.code === DiagnosticCode.TYPE_UNKNOWN && (metadata.info.tier0Status !== 'ok' || metadata.info.rosterOpen)) {
         const reason = metadata.info.tier0Status !== 'ok' ? 'tier0-missing' as const : 'roster-open' as const;
         return diagnostic(
@@ -676,34 +679,9 @@ export function applyTsceneFixes(
     let workingBase = text;
     let initial = loadTsceneDocument(file, workingBase, project, { sceneUuid: metaUuidOf(file) });
 
-    // If the file failed to compile solely/partly due to dead prefab overrides (`OVERRIDE_TARGET_MISSING`),
-    // prune those dead overrides first so subsequent fixes and validation can proceed cleanly.
     if (!initial.ok) {
-        const pruneEdits: { start: number; end: number; text: string }[] = [];
-        const ptr = pointersOf(workingBase);
-        for (const item of initial.diagnostics) {
-            if (item.code !== DiagnosticCode.OVERRIDE_TARGET_MISSING || !item.fix) continue;
-            if (item.fix.some(change => pruneEdits.some(taken => change.start < taken.end && taken.start < change.end))) continue;
-            for (const change of item.fix) {
-                pruneEdits.push(change);
-                fixes.push({
-                    file: displayFile,
-                    pointer: ptr(change.start) ?? '',
-                    code: DiagnosticCode.OVERRIDE_TARGET_MISSING,
-                    kind: 'prune-override',
-                    before: { text: workingBase.slice(change.start, change.end) },
-                    after: { text: change.text },
-                });
-            }
-        }
-        if (pruneEdits.length > 0) {
-            workingBase = spliceText(workingBase, pruneEdits);
-            initial = loadTsceneDocument(file, workingBase, project, { sceneUuid: metaUuidOf(file) });
-        }
-        if (!initial.ok) {
-            initial = loadTsceneDocument(file, workingBase, project, { sceneUuid: metaUuidOf(file), tolerantOverrides: true });
-            if (!initial.ok) return { fixedText: workingBase, fixes };
-        }
+        initial = loadTsceneDocument(file, workingBase, project, { sceneUuid: metaUuidOf(file), tolerantOverrides: true });
+        if (!initial.ok) return { fixedText: workingBase, fixes };
     }
 
     const norm = normalizeTsceneText(workingBase);
@@ -723,7 +701,6 @@ export function applyTsceneFixes(
                 item.code !== DiagnosticCode.OVERRIDE_PATH_STALE
                 && item.code !== DiagnosticCode.OVERRIDE_ID_STALE
                 && item.code !== DiagnosticCode.ASSET_REF_NONCANONICAL
-                && item.code !== DiagnosticCode.OVERRIDE_TARGET_MISSING
             )
         ) {
             continue;
@@ -739,9 +716,7 @@ export function applyTsceneFixes(
                     ? 'update-address'
                     : item.code === DiagnosticCode.ASSET_REF_NONCANONICAL
                         ? 'canonical-path'
-                        : item.code === DiagnosticCode.OVERRIDE_TARGET_MISSING
-                            ? 'prune-override'
-                            : 'update-id',
+                        : 'update-id',
                 before: { text: workingText.slice(change.start, change.end) },
                 after: { text: change.text },
             });
@@ -917,7 +892,23 @@ export function validateTsceneFile(
     const tree = buildSceneTree(document);
     const reporter = new Reporter(displayFile, document, tree);
     const compiled = document.tscene!;
-    reporter.diagnostics.push(...strictDiagnostics.map(item => fromCompiler(item, displayFile, source, metadata, pointerAt)));
+    const mergedCompilerDiags = [...strictDiagnostics];
+    if (!strictLoaded.ok) {
+        const seen = new Set(strictDiagnostics.map(d => `${d.code}\0${d.offset ?? ''}\0${d.message}`));
+        for (const item of compiled.diagnostics) {
+            const key = `${item.code}\0${item.offset ?? ''}\0${item.message}`;
+            if (!seen.has(key)) {
+                seen.add(key);
+                // Restore canonical strict severity (fromCompiler maps via DIAGNOSTICS[code].severity)
+                // so tolerant-only discoveries (e.g. local REF_BROKEN or inherited FILE_ID_DUPLICATE) never leak as warnings.
+                mergedCompilerDiags.push({
+                    ...item,
+                    severity: item.code in DIAGNOSTICS ? DIAGNOSTICS[item.code as DiagnosticCode].severity : item.severity,
+                });
+            }
+        }
+    }
+    reporter.diagnostics.push(...mergedCompilerDiags.map(item => fromCompiler(item, displayFile, source, metadata, pointerAt)));
     for (const range of compiled.raw) {
         reporter.diagnostics.push(
             diagnostic(DiagnosticCode.RAW_PASSTHROUGH, '$raw content is passed through unchecked', displayFile, source, range.start, pointerAt(range.start), {

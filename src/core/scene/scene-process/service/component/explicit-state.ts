@@ -90,6 +90,45 @@ export function clearExplicitFields(component: unknown): void {
     setExplicitFields(component, []);
 }
 
+export function getRootSourceDigest(root: unknown): string | undefined {
+    const tscene = getExtrasContainer(root, false);
+    return typeof tscene?.sourceDigest === 'string' && tscene.sourceDigest.length > 0
+        ? tscene.sourceDigest
+        : undefined;
+}
+
+/**
+ * Strips `__editorExtras__.tscene.sourceDigest` from the serialized scene/prefab root payload
+ * without mutating the live in-memory scene graph (used by `saveAs` to avoid carrying the source
+ * asset's digest onto a different target asset).
+ */
+export function withoutRootSourceDigest<T extends string | Record<string, any>>(serialized: T): T {
+    const isString = typeof serialized === 'string';
+    if (isString && !serialized.includes('"sourceDigest"')) {
+        return serialized;
+    }
+    let data: unknown;
+    if (isString) {
+        try {
+            data = JSON.parse(serialized);
+        } catch {
+            return serialized;
+        }
+    } else {
+        data = serialized;
+    }
+    if (!Array.isArray(data) || data.length < 2) return serialized;
+    const root = data[1];
+    if (!root || typeof root !== 'object' || Array.isArray(root)) return serialized;
+    const extras = (root as Record<string, unknown>).__editorExtras__;
+    if (!extras || typeof extras !== 'object' || Array.isArray(extras)) return serialized;
+    const tscene = (extras as Record<string, unknown>)[TEXT_EXTRAS_KEY];
+    if (!tscene || typeof tscene !== 'object' || Array.isArray(tscene)) return serialized;
+    if (!('sourceDigest' in tscene)) return serialized;
+    delete (tscene as Record<string, unknown>).sourceDigest;
+    return (isString ? JSON.stringify(data) : data) as T;
+}
+
 export function updateRootSourceDigest(root: unknown, filePath: string | undefined): void {
     if (
         !root ||

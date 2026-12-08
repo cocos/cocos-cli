@@ -1,4 +1,5 @@
 export * from './format-registry';
+export * from './errors';
 export * from './codes';
 export * from './common';
 export * from './defaults';

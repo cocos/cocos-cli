@@ -786,10 +786,10 @@ describe('Phase A Hardening: O(1) Alias Index, Active Alias Ops, Strict Validati
                 expect(rep.coverage.checked).toContain('prefab-overrides');
             }
 
-            // 5. Validate --fix: prunes dead Mid/Leaf, preserves +Extra & Sub, AND still updates Keep -> KeepV2
+            // 5. Validate --fix: preserves dead Mid/Leaf (never auto-prunes), preserves +Extra & Sub, AND still updates Keep -> KeepV2
             validate({ projectPath, enginePath: ENGINE_PATH, files: ['assets/Main.tscene'], fix: true });
             const afterFix = readFileSync(fileS, 'utf8');
-            expect(afterFix).not.toContain('InstB/Mid/Leaf:');
+            expect(afterFix).toContain('InstB/Mid/Leaf:');
             expect(afterFix).toContain('+InstB/Mid/Extra:');
             expect(afterFix).toContain('InstB/Mid/Extra/Sub:');
             expect(afterFix).toContain('InstB/KeepV2:');

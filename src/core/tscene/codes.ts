@@ -109,7 +109,6 @@ export const DIAGNOSTICS: Readonly<Record<DiagnosticCode, { severity: 'error' | 
 });
 
 export const BUILD_BLOCKING_WARNING_CODES: ReadonlySet<DiagnosticCode> = new Set([
-    DiagnosticCode.UUID_UNPINNED,
     DiagnosticCode.PENDING_IMPORT,
 ]);
 

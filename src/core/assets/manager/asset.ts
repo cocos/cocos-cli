@@ -68,6 +68,7 @@ class AssetManager extends EventEmitter {
     refreshAsset = assetOperation.refreshAsset.bind(assetOperation);
     refreshAssetOnly = assetOperation.refreshAssetOnly.bind(assetOperation);
     reimportAsset = assetOperation.reimportAsset.bind(assetOperation);
+    changeOriginOf = assetOperation.changeOriginOf.bind(assetOperation);
     renameAsset = assetOperation.renameAsset.bind(assetOperation);
     removeAsset = assetOperation.removeAsset.bind(assetOperation);
     moveAsset = assetOperation.moveAsset.bind(assetOperation);
@@ -523,6 +524,7 @@ export interface TypedAssetManager extends EventEmitter {
     refreshAsset: typeof assetOperation.refreshAsset;
     refreshAssetOnly: typeof assetOperation.refreshAssetOnly;
     reimportAsset: typeof assetOperation.reimportAsset;
+    changeOriginOf: typeof assetOperation.changeOriginOf;
     renameAsset: typeof assetOperation.renameAsset;
     removeAsset: typeof assetOperation.removeAsset;
     moveAsset: typeof assetOperation.moveAsset;

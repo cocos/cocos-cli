@@ -21,7 +21,7 @@ import { DecodeDiagnostic, tsceneToSceneJson } from './decode';
 import { assetNameOf, metaUuidOf, openTsceneProject, ProjectLookups } from './document-loader';
 import { EncodeError, QuantizeReport, sceneJsonToTscene } from './encode';
 import { semanticDifferences } from './equivalence';
-import { findConflictingSiblings, isTextSceneFile, TEXT_EXTRAS_KEY, TEXT_PREFAB_EXT, TEXT_SCENE_EXT } from './format-registry';
+import { clearProjectFormatModeCache, findConflictingSiblings, isTextSceneFile, TEXT_EXTRAS_KEY, TEXT_PREFAB_EXT, TEXT_SCENE_EXT } from './format-registry';
 import type { PrefabLoader } from './prefab-tree';
 import { createAssetIndexLookup, ReferenceLookup, ResolvedTarget } from './ref-resolver';
 
@@ -1043,6 +1043,7 @@ function convertInPlace(target: ConvertTarget, args: ConvertArgs): ConvertResult
     try {
         return runInPlaceConversion(target, args);
     } finally {
+        clearProjectFormatModeCache(projectPath);
         lock?.release();
     }
 }

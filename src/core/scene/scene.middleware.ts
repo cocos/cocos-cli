@@ -280,7 +280,8 @@ export default {
                     res.status(200).json({ type: 'response', result });
                 } catch (e: any) {
                     console.error(`[Scene] RPC Error (${module}.${method}):`, e);
-                    res.status(200).json({ type: 'response', error: e?.message || String(e) });
+                    const errorCode = typeof e?.code === 'string' ? e.code : undefined;
+                    res.status(200).json({ type: 'response', error: e?.message || String(e), ...(errorCode ? { errorCode } : {}) });
                 }
             }
         }

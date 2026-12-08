@@ -17,6 +17,7 @@ interface RpcResponse {
     type: 'response';
     result?: any;
     error?: string;
+    errorCode?: string;
 }
 
 interface RpcNotify {
@@ -164,7 +165,8 @@ export class ProcessRPC<TModules extends Record<string, any>> {
                 const result = await target[method](...(args || []));
                 this.reply({ id, type: 'response', result });
             } catch (e: any) {
-                this.reply({ id, type: 'response', error: e?.message || String(e) });
+                const errorCode = typeof e?.code === 'string' ? e.code : undefined;
+                this.reply({ id, type: 'response', error: e?.message || String(e), ...(errorCode ? { errorCode } : {}) });
             }
         }
 
@@ -226,7 +228,11 @@ export class ProcessRPC<TModules extends Record<string, any>> {
                 if (res.ok) {
                     const rpcRes = (await res.json()) as RpcResponse;
                     if (rpcRes.error) {
-                        throw new Error(rpcRes.error);
+                        const err = new Error(rpcRes.error);
+                        if (typeof rpcRes.errorCode === 'string' && rpcRes.errorCode) {
+                            Object.assign(err, { code: rpcRes.errorCode });
+                        }
+                        throw err;
                     }
                     return rpcRes.result;
                 }
@@ -254,8 +260,15 @@ export class ProcessRPC<TModules extends Record<string, any>> {
 
             this.callbacks.set(id, (res) => {
                 if (timer) clearTimeout(timer);
-                if (res.error) reject(new Error(res.error));
-                else resolve(res.result);
+                if (res.error) {
+                    const err = new Error(res.error);
+                    if (typeof res.errorCode === 'string' && res.errorCode) {
+                        Object.assign(err, { code: res.errorCode });
+                    }
+                    reject(err);
+                } else {
+                    resolve(res.result);
+                }
             });
 
             if (!this.process) {

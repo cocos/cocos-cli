@@ -155,11 +155,12 @@ InstB/Mid/Leaf:
         expect(dec2.ok).toBe(false);
         const missing = dec2.diagnostics.filter(d => d.code === DiagnosticCode.OVERRIDE_TARGET_MISSING);
         expect(missing).toHaveLength(2);
-        expect(missing.every(d => Boolean(d.fix))).toBe(true);
+        expect(missing.every(d => !d.fix)).toBe(true);
 
         const fixed = applyTextFixes(pureDeadSubtree, dec2.diagnostics);
-        expect(decodeScene(fixed, store).ok).toBe(true);
-        expect(fixed).not.toContain('InstB/Mid');
+        expect(fixed).toBe(pureDeadSubtree);
+        expect(fixed).toContain('InstB/Mid:');
+        expect(fixed).toContain('InstB/Mid/Leaf:');
     });
 
     test('duplicate nested prefab instances, intermediate instance rename, and mounted child under renamed node all resolve cleanly', () => {

@@ -24,6 +24,8 @@ export interface ISaveOptions {
  */
 export interface IOpenOptions extends INodeDumpOptions {
     urlOrUUID: string;
+    /** Whether to save the currently open editor before switching. Defaults to true. */
+    saveCurrent?: boolean;
 }
 
 /**
@@ -33,6 +35,16 @@ export interface IReloadOptions {
     urlOrUUID?: string;
     /** Internal scene-process reloads can preserve undo state when the caller pushes its own command. */
     preserveUndoHistory?: boolean;
+}
+
+/**
+ * 从磁盘重新加载当前场景/预制体选项
+ */
+export interface IReloadFromDiskOptions {
+    /** Optional guard: reject with UUID_MISMATCH if current open editor UUID differs. */
+    expectedUuid?: string;
+    /** Whether to discard unsaved edits on the current canvas. Defaults to false. */
+    discardDirty?: boolean;
 }
 
 /**

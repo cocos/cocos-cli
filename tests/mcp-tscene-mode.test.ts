@@ -8,7 +8,6 @@ import { LEGACY_LIVE_SCENE_TOOLS, resolveMcpFormatMode, shouldExposeDecoratorToo
 import { createTsceneMcpTools } from '../src/mcp/tscene-tools';
 
 const EXPECTED_HIDDEN_SCENE_AUTHORING_TOOLS = new Set([
-    'scene-query-current',
     'scene-open',
     'scene-close',
     'scene-save',
@@ -25,7 +24,6 @@ const EXPECTED_HIDDEN_SCENE_AUTHORING_TOOLS = new Set([
     'scene-delete-component',
     'scene-query-component',
     'scene-set-component-property',
-    'scene-query-all-component',
     'create-prefab-from-node',
     'apply-prefab-changes',
     'revert-prefab',
@@ -34,6 +32,8 @@ const EXPECTED_HIDDEN_SCENE_AUTHORING_TOOLS = new Set([
 ]);
 
 const EXPECTED_RETAINED_SCENE_RUNTIME_TOOLS = new Set([
+    'scene-query-current',
+    'scene-query-all-component',
     'scene-regenerate-polygon-2d-points',
     'scene-recalculate-lod-group-bounds',
     'scene-insert-lod',
@@ -127,7 +127,7 @@ describe('Route Y MCP Isolation and tscene-* Tools', () => {
         }
     });
 
-    test('text-mode project hides legacy live scene authoring tools, retains runtime utilities, and exposes exactly 2 tscene tools', () => {
+    test('text-mode project hides legacy live scene authoring tools, retains runtime utilities, and exposes only tscene-validate', () => {
         const textProject = makeProject((dir) => {
             writeFileSync(join(dir, 'settings/cocos.config.json'), JSON.stringify({ sceneFormat: 'text' }), 'utf8');
         });
@@ -141,7 +141,7 @@ describe('Route Y MCP Isolation and tscene-* Tools', () => {
 
         const tools = new Set(middleware.getExposedToolNames());
         expect(tools.has('tscene-validate')).toBe(true);
-        expect(tools.has('tscene-convert')).toBe(true);
+        expect(tools.has('tscene-convert')).toBe(false);
 
         // Seeded legacy live scene authoring tools MUST be hidden in text mode
         for (const legacyTool of seededHidden) {
@@ -178,16 +178,18 @@ describe('Route Y MCP Isolation and tscene-* Tools', () => {
         expect(tools.has('tscene-convert')).toBe(false);
     });
 
-    test('detects text mode automatically when .tscene exists without explicit cocos.config.json', () => {
+    test('defaults unconfigured project to json mode even if .tscene exists (config-first)', () => {
         const autoProject = makeProject((dir) => {
             writeFileSync(join(dir, 'assets/Auto.tscene'), 'format: tscene\n\n.:\n  name: Auto\n', 'utf8');
         });
         tempDirs.push(autoProject);
 
-        expect(resolveMcpFormatMode(autoProject)).toBe('text');
+        expect(resolveMcpFormatMode(autoProject)).toBe('json');
         expect(shouldExposeDecoratorTool('scene-add-component', 'text')).toBe(false);
         expect(shouldExposeDecoratorTool('scene-add-component', 'json')).toBe(true);
         expect(shouldExposeDecoratorTool('scene-bake-lightmap', 'text')).toBe(true);
+        expect(shouldExposeDecoratorTool('scene-query-current', 'text')).toBe(true);
+        expect(shouldExposeDecoratorTool('scene-query-all-component', 'text')).toBe(true);
     });
 
     test('tscene-validate and tscene-convert work end-to-end and switch middleware mode on whole-project text->json migration', async () => {

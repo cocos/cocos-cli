@@ -3,6 +3,7 @@ import {
     ICreateOptions,
     IOpenOptions,
     IPublicEditorService,
+    IReloadFromDiskOptions,
     IReloadOptions,
     ISaveOptions,
     ISceneInfo,
@@ -34,8 +35,14 @@ export const EditorProxy: IEditorProxy = {
     save(params: ISaveOptions) {
         return Rpc.getInstance().request('Editor', 'save', [params]);
     },
+    saveAs(params: ISaveOptions) {
+        return Rpc.getInstance().request('Editor', 'saveAs', [params]);
+    },
     reload(params: IReloadOptions) {
         return Rpc.getInstance().request('Editor', 'reload', [params]);
+    },
+    reloadFromDisk(params?: IReloadFromDiskOptions) {
+        return Rpc.getInstance().request('Editor', 'reloadFromDisk', [params]);
     },
     create(params: ICreateOptions) {
         return Rpc.getInstance().request('Editor', 'create', [params]);

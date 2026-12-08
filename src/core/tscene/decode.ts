@@ -121,9 +121,10 @@ export interface DecodeDiagnostic {
     offset: number | null;
     candidates?: string[];
     fix?: TextEdit[];
+    prefabInternal?: true;
 }
 
-type DiagnosticExtra = Pick<DecodeDiagnostic, 'candidates' | 'fix'>;
+type DiagnosticExtra = Pick<DecodeDiagnostic, 'candidates' | 'fix' | 'prefabInternal'>;
 
 const IMAGE_SUB_ASSETS: Readonly<Record<string, string>> = {
     'cc.SpriteFrame': 'spriteFrame',
@@ -186,6 +187,7 @@ interface NodeRecord {
     components: ComponentRecord[];
     layer: number;
     effectiveFileId?: string;
+    idSegment?: AddressSegment;
     mounted?: boolean;
     instance?: InstanceRecord;
     virtual?: VirtualNode;
@@ -262,6 +264,8 @@ class Decoder {
     private head: Live = {};
     private root!: NodeRecord;
     private readonly virtuals = new Map<string, NodeRecord>();
+    private readonly sourceBlockAddresses = new Set<string>();
+    private readonly claimedRenameTargets = new Set<string>();
     private readonly conflictRekeyed = new Set<NodeRecord>();
     private readonly instanceRecords: NodeRecord[] = [];
     private readonly targetOverrides: Live[] = [];
@@ -278,6 +282,7 @@ class Decoder {
     private readonly aliases = new Map<string, NodeRecord>();
     private readonly fileIds = new Map<string, string>();
     private readonly reservedExplicitFileIds = new Set<string>();
+    private readonly inheritedIdsCache = new Map<string, ReadonlySet<string>>();
     private readonly blockLives = new WeakSet<LiveObject>();
     private readonly parents = new Map<YEntry, YMap>();
     private readonly raw: Range[] = [];
@@ -525,6 +530,7 @@ class Decoder {
         };
         this.nodes.set('.', this.root);
         const records: NodeRecord[] = [];
+        const twinMounted = new Map<string, NodeRecord>();
         for (const entry of entries) {
             let address: string;
             let operation: string | null;
@@ -541,7 +547,9 @@ class Decoder {
                 this.error(DiagnosticCode.STRUCTURE, '- is only valid as -Components inside a block', entry.keyRange.start);
                 continue;
             }
-            if (this.nodes.has(address)) {
+            const existing = this.nodes.get(address);
+            const isMount = operation === '+';
+            if (existing && (existing.mounted === isMount || twinMounted.has(address))) {
                 this.error(DiagnosticCode.DUPLICATE_KEY, `Block ${address} is defined twice`, entry.keyRange.start);
                 continue;
             }
@@ -557,14 +565,31 @@ class Decoder {
                 live: { __type__: 'cc.Node' },
                 components: [],
                 layer: DEFAULT_LAYER,
-                mounted: operation === '+',
+                mounted: isMount,
             };
-            this.nodes.set(address, record);
+            if (!isMount) this.sourceBlockAddresses.add(address);
+            if (existing) {
+                if (existing.mounted) {
+                    twinMounted.set(address, existing);
+                    this.nodes.set(address, record);
+                } else {
+                    twinMounted.set(address, record);
+                }
+            } else {
+                this.nodes.set(address, record);
+            }
             records.push(record);
         }
 
-        const sortedRecords = [...records].sort((a, b) => a.segments.length - b.segments.length);
+        const sortedRecords = [...records].sort((a, b) =>
+            (a.segments.length - b.segments.length) || ((a.mounted ? 1 : 0) - (b.mounted ? 1 : 0)),
+        );
+        const droppedTwins = new Set<NodeRecord>();
         for (const record of sortedRecords) {
+            if (droppedTwins.has(record)) continue;
+            if (record.mounted) {
+                if (!this.shiftMountedTwin(record, sortedRecords, twinMounted, droppedTwins)) continue;
+            }
             if (record.map.entries.some(e => e.key === 'instance')) this.createVirtualTree(record);
         }
         const droppedMountedPrefixes: AddressSegment[][] = [];
@@ -581,10 +606,12 @@ class Decoder {
         };
         const dropFailedMounted = (record: NodeRecord) => {
             droppedMountedPrefixes.push(record.segments);
-            this.nodes.delete(record.address);
+            if (this.nodes.get(record.address) === record) this.nodes.delete(record.address);
+            if (twinMounted.get(record.address) === record) twinMounted.delete(record.address);
             purgeInstanceVirtuals(record);
         };
         for (const record of sortedRecords) {
+            if (droppedTwins.has(record)) continue;
             const parentAddress = record.segments.length === 1 ? '.' : encodeAddress(record.segments.slice(0, -1));
             const keptAncestor = this.keptBlocks.find(
                 ({ segments }) => segments.length < record.segments.length && segments.every((segment, i) => sameSegment(segment, record.segments[i])),
@@ -779,6 +806,77 @@ class Decoder {
         visit(this.root);
     }
 
+    private shiftMountedTwin(
+        record: NodeRecord,
+        sortedRecords: NodeRecord[],
+        twinMounted: Map<string, NodeRecord>,
+        droppedTwins: Set<NodeRecord>,
+    ): boolean {
+        const isTwinEntry = twinMounted.get(record.address) === record;
+        const hasVirtual = this.virtuals.has(record.address);
+        if (!hasVirtual && !isTwinEntry) return true;
+        if (!hasVirtual) {
+            this.error(DiagnosticCode.DUPLICATE_KEY, `Block ${record.address} is defined twice`, record.entry!.keyRange.start);
+            twinMounted.delete(record.address);
+            droppedTwins.add(record);
+            return false;
+        }
+        const last = record.segments[record.segments.length - 1];
+        if (!last || last.tag !== undefined) {
+            return true;
+        }
+        const oldAddr = record.address;
+        const oldSegs = record.segments;
+        const oldLen = oldSegs.length;
+        let n = Math.max(2, last.occurrence + 1);
+        let candidateSegs: AddressSegment[];
+        let candidateAddr: string;
+        for (; ; n++) {
+            candidateSegs = [...oldSegs.slice(0, -1), { name: last.name, occurrence: n }];
+            candidateAddr = encodeAddress(candidateSegs);
+            if (
+                !this.nodes.has(candidateAddr)
+                && !this.virtuals.has(candidateAddr)
+                && !this.aliases.has(candidateAddr)
+                && !twinMounted.has(candidateAddr)
+            ) {
+                break;
+            }
+        }
+        record.idSegment = last;
+        const isInstanceTwin = record.map.entries.some(e => e.key === 'instance');
+        const move = (r: NodeRecord, segs: AddressSegment[]) => {
+            const prev = r.address;
+            const next = encodeAddress(segs);
+            if (this.nodes.get(prev) === r) this.nodes.delete(prev);
+            if (twinMounted.get(prev) === r) twinMounted.delete(prev);
+            r.segments = segs;
+            r.address = next;
+            this.nodes.set(next, r);
+            if (!this.virtuals.has(prev) && !this.nodes.has(prev)) this.aliases.set(prev, r);
+        };
+        move(record, candidateSegs);
+        const movedOld = new Set<string>([oldAddr]);
+        for (const r of sortedRecords) {
+            if (r === record || droppedTwins.has(r) || r.segments.length <= oldLen) continue;
+            if (!oldSegs.every((seg, i) => sameSegment(seg, r.segments[i]))) continue;
+            const parentOldAddr = encodeAddress(r.segments.slice(0, -1));
+            const anchor = r.mounted ? parentOldAddr : r.address;
+            if (this.virtuals.has(anchor)) continue;
+            if (isInstanceTwin || movedOld.has(parentOldAddr)) {
+                const prevAddr = r.address;
+                move(r, [...candidateSegs, ...r.segments.slice(oldLen)]);
+                movedOld.add(prevAddr);
+            }
+        }
+        this.warn(
+            DiagnosticCode.OVERRIDE_PATH_STALE,
+            `+${oldAddr} collides with source-prefab node ${oldAddr}; mounted node placed at +${candidateAddr}`,
+            record.entry!.keyRange.start,
+        );
+        return true;
+    }
+
     private createVirtualTree(record: NodeRecord) {
         const instanceEntry = record.map.entries.find(e => e.key === 'instance')!;
         const asset = this.decodeValue(instanceEntry.value, { object: 'cc.Prefab' });
@@ -812,6 +910,7 @@ class Decoder {
             this.keepPlaceholder(record);
             return;
         }
+        // Mounted twin shifting runs in the pre-pass before createVirtualTree; this guard remains as safety fallback for tagged twins.
         if (record.mounted && this.virtuals.has(record.address)) return;
         const sourceInfo = deref(source.root._prefab);
         const prefabInstance: Live = { __type__: 'cc.PrefabInstance', fileId: '' };
@@ -1084,23 +1183,42 @@ class Decoder {
             const where = 'component' in other ? `${other.record.address} ${other.component.key}` : other.address;
             const message = `${record.address} names ${target.address} by path but id ${idChain.join('/')} names ${where}`;
             const extra = { candidates: [target.address, where] };
-            if (this.tolerantOverrides && others.length === 1 && !('component' in other)) {
-                this.warn(DiagnosticCode.OVERRIDE_TARGET_CONFLICT, message, record.entry!.keyRange.start, extra);
-                this.conflictRekeyed.add(other);
+            if (others.length === 1 && !('component' in other)) {
+                const compEntries = record.map.entries.filter(
+                    e => !RESERVED_BLOCK_KEYS.has(e.key)
+                        && !e.key.startsWith('+')
+                        && e.key !== '-Components'
+                        && e.value.kind === 'map'
+                        && !this.nodeTable.byPublic.has(splitPath(e.key)[0])
+                        && !this.nodeTable.byName.has(splitPath(e.key)[0]),
+                );
+                const compCompatible = compEntries.length === 0
+                    || (Boolean(other.virtual) && compEntries.some(e => Boolean(this.findInheritedComponent(other.virtual!, e.key).component)));
+                const safeFix = !this.sourceBlockAddresses.has(other.address)
+                    && !this.nodes.has(other.address)
+                    && !this.claimedRenameTargets.has(other.address)
+                    && compCompatible;
+                if (safeFix) this.claimedRenameTargets.add(other.address);
+                this.warn(
+                    DiagnosticCode.OVERRIDE_PATH_STALE,
+                    message,
+                    record.entry!.keyRange.start,
+                    { ...extra, ...(safeFix ? { fix: this.renameKey(record.entry!, other.address) } : {}) },
+                );
+                if (!safeFix) {
+                    this.conflictRekeyed.add(other);
+                }
                 return other;
             }
             this.error(DiagnosticCode.OVERRIDE_TARGET_CONFLICT, message, record.entry!.keyRange.start, extra);
             return undefined;
         }
-        const hasMounted = this.blockHasMountedContent(record);
-        const fix = !hasMounted && record.entry ? this.removeEntry(record.entry) : undefined;
         this.reportOverrideError(
             DiagnosticCode.OVERRIDE_TARGET_MISSING,
             `id ${idChain.join('/')} of ${record.address} no longer exists in the source prefab (a different node now occupies ${record.address})`,
             record.entry!.keyRange.start,
             {
                 candidates: [target.address],
-                ...(fix ? { fix } : {}),
             },
         );
         return undefined;
@@ -1283,17 +1401,15 @@ class Decoder {
         const candidates = closest(record.address, virtualPool.length ? virtualPool : [...this.virtuals.keys()]);
         const hint = candidates.length ? ` (closest: ${candidates.join(', ')})` : '';
         const hasMounted = this.blockHasMountedContent(record);
-        const fix = !hasMounted && record.entry ? this.removeEntry(record.entry) : undefined;
         const message = hasMounted
             ? `${record.address} is not a node of the source prefab and contains mounted children or components; re-anchor or remove manually${hint}`
-            : `${record.address} is not a node of the source prefab; mount new nodes with +${record.address}, or run validate --fix to prune dead overrides${hint}`;
+            : `${record.address} is not a node of the source prefab; mount new nodes with +${record.address}, or delete this block manually if the override is obsolete${hint}`;
         this.reportOverrideError(
             DiagnosticCode.OVERRIDE_TARGET_MISSING,
             message,
             record.entry!.keyRange.start,
             {
                 ...(candidates.length ? { candidates } : {}),
-                ...(fix ? { fix } : {}),
             },
         );
         return undefined;
@@ -1377,14 +1493,12 @@ class Decoder {
                 );
                 return undefined;
             }
-            const pruneFix = suppressFix ? undefined : this.removeEntry(entry);
             this.reportOverrideError(
                 DiagnosticCode.OVERRIDE_TARGET_MISSING,
                 `id ${explicitChain.join('/')} of ${record.address} ${entry.key} no longer exists in the source prefab (a different ${literal.key} now exists)`,
                 entry.keyRange.start,
                 {
                     candidates: [literal.key],
-                    ...(pruneFix ? { fix: pruneFix } : {}),
                 },
             );
             return undefined;
@@ -1406,14 +1520,12 @@ class Decoder {
         const compCandidates = closest(entry.key, availComps);
         const finalCandidates = compCandidates.length ? compCandidates : (availComps.length <= 5 ? availComps : []);
         const hint = finalCandidates.length ? ` (available: ${finalCandidates.join(', ')})` : '';
-        const pruneFix = suppressFix ? undefined : this.removeEntry(entry);
         this.reportOverrideError(
             DiagnosticCode.OVERRIDE_TARGET_MISSING,
-            `${record.address} has no inherited component ${entry.key}${hint} (run validate --fix to prune dead overrides)`,
+            `${record.address} has no inherited component ${entry.key}${hint}`,
             entry.keyRange.start,
             {
                 ...(finalCandidates.length ? { candidates: finalCandidates } : {}),
-                ...(pruneFix ? { fix: pruneFix } : {}),
             },
         );
         return undefined;
@@ -1884,11 +1996,11 @@ class Decoder {
         const parentAnchor = isRoot
             ? (this.options.sceneUuid ?? '')
             : (record.parent?.effectiveFileId ?? derivedFileId(this.options.sceneUuid ?? '', record.parent?.address ?? '.'));
-        const localSeg = isRoot ? '.' : encodeAddress([record.segments[record.segments.length - 1]]);
+        const localSeg = isRoot ? '.' : encodeAddress([record.idSegment ?? record.segments[record.segments.length - 1]]);
         const derivedNodeId = derivedChainedNodeFileId(parentAnchor, localSeg);
         record.effectiveFileId = derivedNodeId;
         if (this.kind === 'prefab' && !values.has('_prefab')) {
-            const fileId = this.ownChainedFileId(id, derivedNodeId, record.address);
+            const fileId = this.ownChainedFileId(id, derivedNodeId, record.address, undefined, this.inheritedIdsFor(record));
             record.effectiveFileId = fileId;
             values.set('_prefab', new Ref({ __type__: 'cc.PrefabInfo', root: new Ref(this.root.live), asset: new Ref(this.head), fileId }));
         }
@@ -1922,6 +2034,39 @@ class Decoder {
         }
     }
 
+    private inheritedIdsFor(record: NodeRecord): ReadonlySet<string> | undefined {
+        let cur: NodeRecord | null = record;
+        while (cur && !cur.mounted) {
+            cur = cur.parent;
+        }
+        const mountParent = cur?.parent;
+        if (!mountParent) return undefined;
+        const owner = mountParent.virtual?.owner ?? (mountParent.instance ? mountParent : undefined);
+        if (!owner?.instance) return undefined;
+        const scopePrefix = mountParent.virtual ? mountParent.virtual.chain.slice(0, -1) : [];
+        const cacheKey = `${owner.address}\0${scopePrefix.join('/')}`;
+        const cached = this.inheritedIdsCache.get(cacheKey);
+        if (cached) return cached;
+        const ids = new Set<string>();
+        const matchesScope = (chain: readonly string[], expectedLen: number) =>
+            chain.length === expectedLen && scopePrefix.every((p, i) => chain[i] === p);
+        for (const [fid, entries] of owner.instance.byFileId.entries()) {
+            if (entries.some(entry => {
+                const chain = 'component' in entry ? entry.component.chain : entry.virtual!.chain;
+                return matchesScope(chain, scopePrefix.length + 1);
+            })) {
+                ids.add(fid);
+            }
+        }
+        for (const [fid, entries] of owner.instance.byInstanceFileId.entries()) {
+            if (entries.some(entry => matchesScope(entry.virtual!.chain, scopePrefix.length + 2))) {
+                ids.add(fid);
+            }
+        }
+        this.inheritedIdsCache.set(cacheKey, ids);
+        return ids;
+    }
+
     private ownChainedFileId(id: YEntry | undefined, derived: string, address: string, suffix?: string, avoid?: ReadonlySet<string>): string {
         const explicit = id && id.value.kind === 'scalar' && typeof id.value.value === 'string' ? id.value.value : undefined;
         const owner = `${address}${suffix ? ` ${suffix}` : ''}`;
@@ -1929,12 +2074,20 @@ class Decoder {
         if (explicit !== undefined) {
             fileId = explicit;
             const known = this.fileIds.get(fileId);
-            if (known !== undefined || avoid?.has(fileId)) {
+            if (known !== undefined) {
                 this.error(
                     DiagnosticCode.FILE_ID_DUPLICATE,
-                    `fileId ${fileId} of ${owner} is already used by ${known ?? 'an inherited object'}; delete the "id:" line on the copied block to assign a fresh id`,
+                    `fileId ${fileId} of ${owner} is already used by ${known}; delete the "id:" line on the copied block to assign a fresh id`,
                     id ? id.keyRange.start : null,
                 );
+            } else if (avoid?.has(fileId)) {
+                const msg = `fileId ${fileId} of ${owner} collides with an inherited object of the source prefab; delete the "id:" line on the mounted block to assign a fresh id`;
+                if (this.tolerantOverrides) {
+                    this.warn(DiagnosticCode.FILE_ID_DUPLICATE, msg, id ? id.keyRange.start : null);
+                } else {
+                    this.error(DiagnosticCode.FILE_ID_DUPLICATE, msg, id ? id.keyRange.start : null);
+                }
+                this.fileIds.set(fileId, owner);
             } else {
                 this.fileIds.set(fileId, owner);
             }
@@ -1984,9 +2137,9 @@ class Decoder {
         const parentAnchor = record.parent
             ? (record.parent.effectiveFileId ?? derivedFileId(this.options.sceneUuid ?? '', record.parent.address))
             : (this.options.sceneUuid ?? '');
-        const localSeg = record.segments.length ? encodeAddress([record.segments[record.segments.length - 1]]) : '.';
+        const localSeg = record.segments.length ? encodeAddress([record.idSegment ?? record.segments[record.segments.length - 1]]) : '.';
         const derivedInstId = derivedChainedInstanceFileId(parentAnchor, localSeg);
-        const fileId = this.ownChainedFileId(id, derivedInstId, record.address, '$instance');
+        const fileId = this.ownChainedFileId(id, derivedInstId, record.address, '$instance', this.inheritedIdsFor(record));
         record.effectiveFileId = fileId;
         Object.assign(instance.prefabInstance, {
             fileId,
@@ -2113,7 +2266,7 @@ class Decoder {
             const derivedCompId = derivedChainedComponentFileId(nodeAnchor, component.key);
             const inheritedIds = component.mounted && node.virtual
                 ? new Set(node.virtual.components.map(c => c.chain[c.chain.length - 1]).filter(Boolean))
-                : undefined;
+                : this.inheritedIdsFor(node);
             const fileId = this.ownChainedFileId(id, derivedCompId, node.address, component.key, inheritedIds);
             values.set('__prefab', new Ref({ __type__: 'cc.CompPrefabInfo', fileId }));
         }
@@ -2524,11 +2677,15 @@ class Decoder {
             const nodePool = [...new Set([...this.nodes.keys(), ...this.virtuals.keys()])];
             const candidates = closest(address, nodePool);
             const hint = candidates.length ? ` (closest: ${candidates.join(', ')})` : '';
+            const prefabInternal = Boolean(ids !== undefined && this.instanceOwnerOf(address, true) && !this.nodes.has(address));
             this.reportOverrideError(
                 DiagnosticCode.REF_BROKEN,
                 `$ref node ${nodeAddress} does not exist${hint}`,
                 spec.range.start,
-                candidates.length ? { candidates } : {},
+                {
+                    ...(candidates.length ? { candidates } : {}),
+                    ...(prefabInternal ? { prefabInternal: true as const } : {}),
+                },
             );
             return undefined;
         }
@@ -2569,7 +2726,10 @@ class Decoder {
                 DiagnosticCode.REF_BROKEN,
                 `$ref component ${component} does not exist on ${nodeAddress}${hint}`,
                 spec.range.start,
-                finalCandidates.length ? { candidates: finalCandidates } : {},
+                {
+                    ...(finalCandidates.length ? { candidates: finalCandidates } : {}),
+                    ...(record.virtual && ids !== undefined ? { prefabInternal: true as const } : {}),
+                },
             );
             return undefined;
         }
@@ -2630,8 +2790,8 @@ class Decoder {
                 const currentLabel = component !== undefined && key ? `${record.address} ${key}` : record.address;
                 const message = `$ref ${written} names ${currentLabel} by path, but its id ${ids.join('/')} names ${others.map(label).join(', ')}`;
                 const extra = { candidates: [currentLabel, ...others.map(label)] };
-                if (this.tolerantOverrides && others.length === 1) {
-                    this.warn(DiagnosticCode.OVERRIDE_TARGET_CONFLICT, message, offset, extra);
+                if (others.length === 1) {
+                    this.warn(DiagnosticCode.OVERRIDE_PATH_STALE, message, offset, extra);
                     return { record: others[0].record, component: others[0].component, conflicted: true };
                 }
                 this.error(DiagnosticCode.OVERRIDE_TARGET_CONFLICT, message, offset, extra);
@@ -2642,7 +2802,7 @@ class Decoder {
                 DiagnosticCode.REF_BROKEN,
                 `$ref id ${ids.join('/')} no longer exists in the source prefab (a different object now occupies ${currentLabel})`,
                 offset,
-                { candidates: [currentLabel] },
+                { candidates: [currentLabel], prefabInternal: true },
             );
             return 'conflict';
         }
@@ -2683,6 +2843,7 @@ class Decoder {
                 DiagnosticCode.REF_BROKEN,
                 `$ref id ${ids.join('/')} no longer exists in the source prefab`,
                 offset,
+                { prefabInternal: true },
             );
             return 'conflict';
         }
@@ -2930,26 +3091,18 @@ class Decoder {
                         }
                         (owner.instance!.prefabInstance.removedComponents as LiveValue[]).push(new Ref({ __type__: 'cc.TargetInfo', localID: [...matched.chain] }));
                     }
-                    const removeWhole = missingItems.length === entry.value.entries.length;
-                    const suppressFix = this.isConflictRekeyed(record);
                     for (let i = 0; i < missingItems.length; i++) {
                         const { item, idChain } = missingItems[i];
                         const availComps = virtual.components.map(c => c.key);
                         const compCandidates = closest(item.key, availComps);
                         const finalCandidates = compCandidates.length ? compCandidates : (availComps.length <= 5 ? availComps : []);
                         const hint = finalCandidates.length ? ` (available: ${finalCandidates.join(', ')})` : '';
-                        const pruneFix = suppressFix
-                            ? undefined
-                            : removeWhole
-                                ? (i === 0 ? this.removeEntry(entry) : undefined)
-                                : this.removeEntry(item);
                         this.reportOverrideError(
                             DiagnosticCode.OVERRIDE_TARGET_MISSING,
                             `${record.address} -Components ${item.key} targets id ${idChain.join('/')} which no longer exists in the source prefab${hint}`,
                             item.keyRange.start,
                             {
                                 ...(finalCandidates.length ? { candidates: finalCandidates } : {}),
-                                ...(pruneFix ? { fix: pruneFix } : {}),
                             },
                         );
                     }
@@ -2970,22 +3123,18 @@ class Decoder {
                 }
                 const missingSelectors = selectors.filter((_, i) => !removed[i]);
                 if (missingSelectors.length > 0) {
-                    const allMissing = missingSelectors.length === selectors.length;
-                    const suppressFix = this.isConflictRekeyed(record);
                     const availComps = virtual.components.map(c => c.key);
                     for (let i = 0; i < missingSelectors.length; i++) {
                         const missing = missingSelectors[i];
                         const compCandidates = closest(missing, availComps);
                         const finalCandidates = compCandidates.length ? compCandidates : (availComps.length <= 5 ? availComps : []);
                         const hint = finalCandidates.length ? ` (available: ${finalCandidates.join(', ')})` : '';
-                        const pruneFix = allMissing && !suppressFix && i === 0 ? this.removeEntry(entry) : undefined;
                         this.reportOverrideError(
                             DiagnosticCode.OVERRIDE_TARGET_MISSING,
                             `${record.address} has no inherited component ${missing}${hint}`,
                             entry.value.range.start,
                             {
                                 ...(finalCandidates.length ? { candidates: finalCandidates } : {}),
-                                ...(pruneFix ? { fix: pruneFix } : {}),
                             },
                         );
                     }

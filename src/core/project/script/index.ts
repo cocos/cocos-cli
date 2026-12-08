@@ -186,6 +186,8 @@ export class Project implements IProject {
                 },
             };
             await safeOutputJSON(join(projectPath, 'settings', 'cocos.config.json'), cocosConfig);
+            const { clearProjectFormatModeCache } = await import('../../tscene/format-registry');
+            clearProjectFormatModeCache(projectPath);
             const { createSceneFile } = await import('../../tscene/template');
             createSceneFile(projectPath, {
                 file: sceneFormat === 'json' ? 'assets/Main.scene' : 'assets/Main.tscene',

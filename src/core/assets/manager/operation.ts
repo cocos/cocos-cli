@@ -21,11 +21,17 @@ import assetQuery, { ASSET_TREE_INFO_DATA_KEYS } from './query';
 import utils from '../../base/utils';
 import EventEmitter from 'events';
 import { mergeMeta } from '../asset-handler/utils';
-import { findConflictingSibling, isTextSceneFile } from '../../tscene/format-registry';
+import { findConflictingSibling, isTextSceneFile, sceneKindOfAny } from '../../tscene/format-registry';
 import { isTsceneSource, tsceneTextToSave, withoutTsceneExtras } from '../asset-handler/assets/scene/tscene';
 import * as lodash from 'lodash';
 
 const REIMPORT_BUSY_TIMEOUT_MS = 10_000;
+
+export type AssetChangeOrigin = 'build-gate';
+
+export interface ReimportAssetOptions {
+    origin?: AssetChangeOrigin;
+}
 
 /** A symlink occupies its name even when the referenced path does not exist. */
 function hasPathEntrySync(path: string): boolean {
@@ -535,8 +541,27 @@ class AssetOperation extends EventEmitter {
         options.target = this._checkOverwrite(options.target, options);
         assertNoConflictingSceneSibling(options.target);
         const affectedGraphs = this._queryAnimationGraphAssetsAt(options.target);
-        return this._runAnimationGraphExternalWrites(affectedGraphs, async () => {
-            const assetPath = await assetHandlerManager.createAsset(options);
+        const executeCreate = async () => {
+            let createOptions = options;
+            const kind = sceneKindOfAny(options.target);
+            if (kind && isTsceneSource(options.target) && options.content !== undefined) {
+                const existing = assetQuery.queryAsset(options.target);
+                const rawContent: string | Buffer = typeof options.content === 'string' || Buffer.isBuffer(options.content)
+                    ? options.content
+                    : JSON.stringify(options.content);
+                const contentToWrite = tsceneTextToSave(
+                    {
+                        uuid: existing?.uuid ?? '',
+                        url: this._pathToDbUrlIfInsideAssetDB(options.target),
+                        basename: basename(options.target, extname(options.target)),
+                    },
+                    kind,
+                    rawContent,
+                    () => null,
+                );
+                createOptions = { ...options, content: contentToWrite };
+            }
+            const assetPath = await assetHandlerManager.createAsset(createOptions);
             await assetDBManager.addTask(this._refreshAsset.bind(this), [assetPath]);
             const asset = assetQuery.queryAsset(assetPath);
             if (!asset) {
@@ -546,6 +571,12 @@ class AssetOperation extends EventEmitter {
                 throw asset.importError || new Error(`Create asset in ${options.target} failed`);
             }
             return assetQuery.encodeAsset(asset);
+        };
+        return this._runAnimationGraphExternalWrites(affectedGraphs, () => {
+            if (isTsceneSource(options.target) && options.content !== undefined) {
+                return this._withTsceneSaveLock(options.target, executeCreate);
+            }
+            return executeCreate();
         });
     }
 
@@ -900,46 +931,70 @@ class AssetOperation extends EventEmitter {
         return dirnameForDbUrlOrPath(pathOrUrlOrUUID);
     }
 
+    private readonly _changeOrigins = new Map<string, AssetChangeOrigin>();
+
+    changeOriginOf(uuid: string): AssetChangeOrigin | undefined {
+        if (!uuid) return undefined;
+        const direct = this._changeOrigins.get(uuid);
+        if (direct) return direct;
+        const mainUuid = uuid.split('@')[0];
+        return mainUuid !== uuid ? this._changeOrigins.get(mainUuid) : undefined;
+    }
+
     /**
      * 重新导入某个资源
      * @param pathOrUrlOrUUID 
      * @returns 
      */
-    async reimportAsset(pathOrUrlOrUUID: string): Promise<IAssetInfo> {
+    async reimportAsset(pathOrUrlOrUUID: string, options?: ReimportAssetOptions): Promise<IAssetInfo> {
         return this._runAnimationGraphExternalWrites(this._queryAnimationGraphAssetsAt(pathOrUrlOrUUID), async () => {
-            return await assetDBManager.addTask(this._reimportAsset.bind(this), [pathOrUrlOrUUID]);
+            return await assetDBManager.addTask(this._reimportAsset.bind(this), [pathOrUrlOrUUID, options]);
         });
     }
 
-    private async _reimportAsset(pathOrUrlOrUUID: string): Promise<IAssetInfo> {
+    private async _reimportAsset(pathOrUrlOrUUID: string, options?: ReimportAssetOptions): Promise<IAssetInfo> {
         // 底层的 reimport 不支持子资源的 url 改为使用 uuid 重新导入
         if (pathOrUrlOrUUID.startsWith('db://')) {
             pathOrUrlOrUUID = url2uuid(pathOrUrlOrUUID);
         }
-        let asset = await reimport(pathOrUrlOrUUID);
-        let busyDeadline = 0;
-        while (!asset) {
-            const existingAsset = assetQuery.queryAsset(pathOrUrlOrUUID);
-            if (!existingAsset) {
-                throw new Error(`无法找到资源 ${pathOrUrlOrUUID}, 请检查参数是否正确`);
-            }
-            busyDeadline ||= Date.now() + REIMPORT_BUSY_TIMEOUT_MS;
-            const remainingTime = busyDeadline - Date.now();
-            if (remainingTime <= 0) {
-                throw new Error(`Reimport asset ${pathOrUrlOrUUID} timed out waiting for the current import to finish`);
-            }
-            if (!existingAsset.init) {
-                await waitForAssetInit(existingAsset, remainingTime, pathOrUrlOrUUID);
-            }
-            if (Date.now() >= busyDeadline) {
-                throw new Error(`Reimport asset ${pathOrUrlOrUUID} timed out waiting for the current import to finish`);
-            }
-            asset = await reimport(pathOrUrlOrUUID);
+        const origin = options?.origin;
+        const existingForOrigin = origin ? assetQuery.queryAsset(pathOrUrlOrUUID) : undefined;
+        const originKey = origin
+            ? (existingForOrigin?.uuid ?? pathOrUrlOrUUID).split('@')[0]
+            : undefined;
+        if (origin && originKey) {
+            this._changeOrigins.set(originKey, origin);
         }
-        if (!asset.imported || asset.invalid) {
-            throw asset.importError || new Error(`Reimport asset ${asset.source} failed`);
+        try {
+            let asset = await reimport(pathOrUrlOrUUID);
+            let busyDeadline = 0;
+            while (!asset) {
+                const existingAsset = assetQuery.queryAsset(pathOrUrlOrUUID);
+                if (!existingAsset) {
+                    throw new Error(`无法找到资源 ${pathOrUrlOrUUID}, 请检查参数是否正确`);
+                }
+                busyDeadline ||= Date.now() + REIMPORT_BUSY_TIMEOUT_MS;
+                const remainingTime = busyDeadline - Date.now();
+                if (remainingTime <= 0) {
+                    throw new Error(`Reimport asset ${pathOrUrlOrUUID} timed out waiting for the current import to finish`);
+                }
+                if (!existingAsset.init) {
+                    await waitForAssetInit(existingAsset, remainingTime, pathOrUrlOrUUID);
+                }
+                if (Date.now() >= busyDeadline) {
+                    throw new Error(`Reimport asset ${pathOrUrlOrUUID} timed out waiting for the current import to finish`);
+                }
+                asset = await reimport(pathOrUrlOrUUID);
+            }
+            if (!asset.imported || asset.invalid) {
+                throw asset.importError || new Error(`Reimport asset ${asset.source} failed`);
+            }
+            return assetQuery.encodeAsset(asset, ASSET_TREE_INFO_DATA_KEYS);
+        } finally {
+            if (originKey) {
+                this._changeOrigins.delete(originKey);
+            }
         }
-        return assetQuery.encodeAsset(asset, ASSET_TREE_INFO_DATA_KEYS);
     }
 
     /**

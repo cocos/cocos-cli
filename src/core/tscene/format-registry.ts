@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 
 export type SceneKind = 'scene' | 'prefab';
@@ -76,58 +76,81 @@ const FORMAT_CONFIG_PATHS = [
     'settings/v2/packages/project.json',
 ] as const;
 
-export function readExplicitProjectFormatMode(projectPath: string): ProjectFormatMode | undefined {
-    for (const rel of FORMAT_CONFIG_PATHS) {
-        const file = join(projectPath, rel);
-        if (!existsSync(file)) continue;
-        try {
-            const parsed = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
-            const direct = parsed.sceneFormat;
-            if (direct === 'text' || direct === 'json') return direct;
-            const nested = (parsed.project as Record<string, unknown> | undefined)?.sceneFormat;
-            if (nested === 'text' || nested === 'json') return nested;
-        } catch {
-            continue;
-        }
-    }
-    return undefined;
+interface FormatConfigStamp {
+    exists: boolean;
+    mtimeMs: number;
+    ctimeMs: number;
+    size: number;
 }
 
-export function hasTextFormatAssets(projectPath: string): boolean {
-    const assetsDir = join(projectPath, 'assets');
-    if (!existsSync(assetsDir)) return false;
-    const stack = [assetsDir];
-    while (stack.length > 0) {
-        const current = stack.pop()!;
-        let entries;
+const projectFormatModeCache = new Map<string, { stamps: FormatConfigStamp[]; explicit: ProjectFormatMode | undefined }>();
+
+function statFormatConfig(file: string): FormatConfigStamp {
+    try {
+        const st = statSync(file);
+        return { exists: true, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size };
+    } catch {
+        return { exists: false, mtimeMs: 0, ctimeMs: 0, size: 0 };
+    }
+}
+
+function sameStamps(a: readonly FormatConfigStamp[], b: readonly FormatConfigStamp[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        if (a[i].exists !== b[i].exists || a[i].mtimeMs !== b[i].mtimeMs || a[i].ctimeMs !== b[i].ctimeMs || a[i].size !== b[i].size) {
+            return false;
+        }
+    }
+    return true;
+}
+
+export function clearProjectFormatModeCache(projectPath?: string): void {
+    if (projectPath === undefined) {
+        projectFormatModeCache.clear();
+        return;
+    }
+    projectFormatModeCache.delete(resolve(projectPath));
+}
+
+export function readExplicitProjectFormatMode(projectPath: string): ProjectFormatMode | undefined {
+    const key = resolve(projectPath);
+    const files = FORMAT_CONFIG_PATHS.map((rel) => join(key, rel));
+    const stamps = files.map(statFormatConfig);
+    const cached = projectFormatModeCache.get(key);
+    if (cached && sameStamps(cached.stamps, stamps)) {
+        return cached.explicit;
+    }
+    let explicit: ProjectFormatMode | undefined;
+    for (let i = 0; i < files.length; i++) {
+        if (!stamps[i].exists) continue;
         try {
-            entries = readdirSync(current, { withFileTypes: true });
+            const parsed = JSON.parse(readFileSync(files[i], 'utf8')) as Record<string, unknown>;
+            const direct = parsed.sceneFormat;
+            if (direct === 'text' || direct === 'json') {
+                explicit = direct;
+                break;
+            }
+            const nested = (parsed.project as Record<string, unknown> | undefined)?.sceneFormat;
+            if (nested === 'text' || nested === 'json') {
+                explicit = nested;
+                break;
+            }
         } catch {
             continue;
         }
-        for (const entry of entries) {
-            if (entry.name.startsWith('.')) continue;
-            const full = join(current, entry.name);
-            if (entry.isDirectory()) {
-                stack.push(full);
-            } else if (entry.isFile() && isTextSceneFile(entry.name)) {
-                return true;
-            }
-        }
     }
-    return false;
+    projectFormatModeCache.set(key, { stamps, explicit });
+    return explicit;
 }
 
 /**
- * Resolves project format mode for Route Y isolation:
- * - Explicit `sceneFormat` config always wins.
- * - Unconfigured projects containing `.tscene`/`.tprefab` operate in `text` mode.
- * - Unconfigured legacy projects stay in `json` mode until explicitly migrated.
+ * Resolves project format mode with config-first semantics:
+ * - Explicit `sceneFormat` config in `settings/cocos.config.json` or `settings/v2/packages/project.json` wins.
+ * - Unconfigured legacy projects stay in `json` mode (even if an individual `.tprefab`/`.tscene` is present)
+ *   until explicitly migrated.
  */
 export function resolveProjectFormatMode(projectPath: string): ProjectFormatMode {
-    const explicit = readExplicitProjectFormatMode(projectPath);
-    if (explicit) return explicit;
-    return hasTextFormatAssets(projectPath) ? 'text' : 'json';
+    return readExplicitProjectFormatMode(projectPath) ?? 'json';
 }
 
 export interface FormatCollision {

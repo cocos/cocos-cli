@@ -108,6 +108,8 @@ export function checkInstanceOverrides(
                             DiagnosticCode.REF_BROKEN,
                             `The target override source ${JSON.stringify(list(sourceInfo.localID))} does not exist in the source prefab`,
                             [index, 'sourceInfo'],
+                            'value',
+                            { prefabInternal: true },
                         );
                     }
                 }
@@ -129,6 +131,8 @@ export function checkInstanceOverrides(
                         DiagnosticCode.REF_BROKEN,
                         `The target override target ${JSON.stringify(list(targetInfo.localID))} does not exist in the source prefab`,
                         [index, 'targetInfo'],
+                        'value',
+                        { prefabInternal: true },
                     );
                 }
             }

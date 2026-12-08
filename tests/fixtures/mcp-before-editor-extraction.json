@@ -451,7 +451,7 @@
     "decorators": [
       "@tool('assets-save-asset')",
       "@title('Save Asset Data')",
-      "@description('Save complete content to an existing asset file. Required arguments: pathOrUrlOrUUID (existing asset URL, UUID, or file path) and data (complete file content). Do not call this tool with empty arguments. This tool does not create new assets or temporary files; create the asset first with assets-create-asset-by-type or assets-create-asset, then call save. For scripts, pass complete syntactically valid content. For scene and prefab assets, pass complete valid Cocos serialized JSON; prefer scene-* tools and scene-save for scene graph edits.')",
+      "@description('Save complete content to an existing asset file. Required arguments: pathOrUrlOrUUID (existing asset URL, UUID, or file path) and data (complete file content). Do not call this tool with empty arguments. This tool does not create new assets or temporary files; create the asset first with assets-create-asset-by-type or assets-create-asset, then call save. For scripts, pass complete syntactically valid content. For legacy JSON scene and prefab assets (.scene/.prefab), pass complete valid Cocos serialized JSON (prefer scene-* tools and scene-save). For .tscene and .tprefab text assets, pass valid tscene YAML text (never hand-written raw JSON) and run tscene-validate after edits.')",
       "@result(SchemaSaveAssetResult)"
     ],
     "parameters": [
@@ -1163,7 +1163,7 @@
     "decorators": [
       "@tool('scene-erase-lod')",
       "@title('Erase LOD level')",
-      "@description('Erase an LOD level from a cc.LODGroup. Index must identify an existing level, and at least one LOD level must remain.')",
+      "@description('Erase an LOD level from a cc.LODGroup. Index must identify an existing level, and at least one LOD level must remain. Only effective when the host has a scene/prefab open; operates on the live in-memory scene.')",
       "@result(SchemaLODGroupLevelsResult)"
     ],
     "parameters": [
@@ -1177,7 +1177,7 @@
     "decorators": [
       "@tool('scene-insert-lod')",
       "@title('Insert LOD level')",
-      "@description('Insert an LOD level into a cc.LODGroup. Index must be from 0 through lodCount, at most 8 levels are allowed, and screenUsagePercentage must be in (0, 1]. Omit screenUsagePercentage to let the engine calculate it.')",
+      "@description('Insert an LOD level into a cc.LODGroup. Index must be from 0 through lodCount, at most 8 levels are allowed, and screenUsagePercentage must be in (0, 1]. Omit screenUsagePercentage to let the engine calculate it. Only effective when the host has a scene/prefab open; operates on the live in-memory scene.')",
       "@result(SchemaLODGroupLevelsResult)"
     ],
     "parameters": [
@@ -1309,7 +1309,7 @@
     "decorators": [
       "@tool('scene-recalculate-lod-group-bounds')",
       "@title('Recalculate LODGroup bounds')",
-      "@description('Recalculate localBoundaryCenter and objectSize from all Renderers referenced by a cc.LODGroup. The path must identify a cc.LODGroup component, e.g. \"Root/LOD/cc.LODGroup\". Returns zero values when no valid Renderer exists.')",
+      "@description('Recalculate localBoundaryCenter and objectSize from all Renderers referenced by a cc.LODGroup. The path must identify a cc.LODGroup component, e.g. \"Root/LOD/cc.LODGroup\". Returns zero values when no valid Renderer exists. Only effective when the host has a scene/prefab open; operates on the live in-memory scene.')",
       "@result(SchemaLODGroupBoundsResult)"
     ],
     "parameters": [
@@ -1323,7 +1323,7 @@
     "decorators": [
       "@tool('scene-regenerate-polygon-2d-points')",
       "@title('Regenerate PolygonCollider2D points')",
-      "@description('Regenerate cc.PolygonCollider2D points from the alpha contour of a Sprite on the same node. Falls back to the UITransform rectangle when no usable Sprite source exists. This overwrites the current points and records undo by default.')",
+      "@description('Regenerate cc.PolygonCollider2D points from the alpha contour of a Sprite on the same node. Falls back to the UITransform rectangle when no usable Sprite source exists. This overwrites the current points and records undo by default. Only effective when the host has a scene/prefab open; operates on the live in-memory scene.')",
       "@result(SchemaRegeneratePolygon2DPointsResult)"
     ],
     "parameters": [

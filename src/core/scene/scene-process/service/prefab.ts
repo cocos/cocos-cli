@@ -249,6 +249,10 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         this._softReload.invalidate();
     }
 
+    public invalidateSoftReload() {
+        this._softReload.invalidate('Editor reloaded from disk');
+    }
+
     public onNodeRemoved(node: Node) {
         nodeOperation.onNodeRemoved(node);
     }

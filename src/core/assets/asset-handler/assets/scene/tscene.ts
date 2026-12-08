@@ -8,6 +8,7 @@ import { canonicalSubSelector } from '../../../../tscene/asset-index';
 import { backfillAssetUuids } from '../../../../tscene/backfill';
 import { DEFAULT_FLOAT_TOLERANCE, stabilizeAgainstBaseline } from '../../../../tscene/baseline';
 import { DiagnosticCode, DIAGNOSTICS } from '../../../../tscene/codes';
+import { TsceneSaveConflictError } from '../../../../tscene/errors';
 import { DecodeDiagnostic, tsceneToSceneJson, UnknownFieldFact } from '../../../../tscene/decode';
 import { SourceText } from '../../../../tscene/document/json';
 import { sceneJsonToTscene } from '../../../../tscene/encode';
@@ -321,6 +322,7 @@ export function compileTsceneSource(asset: Asset, kind: SceneKind): CompiledTsce
     for (const item of compiled.diagnostics) console.warn(`[tscene] ${asset.url}: ${item.code} ${item.message}`);
     backfillAssetUuids(compiled.objects, lookup, { mode: 'compile' });
     const sourceDigest = computeSourceDigest(text);
+    invalidateSavedDigestChain(asset.uuid, sourceDigest);
     const rootObject = compiled.objects[1] as Record<string, any> | undefined;
     if (rootObject && typeof rootObject === 'object') {
         if (!rootObject.__editorExtras__ || typeof rootObject.__editorExtras__ !== 'object' || Array.isArray(rootObject.__editorExtras__)) {
@@ -434,6 +436,14 @@ function recordSavedDigest(
     savedDigestChains.set(uuid, { diskDigest: newDigest, acceptedDigests: accepted });
 }
 
+export function invalidateSavedDigestChain(uuid: string, importedDigest: string): void {
+    if (!uuid) return;
+    const existing = savedDigestChains.get(uuid);
+    if (existing && existing.diskDigest !== importedDigest) {
+        savedDigestChains.delete(uuid);
+    }
+}
+
 export function clearSavedDigestChains(): void {
     savedDigestChains.clear();
 }
@@ -480,9 +490,7 @@ export function tsceneTextToSave(
             baselineText = readFileSync(asset.source, 'utf8');
             initialDiskDigest = computeSourceDigest(baselineText);
             if (expectedDigest && !isExpectedDigestCompatible(asset.uuid, expectedDigest, initialDiskDigest)) {
-                throw new Error(
-                    `Save conflict on ${asset.url}: the file changed on disk since it was opened. Reload before saving to avoid overwriting external edits.`,
-                );
+                throw new TsceneSaveConflictError(asset.url, 'opened');
             }
         }
     }
@@ -585,9 +593,7 @@ export function tsceneTextToSave(
                         if (expectedDigest && asset.source && existsSync(asset.source)) {
                             const latestDiskDigest = computeSourceDigest(readFileSync(asset.source, 'utf8'));
                             if (!isExpectedDigestCompatible(asset.uuid, expectedDigest, latestDiskDigest)) {
-                                throw new Error(
-                                    `Save conflict on ${asset.url}: the file changed on disk while saving. Reload before saving to avoid overwriting external edits.`,
-                                );
+                                throw new TsceneSaveConflictError(asset.url, 'saving');
                             }
                         }
                         recordSavedDigest(asset.uuid, expectedDigest, initialDiskDigest, encoded.text, incomingObjects);
@@ -605,9 +611,7 @@ export function tsceneTextToSave(
         if (expectedDigest && asset.source && existsSync(asset.source)) {
             const latestDiskDigest = computeSourceDigest(readFileSync(asset.source, 'utf8'));
             if (!isExpectedDigestCompatible(asset.uuid, expectedDigest, latestDiskDigest)) {
-                throw new Error(
-                    `Save conflict on ${asset.url}: the file changed on disk while saving. Reload before saving to avoid overwriting external edits.`,
-                );
+                throw new TsceneSaveConflictError(asset.url, 'saving');
             }
         }
 

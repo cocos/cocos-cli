@@ -82,6 +82,26 @@ export function createTsceneMcpTools(projectPath: string): CustomMcpToolDefiniti
             handler: async (args) => {
                 const inPlace = Boolean(args.inPlace);
                 const dryRun = Boolean(args.dryRun);
+                if (inPlace && !dryRun) {
+                    try {
+                        const { Scene } = await import('../core/scene');
+                        const { Rpc } = await import('../core/scene/main-process/rpc');
+                        const hasOpen = await Scene.hasOpen();
+                        if (hasOpen) {
+                            const dirty = await Rpc.getInstance().request('Undo', 'isDirty', []).catch(() => false);
+                            if (dirty) {
+                                return {
+                                    status: 'error',
+                                    message: 'Refusing in-place format conversion while the currently open scene/prefab has unsaved changes. Save and close the active editor first, or run `cocos tscene convert` from the CLI.',
+                                    files: [],
+                                    diagnostics: [],
+                                };
+                            }
+                        }
+                    } catch {
+                        // Standalone contexts without an active Scene RPC session proceed normally.
+                    }
+                }
                 const report = convertAssets(
                     { projectPath, enginePath: resolveEnginePath() },
                     {

@@ -457,8 +457,9 @@ describe('Phase A/B Critical Audit Regressions (BUG-01 ~ BUG-12, D1/D3/Route Y)'
         const beforeFix = validate({ projectPath, enginePath: ENGINE_PATH, files: ['assets/Main.tscene'] });
         expect(beforeFix.status).toBe('invalid');
         const afterFix = validate({ projectPath, enginePath: ENGINE_PATH, files: ['assets/Main.tscene'], fix: true });
-        expect(afterFix.status).toBe('valid');
-        expect(readFileSync(scenePath, 'utf8')).not.toContain('CardInst/RemovedNode:');
+        expect(afterFix.status).toBe('invalid');
+        // v1 rule: validate --fix must never auto-prune dead override blocks.
+        expect(readFileSync(scenePath, 'utf8')).toContain('CardInst/RemovedNode:');
     });
 
     test('BUG-12 & Route Y: non-text-authorable tools stay exposed in text mode; json mode hides tscene-*; McpMiddleware refreshes formatMode dynamically', () => {
@@ -476,10 +477,16 @@ describe('Phase A/B Critical Audit Regressions (BUG-01 ~ BUG-12, D1/D3/Route Y)'
         expect(shouldExposeDecoratorTool('scene-create-node-by-type', 'json')).toBe(true);
         expect(shouldExposeDecoratorTool('scene-bake-lightmap', 'text')).toBe(true);
 
-        // `tscene-*` tools (including `tscene-convert`) are hidden in `json` mode and exposed in `text` mode
+        // Read-only query tools remain exposed in text mode; 21 live write/authoring tools stay hidden.
+        expect(LEGACY_LIVE_SCENE_TOOLS.size).toBe(21);
+        expect(shouldExposeDecoratorTool('scene-query-current', 'text')).toBe(true);
+        expect(shouldExposeDecoratorTool('scene-query-all-component', 'text')).toBe(true);
+
+        // `tscene-validate` is exposed in `text` mode; `tscene-convert` is hidden from daily agents in both modes.
         expect(shouldExposeTsceneCustomTool('tscene-convert', 'json')).toBe(false);
         expect(shouldExposeTsceneCustomTool('tscene-validate', 'json')).toBe(false);
-        expect(shouldExposeTsceneCustomTool('tscene-convert', 'text')).toBe(true);
+        expect(shouldExposeTsceneCustomTool('tscene-validate', 'text')).toBe(true);
+        expect(shouldExposeTsceneCustomTool('tscene-convert', 'text')).toBe(false);
 
         // McpMiddleware reflects dynamic formatMode changes without restart
         const projectPath = createTempProject({ sceneFormat: 'json' });
@@ -492,7 +499,7 @@ describe('Phase A/B Critical Audit Regressions (BUG-01 ~ BUG-12, D1/D3/Route Y)'
         writeFileSync(join(projectPath, 'settings/cocos.config.json'), JSON.stringify({ sceneFormat: 'text' }, null, 2), 'utf8');
         expect(mcp.getFormatMode()).toBe('text');
         expect(mcp.getExposedToolNames()).toContain('tscene-validate');
-        expect(mcp.getExposedToolNames()).toContain('tscene-convert');
+        expect(mcp.getExposedToolNames()).not.toContain('tscene-convert');
         expect(mcp.getExposedToolNames()).not.toContain('tscene-new');
         expect(mcp.getExposedToolNames()).not.toContain('tprefab-new');
     });
