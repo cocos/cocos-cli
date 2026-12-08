@@ -481,6 +481,8 @@ export class AssetDB extends EventEmitter {
         if (!this.options.readonly) throw new Error('A prebuilt Asset DB must be read-only.');
         this.prebuilt = true;
         this.dataManager.readonly = true;
+        this.infoManager.readonly = true;
+        this.dependencyManager.readonly = true;
         const snapshot: AssetDBSnapshot = await readJSON(this.cachePath);
         if (snapshot?.version !== SNAPSHOT_VERSION || !Array.isArray(snapshot.assets) || !snapshot.assets.length) {
             throw new Error(`Invalid prebuilt Asset DB index: ${this.cachePath}`);

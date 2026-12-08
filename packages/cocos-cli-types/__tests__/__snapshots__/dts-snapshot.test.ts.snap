@@ -4052,6 +4052,7 @@ export declare function defineConfig(options: RollupOptions): RollupOptions;
 export declare function defineConfig(options: RollupOptions[]): RollupOptions[];
 export declare class DependencyManager {
     static version: string;
+    readonly: boolean;
     file?: string;
     pathRoot: string;
     dependMap: DependMap;
@@ -5529,6 +5530,7 @@ export declare interface IndexConfig {
 }
 export declare class InfoManager {
     static version: string;
+    readonly: boolean;
     private file;
     pathRoot: string;
     private recordInfo;

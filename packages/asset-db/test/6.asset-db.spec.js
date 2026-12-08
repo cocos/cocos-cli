@@ -115,6 +115,33 @@ describe('AssetDB', () => {
             }
         });
 
+        it('keeps prebuilt record files unchanged when callers write library records', async () => {
+            runtimeDB = new AssetDB(options);
+            await runtimeDB.startFromSnapshot();
+            const asset = runtimeDB.getAsset(uuid);
+            const subasset = runtimeDB.getAsset(subassetUuid);
+            const records = ['.snapshot', '.snapshot-info.json', '.snapshot-data.json', '.snapshot-dependency.json'];
+            const before = {};
+            for (const record of records) {
+                before[record] = await fse.readFile(path.join(options.library, record), 'utf8');
+            }
+
+            // Public APIs that persist through the record managers must not touch the shared snapshot.
+            asset.depend('d41d8cd9-8f00-3204-a980-0998ecf8427e');
+            runtimeDB.dependencyManager.saveImmediate();
+            runtimeDB.infoManager.add(asset.source, Date.now(), asset.uuid);
+            runtimeDB.infoManager.saveImmediate();
+            await asset.save();
+            await subasset.save();
+            await asset.reset();
+            await runtimeDB.updateInfoManager();
+            await runtimeDB.save();
+
+            for (const record of records) {
+                expect(await fse.readFile(path.join(options.library, record), 'utf8')).to.equal(before[record]);
+            }
+        });
+
         it('rejects a missing or invalid artifact without scanning source', async () => {
             runtimeDB = new AssetDB({ ...options, library: path.join(root, 'missing') });
             await runtimeDB.startFromSnapshot().then(
