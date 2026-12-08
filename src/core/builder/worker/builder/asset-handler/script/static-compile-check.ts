@@ -1,27 +1,9 @@
 import chalk from 'chalk';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import path from 'path';
 import { promisify } from 'util';
 
-const execAsync = promisify(exec);
-
-/**
- * 检测是否为 Windows 系统
- */
-function isWindows(): boolean {
-    return process.platform === 'win32';
-}
-
-/**
- * 获取平台特定的 shell
- */
-function getShell(): string | undefined {
-    if (isWindows()) {
-        return 'cmd.exe';
-    }
-    // macOS/Linux 使用默认 shell
-    return undefined;
-}
+const execFileAsync = promisify(execFile);
 
 /**
  * 过滤 TypeScript 错误输出，只保留包含 "assets" 的错误
@@ -95,34 +77,34 @@ export async function runStaticCompileCheck(projectPath: string, showOutput: boo
         console.log('');
     }
 
-    // 切换到项目目录并执行命令
-    // 使用 2>&1 将 stderr 合并到 stdout，避免流写入冲突导致的乱序
-    // 使用 CLI 自身依赖的 tsc，避免在项目目录中找不到 tsc
+    // 用 CLI 自身依赖的 tsc：用户机器上不一定有全局 tsc，npx 还可能联网下载
     // 增加 --project 参数指定使用的 tsconfig.json，避免使用默认的项目根目录配置从而包含不需要的 d.ts 文件
     // 输出在代码中统一过滤，保证跨平台一致性
     const finalTsconfigPath = tsconfigPath || path.join(projectPath, 'temp', 'tsconfig.cocos.json');
-    const command = isWindows() 
-    ? `npx tsc --noEmit --project "${finalTsconfigPath}" 2>&1 | findstr /i "assets"`
-    : `tsc --noEmit --project "${finalTsconfigPath}" 2>&1`;
-    const shell = getShell();
+    let tsc: string;
+    try {
+        tsc = require.resolve('typescript/bin/tsc');
+    } catch {
+        if (showOutput) {
+            console.warn(chalk.yellow('⚠ TypeScript is not installed with the CLI, skipping the static compile check.'));
+        }
+        return { passed: true };
+    }
 
     try {
-        const execOptions: any = {
+        const execOptions = {
             cwd: projectPath,
             maxBuffer: 20 * 1024 * 1024, // 增加 buffer 大小到 20MB
             env: {
                 ...process.env,
+                ELECTRON_RUN_AS_NODE: '1', // 宿主是 Electron 时，process.execPath 也要按 Node 运行
                 CI: 'true',       // 告诉工具我们在 CI 环境中，避免交互式输出
                 FORCE_COLOR: '0', // 禁用颜色输出，避免控制字符干扰解析
             }
         };
-        if (shell) {
-            execOptions.shell = shell;
-        }
 
-        // 只读取 stdout，因为 stderr 已经合并进去了
-        const { stdout } = await execAsync(command, execOptions);
-        const output = String(stdout || '').trim();
+        const { stdout, stderr } = await execFileAsync(process.execPath, [tsc, '--noEmit', '--project', finalTsconfigPath], execOptions);
+        const output = `${stdout || ''}${stderr || ''}`.trim();
 
         if (!output) {
             // 没有输出，说明编译成功
@@ -148,8 +130,8 @@ export async function runStaticCompileCheck(projectPath: string, showOutput: boo
             return { passed: false, errorMessage: filteredOutput };
         }
 
-        // macOS/Linux 只有输出但无 assets 相关错误时，仍然显示原始输出，避免用户误以为没有错误
-        if (!isWindows() && output) {
+        // 只有输出但无 assets 相关错误时，仍然显示原始输出，避免用户误以为没有错误
+        if (output) {
             if (showOutput) {
                 console.warn(chalk.yellow('⚠ Non-assets TypeScript errors detected (showing full output):'));
                 console.error(output);
@@ -163,10 +145,10 @@ export async function runStaticCompileCheck(projectPath: string, showOutput: boo
         }
         return { passed: true };
     } catch (error: any) {
-        // execAsync 在命令返回非零退出码时会抛出错误
+        // execFileAsync 在命令返回非零退出码时会抛出错误
         // tsc 如果有错误会返回非零退出码，这是正常的
 
-        // 合并 stdout 和 stderr (虽然我们使用了 2>&1，但如果 execAsync 捕获到了 stderr 也要处理)
+        // 合并 stdout 和 stderr
         const errorStdout = String(error.stdout || '').trim();
         const errorStderr = String(error.stderr || '').trim();
         const fullOutput = (errorStdout + (errorStdout && errorStderr ? '\n' : '') + errorStderr).trim();
@@ -195,8 +177,8 @@ export async function runStaticCompileCheck(projectPath: string, showOutput: boo
             return { passed: false, errorMessage: filteredOutput };
         }
 
-        // macOS/Linux 只有输出但无 assets 相关错误时，仍然显示原始输出，避免用户误以为没有错误
-        if (!isWindows() && fullOutput) {
+        // 只有输出但无 assets 相关错误时，仍然显示原始输出，避免用户误以为没有错误
+        if (fullOutput) {
             if (showOutput) {
                 console.warn(chalk.yellow('⚠ Non-assets TypeScript errors detected (showing full output):'));
                 console.error(fullOutput);
