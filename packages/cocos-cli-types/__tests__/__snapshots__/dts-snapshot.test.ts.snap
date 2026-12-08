@@ -675,7 +675,7 @@ declare class AssetDBManager extends EventEmitter {
     private _removeDB;
     refresh(): Promise<unknown>;
     private _refresh;
-    autoRefreshAssetLazy(pathOrUrlOrUUID: string): Promise<boolean>;
+    autoRefreshAssetLazy(pathOrUrlOrUUID: string): Promise<unknown>;
     resume(): Promise<boolean>;
     addTask(func: Function, args: any[]): Promise<any>;
     private _addTaskToQueue;

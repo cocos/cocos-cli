@@ -638,7 +638,7 @@ class AssetDBManager extends EventEmitter {
      * 懒刷新资源，请勿使用，目前的逻辑是针对重刷文件夹定制的
      * @param file 
      */
-    public autoRefreshAssetLazy(pathOrUrlOrUUID: string): Promise<boolean> {
+    public autoRefreshAssetLazy(pathOrUrlOrUUID: string): Promise<unknown> {
         if (!this.waringRefreshAsset.includes(pathOrUrlOrUUID)) {
             this.waringRefreshAsset.push(pathOrUrlOrUUID);
         }
