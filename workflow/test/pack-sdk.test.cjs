@@ -51,6 +51,7 @@ test('CLI snapshot omits engine, secrets, test outputs and source lifecycle scri
 test('CLI dry-run leaves legacy HTTP tools untouched and packing upgrades only installed tools', async t => {
     const options = fixture(t);
     const { ToolDownloader, getToolsForPlatform } = require('../download-tools');
+    const { installedDigest } = require('../tool-integrity');
     const tool = getToolsForPlatform().find(item => item.dist === 'keystore');
     const manifest = 'static/tools/manifest.json';
     const key = 'static/tools/keystore/' + tool.requiredFile;
@@ -64,6 +65,7 @@ test('CLI dry-run leaves legacy HTTP tools untouched and packing upgrades only i
     });
     t.mock.method(ToolDownloader.prototype, 'extractFile', async (file, folder, entry) => {
         fs.copyFileSync(file, path.join(folder, entry));
+        return installedDigest(folder);
     });
     await packSdk({ ...options, dryRun: true });
     assert.deepEqual(calls, []);

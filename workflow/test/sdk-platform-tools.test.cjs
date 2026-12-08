@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { prepare } = require('../sdk-platform-tools');
 const { ToolDownloader, getToolsForPlatform } = require('../download-tools');
+const { installedDigest } = require('../tool-integrity');
 const prepareFull = (downloader, output) => prepare(downloader, output, false);
 function fixture(t) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cocos-tools-cache-'));
@@ -25,6 +26,7 @@ function downloader(root, fail = false) {
         const entry = path.join(target, requiredFile ?? 'tool.bin');
         fs.mkdirSync(path.dirname(entry), { recursive: true });
         fs.copyFileSync(file, entry);
+        return installedDigest(target);
     };
     return value;
 }
@@ -220,6 +222,36 @@ test('invalid replacement archives preserve the installed tool and its download 
     assert.equal(result.success, false);
     assert.match(result.error, /tar\.exe: Missing or empty PVRTexToolCLI\.exe.*Expand-Archive: Missing or empty PVRTexToolCLI\.exe/);
     assert.equal(fs.readFileSync(path.join(target, tool.requiredFile), 'utf8'), 'installed executable');
+    assert.equal(value.manifest[tool.dist], previous);
+    assert.deepEqual(fs.readdirSync(value.toolsDir), [tool.dist]);
+});
+
+test('a replacement with an unreadable auxiliary file leaves the old tool and manifest intact', async t => {
+    const value = downloader(fixture(t));
+    const tool = { dist: 'example', requiredFile: 'tool.exe', url: 'https://example.com/next.zip' };
+    const target = path.join(value.toolsDir, tool.dist);
+    fs.mkdirSync(target, { recursive: true });
+    fs.mkdirSync(value.tempDir);
+    fs.writeFileSync(path.join(target, tool.requiredFile), 'previous executable');
+    const previous = { url: 'https://example.com/previous.zip', installedSha256: await installedDigest(target) };
+    value.manifest[tool.dist] = previous;
+    value.platform = 'win32';
+    delete value.extractFile;
+    value.execFile = (command, args, options) => {
+        const staging = options.env?.COCOS_TOOL_OUTPUT ?? args.at(-1);
+        fs.writeFileSync(path.join(staging, tool.requiredFile), 'replacement executable');
+        fs.writeFileSync(path.join(staging, 'helper.dat'), 'replacement helper');
+    };
+    const readFile = fs.promises.readFile;
+    t.mock.method(fs.promises, 'readFile', (file, ...args) => {
+        if (path.basename(file) === 'helper.dat') return Promise.reject(new Error('Test helper file is unreadable'));
+        return readFile(file, ...args);
+    });
+
+    const result = await value.processTool(tool, 0, 1);
+    assert.equal(result.success, false);
+    assert.match(result.error, /Test helper file is unreadable/);
+    assert.equal(await installedDigest(target), previous.installedSha256);
     assert.equal(value.manifest[tool.dist], previous);
     assert.deepEqual(fs.readdirSync(value.toolsDir), [tool.dist]);
 });

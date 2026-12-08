@@ -365,11 +365,13 @@ class ToolDownloader {
         for (const [name, extract] of extractors) {
             const staging = fs.mkdtempSync(path.join(this.toolsDir, '.extract-'));
             try {
+                let digest;
                 try {
                     extract(staging);
                     if (!containsToolFiles(staging, requiredFile)) {
                         throw new Error(requiredFile ? `Missing or empty ${requiredFile}` : 'Tool directory contains no nonempty files');
                     }
+                    digest = await this.verifyStagedTool(staging);
                 } catch (error) {
                     const failure = `${name}: ${error.message}`;
                     failures.push(failure);
@@ -379,7 +381,7 @@ class ToolDownloader {
 
                 this.installDirectory(staging, target);
                 console.log(`✅ 解压完成 (${name}): ${path.basename(zipPath)}`);
-                return;
+                return digest;
             } finally {
                 this.checkPaths(staging);
                 if (fs.existsSync(staging) && path.dirname(fs.realpathSync.native(staging)) === root) {
@@ -425,6 +427,18 @@ class ToolDownloader {
         return ['.zip', '.tar', '.gz', '.7z', '.rar'].includes(ext);
     }
 
+    async verifyStagedTool(staging) {
+        this.checkPaths(staging);
+        if (this.platform === 'darwin') {
+            try {
+                this.execFile('chmod', ['-R', '+x', staging], { stdio: 'pipe' });
+            } catch (err) {
+                console.warn(`⚠️ 权限修复失败: ${err.message}`);
+            }
+        }
+        return installedDigest(staging);
+    }
+
     // Keep the previous install until the verified replacement is in place.
     installDirectory(staging, target) {
         this.checkPaths(target);
@@ -449,7 +463,9 @@ class ToolDownloader {
         try {
             fs.copyFileSync(sourcePath, path.join(staging, path.basename(sourcePath)));
             if (!containsToolFiles(staging, requiredFile)) throw new Error('Missing or empty tool: ' + targetDir);
+            const digest = await this.verifyStagedTool(staging);
             this.installDirectory(staging, targetDir);
+            return digest;
         } finally {
             this.checkPaths(staging);
             fs.rmSync(staging, { recursive: true, force: true });
@@ -476,32 +492,17 @@ class ToolDownloader {
 
             await this.downloadFile(tool.url, tempFilePath, 3, tool.sha256);
 
-            // 判断是否需要解压
-            if (this.isArchiveFile(tempFilePath)) {
-                // 解压文件
-                await this.extractFile(tempFilePath, targetDir, tool.requiredFile);
-            } else {
-                // 直接复制文件
-                await this.copyFile(tempFilePath, targetDir, tool.requiredFile);
-                if (!containsToolFiles(targetDir, tool.requiredFile)) throw new Error('Missing or empty tool: ' + tool.dist);
-            }
-
-            // 清理临时文件
-            fs.unlinkSync(tempFilePath);
-
-            // macOS 下修复权限
-            if (this.platform === 'darwin') {
-                try {
-                    execFileSync('chmod', ['-R', '+x', targetDir], { stdio: 'pipe' });
-                    console.log(`🔑 已修复权限: ${tool.dist}`);
-                } catch (err) {
-                    console.warn(`⚠️ 权限修复失败: ${err.message}`);
-                }
+            const digest = this.isArchiveFile(tempFilePath)
+                ? await this.extractFile(tempFilePath, targetDir, tool.requiredFile)
+                : await this.copyFile(tempFilePath, targetDir, tool.requiredFile);
+            this.recordTool(tool, digest);
+            try {
+                fs.unlinkSync(tempFilePath);
+            } catch (error) {
+                console.warn(`⚠️ 无法清理下载文件: ${fileName}`, error.message);
             }
 
             console.log(`✅ ${tool.dist} 处理完成`);
-            this.checkPaths(targetDir);
-            this.recordTool(tool, await installedDigest(targetDir));
 
             // 在 CI 环境下打印目录结构，方便调试
             if (process.env.GITHUB_ACTIONS) {

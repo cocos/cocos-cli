@@ -69,7 +69,10 @@ async function withUploadLock(session, name, action) {
     try {
         await client.send('MKD ' + lock);
     } catch (error) {
-        throw new Error(`Cannot lock SDK upload: ${directory}${lock}. ${error.message}`);
+        const detail = client.closed
+            ? ' The server may have created the lock before the connection closed. Check active publishers before manual cleanup.'
+            : '';
+        throw new Error(`Cannot lock SDK upload: ${directory}${lock}. ${error.message}${detail}`, { cause: error });
     }
     let marked = false;
     let failure;

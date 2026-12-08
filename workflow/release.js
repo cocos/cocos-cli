@@ -298,8 +298,9 @@ async function selectPreparedEngine() {
     }
     const sdk = await fs.realpath(context.args.engineSdk);
     if (path.relative(context.rootDir, sdk) === '') throw new Error('The Engine SDK must be a separate directory from the CLI workspace');
+    const publishing = context.configs.some(config => config.upload);
     const identity = await validateReleaseEngine(context.rootDir, sdk, undefined, {
-        requireClean: context.configs.some(config => config.zip && config.upload),
+        requireClean: publishing,
     });
     const expected = expectedEngineCommit(context.rootDir, identity.version, context.args.engineCommit);
     if (identity.commitId !== expected) throw commitMismatch(identity.version, expected, identity.commitId);
@@ -309,7 +310,7 @@ async function selectPreparedEngine() {
     }
     if (selection) {
         context.engineArchive = await prepareReleaseEngineArchive({
-            root: context.rootDir, receiptPath: context.args.engineSdkReceipt, receipt: selection,
+            root: context.rootDir, receiptPath: context.args.engineSdkReceipt, receipt: selection, localOnly: !publishing,
         });
         context.engine = { path: sdk, snapshot: context.engineArchive.snapshot, receipt: selection };
     } else {

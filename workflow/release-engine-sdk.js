@@ -110,7 +110,7 @@ async function downloadFromMirror(root, name, destination, fetcher) {
     }
 }
 
-async function verifyEnginePayload(engine, manifest, { requireClean = false, strict = false, existingCdnRecord = false } = {}) {
+async function verifyEnginePayload(engine, manifest, { requireClean = false, strict = false, allowLegacyProvenance = false } = {}) {
     validateManifest(manifest, engine, 'engine');
     if (requireClean && manifest.sourceDirty) {
         throw new Error('Engine SDK contains uncommitted changes or was built across commits. Repack from a clean Engine Git checkout before publishing.');
@@ -122,11 +122,13 @@ async function verifyEnginePayload(engine, manifest, { requireClean = false, str
         }
     }
     validateEngineOutputs(engine.location, engine.version, false, manifest);
-    // Only already registered CDN archives may predate build provenance.
-    const legacyCdn = existingCdnRecord && !Object.hasOwn(manifest, 'buildProvenance');
-    if (requireClean && !legacyCdn && (!commitPattern.test(manifest.commitId)
-        || manifest.buildProvenance?.commitId !== manifest.commitId || manifest.buildProvenance?.revision !== manifest.revision)) {
-        throw new Error('Engine SDK has no matching build provenance. Run npm run pack:engine-sdk without --skip-build before publishing.');
+    // A registered CDN archive or a local-only release may predate the provenance field.
+    // An explicit null is produced by newer packers for a build without provenance.
+    const legacy = allowLegacyProvenance && !Object.hasOwn(manifest, 'buildProvenance');
+    const matchingProvenance = manifest.buildProvenance?.commitId === manifest.commitId
+        && manifest.buildProvenance?.revision === manifest.revision;
+    if (requireClean && (!commitPattern.test(manifest.commitId) || (!legacy && !matchingProvenance))) {
+        throw new Error('Engine SDK has no matching build provenance. Run npm run pack:engine-sdk without --skip-build to rebuild it.');
     }
     await verifySdkFiles(engine.location, manifest, { strict });
 }
@@ -167,7 +169,7 @@ async function downloadEngineSdk({ root, identity, downloadBase = process.env.DO
             || !/^[\w.+-]+\.zip$/i.test(receipt.artifactName)) throw new Error('Invalid Engine SDK CDN record: ' + record);
         const file = path.join(workspace, receipt.artifactName);
         await downloadFromMirror(base, receipt.artifactName, file, fetcher);
-        const archive = await verifyArchive(root, workspace, file, receipt, true);
+        const archive = await verifyArchive(root, workspace, file, receipt, { allowLegacyProvenance: true });
         archive.receipt.downloadSource = 'cdn';
         keep = true;
         return archive;
@@ -180,13 +182,13 @@ async function downloadEngineSdk({ root, identity, downloadBase = process.env.DO
     }
 }
 
-async function verifyArchive(root, workspace, file, receipt, existingCdnRecord = false) {
+async function verifyArchive(root, workspace, file, receipt, { allowLegacyProvenance = false } = {}) {
     const { sha256 } = await hashReleaseZip(file);
     if (`sha256:${sha256}` !== receipt.zipSha256) throw new Error(`Engine SDK ZIP SHA-256 mismatch: ${file}`);
     const snapshot = path.join(workspace, 'engine');
     await fs.promises.mkdir(snapshot);
     extractEngineArchive(file, snapshot);
-    const identity = await validateReleaseEngine(root, snapshot, undefined, { requireClean: true, strict: true, existingCdnRecord });
+    const identity = await validateReleaseEngine(root, snapshot, undefined, { requireClean: true, strict: true, allowLegacyProvenance });
     if (Object.entries(identity).some(([key, value]) => receipt[key] !== value) || identity.commitId !== receipt.commitId) {
         throw new Error('Engine SDK ZIP does not match the release receipt');
     }
@@ -216,7 +218,7 @@ async function stageReleaseEngine({ source, receipt, archive, destination }) {
     }
 }
 
-async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'), source, receiptPath, receipt, publishDir, keepSnapshot = false }) {
+async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'), source, receiptPath, receipt, publishDir, keepSnapshot = false, localOnly = false }) {
     if (receiptPath) {
         if (!/^[\w.+-]+\.zip$/i.test(receipt?.artifactName) || !digestPattern.test(receipt.zipSha256)) {
             throw new Error('Engine SDK receipt must identify the original ZIP filename and SHA-256 for release metadata');
@@ -227,7 +229,7 @@ async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'
             // Keep the exact validated ZIP for bundling and upload, even if the download directory changes.
             const file = path.join(workspace, receipt.artifactName);
             await fs.promises.copyFile(original, file, fs.constants.COPYFILE_FICLONE);
-            return await verifyArchive(root, workspace, file, receipt);
+            return await verifyArchive(root, workspace, file, receipt, { allowLegacyProvenance: localOnly });
         } catch (error) {
             await fs.promises.rm(workspace, { recursive: true, force: true });
             throw error;

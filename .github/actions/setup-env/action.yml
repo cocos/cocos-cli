@@ -80,6 +80,11 @@ runs:
         path: static/tools
         key: ${{ steps.tools-cache.outputs.cache-primary-key }}
 
+    - name: Build Asset DB for CLI tests without Engine preparation
+      if: inputs.prepare-engine-source != 'true'
+      shell: bash
+      run: npm run build:asset-db
+
     - name: Test engine selection
       shell: bash
       run: |

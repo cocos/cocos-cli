@@ -24,6 +24,8 @@ Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作�
 
 本地发布同样会核对 SDK 内的 `commitId`。离线构建、复现历史版本或使用自定义引擎时，可用 `--engine-commit <完整 Git SHA>` 明确指定本次要发布的源码提交。
 
+仅本地打包时，`--engine-sdk-receipt` 可使用早于 `buildProvenance` 字段的旧 ZIP，仍会核对源码提交、ZIP 摘要和清单内容。本地 receipt 不可用于将缺少构建来源证明的旧包上传为新制品。
+
 发布会用所选 SDK 构建 CLI，并用隔离副本跑 Node.js 发布 E2E。`engine-sdk-selection.json` 记录使用的引擎版本和 revision。macOS 会核对清单中的 Unix 权限，并检查模拟器入口是否可执行。
 
 `pack:cli-sdk` 生成的独立快照和 Node.js、Electron 发布包都使用包内 `packages/cocos-cli-types/` 的声明文件。独立快照中的 `packages/cc-module/cc.d.ts` 和 `node_modules/cc/cc.d.ts`（如有）共用相同的相对引用。自定义引擎源码目录移动或删除后，这些引用仍能解析。使用临时 Engine SDK 时，构建结束后会恢复工作区原有的 `packages/cc-module/cc.d.ts`。如果构建前没有该文件，则删除临时生成的文件。
@@ -55,6 +57,8 @@ Actions 发布前会保留最近 6 个已完成的 CLI 发布目录。每个目�
 Engine 和 CLI 的 ZIP 上传到临时文件后，脚本会核对 SHA-256。FTP 服务器不支持 HASH 命令时，脚本会回读文件计算摘要。校验通过后才会改为正式文件名。
 
 上传任务会在每个锁目录内创建唯一的 `owner-<UUID>` 子目录。断线后，脚本尝试重新连接并清理本次任务的 `.upload-<UUID>` 临时文件和锁。若清理失败，日志会保留原始错误和需要检查的远端路径。传输失败仍会报错，恢复连接后请重新执行发布。脚本不会根据锁的存在时间强制解锁。
+
+如果连接在首次 `MKD` 返回前断开，源站可能已创建空锁，但客户端没有收到确认。此时脚本会报告锁路径并保留该锁，因为空锁也可能属于另一条正在发布的连接。请按下述步骤核对后清理。
 
 如果报错提示 `Cannot release FTP lock` 或重试时仍提示锁冲突，请由发布管理员执行以下检查。
 

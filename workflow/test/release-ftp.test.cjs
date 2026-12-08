@@ -180,6 +180,35 @@ test('the first publisher owns the CDN record across retries and competing ZIP n
     assert.equal(locks.size, 0);
 });
 
+test('losing the first MKD reply reports the unconfirmed lock and leaves it untouched', async () => {
+    const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/', ORG_UPLOAD_URL: 'ftp.example.test',
+        ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };
+    const key = '.lock-' + engineRecordName(receipt);
+    const locks = new Set();
+    const replyLost = new Error('connection closed before MKD reply');
+    const client = {
+        closed: false,
+        async access() {},
+        async ensureDir() {},
+        async send(command) {
+            assert.equal(command, 'MKD ' + key);
+            locks.add(key);
+            this.closed = true;
+            throw replyLost;
+        },
+        async removeEmptyDir() { assert.fail('must not remove a lock without proof of ownership'); },
+        async uploadFrom() { assert.fail('must not publish without the lock'); },
+        close() {},
+    };
+    await assert.rejects(uploadReleaseArchives({ file: 'original.zip', receipt }, [], env, client), error => {
+        assert(error.message.includes('/pink/engine-sdk/' + key));
+        assert.match(error.message, /Check active publishers before manual cleanup/);
+        assert.equal(error.cause, replyLost);
+        return true;
+    });
+    assert.deepEqual([...locks], [key]);
+});
+
 test('FTP reconnect releases both owned locks without deleting a replacement lock', async () => {
     const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/releases/', ORG_UPLOAD_URL: 'ftp.example.test',
         ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };

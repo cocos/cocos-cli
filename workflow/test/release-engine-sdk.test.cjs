@@ -183,6 +183,21 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     objects.set(base + released.name, () => new Response(legacyZip));
     const legacyArchive = await downloadEngineSdk(args);
     fs.rmSync(legacyArchive.workspace, { recursive: true });
+    const legacyReceipt = { ...receipt, artifactName: 'legacy.zip',
+        zipSha256: 'sha256:' + crypto.createHash('sha256').update(legacyZip).digest('hex') };
+    const legacyInput = { root, receiptPath: path.join(work, 'legacy-receipt.json'), receipt: legacyReceipt };
+    await assert.rejects(prepareReleaseEngineArchive(legacyInput), /build provenance/);
+    const localArchive = await prepareReleaseEngineArchive({ ...legacyInput, localOnly: true });
+    t.after(() => fs.rmSync(localArchive.workspace, { recursive: true, force: true }));
+    assert.deepEqual(localArchive.receipt, legacyReceipt);
+    assert.deepEqual(fs.readFileSync(localArchive.file), legacyZip);
+    await assert.rejects(prepareReleaseEngineArchive({ ...legacyInput, localOnly: true,
+        receipt: { ...legacyReceipt, zipSha256: 'sha256:' + '0'.repeat(64) } }), /SHA-256 mismatch/);
+    const unverifiedZip = path.join(work, 'unverified.zip');
+    await zipArchive(raw, unverifiedZip, { includeRoot: false });
+    const { sha256: unverifiedDigest } = await hashReleaseZip(unverifiedZip);
+    await assert.rejects(prepareReleaseEngineArchive({ ...legacyInput, localOnly: true,
+        receipt: { ...rawIdentity, artifactName: 'unverified.zip', zipSha256: 'sha256:' + unverifiedDigest } }), /build provenance/);
     for (const relative of ['native/external/CMakeLists.txt', ...(process.platform === 'darwin'
         ? ['scripts/native-pack-tool/xcode/package.json', 'scripts/native-pack-tool/xcode/index.js'] : [])]) {
         const missing = JSON.parse(originalManifest);
@@ -404,6 +419,17 @@ test('Publish delegates SDK reuse and compilation to release without Actions art
     assert.equal(steps.some(step => step.id === 'engine-sdk'), false);
     assert.equal(steps.find(step => step.id === 'release').with['engine-sdk'], undefined);
     assert.equal(steps.find(step => step.uses === './.github/actions/setup-env').with['prepare-engine-source'], 'false');
+});
+
+test('Publish setup builds Asset DB before engine selection tests when Engine preparation is skipped', () => {
+    const yaml = require('js-yaml');
+    const action = yaml.load(fs.readFileSync(path.join(root, '.github/actions/setup-env/action.yml'), 'utf8'));
+    const steps = action.runs.steps;
+    const installIndex = steps.findIndex(step => step.run === 'npm ci');
+    const buildIndex = steps.findIndex(step => step.run === 'npm run build:asset-db');
+    const testIndex = steps.findIndex(step => step.run?.includes('npm run test:engine-selection'));
+    assert.ok(installIndex >= 0 && installIndex < buildIndex && buildIndex < testIndex);
+    assert.equal(steps[buildIndex].if, "inputs.prepare-engine-source != 'true'");
 });
 
 test('Electron release validates source, protects existing outputs and creates ZIPs for uploads', {
