@@ -12,6 +12,7 @@ import {
     resolveApiUrl,
     resolveAuthUrl,
     startLogin,
+    windowsBrowserLaunch,
     writeSession,
     type TokenSession,
 } from './oauth';
@@ -29,6 +30,16 @@ describe('oauth login', () => {
         expect(url.searchParams.get('redirect_uri')).toBe('http://localhost:9/cb');
         expect(url.searchParams.get('state')).toBe('state-1');
         expect(url.search).not.toContain('pink_ide');
+    });
+
+    it('quotes the windows authorize URL so cmd keeps the query', () => {
+        const url = buildAuthorizeUrl(OAUTH_ENDPOINTS.auth, 'http://localhost:9/cb', 'state-1');
+        const launch = windowsBrowserLaunch(url);
+        expect(launch.command).toBe('cmd.exe');
+        expect(launch.windowsVerbatimArguments).toBe(true);
+        expect(launch.args).toEqual(['/c', 'start', '""', `"${url}"`]);
+        expect(launch.args[3]).toContain('&redirect_uri=');
+        expect(launch.args[3]).toContain('&state=');
     });
 
     it('uses COCOS_AUTH_URL when it is set', () => {

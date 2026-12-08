@@ -67,13 +67,32 @@ export function clearSession(file: string): boolean {
     return true;
 }
 
+/**
+ * cmd.exe strips quotes and then treats & as a command separator.
+ * Pass the title and URL already quoted, and keep Node from quoting again.
+ */
+export function windowsBrowserLaunch(url: string): { command: string; args: string[]; windowsVerbatimArguments: true } {
+    const quotedUrl = `"${url.replace(/"/g, '%22')}"`;
+    return {
+        command: 'cmd.exe',
+        args: ['/c', 'start', '""', quotedUrl],
+        windowsVerbatimArguments: true,
+    };
+}
+
 export function openBrowser(url: string): void {
     if (process.platform === 'darwin') {
         spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
         return;
     }
     if (process.platform === 'win32') {
-        spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+        const launch = windowsBrowserLaunch(url);
+        spawn(launch.command, launch.args, {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true,
+            windowsVerbatimArguments: launch.windowsVerbatimArguments,
+        }).unref();
         return;
     }
     spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
