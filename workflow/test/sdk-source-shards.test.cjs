@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { prepareSources } = require('../sdk-engine-sources');
 const { plan, aggregate, archive } = require('../sdk-ci-shards');
-const { bundle: bundleSources, prepare, verify } = require('../sdk-source-shards');
+const { bundle: bundleSources, prepare, verify, zipVerifiedEngine } = require('../sdk-source-shards');
 const { describeArtifact } = require('../sdk-matrix');
 const { packSdk, REQUIRED } = require('../pack-sdk');
 const crypto = require('node:crypto');
@@ -73,8 +73,12 @@ test('one source shard restores shared inputs, builds only its commit and immedi
         const engine = path.join(dir, 'engine');
         write(path.join(engine, 'package.json'), { name: 'engine', version: '4.0.1' });
         for (const file of REQUIRED.engine) write(path.join(engine, file), 'prepared');
+        require('./engine-output-fixture.cjs')(engine, '4.0.1');
         const sdk = path.join(dir, 'sdk');
         await packSdk({ kind: 'engine', source: engine, output: sdk });
+        const sdkManifest = path.join(sdk, 'engine-sdk.json');
+        write(sdkManifest, { ...read(sdkManifest), commitId: job.engineCommit,
+            buildProvenance: { commitId: job.engineCommit, revision: read(sdkManifest).revision } });
         const descriptor = await describeArtifact(sdk, 'engine');
         const report = { status: 'prepared', refs: [{ ...manifest.engines[1].source, sdk: descriptor }] };
         write(path.join(options.output, 'source-report.json'), report);
@@ -92,8 +96,50 @@ test('one source shard restores shared inputs, builds only its commit and immedi
     const result = await verify(job, bundle, output, dependencies);
     assert.equal(result.status, 'passed');
     assert.equal(aggregate({ include: [job] }, [result]).count, 1);
+    const zipPath = await zipVerifiedEngine(output);
+    assert.equal(path.basename(zipPath), `engine-sdk-4.0.1-${process.platform}-${process.arch}-node${process.versions.modules}-${job.id}.zip`);
+    if (['win32', 'darwin'].includes(process.platform)) {
+        const releaseZip = await zipVerifiedEngine(output, '26120212');
+        assert(path.basename(releaseZip).endsWith('-' + job.engineCommit + '.zip'));
+    }
+    const zip = await require('jszip').loadAsync(fs.readFileSync(zipPath));
+    const metadata = JSON.parse(await zip.file('engine-sdk.json').async('string'));
+    assert.equal(metadata.revision, result.engineRevision);
+    assert.deepEqual(Object.values(zip.files).filter(entry => !entry.dir).map(entry => entry.name).sort(),
+        [...metadata.files.map(file => file.path), 'engine-sdk.json'].sort());
+    const preparedPath = read(path.join(output, 'sources/source-report.json')).refs[0].sdk.location;
+    const declaration = path.join(preparedPath, 'bin/.declarations/cc.d.ts');
+    const original = fs.readFileSync(declaration);
+    const originalZip = fs.readFileSync(zipPath);
+    write(declaration, 'modified');
+    await assert.rejects(zipVerifiedEngine(output), /SHA256 mismatch: .*cc\.d\.ts/);
+    fs.writeFileSync(declaration, original);
+    const extra = path.join(preparedPath, 'bin/extra.js');
+    write(extra, 'unexpected');
+    await assert.rejects(zipVerifiedEngine(output), /Unexpected SDK archive entry: bin\/extra.js/);
+    fs.unlinkSync(extra);
+    const sdkManifest = path.join(preparedPath, 'engine-sdk.json');
+    const originalManifest = fs.readFileSync(sdkManifest);
+    const reportPath = path.join(output, 'sources/source-report.json');
+    const originalReport = fs.readFileSync(reportPath);
+    const dirtyReport = read(reportPath);
+    write(sdkManifest, { ...metadata, sourceDirty: true });
+    dirtyReport.refs[0].sdk = await describeArtifact(preparedPath, 'engine');
+    write(reportPath, dirtyReport);
+    await assert.rejects(zipVerifiedEngine(output), /uncommitted changes/);
+    fs.writeFileSync(sdkManifest, originalManifest);
+    fs.writeFileSync(reportPath, originalReport);
+    assert.deepEqual(fs.readFileSync(zipPath), originalZip);
+    const simulator = require('../build-simulator').platformArtifacts[process.platform];
+    if (simulator) {
+        fs.unlinkSync(path.join(preparedPath, 'native/simulator/Release', simulator.entry));
+        await assert.rejects(zipVerifiedEngine(output), /Missing Engine SDK build artifact/);
+    }
+    fs.unlinkSync(path.join(preparedPath, 'bin/dev/cc-min/min.js'));
+    await assert.rejects(zipVerifiedEngine(output), /cc-min/);
     await assert.rejects(verify(job, bundle, output, { runMatrix: async () => ({ status: 'failed', pairs: [] }) }), /unit\/E2E/);
     assert.equal(read(path.join(output, 'shard-result.json')).status, 'failed');
+    await assert.rejects(zipVerifiedEngine(output), /must pass/);
     const report = read(path.join(output, 'sources/source-report.json')); report.refs[0].commit = commits[0];
     write(path.join(output, 'sources/source-report.json'), report);
     await assert.rejects(verify(job, bundle, output, dependencies), /identity/);

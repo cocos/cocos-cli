@@ -125,16 +125,19 @@ test('CI restores downloads before installation and caches tools after successfu
     const steps = action.runs.steps;
     const install = steps.findIndex(step => step.run === 'npm ci');
     const build = steps.findIndex(step => step.run === 'npm run setup:dev -- --force');
+    const preparesEngineSource = "inputs.prepare-engine-source == 'true'";
+    assert.equal(action.inputs['prepare-engine-source'].default, 'true');
     assert.equal(steps[build].env.COCOS_STRICT_TOOL_DOWNLOADS, 'true');
     assert.equal(steps[install].if, undefined);
-    assert.equal(steps[build].if, undefined);
+    assert.equal(steps[build].if, preparesEngineSource);
     for (const id of ['npm-cache', 'tools-cache']) {
         const restore = steps.findIndex(step => step.id === id);
         const save = steps.findIndex(step => step.uses === 'actions/cache/save@v4' && step.with.key.includes(id));
         assert.ok(restore >= 0 && restore < install);
         assert.ok(save > (id === 'tools-cache' ? build : install));
         assert.equal(steps[save].with.path, steps[restore].with.path);
-        assert.equal(steps[save].if, `steps.${id}.outputs.cache-hit != 'true'`);
+        const cacheMiss = `steps.${id}.outputs.cache-hit != 'true'`;
+        assert.equal(steps[save].if, id === 'tools-cache' ? `${preparesEngineSource} && ${cacheMiss}` : cacheMiss);
     }
     const toolsCache = steps.find(step => step.id === 'tools-cache');
     assert.equal(toolsCache.with['restore-keys'], undefined);

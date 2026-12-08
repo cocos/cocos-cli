@@ -8,6 +8,7 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { packSdk, planSdk, dependencies, REQUIRED } = require('../pack-sdk.js');
+const { platformArtifacts } = require('../build-simulator');
 
 const internalLibrary = 'dist/internal-assets';
 const internalIndex = `${internalLibrary}/.internal`;
@@ -40,13 +41,15 @@ test('CLI snapshot omits engine, secrets, test outputs and source lifecycle scri
     write(options.source, 'dist/core/test/example.js', 'test');
     write(options.source, 'config.local.json', 'private');
     write(options.source, '.npmrc', 'private');
+    write(options.source, 'packages/cc-module/.env.local', 'private');
+    write(options.source, 'dist/.npmrc', 'private');
     write(options.source, 'docs/en/guide.md', 'MCP documentation');
     write(options.source, 'docs/dev/internal.md', 'internal');
     write(options.source, 'docs/dev/environment-setup.md', 'environment guide');
     write(options.source, 'config.local.example.json', { enginePath: 'packages/engine' });
     const result = await packSdk(options);
     assert.equal(result.version, '4.0.0');
-    for (const file of ['packages/engine', 'packages/cc-module/src', 'dist/core/test', 'config.local.json', '.npmrc', '.sdk-incomplete', 'docs/dev/internal.md']) assert.equal(fs.existsSync(path.join(options.output, file)), false, file);
+    for (const file of ['packages/engine', 'packages/cc-module/src', 'dist/core/test', 'config.local.json', '.npmrc', 'dist/.npmrc', 'packages/cc-module/.env.local', '.sdk-incomplete', 'docs/dev/internal.md']) assert.equal(fs.existsSync(path.join(options.output, file)), false, file);
     assert.equal(fs.readFileSync(path.join(options.output, 'docs/en/guide.md'), 'utf8'), 'MCP documentation');
     assert.equal(fs.readFileSync(path.join(options.output, 'workflow/engine-path.js'), 'utf8'), 'prepared');
     assert.equal(fs.readFileSync(path.join(options.output, 'docs/dev/environment-setup.md'), 'utf8'), 'environment guide');
@@ -55,20 +58,193 @@ test('CLI snapshot omits engine, secrets, test outputs and source lifecycle scri
     assert.equal(fs.readFileSync(path.join(options.source, 'dist/cli.js'), 'utf8'), 'prepared');
 });
 
+test('CLI dry-run leaves legacy HTTP tools untouched and packing upgrades only installed tools', async t => {
+    const options = fixture(t);
+    const { ToolDownloader, getToolsForPlatform } = require('../download-tools');
+    const { installedDigest } = require('../tool-integrity');
+    const tool = getToolsForPlatform().find(item => item.dist === 'keystore');
+    const manifest = 'static/tools/manifest.json';
+    const key = 'static/tools/keystore/' + tool.requiredFile;
+    const legacy = { keystore: { url: tool.url.replace('https:', 'http:') } };
+    write(options.source, manifest, legacy);
+    write(options.source, key, 'old');
+    const calls = [];
+    t.mock.method(ToolDownloader.prototype, 'downloadFile', async (url, file, retries, digest) => {
+        calls.push([url, digest]);
+        fs.writeFileSync(file, 'verified');
+    });
+    t.mock.method(ToolDownloader.prototype, 'extractFile', async (file, folder, entry) => {
+        fs.copyFileSync(file, path.join(folder, entry));
+        return installedDigest(folder);
+    });
+    await packSdk({ ...options, dryRun: true });
+    assert.deepEqual(calls, []);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.source, manifest))), legacy);
+    await packSdk(options);
+    assert.deepEqual(calls, [[tool.url, tool.sha256]]);
+    assert.equal(fs.readFileSync(path.join(options.output, key), 'utf8'), 'verified');
+    const updated = JSON.parse(fs.readFileSync(path.join(options.output, manifest))).keystore;
+    assert.equal(updated.url, tool.url);
+    assert.match(updated.installedSha256, /^[a-f0-9]{64}$/);
+    await packSdk({ ...options, output: options.output + '-warm' });
+    assert.equal(calls.length, 1);
+});
+
+test('CLI snapshot keeps platform runtime assets while omitting adapter sources, maps and foreign tools', async t => {
+    const options = fixture(t);
+    const platform = 'packages/platforms/example/';
+    for (const file of ['adapter/src.js', 'scripts/build.ts', 'dist/index.js.map', 'tsconfig.json', 'static/__MACOSX/._example']) {
+        write(options.source, platform + file, 'private');
+    }
+    write(options.source, platform + 'dist/index.js', 'run();\n//# sourceMappingURL=data:application/json;base64,e30=');
+    for (const file of ['package.json', 'i18n/en.js', 'tools/runtime.zip']) write(options.source, platform + file, 'keep');
+    write(options.source, 'static/tools/foreign/tool', 'omit');
+    write(options.source, 'static/tools/keystore/debug.keystore', 'keep');
+    const { url, sha256 } = require('../download-tools').getToolsForPlatform().find(t => t.dist === 'keystore');
+    const installedSha256 = await require('../tool-integrity').installedDigest(path.join(options.source, 'static/tools/keystore'));
+    const keystore = { url, sha256, installedSha256 };
+    write(options.source, 'static/tools/manifest.json', { foreign: { url: 'old' }, keystore });
+    await packSdk(options);
+    const manifest = JSON.parse(fs.readFileSync(path.join(options.output, 'cli-sdk.json')));
+    const files = manifest.files.map(entry => entry.path);
+    assert.deepEqual(files.filter(file => file.startsWith(platform)).map(file => file.slice(platform.length)),
+        ['dist/index.js', 'i18n/en.js', 'package.json', 'tools/runtime.zip']);
+    assert.equal(fs.readFileSync(path.join(options.output, platform, 'dist/index.js'), 'utf8'), 'run();\n');
+    assert(!files.includes('static/tools/foreign/tool'));
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.output, 'static/tools/manifest.json'))), { keystore });
+});
+
+test('CLI snapshot resolves both cc declaration proxies without the original engine checkout', async t => {
+    const options = fixture(t);
+    const { source, output } = options;
+    write(source, 'package.json', { name: 'test-cli', version: '4.0.0', dependencies: { cc: 'file:./packages/cc-module' } });
+    write(source, 'packages/cc-module/package.json', { name: 'cc', version: '4.0.0' });
+    const original = '/// <reference path="../../../custom-engine/bin/.declarations/cc.d.ts" />';
+    write(source, 'packages/cc-module/cc.d.ts', original);
+    fs.mkdirSync(path.join(source, 'node_modules'));
+    fs.symlinkSync(path.join(source, 'packages/cc-module'), path.join(source, 'node_modules/cc'), process.platform === 'win32' ? 'junction' : 'dir');
+    await packSdk(options);
+    const manifest = JSON.parse(fs.readFileSync(path.join(output, 'cli-sdk.json')));
+    for (const relative of ['packages/cc-module/cc.d.ts', 'node_modules/cc/cc.d.ts']) {
+        const file = path.join(output, relative);
+        const text = fs.readFileSync(file, 'utf8');
+        const targets = [...text.matchAll(/<reference path="([^"]+)"/g)].map(match => path.resolve(path.dirname(file), match[1]));
+        assert.deepEqual(targets, ['cc.d.ts', 'cc.editor.d.ts'].map(name => path.join(output, 'packages/cocos-cli-types', name)));
+        for (const target of targets) assert.equal(fs.readFileSync(target, 'utf8'), 'prepared');
+        assert.equal(manifest.files.find(entry => entry.path === relative).sha256, crypto.createHash('sha256').update(text).digest('hex'));
+    }
+    assert.equal(fs.readFileSync(path.join(source, 'packages/cc-module/cc.d.ts'), 'utf8'), original);
+    fs.unlinkSync(path.join(source, 'packages/cocos-cli-types/cc.editor.d.ts'));
+    await assert.rejects(packSdk({ ...options, dryRun: true }), /Missing cli SDK build input: packages\/cocos-cli-types\/cc.editor.d.ts/);
+});
+
 test('Engine snapshot uses actual engine version and includes prepared adapters', async t => {
     const options = fixture(t, 'engine', '4.0.0-alpha.32');
     write(options.source, 'bin/.cache/dev-cli/editor/transform-cache/unused.js', 'cache');
     write(options.source, 'editor/library/required.bin', 'asset');
+    write(options.source, 'bin/dev/cc-min/base.js', 'minified');
+    write(options.source, 'native/external/ios-xcframework/CMakeLists.txt', 'provided by the engine external');
+    const excludedMetadata = ['native/.gitmodules', 'native/external/.gitignore', 'templates/android/template/.gitignore',
+        'scripts/native-pack-tool/xcode/node_modules/plist/.gitignore', 'scripts/native-pack-tool/xcode/node_modules/plist/.gitmodules',
+        'scripts/native-pack-tool/xcode/node_modules/plist/.env', 'scripts/native-pack-tool/xcode/node_modules/plist/.npmrc'];
+    for (const file of excludedMetadata) write(options.source, file, '');
+    write(options.source, 'templates/android/template/settings.gradle', 'build template');
+    const xcode = 'scripts/native-pack-tool/xcode';
+    write(options.source, `${xcode}/package.json`, { name: 'xcode', version: '1.0.0', dependencies: { plist: '*' } });
+    write(options.source, `${xcode}/index.js`, 'module.exports = require("plist");');
+    write(options.source, `${xcode}/node_modules/plist/package.json`, { name: 'plist', version: '1.0.0' });
+    write(options.source, `${xcode}/node_modules/plist/index.js`, 'module.exports = "bundled";');
+    write(options.source, `${xcode}/node_modules/dev/package.json`, { name: 'dev', version: '1.0.0' });
     const result = await packSdk(options);
     const manifest = JSON.parse(fs.readFileSync(path.join(options.output, 'engine-sdk.json')));
     assert.equal(result.version, '4.0.0-alpha.32');
     assert.equal(manifest.engineVersion, result.version);
     assert.equal(fs.existsSync(path.join(options.output, 'editor/library/required.bin')), true);
     assert.equal(fs.existsSync(path.join(options.output, 'bin/.cache/dev-cli/editor/transform-cache')), false);
+    assert.equal(fs.readFileSync(path.join(options.output, 'bin/dev/cc-min/base.js'), 'utf8'), 'minified');
+    assert.equal(fs.existsSync(path.join(options.output, 'native/external/ios-xcframework/CMakeLists.txt')), true);
+    assert.equal(fs.readFileSync(path.join(options.output, 'templates/android/template/settings.gradle'), 'utf8'), 'build template');
+    for (const file of excludedMetadata) {
+        assert.equal(fs.existsSync(path.join(options.source, file)), true, file);
+        assert.equal(fs.existsSync(path.join(options.output, file)), false, file);
+        assert.equal(manifest.files.some(entry => entry.path === file), false, file);
+    }
+    assert.equal(require(path.join(options.output, xcode)), 'bundled');
+    assert.equal(fs.existsSync(path.join(options.output, `${xcode}/node_modules/dev`)), false);
     for (const entry of manifest.files) {
         const digest = crypto.createHash('sha256').update(fs.readFileSync(path.join(options.output, entry.path))).digest('hex');
         assert.equal(digest, entry.sha256);
     }
+});
+
+test('Engine SDK build prepares a custom source before snapshotting and validates simulator outputs', async t => {
+    const options = fixture(t, 'engine');
+    const version = '4.0.0';
+    const webLoader = 'bin/.cache/dev-cli/web/loader.js';
+    const simulator = platformArtifacts[process.platform];
+    write(options.source, 'package.json', { name: 'custom-engine', version, scripts: { 'build:min': 'stub' } });
+    write(options.source, 'bin/adapter/nodejs/web-adapter.js', 'adapter');
+    write(options.source, 'bin/adapter/nodejs/engine-adapter.js', 'adapter');
+    write(options.source, 'native/external/CMakeLists.txt', 'prepared');
+    write(options.source, 'scripts/native-pack-tool/xcode/package.json', { name: 'xcode', version: '1.0.0' });
+    write(options.source, 'scripts/native-pack-tool/xcode/index.js', 'module.exports = {};');
+    write(options.source, webLoader, 'stale loader');
+    const steps = [];
+    const artifactInfo = { formatVersion: 1, engineVersion: version, platform: process.platform, arch: process.arch };
+    const skipSimulator = process.platform === 'win32' && process.arch !== 'x64';
+    const run = async (command, args, optionsForStep) => {
+        if (command === 'npm') {
+            if (args[1] === 'build:declaration') {
+                assert.equal(optionsForStep.cwd, fs.realpathSync.native(options.source));
+                steps.push(args[1]);
+                write(options.source, 'bin/.declarations/cc.d.ts', 'fresh declarations');
+                return;
+            }
+            assert.deepEqual(args, ['run', 'build:min']);
+            assert.equal(optionsForStep.cwd, fs.realpathSync.native(options.source));
+            steps.push('build:min');
+            write(options.source, 'bin/dev/cc-min/base.js', 'minified');
+            return;
+        }
+        assert.equal(command, process.execPath);
+        assert.equal(optionsForStep.shell, false);
+        assert.equal(args.at(-1), fs.realpathSync.native(options.source));
+        const script = path.basename(args.find(arg => arg.endsWith('.js')));
+        steps.push(script);
+        if (script === 'compiler-engine.js') {
+            assert(args.includes('--force'));
+            write(options.source, webLoader, 'compiled');
+        } else if (script === 'build-simulator-runtime.js') {
+            for (const file of ['bin/native-preview/base.js', 'bin/simulator/import-map.json', 'bin/simulator/system.bundle.js', 'bin/simulator/polyfills.bundle.js']) write(options.source, file, 'runtime');
+            write(options.source, 'bin/simulator/simulator-artifact.json', { ...artifactInfo, kind: 'runtime' });
+        } else if (script === 'build-simulator.js') {
+            write(options.source, `native/simulator/Release/${simulator.entry}`, 'executable');
+            if (process.platform === 'darwin') fs.chmodSync(path.join(options.source, 'native/simulator/Release', simulator.entry), 0o755);
+            write(options.source, 'native/simulator/Release/simulator-artifact.json', { ...artifactInfo, kind: 'native' });
+        }
+    };
+    const expected = ['build:declaration', 'compiler-engine.js', 'build:min'];
+    if (simulator && !skipSimulator) expected.push('build-simulator-runtime.js', 'build-simulator.js');
+    await packSdk({ ...options, build: true, skipSimulator, run });
+    assert.deepEqual(steps, expected);
+    assert.equal(fs.readFileSync(path.join(options.output, 'bin/.declarations/cc.d.ts'), 'utf8'), 'fresh declarations');
+    assert.equal(fs.readFileSync(path.join(options.output, webLoader), 'utf8'), 'compiled');
+    if (simulator && !skipSimulator) {
+        assert.equal(fs.existsSync(path.join(options.output, `native/simulator/Release/${simulator.entry}`)), true);
+        assert.equal(fs.existsSync(path.join(options.output, 'bin/native-preview/base.js')), true);
+    }
+});
+
+test('Engine SDK build failure never creates a partial snapshot, and dry run never runs a build', async t => {
+    const options = fixture(t, 'engine');
+    write(options.source, 'package.json', { name: 'custom-engine', version: '4.0.0', scripts: { 'build:min': 'stub' } });
+    let calls = 0;
+    const buildOptions = { ...options, build: true, skipSimulator: true, run: async () => { calls++; throw new Error('compilation failed'); } };
+    await packSdk({ ...buildOptions, dryRun: true });
+    assert.equal(calls, 0);
+    await assert.rejects(packSdk(buildOptions), /compilation failed/);
+    assert.equal(calls, 1);
+    assert.equal(fs.existsSync(options.output), false);
 });
 
 test('SDK metadata excludes legacy distribution without changing payload revision', async t => {
@@ -133,6 +309,23 @@ test('dry run writes no output', async t => {
     const result = await packSdk({ ...options, dryRun: true });
     assert.ok(result.files > 0);
     assert.equal(fs.existsSync(options.output), false);
+});
+
+test('CLI and Engine snapshots reject empty files and directories for every required input', async t => {
+    for (const kind of ['cli', 'engine']) {
+        const options = fixture(t, kind);
+        for (const name of REQUIRED[kind]) {
+            const file = path.join(options.source, name);
+            fs.writeFileSync(file, '');
+            await assert.rejects(packSdk(options), /Expected a nonempty file/);
+            fs.unlinkSync(file);
+            fs.mkdirSync(file);
+            await assert.rejects(packSdk(options), /Expected a nonempty file/);
+            fs.rmdirSync(file);
+            fs.writeFileSync(file, 'prepared');
+        }
+        assert(!fs.existsSync(options.output));
+    }
 });
 
 test('missing build input and invalid version fail early', async t => {
@@ -225,4 +418,25 @@ test('dependency scanning and output checks normalize aliased source roots', asy
     await assert.rejects(packSdk({ ...options, source: alias, output: path.join(alias, 'dist/packed') }), /inside an SDK input/);
     await packSdk({ ...options, source: alias });
     assert.equal(fs.existsSync(path.join(options.output, 'node_modules/a/package.json')), true);
+});
+
+test('repacking a prepared SDK verifies the original manifest before inheriting its commit', async t => {
+    const options = fixture(t, 'engine');
+    await packSdk(options);
+    const source = options.output;
+    const manifestPath = path.join(source, 'engine-sdk.json');
+    const original = JSON.parse(fs.readFileSync(manifestPath));
+    const commitId = 'a'.repeat(40);
+    write(source, 'engine-sdk.json', { ...original, commitId });
+    const output = source + '-copy';
+    const copy = await packSdk({ kind: 'engine', source, output, build: false });
+    assert.equal(copy.revision, original.revision);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(output, 'engine-sdk.json'))).commitId, commitId);
+    write(source, 'cocos/core/platform/macro.ts', 'local change');
+    const modified = { kind: 'engine', source, output: source + '-modified', build: false };
+    await assert.rejects(packSdk(modified), /SHA256 mismatch.*macro.ts/);
+    assert(!fs.existsSync(modified.output));
+    write(source, 'engine-sdk.json', { ...original, commitId, files: original.files.slice(1) });
+    await assert.rejects(packSdk(modified), /revision does not match/);
+    assert(!fs.existsSync(modified.output));
 });
