@@ -1,7 +1,7 @@
 function downloadRoot(base) {
     const root = new URL(base);
-    if (!['https:', 'ftp:', 'ftps:'].includes(root.protocol) || root.username || root.password || root.search || root.hash) {
-        throw new Error('DOWNLOAD_BASE_URL must be an anonymous HTTPS, FTP or FTPS directory URL');
+    if (!['https:', 'ftps:'].includes(root.protocol) || root.username || root.password || root.search || root.hash) {
+        throw new Error('DOWNLOAD_BASE_URL must be an anonymous HTTPS or FTPS directory URL');
     }
     const directory = decodeURIComponent(root.pathname);
     if (/[\\\x00-\x1f\x7f]/.test(directory) || /%2f/i.test(root.pathname)) {

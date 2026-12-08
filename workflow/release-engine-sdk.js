@@ -77,14 +77,26 @@ function sourceIdentity(source, publishing) {
 
 async function downloadFromMirror(root, name, destination, fetcher) {
     const url = new URL(root);
-    if (!['ftp:', 'ftps:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    if (!['ftps:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
         throw new Error('Invalid Engine SDK archive directory URL');
     }
     if (!/^[\w.+-]+\.(zip|json)$/.test(name)) throw new Error('Invalid Engine SDK ZIP name for mirror download');
     if (url.protocol === 'https:') {
         url.pathname = url.pathname.replace(/\/+$/, '') + '/';
-        const file = new URL(encodeURIComponent(name), url);
-        const response = await fetcher(file, { signal: AbortSignal.timeout(15 * 60_000) });
+        let file = new URL(encodeURIComponent(name), url);
+        const signal = AbortSignal.timeout(15 * 60_000);
+        let response;
+        for (let redirects = 0; ; redirects++) {
+            response = await fetcher(file, { signal, redirect: 'manual' });
+            if (![301, 302, 303, 307, 308].includes(response.status)) break;
+            const location = response.headers.get('location');
+            await response.body?.cancel();
+            if (!location || redirects >= 5) throw new Error('Invalid Engine SDK archive redirect for ' + name);
+            file = new URL(location, file);
+            if (file.protocol !== 'https:' || file.username || file.password) {
+                throw new Error('Engine SDK archive redirect must use HTTPS without credentials');
+            }
+        }
         if (unavailable(response.status)) throw new EngineArtifactUnavailable(`Engine SDK archive is unavailable (${response.status}) for ${name}`);
         if (!response.ok || !response.body) throw new Error(`HTTPS Engine SDK download failed (${response.status}) for ${name}`);
         if (response.url && new URL(response.url).protocol !== 'https:') throw new Error('Engine SDK archive redirect must use HTTPS');
@@ -95,7 +107,8 @@ async function downloadFromMirror(root, name, destination, fetcher) {
     if (/[\r\n\0]/.test(directory)) throw new Error('Invalid Engine SDK FTP root directory');
     const client = new Client(30_000);
     try {
-        await client.access({ host: url.hostname, port: Number(url.port || 21), secure: url.protocol === 'ftps:' });
+        await client.access({ host: url.hostname, port: Number(url.port || 21), secure: true,
+            secureOptions: { rejectUnauthorized: true } });
         try {
             await client.downloadTo(destination, path.posix.join(directory, name));
         } catch (error) {
@@ -218,7 +231,8 @@ async function stageReleaseEngine({ source, receipt, archive, destination }) {
     }
 }
 
-async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'), source, receiptPath, receipt, publishDir, keepSnapshot = false, localOnly = false }) {
+async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'), source, receiptPath, receipt, publishDir,
+    keepSnapshot = false, localOnly = false, deferPublish = false }) {
     if (receiptPath) {
         if (!/^[\w.+-]+\.zip$/i.test(receipt?.artifactName) || !digestPattern.test(receipt.zipSha256)) {
             throw new Error('Engine SDK receipt must identify the original ZIP filename and SHA-256 for release metadata');
@@ -250,21 +264,31 @@ async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'
         await fs.promises.mkdir(snapshot);
         extractEngineArchive(archive, snapshot);
         await validateReleaseEngine(root, snapshot, identity, { requireClean: true, strict: true });
-        const file = path.join(publishDir, artifactName);
-        try {
-            await publishArchive(archive, file);
-        } catch (error) {
-            // A retry may find the same content-addressed archive in the publish directory.
-            if (error.code !== 'EEXIST' || !(await fs.promises.lstat(file)).isFile()
-                || (await hashReleaseZip(file)).sha256 !== sha256) throw error;
+        const prepared = { file: archive, receipt: { ...identity, artifactName, zipSha256: `sha256:${sha256}` } };
+        if (deferPublish) {
+            if (!keepSnapshot) await fs.promises.rm(snapshot, { recursive: true });
+            retained = true;
+            return { ...prepared, pendingPublish: true, workspace: stage, ...(keepSnapshot ? { snapshot } : {}) };
         }
+        prepared.file = await publishEngineArchive(prepared, publishDir);
         retained = keepSnapshot;
-        return { file, receipt: { ...identity, artifactName, zipSha256: `sha256:${sha256}` },
-            ...(retained ? { workspace: stage, snapshot } : {}) };
+        return { ...prepared, ...(retained ? { workspace: stage, snapshot } : {}) };
     } finally {
         if (!retained) await fs.promises.rm(stage, { recursive: true, force: true });
     }
 }
 
+async function publishEngineArchive(archive, publishDir) {
+    const file = path.join(publishDir, archive.receipt.artifactName);
+    try {
+        await publishArchive(archive.file, file);
+    } catch (error) {
+        // A retry may find the same content-addressed archive in the publish directory.
+        if (error.code !== 'EEXIST' || !(await fs.promises.lstat(file)).isFile()
+            || `sha256:${(await hashReleaseZip(file)).sha256}` !== archive.receipt.zipSha256) throw error;
+    }
+    return file;
+}
+
 module.exports = { expectedEngineCommit, commitMismatch, releaseArtifactName, verifyEnginePayload, validateReleaseEngine, downloadEngineSdk,
-    sourceIdentity, engineRecordName, prepareReleaseEngineArchive, stageReleaseEngine };
+    sourceIdentity, engineRecordName, prepareReleaseEngineArchive, publishEngineArchive, stageReleaseEngine };

@@ -104,6 +104,34 @@ test('release resolves relative SDK and receipt paths before installing dependen
     assert.doesNotMatch(result.stdout + result.stderr, /Starting 'installDeps'/);
 });
 
+test('release Engine downloads require HTTPS or certificate-verified FTPS', async t => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-mirror-'));
+    t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+    const identity = { version: '4.0.0-beta.3', commitId: 'a'.repeat(40), platform: process.platform,
+        arch: process.arch, nodeAbi: process.versions.modules };
+    const fetcher = () => assert.fail('Unexpected download request');
+    const { Client } = require('basic-ftp');
+    const access = t.mock.method(Client.prototype, 'access', async () => {});
+    await assert.rejects(downloadEngineSdk({ root, identity, tempDir, downloadBase: 'ftp://mirror.example/', fetcher }), /HTTPS or FTPS/);
+    assert.equal(access.mock.callCount(), 0);
+    assert.equal(await downloadEngineSdk({ root, identity, tempDir, downloadBase: '', fetcher }), undefined);
+
+    const requests = [];
+    await assert.rejects(downloadEngineSdk({ root, identity, tempDir, downloadBase: 'https://mirror.example/',
+        fetcher: async (url, options) => {
+            assert.equal(options.redirect, 'manual');
+            requests.push(url.href);
+            return new Response(null, { status: 302, headers: { location: 'http://mirror.example/record.json' } });
+        } }), /redirect must use HTTPS/);
+    assert.equal(requests.length, 1);
+
+    t.mock.method(Client.prototype, 'downloadTo', async () => { throw Object.assign(new Error('missing'), { code: 550 }); });
+    t.mock.method(Client.prototype, 'list', async () => []);
+    assert.equal(await downloadEngineSdk({ root, identity, tempDir, downloadBase: 'ftps://mirror.example/', fetcher }), undefined);
+    assert.deepEqual(access.mock.calls[0].arguments, [{ host: 'mirror.example', port: 21, secure: true,
+        secureOptions: { rejectUnauthorized: true } }]);
+});
+
 test('release verifies the downloaded ZIP digest, manifest and host, and records its provenance', { skip: !['win32', 'darwin'].includes(process.platform) }, async t => {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'release-engine-test-'));
     t.after(() => fs.rmSync(work, { recursive: true, force: true }));
@@ -432,6 +460,22 @@ test('Publish setup builds Asset DB before engine selection tests when Engine pr
     assert.equal(steps[buildIndex].if, "inputs.prepare-engine-source != 'true'");
 });
 
+test('Actions release reports a failed status when Engine SDK selection fails', t => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'release-action-'));
+    t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+    const output = path.join(work, 'github-output');
+    const result = spawnSync(process.execPath, [path.join(root, '.github/actions/release/release-build.js')], {
+        cwd: root, encoding: 'utf8', timeout: 20000,
+        env: { ...process.env, GITHUB_WORKSPACE: root, GITHUB_OUTPUT: output, PUBLISH_DIR: path.join(work, 'publish'),
+            NODEJS: 'true', ELECTRON: 'false', CREATE_ZIP: 'true', UPLOAD: 'false', RELEASE_ENGINE_SDK: path.join(work, 'missing') },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /ENOENT/);
+    assert.doesNotMatch(result.stderr, /ERR_UNHANDLED_ERROR/);
+    assert.equal(fs.readFileSync(output, 'utf8'), 'release_success=false\n');
+});
+
 test('Electron release validates source, protects existing outputs and creates ZIPs for uploads', {
     skip: !['win32', 'darwin'].includes(process.platform),
 }, async t => {
@@ -474,6 +518,15 @@ test('Electron release validates source, protects existing outputs and creates Z
             }
             if (!args.includes('--production')) return;
             const fs = require('node:fs'), path = require('node:path');
+            if (mode === 'partial-build') {
+                if (path.basename(options.cwd).startsWith('cocos-cli-')) throw Error('Node.js target failed');
+                await new Promise(resolve => setTimeout(resolve, 100));
+                const staging = fs.readdirSync(publishDir).find(name => name.startsWith('.engine-zip-'));
+                if (!staging || !fs.existsSync(path.join(publishDir, staging, 'engine', 'engine-sdk.json'))) {
+                    throw Error('Engine snapshot was removed before Electron finished');
+                }
+                console.log('Electron continued using the verified snapshot');
+            }
             fs.cpSync(path.dirname(require.resolve('semver/package.json')), path.join(options.cwd, 'node_modules/semver'), { recursive: true });
             for (const name of ['.npmrc', 'node_modules/example/.env', 'node_modules/example/.env.local', 'node_modules/example/.npmrc']) {
                 const file = path.join(options.cwd, name);
@@ -499,6 +552,7 @@ test('Electron release validates source, protects existing outputs and creates Z
             return new Response(null, { status: 404 });
         };
         require('./workflow/release-ftp').uploadReleaseArchives = async (archive, releases) => {
+            if (mode === 'upload-fails') throw Error('FTP is unavailable');
             if (mode !== 'upload' || !require('fs').existsSync(archive.file)
                 || !require('fs').existsSync(releases[0].zipFile)) throw Error('Unexpected FTP upload');
             console.log('Both ZIPs ready for FTP');
@@ -509,13 +563,17 @@ test('Electron release validates source, protects existing outputs and creates Z
         };
         const gulp = require('./workflow/release');
         const failed = error => { if (error) { console.error(error); process.exitCode = 1; } };
-        if (mode === 'zip' || mode === 'nodejs') {
+        if (mode === 'partial-build') {
+            gulp.release({ publishDir, dependenciesInstalled: true,
+                configs: ['nodejs', 'electron'].map(type => ({ type, zip: true, upload: true, notarize: false }))
+            }).catch(failed);
+        } else if (mode === 'zip' || mode === 'nodejs') {
             gulp.release({ publishDir, dependenciesInstalled: true,
                 configs: [{ type: mode === 'nodejs' ? 'nodejs' : 'electron', zip: true, upload: false, notarize: false }],
             }).catch(failed);
         } else {
             process.argv = ['node', 'release', '--publish-dir', publishDir, '--publish-name', 'custom',
-                '--electron', ['upload', 'invalid-env'].includes(mode) ? '--upload' : '--zip'];
+                '--electron', ['upload', 'upload-fails', 'invalid-env'].includes(mode) ? '--upload' : '--zip'];
             gulp.series('release')(failed);
         }
     `, source, output, mode], { cwd: root, encoding: 'utf8', timeout: 60000, env: { ...process.env,
@@ -539,7 +597,17 @@ test('Electron release validates source, protects existing outputs and creates Z
     const brokenSelection = run(brokenSelectionDir, 'broken-selection');
     assert.notEqual(brokenSelection.status, 0);
     assert.match(brokenSelection.stdout + brokenSelection.stderr, /selectEnginePath/);
-    assert(!fs.readdirSync(brokenSelectionDir).some(name => name.endsWith('.zip')));
+    assert.deepEqual(fs.readdirSync(brokenSelectionDir), []);
+    const partialDir = path.join(work, 'partial-build');
+    fs.mkdirSync(partialDir);
+    fs.writeFileSync(path.join(partialDir, 'existing.txt'), 'preserve');
+    const partial = run(partialDir, 'partial-build');
+    assert.ifError(partial.error);
+    assert.equal(partial.status, 1);
+    assert.match(partial.stderr, /Node\.js target failed/);
+    assert.match(partial.stdout, /Electron continued using the verified snapshot[\s\S]*ZIP file:/);
+    assert.doesNotMatch(partial.stdout + partial.stderr, /removed before Electron finished|ERR_UNHANDLED_ERROR|Unexpected FTP upload/);
+    assert.deepEqual(fs.readdirSync(partialDir), ['existing.txt']);
     const output = path.join(work, 'valid release');
     const result = run(output);
     assert.ifError(result.error);
@@ -585,6 +653,13 @@ test('Electron release validates source, protects existing outputs and creates Z
     const upload = run(path.join(work, 'upload with spaces'), 'upload');
     assert.equal(upload.status, 0, upload.stdout + upload.stderr);
     assert.match(upload.stdout, /Both ZIPs ready for FTP[\s\S]*Validated metadata ready/);
+    const failedUploadDir = path.join(work, 'failed upload');
+    const failedUpload = run(failedUploadDir, 'upload-fails');
+    assert.ifError(failedUpload.error);
+    assert.equal(failedUpload.status, 1);
+    assert.match(failedUpload.stderr, /FTP is unavailable/);
+    assert(fs.existsSync(path.join(failedUploadDir, 'custom.zip')));
+    assert(fs.readdirSync(failedUploadDir).some(name => /^cocos-engine-sdk-.*\.zip$/.test(name)));
     fs.writeFileSync(path.join(source, 'cocos/core/platform/macro.ts'), '// changed without bumping version');
     git('add', '.');
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '-m', 'engine fix');

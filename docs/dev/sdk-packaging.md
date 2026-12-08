@@ -12,6 +12,8 @@ npm run release -- --nodejs --zip --engine-sdk D:/sdk/cocos-engine-sdk
 
 `npm run release` 和 GitHub Actions 的 `Publish` 使用同一流程。默认按引擎源码的版本、完整 Git commit、平台、架构和 Node ABI，在 `DOWNLOAD_BASE_URL` 下的 `pink/engine-sdk/` 查询对应的 JSON 记录。每个组合有独立记录，文件名为 `cocos-engine-sdk-<version>-<platform>-<arch>-node<abi>-<commit>.json`。记录包含 ZIP 文件名、SHA-256 和 SDK 身份信息。无需查询 GitHub 制品或日志。
 
+`DOWNLOAD_BASE_URL` 使用 HTTPS 或校验证书的 FTPS。Engine SDK 的 HTTPS 下载只接受 HTTPS 重定向。`native/external` 随 Engine 提交中的 `native/external-config.json` 一起更新。默认源码发布会在同步 external 前校验 CLI 的 `repo.json` 是否与该声明指定同一仓库和 tag。发布使用的 external tag 不应移动。
+
 记录或 ZIP 不存在时，在当前机器编译引擎，需要准备下文列出的原生构建工具。网络异常、身份不匹配或摘要错误会中止发布。未配置下载根地址时仍可本地构建。默认的 `packages/engine` 会先执行 `update:repos`。该目录有未提交修改时，即使只打包也会停止。若要验证本地修改，可在 `config.local.json` 中将 `enginePath` 指向另一个自定义源码目录。自定义源码有未提交修改或缺少 Git 提交时，允许只打包，不复用 CDN，也不能上传该引擎。
 
 本地使用 `--engine-sdk` 和 `--engine-sdk-receipt` 时，相对路径从执行命令的目录解析。发布前会逐文件校验 SDK 清单。目录中仍有 `.sdk-incomplete` 时，即使清单已经写入，也不能使用或重新打包该 SDK。`cc-min` 和当前平台的模拟器等必要产物必须同时存在于清单和实际目录中。指定下载记录时，发布流程还会校验原始 ZIP 的摘要和引擎身份，用该 ZIP 的独立副本构建、测试和打包。
@@ -47,6 +49,8 @@ Actions 发布前会保留最近 6 个已完成的 CLI 发布目录。每个目�
 命令行指定 `--upload` 或 Actions 勾选 FTP 上传时会自动创建 ZIP。CLI 默认文件名中的时间精确到秒（YYMMDDHHmmss）。FTP 上已有同名 ZIP 时，SHA-256 一致则复用，内容不同则停止上传并保留旧文件。
 
 使用 `--publish-name` 自定义产物名称时，请只指定 `--nodejs` 或 `--electron` 其中一个目标。已有同名输出目录、ZIP 或校验文件时，请换一个名称或发布位置。Actions 仅清理默认命名且可通过发布元数据识别的旧产物。
+
+任一发布目标构建失败时，流程会等待此次启动的所有目标结束，再清理本次创建的 CLI 产物和暂存 Engine SDK。构建全部完成后，如果上传或元数据登记失败，已完成的本地产物会保留，便于重试。
 
 仅打包 Electron 时，如果 CDN 未命中，发布流程会生成临时 Engine SDK 快照并验证必要产物。Electron ZIP 包含 `engine-sdk-selection.json`，不内置引擎。打包前会用发布目录中的 CLI 选择外部引擎，并检查路径、版本、内容摘要和 Web 运行所需的文件。发布目录下的 `engine-info-*.json` 记录同一个 revision。未生成独立 Engine ZIP 时，记录中的引擎下载地址和 ZIP 摘要留空。
 

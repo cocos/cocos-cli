@@ -304,6 +304,39 @@ test('init keeps development branches by default and hard mode can switch mixed-
     assert.ok(runCalls[1][1].includes('--force'));
 });
 
+test('release sync checks the selected Engine declaration before updating external', async t => {
+    const root = fixture(t);
+    const engine = path.join(root, 'packages/engine');
+    const external = path.join(engine, 'native/external');
+    write(engine, '.git/HEAD', 'engine');
+    write(external, '.git/HEAD', 'external');
+    const config = {
+        engine: { repo: 'https://github.com/cocos/cocos4.git', dist: 'packages/engine', tag: '4.0.0' },
+        external: { repo: 'git@github.com:cocos/cocos-engine-external.git', dist: 'packages/engine/native/external', tag: '2.0.0' },
+    };
+    write(root, 'repo.json', config);
+    const calls = [];
+    const updater = new UpdateRepo({ rootDir: root, update: true, exec: (_cmd, args, { cwd }) => {
+        if (args[0] === 'config') return cwd === engine ? config.engine.repo : config.external.repo;
+        if (args[0] === 'checkout' && cwd === engine) {
+            write(engine, 'native/external-config.json', { from: {
+                type: 'github', owner: 'cocos', name: 'cocos-engine-external', checkout: '1.0.0',
+            } });
+        }
+        if (['fetch', 'checkout'].includes(args[0])) calls.push({ cwd, args });
+        return '';
+    } });
+    await assert.rejects(updater.run({ verifyEngineExternal: true }), /external must match the selected Engine/);
+    assert(calls.some(call => call.cwd === engine && call.args[0] === 'checkout'));
+    assert(!calls.some(call => call.cwd === external));
+
+    config.external.tag = '1.0.0';
+    write(root, 'repo.json', config);
+    await updater.run({ verifyEngineExternal: true });
+    assert(calls.some(call => call.cwd === external && call.args[0] === 'checkout'
+        && call.args.at(-1) === 'refs/cocos/repo-tags/1.0.0'));
+});
+
 test('sync follows a moved configured tag on repeated updates and keeps existing local tags', async t => {
     const root = fixture(t);
     const remote = path.join(root, 'upstream');

@@ -8,7 +8,7 @@ const gulp = require('gulp');
 const { runCommand, runTscCommand, create7ZipArchive, zipArchive, publishArchive } = require('./utils');
 const { materializeAssetDbWorkspace } = require('./materialize-asset-db-workspace');
 const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, toolManifestPath } = require('./release-files');
-const { sourceIdentity, downloadEngineSdk, validateReleaseEngine, prepareReleaseEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
+const { sourceIdentity, downloadEngineSdk, validateReleaseEngine, prepareReleaseEngineArchive, publishEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
 const { sdkArchiveUrl } = require('./sdk-archive-url');
 const { resolveEnginePath } = require('./engine-path');
 const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
@@ -243,7 +243,7 @@ async function updateRepos() {
     if (context.engine) return;
     const source = resolveEnginePath(context.rootDir);
     if (path.relative(source, path.join(context.rootDir, 'packages/engine')) === '') {
-        await runCommand('npm', ['run', 'update:repos'], { cwd: context.rootDir });
+        await runCommand('npm', ['run', 'update:repos', '--', '--verify-engine-external'], { cwd: context.rootDir });
     }
     const publishing = context.configs.some(config => config.zip && config.upload);
     context.source = sourceIdentity(source, publishing);
@@ -526,6 +526,7 @@ async function prepareEngineArchive() {
             root: context.rootDir, source: context.engine?.snapshot ?? resolveEnginePath(context.rootDir),
             receipt: context.engine?.receipt, publishDir: context.publishDir,
             keepSnapshot: context.configs.some(config => config.type === 'electron' && config.zip),
+            deferPublish: true,
         });
     } else if (!context.engine && context.configs.some(config => config.type === 'electron' && config.zip)) {
         // Electron ships without an embedded engine. Validate the pairing before writing its ZIP.
@@ -533,11 +534,7 @@ async function prepareEngineArchive() {
     }
 }
 
-/**
- * Factory to create a release pipeline for a specific config
- */
-function createReleasePipeline(config) {
-    console.log('start createReleasePipeline with config', config);
+async function buildRelease(config, outputs) {
     const releaseDirName = () => generateReleaseDirectoryName(config.type, context.version);
     const extensionDir = () => path.join(context.publishDir, releaseDirName());
     let zipFilePath = null;
@@ -558,6 +555,7 @@ function createReleasePipeline(config) {
             }
         }
         await fs.mkdir(dir);
+        outputs.push(dir);
     };
 
     const copyFiles = async () => {
@@ -670,18 +668,21 @@ function createReleasePipeline(config) {
                     preserveSymlinks,
                     timeout: 1800000
                 });
+                const { md5, sha256 } = await hashReleaseZip(staged);
+                const md5File = `${name}.txt`;
+                const stagedMd5 = path.join(staging, md5File);
+                await fs.writeFile(stagedMd5, md5, { flag: 'wx' });
                 await publishArchive(staged, zipFilePath);
+                outputs.push(zipFilePath);
+                const md5FilePath = path.join(path.dirname(dir), md5File);
+                await publishArchive(stagedMd5, md5FilePath);
+                outputs.push(md5FilePath);
+                zipSha256 = sha256;
+                console.log(`ZIP file: ${zipFilePath}`);
+                console.log(`MD5: ${md5}`);
             } finally {
                 await fs.remove(staging);
             }
-            console.log(`ZIP file: ${zipFilePath}`);
-
-            const { md5, sha256 } = await hashReleaseZip(zipFilePath);
-            zipSha256 = sha256;
-            console.log(`MD5: ${md5}`);
-
-            const md5FilePath = path.join(path.dirname(dir), `${name}.txt`);
-            await fs.writeFile(md5FilePath, md5, { flag: 'wx' });
         }
     };
 
@@ -693,53 +694,20 @@ function createReleasePipeline(config) {
         });
     };
 
-    const recordResult = async () => {
-        context.results[config.type] = { type: config.type, releaseDir: extensionDir(), zipFile: zipFilePath, zipSha256,
-            zipUrl: null };
-    };
-
-    // Define task name for logging
-    const taskName = `release:${config.type}`;
-    const pipeline = gulp.series(
-        prepareDir,
-        copyFiles,
-        installProd,
-        materializeWorkspaces,
-        rebuild,
-        bundleEngine,
-        test,
-        writeSelection,
-        sign,
-        setPerms,
-        pack,
-        writeInfo,
-        recordResult
-    );
-    pipeline.displayName = taskName;
-    return pipeline;
+    for (const step of [prepareDir, copyFiles, installProd, materializeWorkspaces, rebuild, bundleEngine,
+        test, writeSelection, sign, setPerms, pack, writeInfo]) {
+        await step();
+    }
+    return { type: config.type, releaseDir: extensionDir(), zipFile: zipFilePath, zipSha256, zipUrl: null };
 }
 
-// Define base tasks
-const initTask = gulp.series(
-    async () => await getProjectVersion(),
-    async () => await readIgnorePatterns()
-);
-
-const prepareTask = gulp.series(
-    selectPreparedEngine,
-    clean,
-    updateRepos,
-    installDeps,
-    buildSimulatorArtifacts
-);
-
-const collectFilesTask = gulp.series(
-    async () => await scanProjectFiles()
-);
-
-function runReleasePipelines(cb) {
-    context.results = {};
-    gulp.parallel(...context.configs.map(createReleasePipeline))(cb);
+async function buildReleaseTargets(outputs) {
+    // All targets share the same Engine snapshot, including while another target fails.
+    const builds = await Promise.allSettled(context.configs.map(config => buildRelease(config, outputs)));
+    const errors = builds.filter(result => result.status === 'rejected').map(result => result.reason);
+    if (errors.length === 1) throw errors[0];
+    if (errors.length) throw new AggregateError(errors, errors.map(error => error.message).join('\n'));
+    return Object.fromEntries(builds.map(({ value }) => [value.type, value]));
 }
 
 async function uploadArchives() {
@@ -765,7 +733,6 @@ async function publishReleaseMetadata() {
     if (context.requests.length) await sendRequests(context.requests);
 }
 
-const releaseSteps = gulp.series(prepareTask, initTask, prepareEngineArchive, collectFilesTask, runReleasePipelines, uploadArchives, publishReleaseMetadata);
 async function releaseTask() {
     // Both Gulp and the GitHub Action use this entry point.
     context.requests = [];
@@ -776,12 +743,39 @@ async function releaseTask() {
     for (const config of context.configs) {
         if (config.upload) config.zip = true;
     }
+    const outputs = [];
+    let buildsComplete = false;
+    let failure;
     try {
-        await new Promise((resolve, reject) => releaseSteps(error => error ? reject(error) : resolve()));
-    } finally {
-        if (context.snapshotDir) await fs.remove(context.snapshotDir);
-        if (context.engineArchive?.workspace) await fs.remove(context.engineArchive.workspace);
+        await selectPreparedEngine();
+        await clean();
+        await updateRepos();
+        await installDeps();
+        await buildSimulatorArtifacts();
+        await getProjectVersion();
+        await readIgnorePatterns();
+        await prepareEngineArchive();
+        await scanProjectFiles();
+        context.results = await buildReleaseTargets(outputs);
+        if (context.engineArchive?.pendingPublish) {
+            context.engineArchive.file = await publishEngineArchive(context.engineArchive, context.publishDir);
+        }
+        // Keep complete local builds for retry if FTP or metadata registration fails.
+        buildsComplete = true;
+        await uploadArchives();
+        await publishReleaseMetadata();
+    } catch (error) {
+        failure = error;
     }
+    const cleanupPaths = [context.snapshotDir, context.engineArchive?.workspace, ...(buildsComplete ? [] : outputs)].filter(Boolean);
+    const cleanup = await Promise.allSettled(cleanupPaths.map(file => fs.remove(file)));
+    const cleanupErrors = cleanup.flatMap((result, index) => result.status === 'rejected'
+        ? [new Error(`Cannot remove ${cleanupPaths[index]}: ${result.reason.message}`, { cause: result.reason })] : []);
+    if (cleanupErrors.length) {
+        const errors = failure ? [failure, ...cleanupErrors] : cleanupErrors;
+        throw new AggregateError(errors, errors.map(error => error.message).join('\n'));
+    }
+    if (failure) throw failure;
 }
 gulp.task('release', gulp.series(parseArgs, releaseTask));
 

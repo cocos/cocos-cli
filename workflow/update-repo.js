@@ -98,10 +98,14 @@ class UpdateRepo {
         }
     }
 
-    async run({ entries = this.readRepoConfig() } = {}) {
+    async run({ entries = this.readRepoConfig(), verifyEngineExternal = false } = {}) {
         const engine = entries.find(entry => entry.name === 'engine');
         if (engine && path.relative(engine.target, resolveEnginePath(this.rootDir)) !== '') {
             throw new Error('A custom enginePath is configured. Manage that engine separately; fetch:engine/update:repos only manage repo.json destinations.');
+        }
+        const external = verifyEngineExternal ? entries.find(entry => entry.name === 'external') : undefined;
+        if (verifyEngineExternal && (!engine || !external || path.relative(path.join(engine.target, 'native/external'), external.target))) {
+            throw new Error('Release requires repo.json to select Engine and its native/external dependency together.');
         }
         // Preflight every existing repository before any fetch or checkout.
         const blocked = [];
@@ -122,6 +126,16 @@ class UpdateRepo {
             if (blocked.some(target => target === entry.target || isWithin(entry.target, target))) {
                 preserved.push(entry.target);
                 continue;
+            }
+            if (entry === external) {
+                // Read the declaration after selecting the Engine checkout and before updating external.
+                const file = path.join(engine.target, 'native/external-config.json');
+                const { from } = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+                const repository = githubRepository(entry.repo)?.toLowerCase();
+                if (from?.type !== 'github' || !repository || repository !== `${from.owner}/${from.name}`.toLowerCase()
+                    || !entry.tag || entry.tag !== from.checkout) {
+                    throw new Error('repo.json external must match the selected Engine native/external-config.json repository and tag.');
+                }
             }
             if (fs.existsSync(entry.target)) {
                 if (!this.update) {
@@ -163,8 +177,9 @@ class UpdateRepo {
 
 if (require.main === module) {
     (async () => {
-        const { values } = parseArgs({ options: { update: { type: 'boolean' }, protocol: { type: 'string' } } });
-        await new UpdateRepo({ update: values.update, protocol: values.protocol }).run();
+        const { values } = parseArgs({ options: { update: { type: 'boolean' }, protocol: { type: 'string' },
+            'verify-engine-external': { type: 'boolean' } } });
+        await new UpdateRepo({ update: values.update, protocol: values.protocol }).run({ verifyEngineExternal: values['verify-engine-external'] });
     })().catch(error => { console.error(error.message); process.exitCode = 1; });
 }
 module.exports = UpdateRepo;
