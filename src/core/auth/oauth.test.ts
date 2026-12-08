@@ -57,7 +57,11 @@ describe('oauth login', () => {
             expect(rejected.status).toBe(400);
             const accepted = fetch(`${server.redirectUri}?state=expected&sud_auth_code=code-1`);
             await expect(server.waitForCode()).resolves.toBe('code-1');
-            expect((await accepted).status).toBe(200);
+            const acceptedResponse = await accepted;
+            expect(acceptedResponse.status).toBe(200);
+            const body = await acceptedResponse.text();
+            expect(body).toContain('Authorization received');
+            expect(body).not.toContain('Signed in');
         } finally {
             await server.close();
         }

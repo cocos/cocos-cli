@@ -122,7 +122,7 @@ export async function createLoginCallbackServer(expectedState: string): Promise<
             return;
         }
         response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        response.end('<p>Signed in. You can close this page.</p>');
+        response.end('<p>Authorization received. Return to the terminal for the login result.</p>');
         if (!settled) {
             settled = true;
             pending.resolve(code);
