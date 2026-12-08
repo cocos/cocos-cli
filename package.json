@@ -7,7 +7,6 @@
     "main": "dist/index.js",
     "engines": {
         "vscode": ">=1.107.1",
-        "electron": "43.8.3",
         "pink": ">=0.0.2.4"
     },
     "bin": {
@@ -69,7 +68,6 @@
         "start:mcp-inspector": "npx @modelcontextprotocol/inspector",
         "cli": "node ./dist/cli.js",
         "chmod": "chmod +x dist/cli.js",
-        "rebuild": "node workflow/electron-rebuild.js",
         "rebuild:node-gyp": "node workflow/node-gyp-rebuild.js",
         "build:scene-runtime": "node workflow/build-scene-runtime.js"
     },

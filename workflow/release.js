@@ -589,9 +589,8 @@ async function buildRelease(config, outputs) {
     };
 
     const rebuild = async () => {
-        if (config.type === 'electron') {
-            await runCommand('npm', ['run', 'rebuild'], { cwd: extensionDir() });
-        } else {
+        // PinK supplies its complete native packages to hosted CLI processes.
+        if (config.type === 'nodejs') {
             await runCommand('npm', ['run', 'rebuild:node-gyp'], { cwd: extensionDir() });
         }
     };
