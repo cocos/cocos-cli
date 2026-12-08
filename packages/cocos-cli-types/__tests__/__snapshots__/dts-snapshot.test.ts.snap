@@ -6759,6 +6759,7 @@ export declare class PluginManager extends EventEmitter {
     }>;
     private assetHandlers;
     private readonly platformAssetHandlers;
+    private platformPkgPriorities;
     protected readonly pkgPriorities: Record<string, number>;
     packageRegisterInfo: Map<string, InternalPackageInfo>;
     private platformRegisterInfoPool;
@@ -6774,7 +6775,7 @@ export declare class PluginManager extends EventEmitter {
     private scanBuiltinExtensionBuilderHooks;
     checkPlatform(platform: string): boolean;
     private registerPlatform;
-    private internalRegister;
+    private prepareInternalRegistration;
     _registerI18n(registerInfo: IBuilderRegisterInfo): void;
     private translateConfigItemDisplayFields;
     private translateConfigItemsDisplayFields;

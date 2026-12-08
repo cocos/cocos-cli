@@ -1,3 +1,5 @@
+import { resolve } from 'path';
+
 const mockGetConfig = jest.fn();
 const mockGetInfo = jest.fn();
 const mockFilterEngineModules = jest.fn();
@@ -359,7 +361,7 @@ describe('registered native platform validation', () => {
         const { checkBuildCommonOptionsByKey } = await import('../share/common-options-validator');
         const platform = 'partner-native-review';
         const options = { platform } as any;
-        const value = key === 'outputName' ? '测试' : 'C:/测试/build';
+        const value = key === 'outputName' ? '测试' : resolve('测试', 'build');
         try {
             pluginManager.platformConfig[platform] = { type: 'native' } as any;
             expect(await checkBuildCommonOptionsByKey(key, value, options)).toMatchObject({
