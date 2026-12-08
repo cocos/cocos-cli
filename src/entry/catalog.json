@@ -15,7 +15,8 @@
             "title": "Engine loading, script compilation and asset import",
             "packs": ["engine", "scripting", "asset-pipeline"],
             "files": [
-                "packages/cc-module/", "packages/engine-compiler/", "static/scripting/",
+                "packages/cc-module/", "packages/cocos-cli-types/cc.d.ts", "packages/cocos-cli-types/cc.editor.d.ts",
+                "packages/engine-compiler/", "static/scripting/",
                 "static/tools/cmft/", "static/tools/LightFX/", "static/tools/mali_darwin/", "static/tools/mali_win32/", "static/tools/unzip.exe"
             ]
         },

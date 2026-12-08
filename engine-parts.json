@@ -15,7 +15,7 @@
     },
     "browser-engine": {
       "deps": ["core"],
-      "paths": ["bin/.cache/dev-cli/web"]
+      "paths": ["bin/.cache/dev-cli/web", "bin/dev/cc-min"]
     },
     "browser-engine-maps": {
       "deps": ["browser-engine"],
@@ -33,7 +33,7 @@
     },
     "native-common": {
       "deps": ["source"],
-      "paths": ["native", "bin/adapter/native", "templates/native", "templates/common", "templates/cmake"]
+      "paths": ["native", "bin/adapter/native", "templates/native", "templates/common", "templates/cmake", "scripts/native-pack-tool/xcode"]
     },
     "native-android": {
       "deps": ["native-common"],

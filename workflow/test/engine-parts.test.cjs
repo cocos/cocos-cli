@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const tar = require('tar');
-const { REQUIRED } = require('../pack-sdk');
+const { REQUIRED, ENGINE_ROOTS } = require('../pack-sdk');
 const { packEngineParts } = require('../pack-engine-parts');
 const { resolveEngineSelection, resolveEnginePath } = require('../engine-path');
 const {
@@ -66,6 +66,10 @@ test('the repository catalog is valid and names a part for every built-in build 
     for (const pack of Object.values(packs)) for (const name of pack.engine ?? []) assert.ok(Object.hasOwn(parts.parts, name), name);
     // Every part reaches the base parts, so installing any part yields a usable engine.
     for (const name of Object.keys(parts.parts)) assert.ok(parts.base.every(base => resolvePartOrder(parts, [name]).includes(base)), name);
+    // Packing walks ENGINE_ROOTS, so a root that no part path touches fails every pack.
+    const paths = Object.values(parts.parts).flatMap(part => part.paths);
+    const within = (parent, child) => child === parent || child.startsWith(`${parent}/`);
+    for (const root of ENGINE_ROOTS) assert.ok(paths.some(claimed => within(claimed, root) || within(root, claimed)), `engine-parts.json has no part for ${root}`);
 });
 
 test('a file belongs to the longest matching prefix, on whole path segments', t => {
