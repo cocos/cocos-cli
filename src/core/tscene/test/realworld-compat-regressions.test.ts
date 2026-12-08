@@ -626,8 +626,8 @@ Model:
             s2Asset.setData(CONSUMED_FACTS_KEY, c2.consumedFacts);
 
             // Both scenes must record the unresolved model prefab (incomplete Child was NOT cached as complete).
-            expect(c1.consumedFacts.unresolvedPrefabs?.some(u => u.key === UUID_GLTF_SCENE && u.state === 'missing')).toBe(true);
-            expect(c2.consumedFacts.unresolvedPrefabs?.some(u => u.key === UUID_GLTF_SCENE && u.state === 'missing')).toBe(true);
+            expect(c1.consumedFacts.observedPrefabs?.some(u => u.key === UUID_GLTF_SCENE && u.state === 'missing')).toBe(true);
+            expect(c2.consumedFacts.observedPrefabs?.some(u => u.key === UUID_GLTF_SCENE && u.state === 'missing')).toBe(true);
             // While still missing, neither is stale.
             expect(isTsceneAssetStale(s1Asset)).toBe(false);
             expect(isTsceneAssetStale(s2Asset)).toBe(false);
@@ -670,8 +670,8 @@ Model:
             const c2Fixed = compileTsceneSource(s2Asset as any, 'scene');
             s1Asset.setData(CONSUMED_FACTS_KEY, c1Fixed.consumedFacts);
             s2Asset.setData(CONSUMED_FACTS_KEY, c2Fixed.consumedFacts);
-            expect(c1Fixed.consumedFacts.unresolvedPrefabs).toBeUndefined();
-            expect(c2Fixed.consumedFacts.unresolvedPrefabs).toBeUndefined();
+            expect(c1Fixed.consumedFacts.observedPrefabs?.some(u => u.key === UUID_GLTF_SCENE && u.state !== 'missing')).toBe(true);
+            expect(c2Fixed.consumedFacts.observedPrefabs?.some(u => u.key === UUID_GLTF_SCENE && u.state !== 'missing')).toBe(true);
             expect(isTsceneAssetStale(s1Asset)).toBe(false);
             expect(isTsceneAssetStale(s2Asset)).toBe(false);
         } finally {

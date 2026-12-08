@@ -55,6 +55,7 @@ import {
 } from './prefab-tree';
 import { QuatTuple, rotationFields, Vec3Tuple } from './rotation';
 import { closest } from './suggest';
+import { enumerateUnpackedChains } from './unpacked-id';
 import { decode as decodeCanonicalValue, decodeBitmask, expandValueType, fieldTypeFromFormatKind } from './values';
 import { keyText, parseYamlSubset, plainValue, Range, scalarText, YEntry, YMap, YValue } from './yaml-subset';
 
@@ -280,7 +281,7 @@ class Decoder {
     private readonly positions = new Map<string, number>();
     private blockEntries: YEntry[] = [];
     private readonly aliases = new Map<string, NodeRecord>();
-    private readonly fileIds = new Map<string, string>();
+    private readonly fileIds = new Map<string, Array<{ owner: string; offset: number | null }>>();
     private readonly reservedExplicitFileIds = new Set<string>();
     private readonly inheritedIdsCache = new Map<string, ReadonlySet<string>>();
     private readonly blockLives = new WeakSet<LiveObject>();
@@ -328,6 +329,26 @@ class Decoder {
     private renameKey(entry: YEntry, key: string): TextEdit[] {
         const map = this.parents.get(entry);
         return [{ start: entry.keyRange.start, end: entry.keyRange.end, text: keyText(key, !!map && this.isFlow(map)) }];
+    }
+
+    private formatIdChainText(chain: readonly string[], flow: boolean): string {
+        if (chain.length === 1) return scalarText(chain[0], flow);
+        return `[${chain.map(id => scalarText(id, true)).join(', ')}]`;
+    }
+
+    private replaceIdEntry(entry: YEntry, chain: readonly string[]): TextEdit {
+        const map = this.parents.get(entry);
+        const flow = !!map && this.isFlow(map);
+        let end = entry.value.range.end;
+        while (end > entry.value.range.start && (this.text[end - 1] === '\n' || this.text[end - 1] === '\r')) end--;
+        const formatted = this.formatIdChainText(chain, flow);
+        if (!flow && this.text.slice(entry.keyRange.end, entry.value.range.start).includes('\n')) {
+            const colon = this.text.indexOf(':', entry.keyRange.end);
+            if (colon >= 0 && colon < entry.value.range.start) {
+                return { start: colon + 1, end, text: ` ${formatted}` };
+            }
+        }
+        return { start: entry.value.range.start, end, text: formatted };
     }
 
     private removeEntry(entry: YEntry): TextEdit[] | undefined {
@@ -443,6 +464,7 @@ class Decoder {
         this.where = undefined;
         this.extractAllTargets(tail.map(({ live }) => live));
         if (this.instanceRecords.length) this.finishInstances();
+        this.reportDuplicateFileIds();
         if (this.hasErrors()) return { ok: false, diagnostics: this.diagnostics };
         if (this.kept.length) {
             for (const entry of this.kept) {
@@ -669,12 +691,30 @@ class Decoder {
                         continue;
                     }
                     let resolvedParent: NodeRecord | undefined;
+                    let unpackedParentChain: string[] | undefined;
                     if (parentChain) {
                         const scopePrefix = parentChain.length === 1
                             ? this.deepestVirtualPrefix(parentSegments, owner)?.node.virtual!.chain.slice(0, -1)
                             : undefined;
                         const hits = this.findNodesByChain(owner, parentChain, scopePrefix);
                         if (hits.length === 1) resolvedParent = hits[0];
+                        else if (hits.length === 0) {
+                            const unpacked = this.resolveUnpackedNodeChain(owner, parentChain);
+                            if (unpacked?.kind === 'conflict') {
+                                this.reportUnpackedConflict(`+${record.address}`, 'parentId', parentChain, 'nodes', unpacked.candidates.map(c => c.address), record.entry!.keyRange.start);
+                                if (this.keeping) {
+                                    this.keepBlock(record, (owner.virtual?.owner ?? owner).entry?.key ?? '.');
+                                    purgeInstanceVirtuals(record);
+                                } else {
+                                    dropFailedMounted(record);
+                                }
+                                continue;
+                            }
+                            if (unpacked?.kind === 'hit') {
+                                resolvedParent = unpacked.node;
+                                unpackedParentChain = unpacked.foldedChain;
+                            }
+                        }
                     } else {
                         resolvedParent = this.resolveStaleVirtualAddress(parentSegments, owner)?.target;
                     }
@@ -683,13 +723,31 @@ class Decoder {
                         const lastSeg = record.segments[record.segments.length - 1];
                         const newSegments = [...resolvedParent.segments, lastSeg];
                         const newAddress = encodeAddress(newSegments);
-                        this.warn(
-                            DiagnosticCode.OVERRIDE_PATH_STALE,
-                            `${oldAddress} is mounted under a node renamed in the source prefab; it is ${newAddress}`,
-                            record.entry!.keyRange.start,
-                            { fix: this.renameKey(record.entry!, `+${newAddress}`) },
-                        );
-                        this.rekeyRecordAddress(record, oldAddress, newSegments);
+                        if (unpackedParentChain) {
+                            const parentIdEntry = record.map.entries.find(e => e.key === 'parentId')!;
+                            const safeFix = !this.sourceBlockAddresses.has(`+${newAddress}`)
+                                && !this.nodes.has(newAddress)
+                                && !this.claimedRenameTargets.has(`+${newAddress}`);
+                            if (safeFix) this.claimedRenameTargets.add(`+${newAddress}`);
+                            const fix: TextEdit[] = safeFix
+                                ? [...this.renameKey(record.entry!, `+${newAddress}`), this.replaceIdEntry(parentIdEntry, unpackedParentChain)]
+                                : [this.replaceIdEntry(parentIdEntry, unpackedParentChain)];
+                            this.warn(
+                                DiagnosticCode.OVERRIDE_TARGET_UNPACKED,
+                                `+${oldAddress} is mounted under an unpacked prefab node now at ${resolvedParent.address}; parentId ${parentChain!.join('/')} folded to ${unpackedParentChain.join('/')}`,
+                                record.entry!.keyRange.start,
+                                { fix },
+                            );
+                            this.rekeyRecordAddress(record, oldAddress, newSegments, !safeFix);
+                        } else {
+                            this.warn(
+                                DiagnosticCode.OVERRIDE_PATH_STALE,
+                                `${oldAddress} is mounted under a node renamed in the source prefab; it is ${newAddress}`,
+                                record.entry!.keyRange.start,
+                                { fix: this.renameKey(record.entry!, `+${newAddress}`) },
+                            );
+                            this.rekeyRecordAddress(record, oldAddress, newSegments);
+                        }
                         record.parent = resolvedParent;
                         resolvedParent.children.push(record);
                         continue;
@@ -741,6 +799,7 @@ class Decoder {
                 if (parentChain && !this.sameIdChain(parent.virtual.chain, parentChain, parentScope)) {
                     const owner = parent.virtual.owner;
                     const others = this.findNodesByChain(owner, parentChain, parentScope);
+                    let parentUnpackedInPlace = false;
                     if (others.length) {
                         const message = `+${record.address} names ${parent.address} by path but parentId ${parentChain.join('/')} names ${others.map(o => o.address).join(', ')}`;
                         const extra = { candidates: [parent.address, ...others.map(o => o.address)] };
@@ -755,19 +814,59 @@ class Decoder {
                         }
                         this.error(DiagnosticCode.OVERRIDE_TARGET_CONFLICT, message, record.entry!.keyRange.start, extra);
                     } else {
-                        this.reportOverrideError(
-                            DiagnosticCode.OVERRIDE_TARGET_MISSING,
-                            `parentId ${parentChain.join('/')} of mounted node ${record.address} no longer exists in the source prefab (a different node now occupies ${parent.address})`,
-                            record.entry!.keyRange.start,
-                        );
+                        const unpacked = this.resolveUnpackedNodeChain(owner, parentChain);
+                        if (unpacked?.kind === 'conflict') {
+                            this.reportUnpackedConflict(`+${record.address}`, 'parentId', parentChain, 'nodes', unpacked.candidates.map(c => c.address), record.entry!.keyRange.start);
+                        } else if (unpacked?.kind === 'hit') {
+                            const parentIdEntry = record.map.entries.find(e => e.key === 'parentId')!;
+                            const resolvedParent = unpacked.node;
+                            if (resolvedParent === parent) {
+                                this.warn(
+                                    DiagnosticCode.OVERRIDE_TARGET_UNPACKED,
+                                    `+${record.address} is mounted under an unpacked prefab node; parentId ${parentChain.join('/')} folded to ${unpacked.foldedChain.join('/')}`,
+                                    parentIdEntry.value.range.start,
+                                    { fix: [this.replaceIdEntry(parentIdEntry, unpacked.foldedChain)] },
+                                );
+                                // Fall through to normal parent attachment (including parentFromAlias rekey below).
+                                parentUnpackedInPlace = true;
+                            } else {
+                                const newSegments = [...resolvedParent.segments, record.segments[record.segments.length - 1]];
+                                const newAddress = encodeAddress(newSegments);
+                                const safeFix = !this.sourceBlockAddresses.has(`+${newAddress}`)
+                                    && !this.nodes.has(newAddress)
+                                    && !this.claimedRenameTargets.has(`+${newAddress}`);
+                                if (safeFix) this.claimedRenameTargets.add(`+${newAddress}`);
+                                const fix: TextEdit[] = safeFix
+                                    ? [...this.renameKey(record.entry!, `+${newAddress}`), this.replaceIdEntry(parentIdEntry, unpacked.foldedChain)]
+                                    : [this.replaceIdEntry(parentIdEntry, unpacked.foldedChain)];
+                                this.warn(
+                                    DiagnosticCode.OVERRIDE_TARGET_UNPACKED,
+                                    `+${record.address} is mounted under an unpacked prefab node now at ${resolvedParent.address}; parentId ${parentChain.join('/')} folded to ${unpacked.foldedChain.join('/')}`,
+                                    record.entry!.keyRange.start,
+                                    { candidates: [parent.address, resolvedParent.address], fix },
+                                );
+                                this.rekeyRecordAddress(record, record.address, newSegments, !safeFix);
+                                record.parent = resolvedParent;
+                                resolvedParent.children.push(record);
+                                continue;
+                            }
+                        } else {
+                            this.reportOverrideError(
+                                DiagnosticCode.OVERRIDE_TARGET_MISSING,
+                                `parentId ${parentChain.join('/')} of mounted node ${record.address} no longer exists in the source prefab (a different node now occupies ${parent.address})`,
+                                record.entry!.keyRange.start,
+                            );
+                        }
                     }
-                    if (this.keeping) {
-                        this.keepBlock(record, owner.entry?.key ?? '.');
-                        purgeInstanceVirtuals(record);
-                    } else {
-                        dropFailedMounted(record);
+                    if (!parentUnpackedInPlace) {
+                        if (this.keeping) {
+                            this.keepBlock(record, owner.entry?.key ?? '.');
+                            purgeInstanceVirtuals(record);
+                        } else {
+                            dropFailedMounted(record);
+                        }
+                        continue;
                     }
-                    continue;
                 }
             }
             if (!record.mounted && insideInstance) {
@@ -1162,6 +1261,141 @@ class Decoder {
         return raw.filter(node => this.sameIdChain(node.virtual!.chain, wanted, scopePrefix));
     }
 
+    private foldUnpackedMatches<T>(
+        chain: readonly string[],
+        lookup: (candidate: string[]) => Iterable<T>,
+        identity: (item: T) => unknown = item => item,
+    ): { kind: 'hit'; item: T; foldedChain: string[] } | { kind: 'conflict'; candidates: T[] } | undefined {
+        const candidates = enumerateUnpackedChains(chain);
+        if (!candidates.length) return undefined;
+        const hits: { item: T; foldedChain: string[] }[] = [];
+        const seen = new Set<unknown>();
+        for (const candidate of candidates) {
+            for (const item of lookup(candidate)) {
+                const key = identity(item);
+                if (seen.has(key)) continue;
+                seen.add(key);
+                hits.push({ item, foldedChain: candidate });
+            }
+        }
+        if (hits.length === 1) return { kind: 'hit', item: hits[0].item, foldedChain: hits[0].foldedChain };
+        if (hits.length > 1) return { kind: 'conflict', candidates: hits.map(h => h.item) };
+        return undefined;
+    }
+
+    private resolveUnpackedNodeChain(
+        owner: NodeRecord,
+        chain: readonly string[],
+    ): { kind: 'hit'; node: NodeRecord; foldedChain: string[] } | { kind: 'conflict'; candidates: NodeRecord[] } | undefined {
+        if (!owner.instance) return undefined;
+        const res = this.foldUnpackedMatches(chain, candidate => this.findNodesByChain(owner, candidate, undefined));
+        return res?.kind === 'hit' ? { kind: 'hit', node: res.item, foldedChain: res.foldedChain } : res;
+    }
+
+    private resolveUnpackedComponentOnVirtual(
+        virtual: NonNullable<NodeRecord['virtual']>,
+        chain: readonly string[],
+    ): { kind: 'hit'; component: InheritedComponent; foldedChain: string[] } | { kind: 'conflict'; candidates: InheritedComponent[] } | undefined {
+        const res = this.foldUnpackedMatches(
+            chain,
+            candidate => virtual.components.filter(comp => this.sameIdChain(comp.chain, candidate, undefined)),
+        );
+        return res?.kind === 'hit' ? { kind: 'hit', component: res.item, foldedChain: res.foldedChain } : res;
+    }
+
+    private resolveUnpackedComponentInInstance(
+        owner: NodeRecord,
+        chain: readonly string[],
+    ): { kind: 'hit'; record: NodeRecord; component: InheritedComponent; foldedChain: string[] }
+        | { kind: 'conflict'; candidates: { record: NodeRecord; component: InheritedComponent }[] }
+        | undefined {
+        const inst = owner.instance;
+        if (!inst) return undefined;
+        const res = this.foldUnpackedMatches(
+            chain,
+            candidate => (inst.byFileId.get(candidate[candidate.length - 1]) ?? []).flatMap(item =>
+                'component' in item && this.sameIdChain(item.component.chain, candidate, undefined)
+                    ? [{ record: item.record, component: item.component }]
+                    : [],
+            ),
+            entry => entry.component,
+        );
+        return res?.kind === 'hit'
+            ? { kind: 'hit', record: res.item.record, component: res.item.component, foldedChain: res.foldedChain }
+            : res;
+    }
+
+    private reportUnpackedConflict(
+        subject: string,
+        labelKind: 'id' | 'parentId',
+        chain: readonly string[],
+        targetNoun: 'nodes' | 'components',
+        candidates: string[],
+        offset: number,
+    ): void {
+        this.error(
+            DiagnosticCode.OVERRIDE_TARGET_CONFLICT,
+            `${subject}: unpacked ${labelKind} ${chain.join('/')} matches several ${targetNoun}: ${candidates.join(', ')}`,
+            offset,
+            { candidates },
+        );
+    }
+
+    private resolveUnpackedComponentEntry(
+        record: NodeRecord,
+        entry: YEntry,
+        explicitChain: readonly string[],
+        literal: InheritedComponent | undefined,
+        suppressFix: boolean,
+    ): { handled: true; component?: InheritedComponent } | { handled: false } {
+        const virtual = record.virtual!;
+        const unpacked = this.resolveUnpackedComponentOnVirtual(virtual, explicitChain);
+        if (!unpacked) return { handled: false };
+        if (unpacked.kind === 'conflict') {
+            this.reportUnpackedConflict(`${record.address} ${entry.key}`, 'id', explicitChain, 'components', unpacked.candidates.map(c => c.key), entry.keyRange.start);
+            return { handled: true };
+        }
+        const hit = unpacked.component;
+        const alreadyClaimed = [...virtual.resolved.values()].includes(hit);
+        const typeMismatch = literal
+            ? (hit !== literal && hit.type !== literal.type)
+            : !this.componentKeyMatchesType(entry.key, hit.type);
+        if (alreadyClaimed || typeMismatch) {
+            this.error(
+                DiagnosticCode.OVERRIDE_TARGET_CONFLICT,
+                `${record.address} ${entry.key} targets ${hit.key}, which conflicts with another component`,
+                entry.keyRange.start,
+                { candidates: [literal ? literal.key : entry.key, hit.key] },
+            );
+            return { handled: true };
+        }
+        const idEntry = entry.value.kind === 'map' ? entry.value.entries.find(e => e.key === 'id') : undefined;
+        const fix: TextEdit[] = [];
+        if (hit.key !== entry.key) fix.push(...this.renameKey(entry, hit.key));
+        if (idEntry) fix.push(this.replaceIdEntry(idEntry, unpacked.foldedChain));
+        const whereNote = hit.key !== entry.key ? ` now at ${hit.key}` : '';
+        this.warn(
+            DiagnosticCode.OVERRIDE_TARGET_UNPACKED,
+            `${record.address} ${entry.key} targets an unpacked prefab component${whereNote}; id ${explicitChain.join('/')} folded to ${unpacked.foldedChain.join('/')}`,
+            idEntry && hit.key === entry.key ? idEntry.value.range.start : entry.keyRange.start,
+            !suppressFix && fix.length ? { fix } : {},
+        );
+        return { handled: true, component: hit };
+    }
+
+    private isBlockComponentCompatible(record: NodeRecord, target: NodeRecord): boolean {
+        const compEntries = record.map.entries.filter(
+            e => !RESERVED_BLOCK_KEYS.has(e.key)
+                && !e.key.startsWith('+')
+                && e.key !== '-Components'
+                && e.value.kind === 'map'
+                && !this.nodeTable.byPublic.has(splitPath(e.key)[0])
+                && !this.nodeTable.byName.has(splitPath(e.key)[0]),
+        );
+        return compEntries.length === 0
+            || (Boolean(target.virtual) && compEntries.some(e => Boolean(this.findInheritedComponent(target.virtual!, e.key).component)));
+    }
+
     private checkExplicitId(record: NodeRecord, target: NodeRecord): NodeRecord | undefined {
         const idChain = this.explicitIdChain(record.map, 'id');
         if (idChain === null) {
@@ -1184,20 +1418,10 @@ class Decoder {
             const message = `${record.address} names ${target.address} by path but id ${idChain.join('/')} names ${where}`;
             const extra = { candidates: [target.address, where] };
             if (others.length === 1 && !('component' in other)) {
-                const compEntries = record.map.entries.filter(
-                    e => !RESERVED_BLOCK_KEYS.has(e.key)
-                        && !e.key.startsWith('+')
-                        && e.key !== '-Components'
-                        && e.value.kind === 'map'
-                        && !this.nodeTable.byPublic.has(splitPath(e.key)[0])
-                        && !this.nodeTable.byName.has(splitPath(e.key)[0]),
-                );
-                const compCompatible = compEntries.length === 0
-                    || (Boolean(other.virtual) && compEntries.some(e => Boolean(this.findInheritedComponent(other.virtual!, e.key).component)));
                 const safeFix = !this.sourceBlockAddresses.has(other.address)
                     && !this.nodes.has(other.address)
                     && !this.claimedRenameTargets.has(other.address)
-                    && compCompatible;
+                    && this.isBlockComponentCompatible(record, other);
                 if (safeFix) this.claimedRenameTargets.add(other.address);
                 this.warn(
                     DiagnosticCode.OVERRIDE_PATH_STALE,
@@ -1212,6 +1436,40 @@ class Decoder {
             }
             this.error(DiagnosticCode.OVERRIDE_TARGET_CONFLICT, message, record.entry!.keyRange.start, extra);
             return undefined;
+        }
+        const unpacked = this.resolveUnpackedNodeChain(owner, idChain);
+        if (unpacked?.kind === 'conflict') {
+            this.reportUnpackedConflict(record.address, 'id', idChain, 'nodes', unpacked.candidates.map(c => c.address), record.entry!.keyRange.start);
+            return undefined;
+        }
+        if (unpacked?.kind === 'hit') {
+            const idEntry = record.map.entries.find(e => e.key === 'id')!;
+            const hitNode = unpacked.node;
+            if (hitNode === target) {
+                this.warn(
+                    DiagnosticCode.OVERRIDE_TARGET_UNPACKED,
+                    `${record.address} targets an unpacked prefab node; id ${idChain.join('/')} folded to ${unpacked.foldedChain.join('/')}`,
+                    idEntry.value.range.start,
+                    { fix: [this.replaceIdEntry(idEntry, unpacked.foldedChain)] },
+                );
+                return target;
+            }
+            const safeFix = !this.sourceBlockAddresses.has(hitNode.address)
+                && !this.nodes.has(hitNode.address)
+                && !this.claimedRenameTargets.has(hitNode.address)
+                && this.isBlockComponentCompatible(record, hitNode);
+            if (safeFix) this.claimedRenameTargets.add(hitNode.address);
+            else this.conflictRekeyed.add(hitNode);
+            this.warn(
+                DiagnosticCode.OVERRIDE_TARGET_UNPACKED,
+                `${record.address} targets an unpacked prefab node now at ${hitNode.address}; id ${idChain.join('/')} folded to ${unpacked.foldedChain.join('/')}`,
+                record.entry!.keyRange.start,
+                {
+                    candidates: [target.address, hitNode.address],
+                    ...(safeFix ? { fix: [...this.renameKey(record.entry!, hitNode.address), this.replaceIdEntry(idEntry, unpacked.foldedChain)] } : {}),
+                },
+            );
+            return hitNode;
         }
         this.reportOverrideError(
             DiagnosticCode.OVERRIDE_TARGET_MISSING,
@@ -1353,6 +1611,38 @@ class Decoder {
                 }
                 return chainHits[0];
             }
+            if (chainHits.length === 0) {
+                const unpacked = this.resolveUnpackedNodeChain(owner, explicitChain);
+                if (unpacked?.kind === 'conflict') {
+                    this.reportUnpackedConflict(record.address, 'id', explicitChain, 'nodes', unpacked.candidates.map(c => c.address), record.entry!.keyRange.start);
+                    return undefined;
+                }
+                if (unpacked?.kind === 'hit') {
+                    const hitNode = unpacked.node;
+                    const idEntry = record.map.entries.find(e => e.key === 'id')!;
+                    const needRename = hitNode.address !== record.address;
+                    const safeFix = !suppressFix
+                        && !this.isConflictRekeyed(hitNode)
+                        && (!needRename || (
+                            !this.sourceBlockAddresses.has(hitNode.address)
+                            && !this.nodes.has(hitNode.address)
+                            && !this.claimedRenameTargets.has(hitNode.address)
+                            && this.isBlockComponentCompatible(record, hitNode)
+                        ));
+                    if (safeFix && needRename) this.claimedRenameTargets.add(hitNode.address);
+                    else if (!safeFix && needRename) this.conflictRekeyed.add(hitNode);
+                    const fix = safeFix
+                        ? [...(needRename ? this.renameKey(record.entry!, hitNode.address) : []), this.replaceIdEntry(idEntry, unpacked.foldedChain)]
+                        : undefined;
+                    this.warn(
+                        DiagnosticCode.OVERRIDE_TARGET_UNPACKED,
+                        `${record.address} targets an unpacked prefab node now at ${hitNode.address}; id ${explicitChain.join('/')} folded to ${unpacked.foldedChain.join('/')}`,
+                        record.entry!.keyRange.start,
+                        fix ? { fix } : {},
+                    );
+                    return hitNode;
+                }
+            }
         }
         const explicitLeaf = explicitChain?.length === 1 ? explicitChain[0] : undefined;
         if (parentFromAlias && parent.address !== parentAddress) {
@@ -1493,6 +1783,8 @@ class Decoder {
                 );
                 return undefined;
             }
+            const unpackedRes = this.resolveUnpackedComponentEntry(record, entry, explicitChain, literal, suppressFix);
+            if (unpackedRes.handled) return unpackedRes.component;
             this.reportOverrideError(
                 DiagnosticCode.OVERRIDE_TARGET_MISSING,
                 `id ${explicitChain.join('/')} of ${record.address} ${entry.key} no longer exists in the source prefab (a different ${literal.key} now exists)`,
@@ -1515,6 +1807,10 @@ class Decoder {
                 suppressFix ? {} : { fix: this.renameKey(entry, hit.key) },
             );
             return hit;
+        }
+        if (explicitChain) {
+            const unpackedRes = this.resolveUnpackedComponentEntry(record, entry, explicitChain, undefined, suppressFix);
+            if (unpackedRes.handled) return unpackedRes.component;
         }
         const availComps = virtual.components.map(c => c.key);
         const compCandidates = closest(entry.key, availComps);
@@ -1600,7 +1896,11 @@ class Decoder {
                         for (const item of e.value.entries) {
                             const chain = this.refIdChain(item.value);
                             if (!chain) continue;
-                            const found = record.virtual.components.find(c => this.sameIdChain(c.chain, chain, scopePrefix));
+                            let found = record.virtual.components.find(c => this.sameIdChain(c.chain, chain, scopePrefix));
+                            if (!found) {
+                                const unpacked = this.resolveUnpackedComponentOnVirtual(record.virtual, chain);
+                                if (unpacked?.kind === 'hit') found = unpacked.component;
+                            }
                             if (found && this.componentKeyMatchesType(item.key, found.type)) record.virtual.removed.add(found);
                         }
                     }
@@ -2067,29 +2367,53 @@ class Decoder {
         return ids;
     }
 
+    private lineNumberAt(offset: number | null): number | null {
+        if (offset === null || offset < 0) return null;
+        const limit = Math.min(offset, this.text.length);
+        let line = 1;
+        for (let i = 0; i < limit; i++) {
+            if (this.text.charCodeAt(i) === 10) line++;
+        }
+        return line;
+    }
+
+    private reportDuplicateFileIds(): void {
+        for (const [fileId, holders] of this.fileIds.entries()) {
+            if (holders.length < 2) continue;
+            const sorted = [...holders].sort((a, b) => (a.offset ?? Number.MAX_SAFE_INTEGER) - (b.offset ?? Number.MAX_SAFE_INTEGER));
+            const labels = sorted.map(h => {
+                const line = this.lineNumberAt(h.offset);
+                return line !== null ? `${h.owner} (line ${line})` : h.owner;
+            });
+            this.error(
+                DiagnosticCode.FILE_ID_DUPLICATE,
+                `Duplicate fileId ${fileId} is shared by ${sorted.length} objects: ${labels.join(', ')}; delete the "id:" line on the copied block(s) to assign fresh ids`,
+                sorted[0].offset,
+                { candidates: sorted.map(h => h.owner) },
+            );
+        }
+    }
+
     private ownChainedFileId(id: YEntry | undefined, derived: string, address: string, suffix?: string, avoid?: ReadonlySet<string>): string {
         const explicit = id && id.value.kind === 'scalar' && typeof id.value.value === 'string' ? id.value.value : undefined;
         const owner = `${address}${suffix ? ` ${suffix}` : ''}`;
         let fileId: string;
         if (explicit !== undefined) {
             fileId = explicit;
-            const known = this.fileIds.get(fileId);
-            if (known !== undefined) {
-                this.error(
-                    DiagnosticCode.FILE_ID_DUPLICATE,
-                    `fileId ${fileId} of ${owner} is already used by ${known}; delete the "id:" line on the copied block to assign a fresh id`,
-                    id ? id.keyRange.start : null,
-                );
+            const offset = id ? id.keyRange.start : null;
+            const holders = this.fileIds.get(fileId);
+            if (holders !== undefined) {
+                holders.push({ owner, offset });
             } else if (avoid?.has(fileId)) {
                 const msg = `fileId ${fileId} of ${owner} collides with an inherited object of the source prefab; delete the "id:" line on the mounted block to assign a fresh id`;
                 if (this.tolerantOverrides) {
-                    this.warn(DiagnosticCode.FILE_ID_DUPLICATE, msg, id ? id.keyRange.start : null);
+                    this.warn(DiagnosticCode.FILE_ID_DUPLICATE, msg, offset);
                 } else {
-                    this.error(DiagnosticCode.FILE_ID_DUPLICATE, msg, id ? id.keyRange.start : null);
+                    this.error(DiagnosticCode.FILE_ID_DUPLICATE, msg, offset);
                 }
-                this.fileIds.set(fileId, owner);
+                this.fileIds.set(fileId, [{ owner, offset }]);
             } else {
-                this.fileIds.set(fileId, owner);
+                this.fileIds.set(fileId, [{ owner, offset }]);
             }
             return fileId;
         }
@@ -2099,7 +2423,7 @@ class Decoder {
         while (this.fileIds.has(fileId) || this.reservedExplicitFileIds.has(fileId) || avoid?.has(fileId)) {
             fileId = derivedChainedNodeFileId(derived, `#${salt++}`);
         }
-        this.fileIds.set(fileId, owner);
+        this.fileIds.set(fileId, [{ owner, offset: null }]);
         return fileId;
     }
 
@@ -2656,7 +2980,7 @@ class Decoder {
             record = ruled.record;
             if (ruled.component !== undefined) {
                 component = ruled.component;
-                if (!ruled.conflicted && typeof oldComponent === 'string' && ruled.component !== oldComponent) {
+                if (!ruled.conflicted && !ruled.unpackedChain && typeof oldComponent === 'string' && ruled.component !== oldComponent) {
                     const compEntry = spec.entries.find(item => item.key === 'component');
                     if (compEntry) {
                         const occEntry = spec.entries.find(item => item.key === 'occurrence');
@@ -2671,6 +2995,30 @@ class Decoder {
                         );
                     }
                 }
+            }
+            if (ruled.unpackedChain && idEntry && ids) {
+                const fix: TextEdit[] = [this.replaceIdEntry(idEntry, ruled.unpackedChain)];
+                if (record.address !== address) {
+                    const nodeEntry = spec.entries.find(item => item.key === 'node');
+                    if (nodeEntry) {
+                        fix.push({ start: nodeEntry.value.range.start, end: nodeEntry.value.range.end, text: keyText(record.address, this.isFlow(spec)) });
+                    }
+                }
+                if (typeof oldComponent === 'string' && ruled.component !== undefined && ruled.component !== oldComponent) {
+                    const compEntry = spec.entries.find(item => item.key === 'component');
+                    if (compEntry) {
+                        fix.push({ start: compEntry.value.range.start, end: compEntry.value.range.end, text: keyText(ruled.component, this.isFlow(spec)) });
+                        const occEntry = spec.entries.find(item => item.key === 'occurrence');
+                        const occRemove = occEntry ? this.removeEntry(occEntry) : undefined;
+                        if (occRemove) fix.push(...occRemove);
+                    }
+                }
+                this.warn(
+                    DiagnosticCode.OVERRIDE_TARGET_UNPACKED,
+                    `$ref ${nodeAddress}${typeof oldComponent === 'string' ? ` ${oldComponent}` : ''} targets an unpacked prefab object; id ${ids.join('/')} folded to ${ruled.unpackedChain.join('/')}`,
+                    idEntry.value.range.start,
+                    { fix },
+                );
             }
         }
         if (!record) {
@@ -2689,7 +3037,7 @@ class Decoder {
             );
             return undefined;
         }
-        if (!ruled?.conflicted && !this.isConflictRekeyed(record) && record.address !== address) {
+        if (!ruled?.conflicted && !ruled?.unpackedChain && !this.isConflictRekeyed(record) && record.address !== address) {
             const entry = spec.entries.find(item => item.key === 'node')!;
             this.warn(
                 DiagnosticCode.OVERRIDE_PATH_STALE,
@@ -2750,7 +3098,7 @@ class Decoder {
         ids: string[] | undefined,
         written: string,
         offset: number,
-    ): { record: NodeRecord; component?: string; conflicted?: boolean } | 'conflict' | undefined {
+    ): { record: NodeRecord; component?: string; conflicted?: boolean; unpackedChain?: string[] } | 'conflict' | undefined {
         const owner = record?.virtual?.owner ?? (record?.instance ? record : this.instanceOwnerOf(address, true));
         if (!owner?.instance) return undefined;
         const selector = typeof component === 'string' ? parseComponentKey(component) : undefined;
@@ -2776,6 +3124,26 @@ class Decoder {
             });
         const label = (found: Candidate) =>
             found.component ? `${found.record.address} ${found.component}` : found.record.address;
+        const tryUnpackedRef = (wantedIds: string[]): { record: NodeRecord; component?: string; unpackedChain: string[] } | 'conflict' | undefined => {
+            if (component === undefined) {
+                const unpacked = this.resolveUnpackedNodeChain(owner, wantedIds);
+                if (unpacked?.kind === 'conflict') {
+                    this.reportUnpackedConflict(`$ref ${written}`, 'id', wantedIds, 'nodes', unpacked.candidates.map(c => c.address), offset);
+                    return 'conflict';
+                }
+                if (unpacked?.kind === 'hit') return { record: unpacked.node, unpackedChain: unpacked.foldedChain };
+                return undefined;
+            }
+            const unpacked = this.resolveUnpackedComponentInInstance(owner, wantedIds);
+            if (unpacked?.kind === 'conflict') {
+                this.reportUnpackedConflict(`$ref ${written}`, 'id', wantedIds, 'components', unpacked.candidates.map(c => `${c.record.address} ${c.component.key}`), offset);
+                return 'conflict';
+            }
+            if (unpacked?.kind === 'hit') {
+                return { record: unpacked.record, component: unpacked.component.key, unpackedChain: unpacked.foldedChain };
+            }
+            return undefined;
+        };
         if (record && !record.virtual && !ids) return undefined;
         if (record && chainOf(record)) {
             const chain = chainOf(record)!;
@@ -2797,6 +3165,8 @@ class Decoder {
                 this.error(DiagnosticCode.OVERRIDE_TARGET_CONFLICT, message, offset, extra);
                 return 'conflict';
             }
+            const unpackedHit = tryUnpackedRef(ids);
+            if (unpackedHit) return unpackedHit;
             const currentLabel = component !== undefined && key ? `${record.address} ${key}` : record.address;
             this.reportOverrideError(
                 DiagnosticCode.REF_BROKEN,
@@ -2839,6 +3209,8 @@ class Decoder {
             return 'conflict';
         }
         if (ids && found.length === 0) {
+            const unpackedHit = tryUnpackedRef(ids);
+            if (unpackedHit) return unpackedHit;
             this.reportOverrideError(
                 DiagnosticCode.REF_BROKEN,
                 `$ref id ${ids.join('/')} no longer exists in the source prefab`,
@@ -3069,6 +3441,34 @@ class Decoder {
                         }
                         const matched = virtual.components.find(c => this.sameIdChain(c.chain, idChain, scopePrefix));
                         if (!matched) {
+                            const unpacked = this.resolveUnpackedComponentOnVirtual(virtual, idChain);
+                            if (unpacked?.kind === 'conflict') {
+                                this.reportUnpackedConflict(`${record.address} -Components ${item.key}`, 'id', idChain, 'components', unpacked.candidates.map(c => c.key), item.keyRange.start);
+                                continue;
+                            }
+                            if (unpacked?.kind === 'hit') {
+                                if (!this.componentKeyMatchesType(item.key, unpacked.component.type)) {
+                                    this.error(
+                                        DiagnosticCode.OVERRIDE_TARGET_CONFLICT,
+                                        `${record.address} -Components ${item.key} names one component type by key but unpacked id ${idChain.join('/')} names ${unpacked.component.key}`,
+                                        item.keyRange.start,
+                                        { candidates: [item.key, unpacked.component.key] },
+                                    );
+                                    continue;
+                                }
+                                const fix: TextEdit[] = [
+                                    ...(unpacked.component.key !== item.key ? this.renameKey(item, unpacked.component.key) : []),
+                                    this.replaceIdEntry(item, unpacked.foldedChain),
+                                ];
+                                this.warn(
+                                    DiagnosticCode.OVERRIDE_TARGET_UNPACKED,
+                                    `${record.address} -Components ${item.key} targets an unpacked prefab component; id ${idChain.join('/')} folded to ${unpacked.foldedChain.join('/')}`,
+                                    item.value.range.start,
+                                    { fix },
+                                );
+                                (owner.instance!.prefabInstance.removedComponents as LiveValue[]).push(new Ref({ __type__: 'cc.TargetInfo', localID: [...unpacked.component.chain] }));
+                                continue;
+                            }
                             missingItems.push({ item, idChain });
                             continue;
                         }

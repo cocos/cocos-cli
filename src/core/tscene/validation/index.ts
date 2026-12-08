@@ -123,7 +123,11 @@ export function projectValidatableFiles(projectPath: string): string[] {
         }
     };
     visit(assetsDir);
-    return found.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    return found.sort((a, b) => {
+        const na = a.replace(/\\/g, '/');
+        const nb = b.replace(/\\/g, '/');
+        return na < nb ? -1 : na > nb ? 1 : 0;
+    });
 }
 
 function componentCounts(tree: ReturnType<typeof buildSceneTree>): Record<string, number> {
@@ -700,6 +704,7 @@ export function applyTsceneFixes(
             || (
                 item.code !== DiagnosticCode.OVERRIDE_PATH_STALE
                 && item.code !== DiagnosticCode.OVERRIDE_ID_STALE
+                && item.code !== DiagnosticCode.OVERRIDE_TARGET_UNPACKED
                 && item.code !== DiagnosticCode.ASSET_REF_NONCANONICAL
             )
         ) {

@@ -1,0 +1,669 @@
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import * as assetDbManagerModule from '@cocos/asset-db/dist/libs/manager';
+import assetConfig from '../../assets/asset-config';
+import {
+    CONSUMED_FACTS_KEY,
+    compileTsceneSource,
+    createTsceneStalenessCache,
+    invalidateCompiledPrefabCache,
+    invalidateLiveMetadata,
+    isTsceneAssetStale,
+} from '../../assets/asset-handler/assets/scene/tscene';
+import { dropLiveAliasIndex, invalidateMetaAliasCache } from '../../assets/asset-handler/utils/resolve-asset-references';
+import { isBlockingDiagnostic } from '../../builder/tscene-gate';
+import { DiagnosticCode } from '../codes';
+import { tsceneToSceneJson } from '../decode';
+import { derivedChainedNodeFileId } from '../encode';
+import {
+    derivedUnpackedFileId,
+    enumerateUnpackedChains,
+    foldUnpackedChainLeft,
+    MAX_UNPACKED_FOLD_CHAIN_LENGTH,
+} from '../unpacked-id';
+import { validate } from '../validation';
+
+const ENGINE_PATH = resolve(__dirname, '../../../../packages/engine');
+const SCENE_RUNTIME_DIR = resolve(__dirname, '../../../../dist/scene-runtime');
+
+function makeProject(prefix: string): string {
+    const dir = mkdtempSync(join(tmpdir(), prefix));
+    mkdirSync(join(dir, 'assets'), { recursive: true });
+    mkdirSync(join(dir, 'settings'), { recursive: true });
+    writeFileSync(
+        join(dir, 'settings', 'cocos.config.json'),
+        JSON.stringify({ sceneFormat: 'text' }, null, 2),
+        'utf8',
+    );
+    return dir;
+}
+
+describe('v2 P1/P2/P3: deterministic unpack IDs, observedPrefabs staleness, neutral duplicate fileId', () => {
+    it('P1.1: derivedUnpackedFileId matches Node SHA-256 golden vectors, separates domain, enumerates all fold orders, and stays Node-free in scene-runtime', () => {
+        const refHash = (a: string, b: string) =>
+            createHash('sha256')
+                .update(`unpack\0${a}\0${b}`, 'utf8')
+                .digest('base64')
+                .slice(0, 22);
+
+        const vectors: Array<[string, string]> = [
+            ['instB', 'leaf01'],
+            ['', ''],
+            ['a'.repeat(64), 'b'.repeat(64)],
+            ['prefix-' + 'x'.repeat(130), 'suffix-' + 'y'.repeat(130)],
+            ['角色实例_🚀', '武器组件_🔥'],
+            ['inst\0embedded', 'leaf'],
+        ];
+        for (const [instId, oldId] of vectors) {
+            const actual = derivedUnpackedFileId(instId, oldId);
+            expect(actual).toBe(refHash(instId, oldId));
+            expect(actual).toHaveLength(22);
+            expect(actual).toMatch(/^[A-Za-z0-9+/]{22}$/);
+        }
+
+        // B5: Domain separation from derivedChainedNodeFileId
+        expect(derivedUnpackedFileId('instB', 'leaf01')).not.toBe(derivedChainedNodeFileId('instB', 'leaf01'));
+
+        // B3: Adjacent-pair recursive reduction candidate counts & order coverage
+        expect(enumerateUnpackedChains(['c0'])).toEqual([]);
+        expect(enumerateUnpackedChains(['c0', 'c1'])).toEqual([
+            [derivedUnpackedFileId('c0', 'c1')],
+        ]);
+
+        const len3 = enumerateUnpackedChains(['c0', 'c1', 'c2']);
+        expect(len3).toHaveLength(4);
+        const h01 = derivedUnpackedFileId('c0', 'c1');
+        const h12 = derivedUnpackedFileId('c1', 'c2');
+        expect(len3).toContainEqual([h01, 'c2']); // partial top unpack
+        expect(len3).toContainEqual(['c0', h12]); // intermediate-only unpack
+        expect(len3).toContainEqual([derivedUnpackedFileId(h01, 'c2')]); // top-down full unpack
+        expect(len3).toContainEqual([derivedUnpackedFileId('c0', h12)]); // bottom-up full unpack
+
+        expect(enumerateUnpackedChains(['c0', 'c1', 'c2', 'c3'])).toHaveLength(13);
+        expect(enumerateUnpackedChains(['c0', 'c1', 'c2', 'c3', 'c4'])).toHaveLength(41);
+        expect(MAX_UNPACKED_FOLD_CHAIN_LENGTH).toBe(5);
+        expect(enumerateUnpackedChains(['c0', 'c1', 'c2', 'c3', 'c4', 'c5'])).toEqual([]);
+
+        expect(foldUnpackedChainLeft(['c0', 'c1', 'c2'])).toBe(derivedUnpackedFileId(h01, 'c2'));
+
+        // H5: Browser runtime bundle must not import node:crypto or crypto
+        const bundleFile = join(SCENE_RUNTIME_DIR, 'scene-services.bundle.js');
+        if (existsSync(bundleFile)) {
+            const bundleText = readFileSync(bundleFile, 'utf8');
+            expect(bundleText).not.toMatch(/require\(["'](?:node:)?crypto["']\)|from ["'](?:node:)?crypto["']/);
+        }
+    });
+
+    it('P1.3: resolves all 6 decoder lookup sites after nested Unpack (in-place + rename/move + 3 unpack orders), supports single-pass --fix, passes build gate, and detects multi-hit conflict', async () => {
+        const projectPath = makeProject('cocos-v2-unpack-6sites-');
+        try {
+            const uuidA = '11111111-1111-4111-8111-111111111111';
+            const uuidScene = '22222222-2222-4222-8222-222222222222';
+
+            const fInstB = 'f_inst_b';
+            const fInstC = 'f_inst_c';
+            const fLeafNode = 'f_leaf_node';
+            const fLeafSprite = 'f_leaf_sp';
+            const fTitleNode = 'f_title_node';
+            const fLeafLabel = 'f_leaf_lbl';
+            const fLeafWidget = 'f_leaf_wdg';
+            const fParentNode = 'f_parent_node';
+            const fRefTargetNode = 'f_ref_target';
+            const fRefTargetComp = 'f_ref_comp';
+
+            const uLeafNode = derivedUnpackedFileId(fInstB, fLeafNode);
+            const uLeafSprite = derivedUnpackedFileId(fInstB, fLeafSprite);
+            const uTitleNode = derivedUnpackedFileId(fInstB, fTitleNode);
+            const uLeafLabel = derivedUnpackedFileId(fInstB, fLeafLabel);
+            const uLeafWidget = derivedUnpackedFileId(fInstB, fLeafWidget);
+            const uParentNode = derivedUnpackedFileId(fInstB, fParentNode);
+            const uRefTargetNode = derivedUnpackedFileId(fInstB, fRefTargetNode);
+            const uRefTargetComp = derivedUnpackedFileId(fInstB, fRefTargetComp);
+
+            // PrefabA AFTER InstB was unpacked (and ParentNode renamed to ParentMoved, RefTarget renamed to RefMoved)
+            const prefabAPath = join(projectPath, 'assets', 'PrefabA.tprefab');
+            writeFileSync(prefabAPath, [
+                'format: tprefab',
+                '',
+                '.:',
+                '  name: PrefabA',
+                '  id: f_a_root',
+                '',
+                'InstB:',
+                `  id: ${derivedUnpackedFileId(fInstB, 'f_b_root')}`,
+                '',
+                'InstB/Leaf:',
+                `  id: ${uLeafNode}`,
+                '  UITransform: {}',
+                '  Sprite:',
+                `    id: ${uLeafSprite}`,
+                '  Widget:',
+                `    id: ${uLeafWidget}`,
+                '',
+                'InstB/Title:',
+                `  id: ${uTitleNode}`,
+                '  UITransform: {}',
+                '  Label:',
+                `    id: ${uLeafLabel}`,
+                '    string: original',
+                '',
+                'InstB/ParentMoved:',
+                `  id: ${uParentNode}`,
+                '',
+                'InstB/RefMoved:',
+                `  id: ${uRefTargetNode}`,
+                '  UITransform: {}',
+                '  Button:',
+                `    id: ${uRefTargetComp}`,
+                '',
+            ].join('\n'), 'utf8');
+            writeFileSync(
+                `${prefabAPath}.meta`,
+                JSON.stringify({ ver: '1.0.0', importer: 'prefab', uuid: uuidA, userData: { alias: 'PrefabA' } }),
+                'utf8',
+            );
+
+            // MainScene was authored BEFORE PrefabA unpacked InstB, using all 6 lookup sites:
+            // 1. Node override (InstB/Leaf)
+            // 2. Component override (Label with id: [fInstB, fLeafLabel])
+            // 3. -Components map (Sprite) + replacement +Sprite (tests createComponentShells pre-pass!)
+            // 4. -Components map emit (Widget)
+            // 5. Mounted node with parentId: [fInstB, fParentNode] under old path InstB/ParentOld
+            // 6. $ref targeting unpacked node (RefTarget -> RefMoved) & component (Button)
+            const scenePath = join(projectPath, 'assets', 'MainScene.tscene');
+            const initialSceneText = [
+                'format: tscene',
+                '',
+                '.:',
+                '  name: MainScene',
+                '',
+                'Cam:',
+                '  Camera: {}',
+                '',
+                'Canvas:',
+                '  UITransform: {}',
+                '  Canvas: {}',
+                '',
+                'Canvas/Holder:',
+                '  UITransform: {}',
+                '  Button:',
+                `    target: { $ref: { node: Canvas/Hero/InstB/RefTarget, id: [${fInstB}, ${fRefTargetNode}] } }`,
+                '    clickEvents:',
+                `      - { target: { $ref: { node: Canvas/Hero/InstB/RefTarget, id: [${fInstB}, ${fRefTargetNode}] } }, component: Button, handler: onClick }`,
+                '',
+                'Canvas/Hero:',
+                '  instance: asset://PrefabA',
+                '',
+                'Canvas/Hero/InstB/Leaf:',
+                `  id: [${fInstB}, ${fLeafNode}]`,
+                '  position: [10, 20, 0]',
+                '  -Components:',
+                `    Sprite: [${fInstB}, ${fLeafSprite}]`,
+                `    Widget: [${fInstB}, ${fLeafWidget}]`,
+                '  +Sprite: {}',
+                '',
+                'Canvas/Hero/InstB/Title:',
+                `  id: [${fInstB}, ${fTitleNode}]`,
+                '  Label:',
+                `    id: [${fInstB}, ${fLeafLabel}]`,
+                '    string: overridden',
+                '',
+                '+Canvas/Hero/InstB/Leaf/InPlaceMount:',
+                `  parentId: [${fInstB}, ${fLeafNode}]`,
+                '  position: [4, 5, 6]',
+                '',
+                '+Canvas/Hero/InstB/ParentOld/MountedChild:',
+                `  parentId: [${fInstB}, ${fParentNode}]`,
+                '  position: [1, 2, 3]',
+                '',
+            ].join('\n');
+            writeFileSync(scenePath, initialSceneText, 'utf8');
+            writeFileSync(
+                `${scenePath}.meta`,
+                JSON.stringify({ ver: '1.0.0', importer: 'scene', uuid: uuidScene, userData: { alias: 'MainScene' } }),
+                'utf8',
+            );
+
+            // 1) Validate BEFORE fix: 0 errors, warnings are OVERRIDE_TARGET_UNPACKED, no MOUNT_CONFLICT!
+            const beforeVal = validate({ projectPath, enginePath: ENGINE_PATH, files: ['assets/MainScene.tscene'] });
+            if (beforeVal.status === 'error') throw new Error('unexpected error');
+            const beforeDiags = beforeVal.files.flatMap(f => f.diagnostics);
+            expect(beforeDiags.filter(d => d.severity === 'error')).toEqual([]);
+            expect(beforeVal.status).toBe('valid');
+            expect(beforeDiags.some(d => d.code === DiagnosticCode.MOUNT_CONFLICT)).toBe(false);
+            const unpackedWarns = beforeDiags.filter(d => d.code === DiagnosticCode.OVERRIDE_TARGET_UNPACKED);
+            expect(unpackedWarns.length).toBeGreaterThanOrEqual(5);
+
+            // Build gate must NOT block on OVERRIDE_TARGET_UNPACKED
+            expect(unpackedWarns.some(d => isBlockingDiagnostic(d))).toBe(false);
+
+            // 2) Single-pass --fix updates all ids + stale paths cleanly, and 2nd --fix is a no-op!
+            const fix1 = validate({ projectPath, enginePath: ENGINE_PATH, files: ['assets/MainScene.tscene'], fix: true });
+            expect(fix1.status).toBe('valid');
+            if (fix1.status === 'error') throw new Error('unexpected error');
+            expect((fix1.fixes ?? []).some(f => f.code === DiagnosticCode.OVERRIDE_TARGET_UNPACKED)).toBe(true);
+            const fixedText = readFileSync(scenePath, 'utf8');
+            expect(fixedText).toContain(uLeafNode);
+            expect(fixedText).toContain(uTitleNode);
+            expect(fixedText).toContain(uLeafSprite);
+            expect(fixedText).toContain(uLeafLabel);
+            expect(fixedText).toContain(uLeafWidget);
+            expect(fixedText).toContain(uParentNode);
+            expect(fixedText).toContain(uRefTargetNode);
+            expect(fixedText).toContain('+Canvas/Hero/InstB/Leaf/InPlaceMount:');
+            expect(fixedText).toContain('+Canvas/Hero/InstB/ParentMoved/MountedChild:');
+            expect(fixedText).toContain('Canvas/Hero/InstB/RefMoved');
+            expect(fixedText).not.toContain(fInstB);
+
+            const fix2 = validate({ projectPath, enginePath: ENGINE_PATH, files: ['assets/MainScene.tscene'], fix: true });
+            expect(fix2.status).toBe('valid');
+            if (fix2.status === 'error') throw new Error('unexpected error');
+            expect(fix2.files.flatMap(f => f.diagnostics).filter(d => d.code === DiagnosticCode.OVERRIDE_TARGET_UNPACKED)).toEqual([]);
+            expect(fix2.fixes ?? []).toEqual([]);
+            expect(readFileSync(scenePath, 'utf8')).toBe(fixedText);
+
+            const decodeOk = (text: string, opts: Parameters<typeof tsceneToSceneJson>[1]) => {
+                const res = tsceneToSceneJson(text, opts);
+                if (!res.ok) throw new Error(`decode failed: ${res.diagnostics.map(d => d.message).join('; ')}`);
+                return res.objects;
+            };
+
+            // 3) Component $ref with folded id + multi-order 3-level chains (top-down, intermediate-only, bottom-up)
+            const compRefDecode = tsceneToSceneJson([
+                'format: tscene',
+                '',
+                '.:',
+                '  name: S',
+                '',
+                'Hero:',
+                `  instance: uuid://${uuidA}`,
+                '',
+                'User:',
+                '  Layout:',
+                '    $fields:',
+                `      _customRef: { $ref: { node: Hero/InstB/RefTarget, component: Button, id: [${fInstB}, ${fRefTargetComp}] } }`,
+                '',
+            ].join('\n'), {
+                kind: 'scene',
+                prefabLoader: (k) => k === uuidA ? decodeOk(readFileSync(prefabAPath, 'utf8'), { kind: 'prefab' }) : undefined,
+            });
+            expect(compRefDecode.ok).toBe(true);
+            expect(compRefDecode.diagnostics.some(d => d.code === DiagnosticCode.OVERRIDE_TARGET_UNPACKED)).toBe(true);
+            expect(compRefDecode.diagnostics.some(d => d.code === DiagnosticCode.OVERRIDE_PATH_STALE)).toBe(false);
+
+            // 4) All 3 unpack orders for a 3-layer chain [fInstB, fInstC, fLeafNode]
+            const makeSingleNodePrefab = (chainForLeaf: 'top-down' | 'intermediate' | 'bottom-up') => {
+                if (chainForLeaf === 'top-down') {
+                    return decodeOk([
+                        'format: tprefab',
+                        '',
+                        '.:',
+                        '  name: A',
+                        '  id: a_root',
+                        '',
+                        'Leaf:',
+                        `  id: ${derivedUnpackedFileId(derivedUnpackedFileId(fInstB, fInstC), fLeafNode)}`,
+                    ].join('\n'), { kind: 'prefab' });
+                }
+                if (chainForLeaf === 'bottom-up') {
+                    return decodeOk([
+                        'format: tprefab',
+                        '',
+                        '.:',
+                        '  name: A',
+                        '  id: a_root',
+                        '',
+                        'Leaf:',
+                        `  id: ${derivedUnpackedFileId(fInstB, derivedUnpackedFileId(fInstC, fLeafNode))}`,
+                    ].join('\n'), { kind: 'prefab' });
+                }
+                // intermediate-only: PrefabB unpacked InstC -> Leaf in PrefabB has H(fInstC, fLeafNode),
+                // while PrefabA still keeps InstB (fileId = fInstB)!
+                const uuidB = '33333333-3333-4333-8333-333333333333';
+                const prefabB = decodeOk([
+                    'format: tprefab',
+                    '',
+                    '.:',
+                    '  name: B',
+                    '  id: b_root',
+                    '',
+                    'Leaf:',
+                    `  id: ${derivedUnpackedFileId(fInstC, fLeafNode)}`,
+                ].join('\n'), { kind: 'prefab' });
+                return {
+                    uuidB,
+                    prefabB,
+                    prefabA: decodeOk([
+                        'format: tprefab',
+                        '',
+                        '.:',
+                        '  name: A',
+                        '  id: a_root',
+                        '',
+                        'InstB:',
+                        `  instance: uuid://${uuidB}`,
+                        `  id: ${fInstB}`,
+                    ].join('\n'), {
+                        kind: 'prefab',
+                        prefabLoader: (k) => k === uuidB ? prefabB : undefined,
+                    }),
+                };
+            };
+
+            for (const order of ['top-down', 'bottom-up'] as const) {
+                const prefabObjs = makeSingleNodePrefab(order) as any[];
+                const res = tsceneToSceneJson([
+                    'format: tscene',
+                    '',
+                    '.:',
+                    '  name: S',
+                    '',
+                    'Hero:',
+                    `  instance: uuid://${uuidA}`,
+                    '',
+                    'Hero/Leaf:',
+                    `  id: [${fInstB}, ${fInstC}, ${fLeafNode}]`,
+                    '  position: [3, 4, 5]',
+                ].join('\n'), {
+                    kind: 'scene',
+                    prefabLoader: (k) => k === uuidA ? prefabObjs : undefined,
+                });
+                expect(res.ok).toBe(true);
+                expect(res.diagnostics.some(d => d.code === DiagnosticCode.OVERRIDE_TARGET_UNPACKED)).toBe(true);
+            }
+
+            const inter = makeSingleNodePrefab('intermediate') as { uuidB: string; prefabB: any[]; prefabA: any[] };
+            const interRes = tsceneToSceneJson([
+                'format: tscene',
+                '',
+                '.:',
+                '  name: S',
+                '',
+                'Hero:',
+                `  instance: uuid://${uuidA}`,
+                '',
+                'Hero/InstB/Leaf:',
+                `  id: [${fInstB}, ${fInstC}, ${fLeafNode}]`,
+                '  position: [7, 8, 9]',
+            ].join('\n'), {
+                kind: 'scene',
+                prefabLoader: (k) => (k === uuidA ? inter.prefabA : k === inter.uuidB ? inter.prefabB : undefined),
+            });
+            expect(interRes.ok).toBe(true);
+            expect(interRes.diagnostics.some(d => d.code === DiagnosticCode.OVERRIDE_TARGET_UNPACKED)).toBe(true);
+
+            // 5) Multi-hit ambiguity MUST fail with OVERRIDE_TARGET_CONFLICT
+            const conflictPrefab = decodeOk([
+                'format: tprefab',
+                '',
+                '.:',
+                '  name: A',
+                '  id: a_root',
+                '',
+                'NodeOne:',
+                `  id: ${derivedUnpackedFileId(derivedUnpackedFileId(fInstB, fInstC), fLeafNode)}`,
+                '',
+                'NodeTwo:',
+                `  id: ${derivedUnpackedFileId(fInstB, derivedUnpackedFileId(fInstC, fLeafNode))}`,
+            ].join('\n'), { kind: 'prefab' });
+            const conflictRes = tsceneToSceneJson([
+                'format: tscene',
+                '',
+                '.:',
+                '  name: S',
+                '',
+                'Hero:',
+                `  instance: uuid://${uuidA}`,
+                '',
+                'Hero/NodeOne:',
+                `  id: [${fInstB}, ${fInstC}, ${fLeafNode}]`,
+                '  position: [1, 1, 1]',
+            ].join('\n'), {
+                kind: 'scene',
+                prefabLoader: (k) => k === uuidA ? conflictPrefab : undefined,
+            });
+            expect(conflictRes.ok).toBe(false);
+            expect(conflictRes.diagnostics.some(d => d.code === DiagnosticCode.OVERRIDE_TARGET_CONFLICT)).toBe(true);
+        } finally {
+            rmSync(projectPath, { recursive: true, force: true });
+        }
+    });
+
+    it('P2: tracks unified observedPrefabs (resolved .tprefab, glTF sub-asset, alias retargeting, legacy upgrade) and memoizes per-pass staleness checks', () => {
+        const tmp = mkdtempSync(join(tmpdir(), 'cocos-v2-p2-staleness-'));
+        const dbMap = (assetDbManagerModule as any).map as Record<string, any>;
+        const prevDb = dbMap.assets;
+        const prevInit = (assetConfig as any)._init;
+        const prevCfg = (assetConfig as any)._assetConfig;
+
+        try {
+            const assetsDir = join(tmp, 'assets');
+            const libDir = join(tmp, 'library');
+            mkdirSync(assetsDir, { recursive: true });
+            mkdirSync(libDir, { recursive: true });
+
+            const UUID_P1 = 'aaaa1111-1111-4111-8111-111111111111';
+            const UUID_P2 = 'aaaa2222-2222-4222-8222-222222222222';
+            const UUID_MODEL = 'bbbb1111-1111-4111-8111-111111111111';
+            const UUID_GLTF_SUB = `${UUID_MODEL}@d1932`;
+            const UUID_S1 = 'cccc1111-1111-4111-8111-111111111111';
+            const UUID_S2 = 'cccc2222-2222-4222-8222-222222222222';
+
+            const p1File = join(assetsDir, 'P1.tprefab');
+            const p2File = join(assetsDir, 'P2.tprefab');
+            const modelFile = join(assetsDir, 'hero.gltf');
+            const modelLibPrefix = join(libDir, UUID_GLTF_SUB.slice(0, 2), UUID_GLTF_SUB);
+            mkdirSync(join(libDir, UUID_GLTF_SUB.slice(0, 2)), { recursive: true });
+            const s1File = join(assetsDir, 'S1.tscene');
+            const s2File = join(assetsDir, 'S2.tscene');
+
+            writeFileSync(p1File, 'format: tprefab\n\n.:\n  name: P1\n  id: p1_root\n', 'utf8');
+            writeFileSync(`${p1File}.meta`, JSON.stringify({ ver: '1.0.0', importer: 'prefab', uuid: UUID_P1, userData: { alias: 'HeroPrefab' } }), 'utf8');
+            writeFileSync(p2File, 'format: tprefab\n\n.:\n  name: P2\n  id: p2_root\n', 'utf8');
+            writeFileSync(`${p2File}.meta`, JSON.stringify({ ver: '1.0.0', importer: 'prefab', uuid: UUID_P2, userData: {} }), 'utf8');
+            writeFileSync(modelFile, '{}', 'utf8');
+            writeFileSync(`${modelFile}.meta`, JSON.stringify({
+                ver: '1.0.0',
+                importer: 'gltf',
+                uuid: UUID_MODEL,
+                userData: { alias: 'hero_gltf' },
+                subMetas: { d1932: { importer: 'gltf-scene', uuid: UUID_GLTF_SUB, name: 'scene.prefab', userData: {} } },
+            }), 'utf8');
+            writeFileSync(`${modelLibPrefix}.json`, JSON.stringify([
+                { __type__: 'cc.Prefab', _name: 'scene', data: { __id__: 1 } },
+                { __type__: 'cc.Node', _name: 'MeshRoot', _children: [], _components: [], _prefab: { __id__: 2 } },
+                { __type__: 'cc.PrefabInfo', root: { __id__: 1 }, fileId: 'mesh_root_01' },
+            ]), 'utf8');
+
+            for (const [f, uuid, name] of [[s1File, UUID_S1, 'S1'], [s2File, UUID_S2, 'S2']] as const) {
+                writeFileSync(f, [
+                    'format: tscene',
+                    '',
+                    '.:',
+                    `  name: ${name}`,
+                    '',
+                    'Hero:',
+                    '  instance: asset://HeroPrefab',
+                    '',
+                    'Model:',
+                    '  instance: asset://hero_gltf@scene.prefab',
+                    '',
+                ].join('\n'), 'utf8');
+                writeFileSync(`${f}.meta`, JSON.stringify({ ver: '1.0.0', importer: 'scene', uuid, userData: {} }), 'utf8');
+            }
+
+            const makeAsset = (uuid: string, url: string, source: string, meta: any, library?: string) => {
+                const data: Record<string, any> = {};
+                return {
+                    uuid,
+                    url,
+                    source,
+                    basename: url.split('/').pop()!.replace(/\.[^.]+$/, ''),
+                    meta,
+                    library,
+                    depend: () => undefined,
+                    getData: (k: string) => data[k],
+                    setData: (k: string, v: any) => { data[k] = v; },
+                };
+            };
+
+            const p1Asset = makeAsset(UUID_P1, 'db://assets/P1.tprefab', p1File, { userData: { alias: 'HeroPrefab' } });
+            const p2Asset = makeAsset(UUID_P2, 'db://assets/P2.tprefab', p2File, { userData: {} });
+            const modelAsset = makeAsset(UUID_MODEL, 'db://assets/hero.gltf', modelFile, JSON.parse(readFileSync(`${modelFile}.meta`, 'utf8')));
+            const gltfSubAsset = makeAsset(UUID_GLTF_SUB, 'db://assets/hero.gltf@d1932', `${modelFile}@d1932`, { importer: 'gltf-scene', name: 'scene.prefab' }, modelLibPrefix);
+            const s1Asset = makeAsset(UUID_S1, 'db://assets/S1.tscene', s1File, { userData: {} });
+            const s2Asset = makeAsset(UUID_S2, 'db://assets/S2.tscene', s2File, { userData: {} });
+
+            const path2asset = new Map<string, any>([
+                [p1File, p1Asset],
+                [p2File, p2Asset],
+                [modelFile, modelAsset],
+                [s1File, s1Asset],
+                [s2File, s2Asset],
+            ]);
+            const uuid2asset = new Map<string, any>([
+                [UUID_P1, p1Asset],
+                [UUID_P2, p2Asset],
+                [UUID_MODEL, modelAsset],
+                [UUID_GLTF_SUB, gltfSubAsset],
+                [UUID_S1, s1Asset],
+                [UUID_S2, s2Asset],
+            ]);
+            const mockDb = {
+                options: { name: 'assets', target: assetsDir },
+                path2asset,
+                uuid2asset,
+                getAsset(key: string) { return this.uuid2asset.get(key) ?? this.path2asset.get(key) ?? null; },
+            };
+            dbMap.assets = mockDb;
+            (assetConfig as any)._init = true;
+            (assetConfig as any)._assetConfig = {
+                root: tmp,
+                assetDBList: [
+                    { name: 'assets', target: assetsDir },
+                    { name: 'internal', target: join(ENGINE_PATH, 'editor', 'assets') },
+                ],
+            };
+            invalidateLiveMetadata();
+            invalidateCompiledPrefabCache();
+            invalidateMetaAliasCache();
+            dropLiveAliasIndex(mockDb);
+
+            const c1 = compileTsceneSource(s1Asset as any, 'scene');
+            s1Asset.setData(CONSUMED_FACTS_KEY, c1.consumedFacts);
+            const c2 = compileTsceneSource(s2Asset as any, 'scene');
+            s2Asset.setData(CONSUMED_FACTS_KEY, c2.consumedFacts);
+
+            expect(c1.consumedFacts.observedPrefabs?.some(f => f.key === UUID_P1)).toBe(true);
+            expect(c1.consumedFacts.observedPrefabs?.some(f => f.key === 'asset://HeroPrefab')).toBe(true);
+            expect(c1.consumedFacts.observedPrefabs?.some(f => f.key === UUID_GLTF_SUB)).toBe(true);
+
+            // Per-pass memo cache deduplicates lookups across S1 and S2
+            const cache = createTsceneStalenessCache();
+            expect(isTsceneAssetStale(s1Asset, undefined, cache)).toBe(false);
+            const entriesAfterS1 = cache.states.size;
+            expect(entriesAfterS1).toBeGreaterThan(0);
+            expect(isTsceneAssetStale(s2Asset, undefined, cache)).toBe(false);
+            expect(cache.states.size).toBe(entriesAfterS1);
+
+            // Legacy consumedFacts without observedPrefabs triggers one-time staleness upgrade
+            const legacyFacts = { ...c1.consumedFacts };
+            delete legacyFacts.observedPrefabs;
+            s1Asset.setData(CONSUMED_FACTS_KEY, legacyFacts);
+            expect(isTsceneAssetStale(s1Asset)).toBe(true);
+            s1Asset.setData(CONSUMED_FACTS_KEY, c1.consumedFacts);
+
+            // 1) Editing resolved .tprefab makes both scenes stale
+            writeFileSync(p1File, 'format: tprefab\n\n.:\n  name: P1Edited\n  id: p1_root\n', 'utf8');
+            expect(isTsceneAssetStale(s1Asset)).toBe(true);
+            expect(isTsceneAssetStale(s2Asset)).toBe(true);
+            writeFileSync(p1File, 'format: tprefab\n\n.:\n  name: P1\n  id: p1_root\n', 'utf8');
+            expect(isTsceneAssetStale(s1Asset)).toBe(false);
+
+            // 2) Editing glTF library/<subUuid>.json makes scene stale
+            writeFileSync(`${modelLibPrefix}.json`, JSON.stringify([
+                { __type__: 'cc.Prefab', _name: 'scene', data: { __id__: 1 } },
+                { __type__: 'cc.Node', _name: 'MeshRootRenamed', _children: [], _components: [], _prefab: { __id__: 2 } },
+                { __type__: 'cc.PrefabInfo', root: { __id__: 1 }, fileId: 'mesh_root_01' },
+            ]), 'utf8');
+            expect(isTsceneAssetStale(s1Asset)).toBe(true);
+
+            // Recompile S1 so it is fresh again
+            const c1Fresh = compileTsceneSource(s1Asset as any, 'scene');
+            s1Asset.setData(CONSUMED_FACTS_KEY, c1Fresh.consumedFacts);
+            expect(isTsceneAssetStale(s1Asset)).toBe(false);
+
+            // 3) Retargeting alias HeroPrefab from P1 -> P2 makes scene stale
+            p1Asset.meta = { userData: {} };
+            p2Asset.meta = { userData: { alias: 'HeroPrefab' } };
+            dropLiveAliasIndex(mockDb);
+            expect(isTsceneAssetStale(s1Asset)).toBe(true);
+        } finally {
+            dbMap.assets = prevDb;
+            (assetConfig as any)._init = prevInit;
+            (assetConfig as any)._assetConfig = prevCfg;
+            invalidateLiveMetadata();
+            invalidateCompiledPrefabCache();
+            invalidateMetaAliasCache();
+            rmSync(tmp, { recursive: true, force: true });
+        }
+    });
+
+    it('P3: neutral multi-holder FILE_ID_DUPLICATE reports all 2-way & 3-way holders with line numbers regardless of paste order, with zero auto-fix', () => {
+        const projectPath = makeProject('cocos-v2-p3-dup-id-');
+        try {
+            const dupId = 'shared_dup_id_01';
+
+            // Paste ABOVE original AND 3-way duplicate
+            const prefabPath = join(projectPath, 'assets', 'DupThree.tprefab');
+            const text = [
+                'format: tprefab',
+                '',
+                '.:',
+                '  name: Root',
+                '  id: root_01',
+                '',
+                'CopiedAbove:',
+                `  id: ${dupId}`,
+                '',
+                'OriginalMiddle:',
+                `  id: ${dupId}`,
+                '',
+                'CopiedBelow:',
+                `  id: ${dupId}`,
+                '',
+            ].join('\n');
+            writeFileSync(prefabPath, text, 'utf8');
+            writeFileSync(
+                `${prefabPath}.meta`,
+                JSON.stringify({ ver: '1.0.0', importer: 'prefab', uuid: 'dddd1111-1111-4111-8111-111111111111', userData: { alias: 'DupThree' } }),
+                'utf8',
+            );
+
+            const decoded = tsceneToSceneJson(text, { kind: 'prefab' });
+            expect(decoded.ok).toBe(false);
+            const dupDiags = decoded.diagnostics.filter(d => d.code === DiagnosticCode.FILE_ID_DUPLICATE);
+            // Exactly ONE neutral diagnostic for the entire 3-way duplicate group!
+            expect(dupDiags).toHaveLength(1);
+            const diag = dupDiags[0];
+            expect(diag.message).toContain('CopiedAbove (line 8)');
+            expect(diag.message).toContain('OriginalMiddle (line 11)');
+            expect(diag.message).toContain('CopiedBelow (line 14)');
+            expect(diag.candidates).toEqual(['CopiedAbove', 'OriginalMiddle', 'CopiedBelow']);
+            expect(diag.fix).toBeUndefined();
+
+            // Order in message must be ascending line order (CopiedAbove < OriginalMiddle < CopiedBelow)
+            expect(diag.message.indexOf('CopiedAbove')).toBeLessThan(diag.message.indexOf('OriginalMiddle'));
+            expect(diag.message.indexOf('OriginalMiddle')).toBeLessThan(diag.message.indexOf('CopiedBelow'));
+
+            // validate --fix must NOT mutate the file
+            const val = validate({ projectPath, enginePath: ENGINE_PATH, files: ['assets/DupThree.tprefab'], fix: true });
+            expect(val.status).toBe('invalid');
+            expect(readFileSync(prefabPath, 'utf8')).toBe(text);
+        } finally {
+            rmSync(projectPath, { recursive: true, force: true });
+        }
+    });
+});

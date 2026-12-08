@@ -25,4 +25,5 @@ export * from './equivalence';
 export * from './asset-paths';
 export * from './syntax-hints';
 export * from './canonical-yaml';
+export * from './unpacked-id';
 export * from './validation';

@@ -18,6 +18,7 @@ import scripting from '../../scripting';
 import { AssetChangeInfo, DBChangeType } from '../../scripting/packer-driver/asset-db-interop';
 import { AssetActionEnum } from '@cocos/asset-db';
 import {
+    createTsceneStalenessCache,
     getLiveMetadata,
     invalidateLiveMetadata,
     isTsceneAssetStale,
@@ -991,9 +992,10 @@ export function reconcileStaleTsceneAssets(): Promise<void> {
                     console.warn('[tscene] Skipping stale asset reconciliation:', error);
                     continue;
                 }
+                const stalenessCache = createTsceneStalenessCache();
                 const staleAssets = new Map<string, { uuid: string; url: string; isPrefab: boolean; depends: string[] }>();
                 for (const asset of tsceneAssets) {
-                    if (isTsceneAssetStale(asset, metadata)) {
+                    if (isTsceneAssetStale(asset, metadata, stalenessCache)) {
                         const rawDepends = typeof asset.getData === 'function' ? asset.getData('depends') : undefined;
                         staleAssets.set(asset.uuid, {
                             uuid: asset.uuid,

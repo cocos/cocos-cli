@@ -34,7 +34,7 @@ export const SOURCE_DIGEST_KEY = 'tsceneSourceDigest';
 
 export const isTsceneSource = (source: string): boolean => isTextSceneFile(source);
 
-export interface UnresolvedPrefabFact {
+export interface ObservedPrefabFact {
     key: string;
     state: 'missing' | string;
 }
@@ -45,7 +45,17 @@ export interface ConsumedFacts {
     layersHash: string;
     extractorVersion: string;
     tier0Hash: string;
-    unresolvedPrefabs?: UnresolvedPrefabFact[];
+    /** Unified observed prefab states (resolved digests + missing/unresolved keys) for cold-start staleness detection. */
+    observedPrefabs?: ObservedPrefabFact[];
+}
+
+export interface TsceneStalenessCache {
+    lookup: ReferenceLookup;
+    states: Map<string, 'missing' | string>;
+}
+
+export function createTsceneStalenessCache(): TsceneStalenessCache {
+    return { lookup: createAssetDBLookup(), states: new Map() };
 }
 
 export interface CompiledTscene {
@@ -100,6 +110,7 @@ interface CachedCompiledPrefab {
     ok: boolean;
     objects?: any[];
     depDigests: Map<string, string>;
+    observedPrefabs: Map<string, ObservedPrefabFact>;
     consumedCids: Set<string>;
     consumedNames: Set<string>;
 }
@@ -158,28 +169,38 @@ export function getLiveMetadata(): MetadataView {
     return cachedMetadataSnapshot;
 }
 
-function observePrefabState(key: string, lookup: ReferenceLookup): 'missing' | string {
-    const uuid = (key.startsWith('asset://') || key.startsWith('db://'))
-        ? (() => {
-            const found = lookup.resolvePath(key);
-            return found.status === 'found' ? found.target.uuid : undefined;
-        })()
-        : key;
-    if (!uuid) return 'missing';
-    const depAsset = queryAsset(uuid);
-    if (!depAsset) return 'missing';
-    const depFile = (!depAsset.uuid.includes('@') && 'source' in depAsset && (depAsset as Asset).source)
-        ? (depAsset as Asset).source
-        : ('library' in depAsset && typeof (depAsset as any).library === 'string' ? `${(depAsset as any).library}.json` : undefined);
-    if (!depFile || !existsSync(depFile)) return 'missing';
-    try {
-        return computeSourceDigest(readFileSync(depFile, 'utf8'));
-    } catch {
-        return 'unreadable';
-    }
+function observePrefabState(key: string, lookup: ReferenceLookup, cache?: Map<string, 'missing' | string>): 'missing' | string {
+    if (cache?.has(key)) return cache.get(key)!;
+    const compute = (): 'missing' | string => {
+        const uuid = (key.startsWith('asset://') || key.startsWith('db://'))
+            ? (() => {
+                const found = lookup.resolvePath(key);
+                return found.status === 'found' ? found.target.uuid : undefined;
+            })()
+            : key;
+        if (!uuid) return 'missing';
+        const depAsset = queryAsset(uuid);
+        if (!depAsset) return 'missing';
+        const depFile = (!depAsset.uuid.includes('@') && 'source' in depAsset && (depAsset as Asset).source)
+            ? (depAsset as Asset).source
+            : ('library' in depAsset && typeof (depAsset as any).library === 'string' ? `${(depAsset as any).library}.json` : undefined);
+        if (!depFile || !existsSync(depFile)) return 'missing';
+        try {
+            return `${uuid}:${computeSourceDigest(readFileSync(depFile, 'utf8'))}`;
+        } catch {
+            return 'unreadable';
+        }
+    };
+    const state = compute();
+    cache?.set(key, state);
+    return state;
 }
 
-export function isTsceneAssetStale(asset: { getData?: (key: any) => any }, metadata: MetadataView = getLiveMetadata()): boolean {
+export function isTsceneAssetStale(
+    asset: { getData?: (key: any) => any },
+    metadata: MetadataView = getLiveMetadata(),
+    cache?: TsceneStalenessCache,
+): boolean {
     if (typeof asset.getData !== 'function') return false;
     const facts = asset.getData(CONSUMED_FACTS_KEY) as ConsumedFacts | undefined;
     if (!facts) return true;
@@ -202,11 +223,15 @@ export function isTsceneAssetStale(asset: { getData?: (key: any) => any }, metad
             if (metadata.typeCid(name).status === 'ok') return true;
         }
     }
-    if (Array.isArray(facts.unresolvedPrefabs) && facts.unresolvedPrefabs.length > 0) {
-        const lookup = createAssetDBLookup();
-        for (const entry of facts.unresolvedPrefabs) {
-            if (typeof entry === 'string') return true;
-            if (observePrefabState(entry.key, lookup) !== entry.state) {
+    if (facts.observedPrefabs === undefined) {
+        // One-time upgrade from pre-v2 libraries that did not record resolved prefab digests.
+        return true;
+    }
+    if (facts.observedPrefabs.length > 0) {
+        const lookup = cache?.lookup ?? createAssetDBLookup();
+        const states = cache?.states;
+        for (const entry of facts.observedPrefabs) {
+            if (observePrefabState(entry.key, lookup, states) !== entry.state) {
                 return true;
             }
         }
@@ -297,12 +322,32 @@ function makeTrackedMetadataCallbacks(metadata: MetadataView): TrackedMetadataCa
     return { typeCid, typeName, fieldClass, fieldIsPrimitive, consumedCids, consumedNames, mergeFrom, finalize };
 }
 
+function trackAliasLookups(resolveAlias: (ref: string) => string | undefined) {
+    const aliasToUuid = new Map<string, string>();
+    const trackedResolveAlias = (ref: string): string | undefined => {
+        const resolved = resolveAlias(ref);
+        if (resolved) aliasToUuid.set(ref, resolved);
+        return resolved;
+    };
+    return { aliasToUuid, trackedResolveAlias };
+}
+
+function foldAliasFacts(observed: Map<string, ObservedPrefabFact>, aliasToUuid: Map<string, string>): void {
+    for (const [aliasRef, targetUuid] of aliasToUuid.entries()) {
+        const targetFact = observed.get(targetUuid);
+        if (targetFact && !observed.has(aliasRef)) {
+            observed.set(aliasRef, { key: aliasRef, state: targetFact.state });
+        }
+    }
+}
+
 export function compileTsceneSource(asset: Asset, kind: SceneKind): CompiledTscene {
     const metadata = getLiveMetadata();
     const tracked = makeTrackedMetadataCallbacks(metadata);
     const text = readFileSync(asset.source, 'utf8');
     const { lookup, assetClass, resolveAlias } = liveAssetClassLookup();
-    const unresolvedPrefabs = new Map<string, UnresolvedPrefabFact>();
+    const observedPrefabs = new Map<string, ObservedPrefabFact>();
+    const { aliasToUuid, trackedResolveAlias } = trackAliasLookups(resolveAlias);
     const compiled = tsceneToSceneJson(text, {
         kind,
         sceneUuid: asset.uuid,
@@ -312,9 +357,9 @@ export function compileTsceneSource(asset: Asset, kind: SceneKind): CompiledTsce
         fieldClass: tracked.fieldClass,
         fieldIsPrimitive: tracked.fieldIsPrimitive,
         assetClass,
-        resolveAlias,
+        resolveAlias: trackedResolveAlias,
         layers: metadata.layers.symbols,
-        prefabLoader: sourcePrefabs(asset, metadata, asset, tracked, undefined, unresolvedPrefabs),
+        prefabLoader: sourcePrefabs(asset, metadata, asset, tracked, undefined, observedPrefabs),
         unresolved: 'keep',
         tolerantOverrides: true,
     });
@@ -335,9 +380,8 @@ export function compileTsceneSource(asset: Asset, kind: SceneKind): CompiledTsce
         extras[TEXT_EXTRAS_KEY].sourceDigest = sourceDigest;
     }
     const consumedFacts = tracked.finalize();
-    if (unresolvedPrefabs.size > 0) {
-        consumedFacts.unresolvedPrefabs = [...unresolvedPrefabs.values()];
-    }
+    foldAliasFacts(observedPrefabs, aliasToUuid);
+    consumedFacts.observedPrefabs = [...observedPrefabs.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     return {
         objects: compiled.objects,
         unresolvedTypes: compiled.unresolvedTypes,
@@ -688,7 +732,8 @@ function sourcePrefabs(
     depend?: Asset,
     parentTracked?: TrackedMetadataCallbacks,
     parentDepDigests?: Map<string, string>,
-    unresolvedPrefabs?: Map<string, UnresolvedPrefabFact>,
+    parentObserved?: Map<string, ObservedPrefabFact>,
+    onUnresolved?: () => void,
 ): PrefabLoader {
     const localCache = new Map<string, any[] | undefined>();
     const active = new Set<string>();
@@ -696,8 +741,8 @@ function sourcePrefabs(
     const sharedLookup = createAssetDBLookup();
 
     const recordUnresolved = (k: string, state?: 'missing' | string) => {
-        if (!unresolvedPrefabs) return;
-        unresolvedPrefabs.set(k, { key: k, state: state ?? observePrefabState(k, sharedLookup) });
+        onUnresolved?.();
+        parentObserved?.set(k, { key: k, state: state ?? observePrefabState(k, sharedLookup) });
     };
 
     const resolveKeyToUuid = (key: string): string | undefined => {
@@ -729,6 +774,7 @@ function sourcePrefabs(
                 const text = readFileSync(file, 'utf8');
                 const digest = computeSourceDigest(text);
                 parentDepDigests?.set(source.uuid, digest);
+                parentObserved?.set(source.uuid, { key: source.uuid, state: `${source.uuid}:${digest}` });
                 if (isTsceneSource(file)) {
                     const snapshotId = metadata.info.snapshotId;
                     const aliasVersion = getLiveAliasVersion();
@@ -738,13 +784,18 @@ function sourcePrefabs(
                             depend?.depend(depUuid);
                             parentDepDigests?.set(depUuid, depDigest);
                         }
+                        for (const [obsKey, obsFact] of cached.observedPrefabs.entries()) {
+                            parentObserved?.set(obsKey, obsFact);
+                        }
                         parentTracked?.mergeFrom(cached);
                         result = cached.ok ? cached.objects : undefined;
                     } else {
                         const childTracked = makeTrackedMetadataCallbacks(metadata);
                         const childDepDigests = new Map<string, string>();
-                        const childUnresolved = new Map<string, UnresolvedPrefabFact>();
+                        const childObserved = new Map<string, ObservedPrefabFact>();
+                        let childHadUnresolved = false;
                         const { lookup, assetClass, resolveAlias } = liveAssetClassLookup();
+                        const { aliasToUuid: childAliasToUuid, trackedResolveAlias: trackedChildResolveAlias } = trackAliasLookups(resolveAlias);
                         const nestedLoader = sourcePrefabs(
                             {
                                 uuid: source.uuid,
@@ -756,7 +807,11 @@ function sourcePrefabs(
                             depend,
                             childTracked,
                             childDepDigests,
-                            childUnresolved,
+                            childObserved,
+                            () => {
+                                childHadUnresolved = true;
+                                onUnresolved?.();
+                            },
                         );
                         const compiled = tsceneToSceneJson(text, {
                             kind: 'prefab',
@@ -767,52 +822,38 @@ function sourcePrefabs(
                             fieldClass: childTracked.fieldClass,
                             fieldIsPrimitive: childTracked.fieldIsPrimitive,
                             assetClass,
-                            resolveAlias,
+                            resolveAlias: trackedChildResolveAlias,
                             layers: metadata.layers.symbols,
                             prefabLoader: nestedLoader,
                             unresolved: 'keep',
                             tolerantOverrides: true,
                         });
-                        for (const [uKey, uFact] of childUnresolved.entries()) {
-                            unresolvedPrefabs?.set(uKey, uFact);
-                        }
+                        foldAliasFacts(childObserved, childAliasToUuid);
                         if (compiled.ok) {
                             backfillAssetUuids(compiled.objects, lookup, { mode: 'compile' });
-                            if (childUnresolved.size === 0) {
-                                compiledPrefabCache.set(source.uuid, {
-                                    snapshotId,
-                                    aliasVersion,
-                                    digest,
-                                    ok: true,
-                                    objects: compiled.objects,
-                                    depDigests: childDepDigests,
-                                    consumedCids: childTracked.consumedCids,
-                                    consumedNames: childTracked.consumedNames,
-                                });
-                            }
-                            for (const [depUuid, depDigest] of childDepDigests.entries()) {
-                                parentDepDigests?.set(depUuid, depDigest);
-                            }
-                            parentTracked?.mergeFrom(childTracked);
                             result = compiled.objects;
                         } else {
                             console.warn(`[tscene] Nested prefab ${source.url} failed to compile: ${describeErrors(text, compiled.diagnostics)}`);
-                            if (childUnresolved.size === 0) {
-                                compiledPrefabCache.set(source.uuid, {
-                                    snapshotId,
-                                    aliasVersion,
-                                    digest,
-                                    ok: false,
-                                    depDigests: childDepDigests,
-                                    consumedCids: childTracked.consumedCids,
-                                    consumedNames: childTracked.consumedNames,
-                                });
-                            }
-                            for (const [depUuid, depDigest] of childDepDigests.entries()) {
-                                parentDepDigests?.set(depUuid, depDigest);
-                            }
-                            parentTracked?.mergeFrom(childTracked);
                         }
+                        if (!childHadUnresolved) {
+                            compiledPrefabCache.set(source.uuid, {
+                                snapshotId,
+                                aliasVersion,
+                                digest,
+                                ...(compiled.ok ? { ok: true as const, objects: compiled.objects } : { ok: false as const }),
+                                depDigests: childDepDigests,
+                                observedPrefabs: childObserved,
+                                consumedCids: childTracked.consumedCids,
+                                consumedNames: childTracked.consumedNames,
+                            });
+                        }
+                        for (const [depUuid, depDigest] of childDepDigests.entries()) {
+                            parentDepDigests?.set(depUuid, depDigest);
+                        }
+                        for (const [obsKey, obsFact] of childObserved.entries()) {
+                            parentObserved?.set(obsKey, obsFact);
+                        }
+                        parentTracked?.mergeFrom(childTracked);
                     }
                 } else {
                     const parsed = JSON.parse(text);
@@ -830,7 +871,9 @@ function sourcePrefabs(
                 active.add(canonicalKey);
                 try {
                     const text = readFileSync(libJson, 'utf8');
-                    parentDepDigests?.set(source.uuid, computeSourceDigest(text));
+                    const digest = computeSourceDigest(text);
+                    parentDepDigests?.set(source.uuid, digest);
+                    parentObserved?.set(source.uuid, { key: source.uuid, state: `${source.uuid}:${digest}` });
                     const parsed = JSON.parse(text);
                     if (Array.isArray(parsed)) result = parsed;
                 } catch {
