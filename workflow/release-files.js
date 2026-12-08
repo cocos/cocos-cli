@@ -1,0 +1,150 @@
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { copy } = require('fs-extra');
+const { matchesInstallation } = require('./tool-integrity');
+const { globby } = require('globby');
+const { getToolsForPlatform, platformVariantToolDirs } = require('./download-tools');
+
+const privateFiles = ['**/.npmrc', '**/.env', '**/.env.*', 'workflow/test/**', 'workflow/*.test.cjs'];
+const toolsDir = 'static/tools';
+const toolManifestPath = `${toolsDir}/manifest.json`;
+const platformsDir = 'packages/platforms';
+const platformRuntimeDirs = ['dist', 'static', 'i18n', 'tools', 'webgame'];
+const platformPatterns = [...platformRuntimeDirs.map(dir => `${dir}/**`), 'node_modules/**', 'package.json', 'README*', 'LICENSE*', 'NOTICE*']
+    .map(pattern => `${platformsDir}/*/${pattern}`);
+const platformSourceMapPatterns = platformRuntimeDirs.map(dir => `${platformsDir}/*/${dir}/**/*.{cjs,css,js,jsx,mjs,ts,tsx}.map`);
+const inlineSourceMap = /^[\t ]*\/\/[#@][\t ]*sourceMappingURL[\t ]*=[\t ]*data:[^\r\n]*$|\/\*[#@][\t ]*sourceMappingURL[\t ]*=[\t ]*data:[^*\r\n]*\*\/[\t ]*$/gm;
+
+function platformRuntimePath(file) {
+    const parts = file.split('/');
+    if (parts.length < 4) return true;
+    if (!platformRuntimeDirs.includes(parts[3])) {
+        return parts.length === 4 && /^(?:package\.json$|README|LICENSE|NOTICE)/.test(parts[3]);
+    }
+    return !/\.(?:[cm]?js|jsx|css|tsx?)\.map$/i.test(file);
+}
+
+async function collectReleaseFiles(rootDir, ignore, platform = process.platform, { receiptPath, artifactName, requireTools = false } = {}) {
+    ignore = [...ignore, ...privateFiles, '**/__MACOSX/**', '**/.DS_Store'];
+    const tools = getToolsForPlatform(platform);
+    // Globs with a literal prefix start inside that directory, even with link traversal disabled.
+    for (const prefix of ['static', toolsDir, 'packages', platformsDir, ...tools.map(tool => toolsDir + '/' + tool.dist)]) {
+        const stat = await fs.lstat(path.join(rootDir, prefix)).catch(error => {
+            if (error.code !== 'ENOENT') throw error;
+        });
+        if (stat?.isSymbolicLink()) throw new Error('Refusing linked release input: ' + prefix);
+    }
+    const toolPatterns = tools.flatMap(({ dist }) => [`${toolsDir}/${dist}`, `${toolsDir}/${dist}/**`]);
+    const options = { cwd: rootDir, dot: true, onlyFiles: true, followSymbolicLinks: false, expandDirectories: false, ignore };
+    const projectIgnore = [...ignore, `${toolsDir}/**`, `${platformsDir}/**`, 'packages/engine/**', '.temp/**', 'temp/engine-sdk/**', 'config.local.json'];
+    const [projectFiles, toolEntries, platformFiles] = await Promise.all([
+        globby(['**/*'], { ...options, ignore: projectIgnore }),
+        globby([...toolPatterns, toolManifestPath], { ...options, onlyFiles: false, objectMode: true }),
+        globby(platformPatterns, { ...options, ignore: [...ignore, ...platformSourceMapPatterns] }),
+    ]);
+    const toolFiles = toolEntries.filter(entry => entry.dirent.isFile()).map(entry => entry.path);
+    const toolPaths = new Set(toolEntries.map(entry => entry.path));
+    const realRoot = await fs.realpath(rootDir);
+    for (const entry of toolEntries.filter(entry => entry.dirent.isSymbolicLink())) {
+        const file = entry.path;
+        const toolDir = file.split('/').slice(0, 3).join('/');
+        const source = path.join(realRoot, file);
+        const target = await fs.readlink(source);
+        const relativeTarget = path.relative(realRoot, path.resolve(path.dirname(source), target)).split(path.sep).join('/');
+        if (path.isAbsolute(target) || !relativeTarget.startsWith(toolDir + '/')) {
+            throw new Error('Refusing external release tool link: ' + file);
+        }
+        const resolved = await fs.realpath(source);
+        const resolvedTarget = path.relative(realRoot, resolved).split(path.sep).join('/');
+        if (!resolvedTarget.startsWith(toolDir + '/') || !toolPaths.has(resolvedTarget)) {
+            throw new Error('Release tool link target is outside the packaged tool files: ' + file);
+        }
+        toolFiles.push(file);
+    }
+    // The receipt and its sibling ZIP can live inside the CLI checkout, outside the extracted SDK.
+    const inputs = receiptPath ? [path.resolve(receiptPath), path.resolve(path.dirname(receiptPath), artifactName)] : [];
+    const files = [...projectFiles, ...toolFiles, ...platformFiles].filter(file =>
+        !inputs.some(input => path.relative(input, path.join(rootDir, file)) === ''));
+    const sourceManifest = toolFiles.includes(toolManifestPath)
+        ? JSON.parse(await fs.readFile(path.join(rootDir, toolManifestPath), 'utf8')) : {};
+    const installed = new Set(toolFiles.map(file => file.split('/')[2]));
+    const included = new Set(toolFiles);
+    for (const tool of tools) {
+        const { dist, requiredFile } = tool;
+        if (requireTools && requiredFile) {
+            const entry = `${toolsDir}/${dist}/${requiredFile}`;
+            const stat = included.has(entry) && await fs.lstat(path.join(rootDir, entry));
+            if (!stat || !stat.isFile() || !stat.size) throw new Error('Missing or empty release tool: ' + entry);
+            if (!await matchesInstallation(path.join(rootDir, toolsDir, dist), tool, sourceManifest[dist])) {
+                throw new Error('Release tool integrity mismatch: ' + dist + '. Run npm run download-tools.');
+            }
+            if (platform === 'darwin' && process.platform !== 'win32' && !path.extname(requiredFile) && !(stat.mode & 0o111)) {
+                throw new Error('Release tool is not executable: ' + entry);
+            }
+        }
+    }
+    return { files, toolManifest: filterToolManifest(platform, installed, sourceManifest) };
+}
+
+function filterToolManifest(platform, installed, sourceManifest, { dryRun = false } = {}) {
+    const toolManifest = {};
+    for (const { dist, url } of getToolsForPlatform(platform)) {
+        if (!installed.has(dist)) continue;
+        const record = sourceManifest[dist];
+        const legacy = dryRun && record?.url === url.replace('https:', 'http:');
+        if (platformVariantToolDirs.has(dist) && record?.url !== url && !legacy) {
+            throw new Error(`Tool ${dist} has no matching download record for ${platform}. Check the setup:dev tool download log.`);
+        }
+        if (record) toolManifest[dist] = record;
+    }
+    return toolManifest;
+}
+
+async function platformRuntimeContent(source, file) {
+    if (file.startsWith(`${platformsDir}/`) && platformRuntimeDirs.includes(file.split('/', 4)[3]) && /\.(?:[cm]?js|css)$/i.test(file)) {
+        const text = await fs.readFile(source, 'utf8');
+        const contents = text.replace(inlineSourceMap, '');
+        if (contents !== text) return Buffer.from(contents);
+    }
+}
+
+async function copyReleaseFile(source, destination, file) {
+    const content = await platformRuntimeContent(source, file);
+    if (content) {
+        const { mode } = await fs.stat(source);
+        await fs.writeFile(destination, content, { mode: mode & 0o777 });
+        return;
+    }
+    await copy(source, destination);
+}
+
+// npm install and rebuild may add files that weren't present during the initial scan.
+// Never traverse workspace links or alter a verified embedded Engine SDK.
+async function removePrivateReleaseFiles(dir) {
+    const files = await globby(privateFiles, {
+        cwd: dir, dot: true, caseSensitiveMatch: false, followSymbolicLinks: false, expandDirectories: false,
+    });
+    for (const file of files) {
+        if (file.startsWith('packages/engine/')) throw new Error('Private configuration in Engine SDK: ' + file);
+        await fs.unlink(path.join(dir, file));
+    }
+}
+
+// setup-dev writes references to the temporary Engine SDK into the developer's workspace.
+// Restore the original bytes even if the build subprocess exits unsuccessfully.
+async function withTemporaryCcDeclaration(root, build) {
+    const file = path.join(root, 'packages/cc-module/cc.d.ts');
+    const stat = await fs.lstat(file).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+    });
+    if (stat && !stat.isFile()) throw new Error('Expected a regular cc declaration file: ' + file);
+    const original = stat && await fs.readFile(file);
+    try {
+        await build();
+    } finally {
+        if (original) await fs.writeFile(file, original);
+        else await fs.rm(file, { force: true });
+    }
+}
+
+module.exports = { filterToolManifest, platformRuntimePath, platformRuntimeContent, collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, toolManifestPath };

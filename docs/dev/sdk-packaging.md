@@ -1,6 +1,91 @@
 # 独立 CLI / Engine SDK 本地打包
 
-本入口将已准备的 CLI 和 Engine 分别打成可离线使用的目录快照。它不编译源码，不安装依赖，不执行 npm 生命周期，不更新 Git 仓库，也不上传产物。现有 `npm run release` 保留，尚未切换到拆分流程。
+本入口将 CLI 和 Engine 分别打成可离线使用的目录快照。`pack:cli-sdk` 复制已构建的 CLI；`pack:engine-sdk` 先在所选引擎源码目录准备编译产物，再生成快照。两个命令都要求事先安装好依赖，不更新 Git 仓库或上传产物。CLI 发布也可以复用预编译的 Engine SDK。
+
+## 使用预编译 Engine SDK 发布 CLI
+
+发布 CLI 时，可以指定已解压的 Engine SDK：
+
+```powershell
+npm run release -- --nodejs --zip --engine-sdk D:/sdk/cocos-engine-sdk
+```
+
+`npm run release` 和 GitHub Actions 的 `Publish` 使用同一流程。发布时按引擎源码版本、完整 Git commit、平台、架构和 Node ABI 查找已验证的 Engine SDK。CDN 记录包含 ZIP 文件名、SHA-256 和 SDK 身份信息。
+
+`native/external` 随 Engine 提交中的 `native/external-config.json` 一起更新。默认源码发布会在同步 external 前校验 CLI 的 `repo.json` 是否与该声明指定同一仓库和 tag。发布使用的 external tag 不应移动。
+
+没有可复用的 SDK 时，发布流程会在当前机器编译引擎，需要准备下文列出的原生构建工具。网络异常、身份不匹配或摘要错误会中止发布。默认的 `packages/engine` 会先执行 `update:repos`。该目录有未提交修改时，即使只打包也会停止。若要验证本地修改，可在 `config.local.json` 中将 `enginePath` 指向另一个自定义源码目录。自定义源码有未提交修改或缺少 Git 提交时，允许只打包，不复用 CDN，也不能上传该引擎。
+
+本地使用 `--engine-sdk` 和 `--engine-sdk-receipt` 时，相对路径从执行命令的目录解析。发布前会逐文件校验 SDK 清单。目录中仍有 `.sdk-incomplete` 时，即使清单已经写入，也不能使用或重新打包该 SDK。`cc-min` 和当前平台的模拟器等必要产物必须同时存在于清单和实际目录中。指定下载记录时，发布流程还会校验原始 ZIP 的摘要和引擎身份，用该 ZIP 的独立副本构建、测试和打包。
+
+Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作区标记、必要产物和清单中的文件摘要。归档和解压校验会拒绝清单以外的文件及符号链接，清单本身 `engine-sdk.json` 除外。直接指定本地 SDK 目录时，运行缓存可以保留在原目录，发布快照只复制清单内的文件。
+
+打包前后检测到引擎工作区有未提交修改，或打包期间 Git 提交发生变化时，`pack:engine-sdk` 会在 `engine-sdk.json` 中标记 `sourceDirty: true`。此类 SDK 可用于本地验证，正式上传前需要从干净的引擎仓库重新打包。
+
+使用 `--skip-build` 直接打包源码目录时，请先确认本地编译产物与当前提交一致。重新打包已解压的 SDK 时，脚本会校验原始清单、文件摘要和打包后的 revision，内容变化时需要从源码重新构建。
+
+本地发布同样会核对 SDK 内的 `commitId`。离线构建、复现历史版本或使用自定义引擎时，可用 `--engine-commit <完整 Git SHA>` 明确指定本次要发布的源码提交。
+
+仅本地打包时，`--engine-sdk-receipt` 可使用早于 `buildProvenance` 字段的旧 ZIP，仍会核对源码提交、ZIP 摘要和清单内容。本地 receipt 不可用于将缺少构建来源证明的旧包上传为新制品。
+
+发布会用所选 SDK 构建 CLI，并用隔离副本跑 Node.js 发布 E2E。`engine-sdk-selection.json` 记录使用的引擎版本和 revision。macOS 会核对清单中的 Unix 权限，并检查模拟器入口是否可执行。
+
+`pack:cli-sdk` 生成的独立快照和 Node.js、Electron 发布包都使用包内 `packages/cocos-cli-types/` 的声明文件。独立快照中的 `packages/cc-module/cc.d.ts` 和 `node_modules/cc/cc.d.ts`（如有）共用相同的相对引用。自定义引擎源码目录移动或删除后，这些引用仍能解析。使用临时 Engine SDK 时，构建结束后会恢复工作区原有的 `packages/cc-module/cc.d.ts`。如果构建前没有该文件，则删除临时生成的文件。
+
+本地和 Actions 发布都会准备当前平台的完整工具集。工具通过 HTTPS 下载，解压前校验预先记录的 SHA-256。下载器会记录解压后文件清单的摘要，复用时核对文件路径、内容和权限。缺少匹配记录或校验失败时，只重新下载受影响的工具。发布前再次检查入口文件和安装目录摘要。工具目录、上级目录或下载暂存目录使用符号链接或 Windows Junction 时会停止处理。工具下载、解压或校验失败时会中止发布。macOS 启用公证时，只有公证结果为 `Accepted` 才会继续发布。下载暂存目录 `.temp/`、指定的引擎下载记录及其同目录下对应的 ZIP 不会进入 CLI 包。
+
+`pack:cli-sdk -- --dry-run` 只提示需要升级的旧 HTTP 工具记录，不下载或修改文件。实际执行 `npm run pack:cli-sdk` 时会在所选源码目录更新已安装的工具，首次升级需要联网。工具来源与当前平台不符时，先执行 `npm run download-tools`。
+
+`pack:cli-sdk` 和 `npm run release` 都保留小游戏平台的运行文件和工具 ZIP，排除平台根目录下的 `adapter/`、`scripts/` 及构建产物中的源码映射。
+
+CLI 发布会过滤本机私有配置和工作流测试文件，清理只作用于发布目录。本地预编译或从 CDN 下载的 Engine SDK 若包含本机私有配置，须重新打包后才能用于发布。
+
+无参数执行 `npm run release` 会构建两个目标并上传。指定参数时请使用 `npm run release --` 传递参数，并明确选择 `--nodejs` 或 `--electron`。发布脚本不支持 `--dry-run` 或 `--no-upload`。发布参数无效或未正确传递时，脚本会在构建前退出。
+
+Actions 发布前会保留最近 6 个已完成的 CLI 发布目录。每个目录及其 ZIP、MD5 校验文件计为一组，仍被保留组引用的 Engine ZIP 会一起保留。
+
+所有发布目标构建和测试成功后，流程会在上传前核对 ZIP 摘要、推荐引擎版本和架构。首次发布先上传独立 Engine ZIP，再写入对应的 CDN 记录，最后上传 CLI 包并登记元数据。CDN 命中时跳过 Engine 文件上传。旧 ZIP 缺少对应记录时，首次发布会从源码重新构建。只打包不上传可执行 `npm run release -- --nodejs --zip` 或 `npm run release -- --electron --zip`。
+
+命令行指定 `--upload` 或 Actions 勾选 FTP 上传时会自动创建 ZIP。CLI 默认文件名中的时间精确到秒（YYMMDDHHmmss）。FTP 上已有同名 ZIP 时，SHA-256 一致则复用，内容不同则停止上传并保留旧文件。
+
+使用 `--publish-name` 自定义产物名称时，请只指定 `--nodejs` 或 `--electron` 其中一个目标。已有同名输出目录、ZIP 或校验文件时，请换一个名称或发布位置。Actions 仅清理默认命名且可通过发布元数据识别的旧产物。
+
+任一发布目标构建失败时，流程会等待此次启动的所有目标结束，再清理本次创建的 CLI 产物和暂存 Engine SDK。构建全部完成后，如果上传或元数据登记失败，已完成的本地产物会保留，便于重试。
+
+仅打包 Electron 时，如果 CDN 未命中，发布流程会生成临时 Engine SDK 快照并验证必要产物。Electron ZIP 包含 `engine-sdk-selection.json`，不内置引擎。打包前会用发布目录中的 CLI 选择外部引擎，并检查路径、版本、内容摘要和 Web 运行所需的文件。发布目录下的 `engine-info-*.json` 记录同一个 revision。未生成独立 Engine ZIP 时，记录中的引擎下载地址和 ZIP 摘要留空。
+
+使用 `config.local.json` 的 `enginePath` 指定自定义源码时，原生模拟器和模拟器运行时均使用该目录。发布时按 CDN 记录加锁，同一记录的并发发布会提示锁冲突，可等当前任务完成后重试。已有记录和 ZIP 一致时直接复用。如果记录指向其他制品且源站上的 ZIP 仍在，发布会停止并保留原记录。只有确认原 ZIP 在 FTP 源站缺失时，才允许用重新构建的 ZIP 修复记录。
+
+### FTP 断线恢复
+
+Engine 和 CLI 的 ZIP 上传到临时文件后，脚本会核对 SHA-256。FTP 服务器不支持 HASH 命令时，脚本会回读文件计算摘要。校验通过后才会改为正式文件名。
+
+上传任务会在每个锁目录内创建唯一的 `owner-<UUID>` 子目录。断线后，脚本尝试重新连接并清理本次任务的 `.upload-<UUID>` 临时文件和锁。若清理失败，日志会保留原始错误和需要检查的远端路径。传输失败仍会报错，恢复连接后请重新执行发布。脚本不会根据锁的存在时间强制解锁。
+
+如果连接在首次 `MKD` 返回前断开，源站可能已创建空锁，但客户端没有收到确认。此时脚本会报告锁路径并保留该锁，因为空锁也可能属于另一条正在发布的连接。请按下述步骤核对后清理。
+
+如果报错提示 `Cannot release FTP lock` 或重试时仍提示锁冲突，请由发布管理员执行以下检查。
+
+1. 根据错误中的目录名，在 FTP 源站的 `pink/engine-sdk/` 下定位对应的 `.lock-<文件名>`。先暂停同一制品的新发布，确认所有相关的本地任务和 CI 任务都已结束。
+2. 核对日志里的 `owner-<UUID>` 与锁内标记。标记不匹配、目录里有其他文件或无法确认归属时，保留该锁并联系原发布人。
+3. 确认任务已终止后，仅移除对应的空标记目录和空锁目录。标记已清理时，只需移除已确认归属的空锁目录。记录锁和 ZIP 锁应分别核对。保留已有 ZIP 和 JSON，然后重试发布。
+
+`Engine tag SDK matrix` 仍可独立运行和下载测试产物。`Publish` 不会触发该矩阵或等待矩阵完成。
+
+## 发布元数据
+
+| 发布包 | 内容 | 下载目录 |
+| --- | --- | --- |
+| `cocos-cli-*.zip` | Node.js CLI，内置 `packages/engine/`，解压后可独立验证 | `CocosSDK/` |
+| `cocos-sdk-*.zip` | PinK 使用的 Electron CLI，运行时选择配套的 Engine SDK | `pink/cli-sdk/` |
+| `cocos-engine-sdk-*.zip` | 独立 Engine SDK | `pink/engine-sdk/` |
+
+只有成功上传或校验复用 ZIP 后，发布流程才会向管理服务登记对应的元数据。仅生成 ZIP 时只写本地文件。PinK 管理服务的 CLI 版本记录使用 Electron 包的下载地址。
+
+`npm run release` 在 `.publish/<发布目录>/` 保存发布元数据。Windows 生成 `cli-info-win.json` 和 `engine-info-win.json`，macOS 生成 `cli-info-mac.json` 和 `engine-info-mac.json`。每个发布目标各有一份，文件在 ZIP 生成后写入发布目录，供上传脚本读取。
+
+- `cli-info-*.json` 从 CLI 的 `package.json` 读取版本、名称、作者和兼容范围，`recommended_engine_version` 记录本次构建实际使用的引擎版本。补发 CLI 时只接受 `releaseType` 为 `electron` 的记录，`--cli-url` 只能覆盖地址。旧记录缺少该字段时，请先核实产物属于 Electron，再在本地记录中补上 `"releaseType": "electron"`。Node.js 发布目录可用 `--only engine` 单独补发引擎。生成 ZIP 时，`hash` 记录带 `sha256:` 前缀的 ZIP 摘要。
+- `engine-info-*.json` 记录本次使用的引擎版本、源码 commit、SDK revision、平台、架构和 Node ABI。`sha256` 是实际发布的 Engine ZIP 摘要。目录中存在 `engine-sdk-selection.json` 时，补发前始终核对 ZIP 摘要及记录中已有的引擎身份字段，填写 URL 或使用 `--engine-url` 不会跳过检查。本地复用下载的 SDK 时，可搭配 `--engine-sdk-receipt` 指定下载记录，并将原始 ZIP 以记录中的文件名放在记录旁。
 
 ## 使用方式
 
@@ -11,6 +96,10 @@ npm run pack:cli-sdk -- --dry-run
 npm run pack:engine-sdk -- --dry-run
 npm run pack:cli-sdk
 npm run pack:engine-sdk
+# 只使用已有产物，保留原来的快照行为
+npm run pack:engine-sdk -- --skip-build
+# 构建 Web 产物，跳过本机模拟器和原生预览的编译
+npm run pack:engine-sdk -- --skip-simulator
 npm run test:pack-sdk
 ```
 
@@ -28,17 +117,23 @@ npm run pack:cli-sdk -- --output .publish/sdk/cli-check-2
 npm run pack:engine-sdk -- --source D:/engines/my-engine --output .publish/sdk/custom-engine-check
 ```
 
-`--source` 指向对应 SDK 的源码与已准备产物根目录。Engine 版本读取该目录的 `package.json`，不读取 CLI 版本或 `repo.json` 中的目标 tag。CLI 打包不读取或重编 Engine；更新 CLI 后可只重新打包 CLI。
+`--source` 指向对应 SDK 的根目录。Engine 版本读取该目录的 `package.json`，不读取 CLI 版本或 `repo.json` 中的目标 tag。CLI 打包不读取或重编 Engine；更新 CLI 后可只重新打包 CLI。
+
+Engine 源码打包前先安装引擎依赖并准备 adapter。独立执行 `pack:engine-sdk` 会重新生成声明文件并强制编译 editor/Web `dev-cli`，运行引擎自己的 `build:min` 生成 `bin/dev/cc-min`，并在 Windows x64 或 macOS 上调用现有模拟器脚本生成 `bin/simulator`、`bin/native-preview` 和 `native/simulator/Release`。原生部分需要引擎版本匹配的 `native/external` 及本机构建工具（CMake 和 Visual Studio 2022 或 Xcode）。所需编译产物验证通过后才写 SDK 目录。`--skip-simulator` 只跳过模拟器编译，已有产物仍需匹配当前源码。
+
+在干净的引擎 Git 仓库中构建时，原生模拟器和运行时各自把引擎提交写入 `simulator-artifact.json`。每次实际重建前都会删除对应的旧标记，构建成功后重新写入。切换提交后，即使引擎版本号不变，也不能复用其他提交或缺少提交记录的旧产物。若重建中断或出现 `Simulator commit mismatch`，请完整重建模拟器及其运行时。此前发布的完整 SDK 仍可按原有清单校验。
+
+`--dry-run` 只预览当前已有文件；它不会执行构建，也不会把尚未编译的文件计入预览。已有预编译产物时可用 `--skip-build` 生成本地快照。直接从源码跳过构建生成的快照不能正式上传。正式发布请使用干净的 Git 工作区执行 `npm run pack:engine-sdk`，或直接运行 `npm run release`。新制品的 `buildProvenance` 必须与引擎提交和文件清单摘要一致。已登记在 CDN 的旧包可以继续复用。
 
 ## 打包内容
 
 - CLI：编译后的 dist、static、cc-module 桥接、engine-compiler 构建工具、平台资源，以及运行依赖。
-- Engine：引擎源码、配置、editor 资源、native/external、pal、模板、声明文件、dev-cli loader、adapter，以及引擎自己的运行依赖。
+- Engine：引擎源码、配置、editor 资源、native/external、pal、模板、声明文件、dev-cli loader、adapter、`cc-min`、模拟器产物（如已生成），以及引擎自己的运行依赖。Xcode 辅助库及其运行依赖保持原有目录布局。`ios-xcframework` 随所选版本的 `native/external` 收录；打包流程不会从旧引擎复制或生成 XCFramework。
 - 依赖：从实际安装环境追踪 dependencies、optionalDependencies 和 peerDependencies，保留嵌套解析布局。未安装的可选依赖记录在清单；缺少必需依赖时失败。devDependencies 和不被运行依赖引用的安装包不主动纳入。
 - workspace 链接物化为目录，使产物不依赖源码位置。指向 SDK 源码根之外的依赖链接或从外部目录解析到的依赖会被拒绝，应先在 SDK 源目录准备正确依赖。
 - 产物顶层 package.json 移除开发脚本、devDependencies 和 workspaces，标记 private；这是预安装目录快照，不是用于发布到 npm registry 的包，不应在产物中重新运行 npm install。
 
-CLI SDK 不包含 `packages/engine`。可将独立 Engine SDK 放入 `<CLI SDK>/packages/engine`，或在 CLI 根目录的 `config.local.json` 中配置 `enginePath`。该本机配置不会打包，解压后的 CLI SDK 如需外部引擎地址，应在其根目录另建配置。`pack:engine-sdk` 默认使用配置路径，`--source` 可覆盖它。CLI 运行时还支持更高优先级的项目 `engineSdk.path` 和命令行 `--engine-path`，详见[环境配置](environment-setup.md)。CLI SDK 包含 engine-compatibility.json 及其检查脚本，加载引擎时执行支持范围、必需文件和接口检查。自动安装及全版本矩阵仍属于后续工作。
+`pack:cli-sdk` 生成独立 CLI 快照。可将配套 Engine SDK 放入 `<CLI SDK>/packages/engine`，或在 CLI 根目录的 `config.local.json` 中配置 `enginePath`。该本机配置不会打包，解压后的 CLI SDK 如需外部引擎地址，应在其根目录另建配置。`pack:engine-sdk` 默认使用配置路径，`--source` 可覆盖它。CLI 运行时还可以用项目的 `engineSdk.path` 或命令行 `--engine-path` 选引擎，详见[环境配置](environment-setup.md)。CLI SDK 包含 engine-compatibility.json 及其检查脚本，加载引擎时执行支持范围、必需文件和接口检查。自动安装及全版本矩阵仍属于后续工作。
 
 ## 清单与校验
 
@@ -67,11 +162,10 @@ node workflow/test/sdk-smoke.cjs .publish/sdk/cocos-engine-sdk-<版本>-win32-x6
 
 CLI 检查帮助入口，Engine 检查 ccbuild 能读取引擎功能配置。它们不能替代实际项目的端到端构建。
 
-用真实 Engine SDK 验证当前编译后的 CLI 能初始化引擎（临时项目，分别测试项目配置与显式 API 覆盖）：
+用真实 Engine SDK 验证当前编译后的 CLI 能按项目配置的路径和版本初始化引擎：
 
 ```sh
-node workflow/test/engine-sdk-load.cjs <CLI根目录> <EngineSDK目录> project
-node workflow/test/engine-sdk-load.cjs <CLI根目录> <EngineSDK目录> explicit
+node workflow/test/engine-sdk-load.cjs <CLI根目录> <EngineSDK目录>
 ```
 
 该检查读取实际版本和 revision，并在选择外部 SDK 时禁止模块加载退回 CLI 仓库的 `packages/engine`。它验证引擎初始化，不替代完整项目构建。
