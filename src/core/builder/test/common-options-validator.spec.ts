@@ -1,3 +1,5 @@
+import { resolve } from 'path';
+
 const mockGetConfig = jest.fn();
 const mockGetInfo = jest.fn();
 const mockFilterEngineModules = jest.fn();
@@ -349,5 +351,24 @@ describe('common-options-validator', () => {
             expect(includeModules).toEqual(['base', 'physics-builtin']);
             expect(options.includeModules).toEqual(['base', 'physics-physx', 'webview']);
         });
+    });
+});
+
+
+describe('registered native platform validation', () => {
+    it.each(['outputName', 'buildPath'])('validates %s by registered capability, not platform ID', async key => {
+        const { pluginManager } = await import('../manager/plugin');
+        const { checkBuildCommonOptionsByKey } = await import('../share/common-options-validator');
+        const platform = 'partner-native-review';
+        const options = { platform } as any;
+        const value = key === 'outputName' ? '测试' : resolve('测试', 'build');
+        try {
+            pluginManager.platformConfig[platform] = { type: 'native' } as any;
+            expect(await checkBuildCommonOptionsByKey(key, value, options)).toMatchObject({
+                valid: false, level: 'error',
+            });
+            pluginManager.platformConfig[platform].type = 'web';
+            expect(await checkBuildCommonOptionsByKey(key, value, options)).toMatchObject({ valid: true });
+        } finally { delete pluginManager.platformConfig[platform]; }
     });
 });
