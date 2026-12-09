@@ -12,6 +12,8 @@ const { receiptName, platformNpmRoot, platformReleaseLockDirectory, platformRele
 const probeIds = new Set(['dist/cocos-protection-probe.js', 'dist/_verify.js']);
 const probePaths = new Set([...probeIds].map(id => id.slice(0, -3) + '.ccc'));
 
+class StalePlatformNpmError extends Error {}
+
 function readSourceToken() {
     try {
         return execFileSync('gh', ['auth', 'token', '--hostname', 'github.com'], {
@@ -44,7 +46,7 @@ async function assertCurrentPlatformCommits(lock, token, fetchHead) {
     }));
     const stale = comparisons.filter(Boolean);
     if (stale.length) {
-        throw new Error('Platform npm packages do not match the current default-branch HEAD. Publish updated packages.\n' + stale.join('\n'));
+        throw new StalePlatformNpmError('Platform npm packages do not match the current default-branch HEAD. Publish updated packages.\n' + stale.join('\n'));
     }
 }
 
@@ -222,4 +224,4 @@ async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.e
     return { files: result, metadata };
 }
 
-module.exports = { preparePlatformNpmFiles, readPlatformNpm };
+module.exports = { preparePlatformNpmFiles, readPlatformNpm, StalePlatformNpmError };

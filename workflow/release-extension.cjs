@@ -49,8 +49,18 @@ function usesPlatformReleaseLock() {
 
 async function prepareReleaseFiles({ root, files, target, dryRun = false }) {
     if (usesPlatformReleaseLock()) {
-        const { preparePlatformNpmFiles } = require('./release-platform-npm.cjs');
-        return validateResult(await preparePlatformNpmFiles({ files, dryRun }));
+        const { preparePlatformNpmFiles, StalePlatformNpmError } = require('./release-platform-npm.cjs');
+        try {
+            return validateResult(await preparePlatformNpmFiles({ files, dryRun }));
+        } catch (error) {
+            const repository = process.env.COCOS_PLATFORM_PROTECTION_REPO?.trim();
+            if (!(error instanceof StalePlatformNpmError) || target !== 'release' || dryRun || !repository) throw error;
+            console.warn(error.message);
+            console.log('Publishing current platform npm packages from the configured protection repository');
+            const { republishPlatformNpm } = require('./republish-platform-npm.cjs');
+            const releaseLockSha256 = await republishPlatformNpm(root, repository);
+            return validateResult(await preparePlatformNpmFiles({ files, releaseLockSha256 }));
+        }
     }
     const directory = process.env.COCOS_RELEASE_EXTENSION_DIR;
     const repository = process.env.COCOS_RELEASE_EXTENSION_REPO;
