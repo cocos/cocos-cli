@@ -25,9 +25,14 @@ export const InstantiationAssetHandler: AssetHandlerBase = {
         async import(asset: Asset) {
             const temp = join(asset._assetDB.options.temp, asset.uuid);
 
-            const uzipTool = process.platform === 'darwin' ? 'unzip' : join(GlobalPaths.staticDir, 'tools/unzip.exe');
+            let unzipTool = 'unzip';
+            if (process.platform === 'win32') {
+                const installed = join(GlobalPaths.staticDir, 'tools/unzip.exe');
+                const nested = join(installed, 'unzip.exe');
+                unzipTool = existsSync(nested) ? nested : installed;
+            }
 
-            await utils.Process.quickSpawn(uzipTool, [asset.source, '-d', temp]);
+            await utils.Process.quickSpawn(unzipTool, [asset.source, '-d', temp]);
 
             const list = readdirSync(temp);
 

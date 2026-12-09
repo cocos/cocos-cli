@@ -70,7 +70,7 @@ function generateI18nTypes() {
     fs.mkdirSync(outputDir, { recursive: true });
   }
   
-  const localeFiles = glob.sync(`${localesPath}/${defaultLocale}/*.json`);
+  const localeFiles = glob.sync(`${localesPath}/${defaultLocale}/*.json`).sort((a, b) => path.basename(a) < path.basename(b) ? -1 : 1);
   
   if (localeFiles.length === 0) {
     console.warn('⚠️  未找到任何语言文件，跳过类型生成');
@@ -78,7 +78,6 @@ function generateI18nTypes() {
   }
   
   let typeDefinition = `// Auto-generated i18n types for Node.js - DO NOT EDIT MANUALLY
-// Generated at: ${new Date().toISOString()}
 
 export interface I18nResources {\n`;
 

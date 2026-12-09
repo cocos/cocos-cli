@@ -6,7 +6,7 @@ export function createBrowserHost(backendBaseUrl) {
     let capabilities;
     async function getLoader() {
         return loader ??= (async () => {
-            const manifestUrl = new URL('scripting/scene-runtime/manifest.json', backendBaseUrl.endsWith('/') ? backendBaseUrl : backendBaseUrl + '/');
+            const manifestUrl = new URL('scripting/browser-runtime/manifest.json', backendBaseUrl.endsWith('/') ? backendBaseUrl : backendBaseUrl + '/');
             const response = await fetch(manifestUrl, { cache: 'no-store' });
             if (!response.ok) throw new Error('CLI browser runtime manifest failed: ' + response.status);
             const manifest = await response.json();

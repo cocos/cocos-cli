@@ -1,0 +1,95 @@
+{
+    "$comment": "CLI 组件目录：npm 只装命令入口，其余按组件下载。packs 是组成组件的能力包（见 src/core/packs/packs.json），组件之间的依赖由能力包的依赖推出，deps 只写推不出来的；files 是 dist 之外归这个组件的文件，目录以 / 结尾，最长的前缀胜出；第三方依赖在打包时按谁引用它来归组件。platforms 是构建目标平台到组件的对应。",
+    "schemaVersion": 1,
+    "components": {
+        "project": {
+            "title": "Create and open projects, engine selection and download",
+            "packs": ["entry", "kernel", "backend"],
+            "files": [
+                "package.json", "engine-compatibility.json", "engine-parts.json", "config.local.example.json",
+                "LICENSE", "readme.md", "README-zh.md", "docs/", "workflow/",
+                "dist/cocos.config.schema.json", "static/i18n/", "static/assets/", "static/logo/", "static/image.png"
+            ]
+        },
+        "assets": {
+            "title": "Engine loading, script compilation and asset import",
+            "packs": ["engine", "scripting", "asset-pipeline"],
+            "files": [
+                "packages/cc-module/", "packages/cocos-cli-types/cc.d.ts", "packages/cocos-cli-types/cc.editor.d.ts",
+                "packages/engine-compiler/", "static/scripting/",
+                "static/tools/cmft/", "static/tools/LightFX/", "static/tools/mali_darwin/", "static/tools/mali_win32/", "static/tools/unzip.exe"
+            ]
+        },
+        "build-base": {
+            "title": "Build configuration and platform registry shared by preview and builds",
+            "packs": ["build-core", "platform-web-desktop"],
+            "files": ["static/build-templates/"]
+        },
+        "preview": {
+            "title": "Browser preview and the preview server",
+            "packs": ["preview", "preview-server"],
+            "files": ["dist/browser-runtime/", "static/preview/"]
+        },
+        "scene": {
+            "title": "Scene editing",
+            "packs": ["scene"],
+            "files": ["dist/scene-runtime/", "static/tools/lightmap-tools/"]
+        },
+        "build-web": {
+            "title": "Build pipeline and the web-desktop and web-mobile targets",
+            "packs": ["builder-common", "builder-web-common", "builder-web-desktop", "builder-web-mobile"],
+            "files": [
+                "static/tools/astc-encoder/", "static/tools/PVRTexTool_darwin/", "static/tools/PVRTexTool_win32/",
+                "static/tools/libwebp_darwin/", "static/tools/libwebp_win32/"
+            ]
+        },
+        "mcp": {
+            "title": "MCP server",
+            "packs": ["mcp"],
+            "deps": ["scene", "build-web"]
+        },
+        "simulator": {
+            "title": "Native simulator",
+            "packs": ["simulator"]
+        },
+        "sdk": {
+            "title": "Programmatic API for hosts that embed the CLI",
+            "packs": ["sdk"]
+        },
+        "native-common": {
+            "title": "Shared by all native targets",
+            "packs": ["builder-native-common"],
+            "files": ["static/tools/keystore/"]
+        },
+        "native-cmake": {
+            "title": "Bundled CMake for the mac, ios and windows targets",
+            "packs": [],
+            "files": ["static/tools/cmake/"]
+        },
+        "native-android": { "title": "Android target", "packs": ["builder-android"] },
+        "native-google-play": { "title": "Google Play target", "packs": ["builder-google-play"] },
+        "native-huawei-agc": { "title": "Huawei AppGallery Connect target", "packs": ["builder-huawei-agc"] },
+        "native-harmonyos-next": { "title": "HarmonyOS NEXT target", "packs": ["builder-harmonyos-next"] },
+        "native-ohos": { "title": "OpenHarmony target", "packs": ["builder-ohos"] },
+        "native-ios": { "title": "iOS target", "packs": ["builder-ios"], "deps": ["native-cmake"] },
+        "native-mac": { "title": "macOS target", "packs": ["builder-mac"], "deps": ["native-cmake"] },
+        "native-windows": { "title": "Windows target", "packs": ["builder-windows"], "deps": ["native-cmake"] },
+        "extras": {
+            "title": "Installed dependencies and tools that no other component refers to",
+            "packs": [],
+            "files": ["static/tools/"]
+        }
+    },
+    "platforms": {
+        "web-desktop": "build-web",
+        "web-mobile": "build-web",
+        "android": "native-android",
+        "google-play": "native-google-play",
+        "huawei-agc": "native-huawei-agc",
+        "harmonyos-next": "native-harmonyos-next",
+        "ohos": "native-ohos",
+        "ios": "native-ios",
+        "mac": "native-mac",
+        "windows": "native-windows"
+    }
+}

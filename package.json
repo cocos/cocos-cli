@@ -11,7 +11,7 @@
         "pink": ">=0.0.2.4"
     },
     "bin": {
-        "cocos": "./dist/cli.js"
+        "cocos": "./dist/entry/cli.js"
     },
     "scripts": {
         "init": "node workflow/init.js",
@@ -40,12 +40,14 @@
         "compiler": "npm run build",
         "setup:cli": "node workflow/setup-dev.js --skip-engine",
         "setup:dev": "node workflow/setup-dev.js",
-        "test:install-workflow": "node --test workflow/test/install-workflow.test.cjs",
+        "test:install-workflow": "node --test workflow/test/install-workflow.test.cjs workflow/test/release-ftp.test.cjs workflow/test/upload-release-info.test.cjs workflow/test/sdk-platform-tools.test.cjs",
         "test:sdk-matrix": "node --test workflow/test/sdk-matrix.test.cjs",
         "test:sdk-tags": "node workflow/sdk-engine-sources.js",
         "test:engine-diagnostics": "node --test workflow/test/engine-diagnostics.test.cjs",
         "test:engine-selection": "node --test workflow/test/engine-selection.test.cjs",
         "test:engine-compatibility": "node --test workflow/test/engine-compatibility.test.cjs",
+        "check:packs": "node workflow/check-pack-boundaries.cjs",
+        "test:pack-boundaries": "node --test workflow/test/pack-boundaries.test.cjs",
         "compiler:engine": "node --max-old-space-size=8192 workflow/compiler-engine.js --force",
         "build:cc-module": "node workflow/build-cc-module.js",
         "build:asset-db": "npm run build --workspace @cocos/asset-db",
@@ -53,8 +55,8 @@
         "build:simulator:native": "node workflow/build-simulator.js",
         "build:simulator:runtime": "node workflow/build-simulator-runtime.js",
         "build:simulator": "npm run build:simulator:native && npm run build:simulator:runtime",
-        "build": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && node workflow/generate-schema.js && npm run generate:dts && npm run build:platform-views && npm run build:scene-runtime",
-        "compile": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && npm run build:platform-views && node workflow/generate-schema.js && npm run build:scene-runtime && npm run generate:dts:ci",
+        "build": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && npm run generate:commands && node workflow/generate-schema.js && npm run generate:dts && npm run build:platform-views && npm run build:scene-runtime",
+        "compile": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && npm run generate:commands && npm run build:platform-views && node workflow/generate-schema.js && npm run build:scene-runtime && npm run generate:dts:ci",
         "build:clear": "node workflow/build-clear.js",
         "build:watch": "tsc -b --watch",
         "postinstall": "node workflow/postinstall.js",
@@ -62,8 +64,18 @@
         "pack:script": "node workflow/pack-scripts.js",
         "pack:cli-sdk": "node workflow/pack-sdk.js --kind cli",
         "pack:engine-sdk": "node workflow/pack-sdk.js --kind engine",
+        "pack:engine-parts": "node workflow/pack-engine-parts.js",
+        "test:engine-parts": "node --test workflow/test/engine-parts.test.cjs",
+        "generate:commands": "node workflow/generate-command-manifest.js",
+        "pack:cli-components": "node workflow/pack-cli-components.js --profile public",
+        "pack:cli-components:pink": "node workflow/pack-cli-components.js --profile pink",
+        "test:cli-components": "node --test workflow/test/cli-components.test.cjs",
+        "test:build-paths": "node --test workflow/test/build-paths.test.cjs",
         "test:pack-sdk": "node --test workflow/test/pack-sdk.test.cjs",
+        "check:pink-host-contract": "node workflow/pink-host-contract.js",
+        "test:pink-host-contract": "node --test workflow/test/pink-host-contract.test.cjs",
         "release": "npx --yes gulp release --gulpfile workflow/release.js",
+        "upload:release-info": "node workflow/upload-release-info.js",
         "start:mcp-debug": "node ./dist/cli.js start-mcp-server --project=./tests/fixtures/projects/asset-operation",
         "start:mcp-inspector": "npx @modelcontextprotocol/inspector",
         "cli": "node ./dist/cli.js",
@@ -75,6 +87,7 @@
     "author": "COCOS",
     "files": [
         "engine-compatibility.json",
+        "engine-parts.json",
         "bin",
         "dist",
         "docs",
@@ -138,7 +151,6 @@
         "jest-html-reporter": "^4.3.0",
         "jiti": "^2.5.1",
         "patch-package": "^8.0.1",
-        "tar": "7.5.19",
         "ts-jest": "^29.1.2",
         "ts-node": "^10.9.2",
         "tsx": "^4.19.2",
@@ -228,6 +240,7 @@
         "socket.io-client": "^4.8.1",
         "socket.io-v2": "npm:socket.io@2.3.0",
         "strip-ansi": "^6.0.1",
+        "tar": "7.5.19",
         "tga-js": "^1.1.1",
         "tmp": "^0.0.33",
         "tree-kill": "^1.2.2",
@@ -380,12 +393,12 @@
             "default": "./dist/core/scene/runtime/resources/scene-routes.js"
         },
         "./host/core/scene/runtime/resources/scripting-routes": {
-            "types": "./dist/core/scene/runtime/resources/scripting-routes.d.ts",
-            "default": "./dist/core/scene/runtime/resources/scripting-routes.js"
+            "types": "./dist/core/preview/scripting-routes.d.ts",
+            "default": "./dist/core/preview/scripting-routes.js"
         },
         "./host/core/scene/runtime/resources/settings": {
-            "types": "./dist/core/scene/runtime/resources/settings.d.ts",
-            "default": "./dist/core/scene/runtime/resources/settings.js"
+            "types": "./dist/core/preview/settings.d.ts",
+            "default": "./dist/core/preview/settings.js"
         },
         "./host/core/scene/scene-configs": {
             "types": "./dist/core/scene/scene-configs.d.ts",

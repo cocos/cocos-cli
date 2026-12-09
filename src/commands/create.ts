@@ -48,3 +48,5 @@ export class CreateCommand extends BaseCommand {
 }
 
 
+
+export default CreateCommand;

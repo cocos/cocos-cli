@@ -39,3 +39,5 @@ export class McpServerCommand extends BaseCommand {
             });
     }
 }
+
+export default McpServerCommand;
