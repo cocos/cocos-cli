@@ -24,8 +24,6 @@ describe('MCP Builder API', () => {
                     md5Cache: false,
                     sourceMaps: true,
                     buildPath: 'project://build-mcp-test',
-                    // 自定义目录用例只验证普通构建，不继承 fixture 的内置服务器开关。
-                    useBuiltinServer: false,
                     outputName: 'web-desktop',
                     useCacheConfig: {
                         engine: false,
@@ -54,8 +52,6 @@ describe('MCP Builder API', () => {
                     outputName: 'web-mobile',
                     debug: true,
                     buildPath: 'project://build',
-                    // 普通构建测试不依赖内置资源服务器，该功能另行手动验证。
-                    useBuiltinServer: false,
                     useCacheConfig: {
                         autoAtlas: false,
                         textureCompress: false,

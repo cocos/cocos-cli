@@ -8,7 +8,6 @@ import {
 import { TestProject } from '../helpers/project-manager';
 import { resolve, join } from 'path';
 import { platform } from 'os';
-import { writeJSON } from 'fs-extra';
 
 function logCliFailure(context: string, result: { exitCode: number | null; stdout?: string; stderr?: string; error?: Error }) {
     if (result.exitCode === 0 && !result.error) {
@@ -29,14 +28,10 @@ function logCliFailure(context: string, result: { exitCode: number | null; stdou
 
 describe('cocos build command', () => {
     let testProject: TestProject;
-    let buildConfigPath: string;
 
     beforeAll(async () => {
         const fixtureProject = resolve(__dirname, '../../tests/fixtures/projects/asset-operation');
         testProject = await createTestProject(fixtureProject);
-        // 一次性 CLI 构建没有常驻资源服务器，显式覆盖 fixture 中的服务器开关。
-        buildConfigPath = join(testProject.path, 'e2e-build-config.json');
-        await writeJSON(buildConfigPath, { useBuiltinServer: false });
     });
 
     afterAll(async () => {
@@ -48,7 +43,6 @@ describe('cocos build command', () => {
             const result = await cliRunner.build({
                 project: testProject.path,
                 platform: 'web-desktop',
-                config: buildConfigPath,
             });
             logCliFailure('build web-desktop', result);
 
@@ -119,7 +113,6 @@ describe('cocos build command', () => {
                 const result = await cliRunner.build({
                     project: testProject.path,
                     platform: 'windows',
-                    config: buildConfigPath,
                 });
                 logCliFailure('build windows', result);
     
