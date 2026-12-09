@@ -6,7 +6,6 @@ import {
     AuthorizationUnavailableError,
     authorizePartnerBuild,
     BuildNotAuthorizedError,
-    LoginRequiredError,
     queryBuildAuthorization,
     SessionExpiredError,
 } from './build-authorization';
@@ -20,22 +19,37 @@ function okResponse(platforms: unknown): Response {
 }
 
 describe('queryBuildAuthorization', () => {
-    it('refuses when there is no session', async () => {
-        await expect(queryBuildAuthorization('partner-a', 'cocos', { apiBase, session: undefined, fetchImpl: async () => okResponse([]) }))
-            .rejects.toBeInstanceOf(LoginRequiredError);
+    it('queries without a token when there is no session', async () => {
+        const auth = await queryBuildAuthorization('partner-a', 'cocos', {
+            apiBase, session: undefined,
+            fetchImpl: async (_input, init) => {
+                expect(new Headers(init?.headers).has('x-sud-at')).toBe(false);
+                return okResponse(['openpaas']);
+            },
+        });
+        expect(auth.platforms).toEqual(['openpaas']);
     });
 
     it('sends the partner and the token, and returns the allowed platforms', async () => {
         const auth = await queryBuildAuthorization('partner-a', 'cocos', {
             apiBase, session,
             fetchImpl: async (input, init) => {
-                expect(String(input)).toBe(`${apiBase}/api/cli/platform/build-authorization`);
-                expect(init?.method).toBe('POST');
-                const headers = new Headers(init?.headers);
-                expect(headers.get('x-sud-at')).toBe('at-1');
-                expect(headers.get('content-type')).toBe('application/json');
-                expect(JSON.parse(String(init?.body))).toEqual({ partner: 'partner-a' });
+                expect(String(input)).toBe(`${apiBase}/api/cli/support-platforms?partner=partner-a`);
+                expect(init?.method).toBe('GET');
+                expect(new Headers(init?.headers).get('x-sud-at')).toBe('at-1');
+                expect(init?.body).toBeUndefined();
                 return okResponse(['openpaas']);
+            },
+        });
+        expect(auth.platforms).toEqual(['openpaas']);
+    });
+
+    it('encodes the partner and compares platform names in lower case', async () => {
+        const auth = await queryBuildAuthorization('a&b c', 'cocos', {
+            apiBase, session,
+            fetchImpl: async input => {
+                expect(new URL(String(input)).searchParams.get('partner')).toBe('a&b c');
+                return okResponse(['OpenPaaS']);
             },
         });
         expect(auth.platforms).toEqual(['openpaas']);
@@ -110,13 +124,13 @@ describe('authorizePartnerBuild', () => {
     });
 
     const env = { COCOS_PARTNER: 'partner-a' };
-    const sentPartner = (init?: RequestInit) => JSON.parse(String(init?.body)).partner;
+    const sentPartner = (input: unknown) => new URL(String(input)).searchParams.get('partner');
 
     it('sends the partner from COCOS_PARTNER', async () => {
         let partner: unknown;
         await authorizePartnerBuild('openpaas', install, {
             apiBase, session, env: { COCOS_PARTNER: ' partner-a ' },
-            fetchImpl: async (_input, init) => { partner = sentPartner(init); return okResponse(['openpaas']); },
+            fetchImpl: async input => { partner = sentPartner(input); return okResponse(['openpaas']); },
         });
         expect(partner).toBe('partner-a');
     });
@@ -139,7 +153,7 @@ describe('authorizePartnerBuild', () => {
         let partner: unknown;
         const result = authorizePartnerBuild('openpaas', install, {
             apiBase, session, env: {},
-            fetchImpl: async (_input, init) => { partner = sentPartner(init); return okResponse([]); },
+            fetchImpl: async input => { partner = sentPartner(input); return okResponse([]); },
         });
         await expect(result).rejects.toThrow('COCOS_PARTNER is not set');
         expect(partner).toBe('');
