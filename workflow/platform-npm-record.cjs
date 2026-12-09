@@ -19,11 +19,15 @@ function platformNpmRoot(base, platform, commit) {
     return new URL(platform + '/' + commit + '/', sdkArchiveRoot(base, 'platformNpm'));
 }
 
+function platformReleaseLockDirectory(base) {
+    return new URL('locks/', sdkArchiveRoot(base, 'platformNpm'));
+}
+
 function platformReleaseLockUrl(base, sha256) {
     if (typeof sha256 !== 'string' || !digestPattern.test(sha256)) {
         throw new Error('Expected a full SHA-256 in COCOS_PLATFORM_RELEASE_LOCK_SHA256');
     }
-    return new URL('locks/' + sha256 + '.json', sdkArchiveRoot(base, 'platformNpm'));
+    return new URL(sha256 + '.json', platformReleaseLockDirectory(base));
 }
 
 function parsePlatformReleaseLock(contents) {
@@ -59,5 +63,5 @@ async function sha256File(file) {
     return hash.digest('hex');
 }
 
-module.exports = { receiptName, platformNpmRoot, platformReleaseLockUrl, parsePlatformReleaseLock, maxLockBytes,
+module.exports = { receiptName, platformNpmRoot, platformReleaseLockDirectory, platformReleaseLockUrl, parsePlatformReleaseLock, maxLockBytes,
     validatePlatformNpmRecord, platformNpmFilename, sha256File };

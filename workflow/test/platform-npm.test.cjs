@@ -115,20 +115,35 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
     const archive = join(root, filename);
     await tar.c({ file: archive, cwd: unpacked, prefix: 'package/', gzip: true }, Object.keys(payload));
     const record = { platform: 'sud', commit, filename, targets, sha256: await sha256File(archive), bytes: (await fs.stat(archive)).size };
-    const mockFetch = async url => {
+    let indexReads = 0;
+    const mockFetch = async (url, options) => {
+        if (url.pathname === '/releases/pink/npm/v1/locks/latest.json') {
+            assert.equal(new Headers(options.headers).get('cache-control'), 'no-cache');
+            indexReads++;
+            return new Response(JSON.stringify({ sha256: releaseLockSha256 }));
+        }
         if (url.href === platformReleaseLockUrl(env.DOWNLOAD_BASE_URL, releaseLockSha256).href) return new Response(lockContent);
         assert.ok(url.pathname.startsWith('/releases/pink/npm/v1/sud/' + commit + '/'));
         if (url.pathname.endsWith('/release.json')) return new Response(JSON.stringify(record));
         assert.ok(url.pathname.endsWith('/' + (record.artifactName ?? platformNpmFilename(record))));
         return new Response(await fs.readFile(archive));
     };
+    const mockSourceFetch = async (url, options) => {
+        assert.equal(url, 'https://api.github.com/repos/cocos/cocos-pal-sud/commits?per_page=1');
+        assert.equal(options.headers.Authorization, 'Bearer fixture-source-read-token');
+        assert.equal(options.redirect, 'error');
+        return new Response(JSON.stringify([{ sha: commit }]));
+    };
     const original = ['package.json', 'dist/config.js', 'dist/hooks.js', 'node_modules/dependency/index.js'].map(path => ({ path: prefix + path }));
-    const request = { root, files: original, downloadBase: env.DOWNLOAD_BASE_URL, target: 'darwin-arm64', fetcher: mockFetch };
-    const { files } = await preparePlatformNpmFiles(request);
+    const request = { files: original, downloadBase: env.DOWNLOAD_BASE_URL, target: 'darwin-arm64',
+        fetcher: mockFetch, releaseLockSha256: '', sourceToken: 'fixture-source-read-token', sourceFetcher: mockSourceFetch };
+    const { files, metadata } = await preparePlatformNpmFiles(request);
+    assert.equal(metadata.platformReleaseLockSha256, releaseLockSha256);
+    assert.equal(indexReads, 1);
     const archivePaths = files.map(file => file.path.slice(prefix.length));
     assert.equal(files.find(file => file.path === prefix + 'dist/config.ccc').content.toString(), 'encrypted config');
     assert.ok(archivePaths.includes('protected-loader/darwin-arm64/platform-loader.node'));
-    assert.ok(archivePaths.includes('node_modules/dependency/index.js'));
+    assert.ok(!archivePaths.includes('node_modules/dependency/index.js'));
     assert.ok(!archivePaths.includes('protected-loader/win32-x64/platform-loader.node'));
     assert.ok(!archivePaths.includes('dist/config.js'));
     assert.ok(!archivePaths.includes('dist/_verify.ccc'));
@@ -141,6 +156,7 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
     assert.ok(fresh.files.some(file => file.path === prefix + 'dist/config.ccc'));
     const stale = await preparePlatformNpmFiles({ ...request, files: [...original, { path: 'packages/platforms/stale/package.json' }],
         releaseLockSha256 });
+    assert.equal(indexReads, 1);
     assert.ok(!stale.files.some(file => file.path.startsWith('packages/platforms/stale/') || file.path.includes('/node_modules/')));
 
     const host = process.platform + '-' + process.arch;
@@ -153,9 +169,9 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
             await fs.mkdir(dirname(file), { recursive: true });
             await fs.writeFile(file, 'prepared');
         }
-        const config = { COCOS_PLATFORM_NPM_FROM_CDN: '1', COCOS_PLATFORM_RELEASE_LOCK_SHA256: releaseLockSha256,
+        const config = { COCOS_PLATFORM_NPM_FROM_CDN: '1', COCOS_PLATFORM_RELEASE_LOCK_SHA256: '',
             COCOS_RELEASE_EXTENSION_REPO: 'https://example.invalid/protection', DOWNLOAD_BASE_URL: env.DOWNLOAD_BASE_URL,
-            npm_config_offline: 'true' };
+            COCOS_SOURCE_READ_TOKEN: request.sourceToken, npm_config_offline: 'true' };
         const previous = Object.fromEntries(Object.keys(config).map(key => [key, process.env[key]]));
         t.after(() => {
             for (const [key, value] of Object.entries(previous)) {
@@ -164,11 +180,13 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
             }
         });
         Object.assign(process.env, config);
-        t.mock.method(globalThis, 'fetch', mockFetch);
+        t.mock.method(globalThis, 'fetch', (url, options) => new URL(url).hostname === 'api.github.com'
+            ? mockSourceFetch(url, options) : mockFetch(url, options));
         const output = join(root, 'cli-sdk');
         await packSdk({ kind: 'cli', source: sdkSource, output });
         const manifest = JSON.parse(await fs.readFile(join(output, 'cli-sdk.json'), 'utf8'));
         assert.deepEqual(manifest.releaseExtension.protectedPlatforms, [{ name: 'sud', commit, target: host }]);
+        assert.equal(manifest.releaseExtension.platformReleaseLockSha256, releaseLockSha256);
         const entry = prefix + 'node_modules/example/index.js';
         assert.match(await fs.readFile(join(output, entry), 'utf8'), /runtime dependency/);
         assert.ok(manifest.files.some(file => file.path === entry));
@@ -176,8 +194,28 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
         assert.ok(manifest.files.some(file => file.path === prefix + 'protected-loader/' + host + '/platform-loader.node'));
     }
 
+    await assert.rejects(preparePlatformNpmFiles({ ...request, releaseLockSha256: '', fetcher: async () => new Response('{}') }),
+        /Invalid SHA-256 in platform release index/);
+    await assert.rejects(preparePlatformNpmFiles({ ...request, releaseLockSha256: '',
+        fetcher: async () => new Response(null, { status: 404 }) }), /Cannot download the platform release index/);
     await assert.rejects(preparePlatformNpmFiles({ ...request, releaseLockSha256,
         fetcher: async () => new Response(JSON.stringify({ sud: 'f'.repeat(40) })) }), /lock size or SHA-256 mismatch/);
+    const newHead = 'f'.repeat(40);
+    const staleHead = () => new Response(JSON.stringify([{ sha: newHead }]));
+    await assert.rejects(preparePlatformNpmFiles({ ...request, releaseLockSha256, sourceFetcher: async () => staleHead(),
+        fetcher: async (url, options) => {
+            assert.equal(url.href, platformReleaseLockUrl(env.DOWNLOAD_BASE_URL, releaseLockSha256).href);
+            return mockFetch(url, options);
+        },
+    }), new RegExp('cocos/cocos-pal-sud: CDN ' + commit + ', HEAD ' + newHead));
+    await assert.rejects(preparePlatformNpmFiles({ ...request, sourceFetcher: async () => new Response(null, { status: 404 }) }),
+        /Cannot verify the default-branch HEAD of cocos\/cocos-pal-sud \(GitHub HTTP 404\)/);
+    let checked = false;
+    await assert.rejects(preparePlatformNpmFiles({ ...request, sourceFetcher: async (url, options) => {
+        if (checked) return staleHead();
+        checked = true;
+        return mockSourceFetch(url, options);
+    } }), /Platform npm packages do not match the current default-branch HEAD/);
     record.artifactName = '../other.tgz';
     await assert.rejects(preparePlatformNpmFiles({ ...request, releaseLockSha256 }), /Invalid platform npm release record/);
     record.artifactName = record.filename;

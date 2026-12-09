@@ -1,27 +1,80 @@
 'use strict';
 
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, posix } = require('node:path');
 const tar = require('tar');
 const { downloadFromMirror } = require('./release-engine-sdk');
-const { hasGitChanges, readGitCommit } = require('./utils');
-const { receiptName, platformNpmRoot, platformReleaseLockUrl, parsePlatformReleaseLock, maxLockBytes,
+const { receiptName, platformNpmRoot, platformReleaseLockDirectory, platformReleaseLockUrl, parsePlatformReleaseLock, maxLockBytes,
     validatePlatformNpmRecord, platformNpmFilename, sha256File } = require('./platform-npm-record.cjs');
 
 const probeIds = new Set(['dist/cocos-protection-probe.js', 'dist/_verify.js']);
 const probePaths = new Set([...probeIds].map(id => id.slice(0, -3) + '.ccc'));
 
+function readSourceToken() {
+    try {
+        return execFileSync('gh', ['auth', 'token', '--hostname', 'github.com'], {
+            encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000,
+        }).trim();
+    } catch {
+        throw new Error('Set COCOS_SOURCE_READ_TOKEN or sign in with gh auth login to verify platform repository commits');
+    }
+}
+
+async function assertCurrentPlatformCommits(lock, token, fetchHead) {
+    const comparisons = await Promise.all(Object.entries(lock).map(async ([name, published]) => {
+        const repository = 'cocos/cocos-pal-' + name;
+        const url = 'https://api.github.com/repos/' + repository + '/commits?per_page=1';
+        const response = await fetchHead(url, {
+            headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, 'Cache-Control': 'no-cache' },
+            redirect: 'error',
+            signal: AbortSignal.timeout(20000),
+        }).catch(error => { throw new Error('Cannot verify the default-branch HEAD of ' + repository + ': ' + error.message); });
+        if (!response.ok) {
+            await response.body?.cancel();
+            throw new Error('Cannot verify the default-branch HEAD of ' + repository + ' (GitHub HTTP ' + response.status + ')');
+        }
+        const commits = await response.json();
+        const head = commits[0]?.sha;
+        if (typeof head !== 'string' || !/^[a-f0-9]{40}$/.test(head)) {
+            throw new Error('GitHub did not report a valid default-branch HEAD for ' + repository);
+        }
+        if (published !== head) return `${repository}: CDN ${published}, HEAD ${head}`;
+    }));
+    const stale = comparisons.filter(Boolean);
+    if (stale.length) {
+        throw new Error('Platform npm packages do not match the current default-branch HEAD. Publish updated packages.\n' + stale.join('\n'));
+    }
+}
+
 async function downloadPlatformReleaseLock(downloadBase, sha256, fetcher) {
-    const url = platformReleaseLockUrl(downloadBase, sha256);
     const workspace = await fs.mkdtemp(join(tmpdir(), 'cocos-platform-lock-'));
     try {
+        if (!sha256) {
+            const directory = platformReleaseLockDirectory(downloadBase);
+            const latest = join(workspace, 'latest.json');
+            try {
+                await downloadFromMirror(directory.href, 'latest.json', latest, (url, options) =>
+                    fetcher(url, { ...options, headers: { 'Cache-Control': 'no-cache' } }));
+            } catch (error) {
+                throw new Error('Cannot download the platform release index. Publish a platform release or set ' +
+                    'COCOS_PLATFORM_RELEASE_LOCK_SHA256. ' + error.message, { cause: error });
+            }
+            if ((await fs.stat(latest)).size > maxLockBytes) throw new Error('Oversized platform release index');
+            const index = JSON.parse(await fs.readFile(latest, 'utf8'));
+            if (typeof index?.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(index.sha256)) {
+                throw new Error('Invalid SHA-256 in platform release index');
+            }
+            sha256 = index.sha256;
+        }
+        const url = platformReleaseLockUrl(downloadBase, sha256);
         const file = join(workspace, 'release-lock.json');
         await downloadFromMirror(new URL('.', url).href, posix.basename(url.pathname), file, fetcher);
         if ((await fs.stat(file)).size > maxLockBytes || await sha256File(file) !== sha256) {
             throw new Error('Platform release lock size or SHA-256 mismatch: ' + url);
         }
-        return parsePlatformReleaseLock(await fs.readFile(file));
+        return { lock: parsePlatformReleaseLock(await fs.readFile(file)), sha256 };
     } finally {
         await fs.rm(workspace, { recursive: true, force: true });
     }
@@ -124,66 +177,48 @@ async function readPlatformNpm(archive, workspace, plugin, record, target) {
         .some(dependencies => dependencies && Object.keys(dependencies).length) };
 }
 
-async function preparePlatformNpmFiles({ root, files, dryRun, downloadBase = process.env.DOWNLOAD_BASE_URL,
+async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.env.DOWNLOAD_BASE_URL,
     target = process.platform + '-' + process.arch, fetcher = fetch,
-    releaseLockSha256 = process.env.COCOS_PLATFORM_RELEASE_LOCK_SHA256 }) {
+    releaseLockSha256 = process.env.COCOS_PLATFORM_RELEASE_LOCK_SHA256,
+    sourceToken = process.env.COCOS_SOURCE_READ_TOKEN, sourceFetcher = fetch }) {
     if (!downloadBase) throw new Error('Set DOWNLOAD_BASE_URL to use protected platform npm packages');
-    const lock = releaseLockSha256 ? await downloadPlatformReleaseLock(downloadBase, releaseLockSha256, fetcher) : undefined;
-    const plugins = new Map();
-    for (const file of lock ? [] : files) {
-        const match = /^packages\/platforms\/([^/]+)\/package\.json$/.exec(file.path);
-        if (!match) continue;
-        const manifest = JSON.parse(await fs.readFile(join(root, file.path), 'utf8'));
-        if (manifest.contributes?.builder?.register !== true) continue;
-        const directory = join(root, 'packages/platforms', match[1]);
-        const commit = readGitCommit(directory);
-        if (!commit || hasGitChanges(directory)) throw new Error('Protected npm releases require a clean platform checkout: ' + match[1]);
-        const url = platformNpmRoot(downloadBase, match[1], commit).href;
-        plugins.set(match[1], { platform: match[1], commit, manifest, url, prefix: 'packages/platforms/' + match[1] + '/' });
-    }
-    for (const [platform, commit] of Object.entries(lock ?? {})) {
-        const url = platformNpmRoot(downloadBase, platform, commit).href;
-        plugins.set(platform, { platform, commit, url, prefix: 'packages/platforms/' + platform + '/' });
-    }
-    if (!plugins.size) throw new Error('No platform inputs found; set COCOS_PLATFORM_RELEASE_LOCK_SHA256 for a release from CDN archives');
-    const metadata = { protectedPlatforms: [...plugins.values()].map(({ platform, commit }) => ({ name: platform, commit, target })),
+    const { lock, sha256 } = await downloadPlatformReleaseLock(downloadBase, releaseLockSha256, fetcher);
+    const token = sourceToken || readSourceToken();
+    await assertCurrentPlatformCommits(lock, token, sourceFetcher);
+    console.log('Platform release lock SHA-256: ' + sha256);
+    const metadata = { platformReleaseLockSha256: sha256,
+        protectedPlatforms: Object.entries(lock).map(([name, commit]) => ({ name, commit, target })),
         installPlatformDependencies: [] };
     if (dryRun) return { files, metadata };
 
-    const prefixes = new Set([...plugins.values()].map(plugin => plugin.prefix));
-    const installed = new Set();
-    const result = files.filter(file => {
-        if (lock) return !file.path.startsWith('packages/platforms/');
-        const prefix = file.path.split('/').slice(0, 3).join('/') + '/';
-        if (!prefixes.has(prefix)) return true;
-        if (!file.path.startsWith(prefix + 'node_modules/')) return false;
-        installed.add(prefix);
-        return true;
-    });
-    for (const plugin of plugins.values()) {
+    const result = files.filter(file => !file.path.startsWith('packages/platforms/'));
+    for (const [platform, commit] of Object.entries(lock)) {
+        const prefix = 'packages/platforms/' + platform + '/';
+        const url = platformNpmRoot(downloadBase, platform, commit).href;
         const workspace = await fs.mkdtemp(join(tmpdir(), 'cocos-platform-npm-'));
         try {
             const recordFile = join(workspace, receiptName);
-            await downloadFromMirror(plugin.url, receiptName, recordFile, fetcher);
+            await downloadFromMirror(url, receiptName, recordFile, fetcher);
             if ((await fs.stat(recordFile)).size > 64 * 1024) throw new Error('Oversized platform npm release record');
             const record = validatePlatformNpmRecord(JSON.parse(await fs.readFile(recordFile, 'utf8')), {
-                ...plugin, targets: [target, 'win32-x64', 'darwin-arm64'],
+                platform, commit, targets: [target, 'win32-x64', 'darwin-arm64'],
             });
             const name = record.artifactName ?? platformNpmFilename(record);
             const archive = join(workspace, name);
-            await downloadFromMirror(plugin.url, name, archive, fetcher);
+            await downloadFromMirror(url, name, archive, fetcher);
             if ((await fs.stat(archive)).size !== record.bytes || await sha256File(archive) !== record.sha256) {
                 throw new Error('Platform npm archive digest or size mismatch: ' + name);
             }
-            const { inputs, hasDependencies } = await readPlatformNpm(archive, workspace, plugin, record, target);
-            if (hasDependencies && !installed.has(plugin.prefix)) metadata.installPlatformDependencies.push(plugin.prefix);
+            const { inputs, hasDependencies } = await readPlatformNpm(archive, workspace, { platform }, record, target);
+            if (hasDependencies) metadata.installPlatformDependencies.push(prefix);
             for (const file of inputs) {
-                result.push({ ...file, path: plugin.prefix + file.path });
+                result.push({ ...file, path: prefix + file.path });
             }
         } finally {
             await fs.rm(workspace, { recursive: true, force: true });
         }
     }
+    await assertCurrentPlatformCommits(lock, token, sourceFetcher);
     return { files: result, metadata };
 }
 
