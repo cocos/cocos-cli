@@ -444,7 +444,9 @@ async function buildSceneRuntime(options = {}) {
     const sceneBundleOutput = await bundle.write({
         dir: bundleOutputFile,
         entryFileNames: '[name].js',
-        chunkFileNames: 'chunks/[name]-[hash].js',
+        // Rollup 2 folds absolute module IDs into [hash], so hashed names differ per checkout path.
+        // Files are served under the content-derived buildId, which already busts caches.
+        chunkFileNames: 'chunks/[name].js',
         format: 'system',
         sourcemap: true,
         banner: `
@@ -630,7 +632,7 @@ async function main() {
         fs.copyFileSync(path.join(root, 'src/core/preview/browser', name), path.join(loaderOut, name));
     }
     const files = [];
-    function collect(out, dir = out) { for (const item of fs.readdirSync(dir, { withFileTypes: true }).sort((a,b) => a.name.localeCompare(b.name))) { const file = path.join(dir, item.name); if (item.isDirectory()) collect(out, file); else if (!item.name.endsWith('.map')) files.push({ name: path.relative(out, file), file }); } }
+    function collect(out, dir = out) { for (const item of fs.readdirSync(dir, { withFileTypes: true }).sort((a,b) => a.name.localeCompare(b.name))) { const file = path.join(dir, item.name); if (item.isDirectory()) collect(out, file); else if (!item.name.endsWith('.map')) files.push({ name: path.relative(out, file).replace(/\\/g, '/'), file }); } }
     collect(loaderOut);
     collect(sceneOut);
     // Both directories answer under the same address, so a name may exist in only one of them.

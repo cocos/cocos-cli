@@ -14,6 +14,7 @@
         "esModuleInterop": true,
         "skipLibCheck": true,
         "moduleResolution": "node",
+        "newLine": "lf",
         "types": [
             "node"
         ]
