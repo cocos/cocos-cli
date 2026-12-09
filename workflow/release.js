@@ -225,7 +225,7 @@ async function scanProjectFiles() {
         root: context.rootDir, files: files.map(file => ({ path: file })), target: 'release',
     });
     context.allFiles = prepared.files;
-    context.installPlatformDependencies = process.env.COCOS_PLATFORM_NPM_FROM_CDN === '1'
+    context.installPlatformDependencies = usesPlatformReleaseLock()
         ? prepared.metadata.installPlatformDependencies : [];
     context.toolManifest = toolManifest;
     console.log(`Found ${context.allFiles.length} files to copy`);

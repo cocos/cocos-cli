@@ -40,9 +40,9 @@ Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作�
 
 ### 从 CDN 使用已发布的平台插件
 
-在打包机上设置 `COCOS_PLATFORM_NPM_FROM_CDN=1` 和 `DOWNLOAD_BASE_URL=https://download.cocos.org`。CLI 默认从 CDN 的 `pink/npm/v1/locks/latest.json` 读取最近一次完整发布的锁文件 SHA-256，也可用 `COCOS_PLATFORM_RELEASE_LOCK_SHA256` 显式指定。两种方式都会通过 GitHub API 校验锁中的每个 commit 是否等于对应 `cocos-pal-*` 默认分支的当前 HEAD。发现落后或无法读取仓库时，CLI 会终止打包。
+在打包机上将 `COCOS_NPM_URL` 设为平台 npm 包的完整下载目录 URL，即可启用 CDN 平台包流程。CLI 从该目录的 `locks/latest.json` 读取最近一次完整发布的锁文件 SHA-256，也可用 `COCOS_PLATFORM_RELEASE_LOCK_SHA256` 显式指定。两种方式都会通过 GitHub API 校验锁中的每个 commit 是否等于对应 `cocos-pal-*` 默认分支的当前 HEAD。发现落后或无法读取仓库时，CLI 会终止打包。
 
-在打包机配置可读取各平台仓库的 `COCOS_SOURCE_READ_TOKEN`，或使用已登录且有相同读取权限的 GitHub CLI。使用 GitHub Actions 发布时，将该 token 配置为 CLI 仓库的 Actions Secret，将 `COCOS_PLATFORM_NPM_FROM_CDN` 配置为 Variable，并将 `DOWNLOAD_BASE_URL` 配置为 Variable 或 Secret。要启用自动跟随 CDN 索引，清除之前固定的 `COCOS_PLATFORM_RELEASE_LOCK_SHA256` 值。
+在打包机配置可读取各平台仓库的 `COCOS_SOURCE_READ_TOKEN`，或使用已登录且有相同读取权限的 GitHub CLI。使用 GitHub Actions 时，将 `COCOS_NPM_URL` 配置为 CLI 仓库的 Actions Secret。自托管打包机已有符合权限的 GitHub CLI 登录时，`COCOS_SOURCE_READ_TOKEN` 可留空。要启用自动跟随 CDN 索引，清除之前固定的 `COCOS_PLATFORM_RELEASE_LOCK_SHA256` 值。
 
 `npm run release` 和 `npm run pack:cli-sdk` 都会按照发布锁下载各平台的 npm `.tgz`，校验 commit、大小与 SHA-256，并仅保留目标系统的原生加载器。下载的插件在打包阶段安装运行时依赖，已构建的 CLI 可以直接使用这些产物，无需检出 `cocos-platform-protection` 或平台插件仓库。
 

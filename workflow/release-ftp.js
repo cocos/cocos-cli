@@ -3,7 +3,7 @@ const { engineRecordName } = require('./release-engine-sdk');
 const { Readable, Writable } = require('node:stream');
 const { createHash, randomUUID } = require('node:crypto');
 const { Client } = require('basic-ftp');
-const { sdkArchiveRoot, sdkArchiveUrl } = require('./sdk-archive-url');
+const { downloadRoot, sdkArchiveRoot, sdkArchiveUrl } = require('./sdk-archive-url');
 const { receiptName, platformNpmRoot, platformReleaseLockUrl, parsePlatformReleaseLock,
     validatePlatformNpmRecord, platformNpmFilename } = require('./platform-npm-record.cjs');
 
@@ -154,13 +154,14 @@ async function publishEngine(session, archive, name) {
     });
 }
 
-function validateFtpEnvironment(env = process.env) {
-    if (!env.ORG_UPLOAD_URL || !env.ORG_FTP_USER || !env.ORG_FTP_PASS || !env.DOWNLOAD_BASE_URL) {
-        throw new Error('FTP publishing requires ORG_UPLOAD_URL, ORG_FTP_USER, ORG_FTP_PASS and DOWNLOAD_BASE_URL');
+function validateFtpEnvironment(env = process.env, baseVariable = 'DOWNLOAD_BASE_URL') {
+    const base = env[baseVariable]?.trim();
+    if (!env.ORG_UPLOAD_URL || !env.ORG_FTP_USER || !env.ORG_FTP_PASS || !base) {
+        throw new Error('FTP publishing requires ORG_UPLOAD_URL, ORG_FTP_USER, ORG_FTP_PASS and ' + baseVariable);
     }
     const port = Number(env.ORG_FTP_PORT || 21);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid ORG_FTP_PORT');
-    sdkArchiveRoot(env.DOWNLOAD_BASE_URL, 'engine');
+    downloadRoot(base, baseVariable);
 }
 
 async function uploadReleaseArchives(archive, cliReleases, env = process.env, client = new Client()) {
@@ -219,16 +220,17 @@ async function readPlatformNpmRecord(client) {
 
 async function uploadPlatformNpmArchives(packages, { lockContent, env = process.env, client = new Client() } = {}) {
     try {
-        validateFtpEnvironment(env);
+        validateFtpEnvironment(env, 'COCOS_NPM_URL');
+        const downloadBase = env.COCOS_NPM_URL;
         const locked = new Map(Object.entries(parsePlatformReleaseLock(lockContent)));
         const lockSha256 = createHash('sha256').update(lockContent).digest('hex');
-        const lockUrl = platformReleaseLockUrl(env.DOWNLOAD_BASE_URL, lockSha256);
+        const lockUrl = platformReleaseLockUrl(downloadBase, lockSha256);
         const connect = () => client.access({
             host: env.ORG_UPLOAD_URL, port: Number(env.ORG_FTP_PORT || 21),
             user: env.ORG_FTP_USER, password: env.ORG_FTP_PASS, secure: env.FTP_SECURE === 'true',
         });
         const plans = packages.map(({ record, file }) => {
-            const url = platformNpmRoot(env.DOWNLOAD_BASE_URL, record.platform, record.commit);
+            const url = platformNpmRoot(downloadBase, record.platform, record.commit);
             validatePlatformNpmRecord(record, { ...record, targets: ['win32-x64', 'darwin-arm64'] });
             if (locked.get(record.platform) !== record.commit) throw new Error('npm package does not match the platform release lock: ' + record.platform);
             locked.delete(record.platform);

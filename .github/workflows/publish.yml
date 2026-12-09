@@ -48,6 +48,7 @@ jobs:
     secrets:
       FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
       DOWNLOAD_BASE_URL: ${{ secrets.DOWNLOAD_BASE_URL }}
+      COCOS_NPM_URL: ${{ secrets.COCOS_NPM_URL }}
       COCOS_SOURCE_READ_TOKEN: ${{ secrets.COCOS_SOURCE_READ_TOKEN }}
     with:
       nodejs: ${{ inputs.nodejs }}

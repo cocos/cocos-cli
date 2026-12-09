@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const { createHash } = require('node:crypto');
-const { sdkArchiveRoot } = require('./sdk-archive-url');
+const { downloadRoot } = require('./sdk-archive-url');
 
 const receiptName = 'release.json';
 const targetPattern = /^(?:win32|darwin)-(?:x64|arm64)$/;
@@ -16,11 +16,11 @@ function platformNpmRoot(base, platform, commit) {
         typeof commit !== 'string' || !commitPattern.test(commit)) {
         throw new Error('Invalid platform npm identity');
     }
-    return new URL(platform + '/' + commit + '/', sdkArchiveRoot(base, 'platformNpm'));
+    return new URL(platform + '/' + commit + '/', downloadRoot(base, 'COCOS_NPM_URL'));
 }
 
 function platformReleaseLockDirectory(base) {
-    return new URL('locks/', sdkArchiveRoot(base, 'platformNpm'));
+    return new URL('locks/', downloadRoot(base, 'COCOS_NPM_URL'));
 }
 
 function platformReleaseLockUrl(base, sha256) {

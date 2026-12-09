@@ -16,14 +16,14 @@ const { platformNpmFilename, platformReleaseLockUrl, sha256File } = require('../
 
 const targets = ['darwin-arm64', 'win32-x64'];
 const env = { ORG_UPLOAD_URL: 'ftp.example.test', ORG_FTP_USER: 'user', ORG_FTP_PASS: 'fixture',
-    DOWNLOAD_BASE_URL: 'https://cdn.example.test/releases/' };
+    COCOS_NPM_URL: 'https://cdn.example.test/platform-fixtures' };
 const digest = contents => createHash('sha256').update(contents).digest('hex');
 
 test('the FTP origin reuses the verified archive for the same platform commit after re-encryption', async t => {
     const root = await fs.mkdtemp(join(tmpdir(), 'platform-npm-cdn-'));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
-    const platformDir = '/releases/pink/npm/v1/sud/' + 'a'.repeat(40) + '/';
-    const locksDir = '/releases/pink/npm/v1/locks/';
+    const platformDir = '/platform-fixtures/sud/' + 'a'.repeat(40) + '/';
+    const locksDir = '/platform-fixtures/locks/';
     const directories = new Map([[platformDir, new Map()], [locksDir, new Map()]]);
     const lockContent = Buffer.from(JSON.stringify({ sud: 'a'.repeat(40) }));
     const lockSha256 = digest(lockContent);
@@ -58,7 +58,7 @@ test('the FTP origin reuses the verified archive for the same platform commit af
         const record = { platform: 'sud', commit: 'a'.repeat(40), filename: 'sud-1.0.0.tgz', targets,
             sha256: digest(bytes), bytes: bytes.length };
         assert.deepEqual(await uploadPlatformNpmArchives([{ file, record }], { lockContent, env, client }), {
-            lockSha256, lockUrl: platformReleaseLockUrl(env.DOWNLOAD_BASE_URL, lockSha256).href,
+            lockSha256, lockUrl: platformReleaseLockUrl(env.COCOS_NPM_URL, lockSha256).href,
         });
         return record;
     }
@@ -117,13 +117,13 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
     const record = { platform: 'sud', commit, filename, targets, sha256: await sha256File(archive), bytes: (await fs.stat(archive)).size };
     let indexReads = 0;
     const mockFetch = async (url, options) => {
-        if (url.pathname === '/releases/pink/npm/v1/locks/latest.json') {
+        if (url.href === env.COCOS_NPM_URL + '/locks/latest.json') {
             assert.equal(new Headers(options.headers).get('cache-control'), 'no-cache');
             indexReads++;
             return new Response(JSON.stringify({ sha256: releaseLockSha256 }));
         }
-        if (url.href === platformReleaseLockUrl(env.DOWNLOAD_BASE_URL, releaseLockSha256).href) return new Response(lockContent);
-        assert.ok(url.pathname.startsWith('/releases/pink/npm/v1/sud/' + commit + '/'));
+        if (url.href === platformReleaseLockUrl(env.COCOS_NPM_URL, releaseLockSha256).href) return new Response(lockContent);
+        assert.ok(url.href.startsWith(env.COCOS_NPM_URL + '/sud/' + commit + '/'));
         if (url.pathname.endsWith('/release.json')) return new Response(JSON.stringify(record));
         assert.ok(url.pathname.endsWith('/' + (record.artifactName ?? platformNpmFilename(record))));
         return new Response(await fs.readFile(archive));
@@ -135,7 +135,7 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
         return new Response(JSON.stringify([{ sha: commit }]));
     };
     const original = ['package.json', 'dist/config.js', 'dist/hooks.js', 'node_modules/dependency/index.js'].map(path => ({ path: prefix + path }));
-    const request = { files: original, downloadBase: env.DOWNLOAD_BASE_URL, target: 'darwin-arm64',
+    const request = { files: original, downloadBase: env.COCOS_NPM_URL, target: 'darwin-arm64',
         fetcher: mockFetch, releaseLockSha256: '', sourceToken: 'fixture-source-read-token', sourceFetcher: mockSourceFetch };
     const { files, metadata } = await preparePlatformNpmFiles(request);
     assert.equal(metadata.platformReleaseLockSha256, releaseLockSha256);
@@ -169,8 +169,8 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
             await fs.mkdir(dirname(file), { recursive: true });
             await fs.writeFile(file, 'prepared');
         }
-        const config = { COCOS_PLATFORM_NPM_FROM_CDN: '1', COCOS_PLATFORM_RELEASE_LOCK_SHA256: '',
-            COCOS_RELEASE_EXTENSION_REPO: 'https://example.invalid/protection', DOWNLOAD_BASE_URL: env.DOWNLOAD_BASE_URL,
+        const config = { COCOS_NPM_URL: env.COCOS_NPM_URL, COCOS_PLATFORM_RELEASE_LOCK_SHA256: '',
+            COCOS_RELEASE_EXTENSION_REPO: 'https://example.invalid/protection', DOWNLOAD_BASE_URL: 'https://sdk.example.test/',
             COCOS_SOURCE_READ_TOKEN: request.sourceToken, npm_config_offline: 'true' };
         const previous = Object.fromEntries(Object.keys(config).map(key => [key, process.env[key]]));
         t.after(() => {
@@ -204,7 +204,7 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
     const staleHead = () => new Response(JSON.stringify([{ sha: newHead }]));
     await assert.rejects(preparePlatformNpmFiles({ ...request, releaseLockSha256, sourceFetcher: async () => staleHead(),
         fetcher: async (url, options) => {
-            assert.equal(url.href, platformReleaseLockUrl(env.DOWNLOAD_BASE_URL, releaseLockSha256).href);
+            assert.equal(url.href, platformReleaseLockUrl(env.COCOS_NPM_URL, releaseLockSha256).href);
             return mockFetch(url, options);
         },
     }), new RegExp('cocos/cocos-pal-sud: CDN ' + commit + ', HEAD ' + newHead));

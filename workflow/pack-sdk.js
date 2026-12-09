@@ -349,7 +349,7 @@ function validateEngineOutputs(source, version, skipSimulator = false, manifest)
 }
 
 async function packSdk(options) {
-    if (options.kind !== 'cli' || options.dryRun || process.env.COCOS_PLATFORM_NPM_FROM_CDN !== '1') {
+    if (options.kind !== 'cli' || options.dryRun || !usesPlatformReleaseLock()) {
         return packSdkSnapshot(options);
     }
     const stage = await fsp.mkdtemp(path.join(await fsp.realpath(os.tmpdir()), 'cocos-sdk-platform-deps-'));

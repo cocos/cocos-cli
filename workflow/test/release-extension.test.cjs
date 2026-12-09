@@ -11,6 +11,7 @@ const { prepareReleaseFiles } = require('../release-extension.cjs');
 async function fixture(t) {
     const root = await fs.mkdtemp(join(tmpdir(), 'release-extension-fixture-'));
     const keys = ['DIR', 'REPO', 'REVISION', 'REQUIRED'].map(key => 'COCOS_RELEASE_EXTENSION_' + key);
+    keys.push('COCOS_NPM_URL', 'DOWNLOAD_BASE_URL');
     const saved = keys.map(key => process.env[key]);
     t.after(async () => {
         keys.forEach((key, index) => {
@@ -22,6 +23,17 @@ async function fixture(t) {
     for (const key of keys) delete process.env[key];
     return { root, files: [{ path: 'dist/index.js' }], target: 'release' };
 }
+
+test('SDK downloads alone do not enable platform npm downloads', async t => {
+    const input = await fixture(t);
+    process.env.COCOS_RELEASE_EXTENSION_DIR = input.root;
+    process.env.DOWNLOAD_BASE_URL = 'https://sdk.example.test/';
+    t.mock.method(globalThis, 'fetch', async () => assert.fail('Unexpected platform npm download'));
+    assert.equal((await prepareReleaseFiles(input)).files, input.files);
+
+    process.env.COCOS_NPM_URL = '   ';
+    assert.equal((await prepareReleaseFiles(input)).files, input.files);
+});
 
 test('a missing entry is optional unless the build requires an extension', async t => {
     const input = await fixture(t);

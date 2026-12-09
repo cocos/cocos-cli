@@ -44,7 +44,7 @@ function validateResult(result) {
 }
 
 function usesPlatformReleaseLock() {
-    return process.env.COCOS_PLATFORM_NPM_FROM_CDN === '1';
+    return Boolean(process.env.COCOS_NPM_URL?.trim());
 }
 
 async function prepareReleaseFiles({ root, files, target, dryRun = false }) {

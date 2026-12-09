@@ -72,7 +72,7 @@ async function downloadPlatformReleaseLock(downloadBase, sha256, fetcher) {
         const file = join(workspace, 'release-lock.json');
         await downloadFromMirror(new URL('.', url).href, posix.basename(url.pathname), file, fetcher);
         if ((await fs.stat(file)).size > maxLockBytes || await sha256File(file) !== sha256) {
-            throw new Error('Platform release lock size or SHA-256 mismatch: ' + url);
+            throw new Error('Platform release lock size or SHA-256 mismatch: ' + sha256);
         }
         return { lock: parsePlatformReleaseLock(await fs.readFile(file)), sha256 };
     } finally {
@@ -177,11 +177,11 @@ async function readPlatformNpm(archive, workspace, plugin, record, target) {
         .some(dependencies => dependencies && Object.keys(dependencies).length) };
 }
 
-async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.env.DOWNLOAD_BASE_URL,
+async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.env.COCOS_NPM_URL,
     target = process.platform + '-' + process.arch, fetcher = fetch,
     releaseLockSha256 = process.env.COCOS_PLATFORM_RELEASE_LOCK_SHA256,
     sourceToken = process.env.COCOS_SOURCE_READ_TOKEN, sourceFetcher = fetch }) {
-    if (!downloadBase) throw new Error('Set DOWNLOAD_BASE_URL to use protected platform npm packages');
+    if (!downloadBase?.trim()) throw new Error('Set COCOS_NPM_URL to the platform npm download directory');
     const { lock, sha256 } = await downloadPlatformReleaseLock(downloadBase, releaseLockSha256, fetcher);
     const token = sourceToken || readSourceToken();
     await assertCurrentPlatformCommits(lock, token, sourceFetcher);
