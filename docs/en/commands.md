@@ -86,6 +86,18 @@ cocos build --project /path/to/project --platform web-mobile
 cocos build --project /path/to/project --platform android --build-config ./build-config.json
 ```
 
+**Partner platforms** (currently `openpaas`): before it builds, makes, runs, uploads or publishes one of these platforms, the component-installed CLI asks the server, with the `cocos login` session, whether this account may build it. The platform package is downloaded only after that.
+
+- The partner id sent with the query comes from the environment variable `COCOS_PARTNER`, which the partner gives to its users. When it is not set, an empty id is sent, the server refuses it, and the build fails with a hint to set the variable.
+- Without a login, or with an expired one, the CLI asks you to run `cocos login`.
+- When the account does not have the platform enabled, the build fails and the CLI removes the local partner platform packages that are not on the enabled list. On a network or service error the build fails and nothing is removed.
+
+```bash
+export COCOS_PARTNER=<partner id>
+cocos login
+cocos build --project /path/to/project --platform openpaas
+```
+
 ### `cocos make`
 
 Compile a built native project.

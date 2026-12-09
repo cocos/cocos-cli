@@ -86,6 +86,18 @@ cocos build --project /path/to/project --platform web-mobile
 cocos build --project /path/to/project --platform android --build-config ./build-config.json
 ```
 
+**合作平台**（目前是 `openpaas`）：按组件下载的 CLI 在构建、生成、运行、上传、发布这类平台之前，会带着 `cocos login` 的登录身份向服务器查询这个账号能不能构建它，通过后才下载平台包。
+
+- 查询带的合作方标识取自环境变量 `COCOS_PARTNER`，由合作方提供给用户。没设置时传空，服务器会拒绝，构建失败并提示设置这个变量。
+- 没登录或登录过期时提示运行 `cocos login`。
+- 账号没有开通这个平台时构建失败，并删掉本机不在开通名单里的合作平台包。网络或服务异常时构建失败，但不删包。
+
+```bash
+export COCOS_PARTNER=<合作方标识>
+cocos login
+cocos build --project /path/to/project --platform openpaas
+```
+
 ### `cocos make`
 
 编译构建出来的原生工程。

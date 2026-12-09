@@ -1,16 +1,18 @@
 /**
- * 合作平台构建授权（方案 2）：构建某个合作平台之前，带着本机的登录身份问服务器这个 partner 当前开通了哪些平台。
+ * 合作平台构建授权（方案 2）：构建某个合作平台之前，带着本机的登录身份问服务器这个账号在某个 partner 下开通了哪些平台。
+ * partner 取自环境变量 COCOS_PARTNER，没设置就传空字符串。
  *
  * - 没登录：引导登录，不删包。
  * - 开通了这个平台：照常构建。
- * - 没开通（返回的名单里没有，或名单为空）：构建失败，并删掉本机这个 partner 下不在名单里的平台包。
+ * - 没开通（返回的名单里没有，或名单为空）：构建失败，并删掉本机不在名单里的合作平台包。
+ *   没设置 COCOS_PARTNER 时只让构建失败、提示设置，不删包：这时的空名单不是服务器对这个账号的结论。
  * - 登录过期、网络或服务异常：得不出结论，构建失败但不删包。
  *
  * 只有按组件下载的 CLI（独立 CLI 和它的 MCP）走门禁；完整的 SDK（含 PinK 宿主）不走。
  * 删包只是清理本机产物，真正的放行由服务器决定，绕过本地代码不在这套机制的防护范围内。
  */
 import { cliInstall, removePlatformPackage, type CliInstall } from '../../entry/components';
-import { partnerOf, partnerPlatforms } from '../../entry/partners';
+import { isPartnerPlatform, PARTNER_ENV, PARTNER_PLATFORMS, resolvePartner } from '../../entry/partners';
 import { defaultSessionFile, readSession, resolveApiUrl, type TokenSession } from './oauth';
 
 const BUILD_AUTHORIZATION_PATH = '/api/cli/platform/build-authorization';
@@ -41,14 +43,16 @@ export class AuthorizationUnavailableError extends Error {
 
 /** 服务器没有开通这个平台。构建失败 */
 export class BuildNotAuthorizedError extends Error {
-    constructor(platform: string) {
-        super(`Platform ${platform} is not enabled for this account, or its access has been closed.`);
+    constructor(platform: string, partner: string) {
+        super(partner
+            ? `Platform ${platform} is not enabled for this account, or its access has been closed.`
+            : `Platform ${platform} is not enabled for this account. ${PARTNER_ENV} is not set; set it to your partner id and build again.`);
         this.name = 'BuildNotAuthorizedError';
     }
 }
 
 export interface BuildAuthorization {
-    /** 这个 partner 当前允许构建的平台名单 */
+    /** 这个账号在这个 partner 下允许构建的平台名单 */
     platforms: string[];
 }
 
@@ -56,6 +60,7 @@ interface QueryOptions {
     apiBase?: string;
     session?: TokenSession;
     fetchImpl?: typeof fetch;
+    env?: NodeJS.ProcessEnv;
 }
 
 /** 向服务器查询某个 partner 允许构建哪些平台。得不到明确结论时抛错 */
@@ -97,14 +102,25 @@ export async function queryBuildAuthorization(partner: string, command: string, 
  * 构建一个平台之前调用。合作平台走授权；允许就返回，拒绝就删掉对应的本机包并抛错。非合作平台和完整的 SDK 直接返回。
  */
 export async function authorizePartnerBuild(platform: string, install: CliInstall = cliInstall(), options: QueryOptions = {}): Promise<void> {
-    const partner = partnerOf(platform);
-    if (!partner) return;
+    if (!isPartnerPlatform(platform)) return;
     if (!install.managed) return;
-    const { platforms } = await queryBuildAuthorization(partner, install.command, options);
-    const allowed = new Set(platforms);
-    // 把这个 partner 下已经不在名单里的平台包清掉（名单为空就清掉全部）
-    for (const owned of partnerPlatforms(partner)) {
-        if (!allowed.has(owned)) removePlatformPackage(owned, install);
+    const partner = resolvePartner(options.env);
+    let platforms: string[];
+    try {
+        ({ platforms } = await queryBuildAuthorization(partner, install.command, options));
+    } catch (error) {
+        // 服务器多半不认空的 partner，报出来的是"服务异常"，要让用户知道该设什么
+        if (!partner && error instanceof AuthorizationUnavailableError) {
+            throw new AuthorizationUnavailableError(`${error.message} ${PARTNER_ENV} is not set; set it to your partner id and build again.`);
+        }
+        throw error;
     }
-    if (!allowed.has(platform)) throw new BuildNotAuthorizedError(platform);
+    const allowed = new Set(platforms);
+    if (partner) {
+        // 已经不在名单里的合作平台包清掉（名单为空就清掉全部）
+        for (const owned of PARTNER_PLATFORMS) {
+            if (!allowed.has(owned)) removePlatformPackage(owned, install);
+        }
+    }
+    if (!allowed.has(platform)) throw new BuildNotAuthorizedError(platform, partner);
 }

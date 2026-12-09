@@ -18,7 +18,7 @@ import { configurationRegistry } from '../../configuration';
 import type { ICocosConfigurationPropertySchema } from '../../configuration/script/metadata';
 import { GlobalPaths } from '../../../global';
 import { ensurePlatformComponents } from '../../../entry/components';
-import { partnerOf } from '../../../entry/partners';
+import { isPartnerPlatform } from '../../../entry/partners';
 import { existsSync, readdirSync, realpathSync, statSync } from 'fs';
 import utils from '../../base/utils';
 import { copy, outputJSON, readJSON, readJSONSync } from 'fs-extra';
@@ -312,7 +312,7 @@ export class PluginManager extends EventEmitter {
     public async registerAllPlatform() {
         for (const platform of this.platformRegisterInfoPool.keys()) {
             // 合作平台只在明确构建它时才注册并走授权，注册全部平台时跳过，避免启动就要登录
-            if (partnerOf(platform)) {
+            if (isPartnerPlatform(platform)) {
                 continue;
             }
             try {
