@@ -4,7 +4,7 @@ import { BuildExitCode, BuildStageProgressCallback, IBuildCommandOption, IBuildR
 import { pluginManager } from './manager/plugin';
 import { formatMSTime } from './share/utils';
 import { newConsole } from '../base/console';
-import { basename, extname, isAbsolute, join } from 'path';
+import { basename, extname, isAbsolute, join, resolve } from 'path';
 import builderConfig from './share/builder-config';
 import { BuildConfiguration } from './@types/config-export';
 import utils from '../base/utils';
@@ -244,7 +244,8 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
     try {
         // 生成、运行这些后续阶段同样要读这个平台的引擎分包
         await ensureEnginePlatform(options.platform);
-        options.dest = utils.Path.resolveToRaw(options.dest);
+        // 平台插件可能换了工作目录再调外部工具，相对路径交出去就找不到构建目录
+        options.dest = resolve(utils.Path.resolveToRaw(options.dest));
         const buildOptions = readBuildTaskOptions(options.dest);
         if (!buildOptions) {
             throw new Error('Build options is not exist!');
