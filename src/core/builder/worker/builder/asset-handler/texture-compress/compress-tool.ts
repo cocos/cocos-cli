@@ -86,12 +86,12 @@ export async function compressPVR(option: ICompressConfig) {
     }
 
     const compressFormatMap: Record<string, string> = {
-        pvrtc_4bits_rgba: 'PVRTC1_4',
-        pvrtc_4bits_rgb: 'PVRTC1_4_RGB',
-        pvrtc_4bits_rgb_a: 'PVRTC1_4_RGB',
-        pvrtc_2bits_rgba: 'PVRTC1_2',
-        pvrtc_2bits_rgb: 'PVRTC1_2_RGB',
-        pvrtc_2bits_rgb_a: 'PVRTC1_2_RGB',
+        pvrtc_4bits_rgba: 'PVRTCI_4BPP_RGBA',
+        pvrtc_4bits_rgb: 'PVRTCI_4BPP_RGB',
+        pvrtc_4bits_rgb_a: 'PVRTCI_4BPP_RGB',
+        pvrtc_2bits_rgba: 'PVRTCI_2BPP_RGBA',
+        pvrtc_2bits_rgb: 'PVRTCI_2BPP_RGB',
+        pvrtc_2bits_rgb_a: 'PVRTCI_2BPP_RGB',
     };
 
     // 根据 option.format 转换格式
@@ -127,12 +127,10 @@ export async function compressPVR(option: ICompressConfig) {
 
     console.debug(`pvrtc compress command :  ${pvrTool} ${pvrOpts.join(' ')}`);
 
-    // 目前 pvrtc 生成图片会默认输出到 stderr 内，需要使用 debug 输出 stderr
+    // PVRTexToolCLI 会把正常输出写到 stderr，进程失败仍由 quickSpawn 抛出。
     await quickSpawn(pvrTool, pvrOpts, {
         downGradeWaring: true,
         downGradeLog: true,
-        // 这个工具的默认输出都在 stderr 里
-        ignoreError: true,
         downGradeError: true,
         prefix: '[compress pvrtc]',
     });
