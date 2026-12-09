@@ -118,7 +118,8 @@ function readLocalConfig(root) {
 
 /** Where downloaded engines live. */
 function engineStoreRoot(env = process.env) {
-    return path.resolve(env.COCOS_ENGINE_STORE || path.join(os.homedir(), '.cocos', 'engines'));
+    // 不用 ~/.cocos：预览服务 sendFile 时路径里带点目录会被 Express 当成 dotfile 直接 404
+    return path.resolve(env.COCOS_ENGINE_STORE || path.join(os.homedir(), 'cocos', 'engines'));
 }
 
 /** Where parts are downloaded from: an http(s) URL, a file URL or a directory. Undefined when none is configured. */

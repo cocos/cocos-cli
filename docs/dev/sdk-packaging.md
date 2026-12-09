@@ -171,7 +171,7 @@ npm run test:engine-parts
 
 使用下载源：设置环境变量 `COCOS_ENGINE_REGISTRY`，或在 CLI 根目录的 `config.local.json` 里写 `engineRegistry`，值是 http(s) 地址或本机目录。
 
-- 没有指定引擎目录、CLI 也没有自带 `packages/engine` 时，引擎装到 `~/.cocos/engines/<引擎版本>`（`COCOS_ENGINE_STORE` 可改）。版本取工程的 `engineSdk.version`，没有就取下载源的默认版本。
+- 没有指定引擎目录、CLI 也没有自带 `packages/engine` 时，引擎装到 `~/cocos/engines/<引擎版本>`（`COCOS_ENGINE_STORE` 可改）。版本取工程的 `engineSdk.version`，没有就取下载源的默认版本。
 - 指定的引擎目录（`--engine-path`、工程 `engineSdk.path`、`config.local.json` 的 `enginePath`）不存在或为空时，引擎装在那个目录里。
 - 只有这样装出来的引擎目录会被补装分包。源码目录和整份 Engine SDK 当作完整引擎使用，CLI 不向里面下载，也不检查分包。
 - 下载按索引核对大小和 SHA-256，压缩包里只接受普通文件。同一个引擎目录同时只有一个进程在装，其它进程等它装完。下载源换成了同版本的另一个 revision 时报错，不混装。
@@ -225,7 +225,7 @@ npm run test:cli-components
 
 使用：
 
-- 组件装在 `~/.cocos/cli/<CLI 版本>-<revision 前 12 位>`（`COCOS_CLI_STORE` 可改根目录），不同 revision 互不影响。所有组件解压进同一个目录，结构和一份完整的 CLI 一样。
+- 组件装在 `~/cocos/cli/<CLI 版本>-<revision 前 12 位>`（`COCOS_CLI_STORE` 可改根目录），不同 revision 互不影响。所有组件解压进同一个目录，结构和一份完整的 CLI 一样。
 - 下载源取环境变量 `COCOS_CLI_REGISTRY`，没有设置时取入口包 `cli-entry.json` 里的地址，值是 http(s) 地址或本机目录。
 - 下载按索引核对大小和 SHA-256。同一个目录同时只有一个进程在装，其它进程等它装完。
 - 只有 npm 装的命令入口、以及由它装出来的目录会下载组件。源码目录和整包 CLI SDK 当作完整的 CLI，不下载也不检查。

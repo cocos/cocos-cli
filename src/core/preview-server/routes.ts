@@ -62,7 +62,8 @@ export const previewServerRoutes = [
         url: '/preview/boot.js',
         async handler(_req: Request, res: Response) {
             res.set('Cache-Control', 'no-store');
-            res.sendFile(join(pageRoot(), 'boot.js'));
+            // CLI 装在用户目录下时路径可能含点目录；Express 默认忽略 dotfiles，不写 allow 会 404
+            res.sendFile(join(pageRoot(), 'boot.js'), { dotfiles: 'allow' });
         },
     },
     {

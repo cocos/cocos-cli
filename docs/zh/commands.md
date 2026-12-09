@@ -214,7 +214,7 @@ cocos component install preview
 cocos component install -p web-mobile android
 ```
 
-安装一个组件时，它依赖的组件会一起装上。下载源通过环境变量 `COCOS_CLI_REGISTRY` 配置，组件装在 `~/.cocos/cli` 下，可以用 `COCOS_CLI_STORE` 改到别处。组件的划分和打包见 [SDK 打包说明](../dev/sdk-packaging.md)。
+安装一个组件时，它依赖的组件会一起装上。下载源通过环境变量 `COCOS_CLI_REGISTRY` 配置，组件装在 `~/cocos/cli` 下，可以用 `COCOS_CLI_STORE` 改到别处。组件的划分和打包见 [SDK 打包说明](../dev/sdk-packaging.md)。
 
 ## 全局选项
 

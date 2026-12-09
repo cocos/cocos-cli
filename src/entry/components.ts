@@ -2,7 +2,8 @@
  * CLI 组件管理：npm 只装命令入口，其余代码和它们用到的第三方依赖按组件下载，用到哪个装哪个。
  *
  * 所有组件解压进同一个目录，结构和一份完整的 CLI 一样（dist、node_modules、static……），里面的代码不用知道自己是分开下载的。
- * 这个目录按 CLI 版本和修订号分开，默认在 ~/.cocos/cli 下；不同修订号的组件不会混在一起。
+ * 这个目录按 CLI 版本和修订号分开，默认在 ~/cocos/cli 下；不同修订号的组件不会混在一起。
+ * 不用 ~/.cocos：预览服务用 Express sendFile 时，路径里带点目录会被当成 dotfile 直接 404。
  * 组件怎么划分写在 catalog.json 里，下载源由 workflow/pack-cli-components.js 生成。
  *
  * 只有 npm 装的命令入口、以及由它装出来的目录才会下载组件；源码目录和整包 CLI SDK 当作完整的，不下载也不检查。
@@ -94,7 +95,7 @@ export function revisionTag(revision: string): string {
 
 /** 本机放按组件下载的 CLI 的目录，每个版本和修订号一个子目录 */
 export function cliStoreRoot(env: NodeJS.ProcessEnv = process.env): string {
-    return env.COCOS_CLI_STORE || join(homedir(), '.cocos', 'cli');
+    return env.COCOS_CLI_STORE || join(homedir(), 'cocos', 'cli');
 }
 
 /** 这份 CLI 是怎么装的。packageRoot、env 只在测试里传 */

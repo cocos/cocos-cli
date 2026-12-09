@@ -214,7 +214,7 @@ cocos component install preview
 cocos component install -p web-mobile android
 ```
 
-Installing a component also installs the components it depends on. The registry is set with the `COCOS_CLI_REGISTRY` environment variable. Components are installed under `~/.cocos/cli`; set `COCOS_CLI_STORE` to put them elsewhere. How components are divided and packed is described in [SDK packaging](../dev/sdk-packaging.md).
+Installing a component also installs the components it depends on. The registry is set with the `COCOS_CLI_REGISTRY` environment variable. Components are installed under `~/cocos/cli`; set `COCOS_CLI_STORE` to put them elsewhere. How components are divided and packed is described in [SDK packaging](../dev/sdk-packaging.md).
 
 ## Global Options
 
