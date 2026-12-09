@@ -110,7 +110,7 @@ class Files(http.server.SimpleHTTPRequestHandler):
             super().do_GET()
 
 
-def copy_project(shadow):
+def copy_project(shadow, node):
     shadow.mkdir()
     for name in ('assets', 'settings', 'profiles', 'extensions', 'build-templates', 'preview-template',
                  'package.json', 'tsconfig.json', 'project.json', 'cocos.config.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock'):
@@ -120,8 +120,31 @@ def copy_project(shadow):
         elif src.is_file():
             shutil.copyfile(src, shadow / name)
     modules = ROOT / 'node_modules'
-    if modules.is_dir():
-        (shadow / 'node_modules').symlink_to(modules, target_is_directory=True)
+    if not modules.is_dir():
+        return
+    dependency_link = shadow / 'node_modules'
+    if sys.platform != 'win32':
+        dependency_link.symlink_to(modules, target_is_directory=True)
+        return
+    # A local directory junction avoids requiring Windows symlink privileges.
+    junction = "require('node:fs').symlinkSync(process.argv[1], process.argv[2], 'junction')"
+    result = capture([node, '-e', junction, '--', str(modules), str(dependency_link)], timeout=15)
+    if result.returncode == 0:
+        try:
+            if dependency_link.is_dir():
+                return
+        except OSError as error:
+            diagnostic = str(error)
+        else:
+            diagnostic = '目录联接目标不可用'
+        dependency_link.rmdir()
+    else:
+        diagnostic = result.stderr.strip() or result.stdout.strip() or f'Node 退出码 {result.returncode}'
+    # Keep symbolic links available for locations such as network shares that cannot use a junction.
+    try:
+        dependency_link.symlink_to(modules, target_is_directory=True)
+    except OSError as error:
+        raise OSError(f'无法在试玩副本中连接 node_modules。目录联接：{diagnostic}。符号链接：{error}') from error
 
 
 def run():
@@ -216,7 +239,7 @@ def run():
         out = Path(tempfile.mkdtemp(prefix='run-', dir=ARTIFACTS))
         (out / '.web-playtest-run').write_bytes(b'cocos-web-playtest-v1')
         shadow = tmp / 'game'
-        copy_project(shadow)
+        copy_project(shadow, node)
         if source_fingerprint(shadow) != source or (shadow/'settings/game-agent-playtest.json').read_bytes() != plan_bytes:
             return receipt('UNVERIFIED','build','试玩副本与本次源码或方案不同，请验证当前版本。')
         # Importing may generate .meta and temp/library files. All SDK writes to the game occur in this copy.
@@ -401,5 +424,5 @@ if __name__ == '__main__':
         sys.exit(130)
     except (OSError, ValueError, KeyError, sqlite3.Error) as error:
         result = receipt('UNVERIFIED','host',str(error)[:1000] or type(error).__name__)
-    print(json.dumps(result,ensure_ascii=False))
+    print(json.dumps(result, ensure_ascii=True))
     sys.exit(result['exit_code'])

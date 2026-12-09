@@ -168,7 +168,7 @@ def invoke_approved(expected):
     client = Path.cwd() / CLIENT
     data = client.read_bytes() if not client.is_symlink() and client.is_file() else b''
     if not data or hashlib.sha256(data).hexdigest() != expected:
-        print(json.dumps(unverified('试玩客户端与接入时的版本不同，请核对后重新登记。'), ensure_ascii=False))
+        print(json.dumps(unverified('试玩客户端与接入时的版本不同，请核对后重新登记。')))
         sys.exit(2)
     sys.argv = [str(client)]
     sys.path[0] = str(client.parent)
@@ -179,5 +179,5 @@ if __name__ == '__main__' and len(sys.argv) == 3 and sys.argv[1] == '--approved-
     invoke_approved(sys.argv[2])
 elif __name__ == '__main__':
     result = play(Path.cwd().resolve())
-    print(json.dumps(result, ensure_ascii=False))
+    print(json.dumps(result))
     sys.exit(EXIT[result['status']])

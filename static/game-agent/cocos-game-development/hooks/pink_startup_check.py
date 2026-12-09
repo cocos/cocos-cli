@@ -1,5 +1,6 @@
 """Opt-in UserPromptSubmit hook. Run the installed project's check once per submission."""
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -58,7 +59,8 @@ def handle(event, project):
     if task:
         args.extend(['--task', task])
     try:
-        result = subprocess.run(args, cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        result = subprocess.run(args, cwd=project, env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True, encoding='utf-8', timeout=40, check=False)
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
         return message(unavailable)
@@ -123,4 +125,4 @@ if __name__ == '__main__':
         response = handle(event, Path.cwd().resolve())
     except (OSError, ValueError, TypeError):
         response = {}
-    print(json.dumps(response, ensure_ascii=False))
+    print(json.dumps(response))

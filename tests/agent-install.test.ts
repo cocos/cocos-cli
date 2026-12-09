@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 
@@ -31,12 +31,14 @@ describe('cocos agent install', () => {
         writeFileSync(join(engine, 'cc.config.json'), '{}');
     }
 
-    function runPython(script: string, options: { args?: string[]; input?: string } = {}) {
-        const { args = [], input } = options;
+    function runPython(script: string, options: { args?: string[]; input?: string; ioEncoding?: string } = {}) {
+        const { args = [], input, ioEncoding } = options;
+        const env = testEnvironment();
+        if (ioEncoding) env.PYTHONIOENCODING = ioEncoding;
         const launchers = process.platform === 'win32' ? [['py', '-3'], ['python']] : [['python3']];
         for (const [command, ...prefix] of launchers) {
-            const result = spawnSync(command, [...prefix, '-X', 'utf8', '-B', script, ...args], {
-                cwd: game, env: testEnvironment(), encoding: 'utf8', input,
+            const result = spawnSync(command, [...prefix, '-B', script, ...args], {
+                cwd: game, env, encoding: 'utf8', input,
             });
             if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') continue;
             return result;
@@ -45,12 +47,14 @@ describe('cocos agent install', () => {
     }
 
     function observedEngine(): string {
-        const result = runPython('docs/game-agent/cocos-game-development/scripts/engine_update.py', { args: ['sources'] });
+        const result = runPython('docs/game-agent/cocos-game-development/scripts/engine_update.py', {
+            args: ['sources'], ioEncoding: 'utf-8',
+        });
         if (result.status !== 0) throw new Error(result.stderr + result.stdout);
         return JSON.parse(result.stdout).observed.sources.engine.root;
     }
 
-    function expectSameDirectory(actual: string, expected: string) {
+    function expectSamePath(actual: string, expected: string) {
         expect(isAbsolute(actual)).toBe(true);
         expect(realpathSync.native(actual)).toBe(realpathSync.native(expected));
     }
@@ -93,6 +97,38 @@ describe('cocos agent install', () => {
         expect(existsSync(join(game, '.cocos-agent/preview-client.sha256'))).toBe(true);
     }, 30_000);
 
+    it('prepares browser tools and records overrides for a project-owned preview', () => {
+        const preview = join(game, 'bench-preview.py');
+        const original = 'print("custom preview")\n';
+        const playwright = join(dir, 'playwright.cjs');
+        const hook = join(game, '.github/hooks/cocos-game-development-preview.json');
+        const profileDir = process.platform === 'darwin'
+            ? join(dir, 'Library/Application Support/cocos-game-agent/projects')
+            : join(dir, 'cocos-game-agent/projects');
+        writeFileSync(preview, original);
+        writeFileSync(playwright, 'throw new Error("browser preparation should only resolve this fixture");');
+
+        const missing = run(game, '--use-project-preview', '--with-browser', '--node', process.execPath,
+            '--playwright', 'missing-playwright-agent-install-fixture');
+        expect(missing.status).not.toBe(0);
+        expect(missing.stderr).toContain('missing-playwright-agent-install-fixture');
+        expect(existsSync(hook)).toBe(false);
+        expect(existsSync(profileDir)).toBe(false);
+
+        const installed = run(game, '--use-project-preview', '--with-browser', '--node', process.execPath,
+            '--playwright', playwright, '--chrome', process.execPath);
+        if (installed.status !== 0) throw new Error(installed.stderr + installed.stdout);
+        expect(installed.stdout).toContain('现有 bench-preview.py 需自行读取这些配置');
+        expect(existsSync(hook)).toBe(true);
+        expect(readFileSync(preview, 'utf8')).toBe(original);
+        const filenames = readdirSync(profileDir);
+        expect(filenames).toHaveLength(1);
+        const profile = JSON.parse(readFileSync(join(profileDir, filenames[0]), 'utf8'));
+        expectSamePath(profile.node, process.execPath);
+        expectSamePath(profile.chrome, process.execPath);
+        expectSamePath(profile.playwright, playwright);
+    }, 30_000);
+
     it('preserves a native model failure and keeps playtest binding in the Agent instructions', () => {
         const installed = run(game);
         if (installed.status !== 0) throw new Error(installed.stderr + installed.stdout);
@@ -101,14 +137,22 @@ describe('cocos agent install', () => {
         const transcript = join(transcriptDir, `${sessionId}.jsonl`);
         mkdirSync(transcriptDir);
 
-        function hook(event: object) {
+        function hook(event: object, ioEncoding = 'cp1252') {
             const input = JSON.stringify({ cwd: game, session_id: sessionId, ...event });
-            const result = runPython('.cocos-agent/web-request.py', { input });
+            const result = runPython('.cocos-agent/web-request.py', { input, ioEncoding });
             if (result.status !== 0) throw new Error(result.stderr + result.stdout);
             return JSON.parse(result.stdout);
         }
 
-        const start = hook({ hook_event_name: 'UserPromptSubmit', prompt: 'Create a game' });
+        const submit = { hook_event_name: 'UserPromptSubmit', prompt: 'Create a game' };
+        const startup = runPython('docs/game-agent/cocos-game-development/hooks/pink_startup_check.py', {
+            input: JSON.stringify({ cwd: game, session_id: sessionId, ...submit }), ioEncoding: 'cp1252',
+        });
+        if (startup.status !== 0) throw new Error(startup.stderr + startup.stdout);
+        expect(JSON.parse(startup.stdout).hookSpecificOutput.additionalContext).toContain('项目已执行 Cocos 开工检查');
+        expect(hook(submit, 'cp936').hookSpecificOutput.additionalContext).toContain('有可玩内容后');
+        const start = hook(submit);
+        expect(start.hookSpecificOutput.additionalContext).toContain('有可玩内容后');
         const requestId = start.hookSpecificOutput.additionalContext.match(/web-request\.py bind ([a-f0-9]{32})/)?.[1];
         expect(requestId).toBeDefined();
 
@@ -150,14 +194,27 @@ describe('cocos agent install', () => {
         const setEngine = (path: string) => writeFileSync(settings, JSON.stringify({ engineSdk: { path: relative(game, path) } }));
         setEngine(engine);
 
+        let windowsPython: string | null = null;
+        if (process.platform === 'win32') {
+            const result = runPython('-c', { args: ['import json, sys\nprint(json.dumps(sys.executable))'] });
+            if (result.status !== 0) throw new Error(result.stderr + result.stdout);
+            windowsPython = JSON.parse(result.stdout);
+        }
         const playwright = join(dir, 'playwright.cjs');
         writeFileSync(playwright, 'throw new Error("unexpected browser launch");');
         writeFileSync(join(sdk, 'dist/cli.js'), `
+const { execFileSync } = require('node:child_process');
 const { realpathSync } = require('node:fs');
+const { join } = require('node:path');
 const args = process.argv.slice(2);
 const project = args[args.indexOf('--project') + 1];
-// Resolve the shadow project before the preview client removes it.
-console.log(JSON.stringify({ args, shadowProject: realpathSync.native(project) }));
+const dependencies = join(project, 'node_modules');
+const python = ${JSON.stringify(windowsPython)};
+const reparseTag = python && Number(execFileSync(python, ['-B', '-c',
+    'import os, sys\\nprint(os.lstat(sys.argv[1]).st_reparse_tag)', dependencies], { encoding: 'utf8' }));
+// Resolve the shadow project and its dependencies before the preview client removes it.
+console.log(JSON.stringify({ args, shadowProject: realpathSync.native(project),
+    shadowDependencies: realpathSync.native(dependencies), reparseTag }));
 process.exitCode = 1;
 `);
         writeFileSync(join(game, 'assets/Main.scene'), '[]');
@@ -172,22 +229,27 @@ process.exitCode = 1;
         }));
         const installed = run(game, '--playwright', playwright);
         if (installed.status !== 0) throw new Error(installed.stderr + installed.stdout);
-        expectSameDirectory(observedEngine(), engine);
-        const preview = runPython('bench-preview.py');
+        expectSamePath(observedEngine(), engine);
+        const preview = runPython('bench-preview.py', { ioEncoding: 'cp1252' });
         const receipt = JSON.parse(preview.stdout);
         expect(receipt.stage).toBe('build');
-        const { args, shadowProject } = JSON.parse(readFileSync(join(game, receipt.evidence), 'utf8'));
+        const { args, shadowProject, shadowDependencies, reparseTag } = JSON.parse(readFileSync(join(game, receipt.evidence), 'utf8'));
         expect(args.slice(0, 4)).toEqual(['--engine-path', expect.any(String), 'build', '--project']);
-        expectSameDirectory(args[1], engine);
+        expectSamePath(args[1], engine);
         expect(isAbsolute(args[4])).toBe(true);
         expect(shadowProject).not.toBe(realpathSync.native(game));
+        expect(existsSync(shadowProject)).toBe(false);
+        expectSamePath(shadowDependencies, join(game, 'node_modules'));
+        if (process.platform === 'win32') {
+            expect(reparseTag).toBe(0xa0000003); // IO_REPARSE_TAG_MOUNT_POINT (directory junction).
+        }
 
         setEngine(other);
-        expectSameDirectory(observedEngine(), other);
+        expectSamePath(observedEngine(), other);
 
         const override = run(dir, '--project', game, '--engine-path', engine);
         if (override.status !== 0) throw new Error(override.stderr + override.stdout);
-        expectSameDirectory(observedEngine(), engine);
+        expectSamePath(observedEngine(), engine);
     }, 30_000);
 
     it('returns a nonzero exit status for a non-game and leaves it untouched', () => {

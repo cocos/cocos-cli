@@ -235,4 +235,4 @@ if __name__ == '__main__':
         result = feedback(json.loads(data),Path.cwd().resolve()) if len(data)<=MAX else {}
     except (OSError,ValueError,TypeError,AttributeError,sqlite3.Error,RecursionError,subprocess.TimeoutExpired):
         result = {}
-    print(json.dumps(result,ensure_ascii=False))
+    print(json.dumps(result))

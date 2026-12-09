@@ -223,6 +223,7 @@ def setup(args):
     pink_docs = not (skill.exists() or (docs.is_dir() and not (docs/base.RECEIPT).is_file()))
     path,data,old = workspace_setting(project)
     saved = engines.read_tool_profile(project)
+    requested_tools = any((args.sdk, args.engine, args.node, args.playwright, args.chrome, args.with_browser))
     origin = 'explicit'
     if not args.sdk:
         args.sdk, origin = detect_sdk(project, args.default_sdk, saved)
@@ -254,20 +255,23 @@ def setup(args):
         raise ValueError('已保留本地修改的 bench-preview.py，请维护者核对原登记与本地差异。')
     if args.use_project_preview and not client.is_file():
         raise ValueError('--use-project-preview 需要项目已有 bench-preview.py。')
+    if args.with_browser:
+        prepare_browser(project,chosen)
     if existing:
         base.install(project,args.upgrade,pink_docs)
         base.project_entry(project,pink_docs)
         base.pink_startup_hook(project,pink_docs)
         if request_hook.is_file() and pin.is_file():
             base.pink_feedback(project,pink_docs)
-            print('沿用本工程已登记的 Web 试玩客户端及其工具绑定。')
+            print('沿用本工程已登记的 Web 试玩客户端。')
         else:
             base.pink_playtest(project,pink_docs)
     else:
-        if args.with_browser:
-            prepare_browser(project,chosen)
         load_web_file('install').install_client(project,upgrade=args.upgrade,pink_docs=pink_docs)
+    if not existing or requested_tools:
         save_profile(project,chosen)
+    if existing and requested_tools:
+        print(f'工具配置已登记到 {engines.tool_profile(project)}。现有 bench-preview.py 需自行读取这些配置。')
     progress_hook(project,pink_docs)
     if data is not None:
         mode = stat.S_IMODE(path.stat().st_mode) if old else 0o644

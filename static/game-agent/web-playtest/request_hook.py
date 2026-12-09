@@ -220,7 +220,7 @@ def main():
         if args.operation == 'bind':
             parser.exit(2, f'{error}\n')
         result = stopped(str(error))
-    print(json.dumps(result, ensure_ascii=False))
+    print(json.dumps(result))
 
 
 if __name__ == '__main__':
