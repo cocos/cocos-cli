@@ -63,6 +63,17 @@ describe('queryBuildAuthorization', () => {
         await expect(queryBuildAuthorization('partner-a', 'cocos', { apiBase, session, fetchImpl: async () => new Response(JSON.stringify({ ret_code: 1001 }), { status: 200 }) }))
             .rejects.toBeInstanceOf(AuthorizationUnavailableError);
     });
+
+    it('says what went wrong instead of only the status code', async () => {
+        const failure = (response: Response) =>
+            queryBuildAuthorization('partner-a', 'cocos', { apiBase, session, fetchImpl: async () => response });
+        await expect(failure(new Response('', { status: 404 })))
+            .rejects.toThrow(`Build authorization failed: ${apiBase} does not offer build authorization yet (HTTP 404).`);
+        await expect(failure(new Response('', { status: 403 }))).rejects.toThrow(`${apiBase} refused this account (HTTP 403).`);
+        await expect(failure(new Response('', { status: 502 }))).rejects.toThrow('is not working (HTTP 502). Try again later.');
+        await expect(failure(new Response(JSON.stringify({ ret_code: 1001, ret_msg: 'partner not found' }), { status: 200 })))
+            .rejects.toThrow('rejected the request (ret_code 1001: partner not found).');
+    });
 });
 
 describe('authorizePartnerBuild', () => {
@@ -141,8 +152,13 @@ describe('authorizePartnerBuild', () => {
             apiBase, session, env: {},
             fetchImpl: async () => new Response(JSON.stringify({ ret_code: 1001 }), { status: 200 }),
         });
-        await expect(result).rejects.toThrow(/ret_code 1001\. COCOS_PARTNER is not set/);
+        await expect(result).rejects.toThrow(/^Build authorization for openpaas failed: .*\(ret_code 1001\)\. COCOS_PARTNER is not set/);
         expect(installed('sudv2')).toBe(true);
+    });
+
+    it('names the platform when the service gives no conclusion', async () => {
+        await expect(authorizePartnerBuild('openpaas', install, { apiBase, session, env, fetchImpl: async () => new Response('', { status: 404 }) }))
+            .rejects.toThrow(`Build authorization for openpaas failed: ${apiBase} does not offer build authorization yet (HTTP 404).`);
     });
 
     it('does not delete the package when the service gives no conclusion', async () => {

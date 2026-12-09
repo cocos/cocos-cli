@@ -33,10 +33,10 @@ export class SessionExpiredError extends Error {
     }
 }
 
-/** 得不到授权结论（网络、5xx、返回体异常）。不删包 */
+/** 得不到授权结论（网络、接口不存在、服务异常、返回体异常）。不删包。reason 是给用户看的具体原因 */
 export class AuthorizationUnavailableError extends Error {
-    constructor(message: string) {
-        super(message);
+    constructor(readonly reason: string, platform?: string) {
+        super(`Build authorization${platform ? ` for ${platform}` : ''} failed: ${reason}`);
         this.name = 'AuthorizationUnavailableError';
     }
 }
@@ -82,17 +82,23 @@ export async function queryBuildAuthorization(partner: string, command: string, 
             body: JSON.stringify({ partner }),
         });
     } catch (error) {
-        throw new AuthorizationUnavailableError(`Could not reach the authorization service: ${error instanceof Error ? error.message : String(error)}`);
+        throw new AuthorizationUnavailableError(`could not reach ${apiBase} (${error instanceof Error ? error.message : String(error)}). Check your network.`);
     }
     if (response.status === 401) throw new SessionExpiredError(command);
-    if (!response.ok) throw new AuthorizationUnavailableError(`Authorization service returned HTTP ${response.status}.`);
-    let body: { ret_code?: number; data?: { platforms?: unknown } };
+    if (response.status === 403) throw new AuthorizationUnavailableError(`${apiBase} refused this account (HTTP 403).`);
+    if (response.status === 404) {
+        throw new AuthorizationUnavailableError(`${apiBase} does not offer build authorization yet (HTTP 404). If you set COCOS_API_URL, check that it points to the right service.`);
+    }
+    if (!response.ok) throw new AuthorizationUnavailableError(`the authorization service at ${apiBase} is not working (HTTP ${response.status}). Try again later.`);
+    let body: { ret_code?: number; ret_msg?: string; data?: { platforms?: unknown } };
     try {
         body = await response.json() as typeof body;
     } catch {
-        throw new AuthorizationUnavailableError('Authorization response was not valid JSON.');
+        throw new AuthorizationUnavailableError(`the authorization service at ${apiBase} sent a response that is not JSON.`);
     }
-    if (body.ret_code !== 0) throw new AuthorizationUnavailableError(`Authorization service returned ret_code ${body.ret_code}.`);
+    if (body.ret_code !== 0) {
+        throw new AuthorizationUnavailableError(`the authorization service rejected the request (ret_code ${body.ret_code}${body.ret_msg ? `: ${body.ret_msg}` : ''}).`);
+    }
     const list = body.data?.platforms;
     const platforms = Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : [];
     return { platforms };
@@ -109,11 +115,10 @@ export async function authorizePartnerBuild(platform: string, install: CliInstal
     try {
         ({ platforms } = await queryBuildAuthorization(partner, install.command, options));
     } catch (error) {
+        if (!(error instanceof AuthorizationUnavailableError)) throw error;
         // 服务器多半不认空的 partner，报出来的是"服务异常"，要让用户知道该设什么
-        if (!partner && error instanceof AuthorizationUnavailableError) {
-            throw new AuthorizationUnavailableError(`${error.message} ${PARTNER_ENV} is not set; set it to your partner id and build again.`);
-        }
-        throw error;
+        const hint = partner ? '' : ` ${PARTNER_ENV} is not set; set it to your partner id and build again.`;
+        throw new AuthorizationUnavailableError(`${error.reason}${hint}`, platform);
     }
     const allowed = new Set(platforms);
     if (partner) {
