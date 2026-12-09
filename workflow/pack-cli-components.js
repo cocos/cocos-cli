@@ -313,7 +313,8 @@ async function planCliComponents({ source, platforms }) {
  * 各台机器的本机专用压缩包才能放进同一个目录。
  */
 async function cliRevision(planned) {
-    const portable = planned.files.filter(file => !planned.hostFiles.has(file.path));
+    // 平台插件的文件也算：同一修订号下已装好的组件不会重新下载
+    const portable = Object.values(planned.components).flatMap(component => component.files).filter(file => !planned.hostFiles.has(file.path));
     const hashes = await mapLimit(portable, fileHash);
     const hash = crypto.createHash('sha256');
     hash.update(JSON.stringify(portable.map((file, index) => [file.path, hashes[index]]).sort((a, b) => a[0] < b[0] ? -1 : 1)));

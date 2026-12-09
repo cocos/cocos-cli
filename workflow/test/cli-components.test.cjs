@@ -285,6 +285,12 @@ test('each platform plugin becomes a component of its own, with its own node_mod
     assert.deepEqual(index.components['platform-wechat'].deps, ['build']);
     assert.deepEqual(await entries(path.join(output, '1.2.3', tag, 'platform-wechat.tgz')),
         ['packages/platforms/WeChat/dist/hooks.js', 'packages/platforms/WeChat/node_modules/dep/index.js', 'packages/platforms/WeChat/package.json']);
+
+    const withoutPlugins = await packCliComponents({ source: root, output: path.join(root, 'out-plain') });
+    assert.notEqual(withoutPlugins.revision, summary.revision);
+    write(plugins, 'WeChat/dist/hooks.js', '// changed');
+    const changed = await packCliComponents({ source: root, output: path.join(root, 'out-changed'), platforms: plugins });
+    assert.notEqual(changed.revision, summary.revision, 'an installed store must not keep a stale plugin under the same revision');
 });
 
 /** The entry as npm installs it: the packed fixture's marker, in a directory of its own. */
