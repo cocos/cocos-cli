@@ -7,7 +7,7 @@
     "main": "dist/index.js",
     "engines": {
         "vscode": ">=1.107.1",
-        "pink": ">=0.0.2.4"
+        "pink": ">=0.0.2.5"
     },
     "bin": {
         "cocos": "./dist/cli.js"
