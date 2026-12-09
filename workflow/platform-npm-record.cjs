@@ -39,6 +39,7 @@ function parsePlatformReleaseLock(contents) {
 function validatePlatformNpmRecord(record, { platform, commit, targets }) {
     if (record?.platform !== platform || record.commit !== commit ||
         typeof record.filename !== 'string' || !/^[\w.+-]+\.tgz$/.test(record.filename) ||
+        (record.artifactName !== undefined && record.artifactName !== record.filename) ||
         typeof record.sha256 !== 'string' || !digestPattern.test(record.sha256) ||
         !Number.isSafeInteger(record.bytes) || record.bytes <= 0 ||
         !Array.isArray(record.targets) || record.targets.some(target => typeof target !== 'string' || !targetPattern.test(target)) ||

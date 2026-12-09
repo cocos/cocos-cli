@@ -43,10 +43,14 @@ function validateResult(result) {
     return result;
 }
 
+function usesPlatformReleaseLock() {
+    return process.env.COCOS_PLATFORM_NPM_FROM_CDN === '1' && Boolean(process.env.COCOS_PLATFORM_RELEASE_LOCK_SHA256);
+}
+
 async function prepareReleaseFiles({ root, files, target, dryRun = false }) {
     if (process.env.COCOS_PLATFORM_NPM_FROM_CDN === '1') {
         const { preparePlatformNpmFiles } = require('./release-platform-npm.cjs');
-        return validateResult(await preparePlatformNpmFiles({ root, files, dryRun, allowArchivedPlatforms: target === 'release' }));
+        return validateResult(await preparePlatformNpmFiles({ root, files, dryRun }));
     }
     const directory = process.env.COCOS_RELEASE_EXTENSION_DIR;
     const repository = process.env.COCOS_RELEASE_EXTENSION_REPO;
@@ -89,4 +93,4 @@ async function prepareReleaseFiles({ root, files, target, dryRun = false }) {
     }
 }
 
-module.exports = { prepareReleaseFiles };
+module.exports = { prepareReleaseFiles, usesPlatformReleaseLock };

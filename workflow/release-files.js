@@ -4,6 +4,7 @@ const { copy } = require('fs-extra');
 const { matchesInstallation } = require('./tool-integrity');
 const { globby } = require('globby');
 const { getToolsForPlatform, platformVariantToolDirs } = require('./download-tools');
+const { runCommand } = require('./utils');
 
 const privateFiles = ['**/.npmrc', '**/.env', '**/.env.*', 'workflow/test/**', 'workflow/*.test.cjs'];
 const toolsDir = 'static/tools';
@@ -28,11 +29,13 @@ function platformRuntimePath(file, { includeDependencies = false } = {}) {
     return !children.some(part => /^(?:\.|__tests__$|tests?$)/i.test(part)) && !/\.(?:map|jsx|tsx?|mts|cts)$/i.test(file);
 }
 
-async function collectReleaseFiles(rootDir, ignore, platform = process.platform, { receiptPath, artifactName, requireTools = false } = {}) {
+async function collectReleaseFiles(rootDir, ignore, platform = process.platform, { receiptPath, artifactName, requireTools = false, includePlatforms = true } = {}) {
     ignore = [...ignore, ...privateFiles, '**/__MACOSX/**', '**/.DS_Store'];
     const tools = getToolsForPlatform(platform);
     // Globs with a literal prefix start inside that directory, even with link traversal disabled.
-    for (const prefix of ['static', toolsDir, 'packages', platformsDir, ...tools.map(tool => toolsDir + '/' + tool.dist)]) {
+    const inputDirs = ['static', toolsDir, 'packages', ...tools.map(tool => toolsDir + '/' + tool.dist)];
+    if (includePlatforms) inputDirs.push(platformsDir);
+    for (const prefix of inputDirs) {
         const stat = await fs.lstat(path.join(rootDir, prefix)).catch(error => {
             if (error.code !== 'ENOENT') throw error;
         });
@@ -44,7 +47,7 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform,
     const [projectFiles, toolEntries, platformFiles] = await Promise.all([
         globby(['**/*'], { ...options, ignore: projectIgnore }),
         globby([...toolPatterns, toolManifestPath], { ...options, onlyFiles: false, objectMode: true }),
-        globby(platformPatterns, options),
+        includePlatforms ? globby(platformPatterns, options) : [],
     ]);
     const toolFiles = toolEntries.filter(entry => entry.dirent.isFile()).map(entry => entry.path);
     const toolPaths = new Set(toolEntries.map(entry => entry.path));
@@ -152,4 +155,12 @@ async function withTemporaryCcDeclaration(root, build) {
     }
 }
 
-module.exports = { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent, collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, toolManifestPath };
+async function installPlatformDependencies(root, platforms) {
+    for (const relative of platforms) {
+        await runCommand('npm', ['install', '--omit=dev', '--no-package-lock'], {
+            cwd: path.join(root, relative), env: { ...process.env, COCOS_SKIP_POSTINSTALL_PREPARE: 'true' },
+        });
+    }
+}
+
+module.exports = { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent, collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath };

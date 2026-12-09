@@ -47,6 +47,7 @@ jobs:
     uses: ./.github/workflows/publish-cli.yml
     secrets:
       FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+      DOWNLOAD_BASE_URL: ${{ secrets.DOWNLOAD_BASE_URL }}
     with:
       nodejs: ${{ inputs.nodejs }}
       electron: ${{ inputs.electron }}

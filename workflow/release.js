@@ -7,7 +7,7 @@ const { Command } = require('commander');
 const gulp = require('gulp');
 const { runCommand, runTscCommand, create7ZipArchive, zipArchive, publishArchive } = require('./utils');
 const { materializeAssetDbWorkspace } = require('./materialize-asset-db-workspace');
-const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, toolManifestPath } = require('./release-files');
+const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath } = require('./release-files');
 const { sourceIdentity, downloadEngineSdk, validateReleaseEngine, prepareReleaseEngineArchive, publishEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
 const { sdkArchiveUrl } = require('./sdk-archive-url');
 const { resolveEnginePath } = require('./engine-path');
@@ -15,7 +15,7 @@ const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
 const { prepareBuiltReleases, validateManagementEnvironment, sendRequests } = require('./upload-release-info');
 const { uploadReleaseArchives, validateFtpEnvironment } = require('./release-ftp');
 const { buildEngineSimulator, portableCcDeclarations } = require('./pack-sdk');
-const { prepareReleaseFiles } = require('./release-extension.cjs');
+const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
 
 // Global context to share state between tasks
 const context = {
@@ -219,6 +219,7 @@ async function scanProjectFiles() {
         receiptPath: context.args.engineSdkReceipt,
         artifactName: context.engineArchive?.receipt.artifactName,
         requireTools: true,
+        includePlatforms: !usesPlatformReleaseLock(),
     });
     const prepared = await prepareReleaseFiles({
         root: context.rootDir, files: files.map(file => ({ path: file })), target: 'release',
@@ -590,11 +591,7 @@ async function buildRelease(config, outputs) {
         await runCommand('npm', ['install', '--production'], {
             cwd: dir, env: { ...process.env, COCOS_SKIP_POSTINSTALL_PREPARE: 'true' },
         });
-        for (const relative of context.installPlatformDependencies) {
-            await runCommand('npm', ['install', '--omit=dev', '--no-package-lock'], {
-                cwd: path.join(dir, relative), env: { ...process.env, COCOS_SKIP_POSTINSTALL_PREPARE: 'true' },
-            });
-        }
+        await installPlatformDependencies(dir, context.installPlatformDependencies);
     };
 
     const materializeWorkspaces = async () => {

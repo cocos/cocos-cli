@@ -4,15 +4,16 @@
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const os = require('node:os');
 const crypto = require('node:crypto');
 const { parseArgs } = require('node:util');
 const semver = require('semver');
 const { assertSdkComplete, resolveEnginePath } = require('./engine-path');
 const { readGitCommit, hasGitChanges, runCommand } = require('./utils');
 const { platformArtifacts } = require('./build-simulator');
-const { prepareReleaseFiles } = require('./release-extension.cjs');
+const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
 
-const { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent } = require('./release-files');
+const { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent, installPlatformDependencies } = require('./release-files');
 const { ToolDownloader, getToolsForPlatform } = require('./download-tools');
 const hostToolDirs = new Set(getToolsForPlatform().map(tool => tool.dist));
 const CLI_TYPES = ['packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts'];
@@ -190,6 +191,7 @@ async function planSdk({ kind, source, dryRun = true }) {
     const bundledPackages = kind === 'engine' && fs.existsSync(path.join(root, XCODE_TOOL, 'package.json')) ? [XCODE_TOOL] : [];
     const graph = dependencies(root, pkg, bundledPackages);
     const units = (kind === 'cli' ? CLI_ROOTS : ENGINE_ROOTS)
+        .filter(relative => relative !== 'packages/platforms' || !usesPlatformReleaseLock())
         .filter(relative => fs.existsSync(path.join(root, relative)))
         .map(relative => ({ source: path.join(root, relative), destination: relative, dependency: false, root }));
     for (const node of graph.nodes) units.push({ ...node, dependency: true, root });
@@ -347,6 +349,33 @@ function validateEngineOutputs(source, version, skipSimulator = false, manifest)
 }
 
 async function packSdk(options) {
+    if (options.kind !== 'cli' || options.dryRun || process.env.COCOS_PLATFORM_NPM_FROM_CDN !== '1') {
+        return packSdkSnapshot(options);
+    }
+    const stage = await fsp.mkdtemp(path.join(await fsp.realpath(os.tmpdir()), 'cocos-sdk-platform-deps-'));
+    try {
+        return await packSdkSnapshot(options, stage);
+    } finally {
+        await fsp.rm(stage, { recursive: true, force: true });
+    }
+}
+
+async function addPlatformDependencies(stage, platforms, files, graph) {
+    const manifests = new Map(files.map(entry => [entry.path, entry.content]));
+    for (const platform of platforms) {
+        await fsp.mkdir(path.join(stage, platform), { recursive: true });
+        await fsp.writeFile(path.join(stage, platform, 'package.json'), manifests.get(platform + 'package.json'));
+    }
+    await installPlatformDependencies(stage, platforms);
+    const installed = dependencies(stage, {}, platforms);
+    const scans = await mapLimit(installed.nodes, unit => scanUnit({ ...unit, dependency: true, root: stage }, 'cli'));
+    files.push(...scans.flat());
+    graph.nodes.push(...installed.nodes);
+    graph.warnings = [...new Set([...graph.warnings, ...installed.warnings])].sort();
+    graph.skippedOptional = [...new Set([...graph.skippedOptional, ...installed.skippedOptional])].sort();
+}
+
+async function packSdkSnapshot(options, dependencyStage) {
     const { kind, dryRun } = options;
     const { root, pkg } = resolveSdkSource(kind, options.source);
     const output = canonicalDestination(options.output || path.join(__dirname, '..', '.publish', 'sdk', `cocos-${kind}-sdk-${pkg.version}-${process.platform}-${process.arch}`));
@@ -385,6 +414,9 @@ async function packSdk(options) {
         ? await prepareReleaseFiles({ root, files: plan.files, target: 'cli-sdk', dryRun })
         : plan;
     const { files, metadata: extensionMetadata } = prepared;
+    if (dependencyStage && extensionMetadata?.installPlatformDependencies?.length) {
+        await addPlatformDependencies(dependencyStage, extensionMetadata.installPlatformDependencies, files, plan.graph);
+    }
     if (files !== plan.files) files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     const summary = { kind: plan.kind, version: plan.version, output, files: files.length, bytes: files.reduce((sum, entry) => sum + entry.bytes, 0), dependencies: plan.graph.nodes.length, dependencyWarnings: plan.graph.warnings,
         ...(extensionMetadata ? { releaseExtension: extensionMetadata } : {}) };

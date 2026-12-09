@@ -38,6 +38,12 @@ Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作�
 
 `pack:cli-sdk` 和 `npm run release` 都保留小游戏平台的运行文件和工具 ZIP，排除平台根目录下的 `adapter/`、`scripts/` 及构建产物中的源码映射。
 
+### 从 CDN 使用已发布的平台插件
+
+在打包机上设置 `COCOS_PLATFORM_NPM_FROM_CDN=1`、`DOWNLOAD_BASE_URL=https://download.cocos.org` 和 `COCOS_PLATFORM_RELEASE_LOCK_SHA256=<已发布锁文件的 SHA-256>`。使用 GitHub Actions 发布时，在 CLI 仓库将 `COCOS_PLATFORM_NPM_FROM_CDN` 和 `COCOS_PLATFORM_RELEASE_LOCK_SHA256` 配置为 Variables，并将 `DOWNLOAD_BASE_URL` 配置为 Variable 或 Secret。
+
+`npm run release` 和 `npm run pack:cli-sdk` 都会按照发布锁下载各平台的 npm `.tgz`，校验 commit、大小与 SHA-256，并仅保留目标系统的原生加载器。下载的插件在打包阶段安装运行时依赖，已构建的 CLI 可以直接使用这些产物，无需检出 `cocos-platform-protection` 或平台插件仓库。
+
 CLI 发布会过滤本机私有配置和工作流测试文件，清理只作用于发布目录。本地预编译或从 CDN 下载的 Engine SDK 若包含本机私有配置，须重新打包后才能用于发布。
 
 无参数执行 `npm run release` 会构建两个目标并上传。指定参数时请使用 `npm run release --` 传递参数，并明确选择 `--nodejs` 或 `--electron`。发布脚本不支持 `--dry-run` 或 `--no-upload`。发布参数无效或未正确传递时，脚本会在构建前退出。

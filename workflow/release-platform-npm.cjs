@@ -9,6 +9,9 @@ const { hasGitChanges, readGitCommit } = require('./utils');
 const { receiptName, platformNpmRoot, platformReleaseLockUrl, parsePlatformReleaseLock, maxLockBytes,
     validatePlatformNpmRecord, platformNpmFilename, sha256File } = require('./platform-npm-record.cjs');
 
+const probeIds = new Set(['dist/cocos-protection-probe.js', 'dist/_verify.js']);
+const probePaths = new Set([...probeIds].map(id => id.slice(0, -3) + '.ccc'));
+
 async function downloadPlatformReleaseLock(downloadBase, sha256, fetcher) {
     const url = platformReleaseLockUrl(downloadBase, sha256);
     const workspace = await fs.mkdtemp(join(tmpdir(), 'cocos-platform-lock-'));
@@ -65,7 +68,8 @@ async function readPlatformNpm(archive, workspace, plugin, record, target) {
         !paths.has('package.json') || !paths.has('protected-loader/modules.json') || !paths.has('protected-loader/loader.cjs')) {
         throw new Error('Incomplete platform npm package: ' + platform);
     }
-    const selected = entries.filter(entry => !loaders.includes(entry.path) || entry.path === 'protected-loader/' + target + '/platform-loader.node');
+    const selected = entries.filter(entry => !probePaths.has(entry.path) &&
+        (!loaders.includes(entry.path) || entry.path === 'protected-loader/' + target + '/platform-loader.node'));
     const selectedNames = new Set(selected.map(entry => entry.path));
     const output = join(workspace, 'extracted');
     await fs.mkdir(output);
@@ -93,6 +97,8 @@ async function readPlatformNpm(archive, workspace, plugin, record, target) {
         !paths.has(id) && paths.has(id.endsWith('.cjs') ? id + '.ccc' : id.slice(0, -3) + '.ccc'))) {
         throw new Error('Platform archive is missing encrypted modules: ' + platform);
     }
+    const runtimeIds = ids.filter(id => !probeIds.has(id));
+    if (!runtimeIds.length) throw new Error('Platform archive is missing runtime modules: ' + platform);
     const browserView = packaged.contributes.pinkBuilder?.customView?.replace(/^\.\//, '');
     for (const { path } of entries) {
         if (/^(?:src|scripts|node_modules)\//.test(path) || /\.(?:tsx?|mts|cts|map)$/i.test(path) ||
@@ -105,9 +111,13 @@ async function readPlatformNpm(archive, workspace, plugin, record, target) {
     packaged.os = [os];
     packaged.cpu = [arch];
     packaged.cocosPlatformTargets = [target];
+    const overrides = {
+        'package.json': Buffer.from(JSON.stringify(packaged, null, 4) + '\n'),
+        ...(runtimeIds.length !== ids.length && { 'protected-loader/modules.json': Buffer.from(JSON.stringify(runtimeIds) + '\n') }),
+    };
     const inputs = [];
     for (const { path, mode } of selected) {
-        const content = path === 'package.json' ? Buffer.from(JSON.stringify(packaged, null, 4) + '\n') : await fs.readFile(join(output, path));
+        const content = Object.hasOwn(overrides, path) ? overrides[path] : await fs.readFile(join(output, path));
         inputs.push({ path, mode, content, bytes: content.length });
     }
     return { inputs, hasDependencies: [packaged.dependencies, packaged.optionalDependencies, packaged.peerDependencies]
@@ -115,17 +125,16 @@ async function readPlatformNpm(archive, workspace, plugin, record, target) {
 }
 
 async function preparePlatformNpmFiles({ root, files, dryRun, downloadBase = process.env.DOWNLOAD_BASE_URL,
-    target = process.platform + '-' + process.arch, fetcher = fetch, allowArchivedPlatforms = false,
+    target = process.platform + '-' + process.arch, fetcher = fetch,
     releaseLockSha256 = process.env.COCOS_PLATFORM_RELEASE_LOCK_SHA256 }) {
     if (!downloadBase) throw new Error('Set DOWNLOAD_BASE_URL to use protected platform npm packages');
     const lock = releaseLockSha256 ? await downloadPlatformReleaseLock(downloadBase, releaseLockSha256, fetcher) : undefined;
     const plugins = new Map();
-    for (const file of files) {
+    for (const file of lock ? [] : files) {
         const match = /^packages\/platforms\/([^/]+)\/package\.json$/.exec(file.path);
         if (!match) continue;
         const manifest = JSON.parse(await fs.readFile(join(root, file.path), 'utf8'));
         if (manifest.contributes?.builder?.register !== true) continue;
-        if (lock && !Object.hasOwn(lock, match[1])) throw new Error('Platform checkout is not listed in the release lock: ' + match[1]);
         const directory = join(root, 'packages/platforms', match[1]);
         const commit = readGitCommit(directory);
         if (!commit || hasGitChanges(directory)) throw new Error('Protected npm releases require a clean platform checkout: ' + match[1]);
@@ -134,10 +143,6 @@ async function preparePlatformNpmFiles({ root, files, dryRun, downloadBase = pro
     }
     for (const [platform, commit] of Object.entries(lock ?? {})) {
         const url = platformNpmRoot(downloadBase, platform, commit).href;
-        const local = plugins.get(platform);
-        if (local?.commit === commit) continue;
-        if (local) throw new Error('Platform checkout does not match the release lock: ' + platform);
-        if (!allowArchivedPlatforms) throw new Error('Prepare the platform checkout and its dependencies before packing an SDK: ' + platform);
         plugins.set(platform, { platform, commit, url, prefix: 'packages/platforms/' + platform + '/' });
     }
     if (!plugins.size) throw new Error('No platform inputs found; set COCOS_PLATFORM_RELEASE_LOCK_SHA256 for a release from CDN archives');
@@ -146,9 +151,14 @@ async function preparePlatformNpmFiles({ root, files, dryRun, downloadBase = pro
     if (dryRun) return { files, metadata };
 
     const prefixes = new Set([...plugins.values()].map(plugin => plugin.prefix));
+    const installed = new Set();
     const result = files.filter(file => {
+        if (lock) return !file.path.startsWith('packages/platforms/');
         const prefix = file.path.split('/').slice(0, 3).join('/') + '/';
-        return !prefixes.has(prefix) || file.path.startsWith(prefix + 'node_modules/');
+        if (!prefixes.has(prefix)) return true;
+        if (!file.path.startsWith(prefix + 'node_modules/')) return false;
+        installed.add(prefix);
+        return true;
     });
     for (const plugin of plugins.values()) {
         const workspace = await fs.mkdtemp(join(tmpdir(), 'cocos-platform-npm-'));
@@ -159,14 +169,14 @@ async function preparePlatformNpmFiles({ root, files, dryRun, downloadBase = pro
             const record = validatePlatformNpmRecord(JSON.parse(await fs.readFile(recordFile, 'utf8')), {
                 ...plugin, targets: [target, 'win32-x64', 'darwin-arm64'],
             });
-            const name = platformNpmFilename(record);
+            const name = record.artifactName ?? platformNpmFilename(record);
             const archive = join(workspace, name);
             await downloadFromMirror(plugin.url, name, archive, fetcher);
             if ((await fs.stat(archive)).size !== record.bytes || await sha256File(archive) !== record.sha256) {
                 throw new Error('Platform npm archive digest or size mismatch: ' + name);
             }
             const { inputs, hasDependencies } = await readPlatformNpm(archive, workspace, plugin, record, target);
-            if (!plugin.manifest && hasDependencies) metadata.installPlatformDependencies.push(plugin.prefix);
+            if (hasDependencies && !installed.has(plugin.prefix)) metadata.installPlatformDependencies.push(plugin.prefix);
             for (const file of inputs) {
                 result.push({ ...file, path: plugin.prefix + file.path });
             }

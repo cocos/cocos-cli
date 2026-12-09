@@ -31,6 +31,8 @@ on:
     secrets:
       FEISHU_WEBHOOK_URL:
         required: false
+      DOWNLOAD_BASE_URL:
+        required: false
 
 permissions:
   contents: read
@@ -70,6 +72,7 @@ jobs:
           COCOS_STRICT_TOOL_DOWNLOADS: 'true'
           COCOS_PLATFORM_NPM_FROM_CDN: '${{ vars.COCOS_PLATFORM_NPM_FROM_CDN }}'
           COCOS_PLATFORM_RELEASE_LOCK_SHA256: '${{ vars.COCOS_PLATFORM_RELEASE_LOCK_SHA256 }}'
+          COCOS_RELEASE_DOWNLOAD_BASE_URL: '${{ secrets.DOWNLOAD_BASE_URL || vars.DOWNLOAD_BASE_URL }}'
         with:
           publish-dir: .publish
           nodejs: ${{ inputs.nodejs == true && 'true' || 'false' }}

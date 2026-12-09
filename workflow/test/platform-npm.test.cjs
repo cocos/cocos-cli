@@ -10,6 +10,7 @@ const { buffer } = require('node:stream/consumers');
 const { test } = require('node:test');
 const tar = require('tar');
 const { uploadPlatformNpmArchives } = require('../release-ftp');
+const { packSdk, REQUIRED } = require('../pack-sdk');
 const { preparePlatformNpmFiles } = require('../release-platform-npm.cjs');
 const { platformNpmFilename, platformReleaseLockUrl, sha256File } = require('../platform-npm-record.cjs');
 
@@ -88,15 +89,22 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
     const commit = git('rev-parse', 'HEAD');
     const lockContent = Buffer.from(JSON.stringify({ sud: commit }));
     const releaseLockSha256 = digest(lockContent);
+    const dependencyDir = join(root, 'dependency');
+    const dependencyArchive = join(root, 'runtime-dependency.tgz');
+    await fs.mkdir(dependencyDir);
+    await fs.writeFile(join(dependencyDir, 'package.json'), JSON.stringify({ name: 'example', version: '1.0.0' }));
+    await fs.writeFile(join(dependencyDir, 'index.js'), 'module.exports = "runtime dependency";');
+    await tar.c({ file: dependencyArchive, cwd: dependencyDir, prefix: 'package/', gzip: true }, ['package.json', 'index.js']);
     const unpacked = join(root, 'unpacked');
     const payload = {
-        'package.json': JSON.stringify({ ...pkg, cocosPlatformTargets: targets, dependencies: { example: '1.0.0' },
+        'package.json': JSON.stringify({ ...pkg, cocosPlatformTargets: targets, dependencies: { example: 'file:' + dependencyArchive.replaceAll('\\', '/') },
             contributes: { builder: { register: true, config: './protected-loader/config.cjs', hooks: './protected-loader/hooks.cjs' } } }),
         'protected-loader/config.cjs': 'config', 'protected-loader/hooks.cjs': 'hooks', 'protected-loader/loader.cjs': 'loader',
-        'protected-loader/modules.json': JSON.stringify(['dist/config.js', 'dist/hooks.js']),
+        'protected-loader/modules.json': JSON.stringify(['dist/config.js', 'dist/hooks.js', 'dist/cocos-protection-probe.js', 'dist/_verify.js']),
         'protected-loader/darwin-arm64/platform-loader.node': 'mac loader',
         'protected-loader/win32-x64/platform-loader.node': 'windows loader',
         'dist/config.ccc': 'encrypted config', 'dist/hooks.ccc': 'encrypted hooks', 'dist/adapter/web-adapter.js': 'browser',
+        'dist/cocos-protection-probe.ccc': 'old verification probe', 'dist/_verify.ccc': 'new verification probe',
     };
     for (const [name, content] of Object.entries(payload)) {
         const path = join(unpacked, name);
@@ -111,7 +119,7 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
         if (url.href === platformReleaseLockUrl(env.DOWNLOAD_BASE_URL, releaseLockSha256).href) return new Response(lockContent);
         assert.ok(url.pathname.startsWith('/releases/pink/npm/v1/sud/' + commit + '/'));
         if (url.pathname.endsWith('/release.json')) return new Response(JSON.stringify(record));
-        assert.ok(url.pathname.endsWith('/' + platformNpmFilename(record)));
+        assert.ok(url.pathname.endsWith('/' + (record.artifactName ?? platformNpmFilename(record))));
         return new Response(await fs.readFile(archive));
     };
     const original = ['package.json', 'dist/config.js', 'dist/hooks.js', 'node_modules/dependency/index.js'].map(path => ({ path: prefix + path }));
@@ -123,12 +131,56 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
     assert.ok(archivePaths.includes('node_modules/dependency/index.js'));
     assert.ok(!archivePaths.includes('protected-loader/win32-x64/platform-loader.node'));
     assert.ok(!archivePaths.includes('dist/config.js'));
-    const fresh = await preparePlatformNpmFiles({ ...request, files: [{ path: 'dist/index.js' }],
-        allowArchivedPlatforms: true, releaseLockSha256 });
+    assert.ok(!archivePaths.includes('dist/_verify.ccc'));
+    assert.ok(!archivePaths.includes('dist/cocos-protection-probe.ccc'));
+    assert.deepEqual(JSON.parse(files.find(file => file.path === prefix + 'protected-loader/modules.json').content),
+        ['dist/config.js', 'dist/hooks.js']);
+    record.artifactName = record.filename;
+    const fresh = await preparePlatformNpmFiles({ ...request, files: [{ path: 'dist/index.js' }], releaseLockSha256 });
     assert.deepEqual(fresh.metadata.installPlatformDependencies, [prefix]);
     assert.ok(fresh.files.some(file => file.path === prefix + 'dist/config.ccc'));
+    const stale = await preparePlatformNpmFiles({ ...request, files: [...original, { path: 'packages/platforms/stale/package.json' }],
+        releaseLockSha256 });
+    assert.ok(!stale.files.some(file => file.path.startsWith('packages/platforms/stale/') || file.path.includes('/node_modules/')));
+
+    const host = process.platform + '-' + process.arch;
+    if (targets.includes(host)) {
+        const sdkSource = join(root, 'cli-source');
+        await fs.mkdir(sdkSource);
+        await fs.writeFile(join(sdkSource, 'package.json'), JSON.stringify({ name: 'test-cli', version: '4.0.0' }));
+        for (const relative of REQUIRED.cli) {
+            const file = join(sdkSource, relative);
+            await fs.mkdir(dirname(file), { recursive: true });
+            await fs.writeFile(file, 'prepared');
+        }
+        const config = { COCOS_PLATFORM_NPM_FROM_CDN: '1', COCOS_PLATFORM_RELEASE_LOCK_SHA256: releaseLockSha256,
+            COCOS_RELEASE_EXTENSION_REPO: 'https://example.invalid/protection', DOWNLOAD_BASE_URL: env.DOWNLOAD_BASE_URL,
+            npm_config_offline: 'true' };
+        const previous = Object.fromEntries(Object.keys(config).map(key => [key, process.env[key]]));
+        t.after(() => {
+            for (const [key, value] of Object.entries(previous)) {
+                if (value === undefined) delete process.env[key];
+                else process.env[key] = value;
+            }
+        });
+        Object.assign(process.env, config);
+        t.mock.method(globalThis, 'fetch', mockFetch);
+        const output = join(root, 'cli-sdk');
+        await packSdk({ kind: 'cli', source: sdkSource, output });
+        const manifest = JSON.parse(await fs.readFile(join(output, 'cli-sdk.json'), 'utf8'));
+        assert.deepEqual(manifest.releaseExtension.protectedPlatforms, [{ name: 'sud', commit, target: host }]);
+        const entry = prefix + 'node_modules/example/index.js';
+        assert.match(await fs.readFile(join(output, entry), 'utf8'), /runtime dependency/);
+        assert.ok(manifest.files.some(file => file.path === entry));
+        assert.ok(!manifest.files.some(file => file.path.endsWith('/dist/_verify.ccc')));
+        assert.ok(manifest.files.some(file => file.path === prefix + 'protected-loader/' + host + '/platform-loader.node'));
+    }
+
     await assert.rejects(preparePlatformNpmFiles({ ...request, releaseLockSha256,
         fetcher: async () => new Response(JSON.stringify({ sud: 'f'.repeat(40) })) }), /lock size or SHA-256 mismatch/);
+    record.artifactName = '../other.tgz';
+    await assert.rejects(preparePlatformNpmFiles({ ...request, releaseLockSha256 }), /Invalid platform npm release record/);
+    record.artifactName = record.filename;
     record.sha256 = '0'.repeat(64);
     await assert.rejects(preparePlatformNpmFiles(request), /digest or size mismatch/);
 });

@@ -36,6 +36,8 @@ function setOutput(key, value) {
  */
 async function main() {
     try {
+        const downloadBase = process.env.COCOS_RELEASE_DOWNLOAD_BASE_URL;
+        if (downloadBase) process.env.DOWNLOAD_BASE_URL = downloadBase;
         // 从环境变量读取配置
         let publishDir = process.env.PUBLISH_DIR;
         const nodejs = process.env.NODEJS === 'true';
