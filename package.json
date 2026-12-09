@@ -7,8 +7,7 @@
     "main": "dist/index.js",
     "engines": {
         "vscode": ">=1.107.1",
-        "electron": "43.8.3",
-        "pink": ">=0.0.2.4"
+        "pink": ">=0.0.2.5"
     },
     "bin": {
         "cocos": "./dist/cli.js"
@@ -69,7 +68,6 @@
         "start:mcp-inspector": "npx @modelcontextprotocol/inspector",
         "cli": "node ./dist/cli.js",
         "chmod": "chmod +x dist/cli.js",
-        "rebuild": "node workflow/electron-rebuild.js",
         "rebuild:node-gyp": "node workflow/node-gyp-rebuild.js",
         "build:scene-runtime": "node workflow/build-scene-runtime.js"
     },
@@ -126,8 +124,6 @@
         "@types/xmldom": "^0.1.34",
         "@typescript-eslint/eslint-plugin": "^8.42.0",
         "@typescript-eslint/parser": "^8.42.0",
-        "@vscode/test-cli": "^0.0.11",
-        "@vscode/test-electron": "^2.5.2",
         "7zip-bin": "^5.2.0",
         "baseline-browser-mapping": "^2.9.11",
         "basic-ftp": "^5.0.5",
