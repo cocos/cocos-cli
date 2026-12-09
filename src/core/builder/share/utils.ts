@@ -5,6 +5,24 @@ import Utils from '../../base/utils';
 import { IBuildOptionBase, IBuildTaskOption, IDisplayOptions } from '../@types';
 import builderConfig from './builder-config';
 import { IBuilderConfigItem } from '../@types/protected';
+import { existsSync } from 'fs';
+import { getBuildUrlPath } from '../build.middleware';
+
+/** Resource root (not a page URL). The caller must register the output first. */
+export async function getServerUrl(dest: string): Promise<string> {
+    const rawPath = Utils.Path.resolveToRaw(dest);
+    if (!existsSync(rawPath)) throw new Error(`Build path not found: ${dest}`);
+    const { serverService } = await import('../../../server/server');
+    if (!serverService.isRunning) throw new Error('Built-in server is not running');
+    const root = new URL(serverService.url);
+    if (!['http:', 'https:'].includes(root.protocol) || ['0.0.0.0', '[::]', '::'].includes(root.hostname)) {
+        throw new Error('Configure a reachable server host address in PinK settings');
+    }
+    const key = getBuildUrlPath(rawPath);
+    if (!key) throw new Error(`Build path is not registered: ${dest}`);
+    return new URL(`/build/${key.split('/').map(encodeURIComponent).join('/')}/`, root).href;
+}
+
 export function compareNumeric(lhs: string, rhs: string): number {
     return lhs.localeCompare(rhs, 'en', { numeric: true });
 }

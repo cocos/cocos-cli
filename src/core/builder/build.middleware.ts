@@ -1,15 +1,27 @@
-import type { IMiddlewareContribution } from '../../server/interfaces';
+﻿import type { IMiddlewareContribution } from '../../server/interfaces';
 import { Request, Response } from 'express';
-import { join } from 'path';
-import { existsSync } from 'fs';
+import { isAbsolute, relative, resolve, sep } from 'path';
+import { realpathSync, statSync } from 'fs';
 
 const buildMaps: Record<string, string> = {};
 const destMaps: Record<string, string> = {};
 
 export function registerBuildPath(platform: string, name: string, dest: string) {
+    if ([platform, name].some(value => !value || value === '.' || value === '..' || /[/\\\0]/.test(value))) {
+        throw new Error('Invalid build platform or output name');
+    }
     const key = `${platform}/${name}`;
+    const oldPath = buildMaps[key];
+    if (oldPath) delete destMaps[oldPath];
+    const oldKey = destMaps[dest];
+    if (oldKey) delete buildMaps[oldKey];
     buildMaps[key] = dest;
     destMaps[dest] = key;
+}
+
+export function clearBuildPaths() {
+    for (const key of Object.keys(buildMaps)) delete buildMaps[key];
+    for (const dest of Object.keys(destMaps)) delete destMaps[dest];
 }
 
 export function getBuildPath(platform: string, name: string) {
@@ -20,27 +32,27 @@ export function getBuildUrlPath(dest: string) {
     return destMaps[dest];
 }
 
-export default {
-    get: [
-        {
-            /**
-             * http://localhost:xxxx/build/web-desktop/outputName/index.html
-             */
-            url: /^\/build\/([^/]+)\/([^/]+)\/(.*)/,
-            async handler(req: Request, res: Response) {
-                const platform = req.params[0];
-                const name = req.params[1];
-                const dest = getBuildPath(platform, name);
-                const file = req.params[2];
-                if (dest && file) {
-                    const path = join(dest, file);
-                    if (existsSync(path)) {
-                        return res.sendFile(file, { root: dest });
-                    }
-                }
-                
-                return res.status(404).send(`${req.url} 资源不存在`);
-            },
+export const buildResourceRoute = /^\/build\/([^/]+)\/([^/]+)\/(.*)/;
+
+export async function serveBuildResource(req: Request, res: Response) {
+    const dest = getBuildPath(req.params[0], req.params[1]);
+    const file = req.params[2];
+    if (dest && file) {
+        try {
+            const root = realpathSync(dest);
+            const path = realpathSync(resolve(root, file));
+            const inside = relative(root, path);
+            // Resolve symlinks/junctions before checking the registered directory boundary.
+            if (inside && inside !== '..' && !inside.startsWith(`..${sep}`) && !isAbsolute(inside) && statSync(path).isFile()) {
+                return res.sendFile(path);
+            }
+        } catch {
+            // Files temporarily absent during rebuild return 404.
         }
-    ]
+    }
+    return res.status(404).send('Build resource not found');
+}
+
+export default {
+    get: [{ url: buildResourceRoute, handler: serveBuildResource }],
 } as IMiddlewareContribution;

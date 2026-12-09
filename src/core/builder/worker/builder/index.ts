@@ -11,7 +11,10 @@ import { workerManager } from '../worker-pools/sub-process-manager';
 import { BundleManager } from './asset-handler/bundle';
 import { ResolutionPolicy } from 'cc';
 import { BuildTaskBase } from './manager/task-base';
-import { formatMSTime, getBuildPath } from '../../share/utils';
+import { formatMSTime, getBuildPath, getServerUrl } from '../../share/utils';
+import { registerBuildPath } from '../../build.middleware';
+import builderConfig from '../../share/builder-config';
+import { cloneDeep } from 'lodash';
 import { BuildTemplate } from './manager/build-template';
 import { newConsole } from '../../../base/console';
 import { ITaskResultMap } from '../../@types/builder';
@@ -20,7 +23,7 @@ import { assetDBManager } from '../../../assets';
 import Utils from '../../../base/utils';
 import { pluginManager } from '../../manager/plugin';
 import i18n from '../../../base/i18n';
-import { checkProjectSetting } from '../../share/common-options-validator';
+import { checkProjectSetting, checkBuildCommonOptionsByKey } from '../../share/common-options-validator';
 import { I18nKeys } from '../../../../i18n/types/generated';
 import * as buildUtils from './utils';
 import utils from '../../../base/utils';
@@ -95,7 +98,7 @@ export class BuildTask extends BuildTaskBase implements IBuilder {
         this.taskManager.activeTask('postprocessTasks');
         this.hooksInfo = pluginManager.getHooksInfo(options.platform);
         // TODO 补全 options 为 IInternalBuildOptions
-        this.options = options as IInternalBuildOptions;
+        this.options = cloneDeep(options) as IInternalBuildOptions;
 
         this.cache = new BuilderAssetCache(this);
         this.result = new InternalBuildResult(this, !!options.preview);
@@ -681,6 +684,25 @@ export class BuildTask extends BuildTaskBase implements IBuilder {
         }
         if (this.options.preview) {
             return;
+        }
+        if (this.options.useBuiltinServer) {
+            const rawPath = utils.Path.resolveToRaw(this.result.paths.dir);
+            const outputName = this.options.outputName;
+            if (!outputName || /[/\\]/.test(outputName) || outputName === '.' || outputName === '..'
+                || rawPath !== join(builderConfig.projectRoot, 'build', outputName)) {
+                throw new Error('useBuiltinServer requires the output directory <project>/build/<outputName>');
+            }
+            const { serverService } = await import('../../../../server/server');
+            if (!serverService.isRunning) {
+                throw new Error('useBuiltinServer requires a persistent host started with Launcher.startup(); one-shot builds cannot serve resources');
+            }
+            // Bundle-only builds do not create the output before initOptions.
+            await ensureDir(rawPath);
+            registerBuildPath(this.options.platform, outputName, rawPath);
+            const server = await getServerUrl(rawPath);
+            const checked = await checkBuildCommonOptionsByKey('server', server, { ...this.options, useBuiltinServer: false });
+            if (checked && !checked.valid) throw new Error(checked.message || 'Invalid built-in resource URL');
+            this.options.server = server;
         }
         this.options.appTemplateData = {
             debugMode: this.options.debug,

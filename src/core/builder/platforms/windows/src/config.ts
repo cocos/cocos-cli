@@ -9,6 +9,10 @@ const config: IPlatformBuildPluginConfig = {
     platformType: 'WINDOWS',
     doc: 'editor/publish/windows/build-example-windows.html',
     commonOptions: {
+        // 与 Editor 一致：显示内置服务器开关，地址由公共构建流程生成。
+        useBuiltinServer: {
+            hidden: false,
+        },
         nativeCodeBundleMode: {
             default: 'wasm',
         },

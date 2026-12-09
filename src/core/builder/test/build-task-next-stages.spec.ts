@@ -13,6 +13,10 @@ const mockNewConsoleDebug = jest.fn();
 const mockNewConsoleTrackTimeEnd = jest.fn();
 const mockRestoreLogSink = jest.fn();
 const mockStopRecord = jest.fn();
+const mockGetServerUrl = jest.fn();
+const mockHost = { isRunning: true };
+jest.mock('../../../server/server', () => ({ serverService: mockHost }));
+jest.mock('../share/builder-config', () => ({ __esModule: true, default: { projectRoot: process.cwd() } }));
 
 jest.mock('fs-extra', () => ({
     ensureDir: mockEnsureDir,
@@ -32,6 +36,7 @@ jest.mock('cc', () => ({
 
 jest.mock('../manager/plugin', () => ({
     pluginManager: {
+        platformConfig: { 'test-platform': { platformType: 'WECHAT' } },
         getHooksInfo: mockGetHooksInfo,
         getBuildTemplateConfig: mockGetBuildTemplateConfig,
         getBuildStageWithHookTasks: mockGetBuildStageWithHookTasks,
@@ -42,10 +47,12 @@ jest.mock('../manager/plugin', () => ({
 jest.mock('../share/utils', () => ({
     formatMSTime: jest.fn((time: number) => `${time}ms`),
     getBuildPath: mockGetBuildPath,
+    getServerUrl: mockGetServerUrl,
 }));
 
 jest.mock('../share/common-options-validator', () => ({
     checkProjectSetting: jest.fn(),
+    checkBuildCommonOptionsByKey: jest.fn(async () => ({ valid: true })),
 }));
 
 jest.mock('../../base/console', () => ({
@@ -226,6 +233,43 @@ describe('BuildTask nextStages', () => {
             parallelism: 'all',
         }));
         mockCheckOptions.mockImplementation(async (options) => options);
+        mockHost.isRunning = true;
+        mockGetServerUrl.mockResolvedValue('http://127.0.0.1:9528/build/test-platform/test-platform/');
+    });
+
+    async function builtinTask(useBuiltinServer = true) {
+        const { BuildTask } = await import('../worker/builder');
+        const options = {
+            platform: 'test-platform', outputName: 'test-platform', packages: {},
+            useBuiltinServer, server: 'https://manual.example/',
+            designResolution: { width: 960, height: 640 }, macroConfig: {}, includeModules: [],
+            engineInfo: { typescript: { path: '' }, version: 'test' },
+        };
+        const task = new BuildTask('builtin', options as any);
+        task.result.paths.dir = require('path').join(process.cwd(), 'build', options.outputName);
+        return { task, options };
+    }
+
+    it('injects the task-local resource URL during initialization and preserves the caller config', async () => {
+        const { task, options } = await builtinTask();
+        await (task as any).initOptions();
+        expect(task.options.server).toBe(await mockGetServerUrl());
+        expect(options.server).toBe('https://manual.example/');
+    });
+
+    it('preserves manual server and does not start a listener when disabled', async () => {
+        const { task } = await builtinTask(false);
+        await (task as any).initOptions();
+        expect(task.options.server).toBe('https://manual.example/');
+    });
+
+    it('rejects one-shot hosts and unsupported output directories before starting resources', async () => {
+        const { task } = await builtinTask();
+        mockHost.isRunning = false;
+        await expect((task as any).initOptions()).rejects.toThrow('persistent host');
+        mockHost.isRunning = true;
+        task.result.paths.dir = 'custom-output';
+        await expect((task as any).initOptions()).rejects.toThrow('<project>/build/<outputName>');
     });
 
     it('runs configured nextStages after the main build and merges their custom results', async () => {
