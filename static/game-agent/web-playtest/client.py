@@ -26,7 +26,9 @@ CODE = {'PASS': 0, 'FAIL': 1, 'UNVERIFIED': 2}
 
 
 def receipt(status, stage, diagnostic='', **details):
-    return {'status': status, 'exit_code': CODE[status], 'stage': stage, 'diagnostic': diagnostic, 'scope': 'plan', **details}
+    return {'status': status, 'exit_code': CODE[status], 'stage': stage, 'diagnostic': diagnostic, 'scope': 'plan',
+            'execution': 'NOT_STARTED', 'reused': False, 'build_exit_code': None, 'browser_exit_code': None,
+            'sdk_initialization': None, **details}
 
 
 def capture(args, **kw):
@@ -40,8 +42,35 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def sdk_initialization(project):
+    # Split CLI writes this after the engine has actually initialized in this build's project.
+    path = project / 'temp/engine-sdk.json'
+    try:
+        if path.is_symlink() or path.stat().st_size > 16_384:
+            return None
+        data = json.loads(path.read_bytes())
+        if data['schemaVersion'] != 1 or data['status'] != 'initialized':
+            return None
+        report = {'initializedAt': data['initializedAt']}
+        for name in ('cli', 'engine'):
+            entry = data[name]
+            if not all(isinstance(entry[key], str) and entry[key] for key in ('path', 'version')):
+                return None
+            report[name] = {key: entry[key] for key in ('path', 'version', 'revision', 'source') if key in entry}
+        return report
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def build_diagnostic(log):
     lines = re.sub(r'\x1b\[[0-9;]*m', '', log).splitlines()
+    if 'Non-assets TypeScript errors detected' in log:
+        # This warning can print TS errors before the builder reports the task that actually failed.
+        for i, line in enumerate(lines):
+            if re.search(r'\bexecute-task .+ failed with code\b', line, re.I):
+                reason = next((value.strip() for value in lines[i+1:i+5] if value.strip().startswith('Reason:')), '')
+                if reason:
+                    return (line.strip() + '\n' + reason)[:1300]
     error = re.compile(r'\b(?:TypeError|ReferenceError|SyntaxError|ERROR|Error:|EFX\d+|TS\d{4})\b', re.I)
     for i, line in enumerate(lines):
         if line.strip() and error.search(line):
@@ -205,11 +234,16 @@ def run():
         if split_engine_selection(sdk):
             command.extend(['--engine-path', str(engine)])
         command.extend(['build', '--project', str(shadow), '--platform', 'web-mobile', '--build-config', str(build_config)])
-        with log.open('wb') as stream:
-            job = subprocess.run(command, cwd=sdk, stdin=subprocess.DEVNULL,
-                                 stdout=stream, stderr=subprocess.STDOUT, timeout=300, env=env)
-        details = {'source':source, 'plan_sha256':sha(plan_bytes),'sdk':sdk,'engine':str(engine),
-                   'evidence':str(log.relative_to(ROOT))}
+        build_log = str(log.relative_to(ROOT))
+        details = {'source':source, 'plan_sha256':sha(plan_bytes), 'sdk':sdk, 'engine':str(engine),
+                   'evidence':build_log, 'build_evidence':build_log, 'execution':'FAILED'}
+        try:
+            with log.open('wb') as stream:
+                job = subprocess.run(command, cwd=sdk, stdin=subprocess.DEVNULL,
+                                     stdout=stream, stderr=subprocess.STDOUT, timeout=300, env=env)
+        except (OSError, subprocess.SubprocessError) as error:
+            return receipt('UNVERIFIED','build',str(error)[:1000], sdk_initialization=sdk_initialization(shadow), **details)
+        details.update(build_exit_code=job.returncode, sdk_initialization=sdk_initialization(shadow))
         if job.returncode or not (dest / 'index.html').is_file():
             diagnostic = build_diagnostic(log.read_text(errors='replace'))
             infrastructure = re.search(r'EPERM|EACCES|operation not permitted|permission denied|Cannot find platform register info|module not found.*node_modules', diagnostic, re.I)
@@ -229,30 +263,31 @@ def run():
             try:
                 url = f'http://127.0.0.1:{server.server_port}/'
                 replay = capture([node, str(runner), str(local_plan), url, str(out), playwright, chrome, effect_uuid], timeout=110, env=env)
+            except (OSError, subprocess.SubprocessError) as error:
+                return receipt('UNVERIFIED','browser',str(error)[:1000], **details)
             finally:
                 server.shutdown()
                 thread.join()
+        details['browser_exit_code'] = replay.returncode
         evidence = out / 'browser.json'
         if not evidence.is_file():
             return receipt('UNVERIFIED','browser',replay.stderr.strip()[:1000] or '浏览器没有生成回执', **details)
         report = json.loads(evidence.read_bytes())
         details['evidence'] = str(evidence.relative_to(ROOT))
+        if CODE[report['status']] != replay.returncode:
+            return receipt('UNVERIFIED','browser','浏览器进程退出码和报告不一致', **details)
+        details['execution'] = 'COMPLETED'
         result = receipt(report['status'], 'browser', report['diagnostic'][:1500], **details)
-        if result['exit_code'] != replay.returncode:
-            return receipt('UNVERIFIED','browser','浏览器进程退出码和报告不一致')
         if required or report['status'] != 'PASS':
             compiler_error = effect_import_error(log.read_text(errors='replace'),required,report['diagnostic'])
             if compiler_error:
-                result = receipt('FAIL','build',compiler_error,build_evidence=str(log.relative_to(ROOT)),
-                                 browser_diagnostic=report['diagnostic'][:800],**details)
+                result = receipt('FAIL','build',compiler_error,browser_diagnostic=report['diagnostic'][:800], **details)
         if source != source_fingerprint(ROOT):
-            return receipt('UNVERIFIED','browser','试玩期间游戏源码或验收方案变化，请验证最新版本。')
+            return receipt('UNVERIFIED','browser','试玩期间游戏源码或验收方案变化，请验证最新版本。', **details)
         if not writable_cache:
             return result
         with tempfile.NamedTemporaryFile('w', dir=ARTIFACTS, delete=False) as pending:
-            names = ['browser.json', *report['screenshots']]
-            if 'build_evidence' in result:
-                names.append('build.log')
+            names = ['browser.json', 'build.log', *report['screenshots']]
             artifacts = {name:sha((out/name).read_bytes()) for name in names}
             json.dump({'key':identity,'result':result,'artifacts':artifacts},pending, ensure_ascii=False)
         Path(pending.name).replace(last)

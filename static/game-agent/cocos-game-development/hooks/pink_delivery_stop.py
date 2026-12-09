@@ -68,7 +68,7 @@ def handle(document, project, verify=gate_result, command=None, timeout=480, pro
         try:
             with db:
                 if project_preview:
-                    from pink_command_preview import command_turn, verdict
+                    import pink_command_preview
                     from pink_project_preview import play
                     from pink_preview_feedback import observed_pass
                     prompt = document.get('prompt')
@@ -77,10 +77,17 @@ def handle(document, project, verify=gate_result, command=None, timeout=480, pro
                                   r'(?:游戏|玩法|关卡).{0,30}(?:修|交付|验收|试玩|玩通)|'
                                   r'\b(?:make|create|build|fix|finish|test|playtest)\b.{0,50}\b(?:game|level|playable)\b',
                                   prompt, re.I) is not None)
-                    result = command_turn(db, event, 'project:' + key, lambda: verify(project, 'fingerprint'),
-                                          lambda: verdict(play(project, timeout, trigger='stop')), timeout,
-                                          repair_limit=3, verify_unedited=gameplay_request,
-                                          observed_pass=lambda current, submitted: observed_pass(project, session, current, submitted))
+                    role_receipts = getattr(pink_command_preview, 'ROLE_RECEIPTS', False)
+                    role_options = {'new_role_request': isinstance(prompt, str) and bool(prompt.strip())} if role_receipts else {}
+
+                    def run():
+                        receipt = play(project, timeout, trigger='stop')
+                        return receipt if role_receipts else pink_command_preview.verdict(receipt)
+
+                    result = pink_command_preview.command_turn(
+                        db, event, 'project:' + key, lambda: verify(project, 'fingerprint'), run, timeout,
+                        repair_limit=3, verify_unedited=gameplay_request,
+                        observed_pass=lambda current, submitted: observed_pass(project, session, current, submitted), **role_options)
                     if event == 'UserPromptSubmit' and not result and gameplay_request:
                         runner = Path(__file__).with_name('pink_project_preview.py').resolve()
                         if project in runner.parents:

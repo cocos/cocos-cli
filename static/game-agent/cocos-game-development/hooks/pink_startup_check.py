@@ -8,10 +8,22 @@ import sys
 
 TASKS = {
     'spine-animation': r'(?<![a-z0-9_])spine(?![a-z0-9_])|sp\.skeleton',
+    'custom-pipeline': (r'自定义(?:渲染)?管线|后处理(?:链|Pass|管线)|\bcustom\s+(?:render(?:ing)?\s+)?pipeline\b'
+                        r'|(?<![a-z0-9_])(?:setCustomPipeline|CUSTOM_PIPELINE_NAME)(?![a-z0-9_])'),
+    'gfx-backend': (r'GFX\s*(?:后端|backend\b)|图形后端|(?<![a-z0-9_])gfx\.(?:Device|CommandBuffer)(?![a-z0-9_])'
+                    r'|(?:WebGPU|WebGL2?|Metal|Vulkan)\s*(?:后端|设备|\bbackend\b|\bdevice\b)'),
+    'profiler-capture': (r'(?<![a-z0-9_])profiler(?![a-z0-9_])|\.(?:cprof|cctrace)(?![a-z0-9_])'
+                         r'|性能录制|性能剖析|(?:分析|诊断|定位).{0,8}(?:掉帧|卡顿|帧耗时)'),
+    'mini-game-platform': (
+        r'(?:微信|字节(?:跳动)?|抖音|支付宝|淘宝|OPPO|vivo|荣耀|华为|小米)\s*(?:小游戏|快游戏)'
+        r'|小游戏\s*(?:平台|构建|分包|宿主|适配|真机|SDK)'
+        r'|(?<![a-z0-9_-])(?:wechatgame(?:-playable)?|[a-z0-9-]+-mini-game|huawei-quick-game|fb-instant-games|openpaas)(?![a-z0-9_-])'
+    ),
     'ui-buttons': r'按钮|button layout',
     'keyboard-grid': r'键盘棋盘|方向键.{0,8}(?:棋盘|网格)|keyboard grid',
     'first-playable-3d': r'首个\s*3d\s*回合|首个可玩\s*3d|first playable 3d|3d\s*(?:[\u3400-\u9fff]{0,12}(?:游戏|关卡|闯关)|game\b)',
-    'effect-material': r'(?:用|拿|写|移植|编译)\s*(?:cocos\s*)?\.?effect.{0,18}(?:shader|着色器|材质)|自定义\s*(?:cocos\s*)?`?\.effect|自定义材质|custom\s+(?:cocos\s+)?(?:\.effect|effect|shader)',
+    'effect-material': (r'\.effect(?![a-z0-9_])|(?:用|拿|写|移植|编译)\s*(?:cocos\s*)?effect.{0,18}(?:shader|着色器|材质)'
+                        r'|自定义材质|custom\s+(?:cocos\s+)?(?:effect|shader)'),
     'dynamic-mesh': r'动态网格|动态\s*mesh|dynamic mesh|createdynamicmesh|(?:更新|修改|改变).{0,6}顶点(?:位置|高度|坐标)|update\s+(?:mesh\s+)?vertices',
 }
 
@@ -77,11 +89,11 @@ def handle(event, project):
         hint = next((s for s in rows if s.startswith('SCENE ')), None)
         if hint:
             parts.append(hint)
+        api = [s.split()[1] for s in rows if s.startswith('API ')]
         if task == 'ui-buttons':
-            api = [s.split()[1] for s in rows if s.startswith('API ')]
-            verified = [s for s in api if s.endswith(('.View.setDesignResolutionSize', '.ResolutionPolicy.SHOW_ALL'))]
-            if verified:
-                parts.append('当前声明 ' + '、'.join(verified))
+            api = [s for s in api if s.endswith(('.View.setDesignResolutionSize', '.ResolutionPolicy.SHOW_ALL'))]
+        if api:
+            parts.append('当前声明 ' + '、'.join(api[:4]))
         parts.extend(s[:165] for s in rows if s.startswith('VERIFY '))
         if not hint:
             example = next((Path(s.removeprefix('EXAMPLE ')) for s in rows if s.startswith('EXAMPLE ')), None)

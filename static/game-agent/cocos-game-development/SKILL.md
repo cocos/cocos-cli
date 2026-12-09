@@ -12,6 +12,8 @@ description: 在 Cocos 游戏、cocos-cli 和 cocos4 项目中开发玩法、场
 
 需要其他指引时，从下表选一项。查单个 API 直接运行 `python3 <本 Skill 目录>/scripts/capabilities.py <符号> --project . --kind api --exact --limit 3`。需要本项目经验时用 `engine_update.py notes --area <主题> --limit 2`。编辑资产时按[项目规则](references/rules.md)处理。
 
+主 Agent 默认完成实现和实际试玩。遇到规则冲突、同一 Cocos 故障经一次针对性修复仍复现，或高影响行为缺少可核验的验收时，才读[按需介入角色](references/role-intervention.md)。先用当前 SDK 的一个专题解决引擎问题。本轮验收已完整通过时直接交付。
+
 | 当前需要完成的事 | 主题与入口 |
 | --- | --- |
 | 在 PinK 新工程确认规则生效并验收首个可玩回合 | [PinK 接入与试玩验收](references/pink-playtest.md) |
@@ -24,13 +26,13 @@ description: 在 Cocos 游戏、cocos-cli 和 cocos4 项目中开发玩法、场
 | 持久化增删改场景、节点、组件、Prefab，使用 CLI 或 MCP | `scene / cli / mcp` · [场景操作与工具协议](references/cli.md) |
 | 写或修改 .effect、移植 GLSL、排查 shader 编译 | `--task effect-material` · [模板、编译、材质绑定与画面](references/effect.md) |
 | 更新运行时网格的顶点、拓扑或包围盒 | `--task dynamic-mesh` · [运行时更新网格](references/render-engine.md#运行时更新网格) |
-| 材质实例、自定义管线、引擎编译、GFX 后端 | `render / engine / gfx` · [渲染与引擎](references/render-engine.md) |
-| 定位掉帧、分析录制、对象与 Draw 归因 | `profiler` · [引擎统计、商店 Profiler 与 MCP](references/profiler.md) |
-| 对接平台 SDK、小游戏构建或修改公开 API | `platform / api` · [平台与 API](references/platform-api.md) |
+| 材质实例、自定义管线、引擎编译、GFX 后端 | `--task custom-pipeline` 或 `--task gfx-backend` · [渲染与引擎](references/render-engine.md) |
+| 定位掉帧、分析录制、对象与 Draw 归因 | `--task profiler-capture` · [引擎统计、商店 Profiler 与 MCP](references/profiler.md) |
+| 对接平台 SDK、小游戏构建或修改公开 API | `--task mini-game-platform` · [平台与 API](references/platform-api.md) |
 | 排查同一功能在 Web、小游戏或原生表现不同 | `platform` · [平台能力与真机验证](references/platform-checks.md) |
 
 首次连接实际 MCP 或复测目标设备能力时，把可重复的契约/能力写入[运行观察](references/runtime-probes.md)，按返回状态处理变化。
 
 游戏行为交付前实际启动预览、执行玩家输入并读回结果。画面、移动、跳跃、射击涉及本次需求时逐项测试，记录报告和截图。只有实际试玩通过才能标记已验收。持久化编辑保存、重开并回读。开发中得到可重复验证的用法时，可将操作和证据写入[项目学习库](references/updates.md#积累项目经验)。Skill、Rule 和 Hook 的改动由独立的工具包维护任务处理。
 
-已登记项目试玩客户端时，使用开工回执里的入口。维修先取得当前失败，只读受影响的项目代码，做能够解决已确认问题的最小改动再复验。回执有 `next_step` 时先用它，涉及不明用法再查 `knowledge` 对应章节或查询单个 API。仍需阅读工作区外的 SDK 时，根据项目声明和首错定位到具体 API 与行段。看到当前版本的浏览器 PASS 覆盖需求时，直接汇报修复和已通过的玩家操作。本轮交付复用该回执。
+已登记项目试玩客户端时，使用开工回执里的入口。可玩版本就绪后，由 Agent 按本轮原需求补齐并关联试玩方案，再执行预览验收。维修先取得当前失败，只读受影响的项目代码，做能够解决已确认问题的最小改动再复验。回执有 `next_step` 时先用它，涉及不明用法再查 `knowledge` 对应章节或查询单个 API。仍需阅读工作区外的 SDK 时，根据项目声明和首错定位到具体 API 与行段。看到当前版本的浏览器 PASS 覆盖需求时，直接汇报修复和已通过的玩家操作。本轮交付复用该回执。

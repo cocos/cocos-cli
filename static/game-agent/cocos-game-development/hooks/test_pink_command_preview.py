@@ -101,6 +101,25 @@ class ProjectPreviewTests(unittest.TestCase):
         self.assertIn('PASS', self.fire('Stop')['systemMessage'])
         self.runner.assert_called_once()
 
+    def test_explicit_new_request_supersedes_running_project_stop(self):
+        database = self.project/'project-stop.sqlite3'
+
+        def turn(db, event, run=None):
+            return pink_command_preview.command_turn(db, event, 'project:A', lambda: 'current', run, 5,
+                                                    verify_unedited=True, new_role_request=event=='UserPromptSubmit')
+
+        def submit_during_build():
+            with sqlite3.connect(database) as second:
+                self.assertEqual(turn(second, 'UserPromptSubmit'), {})
+            return 'PASS', ''
+
+        with sqlite3.connect(database) as first:
+            turn(first, 'UserPromptSubmit')
+            first.commit()
+            self.assertIn('已提交新请求', turn(first, 'Stop', submit_during_build)['stopReason'])
+            first.commit()
+            self.assertIn('PASS', turn(first, 'Stop', lambda: ('PASS', ''))['systemMessage'])
+
     def test_killed_run_can_recover_after_lease_expires(self):
         self.fire('UserPromptSubmit')
         self.source.write_text('v1')

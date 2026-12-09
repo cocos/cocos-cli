@@ -28,6 +28,8 @@ REFERENCES = (
     (r'(?:effect|shader|custom.material|custom-effect|自定义材质|着色器).{0,80}(?:draw|绘制|加载|property|uniform)|illegal property name', 'effect.md', '接入游戏并验收'),
     (r'UITransform|Widget|\bHUD\b|(?:label|文本|计数|提示|按钮).{0,50}(?:不可见|遮挡|offscreen|clipp|occlu)|(?:offscreen|clipp|occlu).{0,40}(?:label|text|button)', 'gameplay.md', '扩展成多关卡游戏'),
     (r'dynamic.mesh|MeshRenderer|SubMesh|vertex buffer|index buffer|顶点|索引网格', 'render-engine.md', '运行时更新网格'),
+    (r'\b(?:addRenderPass|addComputePass|RenderingModule|PipelineBuilder)\b|\brender graph\b', 'render-engine.md', '项目自定义管线'),
+    (r'\bgfx\.(?:Device|Buffer|Texture|CommandBuffer)\b|\bGFX (?:backend|后端)', 'render-engine.md', '定制引擎与 GFX 后端'),
     (r'__id__|missing (?:script|component)|missing class|脚本挂载|组件丢失', 'cli.md', '把游戏脚本绑定到真实场景对象'),
     (r'\b(?:KeyCode|EventKeyboard|Collider|RigidBody|touch|keydown)\b|碰撞|按键|输入事件', 'gameplay.md', '从一个回合开始'),
 )
@@ -81,6 +83,7 @@ def guidance(project, diagnostic):
         lines = path.read_text(encoding='utf-8').splitlines()
     except OSError:
         return result
+    result['engine_topic'] = path.stem
     start = next((i for i, line in enumerate(lines, 1) if line.startswith('#') and line.lstrip('#').strip() == heading), None)
     if start is None:
         result['knowledge'] = str(relative)
@@ -149,7 +152,11 @@ def project_receipt(project, timeout):
             if receipt.get('stage') != 'browser' or not re.fullmatch('[a-f0-9]{64}', str(receipt.get('source', ''))):
                 return unverified('通过回执缺少当前游戏的浏览器验收阶段或完整源码摘要。')
         if receipt['status'] == 'FAIL':
-            for key, value in guidance(project, receipt['diagnostic']).items():
+            hint = guidance(project, receipt['diagnostic'])
+            receipt.pop('engine_topic', None)
+            if 'engine_topic' in hint:
+                receipt['engine_topic'] = hint['engine_topic']
+            for key, value in hint.items():
                 receipt.setdefault(key, value)
         return receipt
     except (OSError, UnicodeError) as error:

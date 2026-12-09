@@ -1,5 +1,6 @@
 """Bind a PinK turn to the exact Web playtest plan verified by the project client."""
 import argparse
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -12,7 +13,7 @@ ROOT = Path.cwd().resolve()
 PLAN = ROOT / 'settings/game-agent-playtest.json'
 HOOKS = ROOT / 'docs/game-agent/cocos-game-development/hooks'
 sys.path.insert(0, str(HOOKS))
-from pink_command_preview import command_turn, verdict
+import pink_command_preview
 from web_source import open_state, source_fingerprint
 from pink_project_preview import play
 
@@ -21,6 +22,7 @@ GAME = re.compile(r'(?:制作|开发|做|创建|修复?|完成|修改|实现|交
                   r'\b(?:make|create|build|fix|finish|test|playtest)\b.{0,50}\b(?:game|gameplay|level|playable)\b', re.I)
 ENTRY = '.cocos-agent/web-request.py'
 BIND = f'python3 -B {ENTRY} bind'
+TRANSCRIPT_TAIL = 256 * 1024
 
 
 def state():
@@ -64,8 +66,63 @@ def bind(db, args):
 
 
 def bind_hint(request):
-    return (f'按本轮原需求补齐 settings/game-agent-playtest.json；完成后运行 {BIND} {request} "本轮原文中的步骤"'
-            '（可列多项），再运行项目试玩。用已有步骤时可直接关联。重要目标或操作提示需看清时登记 profilerHud。格式见 .cocos-agent/web-playtest.md。')
+    return ('有可玩内容后，由你按原需求生成或复用 settings/game-agent-playtest.json。'
+            f'自行运行 {BIND} {request} "本轮原文中的步骤"（可列多项），再实际试玩。'
+            '方案格式见 .cocos-agent/web-playtest.md。')
+
+
+def transcript_time(value):
+    if not isinstance(value, str) or not value.endswith('Z'):
+        raise ValueError('Expected a UTC timestamp')
+    return datetime.fromisoformat(value[:-1] + '+00:00').timestamp()
+
+
+def response_interrupted(document, submitted):
+    """Leave the native model response visible when PinK's latest model round failed."""
+    try:
+        stop_time = transcript_time(document['timestamp'])
+        path = Path(document['transcript_path'])
+        session = document['session_id']
+        if not path.is_absolute() or path.name != f'{session}.jsonl' or path.parent.name != 'transcripts' or path.is_symlink():
+            return False
+        with path.open('rb') as stream:
+            header = json.loads(stream.readline(16384))
+            data = header['data']
+            if (header['type'] != 'session.start' or data['version'] != 1
+                    or data['producer'] != 'copilot-agent' or data['sessionId'] != session):
+                return False
+            header_end = stream.tell()
+            offset = max(header_end, stream.seek(0, 2) - TRANSCRIPT_TAIL)
+            stream.seek(offset)
+            if offset > header_end:
+                stream.readline(TRANSCRIPT_TAIL)
+            tail = stream.read(TRANSCRIPT_TAIL)
+        if not tail.endswith(b'\n'):
+            return False
+        turn = None
+        for line in reversed(tail.splitlines()):
+            record = json.loads(line)
+            at = transcript_time(record['timestamp'])
+            if at > stop_time:
+                continue  # Another round may already have appended its events.
+            if at < submitted:
+                return False
+            kind = record['type']
+            if turn is None:
+                if kind != 'assistant.turn_end':
+                    return False
+                turn = record['data']['turnId']
+                if not isinstance(turn, str) or not turn:
+                    return False
+            elif kind == 'assistant.turn_start':
+                # This PinK transcript records assistant.message for every successful model result,
+                # even an empty success. The Stop event itself lacks the provider diagnostic.
+                return record['data']['turnId'] == turn
+            elif kind not in ('tool.execution_start', 'tool.execution_complete'):
+                return False
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        pass  # Keep the normal gate if there is no complete, attributable transcript.
+    return False
 
 
 def stopped(message):
@@ -89,39 +146,51 @@ def event(db, document):
         check_unedited = bool(GAME.search(prompt))
         current = fingerprint()
         # command_turn opens the write transaction. Publish its baseline and the request together.
-        command_turn(db, name, request, lambda: current, None, 480, verify_unedited=check_unedited)
+        pink_command_preview.command_turn(db, name, request, lambda: current, None, 480, verify_unedited=check_unedited)
         old = db.execute('SELECT id FROM web_turns WHERE session=?', (session,)).fetchone()
         if old is not None:
             db.execute('DELETE FROM command_sessions WHERE id=?', (old['id'],))
         db.execute('INSERT OR REPLACE INTO web_turns (session,id,prompt,baseline,check_unedited) VALUES (?,?,?,?,?)',
                    (session, request, prompt, current, check_unedited))
-        return {'hookSpecificOutput': {'hookEventName': name, 'additionalContext': '涉及玩法交付时，' + bind_hint(request)}}
+        return {'hookSpecificOutput': {'hookEventName': name, 'additionalContext': '涉及玩法交付时先实现，再验收。' + bind_hint(request)}}
     row = db.execute('SELECT * FROM web_turns WHERE session=?', (session,)).fetchone()
     if row is None:
         return stopped('尚无本会话的 UserPromptSubmit。')
     request = row['id']
-    if not row['check_unedited'] and not row['plan'] and row['baseline'] == fingerprint():
+    if document.get('transcript_path'):
+        turn = db.execute('SELECT submitted FROM command_sessions WHERE id=?', (request,)).fetchone()
+        if turn and response_interrupted(document, turn['submitted']):
+            return {}  # PinK owns the error details for its failed response.
+    unchanged = row['baseline'] == fingerprint() if not row['plan'] else False
+    if not row['check_unedited'] and not row['plan'] and unchanged:
         return {}
     try:
         digest, _ = plan()
     except (OSError, ValueError):
         digest = None
     if not row['plan'] or row['plan'] != digest:
-        reason = '本轮请求缺少对应当前方案的关联。' + bind_hint(request)
         if row['prompted']:
-            return stopped(reason)
+            return stopped('本轮仍缺实际试玩证据。交付状态待验。')
         db.execute('UPDATE web_turns SET prompted=1 WHERE id=?', (request,))
+        reason = ('Agent 需继续完成本轮任务。需要新增玩法时先做到可玩，再按开工指引自行准备并运行验收。'
+                  if unchanged else 'Agent 需按开工指引自行核对当前试玩方案并实际验收。')
         return {'hookSpecificOutput': {'hookEventName': name, 'decision': 'block', 'reason': '试玩 UNVERIFIED。' + reason}}
+
+    role_receipts = getattr(pink_command_preview, 'ROLE_RECEIPTS', False)
+    role_options = {'receipt_uses_fingerprint': True} if role_receipts else {}
 
     def run():
         receipt = play(ROOT, 480, trigger='stop')
-        if receipt['status'] == 'PASS' and receipt.get('plan_sha256') != digest:
-            return 'UNVERIFIED', '浏览器实际使用的方案与本轮关联的方案不同。'
-        if receipt['status'] == 'PASS' and receipt.get('source') != fingerprint():
-            return 'UNVERIFIED', '浏览器实际使用的源码与当前游戏不同。'
-        return verdict(receipt)
+        if receipt['status'] == 'PASS':
+            if receipt.get('plan_sha256') != digest:
+                return 'UNVERIFIED', '浏览器实际使用的方案与本轮关联的方案不同。'
+            if not role_receipts and receipt.get('source') != fingerprint():
+                return 'UNVERIFIED', '浏览器实际使用的源码与当前游戏不同。'
+        if role_receipts and receipt.get('plan_sha256') == digest:
+            return receipt
+        return pink_command_preview.verdict(receipt)
 
-    result = command_turn(db, name, request, fingerprint, run, 480, repair_limit=3)
+    result = pink_command_preview.command_turn(db, name, request, fingerprint, run, 480, repair_limit=3, **role_options)
     active = db.execute('SELECT id,plan FROM web_turns WHERE session=?', (session,)).fetchone()
     if active is None or active['id'] != request or active['plan'] != digest:
         return stopped('本次试玩期间已提交新请求或更换验收方案。')

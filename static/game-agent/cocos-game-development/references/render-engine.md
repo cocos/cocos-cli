@@ -5,7 +5,7 @@
 ## 开工时确认测试对象
 
 1. 记录游戏项目、目标场景、相机、预期画面、目标平台和后端。优先找能重现需求的一个 Mesh、两个材质或一个全屏 Pass，再扩展到整场景。
-2. 记录引擎与 CLI 各自的版本，以及 CLI 真正消费的引擎。此版本 `CLI/src/global.ts` 默认取 `packages/engine`；`CLI/src/lib/scene/scene.ts` 用这个路径启动场景 worker。独立的 cocos4 改动不会自动出现在这个 checkout 里。在 CLI 根目录运行 `git -C packages/engine rev-parse HEAD`，并用 `git -C packages/engine status --short` 核对本地补丁。发布包缺少 Git 元数据时记录分发包版本、引擎构建标识和可观察的新行为。
+2. 记录实际运行的 CLI 和 Engine SDK 身份。先在游戏根运行已安装的 `engine_update.py` 的 `sources` 子命令，核对项目绑定和声明来源。支持拆分 SDK 的 CLI 可按显式 `--engine-path`、项目 `engineSdk.path` 或机器默认选引擎；老版一体式 CLI 取自身的 `packages/engine`。试玩回执带 `sdk_initialization` 时，用其中的 CLI、Engine 路径和版本复核本次构建。源码版再对实际引擎目录核对 Git 提交和本地补丁。
 3. 确认编译进产物的模块和实际运行时选中的设备。模块声明见 `cc.config.json`，项目图形配置归一化见 `CLI/src/core/engine/graphics-config.ts`，设备创建见 `cocos/gfx/device-manager.ts` 和原生 `native/cocos/renderer/GFXDeviceManager.h`。游戏启动完成后可以记录 `director.root?.device.gfxAPI`，按当前版本的 `gfx.API` 枚举解释；配置页勾选 WebGPU 或 Vulkan 只说明请求。
 
 ## 材质与 shader
@@ -62,7 +62,7 @@ export function tintHitTarget(renderer: MeshRenderer): void {
 
 例如为 Compute Pass 增加一种资源用法，沿 `Pass → PipelineState/DescriptorSet → CommandBuffer → 后端命令` 确认使用标志、绑定类型、读写顺序与释放。最小场景让 compute 写一小组已知值，再由后续 pass 消费，按目标平台能力读回数值或验证固定画面。在含 `demos/neural-light/` 的分支，其 README 提供独立 WebGPU 的 `?verify` 参考；只有 WebGPU 工具链、设备和该 demo 可用时才作为对应后端的验收。
 
-**让游戏真正使用定制后的引擎。** 先选与 CLI 匹配的引擎基线，将改动应用在可追踪的引擎 checkout，并确认 CLI 消费它。源码版 CLI 的 `npm run compiler:engine` 调 `workflow/compiler-engine.js --force`，对 `packages/engine` 生成编辑器和 Web 编译产物。该脚本会捕获并打印异常，核对构建日志、产物更新及功能标记。改变公开 API 时在相应引擎根执行 `npm run build:declaration` 并核对消费端声明。改变原生 C++/Metal 还需要重编目标应用或模拟器；保留匹配的 native external 版本。最后从游戏正常构建入口打包、启动并验证新行为，区分 CLI 场景服务、Web preview 和设备安装包。
+**让游戏真正使用定制后的引擎。** 先选与 CLI 匹配的引擎基线，将改动应用在可追踪的引擎 checkout，再按当前 SDK 的工作流构建实际消费的路径。一体式源码 CLI 的 `npm run compiler:engine` 调 `workflow/compiler-engine.js --force`，对 `packages/engine` 生成编辑器和 Web 编译产物。构建后核对日志、产物更新和功能标记。改变公开 API 时在相应引擎根执行 `npm run build:declaration` 并核对消费端声明。改变原生 C++/Metal 还需要重编目标应用或模拟器，使用匹配的 native external 版本。最后走游戏正常构建入口并启动产物，分别记录场景服务、Web 预览和目标设备的实测结果。
 
 ## Profiler 与性能验收
 
