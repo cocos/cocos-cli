@@ -49,6 +49,10 @@ const config: IPlatformBuildPluginConfig = {
     },
     options: {
         ...baseNativeCommonOptions,
+        JobSystem: { ...baseNativeCommonOptions.JobSystem, hidden: false },
+        compressZip: { ...baseNativeCommonOptions.compressZip, hidden: false },
+        xxteaKey: { ...baseNativeCommonOptions.xxteaKey, hidden: false },
+        encrypted: { ...baseNativeCommonOptions.encrypted, hidden: false },
         executableName: {
             label: 'i18n:mac.options.executable_name',
             default: '',
