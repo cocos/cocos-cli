@@ -3,9 +3,6 @@ name: PR Test
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
-    # opengame 上先关掉 PR Test（check-changes、macOS、Windows），避免每次提交等二十分钟以上。
-    branches-ignore:
-      - opengame
   issue_comment:
     types: [created]
 
@@ -28,17 +25,9 @@ jobs:
       - name: Check changed files
         id: filter
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          # 评论触发时始终运行，但 opengame 的 PR 不跑。
+          # 评论触发时始终运行
           if [ "${{ github.event_name }}" = "issue_comment" ]; then
-            BASE_REF=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.issue.number }}" --jq .base.ref)
-            if [ "$BASE_REF" = "opengame" ]; then
-              echo "PR base is opengame, skipping pr-test."
-              echo "should_run=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
             echo "should_run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
