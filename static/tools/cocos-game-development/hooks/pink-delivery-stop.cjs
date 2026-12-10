@@ -30,10 +30,10 @@ function handle(document, project, options = {}) {
     const event = document?.hook_event_name;
     if (!['UserPromptSubmit', 'Stop'].includes(event)) return {};
     try {
-        const root = realpathSync(project);
+        const root = realpathSync.native(project);
         if (!statSync(join(root, 'package.json'), { throwIfNoEntry: false })?.isFile()
             || !statSync(join(root, 'assets'), { throwIfNoEntry: false })?.isDirectory()) return {};
-        if (document.cwd && realpathSync(document.cwd) !== root) throw new Error('workspace mismatch');
+        if (document.cwd && realpathSync.native(document.cwd) !== root) throw new Error('workspace mismatch');
         const session = document.session_id;
         if (typeof session !== 'string' || !session || session.length > 1024) throw new Error('missing session');
         const key = createHash('sha256').update(session).digest('hex');

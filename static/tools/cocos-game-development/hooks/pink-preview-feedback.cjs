@@ -33,7 +33,7 @@ function direct(command, root) {
         cursor = pattern.lastIndex;
     }
     if (args[0] === 'cd' && args[2] === '&&') {
-        if (fs.realpathSync(resolve(root, args[1])) !== root) return false;
+        if (fs.realpathSync.native(resolve(root, args[1])) !== root) return false;
         args = args.slice(3);
     }
     const suffix = args.indexOf(';');
@@ -148,7 +148,7 @@ function feedback(event, root) {
     const { hook_event_name: name, tool_name: tool, tool_input: args, session_id: session, tool_use_id: call } = event ?? {};
     if (!['PreToolUse', 'PostToolUse'].includes(name) || !['run_in_terminal', 'get_terminal_output'].includes(tool)
         || !args || typeof args !== 'object' || tool === 'run_in_terminal' && !direct(args.command, root)
-        || event.cwd && fs.realpathSync(event.cwd) !== root) return {};
+        || event.cwd && fs.realpathSync.native(event.cwd) !== root) return {};
     if (![session, call].every(value => typeof value === 'string' && value.length && value.length <= 1024)
         || tool === 'get_terminal_output' && name !== 'PostToolUse') return {};
     const client = pinnedClient(root);
@@ -219,7 +219,7 @@ function feedback(event, root) {
 }
 
 if (require.main === module) {
-    try { emitHook(feedback(readHook(), fs.realpathSync(process.cwd()))); }
+    try { emitHook(feedback(readHook(), fs.realpathSync.native(process.cwd()))); }
     catch { emitHook({}); }
 }
 module.exports = { observedPass, feedback, direct };

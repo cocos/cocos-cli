@@ -41,8 +41,8 @@ function handle(event, project) {
     if (event?.hook_event_name !== 'UserPromptSubmit') return {};
     if (!statSync(join(project, 'assets'), { throwIfNoEntry: false })?.isDirectory()
         || !statSync(join(project, 'package.json'), { throwIfNoEntry: false })?.isFile()) return {};
-    if (event.cwd && realpathSync(event.cwd) !== project) return {};
-    const toolDir = resolve(__dirname, '..');
+    if (event.cwd && realpathSync.native(event.cwd) !== project) return {};
+    const toolDir = realpathSync.native(resolve(__dirname, '..'));
     const script = join(toolDir, 'scripts/engine-update.cjs');
     const unavailable = 'Cocos 启动检查未完成。请从当前工程根运行 cocos tools engine-update check。'
         + `\n直接运行：\n${nodeToolCommand(script, ['check'])}`;
@@ -107,7 +107,7 @@ function handle(event, project) {
 }
 
 if (require.main === module) {
-    try { emitHook(handle(readHook(), realpathSync(process.cwd()))); }
+    try { emitHook(handle(readHook(), realpathSync.native(process.cwd()))); }
     catch { emitHook({}); }
 }
 module.exports = { handle, routes };

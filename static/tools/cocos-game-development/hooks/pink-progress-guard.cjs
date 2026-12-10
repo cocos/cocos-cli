@@ -170,8 +170,8 @@ function handle(document, project, now = Date.now() / 1000) {
     const validID = id => typeof id === 'string' && id.length > 0 && id.length <= 1024;
     try {
         if (!validID(document.session_id)) return {};
-        const root = fs.realpathSync(project);
-        if (!document.cwd || fs.realpathSync(document.cwd) !== root || !fs.statSync(join(root, 'assets')).isDirectory()
+        const root = fs.realpathSync.native(project);
+        if (!document.cwd || fs.realpathSync.native(document.cwd) !== root || !fs.statSync(join(root, 'assets')).isDirectory()
             || !fs.statSync(join(root, 'package.json')).isFile()) return {};
         const session = digest(document.session_id);
         let source;

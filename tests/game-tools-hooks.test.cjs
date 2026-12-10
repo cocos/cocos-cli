@@ -5,7 +5,7 @@ const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { basename, dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { DatabaseSync } = require('node:sqlite');
 const tools = '../static/tools/cocos-game-development';
@@ -19,11 +19,16 @@ const { evidence, gameFingerprint, status } = require(`${tools}/scripts/playtest
 const { serveFiles } = require(`${tools}/scripts/serve-web.cjs`);
 
 function fixture(t) {
-    const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'cocos-tools-test-')));
+    const root = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'cocos-tools-test-')));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     fs.mkdirSync(join(root, 'assets'));
     fs.writeFileSync(join(root, 'package.json'), '{}');
     return root;
+}
+
+function alternateCwd(directory) {
+    const alternate = join(dirname(directory), basename(directory).toUpperCase());
+    return fs.existsSync(alternate) ? alternate : directory;
 }
 
 function pin(root, filename, data) {
@@ -35,8 +40,13 @@ function pin(root, filename, data) {
 }
 
 test('opening hook supplies a runnable preview command when cocos and Node are absent from PATH', t => {
-    const root = join(fixture(t), "game with spaces and 'quotes'");
-    fs.mkdirSync(join(root, 'assets'), { recursive: true });
+    const parent = fixture(t);
+    const game = "game with spaces and 'quotes'";
+    const project = join(parent, game);
+    fs.mkdirSync(join(project, 'assets'), { recursive: true });
+    const root = fs.realpathSync.native(project);
+    const eventCwd = alternateCwd(join(tmpdir(), basename(parent), game));
+    assert.equal(fs.realpathSync.native(eventCwd), root);
     fs.writeFileSync(join(root, 'package.json'), JSON.stringify({ pink: { from: 'pink' } }));
     const receipt = { status: 'PASS', exit_code: 0, stage: 'browser', source: 'a'.repeat(64), diagnostic: '' };
     fs.writeFileSync(join(root, 'bench-preview.cjs'), `console.log(JSON.stringify(${JSON.stringify(receipt)}));\n`);
@@ -58,15 +68,22 @@ test('opening hook supplies a runnable preview command when cocos and Node are a
 
     const config = JSON.parse(fs.readFileSync(join(root, '.github/hooks/cocos-game-development-startup.json'), 'utf8'));
     const hook = config.hooks.UserPromptSubmit[0];
-    const event = { cwd: root, hook_event_name: 'UserPromptSubmit', prompt: 'Create a game with .effect' };
-    const startup = shell(win ? hook.windows : hook.command, JSON.stringify(event));
+    const command = win ? hook.windows : hook.command;
+    const event = { cwd: eventCwd, hook_event_name: 'UserPromptSubmit', prompt: 'Create a game with .effect' };
+    const otherProject = shell(command, JSON.stringify({ ...event, cwd: parent }));
+    assert.equal(otherProject.status, 0, otherProject.stderr);
+    assert.deepEqual(JSON.parse(otherProject.stdout), {});
+    const startup = shell(command, JSON.stringify(event));
     assert.equal(startup.status, 0, startup.stderr);
     assert.doesNotMatch(startup.stdout, /[\u0080-\uffff]/);
-    const context = JSON.parse(startup.stdout).hookSpecificOutput.additionalContext;
+    const payload = JSON.parse(startup.stdout);
+    assert.equal(payload.hookSpecificOutput?.hookEventName, 'UserPromptSubmit',
+        `Opening hook returned ${startup.stdout.trim()} for event cwd ${eventCwd} in ${root}`);
+    const context = payload.hookSpecificOutput.additionalContext;
     assert.match(context, /工程试玩入口 cocos tools playtest/);
     const invocation = context.split('\n').at(-1);
     assert.match(invocation, /pink-project-preview\.cjs/);
-    const call = { cwd: root, session_id: 'fallback-session', tool_use_id: '1', tool_name: 'run_in_terminal',
+    const call = { cwd: eventCwd, session_id: 'fallback-session', tool_use_id: '1', tool_name: 'run_in_terminal',
         tool_input: { command: invocation } };
     assert.deepEqual(feedback({ ...call, hook_event_name: 'PreToolUse' }, root), {});
     const preview = shell(invocation);
@@ -81,7 +98,7 @@ test('duplicate read protection recognizes exact and overlapping ranges and rese
     const root = fixture(t);
     const filePath = join(root, 'assets/Game.ts');
     fs.writeFileSync(filePath, 'export const value = 1;\n'.repeat(320));
-    const started = { cwd: root, session_id: 'session' };
+    const started = { cwd: alternateCwd(root), session_id: 'session' };
     const invoke = (kind, args, now = 100) => progress({ ...started, hook_event_name: kind, ...args }, root, now);
     assert.deepEqual(invoke('UserPromptSubmit'), {});
     function read(id, startLine, endLine, now = 100) {
@@ -113,7 +130,7 @@ test('Claude asset review deduplicates scoped hints and ignores files outside th
 
 test('delivery only resumes once for a failure without new evidence', t => {
     const root = fixture(t);
-    const event = { cwd: root, session_id: 'session' };
+    const event = { cwd: alternateCwd(root), session_id: 'session' };
     let fingerprint = 'before';
     let passed = false;
     const verify = (_, action) => action === 'status' ? passed : fingerprint;
