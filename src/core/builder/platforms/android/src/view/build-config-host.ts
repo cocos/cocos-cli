@@ -206,25 +206,17 @@ function getNativeEngineInfo(): NativeEngineInfo {
     }
 }
 
-export function activate() {
-    return {
-        buildHooks: {
-            [PLATFORM]: {
-                preBuildHook: async (options: Record<string, unknown>) => {
-                    const buildOptions = options as AndroidBuildOptions;
-                    const pkg = buildOptions.packages?.[PLATFORM];
-                    const patch = await createProgramPathPatch(pkg);
+export async function preBuildHook(options: Record<string, unknown>) {
+    const buildOptions = options as AndroidBuildOptions;
+    const pkg = buildOptions.packages?.[PLATFORM];
+    const patch = await createProgramPathPatch(pkg);
 
-                    if (Object.keys(patch).length) {
-                        return {
-                            packages: {
-                                [PLATFORM]: patch,
-                            },
-                        };
-                    }
-                    return;
-                },
+    if (Object.keys(patch).length) {
+        return {
+            packages: {
+                [PLATFORM]: patch,
             },
-        },
-    };
+        };
+    }
+    return;
 }
