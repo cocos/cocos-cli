@@ -3,9 +3,6 @@ name: Check DTS
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
-    # opengame 上先关掉 Check DTS。
-    branches-ignore:
-      - opengame
 
 jobs:
   check-dts:
