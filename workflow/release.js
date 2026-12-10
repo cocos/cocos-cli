@@ -7,7 +7,7 @@ const { Command } = require('commander');
 const gulp = require('gulp');
 const { runCommand, runTscCommand, create7ZipArchive, zipArchive, publishArchive } = require('./utils');
 const { materializeAssetDbWorkspace } = require('./materialize-asset-db-workspace');
-const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, toolManifestPath } = require('./release-files');
+const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath } = require('./release-files');
 const { sourceIdentity, downloadEngineSdk, validateReleaseEngine, prepareReleaseEngineArchive, publishEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
 const { sdkArchiveUrl } = require('./sdk-archive-url');
 const { resolveEnginePath } = require('./engine-path');
@@ -15,6 +15,7 @@ const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
 const { prepareBuiltReleases, validateManagementEnvironment, sendRequests } = require('./upload-release-info');
 const { uploadReleaseArchives, validateFtpEnvironment } = require('./release-ftp');
 const { buildEngineSimulator, portableCcDeclarations } = require('./pack-sdk');
+const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
 
 // Global context to share state between tasks
 const context = {
@@ -218,10 +219,16 @@ async function scanProjectFiles() {
         receiptPath: context.args.engineSdkReceipt,
         artifactName: context.engineArchive?.receipt.artifactName,
         requireTools: true,
+        includePlatforms: !usesPlatformReleaseLock(),
     });
-    console.log(`Found ${files.length} files to copy`);
-    context.allFiles = files;
+    const prepared = await prepareReleaseFiles({
+        root: context.rootDir, files: files.map(file => ({ path: file })), target: 'release',
+    });
+    context.allFiles = prepared.files;
+    context.installPlatformDependencies = usesPlatformReleaseLock()
+        ? prepared.metadata.installPlatformDependencies : [];
     context.toolManifest = toolManifest;
+    console.log(`Found ${context.allFiles.length} files to copy`);
 }
 
 /**
@@ -562,12 +569,14 @@ async function buildRelease(config, outputs) {
         console.log('Copying files into release directory...');
         const dir = extensionDir();
         let copiedCount = 0;
-        for (const file of context.allFiles) {
+        for (const { path: file, content, mode } of context.allFiles) {
             const srcPath = path.join(context.rootDir, file);
             const destPath = path.join(dir, file);
             await fs.ensureDir(path.dirname(destPath));
             if (file === toolManifestPath) {
                 await fs.writeJson(destPath, context.toolManifest, { spaces: 2 });
+            } else if (content) {
+                await fs.writeFile(destPath, content, { mode });
             } else {
                 await copyReleaseFile(srcPath, destPath, file);
             }
@@ -582,6 +591,7 @@ async function buildRelease(config, outputs) {
         await runCommand('npm', ['install', '--production'], {
             cwd: dir, env: { ...process.env, COCOS_SKIP_POSTINSTALL_PREPARE: 'true' },
         });
+        await installPlatformDependencies(dir, context.installPlatformDependencies);
     };
 
     const materializeWorkspaces = async () => {

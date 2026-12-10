@@ -38,6 +38,16 @@ Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作�
 
 `pack:cli-sdk` 和 `npm run release` 都保留小游戏平台的运行文件和工具 ZIP，排除平台根目录下的 `adapter/`、`scripts/` 及构建产物中的源码映射。
 
+### 从 CDN 使用已发布的平台插件
+
+在打包机上将 `COCOS_NPM_URL` 设为平台 npm 包的完整下载目录 URL，即可启用 CDN 平台包流程。CLI 从该目录的 `locks/latest.json` 读取最近一次完整发布的锁文件 SHA-256，也可用 `COCOS_PLATFORM_RELEASE_LOCK_SHA256` 显式指定。两种方式都会通过 GitHub API 校验锁中的每个 commit 是否等于对应 `cocos-pal-*` 默认分支的当前 HEAD。无法读取仓库时，CLI 会终止打包。
+
+在打包机配置可读取各平台仓库的 `COCOS_SOURCE_READ_TOKEN`，或使用已登录且有相同读取权限的 GitHub CLI。使用 GitHub Actions 时，将 `COCOS_NPM_URL` 配置为 CLI 仓库的 Actions Secret。自托管打包机已有符合权限的 GitHub CLI 登录时，`COCOS_SOURCE_READ_TOKEN` 可留空。要启用自动跟随 CDN 索引，清除之前固定的 `COCOS_PLATFORM_RELEASE_LOCK_SHA256` 值。
+
+如需在平台包落后时自动补发，在打包机设置 `COCOS_PLATFORM_PROTECTION_REPO` 为可信的 protection 仓库 Git 地址。使用 GitHub Actions 时可配成 CLI 仓库的 Actions Secret。`npm run release` 会在 cocos-cli 的同级目录克隆或更新 `cocos-platform-protection` 的 `main`，执行该仓库的 `npm run release`，再按新发布的 SHA-256 下载并校验一次。已有检出中的本地修改和未发布的 `main` 提交需先处理。打包机需要该仓库的 Git 读取权限、能触发其 Actions 的 GitHub CLI 登录，以及该仓库发布所需的 CDN 和 FTP 环境变量。FTP 上传目录需与 `COCOS_NPM_URL` 对应。未配置自动补发时，发现平台包落后会停止打包。`npm run pack:cli-sdk` 只消费已发布的包。
+
+`npm run release` 和 `npm run pack:cli-sdk` 都会按照发布锁下载各平台的 npm `.tgz`，校验 commit、大小与 SHA-256，并仅保留目标系统的原生加载器。下载的插件在打包阶段安装运行时依赖，已构建的 CLI 可以直接使用这些产物，无需检出 `cocos-platform-protection` 或平台插件仓库。
+
 CLI 发布会过滤本机私有配置和工作流测试文件，清理只作用于发布目录。本地预编译或从 CDN 下载的 Engine SDK 若包含本机私有配置，须重新打包后才能用于发布。
 
 无参数执行 `npm run release` 会构建两个目标并上传。指定参数时请使用 `npm run release --` 传递参数，并明确选择 `--nodejs` 或 `--electron`。发布脚本不支持 `--dry-run` 或 `--no-upload`。发布参数无效或未正确传递时，脚本会在构建前退出。

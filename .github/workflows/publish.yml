@@ -47,6 +47,10 @@ jobs:
     uses: ./.github/workflows/publish-cli.yml
     secrets:
       FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+      DOWNLOAD_BASE_URL: ${{ secrets.DOWNLOAD_BASE_URL }}
+      COCOS_NPM_URL: ${{ secrets.COCOS_NPM_URL }}
+      COCOS_PLATFORM_PROTECTION_REPO: ${{ secrets.COCOS_PLATFORM_PROTECTION_REPO }}
+      COCOS_SOURCE_READ_TOKEN: ${{ secrets.COCOS_SOURCE_READ_TOKEN }}
     with:
       nodejs: ${{ inputs.nodejs }}
       electron: ${{ inputs.electron }}

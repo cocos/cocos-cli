@@ -31,6 +31,14 @@ on:
     secrets:
       FEISHU_WEBHOOK_URL:
         required: false
+      DOWNLOAD_BASE_URL:
+        required: false
+      COCOS_NPM_URL:
+        required: false
+      COCOS_PLATFORM_PROTECTION_REPO:
+        required: false
+      COCOS_SOURCE_READ_TOKEN:
+        required: false
 
 permissions:
   contents: read
@@ -68,6 +76,11 @@ jobs:
         uses: ./.github/actions/release
         env:
           COCOS_STRICT_TOOL_DOWNLOADS: 'true'
+          COCOS_NPM_URL: '${{ secrets.COCOS_NPM_URL }}'
+          COCOS_PLATFORM_PROTECTION_REPO: '${{ secrets.COCOS_PLATFORM_PROTECTION_REPO }}'
+          COCOS_PLATFORM_RELEASE_LOCK_SHA256: '${{ vars.COCOS_PLATFORM_RELEASE_LOCK_SHA256 }}'
+          COCOS_RELEASE_DOWNLOAD_BASE_URL: '${{ secrets.DOWNLOAD_BASE_URL || vars.DOWNLOAD_BASE_URL }}'
+          COCOS_SOURCE_READ_TOKEN: '${{ secrets.COCOS_SOURCE_READ_TOKEN }}'
         with:
           publish-dir: .publish
           nodejs: ${{ inputs.nodejs == true && 'true' || 'false' }}
