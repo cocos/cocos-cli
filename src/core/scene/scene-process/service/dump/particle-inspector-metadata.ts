@@ -2,6 +2,7 @@ import type { IProperty } from '../../../@types/public';
 import type { IComponent } from '../../../common/component';
 
 type PropertyMap = Record<string, IProperty | undefined>;
+type ParticleEnumReader = (field: 'shapeType' | 'emitFrom') => IProperty['enumList'];
 
 // Creator 3.8.8, editor/inspector/components/particle-system.js:
 // getShapeTypeEmitFrom(). Keep the Inspector order, not the engine enum order.
@@ -41,7 +42,7 @@ function hide(property: IProperty | undefined): void {
     }
 }
 
-function apply3DMetadata(component: IComponent): void {
+function apply3DMetadata(component: IComponent, readOriginalEnum?: ParticleEnumReader): void {
     const fields = component.value as PropertyMap;
     const renderer = fieldsOf(fields.renderer);
     const useGPU = renderer?.useGPU?.value;
@@ -63,15 +64,24 @@ function apply3DMetadata(component: IComponent): void {
     const shape = fieldsOf(fields.shapeModule);
     const shapeType = shape?.shapeType;
     const emitFrom = shape?.emitFrom;
-    const shapeName = shapeType?.enumList?.find(entry => entry.value === shapeType.value)?.name;
-    if (typeof shapeName !== 'string' || !Object.hasOwn(emitFromNames, shapeName) || !emitFrom?.enumList) {
+    if (!shapeType?.enumList || !emitFrom?.enumList) {
         return;
     }
-    const names = emitFromNames[shapeName];
-    const options = names.map(name => emitFrom.enumList!.find(entry => entry.name === name));
+
+    const displayedOptions = emitFrom.enumList;
+    const shapeOptions = readOriginalEnum ? readOriginalEnum('shapeType') : shapeType.enumList;
+    const emitOptions = readOriginalEnum ? readOriginalEnum('emitFrom') : displayedOptions;
+    const shapeName = shapeOptions?.find(entry => entry.value === shapeType.value)?.name;
+    if (typeof shapeName !== 'string' || !Object.hasOwn(emitFromNames, shapeName)
+        || !emitOptions || emitOptions.length !== displayedOptions.length) {
+        return;
+    }
+
+    // Localization preserves the indices of the original options, including enum aliases.
+    const indices = emitFromNames[shapeName].map(name => emitOptions.findIndex(entry => entry.name === name));
     // An unfamiliar/incomplete engine enum must not silently lose options.
-    if (options.every(option => option !== undefined)) {
-        emitFrom.enumList = options.map(option => ({ ...option }));
+    if (indices.every(index => index >= 0)) {
+        emitFrom.enumList = indices.map(index => ({ ...displayedOptions[index] }));
     }
 }
 
@@ -97,9 +107,9 @@ function apply2DMetadata(component: IComponent): void {
  * Never change values, shared engine attributes or restore/write permissions:
  * hidden and UI-readonly fields must remain available to Undo snapshots.
  */
-export function applyParticleInspectorMetadata(component: IComponent): void {
+export function applyParticleInspectorMetadata(component: IComponent, readOriginalEnum?: ParticleEnumReader): void {
     if (component.type === 'cc.ParticleSystem' || component.extends?.includes('cc.ParticleSystem')) {
-        apply3DMetadata(component);
+        apply3DMetadata(component, readOriginalEnum);
     } else if (component.type === 'cc.ParticleSystem2D' || component.extends?.includes('cc.ParticleSystem2D')) {
         apply2DMetadata(component);
     }

@@ -32,9 +32,11 @@ import { TestGlobalEnv } from '../../../tests/global-env';
 import { assetManager } from '..';
 import { getDeserializeResult } from '../asset-handler/utils';
 import type { IProperty } from '../../scene/@types/public';
+import i18n from '../../base/i18n';
 import {
     applyPropertyObjectOperation,
     encodePropertyObject,
+    encodeSerializedObject,
     queryPropertyObjectOperationCapabilities,
 } from '../serialized-data';
 
@@ -45,6 +47,34 @@ describe('serialized asset data', function () {
 
     beforeAll(async () => {
         await globalSetup();
+    });
+
+    it('resolves property labels while preserving marker-like data', () => {
+        const reference = 'i18n:assets.create_asset.folder';
+        const engineReference = 'i18n:ENGINE.testProperty.label';
+        i18n.registerLanguagePatch('en', 'ENGINE.testProperty', { label: '$t(common.save)' });
+        const attributes = {
+            default: reference,
+            displayName: reference,
+            tooltip: '',
+            group: { id: reference, name: engineReference },
+            bitmaskList: [{ name: reference, value: reference }],
+            userData: { resourceId: reference },
+        };
+        const label = i18n.transI18nName(reference);
+        expect(label).not.toBe(reference);
+        expect(encodeSerializedObject(reference, attributes)).toMatchObject({
+            default: reference,
+            value: reference,
+            displayName: label,
+            tooltip: '',
+            group: { id: reference, name: 'Save' },
+            bitmaskList: [{ name: label, value: reference }],
+            userData: { resourceId: reference },
+        });
+        expect(attributes.group.name).toBe(engineReference);
+        expect(attributes.bitmaskList[0].name).toBe(reference);
+        expect(attributes.userData.resourceId).toBe(reference);
     });
 
     it.each([

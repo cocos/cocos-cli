@@ -14,10 +14,13 @@ jest.mock('../scene-process/service/dump/light-probe-metadata', () => ({ withLig
 jest.mock('../scene-process/service/dump/lightmap-metadata', () => ({ withLightmapTextureType: (attrs: object) => attrs }));
 jest.mock('../scene-process/service/prefab/utils', () => ({ prefabUtils: { getMountedRoot: () => undefined } }));
 jest.mock('../scene-process/service/core', () => ({ Service: {} }));
-jest.mock('../scene-process/i18n', () => ({ __esModule: true, default: { transI18nName: (value: string) => value } }));
+jest.mock('../scene-process/i18n', () => ({
+    __esModule: true,
+    default: { transI18nName: (value: string) => value === 'i18n:scene.test' ? 'Scene label' : value },
+}));
 jest.mock('cc', () => ({ MobilityMode: {}, js: { getClassName: () => '' } }));
 
-import { encodeNode, encodeScene } from '../scene-process/service/dump/encode';
+import { encodeNode, encodeObject, encodeScene } from '../scene-process/service/dump/encode';
 import type { Node } from 'cc';
 
 class ProbeInfo {
@@ -63,6 +66,30 @@ describe('node dump projection before encoding', () => {
         Object.defineProperty(globals.lightProbeInfo, '_data', { value: 17 });
         expect(encodeScene({ name: 'Scene', uuid: 'scene', children: [], _globals: globals })._globals.lightProbeInfo.value)
             .toMatchObject({ _data: { value: 17 } });
+    });
+
+    it('translates display metadata without changing property or caller data', () => {
+        const reference = 'i18n:scene.test';
+        const attributes = {
+            displayName: reference,
+            tooltip: '',
+            group: { id: reference, name: reference },
+            enumList: [{ name: reference, value: reference }, reference],
+            default: reference,
+            userData: { resourceId: reference },
+        };
+        expect(encodeObject(reference, attributes)).toMatchObject({
+            displayName: 'Scene label',
+            tooltip: '',
+            group: { id: reference, name: 'Scene label' },
+            enumList: [{ name: 'Scene label', value: reference }, reference],
+            default: reference,
+            value: reference,
+            userData: { resourceId: reference },
+        });
+        expect(attributes.group.name).toBe(reference);
+        expect(attributes.enumList).toEqual([{ name: reference, value: reference }, reference]);
+        expect(attributes.userData.resourceId).toBe(reference);
     });
     it('does not encode component properties or children for node-only reads', () => {
         const node = { uuid: 'probe', active: true, name: 'Probe', objFlags: 0, position: { x: 1 }, eulerAngles: {}, scale: {},

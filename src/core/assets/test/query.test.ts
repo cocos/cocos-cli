@@ -8,6 +8,7 @@ import { globalSetup } from '../../test/global-setup';
 import { TestGlobalEnv } from '../../../tests/global-env';
 import assetOperation from '../manager/operation';
 import { ICreateMenuInfo } from '../@types/protected';
+import i18n from '../../base/i18n';
 
 const { join, extname } = require('path');
 const { existsSync, remove } = require('fs-extra');
@@ -50,6 +51,22 @@ describe('测试 db 的查询接口', function () {
         it('正常查询到资源创建列表', () => {
             expect(Array.isArray(result)).toBe(true);
             expect(result.length > 0).toBe(true);
+        });
+
+        it.each([['en', 'Folder'], ['zh', '文件夹']])('uses the CLI directory label in %s', async (language, label) => {
+            const previousLanguage = i18n._lang;
+            await i18n.setLanguage(language);
+            const original = i18n.transI18nName('i18n:ENGINE.assets.newFolder');
+            try {
+                i18n.registerLanguagePatch(language, 'ENGINE.assets', { newFolder: 'Engine folder label' });
+                const menu = await assetManager.getCreateMap();
+                expect(menu.find((entry) => entry.handler === 'directory')).toEqual({
+                    handler: 'directory', label, fullFileName: 'folder', name: 'default',
+                });
+            } finally {
+                i18n.registerLanguagePatch(language, 'ENGINE.assets', { newFolder: original });
+                await i18n.setLanguage(previousLanguage);
+            }
         });
 
         it('所有数据都包含必要信息', () => {
