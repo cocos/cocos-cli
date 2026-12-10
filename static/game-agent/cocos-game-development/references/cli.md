@@ -11,12 +11,12 @@
 
 后端入口在 `src/mcp/start-server.ts`、`src/mcp/mcp.middleware.ts`、`src/api/decorator/decorator.ts` 和 `src/core/project-backend/runtime.ts`。资产模板 `cocos://assets/cc.SceneAsset`、`cocos://assets/cc.Prefab` 和 `cocos://assets/cc.Material` 可供支持 resources/read 的 MCP 客户端按类型列出项目资产。
 
-宿主只有文件和终端工具时，可调用同包的 `scripts/cocos-mcp.cjs`，用实际 Cocos SDK 随附的 MCP 客户端连接回环地址。`SDK` 指向实际 CLI 的安装根，`SKILL` 指向本 Skill。先从启动输出取得 `MCP_URL`，再依次调用工具：
+宿主只有文件和终端工具时，可运行 `cocos tools mcp`，用实际 Cocos SDK 随附的 MCP 客户端连接回环地址。`SDK` 指向实际 CLI 的安装根。先从启动输出取得 `MCP_URL`，再依次调用工具：
 
 ```sh
-node "$SKILL/scripts/cocos-mcp.cjs" --sdk-root "$SDK" --url "$MCP_URL" list
-node "$SKILL/scripts/cocos-mcp.cjs" --sdk-root "$SDK" --url "$MCP_URL" schema scene-query-current
-node "$SKILL/scripts/cocos-mcp.cjs" --sdk-root "$SDK" --url "$MCP_URL" call scene-query-current
+cocos tools mcp --sdk-root "$SDK" --url "$MCP_URL" list
+cocos tools mcp --sdk-root "$SDK" --url "$MCP_URL" schema scene-query-current
+cocos tools mcp --sdk-root "$SDK" --url "$MCP_URL" call scene-query-current
 ```
 
 带参数的工具使用 `call 工具名 --args '<JSON 对象>'` 或 `--args-file 配置文件`。支持项目后端发现的发行版可用 `--project "$PROJECT" --sdk-root "$SDK"` 定位已经就绪的 MCP。该脚本连接现有服务，业务或协议失败返回非零退出码。宿主占用工程且没有暴露 MCP 时，参考[空白 3D 工作流](first-playable-3d.md)选择单独工程副本。
@@ -43,7 +43,7 @@ node "$SKILL/scripts/cocos-mcp.cjs" --sdk-root "$SDK" --url "$MCP_URL" call scen
 
 ### 把游戏脚本绑定到真实场景对象
 
-配套示例 [TapRound.ts](../examples/TapRound.ts) 需要两个 Button 和一个 Label。把它放入游戏的 `assets/scripts/TapRound.ts`，导入后查询组件列表。在有 Canvas 的 2D 场景中创建 Target、Restart 两个 Button 节点、Score 标签和 Game 空节点，将两个按钮放到不同的可点击位置。对三个 UI 节点调用 `scene-query-node` 并开启 includeComponents，记录各自 Button 或 Label **组件**的 uuid；如果已有组件，复用返回对象。
+配套示例 `tools/cocos-game-development/examples/TapRound.ts` 需要两个 Button 和一个 Label。把它放入游戏的 `assets/scripts/TapRound.ts`，导入后查询组件列表。在有 Canvas 的 2D 场景中创建 Target、Restart 两个 Button 节点、Score 标签和 Game 空节点，将两个按钮放到不同的可点击位置。对三个 UI 节点调用 `scene-query-node` 并开启 includeComponents，记录各自 Button 或 Label **组件**的 uuid；如果已有组件，复用返回对象。
 
 以下是一次实际场景中的参数结构。示例中的组件路径与 UUID 应从当前工程查询。先调用 `scene-add-component`：
 

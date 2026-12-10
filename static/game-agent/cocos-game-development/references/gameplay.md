@@ -14,7 +14,7 @@
 
 ## 可照做的例子：三次命中小游戏
 
-示例 [TapRound.ts](../examples/TapRound.ts) 只依赖游戏侧的 `cc`。`target`、`restart` 需要两个不同的 Button 组件，`scoreLabel` 需要一个 Label 组件。
+示例 `tools/cocos-game-development/examples/TapRound.ts` 只依赖游戏侧的 `cc`。`target`、`restart` 需要两个不同的 Button 组件，`scoreLabel` 需要一个 Label 组件。
 
 1. **建项目和场景。** 新工程用 `cocos create --project "$GAME_ROOT" --type 2d`。在新工程中接入场景服务，新建并打开 2D 场景 Arena。若需求指向已有场景，打开指定资产、记录其 URL 和 UUID，后续步骤都在该场景执行。两种情况下都先读出实际 Canvas 路径。[CLI 手册](cli.md) 给出建场景、Label、查属性、保存的工具名和 JSON。现有工程先查同名节点或组件，用返回的标识更新，避免重复执行后出现第二套 UI。
 2. **放置可交互的 UI。** 在 Canvas 下创建两个可见的 Button 节点 Target、Restart 和一个 Label 节点 Score。用按钮模板或项目现有 UI Prefab 设置背景与可见文字（如“命中”“重开”）。例如三个控件的局部 y 坐标依次为 0、−100、100，两个按钮的 UITransform 尺寸至少能覆盖其文案。保留模板 Canvas 所需的相机和对 UI 层的可见性。

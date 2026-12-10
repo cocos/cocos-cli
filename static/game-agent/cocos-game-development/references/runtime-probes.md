@@ -5,11 +5,10 @@
 以下命令在游戏根执行。`TARGET` 使用项目长期沿用的稳定名字，例如 `pink-editor`、`qa-android-webgl2`。同一设备组、同一后端的升级继续用原目标名。并行维护不同宿主、设备类别或测试套件时给它们独立名字。
 
 ```sh
-AGENT=.agents/skills/cocos-game-development/scripts/engine_update.py
-python3 "$AGENT" probe --area mcp --target pink-editor --input "$TOOLS_JSON"
-python3 "$AGENT" probe --area gfx --target qa-android-webgl2 --input "$DEVICE_JSON"
-python3 "$AGENT" check
-python3 "$AGENT" sources
+cocos tools engine-update probe --area mcp --target pink-editor --input "$TOOLS_JSON"
+cocos tools engine-update probe --area gfx --target qa-android-webgl2 --input "$DEVICE_JSON"
+cocos tools engine-update check
+cocos tools engine-update sources
 ```
 
 `probe` 登记观测并返回与 `check` 一致的状态。已登记目标出现差异时，从 `plan --area mcp` 或 `plan --area gfx` 取具体增删改，再沿[增量学习流程](updates.md)核对受影响的用法。`sources` 里每条 probe 的 `observed_at` 是本地登记时间，`local_source` 是当时的本地来源指纹，`matches_local_source` 表示它是否匹配当前来源。复用设备测试结果时同时看这三项，以及目标自己的宿主、系统或驱动版本。

@@ -1,8 +1,8 @@
-import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { BaseCommand } from './base';
 import { getEnginePathOverride, GlobalPaths } from '../global';
+import { runGameTool } from './tools';
 
 interface InstallOptions {
     project: string;
@@ -27,12 +27,11 @@ export class AgentCommand extends BaseCommand {
             .option('--node <executable>', 'Override the Node executable for Web builds')
             .option('--playwright <module>', 'Playwright module name or absolute module path')
             .option('--chrome <executable>', 'Chromium executable for Web playtests')
-            .option('--use-project-preview', 'Register the existing project-owned bench-preview.py as the playtest client')
+            .option('--use-project-preview', 'Register the existing project-owned JavaScript bench-preview client')
             .option('--with-browser', 'Provision Playwright and Chromium on this computer when missing')
             .option('--upgrade', 'Update distributed files while preserving local customizations')
             .action((options: InstallOptions) => {
-                const args = ['-E', '-s', '-B', join(sdk, 'static/game-agent/setup.py'),
-                    resolve(options.project)];
+                const args = [resolve(options.project)];
                 if (options.node) args.push('--node', options.node);
                 if (options.sdk) {
                     args.push('--sdk', resolve(options.sdk));
@@ -47,19 +46,7 @@ export class AgentCommand extends BaseCommand {
                 if (options.withBrowser) args.push('--with-browser');
                 if (options.useProjectPreview) args.push('--use-project-preview');
 
-                const pathKey = Object.keys(process.env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
-                const path = [dirname(process.execPath), process.env[pathKey]].filter(Boolean).join(delimiter);
-                const env = { ...process.env, [pathKey]: path };
-                const launchers = process.platform === 'win32' ? [['py', '-3'], ['python']] : [['python3']];
-                for (const [executable, ...prefix] of launchers) {
-                    const result = spawnSync(executable, [...prefix, ...args], { stdio: 'inherit', env });
-                    if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') continue;
-                    if (result.error) console.error(result.error.message);
-                    process.exitCode = result.status ?? 1;
-                    return;
-                }
-                console.error('Python 3.9 or later is required to install and run the Cocos game development Agent.');
-                process.exitCode = 1;
+                runGameTool('setup.cjs', args);
             });
     }
 }

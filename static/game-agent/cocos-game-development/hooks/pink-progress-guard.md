@@ -4,45 +4,13 @@
 
 ## 接入项目
 
-在 PinK 本地 Agent 的受信任工作区启用 `chat.useHooks`，确认 `chat.hookFilesLocations` 包含 `.github/hooks`。安装本技能后，可将下面配置保存为项目的 `.github/hooks/cocos-read-progress.json`。已有同名文件时，把三个命令追加到对应事件数组。例子适用于技能位于 `.agents/skills/cocos-game-development` 的项目。三个事件都需要设置 `cwd` 为项目根。
+在 PinK 本地 Agent 的受信任工作区启用 `chat.useHooks`，确认 `chat.hookFilesLocations` 包含 `.github/hooks`。CLI 安装时生成 `.github/hooks/cocos-game-progress.json`。若维护者使用自有 Hook 配置，可参照下面的三个事件合并命令，每种事件保留一条。`cwd` 设置为项目根，命令从项目工具目录启动。
 
-```json
-{
-  "hooks": {
-    "UserPromptSubmit": [
-      {
-        "type": "command",
-        "command": "python3 .agents/skills/cocos-game-development/hooks/pink_progress_guard.py",
-        "windows": "py -3 .agents/skills/cocos-game-development/hooks/pink_progress_guard.py",
-        "cwd": ".",
-        "timeout": 5
-      }
-    ],
-    "PreToolUse": [
-      {
-        "type": "command",
-        "command": "python3 .agents/skills/cocos-game-development/hooks/pink_progress_guard.py",
-        "windows": "py -3 .agents/skills/cocos-game-development/hooks/pink_progress_guard.py",
-        "cwd": ".",
-        "timeout": 5
-      }
-    ],
-    "PostToolUse": [
-      {
-        "type": "command",
-        "command": "python3 .agents/skills/cocos-game-development/hooks/pink_progress_guard.py",
-        "windows": "py -3 .agents/skills/cocos-game-development/hooks/pink_progress_guard.py",
-        "cwd": ".",
-        "timeout": 5
-      }
-    ]
-  }
-}
-```
+从安装器生成的 `.github/hooks/cocos-game-progress.json` 复制三个事件的命令即可。命令使用本机安装时登记的 Node 路径。
 
 ## 范围和恢复条件
 
-- 只处理 `assets` 下的脚本、场景、Prefab、材质、Effect、Chunk 及其元数据，以及项目 `AGENTS.md`、本包入口和 `references`、`examples` 中的 Markdown 或 TypeScript 文件。文件须是 2 MiB 以内的普通文件。跳过隐藏路径、符号链接、硬链接、外部路径及其他工具。Shell 和沙箱终端中的 `cat` 仍由宿主处理。
+- 检查 `assets` 下的脚本、场景、Prefab、材质、Effect、Chunk 及其元数据，以及项目 `AGENTS.md`、本包入口和 `references` 中的 Markdown。文件须是 2 MiB 以内的普通文件。跳过隐藏路径、符号链接、硬链接、外部路径及其他工具。Shell 和沙箱终端中的 `cat` 仍由宿主处理。
 - 对不同范围，Hook 合并同一磁盘版本最近 10 分钟内成功读取的行区间。例如先读第 1–150 行和第 151–250 行，再读第 130–180 行，可以成功回查一次。紧接着读第 85–130 行会被拦截；若读第 245–260 行，则包含新的行，可以继续。如中间有未读过的一行，整个请求也可以执行。新提交和不同会话独立计数。
 - 只有 `startLine/endLine` 显式请求且每次不超过 300 行时，Hook 才用于跨范围判断。记录中的区间裁到磁盘文件实际末行，只计能按 UTF-8 读取、且此次范围内每行不超过 2,000 个 UTF-16 单元的文本。较宽范围和 `offset/limit` 调用沿用相同参数的重复检查。仅成功返回的原生工具调用计入区间或消耗回查机会；多个读取在首次成功回调之前并发发出时，仍可能同时执行。
 - 已保存的文件发生变化或窗口到期即可重新读取同一范围。PinK 能从尚未保存的编辑器缓冲区读取内容，Hook 只能校验磁盘文件。该情形可以先保存文件，或等窗口到期后刷新。宿主缺少事件字段、状态不可写或响应格式无法确认时，Hook 返回空对象，由 PinK 正常处理调用。
@@ -56,8 +24,8 @@
 
 PinK 0.0.2.2 的显式行号从 1 开始、包含末行，两端裁到文件行数。`SBr` 只在另一种 `offset/limit` 模式里使用 2,000 行上限，`rBe` 在两种模式下都会截断单个过长的行。实测显式请求的第 1–150 与第 1–300 行均能逐行匹配文件，300 行是本 Hook 采用的保守范围。宿主的成功事件表明工具完成了读取，模型后续实际保留多少上下文仍取决于宿主。
 
-从引擎仓库根执行本地测试。
+从 cocos-cli 仓库根执行本地测试。
 
 ```sh
-python3 -B -m unittest discover -s docs/game-agent/cocos-game-development/hooks -p 'test_pink_progress_guard.py'
+node --test tests/game-tools-hooks.test.cjs
 ```

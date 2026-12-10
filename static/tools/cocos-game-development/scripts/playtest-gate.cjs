@@ -1,0 +1,152 @@
+#!/usr/bin/env node
+'use strict';
+
+const { createHash, randomUUID } = require('node:crypto');
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const { basename, join, relative, resolve, sep } = require('node:path');
+const { parseArgs } = require('node:util');
+
+const projectFiles = ['assets', 'settings', 'build-templates', 'package.json', 'tsconfig.json', 'profiles', 'extensions',
+    'preview-template', 'project.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'node_modules/.package-lock.json'];
+const actions = new Set(['visual', 'move', 'jump', 'fire']);
+const screenshots = ['fire', 'jump', 'move', 'ready'];
+const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function hash(bytes) {
+    return createHash('sha256').update(bytes).digest();
+}
+
+function fileHash(path) {
+    const sha = createHash('sha256');
+    const handle = fs.openSync(path, 'r');
+    const buffer = Buffer.allocUnsafe(1024 * 1024);
+    try {
+        for (let count; (count = fs.readSync(handle, buffer)) > 0;) sha.update(buffer.subarray(0, count));
+    } finally { fs.closeSync(handle); }
+    return sha.digest();
+}
+
+function gameFingerprint(project) {
+    const digest = createHash('sha256');
+    function add(path, ancestors) {
+        const parts = relative(project, path).split(sep);
+        if (['.DS_Store', '.gitkeep'].includes(basename(path)) || parts.includes('.git')) return;
+        const identity = parts.join('/') + '\0';
+        const entry = fs.lstatSync(path, { throwIfNoEntry: false });
+        if (!entry) return;
+        if (entry.isSymbolicLink()) digest.update('L').update(identity).update(hash(fs.readlinkSync(path, { encoding: 'buffer' })));
+        const info = entry.isSymbolicLink() ? fs.statSync(path, { throwIfNoEntry: false }) : entry;
+        if (info?.isDirectory()) {
+            const real = fs.realpathSync(path);
+            if (ancestors.has(real)) return;
+            const next = new Set([...ancestors, real]);
+            const names = fs.readdirSync(path).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+            for (const child of names) add(join(path, child), next);
+        } else if (info?.isFile()) digest.update('F').update(identity).update(fileHash(path));
+    }
+    for (const file of projectFiles) add(join(project, file), new Set([project]));
+    return digest.digest('hex');
+}
+
+function readJSON(path) {
+    if (fs.statSync(path).size > 4_000_000) throw new Error(`playtest JSON exceeds 4 MB: ${basename(path)}`);
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(path)));
+}
+
+function evidence(path) {
+    if (fs.lstatSync(path).isSymbolicLink()) throw new Error('验收报告不能指向其他路径');
+    const data = readJSON(path);
+    if (data?.schemaVersion !== 1 || data.status !== 'PASS') throw new Error('浏览器验收未通过，请查看 report.json');
+    const { checks, errors, inputs, url, artifacts } = data;
+    if (!Array.isArray(checks) || checks.length !== actions.size || new Set(checks.map(check => check?.id)).size !== actions.size
+        || checks.some(check => !actions.has(check?.id) || check.status !== 'PASS')) throw new Error('画面、移动、跳跃和射击必须全部通过');
+    if (!Array.isArray(errors) || errors.length || !inputs?.length || !url) throw new Error('报告需要实际预览、输入记录和无异常的运行结果');
+    if (!artifacts || screenshots.some(key => !Object.hasOwn(artifacts, key))) throw new Error('报告缺少四个关键画面');
+    const hashes = { 'report.json': fileHash(path).toString('hex') };
+    for (const key of screenshots) {
+        const name = artifacts[key];
+        if (typeof name !== 'string' || /[/\\]/.test(name) || !name.endsWith('.png')) throw new Error(`截图路径异常: ${key}`);
+        const image = join(resolve(path, '..'), name);
+        if (!fs.lstatSync(image, { throwIfNoEntry: false })?.isFile()) throw new Error(`截图缺失: ${key}`);
+        const raw = fs.readFileSync(image);
+        if (raw.length < 33 || !raw.subarray(0, png.length).equals(png)) throw new Error(`截图无效: ${key}`);
+        hashes[name] = hash(raw).toString('hex');
+    }
+    if (Object.keys(hashes).length !== screenshots.length + 1) throw new Error('各验收动作需要各自的截图');
+    return hashes;
+}
+
+function checkedReport(project, root) {
+    const stored = readJSON(join(root, 'latest.json'));
+    if (stored?.source !== gameFingerprint(project)) throw new Error('验收以后游戏源码或配置发生变化，请重新试玩');
+    const run = stored.run;
+    if (typeof run !== 'string' || !run.startsWith('run-') || /[/\\]/.test(run)) throw new Error('验收记录无效');
+    const report = join(root, run, 'report.json');
+    const actual = evidence(report);
+    if (fs.realpathSync(report) !== report || !stored.evidence || Object.keys(actual).length !== Object.keys(stored.evidence).length
+        || Object.entries(actual).some(([name, hash]) => stored.evidence[name] !== hash)) throw new Error('验收证据发生变化，请重新试玩');
+    return report;
+}
+
+function stateRoot(project) {
+    for (const file of ['.cocos-agent', '.cocos-agent/playtests', '.cocos-agent/playtests/latest.json']) {
+        if (fs.lstatSync(join(project, file), { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('验收路径不能指向其他目录');
+    }
+    return join(project, '.cocos-agent/playtests');
+}
+
+function status(project) {
+    try { return { report: checkedReport(project, stateRoot(project)) }; }
+    catch (error) { return { error: error.message }; }
+}
+
+function run(project, config) {
+    const root = stateRoot(project);
+    fs.mkdirSync(root, { recursive: true });
+    try { fs.writeFileSync(join(root, '.gitignore'), '*\n', { flag: 'wx' }); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+    const folder = fs.mkdtempSync(join(root, 'run-'));
+    const report = join(folder, 'report.json');
+    const source = gameFingerprint(project);
+    const child = spawnSync(process.execPath, [join(__dirname, 'playtest-web.cjs'), '--config', config, '--out', folder],
+        { cwd: project, stdio: 'inherit' });
+    if (child.error) throw child.error;
+    if (child.status) {
+        console.log(`NEEDS_PLAYTEST 浏览器验收未通过；本次证据路径 ${folder}`);
+        return 1;
+    }
+    const hashes = evidence(report);
+    if (gameFingerprint(project) !== source) throw new Error('试玩中发生了代码或配置变化，请重新构建、预览并试玩');
+    const temporary = join(root, `.receipt-${randomUUID()}.tmp`);
+    try {
+        fs.writeFileSync(temporary, JSON.stringify({ source, run: basename(folder), evidence: hashes }, null, 2), { flag: 'wx' });
+        fs.renameSync(temporary, join(root, 'latest.json'));
+    } finally { fs.rmSync(temporary, { force: true }); }
+    console.log(`PASS ${report}`);
+    return 0;
+}
+
+function main(args) {
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+        project: { type: 'string' }, config: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+    } });
+    if (values.help) { console.log('Usage: cocos tools playtest-gate [--project <game>] fingerprint|status|run [--config <config>]'); return 0; }
+    const project = fs.realpathSync(resolve(values.project ?? '.'));
+    if (!fs.statSync(join(project, 'package.json'), { throwIfNoEntry: false })?.isFile()) throw new Error('在游戏项目根运行验收');
+    if (positionals.length !== 1) throw new Error('指定 fingerprint、status 或 run');
+    if (positionals[0] === 'fingerprint') { console.log(gameFingerprint(project)); return 0; }
+    if (positionals[0] === 'status') {
+        const result = status(project);
+        console.log(result.report ? `PASS ${result.report}` : `NEEDS_PLAYTEST ${result.error}`);
+        return result.report ? 0 : 1;
+    }
+    if (positionals[0] === 'run' && values.config) return run(project, fs.realpathSync(values.config));
+    throw new Error('使用 run 时必须指定 --config');
+}
+
+if (require.main === module) {
+    try { process.exitCode = main(process.argv.slice(2)); }
+    catch (error) { console.error(error.message); process.exitCode = 1; }
+}
+module.exports = { gameFingerprint, evidence, status, main };

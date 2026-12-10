@@ -4,11 +4,11 @@
 
 ## 接入工程
 
-1. 在游戏根目录打开 PinK，确认使用本地 Agent，工作区已受信任，设置 `chat.useHooks` 已开启，`chat.hookFilesLocations` 包含 `.github/hooks`。准备预览服务和该游戏的键鼠射击试玩配置，先用同包 `scripts/playtest_gate.py --project <游戏根> run --config <试玩配置>` 跑通四项验收。
-2. 将 [pink-shooter-hooks.json](pink-shooter-hooks.json) 复制为游戏根下的 `.github/hooks/cocos-playtest.json`。文件中两个命令使用项目安装目录 `.agents/skills/cocos-game-development/`。若 Skill 位于其他位置，同步调整两个事件的 `command` 和 `windows` 字段。使用 Windows 的工程需安装带 `py -3` 启动器的 Python，或改为工作机已有的 Python 命令。已有同名配置时合并两个事件的命令。
+1. 在游戏根目录打开 PinK，确认使用本地 Agent，工作区已受信任，设置 `chat.useHooks` 已开启，`chat.hookFilesLocations` 包含 `.github/hooks`。准备预览服务和该游戏的键鼠射击试玩配置，先用 `cocos tools playtest-gate --project <游戏根> run --config <试玩配置>` 跑通四项验收。
+2. 将 `tools/cocos-game-development/hooks/pink-shooter-hooks.json` 复制为游戏根下的 `.github/hooks/cocos-playtest.json`。两个事件从项目工具目录启动执行器。macOS 和 Windows 都使用安装时登记的本机 Node。已有同名配置时合并两个事件的命令。
 3. 发送一个新请求。首次 `UserPromptSubmit` 保存本会话的游戏文件指纹。游戏文件没有变化时，结束一次纯讨论即可放行。内容改变且缺少当前指纹对应的 PASS 时，`Stop` 把补测要求交还给 Agent。Agent 如完成试玩，本轮正常结束。如自动补测后的下一次 Stop 仍缺证，PinK 显示未验收并终止这一轮。之后发送新的用户请求可以继续处理。需撤销时，移除上述两个命令。
 
-可在 PinK 的 **PinK Chat Hooks** 输出通道核对两个事件及实际命令。PinK 0.0.2.2 的会话列表在硬中止后会显示「已完成」。展开对话末尾的「被 Stop 挂钩阻止」查看未验收原因，并用 `playtest_gate.py status` 核对试玩结果。已有请求中途才打开 Hook 时需再发送一次新请求，才能记录修改前基线。仅有构建成功或历史截图时，门禁仍会要求当前代码的试玩证据。明确取消、应用退出、未受信任工作区或其他聊天宿主的结束行为由各自宿主控制。
+可在 PinK 的 **PinK Chat Hooks** 输出通道核对两个事件及实际命令。PinK 0.0.2.2 的会话列表在硬中止后会显示「已完成」。展开对话末尾的「被 Stop 挂钩阻止」查看未验收原因，并用 `cocos tools playtest-gate status` 核对试玩结果。已有请求中途才打开 Hook 时需再发送一次新请求，才能记录修改前基线。仅有构建成功或历史截图时，门禁仍会要求当前代码的试玩证据。明确取消、应用退出、未受信任工作区或其他聊天宿主的结束行为由各自宿主控制。
 
 ## 本地协议与状态
 

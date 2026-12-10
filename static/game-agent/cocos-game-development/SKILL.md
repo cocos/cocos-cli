@@ -3,14 +3,14 @@ name: cocos-game-development
 description: 在 Cocos 游戏、cocos-cli 和 cocos4 项目中开发玩法、场景、材质、引擎与小游戏，使用当前版本接口并按需学习能力变化。
 ---
 
-如果 PinK 已返回本轮 Cocos 开工检查状态，直接使用该结果。否则从目标工程根执行一次 `python3 <本 Skill 目录>/scripts/engine_update.py check`。任务匹配下文的 `--task` 时直接追加该参数。已检查过且需要另一项指引时，用 `task <任务名>`。
+如果 PinK 已返回本轮 Cocos 开工检查状态，直接使用该结果。否则从目标工程根执行一次 `cocos tools engine-update check`。任务匹配下文的 `--task` 时直接追加该参数。已检查过且需要另一项指引时，用 `cocos tools engine-update task <任务名>`。
 
 - `CURRENT` 或 `DEFERRED` 直接开工。同一任务复用这次检查与已读指引。任务指引足以执行时，先在当前启动场景完成一次可操作的玩法，再按实际错误或 `API_UNRESOLVED` 查询单项能力。增量学习说明用于处理待确认或已经获准的更新。
 - `FIRST` 或 `UPDATE` 向开发者展示来源日期和变化，询问本地学习、从 Git 更新后学习或暂缓。当前回执里的场景挂载和 API 可以用于本次玩法。开发者选定后按[增量学习](references/updates.md)执行。`LEARNING` 继续此前获准的版本。
 - 若已启用远端跟踪且出现 `REMOTE`，按[上游检查](references/upstream.md)询问是否同步；远端查询失败仍可用本地版本。
 - 出现 `SOURCES_LIMITED` 或找不到来源时，从实际启动参数或游戏生成的声明定位引擎，详见[来源识别](references/updates.md#定位来源)。开发者的 Skill、Rule、Hook 和 AGENTS.md 各自保留，改写任何定制须单独展示差异并获得同意。
 
-需要其他指引时，从下表选一项。查单个 API 直接运行 `python3 <本 Skill 目录>/scripts/capabilities.py <符号> --project . --kind api --exact --limit 3`。需要本项目经验时用 `engine_update.py notes --area <主题> --limit 2`。编辑资产时按[项目规则](references/rules.md)处理。
+需要其他指引时，从下表选一项。查单个 API 直接运行 `cocos tools capabilities <符号> --project . --kind api --exact --limit 3`。需要本项目经验时用 `cocos tools engine-update notes --area <主题> --limit 2`。编辑资产时按[项目规则](references/rules.md)处理。
 
 主 Agent 默认完成实现和实际试玩。遇到规则冲突、同一 Cocos 故障经一次针对性修复仍复现，或高影响行为缺少可核验的验收时，才读[按需介入角色](references/role-intervention.md)。先用当前 SDK 的一个专题解决引擎问题。本轮验收已完整通过时直接交付。
 
@@ -26,7 +26,9 @@ description: 在 Cocos 游戏、cocos-cli 和 cocos4 项目中开发玩法、场
 | 持久化增删改场景、节点、组件、Prefab，使用 CLI 或 MCP | `scene / cli / mcp` · [场景操作与工具协议](references/cli.md) |
 | 写或修改 .effect、移植 GLSL、排查 shader 编译 | `--task effect-material` · [模板、编译、材质绑定与画面](references/effect.md) |
 | 更新运行时网格的顶点、拓扑或包围盒 | `--task dynamic-mesh` · [运行时更新网格](references/render-engine.md#运行时更新网格) |
-| 材质实例、自定义管线、引擎编译、GFX 后端 | `--task custom-pipeline` 或 `--task gfx-backend` · [渲染与引擎](references/render-engine.md) |
+| 分流 CPU 计算、使用 WorkerPool、排查 Worker 脚本包或同步回退 | `--task worker-multithreading` · [Worker 与多线程](references/worker-multithreading.md) |
+| 自定义管线、后处理与引擎编译 | `--task custom-pipeline` · [渲染与引擎](references/render-engine.md) |
+| 核对运行图形设备、GFX / RHI 资源或后端能力 | `--task gfx-backend` · [GFX 与 RHI](references/gfx-rhi.md) |
 | 定位掉帧、分析录制、对象与 Draw 归因 | `--task profiler-capture` · [引擎统计、商店 Profiler 与 MCP](references/profiler.md) |
 | 对接平台 SDK、小游戏构建或修改公开 API | `--task mini-game-platform` · [平台与 API](references/platform-api.md) |
 | 排查同一功能在 Web、小游戏或原生表现不同 | `platform` · [平台能力与真机验证](references/platform-checks.md) |

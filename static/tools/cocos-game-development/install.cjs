@@ -1,0 +1,550 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const { parseArgs } = require('node:util');
+
+const PACKAGE = 'cocos-game-development';
+const SKILL_PATH = `.agents/skills/${PACKAGE}`;
+const DOCS_PATH = `docs/game-agent/${PACKAGE}`;
+const TOOLS_PATH = `tools/${PACKAGE}`;
+const HERE = __dirname;
+const MARKDOWN = path.resolve(HERE, '../../game-agent', PACKAGE);
+const OLD_RECEIPT = '.cocos-game-development-install.json';
+const SKILL_RECEIPT = '.cocos-agent/skill-install.json';
+const TOOLS_RECEIPT = '.cocos-agent/tools-install.json';
+const HOOK_NODE = '.cocos-agent/hook-node-path';
+const PREVIEW_PIN = '.cocos-agent/preview-client.sha256';
+
+const oldCheck = `python3 ${SKILL_PATH}/scripts/engine_update.py check`;
+const ruleTemplate = `# Cocos 游戏开发
+
+复用 PinK 本轮的 Cocos 开工回执；缺少回执时从工程根运行 \`${oldCheck}\`。
+\`CURRENT\`、\`DEFERRED\` 直接开发。遇到具体能力问题时查[对应技能](${SKILL_PATH}/SKILL.md)。\`FIRST\`、\`UPDATE\`、\`LEARNING\` 按[增量学习](${SKILL_PATH}/references/updates.md)处理。
+改动玩法后优先运行工程已有的试玩工具，实际操作玩家输入，按当前版本回执交付。缺少工具时按[实际预览和试玩](${SKILL_PATH}/references/delivery-playtest.md)执行。
+`;
+const priorRule = ruleTemplate.replace(`${oldCheck}\`。`,
+    `cocos tools engine-update check\`。CLI 不在 PATH 时运行 \`python3 -B ${TOOLS_PATH}/scripts/engine_update.py check\`。`);
+const projectRule = ruleTemplate.replace(`${oldCheck}\`。`,
+    `cocos tools engine-update check\`。CLI 不在 PATH 时，用 \`${HOOK_NODE}\` 登记的本机 Node.js 从工程根运行 \`${TOOLS_PATH}/scripts/engine-update.cjs check\`。`);
+
+function digest(data) {
+    return createHash('sha256').update(data).digest('hex');
+}
+
+function jsonBytes(data) {
+    return Buffer.from(`${JSON.stringify(data, null, 2)}\n`);
+}
+
+function readJSON(filename) {
+    return JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, ''));
+}
+
+function isRecord(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function lstat(filename) {
+    return fs.lstatSync(filename, { throwIfNoEntry: false });
+}
+
+function validateRelative(name) {
+    if (!name || name.includes('\\') || name.includes(':') || path.posix.isAbsolute(name)
+        || name.split('/').some(part => !part || part === '.' || part === '..')) {
+        throw new Error(`无效的安装相对路径：${name}`);
+    }
+}
+
+function validateHashes(files) {
+    if (!isRecord(files) || Object.keys(files).length === 0) {
+        throw new Error('技能文件清单无效');
+    }
+    for (const [name, value] of Object.entries(files)) {
+        validateRelative(name);
+        if (name.split('/')[0] === OLD_RECEIPT || typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) {
+            throw new Error(`技能文件清单无效：${name}`);
+        }
+    }
+    return files;
+}
+
+function checkedPath(root, relative) {
+    validateRelative(relative);
+    let target = root;
+    for (const part of relative.split('/')) {
+        target = path.join(target, part);
+        if (lstat(target)?.isSymbolicLink()) {
+            throw new Error(`目标含路径链接，停止安装：${target}`);
+        }
+    }
+    return target;
+}
+
+function fileHash(filename) {
+    const stats = lstat(filename);
+    if (!stats) return null;
+    if (!stats.isFile()) throw new Error(`目标路径已被其他类型占用：${filename}`);
+    return digest(fs.readFileSync(filename));
+}
+
+function writeFile(filename, data, mode, previous) {
+    const parent = path.dirname(filename);
+    fs.mkdirSync(parent, { recursive: true });
+    const stage = fs.mkdtempSync(path.join(parent, '.cocos-install-'));
+    const temporary = path.join(stage, 'file');
+    try {
+        fs.writeFileSync(temporary, data, { mode });
+        if (fileHash(filename) !== previous) {
+            throw new Error(`文件在安装期间发生变化，保留现场；请重试：${filename}`);
+        }
+        if (previous !== null) {
+            fs.renameSync(temporary, filename);
+        } else {
+            try {
+                fs.linkSync(temporary, filename);
+            } catch (error) {
+                // Some volumes do not allow hard links. An exclusive copy still protects an occupied name.
+                if (!['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EXDEV'].includes(error.code)) throw error;
+                fs.copyFileSync(temporary, filename, fs.constants.COPYFILE_EXCL);
+            }
+        }
+    } finally {
+        fs.rmSync(stage, { recursive: true, force: true });
+    }
+}
+
+function releaseFiles(source, include) {
+    if (!lstat(source)?.isDirectory()) throw new Error(`分发目录无效：${source}`);
+    const files = new Map();
+    function walk(dir, prefix = '') {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            if (entry.name === '__pycache__' || entry.name === '.DS_Store') continue;
+            const filename = path.join(dir, entry.name);
+            const relative = `${prefix}${entry.name}`;
+            if (entry.isDirectory()) {
+                walk(filename, `${relative}/`);
+            } else if (!entry.isFile()) {
+                throw new Error(`分发包内含非常规文件：${filename}`);
+            } else if (include(relative)) {
+                files.set(relative, { data: fs.readFileSync(filename), mode: fs.statSync(filename).mode & 0o777 });
+            }
+        }
+    }
+    walk(source);
+    return files;
+}
+
+function docsText(text) {
+    return text.replaceAll(`${SKILL_PATH}/SKILL.md`, `${DOCS_PATH}/GUIDE.md`).replaceAll(SKILL_PATH, DOCS_PATH);
+}
+
+function docsFiles(pinkDocs) {
+    const files = releaseFiles(MARKDOWN, name => name.endsWith('.md'));
+    if (!files.has('SKILL.md')) throw new Error(`分发包缺少 SKILL.md：${MARKDOWN}`);
+    if (!pinkDocs) return files;
+    return new Map([...files].map(([name, { data, mode }]) => [name === 'SKILL.md' ? 'GUIDE.md' : name, {
+        data: Buffer.from(docsText(data.toString('utf8'))), mode,
+    }]));
+}
+
+function toolFiles() {
+    const files = new Map();
+    for (const folder of ['scripts', 'hooks', 'examples']) {
+        const payload = releaseFiles(path.join(HERE, folder), name =>
+            !name.endsWith('.py') && !/^(?:test[_.-]|.+\.test\.)/.test(path.basename(name)));
+        for (const [name, file] of payload) files.set(`${folder}/${name}`, file);
+    }
+    return files;
+}
+
+function validateProject(project) {
+    const metadata = readJSON(path.join(project, 'package.json'));
+    if (!isRecord(metadata)) throw new Error('目标 package.json 无效');
+    const freshPink = isRecord(metadata.pink) && metadata.pink.from === 'pink'
+        && lstat(path.join(project, 'assets'))?.isDirectory();
+    if (!freshPink && !(lstat(path.join(project, 'settings'))?.isDirectory() && (metadata.creator || metadata.pink))) {
+        throw new Error('请指定含 settings/ 的 Cocos 游戏工程或已生成 assets/ 的 PinK 新工程');
+    }
+}
+
+function receiptBytes(files, layout) {
+    const sorted = Object.fromEntries(Object.keys(files).sort().map(key => [key, files[key]]));
+    return jsonBytes({ format: 1, skill: PACKAGE, layout, files: sorted });
+}
+
+function readReceipt(filename, layout, legacy = false) {
+    const record = readJSON(filename);
+    if (!isRecord(record) || record.format !== 1 || record.skill !== PACKAGE
+        || (record.layout ?? (legacy ? layout : null)) !== layout) {
+        throw new Error(`已有安装清单无法识别，保留原文件：${filename}`);
+    }
+    return validateHashes(record.files);
+}
+
+function hasDocsInstall(project) {
+    const receipt = checkedPath(project, SKILL_RECEIPT);
+    if (lstat(receipt)?.isFile()) return readJSON(receipt)?.layout === DOCS_PATH;
+    return Boolean(lstat(checkedPath(project, `${DOCS_PATH}/${OLD_RECEIPT}`))?.isFile());
+}
+
+function localHash(root, name) {
+    try {
+        const filename = checkedPath(root, name);
+        return lstat(filename)?.isDirectory() ? 'occupied' : fileHash(filename);
+    } catch (error) {
+        if (error.code === 'ENOTDIR') return 'occupied';
+        throw error;
+    }
+}
+
+function planTree(project, layout, files, receiptName, upgrade, legacy) {
+    const target = checkedPath(project, layout);
+    if (lstat(target) && !lstat(target).isDirectory()) throw new Error(`分发目标已被占用：${target}`);
+    const receipt = checkedPath(project, receiptName);
+    const receiptHash = fileHash(receipt);
+    const previous = receiptHash ? readReceipt(receipt, layout) : legacy ?? {};
+    const latest = validateHashes(Object.fromEntries([...files].map(([name, { data }]) => [name, digest(data)])));
+    const hashes = [...files.keys()].map(name => [name, localHash(target, name)]);
+    const newTree = !receiptHash && !legacy && hashes.every(([name, old]) => old === null || old === latest[name]);
+    if (!receiptHash && !legacy && !newTree) {
+        throw new Error(`无法识别已有的同名分发文件，保留现有目录：${target}`);
+    }
+    if (!upgrade && !newTree && hashes.some(([name, old]) => old !== latest[name])) {
+        throw new Error(`目标已有不同内容。需要安全更新时显式传 --upgrade：${target}`);
+    }
+    const writes = [];
+    for (const [name, old] of hashes) {
+        if (old === latest[name]) continue;
+        if (old !== (Object.hasOwn(previous, name) ? previous[name] : null)) {
+            const state = old === null ? '本地删除' : '本地修改或已有自定义文件';
+            console.log(`保留${state}：${path.join(target, name)}`);
+            continue;
+        }
+        const dest = checkedPath(target, name);
+        const { data, mode } = files.get(name);
+        writes.push({ dest, data, mode: old === null ? mode : fs.statSync(dest).mode & 0o777, old });
+    }
+    return {
+        receipt, receiptHash, writes,
+        baseline: !receiptHash && legacy ? receiptBytes(previous, layout) : null,
+        latest: receiptBytes({ ...previous, ...latest }, layout),
+    };
+}
+
+function applyTree({ receipt, receiptHash, baseline, writes, latest }) {
+    let old = receiptHash;
+    if (baseline) {
+        writeFile(receipt, baseline, 0o644, old);
+        old = digest(baseline);
+    }
+    for (const entry of writes) writeFile(entry.dest, entry.data, entry.mode, entry.old);
+    if (digest(latest) !== old) writeFile(receipt, latest, 0o644, old);
+}
+
+function install(project, upgrade = false, pinkDocs = false) {
+    validateNodeRuntime();
+    validateProject(project);
+    if (pinkDocs && lstat(path.join(project, SKILL_PATH))) {
+        throw new Error(`工程已有 ${SKILL_PATH}。请沿用现有安装或迁移该技能及引用它的入口和 Hook。`);
+    }
+    if (!pinkDocs && hasDocsInstall(project)) {
+        throw new Error('工程已有按需文档安装。继续原布局请传 --pink-docs，更新时加 --upgrade。');
+    }
+    const layout = pinkDocs ? DOCS_PATH : SKILL_PATH;
+    const target = checkedPath(project, layout);
+    const created = !lstat(target);
+    const oldReceipt = checkedPath(target, OLD_RECEIPT);
+    let legacy = null;
+    if (lstat(oldReceipt)?.isFile()) {
+        legacy = readReceipt(oldReceipt, layout, true);
+    } else if (!pinkDocs && !created && upgrade) {
+        const known = validateHashes(readJSON(path.join(HERE, 'previous-install.json')));
+        if (Object.entries(known).some(([name, hash]) => localHash(target, name) === hash)) legacy = known;
+    }
+    if (pinkDocs && lstat(path.join(target, 'SKILL.md'))) {
+        throw new Error(`现有文档目录含其他入口，已保留：${target}`);
+    }
+    const docs = planTree(project, layout, docsFiles(pinkDocs), SKILL_RECEIPT, upgrade, legacy);
+    const tools = planTree(project, TOOLS_PATH, toolFiles(), TOOLS_RECEIPT, upgrade);
+    applyTree(tools);
+    applyTree(docs);
+    installHookRuntime(project);
+    console.log(`已核对 Markdown 技能：${target}，CLI 工具：${path.join(project, TOOLS_PATH)}`);
+    return created;
+}
+
+function projectEntry(project, pinkDocs = false, upgrade = false) {
+    const filename = path.join(project, 'AGENTS.md');
+    const present = lstat(filename);
+    const old = present?.isFile() ? fs.readFileSync(filename) : null;
+    const newline = old?.includes('\r\n') ? '\r\n' : '\n';
+    const render = rule => Buffer.from((pinkDocs ? docsText(rule) : rule).replaceAll('\n', newline));
+    const data = render(projectRule);
+    if (old?.equals(data)) return;
+    if (!present) {
+        writeFile(filename, data, 0o644, null);
+    } else if (upgrade && old && [ruleTemplate, priorRule].some(rule => old.equals(render(rule)))) {
+        writeFile(filename, data, present.mode & 0o777, digest(old));
+    } else {
+        console.log(`已有项目入口，保留原文件或链接：${filename}\n需维护者另行同意，方可加入以下路由：\n${data.toString('utf8')}`);
+    }
+}
+
+function validateNodeRuntime() {
+    const [major, minor] = process.versions.node.split('.').map(Number);
+    if (major < 22 || (major === 22 && minor < 17)) throw new Error('Cocos 工具需要 Node.js 22.17 或更高版本。');
+    if (/[\r\n]/.test(process.execPath)) throw new Error('Node.js 路径包含换行，请改用其他 Node.js 安装路径。');
+}
+
+function installHookRuntime(project) {
+    validateNodeRuntime();
+    const ignore = checkedPath(project, '.cocos-agent/.gitignore');
+    const oldIgnore = fileHash(ignore);
+    const content = oldIgnore === null ? '/engine-state-v1.sqlite3*\n/.gitignore\n' : fs.readFileSync(ignore, 'utf8');
+    if (!content.split(/\r?\n/).includes('/hook-node-path')) {
+        const newline = content.includes('\r\n') ? '\r\n' : '\n';
+        const separator = !content || content.endsWith('\n') ? '' : newline;
+        writeFile(ignore, `${content}${separator}/hook-node-path${newline}`, 0o644, oldIgnore);
+    }
+    const filename = checkedPath(project, HOOK_NODE);
+    const oldNode = fileHash(filename);
+    const node = `${process.execPath}\n`;
+    if (oldNode !== digest(node)) writeFile(filename, node, 0o600, oldNode);
+}
+
+const shellQuote = value => `'${value.replaceAll("'", "'\\''")}'`;
+const powerShellQuote = value => `'${value.replaceAll("'", "''")}'`;
+
+function hookAction(entry, timeout, args = []) {
+    const localCommand = `IFS= read -r cocos_hook_node < ${shellQuote(HOOK_NODE)} && exec "$cocos_hook_node" --disable-warning=ExperimentalWarning "$@"`;
+    const command = `/bin/sh -c ${shellQuote(localCommand)} cocos-hook ${[entry, ...args].map(shellQuote).join(' ')}`;
+    const windows = `& (Get-Content -LiteralPath ${powerShellQuote(HOOK_NODE)} -Encoding UTF8 -TotalCount 1 -ErrorAction Stop) ${['--disable-warning=ExperimentalWarning', entry, ...args].map(powerShellQuote).join(' ')}`;
+    return { type: 'command', command, windows, cwd: '.', timeout };
+}
+
+function legacyAction(entry, timeout, flags = '-B ') {
+    return { type: 'command', command: `python3 ${flags}${entry}`, windows: `py -3 ${flags}${entry}`, cwd: '.', timeout };
+}
+
+function hookConfig(events, makeAction) {
+    return jsonBytes({ hooks: Object.fromEntries(events.map(([event, timeout]) => [event, [makeAction(timeout)]])) });
+}
+
+function writeHookConfig(target, data, legacy, upgrade) {
+    const stats = lstat(target);
+    if (stats && !stats.isFile()) return false;
+    const current = fileHash(target);
+    if (current === digest(data)) return true;
+    const candidates = Array.isArray(legacy) ? legacy : [legacy];
+    if (current !== null && (!upgrade || !candidates.some(value => value && current === digest(value)))) return false;
+    writeFile(target, data, 0o644, current);
+    return true;
+}
+
+function checkOtherHooks(folder, managed, pattern) {
+    for (const name of lstat(folder)?.isDirectory() ? fs.readdirSync(folder) : []) {
+        const existing = path.join(folder, name);
+        if (existing === managed || !name.endsWith('.json')) continue;
+        if (!lstat(existing)?.isFile() || pattern.test(fs.readFileSync(existing, 'utf8'))) return existing;
+    }
+    return null;
+}
+
+function installHook(project, filename, events, entry, legacyEntry, { pinkDocs, upgrade, pattern, flags, omitLegacyNewline }) {
+    const folder = checkedPath(project, '.github/hooks');
+    const target = path.join(folder, filename);
+    const data = hookConfig(events, timeout => hookAction(`${TOOLS_PATH}/${entry}`, timeout));
+    const legacy = [TOOLS_PATH, pinkDocs ? DOCS_PATH : SKILL_PATH].map(layout =>
+        hookConfig(events, timeout => legacyAction(`${layout}/${legacyEntry}`, timeout, flags)));
+    // Earlier distributions copied the startup template verbatim without a trailing newline.
+    if (omitLegacyNewline) legacy.push(...legacy.map(value => value.subarray(0, -1)));
+    if (!lstat(target)) {
+        const conflict = checkOtherHooks(folder, target, pattern);
+        if (conflict) {
+            console.log(`请核对现有 Hook ${conflict}，保留一条对应命令。`);
+            return;
+        }
+    }
+    if (!writeHookConfig(target, data, legacy, upgrade)) {
+        console.log(`保留已有自定义 Hook：${target}。`);
+    }
+}
+
+function pinkStartupHook(project, pinkDocs = true, upgrade = false) {
+    installHook(project, 'cocos-game-development-startup.json', [['UserPromptSubmit', 50]],
+        'hooks/pink-startup-check.cjs', 'hooks/pink_startup_check.py', {
+            pinkDocs, upgrade, pattern: /pink[_-]startup[_-]check\.(?:py|cjs)/, flags: '', omitLegacyNewline: true,
+        });
+}
+
+function pinkFeedback(project, pinkDocs = true, upgrade = false) {
+    installHook(project, 'cocos-game-preview-feedback.json', [['PreToolUse', 5], ['PostToolUse', 5]],
+        'hooks/pink-preview-feedback.cjs', 'hooks/pink_preview_feedback.py', {
+            pinkDocs, upgrade, pattern: /pink[_-]preview[_-]feedback\.(?:py|cjs)/,
+        });
+}
+
+function pinkPlaytest(project, pinkDocs = true, upgrade = false) {
+    const { authoredClient } = require('./hooks/pink-project-preview.cjs');
+    const candidate = authoredClient(project);
+    if (!candidate) throw new Error('请先在游戏根放入维护者提供的真实试玩命令 bench-preview.cjs、.js 或 .mjs。');
+    const client = checkedPath(project, path.basename(candidate));
+    const folder = checkedPath(project, '.github/hooks');
+    const target = checkedPath(project, '.github/hooks/cocos-game-development-preview.json');
+    const pin = checkedPath(project, PREVIEW_PIN);
+    const events = [['UserPromptSubmit', 75], ['Stop', 570]];
+    const data = hookConfig(events, timeout => hookAction(`${TOOLS_PATH}/hooks/pink-delivery-stop.cjs`, timeout, ['--project-preview']));
+    const legacy = [TOOLS_PATH, pinkDocs ? DOCS_PATH : SKILL_PATH].map(layout => hookConfig(events, timeout =>
+        legacyAction(`${layout}/hooks/pink_delivery_stop.py --project-preview`, timeout, '')));
+    const conflict = checkOtherHooks(folder, target, /pink[_-]delivery[_-]stop\.(?:py|cjs)|web-request\.(?:py|cjs)/);
+    if (conflict) throw new Error(`请维护者核对 ${conflict} 并选择一套交付检查，已有文件保留。`);
+    const pinData = Buffer.from(`${fileHash(client)}\n`);
+    const priorPin = fileHash(pin);
+    if (priorPin !== null && priorPin !== digest(pinData)) {
+        const legacyClient = checkedPath(project, 'bench-preview.py');
+        const legacyHash = fileHash(legacyClient);
+        if (!upgrade || !legacyHash || priorPin !== digest(`${legacyHash}\n`)) {
+            throw new Error(`试玩客户端与原登记不一致，请核对变更后移除 ${pin} 并重新执行 --use-project-preview。`);
+        }
+    }
+    if (!writeHookConfig(target, data, legacy, upgrade)) {
+        throw new Error(`保留已有的试玩 Hook ${target}。请由维护者核对并合并配置。`);
+    }
+    if (priorPin !== digest(pinData)) writeFile(pin, pinData, 0o644, priorPin);
+    pinkFeedback(project, pinkDocs, upgrade);
+    console.log(`已登记 ${path.basename(client)} 并接入项目试玩 Hook，PinK 工作区启用 chat.useHooks 后生效。`);
+}
+
+function gitHooksPath(project) {
+    const result = spawnSync('git', ['-C', project, 'rev-parse', '--git-path', 'hooks'], { encoding: 'utf8', timeout: 5000 });
+    if (result.status !== 0 || !result.stdout.trim()) return null;
+    return path.resolve(project, result.stdout.replace(/[\r\n]+$/, ''));
+}
+
+function addConfigFiles(configs, folder, include = () => true) {
+    if (!lstat(folder)?.isDirectory()) return;
+    for (const name of fs.readdirSync(folder)) {
+        if (include(name)) configs.push(path.join(folder, name));
+    }
+}
+
+function customReferences(project, layout, hashes, retired) {
+    const gitHooks = gitHooksPath(project);
+    if (layout !== TOOLS_PATH && gitHooks === path.join(project, layout, 'hooks')) return true;
+    const configs = ['AGENTS.md', '.claude/settings.json', '.claude/settings.local.json', '.cocos-agent/web-request.py',
+        '.vscode/settings.json', '.pre-commit-config.yaml'].map(name => path.join(project, name));
+    addConfigFiles(configs, path.join(project, '.github/hooks'), name => name.endsWith('.json'));
+    addConfigFiles(configs, path.join(project, '.husky'));
+    if (gitHooks && !path.relative(project, gitHooks).startsWith('..')) {
+        addConfigFiles(configs, gitHooks, name => !name.endsWith('.sample'));
+    }
+    for (const filename of configs) {
+        const info = lstat(filename);
+        if (info?.isSymbolicLink()) return true;
+        if (!info?.isFile()) continue;
+        const content = fs.readFileSync(filename, 'utf8').replaceAll('\\', '/').replaceAll('//', '/');
+        if (retired.some(name => content.includes(`${layout}/${name}`))) return true;
+    }
+    const folder = path.join(project, layout);
+    if (!lstat(folder)?.isDirectory()) return false;
+    for (const info of fs.readdirSync(folder, { recursive: true, withFileTypes: true })) {
+        if (info.isSymbolicLink()) return true;
+        if (!info.isFile() || info.name === '.DS_Store' || info.name.endsWith('.pyc')) continue;
+        const filename = path.join(info.parentPath, info.name);
+        const relative = path.relative(folder, filename).split(path.sep).join('/');
+        if (fileHash(filename) === (Object.hasOwn(hashes, relative) ? hashes[relative] : null)) continue;
+        if (relative.endsWith('.py') || (layout !== TOOLS_PATH && /^(hooks|scripts)\//.test(relative) && !relative.endsWith('.md'))) {
+            return true;
+        }
+        if (relative.endsWith('.md')) {
+            const content = fs.readFileSync(filename, 'utf8');
+            if (retired.some(name => content.includes(name))) return true;
+        }
+    }
+    return false;
+}
+
+function pruneEmptyParents(filename, root) {
+    for (let folder = path.dirname(filename); folder !== root; folder = path.dirname(folder)) {
+        try {
+            fs.rmdirSync(folder);
+        } catch (error) {
+            if (['ENOTEMPTY', 'EEXIST'].includes(error.code)) return;
+            throw error;
+        }
+    }
+}
+
+function finishMigration(project, pinkDocs, upgrade) {
+    if (!upgrade) return;
+    const docs = pinkDocs ? DOCS_PATH : SKILL_PATH;
+    const layouts = [
+        [docs, SKILL_RECEIPT, name => !name.endsWith('.md')],
+        [TOOLS_PATH, TOOLS_RECEIPT, name => name.endsWith('.py')],
+    ];
+    for (const [layout, receipt, isRetired] of layouts) {
+        const target = checkedPath(project, layout);
+        const previous = readReceipt(checkedPath(project, receipt), layout);
+        const retired = Object.keys(previous).filter(isRetired);
+        const oldReceipt = layout === docs ? checkedPath(target, OLD_RECEIPT) : null;
+        if (retired.length === 0 && !(oldReceipt && lstat(oldReceipt)?.isFile())) continue;
+        if (customReferences(project, layout, previous, retired)) {
+            console.log(`保留 ${layout} 中仍被本地规则或 Hook 使用的旧工具；请核对引用后再次运行 --upgrade。`);
+            continue;
+        }
+        for (const name of retired) {
+            const filename = checkedPath(target, name);
+            if (localHash(target, name) === previous[name]) {
+                fs.unlinkSync(filename);
+                pruneEmptyParents(filename, target);
+            } else if (lstat(filename)) {
+                console.log(`保留已有自定义文件：${filename}`);
+            }
+        }
+        if (oldReceipt && lstat(oldReceipt)?.isFile()) {
+            readReceipt(oldReceipt, layout, true);
+            fs.unlinkSync(oldReceipt);
+        }
+    }
+}
+
+function main(argv) {
+    const flags = ['upgrade', 'project-entry', 'pink-docs', 'pink-playtest', 'help'];
+    const options = Object.fromEntries(flags.map(name => [name, { type: 'boolean' }]));
+    const { values, positionals } = parseArgs({ args: argv, options, allowPositionals: true });
+    if (values.help) {
+        console.log('用法：node install.cjs 工程目录 [--upgrade] [--project-entry] [--pink-docs] [--pink-playtest]');
+        return;
+    }
+    if (positionals.length !== 1) throw new Error('请指定一个游戏工程路径。');
+    const project = fs.realpathSync.native(path.resolve(positionals[0]));
+    const upgrade = Boolean(values.upgrade);
+    const pinkDocs = Boolean(values['pink-docs']);
+    if (values['pink-playtest'] && !pinkDocs) throw new Error('--pink-playtest 需要 --pink-docs。');
+    const created = install(project, upgrade, pinkDocs);
+    if (values['project-entry'] || (pinkDocs && (created || !upgrade)) || (upgrade && lstat(path.join(project, 'AGENTS.md')))) {
+        projectEntry(project, pinkDocs, upgrade);
+    }
+    const startup = path.join(project, '.github/hooks/cocos-game-development-startup.json');
+    if ((pinkDocs && (created || !upgrade)) || (upgrade && lstat(startup))) pinkStartupHook(project, pinkDocs, upgrade);
+    if (values['pink-playtest']) pinkPlaytest(project, pinkDocs, upgrade);
+    finishMigration(project, pinkDocs, upgrade);
+}
+
+if (require.main === module) {
+    try {
+        main(process.argv.slice(2));
+    } catch (error) {
+        console.error(error.message);
+        process.exitCode = 1;
+    }
+}
+
+module.exports = {
+    PACKAGE, HERE, MARKDOWN, DOCS_PATH, SKILL_PATH, TOOLS_PATH, PREVIEW_PIN,
+    digest, jsonBytes, readJSON, isRecord, lstat, validateHashes, checkedPath, fileHash, writeFile,
+    validateProject, validateNodeRuntime, hasDocsInstall, install, finishMigration, projectEntry, installHookRuntime,
+    pinkStartupHook, pinkFeedback, pinkPlaytest, hookAction, hookConfig, legacyAction, writeHookConfig,
+};

@@ -2,21 +2,19 @@
 
 先查游戏正在使用的类型，再按任务加入引擎或工具源码。索引从指定目录读取当前文件，能发现未写进手册的新 feature、声明、CLI 子路径和 MCP 工具。它会给出符号名、证据来源、绝对路径、行号和对应的验证动作。
 
-在安装了 Skill 的**游戏根目录**运行下面的例子。`--project .` 会复用开工检查绑定的 SDK，优先使用游戏生成的声明，空工程也可查同版 SDK 的声明。需要主动对比另一套引擎或工具时，显式传 `--engine` 或 `--cli`。直接在引擎仓库使用时，将第一行改成 `INDEX=docs/game-agent/cocos-game-development/scripts/capabilities.py`。脚本需要 Python 3.8 或更高版本。
+在**游戏根目录**运行下面的 CLI 示例。`--project .` 会复用开工检查绑定的 SDK，优先使用游戏生成的声明，空工程也可查同版 SDK 的声明。需要主动对比另一套引擎或工具时，显式传 `--engine` 或 `--cli`。
 
 ```sh
-INDEX=.agents/skills/cocos-game-development/scripts/capabilities.py
-
-python3 "$INDEX" Node.addComponent --project . --kind api --exact
-python3 "$INDEX" Component.onLoad --project . --kind api --exact
-python3 "$INDEX" cc/env.WECHAT --project . --kind api --exact
-python3 "$INDEX" 自定义管线 --engine "$ENGINE"
-python3 "$INDEX" gfx.Device.createBuffer --engine "$ENGINE" --kind api --exact
-python3 "$INDEX" TiledMap.getLayers --engine "$ENGINE" --kind api --exact
-python3 "$INDEX" cc/editor/color-utils.linearToSrgb8Bit --engine "$ENGINE" --kind editor
-python3 "$INDEX" scene-query-current --cli "$CLI" --kind mcp --exact
-python3 "$INDEX" SceneApi.queryCurrent --cli "$CLI" --kind editor --exact
-python3 "$INDEX" 微信 --cli "$CLI" --kind platform
+cocos tools capabilities Node.addComponent --project . --kind api --exact
+cocos tools capabilities Component.onLoad --project . --kind api --exact
+cocos tools capabilities cc/env.WECHAT --project . --kind api --exact
+cocos tools capabilities 自定义管线 --engine "$ENGINE"
+cocos tools capabilities gfx.Device.createBuffer --engine "$ENGINE" --kind api --exact
+cocos tools capabilities TiledMap.getLayers --engine "$ENGINE" --kind api --exact
+cocos tools capabilities cc/editor/color-utils.linearToSrgb8Bit --engine "$ENGINE" --kind editor
+cocos tools capabilities scene-query-current --cli "$CLI" --kind mcp --exact
+cocos tools capabilities SceneApi.queryCurrent --cli "$CLI" --kind editor --exact
+cocos tools capabilities 微信 --cli "$CLI" --kind platform
 ```
 
 ## 读懂证据
@@ -36,13 +34,15 @@ python3 "$INDEX" 微信 --cli "$CLI" --kind platform
 
 ## 列举、搜索与验收
 
-- **不知道从哪里找**。不传查询词可看各类条目总数和入口。用 `--kind feature`、`--kind module`、`--kind platform` 或 `--kind mcp` 无查询词列出相应目录。`--limit` 决定显示条数。例如 `python3 "$INDEX" --engine "$ENGINE" --kind module --limit 500`。
+- **不知道从哪里找**。不传查询词可看各类条目总数和入口。用 `--kind feature`、`--kind module`、`--kind platform` 或 `--kind mcp` 无查询词列出相应目录。`--limit` 决定显示条数。例如 `cocos tools capabilities --engine "$ENGINE" --kind module --limit 500`。
 - **知道名字**。默认接受大小写无关的全名、末尾限定名、前缀和子串。精确查方法时用 `--exact`，例如查 `Node.addComponent` 可以保留三个重载。查继承成员时先看基类，再以基类查成员。重导出或别名可沿声明展示的原名查找。
 - **只有需求**。支持「物理」「碰撞」「地形」「地图」「材质」「着色器」「图形后端」「自定义管线」「性能」「微信」等主题。主题只是查询词入口。用实际 API 名、模块名或源码字面量也能发现其他子系统。
-- **源码检索**。普通 `all` 查询没有命中时退到源码字面量。使用 `--kind source` 可主动查实现，例如 `python3 "$INDEX" createBuffer --engine "$ENGINE" --kind source`。方法定义往往只写方法名，查源码时从 `createBuffer` 开始，结果可能覆盖多个后端。优先使用可用的 ripgrep，缺少时使用 Python 扫描。
+- **源码检索**。普通 `all` 查询没有命中时退到源码字面量。使用 `--kind source` 可主动查实现，例如 `cocos tools capabilities createBuffer --engine "$ENGINE" --kind source`。方法定义往往只写方法名，查源码时从 `createBuffer` 开始，结果可能覆盖多个后端。优先使用可用的 ripgrep，缺少时由 Node 直接扫描。
 - **接入 Agent 工具**。`--json` 返回 `roots`、`counts`、`match_count`、`warnings`、`results`、`verify`。其中 `counts` 统计扫描到的条目，含重载、不同来源和不同证据类别。退出码 0 表示列举完成或查到线索，1 表示无命中，2 表示参数或输入读取失败。脚本按需构建内存索引，每次运行都读取当前工作树，无需安装依赖或刷新持久化缓存。
 
 **例如排查地图图层**。查 `TiledMap.getLayers` 看到该版本声明返回 `TiledLayer[]` 后，读取地图资产导入结果，在游戏组件中获取实际 TiledMap 并输出图层名；再从构建产物启动场景，对照预期层名和显示结果。修改 `gfx.Device.createBuffer` 的验证则需要确认目标后端、创建缓冲区并执行消费该缓冲区的绘制。类型声明不能证明这两个操作已经在目标平台发生。
+
+查询 Cocos RHI 时，按 [GFX 与实际后端](gfx-rhi.md) 核对 `gfx` 公开符号、构建 feature 与实际设备。自定义管线的公开入口可查 `rendering.PipelineBuilder` 和 `rendering.setCustomPipeline`。
 
 **继承、混合缩进或复杂声明**。例如当前引擎的 `TiledMap extends Component`。`getComponent` 声明在 `Component` 上，按 `TiledMap.getComponent` 查可能为空。先查询 `TiledMap` 本身，再以 `Component.getComponent --kind api --exact` 查询基类。组件的 `onLoad`、`start`、`update` 等生命周期方法可以在子类实现，由引擎调度。也可在编辑器里跳转到类型定义，或用游戏实际 tsconfig 和已安装的 TypeScript 执行类型检查。
 

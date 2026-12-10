@@ -4,7 +4,7 @@
 
 | 需求 | 当前引擎中的起点 | 保留的行为 |
 | --- | --- | --- |
-| 给静态 3D 模型加一个无光照受击颜色 | [hit-flash.effect](../examples/hit-flash.effect) | 单个不透明 Forward Pass，适合普通静态网格；仅使用顶点位置 |
+| 给静态 3D 模型加一个无光照受击颜色 | `tools/cocos-game-development/examples/hit-flash.effect` | 单个不透明 Forward Pass，适合普通静态网格；仅使用顶点位置 |
 | 原模型已有纹理、顶点色、骨骼、Morph 或实例化 | `editor/assets/effects/builtin-unlit.effect` | 从原有的 `CCVertInput`、`CCGetWorldMatrix` 和颜色采样路径插入混色，保留该项目使用的宏和技术 |
 | 原模型需保留光照、阴影、金属度或粗糙度 | `editor/assets/default_file_content/effect/effect-surface.effect` | 在 Surface 的表面参数上修改，检查主 Pass、附加光照、投影以及实际使用的渲染路径 |
 | 给 Sprite 或全屏后处理着色 | `editor/assets/effects/for2d/builtin-sprite.effect`、`editor/assets/effects/pipeline/post-process/blit-screen.effect` | 前者使用 Sprite 顶点、纹理和颜色；后者从管线传入的纹理读取画面。全屏 Pass 接线见[渲染与引擎](render-engine.md) |
@@ -52,15 +52,15 @@
 
 ## 离线运行 CLI 的 Effect 编译器
 
-从 Skill 目录执行下列命令。`COCOS_CLI` 指向已安装依赖并有 `dist/core/engine/editor-extends` 的 cocos-cli 源码检出，`COCOS_ENGINE` 指向目标引擎检出。该引擎须有 `bin/.editor/web-adapter.js` 和 `bin/.cache/dev-cli/editor/loader.js`。缺少原生 Node 模块 `gl` 或上述加载器时，用项目已配好的 CLI 做资产导入，保留具体错误。
+从游戏根目录执行下列命令。`COCOS_CLI` 指向已安装依赖并有 `dist/core/engine/editor-extends` 的 cocos-cli 源码检出，`COCOS_ENGINE` 指向目标引擎检出。该引擎须有 `bin/.editor/web-adapter.js` 和 `bin/.cache/dev-cli/editor/loader.js`。缺少原生 Node 模块 `gl` 或上述加载器时，用项目已配好的 CLI 做资产导入，保留具体错误。
 
 ```sh
-node scripts/check-effect.cjs "$COCOS_CLI" "$COCOS_ENGINE" examples/hit-flash.effect
+cocos tools check-effect "$COCOS_CLI" "$COCOS_ENGINE" tools/cocos-game-development/examples/hit-flash.effect
 # 项目以 assets/chunks/fx/pulse.chunk 提供 #include <fx/pulse> 时
-node scripts/check-effect.cjs "$COCOS_CLI" "$COCOS_ENGINE" "$GAME/assets/effects/hit-flash.effect" "$GAME/assets/chunks"
+cocos tools check-effect "$COCOS_CLI" "$COCOS_ENGINE" "$GAME/assets/effects/hit-flash.effect" "$GAME/assets/chunks"
 ```
 
-[检查脚本](../scripts/check-effect.cjs)调用 `CLI/src/core/assets/effect-compiler/index.js` 的 `buildEffect`，使用所选引擎的 `cc/editor/offline-mappings` 和内置 chunks。它列出每项 technique、Pass、program、生成的 GLSL 阶段及编译器报告的依赖。项目 chunks 可通过第四项路径注册。涉及别的 AssetDB 挂载点、包内 chunk 或项目导入顺序时，以实际项目导入结果为准。
+`cocos tools check-effect` 调用 `CLI/src/core/assets/effect-compiler/index.js` 的 `buildEffect`，使用所选引擎的 `cc/editor/offline-mappings` 和内置 chunks。它列出每项 technique、Pass、program、生成的 GLSL 阶段及编译器报告的依赖。项目 chunks 可通过第四项路径注册。涉及别的 AssetDB 挂载点、包内 chunk 或项目导入顺序时，以实际项目导入结果为准。
 
 本次用样例生成 1 个 technique、1 个 Pass、1 个 program，`glsl1`、`glsl3`、`glsl4` 各含顶点、片元源码。该版本的 `shdc-lib.js` 对 graphics Pass 调用 `finalTypeCheck`，通过 Node 的 `gl` 模块实际编译并链接一组 GLSL 100 宏配置；另外两份源码的生成并不覆盖对应后端的设备编译。内置 `default.effect` 和 `builtin-unlit.effect` 也通过了此检查。
 
@@ -98,10 +98,10 @@ export function setHitFlash(renderer: MeshRenderer, amount: number): void {
 
 4. 在目标游戏中让两个模型同时入镜，只打击其中一个，验证原色 → 白色 → 原色，邻居颜色保持稳定。检查运行日志中的 shader 编译、材质属性和管线 phase。若项目使用蒙皮、透明、多 Pass 或小游戏后端，分别用对应资源和目标设备执行相同用例。
 
-[像素回归脚本](../scripts/test-effect-pixels.cjs)在 headless GL 中分别绘制独立手写的 GLSL 100 与样例编译生成的 GLSL 100，使用同一组顶点、颜色、单位矩阵及线性输出。它读取 8 × 4 缓冲区左右两侧的像素并逐阶段比对。
+像素回归脚本在 headless GL 中分别绘制独立手写的 GLSL 100 与样例编译生成的 GLSL 100，使用同一组顶点、颜色、单位矩阵及线性输出。它读取 8 × 4 缓冲区左右两侧的像素并逐阶段比对。
 
 ```sh
-node scripts/test-effect-pixels.cjs "$COCOS_CLI" "$COCOS_ENGINE"
+node tools/cocos-game-development/scripts/test-effect-pixels.cjs "$COCOS_CLI" "$COCOS_ENGINE"
 ```
 
 成功标准为退出 0 并打印 `PASS`。本次强度按 0 → 0.5 → 1 → 0 变化时，左侧 RGB 依次为 `[51,102,204]`、`[153,179,230]`、`[255,255,255]`、`[51,102,204]`，右侧一直是原色，透明度全程为 255，且两套程序采样逐字节相同。项目材质绑定、Cocos 相机输出、完整 PBR 成像和目标设备表现仍在对应游戏中验收。
@@ -123,18 +123,18 @@ frame.packable = false;
 sprite.spriteFrame = frame;
 ```
 
-若已有内存型 `ImageAsset`，可保留 `texture.image = image`，同样在设置 `frame.texture` 后关闭该帧的 `packable`。本版 WebGL 动态图集按浏览器图片源重新上传可打包帧；此时传入像素数组会触发 `texSubImage2D` 重载错误，使 Sprite 的 draw 中断。可用[独立 Sprite 像素验收](../scripts/test-effect-sprite.cjs)核对自定义材质实际出画。
+若已有内存型 `ImageAsset`，可保留 `texture.image = image`，同样在设置 `frame.texture` 后关闭该帧的 `packable`。本版 WebGL 动态图集按浏览器图片源重新上传可打包帧；此时传入像素数组会触发 `texSubImage2D` 重载错误，使 Sprite 的 draw 中断。可用下文的独立 Sprite 像素验收核对自定义材质实际出画。
 
 ## 在 Cocos 游戏里验证 Sprite 的 UV、透明混合和宏
 
-[Sprite 像素回归](../scripts/test-effect-sprite.cjs)将当前源码编译出的 `builtin-sprite.effect` 装入一个已构建游戏的临时浏览器页面。它把编译结果注册成 `EffectAsset`，创建两个材质来切换 `IS_GRAY`，经 `Texture2D → SpriteFrame → Sprite → Canvas 相机` 出图，并从浏览器截图取值。期望值由 CPU 按输入的 RGBA 纹理、灰度系数和 alpha 混合公式计算。这比只比较两段 GLSL 多覆盖了 Cocos 的材质绑定、纹理采样、Pass 的实际混合状态和最终屏幕像素。
+Sprite 像素回归脚本将当前源码编译出的 `builtin-sprite.effect` 装入一个已构建游戏的临时浏览器页面。它把编译结果注册成 `EffectAsset`，创建两个材质来切换 `IS_GRAY`，经 `Texture2D → SpriteFrame → Sprite → Canvas 相机` 出图，并从浏览器截图取值。期望值由 CPU 按输入的 RGBA 纹理、灰度系数和 alpha 混合公式计算。这比只比较两段 GLSL 多覆盖了 Cocos 的材质绑定、纹理采样、Pass 的实际混合状态和最终屏幕像素。
 
 选用带 `cc` 和 SystemJS 导出的 Web debug 构建，启动场景需有已启用的 Canvas 和 UI Camera，画面中心留出测试位置，使用常规 LDR 输出。脚本需要 Node 可加载的 `playwright` 和 Chromium；CLI 提供 `sharp`。可以通过 `PLAYWRIGHT_MODULE` 指定 Playwright 包路径，或用 `CHROME_BIN` 指定 Chromium/Chrome 可执行文件。以下命令在两个终端中运行。
 
 ```sh
-python3 -m http.server 8080 --bind 127.0.0.1 --directory "$GAME/build/web-mobile"
-# 在 Skill 目录运行
-node scripts/test-effect-sprite.cjs "$COCOS_CLI" "$COCOS_ENGINE" http://127.0.0.1:8080
+cocos tools serve-web --dir "$GAME/build/web-mobile" --port 8080
+# 在游戏根目录运行
+node tools/cocos-game-development/scripts/test-effect-sprite.cjs "$COCOS_CLI" "$COCOS_ENGINE" http://127.0.0.1:8080
 ```
 
 使用 2 × 2 RGBA 纹理、最近邻采样、白色顶点和背景 RGB `[20,40,80]`。按纹理左上、右上、左下、右下取四个截图像素。每通道允许 2 个 8 位色阶的舍入差异。全部八个采样点与 CPU 计算一致时打印 `PASS`，并输出游戏版本、场景、实际 GFX 后端和设备字符串。
@@ -168,4 +168,4 @@ node scripts/test-effect-sprite.cjs "$COCOS_CLI" "$COCOS_ENGINE" http://127.0.0.
 
 需要两个 MeshRenderer 使用同一 Effect 并能分别改色时，可以共享材质资产，在为每个 Renderer 绑定好槽位 0 后调用该 Renderer 的 `getMaterialInstance(0)`。当前 SDK 的 `cocos/misc/renderer.ts` 会在首次获取时创建并绑定该槽位的实例。分别保留两个实例，在收到输入时仅对目标实例 `setProperty`。直接修改两者共用的 Material 会使其他使用者也看到变化。若随后更换 shared material，需要重新从槽位取实例，旧实例可能已销毁。
 
-试玩在两物体都能看清的视角固定采样区域，依次改左、改右、重开。在同一帧中记录目标与邻居的像素、实际渲染节点绑定的 Effect 和两个实例身份；检查每个物体多次更新后仍出画。已启用普通 Web 试玩的项目可在验收方案中登记 `meshEffect` 的资产和真实节点，选 `independent: true` 检查实例身份；字段见项目 `.cocos-agent/web-playtest.md`。遇到颜色错误时也应核对相机、遮挡、光照与 Effect 输出空间。
+试玩在两物体都能看清的视角固定采样区域，依次改左、改右、重开。在同一帧中记录目标与邻居的像素、实际渲染节点绑定的 Effect 和两个实例身份；检查每个物体多次更新后仍出画。已启用普通 Web 试玩的项目可在验收方案中登记 `meshEffect` 的资产和真实节点，选 `independent: true` 检查实例身份，字段见 [Web 试玩方案](web-playtest.md)。遇到颜色错误时也应核对相机、遮挡、光照与 Effect 输出空间。

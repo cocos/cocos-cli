@@ -97,23 +97,32 @@ cocos --help
 
 ## Cocos 游戏开发 Agent
 
-在已有游戏的仓库根目录执行以下命令，开发机需要 Python 3.9 或以上。
+在已有游戏的仓库根目录执行以下命令，沿用 Cocos CLI 的 Node.js 22.17.0 或以上。Playwright 和 Chromium 只在 Web 自动试玩需要时准备。
 
 ```bash
 cocos agent install
 ```
 
-新电脑需要同时准备试玩浏览器时，使用 `cocos agent install --with-browser`。此选项会复用现有工具，缺少时使用 Node.js 20 或以上和 npm 准备 Playwright 1.62.1 与 Chromium。
+新电脑需要同时准备试玩浏览器时，使用 `cocos agent install --with-browser`。此选项复用现有 Playwright 和 Chrome。缺少组件时，使用现有 Node.js 和 npm 按需准备 Playwright 及 Chromium。
 
-团队也可以将本分发包的 `static/game-agent/` 目录提交到游戏仓库的 `docs/game-agent/`。克隆游戏后，在游戏根执行 `python3 -B docs/game-agent/setup.py . --with-browser` 即可导入同一套 Agent。
+安装器将项目 Skill、规则、Hook 指引和按需读取的引擎知识作为 Markdown 放在 `docs/game-agent/cocos-game-development/`。已有 `.agents/skills/cocos-game-development/` 安装的项目沿用原布局。CLI 在 `static/tools/cocos-game-development/` 分发可执行工具，并单独安装到工程的 `tools/cocos-game-development/`。PinK 从 `.github/hooks/` 读取生成的 Hook 配置。
 
-CLI 随包提供项目指令、按需读取的引擎知识、PinK Hook 和 Web 试玩客户端。接入后在 PinK 描述游戏，Agent 会按当前引擎核对能力、实现玩法，并通过浏览器操作验证。可以从其他目录用 `--project <路径>` 指定游戏。
+可以从其他目录用 `--project <路径>` 指定游戏。接入后在受信任的 PinK 工作区中描述游戏，也可从游戏根直接调用工具：
+
+```bash
+cocos tools engine-update check
+cocos tools capabilities Node.addComponent --project . --kind api --exact
+cocos tools check-assets
+cocos tools playtest --serve
+```
 
 安装器会查找项目已绑定或声明的 CLI，也可用 `--sdk <CLI 安装目录>` 指定。使用分离的 Engine SDK 时，读取项目的 `engineSdk.path` 或 CLI 的 `config.local.json`。使用 `--engine-path <引擎目录>` 显式指定引擎。旧版随 CLI 提供的 `packages/engine` 也可以使用。
 
-安装器会启用项目 Hook，并保留已有的显式设置。要实际试玩，在受信任的 PinK 工作区打开工程，从游戏目录执行 `python3 -I -B bench-preview.py --serve` 启动宿主。宿主需要 Node、Playwright 和 Chromium。`cocos agent install --help` 列出本机工具路径选项，`cocos agent install --upgrade` 用于更新分发内容并保留开发者的本地修改。
+安装器会启用项目 Hook，并保留已有的显式设置。试玩宿主需要 Node、Playwright 和 Chromium。运行 `cocos tools --help` 查看可用工具，运行 `cocos agent install --help` 查看安装选项。用 `cocos agent install --upgrade` 更新分发内容并保留开发者的本地修改。
 
-维护 CLI 分发包时执行 `python3 workflow/sync-game-agent.py <cocos4 仓库路径>`，追加 `--check` 可检查仓库副本是否一致。
+开工 Hook 检查游戏实际使用的引擎和 CLI。版本有变化时，Agent 询问按本地版本学习、先同步指定 Git 上游再学习，还是暂缓。学习只复核受影响的主题，经验证的用法继续写入项目原有学习库。见[引擎增量学习流程](static/game-agent/cocos-game-development/references/updates.md)。
+
+各入口、执行文件、Markdown 专题和回归测试见[实现与逐文件说明](docs/zh/cocos-game-tools.md)。
 
 ## 🖥️ 模拟器预览
 

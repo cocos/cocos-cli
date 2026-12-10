@@ -25,7 +25,8 @@ packages/platforms/
 packages/cocos-cli-types/**/*
 
 # static
-static/tools/
+static/tools/*
+!static/tools/cocos-game-development/
 static/web/scene-bundle.js
 static/web/scene-bundle.js.map
 static/web/polyfills.bundle.js

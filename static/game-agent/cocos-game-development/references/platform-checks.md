@@ -13,12 +13,12 @@
 
 ## 在开发场景采集一份可复验的快照
 
-1. 在开发场景创建临时节点，挂上 [PlatformSmoke.ts](../examples/PlatformSmoke.ts)，完成类型检查并用实际测试包打开。启动时查看 `[platform-capabilities]`，记录引擎可观察的稳定值。保留宿主、设备类别和基础库版本作为验收上下文。
+1. 在开发场景创建临时节点，挂上 `tools/cocos-game-development/examples/PlatformSmoke.ts`，完成类型检查并用实际测试包打开。启动时查看 `[platform-capabilities]`，记录引擎可观察的稳定值。保留宿主、设备类别和基础库版本作为验收上下文。
 2. 切到后台再恢复，查看 `[platform-lifecycle]` 和 `[platform-layout]`。做两轮，按顺序对照事件和画面。手机转屏后确认布局和交互。几何尺寸随窗口和设备变化，保留在对应验收日志。
 3. 把 `[platform-capabilities]` 后面的 JSON 保存到临时文件，按[运行观察](runtime-probes.md)登记同一设备组、同一场景用途的能力快照。换宿主或后端时另建目标名。已登记的版本或能力变化会触发 platform 主题复核。
 
 ```sh
-python3 "$SKILL/scripts/engine_update.py" probe --area platform \
+cocos tools engine-update probe --area platform \
   --target qa-wechat-device --input "$CAPABILITIES_JSON"
 ```
 

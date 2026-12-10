@@ -16,13 +16,13 @@ PinK 接入项目试玩 Stop Hook 时，可根据本轮回执提示重复的 Coc
 
 ## 专题与证据
 
-复用本轮开工检查绑定的 Engine 和 CLI。先读一个相关专题，再按实际项目声明核对要调用的公开 API。使用 `capabilities.py <符号> --project . --kind api --exact --limit 3` 查询签名，缺少声明时沿实际 SDK 的公开模块入口核对实现。选择对应的运行证据。
+复用本轮开工检查绑定的 Engine 和 CLI。先读一个相关专题，再按实际项目声明核对要调用的公开 API。使用 `cocos tools capabilities <符号> --project . --kind api --exact --limit 3` 查询签名，缺少声明时沿实际 SDK 的公开模块入口核对实现。选择对应的运行证据。
 
 | 涉及能力 | 查阅与实测 |
 | --- | --- |
-| Cocos Effect 和材质 | 用 `engine_update.py task effect-material` 找当前模板，核对属性、Pass 和材质实例。以实际 Effect 编译、场景绑定和画面为准，多个 Renderer 独立改色时逐个核对。 |
-| Spine | 用 `engine_update.py task spine-animation` 核对资产导入、`sp.Skeleton` 接口和运行后端。操作时间线事件、抢断与重开，验证各自的游戏状态。 |
-| 动态网格 | 用 `engine_update.py task dynamic-mesh` 核对当前顶点通道、更新接口和包围盒。试玩中观察网格形状更新及可见性。 |
+| Cocos Effect 和材质 | 用 `cocos tools engine-update task effect-material` 找当前模板，核对属性、Pass 和材质实例。以实际 Effect 编译、场景绑定和画面为准，多个 Renderer 独立改色时逐个核对。 |
+| Spine | 用 `cocos tools engine-update task spine-animation` 核对资产导入、`sp.Skeleton` 接口和运行后端。操作时间线事件、抢断与重开，验证各自的游戏状态。 |
+| 动态网格 | 用 `cocos tools engine-update task dynamic-mesh` 核对当前顶点通道、更新接口和包围盒。试玩中观察网格形状更新及可见性。 |
 | 自定义管线、GFX、Profiler | 用 `custom-pipeline`、`gfx-backend` 或 `profiler-capture` 查本轮对应任务。按[渲染与引擎](render-engine.md)和 [Profiler](profiler.md)核对实际后端、目标 Pass 和绘制证据。性能结论使用匹配场景的目标运行环境采样。 |
 | 场景工具、公开 API 和平台 | 按[场景和 CLI](cli.md)及[平台与 API](platform-api.md)定位当前工具契约，小游戏用 `mini-game-platform` 找目标 builder。场景改动保存、重开并回读，平台功能以实际目标的构建和宿主运行验证。 |
 

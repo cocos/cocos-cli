@@ -97,23 +97,32 @@ For detailed command documentation, see [Commands Documentation](docs/en/command
 
 ## Cocos game development Agent
 
-Run this command in an existing game repository with Python 3.9 or later.
+Run this command in an existing game repository using the Cocos CLI Node.js runtime, version 22.17.0 or later. Playwright and Chromium are only needed for automated Web playtests.
 
 ```bash
 cocos agent install
 ```
 
-On a new computer, use `cocos agent install --with-browser` to prepare browser playtests in the same step. It reuses existing tools. On a new machine it uses Node.js 20 or later and npm to provision Playwright 1.62.1 and Chromium.
+On a new computer, use `cocos agent install --with-browser` to prepare browser playtests in the same step. It reuses Playwright and Chrome when available and prepares any missing Playwright or Chromium components using the existing Node.js runtime and npm.
 
-Teams can also commit the distribution's `static/game-agent/` directory to their game repository as `docs/game-agent/`. After cloning the game, run `python3 -B docs/game-agent/setup.py . --with-browser` from its root to import the same Agent.
+The installer puts Markdown instructions, skills, rules, hook guides and engine references in `docs/game-agent/cocos-game-development/`. Projects with the existing `.agents/skills/cocos-game-development/` layout keep that layout. The CLI ships executable helpers in `static/tools/cocos-game-development/` and installs the project tools separately in `tools/cocos-game-development/`. PinK runs the generated hook configuration in `.github/hooks/`.
 
-The CLI ships the project instructions, on-demand engine references, PinK hooks and a Web playtest client. You can describe a game in PinK and have the Agent check the engine version, implement the requested features and exercise them in a browser. Use `--project <path>` from another directory.
+Use `--project <path>` from another directory. Open the project as a trusted PinK workspace and describe the desired game. You can also use the tools from the game directory:
+
+```bash
+cocos tools engine-update check
+cocos tools capabilities Node.addComponent --project . --kind api --exact
+cocos tools check-assets
+cocos tools playtest --serve
+```
 
 The installer finds the CLI bound to or declared by the project. Use `--sdk <CLI installation>` to select one explicitly. For a separate Engine SDK, it reads the project's `engineSdk.path` or the CLI's `config.local.json`. Use `--engine-path <engine directory>` for an explicit override. Older distributions with `packages/engine` also work.
 
-The installer enables project hooks and respects existing explicit settings. Open the game as a trusted PinK workspace. For browser playtests, start the host in the game directory with `python3 -I -B bench-preview.py --serve`. The host needs Node, Playwright and Chromium. Run `cocos agent install --help` for tool paths and `cocos agent install --upgrade` to apply updates while preserving local edits.
+The installer enables project hooks and respects existing explicit settings. The playtest host needs Node, Playwright and Chromium. Run `cocos tools --help` for the tool list and `cocos agent install --help` for installation options. Use `cocos agent install --upgrade` to update the bundled files while preserving local edits.
 
-To refresh the bundled distribution, run `python3 workflow/sync-game-agent.py <cocos4-checkout>`. Append `--check` to verify it against the engine repository.
+The opening hook checks the Engine and CLI actually used by the game. If the observed version changes, the Agent asks whether to learn from the local source, sync the selected Git upstream first, or defer. Learning reviews the affected topics and records verified usage in the existing project learning database. See the [incremental learning workflow](static/game-agent/cocos-game-development/references/updates.md).
+
+See the [implementation and file map (Chinese)](docs/zh/cocos-game-tools.md) for entry points, tools, Markdown guides and regressions.
 
 ## 🖥️ Simulator Preview
 

@@ -13,7 +13,7 @@
 | PinK | `pink_assets_query_create_types` 查 3D 模板，`pink_assets_create` 创建，再 `pink_scene_bind` 当前 URL。用 `pink_scene_query_node_tree`、`pink_scene_create_node` 获取 Game 的实际路径，将该路径和 `component: "FirstPlayable"` 交给 `pink_scene_add_component`，最后 `pink_scene_save`。重开后重新 bind。看当前工具返回的输入 schema。[PinK 场景操作](pink-playtest.md) |
 | 独立 cocos-cli MCP | `scene-create` 的 `options.templateType` 用 `"3d"`，返回 URL 交给 `scene-open`。外部写入脚本后用 `assets-refresh` 刷新脚本目录。`scene-create-node-by-type` 的 `options` 可传 `{"path":"/","name":"Game","workMode":"3d","nodeType":"Empty"}`。`scene-add-component` 的 `addComponentInfo` 使用返回的 `nodePath` 和 `component:"db://assets/scripts/FirstPlayable.ts"`。调用 `scene-save` 后重开并查询组件。[CLI 场景操作](cli.md) |
 
-当前会话只开放文件和终端工具时，直接检查 `cocos --version` 和 `cocos start-mcp-server --help`。如宿主已有可用的项目 MCP，用同包 `scripts/cocos-mcp.cjs` 连接同一个后端，查工具参数并执行。若宿主仍占用工程且没有开放该入口，用独立工程副本准备和验证场景，按文件与 `.meta` 成对合入本次资产，再由宿主导入后重开回读。项目后端的就绪状态和 MCP 地址应从 SDK 查询，缓存描述符里显示的启动状态只是写入文件时的快照。[后端连接方式](cli.md#连接正在编辑的项目)
+当前会话只开放文件和终端工具时，直接检查 `cocos --version` 和 `cocos start-mcp-server --help`。如宿主已有可用的项目 MCP，用 `cocos tools mcp` 连接同一个后端，查工具参数并执行。若宿主仍占用工程且没有开放该入口，用独立工程副本准备和验证场景，按文件与 `.meta` 成对合入本次资产，再由宿主导入后重开回读。项目后端的就绪状态和 MCP 地址应从 SDK 查询，缓存描述符里显示的启动状态只是写入文件时的快照。[后端连接方式](cli.md#连接正在编辑的项目)
 
 ## 可运行的拾取玩法
 
