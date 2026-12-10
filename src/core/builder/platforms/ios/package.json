@@ -16,7 +16,8 @@
             {
                 "platform": "ios",
                 "config": "./src/pink-config.js",
-                "hooks": "./src/hooks.js"
+                "hooks": "./src/hooks.js",
+                "editorHooks": "./src/editor-hooks.js"
             }
         ]
     },

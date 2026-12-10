@@ -19,6 +19,57 @@
                 "hooks": "./src/hooks.js",
                 "editorHooks": "./dist/view/build-config-host.js"
             }
+        ],
+        "pinkConfiguration": [
+            {
+                "id": "pinkProgramManagerSettings",
+                "title": "Program Manager",
+                "group": "general",
+                "order": 1,
+                "properties": {
+                    "programManager.javaHome": {
+                        "type": "string",
+                        "default": "",
+                        "title": "%android.program.javaHome%",
+                        "scope": [
+                            "global"
+                        ]
+                    },
+                    "programManager.androidStudio": {
+                        "type": "string",
+                        "default": "",
+                        "title": "%android.program.androidStudio%",
+                        "scope": [
+                            "global"
+                        ]
+                    },
+                    "programManager.androidNDK": {
+                        "type": "string",
+                        "default": "",
+                        "title": "%android.program.androidNDK%",
+                        "scope": [
+                            "global"
+                        ]
+                    },
+                    "programManager.androidSDK": {
+                        "type": "string",
+                        "default": "",
+                        "title": "%android.program.androidSDK%",
+                        "scope": [
+                            "global"
+                        ]
+                    },
+                    "programManager.cMake": {
+                        "type": "string",
+                        "default": "",
+                        "title": "%android.program.cMake%",
+                        "editPresentation": "filepath",
+                        "scope": [
+                            "global"
+                        ]
+                    }
+                }
+            }
         ]
     },
     "scripts": {

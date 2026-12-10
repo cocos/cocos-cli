@@ -4,7 +4,7 @@ const fse = require('fs-extra');
 
 const srcPlatformsDir = path.join(__dirname, '..', 'src', 'core', 'builder', 'platforms');
 const distPlatformsDir = path.join(__dirname, '..', 'dist', 'core', 'builder', 'platforms');
-const assetNames = ['package.json', 'static', 'dist'];
+const assetNames = ['package.json', 'package.nls.json', 'package.nls.zh.json', 'static', 'dist'];
 
 if (!fs.existsSync(srcPlatformsDir)) {
     process.exit(0);
