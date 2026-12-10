@@ -8,7 +8,8 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { parseArgs } = require('node:util');
 const { inflateSync } = require('node:zlib');
-const { readJson, realPath, resolveExecutable, statIfPresent } = require('./engine-selection.cjs');
+const { environmentCliSdk, readJson, readToolProfile, realPath, resolveExecutable, statIfPresent } = require('./engine-selection.cjs');
+const { discover, gameMetadata } = require('./engine-sources.cjs');
 
 const ROUTES = {
     feature: '核对 modules、dependentModules 和游戏的引擎裁剪选项，构建后在目标平台启动对应场景。',
@@ -353,7 +354,12 @@ function rank(row, query) {
 function projectSources(project, warnings) {
     const state = path.join(project, '.cocos-agent/engine-state-v1.sqlite3');
     try {
-        if (!statIfPresent(state)?.size) return {};
+        const profile = readToolProfile(project);
+        const info = gameMetadata(project);
+        if (profile.sdk) return discover(project, undefined, undefined, info, profile);
+        if (!statIfPresent(state)?.size) {
+            return environmentCliSdk() ? discover(project, undefined, undefined, info, profile) : {};
+        }
         if (realPath(state) !== state) {
             warnings.push(`学习状态路径含符号链接，请传 --engine 或 --cli 指定实际来源：${state}`);
             return {};
@@ -361,19 +367,9 @@ function projectSources(project, warnings) {
         const db = new DatabaseSync(state, { readOnly: true });
         try {
             db.exec('BEGIN');
-            const read = db.prepare('SELECT value FROM state WHERE key=?');
-            function get(key) {
-                const row = read.get(key);
-                return row ? JSON.parse(inflateSync(row.value).toString('utf8')) : {};
-            }
-            const bindings = get('bindings');
-            const observed = get('observed').sources || {};
-            const roots = {};
-            for (const name of ['engine', 'cli']) {
-                if (bindings[name]) roots[name] = bindings[name];
-                else if (observed.project?.root === project && observed[name]?.root) roots[name] = observed[name].root;
-            }
-            return roots;
+            const row = db.prepare('SELECT value FROM state WHERE key=?').get('bindings');
+            const bindings = row ? JSON.parse(inflateSync(row.value).toString('utf8')) : {};
+            return discover(project, bindings.engine, bindings.cli, info, profile);
         } finally {
             db.close();
         }

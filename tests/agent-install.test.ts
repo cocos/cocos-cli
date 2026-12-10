@@ -24,9 +24,13 @@ describe('cocos agent install', () => {
     }
 
     function cli(cwd: string, ...args: string[]) {
+        return cliWithEnv(cwd, {}, ...args);
+    }
+
+    function cliWithEnv(cwd: string, overrides: NodeJS.ProcessEnv, ...args: string[]) {
         return spawnSync(process.execPath, [
             '--require', require.resolve('tsx/cjs'), join(root, 'src/cli.ts'), ...args,
-        ], { cwd, env: testEnvironment(), encoding: 'utf8' });
+        ], { cwd, env: { ...testEnvironment(), ...overrides }, encoding: 'utf8' });
     }
 
     function run(cwd: string, ...args: string[]) {
@@ -39,10 +43,10 @@ describe('cocos agent install', () => {
         writeFileSync(join(engine, 'cc.config.json'), '{}');
     }
 
-    function runNode(script: string, options: { args?: string[]; input?: string } = {}) {
-        const { args = [], input } = options;
+    function runNode(script: string, options: { args?: string[]; input?: string; env?: NodeJS.ProcessEnv } = {}) {
+        const { args = [], input, env } = options;
         return spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', script, ...args], {
-            cwd: game, env: testEnvironment(), encoding: 'utf8', input,
+            cwd: game, env: { ...testEnvironment(), ...env }, encoding: 'utf8', input,
         });
     }
 
@@ -130,6 +134,51 @@ describe('cocos agent install', () => {
         expect(existsSync(join(game, '.cocos-agent/skill-install.json'))).toBe(true);
     }, 30_000);
 
+    it('keeps old engine update tools and imports used by npm scripts until those scripts migrate', () => {
+        const knowledge = join(game, docsDir);
+        const runtime = join(game, toolDir);
+        const script = 'scripts/engine_update.py';
+        const dependency = 'scripts/engine_sources.py';
+        const manifest = join(game, 'package.json');
+        const original = JSON.stringify({ pink: { from: 'pink' }, scripts: {
+            checkDocs: `python3 "${docsDir}/${script}" check`,
+            checkTools: `py -3 ".\\${`${toolDir}/${script}`.replaceAll('/', '\\')}" check`,
+        } }, null, 2);
+        const fixture = {
+            [script]: 'from engine_sources import version\n',
+            [dependency]: 'version = "test"\n',
+        };
+        const files = Object.fromEntries(Object.entries(fixture).map(([name, text]) =>
+            [name, createHash('sha256').update(text).digest('hex')]));
+        writeFileSync(manifest, original);
+        for (const folder of [knowledge, runtime]) {
+            mkdirSync(join(folder, 'scripts'), { recursive: true });
+            for (const [name, text] of Object.entries(fixture)) writeFileSync(join(folder, name), text);
+        }
+        writeFileSync(join(knowledge, '.cocos-game-development-install.json'), JSON.stringify({
+            format: 1, skill: 'cocos-game-development', files,
+        }));
+        mkdirSync(join(game, '.cocos-agent'), { recursive: true });
+        writeFileSync(join(game, '.cocos-agent/tools-install.json'), JSON.stringify({
+            format: 1, skill: 'cocos-game-development', layout: toolDir, files,
+        }));
+
+        const preserved = run(game, '--upgrade');
+        if (preserved.status !== 0) throw new Error(preserved.stderr + preserved.stdout);
+        expect(readFileSync(manifest, 'utf8')).toBe(original);
+        for (const folder of [knowledge, runtime]) {
+            for (const [name, text] of Object.entries(fixture)) expect(readFileSync(join(folder, name), 'utf8')).toBe(text);
+        }
+
+        writeFileSync(manifest, JSON.stringify({ pink: { from: 'pink' }, scripts: { check: 'cocos tools engine-update check' } }));
+        const retired = run(game, '--upgrade');
+        if (retired.status !== 0) throw new Error(retired.stderr + retired.stdout);
+        for (const folder of [knowledge, runtime]) {
+            for (const name of Object.keys(fixture)) expect(existsSync(join(folder, name))).toBe(false);
+        }
+        expect(existsSync(join(runtime, 'scripts/engine-update.cjs'))).toBe(true);
+    }, 30_000);
+
     it('requires an explicit choice before registering an existing preview command', () => {
         const preview = join(game, 'bench-preview.cjs');
         writeFileSync(preview, 'console.log("custom preview");\n');
@@ -138,6 +187,44 @@ describe('cocos agent install', () => {
         if (accepted.status !== 0) throw new Error(accepted.stderr + accepted.stdout);
         expect(readFileSync(preview, 'utf8')).toBe('console.log("custom preview");\n');
         expect(existsSync(join(game, '.cocos-agent/preview-client.sha256'))).toBe(true);
+    }, 30_000);
+
+    it('re-approves an edited project preview only with explicit upgrade and a managed hook', () => {
+        const preview = join(game, 'bench-preview.cjs');
+        const pin = join(game, '.cocos-agent/preview-client.sha256');
+        const hook = join(game, '.github/hooks/cocos-game-development-preview.json');
+        function script(diagnostic: string) {
+            const receipt = JSON.stringify({ status: 'UNVERIFIED', exit_code: 2, stage: 'plan', diagnostic });
+            return `console.log(${JSON.stringify(receipt)});\nprocess.exitCode = 2;\n`;
+        }
+        writeFileSync(preview, script('initial preview'));
+        const registered = run(game, '--use-project-preview');
+        if (registered.status !== 0) throw new Error(registered.stderr + registered.stdout);
+        const originalPin = readFileSync(pin, 'utf8');
+        const edited = script('edited preview');
+        writeFileSync(preview, edited);
+
+        for (const flag of ['--upgrade', '--use-project-preview']) {
+            expect(run(game, flag).status).not.toBe(0);
+            expect(readFileSync(pin, 'utf8')).toBe(originalPin);
+        }
+        const accepted = run(game, '--upgrade', '--use-project-preview');
+        if (accepted.status !== 0) throw new Error(accepted.stderr + accepted.stdout);
+        const approved = `${createHash('sha256').update(edited).digest('hex')}\n`;
+        expect(readFileSync(pin, 'utf8')).toBe(approved);
+        const executed = cli(game, 'tools', 'playtest');
+        expect(executed.status).toBe(2);
+        expect(JSON.parse(executed.stdout)).toMatchObject({ diagnostic: 'edited preview' });
+
+        const localHook = { ...JSON.parse(readFileSync(hook, 'utf8')), owner: 'team' };
+        const localHookText = JSON.stringify(localHook);
+        writeFileSync(hook, localHookText);
+        const localEdit = 'console.log("local preview edit");\n';
+        writeFileSync(preview, localEdit);
+        expect(run(game, '--upgrade', '--use-project-preview').status).not.toBe(0);
+        expect(readFileSync(pin, 'utf8')).toBe(approved);
+        expect(readFileSync(hook, 'utf8')).toBe(localHookText);
+        expect(readFileSync(preview, 'utf8')).toBe(localEdit);
     }, 30_000);
 
     it('prepares browser tools and records overrides for a project-owned preview', () => {
@@ -233,14 +320,20 @@ describe('cocos agent install', () => {
         expect(JSON.parse(bind.stdout)).toMatchObject({ request: requestId, requirements: [submit.prompt] });
     }, 30_000);
 
-    it('uses the project Engine SDK path with a split SDK and detects a later change', () => {
+    it('uses the project Engine SDK path with a split SDK and keeps an explicit CLI across tools and upgrades', () => {
         rmSync(join(sdk, 'packages/engine'), { recursive: true });
         mkdirSync(join(sdk, 'workflow'));
         copyFileSync(join(root, 'workflow/engine-path.js'), join(sdk, 'workflow/engine-path.js'));
         const engine = join(dir, 'separate engine');
         const other = join(dir, 'updated engine');
+        const environmentSdk = join(dir, 'environment SDK A');
+        const environmentEngine = join(environmentSdk, 'packages/engine');
         writeEngine(engine);
         writeEngine(other);
+        writeEngine(environmentEngine);
+        mkdirSync(join(environmentSdk, 'dist'));
+        writeFileSync(join(environmentSdk, 'package.json'), '{"name":"cocos-cli","version":"0.0.0-env"}');
+        writeFileSync(join(environmentSdk, 'dist/cli.js'), 'console.log(JSON.stringify({ builder: "environment SDK A" })); process.exitCode = 1;');
         mkdirSync(join(game, 'settings'));
         const settings = join(game, 'settings/cocos.config.json');
         const setEngine = (path: string) => writeFileSync(settings, JSON.stringify({ engineSdk: { path: relative(game, path) } }));
@@ -260,7 +353,7 @@ const linkType = process.platform === 'win32' ? execFileSync('powershell.exe', [
     encoding: 'utf8', env: { ...process.env, COCOS_TEST_DEPENDENCIES: dependencies },
 }).trim() : null;
 // Resolve the shadow project and its dependencies before the preview client removes it.
-console.log(JSON.stringify({ args, shadowProject: realpathSync.native(project),
+console.log(JSON.stringify({ args, builder: 'project SDK B', shadowProject: realpathSync.native(project),
     shadowDependencies: realpathSync.native(dependencies), linkType }));
 process.exitCode = 1;
 `);
@@ -274,6 +367,17 @@ process.exitCode = 1;
                 observe: { node: 'Door', field: 'open' }, before: false, after: true,
             }],
         }));
+        const env = { COCOS_AGENT_SDK: environmentSdk };
+        function conflictingEnvironment(...args: string[]) {
+            const result = cliWithEnv(game, env, ...args);
+            if (result.status !== 0) throw new Error(result.stderr + result.stdout);
+            return result.stdout;
+        }
+        function sources(...args: string[]) {
+            return JSON.parse(conflictingEnvironment('tools', 'engine-update', 'sources', ...args)).observed.sources;
+        }
+        expectSamePath(sources().cli.root, environmentSdk);
+
         const installed = run(game, '--playwright', playwright);
         if (installed.status !== 0) throw new Error(installed.stderr + installed.stdout);
         expectSamePath(observedEngine(), engine);
@@ -291,13 +395,51 @@ process.exitCode = 1;
             expect(linkType).toBe('Junction');
         }
 
+        conflictingEnvironment('agent', 'install', '--sdk', sdk);
+        // A one-off inspection may use another SDK without changing the project's binding.
+        expectSamePath(sources('--cli', environmentSdk).cli.root, environmentSdk);
+        const { roots: capabilities } = JSON.parse(conflictingEnvironment(
+            'tools', 'capabilities', '--project', game, '--json', '--kind', 'feature',
+        ));
+        conflictingEnvironment('tools', 'engine-update', '--auto', 'check');
+        const pinnedSources = sources();
+        const pinnedPreview = runNode(`${webTools}/bench-preview.cjs`, { env });
+        const pinnedReceipt = JSON.parse(pinnedPreview.stdout);
+        expect(pinnedReceipt).toMatchObject({ stage: 'build', build_exit_code: 1 });
+        expect(pinnedReceipt.evidence).not.toBe(receipt.evidence);
+        const { builder } = JSON.parse(readFileSync(join(game, pinnedReceipt.evidence), 'utf8'));
+
+        conflictingEnvironment('agent', 'install', '--upgrade');
+        const upgradedSources = sources();
+        expect({
+            capabilitiesSdk: realpathSync.native(capabilities.cli),
+            capabilitiesEngine: realpathSync.native(capabilities.engine),
+            learningSdk: realpathSync.native(pinnedSources.cli.root),
+            learningEngine: realpathSync.native(pinnedSources.engine.root),
+            previewSdk: realpathSync.native(pinnedReceipt.sdk),
+            previewEngine: realpathSync.native(pinnedReceipt.engine),
+            builder,
+            upgradedSdk: realpathSync.native(upgradedSources.cli.root),
+            upgradedEngine: realpathSync.native(upgradedSources.engine.root),
+        }).toEqual({
+            capabilitiesSdk: realpathSync.native(sdk),
+            capabilitiesEngine: realpathSync.native(engine),
+            learningSdk: realpathSync.native(sdk),
+            learningEngine: realpathSync.native(engine),
+            previewSdk: realpathSync.native(sdk),
+            previewEngine: realpathSync.native(engine),
+            builder: 'project SDK B',
+            upgradedSdk: realpathSync.native(sdk),
+            upgradedEngine: realpathSync.native(engine),
+        });
+
         setEngine(other);
         expectSamePath(observedEngine(), other);
 
         const override = run(dir, '--project', game, '--engine-path', engine);
         if (override.status !== 0) throw new Error(override.stderr + override.stdout);
         expectSamePath(observedEngine(), engine);
-    }, 30_000);
+    }, 60_000);
 
     it('checks staged metadata through the CLI tools command', () => {
         function git(...args: string[]) {
@@ -364,9 +506,10 @@ process.exitCode = 1;
     }, 15_000);
 
     it('passes the standalone Node learning, hook, and Web contracts', () => {
-        const bundled = join(root, 'static/tools/cocos-game-development');
+        const bundled = join(root, 'static/game-tools/cocos-game-development');
         const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '--test', '--test-concurrency=1',
-            join(root, 'tests/game-tools-hooks.test.cjs'), join(bundled, 'scripts/test_engine_node.cjs'),
+            join(root, 'tests/game-tools-hooks.test.cjs'), join(root, 'tests/game-tools-sdk-packaging.test.cjs'),
+            join(bundled, 'scripts/test_engine_node.cjs'),
             join(bundled, 'web-playtest/client.test.cjs'), join(bundled, 'web-playtest/browser-controls.test.cjs')], {
             cwd: root, env: testEnvironment(), encoding: 'utf8',
         });

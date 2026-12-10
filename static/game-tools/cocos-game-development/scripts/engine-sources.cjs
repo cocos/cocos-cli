@@ -8,8 +8,8 @@ const {
 const path = require('node:path');
 const { deflateSync } = require('node:zlib');
 const {
-    findCli, missing, readJson, readToolProfile, realPath, resolveExecutable,
-    sameSdk, selectedEngine, splitEngineSelection, statIfPresent,
+    missing, readJson, readToolProfile, realPath, resolveExecutable,
+    sameSdk, selectCliSdk, selectedEngine, splitEngineSelection, statIfPresent,
 } = require('./engine-selection.cjs');
 const { sha256, sortedJson, utc } = require('./engine-format.cjs');
 
@@ -78,25 +78,21 @@ function gameMetadata(project) {
     return settings || (info.pink?.from === 'pink' && assets) ? info : {};
 }
 
-function discover(project, engine, cli, info) {
+function discover(project, engine, cli, info, profile = readToolProfile(project)) {
     const wrapper = path.join(project, 'temp/declarations/cc.d.ts');
     const match = isFile(wrapper) && /<reference\s+path=["']([^"']*cc\.d\.ts)["']/.exec(readFileSync(wrapper, 'utf8'));
     const declared = match ? realPath(path.resolve(path.dirname(wrapper), match[1])) : undefined;
-    let profile;
-    cli ||= process.env.COCOS_AGENT_SDK || process.env.COCOS_CLI_ROOT;
-    if (!cli) {
-        profile = readToolProfile(project);
-        cli = profile.sdk || findCli(project);
-    }
+    [cli] = selectCliSdk(project, { sdk: cli, profile });
     if (cli) {
         cli = realPath(cli);
         if (!isFile(path.join(cli, 'package.json'))) throw new Error(`找不到 CLI package.json: ${cli}`);
         if (!engine && splitEngineSelection(cli)) {
-            profile ||= readToolProfile(project);
             const explicit = sameSdk(profile, cli) ? profile.engine : undefined;
             const node = process.env.COCOS_AGENT_NODE || profile.node;
             engine = selectedEngine(project, cli, node, explicit || process.env.COCOS_ENGINE_ROOT).path;
         }
+        const bundled = path.join(cli, 'packages/engine');
+        if (!engine && profile.sdk && isFile(path.join(bundled, 'package.json'))) engine = bundled;
     }
     engine ||= process.env.COCOS_ENGINE_ROOT;
     if (!engine) {
@@ -152,7 +148,7 @@ function sourcePath(label, relative) {
     const [first] = relative.split('/', 1);
     if (relative === 'AGENTS.md' || relative.startsWith('docs/game-agent/')
             || (relative.includes('/') && metadataDirectory(first))) return false;
-    const cliOmissions = ['packages/engine/', 'static/game-agent/', 'static/tools/cocos-game-development/',
+    const cliOmissions = ['packages/engine/', 'static/game-agent/', 'static/game-tools/cocos-game-development/', 'static/tools/cocos-game-development/',
         'my-project/', 'tools/release', '.publish/', 'workflow/release-'];
     if (label === 'cli' && cliOmissions.some(prefix => relative.startsWith(prefix))) return false;
     if (label === 'engine' && PLATFORM_ARTIFACTS.some(prefix => relative === prefix || relative.startsWith(`${prefix}/`))) return false;
@@ -173,9 +169,9 @@ function checkReadable(filename) {
     }
 }
 
-function capture(project, engine, cli, previousCache, db) {
+function capture(project, engine, cli, previousCache, db, profile) {
     const projectInfo = gameMetadata(project);
-    const discovered = discover(project, engine, cli, projectInfo);
+    const discovered = discover(project, engine, cli, projectInfo, profile);
     ({ engine, cli } = discovered);
     const { declared } = discovered;
     const files = Object.create(null);

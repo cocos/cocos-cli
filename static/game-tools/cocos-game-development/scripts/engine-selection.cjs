@@ -2,7 +2,7 @@
 
 const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
-const { accessSync, constants, readFileSync, realpathSync, statSync } = require('node:fs');
+const { accessSync, closeSync, constants, openSync, readFileSync, readSync, realpathSync, statSync } = require('node:fs');
 const { homedir } = require('node:os');
 const path = require('node:path');
 
@@ -91,6 +91,52 @@ function findCli(project) {
         && (splitEngineSelection(root) || statIfPresent(path.join(root, 'packages/engine'))?.isDirectory()));
 }
 
+function environmentCliSdk() {
+    return process.env.COCOS_AGENT_SDK || process.env.COCOS_CLI_ROOT;
+}
+
+function selectCliSdk(project, { sdk, fallback, profile = readToolProfile(project) } = {}) {
+    if (sdk) return [sdk, 'explicit'];
+    if (profile.sdk && (profile.sdkSource ?? 'explicit') === 'explicit') return [profile.sdk, 'explicit'];
+    const environment = environmentCliSdk();
+    if (environment) return [environment, 'environment'];
+
+    const hasCli = root => Boolean(statIfPresent(path.join(root, 'dist/cli.js'))?.isFile());
+    const local = path.join(project, 'node_modules/cocos-cli');
+    if (hasCli(local) && splitEngineSelection(local)) return [local, 'project'];
+    const split = [[fallback, 'cli'], [profile.sdk, 'previous']].find(([candidate]) =>
+        candidate && splitEngineSelection(candidate));
+    if (split) {
+        const config = projectEngineConfig(project);
+        if (!config || typeof config !== 'object' || Array.isArray(config) || 'path' in config) return split;
+    }
+    const wrapper = path.join(project, 'temp/declarations/cc.d.ts');
+    if (statIfPresent(wrapper)?.isFile()) {
+        const fd = openSync(wrapper, 'r');
+        const buffer = Buffer.alloc(16384);
+        let length;
+        try { length = readSync(fd, buffer, 0, buffer.length, 0); }
+        finally { closeSync(fd); }
+        const link = /<reference\s+path=["']([^"']*cc\.d\.ts)["']/.exec(buffer.subarray(0, length).toString('utf8'));
+        const declaration = link && path.resolve(path.dirname(wrapper), link[1]);
+        if (declaration && statIfPresent(declaration)?.isFile()) {
+            let directory = path.dirname(realPath(declaration));
+            while (directory !== path.dirname(directory)) {
+                const packages = path.dirname(directory);
+                if (path.basename(directory) === 'engine' && path.basename(packages) === 'packages'
+                    && hasCli(path.dirname(packages)) && statIfPresent(path.join(directory, 'package.json'))?.isFile()) {
+                    return [path.dirname(packages), 'declaration'];
+                }
+                directory = packages;
+            }
+        }
+    }
+    if (hasCli(local) && statIfPresent(path.join(local, 'packages/engine/package.json'))?.isFile()) return [local, 'project'];
+    if (fallback) return [fallback, 'cli'];
+    if (profile.sdk) return [profile.sdk, 'previous'];
+    return [findCli(project), 'discovered'];
+}
+
 function sameSdk(profile, cli) {
     return Boolean(profile.sdk && realPath(profile.sdk) === realPath(cli));
 }
@@ -136,6 +182,6 @@ try {
 }
 
 module.exports = {
-    findCli, missing, projectEngineConfig, readJson, readToolProfile, realPath, resolveExecutable,
-    sameSdk, selectedEngine, splitEngineSelection, statIfPresent, toolProfile,
+    environmentCliSdk, findCli, missing, projectEngineConfig, readJson, readToolProfile, realPath, resolveExecutable,
+    sameSdk, selectCliSdk, selectedEngine, splitEngineSelection, statIfPresent, toolProfile,
 };

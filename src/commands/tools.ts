@@ -4,7 +4,7 @@ import { BaseCommand } from './base';
 import { getEnginePathOverride, GlobalPaths } from '../global';
 
 export function gameToolPath(path: string): string {
-    return join(GlobalPaths.workspace, 'static/tools/cocos-game-development', path);
+    return join(GlobalPaths.workspace, 'static/game-tools/cocos-game-development', path);
 }
 
 export function runGameTool(path: string, args: string[]): void {

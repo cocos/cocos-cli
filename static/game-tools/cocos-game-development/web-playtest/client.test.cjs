@@ -138,15 +138,23 @@ test('serves a real project-host SQLite request and releases the lease on restar
     }
 });
 
-test('builds in a disposable copy, serves loopback output, and invalidates a changed receipt', { timeout: 8000 }, t => {
-    const { root, put } = fixture(t);
-    const sdk = path.join(root, 'local sdk');
+test('builds in a disposable copy and invalidates a receipt when evidence or SDK inputs change', { timeout: 8000 }, async t => {
+    const { root: sdk, put: sdkFile } = fixture(t, 'cocos local sdk-');
+    const game = 'game with spaces';
+    const root = path.join(sdk, game);
+    const put = (file, content) => sdkFile(path.join(game, file), content);
+    put('package.json', '{"pink":{"from":"pink"}}');
     put('node_modules/.package-lock.json', '{}');
     put('assets/Main.scene', '[]');
     put('assets/Main.scene.meta', '{"uuid":"fixture-scene"}');
     put('settings/game-agent-playtest.json', JSON.stringify({ scene: 'assets/Main.scene' }));
-    put('local sdk/packages/engine/package.json', '{"version":"4.0"}');
-    put('local sdk/dist/cli.js', `
+    sdkFile('packages/engine/package.json', '{"version":"4.0"}');
+    const index = sdkFile('packages/engine/editor/library/.internal-info.json', '{"assetCount":1}');
+    const original = 'module.exports = "isolated SDK output";';
+    const changedEngine = 'module.exports = "modified SDK output";';
+    const entry = sdkFile('packages/engine/entry.cjs', original);
+    const builder = sdkFile('dist/builder.cjs', 'module.exports = text => text;');
+    sdkFile('dist/cli.js', `
         const fs = require('node:fs');
         const path = require('node:path');
         const flag = name => process.argv[process.argv.indexOf(name) + 1];
@@ -157,34 +165,95 @@ test('builds in a disposable copy, serves loopback output, and invalidates a cha
         fs.writeFileSync(path.join(shadow, 'assets', 'build-marker'), 'isolated');
         const output = path.join(config.buildPath, config.outputName);
         fs.mkdirSync(output, { recursive: true });
-        fs.writeFileSync(path.join(output, 'index.html'), 'isolated SDK output');
+        fs.writeFileSync(path.join(output, 'index.html'), require('./builder.cjs')(require('../packages/engine/entry.cjs')));
+        const assetIndex = ${JSON.stringify(index)};
+        fs.writeFileSync(assetIndex, fs.readFileSync(assetIndex));
+        const changeDuringBuild = path.join(__dirname, 'change-engine');
+        if (fs.existsSync(changeDuringBuild)) {
+            fs.writeFileSync(require.resolve('../packages/engine/entry.cjs'), ${JSON.stringify(changedEngine)});
+            fs.unlinkSync(changeDuringBuild);
+        }
     `);
     const browser = `
         if (process.argv[3]) {
             (async () => {
                 const response = await fetch(process.argv[3]);
-                if (!response.ok || await response.text() !== 'isolated SDK output') throw new Error('Bad served output');
+                const valid = response.ok && await response.text() === 'isolated SDK output';
                 const { writeFileSync } = require('node:fs');
                 const { join } = require('node:path');
-                writeFileSync(join(process.argv[4], 'browser.json'), JSON.stringify({ status: 'PASS', diagnostic: 'stub replay', screenshots: [] }));
+                const status = valid ? 'PASS' : 'FAIL';
+                const diagnostic = valid ? 'stub replay' : 'Bad served output';
+                writeFileSync(join(process.argv[4], 'browser.json'), JSON.stringify({ status, diagnostic, screenshots: [] }));
+                process.exitCode = valid ? 0 : 1;
             })().catch(error => { console.error(error.message); process.exitCode = 2; });
         }
     `;
     const driver = path.join(root, 'driver.cjs');
     const options = { root, clientFile: driver, tools: { sdk, node: process.execPath, playwright: 'stub', chrome: '' }, browser, hud: '' };
-    put('driver.cjs', `void require(${JSON.stringify(path.join(__dirname, 'client.cjs'))}).main([], ${JSON.stringify(options)});`);
-    function run() {
+    put('driver.cjs', `void require(${JSON.stringify(path.join(__dirname, 'client.cjs'))}).main(process.argv.slice(2), ${JSON.stringify(options)});`);
+    function run(exitCode = 0) {
         const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', driver], { cwd: root, encoding: 'utf8' });
-        assert.equal(result.status, 0, result.stderr + result.stdout);
+        assert.equal(result.status, exitCode, result.stderr + result.stdout);
         return JSON.parse(result.stdout);
     }
     const fresh = run();
     assert.equal(fresh.execution, 'COMPLETED');
     assert.equal(fresh.reused, false);
     assert(!fs.existsSync(path.join(root, 'assets/build-marker')));
+    put('.cocos-agent/run-note', 'Recorded after the last run');
+    put('temp/preview.log', 'Other diagnostic output');
     assert.equal(run().reused, true);
     put(fresh.evidence, '{}');
     assert.equal(run().reused, false);
+
+    fs.writeFileSync(index, '{"assetCount":2}');
+    assert.equal(run().reused, false);
+    assert.equal(run().reused, true);
+
+    const { atime, mtime } = fs.statSync(entry);
+    fs.writeFileSync(entry, changedEngine);
+    fs.utimesSync(entry, atime, mtime);
+    const updated = run(1);
+    assert.equal(updated.status, 'FAIL');
+    assert.equal(updated.diagnostic, 'Bad served output');
+    assert.equal(updated.reused, false);
+    assert.equal(run(1).reused, true);
+
+    fs.writeFileSync(entry, original);
+    sdkFile('dist/change-engine', '');
+    const latest = path.join(root, 'temp/game-agent-web/latest.json');
+    const previous = fs.readFileSync(latest, 'utf8');
+    assert.equal(run().reused, false);
+    assert.equal(fs.readFileSync(latest, 'utf8'), previous);
+    assert.equal(run(1).reused, false);
+
+    if (process.platform !== 'win32') {
+        put('.cocos-agent/preview-client.sha256', sha(fs.readFileSync(driver)));
+        const host = launch(root, driver, ['--serve']);
+        const exit = once(host, 'close');
+        try {
+            const banner = await Promise.race([once(host.stdout, 'data'), exit]);
+            assert.match(String(banner[0]), /Web 试玩宿主已就绪/);
+            fs.writeFileSync(entry, original);
+            assert.equal(run().reused, false);
+            const cached = run();
+            assert.equal(cached.transport, 'project-host');
+            assert.equal(cached.reused, true);
+            fs.writeFileSync(builder, 'module.exports = () => "changed CLI module";');
+            const changed = run(1);
+            assert.equal(changed.transport, 'project-host');
+            assert.equal(changed.diagnostic, 'Bad served output');
+            assert.equal(changed.reused, false);
+
+            // A runtime link into excluded project state makes this SDK unsafe to reuse.
+            fs.symlinkSync(path.join(root, '.cocos-agent/run-note'), path.join(sdk, 'dist/game-note'));
+            assert.equal(run(1).reused, false);
+            assert.equal(run(1).reused, false);
+        } finally {
+            host.kill('SIGINT');
+            await exit;
+        }
+    }
     assert(!fs.readdirSync(path.join(root, 'temp/game-agent-web')).some(name => name.startsWith('work-')));
 });
 

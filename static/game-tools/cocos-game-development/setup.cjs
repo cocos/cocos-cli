@@ -63,54 +63,6 @@ function isFile(filename) {
     return fs.statSync(filename, { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
-function ancestors(filename) {
-    const parents = [];
-    for (let parent = path.dirname(filename); ; parent = path.dirname(parent)) {
-        parents.push(parent);
-        if (path.dirname(parent) === parent) return parents;
-    }
-}
-
-function detectSdk(project, fallback, saved) {
-    const environment = process.env.COCOS_AGENT_SDK || process.env.COCOS_CLI_ROOT;
-    if (environment) return [environment, 'environment'];
-    if (saved.sdk && (saved.sdkSource ?? 'explicit') === 'explicit') return [saved.sdk, 'explicit'];
-    const local = path.join(project, 'node_modules/cocos-cli');
-    if (isFile(path.join(local, 'dist/cli.js')) && engines.splitEngineSelection(local)) return [local, 'project'];
-    const split = [[fallback, 'cli'], [saved.sdk, 'previous']].find(([candidate]) =>
-        candidate && engines.splitEngineSelection(candidate));
-    if (split) {
-        const config = engines.projectEngineConfig(project);
-        if (!base.isRecord(config) || 'path' in config) return split;
-    }
-    const wrapper = path.join(project, 'temp/declarations/cc.d.ts');
-    if (isFile(wrapper)) {
-        const fd = fs.openSync(wrapper, 'r');
-        const buffer = Buffer.alloc(16384);
-        let length;
-        try {
-            length = fs.readSync(fd, buffer, 0, buffer.length, 0);
-        } finally {
-            fs.closeSync(fd);
-        }
-        const link = /<reference\s+path=["']([^"']*cc\.d\.ts)["']/.exec(buffer.subarray(0, length).toString('utf8'));
-        if (link) {
-            const declaration = path.resolve(path.dirname(wrapper), link[1]);
-            if (isFile(declaration)) {
-                for (const parent of ancestors(fs.realpathSync.native(declaration))) {
-                    if (path.basename(parent) !== 'engine' || path.basename(path.dirname(parent)) !== 'packages') continue;
-                    const sdk = path.dirname(path.dirname(parent));
-                    if (isFile(path.join(sdk, 'dist/cli.js')) && isFile(path.join(parent, 'package.json'))) return [sdk, 'declaration'];
-                }
-            }
-        }
-    }
-    if (isFile(path.join(local, 'dist/cli.js')) && isFile(path.join(local, 'packages/engine/package.json'))) return [local, 'project'];
-    if (fallback) return [fallback, 'cli'];
-    if (saved.sdk) return [saved.sdk, 'previous'];
-    return [engines.findCli(project), 'discovered'];
-}
-
 function toolOverrides(values, sdk) {
     const chosen = {};
     if (sdk) {
@@ -243,7 +195,7 @@ function setup(project, values) {
         ...currentProfile, sdk: legacy.tools.sdk, sdkSource: 'explicit', engine: legacy.tools.engine_override ?? null,
         node: legacy.tools.node, playwright: legacy.tools.playwright, chrome: legacy.tools.chrome,
     } : currentProfile;
-    const [sdk, origin] = values.sdk ? [values.sdk, 'explicit'] : detectSdk(project, values['default-sdk'], saved);
+    const [sdk, origin] = engines.selectCliSdk(project, { sdk: values.sdk, fallback: values['default-sdk'], profile: saved });
     const chosen = toolOverrides(values, sdk);
     if (values.engine && !chosen.sdk) throw new Error('--engine 需要已登记的 CLI，或同时传 --sdk。');
     let explicitEngine;
@@ -264,7 +216,7 @@ function setup(project, values) {
 
     const { authoredClient, projectClient } = require('./hooks/pink-project-preview.cjs');
     const authored = authoredClient(project);
-    const oldAuthored = useProject || !authored ? base.checkedPath(project, 'bench-preview.py') : null;
+    const oldAuthored = !authored ? base.checkedPath(project, 'bench-preview.py') : null;
     if (useProject && !authored) throw new Error('请提供自有 bench-preview.cjs、.js 或 .mjs；已有 Python 预览脚本保持原样。');
     if (useProject && (installedWeb || standaloneWeb || legacy)) {
         throw new Error('工程已有已登记的 Web 客户端，切换自有试玩前请核对现有试玩 Hook。');
@@ -278,15 +230,13 @@ function setup(project, values) {
         throw new Error('保留本地修改的 Web 客户端，请核对原登记与本地差异。');
     }
     if (!installedWeb && !standaloneWeb && !legacy && authored && pinned
-        && fs.readFileSync(pin, 'utf8').trim() !== base.fileHash(authored)) {
-        const original = oldAuthored && base.lstat(oldAuthored)?.isFile() ? base.fileHash(oldAuthored) : null;
-        if (!upgrade || !useProject || !original || fs.readFileSync(pin, 'utf8').trim() !== original) {
-            throw new Error('自有试玩脚本与原登记不一致，请核对原登记与本地差异。');
-        }
+        && fs.readFileSync(pin, 'utf8').trim() !== base.fileHash(authored) && (!upgrade || !useProject)) {
+        throw new Error('自有试玩脚本与原登记不一致，请核对变更后使用 --upgrade --use-project-preview 重新登记。');
     }
 
     if (values['with-browser']) prepareBrowser(project, chosen, saved);
     const custom = !installedWeb && !standaloneWeb && !legacy && Boolean(authored);
+    const saveTools = (!custom && !standaloneWeb) || requestedTools;
     if (custom || standaloneWeb) {
         base.install(project, upgrade, pinkDocs);
         base.projectEntry(project, pinkDocs, upgrade);
@@ -295,14 +245,14 @@ function setup(project, values) {
             base.pinkFeedback(project, pinkDocs, upgrade);
             console.log('沿用本工程已登记的 Web 试玩客户端。');
         } else {
-            base.pinkPlaytest(project, pinkDocs, upgrade);
+            base.pinkPlaytest(project, pinkDocs, upgrade, useProject);
         }
     } else {
         const { installClient } = require('./web-playtest/install.cjs');
         if (legacy) saveProfile(project, chosen, saved);
         installClient(project, null, { upgrade, pinkDocs, legacyFiles: legacy?.files });
     }
-    if (!legacy && ((!custom && !standaloneWeb) || requestedTools)) saveProfile(project, chosen, saved);
+    if (!legacy && saveTools) saveProfile(project, chosen, saved);
     if ((custom || standaloneWeb) && requestedTools) {
         console.log(`工具配置已登记到 ${engines.toolProfile(project)}。现有试玩客户端需自行读取这些配置。`);
     }
@@ -313,8 +263,11 @@ function setup(project, values) {
     }
     if (chosen.sdk) {
         const args = ['--disable-warning=ExperimentalWarning', path.join(__dirname, 'scripts/engine-update.cjs'),
-            '--project', project, '--cli', chosen.sdk];
-        if (explicitEngine) args.push('--engine', explicitEngine);
+            '--project', project];
+        if (!saveTools) {
+            args.push('--cli', chosen.sdk);
+            if (explicitEngine) args.push('--engine', explicitEngine);
+        }
         args.push('check');
         runChecked(process.execPath, args, { stdio: 'inherit' });
     }

@@ -386,7 +386,7 @@ function pinkFeedback(project, pinkDocs = true, upgrade = false) {
         });
 }
 
-function pinkPlaytest(project, pinkDocs = true, upgrade = false) {
+function pinkPlaytest(project, pinkDocs = true, upgrade = false, approveEdited = false) {
     const { authoredClient } = require('./hooks/pink-project-preview.cjs');
     const candidate = authoredClient(project);
     if (!candidate) throw new Error('请先在游戏根放入维护者提供的真实试玩命令 bench-preview.cjs、.js 或 .mjs。');
@@ -403,10 +403,12 @@ function pinkPlaytest(project, pinkDocs = true, upgrade = false) {
     const pinData = Buffer.from(`${fileHash(client)}\n`);
     const priorPin = fileHash(pin);
     if (priorPin !== null && priorPin !== digest(pinData)) {
-        const legacyClient = checkedPath(project, 'bench-preview.py');
-        const legacyHash = fileHash(legacyClient);
-        if (!upgrade || !legacyHash || priorPin !== digest(`${legacyHash}\n`)) {
-            throw new Error(`试玩客户端与原登记不一致，请核对变更后移除 ${pin} 并重新执行 --use-project-preview。`);
+        const ownsCurrentHook = fileHash(target) === digest(data);
+        const validPin = /^[a-f0-9]{64}$/.test(fs.readFileSync(pin, 'utf8').trim());
+        const legacyHash = !ownsCurrentHook && fileHash(checkedPath(project, 'bench-preview.py'));
+        const matchesLegacyPin = legacyHash && priorPin === digest(`${legacyHash}\n`);
+        if (!upgrade || !approveEdited || !validPin || !(ownsCurrentHook || matchesLegacyPin)) {
+            throw new Error(`试玩客户端与原登记不一致，请核对原有 Hook 和摘要 ${pin}，确认后使用 --upgrade --use-project-preview。`);
         }
     }
     if (!writeHookConfig(target, data, legacy, upgrade)) {
@@ -440,12 +442,19 @@ function customReferences(project, layout, hashes, retired) {
     if (gitHooks && !path.relative(project, gitHooks).startsWith('..')) {
         addConfigFiles(configs, gitHooks, name => !name.endsWith('.sample'));
     }
+    function refersToRetired(content) {
+        const normalized = content.replaceAll('\\', '/').replace(/\/{2,}/g, '/');
+        return retired.some(name => normalized.includes(`${layout}/${name}`));
+    }
+    const scripts = readJSON(path.join(project, 'package.json')).scripts;
+    if (isRecord(scripts) && Object.values(scripts).some(script => typeof script === 'string' && refersToRetired(script))) {
+        return true;
+    }
     for (const filename of configs) {
         const info = lstat(filename);
         if (info?.isSymbolicLink()) return true;
         if (!info?.isFile()) continue;
-        const content = fs.readFileSync(filename, 'utf8').replaceAll('\\', '/').replaceAll('//', '/');
-        if (retired.some(name => content.includes(`${layout}/${name}`))) return true;
+        if (refersToRetired(fs.readFileSync(filename, 'utf8'))) return true;
     }
     const folder = path.join(project, layout);
     if (!lstat(folder)?.isDirectory()) return false;
@@ -529,7 +538,7 @@ function main(argv) {
     }
     const startup = path.join(project, '.github/hooks/cocos-game-development-startup.json');
     if ((pinkDocs && (created || !upgrade)) || (upgrade && lstat(startup))) pinkStartupHook(project, pinkDocs, upgrade);
-    if (values['pink-playtest']) pinkPlaytest(project, pinkDocs, upgrade);
+    if (values['pink-playtest']) pinkPlaytest(project, pinkDocs, upgrade, true);
     finishMigration(project, pinkDocs, upgrade);
 }
 

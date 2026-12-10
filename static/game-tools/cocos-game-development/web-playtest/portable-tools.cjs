@@ -3,7 +3,7 @@
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const { findCli, readToolProfile, resolveExecutable, sameSdk } = require('../scripts/engine-selection.cjs');
+const { readToolProfile, resolveExecutable, sameSdk, selectCliSdk } = require('../scripts/engine-selection.cjs');
 
 function resolvePlaywright(node, moduleName, roots) {
     const query = 'require.resolve(process.argv[1], { paths: process.argv.slice(2) })';
@@ -13,7 +13,7 @@ function resolvePlaywright(node, moduleName, roots) {
 
 function locateTools(project) {
     const saved = readToolProfile(project);
-    const sdk = process.env.COCOS_AGENT_SDK || process.env.COCOS_CLI_ROOT || saved.sdk || findCli(project);
+    const [sdk] = selectCliSdk(project, { profile: saved });
     if (!sdk || !fs.statSync(path.join(sdk, 'dist/cli.js'), { throwIfNoEntry: false })?.isFile()) {
         throw new Error('找不到本工程可构建 Web 的 SDK。用 cocos agent install --sdk <实际SDK> 登记，或设置 COCOS_AGENT_SDK。');
     }

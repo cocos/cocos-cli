@@ -105,7 +105,7 @@ cocos agent install
 
 新电脑需要同时准备试玩浏览器时，使用 `cocos agent install --with-browser`。此选项复用现有 Playwright 和 Chrome。缺少组件时，使用现有 Node.js 和 npm 按需准备 Playwright 及 Chromium。
 
-安装器将项目 Skill、规则、Hook 指引和按需读取的引擎知识作为 Markdown 放在 `docs/game-agent/cocos-game-development/`。已有 `.agents/skills/cocos-game-development/` 安装的项目沿用原布局。CLI 在 `static/tools/cocos-game-development/` 分发可执行工具，并单独安装到工程的 `tools/cocos-game-development/`。PinK 从 `.github/hooks/` 读取生成的 Hook 配置。
+安装器将项目 Skill、规则、Hook 指引和按需读取的引擎知识作为 Markdown 放在 `docs/game-agent/cocos-game-development/`。已有 `.agents/skills/cocos-game-development/` 安装的项目沿用原布局。CLI 在 `static/game-tools/cocos-game-development/` 分发可执行工具，并单独安装到工程的 `tools/cocos-game-development/`。PinK 从 `.github/hooks/` 读取生成的 Hook 配置。
 
 可以从其他目录用 `--project <路径>` 指定游戏。接入后在受信任的 PinK 工作区中描述游戏，也可从游戏根直接调用工具：
 
@@ -116,7 +116,7 @@ cocos tools check-assets
 cocos tools playtest --serve
 ```
 
-安装器会查找项目已绑定或声明的 CLI，也可用 `--sdk <CLI 安装目录>` 指定。使用分离的 Engine SDK 时，读取项目的 `engineSdk.path` 或 CLI 的 `config.local.json`。使用 `--engine-path <引擎目录>` 显式指定引擎。旧版随 CLI 提供的 `packages/engine` 也可以使用。
+安装、SDK 检查和内置试玩使用同一选取顺序。安装命令传入 `--sdk <CLI 安装目录>` 时优先选用并登记该路径。之后优先使用项目显式登记的 CLI，其次使用 `COCOS_AGENT_SDK` 或 `COCOS_CLI_ROOT`，最后自动定位。分离的 Engine SDK 可用 `--engine-path <引擎目录>` 指定，也可由实际 CLI 根据项目的 `engineSdk.path` 或 `config.local.json` 定位。旧版随 CLI 提供的 `packages/engine` 也可以使用。
 
 安装器会启用项目 Hook，并保留已有的显式设置。试玩宿主需要 Node、Playwright 和 Chromium。运行 `cocos tools --help` 查看可用工具，运行 `cocos agent install --help` 查看安装选项。用 `cocos agent install --upgrade` 更新分发内容并保留开发者的本地修改。
 

@@ -30,7 +30,7 @@
 
 在工程根运行 `cocos tools playtest`。回执含启动阶段、源码和方案摘要、首个错误及证据路径。失败时按回执的知识路径读对应章节，核对实际 SDK，修改游戏后重试。交付真实操作、观测值与截图，明确当前方案未覆盖的行为。方案缺失、空白、观测无变化、浏览器异常或所需输入未通过时保留待验。
 
-回执的 `status` 是验收结论，`execution` 记录流水线是否开始、执行失败或已收到有效浏览器报告。读 `build_exit_code`、`browser_exit_code` 和 `stage` 定位失败环节。`reused: true` 表示复用已有的报告和截图，本次未重新构建或操作浏览器。拆分 CLI 写出本次构建的实际 SDK 初始化记录时，`sdk_initialization` 保留其中的 CLI 和 Engine 身份；旧 SDK 或初始化前失败时该字段为空。构建日志另见 `build_evidence`。
+回执的 `status` 是验收结论，`execution` 记录流水线是否开始、执行失败或已收到有效浏览器报告。读 `build_exit_code`、`browser_exit_code` 和 `stage` 定位失败环节。`reused: true` 表示复用已有的报告和截图，本次未重新构建或操作浏览器。复用同时核对实际 SDK 的构建输入；SDK 文件原地更新或无法可靠核对输入时，重新构建和试玩。拆分 CLI 写出本次构建的实际 SDK 初始化记录时，`sdk_initialization` 保留其中的 CLI 和 Engine 身份；旧 SDK 或初始化前失败时该字段为空。构建日志另见 `build_evidence`。
 
 关卡会加载其他场景时，在顶层 `extraScenes` 列出相应的 `assets/...scene` 路径。试玩会为各步记录真实输入和前后观测，并在变化后保存画面。
 

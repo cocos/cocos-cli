@@ -1,7 +1,7 @@
 'use strict';
 
 const { spawn } = require('node:child_process');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
@@ -150,6 +150,67 @@ function cacheEntry(file) {
     return {};
 }
 
+function inside(root, file) {
+    const relative = path.relative(root, file);
+    return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`);
+}
+
+function sdkInputFingerprint(sdk, engine, project, artifacts) {
+    // Installed SDK manifests describe the original snapshot, but local files can change in place.
+    // Scan metadata instead of rereading SDK bytes. ctime also changes when an editor restores mtime.
+    const hash = createHash('sha256');
+    const deadline = performance.now() + 8000;
+    let remaining = 400000;
+    const ignored = name => name === '.git' || name === '.DS_Store';
+    try {
+        const engineRoot = fs.realpathSync.native(engine);
+        const roots = [...new Set([fs.realpathSync.native(sdk), engineRoot])];
+        // Asset DB rewrites these indexes even when their contents are identical.
+        const assetIndexes = new Set(['.internal', '.internal-data.json', '.internal-dependency.json', '.internal-info.json']
+            .map(name => path.join(engineRoot, 'editor', 'library', name)));
+        // A game inside the CLI checkout has a separate source fingerprint. Its logs and receipts aren't SDK inputs.
+        const excluded = roots.some(root => inside(root, project)) ? project : fs.realpathSync.native(artifacts);
+        if (roots.some(root => inside(excluded, root))) return undefined;
+        const inputRoots = roots.filter(root => !roots.some(other => other !== root && inside(other, root)));
+
+        function visit(file, name, skip) {
+            if (--remaining < 0 || performance.now() > deadline) return false;
+            const info = fs.lstatSync(file, { bigint: true });
+            if (info.isDirectory()) {
+                hash.update(`directory\0${name}\0`);
+                for (const entry of fs.readdirSync(file).sort()) {
+                    const relative = name ? name + path.sep + entry : entry;
+                    if (!ignored(entry) && relative !== skip && !visit(path.join(file, entry), relative, skip)) return false;
+                }
+            } else if (info.isFile()) {
+                if (assetIndexes.has(file)) {
+                    if (info.size > 8388608n) return false;
+                    const bytes = fs.readFileSync(file);
+                    hash.update(`index\0${name}\0${info.mode}\0${bytes.length}\0`).update(bytes);
+                } else {
+                    hash.update(`file\0${name}\0${info.dev}\0${info.ino}\0${info.mode}\0${info.size}\0${info.mtimeNs}\0${info.ctimeNs}\0`);
+                }
+            } else if (info.isSymbolicLink()) {
+                // Covered targets are visited under their real path. Don't inspect unrelated trees through SDK links.
+                const target = fs.realpathSync.native(file);
+                if (!inputRoots.some(candidate => inside(candidate, target) &&
+                    !path.relative(candidate, target).split(path.sep).some(ignored)) || inside(excluded, target)) return false;
+                hash.update(`link\0${name}\0${target}\0${info.ctimeNs}\0`);
+            } else {
+                return false;
+            }
+            return true;
+        }
+
+        for (const root of inputRoots) {
+            hash.update(`root\0${root}\0`);
+            const skip = inside(root, excluded) ? path.relative(root, excluded) : undefined;
+            if (!visit(root, '', skip) || performance.now() > deadline) return undefined;
+        }
+        return hash.digest('hex');
+    } catch { return undefined; }
+}
+
 function reusedReceipt(previous, identity, root, artifacts, source, planDigest) {
     try {
         if (previous?.key !== identity) return undefined;
@@ -214,8 +275,6 @@ async function run(context, signal) {
     const { path: engine } = selection;
     assertUnlinked(root, path.relative(root, artifacts));
     fs.mkdirSync(artifacts, { recursive: true });
-    const identity = sha(source + planDigest + sha(fs.readFileSync(clientFile)) + sha(fs.readFileSync(cli)) +
-        sha(fs.readFileSync(path.join(engine, 'package.json'))) + JSON.stringify(bindings) + JSON.stringify(selection));
     const tmp = fs.mkdtempSync(path.join(artifacts, 'work-'));
     try {
         const runner = path.join(tmp, 'replay.cjs');
@@ -238,7 +297,11 @@ async function run(context, signal) {
         }
         const last = path.join(artifacts, 'latest.json');
         const { writable, previous } = cacheEntry(last);
-        const reused = reusedReceipt(previous, identity, root, artifacts, source, planDigest);
+        const sdkInputs = writable && sdkInputFingerprint(sdk, engine, root, artifacts);
+        const identity = sdkInputs && sha(JSON.stringify([
+            source, planDigest, sha(fs.readFileSync(clientFile)), bindings, selection, sdkInputs,
+        ]));
+        const reused = identity && reusedReceipt(previous, identity, root, artifacts, source, planDigest);
         if (reused) return reused;
         pruneRuns(artifacts);
         const shadow = path.join(tmp, 'game');
@@ -254,7 +317,7 @@ async function run(context, signal) {
                 return receipt('UNVERIFIED', 'build', '试玩副本与本次源码或方案不同，请验证当前版本。');
             }
             return await buildAndReplay({ root, tmp, artifacts, node, cli, sdk, engine, split, source, plan, planDigest, scenes,
-                dest, shadow, localPlan, runner, playwright, chrome, url, writable, last, identity, signal });
+                dest, shadow, localPlan, runner, playwright, chrome, url, last, sdkInputs, identity, signal });
         } finally {
             server.closeAllConnections();
             await new Promise(resolve => server.close(resolve));
@@ -263,7 +326,7 @@ async function run(context, signal) {
 }
 
 async function buildAndReplay({ root, tmp, artifacts, node, cli, sdk, engine, split, source, plan, planDigest, scenes,
-    dest, shadow, localPlan, runner, playwright, chrome, url, writable, last, identity, signal }) {
+    dest, shadow, localPlan, runner, playwright, chrome, url, last, sdkInputs, identity, signal }) {
     const out = fs.mkdtempSync(path.join(artifacts, 'run-'));
     fs.writeFileSync(path.join(out, '.web-playtest-run'), runMarker);
     const config = path.join(tmp, 'build.json');
@@ -321,7 +384,8 @@ async function buildAndReplay({ root, tmp, artifacts, node, cli, sdk, engine, sp
     if (source !== sourceFingerprint(root)) {
         return receipt('UNVERIFIED', 'browser', '试玩期间游戏源码或验收方案变化，请验证最新版本。', details);
     }
-    if (writable) {
+    // Some builders write SDK caches. The replay still ran, but only stable SDK inputs can qualify its result for reuse.
+    if (identity && sdkInputs === sdkInputFingerprint(sdk, engine, root, artifacts)) {
         const names = ['browser.json', 'build.log', ...report.screenshots];
         const evidenceHashes = Object.fromEntries(names.map(name => {
             const file = path.join(out, name);

@@ -12,13 +12,13 @@
 | `src/commands/index.ts` | 导出命令类，并纳入同一个命令注册器。 |
 | `src/commands/agent.ts` | 解析 `install`、`--upgrade`、SDK 路径和可选浏览器参数，从当前 CLI 的分发目录启动 `setup.cjs`。 |
 | `src/commands/tools.ts` | 将公开命令映射到固定的工具文件。用当前 Node 启动工具、传参并传回退出码。`playtest bind`、`playtest --serve` 和普通 `playtest` 分别进入绑定、宿主和作者试玩路径。 |
-| `.gitignore` | 跟踪 `static/tools/cocos-game-development` 源码。其他下载到 `static/tools` 的 SDK 二进制继续按原规则排除。 |
+| `.gitignore` | 排除下载到 `static/tools` 的 SDK 二进制。跨平台的 Cocos 游戏工具随 `static/game-tools` 正常跟踪和分发。 |
 | `package.json` | npm 分发清单沿用 `static` 和 `docs`，因此同时包含知识、工具和说明。此次迁移沿用原有 Node 运行时及依赖。 |
 | `readme.md`、`README-zh.md` | 面向开发者的接入方式、工具命令、可选试玩依赖和升级入口。 |
 
 ## 安装和升级
 
-以下工具路径相对于 CLI 的 `static/tools/cocos-game-development/`。安装后，项目里的执行文件位于 `tools/cocos-game-development/`。PinK 从 `.github/hooks/` 加载 JSON 配置。它用 `.cocos-agent/hook-node-path` 找到安装时登记的 Node，即使从图形界面打开 PinK 时没有终端 PATH，也能启动同一入口。
+以下工具路径相对于 CLI 的 `static/game-tools/cocos-game-development/`。安装后，项目里的执行文件位于 `tools/cocos-game-development/`。PinK 从 `.github/hooks/` 加载 JSON 配置。它用 `.cocos-agent/hook-node-path` 找到安装时登记的 Node，即使从图形界面打开 PinK 时没有终端 PATH，也能启动同一入口。
 
 | 文件 | 职责和调用方式 |
 | --- | --- |
@@ -27,7 +27,7 @@
 | `legacy-web.cjs` | 识别旧版分发的试玩客户端和配置。核对脚本摘要，再解析旧配置中嵌入的 SDK、Node、Playwright 和浏览器路径。迁移过程由 Node 完成。 |
 | `previous-install.json` | 旧版分发文件的摘要清单。安装器据此判断遗留文件是否是可以升级的原分发文件。 |
 
-`--upgrade` 会迁移能核对出归属的旧文件并更新分发的入口。已有定制 Hook、规则或试玩脚本时，安装器保留其内容。维护者可以把自有试玩脚本迁到 `bench-preview.cjs`、`.js` 或 `.mjs`，再用 `--use-project-preview` 登记新的摘要。下一次启动预览前还会核对实际执行的入口字节。
+`--upgrade` 会迁移能核对出归属的旧文件并更新分发的入口。已有定制 Hook、规则或试玩脚本时，安装器保留其内容。`package.json` 的 npm 脚本仍引用旧入口时，保留该安装目录中的旧工具和依赖。脚本迁移后可再次升级清理。维护者可以用 `--use-project-preview` 登记自有 `bench-preview.cjs`、`.js` 或 `.mjs`。编辑已登记的脚本后，核对内容并同时传入 `--upgrade --use-project-preview` 更新摘要。下一次启动预览前还会核对实际执行的入口字节。
 
 | 游戏工程生成的文件 | 用途 |
 | --- | --- |
@@ -171,6 +171,7 @@
 | --- | --- |
 | `tests/agent-install.test.ts` | 通过真实 CLI 源码入口验证安装、空 PATH 下的 Hook、保留定制、旧布局迁移、拆分 SDK、资产检查、模型异常及学习审批。 |
 | `tests/game-tools-hooks.test.cjs` | 验证重复读取、Claude 资产范围、Stop 重试、角色条件、批准的 JS 入口、回执复用、证据校验与回环服务。 |
+| `tests/game-tools-sdk-packaging.test.cjs` | 检查 SDK 打包结果中的知识和工具文件，执行已打包的 CLI 工具入口，核对发行 ZIP 收集器对 macOS 和 Windows 的文件选择。 |
 | `scripts/test_engine_node.cjs` | 验证旧状态格式、Git 无关的本地引擎学习、能力探针、场景声明读取及 Worker/RHI 的按需路由。 |
 | `web-playtest/client.test.cjs` | 验证已有客户端迁移、中断后的续跑、宿主租约、隔离构建及回执复用和失效。 |
 | `web-playtest/browser-controls.test.cjs` | 在配置 Playwright 和现成浏览器时验证真实输入、未绑定输入、无输入对照和 Profiler HUD。 |
