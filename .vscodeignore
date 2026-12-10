@@ -16,11 +16,14 @@
 src/**
 e2e/**
 *.map
+packages/engine-compiler/src/**
+packages/engine-compiler/dist/**/*.map
 
 # ===========================================
 # 配置文件
 # ===========================================
 tsconfig.json
+packages/engine-compiler/tsconfig.json
 **/eslint.config.*
 .gitignore
 **/.gitignore
@@ -29,8 +32,11 @@ tsconfig.json
 .gitmodules
 **/.gitmodules
 .user.json
-.npmmrc
+**/.npmrc
+**/.env
+**/.env.*
 repo.json
+config.local.json
 
 # ===========================================
 # 依赖和包管理
@@ -53,6 +59,8 @@ packages/asset-db/.gitignore
 # 测试和覆盖率
 # ===========================================
 tests/**
+workflow/test/**
+workflow/*.test.cjs
 jest/**
 coverage/**
 
@@ -72,13 +80,15 @@ docs/dev/**
 # ===========================================
 # 工作流和脚本
 # ===========================================
-workflow/!(postinstall|utils|electron-rebuild|node-gyp-rebuild|build-simulator|build-simulator-runtime|simulator-artifact|engine-path|engine-compatibility|engine-diagnostics).js
+workflow/!(postinstall|utils|compiler-engine|install-engine|node-gyp-rebuild|build-simulator|build-simulator-runtime|simulator-artifact|engine-path|engine-compatibility|engine-diagnostics).js
 
 # ===========================================
 # 发布和构建产物
 # ===========================================
 .publish/**
 .cocos/**
+.build/**
+.sdk-dependency-backup/**
 
 # Extracted editor sources and development artifacts are not CLI release content.
 packages/scene-editor/**

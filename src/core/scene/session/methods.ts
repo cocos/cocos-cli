@@ -9,7 +9,9 @@ export const sceneSessionMethods: Record<string, readonly string[]> = {
         "queryCurrent",
         "querySceneSerializedData",
         "reload",
-        "save"
+        "reloadFromDisk",
+        "save",
+        "saveAs"
     ],
     "Node": [
         "cancelPreviewSetProperty",

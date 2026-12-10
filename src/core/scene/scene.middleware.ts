@@ -212,6 +212,7 @@ export default {
                         '.jpeg': 'image/jpeg'
                     };
                     res.setHeader('Content-Type', mimeMap[extname] || 'application/octet-stream');
+                    res.setHeader('Cache-Control', 'no-store');
                     return res.status(200).send(content);
                 }
 
@@ -258,6 +259,7 @@ export default {
                         '.jpeg': 'image/jpeg'
                     };
                     res.setHeader('Content-Type', mimeMap[extname] || 'application/octet-stream');
+                    res.setHeader('Cache-Control', 'no-store');
                     return res.status(200).send(content);
                 }
 
@@ -280,7 +282,8 @@ export default {
                     res.status(200).json({ type: 'response', result });
                 } catch (e: any) {
                     console.error(`[Scene] RPC Error (${module}.${method}):`, e);
-                    res.status(200).json({ type: 'response', error: e?.message || String(e) });
+                    const errorCode = typeof e?.code === 'string' ? e.code : undefined;
+                    res.status(200).json({ type: 'response', error: e?.message || String(e), ...(errorCode ? { errorCode } : {}) });
                 }
             }
         }

@@ -8,15 +8,26 @@ function resolveEnginePath(root, explicitPath) {
         if (typeof explicitPath !== 'string' || !explicitPath.trim()) throw new Error('engine-path must be a non-empty path');
         return path.resolve(explicitPath);
     }
+    return resolveConfiguredEnginePath(cliRoot) ?? path.join(cliRoot, 'packages', 'engine');
+}
+
+function resolveConfiguredEnginePath(cliRoot) {
     const configPath = path.join(cliRoot, 'config.local.json');
-    if (!fs.existsSync(configPath)) return path.join(cliRoot, 'packages', 'engine');
+    if (!fs.existsSync(configPath)) return undefined;
     let config;
     try { config = JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, '')); }
     catch (error) { throw new Error(`Cannot read CLI local configuration ${configPath}: ${error.message}`); }
     if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error(`Expected an object in ${configPath}`);
-    if (!Object.hasOwn(config, 'enginePath')) return path.join(cliRoot, 'packages', 'engine');
+    if (!Object.hasOwn(config, 'enginePath')) return undefined;
     if (typeof config.enginePath !== 'string' || !config.enginePath.trim()) throw new Error(`enginePath in ${configPath} must be a non-empty path`);
     return path.resolve(cliRoot, config.enginePath);
+}
+
+function assertSdkComplete(root) {
+    const marker = path.join(root, '.sdk-incomplete');
+    if (fs.lstatSync(marker, { throwIfNoEntry: false })) {
+        throw new Error(`Incomplete SDK at ${root}: .sdk-incomplete is present. Finish packing or rebuild the SDK.`);
+    }
 }
 
 /** Resolve one SDK identity without loading engine code or writing project files. */
@@ -39,6 +50,7 @@ function resolveEngineSelection(root, { explicitPath, projectRoot, projectConfig
     const read = filename => JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, ''));
     try {
         selected = fs.realpathSync(selected);
+        assertSdkComplete(selected);
         const pkg = read(path.join(selected, 'package.json'));
         if (typeof pkg.version !== 'string' || !pkg.version.trim()) throw new Error('package.json.version is missing');
         const metadataPath = path.join(selected, 'engine-sdk.json');
@@ -49,10 +61,10 @@ function resolveEngineSelection(root, { explicitPath, projectRoot, projectConfig
             throw new Error('Invalid engine-sdk.json: expected schemaVersion 1 and revision');
         }
         if (metadata && metadata.engineVersion !== pkg.version) throw new Error('engine-sdk.json.engineVersion differs from package.json.version');
-        for (const [key, actual] of [['version', pkg.version], ['revision', metadata?.revision]]) {
-            if (Object.hasOwn(projectConfig, key) && (typeof projectConfig[key] !== 'string' || !projectConfig[key].trim() || projectConfig[key] !== actual)) {
-                throw new Error(`engineSdk.${key} requires ${projectConfig[key]}; actual ${actual ?? 'unrecorded'}`);
-            }
+        if (Object.hasOwn(projectConfig, 'version')) {
+            const expected = projectConfig.version;
+            if (typeof expected !== 'string' || !expected.trim()) throw new Error('engineSdk.version must be a non-empty version string');
+            if (pkg.version !== expected) throw new Error(`engineSdk.version requires ${expected}; actual ${pkg.version}`);
         }
         return { path: selected, version: pkg.version, revision: metadata?.revision, source };
     } catch (error) {
@@ -60,4 +72,4 @@ function resolveEngineSelection(root, { explicitPath, projectRoot, projectConfig
     }
 }
 
-module.exports = { resolveEnginePath, resolveEngineSelection };
+module.exports = { assertSdkComplete, resolveConfiguredEnginePath, resolveEnginePath, resolveEngineSelection };

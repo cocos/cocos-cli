@@ -17,7 +17,7 @@ import {
     TSaveResult,
 } from './schema';
 import { description, param, result, title, tool } from '../decorator/decorator.js';
-import { COMMON_STATUS, CommonResultType, getCommonErrorStatus } from '../base/schema-base';
+import { COMMON_STATUS, CommonResultType, getCommonErrorCode, getCommonErrorStatus } from '../base/schema-base';
 import { Scene } from '../../core/scene';
 import { assetManager } from '../../core/assets';
 import { ComponentApi } from './component';
@@ -86,9 +86,11 @@ export class SceneApi {
             };
         } catch (e) {
             console.error(e);
+            const errorCode = getCommonErrorCode(e);
             return {
                 code: getCommonErrorStatus(e),
-                reason: e instanceof Error ? e.message : String(e)
+                reason: e instanceof Error ? e.message : String(e),
+                ...(errorCode ? { errorCode } : {}),
             };
         }
     }
@@ -106,9 +108,11 @@ export class SceneApi {
             };
         } catch (e) {
             console.error(e);
+            const errorCode = getCommonErrorCode(e);
             return {
                 code: COMMON_STATUS.FAIL,
-                reason: e instanceof Error ? e.message : String(e)
+                reason: e instanceof Error ? e.message : String(e),
+                ...(errorCode ? { errorCode } : {}),
             };
         }
     }
@@ -126,9 +130,11 @@ export class SceneApi {
             };
         } catch (e) {
             console.error(e);
+            const errorCode = getCommonErrorCode(e);
             return {
                 code: COMMON_STATUS.FAIL,
-                reason: e instanceof Error ? e.message : String(e)
+                reason: e instanceof Error ? e.message : String(e),
+                ...(errorCode ? { errorCode } : {}),
             };
         }
     }

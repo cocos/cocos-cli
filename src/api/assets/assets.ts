@@ -112,7 +112,7 @@ import {
 } from './schema';
 import { z } from 'zod';
 import { description, param, result, title, tool } from '../decorator/decorator.js';
-import { COMMON_STATUS, CommonResultType, getCommonErrorStatus, HttpStatusCode } from '../base/schema-base';
+import { COMMON_STATUS, CommonResultType, getCommonErrorCode, getCommonErrorStatus, HttpStatusCode } from '../base/schema-base';
 import { assetDBManager, assetManager } from '../../core/assets';
 import { IAssetInfo } from '../../core/assets/@types/public';
 import { SchemaUrlOrPath, SchemaUrlOrUUID, SchemaUUIDOrPath } from '../base/schema-identifier';
@@ -453,7 +453,7 @@ export class AssetsApi {
      */
     @tool('assets-save-asset')
     @title('Save Asset Data') // 保存资源数据
-    @description('Save complete content to an existing asset file. Required arguments: pathOrUrlOrUUID (existing asset URL, UUID, or file path) and data (complete file content). Do not call this tool with empty arguments. This tool does not create new assets or temporary files; create the asset first with assets-create-asset-by-type or assets-create-asset, then call save. For scripts, pass complete syntactically valid content. For scene and prefab assets, pass complete valid Cocos serialized JSON; prefer scene-* tools and scene-save for scene graph edits.')
+    @description('Save complete content to an existing asset file. Required arguments: pathOrUrlOrUUID (existing asset URL, UUID, or file path) and data (complete file content). Do not call this tool with empty arguments. This tool does not create new assets or temporary files; create the asset first with assets-create-asset-by-type or assets-create-asset, then call save. For scripts, pass complete syntactically valid content. For legacy JSON scene and prefab assets (.scene/.prefab), pass complete valid Cocos serialized JSON (prefer scene-* tools and scene-save). For .tscene and .tprefab text assets, pass valid tscene YAML text (never hand-written raw JSON) and run tscene-validate after edits.')
     @result(SchemaSaveAssetResult)
     async saveAsset(
         @param(SchemaSaveAssetPath) pathOrUrlOrUUID: TSaveAssetPath,
@@ -471,6 +471,10 @@ export class AssetsApi {
             ret.code = getCommonErrorStatus(e);
             console.error('save asset fail:', e instanceof Error ? e.message : String(e));
             ret.reason = e instanceof Error ? e.message : String(e);
+            const errorCode = getCommonErrorCode(e);
+            if (errorCode) {
+                ret.errorCode = errorCode;
+            }
         }
 
         return ret;

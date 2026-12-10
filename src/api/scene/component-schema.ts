@@ -124,6 +124,7 @@ export const SchemaRegeneratePolygon2DPointsOptions = z.object({
     path: z.string().min(1)
         .describe('cc.PolygonCollider2D component path, UUID, or db:// URL'),
     record: z.boolean().optional().describe('Whether to record undo, defaults to true'),
+    saveScene: z.boolean().optional().describe('Save the open scene/prefab after the mutation. Defaults to true in text-format projects, false otherwise.'),
 }).describe('Information required to regenerate cc.PolygonCollider2D points');
 
 export const SchemaPolygon2DPointsSource = z.enum(['sprite-alpha', 'rect-fallback'])
@@ -140,6 +141,7 @@ export const SchemaRegeneratePolygon2DPointsResult = z.object({
 export const SchemaRecalculateLODGroupBoundsOptions = z.object({
     path: z.string().min(1).describe('cc.LODGroup component path, e.g. "Root/LOD/cc.LODGroup"'), // cc.LODGroup 组件路径
     record: z.boolean().optional().describe('Whether to record undo, defaults to true'), // 是否记录 undo，默认 true
+    saveScene: z.boolean().optional().describe('Save the open scene/prefab after the mutation. Defaults to true in text-format projects, false otherwise.'),
 }).describe('Information required to recalculate cc.LODGroup bounds'); // 重新计算 cc.LODGroup 包围盒所需信息
 
 export const SchemaLODGroupBoundsResult = z.object({
@@ -154,6 +156,7 @@ export const SchemaInsertLODOptions = z.object({
     screenUsagePercentage: z.number().gt(0).max(1).optional()
         .describe('Screen usage percentage in (0, 1]; omit it to let the engine calculate a value'),
     record: z.boolean().optional().describe('Whether to record undo, defaults to true'),
+    saveScene: z.boolean().optional().describe('Save the open scene/prefab after the mutation. Defaults to true in text-format projects, false otherwise.'),
 }).describe('Information required to insert an LOD level');
 
 // Erase an LOD level // 删除 LOD 层级
@@ -161,6 +164,7 @@ export const SchemaEraseLODOptions = z.object({
     path: z.string().min(1).describe('cc.LODGroup component path, e.g. "Root/LOD/cc.LODGroup"'),
     index: z.number().int().nonnegative().describe('Index of the LOD level to erase'),
     record: z.boolean().optional().describe('Whether to record undo, defaults to true'),
+    saveScene: z.boolean().optional().describe('Save the open scene/prefab after the mutation. Defaults to true in text-format projects, false otherwise.'),
 }).describe('Information required to erase an LOD level');
 
 // Query LODGroup relative height // 查询 LODGroup 屏幕相对高度

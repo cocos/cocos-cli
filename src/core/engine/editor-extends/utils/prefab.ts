@@ -117,7 +117,7 @@ export function addPrefabInfo(targetNode: Node, rootNode: Node, asset: Prefab, o
             return;
         }
 
-        if (opts.nodeFileIdGenerator) {
+        if (!isNestedPrefab && opts.nodeFileIdGenerator) {
             prefabInfo.fileId = opts.nodeFileIdGenerator(node);
         } else {
             prefabInfo.fileId = prefabInfo.fileId ? prefabInfo.fileId : node.uuid;
@@ -135,7 +135,7 @@ export function addPrefabInfo(targetNode: Node, rootNode: Node, asset: Prefab, o
                     continue;
                 }
 
-                if (opts.compFileIdGenerator) {
+                if (!isNestedPrefab && opts.compFileIdGenerator) {
                     comp.__prefab.fileId = opts.compFileIdGenerator(comp, i);
                 } else {
                     comp.__prefab.fileId = comp.__prefab.fileId ? comp.__prefab.fileId : comp.uuid;

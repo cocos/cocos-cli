@@ -183,6 +183,10 @@ const entries: IDtsEntry[] = [
         source: 'src/lib/simulator/simulator.ts',
         output: 'simulator.d.ts'
     }, {
+        name: 'tscene',
+        source: 'src/lib/tscene/tscene.ts',
+        output: 'tscene.d.ts'
+    }, {
         name: 'cli',
         source: 'src/lib/cli.ts',
         output: 'cli.d.ts'

@@ -1,0 +1,351 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path, { join, resolve } from 'node:path';
+
+const ENGINE_PATH = resolve(__dirname, '../../../../packages/engine');
+const mockQueryAssets = jest.fn();
+const mockQueryAsset = jest.fn();
+const mockReimportAsset = jest.fn();
+const mockReconcileStaleTsceneAssets = jest.fn();
+const mockResolveLiveProjectPaths = jest.fn();
+const mockSetLiveRuntimeMetadataOverlay = jest.fn();
+
+jest.mock('../../assets/manager/asset', () => ({
+    __esModule: true,
+    default: {
+        queryAssets: (...args: unknown[]) => mockQueryAssets(...args),
+        queryAsset: (...args: unknown[]) => mockQueryAsset(...args),
+        queryAssetInfos: () => [],
+        reimportAsset: (...args: unknown[]) => mockReimportAsset(...args),
+    },
+}));
+
+jest.mock('../../assets/manager/asset-db', () => ({
+    reconcileStaleTsceneAssets: (...args: unknown[]) => mockReconcileStaleTsceneAssets(...args),
+}));
+
+jest.mock('../../assets/asset-handler/assets/scene/tscene', () => ({
+    resolveLiveProjectPaths: (...args: unknown[]) => mockResolveLiveProjectPaths(...args),
+    setLiveRuntimeMetadataOverlay: (...args: unknown[]) => mockSetLiveRuntimeMetadataOverlay(...args),
+}));
+
+jest.mock('../../scripting', () => ({
+    __esModule: true,
+    default: {
+        flushCompilation: jest.fn(async () => ({ loaderContext: null, cceModuleMap: {} })),
+    },
+}));
+
+import { DiagnosticCode } from '../../tscene/codes';
+import { validate } from '../../tscene/validation';
+import {
+    collectBuildClosureFiles,
+    isBlockingDiagnostic,
+    isUnderDirectory,
+    runTsceneBuildGate,
+} from '../tscene-gate';
+
+const UUID_INNER = '11111111-1111-4111-8111-111111111111';
+const UUID_OUTER = '22222222-2222-4222-8222-222222222222';
+const UUID_MAIN = '33333333-3333-4333-8333-333333333333';
+
+function writeMeta(file: string, uuid: string, importer: 'scene' | 'prefab', alias: string) {
+    writeFileSync(
+        `${file}.meta`,
+        JSON.stringify({ ver: '1.0.0', importer, uuid, userData: { alias } }, null, 2),
+        'utf8',
+    );
+}
+
+describe('tscene build gate v1 alignment & path closure', () => {
+    const tempDirs: string[] = [];
+
+    const makeProject = (): string => {
+        const dir = mkdtempSync(join(tmpdir(), 'cocos-tscene-gate-v1-'));
+        tempDirs.push(dir);
+        mkdirSync(join(dir, 'settings'), { recursive: true });
+        mkdirSync(join(dir, 'assets'), { recursive: true });
+        writeFileSync(join(dir, 'settings/cocos.config.json'), JSON.stringify({ sceneFormat: 'text' }, null, 2), 'utf8');
+        return dir;
+    };
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        mockQueryAssets.mockReturnValue([]);
+        mockQueryAsset.mockReturnValue(undefined);
+        mockReconcileStaleTsceneAssets.mockResolvedValue(undefined);
+    });
+
+    afterAll(() => {
+        for (const dir of tempDirs) {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    test('Test 1: nested prefab Unpack downgrades OVERRIDE_TARGET_MISSING & prefab-internal REF_BROKEN to warning and passes build gate; local dangling REF_BROKEN still blocks', async () => {
+        const projectPath = makeProject();
+        const innerFile = join(projectPath, 'assets/Inner.tprefab');
+        const outerFile = join(projectPath, 'assets/Outer.tprefab');
+        const mainFile = join(projectPath, 'assets/Main.tscene');
+
+        writeFileSync(innerFile, `format: tprefab
+
+.:
+  name: Inner
+
+Leaf:
+  id: f_leaf_01
+  Label:
+    id: f_lbl_01
+    string: "inner"
+`, 'utf8');
+        writeMeta(innerFile, UUID_INNER, 'prefab', 'prefab_inner');
+
+        // Simulate Outer after Inner was unpacked into normal nodes with fresh fileIds.
+        writeFileSync(outerFile, `format: tprefab
+
+.:
+  name: Outer
+
+InstInner:
+  id: f_unpacked_root
+
+InstInner/Leaf:
+  id: f_unpacked_leaf
+  Label:
+    id: f_unpacked_lbl
+    string: "unpacked"
+`, 'utf8');
+        writeMeta(outerFile, UUID_OUTER, 'prefab', 'prefab_outer');
+
+        writeFileSync(mainFile, `format: tscene
+
+.:
+  name: Main
+
+Holder:
+  Button:
+    target: {$ref: {node: InstOuter/InstInner/Leaf, id: [f_inst_inner, f_leaf_01]}}
+
+InstOuter:
+  instance: asset://prefab_outer
+
+InstOuter/InstInner/Leaf:
+  id: [f_inst_inner, f_leaf_01]
+  active: false
+`, 'utf8');
+        writeMeta(mainFile, UUID_MAIN, 'scene', 'scene_main');
+
+        // validate() still flags OVERRIDE_TARGET_MISSING and prefab-internal REF_BROKEN as errors.
+        const val = validate({ projectPath, enginePath: ENGINE_PATH, files: ['assets/Main.tscene'] });
+        expect(val.status).toBe('invalid');
+        if (val.status === 'error') return;
+        const diags = val.files[0].diagnostics;
+        expect(diags.some(d => d.code === DiagnosticCode.OVERRIDE_TARGET_MISSING && d.severity === 'error')).toBe(true);
+        const refBroken = diags.find(d => d.code === DiagnosticCode.REF_BROKEN);
+        expect(refBroken).toBeDefined();
+        expect(refBroken?.severity).toBe('error');
+        expect(refBroken?.prefabInternal).toBe(true);
+        expect(diags.some(d => d.code === DiagnosticCode.SCENE_NO_CAMERA)).toBe(true);
+        expect(diags.some(d => d.code === DiagnosticCode.SCENE_2D_NO_CANVAS)).toBe(true);
+        expect(diags.every(d => !isBlockingDiagnostic(d))).toBe(true);
+
+        // Build gate passes with non-blocking warnings.
+        mockResolveLiveProjectPaths.mockReturnValue({ projectPath, enginePath: ENGINE_PATH });
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            const handle = await runTsceneBuildGate();
+            handle.releaseOverlay();
+            const warnText = warnSpy.mock.calls.map(args => args.join(' ')).join('\n');
+            expect(warnText).toContain('OVERRIDE_TARGET_MISSING');
+            expect(warnText).toContain('REF_BROKEN');
+        } finally {
+            warnSpy.mockRestore();
+        }
+
+        // Combined regression A: OVERRIDE_TARGET_MISSING + local dangling $ref in the SAME file
+        // (strict decode fails early in buildTree; merged tolerant diagnostics MUST preserve error severity and block build).
+        writeFileSync(mainFile, `format: tscene
+
+.:
+  name: Main
+
+Holder:
+  Button:
+    target: {$ref: {node: NonExistentLocalNode}}
+
+InstOuter:
+  instance: asset://prefab_outer
+
+InstOuter/InstInner/Leaf:
+  id: [f_inst_inner, f_leaf_01]
+  active: false
+`, 'utf8');
+        const combinedLocalVal = validate({ projectPath, enginePath: ENGINE_PATH, files: ['assets/Main.tscene'] });
+        expect(combinedLocalVal.status).toBe('invalid');
+        if (combinedLocalVal.status !== 'error') {
+            const localRefBroken = combinedLocalVal.files[0].diagnostics.find(d => d.code === DiagnosticCode.REF_BROKEN);
+            expect(localRefBroken).toBeDefined();
+            expect(localRefBroken?.severity).toBe('error');
+            expect(localRefBroken?.prefabInternal).toBeUndefined();
+            expect(isBlockingDiagnostic(localRefBroken!)).toBe(true);
+        }
+        await expect(runTsceneBuildGate()).rejects.toThrow(/REF_BROKEN/);
+
+        // Combined regression B: path-only typo $ref into prefab (no id chain) is NOT marked prefabInternal and MUST block build.
+        writeFileSync(mainFile, `format: tscene
+
+.:
+  name: Main
+
+Holder:
+  Button:
+    target: {$ref: {node: InstOuter/TypoNodeName}}
+
+InstOuter:
+  instance: asset://prefab_outer
+`, 'utf8');
+        const typoVal = validate({ projectPath, enginePath: ENGINE_PATH, files: ['assets/Main.tscene'] });
+        expect(typoVal.status).toBe('invalid');
+        if (typoVal.status !== 'error') {
+            const typoRef = typoVal.files[0].diagnostics.find(d => d.code === DiagnosticCode.REF_BROKEN);
+            expect(typoRef?.severity).toBe('error');
+            expect(typoRef?.prefabInternal).toBeUndefined();
+            expect(isBlockingDiagnostic(typoRef!)).toBe(true);
+        }
+        await expect(runTsceneBuildGate()).rejects.toThrow(/REF_BROKEN/);
+
+        // Combined regression C: OVERRIDE_TARGET_MISSING + mounted inherited FILE_ID_DUPLICATE in same prefab -> error & blocks build.
+        const combinedPrefabFile = join(projectPath, 'assets/Combined.tprefab');
+        writeFileSync(combinedPrefabFile, `format: tprefab
+
+.:
+  name: Combined
+
+InstOuter:
+  id: f_comb_inst
+  instance: asset://prefab_outer
+
+InstOuter/InstInner/Leaf:
+  id: [f_inst_inner, f_leaf_01]
+  active: false
+
++InstOuter/MountedDup:
+  id: f_unpacked_leaf
+`, 'utf8');
+        writeMeta(combinedPrefabFile, '44444444-4444-4444-8444-444444444444', 'prefab', 'prefab_combined');
+        const combPrefabVal = validate({ projectPath, enginePath: ENGINE_PATH, files: ['assets/Combined.tprefab'] });
+        expect(combPrefabVal.status).toBe('invalid');
+        if (combPrefabVal.status !== 'error') {
+            const fidDup = combPrefabVal.files[0].diagnostics.find(d => d.code === DiagnosticCode.FILE_ID_DUPLICATE);
+            expect(fidDup).toBeDefined();
+            expect(fidDup?.severity).toBe('error');
+            expect(isBlockingDiagnostic(fidDup!)).toBe(true);
+        }
+        await expect(runTsceneBuildGate()).rejects.toThrow(/FILE_ID_DUPLICATE/);
+    });
+
+    test('Test 8: Windows cross-drive isUnderDirectory and db://internal exclusion in collectBuildClosureFiles', () => {
+        // Cross-drive paths on Windows must NOT be treated as under parentDir.
+        expect(isUnderDirectory('C:\\proj\\assets\\resources', 'D:\\other\\a.tscene', path.win32)).toBe(false);
+        expect(isUnderDirectory('C:\\proj\\assets\\resources', 'C:\\proj\\assets\\resources\\sub\\a.tscene', path.win32)).toBe(true);
+        expect(isUnderDirectory('C:\\proj\\assets\\resources', 'C:\\proj\\assets\\resources\\..foo\\a.tscene', path.win32)).toBe(true);
+        expect(isUnderDirectory('C:\\proj\\assets\\resources', 'C:\\proj\\assets\\resources2\\a.tscene', path.win32)).toBe(false);
+        expect(isUnderDirectory('C:\\proj\\assets\\resources', 'C:\\proj\\assets\\other.tscene', path.win32)).toBe(false);
+
+        const projectPath = makeProject();
+        const resDir = join(projectPath, 'assets/resources');
+        mkdirSync(resDir, { recursive: true });
+        const goodScene = join(resDir, 'Good.tscene');
+        const internalScene = join(projectPath, 'internal-fake/Internal.tscene');
+        mkdirSync(join(projectPath, 'internal-fake'), { recursive: true });
+        writeFileSync(goodScene, 'format: tscene\n\n.:\n  name: Good\n', 'utf8');
+        writeFileSync(internalScene, 'format: tscene\n\n.:\n  name: Internal\n', 'utf8');
+
+        const assetsByKey = new Map<string, any>([
+            ['uuid-good', { uuid: 'uuid-good', url: 'db://assets/resources/Good.tscene', source: goodScene, getData: () => ['uuid-internal'] }],
+            ['uuid-internal', { uuid: 'uuid-internal', url: 'db://internal/default_file_content/Internal.tscene', source: internalScene, getData: () => [] }],
+        ]);
+        mockQueryAssets.mockReturnValue([...assetsByKey.values()]);
+        mockQueryAsset.mockImplementation((key: string) => assetsByKey.get(key));
+
+        const closure = collectBuildClosureFiles(projectPath, { startScene: 'uuid-good' });
+        expect(closure).toEqual([goodScene]);
+    });
+
+    test('Edge cases Item 3: UUID_UNPINNED passes build gate, PENDING_IMPORT still blocks, and OVERRIDE_TARGET_MISSING + TYPE_MISMATCH still blocks', async () => {
+        const projectPath = makeProject();
+        const outerFile = join(projectPath, 'assets/Outer.tprefab');
+        const mainFile = join(projectPath, 'assets/Main.tscene');
+        const pendingScript = join(projectPath, 'assets/PendingComp.ts');
+
+        writeFileSync(outerFile, `format: tprefab
+
+.:
+  name: Outer
+
+Leaf:
+  id: f_leaf_live
+`, 'utf8');
+        writeMeta(outerFile, UUID_OUTER, 'prefab', 'prefab_outer');
+
+        // 1) Unpinned db:// asset ref (UUID_UNPINNED) is non-blocking in build gate
+        writeFileSync(mainFile, `format: tscene
+
+.:
+  name: Main
+
+InstOuter:
+  instance: db://assets/Outer.tprefab
+`, 'utf8');
+        writeMeta(mainFile, UUID_MAIN, 'scene', 'scene_main');
+        mockResolveLiveProjectPaths.mockReturnValue({ projectPath, enginePath: ENGINE_PATH });
+        const unpinnedVal = validate({ projectPath, enginePath: ENGINE_PATH, files: ['assets/Main.tscene'] });
+        expect(unpinnedVal.status).not.toBe('error');
+        if (unpinnedVal.status !== 'error') {
+            expect(unpinnedVal.files[0].diagnostics.some(d => d.code === DiagnosticCode.UUID_UNPINNED)).toBe(true);
+        }
+        const handle = await runTsceneBuildGate();
+        handle.releaseOverlay();
+
+        // 2) OVERRIDE_TARGET_MISSING + TYPE_MISMATCH in the same file MUST block build
+        writeFileSync(mainFile, `format: tscene
+
+.:
+  name: Main
+
+BadNode:
+  active: "not-a-boolean"
+
+InstOuter:
+  instance: asset://prefab_outer
+
+InstOuter/MissingNode:
+  active: false
+`, 'utf8');
+        await expect(runTsceneBuildGate()).rejects.toThrow(/TYPE_MISMATCH/);
+
+        // 3) PENDING_IMPORT (asset file on disk with no .meta) MUST still block build
+        writeFileSync(pendingScript, 'export class PendingComp {}\n', 'utf8');
+        writeFileSync(mainFile, `format: tscene
+
+.:
+  name: Main
+
+RefHolder:
+  position: [0, 0, 0]
+`, 'utf8');
+        // Reference an unimported .tprefab without .meta via db://
+        const pendingPrefab = join(projectPath, 'assets/Pending.tprefab');
+        writeFileSync(pendingPrefab, 'format: tprefab\n\n.:\n  name: Pending\n', 'utf8');
+        writeFileSync(mainFile, `format: tscene
+
+.:
+  name: Main
+
+InstPending:
+  instance: db://assets/Pending.tprefab
+`, 'utf8');
+        await expect(runTsceneBuildGate()).rejects.toThrow(/PENDING_IMPORT|PREFAB_UNEXPANDED/);
+    });
+});

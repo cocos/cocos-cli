@@ -117,11 +117,14 @@ export abstract class BaseEditor {
     }
     protected abstract _doOpen(asset: IAssetInfo, options?: INodeDumpOptions): Promise<TEditorEntity>;
     abstract close(options?: { save?: boolean }): Promise<boolean>;
-    abstract save(): Promise<IAssetInfo>;
+    abstract save(options?: { checkConflict?: boolean }): Promise<IAssetInfo>;
     abstract saveAs(asset: IAssetInfo): Promise<IAssetInfo>;
     /**
      * 执行实际的重载操作，子类需要实现具体的重载逻辑
      */
     protected abstract _doReload(): Promise<TEditorEntity>;
+    abstract prepareReloadFromDisk(asset: IAssetInfo): Promise<unknown>;
+    abstract commitReloadFromDisk(prepared: unknown, asset: IAssetInfo): Promise<{ entity: TEditorEntity; sourceDigest?: string }>;
+    abstract rollbackReloadFromDisk(prepared: unknown): Promise<void>;
     abstract create(params: ICreateOptions): Promise<IBaseIdentifier>;
 }

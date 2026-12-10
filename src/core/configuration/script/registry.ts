@@ -213,15 +213,18 @@ export class ConfigurationRegistry extends EventEmitter implements IConfiguratio
             registration,
         } = this.parseRegisterArguments(moduleName, configOrInstanceOrRegistration, registrationArg);
 
-        if (registration) {
-            this.registrations[moduleName] = this.mergeRegistration(this.registrations[moduleName], registration);
-        }
-
-        const resolvedDefaults = await this.resolveDefaultConfig(
-            moduleName,
-            defaultConfig,
-            this.registrations[moduleName]
-        );
+        let previousRegistration: IConfigurationRegistration | undefined;
+        let nextRegistration: IConfigurationRegistration | undefined;
+        let resolvedDefaults: Record<string, any> | undefined;
+        do {
+            previousRegistration = this.registrations[moduleName];
+            nextRegistration = registration
+                ? this.mergeRegistration(previousRegistration, registration)
+                : previousRegistration;
+            resolvedDefaults = await this.resolveDefaultConfig(moduleName, defaultConfig, nextRegistration);
+            // A different registration may finish while an async metadata provider runs.
+            // Rebase on its committed state instead of dropping its contributions.
+        } while (previousRegistration !== this.registrations[moduleName]);
 
         const existingInstance = this.instances[moduleName];
         if (existingInstance) {
@@ -233,6 +236,7 @@ export class ConfigurationRegistry extends EventEmitter implements IConfiguratio
                 newConsole.warn(`[Configuration] 配置项 "${moduleName}" 已存在，跳过注册。`);
             }
 
+            if (nextRegistration) { this.registrations[moduleName] = nextRegistration; }
             return existingInstance as IBaseConfiguration | T;
         }
 
@@ -241,6 +245,7 @@ export class ConfigurationRegistry extends EventEmitter implements IConfiguratio
             nextInstance.mergeDefaultConfig(resolvedDefaults);
         }
 
+        if (nextRegistration) { this.registrations[moduleName] = nextRegistration; }
         this.instances[moduleName] = nextInstance;
         this.emit(MessageType.Registry, nextInstance);
         return nextInstance as IBaseConfiguration | T;

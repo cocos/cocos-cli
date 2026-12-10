@@ -11,6 +11,7 @@ const source = fs.readFileSync(path.join(__dirname, 'postinstall.js'), 'utf8');
 
 async function runPostinstall(env = {}, development = true) {
     const calls = [];
+    const errors = [];
     let complete;
     const completed = new Promise(resolve => { complete = resolve; });
     const utils = {
@@ -19,6 +20,9 @@ async function runPostinstall(env = {}, development = true) {
     };
     const requireMock = name => {
         if (name === './utils') return utils;
+        if (name === 'node:fs') return fs;
+        if (name === 'node:path') return path;
+        if (name === './engine-path') return { resolveConfiguredEnginePath: () => undefined };
         if (name === 'readline') return {
             createInterface: () => ({ question: (_prompt, answer) => answer('n'), close() {} }),
         };
@@ -26,13 +30,19 @@ async function runPostinstall(env = {}, development = true) {
     };
     const execute = vm.runInNewContext(wrap(source), {
         process: { env, stdin: {}, stdout: {} },
-        console: { log: message => { if (message.includes('所有模块构建完成')) complete(); } },
+        console: {
+            log: message => { if (message.includes('所有模块构建完成')) complete(); },
+            error: error => errors.push(error),
+        },
         setTimeout: () => 1,
         clearTimeout() {},
     });
     const module = { exports: {} };
     execute(module.exports, requireMock, module, path.join(__dirname, 'postinstall.js'), __dirname);
     if (development && env.COCOS_SKIP_POSTINSTALL_PREPARE !== 'true') await completed;
+    // Let the SDK preparation error handler run before checking the outcome.
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(errors, []);
     return calls;
 }
 
@@ -71,7 +81,7 @@ test('deferring the CLI build preserves forced preparation and minimal downloads
     assert.deepEqual(calls.at(-1).args, ['./workflow/download-tools.js', '--force', '--minimal']);
 });
 
-test('non-development installations remain a no-op', async () => {
+test('published SDK installations without a configured engine remain a no-op', async () => {
     assert.deepEqual(await runPostinstall({}, false), []);
     assert.deepEqual(await runPostinstall({ COCOS_SKIP_POSTINSTALL_BUILD: 'true' }, false), []);
 });
@@ -115,16 +125,19 @@ test('CI restores downloads before installation and caches tools after successfu
     const steps = action.runs.steps;
     const install = steps.findIndex(step => step.run === 'npm ci');
     const build = steps.findIndex(step => step.run === 'npm run setup:dev -- --force');
+    const preparesEngineSource = "inputs.prepare-engine-source == 'true'";
+    assert.equal(action.inputs['prepare-engine-source'].default, 'true');
     assert.equal(steps[build].env.COCOS_STRICT_TOOL_DOWNLOADS, 'true');
     assert.equal(steps[install].if, undefined);
-    assert.equal(steps[build].if, undefined);
+    assert.equal(steps[build].if, preparesEngineSource);
     for (const id of ['npm-cache', 'tools-cache']) {
         const restore = steps.findIndex(step => step.id === id);
         const save = steps.findIndex(step => step.uses === 'actions/cache/save@v4' && step.with.key.includes(id));
         assert.ok(restore >= 0 && restore < install);
         assert.ok(save > (id === 'tools-cache' ? build : install));
         assert.equal(steps[save].with.path, steps[restore].with.path);
-        assert.equal(steps[save].if, `steps.${id}.outputs.cache-hit != 'true'`);
+        const cacheMiss = `steps.${id}.outputs.cache-hit != 'true'`;
+        assert.equal(steps[save].if, id === 'tools-cache' ? `${preparesEngineSource} && ${cacheMiss}` : cacheMiss);
     }
     const toolsCache = steps.find(step => step.id === 'tools-cache');
     assert.equal(toolsCache.with['restore-keys'], undefined);

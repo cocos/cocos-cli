@@ -8,6 +8,8 @@ import {
     IEditorEvents,
     IEditorService,
     IOpenOptions,
+    IReloadFromDiskOptions,
+    IReloadFromDiskResult,
     IReloadOptions,
     ISaveOptions,
     ReloadResult,
@@ -42,6 +44,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
     private lockPromise: Promise<void> | null = null;
     private lockResolve: (() => void) | null = null;
     private _isReloading = false;
+    private isRuntimeSceneAdopted = false;
     private lifecyclePromise: Promise<void> = Promise.resolve();
     private editorSessionGeneration = 0;
 
@@ -245,6 +248,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             },
         });
         this.currentEditorUuid = uuid;
+        this.isRuntimeSceneAdopted = true;
         this.invalidateEditorSession();
         this.isOpen = true;
     }
@@ -258,6 +262,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             this.editorMap.delete(uuid);
             this.currentEditorUuid = null;
         }
+        this.isRuntimeSceneAdopted = false;
         this.isOpen = false;
         this.invalidateEditorSession();
     }
@@ -281,7 +286,8 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
                 this.invalidateEditorSession();
                 try {
                     const currentAssetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [currentEditorUuid]);
-                    await currentEditor.close({ save: Boolean(currentAssetInfo) });
+                    const shouldSave = params.saveCurrent !== false && Boolean(currentAssetInfo);
+                    await currentEditor.close({ save: shouldSave });
                 } catch (error) {
                     console.error(error);
                     throw error;
@@ -325,6 +331,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
 
             // 设置当前打开的编辑器
             this.currentEditorUuid = assetInfo.uuid;
+            this.isRuntimeSceneAdopted = false;
             this.invalidateEditorSession();
             this.emit('editor:open', cc.director.getScene());
             this.isOpen = true;
@@ -384,6 +391,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             this.emit('editor:close');
             // 真正关闭编辑器时的会话清理边界；重载只复用内容卸载/挂载边界。
             this.emitInternal(InternalServiceEvents.EditorDisposed);
+            this.isRuntimeSceneAdopted = false;
             this.isOpen = false;
             console.log(`关闭 ${assetInfo?.url ?? urlOrUUID}`);
             return result;
@@ -407,7 +415,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             const { assetInfo, currentEditorUuid, editor } = await this.resolveSaveTarget(urlOrUUID);
             await this.saveTerrainAssets();
             const result = assetInfo.uuid === currentEditorUuid
-                ? await editor.save()
+                ? await editor.save(params.checkConflict ? { checkConflict: true } : undefined)
                 : await this.recoverDeletedSourceTo(assetInfo, currentEditorUuid, editor);
             this.assertSavedTarget(result, assetInfo);
 
@@ -499,6 +507,198 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
 
     async reload(params: IReloadOptions): Promise<ReloadResult> {
         return this.runLifecycle(() => this.reloadUnlocked(params));
+    }
+
+    async reloadFromDisk(params?: IReloadFromDiskOptions): Promise<IReloadFromDiskResult> {
+        return this.runLifecycle(() => this.reloadFromDiskUnlocked(params));
+    }
+
+    private async reloadFromDiskUnlocked(params?: IReloadFromDiskOptions): Promise<IReloadFromDiskResult> {
+        const currentEditorUuid = this.currentEditorUuid;
+        const editor = currentEditorUuid ? this.editorMap.get(currentEditorUuid) : undefined;
+        if (!currentEditorUuid || !editor) {
+            return { ok: false, code: 'NO_EDITOR', message: '当前没有打开任何编辑器' };
+        }
+        if (this.isRuntimeSceneAdopted) {
+            return {
+                ok: false,
+                code: 'RUNTIME_SCENE',
+                uuid: currentEditorUuid,
+                message: '预览运行期间不支持从磁盘重载，请退出预览后再重载',
+            };
+        }
+        if (params?.expectedUuid && params.expectedUuid !== currentEditorUuid) {
+            return {
+                ok: false,
+                code: 'UUID_MISMATCH',
+                uuid: currentEditorUuid,
+                message: `当前打开的资源 (${currentEditorUuid}) 与期望资源 (${params.expectedUuid}) 不一致`,
+            };
+        }
+        if (!params?.discardDirty && this._isUndoDirty()) {
+            return {
+                ok: false,
+                code: 'DIRTY',
+                uuid: currentEditorUuid,
+                message: '当前画布存在未保存修改，请先保存或显式传入 discardDirty: true',
+            };
+        }
+
+        await this.waitLocks();
+        if (this.reloadPromise) {
+            await this.reloadPromise;
+        }
+        this.needReloadAgain = null;
+
+        const assetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [currentEditorUuid]);
+        if (!assetInfo) {
+            return {
+                ok: false,
+                code: 'ASSET_NOT_FOUND',
+                uuid: currentEditorUuid,
+                message: `通过 ${currentEditorUuid} 查询不到该资源信息`,
+            };
+        }
+
+        try {
+            await Rpc.getInstance().request('assetManager', 'refreshAsset', [assetInfo.file || assetInfo.uuid]);
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return {
+                ok: false,
+                code: 'IMPORT_FAILED',
+                uuid: currentEditorUuid,
+                url: assetInfo.url,
+                message,
+                diagnostics: [{ severity: 'error', code: 'IMPORT_FAILED', message }],
+            };
+        }
+
+        const refreshedInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [currentEditorUuid]);
+        if (!refreshedInfo) {
+            return {
+                ok: false,
+                code: 'ASSET_NOT_FOUND',
+                uuid: currentEditorUuid,
+                url: assetInfo.url,
+                message: `通过 ${currentEditorUuid} 查询不到该资源信息`,
+            };
+        }
+        if (refreshedInfo.invalid || !refreshedInfo.imported) {
+            const message = `磁盘资源导入失败: ${refreshedInfo.url || currentEditorUuid}`;
+            return {
+                ok: false,
+                code: 'IMPORT_FAILED',
+                uuid: currentEditorUuid,
+                url: refreshedInfo.url,
+                message,
+                diagnostics: [{ severity: 'error', code: 'IMPORT_FAILED', message }],
+            };
+        }
+
+        const savedSelection: Array<{ uuid: string; path: string }> = [];
+        try {
+            const paths = Service.Selection?.query?.() ?? [];
+            for (const nodePath of paths) {
+                if (typeof nodePath !== 'string' || !nodePath) continue;
+                const nodeUuid = typeof EditorExtends !== 'undefined'
+                    ? (EditorExtends.Node?.getNodeUuidByPath?.(nodePath) ?? '')
+                    : '';
+                savedSelection.push({ uuid: nodeUuid, path: nodePath });
+            }
+        } catch {
+            // Selection service may not be registered in isolated tests.
+        }
+
+        let prepared: unknown;
+        try {
+            prepared = await editor.prepareReloadFromDisk(refreshedInfo);
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return {
+                ok: false,
+                code: 'LOAD_FAILED',
+                uuid: currentEditorUuid,
+                url: refreshedInfo.url,
+                message,
+                diagnostics: [{ severity: 'error', code: 'LOAD_FAILED', message }],
+            };
+        }
+
+        this.emitInternal(InternalServiceEvents.EditorReloadClose);
+        let committed: { entity: TEditorEntity; sourceDigest?: string };
+        try {
+            committed = await editor.commitReloadFromDisk(prepared, refreshedInfo);
+        } catch (error) {
+            let rolledBack = false;
+            try {
+                await editor.rollbackReloadFromDisk(prepared);
+                rolledBack = true;
+            } catch (rollbackError) {
+                console.error('[reloadFromDisk] rollback failed:', rollbackError);
+            }
+            const message = error instanceof Error ? error.message : String(error);
+            return {
+                ok: false,
+                code: 'LOAD_FAILED',
+                uuid: currentEditorUuid,
+                url: refreshedInfo.url,
+                message,
+                diagnostics: [{ severity: 'error', code: 'LOAD_FAILED', message }],
+                rolledBack,
+            };
+        } finally {
+            this.emitInternal(InternalServiceEvents.EditorReloadOpen);
+        }
+
+        this.invalidateEditorSession();
+        try {
+            const prefabService = queryRegisteredService<{ invalidateSoftReload?: () => void }>('Prefab');
+            prefabService?.invalidateSoftReload?.();
+        } catch {
+            // Prefab service may not be registered.
+        }
+        this._clearUndoHistory();
+        this._markUndoSaved();
+
+        const restoredSelection: string[] = [];
+        try {
+            if (savedSelection.length > 0 && Service.Selection) {
+                Service.Selection.clear();
+                for (const item of savedSelection) {
+                    let targetPath: string | undefined;
+                    if (item.uuid && typeof EditorExtends !== 'undefined') {
+                        const node = EditorExtends.Node?.getNode?.(item.uuid);
+                        if (node) {
+                            targetPath = EditorExtends.Node.getNodePath(node);
+                        }
+                    }
+                    if (!targetPath && item.path && typeof EditorExtends !== 'undefined') {
+                        const node = EditorExtends.Node?.getNodeByPath?.(item.path);
+                        if (node) {
+                            targetPath = EditorExtends.Node.getNodePath(node);
+                        }
+                    }
+                    if (targetPath) {
+                        Service.Selection.select(targetPath);
+                        restoredSelection.push(targetPath);
+                    }
+                }
+            }
+        } catch {
+            // Best-effort selection restoration.
+        }
+
+        this.broadcast('editor:reload');
+        console.log(`从磁盘重载 ${refreshedInfo.url}`);
+        return {
+            ok: true,
+            code: 'OK',
+            uuid: currentEditorUuid,
+            url: refreshedInfo.url,
+            sourceDigest: committed.sourceDigest,
+            restoredSelection,
+        };
     }
 
     public async reloadForSession(params: IReloadOptions, session: IEditorSessionSnapshot): Promise<ReloadResult> {
@@ -634,6 +834,14 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             Service.Undo?.markSaved();
         } catch (_e) {
             // UndoService may not be registered during early editor setup.
+        }
+    }
+
+    private _isUndoDirty(): boolean {
+        try {
+            return Boolean(Service.Undo?.isDirty?.());
+        } catch (_e) {
+            return false;
         }
     }
 }

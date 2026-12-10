@@ -13,6 +13,7 @@ import { configurationManager } from '../../../../../../configuration';
 import { ISplashSetting } from '../../../../../../engine/@types/config';
 import { GlobalPaths } from '../../../../../../../global';
 import { cloneConfigValue } from '../../../../../share/utils';
+import { toRuntimeSceneUrl } from '../../../../../../tscene/format-registry';
 
 const layerMask: number[] = [];
 for (let i = 0; i <= 19; i++) {
@@ -25,7 +26,7 @@ for (let i = 0; i <= 19; i++) {
  * @param settings 
  */
 export async function patchOptionsToSettings(options: IInternalBuildOptions, settings: ISettings) {
-    settings.launch.launchScene = options.startScene;
+    settings.launch.launchScene = toRuntimeSceneUrl(options.startScene);
     settings.engine.debug = options.debug;
     settings.screen.designResolution = options.resolution;
     settings.engine.platform = options.platform || settings.engine.platform;

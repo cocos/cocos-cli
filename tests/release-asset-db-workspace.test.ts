@@ -14,7 +14,7 @@ describe('AssetDB release workspace materialization', () => {
         }
     });
 
-    it('replaces the workspace link with one self-contained runtime package', async () => {
+    it('materializes the installed runtime and retains the workspace for npm', async () => {
         stagingRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cocos-cli-asset-db-release-'));
 
         const sourcePackage = path.resolve(__dirname, '../packages/asset-db');
@@ -56,9 +56,11 @@ describe('AssetDB release workspace materialization', () => {
 
         await materializeAssetDbWorkspace(stagingRoot);
 
-        expect(await fse.pathExists(workspacePackage)).toBe(false);
+        const runtimeEntries = ['dist', 'node_modules', 'package.json'];
+        expect((await fs.promises.readdir(workspacePackage)).sort()).toEqual(runtimeEntries);
+        expect(await fse.pathExists(path.join(workspacePackage, 'dist', 'index.js'))).toBe(true);
         expect((await fs.promises.lstat(installedPackage)).isSymbolicLink()).toBe(false);
-        expect((await fs.promises.readdir(installedPackage)).sort()).toEqual(['dist', 'node_modules', 'package.json']);
+        expect((await fs.promises.readdir(installedPackage)).sort()).toEqual(runtimeEntries);
         expect((await fs.promises.readdir(path.join(installedPackage, 'node_modules'))).sort()).toEqual([
             'fs-extra',
             'jsonfile',

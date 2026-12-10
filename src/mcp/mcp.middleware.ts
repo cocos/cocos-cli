@@ -19,6 +19,13 @@ import {
     runWithMcpToolCallContext,
 } from './tool-call-context';
 import type { McpRequestHeaders } from './tool-call-context';
+import { type ProjectFormatMode } from '../core/tscene/format-registry';
+import { resolveMcpFormatMode, shouldExposeDecoratorTool, shouldExposeTsceneCustomTool } from './project-mode';
+import {
+    createTsceneMcpTools,
+    type CustomMcpToolDefinition,
+    TEXT_MODE_INSTRUCTIONS,
+} from './tscene-tools';
 
 export function isToolErrorCode(code: unknown): boolean {
     return typeof code === 'number' && code >= 500 && code < 600;
@@ -52,8 +59,13 @@ export class McpMiddleware {
     private server: McpServer;
     private resourceManager: ResourceManager;
     private builderHook: BuilderHook;
+    private readonly projectPathProvider: () => string | undefined;
+    private readonly customTools: CustomMcpToolDefinition[];
 
-    constructor() {
+    constructor(projectPath?: string | (() => string | undefined)) {
+        this.projectPathProvider = typeof projectPath === 'function' ? projectPath : () => projectPath;
+        const initialFormatMode = resolveMcpFormatMode(this.getProjectPath());
+        this.customTools = createTsceneMcpTools(() => this.getProjectPath());
         this.builderHook = new BuilderHook();
         // 创建 MCP server
         this.server = new McpServer({
@@ -66,10 +78,13 @@ export class McpMiddleware {
                     listChanged: true,
                     templates: true
                 },
-                tools: {},
+                tools: {
+                    listChanged: true,
+                },
                 // 日志能力（调试用）
                 logging: {},
-            }
+            },
+            ...(initialFormatMode === 'text' ? { instructions: TEXT_MODE_INSTRUCTIONS } : {}),
         });
 
         // 初始化资源管理器
@@ -80,6 +95,26 @@ export class McpMiddleware {
         this.registerDecoratorTools();
         this.registerResourcesList();
         this.registerAssetResourcesTemplate();
+    }
+
+    private getProjectPath(): string | undefined {
+        const current = this.projectPathProvider();
+        return typeof current === 'string' && current.trim().length > 0 ? current : undefined;
+    }
+
+    public getFormatMode(): ProjectFormatMode {
+        return resolveMcpFormatMode(this.getProjectPath());
+    }
+
+    public getExposedToolNames(): string[] {
+        const mode = this.getFormatMode();
+        const decoratorNames = Array.from(toolRegistry.keys()).filter((toolName) =>
+            shouldExposeDecoratorTool(toolName, mode),
+        );
+        const customNames = this.customTools
+            .filter((tool) => shouldExposeTsceneCustomTool(tool.name, mode))
+            .map((tool) => tool.name);
+        return [...decoratorNames, ...customNames];
     }
 
     private registerResourcesList() {
@@ -176,6 +211,18 @@ export class McpMiddleware {
                     meta.description || `Tool: ${toolName}`,
                     inputSchemaFields,
                     withMcpToolCallContext(async (args) => {
+                        const mode = this.getFormatMode();
+                        if (!shouldExposeDecoratorTool(toolName, mode)) {
+                            const errorResult: { code: HttpStatusCode; reason: string } = {
+                                code: HTTP_STATUS.BAD_REQUEST,
+                                reason: `Tool "${toolName}" is not available in ${mode} scene format mode.`,
+                            };
+                            return {
+                                content: [{ type: 'text' as const, text: JSON.stringify({ result: errorResult }, null, 2) }],
+                                structuredContent: { result: errorResult },
+                                isError: true,
+                            };
+                        }
                         // args 已经是验证过的参数对象 (对于 builder-build.options 是 any)
                         try {
                             this.builderHook.onBeforeExecute(toolName, args);
@@ -236,10 +283,62 @@ export class McpMiddleware {
             }
         });
 
+        for (const customTool of this.customTools) {
+            this.server.tool(
+                customTool.name,
+                customTool.description,
+                customTool.inputSchema,
+                withMcpToolCallContext(async (args) => {
+                    const currentProjectPath = this.getProjectPath();
+                    const modeBefore = this.getFormatMode();
+                    if (!currentProjectPath || !shouldExposeTsceneCustomTool(customTool.name, modeBefore)) {
+                        const errorResult: { code: HttpStatusCode; reason: string } = {
+                            code: HTTP_STATUS.BAD_REQUEST,
+                            reason: !currentProjectPath
+                                ? `Tool "${customTool.name}" requires an active Cocos project.`
+                                : `Tool "${customTool.name}" is only available in text scene format mode.`,
+                        };
+                        return {
+                            content: [{ type: 'text' as const, text: JSON.stringify({ result: errorResult }, null, 2) }],
+                            structuredContent: { result: errorResult },
+                            isError: true,
+                        };
+                    }
+                    try {
+                        const result = await customTool.handler(args ?? {});
+                        if (this.getFormatMode() !== modeBefore && typeof (this.server as any).sendToolListChanged === 'function') {
+                            try { (this.server as any).sendToolListChanged(); } catch { /* ignore */ }
+                        }
+                        const formattedResult = JSON.stringify({ result }, null, 2);
+                        const isError = result?.status === 'error' || result?.ok === false;
+                        return {
+                            content: [{ type: 'text' as const, text: formattedResult }],
+                            structuredContent: { result },
+                            isError,
+                        };
+                    } catch (error) {
+                        const errorMessage = error instanceof Error ? error.message : String(error);
+                        const errorResult: { code: HttpStatusCode; reason: string } = {
+                            code: HTTP_STATUS.INTERNAL_SERVER_ERROR,
+                            reason: `Tool execution failed (${customTool.name}): ${errorMessage}`,
+                        };
+                        return {
+                            content: [{ type: 'text' as const, text: JSON.stringify({ result: errorResult }, null, 2) }],
+                            structuredContent: { result: errorResult },
+                            isError: true,
+                        };
+                    }
+                }),
+            );
+        }
+
         // --- 步骤 C: 覆盖 tools/list 处理程序 ---
         // 为了支持 Gemini (不支持 $ref)，我们需要手动生成并返回 Gemini 兼容的 JSON Schema
         this.server.server.setRequestHandler(ListToolsRequestSchema, async () => {
-            const tools = Array.from(toolRegistry.entries()).map(([toolName, { meta }]) => {
+            const mode = this.getFormatMode();
+            const decoratorTools = Array.from(toolRegistry.entries())
+                .filter(([toolName]) => shouldExposeDecoratorTool(toolName, mode))
+                .map(([toolName, { meta }]) => {
                 const inputSchemaFields: Record<string, z.ZodTypeAny> = {};
                 meta.paramSchemas
                     .sort((a, b) => a.index - b.index)
@@ -266,7 +365,17 @@ export class McpMiddleware {
                 };
             });
 
-            return { tools };
+            const customToolSchemas = this.customTools
+                .filter((customTool) => shouldExposeTsceneCustomTool(customTool.name, mode))
+                .map((customTool) => ({
+                    name: customTool.name,
+                    title: customTool.title,
+                    description: customTool.description,
+                    inputSchema: this.zodToJSONSchema7(z.object(customTool.inputSchema)),
+                    outputSchema: this.zodToJSONSchema7(z.object({ result: customTool.outputSchema })),
+                }));
+
+            return { tools: [...decoratorTools, ...customToolSchemas] };
         });
     }
 

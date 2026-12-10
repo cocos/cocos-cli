@@ -1,4 +1,4 @@
-import { Scene, SceneAsset } from 'cc';
+import cc, { Scene, SceneAsset } from 'cc';
 import { type IBaseIdentifier, ICreateOptions, IEditorTarget, IScene, INodeDumpOptions } from '../../../common';
 import { Rpc } from '../../rpc';
 import { sceneUtils } from '../scene/utils';
@@ -7,6 +7,7 @@ import { BaseEditor } from './base-editor';
 import type { IAssetInfo } from '../../../../assets/@types/public';
 import { editorPrefabUtils } from '../prefab/prefab-editor-utils';
 import { deletedLightmapAssets } from '../baking/lightfx/deleted-lightmap-assets';
+import { getRootSourceDigest, mergeNonDefaultFields, setRootSourceDigest, updateRootSourceDigest, withoutInheritedFields, withoutRootSourceDigest } from '../component/explicit-state';
 
 /**
  * SceneEditor - 场景编辑器
@@ -55,11 +56,11 @@ export class SceneEditor extends BaseEditor {
         return true;
     }
 
-    async save(): Promise<IAssetInfo> {
+    async save(options?: { checkConflict?: boolean }): Promise<IAssetInfo> {
         if (!this.entity) {
             throw new Error('[save] 没有打开场景');
         }
-        return this.saveSerializedDataToAsset(this.entity.identifier.assetUuid);
+        return this.saveSerializedDataToAsset(this.entity.identifier.assetUuid, options);
     }
 
     /**
@@ -72,23 +73,93 @@ export class SceneEditor extends BaseEditor {
         if (!this.entity) {
             throw new Error('[serializeCurrent] 没有打开场景');
         }
-        return sceneUtils.serialize(this.entity.instance as Scene) as string;
+        const scene = this.entity.instance as Scene;
+        mergeNonDefaultFields(scene);
+        return sceneUtils.serialize(scene) as string;
     }
 
     async saveAs(asset: IAssetInfo): Promise<IAssetInfo> {
         return this.saveSerializedDataToAsset(asset.uuid);
     }
 
-    private async saveSerializedDataToAsset(assetUuid: string): Promise<IAssetInfo> {
+    private async saveSerializedDataToAsset(assetUuid: string, options?: { checkConflict?: boolean }): Promise<IAssetInfo> {
         if (!this.entity) {
             throw new Error('[save] 没有打开场景');
         }
-        const serializedData = sceneUtils.serialize(this.entity.instance as Scene);
-        const saved = await Rpc.getInstance().request('assetManager', 'saveAsset', [assetUuid, serializedData]);
+        const isSaveAs = assetUuid !== this.entity.identifier.assetUuid;
+        const scene = this.entity.instance as Scene;
+        mergeNonDefaultFields(scene);
+        let serializedData = sceneUtils.serialize(scene);
+        if (isSaveAs) {
+            serializedData = withoutRootSourceDigest(serializedData);
+        }
+        const saveArgs: [string, string] | [string, string, { checkConflict: boolean }] = !isSaveAs && options?.checkConflict
+            ? [assetUuid, serializedData, { checkConflict: true }]
+            : [assetUuid, serializedData];
+        const saved = await Rpc.getInstance().request('assetManager', 'saveAsset', saveArgs);
         if (!saved || saved.uuid !== assetUuid) {
             throw new Error(`保存目标资源标识不一致: 期望 ${assetUuid}，实际 ${saved?.uuid ?? 'undefined'}`);
         }
+        if (!isSaveAs) {
+            if (saved.sourceDigest) {
+                setRootSourceDigest(scene, saved.sourceDigest);
+            } else {
+                updateRootSourceDigest(scene, saved.file);
+            }
+        }
         return saved;
+    }
+
+    async prepareReloadFromDisk(asset: IAssetInfo): Promise<{ sceneAsset: SceneAsset; rollbackJson: any; prefabUUIDMap: Map<string, any> }> {
+        if (!this.entity) {
+            throw new Error('[reloadFromDisk] 没有打开场景');
+        }
+        const currentScene = this.entity.instance as Scene;
+        mergeNonDefaultFields(currentScene);
+        const prefabUUIDMap = editorPrefabUtils.storePrefabUUID(currentScene);
+        const rollbackJson = withoutInheritedFields(sceneUtils.serialize(currentScene));
+        const stale = cc.assetManager?.assets?.get?.(asset.uuid);
+        try {
+            const sceneAsset = await sceneUtils.loadAny<SceneAsset>(asset.uuid);
+            if (!sceneAsset || !sceneAsset.scene) {
+                throw new Error(`加载磁盘场景失败: ${asset.url || asset.uuid}`);
+            }
+            return { sceneAsset, rollbackJson, prefabUUIDMap };
+        } catch (error) {
+            if (stale && cc.assetManager?.assets && !cc.assetManager.assets.get(asset.uuid)) {
+                cc.assetManager.assets.add(asset.uuid, stale);
+            }
+            throw error;
+        }
+    }
+
+    async commitReloadFromDisk(
+        prepared: unknown,
+        asset: IAssetInfo,
+    ): Promise<{ entity: IScene; sourceDigest?: string }> {
+        const state = prepared as { sceneAsset: SceneAsset; rollbackJson: any; prefabUUIDMap: Map<string, any> };
+        if (!this.entity) {
+            throw new Error('[reloadFromDisk] 没有打开场景');
+        }
+        const previousScene = this.entity.instance as Scene;
+        const instance = await sceneUtils.runScene(state.sceneAsset);
+        deletedLightmapAssets.transfer(previousScene, instance);
+        this.entity.instance = instance;
+        let sourceDigest = getRootSourceDigest(instance);
+        if (!sourceDigest) {
+            updateRootSourceDigest(instance, asset.file);
+            sourceDigest = getRootSourceDigest(instance);
+        }
+        const entity = await this.encode(undefined, this._lastOpenOptions);
+        return { entity, sourceDigest };
+    }
+
+    async rollbackReloadFromDisk(prepared: unknown): Promise<void> {
+        const state = prepared as { rollbackJson: any; prefabUUIDMap: Map<string, any> };
+        if (!this.entity) return;
+        const restored = await sceneUtils.runSceneImmediateByJson(state.rollbackJson);
+        editorPrefabUtils.restorePrefabUUID(restored, state.prefabUUIDMap);
+        this.entity.instance = restored;
     }
 
     protected async _doReload(): Promise<IScene> {
@@ -96,8 +167,9 @@ export class SceneEditor extends BaseEditor {
             throw new Error('[reload] 没有打开场景');
         }
         const scene = this.entity.instance as Scene;
+        mergeNonDefaultFields(scene);
         const prefabUUIDMap = editorPrefabUtils.storePrefabUUID(scene);
-        const serializeJSON = sceneUtils.serialize(scene);
+        const serializeJSON = withoutInheritedFields(sceneUtils.serialize(scene));
         const sceneAfterLoad = await sceneUtils.runSceneImmediateByJson(serializeJSON);
         deletedLightmapAssets.transfer(scene, sceneAfterLoad);
         editorPrefabUtils.restorePrefabUUID(sceneAfterLoad, prefabUUIDMap);

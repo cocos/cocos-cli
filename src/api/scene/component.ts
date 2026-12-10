@@ -34,9 +34,11 @@ import {
 } from './component-schema';
 
 import { description, param, result, title, tool } from '../decorator/decorator.js';
-import { COMMON_STATUS, CommonResultType, getCommonErrorStatus } from '../base/schema-base';
+import { COMMON_STATUS, CommonResultType, getCommonErrorCode, getCommonErrorStatus } from '../base/schema-base';
 import { Scene, IComponentInfo } from '../../core/scene';
 import { ISetPropertyOptionsInfo } from '../../core/scene/common/cli/component';
+import { flushLiveSceneMutation } from './live-mutation';
+export { flushLiveSceneMutation, type FlushLiveMutationDeps } from './live-mutation';
 
 export class ComponentApi {
 
@@ -158,21 +160,25 @@ export class ComponentApi {
      */
     @tool('scene-regenerate-polygon-2d-points')
     @title('Regenerate PolygonCollider2D points')
-    @description('Regenerate cc.PolygonCollider2D points from the alpha contour of a Sprite on the same node. Falls back to the UITransform rectangle when no usable Sprite source exists. This overwrites the current points and records undo by default.')
+    @description('Regenerate cc.PolygonCollider2D points from the alpha contour of a Sprite on the same node. Falls back to the UITransform rectangle when no usable Sprite source exists. This overwrites the current points and records undo by default. Only effective when the host has a scene/prefab open; operates on the live in-memory scene.')
     @result(SchemaRegeneratePolygon2DPointsResult)
     async regeneratePolygon2DPoints(
         @param(SchemaRegeneratePolygon2DPointsOptions) options: TRegeneratePolygon2DPointsOptions,
     ): Promise<CommonResultType<TRegeneratePolygon2DPointsResult>> {
         try {
-            const result = await Scene.Component.regeneratePolygon2DPoints(options);
+            const { saveScene, ...componentOptions } = options;
+            const result = await Scene.Component.regeneratePolygon2DPoints(componentOptions);
+            await flushLiveSceneMutation(saveScene);
             return {
                 code: COMMON_STATUS.SUCCESS,
                 data: result,
             };
         } catch (e) {
+            const errorCode = getCommonErrorCode(e);
             return {
                 code: getCommonErrorStatus(e),
                 reason: e instanceof Error ? e.message : String(e),
+                ...(errorCode ? { errorCode } : {}),
             };
         }
     }
@@ -182,21 +188,25 @@ export class ComponentApi {
      */
     @tool('scene-recalculate-lod-group-bounds')
     @title('Recalculate LODGroup bounds') // 重新计算 LODGroup 包围盒
-    @description('Recalculate localBoundaryCenter and objectSize from all Renderers referenced by a cc.LODGroup. The path must identify a cc.LODGroup component, e.g. "Root/LOD/cc.LODGroup". Returns zero values when no valid Renderer exists.') // 根据 LODGroup 引用的 Renderer 重算边界；路径必须指向 cc.LODGroup 组件
+    @description('Recalculate localBoundaryCenter and objectSize from all Renderers referenced by a cc.LODGroup. The path must identify a cc.LODGroup component, e.g. "Root/LOD/cc.LODGroup". Returns zero values when no valid Renderer exists. Only effective when the host has a scene/prefab open; operates on the live in-memory scene.') // 根据 LODGroup 引用的 Renderer 重算边界；路径必须指向 cc.LODGroup 组件
     @result(SchemaLODGroupBoundsResult)
     async recalculateLODGroupBounds(
         @param(SchemaRecalculateLODGroupBoundsOptions) options: TRecalculateLODGroupBoundsOptions,
     ): Promise<CommonResultType<TLODGroupBoundsResult>> {
         try {
-            const bounds = await Scene.Component.recalculateLODGroupBounds(options);
+            const { saveScene, ...componentOptions } = options;
+            const bounds = await Scene.Component.recalculateLODGroupBounds(componentOptions);
+            await flushLiveSceneMutation(saveScene);
             return {
                 code: COMMON_STATUS.SUCCESS,
                 data: bounds,
             };
         } catch (e) {
+            const errorCode = getCommonErrorCode(e);
             return {
                 code: getCommonErrorStatus(e),
                 reason: e instanceof Error ? e.message : String(e),
+                ...(errorCode ? { errorCode } : {}),
             };
         }
     }
@@ -206,21 +216,25 @@ export class ComponentApi {
      */
     @tool('scene-insert-lod')
     @title('Insert LOD level') // 插入 LOD 层级
-    @description('Insert an LOD level into a cc.LODGroup. Index must be from 0 through lodCount, at most 8 levels are allowed, and screenUsagePercentage must be in (0, 1]. Omit screenUsagePercentage to let the engine calculate it.')
+    @description('Insert an LOD level into a cc.LODGroup. Index must be from 0 through lodCount, at most 8 levels are allowed, and screenUsagePercentage must be in (0, 1]. Omit screenUsagePercentage to let the engine calculate it. Only effective when the host has a scene/prefab open; operates on the live in-memory scene.')
     @result(SchemaLODGroupLevelsResult)
     async insertLOD(
         @param(SchemaInsertLODOptions) options: TInsertLODOptions,
     ): Promise<CommonResultType<TLODGroupLevelsResult>> {
         try {
-            const lodState = await Scene.Component.insertLOD(options);
+            const { saveScene, ...componentOptions } = options;
+            const lodState = await Scene.Component.insertLOD(componentOptions);
+            await flushLiveSceneMutation(saveScene);
             return {
                 code: COMMON_STATUS.SUCCESS,
                 data: lodState,
             };
         } catch (e) {
+            const errorCode = getCommonErrorCode(e);
             return {
                 code: getCommonErrorStatus(e),
                 reason: e instanceof Error ? e.message : String(e),
+                ...(errorCode ? { errorCode } : {}),
             };
         }
     }
@@ -230,21 +244,25 @@ export class ComponentApi {
      */
     @tool('scene-erase-lod')
     @title('Erase LOD level') // 删除 LOD 层级
-    @description('Erase an LOD level from a cc.LODGroup. Index must identify an existing level, and at least one LOD level must remain.')
+    @description('Erase an LOD level from a cc.LODGroup. Index must identify an existing level, and at least one LOD level must remain. Only effective when the host has a scene/prefab open; operates on the live in-memory scene.')
     @result(SchemaLODGroupLevelsResult)
     async eraseLOD(
         @param(SchemaEraseLODOptions) options: TEraseLODOptions,
     ): Promise<CommonResultType<TLODGroupLevelsResult>> {
         try {
-            const lodState = await Scene.Component.eraseLOD(options);
+            const { saveScene, ...componentOptions } = options;
+            const lodState = await Scene.Component.eraseLOD(componentOptions);
+            await flushLiveSceneMutation(saveScene);
             return {
                 code: COMMON_STATUS.SUCCESS,
                 data: lodState,
             };
         } catch (e) {
+            const errorCode = getCommonErrorCode(e);
             return {
                 code: getCommonErrorStatus(e),
                 reason: e instanceof Error ? e.message : String(e),
+                ...(errorCode ? { errorCode } : {}),
             };
         }
     }

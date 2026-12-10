@@ -54,6 +54,14 @@ import {
     requirePolygonCollider2D,
     validatePolygonPoints,
 } from './component/polygon-collider-2d';
+import {
+    captureTsceneExtras,
+    extractComponentFieldName,
+    markSet,
+    resetField,
+    restoreTsceneExtras,
+    type TsceneComponentExtras,
+} from './component/explicit-state';
 
 const NodeMgr = EditorExtends.Node;
 
@@ -74,6 +82,7 @@ interface IComponentPropertySnapshot {
     componentType: string;
     path: string;
     dump: any;
+    tsceneExtras?: TsceneComponentExtras;
 }
 
 interface IComponentPropertyTarget {
@@ -531,6 +540,11 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
                 console.error(e);
                 return false;
             }
+            const propTarget = this._resolveComponentPropertyTarget(node, options.path);
+            const fieldName = extractComponentFieldName(options.path);
+            if (propTarget && fieldName) {
+                markSet(propTarget.component, fieldName);
+            }
 
             // 触发修改后的事件
             this.emit('node:change', node, { type: NodeEventType.SET_PROPERTY, propPath: options.path, record: options.record });
@@ -572,6 +586,11 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
         }, async () => {
             this.emit('node:before-change', node);
             await dumpUtil.resetProperty(node, options.path);
+            const propTarget = this._resolveComponentPropertyTarget(node, options.path);
+            const fieldName = extractComponentFieldName(options.path);
+            if (propTarget && fieldName) {
+                resetField(propTarget.component, fieldName);
+            }
             this.emit('node:change', node, {
                 type: NodeEventType.SET_PROPERTY, propPath: options.path, record: options.record,
             });
@@ -691,6 +710,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
             componentType: this._getComponentType(component),
             path,
             dump: this._cloneSnapshotDump(dumpUtil.dumpComponent(component)),
+            tsceneExtras: captureTsceneExtras(component),
         });
         return snapshots;
     }
@@ -716,6 +736,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
                 componentType: this._getComponentType(target.component),
                 path,
                 dump: this._cloneSnapshotDump(dumpUtil.dumpComponent(target.component)),
+                tsceneExtras: captureTsceneExtras(target.component),
             });
         } catch (error) {
             // 捕获失败则该次修改不会进 undo 栈：记录 warn 以便排查（fail loud）
@@ -741,6 +762,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
                 }
 
                 await this._restoreComponentSnapshotDump(component, snapshot.dump);
+                restoreTsceneExtras(component, snapshot.tsceneExtras);
                 this.emit('node:change', component.node, {
                     type: NodeEventType.SET_PROPERTY,
                     propPath: snapshot.path,

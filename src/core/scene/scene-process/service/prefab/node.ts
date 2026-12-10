@@ -16,6 +16,7 @@ import {
     isValid,
 } from 'cc';
 import { prefabUtils } from './utils';
+import { alignPrefabDbUrl } from './validate-params';
 import { componentOperation } from './component';
 import { isEditorNode, isPartOfNode } from '../node/node-utils';
 import { Service } from '../core';
@@ -23,6 +24,7 @@ import { IChangeNodeOptions, NodeEventType } from '../../../common';
 import { Rpc } from '../../rpc';
 import { TimerUtil } from '../utils/timer-util';
 import { sceneUtils } from '../scene/utils';
+import { foldUnpackedChainLeft } from '../../../../tscene/unpacked-id';
 
 const nodeMgr = EditorExtends.Node;
 const compMgr = EditorExtends.Component;
@@ -38,6 +40,8 @@ type TargetInfo = Prefab._utils.TargetInfo;
 const TargetInfo = Prefab._utils.TargetInfo;
 type TargetOverrideInfo = Prefab._utils.TargetOverrideInfo;
 const TargetOverrideInfo = Prefab._utils.TargetOverrideInfo;
+const MountedChildrenInfo = Prefab._utils.MountedChildrenInfo;
+const MountedComponentsInfo = Prefab._utils.MountedComponentsInfo;
 
 // scale 默认不 override，因为模型往往缩放有问题，这样重导后就直接生效了
 const RootReservedProperty = ['_name', '_lpos', '_lrot', '_euler'];
@@ -1364,8 +1368,18 @@ class NodeOperation {
             this.assetToNodesMap.delete(prefabInfo.asset._uuid);
         }
 
+        let targetUrl = url;
+        try {
+            const mode = await Rpc.getInstance().request('assetManager', 'queryProjectFormatMode', []);
+            if (mode === 'text' || mode === 'json') {
+                targetUrl = alignPrefabDbUrl(url, mode);
+            }
+        } catch {
+            // Keep caller-supplied URL when host mock does not implement queryProjectFormatMode.
+        }
+
         const asset = await Rpc.getInstance().request('assetManager', 'createAsset', [{
-            target: url,
+            target: targetUrl,
             content: ret.prefabData,
             overwrite: options.overwrite,
         }]);
@@ -1930,7 +1944,8 @@ class NodeOperation {
                         prefabUtils.fireChangeMsg(target);
                     }
                     if (removeNested) {
-                        this.removePrefabInfoFromInstanceNode(target);
+                        this.removePrefabInfoFromInstanceNode(target, removeNested);
+                        return true;
                     } else {
                         return true;
                     }
@@ -1945,51 +1960,6 @@ class NodeOperation {
             return true;
         }
         return false;
-    }
-
-    public removePrefabInstanceAndChangeRoot(node: Node, rootNode: Node, removeNested?: boolean) {
-        node.children.forEach((child: Node) => {
-            // @ts-ignore
-            if (child['_prefab']?.instance) {
-                // 判断嵌套的 PrefabInstance 是否需要移除
-                if (removeNested) {
-                    this.removePrefabInstanceAndChangeRoot(child, rootNode, removeNested);
-                }
-            } else {
-                this.removePrefabInstanceAndChangeRoot(child, rootNode, removeNested);
-            }
-        });
-
-        // @ts-ignore member access
-        const prefabInfo = node['_prefab'];
-        if (!prefabInfo) {
-            return;
-        }
-
-        prefabUtils.fireBeforeChangeMsg(node);
-
-        // @ts-ignore member access
-        const rootPrefabInfo = rootNode['_prefab'];
-        if (rootPrefabInfo) {
-            prefabInfo.root = rootNode;
-            prefabInfo.asset = rootPrefabInfo.asset;
-        }
-
-        if (prefabInfo.instance) {
-            prefabInfo.instance = undefined;
-        }
-
-        // 解除嵌套的 Prefab 实例,内部节点退化为当前 Prefab 资源里的节点
-        // 需要将它们的 PrefabInfo 中的 FileId 重新设置，否则由同一个资源
-        // 实例化出来的多个 Prefab 实例，解除后它们的 FileId 会冲突
-        prefabInfo.fileId = node.uuid;
-        node.components.forEach((comp) => {
-            if (comp.__prefab) {
-                comp.__prefab.fileId = comp.uuid;
-            }
-        });
-
-        prefabUtils.fireChangeMsg(node);
     }
 
     /**
@@ -2009,18 +1979,423 @@ class NodeOperation {
             return false;
         }
 
+        if (Service.Editor?.getCurrentEditorType?.() === 'prefab') {
+            return this.unWrapPrefabInstanceInPrefabMode(node, removeNested);
+        }
+
+        return this.unWrapPrefabInstanceInSceneMode(node, removeNested);
+    }
+
+    /**
+     * Shared helper: sink outer PrefabInstance overrides targeting kept nested instances
+     * (`localID[0]` in `topKeptInstByOldId`) down into each kept nested `PrefabInstance`
+     * before the outer `PrefabInstance` is stripped (`removeNested === false`).
+     */
+    private sinkOuterOverridesToKeptInstances(
+        outerInstance: PrefabInstance | undefined,
+        unpackedNode: Node,
+        isPlainAfterUnpack: (obj: Node | Component) => boolean,
+        topKeptInstByOldId: ReadonlyMap<string, Node>,
+        keptInstOldToNewId: ReadonlyMap<string, string>,
+        ownerRootNode: Node | undefined,
+    ): void {
+        if (!outerInstance || topKeptInstByOldId.size === 0) return;
+
+        const remapRemaining = (remaining: readonly string[]): string[] =>
+            remaining.map((seg, idx) => (idx < remaining.length - 1 ? (keptInstOldToNewId.get(seg) ?? seg) : seg));
+
+        const sameArray = (a: readonly string[] | undefined, b: readonly string[] | undefined): boolean =>
+            Boolean(a && b && a.length === b.length && a.every((v, i) => v === b[i]));
+
+        const targetsPlainAfterUnpack = (lid: readonly string[]): boolean => {
+            const live = prefabUtils.getTarget([...lid], unpackedNode);
+            return Boolean(live && isPlainAfterUnpack(live));
+        };
+
+        // 1) propertyOverrides
+        for (const po of outerInstance.propertyOverrides ?? []) {
+            const lid = po?.targetInfo?.localID;
+            if (!lid || lid.length < 2) continue;
+            if (targetsPlainAfterUnpack(lid)) continue;
+            const keptNode = topKeptInstByOldId.get(lid[0]);
+            // @ts-ignore
+            const keptInst = keptNode?.['_prefab']?.instance as PrefabInstance | undefined;
+            if (!keptInst) continue;
+            const rem = remapRemaining(lid.slice(1));
+            const list = keptInst.propertyOverrides ?? (keptInst.propertyOverrides = []);
+            const existing = list.find(
+                item => sameArray(item?.targetInfo?.localID, rem) && sameArray(item?.propertyPath, po.propertyPath),
+            );
+            if (existing) {
+                existing.value = po.value;
+            } else {
+                const cloned = new PropertyOverrideInfo();
+                const ti = new TargetInfo();
+                ti.localID = rem;
+                cloned.targetInfo = ti;
+                cloned.propertyPath = [...(po.propertyPath ?? [])];
+                cloned.value = po.value;
+                list.push(cloned);
+            }
+        }
+
+        // 2) mountedChildren
+        for (const mc of outerInstance.mountedChildren ?? []) {
+            const lid = mc?.targetInfo?.localID;
+            if (!lid || lid.length < 2) continue;
+            if (targetsPlainAfterUnpack(lid)) continue;
+            const keptNode = topKeptInstByOldId.get(lid[0]);
+            // @ts-ignore
+            const keptInst = keptNode?.['_prefab']?.instance as PrefabInstance | undefined;
+            if (!keptInst) continue;
+            const rem = remapRemaining(lid.slice(1));
+            const list = keptInst.mountedChildren ?? (keptInst.mountedChildren = []);
+            let dest = list.find(item => sameArray(item?.targetInfo?.localID, rem));
+            if (!dest) {
+                dest = new MountedChildrenInfo();
+                const ti = new TargetInfo();
+                ti.localID = rem;
+                dest.targetInfo = ti;
+                dest.nodes = [];
+                list.push(dest);
+            }
+            for (const mNode of mc.nodes ?? []) {
+                if (!mNode) continue;
+                if (!dest.nodes.includes(mNode)) {
+                    dest.nodes.push(mNode);
+                }
+                prefabUtils.setMountedRoot(mNode, ownerRootNode);
+            }
+        }
+
+        // 3) mountedComponents
+        for (const mc of outerInstance.mountedComponents ?? []) {
+            const lid = mc?.targetInfo?.localID;
+            if (!lid || lid.length < 2) continue;
+            if (targetsPlainAfterUnpack(lid)) continue;
+            const keptNode = topKeptInstByOldId.get(lid[0]);
+            // @ts-ignore
+            const keptInst = keptNode?.['_prefab']?.instance as PrefabInstance | undefined;
+            if (!keptInst) continue;
+            const rem = remapRemaining(lid.slice(1));
+            const list = keptInst.mountedComponents ?? (keptInst.mountedComponents = []);
+            let dest = list.find(item => sameArray(item?.targetInfo?.localID, rem));
+            if (!dest) {
+                dest = new MountedComponentsInfo();
+                const ti = new TargetInfo();
+                ti.localID = rem;
+                dest.targetInfo = ti;
+                dest.components = [];
+                list.push(dest);
+            }
+            for (const mComp of mc.components ?? []) {
+                if (mComp && !dest.components.includes(mComp)) {
+                    dest.components.push(mComp);
+                }
+            }
+        }
+
+        // 4) removedComponents
+        for (const rc of outerInstance.removedComponents ?? []) {
+            const lid = rc?.localID;
+            if (!lid || lid.length < 2) continue;
+            if (targetsPlainAfterUnpack(lid)) continue;
+            const keptNode = topKeptInstByOldId.get(lid[0]);
+            // @ts-ignore
+            const keptInst = keptNode?.['_prefab']?.instance as PrefabInstance | undefined;
+            if (!keptInst) continue;
+            const rem = remapRemaining(lid.slice(1));
+            const list = keptInst.removedComponents ?? (keptInst.removedComponents = []);
+            if (!list.some(item => sameArray(item?.localID, rem))) {
+                const ti = new TargetInfo();
+                ti.localID = rem;
+                list.push(ti);
+            }
+        }
+    }
+
+    /**
+     * Shared helper: rewrite `rootTargetOverrides` referencing `node` (being unpacked)
+     * BEFORE stripping `node._prefab.instance`.
+     */
+    private rewriteTargetOverridesForUnpack(
+        rootTargetOverrides: TargetOverrideInfo[] | undefined,
+        node: Node,
+        isDirectPlainAfterUnpack: (obj: Node | Component) => boolean,
+        topKeptInstByOldId: ReadonlyMap<string, Node>,
+        keptInstOldToNewId: ReadonlyMap<string, string>,
+    ): void {
+        if (!rootTargetOverrides || rootTargetOverrides.length === 0) return;
+        const remapKeptTail = (tail: readonly string[]): string[] =>
+            tail.map((seg, idx) => (idx < tail.length - 1 ? (keptInstOldToNewId.get(seg) ?? seg) : seg));
+
+        for (let i = rootTargetOverrides.length - 1; i >= 0; i--) {
+            const to = rootTargetOverrides[i];
+            if (!to) continue;
+
+            // 1) Outgoing ref from inside the unpacked instance
+            if (to.source === node && to.sourceInfo?.localID?.length) {
+                const liveSource = prefabUtils.getTarget(to.sourceInfo.localID, node);
+                if (liveSource) {
+                    if (isDirectPlainAfterUnpack(liveSource)) {
+                        to.source = liveSource;
+                        to.sourceInfo = null;
+                    } else if (to.sourceInfo.localID.length >= 2 && topKeptInstByOldId.has(to.sourceInfo.localID[0])) {
+                        to.source = topKeptInstByOldId.get(to.sourceInfo.localID[0])!;
+                        to.sourceInfo.localID = remapKeptTail(to.sourceInfo.localID.slice(1));
+                    }
+                }
+            }
+
+            // 2) Incoming ref targeting inside the unpacked instance
+            if (to.target === node && to.targetInfo?.localID?.length) {
+                const liveTarget = prefabUtils.getTarget(to.targetInfo.localID, node);
+                if (liveTarget) {
+                    if (isDirectPlainAfterUnpack(liveTarget)) {
+                        if (to.sourceInfo && to.source instanceof Node) {
+                            // Engine applyTargetOverrides skips entries with !targetInfo, so promote
+                            // instance-internal source -> plain target into a PropertyOverrideInfo on source's PrefabInstance.
+                            // @ts-ignore
+                            const srcInst = to.source['_prefab']?.instance as PrefabInstance | undefined;
+                            if (srcInst) {
+                                const propOverrides = srcInst.propertyOverrides ?? (srcInst.propertyOverrides = []);
+                                const propOverride = new PropertyOverrideInfo();
+                                const srcTargetInfo = new TargetInfo();
+                                srcTargetInfo.localID = [...to.sourceInfo.localID];
+                                propOverride.targetInfo = srcTargetInfo;
+                                propOverride.propertyPath = [...to.propertyPath];
+                                propOverride.value = liveTarget;
+                                propOverrides.push(propOverride);
+                            }
+                        }
+                        rootTargetOverrides.splice(i, 1);
+                    } else if (to.targetInfo.localID.length >= 2 && topKeptInstByOldId.has(to.targetInfo.localID[0])) {
+                        to.target = topKeptInstByOldId.get(to.targetInfo.localID[0])!;
+                        to.targetInfo.localID = remapKeptTail(to.targetInfo.localID.slice(1));
+                    }
+                }
+            }
+        }
+    }
+
+    private unWrapPrefabInstanceInSceneMode(node: Node, removeNested?: boolean): boolean {
         // @ts-ignore
         const prefabInfo = node['_prefab'];
         if (!prefabInfo) {
             return false;
         }
-
-        // 正常情况下只能在 PrefabInstance 上使用 unWrap
-        // 如果资源丢失，也可以解除关系
-        if (prefabInfo.instance || !prefabInfo.asset) {
-            return this.removePrefabInfoFromInstanceNode(node, removeNested);
+        if (!prefabInfo.instance && prefabInfo.asset) {
+            return false;
         }
-        return false;
+
+        // Locate the scene root (for scene-level targetOverrides & sibling instance fileId collection).
+        let sceneRoot: Node | undefined = Service.Editor?.getRootNode?.() as Node | undefined;
+        if (!sceneRoot) {
+            let cur: Node | null = node;
+            while (cur?.parent) cur = cur.parent;
+            sceneRoot = cur ?? undefined;
+        }
+
+        const instFileId = typeof prefabInfo.instance?.fileId === 'string' ? prefabInfo.instance.fileId : '';
+        const hasDeterministicSeed = instFileId.length > 0;
+
+        const ownerRoots = new Set<Node>([node]);
+        const keptNestedInstChains = new Map<Node, string[]>();
+        const topKeptInstByOldId = new Map<string, Node>();
+        const outerMountedInstances = new Set<Node>();
+        const mountedOnKeptNodesToStrip = new Set<Node>();
+        const mountedOnKeptCompsToStrip = new Set<Component>();
+        const outerMountedComps = new Set<Component>();
+        for (const mc of prefabInfo.instance?.mountedComponents ?? []) {
+            for (const comp of mc?.components ?? []) {
+                if (comp) outerMountedComps.add(comp);
+            }
+        }
+
+        const captureMountedInKept = (keptInstNode: Node, keptScopeChain: string[]) => {
+            // @ts-ignore
+            const keptInst = keptInstNode['_prefab']?.instance as PrefabInstance | undefined;
+            if (!keptInst) return;
+            const walkMounted = (cur: Node, mountScope: string[]) => {
+                // @ts-ignore
+                const curPrefab = cur['_prefab'];
+                if (!curPrefab) return;
+                if (curPrefab.instance) {
+                    const nestedId = typeof curPrefab.instance.fileId === 'string' ? curPrefab.instance.fileId : '';
+                    const nextScope = (mountScope.length > 0 && nestedId) ? [...mountScope, nestedId] : [];
+                    keptNestedInstChains.set(cur, nextScope);
+                    captureMountedInKept(cur, nextScope);
+                    return;
+                }
+                if (curPrefab.root && !ownerRoots.has(curPrefab.root)) return;
+                mountedOnKeptNodesToStrip.add(cur);
+                for (const comp of cur.components ?? []) {
+                    if (comp && !outerMountedComps.has(comp)) mountedOnKeptCompsToStrip.add(comp);
+                }
+                for (const child of cur.children ?? []) {
+                    walkMounted(child, mountScope);
+                }
+            };
+            for (const mc of keptInst.mountedChildren ?? []) {
+                for (const mNode of mc?.nodes ?? []) {
+                    if (!mNode) continue;
+                    // @ts-ignore
+                    const mPrefab = mNode['_prefab'];
+                    const mOwner = mPrefab?.instance ? mPrefab.instance.prefabRootNode : mPrefab?.root;
+                    if (mOwner && ownerRoots.has(mOwner)) {
+                        walkMounted(mNode, keptScopeChain);
+                    }
+                }
+            }
+            for (const mc of keptInst.mountedComponents ?? []) {
+                for (const mComp of mc?.components ?? []) {
+                    if (mComp && !outerMountedComps.has(mComp)) {
+                        mountedOnKeptCompsToStrip.add(mComp);
+                    }
+                }
+            }
+        };
+
+        if (!removeNested) {
+            const scanKept = (cur: Node, isRoot: boolean, scopeChain: string[]) => {
+                // @ts-ignore
+                const curPrefab = cur['_prefab'];
+                if (!curPrefab) return;
+                if (!isRoot && curPrefab.instance) {
+                    const inst = curPrefab.instance as PrefabInstance;
+                    const parentRoot = inst.prefabRootNode;
+                    if (!parentRoot || !ownerRoots.has(parentRoot)) {
+                        outerMountedInstances.add(cur);
+                        return;
+                    }
+                    const innerId = typeof inst.fileId === 'string' ? inst.fileId : '';
+                    const nextScope = (scopeChain.length > 0 && innerId) ? [...scopeChain, innerId] : [];
+                    keptNestedInstChains.set(cur, nextScope);
+                    if (innerId) topKeptInstByOldId.set(innerId, cur);
+                    captureMountedInKept(cur, nextScope);
+                    return;
+                }
+                if (!isRoot && curPrefab.root && !ownerRoots.has(curPrefab.root)) {
+                    return;
+                }
+                for (const child of cur.children ?? []) {
+                    scanKept(child, false, scopeChain);
+                }
+            };
+            scanKept(node, true, hasDeterministicSeed ? [instFileId] : []);
+        }
+
+        // Collect existing instance fileIds in the scene outside `node` and `keptNestedInstChains`.
+        const usedFileIds = new Set<string>();
+        const collectSceneInstIds = (cur: Node) => {
+            // @ts-ignore
+            const curPrefab = cur['_prefab'];
+            if (curPrefab?.instance?.fileId && cur !== node && !keptNestedInstChains.has(cur)) {
+                usedFileIds.add(curPrefab.instance.fileId);
+            }
+            if (curPrefab?.instance) {
+                for (const mc of curPrefab.instance.mountedChildren ?? []) {
+                    for (const mNode of mc?.nodes ?? []) {
+                        if (mNode) collectSceneInstIds(mNode);
+                    }
+                }
+                return;
+            }
+            for (const child of cur.children ?? []) {
+                collectSceneInstIds(child);
+            }
+        };
+        if (sceneRoot) {
+            collectSceneInstIds(sceneRoot);
+        }
+
+        const keptInstNewId = new Map<Node, string>();
+        const keptInstOldToNewId = new Map<string, string>();
+        for (const [instNode, chain] of keptNestedInstChains) {
+            // @ts-ignore
+            const oldId = instNode['_prefab']?.instance?.fileId as string | undefined;
+            let assigned: string | undefined;
+            if (hasDeterministicSeed && chain.length >= 2) {
+                const cand = foldUnpackedChainLeft(chain);
+                if (cand && !usedFileIds.has(cand)) {
+                    assigned = cand;
+                } else if (cand) {
+                    console.warn(`[tscene] Deterministic unpack fileId collision for chain [${chain.join('/')}]; falling back to fresh UUID.`);
+                }
+            }
+            while (!assigned || usedFileIds.has(assigned)) {
+                assigned = prefabUtils.generateUUID();
+            }
+            usedFileIds.add(assigned);
+            keptInstNewId.set(instNode, assigned);
+            if (oldId && !keptInstOldToNewId.has(oldId)) {
+                keptInstOldToNewId.set(oldId, assigned);
+            }
+        }
+
+        // Rewrite scene-level targetOverrides referencing `node`.
+        // @ts-ignore
+        const sceneTargetOverrides = sceneRoot?.['_prefab']?.targetOverrides as TargetOverrideInfo[] | undefined;
+        const isPlainAfterSceneUnpack = (obj: Node | Component): boolean => {
+            const targetNode = obj instanceof Component ? obj.node : obj;
+            if (!targetNode) return true;
+            if (keptNestedInstChains.has(targetNode) && !(obj instanceof Component)) return true;
+            // Walk up from targetNode to `node`; if we cross a kept nested instance (other than targetNode itself
+            // when obj is a Node), the object remains inside that kept nested PrefabInstance.
+            let cur: Node | null = obj instanceof Component ? targetNode : targetNode.parent;
+            while (cur && cur !== node) {
+                // @ts-ignore
+                if (cur['_prefab']?.instance && (keptNestedInstChains.has(cur) || outerMountedInstances.has(cur))) {
+                    return obj instanceof Component
+                        ? (mountedOnKeptCompsToStrip.has(obj) || outerMountedComps.has(obj))
+                        : mountedOnKeptNodesToStrip.has(targetNode);
+                }
+                cur = cur.parent;
+            }
+            return true;
+        };
+        this.rewriteTargetOverridesForUnpack(
+            sceneTargetOverrides,
+            node,
+            isPlainAfterSceneUnpack,
+            topKeptInstByOldId,
+            keptInstOldToNewId,
+        );
+
+        // Sink outer overrides targeting kept nested instances before stripping `node._prefab.instance`.
+        if (!removeNested) {
+            this.sinkOuterOverridesToKeptInstances(
+                prefabInfo.instance,
+                node,
+                isPlainAfterSceneUnpack,
+                topKeptInstByOldId,
+                keptInstOldToNewId,
+                undefined,
+            );
+        }
+
+        const removed = this.removePrefabInfoFromInstanceNode(node, removeNested);
+        if (!removed) return false;
+
+        // Strip stale _prefab on objects that the unpacked prefab had mounted onto kept nested instances.
+        for (const mNode of mountedOnKeptNodesToStrip) {
+            prefabUtils.removePrefabInfo(mNode);
+        }
+        for (const mComp of mountedOnKeptCompsToStrip) {
+            mComp.__prefab = null;
+        }
+
+        // Apply deterministic non-colliding instance.fileIds on all kept nested instances.
+        for (const [instNode, newId] of keptInstNewId) {
+            // @ts-ignore
+            const keptInst = instNode['_prefab']?.instance as PrefabInstance | undefined;
+            if (keptInst) {
+                keptInst.fileId = newId;
+                keptInst.prefabRootNode = undefined;
+                prefabUtils.fireChangeMsg(instNode);
+            }
+        }
+        return true;
     }
 
     // 在 Prefab 编辑模式下不能移除 prefabInfo，只需要移除 instance
@@ -2068,26 +2443,369 @@ class NodeOperation {
 
         // 正常情况下只能在 PrefabInstance 上使用 unWrap
         // 如果资源丢失，也可以解除关系
-        if (prefabInfo.instance || !prefabInfo.asset) {
-            // this.removePrefabInstanceAndChangeRoot(node, rootNode, removeNested);
-            this.removePrefabInfoFromInstanceNode(node, removeNested);
-            prefabUtils.addPrefabInfo(node, rootNode, rootPrefabInfo.asset);
-
-            // 解决子节点中的 PrefabInstance 的 FileId 冲突
-            // 子节点中的 PrefabInstance 的 FileId 可能和当前场景的其它解除 PrefabInstance 的子节点中
-            // 的 PrefabInstance 的 FileId 冲突，所以需要重新生成一个
-            const instanceRoots: Node[] = [];
-            prefabUtils.findOutmostPrefabInstanceNodes(node, instanceRoots);
-            instanceRoots.forEach((instanceRoot) => {
-                const rootPrefabInstance = instanceRoot?.['_prefab']?.instance;
-                if (rootPrefabInstance) {
-                    rootPrefabInstance.fileId = prefabUtils.generateUUID();
-                    prefabUtils.fireChangeMsg(instanceRoot);
-                }
-            });
-            return true;
+        if (!prefabInfo.instance && prefabInfo.asset) {
+            return false;
         }
-        return false;
+
+        const instFileId = typeof prefabInfo.instance?.fileId === 'string' ? prefabInfo.instance.fileId : '';
+        const hasDeterministicSeed = instFileId.length > 0;
+
+        // Pre-strip capture: partition objects into:
+        // 1) ownedNodeChains / ownedCompChains: objects owned by the unpacked instance(s) -> deterministic H(scopeChain, oldId)
+        // 2) preserveNodeIds / preserveCompIds / outerMountedInstances: objects owned by outer prefab -> preserve verbatim
+        // 3) keptNestedInstChains / mountedOnKeptNested*: kept nested instances & objects mounted onto them by the unpacked prefab
+        const ownerChainByRoot = new Map<Node, string[]>();
+        const mountedCompOwnerChain = new Map<Component, string[] | null>();
+        const ownedNodeChains = new Map<Node, string[]>();
+        const ownedCompChains = new Map<Component, string[]>();
+        const preserveNodeIds = new Map<Node, string>();
+        const preserveCompIds = new Map<Component, string>();
+        const outerMountedInstances = new Set<Node>();
+        const keptNestedInstChains = new Map<Node, string[]>();
+        const topKeptInstByOldId = new Map<string, Node>();
+        const mountedOnKeptNestedNodes = new Map<Node, string[]>();
+        const mountedOnKeptNestedComps = new Map<Component, string[]>();
+
+        const recordMountedComps = (inst: PrefabInstance | undefined, scopeChain: string[] | null) => {
+            if (!inst?.mountedComponents) return;
+            for (const mc of inst.mountedComponents) {
+                if (!mc?.components) continue;
+                for (const comp of mc.components) {
+                    if (comp && !mountedCompOwnerChain.has(comp)) {
+                        mountedCompOwnerChain.set(comp, scopeChain);
+                    }
+                }
+            }
+        };
+
+        const capturePreservedSubtree = (cur: Node) => {
+            // @ts-ignore
+            const curPrefab = cur['_prefab'];
+            if (curPrefab?.instance) {
+                outerMountedInstances.add(cur);
+                return;
+            }
+            if (curPrefab?.fileId) {
+                preserveNodeIds.set(cur, curPrefab.fileId);
+            }
+            for (const comp of cur.components ?? []) {
+                if (comp?.__prefab?.fileId) {
+                    preserveCompIds.set(comp, comp.__prefab.fileId);
+                }
+            }
+            for (const child of cur.children ?? []) {
+                capturePreservedSubtree(child);
+            }
+        };
+
+        const captureCompChains = (cur: Node, scopeChain: string[], into: Map<Component, string[]>) => {
+            for (const comp of cur.components ?? []) {
+                const cid = comp?.__prefab?.fileId;
+                if (!cid) continue;
+                if (mountedCompOwnerChain.has(comp)) {
+                    const mcChain = mountedCompOwnerChain.get(comp);
+                    if (mcChain === null) {
+                        preserveCompIds.set(comp, cid);
+                    } else if (mcChain && mcChain.length > 0) {
+                        into.set(comp, [...mcChain, cid]);
+                    }
+                } else if (scopeChain.length > 0) {
+                    into.set(comp, [...scopeChain, cid]);
+                }
+            }
+        };
+
+        // TargetMap-aligned chain capture for objects mounted onto a kept nested instance (`removeNested=false`):
+        // `keptScopeChain` ALREADY includes the kept nested instance's `innerInstId`, matching `generateTargetMap`
+        // and `decode.ts` (`[f_inst_b, f_inst_c, f_mp] -> H(H(f_inst_b, f_inst_c), f_mp)`).
+        const captureMountedOnKeptSubtree = (cur: Node, keptScopeChain: string[]) => {
+            // @ts-ignore
+            const curPrefab = cur['_prefab'];
+            if (!curPrefab) return;
+            if (curPrefab.instance) {
+                const nestedInstId = typeof curPrefab.instance.fileId === 'string' ? curPrefab.instance.fileId : '';
+                const nextScope = (keptScopeChain.length > 0 && nestedInstId)
+                    ? [...keptScopeChain, nestedInstId]
+                    : [];
+                keptNestedInstChains.set(cur, nextScope);
+                captureKeptNestedInstanceMounts(cur, nextScope);
+                return;
+            }
+            if (curPrefab.root && !ownerChainByRoot.has(curPrefab.root)) {
+                capturePreservedSubtree(cur);
+                return;
+            }
+            if (curPrefab.fileId && keptScopeChain.length > 0) {
+                mountedOnKeptNestedNodes.set(cur, [...keptScopeChain, curPrefab.fileId]);
+            }
+            captureCompChains(cur, keptScopeChain, mountedOnKeptNestedComps);
+            for (const child of cur.children ?? []) {
+                captureMountedOnKeptSubtree(child, keptScopeChain);
+            }
+        };
+
+        const captureKeptNestedInstanceMounts = (keptInstNode: Node, keptScopeChain: string[]) => {
+            // @ts-ignore
+            const keptInst = keptInstNode['_prefab']?.instance as PrefabInstance | undefined;
+            if (!keptInst) return;
+            for (const mc of keptInst.mountedChildren ?? []) {
+                for (const mNode of mc?.nodes ?? []) {
+                    if (!mNode) continue;
+                    // @ts-ignore
+                    const mPrefab = mNode['_prefab'];
+                    const mOwner = mPrefab?.instance
+                        ? mPrefab.instance.prefabRootNode
+                        : mPrefab?.root;
+                    if (mOwner && ownerChainByRoot.has(mOwner)) {
+                        captureMountedOnKeptSubtree(mNode, keptScopeChain);
+                    }
+                }
+            }
+            for (const mc of keptInst.mountedComponents ?? []) {
+                for (const mComp of mc?.components ?? []) {
+                    if (!mComp || mountedCompOwnerChain.get(mComp) === null) continue;
+                    const cid = mComp.__prefab?.fileId;
+                    if (cid && keptScopeChain.length > 0) {
+                        mountedOnKeptNestedComps.set(mComp, [...keptScopeChain, cid]);
+                    }
+                }
+            }
+        };
+
+        if (hasDeterministicSeed) {
+            ownerChainByRoot.set(node, [instFileId]);
+            // Components mounted onto the outermost unpacked instance belong to outer prefab -> preserve.
+            recordMountedComps(prefabInfo.instance, null);
+
+            const captureSubtree = (cur: Node, isRoot: boolean, scopeChain: string[]) => {
+                // @ts-ignore
+                const curPrefab = cur['_prefab'];
+                if (!curPrefab) return;
+
+                let activeScope: string[] | undefined;
+                if (!isRoot && curPrefab.instance) {
+                    const inst = curPrefab.instance as PrefabInstance;
+                    const parentRoot = inst.prefabRootNode;
+                    const parentOwnerChain = parentRoot ? ownerChainByRoot.get(parentRoot) : undefined;
+                    if (!parentOwnerChain) {
+                        // Outer-mounted nested PrefabInstance (belongs to rootNode, not to unpacked instance).
+                        outerMountedInstances.add(cur);
+                        return;
+                    }
+                    const innerInstId = typeof inst.fileId === 'string' ? inst.fileId : '';
+                    const nextScope = (scopeChain.length > 0 && innerInstId)
+                        ? [...scopeChain, innerInstId]
+                        : [];
+                    if (removeNested) {
+                        ownerChainByRoot.set(cur, nextScope);
+                        // Components mounted onto `inst` by an unpacked ancestor sit inside `inst`'s TargetMap scope.
+                        recordMountedComps(inst, nextScope);
+                        activeScope = nextScope;
+                    } else {
+                        // Kept nested PrefabInstance (`removeNested === false`):
+                        // preserve its own root/comp fileIds (source asset IDs), re-hash its instance.fileId,
+                        // and capture any objects that the unpacked prefab mounted onto it under `nextScope`.
+                        keptNestedInstChains.set(cur, nextScope);
+                        if (innerInstId) {
+                            topKeptInstByOldId.set(innerInstId, cur);
+                        }
+                        captureKeptNestedInstanceMounts(cur, nextScope);
+                        return;
+                    }
+                } else {
+                    const belongsToUnpacked = isRoot || Boolean(curPrefab.root && ownerChainByRoot.has(curPrefab.root));
+                    if (!belongsToUnpacked) {
+                        // Outer-mounted plain node belonging to rootNode -> preserve verbatim.
+                        capturePreservedSubtree(cur);
+                        return;
+                    }
+                    activeScope = scopeChain;
+                }
+
+                if (curPrefab.fileId && activeScope.length > 0) {
+                    ownedNodeChains.set(cur, [...activeScope, curPrefab.fileId]);
+                }
+                captureCompChains(cur, activeScope, ownedCompChains);
+                for (const child of cur.children ?? []) {
+                    captureSubtree(child, false, activeScope);
+                }
+            };
+
+            captureSubtree(node, true, [instFileId]);
+        }
+
+        // Collect all existing fileIds in rootNode outside the objects receiving fresh derived IDs.
+        const usedFileIds = new Set<string>();
+        const collectUsedIds = (cur: Node, isChild: boolean) => {
+            // @ts-ignore
+            const curPrefab = cur['_prefab'];
+            const isNestedInst = isChild && !!curPrefab?.instance;
+            if (curPrefab) {
+                if (!isNestedInst && curPrefab.root === rootNode && curPrefab.fileId
+                    && !ownedNodeChains.has(cur) && !mountedOnKeptNestedNodes.has(cur)) {
+                    usedFileIds.add(curPrefab.fileId);
+                }
+                if (isNestedInst && curPrefab.instance?.fileId
+                    && cur !== node && !keptNestedInstChains.has(cur)) {
+                    usedFileIds.add(curPrefab.instance.fileId);
+                }
+            }
+            if (!isNestedInst && curPrefab?.root === rootNode) {
+                for (const comp of cur.components ?? []) {
+                    const cid = comp?.__prefab?.fileId;
+                    if (cid && !ownedCompChains.has(comp) && !mountedOnKeptNestedComps.has(comp)) {
+                        usedFileIds.add(cid);
+                    }
+                }
+            }
+            if (isNestedInst) {
+                // Also inspect outer-mounted children/components that belong to rootNode.
+                for (const mc of curPrefab.instance?.mountedChildren ?? []) {
+                    for (const mNode of mc?.nodes ?? []) {
+                        if (mNode) collectUsedIds(mNode, true);
+                    }
+                }
+                for (const mc of curPrefab.instance?.mountedComponents ?? []) {
+                    for (const mComp of mc?.components ?? []) {
+                        const cid = mComp?.__prefab?.fileId;
+                        if (cid && !ownedCompChains.has(mComp) && !mountedOnKeptNestedComps.has(mComp)) {
+                            usedFileIds.add(cid);
+                        }
+                    }
+                }
+                return;
+            }
+            for (const child of cur.children ?? []) {
+                collectUsedIds(child, true);
+            }
+        };
+        collectUsedIds(rootNode, false);
+
+        const allocateDerivedId = (chain: string[] | undefined, fallback: () => string): string => {
+            if (chain && chain.length >= 2) {
+                const candidate = foldUnpackedChainLeft(chain);
+                if (candidate && !usedFileIds.has(candidate)) {
+                    usedFileIds.add(candidate);
+                    return candidate;
+                }
+                if (candidate) {
+                    console.warn(`[tscene] Deterministic unpack fileId collision for chain [${chain.join('/')}]; falling back to fresh UUID.`);
+                }
+            }
+            let id = fallback();
+            while (!id || usedFileIds.has(id)) {
+                id = prefabUtils.generateUUID();
+            }
+            usedFileIds.add(id);
+            return id;
+        };
+
+        // Pre-allocate new fileIds for kept nested instances so both targetOverrides rewrite
+        // and outer-override sinking remap multi-level kept instance chains consistently.
+        const keptInstNewId = new Map<Node, string>();
+        const keptInstOldToNewId = new Map<string, string>();
+        for (const [instNode, chain] of keptNestedInstChains) {
+            // @ts-ignore
+            const oldId = instNode['_prefab']?.instance?.fileId as string | undefined;
+            const newId = allocateDerivedId(chain, () => prefabUtils.generateUUID());
+            keptInstNewId.set(instNode, newId);
+            if (oldId && !keptInstOldToNewId.has(oldId)) {
+                keptInstOldToNewId.set(oldId, newId);
+            }
+        }
+
+        // Rewrite rootPrefabInfo.targetOverrides referencing the unpacked instance BEFORE stripping it.
+        const isDirectPlainAfterUnpack = (obj: Node | Component): boolean => {
+            if (obj instanceof Component) {
+                return ownedCompChains.has(obj)
+                    || mountedOnKeptNestedComps.has(obj)
+                    || preserveCompIds.has(obj);
+            }
+            return ownedNodeChains.has(obj)
+                || mountedOnKeptNestedNodes.has(obj)
+                || preserveNodeIds.has(obj)
+                || keptNestedInstChains.has(obj);
+        };
+
+        const rootTargetOverrides = rootPrefabInfo.targetOverrides as TargetOverrideInfo[] | undefined;
+        if (hasDeterministicSeed) {
+            this.rewriteTargetOverridesForUnpack(
+                rootTargetOverrides,
+                node,
+                isDirectPlainAfterUnpack,
+                topKeptInstByOldId,
+                keptInstOldToNewId,
+            );
+        }
+
+        // Sink outer overrides targeting kept nested instances before stripping `node._prefab.instance`.
+        if (!removeNested) {
+            this.sinkOuterOverridesToKeptInstances(
+                prefabInfo.instance,
+                node,
+                isDirectPlainAfterUnpack,
+                topKeptInstByOldId,
+                keptInstOldToNewId,
+                rootNode,
+            );
+        }
+
+        this.removePrefabInfoFromInstanceNode(node, removeNested);
+        prefabUtils.addPrefabInfo(node, rootNode, rootPrefabInfo.asset, hasDeterministicSeed
+            ? {
+                nodeFileIdGenerator: (n) =>
+                    preserveNodeIds.get(n) ?? allocateDerivedId(ownedNodeChains.get(n), () => n.uuid),
+                compFileIdGenerator: (comp) =>
+                    preserveCompIds.get(comp) ?? allocateDerivedId(ownedCompChains.get(comp), () => comp.uuid),
+            }
+            : undefined);
+
+        // Explicit post-pass for objects that the unpacked prefab had mounted onto kept nested instances
+        // (removePrefabInfoFromInstanceNode & addPrefabInfo both stop at kept nested PrefabInstance boundaries).
+        for (const [mNode, chain] of mountedOnKeptNestedNodes) {
+            // @ts-ignore
+            const mPrefab = mNode['_prefab'];
+            if (mPrefab) {
+                mPrefab.root = rootNode;
+                mPrefab.asset = rootPrefabInfo.asset;
+                mPrefab.fileId = allocateDerivedId(chain, () => mNode.uuid);
+                prefabUtils.fireChangeMsg(mNode);
+            }
+        }
+        for (const [mComp, chain] of mountedOnKeptNestedComps) {
+            if (!mComp.__prefab) {
+                mComp.__prefab = new CompPrefabInfo();
+            }
+            mComp.__prefab.fileId = allocateDerivedId(chain, () => mComp.uuid);
+        }
+
+        // 解决子节点中的 PrefabInstance 的 FileId 冲突
+        // 子节点中的 PrefabInstance 的 FileId 可能和当前场景的其它解除 PrefabInstance 的子节点中
+        // 的 PrefabInstance 的 FileId 冲突，所以需要重新生成一个
+        const instanceRoots: Node[] = [];
+        prefabUtils.findOutmostPrefabInstanceNodes(node, instanceRoots);
+        const appliedKeptInstances = new Set<Node>();
+        const applyKeptInst = (instanceRoot: Node) => {
+            if (outerMountedInstances.has(instanceRoot) || appliedKeptInstances.has(instanceRoot)) {
+                return;
+            }
+            appliedKeptInstances.add(instanceRoot);
+            // @ts-ignore
+            const rootPrefabInstance = instanceRoot?.['_prefab']?.instance;
+            if (rootPrefabInstance) {
+                const preAllocated = keptInstNewId.get(instanceRoot);
+                rootPrefabInstance.fileId = preAllocated ?? allocateDerivedId(keptNestedInstChains.get(instanceRoot), () => prefabUtils.generateUUID());
+                rootPrefabInstance.prefabRootNode = rootNode;
+                prefabUtils.fireChangeMsg(instanceRoot);
+            }
+        };
+        instanceRoots.forEach(applyKeptInst);
+        // Also apply to kept nested instances that were mounted onto another kept nested instance
+        // (findOutmostPrefabInstanceNodes stops at the outer kept instance boundary).
+        for (const instNode of keptInstNewId.keys()) {
+            applyKeptInst(instNode);
+        }
+        return true;
     }
 }
 
