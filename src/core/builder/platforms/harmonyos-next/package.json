@@ -19,6 +19,40 @@
                 "hooks": "./src/hooks.js",
                 "editorHooks": "./dist/view/build-config-host.js"
             }
+        ],
+        "pinkConfiguration": [
+            {
+                "id": "pinkProgramManagerSettings",
+                "title": "Program Manager",
+                "group": "general",
+                "order": 1,
+                "properties": {
+                    "programManager.devEcoStudio": {
+                        "type": "string",
+                        "default": "",
+                        "title": "%harmonyos-next.program.devEcoStudio%",
+                        "scope": [
+                            "global"
+                        ]
+                    },
+                    "programManager.harmonyOSNDK": {
+                        "type": "string",
+                        "default": "",
+                        "title": "%harmonyos-next.program.harmonyOSNDK%",
+                        "scope": [
+                            "global"
+                        ]
+                    },
+                    "programManager.harmonyOSSDK": {
+                        "type": "string",
+                        "default": "",
+                        "title": "%harmonyos-next.program.harmonyOSSDK%",
+                        "scope": [
+                            "global"
+                        ]
+                    }
+                }
+            }
         ]
     },
     "scripts": {
