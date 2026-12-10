@@ -83,28 +83,12 @@ const nodeRegistry = new Map<string, FakeNode>();
 let currentEditorType: 'scene' | 'prefab' = 'prefab';
 let currentRootNode: FakeNode | null = null;
 
-(global as any).cc = {
-    Object: { Flags: { HideInHierarchy: 1 } },
-    isValid: () => true,
-};
-(global as any).EditorExtends = {
-    Node: {
-        getNode: (uuid: string) => nodeRegistry.get(uuid) ?? null,
-    },
-    Component: {
-        getComponent: () => null,
-    },
-    UuidUtils: {
-        generate: () => `gen-uuid-${uuidSeq++}`,
-    },
-    PrefabUtils: {},
-};
-
-jest.mock('cc', () => ({
+const fakeCcModule = {
     Asset: class Asset {},
     assetManager: {},
     CCClass: {},
     CCObject: { Flags: { HideInHierarchy: 1 } },
+    Object: { Flags: { HideInHierarchy: 1 } },
     Component: FakeComponent,
     editorExtrasTag: '__editorExtras__',
     instantiate: jest.fn(),
@@ -127,7 +111,26 @@ jest.mock('cc', () => ({
     ValueType: class ValueType {},
     Widget: class Widget {},
     isValid: () => true,
-}));
+};
+
+const prevGlobalCc = (global as any).cc;
+const prevGlobalEditorExtends = (global as any).EditorExtends;
+
+(global as any).cc = fakeCcModule;
+(global as any).EditorExtends = {
+    Node: {
+        getNode: (uuid: string) => nodeRegistry.get(uuid) ?? null,
+    },
+    Component: {
+        getComponent: () => null,
+    },
+    UuidUtils: {
+        generate: () => `gen-uuid-${uuidSeq++}`,
+    },
+    PrefabUtils: {},
+};
+
+jest.mock('cc', () => fakeCcModule);
 
 jest.mock('../scene-process/service/core', () => ({
     Service: {
@@ -195,6 +198,11 @@ jest.mock('../scene-process/service/prefab/utils', () => {
 import { nodeOperation } from '../scene-process/service/prefab/node';
 
 describe('P1.2 Producer: deterministic Unpack in Prefab Mode (routing, 3-way partition, removeNested, targetOverrides, fallbacks)', () => {
+    afterAll(() => {
+        (global as any).cc = prevGlobalCc;
+        (global as any).EditorExtends = prevGlobalEditorExtends;
+    });
+
     beforeEach(() => {
         nodeRegistry.clear();
         mockGetTarget.mockReset();
