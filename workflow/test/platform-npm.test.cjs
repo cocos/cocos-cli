@@ -98,11 +98,11 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
     const unpacked = join(root, 'unpacked');
     const payload = {
         'package.json': JSON.stringify({ ...pkg, cocosPlatformTargets: targets, dependencies: { example: 'file:' + dependencyArchive.replaceAll('\\', '/') },
-            contributes: { builder: { register: true, config: './protected-loader/config.cjs', hooks: './protected-loader/hooks.cjs' } } }),
-        'protected-loader/config.cjs': 'config', 'protected-loader/hooks.cjs': 'hooks', 'protected-loader/loader.cjs': 'loader',
-        'protected-loader/modules.json': JSON.stringify(['dist/config.js', 'dist/hooks.js', 'dist/cocos-protection-probe.js', 'dist/_verify.js']),
-        'protected-loader/darwin-arm64/platform-loader.node': 'mac loader',
-        'protected-loader/win32-x64/platform-loader.node': 'windows loader',
+            contributes: { builder: { register: true, config: './loader/config.cjs', hooks: './loader/hooks.cjs' } } }),
+        'loader/config.cjs': 'config', 'loader/hooks.cjs': 'hooks', 'loader/loader.cjs': 'loader',
+        'loader/modules.json': JSON.stringify(['dist/config.js', 'dist/hooks.js', 'dist/cocos-protection-probe.js', 'dist/_verify.js']),
+        'loader/darwin-arm64/platform-loader.node': 'mac loader',
+        'loader/win32-x64/platform-loader.node': 'windows loader',
         'dist/config.ccc': 'encrypted config', 'dist/hooks.ccc': 'encrypted hooks', 'dist/adapter/web-adapter.js': 'browser',
         'dist/cocos-protection-probe.ccc': 'old verification probe', 'dist/_verify.ccc': 'new verification probe',
     };
@@ -142,13 +142,13 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
     assert.equal(indexReads, 1);
     const archivePaths = files.map(file => file.path.slice(prefix.length));
     assert.equal(files.find(file => file.path === prefix + 'dist/config.ccc').content.toString(), 'encrypted config');
-    assert.ok(archivePaths.includes('protected-loader/darwin-arm64/platform-loader.node'));
+    assert.ok(archivePaths.includes('loader/darwin-arm64/platform-loader.node'));
     assert.ok(!archivePaths.includes('node_modules/dependency/index.js'));
-    assert.ok(!archivePaths.includes('protected-loader/win32-x64/platform-loader.node'));
+    assert.ok(!archivePaths.includes('loader/win32-x64/platform-loader.node'));
     assert.ok(!archivePaths.includes('dist/config.js'));
     assert.ok(!archivePaths.includes('dist/_verify.ccc'));
     assert.ok(!archivePaths.includes('dist/cocos-protection-probe.ccc'));
-    assert.deepEqual(JSON.parse(files.find(file => file.path === prefix + 'protected-loader/modules.json').content),
+    assert.deepEqual(JSON.parse(files.find(file => file.path === prefix + 'loader/modules.json').content),
         ['dist/config.js', 'dist/hooks.js']);
     record.artifactName = record.filename;
     const fresh = await preparePlatformNpmFiles({ ...request, files: [{ path: 'dist/index.js' }], releaseLockSha256 });
@@ -191,7 +191,7 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
         assert.match(await fs.readFile(join(output, entry), 'utf8'), /runtime dependency/);
         assert.ok(manifest.files.some(file => file.path === entry));
         assert.ok(!manifest.files.some(file => file.path.endsWith('/dist/_verify.ccc')));
-        assert.ok(manifest.files.some(file => file.path === prefix + 'protected-loader/' + host + '/platform-loader.node'));
+        assert.ok(manifest.files.some(file => file.path === prefix + 'loader/' + host + '/platform-loader.node'));
     }
 
     await assert.rejects(preparePlatformNpmFiles({ ...request, releaseLockSha256: '', fetcher: async () => new Response('{}') }),

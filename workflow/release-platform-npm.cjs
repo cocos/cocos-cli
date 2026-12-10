@@ -117,14 +117,16 @@ async function readPlatformNpm(archive, workspace, plugin, record, target) {
     const { targets } = record;
     const entries = await archiveFiles(archive);
     const paths = new Set(entries.map(entry => entry.path));
-    const loaders = entries.filter(entry => /^protected-loader\/.*\.node$/i.test(entry.path)).map(entry => entry.path);
+    const moduleList = 'loader/modules.json';
+    const nativePath = item => 'loader/' + item + '/platform-loader.node';
+    const loaders = entries.filter(entry => /^loader\/.*\.node$/i.test(entry.path)).map(entry => entry.path);
     if (!targets.includes(target) || loaders.length !== targets.length ||
-        !targets.every(item => paths.has('protected-loader/' + item + '/platform-loader.node')) ||
-        !paths.has('package.json') || !paths.has('protected-loader/modules.json') || !paths.has('protected-loader/loader.cjs')) {
+        !targets.every(item => paths.has(nativePath(item))) || !paths.has('package.json') ||
+        !paths.has('loader/loader.cjs') || !paths.has(moduleList)) {
         throw new Error('Incomplete platform npm package: ' + platform);
     }
     const selected = entries.filter(entry => !probePaths.has(entry.path) &&
-        (!loaders.includes(entry.path) || entry.path === 'protected-loader/' + target + '/platform-loader.node'));
+        (!loaders.includes(entry.path) || entry.path === nativePath(target)));
     const selectedNames = new Set(selected.map(entry => entry.path));
     const output = join(workspace, 'extracted');
     await fs.mkdir(output);
@@ -140,14 +142,14 @@ async function readPlatformNpm(archive, workspace, plugin, record, target) {
         !Array.isArray(packaged.cocosPlatformTargets) || packaged.cocosPlatformTargets.length !== targets.length ||
         !targets.every(item => packaged.cocosPlatformTargets.includes(item)) ||
         packaged.contributes?.builder?.register !== true || packaged.scripts ||
-        packaged.contributes?.builder?.config !== './protected-loader/config.cjs' ||
-        !paths.has('protected-loader/config.cjs') ||
+        packaged.contributes?.builder?.config !== './loader/config.cjs' ||
+        !paths.has('loader/config.cjs') ||
         ((manifest?.contributes.builder.hooks || packaged.contributes.builder.hooks) &&
-            (packaged.contributes.builder.hooks !== './protected-loader/hooks.cjs' ||
-            !paths.has('protected-loader/hooks.cjs')))) {
+            (packaged.contributes.builder.hooks !== './loader/hooks.cjs' ||
+            !paths.has('loader/hooks.cjs')))) {
         throw new Error('Platform archive manifest does not match release: ' + platform);
     }
-    const ids = JSON.parse(await fs.readFile(join(output, 'protected-loader/modules.json'), 'utf8'));
+    const ids = JSON.parse(await fs.readFile(join(output, moduleList), 'utf8'));
     if (!Array.isArray(ids) || !ids.length || !ids.every(id => typeof id === 'string' && /^dist\/.+\.(?:js|cjs)$/.test(id) &&
         !paths.has(id) && paths.has(id.endsWith('.cjs') ? id + '.ccc' : id.slice(0, -3) + '.ccc'))) {
         throw new Error('Platform archive is missing encrypted modules: ' + platform);
@@ -168,7 +170,7 @@ async function readPlatformNpm(archive, workspace, plugin, record, target) {
     packaged.cocosPlatformTargets = [target];
     const overrides = {
         'package.json': Buffer.from(JSON.stringify(packaged, null, 4) + '\n'),
-        ...(runtimeIds.length !== ids.length && { 'protected-loader/modules.json': Buffer.from(JSON.stringify(runtimeIds) + '\n') }),
+        ...(runtimeIds.length !== ids.length && { [moduleList]: Buffer.from(JSON.stringify(runtimeIds) + '\n') }),
     };
     const inputs = [];
     for (const { path, mode } of selected) {
