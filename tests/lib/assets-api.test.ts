@@ -40,7 +40,7 @@ const mockAssetConfig = {
     data: {
         assetDBList: [] as Array<{ name: string }>,
     },
-    resolveBuiltinLocalizationMount: jest.fn(),
+    resolveExtensionMount: jest.fn(),
 };
 
 const mockScriptManager = { queryScriptDependencies: jest.fn() };
@@ -529,14 +529,14 @@ describe('lib assets api', () => {
             library: 'C:/project/library/localization-editor',
         };
         const reconcile = (Assets as {
-            reconcileLocalizationRuntimeMount: () => Promise<void>;
-        }).reconcileLocalizationRuntimeMount;
+            reconcileExtensionMount: (source: { name: string; directory: string }) => Promise<void>;
+        }).reconcileExtensionMount;
 
         const addError = new Error('AssetDB start failed');
-        mockAssetConfig.resolveBuiltinLocalizationMount.mockReturnValue(canonical);
+        mockAssetConfig.resolveExtensionMount.mockReturnValue(canonical);
         mockAssetDBManager.addDB.mockRejectedValue(addError);
 
-        await expect(reconcile()).rejects.toBe(addError);
+        await expect(reconcile({ name: 'test-extension', directory: 'C:/builtin' })).rejects.toBe(addError);
         expect(mockAssetConfig.data.assetDBList).toEqual([]);
     });
 
@@ -548,18 +548,18 @@ describe('lib assets api', () => {
             visible: true,
             library: 'C:/project/library/localization-editor',
         };
-        mockAssetConfig.resolveBuiltinLocalizationMount.mockReturnValue(canonical);
+        mockAssetConfig.resolveExtensionMount.mockReturnValue(canonical);
         const reconcile = (Assets as {
-            reconcileLocalizationRuntimeMount: () => Promise<void>;
-        }).reconcileLocalizationRuntimeMount;
+            reconcileExtensionMount: (source: { name: string; directory: string }) => Promise<void>;
+        }).reconcileExtensionMount;
 
         mockAssetDBManager.ready = false;
-        await expect(reconcile()).rejects.toThrow('Asset database is not ready');
-        expect(mockAssetConfig.resolveBuiltinLocalizationMount).not.toHaveBeenCalled();
+        await expect(reconcile({ name: 'test-extension', directory: 'C:/builtin' })).rejects.toThrow('Asset database is not ready');
+        expect(mockAssetConfig.resolveExtensionMount).not.toHaveBeenCalled();
 
         mockAssetDBManager.ready = true;
         mockAssetDBManager.assetDBMap[canonical.name] = { options: { target: 'C:/other/static/assets' } };
-        await expect(reconcile()).rejects.toThrow('target conflict');
+        await expect(reconcile({ name: 'test-extension', directory: 'C:/builtin' })).rejects.toThrow('target conflict');
         expect(mockAssetDBManager.addDB).not.toHaveBeenCalled();
         expect(mockAssetConfig.data.assetDBList).toEqual([]);
     });

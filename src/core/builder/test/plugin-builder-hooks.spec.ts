@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { PluginManager } from '../manager/plugin';
+import builderConfig from '../share/builder-config';
 import { BuildTaskBase } from '../worker/builder/manager/task-base';
 
 jest.mock('../../base/i18n', () => ({
@@ -55,7 +56,7 @@ jest.mock('../../../global', () => ({
 
 let builtinRoot = '';
 jest.mock('../../extension-roots', () => ({
-    resolveBuiltinExtensionsRoot: jest.fn(() => (globalThis as { __cocosCliBuilderBuiltinRoot?: string }).__cocosCliBuilderBuiltinRoot),
+    resolveExtensionRoots: (projectPath: string) => [{ kind: 'project', path: join(projectPath, 'extensions') }, ...((globalThis as { __cocosCliBuilderBuiltinRoot?: string }).__cocosCliBuilderBuiltinRoot ? [{ kind: 'builtin', path: (globalThis as { __cocosCliBuilderBuiltinRoot?: string }).__cocosCliBuilderBuiltinRoot }] : [])],
 }));
 
 type HookInfo = {
@@ -119,6 +120,7 @@ describe('PluginManager builtin extension Builder hooks', () => {
 
     beforeEach(() => {
         tempRoot = mkdtempSync(join(tmpdir(), 'cocos-cli-builder-hooks-'));
+        Object.assign(builderConfig, { projectRoot: tempRoot });
         builtinRoot = join(tempRoot, 'builtin-extensions');
         mkdirSync(builtinRoot, { recursive: true });
         (globalThis as { __cocosCliBuilderBuiltinRoot?: string }).__cocosCliBuilderBuiltinRoot = builtinRoot;
@@ -187,7 +189,7 @@ exports.unload = () => { record('unload'); throw new Error('cleanup failed'); };
         });
     });
 
-    it('keeps the first stable duplicate name', () => {
+    it('keeps the first stable duplicate name', async () => {
         const firstDir = createExtension('a-first', {
             name: 'duplicate-extension',
             contributions: { builder: './first.js' },
@@ -198,12 +200,13 @@ exports.unload = () => { record('unload'); throw new Error('cleanup failed'); };
         }, 'second.js');
 
         const manager = createManager();
-        const hooks = (manager as any).scanBuiltinExtensionBuilderHooks(builtinRoot);
+        await manager.init();
+        const hooks = (manager as any).extensionBuilderHooks;
 
         expect(hooks).toEqual([{
             extensionName: 'duplicate-extension',
             path: join(firstDir, 'first.js'),
-            root: builtinRoot,
+            root: firstDir,
         }]);
     });
 

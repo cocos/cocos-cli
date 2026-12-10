@@ -1,6 +1,6 @@
 import type { BuildRegistration } from '../registration';
 import EventEmitter from 'events';
-import { basename, isAbsolute, join, relative, resolve, sep } from 'path';
+import { basename, join } from 'path';
 import { checkBuildCommonOptionsByKey, checkBundleCompressionSetting } from '../share/common-options-validator';
 import { PLATFORMS } from '../share/platforms-options';
 import { validator, validatorManager } from '../share/validator-manager';
@@ -18,10 +18,10 @@ import { createBuilderPlatformMetadataNodes, createBuilderRenderSchema } from '.
 import { configurationRegistry } from '../../configuration';
 import type { ICocosConfigurationPropertySchema } from '../../configuration/script/metadata';
 import { GlobalPaths } from '../../../global';
-import { existsSync, readdirSync, realpathSync, statSync } from 'fs';
+import { existsSync, readdirSync } from 'fs';
 import utils from '../../base/utils';
 import { copy, outputJSON, readJSON, readJSONSync } from 'fs-extra';
-import { resolveBuiltinExtensionsRoot } from '../../extension-roots';
+import { resolveExtensionManifests, resolveExtensionContributionPath } from '../../extension-contributions';
 
 export interface InternalPackageInfo {
     name: string; // 插件名
@@ -89,102 +89,26 @@ interface ExtensionBuilderHook {
     root: string;
 }
 
-interface ExtensionManifest {
-    name?: unknown;
-    contributions?: {
-        builder?: unknown;
-    };
-}
-
-function isPathInsideRoot(root: string, target: string): boolean {
-    const relativeTarget = relative(root, target);
-    return relativeTarget !== ''
-        && relativeTarget !== '..'
-        && !relativeTarget.startsWith(`..${sep}`)
-        && !isAbsolute(relativeTarget);
-}
-
-function scanExtensionBuilderHooks(root: string): ExtensionBuilderHook[] {
-    if (!existsSync(root)) {
-        return [];
-    }
-
-    let entries: import('fs').Dirent[];
-    try {
-        entries = readdirSync(root, { withFileTypes: true })
-            .filter((entry) => entry.isDirectory())
-            .sort((a, b) => a.name.localeCompare(b.name));
-    } catch (error) {
-        console.warn(`[Build] Failed to scan builtin extension root ${root}: ${String(error)}`);
-        return [];
-    }
-
+function scanExtensionBuilderHooks(projectRoot: string): ExtensionBuilderHook[] {
     const result: ExtensionBuilderHook[] = [];
-    for (const entry of entries) {
-        const extensionDir = resolve(root, entry.name);
-        const manifestPath = join(extensionDir, 'package.json');
-        if (!existsSync(manifestPath)) {
+    for (const extension of resolveExtensionManifests(projectRoot).filter(source => source.kind === 'builtin')) {
+        if (typeof extension.manifest.name !== 'string' || !extension.manifest.name.trim()) {
             continue;
         }
-
-        let manifest: ExtensionManifest;
-        try {
-            manifest = readJSONSync(manifestPath) as ExtensionManifest;
-        } catch (error) {
-            console.warn(`[Build] Skip builtin extension manifest for ${extensionDir}: ${String(error)}`);
-            continue;
-        }
-
-        const declaredBuilder = manifest?.contributions?.builder;
+        const declaredBuilder = extension.manifest.contributions?.builder;
         if (declaredBuilder === undefined) {
             continue;
         }
-        if (typeof declaredBuilder !== 'string' || !declaredBuilder.trim()) {
-            console.warn(`[Build] Skip builtin extension with invalid contributions.builder: extension=${String(manifest?.name)}, root=${root}, directory=${extensionDir}, declaration=${JSON.stringify(declaredBuilder)}`);
-            continue;
-        }
-
-        const extensionName = typeof manifest.name === 'string' ? manifest.name.trim() : '';
-        if (!extensionName) {
-            console.warn(`[Build] Skip builtin extension with invalid manifest.name: root=${root}, directory=${extensionDir}`);
-            continue;
-        }
-
-        const declaredEntry = resolve(extensionDir, declaredBuilder);
-        let extensionRoot: string;
-        let entryPath: string;
         try {
-            extensionRoot = realpathSync(extensionDir);
-            entryPath = realpathSync(declaredEntry);
-        } catch (error) {
-            console.warn(`[Build] Skip builtin extension builder entry: extension=${extensionName}, root=${root}, directory=${extensionDir}, declaration=${declaredBuilder}, reason=${String(error)}`);
-            continue;
-        }
-
-        const relativeEntry = relative(extensionRoot, entryPath);
-        if (!isPathInsideRoot(extensionRoot, entryPath)) {
-            console.warn(`[Build] Reject builtin extension builder entry outside extension root: extension=${extensionName}, root=${root}, directory=${extensionDir}, declaration=${declaredBuilder}, resolved=${declaredEntry}, relative=${relativeEntry}`);
-            continue;
-        }
-        try {
-            if (!statSync(entryPath).isFile()) {
-                console.warn(`[Build] Reject builtin extension builder entry that is not a regular file: extension=${extensionName}, root=${root}, directory=${extensionDir}, declaration=${declaredBuilder}, resolved=${declaredEntry}`);
+            const path = resolveExtensionContributionPath(extension.directory, declaredBuilder, 'file');
+            if (result.some(item => item.extensionName === extension.name)) {
+                console.warn(`[Build] Skip duplicate extension builder hook: ${extension.name}`);
                 continue;
             }
+            result.push({ extensionName: extension.name, path, root: extension.directory });
         } catch (error) {
-            console.warn(`[Build] Skip builtin extension builder entry: extension=${extensionName}, root=${root}, directory=${extensionDir}, declaration=${declaredBuilder}, reason=${String(error)}`);
-            continue;
+            console.warn(`[Build] Skip extension builder entry: extension=${extension.name}, directory=${extension.directory}, reason=${String(error)}`);
         }
-
-        if (result.some((item) => item.extensionName === extensionName)) {
-            console.warn(`[Build] Skip duplicate builtin extension builder hook: extension=${extensionName}, root=${root}, directory=${extensionDir}, declaration=${declaredBuilder}`);
-            continue;
-        }
-        result.push({
-            extensionName,
-            path: declaredEntry,
-            root,
-        });
     }
     return result;
 }
@@ -403,8 +327,7 @@ export class PluginManager extends EventEmitter {
                 this.platformRegisterInfoPool.set(info.platform, info);
             }
         }
-        const builtinExtensionsRoot = resolveBuiltinExtensionsRoot();
-        this.extensionBuilderHooks = builtinExtensionsRoot ? this.scanBuiltinExtensionBuilderHooks(builtinExtensionsRoot) : [];
+        this.extensionBuilderHooks = scanExtensionBuilderHooks(builderConfig.projectRoot);
         this.translateConfigItemsDisplayFields(builderConfig.commonOptionConfigs);
     }
 
@@ -456,10 +379,6 @@ export class PluginManager extends EventEmitter {
             extensionSlots.add(extensionName);
             (this.platformPkgPriorities[platform] ??= {})[extensionName] = 0;
         }
-    }
-
-    private scanBuiltinExtensionBuilderHooks(root: string): ExtensionBuilderHook[] {
-        return scanExtensionBuilderHooks(root);
     }
 
     public checkPlatform(platform: string) {
