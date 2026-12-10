@@ -80,38 +80,30 @@ async function readHarmonyOSNDKPath(ctx: PreBuildContext): Promise<string | unde
     return ctx.getConfig<string>(NDK_CONFIG_KEY);
 }
 
-export function activate() {
-    return {
-        buildHooks: {
-            [PLATFORM]: {
-                preBuildHook: async (options: Record<string, unknown>, ctx: PreBuildContext) => {
-                    const pkg = (options.packages as { [PLATFORM]?: { sdkPath?: string; ndkPath?: string } } | undefined)?.[PLATFORM];
-                    const patch: { sdkPath?: string; ndkPath?: string } = {};
+export async function preBuildHook(options: Record<string, unknown>, ctx: PreBuildContext) {
+    const pkg = (options.packages as { [PLATFORM]?: { sdkPath?: string; ndkPath?: string } } | undefined)?.[PLATFORM];
+    const patch: { sdkPath?: string; ndkPath?: string } = {};
 
-                    if (!pkg?.sdkPath) {
-                        const sdkPath = await readHarmonyOSSDKPath(ctx);
-                        if (sdkPath) {
-                            patch.sdkPath = sdkPath;
-                        }
-                    }
+    if (!pkg?.sdkPath) {
+        const sdkPath = await readHarmonyOSSDKPath(ctx);
+        if (sdkPath) {
+            patch.sdkPath = sdkPath;
+        }
+    }
 
-                    if (!pkg?.ndkPath) {
-                        const ndkPath = await readHarmonyOSNDKPath(ctx);
-                        if (ndkPath) {
-                            patch.ndkPath = ndkPath;
-                        }
-                    }
+    if (!pkg?.ndkPath) {
+        const ndkPath = await readHarmonyOSNDKPath(ctx);
+        if (ndkPath) {
+            patch.ndkPath = ndkPath;
+        }
+    }
 
-                    if (Object.keys(patch).length) {
-                        return {
-                            packages: {
-                                [PLATFORM]: patch,
-                            },
-                        };
-                    }
-                    return;
-                },
+    if (Object.keys(patch).length) {
+        return {
+            packages: {
+                [PLATFORM]: patch,
             },
-        },
-    };
+        };
+    }
+    return;
 }
