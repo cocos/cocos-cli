@@ -18,7 +18,7 @@ import {
     isEligibleAliasAsset,
     writeMetaAlias,
 } from '../../tscene/alias';
-import { resolveProjectFormatMode } from '../../tscene/format-registry';
+import { type ProjectFormatMode, resolveProjectFormatMode } from '../../tscene/format-registry';
 import {
     dropLiveAliasIndex,
     getUnresolvedAliasDependents,
@@ -59,6 +59,15 @@ class AssetManager extends EventEmitter {
     queryAssetMeta = assetQuery.queryAssetMeta.bind(assetQuery);
     querySubAssetName = assetQuery.querySubAssetName.bind(assetQuery);
     queryAssetMtime = assetQuery.queryAssetMtime.bind(assetQuery);
+
+    queryProjectFormatMode(): ProjectFormatMode {
+        try {
+            const projectPath = assetConfig.data?.root;
+            return projectPath ? resolveProjectFormatMode(projectPath) : 'json';
+        } catch {
+            return 'json';
+        }
+    }
     // ---------- operation ---------
     importAsset = assetOperation.importAsset.bind(assetOperation);
     copyAsset = assetOperation.copyAsset.bind(assetOperation);
@@ -515,6 +524,7 @@ export interface TypedAssetManager extends EventEmitter {
     queryAssetMeta: typeof assetQuery.queryAssetMeta;
     querySubAssetName: typeof assetQuery.querySubAssetName;
     queryAssetMtime: typeof assetQuery.queryAssetMtime;
+    queryProjectFormatMode(): ProjectFormatMode;
 
     importAsset: typeof assetOperation.importAsset;
     copyAsset: typeof assetOperation.copyAsset;

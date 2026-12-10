@@ -52,9 +52,11 @@ import { Meta } from './builder';
 import { MetaManager } from './builder';
 import { MissingAssetInfo } from './builder';
 import { ParallelQueue } from './builder';
+import { ProjectFormatMode } from './tscene';
 import { QueryAssetsOption as QueryAssetsOption_2 } from './assets';
 import { QueryAssetType as QueryAssetType_2 } from './assets';
 import { ReloadAnimationGraphOptions as ReloadAnimationGraphOptions_2 } from './assets';
+import { SaveAssetOptions as SaveAssetOptions_2 } from './assets';
 import { SetAnimationGraphInspectorPropertyRequest as SetAnimationGraphInspectorPropertyRequest_2 } from './assets';
 import { ThumbnailInfo as ThumbnailInfo_2 } from './assets';
 import { ThumbnailSize as ThumbnailSize_2 } from './assets';
@@ -847,10 +849,11 @@ declare class AssetManager extends EventEmitter {
     queryAssetMeta: (uuidOrURLOrPath: string) => IAssetMeta_2 | null;
     querySubAssetName: (mainUuid: string, subId: string) => string | null;
     queryAssetMtime: (uuid: string) => number | null;
+    queryProjectFormatMode(): ProjectFormatMode;
     importAsset: (source: string, target: string, options?: AssetOperationOption_2) => Promise<IAssetInfo_2[]>;
     copyAsset: (source: string, target: string, options?: AssetOperationOption_2) => Promise<IAssetInfo_2>;
     saveAssetMeta: (uuid: string, meta: IAssetMeta_2, asset?: IAsset) => Promise<void>;
-    saveAsset: (uuidOrURLOrPath: string, content: string | Buffer) => Promise<IAssetInfo_2>;
+    saveAsset: (uuidOrURLOrPath: string, content: string | Buffer, options?: SaveAssetOptions_2) => Promise<IAssetInfo_2>;
     createAsset: (options: CreateAssetOptions_2) => Promise<IAssetInfo_2>;
     refreshAsset: (pathOrUrlOrUUID: string) => Promise<number>;
     refreshAssetOnly: (pathOrUrlOrUUID: string) => Promise<number>;
@@ -956,7 +959,7 @@ declare class AssetOperation extends EventEmitter {
     saveAssetMeta(uuid: string, meta: IAssetMeta_2, asset?: IAsset): Promise<void>;
     updateUserData<T extends keyof AssetUserDataMap_2 = 'unknown'>(uuidOrURLOrPath: string, userData: AssetUserDataMap_2[T]): Promise<AssetUserDataMap_2[T] | undefined>;
     updateUserDataByPath<T extends keyof AssetUserDataMap_2 = 'unknown'>(uuidOrURLOrPath: string, path: string, value: any): Promise<AssetUserDataMap_2[T] | undefined>;
-    saveAsset(uuidOrURLOrPath: string, content: string | Buffer): Promise<IAssetInfo_2>;
+    saveAsset(uuidOrURLOrPath: string, content: string | Buffer, options?: SaveAssetOptions_2): Promise<IAssetInfo_2>;
     saveAnimationGraphDocument(uuidOrURLOrPath: string, content: string | Buffer): Promise<IAssetInfo_2>;
     private readonly _tsceneSaveQueues;
     private _withTsceneSaveLock;
@@ -1397,6 +1400,7 @@ export declare interface IAssetInfo {
     depends?: string[];
     dependeds?: string[];
     temp?: string;
+    sourceDigest?: string;
 }
 export declare interface IAssetMeta<T extends ISupportCreateType | 'unknown' = 'unknown'> {
     ver: string;
@@ -1976,7 +1980,10 @@ export declare interface RtSpriteFrameAssetUserData {
     width?: number;
     height?: number;
 }
-export declare function saveAsset(pathOrUrlOrUUID: string, data: string | Buffer): Promise<IAssetInfo>;
+export declare function saveAsset(pathOrUrlOrUUID: string, data: string | Buffer, options?: SaveAssetOptions): Promise<IAssetInfo>;
+export declare interface SaveAssetOptions {
+    checkConflict?: boolean;
+}
 export declare function saveMaterial(uuidOrUrlOrPath: string, dump: MaterialDump): Promise<void>;
 declare function saveMaterial_2(uuidOrUrlOrPath: string, dump: MaterialDump_2): Promise<void>;
 export declare function saveSerializedData(uuidOrUrlOrPath: string, patch: SerializedAssetPatch): Promise<SerializedAssetQueryResult>;
@@ -2162,6 +2169,7 @@ declare interface TypedAssetManager extends EventEmitter {
     queryAssetMeta: typeof assetQuery_2.queryAssetMeta;
     querySubAssetName: typeof assetQuery_2.querySubAssetName;
     queryAssetMtime: typeof assetQuery_2.queryAssetMtime;
+    queryProjectFormatMode(): ProjectFormatMode;
     importAsset: typeof assetOperation.importAsset;
     copyAsset: typeof assetOperation.copyAsset;
     saveAssetMeta: typeof assetOperation.saveAssetMeta;
@@ -4419,6 +4427,7 @@ export declare interface IAssetInfo_2 {
     depends?: string[];
     dependeds?: string[];
     temp?: string;
+    sourceDigest?: string;
 }
 export declare type IAssetInfoMap = Record<UUID, IAssetInfo>;
 export declare interface IAssetMeta<T extends ISupportCreateType | 'unknown' = 'unknown'> {
@@ -8779,6 +8788,7 @@ export declare interface IAssetInfo {
     depends?: string[];
     dependeds?: string[];
     temp?: string;
+    sourceDigest?: string;
 }
 export declare interface IAssetMeta<T extends ISupportCreateType | 'unknown' = 'unknown'> {
     ver: string;
@@ -9883,6 +9893,7 @@ export declare interface IRevertToPrefabParams {
 }
 export declare interface ISaveOptions {
     urlOrUUID?: string;
+    checkConflict?: boolean;
 }
 export declare interface IScene {
     path: string;
@@ -11137,7 +11148,7 @@ export declare interface BaseItem {
     dependencies?: string[];
 }
 export declare namespace Browser {
-    export {
+        export {
         EngineEditorExtends,
         EngineNodePath,
         EngineSerialize,
@@ -11150,6 +11161,22 @@ export declare namespace Browser {
         EngineEditor2dMisc,
         EngineEditorNewGenAnim,
         EngineEditorLodGroupUtils
+    }
+}
+export declare namespace Browser_2 {
+    export {
+        EngineEditorExtends_2 as EngineEditorExtends,
+        EngineNodePath_2 as EngineNodePath,
+        EngineSerialize_2 as EngineSerialize,
+        EngineDeserialize_2 as EngineDeserialize,
+        EngineGeometry_2 as EngineGeometry,
+        EnginePrefab_2 as EnginePrefab,
+        EngineGraphicsConfig_2 as EngineGraphicsConfig,
+        EnginePolyfill_2 as EnginePolyfill,
+        EngineOverwrite_2 as EngineOverwrite,
+        EngineEditor2dMisc_2 as EngineEditor2dMisc,
+        EngineEditorNewGenAnim_2 as EngineEditorNewGenAnim,
+        EngineEditorLodGroupUtils_2 as EngineEditorLodGroupUtils
     }
 }
 declare const calculateNormals: (positions: ArrayLike<number>, indices: ArrayLike<number>, out?: IWritableArrayLike<number>) => IWritableArrayLike<number>;
@@ -11220,21 +11247,50 @@ declare let deserializeFull: any;
 declare function deserializeFull_2(serialized: unknown): Promise<unknown>;
 export declare namespace Editor {
     export {
-        Browser
+        Browser_2 as Browser
     }
 }
 declare function emit(name: string | symbol, ...args: string[]): void;
 export declare namespace EngineDeserialize {
+        export {
+        deserializeFull_2 as deserializeFull
+    }
+}
+export declare namespace EngineDeserialize_2 {
     export {
         deserializeFull_2 as deserializeFull
     }
 }
 export declare namespace EngineEditor2dMisc {
+        export {
+        earcut
+    }
+}
+export declare namespace EngineEditor2dMisc_2 {
     export {
         earcut
     }
 }
 export declare namespace EngineEditorExtends {
+        export {
+        init_2 as init,
+        emit,
+        on,
+        removeListener,
+        serialize,
+        serializeCompiled,
+        deserializeFull,
+        walkProperties,
+        UuidUtils,
+        Script,
+        Node_2 as Node,
+        Component,
+        GeometryUtils,
+        PrefabUtils,
+        MissingReporter
+    }
+}
+export declare namespace EngineEditorExtends_2 {
     export {
         init_2 as init,
         emit,
@@ -11254,11 +11310,103 @@ export declare namespace EngineEditorExtends {
     }
 }
 export declare namespace EngineEditorLodGroupUtils {
+        export {
+        LODGroupEditorUtility
+    }
+}
+export declare namespace EngineEditorLodGroupUtils_2 {
     export {
         LODGroupEditorUtility
     }
 }
 export declare namespace EngineEditorNewGenAnim {
+        export {
+        blend1D,
+        validateSimpleDirectionalSamples,
+        viewVariableBindings,
+        cloneState,
+        turnMotionStateIntoSubStateMachine,
+        visitAnimationClips,
+        visitAnimationClipsInController,
+        visitAnimationGraphEditorExtras,
+        getVariableValueAttributes,
+        isAnimationTransition,
+        getTCBindingTypeInfo,
+        getCreatePoseGraphNodeEntries,
+        createPoseGraphNode,
+        getNodeAppearanceOptions,
+        getInputConventionalI18nInfo,
+        getInputDefaultDisplayName,
+        getPoseGraphNodeInputAttrs,
+        copyPoseGraphNodes,
+        copyStateMachineAsPoseGraphNode,
+        pastePoseGraphNodes,
+        stashPoseGraph,
+        visitStashReferences,
+        getPoseGraphAssetDragHandlersMap,
+        createPoseNodeOnAssetDrag,
+        blendSimpleDirectional,
+        SimpleDirectionalIssueSameDirection,
+        SimpleDirectionalSampleIssue,
+        VariableBindingView,
+        MotionPreviewer,
+        TransitionPreviewer,
+        MotionPreviewerTimelineStats,
+        TransitionPreviewerTimelineStats,
+        InvalidTransitionError,
+        VariableNotDefinedError,
+        AnimationGraph,
+        StateMachine,
+        SubStateMachine,
+        EmptyStateTransition,
+        EmptyState,
+        ProceduralPoseState,
+        ProceduralPoseTransition,
+        Transition,
+        AnimationTransition,
+        Layer,
+        State,
+        BinaryCondition,
+        UnaryCondition,
+        TriggerCondition,
+        Condition,
+        TCBinding,
+        TCBindingValueType,
+        TCBindingTransitionSourceFilter,
+        TCBindingTypeInfo,
+        VariableDescription,
+        TriggerResetMode,
+        MotionState,
+        BindableNumber,
+        BindableBoolean,
+        AnimationMask,
+        AnimationGraphVariant,
+        PoseGraph,
+        EnterNodeInfo,
+        Motion,
+        MotionEval,
+        MotionPort,
+        ClipMotion,
+        AnimationBlend,
+        AnimationBlend1D,
+        AnimationBlend2D,
+        AnimationBlendDirect,
+        poseGraphOp,
+        PoseGraphCreateNodeEntry,
+        PoseGraphCreateNodeContext,
+        PoseGraphNodeAppearanceOptions,
+        CopyPoseGraphNodesOptions,
+        pastePoseGraphNodesResult,
+        PastePoseGraphNodesOptions,
+        StashPoseGraphResult,
+        StashReference,
+        PoseGraphAssetDragHandlersInfo,
+        Value,
+        VariableType,
+        __private
+    }
+}
+export declare namespace EngineEditorNewGenAnim_2 {
     export {
         blend1D,
         validateSimpleDirectionalSamples,
@@ -11346,6 +11494,16 @@ export declare namespace EngineEditorNewGenAnim {
     }
 }
 export declare namespace EngineGeometry {
+        export {
+        forEachFace,
+        getUintArrayCtor,
+        calculateNormals,
+        calculateTangents,
+        MeshSplitInfo,
+        splitBasedOnJoints
+    }
+}
+export declare namespace EngineGeometry_2 {
     export {
         forEachFace,
         getUintArrayCtor,
@@ -11356,6 +11514,21 @@ export declare namespace EngineGeometry {
     }
 }
 export declare namespace EngineGraphicsConfig {
+        export {
+        hasOwnConfigKey,
+        ensureCustomPipelineMacroConfig,
+        deriveGraphicsConfigFromModules,
+        deriveGraphicsConfigFromCustomPipeline,
+        mergeGraphicsConfigWithModules,
+        normalizeIncludeModulesWithGraphics,
+        CUSTOM_PIPELINE_MODULE,
+        LEGACY_PIPELINE_MODULE,
+        CUSTOM_PIPELINE_POST_PROCESS_MODULE,
+        CUSTOM_PIPELINE_NAME_KEY,
+        DEFAULT_CUSTOM_PIPELINE_NAME
+    }
+}
+export declare namespace EngineGraphicsConfig_2 {
     export {
         hasOwnConfigKey,
         ensureCustomPipelineMacroConfig,
@@ -11386,6 +11559,17 @@ export declare interface EngineInfo {
     revision?: string;
 }
 export declare namespace EngineNodePath {
+        export {
+        formatUniqueName,
+        validateNodeName,
+        sanitizeNodeName,
+        stripLeadingSlashes,
+        normalizeNodePath,
+        isRootNodePath,
+        ILLEGAL_NAME_CHARS
+    }
+}
+export declare namespace EngineNodePath_2 {
     export {
         formatUniqueName,
         validateNodeName,
@@ -11397,15 +11581,33 @@ export declare namespace EngineNodePath {
     }
 }
 export declare namespace EngineOverwrite {
+        export {
+        default_2 as default
+    }
+}
+export declare namespace EngineOverwrite_2 {
     export {
         default_2 as default
     }
 }
 export declare namespace EnginePolyfill {
+        export {
+    }
+}
+export declare namespace EnginePolyfill_2 {
     export {
     }
 }
 export declare namespace EnginePrefab {
+        export {
+        walkNode,
+        visitObjTypeReferences,
+        addPrefabInfo,
+        checkAndStripNode,
+        addPrefabInstance
+    }
+}
+export declare namespace EnginePrefab_2 {
     export {
         walkNode,
         visitObjTypeReferences,
@@ -11415,6 +11617,12 @@ export declare namespace EnginePrefab {
     }
 }
 export declare namespace EngineSerialize {
+        export {
+        serialize_2 as serialize,
+        serializeCompiled_2 as serializeCompiled
+    }
+}
+export declare namespace EngineSerialize_2 {
     export {
         serialize_2 as serialize,
         serializeCompiled_2 as serializeCompiled
@@ -11464,7 +11672,7 @@ export declare function getConfig(useDefault?: boolean): Promise<IEngineConfig>;
 export declare function getInfo(): Promise<EngineInfo>;
 export declare function getRenderConfig(): Promise<ModuleRenderConfig>;
 declare function getRootData(data: IFileData): IFileData[File.Instances];
-declare function getUintArrayCtor(maxElement: number): Uint8ArrayConstructor | Uint16ArrayConstructor | Uint32ArrayConstructor;
+declare function getUintArrayCtor(maxElement: number): Uint32ArrayConstructor | Uint8ArrayConstructor | Uint16ArrayConstructor;
 declare function getUuidFromLibPath(path: string): string;
 declare function hasOwnConfigKey(object: object | undefined, key: string): boolean;
 declare interface IAddPrefabInfoOption {
@@ -12425,6 +12633,7 @@ export declare namespace Assets {
         AssetPropertySchemaMap,
         IAssetInfo,
         AssetOperationOption,
+        SaveAssetOptions,
         AssetMoveOptions,
         IAssetMoveConflict,
         IAssetMovePreflightResult,
@@ -12569,6 +12778,7 @@ export declare type CCEModuleMap = {
 } & {
     mapLocation: string;
 };
+export declare function clearProjectFormatModeCache(projectPath?: string): void;
 export declare function close_2(): Promise<void>;
 export declare namespace Configuration {
     export {
@@ -12591,7 +12801,56 @@ export declare namespace Configuration {
     }
 }
 export declare type ConfigurationScope = 'default' | 'project' | 'local';
+export declare function convert(projectPath: string, options?: ConvertArgs & {
+    enginePath?: string;
+}): ConvertResult;
+export declare interface ConvertArgs {
+    target?: string;
+    out?: string;
+    to?: ConvertFormat;
+    quantize?: boolean;
+    inPlace?: boolean;
+    dryRun?: boolean;
+}
+export declare interface ConvertedFile {
+    from: string;
+    to?: string;
+    status: 'ok' | 'incomplete' | 'error';
+    message?: string;
+    unnamedTypes?: string[];
+    kept?: number;
+    quantize?: QuantizeReport;
+}
+export declare type ConvertFormat = 'text' | 'json';
+export declare function convertProject(projectPath: string, options?: ConvertProjectOptions): ConvertResult;
+export declare interface ConvertProjectOptions {
+    to?: ConvertFormat;
+    dryRun?: boolean;
+    quantize?: boolean;
+    enginePath?: string;
+}
+export declare interface ConvertResult {
+    status: 'ok' | 'incomplete' | 'not-found' | 'error';
+    message?: string;
+    files: ConvertedFile[];
+    text?: string;
+    diagnostics: (DecodeDiagnostic & {
+        file: string;
+    })[];
+    quantize?: QuantizeReport;
+    migration?: {
+        scope: 'project' | 'partial';
+        dryRun: boolean;
+        rekeyed: boolean;
+        updatedFiles: string[];
+    };
+}
+export declare interface ConvertTarget {
+    projectPath: string;
+    enginePath: string;
+}
 export declare function copyAsset(source: string, target: string, options?: AssetOperationOption): Promise<IAssetInfo>;
+export declare function create(projectPath: string, type?: ProjectType, sceneFormat?: 'text' | 'json'): Promise<boolean>;
 export declare function createAsset(options: CreateAssetOptions): Promise<IAssetInfo>;
 export declare function createAssetByType(ccType: ISupportCreateType, dirOrUrl: string, baseName: string, options?: CreateAssetByTypeOptions): Promise<IAssetInfo>;
 export declare interface CreateAssetByTypeOptions extends AssetOperationOption {
@@ -12609,10 +12868,74 @@ export declare interface CreateAssetOptions {
     userData?: Record<string, any>;
     customOptions?: Record<string, any>;
 }
+export declare interface DecodeDiagnostic {
+    code: DiagnosticCode;
+    severity: 'error' | 'warning';
+    message: string;
+    offset: number | null;
+    candidates?: string[];
+    fix?: TextEdit[];
+    prefabInternal?: true;
+}
 export declare function deleteAsset(dbPath: string, options?: DeleteAssetOptions): Promise<IAssetInfo | null>;
 export declare interface DeleteAssetOptions {
     useTrash?: boolean;
 }
+export declare const DiagnosticCode: {
+    readonly FIELD_UNKNOWN: "FIELD_UNKNOWN";
+    readonly TYPE_MISMATCH: "TYPE_MISMATCH";
+    readonly ENUM_OUT_OF_RANGE: "ENUM_OUT_OF_RANGE";
+    readonly BITMASK_INVALID: "BITMASK_INVALID";
+    readonly TYPE_UNKNOWN: "TYPE_UNKNOWN";
+    readonly PROPERTY_SERIALIZATION_DROPPED: "PROPERTY_SERIALIZATION_DROPPED";
+    readonly NOTIFY_DEV_UNSUPPORTED: "NOTIFY_DEV_UNSUPPORTED";
+    readonly DUPLICATE_COMPONENT: "DUPLICATE_COMPONENT";
+    readonly BARE_TS_ENUM: "BARE_TS_ENUM";
+    readonly TS_TYPE_MISMATCH: "TS_TYPE_MISMATCH";
+    readonly METADATA_INSUFFICIENT: "METADATA_INSUFFICIENT";
+    readonly OBJECT_REFERENCE_BROKEN: "OBJECT_REFERENCE_BROKEN";
+    readonly UUID_MISSING: "UUID_MISSING";
+    readonly UUID_CONFLICT: "UUID_CONFLICT";
+    readonly UUID_STALE: "UUID_STALE";
+    readonly PATH_STALE: "PATH_STALE";
+    readonly PATH_CASE_MISMATCH: "PATH_CASE_MISMATCH";
+    readonly SUBASSET_MISSING: "SUBASSET_MISSING";
+    readonly UUID_UNPINNED: "UUID_UNPINNED";
+    readonly ASSET_REF_NONCANONICAL: "ASSET_REF_NONCANONICAL";
+    readonly PENDING_IMPORT: "PENDING_IMPORT";
+    readonly ASSET_ALIAS_CONFLICT: "ASSET_ALIAS_CONFLICT";
+    readonly ASSET_ALIAS_INVALID: "ASSET_ALIAS_INVALID";
+    readonly ASSET_REF_CONFLICT: "ASSET_REF_CONFLICT";
+    readonly REFERENCE_UNDETERMINED: "REFERENCE_UNDETERMINED";
+    readonly OVERRIDE_TARGET_MISSING: "OVERRIDE_TARGET_MISSING";
+    readonly OVERRIDE_FIELD_INVALID: "OVERRIDE_FIELD_INVALID";
+    readonly FILE_ID_DUPLICATE: "FILE_ID_DUPLICATE";
+    readonly MOUNT_CONFLICT: "MOUNT_CONFLICT";
+    readonly REF_BROKEN: "REF_BROKEN";
+    readonly OVERRIDE_PATH_STALE: "OVERRIDE_PATH_STALE";
+    readonly OVERRIDE_TARGET_CONFLICT: "OVERRIDE_TARGET_CONFLICT";
+    readonly OVERRIDE_ID_STALE: "OVERRIDE_ID_STALE";
+    readonly OVERRIDE_TARGET_UNPACKED: "OVERRIDE_TARGET_UNPACKED";
+    readonly PREFAB_UNEXPANDED: "PREFAB_UNEXPANDED";
+    readonly JSON_SYNTAX: "JSON_SYNTAX";
+    readonly STRUCTURE: "STRUCTURE";
+    readonly TREE: "TREE";
+    readonly UNSUPPORTED_FORMAT: "UNSUPPORTED_FORMAT";
+    readonly DUPLICATE_KEY: "DUPLICATE_KEY";
+    readonly ROTATION_CONFLICT: "ROTATION_CONFLICT";
+    readonly PARENT_BLOCK_MISSING: "PARENT_BLOCK_MISSING";
+    readonly FORMAT_HEADER_INVALID: "FORMAT_HEADER_INVALID";
+    readonly ASSET_FORMAT_COLLISION: "ASSET_FORMAT_COLLISION";
+    readonly ADDRESS_SYNTAX: "ADDRESS_SYNTAX";
+    readonly RAW_PASSTHROUGH: "RAW_PASSTHROUGH";
+    readonly SCENE_NO_CAMERA: "SCENE_NO_CAMERA";
+    readonly SCENE_2D_NO_CANVAS: "SCENE_2D_NO_CANVAS";
+    readonly UI_NODE_MISSING_UITRANSFORM: "UI_NODE_MISSING_UITRANSFORM";
+    readonly CAMERA_LAYER_MISMATCH: "CAMERA_LAYER_MISMATCH";
+    readonly START_SCENE_EMPTY_SCAFFOLD: "START_SCENE_EMPTY_SCAFFOLD";
+    readonly CANVAS_DESIGN_RESOLUTION_MISMATCH: "CANVAS_DESIGN_RESOLUTION_MISMATCH";
+};
+export declare type DiagnosticCode = typeof DiagnosticCode[keyof typeof DiagnosticCode];
 export declare interface DirectoryAssetUserData {
     isBundle?: boolean;
     bundleConfigID?: string;
@@ -12900,6 +13223,7 @@ export declare interface IAssetInfo {
     depends?: string[];
     dependeds?: string[];
     temp?: string;
+    sourceDigest?: string;
 }
 export declare interface IAssetMeta<T extends ISupportCreateType | 'unknown' = 'unknown'> {
     ver: string;
@@ -13379,6 +13703,7 @@ export declare interface ISplashSetting {
         base64?: string;
     }
 }
+export declare function isSaveConflictError(error: unknown): boolean;
 export declare interface IStaticFileConfig {
     url: string;
     path: string;
@@ -13741,10 +14066,12 @@ export declare class ProgrammingFacet {
 export declare namespace Project {
     export {
         init_5 as init,
+        create,
         open_2 as open,
         close_2 as close,
         getInfo_2 as getInfo,
         get_2 as get,
+        ProjectType,
         discoverProjectBackend,
         ProjectBackendError,
         ProjectBackendDescriptor,
@@ -13804,6 +14131,7 @@ export declare interface ProjectCreatorInfo {
         remote?: {};
     };
 }
+export declare type ProjectFormatMode = 'text' | 'json';
 export declare interface ProjectInfo {
     name: string;
     type: ProjectType;
@@ -13813,6 +14141,10 @@ export declare interface ProjectInfo {
     [key: string]: any;
 }
 export declare type ProjectType = '2d' | '3d';
+export declare interface QuantizeReport {
+    changedFields: number;
+    maxAbsoluteError: number;
+}
 export declare function queryAssetConfigMap(): Promise<Record<string, IAssetConfig>>;
 export declare function queryAssetDBInfos(): Promise<Record<string, IAssetDBInfo>>;
 export declare function queryAssetDependencies(uuidOrUrl: string, type?: QueryAssetType): Promise<string[]>;
@@ -13852,6 +14184,7 @@ export declare function querySortingLayerBuiltin(): Promise<readonly {
 export declare function queryThumbnailHandlers(): string[];
 export declare function queryUrl(uuidOrPath: string): Promise<string>;
 export declare function queryUUID(urlOrPath: string): Promise<string | null>;
+export declare function readExplicitProjectFormatMode(projectPath: string): ProjectFormatMode | undefined;
 export declare function reconcileLocalizationRuntimeMount(): Promise<void>;
 export declare function refresh(dir: string): Promise<number>;
 export declare function register(): Promise<string>;
@@ -13870,13 +14203,18 @@ export declare interface RenderTextureAssetUserData extends TextureBaseAssetUser
     height: number;
 }
 export declare function resetCommandProvider(): void;
+export declare function resolveProjectFormatMode(projectPath: string): ProjectFormatMode;
 export declare interface RtSpriteFrameAssetUserData {
     imageUuidOrDatabaseUri: string;
     width?: number;
     height?: number;
 }
 export declare function save(force?: boolean, scope?: ConfigurationScope): Promise<void>;
-export declare function saveAsset(pathOrUrlOrUUID: string, data: string | Buffer): Promise<IAssetInfo>;
+export declare const SAVE_CONFLICT = "SAVE_CONFLICT";
+export declare function saveAsset(pathOrUrlOrUUID: string, data: string | Buffer, options?: SaveAssetOptions): Promise<IAssetInfo>;
+export declare interface SaveAssetOptions {
+    checkConflict?: boolean;
+}
 export declare function saveMaterial(uuidOrUrlOrPath: string, dump: MaterialDump): Promise<void>;
 export declare function saveSerializedData(uuidOrUrlOrPath: string, patch: SerializedAssetPatch): Promise<SerializedAssetQueryResult>;
 export declare namespace Scene {
@@ -13964,7 +14302,8 @@ export declare interface SceneSessionDescriptor {
 }
 export declare class SceneSessionError extends Error {
     readonly code: string;
-    constructor(code: string, message: string);
+    readonly errorCode?: string | undefined;
+    constructor(code: string, message: string, errorCode?: string | undefined);
 }
 export declare interface SceneSessionEvent {
     sequence: number;
@@ -14157,6 +14496,11 @@ export declare enum TangentImportSetting {
     require = 2,
     recalculate = 3
 }
+export declare interface TextEdit {
+    start: number;
+    end: number;
+    text: string;
+}
 export declare interface Texture2DAssetUserData extends TextureBaseAssetUserData {
     isUuid?: boolean;
     imageUuidOrDatabaseUri?: string;
@@ -14187,6 +14531,28 @@ export declare interface ThumbnailInfo {
     value: string;
 }
 export declare type ThumbnailSize = 'large' | 'small' | 'middle' | 'origin';
+export declare namespace TScene {
+    export {
+        convertProject,
+        convert,
+        DiagnosticCode,
+        clearProjectFormatModeCache,
+        readExplicitProjectFormatMode,
+        resolveProjectFormatMode,
+        isSaveConflictError,
+        SAVE_CONFLICT,
+        ConvertArgs,
+        ConvertedFile,
+        ConvertFormat,
+        ConvertResult,
+        ConvertTarget,
+        DecodeDiagnostic,
+        ProjectFormatMode,
+        QuantizeReport,
+        TextEdit,
+        ConvertProjectOptions
+    }
+}
 export declare function unregister(): Promise<void>;
 export declare function updateAssetUserData(urlOrUuidOrPath: string, userData: Record<string, any>): Promise<any>;
 export declare function updateAssetUserDataByPath(urlOrUuidOrPath: string, path: string, value: any): Promise<any>;
@@ -14244,22 +14610,33 @@ declare function close_2(): Promise<void>;
 export { close_2 as close }
 export { close_2 }
 export declare namespace CoreProjectIndex {
+        export {
+        project as default
+    }
+}
+export declare namespace CoreProjectIndex_2 {
     export {
         project as default
     }
 }
+export declare function create(projectPath: string, type?: ProjectType, sceneFormat?: 'text' | 'json'): Promise<boolean>;
 export declare function discoverProjectBackend(project: string): Promise<ProjectBackendDescriptor | null>;
 export declare namespace Editor {
     export {
-        Host
+        Host_2 as Host
     }
 }
 export declare function ensureProjectBackend(project: string, options?: StartProjectBackendOptions): Promise<ProjectBackendDescriptor>;
 export declare function get(): Promise<Project>;
 export declare function getInfo(): Promise<ProjectInfo>;
 export declare namespace Host {
-    export {
+        export {
         CoreProjectIndex
+    }
+}
+export declare namespace Host_2 {
+    export {
+        CoreProjectIndex_2 as CoreProjectIndex
     }
 }
 export declare function init(projectPath: string): Promise<void>;
@@ -14403,6 +14780,16 @@ import { CreateDragSession } from './cli';
 import { CustomConsole } from './builder';
 import { DeleteAssetOptions } from './assets';
 import { DependencyManager } from './builder';
+import { Editor as Editor_10 } from './simulator';
+import { Editor as Editor_11 } from './engine';
+import { Editor as Editor_2 } from './base';
+import { Editor as Editor_3 } from './assets';
+import { Editor as Editor_4 } from './builder';
+import { Editor as Editor_5 } from './configuration';
+import { Editor as Editor_6 } from './cli';
+import { Editor as Editor_7 } from './project';
+import { Editor as Editor_8 } from './scene';
+import { Editor as Editor_9 } from './scripting';
 import type { EffectAsset } from 'cc';
 import EventEmitter from 'events';
 import { ExecuteAnimationGraphCommandRequest } from './assets';
@@ -14642,6 +15029,7 @@ import { Prefab } from 'cc';
 import { PrefabCanvasHandling } from './cli';
 import { PrefabState } from './cli';
 import { PreviewPlayState } from './cli';
+import { ProjectFormatMode } from './tscene';
 import { QueryAssetsOption } from './assets';
 import { QueryAssetType } from './assets';
 import { ReferenceImageVisibilityReason } from './cli';
@@ -14649,6 +15037,7 @@ import { ReloadAnimationGraphOptions } from './assets';
 import { ReloadResult } from './cli';
 import type { Request as Request_2 } from 'express';
 import type { Response as Response_2 } from 'express';
+import { SaveAssetOptions } from './assets';
 import { Scene } from 'cc';
 import { SCENE_TEMPLATE_TYPE } from './cli';
 import { SceneAsset } from 'cc';
@@ -14662,7 +15051,7 @@ import { SceneKeyboardEvent } from './cli';
 import { SceneMouseEvent } from './cli';
 import { SceneRecordedChange as SceneRecordedChange_2 } from './scene';
 import { SceneRenderSnapshot as SceneRenderSnapshot_2 } from './scene';
-import { SceneSessionClient as SceneSessionClient_3 } from './scene';
+import { SceneSessionClient as SceneSessionClient_4 } from './scene';
 import { SceneSessionCommand as SceneSessionCommand_2 } from './scene';
 import { SceneSessionDescriptor as SceneSessionDescriptor_2 } from './scene';
 import { SceneSessionError as SceneSessionError_2 } from './scene';
@@ -15022,10 +15411,11 @@ declare class AssetManager extends EventEmitter {
     queryAssetMeta: (uuidOrURLOrPath: string) => IAssetMeta | null;
     querySubAssetName: (mainUuid: string, subId: string) => string | null;
     queryAssetMtime: (uuid: string) => number | null;
+    queryProjectFormatMode(): ProjectFormatMode;
     importAsset: (source: string, target: string, options?: AssetOperationOption) => Promise<IAssetInfo[]>;
     copyAsset: (source: string, target: string, options?: AssetOperationOption) => Promise<IAssetInfo>;
     saveAssetMeta: (uuid: string, meta: IAssetMeta, asset?: IAsset) => Promise<void>;
-    saveAsset: (uuidOrURLOrPath: string, content: string | Buffer) => Promise<IAssetInfo>;
+    saveAsset: (uuidOrURLOrPath: string, content: string | Buffer, options?: SaveAssetOptions) => Promise<IAssetInfo>;
     createAsset: (options: CreateAssetOptions) => Promise<IAssetInfo>;
     refreshAsset: (pathOrUrlOrUUID: string) => Promise<number>;
     refreshAssetOnly: (pathOrUrlOrUUID: string) => Promise<number>;
@@ -15128,7 +15518,7 @@ declare class AssetOperation extends EventEmitter {
     saveAssetMeta(uuid: string, meta: IAssetMeta, asset?: IAsset): Promise<void>;
     updateUserData<T extends keyof AssetUserDataMap = 'unknown'>(uuidOrURLOrPath: string, userData: AssetUserDataMap[T]): Promise<AssetUserDataMap[T] | undefined>;
     updateUserDataByPath<T extends keyof AssetUserDataMap = 'unknown'>(uuidOrURLOrPath: string, path: string, value: any): Promise<AssetUserDataMap[T] | undefined>;
-    saveAsset(uuidOrURLOrPath: string, content: string | Buffer): Promise<IAssetInfo>;
+    saveAsset(uuidOrURLOrPath: string, content: string | Buffer, options?: SaveAssetOptions): Promise<IAssetInfo>;
     saveAnimationGraphDocument(uuidOrURLOrPath: string, content: string | Buffer): Promise<IAssetInfo>;
     private readonly _tsceneSaveQueues;
     private _withTsceneSaveLock;
@@ -15229,7 +15619,7 @@ declare function beginLightProbeRestore(scene: Scene): () => void;
 declare function beginLightProbeTransformEdit(nodes: Node_2[]): (() => void) | undefined;
 declare function broadcastAnimationPropertyCommitted(event: IAnimationPropertyCommittedEvent): void;
 export declare namespace Browser {
-    export {
+        export {
         Scene_3 as Scene,
         SceneContext,
         SceneCommon,
@@ -15263,6 +15653,98 @@ export declare namespace Browser {
         SceneSessionProtocol
     }
 }
+export declare namespace Browser_2 {
+    export {
+        Scene_4 as Scene,
+        SceneContext_2 as SceneContext,
+        SceneCommon_2 as SceneCommon,
+        SceneConfig_3 as SceneConfig,
+        SceneI18n_2 as SceneI18n,
+        SceneRpc_2 as SceneRpc,
+        SceneLightProbeNormalReset_2 as SceneLightProbeNormalReset,
+        SceneAnimationPropertyCommitEvent_2 as SceneAnimationPropertyCommitEvent,
+        SceneEditorSession_2 as SceneEditorSession,
+        SceneDump_2 as SceneDump,
+        SceneEngine_2 as SceneEngine,
+        SceneMessage_2 as SceneMessage,
+        SceneNode_2 as SceneNode,
+        SceneNodeNodeCreate_2 as SceneNodeNodeCreate,
+        SceneNodeNodeTypeConfig_2 as SceneNodeNodeTypeConfig,
+        SceneNodeNodeUtils_2 as SceneNodeNodeUtils,
+        SceneNodePrefabCanvasMutation_2 as SceneNodePrefabCanvasMutation,
+        SceneOperationTypes_2 as SceneOperationTypes,
+        ScenePrefabPrefabEditorUtils_2 as ScenePrefabPrefabEditorUtils,
+        SceneReferenceImage_2 as SceneReferenceImage,
+        SceneSceneLightProbeSnapshot_2 as SceneSceneLightProbeSnapshot,
+        SceneSceneLightProbeTransform_2 as SceneSceneLightProbeTransform,
+        SceneSceneUtils_2 as SceneSceneUtils,
+        SceneServiceManager_2 as SceneServiceManager,
+        SceneUtilsAssetReload_2 as SceneUtilsAssetReload,
+        SceneUtilsEditorNode_2 as SceneUtilsEditorNode,
+        SceneUtilsStateMachineFiniteStateMachine_2 as SceneUtilsStateMachineFiniteStateMachine,
+        SceneUtilsStateMachineStateInterface_2 as SceneUtilsStateMachineStateInterface,
+        SceneSessionClient_3 as SceneSessionClient,
+        SceneSessionMethods_2 as SceneSessionMethods,
+        SceneSessionProtocol_2 as SceneSessionProtocol
+    }
+}
+export declare interface BrowserCapabilities {
+    readonly apiVersion: 1;
+    readonly identity: object;
+    readonly modules: BrowserModules;
+    readonly environment: BrowserEnvironment;
+}
+export declare interface BrowserEnvironment { serverURL: string; runtimeResourceBase: string; [key: string]: unknown; }
+export declare interface BrowserHost {
+    readonly apiVersion: 1;
+    loadEngine(options: Record<string, unknown>): Promise<BrowserEnvironment>;
+    prepareScene(options: Record<string, unknown>): Promise<BrowserCapabilities>;
+}
+export declare interface BrowserModules {
+    'scene': CapabilityModule<Editor_8.Browser, 'Scene'>;
+    'scene/context': CapabilityModule<Editor_8.Browser, 'SceneContext'>;
+    'scene/common': CapabilityModule<Editor_8.Browser, 'SceneCommon'>;
+    'scene/config': CapabilityModule<Editor_8.Browser, 'SceneConfig'>;
+    'scene/i18n': CapabilityModule<Editor_8.Browser, 'SceneI18n'>;
+    'scene/rpc': CapabilityModule<Editor_8.Browser, 'SceneRpc'>;
+    'scene/light-probe-normal-reset': CapabilityModule<Editor_8.Browser, 'SceneLightProbeNormalReset'>;
+    'scene/animation/property-commit-event': CapabilityModule<Editor_8.Browser, 'SceneAnimationPropertyCommitEvent'>;
+    'scene/editor-session': CapabilityModule<Editor_8.Browser, 'SceneEditorSession'>;
+    'scene/dump': CapabilityModule<Editor_8.Browser, 'SceneDump'>;
+    'scene/engine': CapabilityModule<Editor_8.Browser, 'SceneEngine'>;
+    'scene/message': CapabilityModule<Editor_8.Browser, 'SceneMessage'>;
+    'scene/node': CapabilityModule<Editor_8.Browser, 'SceneNode'>;
+    'scene/node/node-create': CapabilityModule<Editor_8.Browser, 'SceneNodeNodeCreate'>;
+    'scene/node/node-type-config': CapabilityModule<Editor_8.Browser, 'SceneNodeNodeTypeConfig'>;
+    'scene/node/node-utils': CapabilityModule<Editor_8.Browser, 'SceneNodeNodeUtils'>;
+    'scene/node/prefab-canvas-mutation': CapabilityModule<Editor_8.Browser, 'SceneNodePrefabCanvasMutation'>;
+    'scene/operation/types': CapabilityModule<Editor_8.Browser, 'SceneOperationTypes'>;
+    'scene/prefab/prefab-editor-utils': CapabilityModule<Editor_8.Browser, 'ScenePrefabPrefabEditorUtils'>;
+    'scene/reference-image': CapabilityModule<Editor_8.Browser, 'SceneReferenceImage'>;
+    'scene/scene/light-probe-snapshot': CapabilityModule<Editor_8.Browser, 'SceneSceneLightProbeSnapshot'>;
+    'scene/scene/light-probe-transform': CapabilityModule<Editor_8.Browser, 'SceneSceneLightProbeTransform'>;
+    'scene/scene/utils': CapabilityModule<Editor_8.Browser, 'SceneSceneUtils'>;
+    'scene/service-manager': CapabilityModule<Editor_8.Browser, 'SceneServiceManager'>;
+    'scene/utils/asset-reload': CapabilityModule<Editor_8.Browser, 'SceneUtilsAssetReload'>;
+    'scene/utils/editor-node': CapabilityModule<Editor_8.Browser, 'SceneUtilsEditorNode'>;
+    'scene/utils/state-machine/finite-state-machine': CapabilityModule<Editor_8.Browser, 'SceneUtilsStateMachineFiniteStateMachine'>;
+    'scene/utils/state-machine/state-interface': CapabilityModule<Editor_8.Browser, 'SceneUtilsStateMachineStateInterface'>;
+    'scene/session/client': CapabilityModule<Editor_8.Browser, 'SceneSessionClient'>;
+    'scene/session/methods': CapabilityModule<Editor_8.Browser, 'SceneSessionMethods'>;
+    'scene/session/protocol': CapabilityModule<Editor_8.Browser, 'SceneSessionProtocol'>;
+    'engine/editor-extends': CapabilityModule<Editor_11.Browser, 'EngineEditorExtends'>;
+    'engine/node-path': CapabilityModule<Editor_11.Browser, 'EngineNodePath'>;
+    'engine/serialize': CapabilityModule<Editor_11.Browser, 'EngineSerialize'>;
+    'engine/deserialize': CapabilityModule<Editor_11.Browser, 'EngineDeserialize'>;
+    'engine/geometry': CapabilityModule<Editor_11.Browser, 'EngineGeometry'>;
+    'engine/prefab': CapabilityModule<Editor_11.Browser, 'EnginePrefab'>;
+    'engine/graphics-config': CapabilityModule<Editor_11.Browser, 'EngineGraphicsConfig'>;
+    'engine/polyfill': CapabilityModule<Editor_11.Browser, 'EnginePolyfill'>;
+    'engine/overwrite': CapabilityModule<Editor_11.Browser, 'EngineOverwrite'>;
+    'engine/editor/2d-misc': CapabilityModule<Editor_11.Browser, 'EngineEditor2dMisc'>;
+    'engine/editor/new-gen-anim': CapabilityModule<Editor_11.Browser, 'EngineEditorNewGenAnim'>;
+    'engine/editor/lod-group-utils': CapabilityModule<Editor_11.Browser, 'EngineEditorLodGroupUtils'>;
+}
 export declare const BUILTIN_NODE_CREATE_TARGETS: Readonly<{
     readonly empty: "db:
     readonly label: "db:
@@ -15288,6 +15770,7 @@ export declare const BUILTIN_NODE_CREATE_TARGETS: Readonly<{
 }>;
 export declare type BuiltinNodeCreateEntryId = keyof typeof BUILTIN_NODE_CREATE_TARGETS;
 declare let bundleRefresher: ((serverURL?: string) => Promise<unknown>) | undefined;
+declare type CapabilityModule<Namespace, Name extends PropertyKey> = Name extends keyof Namespace ? Namespace[Name] : Record<never, never>;
 declare function captureLightProbeData(scene: Scene): LightProbeDataSnapshot;
 declare function captureLightProbeGroup(component: Component): LightProbeGroupSnapshot | undefined;
 declare class ComponentService extends BaseService<IComponentEvents> implements IComponentService {
@@ -15355,6 +15838,335 @@ declare class ComponentService extends BaseService<IComponentEvents> implements 
     getPathByUuid(uuid: string): string;
 }
 export declare namespace CoreSceneCommonIndex {
+        export {
+        SceneReadyChannel,
+        SceneProcessEventTag,
+        INodeProperties,
+        IUpdateNodeParams,
+        IUpdateNodeResult,
+        INodeIdentifier,
+        INodeInfo,
+        IComponentIdentifier,
+        IComponentInfo,
+        ISetPropertyOptionsInfo,
+        ISceneInfo,
+        OptimizationPolicy,
+        IPrefabInstance,
+        IMountedChildrenInfo,
+        IPropertyOverrideInfo,
+        ITargetInfo,
+        IMountedComponentsInfo,
+        ITargetOverrideDetail,
+        IPrefabDetail,
+        IPrefabInfo,
+        IPropertyPreviewTarget,
+        IPreviewSetPropertyOptions,
+        IPropertyPreviewResult,
+        INodeTreeComponent,
+        INodeTreeItem,
+        IQueryNodeTreeParams,
+        SerializedNodeData,
+        ISerializeNodesParams,
+        ICreateBySerializedDataParams,
+        NodeType,
+        PrefabCanvasHandling,
+        ICreateNodePreflightResult,
+        INodeDumpOptions,
+        IQueryNodeParams,
+        IPrefab,
+        INode,
+        IDeleteNodeParams,
+        IDeleteNodeResult,
+        IClipboardState,
+        ISetParentParams,
+        IReorderParams,
+        ICopyParams,
+        IPasteParams,
+        IDuplicateParams,
+        ICutParams,
+        IMoveArrayElementParams,
+        IRemoveArrayElementParams,
+        IChangeNodeLockParams,
+        ICreateByNodeTypeParams,
+        ICreateByAssetParams,
+        ICreateDragItem,
+        ICreateDragPointer,
+        IBeginCreateDragParams,
+        IUpdateCreateDragParams,
+        ICommitCreateDragParams,
+        CreateDragCancelReason,
+        ICancelCreateDragParams,
+        ICreateDragConfirmation,
+        CreateDragSession,
+        CreateDragErrorCode,
+        CreateDragError,
+        CreateDragResult,
+        BeginCreateDragResult,
+        UpdateCreateDragResult,
+        CommitCreateDragResult,
+        CancelCreateDragResult,
+        IChangeNodeOptions,
+        INodeService,
+        NodeEventType,
+        MobilityMode,
+        INodeEvents,
+        IPublicNodeService,
+        EventSourceType,
+        BUILTIN_NODE_CREATE_TARGETS_2 as BUILTIN_NODE_CREATE_TARGETS,
+        BuiltinNodeCreateEntryId_2 as BuiltinNodeCreateEntryId,
+        IPrefabEvents,
+        IPublicPrefabService,
+        IPrefabService,
+        ICreatePrefabFromNodeParams,
+        IApplyPrefabChangesParams,
+        IRevertToPrefabParams,
+        IUnpackPrefabInstanceParams,
+        IIsPrefabInstanceParams,
+        IGetPrefabInfoParams,
+        IUnlinkPrefabParams,
+        ITargetOverrideInfo,
+        PrefabState,
+        IPrefabStateInfo,
+        ICompPrefabInfo,
+        TEditorEntity,
+        IEditorService,
+        TEditorInstance,
+        IEditorEvents,
+        IEditorTarget,
+        IPublicEditorService,
+        SCENE_TEMPLATE_TYPE,
+        TSceneTemplateType,
+        CREATE_TYPES,
+        ICreateType,
+        ReloadResult,
+        TReloadFromDiskCode,
+        IReloadFromDiskDiagnostic,
+        IReloadFromDiskResult,
+        IBaseIdentifier,
+        ICreateOptions,
+        ISaveOptions,
+        IOpenOptions,
+        IReloadOptions,
+        IReloadFromDiskOptions,
+        ICloseOptions,
+        IScene,
+        IScriptService,
+        IScriptEvents,
+        IPublicScriptService,
+        IComponent,
+        IAddComponentOptions,
+        IRemoveComponentOptions,
+        IRemovedComponentInfo,
+        IQueryComponentOptions,
+        IRecalculateLODGroupBoundsOptions,
+        ILODGroupBoundsResult,
+        IInsertLODOptions,
+        IEraseLODOptions,
+        IQueryLODGroupRelativeHeightOptions,
+        ILODGroupLevelsResult,
+        ISetPropertyOptions,
+        IExecuteComponentMethodOptions,
+        Polygon2DPointsSource,
+        IRegeneratePolygon2DPointsOptions,
+        IRegeneratePolygon2DPointsResult,
+        IQueryClassesOptions,
+        IComponentService,
+        IComponentEvents,
+        IPublicComponentService,
+        IAssetService,
+        IAssetEvents,
+        IPublicAssetService,
+        ICustomLayerConfig,
+        IEngineService,
+        IEngineEvents,
+        IPublicEngineService,
+        AnimationMode,
+        AnimationEditorType,
+        AnimationPlayOperation,
+        IAnimationValue,
+        IAnimationPropertyType,
+        IAnimationKeyValueDump,
+        IAnimationCurveKeyData,
+        IAnimationCurveKeyDump,
+        IAnimationCurveChannelDump,
+        IAnimationCurveDump,
+        IAnimationTargetOptions,
+        IAnimationEnterOptions,
+        IAnimationExitOptions,
+        IAnimationTimeOptions,
+        IAnimationQueryClipOptions,
+        IAnimationQueryPropertyValueAtFrameOptions,
+        IAnimationQueryAuxiliaryCurveValueAtFrameOptions,
+        IAnimationSetTimeOptions,
+        IAnimationPlayStateOptions,
+        IAnimationEditClipOptions,
+        IAnimationRootResult,
+        IAnimationClipMenuItem,
+        IAnimationEventDump,
+        IAnimationEmbeddedPlayable,
+        IAnimationEmbeddedPlayerDump,
+        IAnimationEmbeddedPlayerGroup,
+        IAnimationAuxiliaryKeyDump,
+        IAnimationAuxiliaryCurveDump,
+        IAnimationClipDump,
+        IAnimationClipsInfo,
+        IAnimationPropertyInfo,
+        IAnimationOperation,
+        IAnimationOperationOptions,
+        IAnimationOperationResult,
+        IAnimationSaveOptions,
+        IAnimationService,
+        AnimationPlayState_2 as AnimationPlayState,
+        AnimationEventReason,
+        IAnimationRootInfo,
+        IAnimationStateInfo,
+        IAnimationStateChangedEvent,
+        IAnimationClipEvent,
+        IAnimationTimeChangedEvent,
+        IAnimationPropertyCommittedEvent,
+        IAnimationEvents,
+        IPublicAnimationService,
+        ISelectionService,
+        IPublicSelectionService,
+        ISelectionEvents,
+        IOperationService,
+        OperationEvent,
+        ISceneMouseEvent,
+        ISceneKeyboardEvent,
+        OperationPriority,
+        IPublicOperationService,
+        IUndoScope,
+        IUndoCommandMeta,
+        IUndoRedoResult,
+        IUndoOperationOptions,
+        IUndoCheckpoint,
+        IUndoPushWithPreviousOptions,
+        IUndoCommand,
+        IUndoGroupOptions,
+        IUndoBeginOptions,
+        IUndoService,
+        IRedoService,
+        IPublicUndoService,
+        IPublicRedoService,
+        IUndoEvents,
+        ICameraConfig,
+        IOriginAxesConfig,
+        ICameraService,
+        IPublicCameraService,
+        ICameraEvents,
+        IRectSnapConfigData,
+        IGizmoService,
+        IPublicGizmoService,
+        IGizmoEvents,
+        ISceneViewService,
+        IPublicSceneViewService,
+        ISceneViewEvents,
+        IPreviewInstance,
+        IPreviewService,
+        MotionPreviewDescNode_2 as MotionPreviewDescNode,
+        MotionPreviewVariable_2 as MotionPreviewVariable,
+        MotionPreviewDesc_2 as MotionPreviewDesc,
+        IMotionPreviewService,
+        IMaterialPreviewInstance,
+        ISpinePreviewInstance,
+        IPublicPreviewService,
+        IPreviewEvents,
+        PreviewPlayState,
+        IPreviewPlayStartOptions,
+        IPreviewPlayService,
+        IPreviewPlayEvents,
+        IPublicPreviewPlayService,
+        UIAlignType,
+        IUIService,
+        IPublicUIService,
+        IUIEvents,
+        IReflectionProbeSceneIdentity,
+        IReflectionProbeBakeOptions,
+        IReflectionProbeBakeResult,
+        IReflectionProbeBakeAllOptions,
+        IReflectionProbeBakeFailure,
+        IReflectionProbeBakeAllResult,
+        IReflectionProbeClearOptions,
+        IReflectionProbeClearFailure,
+        IReflectionProbeClearResult,
+        IReflectionProbeCancelOptions,
+        IReflectionProbeTaskState,
+        IReflectionProbeService,
+        IReflectionProbeEvents,
+        IPublicReflectionProbeService,
+        ITerrainTarget,
+        TerrainEditorMode,
+        TerrainSculptTool,
+        TerrainBrushKind,
+        ITerrainManageState,
+        ITerrainLayerState,
+        ITerrainLayerPatch,
+        ITerrainBrushState,
+        ITerrainPaintBrushState,
+        ITerrainSculptState,
+        ITerrainPaintState,
+        ITerrainEditorState,
+        ITerrainSnapshot,
+        ITerrainInvalidSnapshot,
+        TerrainReadResult,
+        ITerrainBrushPatch,
+        ITerrainPaintBrushPatch,
+        ITerrainSculptSessionPatch,
+        ITerrainPaintSessionPatch,
+        ITerrainBlockLayerSlot,
+        ITerrainBlockData,
+        ITerrainBlockSnapshot,
+        TerrainBlockReadResult,
+        ITerrainService,
+        TerrainLayerErrorCode,
+        TerrainLayerError,
+        IPublicTerrainService,
+        ITerrainEvents,
+        ISceneEvents,
+        IMessageManagerEvents,
+        normalizeReferenceImageConfig,
+        validateReferenceImageParameters,
+        IReferenceImageConfigItem,
+        IReferenceImageItem,
+        ReferenceImageVisibilityReason,
+        IReferenceImageError,
+        IReferenceImageState,
+        IReferenceImageParameters,
+        IReferenceImagePreviewOptions,
+        IReferenceImageCommitOptions,
+        IReferenceImageCancelOptions,
+        IReferenceImagePathOptions,
+        IReferenceImageVisibilityOptions,
+        IReferenceImageService,
+        IReferenceImageConfig,
+        IReferenceImageAuthoritySnapshot,
+        IReferenceImageAuthorityMutation,
+        IReferenceImageAuthorityStore,
+        IReferenceImageEvents,
+        IPublicReferenceImageService,
+        IReferenceImageFileService,
+        ILightProbeBakeOptions,
+        ILightProbeSetting,
+        ILightProbeSettings,
+        ILightProbeBakeCapabilities,
+        ILightProbeBakeResult,
+        ILightmapBakeOptions,
+        ILightmapBakeCapabilities,
+        ILightmapBakeResult,
+        ILightmapBakeInfo,
+        ILightmapClearResult,
+        ILightFXCancelResult,
+        ILightProbeBakeService,
+        ILightmapBakeService,
+        ILightFXBakeEvents,
+        IPublicLightProbeBakeService,
+        IPublicLightmapBakeService,
+        IParticlePlayInfo,
+        IParticleService,
+        IPublicParticleService
+    }
+}
+export declare namespace CoreSceneCommonIndex_2 {
     export {
         SceneReadyChannel,
         SceneProcessEventTag,
@@ -15684,6 +16496,20 @@ export declare namespace CoreSceneCommonIndex {
     }
 }
 export declare namespace CoreSceneCommonPreview {
+        export {
+        IPreviewInstance,
+        IPreviewService,
+        MotionPreviewDescNode_2 as MotionPreviewDescNode,
+        MotionPreviewVariable_2 as MotionPreviewVariable,
+        MotionPreviewDesc_2 as MotionPreviewDesc,
+        IMotionPreviewService,
+        IMaterialPreviewInstance,
+        ISpinePreviewInstance,
+        IPublicPreviewService,
+        IPreviewEvents
+    }
+}
+export declare namespace CoreSceneCommonPreview_2 {
     export {
         IPreviewInstance,
         IPreviewService,
@@ -15698,6 +16524,24 @@ export declare namespace CoreSceneCommonPreview {
     }
 }
 export declare namespace CoreSceneCommonReflectionProbe {
+        export {
+        IReflectionProbeSceneIdentity,
+        IReflectionProbeBakeOptions,
+        IReflectionProbeBakeResult,
+        IReflectionProbeBakeAllOptions,
+        IReflectionProbeBakeFailure,
+        IReflectionProbeBakeAllResult,
+        IReflectionProbeClearOptions,
+        IReflectionProbeClearFailure,
+        IReflectionProbeClearResult,
+        IReflectionProbeCancelOptions,
+        IReflectionProbeTaskState,
+        IReflectionProbeService,
+        IReflectionProbeEvents,
+        IPublicReflectionProbeService
+    }
+}
+export declare namespace CoreSceneCommonReflectionProbe_2 {
     export {
         IReflectionProbeSceneIdentity,
         IReflectionProbeBakeOptions,
@@ -15716,6 +16560,341 @@ export declare namespace CoreSceneCommonReflectionProbe {
     }
 }
 export declare namespace CoreSceneIndex {
+        export {
+        loadSceneI18n,
+        init_2 as init,
+        startupScene,
+        sceneConfigInstance,
+        SceneReadyChannel,
+        SceneProcessEventTag,
+        INodeProperties,
+        IUpdateNodeParams,
+        IUpdateNodeResult,
+        INodeIdentifier,
+        INodeInfo,
+        IComponentIdentifier,
+        IComponentInfo,
+        ISetPropertyOptionsInfo,
+        ISceneInfo,
+        OptimizationPolicy,
+        IPrefabInstance,
+        IMountedChildrenInfo,
+        IPropertyOverrideInfo,
+        ITargetInfo,
+        IMountedComponentsInfo,
+        ITargetOverrideDetail,
+        IPrefabDetail,
+        IPrefabInfo,
+        IPropertyPreviewTarget,
+        IPreviewSetPropertyOptions,
+        IPropertyPreviewResult,
+        INodeTreeComponent,
+        INodeTreeItem,
+        IQueryNodeTreeParams,
+        SerializedNodeData,
+        ISerializeNodesParams,
+        ICreateBySerializedDataParams,
+        NodeType,
+        PrefabCanvasHandling,
+        ICreateNodePreflightResult,
+        INodeDumpOptions,
+        IQueryNodeParams,
+        IPrefab,
+        INode,
+        IDeleteNodeParams,
+        IDeleteNodeResult,
+        IClipboardState,
+        ISetParentParams,
+        IReorderParams,
+        ICopyParams,
+        IPasteParams,
+        IDuplicateParams,
+        ICutParams,
+        IMoveArrayElementParams,
+        IRemoveArrayElementParams,
+        IChangeNodeLockParams,
+        ICreateByNodeTypeParams,
+        ICreateByAssetParams,
+        ICreateDragItem,
+        ICreateDragPointer,
+        IBeginCreateDragParams,
+        IUpdateCreateDragParams,
+        ICommitCreateDragParams,
+        CreateDragCancelReason,
+        ICancelCreateDragParams,
+        ICreateDragConfirmation,
+        CreateDragSession,
+        CreateDragErrorCode,
+        CreateDragError,
+        CreateDragResult,
+        BeginCreateDragResult,
+        UpdateCreateDragResult,
+        CommitCreateDragResult,
+        CancelCreateDragResult,
+        IChangeNodeOptions,
+        INodeService,
+        NodeEventType,
+        MobilityMode,
+        INodeEvents,
+        IPublicNodeService,
+        EventSourceType,
+        BUILTIN_NODE_CREATE_TARGETS_2 as BUILTIN_NODE_CREATE_TARGETS,
+        BuiltinNodeCreateEntryId_2 as BuiltinNodeCreateEntryId,
+        IPrefabEvents,
+        IPublicPrefabService,
+        IPrefabService,
+        ICreatePrefabFromNodeParams,
+        IApplyPrefabChangesParams,
+        IRevertToPrefabParams,
+        IUnpackPrefabInstanceParams,
+        IIsPrefabInstanceParams,
+        IGetPrefabInfoParams,
+        IUnlinkPrefabParams,
+        ITargetOverrideInfo,
+        PrefabState,
+        IPrefabStateInfo,
+        ICompPrefabInfo,
+        TEditorEntity,
+        IEditorService,
+        TEditorInstance,
+        IEditorEvents,
+        IEditorTarget,
+        IPublicEditorService,
+        SCENE_TEMPLATE_TYPE,
+        TSceneTemplateType,
+        CREATE_TYPES,
+        ICreateType,
+        ReloadResult,
+        TReloadFromDiskCode,
+        IReloadFromDiskDiagnostic,
+        IReloadFromDiskResult,
+        IBaseIdentifier,
+        ICreateOptions,
+        ISaveOptions,
+        IOpenOptions,
+        IReloadOptions,
+        IReloadFromDiskOptions,
+        ICloseOptions,
+        IScene,
+        IScriptService,
+        IScriptEvents,
+        IPublicScriptService,
+        IComponent,
+        IAddComponentOptions,
+        IRemoveComponentOptions,
+        IRemovedComponentInfo,
+        IQueryComponentOptions,
+        IRecalculateLODGroupBoundsOptions,
+        ILODGroupBoundsResult,
+        IInsertLODOptions,
+        IEraseLODOptions,
+        IQueryLODGroupRelativeHeightOptions,
+        ILODGroupLevelsResult,
+        ISetPropertyOptions,
+        IExecuteComponentMethodOptions,
+        Polygon2DPointsSource,
+        IRegeneratePolygon2DPointsOptions,
+        IRegeneratePolygon2DPointsResult,
+        IQueryClassesOptions,
+        IComponentService,
+        IComponentEvents,
+        IPublicComponentService,
+        IAssetService,
+        IAssetEvents,
+        IPublicAssetService,
+        ICustomLayerConfig,
+        IEngineService,
+        IEngineEvents,
+        IPublicEngineService,
+        AnimationMode,
+        AnimationEditorType,
+        AnimationPlayOperation,
+        IAnimationValue,
+        IAnimationPropertyType,
+        IAnimationKeyValueDump,
+        IAnimationCurveKeyData,
+        IAnimationCurveKeyDump,
+        IAnimationCurveChannelDump,
+        IAnimationCurveDump,
+        IAnimationTargetOptions,
+        IAnimationEnterOptions,
+        IAnimationExitOptions,
+        IAnimationTimeOptions,
+        IAnimationQueryClipOptions,
+        IAnimationQueryPropertyValueAtFrameOptions,
+        IAnimationQueryAuxiliaryCurveValueAtFrameOptions,
+        IAnimationSetTimeOptions,
+        IAnimationPlayStateOptions,
+        IAnimationEditClipOptions,
+        IAnimationRootResult,
+        IAnimationClipMenuItem,
+        IAnimationEventDump,
+        IAnimationEmbeddedPlayable,
+        IAnimationEmbeddedPlayerDump,
+        IAnimationEmbeddedPlayerGroup,
+        IAnimationAuxiliaryKeyDump,
+        IAnimationAuxiliaryCurveDump,
+        IAnimationClipDump,
+        IAnimationClipsInfo,
+        IAnimationPropertyInfo,
+        IAnimationOperation,
+        IAnimationOperationOptions,
+        IAnimationOperationResult,
+        IAnimationSaveOptions,
+        IAnimationService,
+        AnimationPlayState_2 as AnimationPlayState,
+        AnimationEventReason,
+        IAnimationRootInfo,
+        IAnimationStateInfo,
+        IAnimationStateChangedEvent,
+        IAnimationClipEvent,
+        IAnimationTimeChangedEvent,
+        IAnimationPropertyCommittedEvent,
+        IAnimationEvents,
+        IPublicAnimationService,
+        ISelectionService,
+        IPublicSelectionService,
+        ISelectionEvents,
+        IOperationService,
+        OperationEvent,
+        ISceneMouseEvent,
+        ISceneKeyboardEvent,
+        OperationPriority,
+        IPublicOperationService,
+        IUndoScope,
+        IUndoCommandMeta,
+        IUndoRedoResult,
+        IUndoOperationOptions,
+        IUndoCheckpoint,
+        IUndoPushWithPreviousOptions,
+        IUndoCommand,
+        IUndoGroupOptions,
+        IUndoBeginOptions,
+        IUndoService,
+        IRedoService,
+        IPublicUndoService,
+        IPublicRedoService,
+        IUndoEvents,
+        ICameraConfig,
+        IOriginAxesConfig,
+        ICameraService,
+        IPublicCameraService,
+        ICameraEvents,
+        IRectSnapConfigData,
+        IGizmoService,
+        IPublicGizmoService,
+        IGizmoEvents,
+        ISceneViewService,
+        IPublicSceneViewService,
+        ISceneViewEvents,
+        IPreviewInstance,
+        IPreviewService,
+        MotionPreviewDescNode_2 as MotionPreviewDescNode,
+        MotionPreviewVariable_2 as MotionPreviewVariable,
+        MotionPreviewDesc_2 as MotionPreviewDesc,
+        IMotionPreviewService,
+        IMaterialPreviewInstance,
+        ISpinePreviewInstance,
+        IPublicPreviewService,
+        IPreviewEvents,
+        PreviewPlayState,
+        IPreviewPlayStartOptions,
+        IPreviewPlayService,
+        IPreviewPlayEvents,
+        IPublicPreviewPlayService,
+        UIAlignType,
+        IUIService,
+        IPublicUIService,
+        IUIEvents,
+        IReflectionProbeSceneIdentity,
+        IReflectionProbeBakeOptions,
+        IReflectionProbeBakeResult,
+        IReflectionProbeBakeAllOptions,
+        IReflectionProbeBakeFailure,
+        IReflectionProbeBakeAllResult,
+        IReflectionProbeClearOptions,
+        IReflectionProbeClearFailure,
+        IReflectionProbeClearResult,
+        IReflectionProbeCancelOptions,
+        IReflectionProbeTaskState,
+        IReflectionProbeService,
+        IReflectionProbeEvents,
+        IPublicReflectionProbeService,
+        ITerrainTarget,
+        TerrainEditorMode,
+        TerrainSculptTool,
+        TerrainBrushKind,
+        ITerrainManageState,
+        ITerrainLayerState,
+        ITerrainLayerPatch,
+        ITerrainBrushState,
+        ITerrainPaintBrushState,
+        ITerrainSculptState,
+        ITerrainPaintState,
+        ITerrainEditorState,
+        ITerrainSnapshot,
+        ITerrainInvalidSnapshot,
+        TerrainReadResult,
+        ITerrainBrushPatch,
+        ITerrainPaintBrushPatch,
+        ITerrainSculptSessionPatch,
+        ITerrainPaintSessionPatch,
+        ITerrainBlockLayerSlot,
+        ITerrainBlockData,
+        ITerrainBlockSnapshot,
+        TerrainBlockReadResult,
+        ITerrainService,
+        TerrainLayerErrorCode,
+        TerrainLayerError,
+        IPublicTerrainService,
+        ITerrainEvents,
+        ISceneEvents,
+        IMessageManagerEvents,
+        normalizeReferenceImageConfig,
+        validateReferenceImageParameters,
+        IReferenceImageConfigItem,
+        IReferenceImageItem,
+        ReferenceImageVisibilityReason,
+        IReferenceImageError,
+        IReferenceImageState,
+        IReferenceImageParameters,
+        IReferenceImagePreviewOptions,
+        IReferenceImageCommitOptions,
+        IReferenceImageCancelOptions,
+        IReferenceImagePathOptions,
+        IReferenceImageVisibilityOptions,
+        IReferenceImageService,
+        IReferenceImageConfig,
+        IReferenceImageAuthoritySnapshot,
+        IReferenceImageAuthorityMutation,
+        IReferenceImageAuthorityStore,
+        IReferenceImageEvents,
+        IPublicReferenceImageService,
+        IReferenceImageFileService,
+        ILightProbeBakeOptions,
+        ILightProbeSetting,
+        ILightProbeSettings,
+        ILightProbeBakeCapabilities,
+        ILightProbeBakeResult,
+        ILightmapBakeOptions,
+        ILightmapBakeCapabilities,
+        ILightmapBakeResult,
+        ILightmapBakeInfo,
+        ILightmapClearResult,
+        ILightFXCancelResult,
+        ILightProbeBakeService,
+        ILightmapBakeService,
+        ILightFXBakeEvents,
+        IPublicLightProbeBakeService,
+        IPublicLightmapBakeService,
+        IParticlePlayInfo,
+        IParticleService,
+        IPublicParticleService,
+        IMainModule,
+        Scene_2 as Scene
+    }
+}
+export declare namespace CoreSceneIndex_2 {
     export {
         loadSceneI18n,
         init_2 as init,
@@ -16051,12 +17230,32 @@ export declare namespace CoreSceneIndex {
     }
 }
 export declare namespace CoreSceneMainProcessIndex {
+        export {
+        IMainModule,
+        Scene_2 as Scene
+    }
+}
+export declare namespace CoreSceneMainProcessIndex_2 {
     export {
         IMainModule,
         Scene_2 as Scene
     }
 }
 export declare namespace CoreSceneMainProcessRpc {
+        export {
+        ProcessRPC,
+        ISceneCommandProvider_2 as ISceneCommandProvider,
+        SceneCommandProviderRegistration_2 as SceneCommandProviderRegistration,
+        SceneCommandRequestOptions_2 as SceneCommandRequestOptions,
+        WorkerSceneCommandProvider_2 as WorkerSceneCommandProvider,
+        SceneHostLocalExecutor,
+        SceneHostModules,
+        SceneRpcClient,
+        RpcProxy,
+        Rpc
+    }
+}
+export declare namespace CoreSceneMainProcessRpc_2 {
     export {
         ProcessRPC,
         ISceneCommandProvider_2 as ISceneCommandProvider,
@@ -16071,16 +17270,35 @@ export declare namespace CoreSceneMainProcessRpc {
     }
 }
 export declare namespace CoreSceneRuntimeResourcesSceneRoutes {
+        export {
+        sceneResourceRoutes
+    }
+}
+export declare namespace CoreSceneRuntimeResourcesSceneRoutes_2 {
     export {
         sceneResourceRoutes
     }
 }
 export declare namespace CoreSceneRuntimeResourcesScriptingRoutes {
+        export {
+        scriptingRoutes
+    }
+}
+export declare namespace CoreSceneRuntimeResourcesScriptingRoutes_2 {
     export {
         scriptingRoutes
     }
 }
 export declare namespace CoreSceneRuntimeResourcesSettings {
+        export {
+        getCachedPreviewSettings,
+        getCachedSceneEditorSettings,
+        isPreviewSettingsReady,
+        invalidatePreviewSettings,
+        PreviewNotReadyError
+    }
+}
+export declare namespace CoreSceneRuntimeResourcesSettings_2 {
     export {
         getCachedPreviewSettings,
         getCachedSceneEditorSettings,
@@ -16183,8 +17401,8 @@ declare class DumpUtil {
 }
 export declare namespace Editor {
     export {
-        Host,
-        Browser
+        Host_2 as Host,
+        Browser_2 as Browser
     }
 }
 declare class EditorPrefabUtils {
@@ -16384,7 +17602,7 @@ declare interface HandlerInfo extends AssetHandlerInfo {
 }
 declare function hasOneKindOfComponent(node: Node_2 | Scene, kind: any): boolean;
 export declare namespace Host {
-    export {
+        export {
         CoreSceneCommonIndex,
         CoreSceneCommonPreview,
         CoreSceneCommonReflectionProbe,
@@ -16395,6 +17613,59 @@ export declare namespace Host {
         CoreSceneRuntimeResourcesScriptingRoutes,
         CoreSceneRuntimeResourcesSettings
     }
+}
+export declare namespace Host_2 {
+    export {
+        CoreSceneCommonIndex_2 as CoreSceneCommonIndex,
+        CoreSceneCommonPreview_2 as CoreSceneCommonPreview,
+        CoreSceneCommonReflectionProbe_2 as CoreSceneCommonReflectionProbe,
+        CoreSceneIndex_2 as CoreSceneIndex,
+        CoreSceneMainProcessIndex_2 as CoreSceneMainProcessIndex,
+        CoreSceneMainProcessRpc_2 as CoreSceneMainProcessRpc,
+        CoreSceneRuntimeResourcesSceneRoutes_2 as CoreSceneRuntimeResourcesSceneRoutes,
+        CoreSceneRuntimeResourcesScriptingRoutes_2 as CoreSceneRuntimeResourcesScriptingRoutes,
+        CoreSceneRuntimeResourcesSettings_2 as CoreSceneRuntimeResourcesSettings
+    }
+}
+export declare interface HostCapabilities {
+    readonly apiVersion: 1;
+    readonly cliVersion: string;
+    readonly identity: object;
+    readonly modules: HostModules;
+    readonly portable: Pick<BrowserModules, 'scene/session/client' | 'scene/session/methods' | 'scene/session/protocol'>;
+    readonly browserHostPath: string;
+}
+export declare interface HostModules {
+    'commands/base': CapabilityModule<Editor_2.Host, 'CommandsBase'>;
+    'core/assets/index': CapabilityModule<Editor_3.Host, 'CoreAssetsIndex'>;
+    'core/base/editor-shim': CapabilityModule<Editor_2.Host, 'CoreBaseEditorShim'>;
+    'core/base/i18n': CapabilityModule<Editor_2.Host, 'CoreBaseI18n'>;
+    'core/base/utils/uuid': CapabilityModule<Editor_2.Host, 'CoreBaseUtilsUuid'>;
+    'core/builder/@types/protected': CapabilityModule<Editor_4.Host, 'CoreBuilderTypesProtected'>;
+    'core/builder/index': CapabilityModule<Editor_4.Host, 'CoreBuilderIndex'>;
+    'core/builder/platforms/web-common/utils': CapabilityModule<Editor_4.Host, 'CoreBuilderPlatformsWebCommonUtils'>;
+    'core/builder/share/common-options-validator': CapabilityModule<Editor_4.Host, 'CoreBuilderShareCommonOptionsValidator'>;
+    'core/configuration/index': CapabilityModule<Editor_5.Host, 'CoreConfigurationIndex'>;
+    'core/configuration/script/interface': CapabilityModule<Editor_5.Host, 'CoreConfigurationScriptInterface'>;
+    'core/extension-roots': CapabilityModule<Editor_6.Host, 'CoreExtensionRoots'>;
+    'core/launcher': CapabilityModule<Editor_6.Host, 'CoreLauncher'>;
+    'core/project/index': CapabilityModule<Editor_7.Host, 'CoreProjectIndex'>;
+    'core/scene/common/index': CapabilityModule<Editor_8.Host, 'CoreSceneCommonIndex'>;
+    'core/scene/common/preview': CapabilityModule<Editor_8.Host, 'CoreSceneCommonPreview'>;
+    'core/scene/common/reflection-probe': CapabilityModule<Editor_8.Host, 'CoreSceneCommonReflectionProbe'>;
+    'core/scene/index': CapabilityModule<Editor_8.Host, 'CoreSceneIndex'>;
+    'core/scene/main-process/index': CapabilityModule<Editor_8.Host, 'CoreSceneMainProcessIndex'>;
+    'core/scene/main-process/rpc': CapabilityModule<Editor_8.Host, 'CoreSceneMainProcessRpc'>;
+    'core/scene/runtime/resources/scene-routes': CapabilityModule<Editor_8.Host, 'CoreSceneRuntimeResourcesSceneRoutes'>;
+    'core/scene/runtime/resources/scripting-routes': CapabilityModule<Editor_8.Host, 'CoreSceneRuntimeResourcesScriptingRoutes'>;
+    'core/scene/runtime/resources/settings': CapabilityModule<Editor_8.Host, 'CoreSceneRuntimeResourcesSettings'>;
+    'core/scripting/index': CapabilityModule<Editor_9.Host, 'CoreScriptingIndex'>;
+    'global': CapabilityModule<Editor_6.Host, 'Global'>;
+    'lib/simulator/simulator': CapabilityModule<Editor_10.Host, 'LibSimulatorSimulator'>;
+    'server/index': CapabilityModule<Editor_6.Host, 'ServerIndex'>;
+    'server/interfaces': CapabilityModule<Editor_6.Host, 'ServerInterfaces'>;
+    'server/middleware/index': CapabilityModule<Editor_6.Host, 'ServerMiddlewareIndex'>;
+    'server/socket': CapabilityModule<Editor_6.Host, 'ServerSocket'>;
 }
 declare class I18n {
     _lang: string;
@@ -18067,6 +19338,38 @@ declare const Scene_2: {
     querySceneSerializedData: () => Promise<string>;
 };
 export declare namespace Scene_3 {
+        export {
+        ReferenceImageService,
+        LightProbeBakeService,
+        LightmapBakeService,
+        register,
+        getServiceAll,
+        queryRegisteredService,
+        ServiceName,
+        Service,
+        EditorService,
+        NodeService,
+        ScriptService,
+        AssetService,
+        TerrainService,
+        IOptionBase,
+        ISceneEvents_2 as ISceneEvents,
+        ComponentService,
+        EngineService,
+        NeedAnimState,
+        AnimationService,
+        PrefabService,
+        SelectionService,
+        UndoService,
+        RedoService,
+        ParticleService,
+        ReflectionProbeService,
+        globalEventEmitter,
+        GlobalEventManager,
+        ServiceEvents
+    }
+}
+export declare namespace Scene_4 {
     export {
         ReferenceImageService,
         LightProbeBakeService,
@@ -18099,6 +19402,12 @@ export declare namespace Scene_3 {
     }
 }
 export declare namespace SceneAnimationPropertyCommitEvent {
+        export {
+        normalizeAnimationPropertyCommitPath,
+        broadcastAnimationPropertyCommitted
+    }
+}
+export declare namespace SceneAnimationPropertyCommitEvent_2 {
     export {
         normalizeAnimationPropertyCommitPath,
         broadcastAnimationPropertyCommitted
@@ -18120,6 +19429,335 @@ export declare interface SceneCommandResult {
     version: SceneVersion;
 }
 export declare namespace SceneCommon {
+        export {
+        SceneReadyChannel,
+        SceneProcessEventTag,
+        INodeProperties,
+        IUpdateNodeParams,
+        IUpdateNodeResult,
+        INodeIdentifier,
+        INodeInfo,
+        IComponentIdentifier,
+        IComponentInfo,
+        ISetPropertyOptionsInfo,
+        ISceneInfo,
+        OptimizationPolicy,
+        IPrefabInstance,
+        IMountedChildrenInfo,
+        IPropertyOverrideInfo,
+        ITargetInfo,
+        IMountedComponentsInfo,
+        ITargetOverrideDetail,
+        IPrefabDetail,
+        IPrefabInfo,
+        IPropertyPreviewTarget,
+        IPreviewSetPropertyOptions,
+        IPropertyPreviewResult,
+        INodeTreeComponent,
+        INodeTreeItem,
+        IQueryNodeTreeParams,
+        SerializedNodeData,
+        ISerializeNodesParams,
+        ICreateBySerializedDataParams,
+        NodeType,
+        PrefabCanvasHandling,
+        ICreateNodePreflightResult,
+        INodeDumpOptions,
+        IQueryNodeParams,
+        IPrefab,
+        INode,
+        IDeleteNodeParams,
+        IDeleteNodeResult,
+        IClipboardState,
+        ISetParentParams,
+        IReorderParams,
+        ICopyParams,
+        IPasteParams,
+        IDuplicateParams,
+        ICutParams,
+        IMoveArrayElementParams,
+        IRemoveArrayElementParams,
+        IChangeNodeLockParams,
+        ICreateByNodeTypeParams,
+        ICreateByAssetParams,
+        ICreateDragItem,
+        ICreateDragPointer,
+        IBeginCreateDragParams,
+        IUpdateCreateDragParams,
+        ICommitCreateDragParams,
+        CreateDragCancelReason,
+        ICancelCreateDragParams,
+        ICreateDragConfirmation,
+        CreateDragSession,
+        CreateDragErrorCode,
+        CreateDragError,
+        CreateDragResult,
+        BeginCreateDragResult,
+        UpdateCreateDragResult,
+        CommitCreateDragResult,
+        CancelCreateDragResult,
+        IChangeNodeOptions,
+        INodeService,
+        NodeEventType,
+        MobilityMode,
+        INodeEvents,
+        IPublicNodeService,
+        EventSourceType,
+        BUILTIN_NODE_CREATE_TARGETS_2 as BUILTIN_NODE_CREATE_TARGETS,
+        BuiltinNodeCreateEntryId_2 as BuiltinNodeCreateEntryId,
+        IPrefabEvents,
+        IPublicPrefabService,
+        IPrefabService,
+        ICreatePrefabFromNodeParams,
+        IApplyPrefabChangesParams,
+        IRevertToPrefabParams,
+        IUnpackPrefabInstanceParams,
+        IIsPrefabInstanceParams,
+        IGetPrefabInfoParams,
+        IUnlinkPrefabParams,
+        ITargetOverrideInfo,
+        PrefabState,
+        IPrefabStateInfo,
+        ICompPrefabInfo,
+        TEditorEntity,
+        IEditorService,
+        TEditorInstance,
+        IEditorEvents,
+        IEditorTarget,
+        IPublicEditorService,
+        SCENE_TEMPLATE_TYPE,
+        TSceneTemplateType,
+        CREATE_TYPES,
+        ICreateType,
+        ReloadResult,
+        TReloadFromDiskCode,
+        IReloadFromDiskDiagnostic,
+        IReloadFromDiskResult,
+        IBaseIdentifier,
+        ICreateOptions,
+        ISaveOptions,
+        IOpenOptions,
+        IReloadOptions,
+        IReloadFromDiskOptions,
+        ICloseOptions,
+        IScene,
+        IScriptService,
+        IScriptEvents,
+        IPublicScriptService,
+        IComponent,
+        IAddComponentOptions,
+        IRemoveComponentOptions,
+        IRemovedComponentInfo,
+        IQueryComponentOptions,
+        IRecalculateLODGroupBoundsOptions,
+        ILODGroupBoundsResult,
+        IInsertLODOptions,
+        IEraseLODOptions,
+        IQueryLODGroupRelativeHeightOptions,
+        ILODGroupLevelsResult,
+        ISetPropertyOptions,
+        IExecuteComponentMethodOptions,
+        Polygon2DPointsSource,
+        IRegeneratePolygon2DPointsOptions,
+        IRegeneratePolygon2DPointsResult,
+        IQueryClassesOptions,
+        IComponentService,
+        IComponentEvents,
+        IPublicComponentService,
+        IAssetService,
+        IAssetEvents,
+        IPublicAssetService,
+        ICustomLayerConfig,
+        IEngineService,
+        IEngineEvents,
+        IPublicEngineService,
+        AnimationMode,
+        AnimationEditorType,
+        AnimationPlayOperation,
+        IAnimationValue,
+        IAnimationPropertyType,
+        IAnimationKeyValueDump,
+        IAnimationCurveKeyData,
+        IAnimationCurveKeyDump,
+        IAnimationCurveChannelDump,
+        IAnimationCurveDump,
+        IAnimationTargetOptions,
+        IAnimationEnterOptions,
+        IAnimationExitOptions,
+        IAnimationTimeOptions,
+        IAnimationQueryClipOptions,
+        IAnimationQueryPropertyValueAtFrameOptions,
+        IAnimationQueryAuxiliaryCurveValueAtFrameOptions,
+        IAnimationSetTimeOptions,
+        IAnimationPlayStateOptions,
+        IAnimationEditClipOptions,
+        IAnimationRootResult,
+        IAnimationClipMenuItem,
+        IAnimationEventDump,
+        IAnimationEmbeddedPlayable,
+        IAnimationEmbeddedPlayerDump,
+        IAnimationEmbeddedPlayerGroup,
+        IAnimationAuxiliaryKeyDump,
+        IAnimationAuxiliaryCurveDump,
+        IAnimationClipDump,
+        IAnimationClipsInfo,
+        IAnimationPropertyInfo,
+        IAnimationOperation,
+        IAnimationOperationOptions,
+        IAnimationOperationResult,
+        IAnimationSaveOptions,
+        IAnimationService,
+        AnimationPlayState_2 as AnimationPlayState,
+        AnimationEventReason,
+        IAnimationRootInfo,
+        IAnimationStateInfo,
+        IAnimationStateChangedEvent,
+        IAnimationClipEvent,
+        IAnimationTimeChangedEvent,
+        IAnimationPropertyCommittedEvent,
+        IAnimationEvents,
+        IPublicAnimationService,
+        ISelectionService,
+        IPublicSelectionService,
+        ISelectionEvents,
+        IOperationService,
+        OperationEvent,
+        ISceneMouseEvent,
+        ISceneKeyboardEvent,
+        OperationPriority,
+        IPublicOperationService,
+        IUndoScope,
+        IUndoCommandMeta,
+        IUndoRedoResult,
+        IUndoOperationOptions,
+        IUndoCheckpoint,
+        IUndoPushWithPreviousOptions,
+        IUndoCommand,
+        IUndoGroupOptions,
+        IUndoBeginOptions,
+        IUndoService,
+        IRedoService,
+        IPublicUndoService,
+        IPublicRedoService,
+        IUndoEvents,
+        ICameraConfig,
+        IOriginAxesConfig,
+        ICameraService,
+        IPublicCameraService,
+        ICameraEvents,
+        IRectSnapConfigData,
+        IGizmoService,
+        IPublicGizmoService,
+        IGizmoEvents,
+        ISceneViewService,
+        IPublicSceneViewService,
+        ISceneViewEvents,
+        IPreviewInstance,
+        IPreviewService,
+        MotionPreviewDescNode_2 as MotionPreviewDescNode,
+        MotionPreviewVariable_2 as MotionPreviewVariable,
+        MotionPreviewDesc_2 as MotionPreviewDesc,
+        IMotionPreviewService,
+        IMaterialPreviewInstance,
+        ISpinePreviewInstance,
+        IPublicPreviewService,
+        IPreviewEvents,
+        PreviewPlayState,
+        IPreviewPlayStartOptions,
+        IPreviewPlayService,
+        IPreviewPlayEvents,
+        IPublicPreviewPlayService,
+        UIAlignType,
+        IUIService,
+        IPublicUIService,
+        IUIEvents,
+        IReflectionProbeSceneIdentity,
+        IReflectionProbeBakeOptions,
+        IReflectionProbeBakeResult,
+        IReflectionProbeBakeAllOptions,
+        IReflectionProbeBakeFailure,
+        IReflectionProbeBakeAllResult,
+        IReflectionProbeClearOptions,
+        IReflectionProbeClearFailure,
+        IReflectionProbeClearResult,
+        IReflectionProbeCancelOptions,
+        IReflectionProbeTaskState,
+        IReflectionProbeService,
+        IReflectionProbeEvents,
+        IPublicReflectionProbeService,
+        ITerrainTarget,
+        TerrainEditorMode,
+        TerrainSculptTool,
+        TerrainBrushKind,
+        ITerrainManageState,
+        ITerrainLayerState,
+        ITerrainLayerPatch,
+        ITerrainBrushState,
+        ITerrainPaintBrushState,
+        ITerrainSculptState,
+        ITerrainPaintState,
+        ITerrainEditorState,
+        ITerrainSnapshot,
+        ITerrainInvalidSnapshot,
+        TerrainReadResult,
+        ITerrainBrushPatch,
+        ITerrainPaintBrushPatch,
+        ITerrainSculptSessionPatch,
+        ITerrainPaintSessionPatch,
+        ITerrainBlockLayerSlot,
+        ITerrainBlockData,
+        ITerrainBlockSnapshot,
+        TerrainBlockReadResult,
+        ITerrainService,
+        TerrainLayerErrorCode,
+        TerrainLayerError,
+        IPublicTerrainService,
+        ITerrainEvents,
+        ISceneEvents,
+        IMessageManagerEvents,
+        normalizeReferenceImageConfig,
+        validateReferenceImageParameters,
+        IReferenceImageConfigItem,
+        IReferenceImageItem,
+        ReferenceImageVisibilityReason,
+        IReferenceImageError,
+        IReferenceImageState,
+        IReferenceImageParameters,
+        IReferenceImagePreviewOptions,
+        IReferenceImageCommitOptions,
+        IReferenceImageCancelOptions,
+        IReferenceImagePathOptions,
+        IReferenceImageVisibilityOptions,
+        IReferenceImageService,
+        IReferenceImageConfig,
+        IReferenceImageAuthoritySnapshot,
+        IReferenceImageAuthorityMutation,
+        IReferenceImageAuthorityStore,
+        IReferenceImageEvents,
+        IPublicReferenceImageService,
+        IReferenceImageFileService,
+        ILightProbeBakeOptions,
+        ILightProbeSetting,
+        ILightProbeSettings,
+        ILightProbeBakeCapabilities,
+        ILightProbeBakeResult,
+        ILightmapBakeOptions,
+        ILightmapBakeCapabilities,
+        ILightmapBakeResult,
+        ILightmapBakeInfo,
+        ILightmapClearResult,
+        ILightFXCancelResult,
+        ILightProbeBakeService,
+        ILightmapBakeService,
+        ILightFXBakeEvents,
+        IPublicLightProbeBakeService,
+        IPublicLightmapBakeService,
+        IParticlePlayInfo,
+        IParticleService,
+        IPublicParticleService
+    }
+}
+export declare namespace SceneCommon_2 {
     export {
         SceneReadyChannel,
         SceneProcessEventTag,
@@ -18461,6 +20099,17 @@ declare class SceneConfig {
     set(path: string, value: any, scope?: ConfigurationScope): Promise<boolean>;
 }
 export declare namespace SceneConfig_2 {
+        export {
+        IOriginAxesConfig,
+        ICameraConfig,
+        IRectSnapConfig,
+        IGizmoConfig,
+        ISceneViewConfig,
+        ISceneConfig,
+        sceneConfigInstance
+    }
+}
+export declare namespace SceneConfig_3 {
     export {
         IOriginAxesConfig,
         ICameraConfig,
@@ -18473,6 +20122,22 @@ export declare namespace SceneConfig_2 {
 }
 declare const sceneConfigInstance: SceneConfig;
 export declare namespace SceneContext {
+        export {
+        BaseService,
+        register,
+        Service,
+        queryRegisteredService,
+        getServiceAll,
+        ServiceEvents,
+        registerViewUpdate,
+        registerTerrainSessionResolver,
+        TerrainSession,
+        registerNodeCreateDragFactory,
+        ICreateDragHost,
+        INodeCreateDragController
+    }
+}
+export declare namespace SceneContext_2 {
     export {
         BaseService,
         register,
@@ -18489,17 +20154,34 @@ export declare namespace SceneContext {
     }
 }
 export declare namespace SceneDump {
+        export {
+        _default_3 as default
+    }
+}
+export declare namespace SceneDump_2 {
     export {
         _default_3 as default
     }
 }
 export declare namespace SceneEditorSession {
+        export {
+        IEditorSessionSnapshot,
+        IEditorSessionService
+    }
+}
+export declare namespace SceneEditorSession_2 {
     export {
         IEditorSessionSnapshot,
         IEditorSessionService
     }
 }
 export declare namespace SceneEngine {
+        export {
+        EngineService,
+        NeedAnimState
+    }
+}
+export declare namespace SceneEngine_2 {
     export {
         EngineService,
         NeedAnimState
@@ -18529,6 +20211,13 @@ declare interface SceneHostModules {
     reflectionProbeBakeHost: typeof reflectionProbeBakeHost;
 }
 export declare namespace SceneI18n {
+        export {
+        i18n_2 as default,
+        initLocalI18n,
+        reloadLocalI18n
+    }
+}
+export declare namespace SceneI18n_2 {
     export {
         i18n_2 as default,
         initLocalI18n,
@@ -18536,11 +20225,22 @@ export declare namespace SceneI18n {
     }
 }
 export declare namespace SceneLightProbeNormalReset {
+        export {
+        installLightProbeNormalReset
+    }
+}
+export declare namespace SceneLightProbeNormalReset_2 {
     export {
         installLightProbeNormalReset
     }
 }
 export declare namespace SceneMessage {
+        export {
+        messageManager,
+        MessageManager
+    }
+}
+export declare namespace SceneMessage_2 {
     export {
         messageManager,
         MessageManager
@@ -18554,12 +20254,26 @@ declare enum SceneModeType {
     Unset = ""
 }
 export declare namespace SceneNode {
+        export {
+        nodeManager as default,
+        NodeManager
+    }
+}
+export declare namespace SceneNode_2 {
     export {
         nodeManager as default,
         NodeManager
     }
 }
 export declare namespace SceneNodeNodeCreate {
+        export {
+        loadAny,
+        createNodeByAsset,
+        queryCanvasRequiredByAsset,
+        createShouldHideInHierarchyCanvasNode
+    }
+}
+export declare namespace SceneNodeNodeCreate_2 {
     export {
         loadAny,
         createNodeByAsset,
@@ -18568,6 +20282,14 @@ export declare namespace SceneNodeNodeCreate {
     }
 }
 export declare namespace SceneNodeNodeTypeConfig {
+        export {
+        NODE_CONFIGS as default,
+        NodeConfig,
+        NodeMap,
+        NODE_CONFIGS
+    }
+}
+export declare namespace SceneNodeNodeTypeConfig_2 {
     export {
         NODE_CONFIGS as default,
         NodeConfig,
@@ -18576,6 +20298,17 @@ export declare namespace SceneNodeNodeTypeConfig {
     }
 }
 export declare namespace SceneNodeNodeUtils {
+        export {
+        getUICanvasNode,
+        getUITransformParentNode,
+        hasOneKindOfComponent,
+        getNodeName,
+        setLayer,
+        isEditorNode,
+        isPartOfNode
+    }
+}
+export declare namespace SceneNodeNodeUtils_2 {
     export {
         getUICanvasNode,
         getUITransformParentNode,
@@ -18587,6 +20320,16 @@ export declare namespace SceneNodeNodeUtils {
     }
 }
 export declare namespace SceneNodePrefabCanvasMutation {
+        export {
+        createPendingPrefabCanvasMutation,
+        restorePrefabRoot,
+        removePrefabPreviewCanvasNode,
+        IPrefabCanvasUndoRecord,
+        IPendingPrefabCanvasMutation,
+        IPrefabCanvasMutationEffects
+    }
+}
+export declare namespace SceneNodePrefabCanvasMutation_2 {
     export {
         createPendingPrefabCanvasMutation,
         restorePrefabRoot,
@@ -18597,6 +20340,17 @@ export declare namespace SceneNodePrefabCanvasMutation {
     }
 }
 export declare namespace SceneOperationTypes {
+        export {
+        ISceneMouseEvent,
+        SceneMouseEvent,
+        SceneKeyboardEvent,
+        SceneDragEvent,
+        OperationEvent,
+        ISceneKeyboardEvent,
+        OperationPriority
+    }
+}
+export declare namespace SceneOperationTypes_2 {
     export {
         ISceneMouseEvent,
         SceneMouseEvent,
@@ -18608,6 +20362,11 @@ export declare namespace SceneOperationTypes {
     }
 }
 export declare namespace ScenePrefabPrefabEditorUtils {
+        export {
+        editorPrefabUtils
+    }
+}
+export declare namespace ScenePrefabPrefabEditorUtils_2 {
     export {
         editorPrefabUtils
     }
@@ -18620,6 +20379,11 @@ export declare interface SceneRecordedChange {
     dump: any;
 }
 export declare namespace SceneReferenceImage {
+        export {
+        ReferenceImageService
+    }
+}
+export declare namespace SceneReferenceImage_2 {
     export {
         ReferenceImageService
     }
@@ -18642,6 +20406,12 @@ declare const sceneResourceRoutes: ({
     handler(req: Request_2, res: Response_2, next: NextFunction): Promise<void>;
 })[];
 export declare namespace SceneRpc {
+        export {
+        RpcProxy_2 as RpcProxy,
+        Rpc_2 as Rpc
+    }
+}
+export declare namespace SceneRpc_2 {
     export {
         RpcProxy_2 as RpcProxy,
         Rpc_2 as Rpc
@@ -18654,6 +20424,19 @@ declare interface SceneRpcClient {
     isConnect(): boolean | undefined;
 }
 export declare namespace SceneSceneLightProbeSnapshot {
+        export {
+        beginLightProbeRestore,
+        isLightProbeRestoreInProgress,
+        getLightProbeSnapshotScenes,
+        captureLightProbeData,
+        restoreLightProbeData,
+        captureLightProbeGroup,
+        restoreLightProbeGroup,
+        LightProbeDataSnapshot,
+        LightProbeGroupSnapshot
+    }
+}
+export declare namespace SceneSceneLightProbeSnapshot_2 {
     export {
         beginLightProbeRestore,
         isLightProbeRestoreInProgress,
@@ -18667,6 +20450,16 @@ export declare namespace SceneSceneLightProbeSnapshot {
     }
 }
 export declare namespace SceneSceneLightProbeTransform {
+        export {
+        isLightProbeTransformInProgress,
+        flushLightProbeTransformEdit,
+        beginLightProbeTransformEdit,
+        getLightProbeTransformScene,
+        synchronizeLightProbeTransform,
+        withLightProbeTransformScenes
+    }
+}
+export declare namespace SceneSceneLightProbeTransform_2 {
     export {
         isLightProbeTransformInProgress,
         flushLightProbeTransformEdit,
@@ -18677,12 +20470,24 @@ export declare namespace SceneSceneLightProbeTransform {
     }
 }
 export declare namespace SceneSceneUtils {
+        export {
+        withTimeout,
+        sceneUtils
+    }
+}
+export declare namespace SceneSceneUtils_2 {
     export {
         withTimeout,
         sceneUtils
     }
 }
 export declare namespace SceneServiceManager {
+        export {
+        ServiceManager,
+        serviceManager
+    }
+}
+export declare namespace SceneServiceManager_2 {
     export {
         ServiceManager,
         serviceManager
@@ -18698,8 +20503,13 @@ export declare class SceneSessionClient {
     private fetch;
 }
 export declare namespace SceneSessionClient_2 {
-    export {
+        export {
         SceneSessionClient_3 as SceneSessionClient
+    }
+}
+export declare namespace SceneSessionClient_3 {
+    export {
+        SceneSessionClient_4 as SceneSessionClient
     }
 }
 export declare interface SceneSessionCommand extends SceneCommand {
@@ -18744,7 +20554,8 @@ export declare interface SceneSessionDescriptor {
 }
 export declare class SceneSessionError extends Error {
     readonly code: string;
-    constructor(code: string, message: string);
+    readonly errorCode?: string | undefined;
+    constructor(code: string, message: string, errorCode?: string | undefined);
 }
 export declare interface SceneSessionEvent {
     sequence: number;
@@ -18754,12 +20565,32 @@ export declare interface SceneSessionEvent {
     events: string[];
 }
 export declare namespace SceneSessionMethods {
-    export {
+        export {
         sceneSessionMethods
     }
 }
 declare const sceneSessionMethods: Record<string, readonly string[]>;
+export declare namespace SceneSessionMethods_2 {
+    export {
+        sceneSessionMethods
+    }
+}
 export declare namespace SceneSessionProtocol {
+        export {
+        SceneVersion_2 as SceneVersion,
+        SceneCommand_2 as SceneCommand,
+        SceneSessionCommand_2 as SceneSessionCommand,
+        SceneSessionEvent_2 as SceneSessionEvent,
+        SceneSessionSnapshot_2 as SceneSessionSnapshot,
+        SceneRenderSnapshot_2 as SceneRenderSnapshot,
+        SceneRecordedChange_2 as SceneRecordedChange,
+        SceneSessionDescriptor_2 as SceneSessionDescriptor,
+        SceneCommandResult_2 as SceneCommandResult,
+        SceneEventBatch_2 as SceneEventBatch,
+        SceneSessionError_2 as SceneSessionError
+    }
+}
+export declare namespace SceneSessionProtocol_2 {
     export {
         SceneVersion_2 as SceneVersion,
         SceneCommand_2 as SceneCommand,
@@ -18827,6 +20658,14 @@ declare class SceneUtil {
 }
 declare const sceneUtils: SceneUtil;
 export declare namespace SceneUtilsAssetReload {
+        export {
+        setAssetBundleRefresher,
+        refreshAssetBundles,
+        removePreviewAssetCache,
+        loadPreviewAsset
+    }
+}
+export declare namespace SceneUtilsAssetReload_2 {
     export {
         setAssetBundleRefresher,
         refreshAssetBundles,
@@ -18835,6 +20674,14 @@ export declare namespace SceneUtilsAssetReload {
     }
 }
 export declare namespace SceneUtilsEditorNode {
+        export {
+        getEditorNodeByPath,
+        getEditorNodeByUuid,
+        getEditorNodeUuidByPath,
+        getEditorNodePath
+    }
+}
+export declare namespace SceneUtilsEditorNode_2 {
     export {
         getEditorNodeByPath,
         getEditorNodeByUuid,
@@ -18843,11 +20690,21 @@ export declare namespace SceneUtilsEditorNode {
     }
 }
 export declare namespace SceneUtilsStateMachineFiniteStateMachine {
+        export {
+        FiniteStateMachine as default
+    }
+}
+export declare namespace SceneUtilsStateMachineFiniteStateMachine_2 {
     export {
         FiniteStateMachine as default
     }
 }
 export declare namespace SceneUtilsStateMachineStateInterface {
+        export {
+        IState as default
+    }
+}
+export declare namespace SceneUtilsStateMachineStateInterface_2 {
     export {
         IState as default
     }
@@ -19144,6 +21001,7 @@ declare interface TypedAssetManager extends EventEmitter {
     queryAssetMeta: typeof assetQuery_2.queryAssetMeta;
     querySubAssetName: typeof assetQuery_2.querySubAssetName;
     queryAssetMtime: typeof assetQuery_2.queryAssetMtime;
+    queryProjectFormatMode(): ProjectFormatMode;
     importAsset: typeof assetOperation.importAsset;
     copyAsset: typeof assetOperation.copyAsset;
     saveAssetMeta: typeof assetOperation.saveAssetMeta;
@@ -19479,6 +21337,20 @@ declare interface CompilationStatus {
     };
 }
 export declare namespace CoreScriptingIndex {
+        export {
+        title,
+        _default as default,
+        AssetChangeInfo_2 as AssetChangeInfo,
+        AssetChangeType_2 as AssetChangeType,
+        SharedSettings_2 as SharedSettings,
+        IPluginScriptInfo_2 as IPluginScriptInfo,
+        CCEModuleMap,
+        EventType,
+        TypeScriptAssetInfoCache,
+        compilationState
+    }
+}
+export declare namespace CoreScriptingIndex_2 {
     export {
         title,
         _default as default,
@@ -19509,7 +21381,7 @@ declare interface DBInfo {
 declare const _default: ScriptManager;
 export declare namespace Editor {
     export {
-        Host
+        Host_2 as Host
     }
 }
 declare type EventType = 'pack-build-end' | 'pack-build-start' | 'compiled' | 'compile-start' | 'compilation-status';
@@ -19521,8 +21393,13 @@ export declare interface FilterPluginOptions {
 }
 export declare function getProgrammingFacet(): Promise<ProgrammingFacet>;
 export declare namespace Host {
-    export {
+        export {
         CoreScriptingIndex
+    }
+}
+export declare namespace Host_2 {
+    export {
+        CoreScriptingIndex_2 as CoreScriptingIndex
     }
 }
 export declare interface IEngineOptions {
@@ -19676,14 +21553,19 @@ export declare const buildNative: (enginePath?: string) => Promise<void>;
 export declare const buildRuntime: (enginePath?: string) => Promise<void>;
 export declare namespace Editor {
     export {
-        Host
+        Host_2 as Host
     }
 }
 export declare const getExecutablePath: (enginePath?: string) => Promise<string | null>;
 export declare const getManifest: (enginePath?: string) => Promise<ISimulatorManifest | null>;
 export declare namespace Host {
-    export {
+        export {
         LibSimulatorSimulator
+    }
+}
+export declare namespace Host_2 {
+    export {
+        LibSimulatorSimulator_2 as LibSimulatorSimulator
     }
 }
 export declare const isBuilt: (enginePath?: string) => Promise<boolean>;
@@ -19709,6 +21591,21 @@ export declare interface ISimulatorManifest {
     formatVersion: 1;
 }
 export declare namespace LibSimulatorSimulator {
+        export {
+        ISimulatorBuildState_2 as ISimulatorBuildState,
+        ISimulatorLogEntry_2 as ISimulatorLogEntry,
+        ISimulatorManifest_2 as ISimulatorManifest,
+        build_2 as build,
+        buildNative_2 as buildNative,
+        buildRuntime_2 as buildRuntime,
+        isBuilt_2 as isBuilt,
+        getManifest_2 as getManifest,
+        getExecutablePath_2 as getExecutablePath,
+        onLog_2 as onLog,
+        onDidChangeBuildState_2 as onDidChangeBuildState
+    }
+}
+export declare namespace LibSimulatorSimulator_2 {
     export {
         ISimulatorBuildState_2 as ISimulatorBuildState,
         ISimulatorLogEntry_2 as ISimulatorLogEntry,
@@ -19725,6 +21622,138 @@ export declare namespace LibSimulatorSimulator {
 }
 export declare const onDidChangeBuildState: (listener: (state: ISimulatorBuildState) => void) => () => void;
 export declare const onLog: (listener: (entry: ISimulatorLogEntry) => void) => () => void;
+export { }
+"
+`;
+
+exports[`DTS API compatibility tscene.d.ts should match snapshot 1`] = `
+"export declare function clearProjectFormatModeCache(projectPath?: string): void;
+export declare function convert(projectPath: string, options?: ConvertArgs & {
+    enginePath?: string;
+}): ConvertResult;
+export declare interface ConvertArgs {
+    target?: string;
+    out?: string;
+    to?: ConvertFormat;
+    quantize?: boolean;
+    inPlace?: boolean;
+    dryRun?: boolean;
+}
+export declare interface ConvertedFile {
+    from: string;
+    to?: string;
+    status: 'ok' | 'incomplete' | 'error';
+    message?: string;
+    unnamedTypes?: string[];
+    kept?: number;
+    quantize?: QuantizeReport;
+}
+export declare type ConvertFormat = 'text' | 'json';
+export declare function convertProject(projectPath: string, options?: ConvertProjectOptions): ConvertResult;
+export declare interface ConvertProjectOptions {
+    to?: ConvertFormat;
+    dryRun?: boolean;
+    quantize?: boolean;
+    enginePath?: string;
+}
+export declare interface ConvertResult {
+    status: 'ok' | 'incomplete' | 'not-found' | 'error';
+    message?: string;
+    files: ConvertedFile[];
+    text?: string;
+    diagnostics: (DecodeDiagnostic & {
+        file: string;
+    })[];
+    quantize?: QuantizeReport;
+    migration?: {
+        scope: 'project' | 'partial';
+        dryRun: boolean;
+        rekeyed: boolean;
+        updatedFiles: string[];
+    };
+}
+export declare interface ConvertTarget {
+    projectPath: string;
+    enginePath: string;
+}
+export declare interface DecodeDiagnostic {
+    code: DiagnosticCode;
+    severity: 'error' | 'warning';
+    message: string;
+    offset: number | null;
+    candidates?: string[];
+    fix?: TextEdit[];
+    prefabInternal?: true;
+}
+export declare const DiagnosticCode: {
+    readonly FIELD_UNKNOWN: "FIELD_UNKNOWN";
+    readonly TYPE_MISMATCH: "TYPE_MISMATCH";
+    readonly ENUM_OUT_OF_RANGE: "ENUM_OUT_OF_RANGE";
+    readonly BITMASK_INVALID: "BITMASK_INVALID";
+    readonly TYPE_UNKNOWN: "TYPE_UNKNOWN";
+    readonly PROPERTY_SERIALIZATION_DROPPED: "PROPERTY_SERIALIZATION_DROPPED";
+    readonly NOTIFY_DEV_UNSUPPORTED: "NOTIFY_DEV_UNSUPPORTED";
+    readonly DUPLICATE_COMPONENT: "DUPLICATE_COMPONENT";
+    readonly BARE_TS_ENUM: "BARE_TS_ENUM";
+    readonly TS_TYPE_MISMATCH: "TS_TYPE_MISMATCH";
+    readonly METADATA_INSUFFICIENT: "METADATA_INSUFFICIENT";
+    readonly OBJECT_REFERENCE_BROKEN: "OBJECT_REFERENCE_BROKEN";
+    readonly UUID_MISSING: "UUID_MISSING";
+    readonly UUID_CONFLICT: "UUID_CONFLICT";
+    readonly UUID_STALE: "UUID_STALE";
+    readonly PATH_STALE: "PATH_STALE";
+    readonly PATH_CASE_MISMATCH: "PATH_CASE_MISMATCH";
+    readonly SUBASSET_MISSING: "SUBASSET_MISSING";
+    readonly UUID_UNPINNED: "UUID_UNPINNED";
+    readonly ASSET_REF_NONCANONICAL: "ASSET_REF_NONCANONICAL";
+    readonly PENDING_IMPORT: "PENDING_IMPORT";
+    readonly ASSET_ALIAS_CONFLICT: "ASSET_ALIAS_CONFLICT";
+    readonly ASSET_ALIAS_INVALID: "ASSET_ALIAS_INVALID";
+    readonly ASSET_REF_CONFLICT: "ASSET_REF_CONFLICT";
+    readonly REFERENCE_UNDETERMINED: "REFERENCE_UNDETERMINED";
+    readonly OVERRIDE_TARGET_MISSING: "OVERRIDE_TARGET_MISSING";
+    readonly OVERRIDE_FIELD_INVALID: "OVERRIDE_FIELD_INVALID";
+    readonly FILE_ID_DUPLICATE: "FILE_ID_DUPLICATE";
+    readonly MOUNT_CONFLICT: "MOUNT_CONFLICT";
+    readonly REF_BROKEN: "REF_BROKEN";
+    readonly OVERRIDE_PATH_STALE: "OVERRIDE_PATH_STALE";
+    readonly OVERRIDE_TARGET_CONFLICT: "OVERRIDE_TARGET_CONFLICT";
+    readonly OVERRIDE_ID_STALE: "OVERRIDE_ID_STALE";
+    readonly OVERRIDE_TARGET_UNPACKED: "OVERRIDE_TARGET_UNPACKED";
+    readonly PREFAB_UNEXPANDED: "PREFAB_UNEXPANDED";
+    readonly JSON_SYNTAX: "JSON_SYNTAX";
+    readonly STRUCTURE: "STRUCTURE";
+    readonly TREE: "TREE";
+    readonly UNSUPPORTED_FORMAT: "UNSUPPORTED_FORMAT";
+    readonly DUPLICATE_KEY: "DUPLICATE_KEY";
+    readonly ROTATION_CONFLICT: "ROTATION_CONFLICT";
+    readonly PARENT_BLOCK_MISSING: "PARENT_BLOCK_MISSING";
+    readonly FORMAT_HEADER_INVALID: "FORMAT_HEADER_INVALID";
+    readonly ASSET_FORMAT_COLLISION: "ASSET_FORMAT_COLLISION";
+    readonly ADDRESS_SYNTAX: "ADDRESS_SYNTAX";
+    readonly RAW_PASSTHROUGH: "RAW_PASSTHROUGH";
+    readonly SCENE_NO_CAMERA: "SCENE_NO_CAMERA";
+    readonly SCENE_2D_NO_CANVAS: "SCENE_2D_NO_CANVAS";
+    readonly UI_NODE_MISSING_UITRANSFORM: "UI_NODE_MISSING_UITRANSFORM";
+    readonly CAMERA_LAYER_MISMATCH: "CAMERA_LAYER_MISMATCH";
+    readonly START_SCENE_EMPTY_SCAFFOLD: "START_SCENE_EMPTY_SCAFFOLD";
+    readonly CANVAS_DESIGN_RESOLUTION_MISMATCH: "CANVAS_DESIGN_RESOLUTION_MISMATCH";
+};
+export declare type DiagnosticCode = typeof DiagnosticCode[keyof typeof DiagnosticCode];
+export declare function isSaveConflictError(error: unknown): boolean;
+export declare type ProjectFormatMode = 'text' | 'json';
+export declare interface QuantizeReport {
+    changedFields: number;
+    maxAbsoluteError: number;
+}
+export declare function readExplicitProjectFormatMode(projectPath: string): ProjectFormatMode | undefined;
+export declare function resolveProjectFormatMode(projectPath: string): ProjectFormatMode;
+export declare const SAVE_CONFLICT = "SAVE_CONFLICT";
+export declare interface TextEdit {
+    start: number;
+    end: number;
+    text: string;
+}
 export { }
 "
 `;

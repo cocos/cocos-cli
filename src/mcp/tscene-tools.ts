@@ -33,8 +33,17 @@ async function refreshAssetBestEffort(filePath: string): Promise<void> {
     }
 }
 
-export function createTsceneMcpTools(projectPath: string): CustomMcpToolDefinition[] {
-    const resolveEnginePath = (): string => {
+export function createTsceneMcpTools(
+    projectPathOrProvider: string | (() => string | undefined),
+): CustomMcpToolDefinition[] {
+    const getProjectPath = (): string => {
+        const current = typeof projectPathOrProvider === 'function' ? projectPathOrProvider() : projectPathOrProvider;
+        if (!current) {
+            throw new Error('No active Cocos project path is available.');
+        }
+        return current;
+    };
+    const resolveEnginePath = (projectPath: string): string => {
         if (GlobalPaths.enginePath) return GlobalPaths.enginePath;
         return resolveEngineIdentity({ projectPath }, { hashArtifacts: false }).enginePath;
     };
@@ -51,10 +60,11 @@ export function createTsceneMcpTools(projectPath: string): CustomMcpToolDefiniti
             },
             outputSchema: z.any(),
             handler: async (args) => {
+                const projectPath = getProjectPath();
                 const files = Array.isArray(args.files) ? (args.files as string[]) : undefined;
                 const fix = Boolean(args.fix);
                 const strict = Boolean(args.strict);
-                const enginePath = resolveEnginePath();
+                const enginePath = resolveEnginePath(projectPath);
                 const result = strict
                     ? await validateStrict({ projectPath, enginePath, files, fix })
                     : validate({ projectPath, enginePath, files, fix });
@@ -80,6 +90,7 @@ export function createTsceneMcpTools(projectPath: string): CustomMcpToolDefiniti
             },
             outputSchema: z.any(),
             handler: async (args) => {
+                const projectPath = getProjectPath();
                 const inPlace = Boolean(args.inPlace);
                 const dryRun = Boolean(args.dryRun);
                 if (inPlace && !dryRun) {
@@ -103,7 +114,7 @@ export function createTsceneMcpTools(projectPath: string): CustomMcpToolDefiniti
                     }
                 }
                 const report = convertAssets(
-                    { projectPath, enginePath: resolveEnginePath() },
+                    { projectPath, enginePath: resolveEnginePath(projectPath) },
                     {
                         target: typeof args.target === 'string' ? args.target : undefined,
                         to: args.to === 'json' || args.to === 'text' ? args.to : undefined,

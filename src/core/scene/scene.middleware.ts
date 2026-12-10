@@ -212,6 +212,7 @@ export default {
                         '.jpeg': 'image/jpeg'
                     };
                     res.setHeader('Content-Type', mimeMap[extname] || 'application/octet-stream');
+                    res.setHeader('Cache-Control', 'no-store');
                     return res.status(200).send(content);
                 }
 
@@ -258,6 +259,7 @@ export default {
                         '.jpeg': 'image/jpeg'
                     };
                     res.setHeader('Content-Type', mimeMap[extname] || 'application/octet-stream');
+                    res.setHeader('Cache-Control', 'no-store');
                     return res.status(200).send(content);
                 }
 

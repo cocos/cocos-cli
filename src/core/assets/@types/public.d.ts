@@ -444,6 +444,7 @@ export interface IAssetInfo {
     depends?: string[]; // 依赖的资源 uuid 信息
     dependeds?: string[]; // 被依赖的资源 uuid 信息
     temp?: string; // 资源临时文件目录
+    sourceDigest?: string; // 文本场景/预制体源文件摘要
 }
 
 export interface AssetOperationOption {
@@ -451,6 +452,11 @@ export interface AssetOperationOption {
     overwrite?: boolean;
     // 是否自动重命名冲突文件，默认 false ，传递后会以内部规则自动重命名冲突文件，新的文件名可以在返回值中获取
     rename?: boolean;
+}
+
+export interface SaveAssetOptions {
+    /** Whether to check for external disk modifications before saving `.tscene`/`.tprefab` assets. Defaults to false (last-write-wins). */
+    checkConflict?: boolean;
 }
 
 /** Options specific to moving an existing asset. */

@@ -353,6 +353,7 @@ describe('v1 Editor lifecycle: saveCurrent, SAVE_CONFLICT RPC, reloadFromDisk, s
             'scene',
             staleJson,
             () => null,
+            { checkConflict: true },
         )).toThrow(TsceneSaveConflictError);
     });
 
@@ -607,5 +608,58 @@ describe('v1 Editor lifecycle: saveCurrent, SAVE_CONFLICT RPC, reloadFromDisk, s
         const pfRollback = await prefabEditorService.reloadFromDisk();
         expect(pfRollback).toMatchObject({ ok: false, code: 'LOAD_FAILED', rolledBack: true });
         expect(prefabEditorService.getRootNode()).toBe(prefabRestored);
+
+        // 5) SceneEditor & PrefabEditor apply saved.sourceDigest in browser/WebView mode and thread optional checkConflict
+        const webScene: any = { __editorExtras__: { tscene: { sourceDigest: 'old-scene-digest' } }, name: 'WebScene' };
+        const sceneSaveCalls: any[][] = [];
+        mockLoadAny.mockResolvedValueOnce({ scene: webScene });
+        mockRpcRequest.mockImplementation(async (_mod: string, method: string, args: any[]) => {
+            if (method === 'queryAssetInfo' && args[0] === 'uuid-web-scene') {
+                return { uuid: 'uuid-web-scene', url: 'db://assets/Web.tscene', type: 'cc.SceneAsset', name: 'Web', file: '/nonexistent/webview/Web.tscene', imported: true, invalid: false };
+            }
+            if (method === 'saveAsset') {
+                sceneSaveCalls.push(args);
+                return { uuid: args[0], url: 'db://assets/Web.tscene', file: '/nonexistent/webview/Web.tscene', sourceDigest: 'fresh-scene-digest' };
+            }
+            return undefined;
+        });
+        const webSceneEditor = new EditorService();
+        await webSceneEditor.open({ urlOrUUID: 'uuid-web-scene' });
+        await webSceneEditor.save({});
+        expect(sceneSaveCalls[0]).toHaveLength(2);
+        expect(webScene.__editorExtras__.tscene.sourceDigest).toBe('fresh-scene-digest');
+        await webSceneEditor.save({ checkConflict: true });
+        expect(sceneSaveCalls[1]).toHaveLength(3);
+        expect(sceneSaveCalls[1][2]).toEqual({ checkConflict: true });
+
+        const webPrefab: any = {
+            uuid: 'web-prefab-node',
+            name: 'WebHero',
+            __editorExtras__: { tscene: { sourceDigest: 'old-prefab-digest' } },
+            getComponentInChildren: () => null,
+            getComponentsInChildren: () => [],
+        };
+        const prefabSaveCalls: any[][] = [];
+        ccMod.instantiate.mockReturnValueOnce(webPrefab);
+        mockLoadAny.mockResolvedValueOnce({ _name: 'WebHero' });
+        mockRunScene.mockImplementation(async (s: any) => s?.scene ?? s);
+        mockRpcRequest.mockImplementation(async (_mod: string, method: string, args: any[]) => {
+            if (method === 'queryAssetInfo' && args[0] === 'uuid-web-pf') {
+                return { uuid: 'uuid-web-pf', url: 'db://assets/WebHero.tprefab', type: 'cc.Prefab', name: 'WebHero', file: '/nonexistent/webview/WebHero.tprefab', imported: true, invalid: false };
+            }
+            if (method === 'saveAsset') {
+                prefabSaveCalls.push(args);
+                return { uuid: args[0], url: 'db://assets/WebHero.tprefab', file: '/nonexistent/webview/WebHero.tprefab', sourceDigest: 'fresh-prefab-digest' };
+            }
+            return undefined;
+        });
+        const webPrefabEditor = new EditorService();
+        await webPrefabEditor.open({ urlOrUUID: 'uuid-web-pf' });
+        await webPrefabEditor.save({});
+        expect(prefabSaveCalls[0]).toHaveLength(2);
+        expect(webPrefab.__editorExtras__.tscene.sourceDigest).toBe('fresh-prefab-digest');
+        await webPrefabEditor.save({ checkConflict: true });
+        expect(prefabSaveCalls[1]).toHaveLength(3);
+        expect(prefabSaveCalls[1][2]).toEqual({ checkConflict: true });
     });
 });

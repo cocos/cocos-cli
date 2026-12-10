@@ -105,8 +105,20 @@ export async function createSceneSessionServer(session: SceneSessionCoordinator,
         } catch (error) {
             if (response.destroyed) return;
             const code = error instanceof SceneSessionError ? error.code : 'COMMAND_FAILED';
-            send(response, code === 'CONFLICT' || code === 'SESSION_REPLACED' ? 409 : code === 'UNAVAILABLE' ? 503 : 400,
-                { code, message: error instanceof Error ? error.message : String(error) });
+            const rawErrorCode = error instanceof SceneSessionError
+                ? error.errorCode
+                : (error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined);
+            const errorCode = error instanceof SceneSessionError
+                ? (typeof rawErrorCode === 'string' && rawErrorCode.length > 0 ? rawErrorCode : undefined)
+                : (rawErrorCode === 'SAVE_CONFLICT' ? 'SAVE_CONFLICT' : undefined);
+            const status = code === 'CONFLICT' || code === 'SESSION_REPLACED' || errorCode === 'SAVE_CONFLICT'
+                ? 409
+                : code === 'UNAVAILABLE' ? 503 : 400;
+            send(response, status, {
+                code,
+                message: error instanceof Error ? error.message : String(error),
+                ...(errorCode ? { errorCode } : {}),
+            });
         }
     });
     server.requestTimeout = 30000;

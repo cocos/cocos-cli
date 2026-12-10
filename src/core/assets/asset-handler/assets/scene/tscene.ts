@@ -509,8 +509,9 @@ export function tsceneTextToSave(
     kind: SceneKind,
     content: string | Buffer,
     checkJson: (content: string) => string | null,
-    options?: { rekey?: boolean },
+    options?: { rekey?: boolean; checkConflict?: boolean },
 ): string {
+    const checkConflict = options?.checkConflict === true;
     const text = typeof content === 'string' ? content : content.toString('utf8');
     const isJsonPayload = text.trimStart().startsWith('[');
     let incomingObjects: any[] | undefined;
@@ -533,7 +534,7 @@ export function tsceneTextToSave(
         if (asset.source && existsSync(asset.source)) {
             baselineText = readFileSync(asset.source, 'utf8');
             initialDiskDigest = computeSourceDigest(baselineText);
-            if (expectedDigest && !isExpectedDigestCompatible(asset.uuid, expectedDigest, initialDiskDigest)) {
+            if (checkConflict && expectedDigest && !isExpectedDigestCompatible(asset.uuid, expectedDigest, initialDiskDigest)) {
                 throw new TsceneSaveConflictError(asset.url, 'opened');
             }
         }
@@ -634,7 +635,7 @@ export function tsceneTextToSave(
                 if (rawVerified.ok) {
                     backfillAssetUuids(rawVerified.objects, lookup, { mode: 'compile' });
                     if (semanticDifferences(parsedObjects, rawVerified.objects, { prefabLoader, ...(options?.rekey ? { rekeyed: true } : {}) }).length === 0) {
-                        if (expectedDigest && asset.source && existsSync(asset.source)) {
+                        if (checkConflict && expectedDigest && asset.source && existsSync(asset.source)) {
                             const latestDiskDigest = computeSourceDigest(readFileSync(asset.source, 'utf8'));
                             if (!isExpectedDigestCompatible(asset.uuid, expectedDigest, latestDiskDigest)) {
                                 throw new TsceneSaveConflictError(asset.url, 'saving');
@@ -652,7 +653,7 @@ export function tsceneTextToSave(
         }
 
         // Re-check disk digest to close any TOCTOU window before returning text to save.
-        if (expectedDigest && asset.source && existsSync(asset.source)) {
+        if (checkConflict && expectedDigest && asset.source && existsSync(asset.source)) {
             const latestDiskDigest = computeSourceDigest(readFileSync(asset.source, 'utf8'));
             if (!isExpectedDigestCompatible(asset.uuid, expectedDigest, latestDiskDigest)) {
                 throw new TsceneSaveConflictError(asset.url, 'saving');

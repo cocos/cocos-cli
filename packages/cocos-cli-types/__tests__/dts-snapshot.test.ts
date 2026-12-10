@@ -16,6 +16,7 @@ const dtsFiles = [
     'scene.d.ts',
     'scripting.d.ts',
     'simulator.d.ts',
+    'tscene.d.ts',
 ];
 
 function stripComments(content: string): string {

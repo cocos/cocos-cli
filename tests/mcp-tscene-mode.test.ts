@@ -1,3 +1,6 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -269,5 +272,67 @@ describe('Route Y MCP Isolation and tscene-* Tools', () => {
             ...EXPECTED_RETAINED_SCENE_RUNTIME_TOOLS,
         ]);
         expect(discovered).toEqual(expectedAll);
+    });
+
+    test('McpMiddleware accepts a dynamic projectPath getter and switches exposed/callable tscene-validate tools lazily', async () => {
+        const textProject = makeProject((dir) => {
+            writeFileSync(join(dir, 'settings/cocos.config.json'), JSON.stringify({ sceneFormat: 'text' }, null, 2), 'utf8');
+            writeFileSync(
+                join(dir, 'assets/Main.tscene'),
+                'format: tscene\n\n.:\n  name: Main\n\nMain Camera:\n  Camera:\n    projection: PERSPECTIVE\n',
+                'utf8',
+            );
+            writeFileSync(
+                join(dir, 'assets/Main.tscene.meta'),
+                JSON.stringify({ ver: '1.1.50', importer: 'scene', uuid: '8f9f621e-600f-4ec4-b854-dfdbaa77e54b', userData: {} }),
+                'utf8',
+            );
+        });
+        const jsonProject = makeProject((dir) => {
+            writeFileSync(join(dir, 'settings/cocos.config.json'), JSON.stringify({ sceneFormat: 'json' }, null, 2), 'utf8');
+        });
+        tempDirs.push(textProject, jsonProject);
+
+        let currentPath: string | undefined = undefined;
+        const middleware = new McpMiddleware(() => currentPath);
+        const server = (middleware as unknown as { server: McpServer }).server;
+        const client = new Client({ name: 'dynamic-mcp-mode-test', version: '1.0.0' });
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+        try {
+            // 1) Initially unset: defaults to json mode, tscene-validate hidden and rejected on direct call
+            expect(middleware.getFormatMode()).toBe('json');
+            expect(middleware.getExposedToolNames()).not.toContain('tscene-validate');
+            expect(middleware.getExposedToolNames()).toContain('scene-open');
+            const unsetCall = await client.callTool({ name: 'tscene-validate', arguments: {} });
+            expect(unsetCall.isError).toBe(true);
+
+            // 2) Switch to text project: exposes tscene-validate, hides legacy tools, and validates live project
+            currentPath = textProject;
+            expect(middleware.getFormatMode()).toBe('text');
+            const listedInText = new Set((await client.listTools()).tools.map((t) => t.name));
+            expect(listedInText.has('tscene-validate')).toBe(true);
+            for (const legacyTool of seededHidden) {
+                expect(listedInText.has(legacyTool)).toBe(false);
+            }
+            const validCall = await client.callTool({ name: 'tscene-validate', arguments: {} });
+            expect(validCall.isError).toBe(false);
+            expect((validCall.structuredContent as any)?.result?.status).toBe('valid');
+
+            // 3) Switch to json project: hides tscene-validate, restores legacy tools, and rejects direct call
+            currentPath = jsonProject;
+            expect(middleware.getFormatMode()).toBe('json');
+            const listedInJson = new Set((await client.listTools()).tools.map((t) => t.name));
+            expect(listedInJson.has('tscene-validate')).toBe(false);
+            for (const legacyTool of seededHidden) {
+                expect(listedInJson.has(legacyTool)).toBe(true);
+            }
+            const jsonCall = await client.callTool({ name: 'tscene-validate', arguments: {} });
+            expect(jsonCall.isError).toBe(true);
+        } finally {
+            await client.close();
+            await server.close();
+        }
     });
 });

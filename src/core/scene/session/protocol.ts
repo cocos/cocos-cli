@@ -50,5 +50,12 @@ export interface SceneEventBatch {
     events: SceneSessionEvent[];
 }
 export class SceneSessionError extends Error {
-    constructor(public readonly code: string, message: string) { super(message); this.name = 'SceneSessionError'; }
+    constructor(
+        public readonly code: string,
+        message: string,
+        public readonly errorCode?: string,
+    ) {
+        super(message);
+        this.name = 'SceneSessionError';
+    }
 }

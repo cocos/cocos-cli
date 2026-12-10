@@ -415,7 +415,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             const { assetInfo, currentEditorUuid, editor } = await this.resolveSaveTarget(urlOrUUID);
             await this.saveTerrainAssets();
             const result = assetInfo.uuid === currentEditorUuid
-                ? await editor.save()
+                ? await editor.save(params.checkConflict ? { checkConflict: true } : undefined)
                 : await this.recoverDeletedSourceTo(assetInfo, currentEditorUuid, editor);
             this.assertSavedTarget(result, assetInfo);
 

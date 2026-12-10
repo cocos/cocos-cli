@@ -1,9 +1,11 @@
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { validateCreatePrefabParams } from '../../scene/scene-process/service/prefab/validate-params';
+import { alignPrefabDbUrl, validateCreatePrefabParams } from '../../scene/scene-process/service/prefab/validate-params';
 
 const mockCreateAssetHandler = jest.fn();
+const mockSaveAssetHandler = jest.fn();
+const mockGetCreateMenuByName = jest.fn();
 const mockRefreshAsset = jest.fn();
 const mockReimport = jest.fn();
 const mockQueryAsset = jest.fn();
@@ -29,6 +31,8 @@ jest.mock('../manager/asset-handler', () => ({
     __esModule: true,
     default: {
         createAsset: (...args: unknown[]) => mockCreateAssetHandler(...args),
+        saveAsset: (...args: unknown[]) => mockSaveAssetHandler(...args),
+        getCreateMenuByName: (...args: unknown[]) => mockGetCreateMenuByName(...args),
     },
 }));
 
@@ -161,6 +165,7 @@ describe('Test 5: Prefab.createPrefabFromNode .tprefab pipeline & build-gate rei
         try {
             jest.spyOn(assetOperation, 'checkValidUrl').mockReturnValue(true);
             jest.spyOn(assetOperation as any, '_refreshAsset').mockImplementation(mockRefreshAsset);
+            jest.spyOn(assetOperation as any, '_resolveCreateAssetDir').mockImplementation((dir: unknown) => String(dir));
             mockCreateAssetHandler.mockImplementation(async (opts: any) => {
                 writeFileSync(opts.target, opts.content, 'utf8');
                 return opts.target;
@@ -244,6 +249,7 @@ describe('Test 5: Prefab.createPrefabFromNode .tprefab pipeline & build-gate rei
         try {
             jest.spyOn(assetOperation, 'checkValidUrl').mockReturnValue(true);
             jest.spyOn(assetOperation as any, '_refreshAsset').mockImplementation(mockRefreshAsset);
+            jest.spyOn(assetOperation as any, '_resolveCreateAssetDir').mockImplementation((dir: unknown) => String(dir));
             mockCreateAssetHandler.mockImplementation(async (opts: any) => {
                 writeFileSync(opts.target, opts.content, 'utf8');
                 return opts.target;
@@ -286,6 +292,113 @@ describe('Test 5: Prefab.createPrefabFromNode .tprefab pipeline & build-gate rei
                 overwrite: true,
             })).resolves.toMatchObject({ uuid: 'uuid-legacy' });
             expect(readFileSync(legacyTarget, 'utf8')).toBe(legacyJson);
+        } finally {
+            assetConfig._init = prevInit;
+            assetConfig._assetConfig = prevData;
+        }
+    });
+
+    test('alignPrefabDbUrl and createAssetByType align scene/prefab suffixes to active sceneFormat, and saveAsset returns sourceDigest', async () => {
+        expect(alignPrefabDbUrl('db://assets/Hero.prefab', 'text')).toBe('db://assets/Hero.tprefab');
+        expect(alignPrefabDbUrl('db://assets/Hero.tprefab', 'text')).toBe('db://assets/Hero.tprefab');
+        expect(alignPrefabDbUrl('db://assets/Hero.tprefab', 'json')).toBe('db://assets/Hero.prefab');
+        expect(alignPrefabDbUrl('db://assets/Hero.prefab', 'json')).toBe('db://assets/Hero.prefab');
+
+        const projectPath = mkdtempSync(join(tmpdir(), 'cocos-align-ext-'));
+        tempDirs.push(projectPath);
+        mockProjectPath = projectPath;
+        mkdirSync(join(projectPath, 'settings'), { recursive: true });
+        mkdirSync(join(projectPath, 'assets'), { recursive: true });
+        writeFileSync(join(projectPath, 'settings/cocos.config.json'), JSON.stringify({ sceneFormat: 'text' }, null, 2), 'utf8');
+
+        const assetConfig = require('../asset-config').default;
+        const prevInit = assetConfig._init;
+        const prevData = assetConfig._assetConfig;
+        assetConfig._init = true;
+        assetConfig._assetConfig = {
+            root: projectPath,
+            assetDBList: [
+                { name: 'assets', target: join(projectPath, 'assets') },
+                { name: 'internal', target: join(ENGINE_PATH, 'editor', 'assets') },
+            ],
+        };
+        const assetDBManager = require('../manager/asset-db').default;
+        assetDBManager.assetDBInfo.assets.target = join(projectPath, 'assets');
+
+        try {
+            jest.spyOn(assetOperation, 'checkValidUrl').mockReturnValue(true);
+            jest.spyOn(assetOperation as any, '_refreshAsset').mockImplementation(mockRefreshAsset);
+            jest.spyOn(assetOperation as any, '_resolveCreateAssetDir').mockImplementation((dir: unknown) => String(dir));
+            mockCreateAssetHandler.mockImplementation(async (opts: any) => {
+                writeFileSync(opts.target, opts.content ?? '', 'utf8');
+                return opts.target;
+            });
+            mockEncodeAsset.mockImplementation((a: any) => ({ uuid: a.uuid, url: a.url, file: a.source, imported: true, invalid: false }));
+            mockQueryAsset.mockImplementation((p: string) => (
+                existsSync(p) ? { uuid: `uuid-${p}`, url: `db://assets/${p.split('/').pop()}`, source: p, imported: true, invalid: false } : null
+            ));
+
+            // Text mode: Main.scene -> Main.tscene (not Main.scene.tscene)
+            mockGetCreateMenuByName.mockResolvedValueOnce([{
+                handler: 'scene',
+                name: 'scene',
+                fullFileName: 'scene.tscene',
+            }]);
+            const textScene = await assetOperation.createAssetByType('scene', join(projectPath, 'assets'), 'Main.scene', {
+                content: 'format: tscene\n\n.:\n  name: Main\n',
+            });
+            expect(textScene.file).toBe(join(projectPath, 'assets/Main.tscene'));
+
+            // JSON mode: Level.tscene -> Level.scene (not Level.tscene.scene)
+            mockGetCreateMenuByName.mockResolvedValueOnce([{
+                handler: 'scene',
+                name: 'scene',
+                fullFileName: 'scene.scene',
+            }]);
+            const jsonScene = await assetOperation.createAssetByType('scene', join(projectPath, 'assets'), 'Level.tscene', {
+                content: '[{"__type__":"cc.SceneAsset","_name":"Level"}]',
+            });
+            expect(jsonScene.file).toBe(join(projectPath, 'assets/Level.scene'));
+
+            // Text mode: Enemy.prefab -> Enemy.tprefab
+            mockGetCreateMenuByName.mockResolvedValueOnce([{
+                handler: 'prefab',
+                name: 'prefab',
+                fullFileName: 'prefab.tprefab',
+            }]);
+            const textPrefab = await assetOperation.createAssetByType('prefab', join(projectPath, 'assets'), 'Enemy.prefab', {
+                content: 'format: tprefab\n\n.:\n  name: Enemy\n',
+            });
+            expect(textPrefab.file).toBe(join(projectPath, 'assets/Enemy.tprefab'));
+
+            // saveAsset returns sourceDigest for .tprefab
+            const tprefabSource = join(projectPath, 'assets/Enemy.tprefab');
+            let storedDigest = '';
+            const fakeAsset: any = {
+                uuid: 'uuid-enemy',
+                url: 'db://assets/Enemy.tprefab',
+                source: tprefabSource,
+                imported: true,
+                invalid: false,
+                meta: { importer: 'prefab' },
+                _assetDB: {
+                    options: { readonly: false },
+                    reimport: jest.fn(async () => {
+                        const { computeSourceDigest } = require('../asset-handler/assets/scene/tscene');
+                        storedDigest = computeSourceDigest(readFileSync(tprefabSource, 'utf8'));
+                    }),
+                },
+                getData: (key: string) => (key === 'tsceneSourceDigest' ? storedDigest : undefined),
+            };
+            mockQueryAsset.mockReturnValueOnce(fakeAsset);
+            mockSaveAssetHandler.mockImplementationOnce(async (asset: any, content: string) => {
+                writeFileSync(asset.source, content, 'utf8');
+                return true;
+            });
+            const saved = await assetOperation.saveAsset('uuid-enemy', 'format: tprefab\n\n.:\n  name: EnemyUpdated\n');
+            expect(typeof saved.sourceDigest).toBe('string');
+            expect(saved.sourceDigest).toBe(storedDigest);
+            expect(saved.sourceDigest!.length).toBe(64);
         } finally {
             assetConfig._init = prevInit;
             assetConfig._assetConfig = prevData;

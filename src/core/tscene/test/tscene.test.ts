@@ -471,7 +471,7 @@ export class Badge extends Component {
         ]);
 
         // Even if the importer's own latest digest was already refreshed by a watcher to the new disk digest,
-        // the root's opened sourceDigest still detects the external edit and blocks overwrite!
+        // opt-in checkConflict: true still detects the external edit from the root's opened sourceDigest!
         const newDiskDigest = computeSourceDigest(readFileSync(scenePath, 'utf8'));
         expect(() =>
             tsceneTextToSave(
@@ -485,6 +485,7 @@ export class Badge extends Component {
                 'scene',
                 fakePinKJson,
                 () => null,
+                { checkConflict: true },
             ),
         ).toThrow(/Save conflict/);
 

@@ -129,6 +129,16 @@ export function withoutRootSourceDigest<T extends string | Record<string, any>>(
     return (isString ? JSON.stringify(data) : data) as T;
 }
 
+export function setRootSourceDigest(root: unknown, digest: string | undefined): void {
+    if (!root || typeof root !== 'object' || typeof digest !== 'string' || !digest.length) {
+        return;
+    }
+    const tscene = getExtrasContainer(root, true);
+    if (tscene) {
+        tscene.sourceDigest = digest;
+    }
+}
+
 export function updateRootSourceDigest(root: unknown, filePath: string | undefined): void {
     if (
         !root ||
@@ -144,10 +154,7 @@ export function updateRootSourceDigest(root: unknown, filePath: string | undefin
     }
     try {
         const digest = createHash('sha256').update(readFileSync(filePath, 'utf8'), 'utf8').digest('hex');
-        const tscene = getExtrasContainer(root, true);
-        if (tscene) {
-            tscene.sourceDigest = digest;
-        }
+        setRootSourceDigest(root, digest);
     } catch {
         // Ignore transient read errors after save; conflict check will fall back cleanly.
     }

@@ -17,6 +17,8 @@ export interface ICreateOptions {
  */
 export interface ISaveOptions {
     urlOrUUID?: string;
+    /** Whether to check for external disk modifications before saving `.tscene`/`.tprefab` assets. Defaults to false (last-write-wins). */
+    checkConflict?: boolean;
 }
 
 /**

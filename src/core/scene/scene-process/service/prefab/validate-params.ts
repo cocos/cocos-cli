@@ -22,6 +22,17 @@ export function validateCreatePrefabParams(params: ICreatePrefabFromNodeParams):
     }
 }
 
+export function alignPrefabDbUrl(dbURL: string, formatMode: 'text' | 'json'): string {
+    const targetExt = formatMode === 'text' ? '.tprefab' : '.prefab';
+    const lower = dbURL.toLowerCase();
+    for (const ext of PREFAB_EXTENSIONS) {
+        if (lower.endsWith(ext)) {
+            return `${dbURL.slice(0, -ext.length)}${targetExt}`;
+        }
+    }
+    return dbURL;
+}
+
 export function validateNodePathParams(params: IApplyPrefabChangesParams): void {
     if (!params?.nodePath?.trim()) {
         throw new Error('节点路径不能为空或纯空格');

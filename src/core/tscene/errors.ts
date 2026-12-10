@@ -17,6 +17,8 @@ export class TsceneSaveConflictError extends Error {
 
 export function isSaveConflictError(error: unknown): boolean {
     if (!error || typeof error !== 'object') return false;
-    const rec = error as { code?: unknown; message?: unknown };
-    return rec.code === SAVE_CONFLICT || (typeof rec.message === 'string' && /^Save conflict on /.test(rec.message));
+    const rec = error as { code?: unknown; errorCode?: unknown; message?: unknown };
+    return rec.code === SAVE_CONFLICT
+        || rec.errorCode === SAVE_CONFLICT
+        || (typeof rec.message === 'string' && /^Save conflict on /.test(rec.message));
 }

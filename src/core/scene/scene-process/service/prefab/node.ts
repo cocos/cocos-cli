@@ -16,6 +16,7 @@ import {
     isValid,
 } from 'cc';
 import { prefabUtils } from './utils';
+import { alignPrefabDbUrl } from './validate-params';
 import { componentOperation } from './component';
 import { isEditorNode, isPartOfNode } from '../node/node-utils';
 import { Service } from '../core';
@@ -1365,8 +1366,18 @@ class NodeOperation {
             this.assetToNodesMap.delete(prefabInfo.asset._uuid);
         }
 
+        let targetUrl = url;
+        try {
+            const mode = await Rpc.getInstance().request('assetManager', 'queryProjectFormatMode', []);
+            if (mode === 'text' || mode === 'json') {
+                targetUrl = alignPrefabDbUrl(url, mode);
+            }
+        } catch {
+            // Keep caller-supplied URL when host mock does not implement queryProjectFormatMode.
+        }
+
         const asset = await Rpc.getInstance().request('assetManager', 'createAsset', [{
-            target: url,
+            target: targetUrl,
             content: ret.prefabData,
             overwrite: options.overwrite,
         }]);

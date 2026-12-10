@@ -59,13 +59,13 @@ export class McpMiddleware {
     private server: McpServer;
     private resourceManager: ResourceManager;
     private builderHook: BuilderHook;
-    private readonly projectPath?: string;
+    private readonly projectPathProvider: () => string | undefined;
     private readonly customTools: CustomMcpToolDefinition[];
 
-    constructor(projectPath?: string) {
-        this.projectPath = projectPath;
-        const initialFormatMode = resolveMcpFormatMode(projectPath);
-        this.customTools = projectPath ? createTsceneMcpTools(projectPath) : [];
+    constructor(projectPath?: string | (() => string | undefined)) {
+        this.projectPathProvider = typeof projectPath === 'function' ? projectPath : () => projectPath;
+        const initialFormatMode = resolveMcpFormatMode(this.getProjectPath());
+        this.customTools = createTsceneMcpTools(() => this.getProjectPath());
         this.builderHook = new BuilderHook();
         // 创建 MCP server
         this.server = new McpServer({
@@ -97,8 +97,13 @@ export class McpMiddleware {
         this.registerAssetResourcesTemplate();
     }
 
+    private getProjectPath(): string | undefined {
+        const current = this.projectPathProvider();
+        return typeof current === 'string' && current.trim().length > 0 ? current : undefined;
+    }
+
     public getFormatMode(): ProjectFormatMode {
-        return resolveMcpFormatMode(this.projectPath);
+        return resolveMcpFormatMode(this.getProjectPath());
     }
 
     public getExposedToolNames(): string[] {
@@ -284,11 +289,14 @@ export class McpMiddleware {
                 customTool.description,
                 customTool.inputSchema,
                 withMcpToolCallContext(async (args) => {
+                    const currentProjectPath = this.getProjectPath();
                     const modeBefore = this.getFormatMode();
-                    if (!shouldExposeTsceneCustomTool(customTool.name, modeBefore)) {
+                    if (!currentProjectPath || !shouldExposeTsceneCustomTool(customTool.name, modeBefore)) {
                         const errorResult: { code: HttpStatusCode; reason: string } = {
                             code: HTTP_STATUS.BAD_REQUEST,
-                            reason: `Tool "${customTool.name}" is only available in text scene format mode.`,
+                            reason: !currentProjectPath
+                                ? `Tool "${customTool.name}" requires an active Cocos project.`
+                                : `Tool "${customTool.name}" is only available in text scene format mode.`,
                         };
                         return {
                             content: [{ type: 'text' as const, text: JSON.stringify({ result: errorResult }, null, 2) }],

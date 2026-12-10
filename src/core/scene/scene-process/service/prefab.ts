@@ -17,7 +17,7 @@ import type {
     IUnlinkPrefabParams,
     IUnpackPrefabInstanceParams,
 } from '../../common';
-import { validateCreatePrefabParams, validateNodePathParams } from './prefab/validate-params';
+import { alignPrefabDbUrl, validateCreatePrefabParams, validateNodePathParams } from './prefab/validate-params';
 import { sceneUtils } from './scene/utils';
 import { Rpc } from '../rpc';
 import { PrefabUndoHelper } from './prefab/prefab-undo';
@@ -56,16 +56,26 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
 
             validateCreatePrefabParams(params);
 
+            let targetUrl = params.dbURL;
+            try {
+                const mode = await Rpc.getInstance().request('assetManager', 'queryProjectFormatMode', []);
+                if (mode === 'text' || mode === 'json') {
+                    targetUrl = alignPrefabDbUrl(params.dbURL, mode);
+                }
+            } catch {
+                // Keep caller-supplied URL when host mock does not implement queryProjectFormatMode.
+            }
+
             const nodeUuid = EditorExtends.Node.getNodeUuidByPathOrThrow(params.nodePath);
 
-            const assetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [params.dbURL]);
+            const assetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [targetUrl]);
             if (!params.overwrite && assetInfo && assetInfo.type === 'cc.Prefab') {
                 throw new Error(`已有同名 ${assetInfo.url} 预制体。操作冲突，禁止重试相同命令。请尝试重命名或检查目录。`);
             }
 
             const sourceNode = EditorExtends.Node.getNode(nodeUuid) as Node | null;
             const before = this._undo.captureSnapshot(sourceNode);
-            const node: Node | null = await this.createPrefabAssetFromNode(nodeUuid, params.dbURL, {
+            const node: Node | null = await this.createPrefabAssetFromNode(nodeUuid, targetUrl, {
                 overwrite: !!params.overwrite,
             });
 

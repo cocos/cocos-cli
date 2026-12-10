@@ -1027,6 +1027,32 @@ export function convertAssets(target: ConvertTarget, args: ConvertArgs): Convert
 
 function convertInPlace(target: ConvertTarget, args: ConvertArgs): ConvertResult {
     const { projectPath } = target;
+    try {
+        if (!existsSync(projectPath) || !statSync(projectPath).isDirectory()) {
+            return {
+                status: 'not-found',
+                message: `Project directory does not exist: ${projectPath}`,
+                files: [],
+                diagnostics: [],
+            };
+        }
+        const assetsDir = resolve(projectPath, 'assets');
+        if (!existsSync(assetsDir) || !statSync(assetsDir).isDirectory()) {
+            return {
+                status: 'not-found',
+                message: 'Project assets directory does not exist',
+                files: [],
+                diagnostics: [],
+            };
+        }
+    } catch (error) {
+        return {
+            status: 'not-found',
+            message: `Cannot access project directory ${projectPath}: ${error instanceof Error ? error.message : String(error)}`,
+            files: [],
+            diagnostics: [],
+        };
+    }
     const unresolvedJournals = findUnresolvedJournals(projectPath);
     if (unresolvedJournals.length > 0) {
         return {

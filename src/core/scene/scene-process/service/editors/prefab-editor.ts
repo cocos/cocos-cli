@@ -5,7 +5,7 @@ import { editorPrefabUtils } from '../prefab/prefab-editor-utils';
 import { BaseEditor } from './base-editor';
 import { sceneUtils } from '../scene/utils';
 import { createShouldHideInHierarchyCanvasNode } from '../node/node-create';
-import { getRootSourceDigest, mergeNonDefaultFields, updateRootSourceDigest, withoutInheritedFields, withoutRootSourceDigest } from '../component/explicit-state';
+import { getRootSourceDigest, mergeNonDefaultFields, setRootSourceDigest, updateRootSourceDigest, withoutInheritedFields, withoutRootSourceDigest } from '../component/explicit-state';
 
 import type { IAssetInfo } from '../../../../assets/@types/public';
 
@@ -59,18 +59,18 @@ export class PrefabEditor extends BaseEditor {
         return true;
     }
 
-    async save(): Promise<IAssetInfo> {
+    async save(options?: { checkConflict?: boolean }): Promise<IAssetInfo> {
         if (!this.entity) {
             throw new Error('没有打开预制体');
         }
-        return this.saveSerializedDataToAsset(this.entity.identifier.assetUuid);
+        return this.saveSerializedDataToAsset(this.entity.identifier.assetUuid, options);
     }
 
     async saveAs(asset: IAssetInfo): Promise<IAssetInfo> {
         return this.saveSerializedDataToAsset(asset.uuid);
     }
 
-    private async saveSerializedDataToAsset(assetUuid: string): Promise<IAssetInfo> {
+    private async saveSerializedDataToAsset(assetUuid: string, options?: { checkConflict?: boolean }): Promise<IAssetInfo> {
         if (!this.entity) {
             throw new Error('没有打开预制体');
         }
@@ -80,12 +80,19 @@ export class PrefabEditor extends BaseEditor {
         if (isSaveAs) {
             serializedData = withoutRootSourceDigest(serializedData);
         }
-        const saved = await Rpc.getInstance().request('assetManager', 'saveAsset', [assetUuid, serializedData]);
+        const saveArgs: [string, string] | [string, string, { checkConflict: boolean }] = !isSaveAs && options?.checkConflict
+            ? [assetUuid, serializedData, { checkConflict: true }]
+            : [assetUuid, serializedData];
+        const saved = await Rpc.getInstance().request('assetManager', 'saveAsset', saveArgs);
         if (!saved || saved.uuid !== assetUuid) {
             throw new Error(`保存目标资源标识不一致: 期望 ${assetUuid}，实际 ${saved?.uuid ?? 'undefined'}`);
         }
         if (!isSaveAs) {
-            updateRootSourceDigest(this.entity.instance, saved.file);
+            if (saved.sourceDigest) {
+                setRootSourceDigest(this.entity.instance, saved.sourceDigest);
+            } else {
+                updateRootSourceDigest(this.entity.instance, saved.file);
+            }
         }
         return saved;
     }

@@ -602,9 +602,33 @@ describe('Phase A/B Critical Audit Regressions (BUG-01 ~ BUG-12, D1/D3/Route Y)'
             expect(readFileSync(texMetaPath, 'utf8')).toBe(beforeMeta);
             writeFileSync(scenePath, savedWithTex, 'utf8');
 
-            // External disk edit MUST STILL throw Save conflict!
+            // External disk edit throws Save conflict when checkConflict: true (opt-in Phase 2),
+            // and overwrites cleanly by default (last-write-wins Phase 1) while preserving semantic equivalence.
             writeFileSync(scenePath, savedWithTex.replace('position: [1, 2, 0]', 'position: [999, 2, 0]'), 'utf8');
-            expect(() => tsceneTextToSave(fakeSceneAsset, 'scene', JSON.stringify(staleInMemoryGraphV2), () => null)).toThrow(/Save conflict/);
+            expect(() => tsceneTextToSave(
+                fakeSceneAsset,
+                'scene',
+                JSON.stringify(staleInMemoryGraphV2),
+                () => null,
+                { checkConflict: true },
+            )).toThrow(/Save conflict/);
+
+            const overwrittenDefault = tsceneTextToSave(fakeSceneAsset, 'scene', JSON.stringify(staleInMemoryGraphV2), () => null);
+            expect(overwrittenDefault).toContain('position: [25, 2, 0]');
+            writeFileSync(scenePath, overwrittenDefault, 'utf8');
+
+            // After default overwrite updates the saved digest chain, subsequent opt-in checkConflict: true save succeeds
+            const staleInMemoryGraphV3 = JSON.parse(JSON.stringify(opened.objects)) as any[];
+            staleInMemoryGraphV3.find(o => o._name === 'Hero')._lpos.x = 30;
+            const savedAfterOverwrite = tsceneTextToSave(
+                fakeSceneAsset,
+                'scene',
+                JSON.stringify(staleInMemoryGraphV3),
+                () => null,
+                { checkConflict: true },
+            );
+            expect(savedAfterOverwrite).toContain('position: [30, 2, 0]');
+            writeFileSync(scenePath, savedAfterOverwrite, 'utf8');
 
             // BUG-07: `rekey: true` when encoding a prefab template with `uuid: ''` emits zero baked `id:` lines!
             const prefabJson = tsceneToSceneJson('format: tprefab\n\n.:\n  name: Tpl\n\nChild:\n  position: [0, 0, 0]\n', {
