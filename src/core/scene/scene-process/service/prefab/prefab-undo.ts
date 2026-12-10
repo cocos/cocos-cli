@@ -5,7 +5,7 @@ import {
     type INodeStructureSnapshot,
 } from '../undo/commands/node-structure-command-utils';
 import { PrefabNodeStructureCommand } from '../undo/commands/prefab-node-structure-command';
-import { PrefabUnwrapCommand } from '../undo/commands/prefab-unwrap-command';
+import { PrefabUnwrapCommand, type IUnwrapSideEffectsSnapshot } from '../undo/commands/prefab-unwrap-command';
 import { PrefabApplyCommand } from '../undo/commands/prefab-apply-command';
 import type { IEditorSessionSnapshot } from '../core/editor-session';
 
@@ -46,13 +46,14 @@ export class PrefabUndoHelper {
         before: INodeStructureSnapshot | null,
         after: INodeStructureSnapshot | null,
         removeNested: boolean,
+        sideEffects: IUnwrapSideEffectsSnapshot | null = null,
     ): void {
         const pair = this._getPushablePair(before, after);
         if (!pair) {
             return;
         }
 
-        Service.Undo?.push(new PrefabUnwrapCommand(type, label, pair[0], pair[1], removeNested));
+        Service.Undo?.push(new PrefabUnwrapCommand(type, label, pair[0], pair[1], removeNested, sideEffects));
     }
 
     pushApplyCommand(

@@ -73,20 +73,25 @@ describe('v2 P1/P2/P3: deterministic unpack IDs, observedPrefabs staleness, neut
         ]);
 
         const len3 = enumerateUnpackedChains(['c0', 'c1', 'c2']);
-        expect(len3).toHaveLength(4);
+        expect(len3).toHaveLength(5);
         const h01 = derivedUnpackedFileId('c0', 'c1');
         const h12 = derivedUnpackedFileId('c1', 'c2');
+        const h01_2 = derivedUnpackedFileId(h01, 'c2');
         expect(len3).toContainEqual([h01, 'c2']); // partial top unpack
         expect(len3).toContainEqual(['c0', h12]); // intermediate-only unpack
-        expect(len3).toContainEqual([derivedUnpackedFileId(h01, 'c2')]); // top-down full unpack
+        expect(len3).toContainEqual([h01_2]); // top-down full unpack
         expect(len3).toContainEqual([derivedUnpackedFileId('c0', h12)]); // bottom-up full unpack
+        expect(len3).toContainEqual([h01, h01_2]); // removeNested=false cross-layer kept mount
 
-        expect(enumerateUnpackedChains(['c0', 'c1', 'c2', 'c3'])).toHaveLength(13);
-        expect(enumerateUnpackedChains(['c0', 'c1', 'c2', 'c3', 'c4'])).toHaveLength(41);
-        expect(MAX_UNPACKED_FOLD_CHAIN_LENGTH).toBe(5);
-        expect(enumerateUnpackedChains(['c0', 'c1', 'c2', 'c3', 'c4', 'c5'])).toEqual([]);
+        expect(MAX_UNPACKED_FOLD_CHAIN_LENGTH).toBe(8);
+        // 7-level nested chain (length 8) folds via interval DP within budget and length 9 returns []
+        const t0 = Date.now();
+        const len8 = enumerateUnpackedChains(['c0', 'c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7']);
+        expect(Date.now() - t0).toBeLessThan(250);
+        expect(len8).toContainEqual([foldUnpackedChainLeft(['c0', 'c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7'])]);
+        expect(enumerateUnpackedChains(['c0', 'c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8'])).toEqual([]);
 
-        expect(foldUnpackedChainLeft(['c0', 'c1', 'c2'])).toBe(derivedUnpackedFileId(h01, 'c2'));
+        expect(foldUnpackedChainLeft(['c0', 'c1', 'c2'])).toBe(h01_2);
 
         // H5: Browser runtime bundle must not import node:crypto or crypto
         const bundleFile = join(SCENE_RUNTIME_DIR, 'scene-services.bundle.js');
@@ -662,6 +667,309 @@ describe('v2 P1/P2/P3: deterministic unpack IDs, observedPrefabs staleness, neut
             const val = validate({ projectPath, enginePath: ENGINE_PATH, files: ['assets/DupThree.tprefab'], fix: true });
             expect(val.status).toBe('invalid');
             expect(readFileSync(prefabPath, 'utf8')).toBe(text);
+        } finally {
+            rmSync(projectPath, { recursive: true, force: true });
+        }
+    });
+
+    it('Adversarial #1/#2/#3/#6/#8a: prevents silent misbinding on same-path instance recreation, enforces $ref component type check, protects parentId address rekey & component renameKey duplicate keys, and resolves cross-layer kept mounts', () => {
+        const projectPath = mkdtempSync(join(tmpdir(), 'cocos-v2-adv-'));
+        try {
+            mkdirSync(join(projectPath, 'assets'), { recursive: true });
+            mkdirSync(join(projectPath, 'settings'), { recursive: true });
+            writeFileSync(join(projectPath, 'settings', 'cocos.config.json'), JSON.stringify({ sceneFormat: 'text' }, null, 2));
+
+            const uuidBtn = 'aaaa2222-2222-4222-8222-222222222222';
+            const uuidPanel = 'bbbb2222-2222-4222-8222-222222222222';
+            const uuidScene = 'cccc2222-2222-4222-8222-222222222222';
+
+            const btnText = [
+                'format: tprefab',
+                '',
+                '.:',
+                '  name: Btn',
+                '  id: f_btn_root',
+                '',
+                'Label:',
+                '  id: f_btn_label',
+                '  UITransform:',
+                '    id: f_btn_ui',
+                '  Sprite:',
+                '    id: f_btn_sp1',
+                '  Sprite~2:',
+                '    id: f_btn_sp2',
+                '',
+            ].join('\n');
+            writeFileSync(join(projectPath, 'assets', 'Btn.tprefab'), btnText, 'utf8');
+            writeFileSync(
+                join(projectPath, 'assets', 'Btn.tprefab.meta'),
+                JSON.stringify({ ver: '1.0.0', importer: 'prefab', uuid: uuidBtn, userData: { alias: 'Btn' } }),
+            );
+
+            // Step 1: Discover the implicit derived instance fileId for Panel/Btn BEFORE unpack
+            const panelBeforeText = [
+                'format: tprefab',
+                '',
+                '.:',
+                '  name: Panel',
+                '  id: f_panel_root',
+                '',
+                'Btn:',
+                `  instance: uuid://${uuidBtn}`,
+                '',
+            ].join('\n');
+            writeFileSync(join(projectPath, 'assets', 'Panel.tprefab'), panelBeforeText, 'utf8');
+            writeFileSync(
+                join(projectPath, 'assets', 'Panel.tprefab.meta'),
+                JSON.stringify({ ver: '1.0.0', importer: 'prefab', uuid: uuidPanel, userData: { alias: 'Panel' } }),
+            );
+            const btnRes = tsceneToSceneJson(btnText, { kind: 'prefab', sceneUuid: uuidBtn });
+            expect(btnRes.ok).toBe(true);
+            const btnJson = btnRes.ok ? btnRes.objects : [];
+            const loaderBefore = (key: string) => (key === uuidBtn ? btnJson : undefined);
+            const panelBeforeRes = tsceneToSceneJson(panelBeforeText, {
+                kind: 'prefab',
+                sceneUuid: uuidPanel,
+                prefabLoader: loaderBefore,
+            });
+            expect(panelBeforeRes.ok).toBe(true);
+            const panelBeforeJson = panelBeforeRes.ok ? panelBeforeRes.objects : [];
+            const origInstObj = panelBeforeJson.find((o: any) => o?.__type__ === 'cc.PrefabInstance') as any;
+            const fInstBtn = String(origInstObj.fileId);
+
+            // --- Bug #1 Defense 2: Unpack Panel/Btn -> rename to OkBtn -> recreate new Panel/Btn WITHOUT explicit id ---
+            // Decoder must auto-salt the new Btn instance so it does NOT reuse fInstBtn!
+            const panelRecreatedText = [
+                'format: tprefab',
+                '',
+                '.:',
+                '  name: Panel',
+                '  id: f_panel_root',
+                '',
+                'OkBtn:',
+                `  id: ${derivedUnpackedFileId(fInstBtn, 'f_btn_root')}`,
+                '',
+                'OkBtn/Label:',
+                `  id: ${derivedUnpackedFileId(fInstBtn, 'f_btn_label')}`,
+                '  UITransform:',
+                `    id: ${derivedUnpackedFileId(fInstBtn, 'f_btn_ui')}`,
+                '  Sprite:',
+                `    id: ${derivedUnpackedFileId(fInstBtn, 'f_btn_sp2')}`,
+                '',
+                'OkBtn/Badge:',
+                '  id: f_existing_badge',
+                '',
+                'Btn:',
+                `  instance: uuid://${uuidBtn}`,
+                '',
+            ].join('\n');
+            const panelRecreatedRes = tsceneToSceneJson(panelRecreatedText, {
+                kind: 'prefab',
+                sceneUuid: uuidPanel,
+                prefabLoader: loaderBefore,
+            });
+            expect(panelRecreatedRes.ok).toBe(true);
+            const panelRecreatedJson = panelRecreatedRes.ok ? panelRecreatedRes.objects : [];
+            const newInstObj = panelRecreatedJson.find((o: any) => o?.__type__ === 'cc.PrefabInstance') as any;
+            expect(newInstObj.fileId).not.toBe(fInstBtn);
+
+            // Downstream MainScene with old [fInstBtn, f_btn_label] must cleanly fold to OkBtn/Label (NOT new Btn!)
+            const sceneText = [
+                'format: tscene',
+                '',
+                '.:',
+                '  name: S',
+                '',
+                'InstPanel:',
+                `  instance: uuid://${uuidPanel}`,
+                '',
+                'InstPanel/Btn/Label:',
+                `  id: [${fInstBtn}, f_btn_label]`,
+                '  position: [7, 8, 0]',
+                '',
+            ].join('\n');
+            const decAutoSalted = tsceneToSceneJson(sceneText, {
+                kind: 'scene',
+                sceneUuid: uuidScene,
+                prefabLoader: k => (k === uuidBtn ? btnJson : k === uuidPanel ? panelRecreatedJson : undefined),
+            });
+            expect(decAutoSalted.ok).toBe(true);
+            expect(decAutoSalted.diagnostics.some(d => d.code === DiagnosticCode.OVERRIDE_TARGET_UNPACKED && d.message.includes('InstPanel/OkBtn/Label'))).toBe(true);
+
+            // --- Bug #1 Defense 1: Explicit id: fInstBtn on recreated Btn -> dual-hit OVERRIDE_TARGET_CONFLICT (no silent misbind!) ---
+            const panelExplicitReuseText = panelRecreatedText.replace(
+                `Btn:\n  instance: uuid://${uuidBtn}`,
+                `Btn:\n  id: ${fInstBtn}\n  instance: uuid://${uuidBtn}`,
+            );
+            const panelExplicitReuseRes = tsceneToSceneJson(panelExplicitReuseText, {
+                kind: 'prefab',
+                sceneUuid: uuidPanel,
+                prefabLoader: loaderBefore,
+            });
+            expect(panelExplicitReuseRes.ok).toBe(true);
+            const panelExplicitReuseJson = panelExplicitReuseRes.ok ? panelExplicitReuseRes.objects : [];
+            const decDualHit = tsceneToSceneJson(sceneText, {
+                kind: 'scene',
+                sceneUuid: uuidScene,
+                prefabLoader: k => (k === uuidBtn ? btnJson : k === uuidPanel ? panelExplicitReuseJson : undefined),
+            });
+            expect(decDualHit.ok).toBe(false);
+            expect(decDualHit.diagnostics.some(d => d.code === DiagnosticCode.OVERRIDE_TARGET_CONFLICT)).toBe(true);
+
+            // --- Bug #2: $ref component type mismatch after unpack must report OVERRIDE_TARGET_CONFLICT and NOT rewrite component type on --fix ---
+            const panelWrongTypeText = [
+                'format: tprefab',
+                '',
+                '.:',
+                '  name: Panel',
+                '  id: f_panel_root',
+                '',
+                'OkBtn:',
+                `  id: ${derivedUnpackedFileId(fInstBtn, 'f_btn_root')}`,
+                '',
+                'OkBtn/Label:',
+                `  id: ${derivedUnpackedFileId(fInstBtn, 'f_btn_label')}`,
+                '  UITransform:',
+                `    id: ${derivedUnpackedFileId(fInstBtn, 'f_btn_sp1')}`, // Sprite replaced by UITransform keeping old unpacked ID
+                '',
+            ].join('\n');
+            writeFileSync(join(projectPath, 'assets', 'Panel.tprefab'), panelWrongTypeText, 'utf8');
+            const refMismatchScene = [
+                'format: tscene',
+                '',
+                '.:',
+                '  name: RefMismatch',
+                '',
+                'InstPanel:',
+                '  instance: asset://Panel',
+                '',
+                'Holder:',
+                '  Camera:',
+                `    targetTexture: { $ref: { node: InstPanel/Btn/Label, component: Sprite, id: [${fInstBtn}, f_btn_sp1] } }`,
+                '',
+            ].join('\n');
+            writeFileSync(join(projectPath, 'assets', 'RefMismatch.tscene'), refMismatchScene, 'utf8');
+            writeFileSync(
+                join(projectPath, 'assets', 'RefMismatch.tscene.meta'),
+                JSON.stringify({ ver: '1.0.0', importer: 'scene', uuid: uuidScene }),
+            );
+            const refMismatchVal = validate({ projectPath, enginePath: ENGINE_PATH, files: ['assets/RefMismatch.tscene'], fix: true });
+            expect(refMismatchVal.status).toBe('invalid');
+            const refDiags = (refMismatchVal.files ?? []).flatMap(f => (typeof f === 'string' ? [] : f.diagnostics));
+            expect(refDiags.some(d => d.code === DiagnosticCode.OVERRIDE_TARGET_CONFLICT)).toBe(true);
+            // --fix must NOT have overwritten `component: Sprite` with `component: UITransform`!
+            expect(readFileSync(join(projectPath, 'assets', 'RefMismatch.tscene'), 'utf8')).toContain('component: Sprite');
+
+            // --- Bug #3 & #8a: parentId folding into occupied virtual child & duplicate component key renameKey guard ---
+            writeFileSync(join(projectPath, 'assets', 'Panel.tprefab'), panelRecreatedText.replace(`uuid://${uuidBtn}`, 'asset://Btn'), 'utf8');
+            const parentAndCompScene = [
+                'format: tscene',
+                '',
+                '.:',
+                '  name: ParentAndComp',
+                '',
+                'InstPanel:',
+                '  instance: asset://Panel',
+                '',
+                'InstPanel/Btn/Label:',
+                `  id: [${fInstBtn}, f_btn_label]`,
+                '  Sprite:',
+                `    id: [${fInstBtn}, f_btn_sp1]`, // missing (deleted during unpack)
+                '    enabled: false',
+                '  Sprite~2:',
+                `    id: [${fInstBtn}, f_btn_sp2]`, // unpacked -> now shifted to `Sprite` in Panel!
+                '    enabled: false',
+                '',
+                '+InstPanel/Btn/Badge:',
+                `  parentId: [${fInstBtn}, f_btn_root]`, // OkBtn ALREADY has virtual child `OkBtn/Badge`!
+                '  position: [1, 2, 0]',
+                '',
+            ].join('\n');
+            writeFileSync(join(projectPath, 'assets', 'ParentAndComp.tscene'), parentAndCompScene, 'utf8');
+            writeFileSync(
+                join(projectPath, 'assets', 'ParentAndComp.tscene.meta'),
+                JSON.stringify({ ver: '1.0.0', importer: 'scene', uuid: 'dddd2222-2222-4222-8222-222222222222' }),
+            );
+            // Tolerant decode must succeed without overwriting OkBtn/Badge or dropping either node
+            const decTolerant = tsceneToSceneJson(parentAndCompScene.replace('asset://Panel', `uuid://${uuidPanel}`), {
+                kind: 'scene',
+                tolerantOverrides: true,
+                prefabLoader: k => (k === uuidBtn ? btnJson : k === uuidPanel ? panelRecreatedJson : undefined),
+            });
+            expect(decTolerant.diagnostics.filter(d => d.severity === 'error')).toEqual([]);
+            // validate --fix must NOT emit duplicate `Sprite:` key (which would trigger DUPLICATE_KEY rollback!)
+            const fixRes = validate({ projectPath, enginePath: ENGINE_PATH, files: ['assets/ParentAndComp.tscene'], fix: true });
+            const fixedText = readFileSync(join(projectPath, 'assets', 'ParentAndComp.tscene'), 'utf8');
+            const fixDiags = (fixRes.files ?? []).flatMap(f => (typeof f === 'string' ? [] : f.diagnostics));
+            expect(fixDiags.some(d => d.code === DiagnosticCode.DUPLICATE_KEY)).toBe(false);
+            // Both Sprite~2's id and +Badge's parentId were cleanly updated without reverting the file!
+            expect(fixedText).toContain(`id: ${derivedUnpackedFileId(fInstBtn, 'f_btn_sp2')}`);
+            expect(fixedText).toContain(`parentId: ${derivedUnpackedFileId(fInstBtn, 'f_btn_root')}`);
+            // +InstPanel/Btn/Badge must NOT have been renamed to collide with virtual `InstPanel/OkBtn/Badge`!
+            expect(fixedText).not.toContain('+InstPanel/OkBtn/Badge:');
+
+            // --- Bug #6: Cross-layer mounted object under kept InstC matches downstream `[f_b, f_c, f_mp]` ---
+            const uuidC = 'eeee2222-2222-4222-8222-222222222222';
+            const uuidA = 'ffff2222-2222-4222-8222-222222222222';
+            const cText = [
+                'format: tprefab',
+                '',
+                '.:',
+                '  name: C',
+                '  id: f_c_root',
+                '',
+                'Slot:',
+                '  id: f_c_slot',
+                '',
+            ].join('\n');
+            const cRes = tsceneToSceneJson(cText, { kind: 'prefab', sceneUuid: uuidC });
+            expect(cRes.ok).toBe(true);
+            const cJson = cRes.ok ? cRes.objects : [];
+            const newInstC = derivedUnpackedFileId('f_inst_b', 'f_inst_c');
+            const newMountedPlain = derivedUnpackedFileId(newInstC, 'f_mp');
+            const aAfterNonRecUnpack = [
+                'format: tprefab',
+                '',
+                '.:',
+                '  name: A',
+                '  id: f_a_root',
+                '',
+                'InstC:',
+                `  id: ${newInstC}`,
+                `  instance: uuid://${uuidC}`,
+                '',
+                '+InstC/Slot/MountedPlain:',
+                `  id: ${newMountedPlain}`,
+                '  parentId: f_c_slot',
+                '',
+            ].join('\n');
+            const aRes = tsceneToSceneJson(aAfterNonRecUnpack, {
+                kind: 'prefab',
+                sceneUuid: uuidA,
+                prefabLoader: k => (k === uuidC ? cJson : undefined),
+            });
+            expect(aRes.ok).toBe(true);
+            const aJson = aRes.ok ? aRes.objects : [];
+            const crossMountScene = [
+                'format: tscene',
+                '',
+                '.:',
+                '  name: CrossMount',
+                '',
+                'InstA:',
+                `  instance: uuid://${uuidA}`,
+                '',
+                'InstA/InstB/InstC/Slot/MountedPlain:',
+                '  id: [f_inst_b, f_inst_c, f_mp]',
+                '  position: [9, 9, 0]',
+                '',
+            ].join('\n');
+            const decCross = tsceneToSceneJson(crossMountScene, {
+                kind: 'scene',
+                prefabLoader: k => (k === uuidC ? cJson : k === uuidA ? aJson : undefined),
+            });
+            expect(decCross.ok).toBe(true);
+            expect(decCross.diagnostics.some(d => d.code === DiagnosticCode.OVERRIDE_TARGET_UNPACKED)).toBe(true);
         } finally {
             rmSync(projectPath, { recursive: true, force: true });
         }

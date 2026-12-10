@@ -21,6 +21,7 @@ import { alignPrefabDbUrl, validateCreatePrefabParams, validateNodePathParams } 
 import { sceneUtils } from './scene/utils';
 import { Rpc } from '../rpc';
 import { PrefabUndoHelper } from './prefab/prefab-undo';
+import { captureUnwrapSideEffects } from './undo/commands/prefab-unwrap-command';
 import { PrefabSoftReloadScheduler } from './prefab/soft-reload';
 import type { IEditorSessionService, IEditorSessionSnapshot } from './core/editor-session';
 
@@ -187,10 +188,11 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
             }
 
             const before = this._undo.captureSnapshot(node);
+            const sideEffects = captureUnwrapSideEffects(Service.Editor?.getRootNode?.() as Node | null, node);
             this.unWrapPrefabInstance(node.uuid, !!params.recursive);
             const afterNode = this._undo.findNode(params.nodePath, node.uuid);
             const after = this._undo.captureSnapshot(afterNode);
-            this._undo.pushUnwrapCommand('prefab:unpack', 'Unpack Prefab Instance', before, after, !!params.recursive);
+            this._undo.pushUnwrapCommand('prefab:unpack', 'Unpack Prefab Instance', before, after, !!params.recursive, sideEffects);
             return await sceneUtils.generateNodeDump(node) as INode;
         } catch (e) {
             console.error(`解耦为普通节点失败：节点路径 ${params.nodePath} 是否递归: ${params.recursive} 错误信息:`, e);
@@ -220,10 +222,11 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
             validateNodePathParams(params);
             const node = EditorExtends.Node.getNodeByPathOrThrow(params.nodePath);
             const before = this._undo.captureSnapshot(node);
+            const sideEffects = captureUnwrapSideEffects(Service.Editor?.getRootNode?.() as Node | null, node);
             this.unWrapPrefabInstance(node.uuid, !!params.removeNested);
             const afterNode = this._undo.findNode(params.nodePath, node.uuid);
             const after = this._undo.captureSnapshot(afterNode);
-            this._undo.pushUnwrapCommand('prefab:unlink', 'Unlink Prefab', before, after, !!params.removeNested);
+            this._undo.pushUnwrapCommand('prefab:unlink', 'Unlink Prefab', before, after, !!params.removeNested, sideEffects);
             return true;
         } catch (e) {
             console.error(`解绑预制体失败：节点路径 ${params.nodePath} 是否递归: ${params.removeNested} 错误信息:`, e);

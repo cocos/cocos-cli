@@ -19,6 +19,19 @@ class FakePrefabInstance {
     propertyOverrides: any[] = [];
     removedComponents: any[] = [];
 }
+class FakePropertyOverrideInfo {
+    targetInfo: any = null;
+    propertyPath: string[] = [];
+    value: any = undefined;
+}
+class FakeMountedChildrenInfo {
+    targetInfo: any = null;
+    nodes: any[] = [];
+}
+class FakeMountedComponentsInfo {
+    targetInfo: any = null;
+    components: any[] = [];
+}
 class FakeTargetInfo {
     localID: string[] = [];
 }
@@ -100,7 +113,9 @@ jest.mock('cc', () => ({
     Prefab: {
         _utils: {
             PrefabInfo: FakePrefabInfo,
-            PropertyOverrideInfo: class PropertyOverrideInfo {},
+            PropertyOverrideInfo: FakePropertyOverrideInfo,
+            MountedChildrenInfo: FakeMountedChildrenInfo,
+            MountedComponentsInfo: FakeMountedComponentsInfo,
             PrefabInstance: FakePrefabInstance,
             CompPrefabInfo: FakeCompPrefabInfo,
             TargetInfo: FakeTargetInfo,
@@ -162,6 +177,7 @@ jest.mock('../scene-process/service/prefab/utils', () => {
                 return real.addPrefabInfo(...args);
             },
             getMountedRoot: () => undefined,
+            setMountedRoot: jest.fn(),
             removeMountedRootInfo: () => undefined,
             removePrefabInfo: (n: FakeNode) => {
                 n._prefab = null;
@@ -258,11 +274,11 @@ describe('P1.2 Producer: deterministic Unpack in Prefab Mode (routing, 3-way par
         expect(instC._prefab?.instance?.fileId).toBe(derivedUnpackedFileId('f_inst_b', 'f_inst_c'));
         expect(instC._prefab?.instance?.prefabRootNode).toBe(rootA);
 
-        // Partition #3: objects PrefabB mounted onto kept InstC are re-rooted to rootA & deterministically hashed!
+        // Partition #3: objects PrefabB mounted onto kept InstC are re-rooted to rootA & hashed along full TargetMap scope [f_inst_b, f_inst_c, oldId]!
         expect(bMountedOnC._prefab?.root).toBe(rootA);
         expect(bMountedOnC._prefab?.asset).toBe(assetA);
-        expect(bMountedOnC._prefab?.fileId).toBe(derivedUnpackedFileId('f_inst_b', 'f_b_on_c'));
-        expect(compBMountedOnC.__prefab?.fileId).toBe(derivedUnpackedFileId('f_inst_b', 'f_b_on_c_comp'));
+        expect(bMountedOnC._prefab?.fileId).toBe(foldUnpackedChainLeft(['f_inst_b', 'f_inst_c', 'f_b_on_c']));
+        expect(compBMountedOnC.__prefab?.fileId).toBe(foldUnpackedChainLeft(['f_inst_b', 'f_inst_c', 'f_b_on_c_comp']));
     });
 
     it('B1/H2: 3-level recursive removeNested=true folds left-to-right deterministically and preserves Scene-mode stripping', () => {
@@ -453,5 +469,194 @@ describe('P1.2 Producer: deterministic Unpack in Prefab Mode (routing, 3-way par
         expect(nodeOperation.unWrapPrefabInstance(missingAssetInst.uuid, false)).toBe(true);
         expect(missingAssetInst._prefab?.root).toBe(rootA);
         expect(missingAssetInst._prefab?.fileId).toBe('u-missing');
+    });
+
+    it('Adversarial #4/#6/#7a/#8b: sinks outer overrides on removeNested=false, handles Scene-mode dual unpack + targetOverrides, aligns removeNested=true cross-layer mount hash, and preserves plain child with missing asset', () => {
+        const assetA = { _uuid: 'asset-a' };
+        const assetB = { _uuid: 'asset-b' };
+        const assetC = { _uuid: 'asset-c' };
+        const assetD = { _uuid: 'asset-d' };
+
+        // --- Part A: Prefab mode removeNested=false outer override sinking + mounted InstD + missing-asset plain child ---
+        const rootA = new FakeNode('u-rootA', 'PrefabA');
+        rootA._prefab = Object.assign(new FakePrefabInfo(), { root: rootA, asset: assetA, fileId: 'f_a_root' });
+        currentRootNode = rootA;
+
+        const instB = new FakeNode('u-instB', 'InstB');
+        const instBData = Object.assign(new FakePrefabInstance(), { fileId: 'f_inst_b', prefabRootNode: rootA });
+        instB._prefab = Object.assign(new FakePrefabInfo(), { root: instB, asset: assetB, fileId: 'f_b_root', instance: instBData });
+        rootA.addChild(instB);
+
+        // Bug #8b: plain child of InstB that lost its asset (asset: null, instance: undefined) must NOT be dropped!
+        const lostAssetChild = new FakeNode('u-lost', 'LostAssetChild');
+        lostAssetChild._prefab = Object.assign(new FakePrefabInfo(), { root: instB, asset: null, fileId: 'f_b_lost' });
+        instB.addChild(lostAssetChild);
+
+        const instC = new FakeNode('u-instC', 'InstC');
+        const instCData = Object.assign(new FakePrefabInstance(), { fileId: 'f_inst_c', prefabRootNode: instB });
+        instC._prefab = Object.assign(new FakePrefabInfo(), { root: instC, asset: assetC, fileId: 'f_c_root', instance: instCData });
+        instB.addChild(instC);
+
+        // InstD mounted by PrefabB onto InstC
+        const instD = new FakeNode('u-instD', 'InstD');
+        const instDData = Object.assign(new FakePrefabInstance(), { fileId: 'f_inst_d', prefabRootNode: instB });
+        instD._prefab = Object.assign(new FakePrefabInfo(), { root: instD, asset: assetD, fileId: 'f_d_root', instance: instDData });
+        instC.addChild(instD);
+        instCData.mountedChildren.push({ targetInfo: { localID: ['f_c_root'] }, nodes: [instD] });
+        const leafD = new FakeNode('u-leafD', 'LeafD');
+        leafD._prefab = Object.assign(new FakePrefabInfo(), { root: instD, asset: assetD, fileId: 'f_d_leaf' });
+        instD.addChild(leafD);
+
+        // Outer overrides in PrefabA targeting InstC & InstD (stored on InstB.instance!)
+        const bMountedPlainOnC = new FakeNode('u-bMP', 'MountedPlainOnC');
+        bMountedPlainOnC._prefab = Object.assign(new FakePrefabInfo(), { root: instB, asset: assetB, fileId: 'f_b_mp' });
+        instC.addChild(bMountedPlainOnC);
+        instCData.mountedChildren.push({ targetInfo: { localID: ['f_c_root'] }, nodes: [bMountedPlainOnC] });
+        const childUnderMP = new FakeNode('u-childMP', 'ChildUnderMP');
+        childUnderMP._prefab = Object.assign(new FakePrefabInfo(), { root: rootA, asset: assetA, fileId: 'f_a_under_mp' });
+        bMountedPlainOnC.addChild(childUnderMP);
+
+        const outerMountedOnC = new FakeNode('u-outerC', 'OuterOnC');
+        outerMountedOnC._prefab = Object.assign(new FakePrefabInfo(), { root: rootA, asset: assetA, fileId: 'f_a_on_c' });
+        instC.addChild(outerMountedOnC);
+        const outerCompOnC = instC.addComp('u-outerCompC', 'f_a_comp_on_c');
+        instBData.propertyOverrides.push(Object.assign(new FakePropertyOverrideInfo(), {
+            targetInfo: Object.assign(new FakeTargetInfo(), { localID: ['f_inst_c', 'f_c_root'] }),
+            propertyPath: ['_name'],
+            value: 'RenamedC',
+        }));
+        // Medium A1: outer overrides targeting B's MountedPlain (which becomes plain in PrefabA) must NOT sink into InstC!
+        instBData.propertyOverrides.push(Object.assign(new FakePropertyOverrideInfo(), {
+            targetInfo: Object.assign(new FakeTargetInfo(), { localID: ['f_inst_c', 'f_b_mp'] }),
+            propertyPath: ['_name'],
+            value: 'RenamedMP',
+        }));
+        instBData.mountedChildren.push(Object.assign(new FakeMountedChildrenInfo(), {
+            targetInfo: Object.assign(new FakeTargetInfo(), { localID: ['f_inst_c', 'f_b_mp'] }),
+            nodes: [childUnderMP],
+        }));
+        instBData.mountedChildren.push(Object.assign(new FakeMountedChildrenInfo(), {
+            targetInfo: Object.assign(new FakeTargetInfo(), { localID: ['f_inst_c', 'f_c_root'] }),
+            nodes: [outerMountedOnC],
+        }));
+        instBData.mountedComponents.push(Object.assign(new FakeMountedComponentsInfo(), {
+            targetInfo: Object.assign(new FakeTargetInfo(), { localID: ['f_inst_c', 'f_c_root'] }),
+            components: [outerCompOnC],
+        }));
+        instBData.removedComponents.push(Object.assign(new FakeTargetInfo(), { localID: ['f_inst_c', 'f_c_removed'] }));
+
+        // targetOverride in PrefabA targeting InstD/LeafD (3-level kept nested mount!)
+        const plainComp = rootA.addComp('u-plainA', 'f_a_comp');
+        const toToDLeaf = Object.assign(new FakeTargetOverrideInfo(), {
+            source: plainComp,
+            sourceInfo: null,
+            propertyPath: ['dRef'],
+            target: instB,
+            targetInfo: Object.assign(new FakeTargetInfo(), { localID: ['f_inst_c', 'f_inst_d', 'f_d_leaf'] }),
+        });
+        rootA._prefab.targetOverrides = [toToDLeaf];
+        mockGetTarget.mockImplementation((localID: string[], targetInst: FakeNode) => {
+            if (targetInst === instB && localID.join('/') === 'f_inst_c/f_inst_d/f_d_leaf') return leafD;
+            if (targetInst === instB && localID.join('/') === 'f_inst_c/f_b_mp') return bMountedPlainOnC;
+            return null;
+        });
+
+        register(rootA, instB, lostAssetChild, instC, instD, leafD, bMountedPlainOnC, childUnderMP, outerMountedOnC);
+        expect(nodeOperation.unWrapPrefabInstance(instB.uuid, false)).toBe(true);
+
+        // Bug #8b: lostAssetChild kept deterministic ID (not misclassified as outer instance!)
+        expect(lostAssetChild._prefab?.fileId).toBe(derivedUnpackedFileId('f_inst_b', 'f_b_lost'));
+
+        // Bug #6: InstC & mounted InstD got full TargetMap-scoped deterministic IDs, and targetOverride remapped!
+        const expectedInstCId = derivedUnpackedFileId('f_inst_b', 'f_inst_c');
+        const expectedInstDId = foldUnpackedChainLeft(['f_inst_b', 'f_inst_c', 'f_inst_d']);
+        expect(instC._prefab?.instance?.fileId).toBe(expectedInstCId);
+        expect(instD._prefab?.instance?.fileId).toBe(expectedInstDId);
+        expect(toToDLeaf.target).toBe(instC);
+        expect(toToDLeaf.targetInfo?.localID).toEqual([expectedInstDId, 'f_d_leaf']);
+
+        // Bug #7a & Medium A1: real InstC overrides sink cleanly, while overrides targeting B's MountedPlain do NOT sink as dangling entries!
+        expect(instCData.propertyOverrides.some((p: any) => p.targetInfo.localID.join('/') === 'f_c_root' && p.value === 'RenamedC')).toBe(true);
+        expect(instCData.propertyOverrides.some((p: any) => p.targetInfo.localID.join('/') === 'f_b_mp')).toBe(false);
+        expect(instCData.mountedChildren.some((m: any) => m.nodes.includes(outerMountedOnC))).toBe(true);
+        expect(instCData.mountedChildren.some((m: any) => m.nodes.includes(childUnderMP))).toBe(false);
+        expect(instCData.mountedComponents.some((m: any) => m.components.includes(outerCompOnC))).toBe(true);
+        expect(instCData.removedComponents.some((r: any) => r.localID.join('/') === 'f_c_removed')).toBe(true);
+
+        // --- Part B: Bug #6 removeNested=true on cross-layer mounted object produces IDENTICAL ID ---
+        const rootR = new FakeNode('u-rootR', 'PrefabR');
+        rootR._prefab = Object.assign(new FakePrefabInfo(), { root: rootR, asset: assetA, fileId: 'f_r_root' });
+        currentRootNode = rootR;
+        const rInstB = new FakeNode('u-rB', 'InstB');
+        rInstB._prefab = Object.assign(new FakePrefabInfo(), {
+            root: rInstB, asset: assetB, fileId: 'f_b_root',
+            instance: Object.assign(new FakePrefabInstance(), { fileId: 'f_inst_b', prefabRootNode: rootR }),
+        });
+        rootR.addChild(rInstB);
+        const rInstC = new FakeNode('u-rC', 'InstC');
+        const rInstCData = Object.assign(new FakePrefabInstance(), { fileId: 'f_inst_c', prefabRootNode: rInstB });
+        rInstC._prefab = Object.assign(new FakePrefabInfo(), { root: rInstC, asset: assetC, fileId: 'f_c_root', instance: rInstCData });
+        rInstB.addChild(rInstC);
+        const rMountedPlain = new FakeNode('u-rMP', 'MountedPlain');
+        rMountedPlain._prefab = Object.assign(new FakePrefabInfo(), { root: rInstB, asset: assetB, fileId: 'f_mp' });
+        rInstC.addChild(rMountedPlain);
+        register(rootR, rInstB, rInstC, rMountedPlain);
+        expect(nodeOperation.unWrapPrefabInstance(rInstB.uuid, true)).toBe(true);
+        expect(rMountedPlain._prefab?.fileId).toBe(foldUnpackedChainLeft(['f_inst_b', 'f_inst_c', 'f_mp']));
+
+        // --- Part C: Bug #4 Scene-mode dual sibling non-recursive unpack -> unique deterministic nested instance IDs + targetOverrides ---
+        currentEditorType = 'scene';
+        const sceneRoot = new FakeNode('u-scene', 'Scene');
+        sceneRoot._prefab = Object.assign(new FakePrefabInfo(), { root: sceneRoot, asset: null, fileId: '' });
+        currentRootNode = sceneRoot;
+
+        const makeSceneInst = (uPrefix: string, instId: string) => {
+            const a = new FakeNode(`${uPrefix}-a`, `InstA_${instId}`);
+            const aInst = Object.assign(new FakePrefabInstance(), { fileId: instId });
+            a._prefab = Object.assign(new FakePrefabInfo(), { root: a, asset: assetA, fileId: 'f_a_root', instance: aInst });
+            sceneRoot.addChild(a);
+            const b = new FakeNode(`${uPrefix}-b`, 'InstB');
+            const bInst = Object.assign(new FakePrefabInstance(), { fileId: 'f_inst_b', prefabRootNode: a });
+            b._prefab = Object.assign(new FakePrefabInfo(), { root: b, asset: assetB, fileId: 'f_b_root', instance: bInst });
+            a.addChild(b);
+            const w = new FakeNode(`${uPrefix}-w`, 'Weapon');
+            w._prefab = Object.assign(new FakePrefabInfo(), { root: a, asset: assetA, fileId: 'f_weapon' });
+            a.addChild(w);
+            register(a, b, w);
+            return { a, b, w };
+        };
+        const s1 = makeSceneInst('s1', 'f_inst_a1');
+        const s2 = makeSceneInst('s2', 'f_inst_a2');
+        const instOther = new FakeNode('s-other', 'InstOther');
+        const otherInstData = Object.assign(new FakePrefabInstance(), { fileId: 'f_inst_other' });
+        instOther._prefab = Object.assign(new FakePrefabInfo(), { root: instOther, asset: assetC, fileId: 'f_other_root', instance: otherInstData });
+        sceneRoot.addChild(instOther);
+        register(sceneRoot, instOther);
+
+        // Incoming scene targetOverride: InstOther -> s1.w (must promote to PropertyOverrideInfo on InstOther!)
+        const sceneTO = Object.assign(new FakeTargetOverrideInfo(), {
+            source: instOther,
+            sourceInfo: Object.assign(new FakeTargetInfo(), { localID: ['f_other_ctrl'] }),
+            propertyPath: ['weapon'],
+            target: s1.a,
+            targetInfo: Object.assign(new FakeTargetInfo(), { localID: ['f_weapon'] }),
+        });
+        sceneRoot._prefab.targetOverrides = [sceneTO];
+        mockGetTarget.mockImplementation((localID: string[], targetInst: FakeNode) => {
+            if (targetInst === s1.a && localID.join('/') === 'f_weapon') return s1.w;
+            return null;
+        });
+
+        expect(nodeOperation.unWrapPrefabInstance(s1.a.uuid, false)).toBe(true);
+        expect(nodeOperation.unWrapPrefabInstance(s2.a.uuid, false)).toBe(true);
+
+        // Both kept nested InstBs get DISTINCT deterministic IDs (no FILE_ID_DUPLICATE!)
+        expect(s1.b._prefab?.instance?.fileId).toBe(derivedUnpackedFileId('f_inst_a1', 'f_inst_b'));
+        expect(s2.b._prefab?.instance?.fileId).toBe(derivedUnpackedFileId('f_inst_a2', 'f_inst_b'));
+        expect(s1.b._prefab?.instance?.fileId).not.toBe(s2.b._prefab?.instance?.fileId);
+        // Scene-level targetOverride promoted cleanly to InstOther.propertyOverrides!
+        expect(sceneRoot._prefab.targetOverrides).toHaveLength(0);
+        expect(otherInstData.propertyOverrides).toHaveLength(1);
+        expect(otherInstData.propertyOverrides[0].value).toBe(s1.w);
     });
 });

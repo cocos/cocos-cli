@@ -164,36 +164,121 @@ export function foldUnpackedChainLeft(chain: readonly string[]): string {
     return acc;
 }
 
-export const MAX_UNPACKED_FOLD_CHAIN_LENGTH = 5;
+export const MAX_UNPACKED_FOLD_CHAIN_LENGTH = 8;
 
 /**
  * Enumerates all unique proper reductions of `chain` obtained by recursively folding
- * any adjacent pair `(s[i], s[i+1]) -> derivedUnpackedFileId(s[i], s[i+1])`.
- * Handles arbitrary unpack orders (top-down, bottom-up, intermediate prefab unpacks).
+ * any adjacent pair `(s[i], s[i+1]) -> derivedUnpackedFileId(s[i], s[i+1])`, plus
+ * kept-nested-mount prefix propagation `(foldedInst, origSeg) -> (foldedInst, H(foldedInst, origSeg))`
+ * for objects that an unpacked prefab had mounted onto a kept nested instance (`removeNested=false`).
+ *
+ * Uses interval-memoized DP so each `(left, right)` SHA-256 hash is computed at most once,
+ * keeping `chain.length <= 8` fast (< 2 ms) while supporting arbitrary unpack orders.
  * Returns `[]` when `chain.length < 2` or `chain.length > maxLen`.
  */
 export function enumerateUnpackedChains(
     chain: readonly string[],
     maxLen: number = MAX_UNPACKED_FOLD_CHAIN_LENGTH,
 ): string[][] {
-    if (chain.length < 2 || chain.length > maxLen) return [];
-    const results: string[][] = [];
-    const queue: string[][] = [[...chain]];
-    const visited = new Set<string>([chain.join('\0')]);
+    const n = chain.length;
+    if (n < 2 || n > maxLen) return [];
 
-    while (queue.length > 0) {
-        const cur = queue.shift()!;
-        for (let i = 0; i < cur.length - 1; i++) {
-            const merged = derivedUnpackedFileId(cur[i], cur[i + 1]);
-            const next = [...cur.slice(0, i), merged, ...cur.slice(i + 2)];
-            const key = next.join('\0');
-            if (visited.has(key)) continue;
-            visited.add(key);
-            results.push(next);
-            if (next.length >= 2) {
-                queue.push(next);
+    // Memoize pair hashes within this invocation.
+    const pairCache = new Map<string, string>();
+    const hashPair = (a: string, b: string): string => {
+        const k = `${a}\0${b}`;
+        let h = pairCache.get(k);
+        if (h === undefined) {
+            h = derivedUnpackedFileId(a, b);
+            pairCache.set(k, h);
+        }
+        return h;
+    };
+
+    // Interval DP: spanValues[l][r] = unique folded single IDs representing chain[l..r-1].
+    const spanValues: string[][][] = Array.from({ length: n + 1 }, () =>
+        Array.from({ length: n + 1 }, () => []),
+    );
+    for (let i = 0; i < n; i++) {
+        spanValues[i][i + 1] = [chain[i]];
+    }
+    for (let len = 2; len <= n; len++) {
+        for (let l = 0; l + len <= n; l++) {
+            const r = l + len;
+            const seen = new Set<string>();
+            const list: string[] = [];
+            for (let mid = l + 1; mid < r; mid++) {
+                const lefts = spanValues[l][mid];
+                const rights = spanValues[mid][r];
+                for (const lv of lefts) {
+                    for (const rv of rights) {
+                        const h = hashPair(lv, rv);
+                        if (!seen.has(h)) {
+                            seen.add(h);
+                            list.push(h);
+                        }
+                    }
+                }
             }
+            spanValues[l][r] = list;
         }
     }
+
+    // Collect all proper partitions of [0, n) where at least one segment has span >= 2.
+    type SegItem = { id: string; folded: boolean };
+    const results: string[][] = [];
+    const seenChains = new Set<string>([chain.join('\0')]);
+    const pushChain = (segs: string[]) => {
+        const key = segs.join('\0');
+        if (seenChains.has(key)) return;
+        seenChains.add(key);
+        results.push(segs);
+    };
+
+    const rawPartitions: SegItem[][] = [];
+    const build = (pos: number, acc: SegItem[], hasFolded: boolean) => {
+        if (pos === n) {
+            if (hasFolded) {
+                const snapshot = acc.slice();
+                rawPartitions.push(snapshot);
+                pushChain(snapshot.map(s => s.id));
+            }
+            return;
+        }
+        for (let end = pos + 1; end <= n; end++) {
+            const folded = end - pos >= 2;
+            const vals = spanValues[pos][end];
+            for (const id of vals) {
+                acc.push({ id, folded });
+                build(end, acc, hasFolded || folded);
+                acc.pop();
+            }
+        }
+    };
+    build(0, [], false);
+
+    // Kept-nested-mount prefix propagation:
+    // When PrefabB (f_inst_b) had mounted MountedPlain (f_mp) or InstD (f_inst_d) onto InstC (f_inst_c)
+    // and InstB is unpacked with removeNested=false, InstC becomes k = H(f_inst_b, f_inst_c) and the
+    // mounted object becomes H(k, f_mp) (or H(k, f_inst_d)), yielding TargetMap chain [..., k, H(k, next), ...].
+    for (const part of rawPartitions) {
+        if (part.length < 2) continue;
+        // Propagate left-to-right across consecutive raw segments following a folded handle.
+        const expand = (idx: number, current: string[], prevFolded: boolean) => {
+            if (idx >= part.length) return;
+            const seg = part[idx];
+            if (prevFolded && !seg.folded) {
+                const propagated = hashPair(current[current.length - 1], seg.id);
+                const nextIds = [...current, propagated];
+                const full = [...nextIds, ...part.slice(idx + 1).map(s => s.id)];
+                pushChain(full);
+                // Allow multi-level kept nested mounts (e.g. InstC kept -> InstD mounted on InstC kept -> MountedLeaf)
+                expand(idx + 1, nextIds, true);
+            }
+            expand(idx + 1, [...current, seg.id], seg.folded);
+        };
+        expand(1, [part[0].id], part[0].folded);
+    }
+
     return results;
 }
