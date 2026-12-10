@@ -17,7 +17,7 @@ for (const platform of ['android', 'google-play', 'harmonyos-next']) {
         const { outputText } = ts.transpileModule(fs.readFileSync(source, 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } });
         const exports = {};
         const reads = [];
-        const read = async key => { reads.push(key); return key.endsWith('javaHome') ? undefined : '/sdk/' + key; };
+        const read = async (key, scope) => { if (platform === 'harmonyos-next') assert.equal(scope, 'global'); reads.push(key); return key.endsWith('javaHome') ? undefined : '/sdk/' + key; };
         vm.runInNewContext(outputText, { exports, __dirname: path.dirname(source), process, console,
             require: name => name === '../custom-icon' ? { saveProjectCustomIcon() { throw new Error('Unexpected icon operation'); } } : name === 'pink' ? { configuration: { get: read } } : require(name),
         }, { filename: source });
@@ -25,14 +25,18 @@ for (const platform of ['android', 'google-play', 'harmonyos-next']) {
         assert.equal(exports.activate, undefined);
         const options = { platform, packages: { [platform]: {} } };
         const before = structuredClone(options);
-        const patch = await exports.preBuildHook(options, { getConfig: read });
+        const patch = await exports.preBuildHook(options);
         assert.ok(patch.packages[platform].sdkPath);
         assert.ok(patch.packages[platform].ndkPath);
         assert.deepEqual(options, before);
         assert.ok(reads.length >= 2);
+        reads.length = 0;
+        const refreshed = await exports.preBuildHook(options);
+        assert.ok(refreshed.packages[platform].sdkPath);
+        assert.ok(reads.length >= 2);
         const explicit = { sdkPath: '/explicit/sdk', ndkPath: '/explicit/ndk', javaHome: '/explicit/java', javaPath: '/explicit/java/bin/java' };
         reads.length = 0;
-        assert.equal(await exports.preBuildHook({ platform, packages: { [platform]: explicit } }, { getConfig: read }), undefined);
+        assert.equal(await exports.preBuildHook({ platform, packages: { [platform]: explicit } }), undefined);
         assert.equal(reads.length, 0);
     });
 }
