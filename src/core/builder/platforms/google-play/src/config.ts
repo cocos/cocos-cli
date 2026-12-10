@@ -72,7 +72,7 @@ const config: IPlatformBuildPluginConfig = {
                 gles3: true,
                 gles2: true,
             },
-            hidden: true,
+            hidden: false,
         },
         packageName: {
             label: 'i18n:google-play.options.package_name',
@@ -128,7 +128,7 @@ const config: IPlatformBuildPluginConfig = {
             label: 'i18n:google-play.options.resizeable_activity',
             type: 'boolean',
             default: true,
-            hidden: true,
+            hidden: false,
         },
         maxAspectRatio: {
             label: 'i18n:google-play.options.max_aspect_ratio',
@@ -166,7 +166,7 @@ const config: IPlatformBuildPluginConfig = {
                 landscapeRight: true,
                 landscapeLeft: true,
             },
-            hidden: true,
+            hidden: false,
         },
         appBundle: {
             label: 'i18n:google-play.options.app_bundle',
@@ -183,19 +183,19 @@ const config: IPlatformBuildPluginConfig = {
             label: 'i18n:google-play.options.google_play_billing',
             type: 'boolean',
             default: true,
-            hidden: true,
+            hidden: false,
         },
         inputSDK: {
             label: 'i18n:google-play.options.input_sdk',
             type: 'boolean',
             default: false,
-            hidden: true,
+            hidden: false,
         },
         remoteUrl: {
             label: 'i18n:google-play.options.remoteUrl',
             type: 'string',
             default: '',
-            hidden: true,
+            hidden: false,
         },
         playGames: {
             type: 'boolean',
