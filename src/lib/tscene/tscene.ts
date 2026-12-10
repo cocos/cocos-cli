@@ -72,12 +72,11 @@ function readProjectEngineSdkConfig(projectPath: string): EngineSdkConfiguration
     const config: EngineSdkConfiguration = {};
     if (Object.hasOwn(record, 'path')) config.path = record.path as string | undefined;
     if (Object.hasOwn(record, 'version')) config.version = record.version as string | undefined;
-    if (Object.hasOwn(record, 'revision')) config.revision = record.revision as string | undefined;
     return config;
 }
 
 function hasProjectEngineSdkConfig(config: EngineSdkConfiguration): boolean {
-    return Object.hasOwn(config, 'path') || Object.hasOwn(config, 'version') || Object.hasOwn(config, 'revision');
+    return Object.hasOwn(config, 'path') || Object.hasOwn(config, 'version');
 }
 
 function resolveValidatedEnginePath(resolvedProjectPath: string, explicitEnginePath?: string): string {
