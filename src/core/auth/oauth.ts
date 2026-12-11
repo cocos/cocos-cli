@@ -67,13 +67,25 @@ export function clearSession(file: string): boolean {
     return true;
 }
 
+/**
+ * Same shell-free Windows opener as Web preview (`rundll32` + FileProtocolHandler).
+ * Avoids `cmd /c start`, which treats `&` in the authorize query as a command separator.
+ */
+export function windowsBrowserLaunch(url: string): { command: string; args: string[] } {
+    return {
+        command: 'rundll32.exe',
+        args: ['url.dll,FileProtocolHandler', url],
+    };
+}
+
 export function openBrowser(url: string): void {
     if (process.platform === 'darwin') {
         spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
         return;
     }
     if (process.platform === 'win32') {
-        spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+        const launch = windowsBrowserLaunch(url);
+        spawn(launch.command, launch.args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
         return;
     }
     spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
@@ -102,8 +114,9 @@ export async function createLoginCallbackServer(expectedState: string): Promise<
             response.end('<p>Login callback was rejected. Return to the CLI and try again.</p>');
             return;
         }
+        // Code receipt only — token exchange and session write happen in the CLI after this.
         response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        response.end('<p>Signed in. You can close this page.</p>');
+        response.end('<p>Authorization received. Return to the terminal for the login result.</p>');
         if (!settled) {
             settled = true;
             pending.resolve(code);
@@ -239,10 +252,18 @@ function readServiceUrl(value: string | undefined, fallback: string, name: strin
     } catch {
         throw new Error(`${name} is not a valid URL.`);
     }
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-        throw new Error(`${name} must use http or https.`);
+    if (url.protocol === 'https:') {
+        return trimmed.replace(/\/$/, '');
     }
-    return trimmed.replace(/\/$/, '');
+    if (url.protocol === 'http:' && isLoopbackHost(url.hostname)) {
+        return trimmed.replace(/\/$/, '');
+    }
+    throw new Error(`${name} must use https (http is only allowed for loopback).`);
+}
+
+function isLoopbackHost(hostname: string): boolean {
+    const host = hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
 }
 
 function trimSlash(value: string): string {

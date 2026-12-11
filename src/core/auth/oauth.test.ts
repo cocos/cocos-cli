@@ -12,6 +12,7 @@ import {
     resolveApiUrl,
     resolveAuthUrl,
     startLogin,
+    windowsBrowserLaunch,
     writeSession,
     type TokenSession,
 } from './oauth';
@@ -31,22 +32,38 @@ describe('oauth login', () => {
         expect(url.search).not.toContain('pink_ide');
     });
 
+    it('keeps the full authorize URL on the Windows rundll32 opener', () => {
+        const url = buildAuthorizeUrl(OAUTH_ENDPOINTS.auth, 'http://localhost:9/cb', 'state-1');
+        const launch = windowsBrowserLaunch(url);
+        expect(launch.command).toBe('rundll32.exe');
+        expect(launch.args).toEqual(['url.dll,FileProtocolHandler', url]);
+        expect(launch.args[1]).toContain('&redirect_uri=');
+        expect(launch.args[1]).toContain('&state=');
+    });
+
     it('uses COCOS_AUTH_URL when it is set', () => {
         expect(resolveAuthUrl({ COCOS_AUTH_URL: 'https://auth.example.test/' } as NodeJS.ProcessEnv)).toBe('https://auth.example.test');
         expect(resolveAuthUrl({} as NodeJS.ProcessEnv)).toBe(OAUTH_ENDPOINTS.auth);
         expect(() => resolveAuthUrl({ COCOS_AUTH_URL: 'not a url' } as NodeJS.ProcessEnv)).toThrow('COCOS_AUTH_URL');
         expect(resolveApiUrl({ COCOS_API_URL: 'https://api.example.test/' } as NodeJS.ProcessEnv)).toBe('https://api.example.test');
         expect(resolveApiUrl({} as NodeJS.ProcessEnv)).toBe(OAUTH_ENDPOINTS.api);
+        expect(resolveApiUrl({ COCOS_API_URL: 'http://127.0.0.1:8080/' } as NodeJS.ProcessEnv)).toBe('http://127.0.0.1:8080');
+        expect(() => resolveApiUrl({ COCOS_API_URL: 'http://evil.example/' } as NodeJS.ProcessEnv)).toThrow('https');
     });
 
-    it('rejects a callback whose state does not match', async () => {
+    it('rejects a callback whose state does not match and does not claim sign-in success', async () => {
         const server = await createLoginCallbackServer('expected');
         try {
             const rejected = await fetch(`${server.redirectUri}?state=other&sud_auth_code=code-1`);
             expect(rejected.status).toBe(400);
             const accepted = fetch(`${server.redirectUri}?state=expected&sud_auth_code=code-1`);
             await expect(server.waitForCode()).resolves.toBe('code-1');
-            expect((await accepted).status).toBe(200);
+            const acceptedResponse = await accepted;
+            expect(acceptedResponse.status).toBe(200);
+            const body = await acceptedResponse.text();
+            expect(body).toContain('Authorization received');
+            expect(body).toContain('terminal');
+            expect(body).not.toContain('Signed in');
         } finally {
             await server.close();
         }
