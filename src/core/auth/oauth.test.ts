@@ -1,3 +1,4 @@
+import { EventEmitter } from 'events';
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -8,6 +9,7 @@ import {
     createLoginCallbackServer,
     exchangeAuthCode,
     OAUTH_ENDPOINTS,
+    openBrowser,
     readSession,
     resolveApiUrl,
     resolveAuthUrl,
@@ -82,6 +84,7 @@ describe('oauth login', () => {
                 fetchImpl: async (input, init) => {
                     expect(String(input)).toBe(`${OAUTH_ENDPOINTS.api}/api/token/create`);
                     expect(init?.method).toBe('POST');
+                    expect(init?.redirect).toBe('error');
                     const headers = new Headers(init?.headers);
                     expect(headers.get('x-sud-encrypt-request')).toBe('1');
                     expect(JSON.parse(String(init?.body))).toEqual({ code: 'the-code' });
@@ -135,4 +138,71 @@ describe('oauth login', () => {
         const fetchImpl = async () => tokenResponse({ access_token: 'hidden' });
         await expect(exchangeAuthCode('https://auth.example', 'code', fetchImpl)).rejects.toThrow('Token response is incomplete.');
     });
+
+    it('rejects token exchange redirects so the code is not forwarded', async () => {
+        const fetchImpl = async (_input: RequestInfo | URL, init?: RequestInit) => {
+            expect(init?.redirect).toBe('error');
+            throw new TypeError('unexpected redirect');
+        };
+        await expect(exchangeAuthCode('https://auth.example', 'code', fetchImpl as typeof fetch))
+            .rejects.toThrow('Token request failed: unexpected redirect.');
+    });
+
+    it('reports asynchronous browser launcher failures without crashing', async () => {
+        const errors: Error[] = [];
+        const fakeChild = new EventEmitter() as EventEmitter & { unref: () => void };
+        fakeChild.unref = () => undefined;
+        openBrowser('https://example.test/login', (error) => errors.push(error), () => fakeChild as any);
+        fakeChild.emit('error', Object.assign(new Error('spawn xdg-open ENOENT'), { code: 'ENOENT' }));
+        expect(errors).toHaveLength(1);
+        expect(errors[0].message).toContain('ENOENT');
+    });
+
+    it('keeps waiting for the callback when opening the browser fails', async () => {
+        const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-oauth-manual-'));
+        const sessionFile = join(directory, 'auth.json');
+        const lines: string[] = [];
+        try {
+            const login = startLogin({
+                sessionFile,
+                timeoutMs: 5000,
+                log: (line) => lines.push(line),
+                open: () => {
+                    throw new Error('spawn xdg-open ENOENT');
+                },
+                fetchImpl: async (_input, init) => {
+                    expect(init?.redirect).toBe('error');
+                    expect(JSON.parse(String(init?.body))).toEqual({ code: 'manual-code' });
+                    return tokenResponse({
+                        access_token: 'manual-access',
+                        refresh_token: 'manual-refresh',
+                        expire_at: 1_796_631_027_148,
+                    });
+                },
+            });
+            await new Promise<void>((resolve) => {
+                const tick = () => {
+                    if (lines.some((line) => line.includes('/authorization?'))) {
+                        resolve();
+                        return;
+                    }
+                    setImmediate(tick);
+                };
+                tick();
+            });
+            expect(lines.join('\n')).toContain('Could not open a browser:');
+            expect(lines.join('\n')).toContain('Open the URL above in a browser to finish signing in.');
+            const authorizeLine = lines.find((line) => line.includes('/authorization?'))!;
+            const parsed = new URL(authorizeLine);
+            const redirectUri = parsed.searchParams.get('redirect_uri')!;
+            const state = parsed.searchParams.get('state')!;
+            await fetch(`${redirectUri}?state=${state}&sud_auth_code=manual-code`);
+            await login;
+            expect(JSON.parse(readFileSync(sessionFile, 'utf8')).access_token).toBe('manual-access');
+            expect(lines.join('\n')).toContain('Signed in.');
+        } finally {
+            rmSync(directory, { recursive: true, force: true });
+        }
+    });
 });
+

@@ -1,9 +1,11 @@
 import { randomUUID, timingSafeEqual } from 'crypto';
-import { spawn } from 'child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { createServer, type Server } from 'http';
 import { homedir } from 'os';
 import { dirname, join } from 'path';
+
+type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
 
 export const OAUTH_CHANNEL = 'cocos_cli';
 
@@ -78,17 +80,30 @@ export function windowsBrowserLaunch(url: string): { command: string; args: stri
     };
 }
 
-export function openBrowser(url: string): void {
+/**
+ * Launch the system browser. Spawn failures (missing xdg-open, etc.) arrive on the
+ * child `error` event, not as a synchronous throw — attach onError so login can
+ * continue with the printed URL for manual sign-in.
+ */
+export function openBrowser(
+    url: string,
+    onError?: (error: Error) => void,
+    spawnImpl: SpawnFn = spawn,
+): void {
+    const options: SpawnOptions = { detached: true, stdio: 'ignore' };
+    let child: ChildProcess;
     if (process.platform === 'darwin') {
-        spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
-        return;
-    }
-    if (process.platform === 'win32') {
+        child = spawnImpl('open', [url], options);
+    } else if (process.platform === 'win32') {
         const launch = windowsBrowserLaunch(url);
-        spawn(launch.command, launch.args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-        return;
+        child = spawnImpl(launch.command, launch.args, { ...options, windowsHide: true });
+    } else {
+        child = spawnImpl('xdg-open', [url], options);
     }
-    spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+    child.on('error', (error) => {
+        onError?.(error instanceof Error ? error : new Error(String(error)));
+    });
+    child.unref();
 }
 
 interface LoginServer {
@@ -150,6 +165,7 @@ export async function createLoginCallbackServer(expectedState: string): Promise<
 export async function exchangeAuthCode(apiBase: string, code: string, fetchImpl: typeof fetch = fetch): Promise<TokenSession> {
     return requestToken(apiBase, '/api/token/create', {
         method: 'POST',
+        redirect: 'error',
         headers: {
             'Content-Type': 'application/json',
             'x-sud-encrypt-request': '1',
@@ -173,10 +189,18 @@ export async function startLogin(options: {
     const authorizeUrl = buildAuthorizeUrl(resolveAuthUrl(), callback.redirectUri, state);
     log('Opening the browser to sign in.');
     log(authorizeUrl);
-    try {
-        (options.open ?? openBrowser)(authorizeUrl);
-    } catch (error) {
+    const reportBrowserError = (error: unknown) => {
         log(`Could not open a browser: ${error instanceof Error ? error.message : String(error)}`);
+        log('Open the URL above in a browser to finish signing in.');
+    };
+    try {
+        if (options.open) {
+            options.open(authorizeUrl);
+        } else {
+            openBrowser(authorizeUrl, reportBrowserError);
+        }
+    } catch (error) {
+        reportBrowserError(error);
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -207,7 +231,19 @@ export function runLogout(sessionFile: string, log: (line: string) => void = con
 }
 
 async function requestToken(apiBase: string, path: string, init: RequestInit, fetchImpl: typeof fetch): Promise<TokenSession> {
-    const response = await fetchImpl(`${trimSlash(apiBase)}${path}`, init);
+    let response: Response;
+    try {
+        response = await fetchImpl(`${trimSlash(apiBase)}${path}`, { ...init, redirect: 'error' });
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/redirect/i.test(message)) {
+            throw new Error('Token request failed: unexpected redirect.');
+        }
+        throw error;
+    }
+    if (response.redirected || (response.status >= 300 && response.status < 400)) {
+        throw new Error('Token request failed: unexpected redirect.');
+    }
     if (!response.ok) {
         throw new Error(`Token request failed: HTTP ${response.status}`);
     }
