@@ -102,8 +102,8 @@ module.exports = {
         label: '运行',
     },
     program: {
-        selectFolder: '??????',
-        selectFile: '????????',
+        selectFolder: '请选择文件夹',
+        selectFile: '请选择可执行文件',
         androidStudio: 'Android Studio',
         androidNDK: 'Android NDK',
         androidSDK: 'Android SDK',
