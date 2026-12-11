@@ -10618,6 +10618,7 @@ declare class SocketService {
     io: Server | undefined;
     startup(server: Server_2 | Server_3, getGuardConfig?: () => RequestGuardConfig): void;
     disconnect(): void;
+    closeTransports(): void;
 }
 declare const socketService: SocketService;
 export declare interface SpineAssetUserData {
