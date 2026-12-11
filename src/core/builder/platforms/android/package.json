@@ -74,7 +74,9 @@
     },
     "scripts": {
         "build-view": "node scripts/build-view.js",
-        "watch-view": "node scripts/build-view.js --watch"
+        "watch-view": "node scripts/build-view.js --watch",
+        "build:nls": "node scripts/build-nls.js",
+        "prepack": "npm run build:nls"
     },
     "publisher": "pink-cli",
     "engines": {

@@ -72,6 +72,7 @@ test('program keys have a single owner and localized global declarations', () =>
         const file = path.join(base, platform, 'package.json');
         if (!fs.existsSync(file)) continue;
         const pkg = JSON.parse(fs.readFileSync(file));
+        require('../build-platform-nls').buildNls(path.dirname(file));
         for (const group of pkg.contributes?.pinkConfiguration || []) {
             for (const [key, schema] of Object.entries(group.properties)) {
                 assert.equal(owners[key], undefined, `duplicate ${key}`);

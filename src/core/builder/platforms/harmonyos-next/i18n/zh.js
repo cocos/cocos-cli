@@ -1,6 +1,11 @@
 'use strict';
 
 module.exports = {
+    program: {
+        "devEcoStudio": "DevEco Studio",
+        "harmonyOSNDK": "?? NDK",
+        "harmonyOSSDK": "?? SDK"
+    },
     // ！专用名词，不要翻译
     title: 'HarmonyOS Next',
     options: {

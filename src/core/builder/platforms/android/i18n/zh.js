@@ -102,6 +102,10 @@ module.exports = {
         label: '运行',
     },
     program: {
+        androidStudio: 'Android Studio',
+        androidNDK: 'Android NDK',
+        androidSDK: 'Android SDK',
+        cMake: 'CMake',
         androidNDK: '安卓 NDK',
         androidSDK: '安卓 SDK',
         androidNDKTips: '请使用 NDK r21～23',

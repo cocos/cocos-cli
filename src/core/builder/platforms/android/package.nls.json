@@ -1,7 +1,0 @@
-{
-    "android.program.javaHome": "Java Home",
-    "android.program.androidStudio": "Android Studio",
-    "android.program.androidNDK": "Android NDK",
-    "android.program.androidSDK": "Android SDK",
-    "android.program.cMake": "CMake"
-}

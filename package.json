@@ -48,12 +48,11 @@
         "compiler:engine": "node --max-old-space-size=8192 workflow/compiler-engine.js --force",
         "build:cc-module": "node workflow/build-cc-module.js",
         "build:asset-db": "npm run build --workspace @cocos/asset-db",
-        "build:platform-views": "node workflow/build-platform-views.js && node workflow/build-platform-assets.js",
         "build:simulator:native": "node workflow/build-simulator.js",
         "build:simulator:runtime": "node workflow/build-simulator-runtime.js",
         "build:simulator": "npm run build:simulator:native && npm run build:simulator:runtime",
-        "build": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && node workflow/generate-schema.js && npm run generate:dts && npm run build:platform-views && npm run build:scene-runtime",
-        "compile": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && npm run build:platform-views && node workflow/generate-schema.js && npm run build:scene-runtime && npm run generate:dts:ci",
+        "build": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && node workflow/generate-schema.js && npm run generate:dts && npm run build:nls && npm run build:platform-assets && npm run build:scene-runtime",
+        "compile": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && npm run build:nls && npm run build:platform-assets && node workflow/generate-schema.js && npm run build:scene-runtime && npm run generate:dts:ci",
         "build:clear": "node workflow/build-clear.js",
         "build:watch": "tsc -b --watch",
         "postinstall": "node workflow/postinstall.js",
@@ -69,7 +68,9 @@
         "cli": "node ./dist/cli.js",
         "chmod": "chmod +x dist/cli.js",
         "rebuild:node-gyp": "node workflow/node-gyp-rebuild.js",
-        "build:scene-runtime": "node workflow/build-scene-runtime.js"
+        "build:scene-runtime": "node workflow/build-scene-runtime.js",
+        "build:nls": "node workflow/build-platform-nls.js",
+        "build:platform-assets": "node workflow/build-platform-editor-hooks.js && node workflow/build-platform-assets.js"
     },
     "author": "COCOS",
     "files": [

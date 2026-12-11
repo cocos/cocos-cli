@@ -105,6 +105,10 @@ module.exports = {
         label: 'Run',
     },
     program: {
+        androidStudio: 'Android Studio',
+        androidNDK: 'Android NDK',
+        androidSDK: 'Android SDK',
+        cMake: 'CMake',
         androidNDK: 'Android NDK',
         androidSDK: 'Android SDK',
         androidNDKTips: 'Recommended version r21~23',
