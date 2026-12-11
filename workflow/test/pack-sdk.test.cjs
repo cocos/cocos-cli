@@ -463,3 +463,27 @@ test('repacking a prepared SDK verifies the original manifest before inheriting 
     await assert.rejects(packSdk(modified), /revision does not match/);
     assert(!fs.existsSync(modified.output));
 });
+
+test('CLI snapshot prunes dependency source maps and TypeScript loc/lcl files, and rejects overly long paths', async t => {
+    const options = fixture(t);
+    write(options.source, 'package.json', { name: 'test-cli', version: '4.0.0', dependencies: { typescript: '5.0.0', dep: '1.0.0' } });
+    write(options.source, 'node_modules/typescript/package.json', { name: 'typescript', version: '5.0.0' });
+    write(options.source, 'node_modules/typescript/lib/typescript.js', 'runtime');
+    write(options.source, 'node_modules/typescript/loc/lcl/CHS/TypeScriptLanguageService/Microsoft.CodeAnalysis.TypeScript.EditorFeatures.dll.lcl', 'vs-lcl');
+    write(options.source, 'node_modules/dep/package.json', { name: 'dep', version: '1.0.0' });
+    write(options.source, 'node_modules/dep/index.js', 'runtime');
+    write(options.source, 'node_modules/dep/index.js.map', 'sourcemap');
+    write(options.source, 'node_modules/dep/index.d.ts.map', 'dtsmap');
+    write(options.source, 'node_modules/dep/data.map', 'keep-non-sourcemap');
+    await packSdk(options);
+    assert.equal(fs.existsSync(path.join(options.output, 'node_modules/typescript/lib/typescript.js')), true);
+    assert.equal(fs.existsSync(path.join(options.output, 'node_modules/typescript/loc/lcl')), false);
+    assert.equal(fs.existsSync(path.join(options.output, 'node_modules/dep/index.js')), true);
+    assert.equal(fs.existsSync(path.join(options.output, 'node_modules/dep/data.map')), true);
+    assert.equal(fs.existsSync(path.join(options.output, 'node_modules/dep/index.js.map')), false);
+    assert.equal(fs.existsSync(path.join(options.output, 'node_modules/dep/index.d.ts.map')), false);
+
+    const longRel = `node_modules/dep/${'a'.repeat(150)}/file.js`;
+    write(options.source, longRel, 'too-long');
+    await assert.rejects(packSdk({ ...options, output: `${options.output}-long`, dryRun: true }), /exceeding 160 chars/);
+});
