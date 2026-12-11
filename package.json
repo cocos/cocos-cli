@@ -70,7 +70,7 @@
         "rebuild:node-gyp": "node workflow/node-gyp-rebuild.js",
         "build:scene-runtime": "node workflow/build-scene-runtime.js",
         "build:nls": "node workflow/build-platform-nls.js",
-        "build:platform-assets": "node workflow/build-platform-editor-hooks.js && node workflow/build-platform-assets.js"
+        "build:platform-assets": "node workflow/build-platform-assets.js"
     },
     "author": "COCOS",
     "files": [

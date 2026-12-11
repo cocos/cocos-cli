@@ -17,13 +17,11 @@
                 "platform": "google-play",
                 "config": "./src/pink-config.js",
                 "hooks": "./src/hooks.js",
-                "editorHooks": "./dist/view/build-config-host.js"
+                "editorHooks": "./src/editor-hooks.js"
             }
         ]
     },
     "scripts": {
-        "build-view": "node scripts/build-view.js",
-        "watch-view": "node scripts/build-view.js --watch",
         "build:nls": "node ../../../../../workflow/build-platform-nls.js google-play",
         "prepack": "npm run build:nls"
     },

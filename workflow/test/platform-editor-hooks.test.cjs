@@ -11,10 +11,10 @@ function load(platform, read) {
     const root = path.join(base, platform);
     const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json')));
     const entry = manifest.contributes.pinkBuildPlatforms[0].editorHooks;
-    assert.ok(entry);
+    assert.equal(entry, './src/editor-hooks.js');
     assert.equal(manifest.contributes.pinkBuildHooks, undefined);
     assert.equal(manifest.main, undefined);
-    const source = path.join(root, entry.replace('./dist/view/', './src/view/').replace(/\.js$/, '.ts'));
+    const source = path.join(root, entry.replace(/\.js$/, '.ts'));
     const { outputFiles } = esbuild.buildSync({ entryPoints: [source], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['pink'] });
     const module = { exports: {} };
     vm.runInNewContext(outputFiles[0].text, { module, exports: module.exports, process, console,
