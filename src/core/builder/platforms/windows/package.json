@@ -22,7 +22,7 @@
         ]
     },
     "scripts": {
-        "build:nls": "node scripts/build-nls.js",
+        "build:nls": "node ../../../../../workflow/build-platform-nls.js windows",
         "prepack": "npm run build:nls"
     },
     "publisher": "pink-cli",

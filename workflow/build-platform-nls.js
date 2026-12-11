@@ -20,12 +20,12 @@ function buildNls(root) {
     console.log(`[build-platform-nls] ${manifest.name}`);
 }
 
-if (require.main === module) {
-    const base = path.join(__dirname, '../src/core/builder/platforms');
-    for (const name of fs.readdirSync(base).sort()) {
-        const root = path.join(base, name);
-        if (fs.existsSync(path.join(root, 'package.json'))) buildNls(root);
-    }
+const base = path.join(__dirname, '../src/core/builder/platforms');
+const platforms = fs.readdirSync(base).sort().filter(name => fs.existsSync(path.join(base, name, 'package.json')));
+const selected = process.argv.slice(2);
+for (const name of selected) {
+    if (!platforms.includes(name)) throw new Error('Unknown built-in platform: ' + name);
 }
-
-module.exports = { buildNls };
+for (const name of selected.length ? selected : platforms) {
+    buildNls(path.join(base, name));
+}
