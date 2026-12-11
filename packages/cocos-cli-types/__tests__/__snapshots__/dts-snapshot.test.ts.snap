@@ -3201,7 +3201,7 @@ export declare class BuildTask extends BuildTaskCore {
     unLockAssetDB(): void;
     protected initOptions(): Promise<void>;
     handleHook(func: Function, internal: boolean, ...args: any[]): Promise<void>;
-    runErrorHook(): Promise<void>;
+    protected afterErrorHook(): Promise<void>;
 }
 export declare abstract class BuildTaskBase extends EventEmitter_2 {
     breakReason?: string;
@@ -3236,6 +3236,7 @@ export declare abstract class BuildTaskBase extends EventEmitter_2 {
     protected withHookLifecycle(action: () => Promise<boolean>): Promise<boolean>;
     private errorHookNotified;
     runErrorHook(): Promise<void>;
+    protected afterErrorHook(): Promise<void>;
     runPluginTask(funcName: string, weight?: number): Promise<void>;
 }
 export declare abstract class BuildTaskCore extends BuildTaskBase implements IBuilder {
