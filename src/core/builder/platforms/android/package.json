@@ -37,7 +37,8 @@
                         "editPresentation": "folderpath",
                         "editPresentationOptions": {
                             "placeholder": "%android.program.selectFolder%"
-                        }
+                        },
+                        "order": 100
                     },
                     "programManager.androidStudio": {
                         "type": "string",
@@ -59,7 +60,8 @@
                                     "*"
                                 ]
                             }
-                        }
+                        },
+                        "order": 110
                     },
                     "programManager.androidNDK": {
                         "type": "string",
@@ -71,7 +73,8 @@
                         "editPresentation": "folderpath",
                         "editPresentationOptions": {
                             "placeholder": "%android.program.selectFolder%"
-                        }
+                        },
+                        "order": 120
                     },
                     "programManager.androidSDK": {
                         "type": "string",
@@ -83,7 +86,8 @@
                         "editPresentation": "folderpath",
                         "editPresentationOptions": {
                             "placeholder": "%android.program.selectFolder%"
-                        }
+                        },
+                        "order": 130
                     },
                     "programManager.cMake": {
                         "type": "string",

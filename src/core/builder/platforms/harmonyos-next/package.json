@@ -47,7 +47,8 @@
                                     "*"
                                 ]
                             }
-                        }
+                        },
+                        "order": 150
                     },
                     "programManager.harmonyOSNDK": {
                         "type": "string",
