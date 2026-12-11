@@ -83,6 +83,9 @@ test('program keys have a single owner and localized global declarations', () =>
                 for (const locale of ['package.nls.json', 'package.nls.zh.json']) {
                     const messages = JSON.parse(fs.readFileSync(path.join(base, platform, locale)));
                     assert.ok(messages[schema.title.slice(1, -1)]);
+                    for (const [key, value] of Object.entries(messages)) {
+                        assert.doesNotMatch(value, /\?\?|\uFFFD/, `${platform}/${locale}: ${key}`);
+                    }
                     assert.ok(messages[schema.editPresentationOptions.placeholder.slice(1, -1)]);
                 }
             }

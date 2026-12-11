@@ -2,11 +2,11 @@
 
 module.exports = {
     program: {
-        selectFolder: '??????',
-        selectFile: '????????',
-        "devEcoStudio": "DevEco Studio",
-        "harmonyOSNDK": "?? NDK",
-        "harmonyOSSDK": "?? SDK"
+        selectFolder: '请选择文件夹',
+        selectFile: '请选择可执行文件',
+        devEcoStudio: 'DevEco Studio',
+        harmonyOSNDK: '鸿蒙 NDK',
+        harmonyOSSDK: '鸿蒙 SDK'
     },
     // ！专用名词，不要翻译
     title: 'HarmonyOS Next',
