@@ -105,8 +105,6 @@ module.exports = {
         selectFolder: '请选择文件夹',
         selectFile: '请选择可执行文件',
         androidStudio: 'Android Studio',
-        androidNDK: 'Android NDK',
-        androidSDK: 'Android SDK',
         cMake: 'CMake',
         androidNDK: '安卓 NDK',
         androidSDK: '安卓 SDK',
