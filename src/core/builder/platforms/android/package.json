@@ -33,7 +33,11 @@
                         "title": "%android.program.javaHome%",
                         "scope": [
                             "global"
-                        ]
+                        ],
+                        "editPresentation": "folderpath",
+                        "editPresentationOptions": {
+                            "placeholder": "%android.program.selectFolder%"
+                        }
                     },
                     "programManager.androidStudio": {
                         "type": "string",
@@ -41,7 +45,21 @@
                         "title": "%android.program.androidStudio%",
                         "scope": [
                             "global"
-                        ]
+                        ],
+                        "editPresentation": "filepath",
+                        "editPresentationOptions": {
+                            "placeholder": "%android.program.selectFile%",
+                            "filters": {
+                                "Executables": [
+                                    "exe",
+                                    "app",
+                                    "bat"
+                                ],
+                                "All files": [
+                                    "*"
+                                ]
+                            }
+                        }
                     },
                     "programManager.androidNDK": {
                         "type": "string",
@@ -49,7 +67,11 @@
                         "title": "%android.program.androidNDK%",
                         "scope": [
                             "global"
-                        ]
+                        ],
+                        "editPresentation": "folderpath",
+                        "editPresentationOptions": {
+                            "placeholder": "%android.program.selectFolder%"
+                        }
                     },
                     "programManager.androidSDK": {
                         "type": "string",
@@ -57,16 +79,23 @@
                         "title": "%android.program.androidSDK%",
                         "scope": [
                             "global"
-                        ]
+                        ],
+                        "editPresentation": "folderpath",
+                        "editPresentationOptions": {
+                            "placeholder": "%android.program.selectFolder%"
+                        }
                     },
                     "programManager.cMake": {
                         "type": "string",
                         "default": "",
                         "title": "%android.program.cMake%",
-                        "editPresentation": "filepath",
+                        "editPresentation": "folderpath",
                         "scope": [
                             "global"
-                        ]
+                        ],
+                        "editPresentationOptions": {
+                            "placeholder": "%android.program.selectFolder%"
+                        }
                     }
                 }
             }

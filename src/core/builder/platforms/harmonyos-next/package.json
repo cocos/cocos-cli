@@ -33,7 +33,21 @@
                         "title": "%harmonyos-next.program.devEcoStudio%",
                         "scope": [
                             "global"
-                        ]
+                        ],
+                        "editPresentation": "filepath",
+                        "editPresentationOptions": {
+                            "placeholder": "%harmonyos-next.program.selectFile%",
+                            "filters": {
+                                "Executables": [
+                                    "exe",
+                                    "app",
+                                    "bat"
+                                ],
+                                "All files": [
+                                    "*"
+                                ]
+                            }
+                        }
                     },
                     "programManager.harmonyOSNDK": {
                         "type": "string",
@@ -41,7 +55,11 @@
                         "title": "%harmonyos-next.program.harmonyOSNDK%",
                         "scope": [
                             "global"
-                        ]
+                        ],
+                        "editPresentation": "folderpath",
+                        "editPresentationOptions": {
+                            "placeholder": "%harmonyos-next.program.selectFolder%"
+                        }
                     },
                     "programManager.harmonyOSSDK": {
                         "type": "string",
@@ -49,7 +67,11 @@
                         "title": "%harmonyos-next.program.harmonyOSSDK%",
                         "scope": [
                             "global"
-                        ]
+                        ],
+                        "editPresentation": "folderpath",
+                        "editPresentationOptions": {
+                            "placeholder": "%harmonyos-next.program.selectFolder%"
+                        }
                     }
                 }
             }

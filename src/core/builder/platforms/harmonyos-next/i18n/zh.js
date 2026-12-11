@@ -2,6 +2,8 @@
 
 module.exports = {
     program: {
+        selectFolder: '??????',
+        selectFile: '????????',
         "devEcoStudio": "DevEco Studio",
         "harmonyOSNDK": "?? NDK",
         "harmonyOSSDK": "?? SDK"

@@ -78,9 +78,12 @@ test('program keys have a single owner and localized global declarations', () =>
                 assert.equal(owners[key], undefined, `duplicate ${key}`);
                 owners[key] = platform;
                 assert.deepEqual(schema.scope, ['global']);
+                const kind = ['programManager.androidStudio', 'programManager.devEcoStudio'].includes(key) ? 'filepath' : 'folderpath';
+                assert.equal(schema.editPresentation, kind, key);
                 for (const locale of ['package.nls.json', 'package.nls.zh.json']) {
                     const messages = JSON.parse(fs.readFileSync(path.join(base, platform, locale)));
                     assert.ok(messages[schema.title.slice(1, -1)]);
+                    assert.ok(messages[schema.editPresentationOptions.placeholder.slice(1, -1)]);
                 }
             }
         }
@@ -105,4 +108,19 @@ test('standalone make uses the current CMake override and retains cached fallbac
     assert.equal(received, '/new/cmake');
     await exports.make.call(context, '/root', { platform: 'android', packages: { android: {} }, cocosParams: { cmakePath: '/cached/cmake' } });
     assert.equal(received, '/cached/cmake');
+});
+
+test('CMake folder preference resolves installation and bin folders, preserving explicit paths', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'platform-cmake-'));
+    try {
+        const bin = path.join(dir, 'bin');
+        fs.mkdirSync(bin);
+        const executable = path.join(bin, process.platform === 'win32' ? 'cmake.exe' : 'cmake');
+        fs.writeFileSync(executable, '');
+        for (const value of [dir, bin, executable]) {
+            const hook = load('android', async key => key === 'programManager.cMake' ? value : undefined);
+            assert.equal((await hook({})).packages.android.cmakePath, executable);
+            assert.equal(await hook({ packages: { android: { cmakePath: '/explicit/cmake' } } }), undefined);
+        }
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
