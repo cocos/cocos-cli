@@ -23,7 +23,7 @@
         "pinkConfiguration": [
             {
                 "id": "pinkProgramManagerSettings",
-                "title": "Program Manager",
+                "title": "%android.program.title%",
                 "group": "general",
                 "order": 1,
                 "properties": {
@@ -33,7 +33,12 @@
                         "title": "%android.program.javaHome%",
                         "scope": [
                             "global"
-                        ]
+                        ],
+                        "order": 100,
+                        "editPresentation": "folderpath",
+                        "editPresentationOptions": {
+                            "placeholder": "%android.program.javaHome.placeholder%"
+                        }
                     },
                     "programManager.androidStudio": {
                         "type": "string",
@@ -41,7 +46,18 @@
                         "title": "%android.program.androidStudio%",
                         "scope": [
                             "global"
-                        ]
+                        ],
+                        "order": 110,
+                        "editPresentation": "filepath",
+                        "editPresentationOptions": {
+                            "placeholder": "%android.program.androidStudio.placeholder%",
+                            "filters": {
+                                "Executables": [
+                                    "exe",
+                                    "app"
+                                ]
+                            }
+                        }
                     },
                     "programManager.androidNDK": {
                         "type": "string",
@@ -49,7 +65,13 @@
                         "title": "%android.program.androidNDK%",
                         "scope": [
                             "global"
-                        ]
+                        ],
+                        "order": 120,
+                        "editPresentation": "folderpath",
+                        "editPresentationOptions": {
+                            "placeholder": "%android.program.androidNDK.placeholder%"
+                        },
+                        "description": "%android.program.androidNDK.description%"
                     },
                     "programManager.androidSDK": {
                         "type": "string",
@@ -57,16 +79,13 @@
                         "title": "%android.program.androidSDK%",
                         "scope": [
                             "global"
-                        ]
-                    },
-                    "programManager.cMake": {
-                        "type": "string",
-                        "default": "",
-                        "title": "%android.program.cMake%",
-                        "editPresentation": "filepath",
-                        "scope": [
-                            "global"
-                        ]
+                        ],
+                        "order": 130,
+                        "editPresentation": "folderpath",
+                        "editPresentationOptions": {
+                            "placeholder": "%android.program.androidSDK.placeholder%"
+                        },
+                        "description": "%android.program.androidSDK.description%"
                     }
                 }
             }

@@ -3,5 +3,11 @@
     "android.program.androidStudio": "Android Studio",
     "android.program.androidNDK": "Android NDK",
     "android.program.androidSDK": "Android SDK",
-    "android.program.cMake": "CMake"
+    "android.program.title": "程序管理器",
+    "android.program.javaHome.placeholder": "请选择 Java Home 目录",
+    "android.program.androidStudio.placeholder": "请选择 Android Studio 可执行文件",
+    "android.program.androidNDK.placeholder": "请选择 Android NDK 目录",
+    "android.program.androidNDK.description": "推荐版本 r21~23",
+    "android.program.androidSDK.placeholder": "请选择 Android SDK 目录",
+    "android.program.androidSDK.description": "该目录应包含 build-tools、platforms 等文件夹。platforms 文件夹中的 API Level 不应低于 android-19。"
 }

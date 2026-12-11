@@ -3,5 +3,11 @@
     "android.program.androidStudio": "Android Studio",
     "android.program.androidNDK": "Android NDK",
     "android.program.androidSDK": "Android SDK",
-    "android.program.cMake": "CMake"
+    "android.program.title": "Program Manager",
+    "android.program.javaHome.placeholder": "Select Java Home directory",
+    "android.program.androidStudio.placeholder": "Select Android Studio executable",
+    "android.program.androidNDK.placeholder": "Select Android NDK directory",
+    "android.program.androidNDK.description": "Recommended version r21~23",
+    "android.program.androidSDK.placeholder": "Select Android SDK directory",
+    "android.program.androidSDK.description": "The directory should contain folders such as build-tools, platforms, etc. The API Level in the platforms folder should not be lower than android-19"
 }

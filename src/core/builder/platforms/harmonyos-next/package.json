@@ -23,7 +23,7 @@
         "pinkConfiguration": [
             {
                 "id": "pinkProgramManagerSettings",
-                "title": "Program Manager",
+                "title": "%harmonyos-next.program.title%",
                 "group": "general",
                 "order": 1,
                 "properties": {
@@ -33,7 +33,18 @@
                         "title": "%harmonyos-next.program.devEcoStudio%",
                         "scope": [
                             "global"
-                        ]
+                        ],
+                        "order": 150,
+                        "editPresentation": "filepath",
+                        "editPresentationOptions": {
+                            "placeholder": "%harmonyos-next.program.devEcoStudio.placeholder%",
+                            "filters": {
+                                "Executables": [
+                                    "exe",
+                                    "app"
+                                ]
+                            }
+                        }
                     },
                     "programManager.harmonyOSNDK": {
                         "type": "string",
@@ -41,7 +52,13 @@
                         "title": "%harmonyos-next.program.harmonyOSNDK%",
                         "scope": [
                             "global"
-                        ]
+                        ],
+                        "order": 160,
+                        "editPresentation": "folderpath",
+                        "editPresentationOptions": {
+                            "placeholder": "%harmonyos-next.program.harmonyOSNDK.placeholder%"
+                        },
+                        "description": "%harmonyos-next.program.harmonyOSNDK.description%"
                     },
                     "programManager.harmonyOSSDK": {
                         "type": "string",
@@ -49,7 +66,13 @@
                         "title": "%harmonyos-next.program.harmonyOSSDK%",
                         "scope": [
                             "global"
-                        ]
+                        ],
+                        "order": 170,
+                        "editPresentation": "folderpath",
+                        "editPresentationOptions": {
+                            "placeholder": "%harmonyos-next.program.harmonyOSSDK.placeholder%"
+                        },
+                        "description": "%harmonyos-next.program.harmonyOSSDK.description%"
                     }
                 }
             }

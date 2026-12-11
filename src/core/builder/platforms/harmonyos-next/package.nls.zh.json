@@ -1,5 +1,11 @@
 {
     "harmonyos-next.program.devEcoStudio": "DevEco Studio",
-    "harmonyos-next.program.harmonyOSNDK": "?? NDK",
-    "harmonyos-next.program.harmonyOSSDK": "?? SDK"
+    "harmonyos-next.program.harmonyOSNDK": "鸿蒙 NDK",
+    "harmonyos-next.program.harmonyOSSDK": "鸿蒙 SDK",
+    "harmonyos-next.program.title": "程序管理器",
+    "harmonyos-next.program.devEcoStudio.placeholder": "请选择 DevEco Studio 可执行文件",
+    "harmonyos-next.program.harmonyOSNDK.placeholder": "请选择 HarmonyOS NDK 目录",
+    "harmonyos-next.program.harmonyOSNDK.description": "推荐版本 r21~23",
+    "harmonyos-next.program.harmonyOSSDK.placeholder": "请选择 HarmonyOS SDK 目录",
+    "harmonyos-next.program.harmonyOSSDK.description": "推荐版本 r21~23"
 }

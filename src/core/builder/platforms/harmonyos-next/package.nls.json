@@ -1,5 +1,11 @@
 {
     "harmonyos-next.program.devEcoStudio": "DevEco Studio",
     "harmonyos-next.program.harmonyOSNDK": "HarmonyOS NDK",
-    "harmonyos-next.program.harmonyOSSDK": "HarmonyOS SDK"
+    "harmonyos-next.program.harmonyOSSDK": "HarmonyOS SDK",
+    "harmonyos-next.program.title": "Program Manager",
+    "harmonyos-next.program.devEcoStudio.placeholder": "Select DevEco Studio executable",
+    "harmonyos-next.program.harmonyOSNDK.placeholder": "Select HarmonyOS NDK directory",
+    "harmonyos-next.program.harmonyOSNDK.description": "Recommended version r21~23",
+    "harmonyos-next.program.harmonyOSSDK.placeholder": "Select HarmonyOS SDK directory",
+    "harmonyos-next.program.harmonyOSSDK.description": "Recommended version r21~23"
 }

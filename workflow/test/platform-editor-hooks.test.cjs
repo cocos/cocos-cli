@@ -67,6 +67,15 @@ test('Java executable preferences normalize home without replacing explicit valu
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 test('program keys have a single owner and localized global declarations', () => {
+    const programs = {
+        javaHome: [100, 'folderpath'],
+        androidStudio: [110, 'filepath'],
+        androidNDK: [120, 'folderpath'],
+        androidSDK: [130, 'folderpath'],
+        devEcoStudio: [150, 'filepath'],
+        harmonyOSNDK: [160, 'folderpath'],
+        harmonyOSSDK: [170, 'folderpath'],
+    };
     const owners = {};
     for (const platform of fs.readdirSync(base)) {
         const file = path.join(base, platform, 'package.json');
@@ -77,15 +86,29 @@ test('program keys have a single owner and localized global declarations', () =>
                 assert.equal(owners[key], undefined, `duplicate ${key}`);
                 owners[key] = platform;
                 assert.deepEqual(schema.scope, ['global']);
+                assert.equal(schema.default, '');
+                const program = key.slice('programManager.'.length);
+                assert.deepEqual([schema.order, schema.editPresentation], programs[program], key);
+                if (schema.editPresentation === 'filepath') {
+                    assert.deepEqual(schema.editPresentationOptions.filters, { Executables: ['exe', 'app'] });
+                }
+                const localizedFields = [group.title, schema.title, schema.editPresentationOptions.placeholder];
+                if (program.endsWith('NDK') || program.endsWith('SDK')) {
+                    localizedFields.push(schema.description);
+                }
                 for (const locale of ['package.nls.json', 'package.nls.zh.json']) {
                     const messages = JSON.parse(fs.readFileSync(path.join(base, platform, locale)));
-                    assert.ok(messages[schema.title.slice(1, -1)]);
+                    for (const value of localizedFields) {
+                        assert.match(value, /^%[^%]+%$/);
+                        assert.ok(messages[value.slice(1, -1)], `${locale}: ${value}`);
+                    }
                 }
             }
         }
     }
-    for (const key of ['javaHome', 'androidStudio', 'androidNDK', 'androidSDK', 'cMake']) assert.equal(owners['programManager.' + key], 'android');
+    for (const key of ['javaHome', 'androidStudio', 'androidNDK', 'androidSDK']) assert.equal(owners['programManager.' + key], 'android');
     for (const key of ['devEcoStudio', 'harmonyOSNDK', 'harmonyOSSDK']) assert.equal(owners['programManager.' + key], 'harmonyos-next');
+    assert.equal(owners['programManager.cMake'], undefined);
     assert.equal(owners['programManager.defaultBrowser'], undefined);
     assert.equal(owners['programManager.defaultPictureEditor'], undefined);
 });
