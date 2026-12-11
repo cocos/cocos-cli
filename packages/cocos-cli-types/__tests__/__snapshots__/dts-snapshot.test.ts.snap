@@ -6311,6 +6311,7 @@ export declare type ModuleParsedHook = (this: PluginContext, info: ModuleInfo) =
 export declare type ModulePreservation = 'erase' | 'preserve' | 'facade';
 export declare type ModuleSideEffectsOption = boolean | 'no-external' | string[] | HasModuleSideEffects;
 export declare interface nativeOptions {
+    cmakePath?: string;
     template: string;
     engine?: string;
     runAfterMake: boolean;

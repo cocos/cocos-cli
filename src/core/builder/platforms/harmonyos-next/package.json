@@ -17,13 +17,72 @@
                 "platform": "harmonyos-next",
                 "config": "./src/pink-config.js",
                 "hooks": "./src/hooks.js",
-                "editorHooks": "./dist/view/build-config-host.js"
+                "editorHooks": "./src/editor-hooks.js"
+            }
+        ],
+        "pinkConfiguration": [
+            {
+                "id": "pinkProgramManagerSettings",
+                "title": "Program Manager",
+                "group": "general",
+                "order": 1,
+                "properties": {
+                    "programManager.devEcoStudio": {
+                        "type": "string",
+                        "default": "",
+                        "title": "%harmonyos-next.program.devEcoStudio%",
+                        "scope": [
+                            "global"
+                        ],
+                        "editPresentation": "filepath",
+                        "editPresentationOptions": {
+                            "placeholder": "%harmonyos-next.program.selectFile%",
+                            "filters": {
+                                "Executables": [
+                                    "exe",
+                                    "app",
+                                    "bat"
+                                ],
+                                "All files": [
+                                    "*"
+                                ]
+                            }
+                        },
+                        "order": 150
+                    },
+                    "programManager.harmonyOSNDK": {
+                        "type": "string",
+                        "default": "",
+                        "title": "%harmonyos-next.program.harmonyOSNDK%",
+                        "scope": [
+                            "global"
+                        ],
+                        "editPresentation": "folderpath",
+                        "editPresentationOptions": {
+                            "placeholder": "%harmonyos-next.program.selectFolder%"
+                        },
+                        "order": 160
+                    },
+                    "programManager.harmonyOSSDK": {
+                        "type": "string",
+                        "default": "",
+                        "title": "%harmonyos-next.program.harmonyOSSDK%",
+                        "scope": [
+                            "global"
+                        ],
+                        "editPresentation": "folderpath",
+                        "editPresentationOptions": {
+                            "placeholder": "%harmonyos-next.program.selectFolder%"
+                        },
+                        "order": 160
+                    }
+                }
             }
         ]
     },
     "scripts": {
-        "build-view": "node scripts/build-view.js",
-        "watch-view": "node scripts/build-view.js --watch"
+        "build:nls": "node ../../../../../workflow/build-platform-nls.js harmonyos-next",
+        "prepack": "npm run build:nls"
     },
     "publisher": "pink-cli",
     "engines": {

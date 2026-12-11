@@ -102,6 +102,10 @@ module.exports = {
         label: '运行',
     },
     program: {
+        selectFolder: '请选择文件夹',
+        selectFile: '请选择可执行文件',
+        androidStudio: 'Android Studio',
+        cMake: 'CMake',
         androidNDK: '安卓 NDK',
         androidSDK: '安卓 SDK',
         androidNDKTips: '请使用 NDK r21～23',

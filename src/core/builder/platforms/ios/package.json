@@ -16,12 +16,17 @@
             {
                 "platform": "ios",
                 "config": "./src/pink-config.js",
-                "hooks": "./src/hooks.js"
+                "hooks": "./src/hooks.js",
+                "editorHooks": "./src/editor-hooks.js"
             }
         ]
     },
     "publisher": "pink-cli",
     "engines": {
         "vscode": "*"
+    },
+    "scripts": {
+        "build:nls": "node ../../../../../workflow/build-platform-nls.js ios",
+        "prepack": "npm run build:nls"
     }
 }

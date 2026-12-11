@@ -17,13 +17,98 @@
                 "platform": "android",
                 "config": "./src/pink-config.js",
                 "hooks": "./src/hooks.js",
-                "editorHooks": "./dist/view/build-config-host.js"
+                "editorHooks": "./src/editor-hooks.js"
+            }
+        ],
+        "pinkConfiguration": [
+            {
+                "id": "pinkProgramManagerSettings",
+                "title": "Program Manager",
+                "group": "general",
+                "order": 1,
+                "properties": {
+                    "programManager.javaHome": {
+                        "type": "string",
+                        "default": "",
+                        "title": "%android.program.javaHome%",
+                        "scope": [
+                            "global"
+                        ],
+                        "editPresentation": "folderpath",
+                        "editPresentationOptions": {
+                            "placeholder": "%android.program.selectFolder%"
+                        },
+                        "order": 100
+                    },
+                    "programManager.androidStudio": {
+                        "type": "string",
+                        "default": "",
+                        "title": "%android.program.androidStudio%",
+                        "scope": [
+                            "global"
+                        ],
+                        "editPresentation": "filepath",
+                        "editPresentationOptions": {
+                            "placeholder": "%android.program.selectFile%",
+                            "filters": {
+                                "Executables": [
+                                    "exe",
+                                    "app",
+                                    "bat"
+                                ],
+                                "All files": [
+                                    "*"
+                                ]
+                            }
+                        },
+                        "order": 110
+                    },
+                    "programManager.androidNDK": {
+                        "type": "string",
+                        "default": "",
+                        "title": "%android.program.androidNDK%",
+                        "scope": [
+                            "global"
+                        ],
+                        "editPresentation": "folderpath",
+                        "editPresentationOptions": {
+                            "placeholder": "%android.program.selectFolder%"
+                        },
+                        "order": 120
+                    },
+                    "programManager.androidSDK": {
+                        "type": "string",
+                        "default": "",
+                        "title": "%android.program.androidSDK%",
+                        "scope": [
+                            "global"
+                        ],
+                        "editPresentation": "folderpath",
+                        "editPresentationOptions": {
+                            "placeholder": "%android.program.selectFolder%"
+                        },
+                        "order": 130
+                    },
+                    "programManager.cMake": {
+                        "type": "string",
+                        "default": "",
+                        "title": "%android.program.cMake%",
+                        "editPresentation": "folderpath",
+                        "scope": [
+                            "global"
+                        ],
+                        "editPresentationOptions": {
+                            "placeholder": "%android.program.selectFolder%"
+                        },
+                        "order": 160
+                    }
+                }
             }
         ]
     },
     "scripts": {
-        "build-view": "node scripts/build-view.js",
-        "watch-view": "node scripts/build-view.js --watch"
+        "build:nls": "node ../../../../../workflow/build-platform-nls.js android",
+        "prepack": "npm run build:nls"
     },
     "publisher": "pink-cli",
     "engines": {

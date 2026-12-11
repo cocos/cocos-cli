@@ -105,8 +105,12 @@ module.exports = {
         label: 'Run',
     },
     program: {
+        selectFolder: 'Select a folder',
+        selectFile: 'Select an executable file',
+        androidStudio: 'Android Studio',
         androidNDK: 'Android NDK',
         androidSDK: 'Android SDK',
+        cMake: 'CMake',
         androidNDKTips: 'Recommended version r21~23',
         androidSDKTips: 'The directory should contain folders such as build-tools, platforms, etc. The API Level in the platforms folder should not be lower than android-19',
         androidNDKPathErr: 'NDK is not detected in the selected directory. Creator requires NDK r21~23',

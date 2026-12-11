@@ -55,3 +55,6 @@ profiles/cocos.config.json
 perf/
 
 static/scene-runtime/
+
+# Generated built-in platform translations
+/src/core/builder/platforms/*/package.nls*.json

@@ -42,7 +42,7 @@ async function genCocosParams(options: ITaskOption, result: InternalBuildResult)
         buildDir: dirname(result.paths.dir),
         buildAssetsDir: result.paths.dir,
         projDir: result.paths.projectRoot,
-        cmakePath: await getCmakePath(),
+        cmakePath: pkgOptions.cmakePath || await getCmakePath(),
         nativeEnginePath: engineInfo.native.path,
         enginePath: engineInfo.typescript.path,
         projectName: name,
@@ -328,6 +328,9 @@ export async function onBeforeMake(this: IBuildStageTask, root: string, options:
  * @param options
  */
 export async function make(this: IBuildStageTask, root: string, options: ITaskOption) {
+    // A standalone make stage may reuse parameters saved by an earlier build.
+    const cmakePath = options.packages?.[options.platform]?.cmakePath;
+    if (cmakePath) options.cocosParams.cmakePath = cmakePath;
     const tool = await nativePackToolMg.make(options.cocosParams);
     this.buildExitRes.custom.nativePrjDir = tool.paths.nativePrjDir;
     this.buildExitRes.custom.executableFile = await tool.getExecutableFile();

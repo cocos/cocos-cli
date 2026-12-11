@@ -23,5 +23,9 @@
     "publisher": "pink-cli",
     "engines": {
         "vscode": "*"
+    },
+    "scripts": {
+        "build:nls": "node ../../../../../workflow/build-platform-nls.js web-desktop",
+        "prepack": "npm run build:nls"
     }
 }
