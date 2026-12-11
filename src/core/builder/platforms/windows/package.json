@@ -22,8 +22,6 @@
         ]
     },
     "scripts": {
-        "build-view": "node scripts/build-view.js",
-        "watch-view": "node scripts/build-view.js --watch",
         "build:nls": "node ../../../../../workflow/build-platform-nls.js windows",
         "prepack": "npm run build:nls"
     },
