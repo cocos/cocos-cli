@@ -138,13 +138,23 @@ test('serves a real project-host SQLite request and releases the lease on restar
     }
 });
 
-test('builds in a disposable copy and invalidates a receipt when evidence or SDK inputs change', { timeout: 8000 }, async t => {
+test('builds in a disposable copy and invalidates a receipt when evidence or build inputs change', { timeout: 15000 }, async t => {
     const { root: sdk, put: sdkFile } = fixture(t, 'cocos local sdk-');
     const game = 'game with spaces';
     const root = path.join(sdk, game);
     const put = (file, content) => sdkFile(path.join(game, file), content);
     put('package.json', '{"pink":{"from":"pink"}}');
-    put('node_modules/.package-lock.json', '{}');
+    const lockfile = put('node_modules/.package-lock.json', '{}');
+    const dependency = 'node_modules/.store/fixture-dependency';
+    const dependencyLink = path.join(root, 'node_modules/fixture-dependency');
+    const originalDependency = 'module.exports = text => text + " valid";';
+    const changedDependency = 'module.exports = text => text + " wrong";';
+    put(`${dependency}/package.json`, '{"name":"fixture-dependency","main":"index.cjs"}');
+    const dependencyEntry = put(`${dependency}/index.cjs`, originalDependency);
+    const dependencyMtime = 1_700_000_000;
+    fs.utimesSync(dependencyEntry, dependencyMtime, dependencyMtime);
+    const linkDependency = target => fs.symlinkSync(target, dependencyLink, process.platform === 'win32' ? 'junction' : 'dir');
+    linkDependency(path.join(root, dependency));
     put('assets/Main.scene', '[]');
     put('assets/Main.scene.meta', '{"uuid":"fixture-scene"}');
     put('settings/game-agent-playtest.json', JSON.stringify({ scene: 'assets/Main.scene' }));
@@ -156,6 +166,7 @@ test('builds in a disposable copy and invalidates a receipt when evidence or SDK
     const builder = sdkFile('dist/builder.cjs', 'module.exports = text => text;');
     sdkFile('dist/cli.js', `
         const fs = require('node:fs');
+        const { createRequire } = require('node:module');
         const path = require('node:path');
         const flag = name => process.argv[process.argv.indexOf(name) + 1];
         const config = JSON.parse(fs.readFileSync(flag('--build-config'), 'utf8'));
@@ -165,7 +176,14 @@ test('builds in a disposable copy and invalidates a receipt when evidence or SDK
         fs.writeFileSync(path.join(shadow, 'assets', 'build-marker'), 'isolated');
         const output = path.join(config.buildPath, config.outputName);
         fs.mkdirSync(output, { recursive: true });
-        fs.writeFileSync(path.join(output, 'index.html'), require('./builder.cjs')(require('../packages/engine/entry.cjs')));
+        const fromProject = createRequire(path.join(shadow, 'package.json'));
+        const dependency = fromProject('fixture-dependency');
+        fs.writeFileSync(path.join(output, 'index.html'), dependency(require('./builder.cjs')(require('../packages/engine/entry.cjs'))));
+        const changeDependency = path.join(${JSON.stringify(root)}, 'temp', 'change-dependency');
+        if (fs.existsSync(changeDependency)) {
+            fs.writeFileSync(fromProject.resolve('fixture-dependency'), ${JSON.stringify(changedDependency)});
+            fs.unlinkSync(changeDependency);
+        }
         const assetIndex = ${JSON.stringify(index)};
         fs.writeFileSync(assetIndex, fs.readFileSync(assetIndex));
         const changeDuringBuild = path.join(__dirname, 'change-engine');
@@ -178,7 +196,7 @@ test('builds in a disposable copy and invalidates a receipt when evidence or SDK
         if (process.argv[3]) {
             (async () => {
                 const response = await fetch(process.argv[3]);
-                const valid = response.ok && await response.text() === 'isolated SDK output';
+                const valid = response.ok && await response.text() === 'isolated SDK output valid';
                 const { writeFileSync } = require('node:fs');
                 const { join } = require('node:path');
                 const status = valid ? 'PASS' : 'FAIL';
@@ -206,6 +224,44 @@ test('builds in a disposable copy and invalidates a receipt when evidence or SDK
     put(fresh.evidence, '{}');
     assert.equal(run().reused, false);
 
+    const { mtimeNs, size } = fs.statSync(dependencyEntry, { bigint: true });
+    fs.writeFileSync(dependencyEntry, changedDependency);
+    fs.utimesSync(dependencyEntry, dependencyMtime, dependencyMtime);
+    const editedDependency = fs.statSync(dependencyEntry, { bigint: true });
+    assert.equal(editedDependency.mtimeNs, mtimeNs);
+    assert.equal(editedDependency.size, size);
+    assert.equal(fs.readFileSync(lockfile, 'utf8'), '{}');
+    const afterDependencyEdit = run(1);
+    assert.equal(afterDependencyEdit.diagnostic, 'Bad served output');
+    assert.equal(afterDependencyEdit.reused, false);
+    assert.equal(run(1).reused, true);
+    fs.writeFileSync(dependencyEntry, originalDependency);
+
+    const latest = path.join(root, 'temp/game-agent-web/latest.json');
+    const passing = run();
+    assert.equal(passing.reused, false);
+    const beforeDependencyBuild = fs.readFileSync(latest, 'utf8');
+    put(passing.evidence, '{}');
+    put('temp/change-dependency', '');
+    assert.equal(run().reused, false);
+    assert.equal(fs.readFileSync(latest, 'utf8'), beforeDependencyBuild);
+    assert.equal(run(1).reused, false);
+
+    const { root: workspace, put: workspaceFile } = fixture(t, 'cocos dependency workspace-');
+    workspaceFile('package.json', '{"name":"fixture-dependency","main":"index.cjs"}');
+    workspaceFile('index.cjs', originalDependency);
+    fs.rmSync(dependencyLink, { recursive: true });
+    linkDependency(workspace);
+    assert.equal(run().reused, false);
+    assert.equal(run().reused, false);
+    workspaceFile('index.cjs', changedDependency);
+    const afterWorkspaceEdit = run(1);
+    assert.equal(afterWorkspaceEdit.diagnostic, 'Bad served output');
+    assert.equal(afterWorkspaceEdit.reused, false);
+    fs.rmSync(dependencyLink, { recursive: true });
+    linkDependency(path.join(root, dependency));
+    fs.writeFileSync(dependencyEntry, originalDependency);
+
     fs.writeFileSync(index, '{"assetCount":2}');
     assert.equal(run().reused, false);
     assert.equal(run().reused, true);
@@ -221,7 +277,6 @@ test('builds in a disposable copy and invalidates a receipt when evidence or SDK
 
     fs.writeFileSync(entry, original);
     sdkFile('dist/change-engine', '');
-    const latest = path.join(root, 'temp/game-agent-web/latest.json');
     const previous = fs.readFileSync(latest, 'utf8');
     assert.equal(run().reused, false);
     assert.equal(fs.readFileSync(latest, 'utf8'), previous);

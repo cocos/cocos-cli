@@ -155,32 +155,46 @@ function inside(root, file) {
     return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`);
 }
 
-function sdkInputFingerprint(sdk, engine, project, artifacts) {
-    // Installed SDK manifests describe the original snapshot, but local files can change in place.
-    // Scan metadata instead of rereading SDK bytes. ctime also changes when an editor restores mtime.
+function buildInputFingerprint(sdk, engine, project, artifacts) {
+    // SDK files and project dependencies can change while their manifests and lockfiles stay the same.
+    // Scan metadata without rereading those files. ctime also changes when an editor restores mtime.
     const hash = createHash('sha256');
     const deadline = performance.now() + 8000;
     let remaining = 400000;
     const ignored = name => name === '.git' || name === '.DS_Store';
     try {
+        const modules = path.join(project, 'node_modules');
+        const modulesInfo = fileInfo(modules);
+        if (modulesInfo && !modulesInfo.isDirectory()) return undefined;
+        const dependencyRoot = modulesInfo && fs.realpathSync.native(modules);
         const engineRoot = fs.realpathSync.native(engine);
-        const roots = [...new Set([fs.realpathSync.native(sdk), engineRoot])];
+        const sdkRoots = [...new Set([fs.realpathSync.native(sdk), engineRoot])]
+            .filter(root => !dependencyRoot || !inside(dependencyRoot, root));
         // Asset DB rewrites these indexes even when their contents are identical.
         const assetIndexes = new Set(['.internal', '.internal-data.json', '.internal-dependency.json', '.internal-info.json']
             .map(name => path.join(engineRoot, 'editor', 'library', name)));
-        // A game inside the CLI checkout has a separate source fingerprint. Its logs and receipts aren't SDK inputs.
-        const excluded = roots.some(root => inside(root, project)) ? project : fs.realpathSync.native(artifacts);
-        if (roots.some(root => inside(excluded, root))) return undefined;
-        const inputRoots = roots.filter(root => !roots.some(other => other !== root && inside(other, root)));
+        // A game inside the SDK has its own source fingerprint. Scan its dependencies as a separate scope.
+        const excluded = sdkRoots.some(root => inside(root, project)) ? project : fs.realpathSync.native(artifacts);
+        if (sdkRoots.some(root => inside(excluded, root))) return undefined;
+        const scopes = sdkRoots.filter(root => !sdkRoots.some(other => other !== root && inside(other, root)))
+            .map(root => ({ root, skip: inside(root, excluded) ? path.relative(root, excluded) : undefined, dependencies: false }));
+        if (dependencyRoot) scopes.push({ root: dependencyRoot, dependencies: true });
 
-        function visit(file, name, skip) {
+        function covered(scope, target) {
+            if (!inside(scope.root, target)) return false;
+            if (scope.skip && inside(path.join(scope.root, scope.skip), target)) return false;
+            return scope.dependencies || !path.relative(scope.root, target).split(path.sep).some(ignored);
+        }
+
+        function visit(file, name, scope) {
             if (--remaining < 0 || performance.now() > deadline) return false;
             const info = fs.lstatSync(file, { bigint: true });
             if (info.isDirectory()) {
-                hash.update(`directory\0${name}\0`);
+                hash.update(`directory\0${name}\0${info.mode}\0`);
                 for (const entry of fs.readdirSync(file).sort()) {
                     const relative = name ? name + path.sep + entry : entry;
-                    if (!ignored(entry) && relative !== skip && !visit(path.join(file, entry), relative, skip)) return false;
+                    if ((scope.dependencies || !ignored(entry)) && relative !== scope.skip &&
+                        !visit(path.join(file, entry), relative, scope)) return false;
                 }
             } else if (info.isFile()) {
                 if (assetIndexes.has(file)) {
@@ -191,10 +205,9 @@ function sdkInputFingerprint(sdk, engine, project, artifacts) {
                     hash.update(`file\0${name}\0${info.dev}\0${info.ino}\0${info.mode}\0${info.size}\0${info.mtimeNs}\0${info.ctimeNs}\0`);
                 }
             } else if (info.isSymbolicLink()) {
-                // Covered targets are visited under their real path. Don't inspect unrelated trees through SDK links.
+                // In-tree links, such as pnpm links, map to targets visited separately. Uncovered links disable reuse.
                 const target = fs.realpathSync.native(file);
-                if (!inputRoots.some(candidate => inside(candidate, target) &&
-                    !path.relative(candidate, target).split(path.sep).some(ignored)) || inside(excluded, target)) return false;
+                if (!scopes.some(candidate => covered(candidate, target))) return false;
                 hash.update(`link\0${name}\0${target}\0${info.ctimeNs}\0`);
             } else {
                 return false;
@@ -202,10 +215,9 @@ function sdkInputFingerprint(sdk, engine, project, artifacts) {
             return true;
         }
 
-        for (const root of inputRoots) {
-            hash.update(`root\0${root}\0`);
-            const skip = inside(root, excluded) ? path.relative(root, excluded) : undefined;
-            if (!visit(root, '', skip) || performance.now() > deadline) return undefined;
+        for (const scope of scopes) {
+            hash.update(`root\0${scope.root}\0`);
+            if (!visit(scope.root, '', scope) || performance.now() > deadline) return undefined;
         }
         return hash.digest('hex');
     } catch { return undefined; }
@@ -297,9 +309,9 @@ async function run(context, signal) {
         }
         const last = path.join(artifacts, 'latest.json');
         const { writable, previous } = cacheEntry(last);
-        const sdkInputs = writable && sdkInputFingerprint(sdk, engine, root, artifacts);
-        const identity = sdkInputs && sha(JSON.stringify([
-            source, planDigest, sha(fs.readFileSync(clientFile)), bindings, selection, sdkInputs,
+        const buildInputs = writable && buildInputFingerprint(sdk, engine, root, artifacts);
+        const identity = buildInputs && sha(JSON.stringify([
+            source, planDigest, sha(fs.readFileSync(clientFile)), bindings, selection, buildInputs,
         ]));
         const reused = identity && reusedReceipt(previous, identity, root, artifacts, source, planDigest);
         if (reused) return reused;
@@ -317,7 +329,7 @@ async function run(context, signal) {
                 return receipt('UNVERIFIED', 'build', '试玩副本与本次源码或方案不同，请验证当前版本。');
             }
             return await buildAndReplay({ root, tmp, artifacts, node, cli, sdk, engine, split, source, plan, planDigest, scenes,
-                dest, shadow, localPlan, runner, playwright, chrome, url, last, sdkInputs, identity, signal });
+                dest, shadow, localPlan, runner, playwright, chrome, url, last, buildInputs, identity, signal });
         } finally {
             server.closeAllConnections();
             await new Promise(resolve => server.close(resolve));
@@ -326,7 +338,7 @@ async function run(context, signal) {
 }
 
 async function buildAndReplay({ root, tmp, artifacts, node, cli, sdk, engine, split, source, plan, planDigest, scenes,
-    dest, shadow, localPlan, runner, playwright, chrome, url, last, sdkInputs, identity, signal }) {
+    dest, shadow, localPlan, runner, playwright, chrome, url, last, buildInputs, identity, signal }) {
     const out = fs.mkdtempSync(path.join(artifacts, 'run-'));
     fs.writeFileSync(path.join(out, '.web-playtest-run'), runMarker);
     const config = path.join(tmp, 'build.json');
@@ -384,8 +396,8 @@ async function buildAndReplay({ root, tmp, artifacts, node, cli, sdk, engine, sp
     if (source !== sourceFingerprint(root)) {
         return receipt('UNVERIFIED', 'browser', '试玩期间游戏源码或验收方案变化，请验证最新版本。', details);
     }
-    // Some builders write SDK caches. The replay still ran, but only stable SDK inputs can qualify its result for reuse.
-    if (identity && sdkInputs === sdkInputFingerprint(sdk, engine, root, artifacts)) {
+    // Only stable SDK and project dependency inputs can qualify this completed replay for reuse.
+    if (identity && buildInputs === buildInputFingerprint(sdk, engine, root, artifacts)) {
         const names = ['browser.json', 'build.log', ...report.screenshots];
         const evidenceHashes = Object.fromEntries(names.map(name => {
             const file = path.join(out, name);
