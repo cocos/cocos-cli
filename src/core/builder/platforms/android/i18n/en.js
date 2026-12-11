@@ -105,6 +105,8 @@ module.exports = {
         label: 'Run',
     },
     program: {
+        selectFolder: 'Select a folder',
+        selectFile: 'Select an executable file',
         androidStudio: 'Android Studio',
         androidNDK: 'Android NDK',
         androidSDK: 'Android SDK',

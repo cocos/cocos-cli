@@ -38,7 +38,22 @@ export function createPreStageHook(platform: string) {
             const name = field as keyof ProgramPaths;
             if (pkg[name]) continue;
             const value = await pink.configuration.get<string>(key, 'global');
-            if (typeof value === 'string' && value) patch[name] = value;
+            if (typeof value === 'string' && value) {
+                if (name === 'cmakePath') {
+                    // The preference selects an installation/bin directory. Keep legacy executable values working.
+                    const executable = process.platform === 'win32' ? 'cmake.exe' : 'cmake';
+                    try {
+                        if (fs.statSync(value).isDirectory()) {
+                            const direct = path.join(value, executable);
+                            patch.cmakePath = fs.existsSync(direct) ? direct : path.join(value, 'bin', executable);
+                            continue;
+                        }
+                    } catch {
+                        // Missing paths are validated when CMake is invoked.
+                    }
+                }
+                patch[name] = value;
+            }
         }
 
         const javaHome = pkg.javaHome || patch.javaHome;

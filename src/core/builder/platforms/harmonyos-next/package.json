@@ -34,14 +34,17 @@
                         "scope": [
                             "global"
                         ],
-                        "order": 150,
                         "editPresentation": "filepath",
                         "editPresentationOptions": {
-                            "placeholder": "%harmonyos-next.program.devEcoStudio.placeholder%",
+                            "placeholder": "%harmonyos-next.program.selectFile%",
                             "filters": {
                                 "Executables": [
                                     "exe",
-                                    "app"
+                                    "app",
+                                    "bat"
+                                ],
+                                "All files": [
+                                    "*"
                                 ]
                             }
                         }
@@ -53,12 +56,10 @@
                         "scope": [
                             "global"
                         ],
-                        "order": 160,
                         "editPresentation": "folderpath",
                         "editPresentationOptions": {
-                            "placeholder": "%harmonyos-next.program.harmonyOSNDK.placeholder%"
-                        },
-                        "description": "%harmonyos-next.program.harmonyOSNDK.description%"
+                            "placeholder": "%harmonyos-next.program.selectFolder%"
+                        }
                     },
                     "programManager.harmonyOSSDK": {
                         "type": "string",
@@ -67,12 +68,10 @@
                         "scope": [
                             "global"
                         ],
-                        "order": 170,
                         "editPresentation": "folderpath",
                         "editPresentationOptions": {
-                            "placeholder": "%harmonyos-next.program.harmonyOSSDK.placeholder%"
-                        },
-                        "description": "%harmonyos-next.program.harmonyOSSDK.description%"
+                            "placeholder": "%harmonyos-next.program.selectFolder%"
+                        }
                     }
                 }
             }
