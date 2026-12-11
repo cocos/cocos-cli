@@ -17,6 +17,8 @@ const { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntime
 const { ToolDownloader, getToolsForPlatform } = require('./download-tools');
 const hostToolDirs = new Set(getToolsForPlatform().map(tool => tool.dist));
 const CLI_TYPES = ['packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts'];
+// Windows MAX_PATH (260) minus typical install root + "resources/toolchain/cli/" (~95 chars) leaves ~160 chars for CLI-relative paths.
+const MAX_CLI_RELATIVE_PATH_LENGTH = 160;
 // Both packages/cc-module and node_modules/cc are two levels below the SDK root.
 const portableCcDeclarations = CLI_TYPES.map(file => `/// <reference path="../../${file}" />\n`).join('');
 const CLI_ROOTS = [...CLI_TYPES, 'dist', 'static', 'docs/en', 'docs/zh', 'docs/dev/environment-setup.md', 'readme.md', 'README-zh.md', 'config.local.example.json', 'engine-compatibility.json', 'workflow/engine-path.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'packages/cc-module', 'packages/engine-compiler/dist', 'packages/platforms', 'LICENSE'];
@@ -94,12 +96,18 @@ function isPrivateConfigName(name) {
     return /^\.(?:npmrc$|env(?:\.|$))/i.test(name);
 }
 
-function excluded(relative, kind, dependency) {
+function excluded(relative, kind, dependency, packageName) {
     const parts = relative.split('/');
     if (parts.some(part => ['node_modules', '.git', '.github', '.idea', '.vscode', '.omc', '.DS_Store'].includes(part)
         || isPrivateConfigName(part))) return true;
     if (kind === 'engine' && ['.gitignore', '.gitmodules'].includes(parts.at(-1))) return true;
-    if (dependency) return false;
+    if (dependency) {
+        if (kind === 'cli') {
+            if (packageName === 'typescript' && (relative === 'loc/lcl' || relative.startsWith('loc/lcl/'))) return true;
+            if (/\.(?:[cm]?js|d\.[cm]?ts|css)\.map$/i.test(relative)) return true;
+        }
+        return false;
+    }
     if (kind === 'cli' && parts.includes('__MACOSX')) return true;
     if (kind === 'cli' && isPlatformPath(relative) && !platformRuntimePath(relative)) return true;
     if (kind === 'cli' && relative.startsWith('static/tools/') && parts[2] !== 'manifest.json' && !hostToolDirs.has(parts[2])) return true;
@@ -114,8 +122,9 @@ function excluded(relative, kind, dependency) {
 
 async function scanUnit(unit, kind) {
     const files = [];
+    const packageName = unit.dependency ? unit.manifest?.name : undefined;
     async function walk(source, relative, ancestors) {
-        if (excluded(unit.dependency ? relative : slash(path.join(unit.destination, relative)), kind, unit.dependency)) return;
+        if (excluded(unit.dependency ? relative : slash(path.join(unit.destination, relative)), kind, unit.dependency, packageName)) return;
         const real = await fsp.realpath(source);
         if (!inside(unit.root, real)) throw new Error(`SDK input link escapes source: ${source} -> ${real}`);
         const destination = slash(path.join(unit.destination, relative));
@@ -375,6 +384,15 @@ async function addPlatformDependencies(stage, platforms, files, graph) {
     graph.skippedOptional = [...new Set([...graph.skippedOptional, ...installed.skippedOptional])].sort();
 }
 
+function assertCliPathLengths(files, maxLength = MAX_CLI_RELATIVE_PATH_LENGTH) {
+    const tooLong = files
+        .filter(entry => entry.path.length > maxLength)
+        .sort((a, b) => b.path.length - a.path.length);
+    if (!tooLong.length) return;
+    const preview = tooLong.slice(0, 5).map(entry => `  (${entry.path.length}) ${entry.path}`).join('\n');
+    throw new Error(`CLI SDK contains ${tooLong.length} path(s) exceeding ${maxLength} chars (Windows MAX_PATH safety limit):\n${preview}`);
+}
+
 async function packSdkSnapshot(options, dependencyStage) {
     const { kind, dryRun } = options;
     const { root, pkg } = resolveSdkSource(kind, options.source);
@@ -418,6 +436,7 @@ async function packSdkSnapshot(options, dependencyStage) {
         await addPlatformDependencies(dependencyStage, extensionMetadata.installPlatformDependencies, files, plan.graph);
     }
     if (files !== plan.files) files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+    if (kind === 'cli') assertCliPathLengths(files);
     const summary = { kind: plan.kind, version: plan.version, output, files: files.length, bytes: files.reduce((sum, entry) => sum + entry.bytes, 0), dependencies: plan.graph.nodes.length, dependencyWarnings: plan.graph.warnings,
         ...(extensionMetadata ? { releaseExtension: extensionMetadata } : {}) };
     if (dryRun) return summary;
@@ -487,4 +506,4 @@ async function main() {
     }), null, 2));
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { isPrivateConfigName, portableCcDeclarations, packSdk, planSdk, dependencies, REQUIRED, buildEngineSimulator, validateEngineOutputs };
+module.exports = { isPrivateConfigName, portableCcDeclarations, MAX_CLI_RELATIVE_PATH_LENGTH, assertCliPathLengths, packSdk, planSdk, dependencies, REQUIRED, buildEngineSimulator, validateEngineOutputs };
