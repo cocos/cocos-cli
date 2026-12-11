@@ -1,6 +1,11 @@
 'use strict';
 
 module.exports = {
+    program: {
+        "devEcoStudio": "DevEco Studio",
+        "harmonyOSNDK": "HarmonyOS NDK",
+        "harmonyOSSDK": "HarmonyOS SDK"
+    },
     title: 'HarmonyOS Next',
     options: {
         package_name: 'Game Package Name',

@@ -21,6 +21,10 @@
             }
         ]
     },
+    "scripts": {
+        "build:nls": "node scripts/build-nls.js",
+        "prepack": "npm run build:nls"
+    },
     "publisher": "pink-cli",
     "engines": {
         "vscode": "*"
