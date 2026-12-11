@@ -24,7 +24,7 @@
     "scripts": {
         "build-view": "node scripts/build-view.js",
         "watch-view": "node scripts/build-view.js --watch",
-        "build:nls": "node scripts/build-nls.js",
+        "build:nls": "node ../../../../../workflow/build-platform-nls.js huawei-agc",
         "prepack": "npm run build:nls"
     },
     "publisher": "pink-cli",

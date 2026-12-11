@@ -35,7 +35,6 @@
         "**/test/**",
         "**/*.test.ts",
         "src/core/builder/platforms/**/src/view/**",
-        "src/core/builder/platforms/*/scripts/build-nls.js",
         "tests/**",
         "e2e/**",
         "src/core/scene/runtime/browser-assets/**"
