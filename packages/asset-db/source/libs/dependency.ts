@@ -64,6 +64,9 @@ export class DependencyManager {
 
     static version: string = '1.0.0';
 
+    /** A mounted prebuilt database shares its record files with other projects, so they stay untouched. */
+    readonly = false;
+
     // 固化数据的保存路径
     file?: string;
     pathRoot: string;
@@ -166,6 +169,7 @@ export class DependencyManager {
      * 延迟保存依赖文件
      */
     save() {
+        if (this.readonly) return;
         clearTimeout(this._saveTimer);
         this._saveTimer = setTimeout(() => {
             this.saveImmediate();
@@ -177,6 +181,7 @@ export class DependencyManager {
      */
     saveImmediate() {
         clearTimeout(this._saveTimer);
+        if (this.readonly) return;
         if (this.file) {
             const recordInfo = getDefaultRecordInfo();
             // 存储到文件系统里需要记录相对路径

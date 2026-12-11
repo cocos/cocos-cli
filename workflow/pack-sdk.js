@@ -23,8 +23,10 @@ const CLI_ROOTS = [...CLI_TYPES, 'dist', 'static', 'docs/en', 'docs/zh', 'docs/d
 const XCODE_TOOL = 'scripts/native-pack-tool/xcode';
 const ENGINE_COMPILER_OUTPUTS = ['bin/.cache/dev-cli/editor/loader.js', 'bin/.cache/dev-cli/web/loader.js', 'bin/.editor/web-adapter.js', 'bin/.editor/engine-adapter.js'];
 const ENGINE_ROOTS = ['cocos', 'editor', 'exports', 'extensions', 'external', 'native', 'pal', 'templates', 'vendor', 'licenses', '@types', XCODE_TOOL, 'bin/.cache/dev-cli', 'bin/.declarations', 'bin/.editor', 'bin/adapter', 'bin/dev/cc-min', 'bin/simulator', 'bin/native-preview', 'cc.config.json', 'cc.config.schema.json', 'DebugInfos.json', 'DebugInfos.d.ts', 'predefine.ts', 'tsconfig.json', 'LICENSE', 'AUTHORS.txt'];
+const INTERNAL_ASSET_LIBRARY = 'dist/internal-assets';
+const INTERNAL_ASSET_INDEX = `${INTERNAL_ASSET_LIBRARY}/.internal`;
 const REQUIRED = {
-    cli: [...CLI_TYPES, 'dist/cli.js', 'dist/index.js', 'workflow/engine-path.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'engine-compatibility.json', 'packages/cc-module/loader.js', 'packages/cc-module/preload.js', 'packages/engine-compiler/dist/index.js'],
+    cli: [...CLI_TYPES, 'dist/cli.js', 'dist/index.js', INTERNAL_ASSET_INDEX, 'dist/internal-assets/.internal-info.json', 'dist/internal-assets/.internal-data.json', 'dist/internal-assets/.internal-dependency.json', 'dist/internal-assets/engine.json', 'dist/internal-assets/chunks.json', 'dist/internal-assets/effect.bin', 'dist/preview-systemjs/system.js', 'workflow/engine-path.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'engine-compatibility.json', 'packages/cc-module/loader.js', 'packages/cc-module/preload.js', 'packages/engine-compiler/dist/index.js'],
     engine: ['cc.config.json', 'cocos/core/platform/macro.ts', 'editor/engine-features/render-config.json', ...ENGINE_COMPILER_OUTPUTS, 'bin/.declarations/cc.d.ts', 'bin/.declarations/cc.editor.d.ts'],
 };
 const slash = value => value.split(path.sep).join('/');
@@ -181,6 +183,37 @@ async function prepareSnapshotTools(root, dryRun) {
     if (!dryRun && tools.length) downloader.cleanupTempDir();
 }
 
+function validateInternalAssetFiles(files) {
+    const index = files.get(INTERNAL_ASSET_INDEX);
+    if (!index) throw new Error(`Missing cli SDK build input: ${INTERNAL_ASSET_INDEX}. Build this SDK before packing.`);
+
+    let snapshot;
+    try {
+        snapshot = readJson(index.source);
+    } catch (cause) {
+        throw new Error(`Cannot read prebuilt Asset DB index ${INTERNAL_ASSET_INDEX}: ${cause.message}`, { cause });
+    }
+    if (snapshot?.version !== '1' || !Array.isArray(snapshot.assets) || !snapshot.assets.length) {
+        throw new Error(`Invalid prebuilt Asset DB index: ${INTERNAL_ASSET_INDEX}`);
+    }
+
+    function validateMeta(meta, id) {
+        if (typeof meta?.uuid !== 'string' || !Array.isArray(meta.files) || meta.files.some(file => typeof file !== 'string')) {
+            throw new Error(`Invalid prebuilt asset metadata in ${INTERNAL_ASSET_INDEX}: ${id}`);
+        }
+        // Match VirtualAsset.library and getFilePath() without loading the runtime database.
+        const library = `${INTERNAL_ASSET_LIBRARY}/${meta.uuid.slice(0, 2)}/${id}`;
+        for (const file of meta.files) {
+            const assetFile = file === '' || file.startsWith('.') ? `${library}${file}` : `${library}/${file}`;
+            if (!files.has(assetFile)) throw new Error(`Missing cli SDK build input: ${assetFile}. Build this SDK before packing.`);
+        }
+        for (const submeta of Object.values(meta.subMetas ?? {})) {
+            if (submeta?.name) validateMeta(submeta, `${id}@${submeta.id}`);
+        }
+    }
+    for (const record of snapshot.assets) validateMeta(record?.meta, record?.meta?.uuid);
+}
+
 async function planSdk({ kind, source, dryRun = true }) {
     const { root, pkg } = resolveSdkSource(kind, source);
     for (const required of REQUIRED[kind]) {
@@ -216,6 +249,7 @@ async function planSdk({ kind, source, dryRun = true }) {
         for (const file of proxies) {
             files.set(file, { path: file, content, bytes: content.length, mode: 0o644 });
         }
+        validateInternalAssetFiles(files);
     }
     // Source-only build commands must never run when a prepared SDK is installed.
     const artifactPackage = { ...pkg, private: true };
