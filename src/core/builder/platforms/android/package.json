@@ -99,7 +99,8 @@
                         ],
                         "editPresentationOptions": {
                             "placeholder": "%android.program.selectFolder%"
-                        }
+                        },
+                        "order": 160
                     }
                 }
             }
