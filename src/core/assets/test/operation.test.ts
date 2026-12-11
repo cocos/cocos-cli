@@ -662,10 +662,25 @@ describe('测试 db 的操作接口', function () {
     });
 
     describe('create-asset-by-type', () => {
-        it.each(['2d', '3d'])('records the %s scene template for initial camera orientation', async (templateName) => {
-            const asset = await assetManager.createAssetByType('scene', databasePath, `${name}-view-${templateName}`, { templateName });
+        it.each(['2d', '3d'])('records the %s scene template for initial camera orientation once the scene pack is loaded', async (templateName) => {
             const { sceneConfigInstance } = await import('../../scene/scene-configs');
+            const asset = await assetManager.createAssetByType('scene', databasePath, `${name}-view-${templateName}`, { templateName });
             expect(await sceneConfigInstance.get(`sceneView.initialModes.${asset.uuid}`, 'local')).toBe(templateName);
+        });
+
+        it('notifies listeners about scenes created from a built-in template only', async () => {
+            const { onSceneCreatedFromTemplate } = await import('../scene-template');
+            const created: [string, string][] = [];
+            const off = onSceneCreatedFromTemplate((uuid, template) => { created.push([uuid, template]); });
+            try {
+                const fromTemplate = await assetManager.createAssetByType('scene', databasePath, `${name}-notify-template`, { templateName: '2d' });
+                const template = readFileSync(fromTemplate.file, 'utf8');
+                await assetManager.createAssetByType('scene', databasePath, `${name}-notify-content`, { templateName: '2d', content: template });
+                await assetManager.createAssetByType('prefab', databasePath, `${name}-notify-prefab`);
+                expect(created).toEqual([[fromTemplate.uuid, '2d']]);
+            } finally {
+                off();
+            }
         });
         // 导入共享的测试数据
         const { CREATE_ASSET_TYPE_TEST_CASES } = require('../../../../tests/shared/asset-test-data');

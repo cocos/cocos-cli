@@ -1,5 +1,4 @@
-import { startServer } from './mcp/start-server.js';
-import { serverService } from './server/server.js';
+import { importPackModule } from './core/packs';
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -28,6 +27,8 @@ export async function activate(context: vscode.ExtensionContext, port?: number) 
 
             try {
                 // 启动 MCP 服务器
+                const { startServer } = await importPackModule<typeof import('./mcp/start-server')>('mcp', 'mcp/start-server');
+                const { serverService } = await importPackModule<typeof import('./server/server')>('backend', 'server/server');
                 await startServer(folder, port);
 
                 // 返回 MCP 服务器定义

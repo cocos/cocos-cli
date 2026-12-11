@@ -1,15 +1,20 @@
 import { join } from 'path';
-import { IBuildCommandOption, Platform } from './builder/@types/protected';
+import type { IBuildCommandOption, Platform } from './builder/@types/protected';
 import utils from './base/utils';
 import { newConsole } from './base/console';
 import { startServer } from '../server';
 import { GlobalConfig, GlobalPaths } from '../global';
-import scripting from './scripting';
-import { startupScene } from './scene';
 import { ensureProjectOwnership, releaseProjectOwnership, ProjectBackendError, type ProjectBackendLease } from './project-backend/ownership';
-import { ensureOwnedSceneSession, closeOwnedSceneSession } from './project-backend/runtime';
+import { IMPORT_PACKS } from './project-backend/runtime';
+import { importPackModule, loadPack, resolvePackOrder } from './packs';
 
+/**
+ * HTTP 服务启动之后再启动的包。
+ * 场景要排在构建之后，因为服务器路由场景还没有做前缀约束匹配范围比较广
+ */
+const SERVICE_PACKS = ['builder-common', 'scene'];
 
+const loadBuilder = () => importPackModule<typeof import('./builder')>('builder-common', 'core/builder');
 
 /**
  * 启动器，主要用于整合各个模块的初始化和关闭流程
@@ -26,10 +31,9 @@ export default class Launcher {
     private startupPromise?: Promise<void>;
     private closePromise?: Promise<void>;
     private projectOpened = false;
-    private scriptsStarted = false;
-    private assetsStarted = false;
     private serverStarted = false;
-    private sceneStarted = false;
+    /** 已经开始启动的包，按启动顺序。启动中途失败的也在里面，关闭时一样要停 */
+    private startedPacks: string[] = [];
 
     constructor(projectPath: string, private options: { enginePath?: string } = {}) {
         this.projectPath = projectPath;
@@ -56,11 +60,18 @@ export default class Launcher {
         const { default: Project } = await import('./project');
         await Project.open(this.projectPath);
         this.projectOpened = true;
-        // 初始化引擎
-        const { initEngine } = await import('./engine');
-        await initEngine(GlobalPaths.enginePath, this.projectPath);
-        console.log('initEngine success');
         this._init = true;
+    }
+
+    /** 按依赖顺序启动这些包，以及它们依赖的、还没启动的包 */
+    private async startPacks(names: readonly string[], options: Record<string, Record<string, unknown>> = {}) {
+        for (const name of resolvePackOrder(names)) {
+            if (this.startedPacks.includes(name)) continue;
+            const pack = await loadPack(name);
+            if (!pack?.start) continue;
+            this.startedPacks.push(name);
+            await pack.start({ projectPath: this.projectPath, options: options[name] ?? {} });
+        }
     }
 
     /**
@@ -82,19 +93,8 @@ export default class Launcher {
             newConsole.init(join(this.projectPath, 'temp', 'logs', 'cocos.log'), true);
             newConsole.record();
             await this.init();
-            // 在导入资源之前，初始化 scripting 模块，才能正常导入编译脚本
-            const { Engine } = await import('./engine');
-            this.scriptsStarted = true;
-            await scripting.initialize(this.projectPath, GlobalPaths.enginePath, Engine.getConfig().includeModules);
-
-            const { createProgrammingFacet } = await import('./scripting/programming/FacetInstance');
-            await createProgrammingFacet(Engine.getInfo().typescript.path, scripting.projectPath, Engine.getConfig().includeModules);
-
-            // 启动以及初始化资源数据库
-            const { initAssetDB, startAssetDB } = await import('./assets');
-            this.assetsStarted = true;
-            await initAssetDB();
-            await startAssetDB();
+            // 引擎、脚本、资源数据库
+            await this.startPacks(IMPORT_PACKS);
             this._import = true;
         } catch (error) {
             if (this.ownership) await this.cleanup().catch(cleanupError => console.error('[Backend] Initialization cleanup failed; ownership retained:', cleanupError));
@@ -116,14 +116,8 @@ export default class Launcher {
         try {
             this.serverStarted = true;
             await startServer(port);
-            // 初始化构建
-            const { init: initBuilder } = await import('./builder');
-            await initBuilder();
-
-            // 启动场景进程，需要在 Builder 之后，因为服务器路由场景还没有做前缀约束匹配范围比较广
-            this.sceneStarted = true;
-            await startupScene(GlobalPaths.enginePath, this.projectPath);
-            await ensureOwnedSceneSession({ project: this.projectPath, allowedOrigins: options.allowedOrigins });
+            // 构建、场景
+            await this.startPacks(SERVICE_PACKS, { scene: { allowedOrigins: options.allowedOrigins } });
             if (options.publishReady !== false) await this.ownership!.publish({ state: 'ready' });
         } catch (error) {
             await this.cleanup().catch(cleanupError => console.error('[Backend] Startup cleanup failed; ownership retained:', cleanupError));
@@ -141,14 +135,14 @@ export default class Launcher {
         // 先导入项目
         await this.import();
         // 执行构建流程
-        const { init, build } = await import('./builder');
+        const { init, build } = await loadBuilder();
         await init([platform]);
         return await build(platform, options);
     }
 
     static async make(platform: Platform, dest: string) {
         GlobalConfig.mode = 'simple';
-        const { init, executeBuildStageTask } = await import('./builder');
+        const { init, executeBuildStageTask } = await loadBuilder();
         await init([platform]);
         return await executeBuildStageTask('command make', 'make', {
             platform,
@@ -158,7 +152,7 @@ export default class Launcher {
 
     static async run(platform: Platform, dest: string) {
         GlobalConfig.mode = 'simple';
-        const { init, executeBuildStageTask } = await import('./builder');
+        const { init, executeBuildStageTask } = await loadBuilder();
         if (platform.startsWith('web')) {
             await startServer();
         }
@@ -171,7 +165,7 @@ export default class Launcher {
 
     static async upload(platform: Platform, dest: string, accessToken?: string) {
         GlobalConfig.mode = 'simple';
-        const { init, executeBuildStageTask } = await import('./builder');
+        const { init, executeBuildStageTask } = await loadBuilder();
         await init([platform]);
         return await executeBuildStageTask('command upload', 'upload', {
             platform,
@@ -186,7 +180,7 @@ export default class Launcher {
 
     static async publish(platform: Platform, dest: string) {
         GlobalConfig.mode = 'simple';
-        const { init, executeBuildStageTask } = await import('./builder');
+        const { init, executeBuildStageTask } = await loadBuilder();
         await init([platform]);
         return await executeBuildStageTask('command publish', 'publish', {
             platform,
@@ -206,11 +200,16 @@ export default class Launcher {
         const errors: unknown[] = [];
         const attempt = async (action: () => Promise<unknown>) => { try { await action(); } catch (error) { errors.push(error); } };
         await attempt(() => this.ownership!.publish({ state: 'stopping' }));
-        await attempt(() => closeOwnedSceneSession());
-        if (this.sceneStarted) await attempt(async () => { const { sceneWorker } = await import('./scene/main-process/scene-worker'); if (!await sceneWorker.stop()) throw new Error('Scene worker did not stop'); this.sceneStarted = false; });
+        // 关闭顺序与启动相反：HTTP 服务之后启动的包先停，再停 HTTP 服务，最后是导入工程时启动的包
+        const stopPacks = async (names: string[]) => {
+            for (const name of names.reverse()) {
+                await attempt(async () => { await (await loadPack(name))?.stop?.(); this.startedPacks = this.startedPacks.filter(started => started !== name); });
+            }
+        };
+        const importPacks = resolvePackOrder(IMPORT_PACKS);
+        await stopPacks(this.startedPacks.filter(name => !importPacks.includes(name)));
         if (this.serverStarted) await attempt(async () => { const { stopServer } = await import('../server'); await stopServer(); this.serverStarted = false; });
-        if (this.assetsStarted) await attempt(async () => { const { stopAssetDB } = await import('./assets'); await stopAssetDB(); this.assetsStarted = false; });
-        if (this.scriptsStarted) await attempt(async () => { await scripting.close(); this.scriptsStarted = false; });
+        await stopPacks(this.startedPacks.filter(name => importPacks.includes(name)));
         if (this.projectOpened) await attempt(async () => { const { default: Project } = await import('./project'); await Project.close(); this.projectOpened = false; });
         if (errors.length) {
             await this.ownership.publish({ state: 'failed' }).catch(() => undefined);

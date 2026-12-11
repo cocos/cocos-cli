@@ -217,7 +217,11 @@ export abstract class BuildTaskBase extends EventEmitter {
             } catch (error) { console.error(error); }
             finally { this.error = original; }
         }
+        await this.afterErrorHook();
     }
+
+    /** Once-per-task cleanup after error observers; BuildTask unlocks the asset DB here. */
+    protected async afterErrorHook(): Promise<void> {}
 
     public async runPluginTask(funcName: string, weight?: number) {
         // 预览 settings 不执行任何构建的钩子函数
