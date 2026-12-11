@@ -214,5 +214,5 @@ class SceneConfig {
 
 export const sceneConfigInstance = new SceneConfig();
 
-// 按模板新建的场景，记下第一次打开时的视角
+// 按模板新建的场景，记下第一次打开时的视角（含场景包晚于建资源加载时的积压回放）
 onSceneCreatedFromTemplate((uuid, template) => sceneConfigInstance.recordInitialView(uuid, template === '2d' ? '2d' : '3d'));

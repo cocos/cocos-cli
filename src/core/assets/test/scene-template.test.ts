@@ -1,8 +1,22 @@
-import { notifySceneCreatedFromTemplate, onSceneCreatedFromTemplate } from '../scene-template';
+import {
+    flushPendingSceneTemplateNotifications,
+    notifySceneCreatedFromTemplate,
+    onSceneCreatedFromTemplate,
+    whenSceneTemplateNotificationsSettled,
+} from '../scene-template';
 
 describe('scene template notification', () => {
-    it('does nothing when no pack is listening', async () => {
-        await expect(notifySceneCreatedFromTemplate('uuid', '2d')).resolves.toBeUndefined();
+    it('queues when no pack is listening and replays after a listener registers', async () => {
+        const listener = jest.fn();
+        await notifySceneCreatedFromTemplate('uuid', '2d');
+        expect(listener).not.toHaveBeenCalled();
+        const off = onSceneCreatedFromTemplate(listener);
+        try {
+            await whenSceneTemplateNotificationsSettled();
+            expect(listener).toHaveBeenCalledWith('uuid', '2d');
+        } finally {
+            off();
+        }
     });
 
     it('waits for every listener in registration order', async () => {
@@ -26,6 +40,7 @@ describe('scene template notification', () => {
         const off = onSceneCreatedFromTemplate(listener);
         off();
         await notifySceneCreatedFromTemplate('uuid', '2d');
+        await flushPendingSceneTemplateNotifications();
         expect(listener).not.toHaveBeenCalled();
     });
 

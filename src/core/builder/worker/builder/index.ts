@@ -590,46 +590,12 @@ export class BuildTask extends BuildTaskCore {
         }
     }
 
-    async runErrorHook() {
+    /** Keep the base once-guard for plugin onError; run build cleanup only once. */
+    protected async afterErrorHook(): Promise<void> {
         try {
-            const funcName = 'onError';
-            for (const pkgName of this.hooksInfo.pkgNameOrder) {
-                const info = this.hooksInfo.infos[pkgName];
-                let hooks: any;
-                const timeLabel = `${pkgName}:(${funcName})`;
-                try {
-                    hooks = Utils.File.requireFile(info.path);
-                    if (hooks[funcName]) {
-                        this.updateProcess(`${timeLabel} start...`);
-                        console.debug(`// ---- ${pkgName}:(${funcName}) ----`);
-                        newConsole.trackMemoryStart(timeLabel);
-                        if (info.internal) {
-                            await hooks[funcName].call(this, this.options, this.result, this.cache);
-                        } else {
-                            // @ts-ignore
-                            await hooks[funcName](this.result.rawOptions, this.buildResult);
-                        }
-                        newConsole.trackMemoryEnd(timeLabel);
-                        console.debug(`// ---- ${pkgName}:(${funcName}) success ----`);
-                        this.updateProcess(`${pkgName}:(${funcName})`);
-                    }
-                } catch (error: any) {
-                    newConsole.trackMemoryEnd(timeLabel);
-                    // @ts-ignore
-                    console.error((new BuildError(`Run build plugin ${pkgName}:(${funcName}) failed!`)).stack);
-                }
-            }
             await this.postBuild();
         } catch (error) {
             console.debug(error);
         }
-    }
-}
-
-class BuildError {
-    message: string;
-    constructor(msg: string) {
-        Error.captureStackTrace(this, BuildError);
-        this.message = msg;
     }
 }
