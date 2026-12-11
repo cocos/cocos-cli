@@ -65,6 +65,14 @@ export class SocketService {
     disconnect() {
         this.io?.disconnectSockets();
     }
+
+    /**
+     * 关闭 Engine.IO 层连接（含尚未完成 Socket.IO 握手的已升级 WebSocket）。
+     * 仅 disconnectSockets 够不到这些传输；HTTP closeAllConnections 也会跳过已升级的 socket。
+     */
+    closeTransports() {
+        this.io?.engine?.close();
+    }
 }
 
 export const socketService = new SocketService();
