@@ -4,22 +4,33 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-const MACHO_MAGICS = new Set([
+const MACHO_BE_MAGICS = new Set([
     0xfeedface, // MH_MAGIC (32-bit big-endian)
-    0xcefaedfe, // MH_CIGAM (32-bit little-endian)
     0xfeedfacf, // MH_MAGIC_64 (64-bit big-endian)
+]);
+
+const MACHO_LE_MAGICS = new Set([
+    0xcefaedfe, // MH_CIGAM (32-bit little-endian)
     0xcffaedfe, // MH_CIGAM_64 (64-bit little-endian)
 ]);
 
-const FAT_BE_MAGICS = new Set([
-    0xcafebabe, // FAT_MAGIC (32-bit)
-    0xcafebabf, // FAT_MAGIC_64 (64-bit)
+const FAT_MAGIC = 0xcafebabe; // 32-bit fat header (big-endian)
+const FAT_CIGAM = 0xbebafeca; // 32-bit fat header (little-endian)
+const FAT_MAGIC_64 = 0xcafebabf; // 64-bit fat header (big-endian)
+const FAT_CIGAM_64 = 0xbfbafeca; // 64-bit fat header (little-endian)
+
+// Signable Mach-O image file types from <mach-o/loader.h>.
+// Relocatable object files (MH_OBJECT = 1), core files (4), and dSYM (10) are excluded.
+const SIGNABLE_MACHO_FILETYPES = new Set([
+    2, // MH_EXECUTE
+    5, // MH_PRELOAD
+    6, // MH_DYLIB
+    7, // MH_DYLINKER
+    8, // MH_BUNDLE
 ]);
 
-const FAT_LE_MAGICS = new Set([
-    0xbebafeca, // FAT_CIGAM (32-bit)
-    0xbfbafeca, // FAT_CIGAM_64 (64-bit)
-]);
+const MACHO_HEADER_MIN_BYTES = 16;
+const MAX_FAT_ARCH_COUNT = 32;
 
 const BUNDLE_EXTENSIONS = new Set(['.framework', '.app']);
 const SKIPPED_DIR_NAMES = new Set(['.git']);
@@ -37,6 +48,70 @@ const RETRYABLE_CODESIGN_PATTERNS = [
     /connection reset/i,
 ];
 
+function isSignableSingleMachOHeader(header) {
+    if (header.length < MACHO_HEADER_MIN_BYTES) {
+        return false;
+    }
+    const magic = header.readUInt32BE(0);
+    if (MACHO_BE_MAGICS.has(magic)) {
+        return SIGNABLE_MACHO_FILETYPES.has(header.readUInt32BE(12));
+    }
+    if (MACHO_LE_MAGICS.has(magic)) {
+        return SIGNABLE_MACHO_FILETYPES.has(header.readUInt32LE(12));
+    }
+    return false;
+}
+
+async function isSignableFatMachO(handle, magic, header, fileSize) {
+    const is64 = magic === FAT_MAGIC_64 || magic === FAT_CIGAM_64;
+    const isLE = magic === FAT_CIGAM || magic === FAT_CIGAM_64;
+    const nfatArch = isLE ? header.readUInt32LE(4) : header.readUInt32BE(4);
+    if (nfatArch < 1 || nfatArch > MAX_FAT_ARCH_COUNT) {
+        return false;
+    }
+
+    const entrySize = is64 ? 32 : 20;
+    const tableSize = nfatArch * entrySize;
+    if (8 + tableSize > fileSize) {
+        return false;
+    }
+
+    const table = Buffer.alloc(tableSize);
+    const { bytesRead } = await handle.read(table, 0, tableSize, 8);
+    if (bytesRead < tableSize) {
+        return false;
+    }
+
+    const sliceHeader = Buffer.alloc(MACHO_HEADER_MIN_BYTES);
+    for (let i = 0; i < nfatArch; i++) {
+        const entryOffset = i * entrySize;
+        let sliceOffset;
+        if (is64) {
+            const rawOffset = isLE
+                ? table.readBigUInt64LE(entryOffset + 8)
+                : table.readBigUInt64BE(entryOffset + 8);
+            if (rawOffset > BigInt(Number.MAX_SAFE_INTEGER)) {
+                return false;
+            }
+            sliceOffset = Number(rawOffset);
+        } else {
+            sliceOffset = isLE
+                ? table.readUInt32LE(entryOffset + 8)
+                : table.readUInt32BE(entryOffset + 8);
+        }
+
+        if (sliceOffset + MACHO_HEADER_MIN_BYTES > fileSize) {
+            return false;
+        }
+        const readResult = await handle.read(sliceHeader, 0, MACHO_HEADER_MIN_BYTES, sliceOffset);
+        if (readResult.bytesRead < MACHO_HEADER_MIN_BYTES || !isSignableSingleMachOHeader(sliceHeader)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 async function isMachOBinary(filePath) {
     // Java .class files share the 0xCAFEBABE magic with universal Mach-O binaries.
     if (path.extname(filePath).toLowerCase() === '.class') {
@@ -46,26 +121,21 @@ async function isMachOBinary(filePath) {
     let handle;
     try {
         handle = await fs.open(filePath, 'r');
-        const header = Buffer.alloc(8);
-        const { bytesRead } = await handle.read(header, 0, 8, 0);
-        if (bytesRead < 4) {
+        const stat = await handle.stat();
+        if (stat.size < MACHO_HEADER_MIN_BYTES) {
+            return false;
+        }
+        const header = Buffer.alloc(MACHO_HEADER_MIN_BYTES);
+        const { bytesRead } = await handle.read(header, 0, MACHO_HEADER_MIN_BYTES, 0);
+        if (bytesRead < MACHO_HEADER_MIN_BYTES) {
             return false;
         }
         const magic = header.readUInt32BE(0);
-        if (MACHO_MAGICS.has(magic)) {
-            return true;
+        if (MACHO_BE_MAGICS.has(magic) || MACHO_LE_MAGICS.has(magic)) {
+            return isSignableSingleMachOHeader(header);
         }
-        if (bytesRead < 8) {
-            return false;
-        }
-        if (FAT_BE_MAGICS.has(magic)) {
-            const nfatArch = header.readUInt32BE(4);
-            // Java class files encode minor/major version (>= 45) here; Fat Mach-O holds a small arch count.
-            return nfatArch >= 1 && nfatArch <= 32;
-        }
-        if (FAT_LE_MAGICS.has(magic)) {
-            const nfatArch = header.readUInt32LE(4);
-            return nfatArch >= 1 && nfatArch <= 32;
+        if (magic === FAT_MAGIC || magic === FAT_CIGAM || magic === FAT_MAGIC_64 || magic === FAT_CIGAM_64) {
+            return await isSignableFatMachO(handle, magic, header, stat.size);
         }
         return false;
     } catch {
@@ -88,7 +158,7 @@ function sortSigningTargets(targets) {
 }
 
 /**
- * Recursively scan a release directory for all Mach-O binaries and nested
+ * Recursively scan a release directory for all signable Mach-O binaries and nested
  * macOS bundles (.framework / .app) that require code signing, ordered
  * deepest-first as required by Apple codesign.
  */

@@ -14,9 +14,51 @@ const {
     selectNotarizationTargets,
 } = require('../release-macos-sign.cjs');
 
-const MACHO_64_LE = Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x00, 0x00, 0x00, 0x00]);
-const FAT_MACHO_BE = Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x02]);
-const JAVA_CLASS_BYTES = Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x3d]);
+const MH_OBJECT = 1;
+const MH_EXECUTE = 2;
+const MH_DYLIB = 6;
+const MH_BUNDLE = 8;
+
+function makeMachO64LE(filetype) {
+    const buf = Buffer.alloc(32);
+    buf.writeUInt32BE(0xcffaedfe, 0); // MH_CIGAM_64
+    buf.writeUInt32LE(0x0100000c, 4); // CPU_TYPE_ARM64
+    buf.writeUInt32LE(0, 8);
+    buf.writeUInt32LE(filetype, 12);
+    return buf;
+}
+
+function makeFatMachO(slices) {
+    const headerSize = 8 + slices.length * 20;
+    let offset = headerSize;
+    const totalSize = slices.reduce((sum, slice) => sum + slice.length, headerSize);
+    const buf = Buffer.alloc(totalSize);
+    buf.writeUInt32BE(0xcafebabe, 0); // FAT_MAGIC
+    buf.writeUInt32BE(slices.length, 4);
+
+    for (let i = 0; i < slices.length; i++) {
+        const slice = slices[i];
+        const entryOffset = 8 + i * 20;
+        buf.writeUInt32BE(0x0100000c, entryOffset);
+        buf.writeUInt32BE(0, entryOffset + 4);
+        buf.writeUInt32BE(offset, entryOffset + 8);
+        buf.writeUInt32BE(slice.length, entryOffset + 12);
+        buf.writeUInt32BE(12, entryOffset + 16);
+        slice.copy(buf, offset);
+        offset += slice.length;
+    }
+    return buf;
+}
+
+const MACHO_EXECUTE = makeMachO64LE(MH_EXECUTE);
+const MACHO_DYLIB = makeMachO64LE(MH_DYLIB);
+const MACHO_BUNDLE = makeMachO64LE(MH_BUNDLE);
+const MACHO_OBJECT = makeMachO64LE(MH_OBJECT);
+const FAT_EXECUTABLE = makeFatMachO([MACHO_EXECUTE, MACHO_EXECUTE]);
+const FAT_DYLIB = makeFatMachO([MACHO_DYLIB, MACHO_DYLIB]);
+const FAT_OBJECT = makeFatMachO([MACHO_OBJECT, MACHO_OBJECT]);
+const FAT_STATIC_ARCHIVE = makeFatMachO([Buffer.from('!<arch>\n0123456789abcdef')]);
+const JAVA_CLASS_BYTES = Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x3d, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
 
 async function createTempDir(t) {
     const dir = await fs.mkdtemp(path.join(tmpdir(), 'cocos-cli-macos-sign-'));
@@ -31,37 +73,51 @@ async function writeFile(root, relPath, content) {
     return full;
 }
 
-test('isMachOBinary identifies Mach-O and Fat binaries while rejecting Java class and text files', async t => {
+test('isMachOBinary selects signable Mach-O images and rejects MH_OBJECT, static archives, Java class, and text files', async t => {
     const dir = await createTempDir(t);
-    const macho = await writeFile(dir, 'tool', MACHO_64_LE);
-    const fat = await writeFile(dir, 'universal', FAT_MACHO_BE);
+    const execFile = await writeFile(dir, 'tool', MACHO_EXECUTE);
+    const dylibFile = await writeFile(dir, 'libfoo.dylib', MACHO_DYLIB);
+    const addonFile = await writeFile(dir, 'binding.node', MACHO_BUNDLE);
+    const fatExec = await writeFile(dir, 'universal', FAT_EXECUTABLE);
+    const fatDylib = await writeFile(dir, 'universal.dylib', FAT_DYLIB);
+    const objectFile = await writeFile(dir, 'node_modules/gl/build/Release/obj.target/angle/foo.o', MACHO_OBJECT);
+    const fatObjectFile = await writeFile(dir, 'fat.o', FAT_OBJECT);
+    const fatArchiveFile = await writeFile(dir, 'libstatic.a', FAT_STATIC_ARCHIVE);
     const javaClass = await writeFile(dir, 'Main.class', JAVA_CLASS_BYTES);
     const javaClassNoExt = await writeFile(dir, 'MainClassNoExt', JAVA_CLASS_BYTES);
     const text = await writeFile(dir, 'script.js', 'console.log("ok");\n');
 
-    assert.equal(await isMachOBinary(macho), true);
-    assert.equal(await isMachOBinary(fat), true);
+    assert.equal(await isMachOBinary(execFile), true);
+    assert.equal(await isMachOBinary(dylibFile), true);
+    assert.equal(await isMachOBinary(addonFile), true);
+    assert.equal(await isMachOBinary(fatExec), true);
+    assert.equal(await isMachOBinary(fatDylib), true);
+    assert.equal(await isMachOBinary(objectFile), false);
+    assert.equal(await isMachOBinary(fatObjectFile), false);
+    assert.equal(await isMachOBinary(fatArchiveFile), false);
     assert.equal(await isMachOBinary(javaClass), false);
     assert.equal(await isMachOBinary(javaClassNoExt), false);
     assert.equal(await isMachOBinary(text), false);
 });
 
-test('findNativeBinaries scans all Mach-O files and nested bundles deepest-first while skipping symlinks and packages/engine', async t => {
+test('findNativeBinaries scans signable Mach-O files and bundles deepest-first while excluding .o objects, symlinks, and packages/engine', async t => {
     const dir = await createTempDir(t);
 
-    const adb = await writeFile(dir, 'static/tools/xiaomi-pack-tools/node_modules/adb-driver/bin/mac/adb', MACHO_64_LE);
-    const pvr = await writeFile(dir, 'static/tools/PVRTexTool_darwin/PVRTexToolCLI', FAT_MACHO_BE);
-    const qtBin = await writeFile(dir, 'static/tools/cmake/Frameworks/QtCore.framework/Versions/A/QtCore', FAT_MACHO_BE);
-    const esbuild = await writeFile(dir, 'node_modules/esbuild/bin/esbuild', MACHO_64_LE);
+    const adb = await writeFile(dir, 'static/tools/xiaomi-pack-tools/node_modules/adb-driver/bin/mac/adb', MACHO_EXECUTE);
+    const pvr = await writeFile(dir, 'static/tools/PVRTexTool_darwin/PVRTexToolCLI', FAT_EXECUTABLE);
+    const qtBin = await writeFile(dir, 'static/tools/cmake/Frameworks/QtCore.framework/Versions/A/QtCore', FAT_DYLIB);
+    const esbuild = await writeFile(dir, 'node_modules/esbuild/bin/esbuild', MACHO_EXECUTE);
+    const nativeAddon = await writeFile(dir, 'node_modules/gl/build/Release/webgl.node', MACHO_BUNDLE);
+    await writeFile(dir, 'node_modules/gl/build/Release/obj.target/webgl/src/webgl.o', MACHO_OBJECT);
     await writeFile(dir, 'static/tools/readme.txt', 'plain text');
-    await writeFile(dir, 'packages/engine/native/ignored-bin', MACHO_64_LE);
+    await writeFile(dir, 'packages/engine/native/ignored-bin', MACHO_EXECUTE);
 
     const qtFramework = path.join(dir, 'static/tools/cmake/Frameworks/QtCore.framework');
     await fs.symlink('A', path.join(qtFramework, 'Versions/Current'));
     await fs.symlink('Versions/Current/QtCore', path.join(qtFramework, 'QtCore'));
 
     const targets = await findNativeBinaries(dir);
-    assert.deepEqual(new Set(targets), new Set([adb, pvr, qtBin, qtFramework, esbuild]));
+    assert.deepEqual(new Set(targets), new Set([adb, pvr, qtBin, qtFramework, esbuild, nativeAddon]));
 
     // Deeper nested binaries inside a .framework must be signed before the .framework bundle itself.
     assert.ok(targets.indexOf(qtBin) < targets.indexOf(qtFramework));
@@ -126,11 +182,11 @@ test('signBinaryFile fails immediately on non-retryable codesign errors', async 
 });
 
 test('selectNotarizationTargets omits descendants already covered by a bundle directory', () => {
-    const root = '/tmp/release/static/tools';
-    const qtFramework = path.join(root, 'cmake/Frameworks/QtCore.framework');
-    const qtBinary = path.join(qtFramework, 'Versions/A/QtCore');
-    const adb = path.join(root, 'xiaomi-pack-tools/adb');
-    const siblingFramework = path.join(root, 'cmake/Frameworks/QtCoreExtra.framework');
+    const root = path.resolve(tmpdir(), 'release', 'static', 'tools');
+    const qtFramework = path.join(root, 'cmake', 'Frameworks', 'QtCore.framework');
+    const qtBinary = path.join(qtFramework, 'Versions', 'A', 'QtCore');
+    const adb = path.join(root, 'xiaomi-pack-tools', 'adb');
+    const siblingFramework = path.join(root, 'cmake', 'Frameworks', 'QtCoreExtra.framework');
 
     const selected = selectNotarizationTargets([qtBinary, qtFramework, adb, siblingFramework, qtFramework]);
     assert.deepEqual(selected, [adb, qtFramework, siblingFramework]);
