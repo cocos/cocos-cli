@@ -1,6 +1,24 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { buildNls } = require('../src/core/builder/platforms/native-common/build-nls');
+
+function flatten(value, prefix, result = {}) {
+    for (const [key, child] of Object.entries(value)) {
+        if (typeof child === 'string') result[`${prefix}.${key}`] = child;
+        else if (child && typeof child === 'object') flatten(child, `${prefix}.${key}`, result);
+    }
+    return result;
+}
+
+function buildNls(root) {
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    for (const [language, file] of [['en', 'package.nls.json'], ['zh', 'package.nls.zh.json']]) {
+        const source = require.resolve(path.join(root, 'i18n', `${language}.js`));
+        delete require.cache[source];
+        const bundle = flatten(require(source), manifest.name);
+        fs.writeFileSync(path.join(root, file), `${JSON.stringify(bundle, null, 4)}\n`, 'utf8');
+    }
+    console.log(`[build-platform-nls] ${manifest.name}`);
+}
 
 if (require.main === module) {
     const base = path.join(__dirname, '../src/core/builder/platforms');
