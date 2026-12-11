@@ -32,6 +32,10 @@ const config: IPlatformBuildPluginConfig = {
     },
     options: {
         ...baseNativeCommonOptions,
+        JobSystem: { ...baseNativeCommonOptions.JobSystem, hidden: false },
+        compressZip: { ...baseNativeCommonOptions.compressZip, hidden: false },
+        xxteaKey: { ...baseNativeCommonOptions.xxteaKey, hidden: false },
+        encrypted: { ...baseNativeCommonOptions.encrypted, hidden: false },
         renderBackEnd: {
             label: 'i18n:harmonyos-next.options.render_back_end',
             description: 'i18n:harmonyos-next.options.render_back_end',
@@ -97,7 +101,7 @@ const config: IPlatformBuildPluginConfig = {
             default: ['arm64-v8a'],
             items: { type: 'string' },
             verifyRules: ['appABIs'],
-            hidden: true,
+            hidden: false,
         },
         orientation: {
             label: 'i18n:harmonyos-next.options.orientation',

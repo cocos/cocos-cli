@@ -32,6 +32,10 @@ const config: IPlatformBuildPluginConfig = {
 
     options: {
         ...baseNativeCommonOptions,
+        JobSystem: { ...baseNativeCommonOptions.JobSystem, hidden: false },
+        compressZip: { ...baseNativeCommonOptions.compressZip, hidden: false },
+        xxteaKey: { ...baseNativeCommonOptions.xxteaKey, hidden: false },
+        encrypted: { ...baseNativeCommonOptions.encrypted, hidden: false },
         packageName: {
             label: 'i18n:ohos.options.package_name',
             type: 'string',

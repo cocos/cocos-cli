@@ -172,6 +172,10 @@ const BuildConfigCoreFields = z.object({
 
     // Resource Processing // 资源处理
     skipCompressTexture: z.boolean().describe('Whether to skip texture compression'), // 是否跳过纹理压缩
+    binGroupConfig: z.object({
+        enable: z.boolean(),
+        threshold: z.number(),
+    }).describe('Binary asset grouping configuration'),
     packAutoAtlas: z.boolean().describe('Whether to auto atlas'), // 是否自动合图
 
     // Other Options // 其他选项
@@ -230,7 +234,13 @@ export const SchemaWebMobileBuildOption = SchemaBuildBaseOption
 // Windows Build Options // Windows 构建选项
 export const SchemaWindowsBuildOption = SchemaBuildBaseOption
     .extend({
-        platform: z.literal('windows').describe('Build Platform') // 构建平台
+        platform: z.literal('windows').describe('Build Platform'), // 构建平台
+        packages: z.object({
+            windows: z.object({
+                xxteaKey: z.string().optional(),
+                compressZip: z.boolean().optional(),
+            }).catchall(z.any()).optional(),
+        }).optional(),
     })
     .describe('Windows Platform Build Options'); // Windows平台构建选项
 

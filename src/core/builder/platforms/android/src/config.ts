@@ -31,6 +31,7 @@ const config: IPlatformBuildPluginConfig = {
     },
     options: {
         ...baseNativeCommonOptions,
+        JobSystem: { ...baseNativeCommonOptions.JobSystem, hidden: false },
         encrypted: { ...baseNativeCommonOptions.encrypted, hidden: false },
         xxteaKey: { ...baseNativeCommonOptions.xxteaKey, hidden: false },
         compressZip: { ...baseNativeCommonOptions.compressZip, hidden: false },
@@ -83,7 +84,7 @@ const config: IPlatformBuildPluginConfig = {
             type: 'array',
             items: { type: 'string' },
             default: ['arm64-v8a'],
-            hidden: true,
+            hidden: false,
         },
         resizeableActivity: {
             label: 'i18n:android.options.resizeable_activity',

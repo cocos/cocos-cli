@@ -24,6 +24,8 @@ const config: IPlatformBuildPluginConfig = {
     },
     options: {
         ...baseNativeCommonOptions,
+        compressZip: { ...baseNativeCommonOptions.compressZip, hidden: false },
+        xxteaKey: { ...baseNativeCommonOptions.xxteaKey, hidden: false },
         executableName: {
             label: 'i18n:windows.options.executable_name',
             type: 'string',

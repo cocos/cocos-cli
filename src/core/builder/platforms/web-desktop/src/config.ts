@@ -39,7 +39,9 @@ const config: IPlatformBuildPluginConfig = {
         },
     },
     commonOptions: {
+        buildScriptTargets: { hidden: false },
         polyfills: {
+            hidden: false,
             default: {
                 asyncFunctions: true,
             },
