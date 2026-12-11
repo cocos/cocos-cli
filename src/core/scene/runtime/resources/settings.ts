@@ -205,16 +205,20 @@ export async function isPreviewSettingsReady(startScene = ''): Promise<boolean> 
 }
 
 /**
- * 项目未配置启动场景（或配置已失效）时，回退到项目中的第一个场景资源。
+ * 项目未配置启动场景（或配置已失效）时，回退到与构建校验一致的默认启动场景。
+ * 只选不在自定义 Asset Bundle 里的场景（与 `getDefaultStartScene` / `checkStartScene` 同规则）；
+ * 工程里若只有 bundled 场景，则返回空字符串，不再把 bundled 场景写进预览启动配置。
+ * 保持模块私有，避免经 HostModules 进入已发布的 scene DTS。
  */
 async function resolveDefaultStartScene(): Promise<string> {
     try {
-        const { assetManager } = await import('../../../assets/index');
-        const scenes = assetManager.queryAssetInfos({ ccType: 'cc.SceneAsset' });
-        if (scenes && scenes.length) {
-            return scenes[0].uuid;
+        // 排除 db://internal/default_file_content 模板，也排除自定义 Bundle 内场景
+        const { getDefaultStartScene } = await import('../../../builder/share/common-options-validator');
+        const scene = getDefaultStartScene();
+        if (scene) {
+            return scene;
         }
-        console.warn('[Preview Server] No scene asset found in project; launch scene will be empty.');
+        console.warn('[Preview Server] No launchable start scene found in project; launch scene will be empty.');
     } catch (err) {
         console.warn('[Preview Server] Failed to resolve default start scene:', err);
     }

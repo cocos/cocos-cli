@@ -69,9 +69,10 @@ export class ServerService {
     }
 
     async stop(): Promise<void> {
-        if (!this.server) return;
+        const server = this.server;
+        if (!server) return;
         return new Promise((resolve, reject) => {
-            this.server?.close((err?: Error) => {
+            server.close((err?: Error) => {
                 if (err) {
                     reject(err);
                     return;
@@ -80,6 +81,14 @@ export class ServerService {
                 this.server = undefined;
                 resolve();
             });
+            // close 只是不再接受新连接，要等已有的连接都断开才回调。
+            // 浏览器页面的 keep-alive、socket.io 和日志转发的长连接不会自己断，这里主动断开。
+            // disconnectSockets 只覆盖已进入 namespace 的客户端；握手未完成的已升级 WebSocket
+            // 要靠 Engine.IO close，closeAllConnections 也会跳过它们。
+            socketService.io?.disconnectSockets(true);
+            socketService.closeTransports();
+            consoleLogService.disconnect();
+            server.closeAllConnections();
         });
 
     }
