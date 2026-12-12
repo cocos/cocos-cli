@@ -51,10 +51,26 @@ jest.mock('../../assets/manager/asset', () => ({
 }));
 
 import { init } from '../index';
+import { initBuildCore } from '../core';
+import corePack from '../core-pack';
+import builderPack from '../pack';
 
 describe('builder init', () => {
+    it('rejects invalid discovery modes before initializing services', async () => {
+        await expect(init({ discovery: 'invalid' } as unknown as Parameters<typeof init>[0])).rejects.toThrow('Unsupported build discovery mode');
+        expect(mockBuilderConfigInit).not.toHaveBeenCalled();
+    });
     beforeEach(() => {
         jest.clearAllMocks();
+    });
+
+    it('external discovery initializes services without scanning or registering defaults', async () => {
+        await init({ discovery: 'external' });
+        expect(mockBuilderConfigInit).toHaveBeenCalledTimes(1);
+        expect(mockMiddlewareRegister).toHaveBeenCalledWith('Build', mockBuildMiddleware);
+        expect(mockPluginManagerInit).not.toHaveBeenCalled();
+        expect(mockRegisterAllPlatform).not.toHaveBeenCalled();
+        expect(mockRegister).not.toHaveBeenCalled();
     });
 
     it('registers every requested platform', async () => {
@@ -74,5 +90,32 @@ describe('builder init', () => {
 
         expect(mockRegister).not.toHaveBeenCalled();
         expect(mockRegisterAllPlatform).toHaveBeenCalledTimes(1);
+    });
+
+    it('initializes the layer shared with preview without the build output route', async () => {
+        await initBuildCore(['web-desktop']);
+
+        expect(mockBuilderConfigInit).toHaveBeenCalledTimes(1);
+        expect(mockPluginManagerInit).toHaveBeenCalledTimes(1);
+        expect(mockRegister.mock.calls).toEqual([['web-desktop']]);
+        expect(mockMiddlewareRegister).not.toHaveBeenCalled();
+    });
+
+    it('splits startup between the two packs: build-core registers platforms, builder-common only adds the route', async () => {
+        await corePack.start!({ projectPath: 'project', options: {} });
+        expect(mockBuilderConfigInit).toHaveBeenCalledTimes(1);
+        expect(mockRegisterAllPlatform).toHaveBeenCalledTimes(1);
+        expect(mockMiddlewareRegister).not.toHaveBeenCalled();
+
+        await corePack.start!({ projectPath: 'project', options: { platforms: ['android'] } });
+        expect(mockRegister.mock.calls).toEqual([['android']]);
+
+        jest.clearAllMocks();
+        await builderPack.start!({ projectPath: 'project', options: {} });
+        expect(mockMiddlewareRegister.mock.calls).toEqual([['Build', mockBuildMiddleware]]);
+        // 平台已经由 build-core 注册过，这里不重复
+        expect(mockBuilderConfigInit).not.toHaveBeenCalled();
+        expect(mockPluginManagerInit).not.toHaveBeenCalled();
+        expect(mockRegisterAllPlatform).not.toHaveBeenCalled();
     });
 });

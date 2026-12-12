@@ -3,6 +3,7 @@ import { register } from '../server';
 import { McpMiddleware } from './mcp.middleware';
 import { serverService } from '../server/server';
 import chalk from 'chalk';
+import { importPackModule } from '../core/packs';
 
 export async function startServer(folder: string, port?: number, options: { sceneSessionFile?: string; sceneSessionOrigin?: string; sceneSessionOrigins?: string[] } = {}) {
     const cocosAPI = await CocosAPI.create();
@@ -11,7 +12,7 @@ export async function startServer(folder: string, port?: number, options: { scen
     const middleware = new McpMiddleware();
     register('mcp', middleware.getMiddlewareContribution());
     if (options.sceneSessionFile) {
-        const { startSessionServer } = await import('../lib/scene/scene');
+        const { startSessionServer } = await importPackModule<typeof import('../lib/scene/scene')>('scene', 'lib/scene/scene');
         const { writeFile } = await import('node:fs/promises');
         const session = await startSessionServer({ project: folder, allowedOrigins: options.sceneSessionOrigin ? [options.sceneSessionOrigin] : undefined });
         try {

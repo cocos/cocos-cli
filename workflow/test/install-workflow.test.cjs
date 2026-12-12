@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 /* global require, process, __dirname */
+require('./release-engine-sdk.test.cjs');
 require('./build-simulator-runtime.test.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -13,6 +14,8 @@ const { installEngine } = require('../install-engine');
 const { materializeAssetDbWorkspace } = require('../materialize-asset-db-workspace');
 const { init } = require('../init');
 const UpdateRepo = require('../update-repo');
+const { getToolsForPlatform } = require('../download-tools');
+const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, toolManifestPath } = require('../release-files');
 
 function fixture(t) {
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cocos install workflow ')));
@@ -25,6 +28,49 @@ function write(root, name, content = '') {
     fs.writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content));
     return file;
 }
+test('release scan cannot import outside files through junctions or fixed tool globs', async t => {
+    const root = fixture(t);
+    const outside = fixture(t);
+    write(outside, 'config.local.json', 'private');
+    write(outside, 'mock.key', 'private');
+    fs.symlinkSync(outside, path.join(root, 'assets-link'), 'junction');
+    fs.mkdirSync(path.join(root, 'packages/platforms/demo'), { recursive: true });
+    fs.symlinkSync(outside, path.join(root, 'packages/platforms/demo/dist'), 'junction');
+    assert.deepEqual((await collectReleaseFiles(root, [], 'win32')).files, []);
+    fs.mkdirSync(path.join(root, 'static/tools'), { recursive: true });
+    fs.symlinkSync(outside, path.join(root, 'static/tools/keystore'), 'junction');
+    await assert.rejects(collectReleaseFiles(root, [], 'win32'), /Refusing linked release input: static\/tools\/keystore/);
+});
+
+test('macOS release preserves internal executable and framework links', { skip: process.platform === 'win32' }, async t => {
+    const root = fixture(t);
+    const destination = fixture(t);
+    const tool = 'static/tools/xiaomi-pack-tools';
+    const binary = `${tool}/node_modules/quickgame-cli/bin/index.js`;
+    const entry = `${tool}/node_modules/.bin/quickgame`;
+    const current = `${tool}/framework/Versions/Current`;
+    const frameworkEntry = `${tool}/framework/tool`;
+    fs.chmodSync(write(root, binary, '#!/bin/sh\necho 0.1.23\n'), 0o755);
+    fs.mkdirSync(path.dirname(path.join(root, entry)), { recursive: true });
+    fs.symlinkSync('../quickgame-cli/bin/index.js', path.join(root, entry));
+    write(root, `${tool}/framework/Versions/A/tool`, 'framework');
+    fs.symlinkSync('A', path.join(root, current));
+    fs.symlinkSync('Versions/Current/tool', path.join(root, frameworkEntry));
+    const url = getToolsForPlatform('darwin').find(item => item.dist === 'xiaomi-pack-tools').url;
+    write(root, toolManifestPath, { 'xiaomi-pack-tools': { url } });
+
+    const { files } = await collectReleaseFiles(root, [], 'darwin');
+    for (const file of files) {
+        await copyReleaseFile(path.join(root, file), path.join(destination, file), file);
+    }
+    assert.equal(fs.readlinkSync(path.join(destination, entry)), '../quickgame-cli/bin/index.js');
+    assert.equal(execFileSync(path.join(destination, entry), ['--version'], { encoding: 'utf8' }).trim(), '0.1.23');
+    assert.equal(fs.readFileSync(path.join(destination, frameworkEntry), 'utf8'), 'framework');
+
+    fs.symlinkSync('../../../outside', path.join(root, tool, 'external'));
+    await assert.rejects(collectReleaseFiles(root, [], 'darwin'), /Refusing external release tool link/);
+});
+
 function prepared(root, engine = 'my engine') {
     write(root, 'config.local.json', { project: 'preserve-me', enginePath: engine });
     for (const file of ['package.json', 'bin/.declarations/cc.d.ts', 'bin/.declarations/cc.editor.d.ts', 'bin/.cache/dev-cli/editor/loader.js']) write(root, `${engine}/${file}`, '{}');
@@ -179,6 +225,7 @@ test('CLI setup uses a prepared custom engine without compiling or installing it
     assert.deepEqual(calls[0][1].slice(1), ['--engine-path', engine]);
     assert.equal(calls[0][2].shell, false);
     assert.deepEqual(calls[1].slice(0, 2), ['npm', ['run', 'build']]);
+    assert.equal(calls[1][2].env.COCOS_BUILD_ENGINE_PATH, engine);
     assert.ok(calls[2][1].includes('--minimal'));
     assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'config.local.json'))).project, 'preserve-me');
 });
@@ -205,6 +252,121 @@ test('CLI setup reports missing engine outputs before running commands', async t
     write(root, 'packages/engine/package.json', '{}');
     await assert.rejects(setupDev({ root, compileEngine: false, run }), /missing bin/);
     assert.equal(count, 0);
+});
+
+function gitAt(cwd, ...args) {
+    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+}
+
+function initRepositories(t) {
+    const root = fixture(t);
+    const upstream = path.join(root, 'upstream').replaceAll('\\', '/');
+    const engine = path.join(root, 'packages/engine');
+    const external = path.join(engine, 'native/external');
+    write(upstream, 'package.json', '{}');
+    write(upstream, '.gitignore', '/native/external/\n/ignored.txt\n');
+    write(upstream, 'tracked.txt', 'original');
+    gitAt(upstream, 'init', '-b', 'main');
+    const identify = cwd => {
+        gitAt(cwd, 'config', 'user.email', 'test@example.invalid');
+        gitAt(cwd, 'config', 'user.name', 'Test');
+    };
+    identify(upstream);
+    gitAt(upstream, 'add', '.');
+    gitAt(upstream, 'commit', '--no-gpg-sign', '-m', 'original');
+    for (const cwd of [engine, external]) {
+        gitAt(root, 'clone', upstream, cwd);
+        identify(cwd);
+        gitAt(cwd, 'checkout', '-b', 'development');
+    }
+    write(upstream, 'tracked.txt', 'updated');
+    gitAt(upstream, 'commit', '--no-gpg-sign', '-am', 'updated');
+    gitAt(upstream, 'tag', 'v2');
+    const config = {
+        engine: { repo: upstream, dist: 'packages/engine', tag: 'v2' },
+        external: { repo: upstream, dist: 'packages/engine/native/external', branch: 'main' },
+    };
+    write(root, 'repo.json', config);
+    return { root, upstream, engine, external, config };
+}
+
+test('init:update stashes each checkout, updates a tag and a branch, and leaves changes recoverable', async t => {
+    const { root, upstream, engine, external } = initRepositories(t);
+    write(engine, 'tracked.txt', 'earlier');
+    gitAt(engine, 'stash', 'push', '-m', 'existing stash');
+    const previous = gitAt(engine, 'rev-parse', 'refs/stash');
+    write(engine, 'tracked.txt', 'staged');
+    gitAt(engine, 'add', 'tracked.txt');
+    write(engine, 'tracked.txt', 'unstaged');
+    write(engine, 'new file.txt', 'new');
+    write(engine, 'ignored.txt', 'ignored');
+    write(external, 'tracked.txt', 'external change');
+    const script = require('../../package.json').scripts['init:update'];
+    write(root, 'package.json', { private: true, scripts: { 'init:update': script } });
+    for (const name of ['init.js', 'update-repo.js', 'engine-path.js']) {
+        write(root, 'workflow/' + name, fs.readFileSync(path.join(__dirname, '..', name), 'utf8'));
+    }
+    write(root, 'workflow/install-engine.js', 'exports.installEngine = async () => console.log("install called");');
+    write(root, 'workflow/setup-dev.js', 'exports.setupDev = async opts => { if (!opts.force || !opts.compileEngine) throw Error("expected rebuild"); };');
+    const command = process.env.npm_execpath ? [process.env.npm_execpath, 'run', 'init:update'] : script.split(' ').slice(1);
+    const output = execFileSync(process.execPath, command, { cwd: root, encoding: 'utf8', stdio: 'pipe' });
+    assert.match(output, /install called/);
+    assert.match(output, /stash@\{0\}/);
+    assert.match(output, /development/);
+    for (const cwd of [engine, external]) {
+        assert.equal(gitAt(cwd, 'rev-parse', 'HEAD'), gitAt(upstream, 'rev-parse', 'v2'));
+        assert.equal(gitAt(cwd, 'status', '--porcelain'), '');
+        assert.ok(output.includes(gitAt(cwd, 'rev-parse', 'refs/stash')));
+    }
+    assert.equal(gitAt(engine, 'branch', '--show-current'), '');
+    assert.equal(gitAt(external, 'branch', '--show-current'), 'main');
+    assert.equal(gitAt(engine, 'rev-parse', 'stash@{1}'), previous);
+    assert.equal(fs.readFileSync(path.join(engine, 'ignored.txt'), 'utf8'), 'ignored');
+    // A repeat on clean checkouts must not create new stashes.
+    const saved = gitAt(engine, 'rev-parse', 'refs/stash');
+    await init({ root, checkout: 'stash', run: async () => {} });
+    assert.equal(gitAt(engine, 'rev-parse', 'refs/stash'), saved);
+    gitAt(engine, 'checkout', 'development');
+    gitAt(engine, 'stash', 'apply', '--index', saved);
+    assert.equal(gitAt(engine, 'show', ':tracked.txt'), 'staged');
+    assert.equal(fs.readFileSync(path.join(engine, 'tracked.txt'), 'utf8'), 'unstaged');
+    assert.equal(fs.readFileSync(path.join(engine, 'new file.txt'), 'utf8'), 'new');
+    assert.equal(gitAt(external, 'show', 'refs/stash:tracked.txt'), 'external change');
+});
+
+test('init:update preflights all origins and keeps stashes when checkout fails', async t => {
+    const { root, engine, external, config } = initRepositories(t);
+    const update = () => init({ root, checkout: 'stash', run: async () => assert.fail('unexpected build') });
+    write(engine, 'tracked.txt', 'mine');
+    write(external, 'new.txt', 'nested');
+    write(root, 'repo.json', { ...config, external: { ...config.external, repo: 'https://example.invalid/fork' } });
+    await assert.rejects(update(), /Origin differs/);
+    assert.equal(gitAt(engine, 'stash', 'list'), '');
+    assert.equal(gitAt(external, 'stash', 'list'), '');
+    assert.equal(fs.readFileSync(path.join(engine, 'tracked.txt'), 'utf8'), 'mine');
+    write(root, 'repo.json', { ...config, engine: { ...config.engine, tag: 'missing-tag' } });
+    await assert.rejects(update(), /missing-tag/);
+    assert.equal(gitAt(engine, 'show', 'refs/stash:tracked.txt'), 'mine');
+    assert.equal(gitAt(external, 'show', 'refs/stash^3:new.txt'), 'nested');
+});
+
+test('init:update stops before checkout on in-progress Git operations or stash failure', async t => {
+    const { root, engine, external } = initRepositories(t);
+    write(engine, 'tracked.txt', 'mine');
+    write(external, 'untracked.txt', 'nested');
+    const marker = write(engine, '.git/MERGE_HEAD', gitAt(engine, 'rev-parse', 'HEAD'));
+    const run = async () => assert.fail('unexpected build');
+    await assert.rejects(init({ root, checkout: 'stash', run }), /in-progress Git operation/);
+    assert.equal(gitAt(external, 'stash', 'list'), '');
+    fs.unlinkSync(marker);
+    const exec = (cmd, args, options) => {
+        if (args[0] === 'stash' && args[1] === 'push') throw Error('stash failed');
+        if (['fetch', 'checkout', 'merge'].includes(args[0])) assert.fail('unexpected update');
+        return execFileSync(cmd, args, options);
+    };
+    await assert.rejects(init({ root, checkout: 'stash', run, exec }), /stash failed/);
+    assert.equal(fs.readFileSync(path.join(engine, 'tracked.txt'), 'utf8'), 'mine');
+    assert.equal(fs.readFileSync(path.join(external, 'untracked.txt'), 'utf8'), 'nested');
 });
 
 test('init reuses a prepared Engine SDK without running Git', async t => {
@@ -245,14 +407,75 @@ test('init keeps development branches by default and hard mode can switch mixed-
     runCalls.length = 0;
     await init({ root, checkout: 'hard', protocol: 'https', exec, run });
     assert.deepEqual(gitCalls, [
-        [engine, ['fetch', 'origin', '--tags']],
-        [engine, ['checkout', '--detach', 'refs/tags/4.0.0']],
-        [external, ['fetch', 'origin', '--tags']],
-        [external, ['checkout', '--detach', 'refs/tags/1.0.0']],
+        [engine, ['for-each-ref', '--format=%(refname)', 'refs/tags/4.0.0']],
+        [engine, ['fetch', '--no-tags', 'origin', '+refs/tags/4.0.0:refs/cocos/repo-tags/4.0.0', 'refs/tags/4.0.0:refs/tags/4.0.0']],
+        [engine, ['checkout', '--detach', 'refs/cocos/repo-tags/4.0.0']],
+        [external, ['for-each-ref', '--format=%(refname)', 'refs/tags/1.0.0']],
+        [external, ['fetch', '--no-tags', 'origin', '+refs/tags/1.0.0:refs/cocos/repo-tags/1.0.0', 'refs/tags/1.0.0:refs/tags/1.0.0']],
+        [external, ['checkout', '--detach', 'refs/cocos/repo-tags/1.0.0']],
     ]);
     assert.deepEqual(runCalls[0], ['npm', ['install', '--include=dev'], { cwd: engine }]);
     assert.ok(runCalls[1][1].some(arg => arg.endsWith('compiler-engine.js')));
     assert.ok(runCalls[1][1].includes('--force'));
+});
+
+test('release sync checks the selected Engine declaration before updating external', async t => {
+    const root = fixture(t);
+    const engine = path.join(root, 'packages/engine');
+    const external = path.join(engine, 'native/external');
+    write(engine, '.git/HEAD', 'engine');
+    write(external, '.git/HEAD', 'external');
+    const config = {
+        engine: { repo: 'https://github.com/cocos/cocos4.git', dist: 'packages/engine', tag: '4.0.0' },
+        external: { repo: 'git@github.com:cocos/cocos-engine-external.git', dist: 'packages/engine/native/external', tag: '2.0.0' },
+    };
+    write(root, 'repo.json', config);
+    const calls = [];
+    const updater = new UpdateRepo({ rootDir: root, update: true, exec: (_cmd, args, { cwd }) => {
+        if (args[0] === 'config') return cwd === engine ? config.engine.repo : config.external.repo;
+        if (args[0] === 'checkout' && cwd === engine) {
+            write(engine, 'native/external-config.json', { from: {
+                type: 'github', owner: 'cocos', name: 'cocos-engine-external', checkout: '1.0.0',
+            } });
+        }
+        if (['fetch', 'checkout'].includes(args[0])) calls.push({ cwd, args });
+        return '';
+    } });
+    await assert.rejects(updater.run({ verifyEngineExternal: true }), /external must match the selected Engine/);
+    assert(calls.some(call => call.cwd === engine && call.args[0] === 'checkout'));
+    assert(!calls.some(call => call.cwd === external));
+
+    config.external.tag = '1.0.0';
+    write(root, 'repo.json', config);
+    await updater.run({ verifyEngineExternal: true });
+    assert(calls.some(call => call.cwd === external && call.args[0] === 'checkout'
+        && call.args.at(-1) === 'refs/cocos/repo-tags/1.0.0'));
+});
+
+test('sync follows a moved configured tag on repeated updates and keeps existing local tags', async t => {
+    const root = fixture(t);
+    const remote = path.join(root, 'upstream');
+    fs.mkdirSync(remote);
+    const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args],
+        { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    git(remote, 'init');
+    git(remote, 'commit', '--no-gpg-sign', '--allow-empty', '-m', 'first');
+    git(remote, 'tag', 'release');
+    git(remote, 'tag', 'other');
+    const first = git(remote, 'rev-parse', 'HEAD');
+    write(root, 'repo.json', { dependency: { repo: remote, dist: 'dependency', tag: 'release' } });
+    const target = path.join(root, 'dependency');
+    git(root, 'clone', '--branch', 'release', remote, target);
+    const updater = new UpdateRepo({ rootDir: root, update: true, checkout: 'soft' });
+    for (const label of ['second', 'third']) {
+        git(remote, 'commit', '--no-gpg-sign', '--allow-empty', '-m', label);
+        git(remote, 'tag', '-fa', 'release', '-m', label);
+        git(remote, 'tag', '-f', 'other');
+        await updater.run();
+        assert.equal(git(target, 'rev-parse', 'HEAD'), git(remote, 'rev-parse', 'HEAD'));
+        assert.equal(git(target, 'rev-parse', 'refs/tags/release'), first);
+        assert.equal(git(target, 'rev-parse', 'refs/tags/other'), first);
+    }
 });
 
 test('explicit engine install uses local path and refuses prepared SDKs', async t => {
@@ -265,6 +488,117 @@ test('explicit engine install uses local path and refuses prepared SDKs', async 
     write(engine, 'engine-sdk.json', '{}');
     await assert.rejects(installEngine({ root, run }), /prepared Engine SDK/);
     assert.equal(calls.length, 1);
+});
+
+test('release copies only matching host tools and keeps shared tools and target plugins', async t => {
+    const root = fixture(t);
+    const windowsFiles = ['static/tools/PVRTexTool_win32/PVRTexToolCLI.exe', 'static/tools/unzip.exe/unzip.exe'];
+    const macFiles = ['static/tools/PVRTexTool_darwin/PVRTexToolCLI', 'static/tools/process-info/mac_arm.node'];
+    const sharedFiles = ['static/tools/cmake/bin/tool', 'static/tools/keystore/debug.keystore',
+        'static/build-templates/android/marker', 'packages/platforms/wechatgame/dist/index.js'];
+    const excludedFiles = ['static/tools/.sdk-tool-integrity.json', 'static/tools/unknown/old-tool', '.publish/old-release/file',
+        '.temp/broken-tool.zip', 'temp/engine-sdk/old/bin/loader.js', 'packages/engine/bin/loader.js', 'config.local.json',
+        '.npmrc', '.env', '.env.local', 'workflow/test/example.test.cjs', 'workflow/postinstall.test.cjs',
+        'packages/platforms/wechatgame/node_modules/demo/.npmrc', 'packages/platforms/wechatgame/dist/.env.test',
+        'static/tools/cmake/.npmrc'];
+    for (const file of [...windowsFiles, ...macFiles, ...sharedFiles, ...excludedFiles]) write(root, file);
+
+    for (const [platform, keep, remove] of [['win32', windowsFiles, macFiles], ['darwin', macFiles, windowsFiles]]) {
+        const other = platform === 'win32' ? 'darwin' : 'win32';
+        const manifest = Object.fromEntries([...getToolsForPlatform(other), ...getToolsForPlatform(platform)]
+            .map(({ dist, url }) => [dist, { url }]));
+        write(root, toolManifestPath, manifest);
+        const result = await collectReleaseFiles(root, ['.publish/**'], platform);
+        assert.deepEqual(result.files.sort(), [toolManifestPath, ...keep, ...sharedFiles].sort());
+        const names = [...keep, ...sharedFiles.filter(file => file.startsWith('static/tools/'))].map(file => file.split('/')[2]);
+        assert.deepEqual(result.toolManifest, Object.fromEntries(names.map(name => [name, manifest[name]])));
+        assert(remove.every(file => fs.existsSync(path.join(root, file))));
+        assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, toolManifestPath))), manifest);
+    }
+});
+
+test('instantiation asset importer uses the bundled Windows executable and supports legacy flat installs', async t => {
+    const root = fixture(t);
+    const ts = require('typescript');
+    const source = fs.readFileSync(path.resolve(__dirname, '../../src/core/assets/asset-handler/assets/instantiation-asset/asset.ts'), 'utf8');
+    const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
+    for (const [platform, relative] of [['win32', 'tools/unzip.exe/unzip.exe'], ['win32', 'tools/unzip.exe'], ['darwin', null]]) {
+        const base = fs.mkdtempSync(path.join(root, 'install-'));
+        const expected = relative ? write(base, relative, 'binary') : 'unzip';
+        const importer = {};
+        let launched;
+        const load = name => {
+            if (name.endsWith('/global')) return { GlobalPaths: { staticDir: base } };
+            if (name.endsWith('/utils')) return { default: { Process: { quickSpawn: async (command, args) => {
+                launched = { command, args };
+                fs.mkdirSync(args[2]);
+            } } } };
+            return require(name);
+        };
+        require('node:vm').runInNewContext(outputText, { require: load, exports: importer, process: { platform } });
+        await importer.default.importer.import({ _assetDB: { options: { temp: base } }, uuid: 'asset', source: 'sample.zip' });
+        assert.equal(launched.command, expected);
+        assert.deepEqual(Array.from(launched.args), ['sample.zip', '-d', path.join(base, 'asset')]);
+    }
+});
+
+test('release excludes only the selected Engine ZIP and original receipt inside the workspace', async t => {
+    const root = fixture(t);
+    const receiptPath = write(root, 'downloads [local]/engine-sdk-selection.json', '{}');
+    const artifactName = 'original-engine.zip';
+    write(root, 'downloads [local]/' + artifactName, 'engine');
+    write(root, 'downloads [local]/runtime.zip', 'keep');
+    write(root, 'static/original-engine.zip', 'keep');
+    const { files } = await collectReleaseFiles(root, [], 'win32', { receiptPath, artifactName });
+    assert.deepEqual(files.sort(), ['downloads [local]/runtime.zip', 'static/original-engine.zip']);
+});
+
+test('release checks the final file list for platform tool entries', async t => {
+    for (const platform of ['win32', 'darwin']) {
+        const root = fixture(t);
+        const manifest = {};
+        for (const { dist, url, requiredFile, sha256 } of getToolsForPlatform(platform)) {
+            manifest[dist] = { url, sha256 };
+            const file = write(root, 'static/tools/' + dist + '/' + requiredFile, 'tool');
+            fs.chmodSync(file, 0o755);
+            manifest[dist].installedSha256 = await require('../tool-integrity').installedDigest(path.join(root, 'static/tools', dist));
+        }
+        write(root, toolManifestPath, manifest);
+        const check = ignore => collectReleaseFiles(root, ignore, platform, { requireTools: true });
+        const webp = platform === 'win32' ? 'static/tools/libwebp_win32/bin/cwebp.exe' : 'static/tools/libwebp_darwin/bin/cwebp';
+        await check([]);
+        await assert.rejects(check([webp]), /Missing or empty release tool/);
+        write(root, webp, 'fake');
+        await assert.rejects(check([]), /integrity mismatch/);
+        write(root, webp, '');
+        await assert.rejects(check([]), /Missing or empty release tool/);
+    }
+});
+
+test('release cleanup leaves linked workspaces and verified engine files intact', async t => {
+    const root = fixture(t);
+    const dir = path.join(root, 'release');
+    const external = path.join(root, 'external');
+    const original = write(external, '.npmrc', 'keep');
+    const local = write(dir, 'node_modules/package/.npmrc', 'remove');
+    const keep = write(dir, 'node_modules/package/.environment.js', 'runtime');
+    fs.symlinkSync(external, path.join(dir, 'node_modules/workspace'), process.platform === 'win32' ? 'junction' : 'dir');
+    await removePrivateReleaseFiles(dir);
+    assert.equal(fs.existsSync(local), false);
+    assert.equal(fs.readFileSync(original, 'utf8'), 'keep');
+    assert.equal(fs.readFileSync(keep, 'utf8'), 'runtime');
+    const embedded = write(dir, 'packages/engine/.npmrc', 'immutable');
+    await assert.rejects(removePrivateReleaseFiles(dir), /Private configuration in Engine SDK/);
+    assert.equal(fs.readFileSync(embedded, 'utf8'), 'immutable');
+});
+
+test('release rejects an installed tool whose shared directory belongs to the other host', async t => {
+    const root = fixture(t);
+    const { url } = getToolsForPlatform('win32').find(tool => tool.dist === 'cmake');
+    write(root, 'static/tools/cmake/bin/cmake.exe');
+    await assert.rejects(collectReleaseFiles(root, [], 'darwin'), /cmake.*darwin/);
+    write(root, toolManifestPath, { cmake: { url } });
+    await assert.rejects(collectReleaseFiles(root, [], 'darwin'), /cmake.*darwin/);
 });
 
 test('SDK engine install uses the external ref from engine source and preserves existing files', async t => {

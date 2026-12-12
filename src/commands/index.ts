@@ -2,31 +2,14 @@
  * 命令模块导出
  */
 
-import { AgentCommand } from './agent';
-import { BuildCommand } from './build';
-import { McpServerCommand } from './mcp-server';
-import { CreateCommand } from './create';
-import { MakeCommand } from './make';
-import { RunCommand } from './run';
-import { UploadCommand } from './upload';
-import { PublishCommand } from './publish';
-import { ToolsCommand } from './tools';
+import type { BaseCommand } from './base';
 
-export { AgentCommand } from './agent';
 export { BaseCommand, CommandUtils } from './base';
-export { BuildCommand } from './build';
-export { McpServerCommand } from './mcp-server';
-export { CreateCommand } from './create';
-export { MakeCommand } from './make';
-export { RunCommand } from './run';
-export { UploadCommand } from './upload';
-export { PublishCommand } from './publish';
-export { ToolsCommand } from './tools';
 
 /**
- * 所有命令类的类型
+ * 所有命令类的类型。具体的命令由各个包提供，见 core/packs/packs.json 里的 commands
  */
-export type CommandClass = AgentCommand | BuildCommand | McpServerCommand | CreateCommand | MakeCommand | RunCommand | UploadCommand | PublishCommand | ToolsCommand;
+export type CommandClass = BaseCommand;
 
 /**
  * 命令注册器

@@ -8,8 +8,8 @@
 
 | 文件 | 职责和调用方式 |
 | --- | --- |
-| `src/cli.ts` | 注册 `agent` 和 `tools` 命令。沿用全局 SDK 选择和 CLI 的参数处理。 |
-| `src/commands/index.ts` | 导出命令类，并纳入同一个命令注册器。 |
+| `src/cli.ts` | 从分包清单加载并注册命令，统一处理 CLI 参数和全局 SDK 选择。 |
+| `src/core/packs/packs.json` | 在 `kernel` 包声明 `agent` 和 `tools` 命令，加载各命令模块的默认导出。 |
 | `src/commands/agent.ts` | 解析 `install`、`--upgrade`、SDK 路径和可选浏览器参数，从当前 CLI 的分发目录启动 `setup.cjs`。 |
 | `src/commands/tools.ts` | 将公开命令映射到固定的工具文件。用当前 Node 启动工具、传参并传回退出码。`playtest bind`、`playtest --serve` 和普通 `playtest` 分别进入绑定、宿主和作者试玩路径。 |
 | `.gitignore` | 排除下载到 `static/tools` 的 SDK 二进制。跨平台的 Cocos 游戏工具随 `static/game-tools` 正常跟踪和分发。 |

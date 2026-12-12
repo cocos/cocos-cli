@@ -32,7 +32,9 @@ packages/engine-compiler/tsconfig.json
 .gitmodules
 **/.gitmodules
 .user.json
-.npmmrc
+**/.npmrc
+**/.env
+**/.env.*
 repo.json
 config.local.json
 
@@ -57,6 +59,8 @@ packages/asset-db/.gitignore
 # 测试和覆盖率
 # ===========================================
 tests/**
+workflow/test/**
+workflow/*.test.cjs
 jest/**
 coverage/**
 
@@ -76,13 +80,23 @@ docs/dev/**
 # ===========================================
 # 工作流和脚本
 # ===========================================
-workflow/!(postinstall|utils|compiler-engine|install-engine|electron-rebuild|node-gyp-rebuild|build-simulator|build-simulator-runtime|simulator-artifact|engine-path|engine-compatibility|engine-diagnostics).js
+workflow/!(postinstall|utils|compiler-engine|install-engine|node-gyp-rebuild|build-simulator|build-simulator-runtime|simulator-artifact|engine-path|engine-compatibility|engine-diagnostics).js
+workflow/release-extension.cjs
+workflow/release-macos-sign.cjs
+workflow/release-platform-npm.cjs
+workflow/republish-platform-npm.cjs
+workflow/platform-npm-record.cjs
+workflow/test/release-extension.test.cjs
+workflow/test/release-macos-sign.test.cjs
+workflow/test/republish-platform-npm.test.cjs
 
 # ===========================================
 # 发布和构建产物
 # ===========================================
 .publish/**
 .cocos/**
+.build/**
+.sdk-dependency-backup/**
 
 # Extracted editor sources and development artifacts are not CLI release content.
 packages/scene-editor/**

@@ -36,12 +36,14 @@ function setOutput(key, value) {
  */
 async function main() {
     try {
+        const downloadBase = process.env.COCOS_RELEASE_DOWNLOAD_BASE_URL;
+        if (downloadBase) process.env.DOWNLOAD_BASE_URL = downloadBase;
         // 从环境变量读取配置
         let publishDir = process.env.PUBLISH_DIR;
         const nodejs = process.env.NODEJS === 'true';
         const electron = process.env.ELECTRON === 'true';
-        const createZip = process.env.CREATE_ZIP === 'true';
         const upload = process.env.UPLOAD === 'true';
+        const createZip = upload || process.env.CREATE_ZIP === 'true';
         const reportServerUrl = process.env.REPORT_SERVER_URL || 'http://192.168.52.77:8080';
         
         // 验证配置
@@ -92,7 +94,10 @@ async function main() {
         // 执行发布
         const result = await releaseModule.release({
             publishDir: publishDir,
-            configs: configs
+            configs: configs,
+            engineSdk: process.env.RELEASE_ENGINE_SDK || undefined,
+            engineSdkReceipt: process.env.RELEASE_ENGINE_SDK_RECEIPT || undefined,
+            dependenciesInstalled: process.env.RELEASE_DEPENDENCIES_INSTALLED === 'true',
         });
         
         // 处理结果，为每个类型生成 URL
@@ -106,7 +111,7 @@ async function main() {
                     releaseDir: releaseInfo.releaseDir,
                     zipFile: releaseInfo.zipFile || null,
                     zipFilename: releaseInfo.zipFile ? path.basename(releaseInfo.zipFile) : null,
-                    zipUrl: releaseInfo.zipFile ? generateZipUrl(releaseInfo.zipFile, publishDir, reportServerUrl, workspaceRoot) : null,
+                    zipUrl: releaseInfo.zipUrl || (releaseInfo.zipFile ? generateZipUrl(releaseInfo.zipFile, publishDir, reportServerUrl, workspaceRoot) : null),
                     success: true
                 };
                 console.log(`✅ Node.js 发布成功`);
@@ -130,7 +135,7 @@ async function main() {
                     releaseDir: releaseInfo.releaseDir,
                     zipFile: releaseInfo.zipFile || null,
                     zipFilename: releaseInfo.zipFile ? path.basename(releaseInfo.zipFile) : null,
-                    zipUrl: releaseInfo.zipFile ? generateZipUrl(releaseInfo.zipFile, publishDir, reportServerUrl, workspaceRoot) : null,
+                    zipUrl: releaseInfo.zipUrl || (releaseInfo.zipFile ? generateZipUrl(releaseInfo.zipFile, publishDir, reportServerUrl, workspaceRoot) : null),
                     success: true
                 };
                 console.log(`✅ Electron 发布成功`);

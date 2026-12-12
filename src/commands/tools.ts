@@ -58,3 +58,5 @@ export class ToolsCommand extends BaseCommand {
             });
     }
 }
+
+export default ToolsCommand;

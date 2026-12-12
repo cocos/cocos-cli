@@ -73,6 +73,9 @@ async function buildNativeSimulator(enginePath) {
     }
 
     const engineDir = resolveEngineDir(enginePath);
+    const { beginSimulatorBuild, writeArtifactManifest } = require('./simulator-artifact');
+    const releaseDir = getSimulatorReleaseDir(engineDir);
+    const initialCommit = await beginSimulatorBuild(releaseDir, engineDir);
     const nativeDir = path.join(engineDir, 'native');
     const gulpfilePath = path.join(nativeDir, 'gulpfile.js');
     if (!await fs.pathExists(gulpfilePath)) {
@@ -103,7 +106,6 @@ async function buildNativeSimulator(enginePath) {
         process.chdir(previousCwd);
     }
 
-    const releaseDir = getSimulatorReleaseDir(engineDir);
     if (!await fs.pathExists(releaseDir)) {
         throw new Error(`Simulator release output not found: ${releaseDir}`);
     }
@@ -114,7 +116,7 @@ async function buildNativeSimulator(enginePath) {
     }
 
     console.log(`Native simulator executable prepared at: ${executablePath}`);
-    await require('./simulator-artifact').writeArtifactManifest(releaseDir, engineDir, 'native');
+    await writeArtifactManifest(releaseDir, engineDir, 'native', initialCommit);
 }
 
 if (require.main === module) {

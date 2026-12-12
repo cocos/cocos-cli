@@ -17,25 +17,26 @@ CLI 的全局引擎路径、源码依赖安装、引擎编译、cc-module 生成
 
 ## 运行时选择引擎
 
-CLI 运行时优先级为：命令行 `--engine-path` > 项目 `engineSdk.path` > CLI 根目录 `config.local.json.enginePath` > CLI 下的 `packages/engine`。命令行相对路径按当前工作目录解析；项目路径按项目根目录解析；本机默认路径按 CLI 根目录解析。包含空格的命令行路径使用引号。
+CLI 运行时优先级为 `--engine-path` → 项目的 `engineSdk.path` → CLI 根目录 `config.local.json` 的 `enginePath` → 默认的 `packages/engine`。命令行相对路径按当前工作目录解析，项目路径按项目根目录解析，本机配置的相对路径按 CLI 根目录解析。包含空格的路径使用引号。
 
 ```sh
 cocos build --project D:/projects/game --engine-path "D:/engines/custom engine" --platform web-desktop
 ```
 
-在游戏项目的 `settings/cocos.config.json` 中增加独立的 `engineSdk` 节点，保留其他项目设置：
+项目可在 `<项目根目录>/settings/cocos.config.json` 中配置自己的引擎：
 
 ```json
 {
   "engineSdk": {
     "path": "../engines/custom-engine",
-    "version": "4.0.0-alpha.32",
-    "revision": "sha256:<该 SDK 的实际 revision>"
+    "version": "4.0.0-beta.3"
   }
 }
 ```
 
-`version` 和 `revision` 可省略；填写后要求与实际引擎精确匹配，命令行覆盖路径也不能绕过这两个条件。源码引擎可暂时没有 `engine-sdk.json`，此时 revision 未记录，不能满足项目的 revision 锁定条件。存在元信息时，必须具有 schemaVersion: 1、匹配的 engineVersion 和非空 revision。
+`path` 和 `version` 都可以省略。填写 `version` 时，CLI 要求选定的引擎版本精确匹配，即使路径由命令行覆盖。版本号只用于校验，不会自动查找或下载 SDK。不同项目可各用自己的引擎，分别启动后端。
+
+旧项目中的 `engineSdk.revision` 会被忽略。SDK 自带的 `engine-sdk.json` 仍用于识别制品。该清单须包含 `schemaVersion: 1`、与实际引擎版本匹配的 `engineVersion` 和非空的 `revision`。源码引擎可以没有这份清单。
 
 ### 引擎兼容性
 
@@ -52,7 +53,7 @@ SortingLayers.getBuiltinLayers 属于可选能力：存在时调用，缺失时�
 
 运行 `npm run test:engine-compatibility` 验证规则边界、必需文件、加载失败和可选能力。当前真实 SDK 加载验证使用 `4.0.0-alpha.32`；稳定及后继系列的真实全版本构建尚待步骤 6，范围声明和模拟测试不代表这些版本已经完成构建验收。
 
-项目配置经 ConfigurationManager 读取，兼容已有配置迁移；`engineSdk` 已纳入项目 schema。显式路径不存在时失败，不切回其他引擎。CLI 创建项目时先选择引擎，再生成项目默认设置；新建项目尚无项目级路径，使用显式或本机默认值。
+显式路径不存在时会报错。CLI 创建项目时先按同样的规则选择引擎，再生成项目默认设置。
 
 SDK 的 engine 模块支持 `init(projectPath, { enginePath })`；已有 `initEngine(enginePath, projectPath)` 保留。内部 Launcher 可接收第二个参数 `{ enginePath }`。引擎信息查询返回实际路径、version，以及可用的 revision。
 
@@ -66,6 +67,7 @@ SDK 的 engine 模块支持 `init(projectPath, { enginePath })`；已有 `initEn
 | `npm run setup:cli` | 要求现成 Engine SDK，生成 CLI 的 cc-module、构建 CLI、下载开发工具，不编译引擎 |
 | `npm run setup:dev` | 显式编译引擎并准备 CLI；`-- --force` 强制重编，`-- --minimal-tools` 仅下载最小工具集 |
 | `npm run init` | 默认同步缺失仓库和 CLI 管理的干净检出，然后安装引擎依赖并构建。现成 SDK 和自定义引擎产物会直接复用 |
+| `npm run init:update` | 先将各子仓库的本地改动保存到各自的 Git stash，再切换到 `repo.json` 指定的 tag 或分支，安装依赖并重新构建 |
 | `npm run fetch:engine` | 按 repo.json 下载缺失源码；已有目录及其子仓库保持原样 |
 | `npm run update:repos` | 显式更新官方源码；拒绝非 Git 目录、未提交改动和 origin 不匹配的自定义仓库；分支仅允许快进 |
 | `npm run install:engine` | 在配置的引擎源码目录安装依赖；拒绝对带 engine-sdk.json 的预装 SDK 重装 |
@@ -75,6 +77,10 @@ SDK 的 engine 模块支持 `init(projectPath, { enginePath })`；已有 `initEn
 `fetch:engine` / `update:repos` 只管理 repo.json 的官方源码地址。当 enginePath 指向别处时会报错，外部或自定义源码由开发者自行管理。更新不使用 reset --hard，不删除目录，失败后不回退到重新克隆。若首次下载中断留下不完整目录，先检查并自行处理该目录再重试。
 
 `init` 默认使用 `soft`。对配置了 tag 的仓库，只会同步已经检出在 tag 上的干净 detached HEAD。对配置了分支的仓库，只会快进当前位于该分支的干净检出。开发分支、本地修改或不同的远端仓库会被保留，其引擎需要已有编译产物。`npm run init -- --checkout=hard` 可以把干净的官方子仓库切到 `repo.json` 指定的 tag 或分支。
+
+需要保留本地改动并切换版本时，执行 `npm run init:update`。命令先检查所有已有子仓库的 `origin` 和 Git 操作状态，再由内向外执行 `git stash push --include-untracked`。保存范围包括已暂存、未暂存和未跟踪的文件，不包括 Git 忽略的文件。干净的仓库会跳过 stash。CLI 主仓库、另行配置的引擎和预编译 SDK 不会被 stash。
+
+指定 tag 时会进入 detached HEAD，指定分支时只允许快进。更新成功或失败后，命令都会保留已创建的 stash，不会自动应用。请在日志标明的子仓库中切回原分支（原先处于 detached HEAD 时切回原提交），再执行 `git stash apply --index <日志中的 stash SHA>`。可用 `git stash list` 查看记录。分支更新后恢复改动可能出现冲突，确认恢复成功后再清理对应的 stash。
 
 已有 GitHub 子仓库沿用配置的 `origin`，SSH 和 HTTPS 地址只要指向同一个仓库就可以更新。首次克隆使用 `repo.json` 的地址。可用 `npm run init -- --protocol=git` 选择 SSH，或用 `npm run init -- --protocol=https` 选择 HTTPS。`fetch:engine` 和 `update:repos` 也接收 `--protocol`。
 
@@ -118,21 +124,21 @@ npm run init
 ```powershell
 # 检查本机默认引擎
 node dist/cli.js doctor
-# 检查项目所选引擎，JSON 可直接供 CI 解析
+# 检查项目所选引擎，并与上次初始化记录比较
 node dist/cli.js doctor --project D:/projects/game --json
-# 显式选择独立 SDK；仍校验项目 engineSdk.version / revision
+# 显式检查独立 SDK，同样校验项目要求的版本
 node dist/cli.js doctor --project D:/projects/game --engine-path D:/engines/custom --json
 ```
 
-安装 CLI 命令后可用 `cocos doctor`。不指定 --project 时只检查 CLI 本机默认值或显式引擎，不自动采用 config.local.json.project。退出码 0 表示版本、精确身份条件及 Web 所需文件通过；检查失败返回 1，并在 errors 中保留原因。常规命令行语法错误仍由命令行解析器处理。
+安装 CLI 命令后可用 `cocos doctor`。带 `--project` 时会读取项目的引擎路径和版本要求。不指定项目时，使用命令行引擎路径或本机默认值。退出码 0 表示版本、SDK 清单（如存在）和 Web 所需文件通过检查。检查失败返回 1，原因记录在 `errors`。
 
-JSON 包含 schemaVersion、ok、cli、environment（Node / 平台 / 架构 / ABI）、engine（实际路径 / version / revision / source）、compatibility、runtimeInterfaces、lastInitialization、warnings 和 errors。CLI 的 --version 与报告均从 package.json 读取。source 为 explicit、project 或 default；default 由既有本机配置 / 内置目录规则解析。
+JSON 包含 schemaVersion、ok、cli、environment（Node / 平台 / 架构 / ABI）、engine（实际路径 / version / revision / source）、compatibility、runtimeInterfaces、lastInitialization、warnings 和 errors。CLI 的 --version 与报告均从 package.json 读取。source 为 explicit、project 或 default，default 涵盖本机配置和默认目录。
 
-doctor 只读项目的 settings/cocos.config.json；不存在时读取旧根配置 cocos.config.json。两者同时存在时 settings 优先，与 ConfigurationManager 一致。它不初始化配置管理器、不迁移或保存项目，也不执行引擎代码。版本和文件检查通过并不证明模块接口或项目构建通过，runtimeInterfaces 始终为 not-tested。自定义源码没有 revision 时输出 null 和警告，不编造修订标识。
+doctor 只读项目设置和上次初始化记录，不迁移或保存项目，也不执行引擎代码。版本和文件检查通过并不证明模块接口或项目构建通过，runtimeInterfaces 始终为 not-tested。自定义源码没有 revision 时输出 null 和警告。
 
-成功初始化引擎后，CLI 在项目 temp/engine-sdk.json 原子写入实际引擎身份、CLI 版本、时间和 status: initialized，并输出 [Engine SDK] 日志。这是最近一次成功初始化的运行记录，不是版本锁文件，也不代表完整构建成功。初始化失败时保留上一次记录；项目配置的 engineSdk 仍是校验条件，不被记录功能改写。temp 文件应保持不提交。
+成功初始化引擎后，CLI 在项目 temp/engine-sdk.json 原子写入实际引擎身份、CLI 版本、时间和 status: initialized，并输出 [Engine SDK] 日志。初始化失败时保留上一次记录。temp 文件应保持不提交。
 
-带 --project 的 doctor 会显示 lastInitialization；当该记录与当前所选引擎不同时给出警告。过期或损坏的运行记录不用于选择引擎，也不替代版本锁定。源码引擎需要精确身份时，应先生成含 revision 的 Engine SDK，再在项目 engineSdk 中设置其 version / revision。
+带 --project 的 doctor 会显示 lastInitialization；当该记录与当前所选引擎不同时给出警告。过期或损坏的运行记录不影响引擎选择。
 
 下面是 JSON 报告中的身份字段示例（节选）：
 

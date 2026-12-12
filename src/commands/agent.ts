@@ -50,3 +50,5 @@ export class AgentCommand extends BaseCommand {
             });
     }
 }
+
+export default AgentCommand;

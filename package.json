@@ -1,20 +1,20 @@
 {
     "name": "cocos-cli",
-    "version": "0.2.0-beta.3",
+    "version": "0.2.0-beta.4",
     "displayName": "COCOS CLI",
     "icon": "static/logo/logo.png",
     "description": "COCOS CLI",
     "main": "dist/index.js",
     "engines": {
         "vscode": ">=1.107.1",
-        "electron": "43.8.3",
-        "pink": ">=0.0.2.3"
+        "pink": ">=0.0.2.5"
     },
     "bin": {
         "cocos": "./dist/cli.js"
     },
     "scripts": {
         "init": "node workflow/init.js",
+        "init:update": "node workflow/init.js --checkout=stash",
         "clear": "node workflow/clear.js",
         "fetch:engine": "node workflow/update-repo.js",
         "update:repos": "node workflow/update-repo.js --update",
@@ -39,12 +39,14 @@
         "compiler": "npm run build",
         "setup:cli": "node workflow/setup-dev.js --skip-engine",
         "setup:dev": "node workflow/setup-dev.js",
-        "test:install-workflow": "node --test workflow/test/install-workflow.test.cjs",
+        "test:install-workflow": "node --test workflow/test/install-workflow.test.cjs workflow/test/release-ftp.test.cjs workflow/test/release-macos-sign.test.cjs workflow/test/platform-npm.test.cjs workflow/test/upload-release-info.test.cjs workflow/test/sdk-platform-tools.test.cjs",
         "test:sdk-matrix": "node --test workflow/test/sdk-matrix.test.cjs",
         "test:sdk-tags": "node workflow/sdk-engine-sources.js",
         "test:engine-diagnostics": "node --test workflow/test/engine-diagnostics.test.cjs",
         "test:engine-selection": "node --test workflow/test/engine-selection.test.cjs",
         "test:engine-compatibility": "node --test workflow/test/engine-compatibility.test.cjs",
+        "check:packs": "node workflow/check-pack-boundaries.cjs",
+        "test:pack-boundaries": "node --test workflow/test/pack-boundaries.test.cjs",
         "compiler:engine": "node --max-old-space-size=8192 workflow/compiler-engine.js --force",
         "build:cc-module": "node workflow/build-cc-module.js",
         "build:asset-db": "npm run build --workspace @cocos/asset-db",
@@ -63,11 +65,11 @@
         "pack:engine-sdk": "node workflow/pack-sdk.js --kind engine",
         "test:pack-sdk": "node --test workflow/test/pack-sdk.test.cjs",
         "release": "npx --yes gulp release --gulpfile workflow/release.js",
+        "upload:release-info": "node workflow/upload-release-info.js",
         "start:mcp-debug": "node ./dist/cli.js start-mcp-server --project=./tests/fixtures/projects/asset-operation",
         "start:mcp-inspector": "npx @modelcontextprotocol/inspector",
         "cli": "node ./dist/cli.js",
         "chmod": "chmod +x dist/cli.js",
-        "rebuild": "node workflow/electron-rebuild.js",
         "rebuild:node-gyp": "node workflow/node-gyp-rebuild.js",
         "build:scene-runtime": "node workflow/build-scene-runtime.js"
     },
@@ -86,6 +88,15 @@
     "overrides": {
         "fsevents": "2.3.3",
         "terser": "5.44.1",
+        "@cocos/creator-programming-babel-preset-cc@1.0.1-alpha.5": {
+            "@babel/core": "^7.22.20",
+            "@babel/generator": "^7.28.5",
+            "@babel/helper-plugin-utils": "^7.27.1",
+            "@babel/plugin-proposal-optional-chaining": "^7.21.0",
+            "@babel/plugin-syntax-decorators": "^7.27.1",
+            "@babel/traverse": "^7.28.5",
+            "@babel/types": "^7.28.5"
+        },
         "@cocos/build-polyfills": {
             "rollup": "2.79.2",
             "rollup-plugin-terser": "7.0.2"
@@ -125,8 +136,6 @@
         "@types/xmldom": "^0.1.34",
         "@typescript-eslint/eslint-plugin": "^8.42.0",
         "@typescript-eslint/parser": "^8.42.0",
-        "@vscode/test-cli": "^0.0.11",
-        "@vscode/test-electron": "^2.5.2",
         "7zip-bin": "^5.2.0",
         "baseline-browser-mapping": "^2.9.11",
         "basic-ftp": "^5.0.5",

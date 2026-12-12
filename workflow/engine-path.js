@@ -23,6 +23,13 @@ function resolveConfiguredEnginePath(cliRoot) {
     return path.resolve(cliRoot, config.enginePath);
 }
 
+function assertSdkComplete(root) {
+    const marker = path.join(root, '.sdk-incomplete');
+    if (fs.lstatSync(marker, { throwIfNoEntry: false })) {
+        throw new Error(`Incomplete SDK at ${root}: .sdk-incomplete is present. Finish packing or rebuild the SDK.`);
+    }
+}
+
 /** Resolve one SDK identity without loading engine code or writing project files. */
 function resolveEngineSelection(root, { explicitPath, projectRoot, projectConfig = {} } = {}) {
     if (!projectConfig || typeof projectConfig !== 'object' || Array.isArray(projectConfig)) throw new Error('engineSdk must be an object');
@@ -43,6 +50,7 @@ function resolveEngineSelection(root, { explicitPath, projectRoot, projectConfig
     const read = filename => JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, ''));
     try {
         selected = fs.realpathSync(selected);
+        assertSdkComplete(selected);
         const pkg = read(path.join(selected, 'package.json'));
         if (typeof pkg.version !== 'string' || !pkg.version.trim()) throw new Error('package.json.version is missing');
         const metadataPath = path.join(selected, 'engine-sdk.json');
@@ -53,10 +61,10 @@ function resolveEngineSelection(root, { explicitPath, projectRoot, projectConfig
             throw new Error('Invalid engine-sdk.json: expected schemaVersion 1 and revision');
         }
         if (metadata && metadata.engineVersion !== pkg.version) throw new Error('engine-sdk.json.engineVersion differs from package.json.version');
-        for (const [key, actual] of [['version', pkg.version], ['revision', metadata?.revision]]) {
-            if (Object.hasOwn(projectConfig, key) && (typeof projectConfig[key] !== 'string' || !projectConfig[key].trim() || projectConfig[key] !== actual)) {
-                throw new Error(`engineSdk.${key} requires ${projectConfig[key]}; actual ${actual ?? 'unrecorded'}`);
-            }
+        if (Object.hasOwn(projectConfig, 'version')) {
+            const expected = projectConfig.version;
+            if (typeof expected !== 'string' || !expected.trim()) throw new Error('engineSdk.version must be a non-empty version string');
+            if (pkg.version !== expected) throw new Error(`engineSdk.version requires ${expected}; actual ${pkg.version}`);
         }
         return { path: selected, version: pkg.version, revision: metadata?.revision, source };
     } catch (error) {
@@ -64,4 +72,4 @@ function resolveEngineSelection(root, { explicitPath, projectRoot, projectConfig
     }
 }
 
-module.exports = { resolveConfiguredEnginePath, resolveEnginePath, resolveEngineSelection };
+module.exports = { assertSdkComplete, resolveConfiguredEnginePath, resolveEnginePath, resolveEngineSelection };

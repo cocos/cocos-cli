@@ -39,7 +39,8 @@ jest.mock('../src/mcp/resources', () => ({
 }));
 
 jest.mock('../src/mcp/hooks/builder.hook', () => ({
-    BuilderHook: jest.fn().mockImplementation(() => ({
+    __esModule: true,
+    default: jest.fn().mockImplementation(() => ({
         onBeforeExecute: jest.fn(),
         onRegisterParam: jest.fn(),
         onValidationFailed: jest.fn(),

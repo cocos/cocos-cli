@@ -1,19 +1,33 @@
-/** Local SDK snapshots. No installs, lifecycle scripts, Git updates or uploads. */
+/** Local SDK snapshots, with an explicit build step for the Engine SDK command. */
 'use strict';
 
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const os = require('node:os');
 const crypto = require('node:crypto');
 const { parseArgs } = require('node:util');
 const semver = require('semver');
-const { resolveEnginePath } = require('./engine-path');
+const { assertSdkComplete, resolveEnginePath } = require('./engine-path');
+const { readGitCommit, hasGitChanges, runCommand } = require('./utils');
+const { platformArtifacts } = require('./build-simulator');
+const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
 
-const CLI_ROOTS = ['dist', 'static', 'docs/en', 'docs/zh', 'docs/dev/environment-setup.md', 'readme.md', 'README-zh.md', 'config.local.example.json', 'engine-compatibility.json', 'workflow/engine-path.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'packages/cc-module', 'packages/engine-compiler/dist', 'packages/platforms', 'LICENSE'];
-const ENGINE_ROOTS = ['cocos', 'editor', 'exports', 'extensions', 'external', 'native', 'pal', 'templates', 'vendor', 'licenses', '@types', 'bin/.cache/dev-cli', 'bin/.declarations', 'bin/.editor', 'bin/adapter', 'bin/simulator', 'bin/native-preview', 'cc.config.json', 'cc.config.schema.json', 'DebugInfos.json', 'DebugInfos.d.ts', 'predefine.ts', 'tsconfig.json', 'LICENSE', 'AUTHORS.txt'];
+const { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent, installPlatformDependencies } = require('./release-files');
+const { ToolDownloader, getToolsForPlatform } = require('./download-tools');
+const hostToolDirs = new Set(getToolsForPlatform().map(tool => tool.dist));
+const CLI_TYPES = ['packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts'];
+// Windows MAX_PATH (260) minus typical install root + "resources/toolchain/cli/" (~95 chars) leaves ~160 chars for CLI-relative paths.
+const MAX_CLI_RELATIVE_PATH_LENGTH = 160;
+// Both packages/cc-module and node_modules/cc are two levels below the SDK root.
+const portableCcDeclarations = CLI_TYPES.map(file => `/// <reference path="../../${file}" />\n`).join('');
+const CLI_ROOTS = [...CLI_TYPES, 'dist', 'static', 'docs/en', 'docs/zh', 'docs/dev/environment-setup.md', 'readme.md', 'README-zh.md', 'config.local.example.json', 'engine-compatibility.json', 'workflow/engine-path.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'packages/cc-module', 'packages/engine-compiler/dist', 'packages/platforms', 'LICENSE'];
+const XCODE_TOOL = 'scripts/native-pack-tool/xcode';
+const ENGINE_COMPILER_OUTPUTS = ['bin/.cache/dev-cli/editor/loader.js', 'bin/.cache/dev-cli/web/loader.js', 'bin/.editor/web-adapter.js', 'bin/.editor/engine-adapter.js'];
+const ENGINE_ROOTS = ['cocos', 'editor', 'exports', 'extensions', 'external', 'native', 'pal', 'templates', 'vendor', 'licenses', '@types', XCODE_TOOL, 'bin/.cache/dev-cli', 'bin/.declarations', 'bin/.editor', 'bin/adapter', 'bin/dev/cc-min', 'bin/simulator', 'bin/native-preview', 'cc.config.json', 'cc.config.schema.json', 'DebugInfos.json', 'DebugInfos.d.ts', 'predefine.ts', 'tsconfig.json', 'LICENSE', 'AUTHORS.txt'];
 const REQUIRED = {
-    cli: ['dist/cli.js', 'dist/index.js', 'workflow/engine-path.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'engine-compatibility.json', 'packages/cc-module/loader.js', 'packages/cc-module/preload.js', 'packages/engine-compiler/dist/index.js'],
-    engine: ['cc.config.json', 'cocos/core/platform/macro.ts', 'editor/engine-features/render-config.json', 'bin/.cache/dev-cli/editor/loader.js', 'bin/.cache/dev-cli/web/loader.js', 'bin/.editor/web-adapter.js', 'bin/.editor/engine-adapter.js', 'bin/.declarations/cc.d.ts'],
+    cli: [...CLI_TYPES, 'dist/cli.js', 'dist/index.js', 'workflow/engine-path.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'engine-compatibility.json', 'packages/cc-module/loader.js', 'packages/cc-module/preload.js', 'packages/engine-compiler/dist/index.js'],
+    engine: ['cc.config.json', 'cocos/core/platform/macro.ts', 'editor/engine-features/render-config.json', ...ENGINE_COMPILER_OUTPUTS, 'bin/.declarations/cc.d.ts', 'bin/.declarations/cc.editor.d.ts'],
 };
 const slash = value => value.split(path.sep).join('/');
 const readJson = filename => JSON.parse(fs.readFileSync(filename, 'utf8'));
@@ -31,11 +45,18 @@ function findPackage(name, from) {
 }
 
 /** Preserve npm's installed layout; materialize workspace links within the SDK. */
-function dependencies(root, manifest) {
+function dependencies(root, manifest, bundledPackages = []) {
     root = fs.realpathSync.native(root);
     const nodes = new Map();
     const mappings = [{ source: root, destination: '' }];
     const queue = [{ source: root, destination: '', manifest }];
+    for (const destination of bundledPackages) {
+        const installed = path.join(root, destination);
+        const source = fs.realpathSync.native(installed);
+        if (!inside(root, source)) throw new Error(`Bundled package link escapes SDK source: ${installed} -> ${source}`);
+        if (source !== installed) mappings.push({ source, destination });
+        queue.push({ source, destination, manifest: readJson(path.join(source, 'package.json')) });
+    }
     const warnings = [];
     const skippedOptional = [];
     for (let index = 0; index < queue.length; index++) {
@@ -71,29 +92,53 @@ function dependencies(root, manifest) {
     return { nodes: [...nodes.values()], warnings: [...new Set(warnings)].sort(), skippedOptional: [...new Set(skippedOptional)].sort() };
 }
 
-function excluded(relative, kind, dependency) {
+function isPrivateConfigName(name) {
+    return /^\.(?:npmrc$|env(?:\.|$))/i.test(name);
+}
+
+function excluded(relative, kind, dependency, packageName) {
     const parts = relative.split('/');
-    if (parts.some(part => ['node_modules', '.git', '.github', '.idea', '.vscode', '.omc', '.npmrc', '.DS_Store'].includes(part))) return true;
-    if (dependency) return false;
+    if (parts.some(part => ['node_modules', '.git', '.github', '.idea', '.vscode', '.omc', '.DS_Store'].includes(part)
+        || isPrivateConfigName(part))) return true;
+    if (kind === 'engine' && ['.gitignore', '.gitmodules'].includes(parts.at(-1))) return true;
+    if (dependency) {
+        if (kind === 'cli') {
+            if (packageName === 'typescript' && (relative === 'loc/lcl' || relative.startsWith('loc/lcl/'))) return true;
+            if (/\.(?:[cm]?js|d\.[cm]?ts|css)\.map$/i.test(relative)) return true;
+        }
+        return false;
+    }
+    if (kind === 'cli' && parts.includes('__MACOSX')) return true;
+    if (kind === 'cli' && isPlatformPath(relative) && !platformRuntimePath(relative)) return true;
+    if (kind === 'cli' && relative.startsWith('static/tools/') && parts[2] !== 'manifest.json' && !hostToolDirs.has(parts[2])) return true;
     if (kind === 'cli' && (parts.includes('test') || parts.includes('tests') || parts.includes('__tests__'))) return true;
     if (kind === 'cli' && relative.startsWith('packages/') && parts.includes('src')) return true;
-    if (kind === 'engine' && (/^bin\/\.cache\/dev-cli\/(editor|web)\/transform-cache\//.test(relative) || /\/(?:\.incremental\.json|partial-import-map\.json)$/.test(relative))) return true;
+    if (kind === 'engine' && (
+        /^bin\/\.cache\/dev-cli\/(editor|web)\/transform-cache\//.test(relative)
+        || /\/(?:\.incremental\.json|partial-import-map\.json)$/.test(relative)
+    )) return true;
     return false;
 }
 
 async function scanUnit(unit, kind) {
     const files = [];
+    const packageName = unit.dependency ? unit.manifest?.name : undefined;
     async function walk(source, relative, ancestors) {
-        if (excluded(unit.dependency ? relative : slash(path.join(unit.destination, relative)), kind, unit.dependency)) return;
+        if (excluded(unit.dependency ? relative : slash(path.join(unit.destination, relative)), kind, unit.dependency, packageName)) return;
         const real = await fsp.realpath(source);
         if (!inside(unit.root, real)) throw new Error(`SDK input link escapes source: ${source} -> ${real}`);
+        const destination = slash(path.join(unit.destination, relative));
+        if (!unit.dependency && kind === 'cli' && isPlatformPath(destination) && real !== source) {
+            throw new Error('Platform SDK inputs must not include symbolic links: ' + source);
+        }
         if (ancestors.has(real)) throw new Error(`Circular link: ${source}`);
         const stat = await fsp.stat(source);
         if (stat.isDirectory()) {
             const next = new Set(ancestors).add(real);
             for (const entry of await fsp.readdir(source)) await walk(path.join(source, entry), relative ? `${relative}/${entry}` : entry, next);
         } else if (stat.isFile()) {
-            files.push({ source, path: slash(path.join(unit.destination, relative)), bytes: stat.size, mode: stat.mode & 0o777 });
+            const content = kind === 'cli' && isPlatformPath(destination) ? await platformRuntimeContent(source, destination) : undefined;
+            files.push({ source, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777 });
         }
     }
     await walk(unit.source, '', new Set());
@@ -112,16 +157,50 @@ async function mapLimit(items, action, concurrency = 8) {
     return results;
 }
 
-async function planSdk({ kind, source }) {
+function resolveSdkSource(kind, source) {
     if (!Object.hasOwn(REQUIRED, kind)) throw new Error('kind must be cli or engine');
     const root = fs.realpathSync.native(source);
+    assertSdkComplete(root);
     const pkg = readJson(path.join(root, 'package.json'));
     if (!semver.valid(pkg.version)) throw new Error(`Invalid ${kind} version: ${pkg.version}`);
-    for (const required of REQUIRED[kind]) {
-        if (!fs.existsSync(path.join(root, required))) throw new Error(`Missing ${kind} SDK build input: ${required}. Build this SDK before packing.`);
+    return { root, pkg };
+}
+
+async function prepareSnapshotTools(root, dryRun) {
+    const downloader = new ToolDownloader({ projectRoot: root });
+    const tools = getToolsForPlatform().filter(tool => fs.existsSync(path.join(downloader.toolsDir, tool.dist)));
+    const refresh = [];
+    for (const [index, tool] of tools.entries()) {
+        const record = downloader.manifest[tool.dist];
+        if (!record || ![tool.url, tool.url.replace('https:', 'http:')].includes(record.url)) {
+            throw new Error('Unexpected tool origin for ' + tool.dist + '. Run npm run download-tools.');
+        }
+        downloader.checkPaths(path.join(downloader.toolsDir, tool.dist));
+        if (dryRun) {
+            if (record.url !== tool.url || record.sha256 !== tool.sha256 || !record.installedSha256) refresh.push(tool.dist);
+        } else {
+            // Only refresh tools already installed for this host. Keep minimal CI snapshots minimal.
+            downloader.ensureDir(downloader.tempDir);
+            const result = await downloader.processTool(tool, index, tools.length);
+            if (!result.success) throw new Error('Unable to prepare ' + tool.dist + ': ' + result.error);
+        }
     }
-    const graph = dependencies(root, pkg);
+    if (refresh.length) console.warn('Tools requiring verified download before packing: ' + refresh.join(', '));
+    if (downloader.manifestDirty) downloader.saveManifest();
+    if (!dryRun && tools.length) downloader.cleanupTempDir();
+}
+
+async function planSdk({ kind, source, dryRun = true }) {
+    const { root, pkg } = resolveSdkSource(kind, source);
+    for (const required of REQUIRED[kind]) {
+        const stat = fs.statSync(path.join(root, required), { throwIfNoEntry: false });
+        if (!stat?.isFile() || !stat.size) throw new Error(`Missing ${kind} SDK build input: ${required}. Expected a nonempty file.`);
+    }
+    if (kind === 'cli') await prepareSnapshotTools(root, dryRun);
+    const bundledPackages = kind === 'engine' && fs.existsSync(path.join(root, XCODE_TOOL, 'package.json')) ? [XCODE_TOOL] : [];
+    const graph = dependencies(root, pkg, bundledPackages);
     const units = (kind === 'cli' ? CLI_ROOTS : ENGINE_ROOTS)
+        .filter(relative => relative !== 'packages/platforms' || !usesPlatformReleaseLock())
         .filter(relative => fs.existsSync(path.join(root, relative)))
         .map(relative => ({ source: path.join(root, relative), destination: relative, dependency: false, root }));
     for (const node of graph.nodes) units.push({ ...node, dependency: true, root });
@@ -130,6 +209,22 @@ async function planSdk({ kind, source }) {
     for (const entry of scans.flat()) {
         if (files.has(entry.path)) throw new Error(`Duplicate SDK file: ${entry.path}`);
         files.set(entry.path, entry);
+    }
+    if (kind === 'cli') {
+        const toolManifest = files.get('static/tools/manifest.json');
+        if (toolManifest) {
+            const records = readJson(toolManifest.source);
+            const installed = new Set([...files.keys()].filter(file => file.startsWith('static/tools/')).map(file => file.split('/')[2]));
+            const filtered = filterToolManifest(process.platform, installed, records, { dryRun });
+            toolManifest.content = Buffer.from(JSON.stringify(filtered, null, 2));
+            toolManifest.bytes = toolManifest.content.length;
+        }
+        const content = Buffer.from(portableCcDeclarations);
+        const proxies = ['packages/cc-module/cc.d.ts'];
+        if (files.has('node_modules/cc/package.json')) proxies.push('node_modules/cc/cc.d.ts');
+        for (const file of proxies) {
+            files.set(file, { path: file, content, bytes: content.length, mode: 0o644 });
+        }
     }
     // Source-only build commands must never run when a prepared SDK is installed.
     const artifactPackage = { ...pkg, private: true };
@@ -156,20 +251,201 @@ function canonicalDestination(destination) {
     return path.join(canonicalDestination(path.dirname(absolute)), path.basename(absolute));
 }
 
+function requireBuildArtifact(source, relative) {
+    const stat = fs.statSync(path.join(source, relative), { throwIfNoEntry: false });
+    if (!stat?.isFile() || !stat.size) throw new Error(`Missing Engine SDK build artifact: ${relative} in ${source}`);
+}
+
+async function buildEngineSimulator(source, run = runCommand, env = process.env) {
+    const options = { cwd: path.join(__dirname, '..'), shell: false, env };
+    for (const script of ['build-simulator-runtime.js', 'build-simulator.js']) {
+        await run(process.execPath, [path.join(__dirname, script), '--enginePath', source], options);
+    }
+}
+
+async function prepareEngineSdk({ source, pkg, skipSimulator, compiledInThisRun, run = runCommand }) {
+    if (!pkg.scripts?.['build:min'] || fs.existsSync(path.join(source, 'engine-sdk.json'))) {
+        throw new Error(`Engine SDK build requires an installed Engine source checkout with build:min: ${source}. Use --skip-build for a prepared snapshot.`);
+    }
+    const simulator = !skipSimulator && Object.hasOwn(platformArtifacts, process.platform) ? platformArtifacts[process.platform] : undefined;
+    if (simulator && process.platform === 'win32' && process.arch !== 'x64') {
+        throw new Error('The Windows simulator build targets x64. Use an x64 build environment or --skip-simulator.');
+    }
+    // Ignored bin/ outputs can survive a Git checkout, even when HEAD is clean.
+    const needsCompiler = !compiledInThisRun;
+    const buildDirectories = ['bin/dev/cc-min', 'pal'];
+    if (needsCompiler) buildDirectories.push('bin/.declarations', 'bin/.cache/dev-cli', 'bin/.cache/logs', 'bin/.editor');
+    if (simulator) buildDirectories.push('native/simulator', 'bin/simulator', 'bin/native-preview');
+    for (const relative of buildDirectories) {
+        if (!inside(source, canonicalDestination(path.join(source, relative)))) throw new Error(`Engine SDK build directory escapes source: ${relative}`);
+    }
+    if (simulator) validateNativeInputs(source);
+    const cliRoot = path.join(__dirname, '..');
+    const env = { ...process.env, NODE_OPTIONS: process.env.NODE_OPTIONS || '--max-old-space-size=8192' };
+    const nodeOptions = { cwd: cliRoot, shell: false, env };
+    if (needsCompiler) {
+        await run('npm', ['run', 'build:declaration'], { cwd: source, env });
+        for (const name of ['web-adapter.js', 'engine-adapter.js']) requireBuildArtifact(source, `bin/adapter/nodejs/${name}`);
+        await run(process.execPath, ['--max-old-space-size=8192', path.join(__dirname, 'compiler-engine.js'), '--force', '--engine-path', source], nodeOptions);
+    }
+    await run('npm', ['run', 'build:min'], { cwd: source, env });
+    if (simulator) await buildEngineSimulator(source, run, env);
+    validateEngineOutputs(source, pkg.version, skipSimulator);
+}
+
+const simulatorDirectories = [['bin/simulator', 'runtime'], ['native/simulator/Release', 'native']];
+
+function checkSimulatorCommit(artifact, expected, relative) {
+    if (expected && artifact.commitId !== expected) {
+        throw new Error(`Simulator commit mismatch in ${relative}: expected ${expected}, found ${artifact.commitId || '(missing)'}. Rebuild the simulator without skip flags.`);
+    }
+}
+
+function validateNativeInputs(source, requireListed = () => {}) {
+    function requireNative(relative) {
+        requireListed(relative);
+        requireBuildArtifact(source, relative);
+    }
+    requireNative('native/external/CMakeLists.txt');
+    if (process.platform === 'darwin') {
+        requireNative(`${XCODE_TOOL}/package.json`);
+        requireNative(`${XCODE_TOOL}/index.js`);
+        const externalCmake = fs.readFileSync(path.join(source, 'native/external/CMakeLists.txt'), 'utf8');
+        if (/^\s*include\s*\([^\r\n)]*\/ios-xcframework\/CMakeLists\.txt\s*\)/mi.test(externalCmake)) {
+            requireNative('native/external/ios-xcframework/CMakeLists.txt');
+        }
+    }
+}
+
+function validateEngineOutputs(source, version, skipSimulator = false, manifest) {
+    const listed = manifest && new Set(manifest.files.map(entry => entry.path));
+    function requireListed(relative) {
+        if (listed && !listed.has(relative)) throw new Error('Missing Engine SDK manifest entry: ' + relative);
+    }
+    for (const relative of ['package.json', ...REQUIRED.engine]) {
+        requireListed(relative);
+        requireBuildArtifact(source, relative);
+    }
+    const ccMin = path.join(source, 'bin/dev/cc-min');
+    if (!fs.existsSync(ccMin) || !fs.readdirSync(ccMin, { withFileTypes: true }).some(entry =>
+        entry.isFile() && entry.name.endsWith('.js') && (!listed || listed.has('bin/dev/cc-min/' + entry.name))
+        && fs.statSync(path.join(ccMin, entry.name)).size > 0)) {
+        throw new Error('Missing Engine SDK build output: ' + ccMin + '/*.js');
+    }
+    const simulator = platformArtifacts[process.platform];
+    if (skipSimulator || !simulator) return;
+    validateNativeInputs(source, requireListed);
+    for (const relative of ['bin/native-preview/base.js', 'bin/simulator/import-map.json', 'bin/simulator/system.bundle.js', 'bin/simulator/polyfills.bundle.js', `native/simulator/Release/${simulator.entry}`]) {
+        requireBuildArtifact(source, relative);
+        requireListed(relative);
+    }
+    if (process.platform === 'darwin') {
+        const entry = path.join(source, 'native/simulator/Release', simulator.entry);
+        try { fs.accessSync(entry, fs.constants.X_OK); }
+        catch { throw new Error('Engine simulator is not executable: ' + entry); }
+    }
+    for (const [directory, kind] of simulatorDirectories) {
+        const relative = `${directory}/simulator-artifact.json`;
+        requireBuildArtifact(source, relative);
+        requireListed(relative);
+        const artifact = readJson(path.join(source, relative));
+        // Existing, verified SDKs may predate per-simulator commit stamps.
+        if (artifact.commitId) checkSimulatorCommit(artifact, manifest?.commitId, relative);
+        if (artifact.formatVersion !== 1 || artifact.kind !== kind || artifact.engineVersion !== version || artifact.platform !== process.platform || artifact.arch !== process.arch) {
+            throw new Error(`Simulator artifact does not match this Engine SDK: ${relative}`);
+        }
+    }
+}
+
 async function packSdk(options) {
-    const plan = await planSdk(options);
-    const output = canonicalDestination(options.output || path.join(__dirname, '..', '.publish', 'sdk', `cocos-${plan.kind}-sdk-${plan.version}-${process.platform}-${process.arch}`));
-    if (inside(output, plan.root)) throw new Error('Output cannot be the source directory or an ancestor of it');
-    const reserved = [...(plan.kind === 'cli' ? CLI_ROOTS : ENGINE_ROOTS), 'node_modules'];
-    if (reserved.some(relative => inside(path.join(plan.root, relative), output))) throw new Error('Output cannot be inside an SDK input directory');
-    const summary = { kind: plan.kind, version: plan.version, output, files: plan.files.length, bytes: plan.files.reduce((sum, entry) => sum + entry.bytes, 0), dependencies: plan.graph.nodes.length, dependencyWarnings: plan.graph.warnings };
-    if (options.dryRun) return summary;
+    if (options.kind !== 'cli' || options.dryRun || !usesPlatformReleaseLock()) {
+        return packSdkSnapshot(options);
+    }
+    const stage = await fsp.mkdtemp(path.join(await fsp.realpath(os.tmpdir()), 'cocos-sdk-platform-deps-'));
+    try {
+        return await packSdkSnapshot(options, stage);
+    } finally {
+        await fsp.rm(stage, { recursive: true, force: true });
+    }
+}
+
+async function addPlatformDependencies(stage, platforms, files, graph) {
+    const manifests = new Map(files.map(entry => [entry.path, entry.content]));
+    for (const platform of platforms) {
+        await fsp.mkdir(path.join(stage, platform), { recursive: true });
+        await fsp.writeFile(path.join(stage, platform, 'package.json'), manifests.get(platform + 'package.json'));
+    }
+    await installPlatformDependencies(stage, platforms);
+    const installed = dependencies(stage, {}, platforms);
+    const scans = await mapLimit(installed.nodes, unit => scanUnit({ ...unit, dependency: true, root: stage }, 'cli'));
+    files.push(...scans.flat());
+    graph.nodes.push(...installed.nodes);
+    graph.warnings = [...new Set([...graph.warnings, ...installed.warnings])].sort();
+    graph.skippedOptional = [...new Set([...graph.skippedOptional, ...installed.skippedOptional])].sort();
+}
+
+function assertCliPathLengths(files, maxLength = MAX_CLI_RELATIVE_PATH_LENGTH) {
+    const tooLong = files
+        .filter(entry => entry.path.length > maxLength)
+        .sort((a, b) => b.path.length - a.path.length);
+    if (!tooLong.length) return;
+    const preview = tooLong.slice(0, 5).map(entry => `  (${entry.path.length}) ${entry.path}`).join('\n');
+    throw new Error(`CLI SDK contains ${tooLong.length} path(s) exceeding ${maxLength} chars (Windows MAX_PATH safety limit):\n${preview}`);
+}
+
+async function packSdkSnapshot(options, dependencyStage) {
+    const { kind, dryRun } = options;
+    const { root, pkg } = resolveSdkSource(kind, options.source);
+    const output = canonicalDestination(options.output || path.join(__dirname, '..', '.publish', 'sdk', `cocos-${kind}-sdk-${pkg.version}-${process.platform}-${process.arch}`));
+    if (inside(output, root)) throw new Error('Output cannot be the source directory or an ancestor of it');
+    const reserved = [...(kind === 'cli' ? CLI_ROOTS : ENGINE_ROOTS), 'node_modules'];
+    if (reserved.some(relative => inside(path.join(root, relative), output))) throw new Error('Output cannot be inside an SDK input directory');
+    if (!dryRun && fs.existsSync(output)) throw new Error(`EEXIST: SDK output already exists: ${output}`);
+    const gitSource = !dryRun && kind === 'engine' && fs.existsSync(path.join(root, '.git'));
+    const initialCommit = gitSource && readGitCommit(root);
+    const dirtyAtStart = gitSource && (!initialCommit || hasGitChanges(root));
+    if (!dryRun && kind === 'engine' && options.build) {
+        await prepareEngineSdk({ source: root, pkg, skipSimulator: options.skipSimulator,
+            compiledInThisRun: options.compiledInThisRun, run: options.run });
+    }
+    const engineManifest = path.join(root, 'engine-sdk.json');
+    const previous = kind === 'engine' && fs.existsSync(engineManifest) ? readJson(engineManifest) : undefined;
+    if (previous) {
+        const { validateManifest, verifySdkFiles } = require('./sdk-matrix');
+        validateManifest(previous, { version: pkg.version, revision: previous.revision,
+            platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules }, kind);
+        await verifySdkFiles(root, previous);
+    }
+    const plan = await planSdk({ kind, source: root, dryRun: Boolean(dryRun) });
+    if (initialCommit && !dirtyAtStart && !previous) {
+        // Git ignores simulator outputs. A clean checkout alone cannot prove their provenance.
+        for (const [directory, artifactKind] of simulatorDirectories) {
+            const hasOutput = plan.files.some(entry => entry.path.startsWith(directory + '/')
+                || (artifactKind === 'runtime' && entry.path.startsWith('bin/native-preview/')));
+            if (!hasOutput) continue;
+            const relative = directory + '/simulator-artifact.json';
+            requireBuildArtifact(root, relative);
+            checkSimulatorCommit(readJson(path.join(root, relative)), initialCommit, relative);
+        }
+    }
+    const prepared = kind === 'cli'
+        ? await prepareReleaseFiles({ root, files: plan.files, target: 'cli-sdk', dryRun })
+        : plan;
+    const { files, metadata: extensionMetadata } = prepared;
+    if (dependencyStage && extensionMetadata?.installPlatformDependencies?.length) {
+        await addPlatformDependencies(dependencyStage, extensionMetadata.installPlatformDependencies, files, plan.graph);
+    }
+    if (files !== plan.files) files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+    if (kind === 'cli') assertCliPathLengths(files);
+    const summary = { kind: plan.kind, version: plan.version, output, files: files.length, bytes: files.reduce((sum, entry) => sum + entry.bytes, 0), dependencies: plan.graph.nodes.length, dependencyWarnings: plan.graph.warnings,
+        ...(extensionMetadata ? { releaseExtension: extensionMetadata } : {}) };
+    if (dryRun) return summary;
     await fsp.mkdir(path.dirname(output), { recursive: true });
     await fsp.mkdir(output); // Intentionally refuse existing output; never delete user directories.
     const incomplete = path.join(output, '.sdk-incomplete');
     await fsp.writeFile(incomplete, 'Packing in progress. Do not use this SDK until this marker is removed.\n');
     let copied = 0;
-    const manifestFiles = await mapLimit(plan.files, async entry => {
+    const manifestFiles = await mapLimit(files, async entry => {
         const destination = path.join(output, entry.path);
         await fsp.mkdir(path.dirname(destination), { recursive: true });
         // Most SDK files are small. Read once instead of reopening every copied file.
@@ -186,32 +462,48 @@ async function packSdk(options) {
         }
         if (process.platform !== 'win32') await fsp.chmod(destination, entry.mode);
         copied++;
-        if (copied % 10000 === 0 || copied === plan.files.length) options.onProgress?.({ copied, total: plan.files.length });
+        if (copied % 10000 === 0 || copied === files.length) options.onProgress?.({ copied, total: files.length });
         return { path: entry.path, bytes, mode: entry.mode, sha256 };
     });
     const revision = `sha256:${crypto.createHash('sha256').update(JSON.stringify(manifestFiles)).digest('hex')}`;
+    if (previous && previous.revision !== revision) {
+        throw new Error('Repacked Engine SDK differs from its original manifest. Rebuild from the engine source.');
+    }
+    const commitId = previous ? previous.commitId : gitSource ? readGitCommit(root) : undefined;
+    const sourceDirty = previous?.sourceDirty || (gitSource && (dirtyAtStart || commitId !== initialCommit || hasGitChanges(root)));
+    // A clean checkout does not establish the origin of ignored compiler output.
+    // Preserve provenance across repacks, never upgrade a snapshot built with --skip-build.
+    const buildProvenance = previous ? previous.buildProvenance
+        : options.build && commitId && !sourceDirty ? { commitId, revision } : null;
     const metadata = {
+        ...(kind === 'engine' ? { buildProvenance: buildProvenance ?? null } : {}),
         schemaVersion: 1, kind: plan.kind, ...(plan.kind === 'engine' ? { engineVersion: plan.version } : { cliVersion: plan.version }),
+        ...(/^[a-f0-9]{40}$/.test(commitId) ? { commitId } : {}),
+        ...(sourceDirty ? { sourceDirty: true } : {}),
         revision, capabilities: [],
         platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules,
         dependencies: plan.graph.nodes.map(node => ({ path: node.destination, name: node.manifest.name, version: node.manifest.version })).sort((a, b) => a.path.localeCompare(b.path)),
         dependencyWarnings: plan.graph.warnings, skippedOptionalDependencies: plan.graph.skippedOptional,
+        ...(extensionMetadata ? { releaseExtension: extensionMetadata } : {}),
         files: manifestFiles,
     };
     await fsp.writeFile(path.join(output, `${plan.kind}-sdk.json`), `${JSON.stringify(metadata, null, 2)}\n`);
     await fsp.unlink(incomplete);
-    return { ...summary, revision };
+    return { ...summary, bytes: manifestFiles.reduce((sum, file) => sum + file.bytes, 0), revision };
 }
 
 async function main() {
-    const { values } = parseArgs({ options: { kind: { type: 'string' }, source: { type: 'string' }, output: { type: 'string' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' } } });
+    const { values } = parseArgs({ options: { kind: { type: 'string' }, source: { type: 'string' }, output: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'skip-build': { type: 'boolean' }, 'skip-simulator': { type: 'boolean' }, help: { type: 'boolean' } } });
     if (values.help) {
-        console.log('node workflow/pack-sdk.js --kind cli|engine [--source PATH] [--output NEW_DIRECTORY] [--dry-run]\nPackages prepared SDK inputs and installed runtime dependencies without rebuilding or downloading. Output is a platform/Node-ABI-specific offline directory snapshot.');
+        console.log('node workflow/pack-sdk.js --kind cli|engine [--source PATH] [--output NEW_DIRECTORY] [--dry-run] [--skip-build] [--skip-simulator]\nFor Engine SDKs, rebuild declarations, dev-cli, cc-min, and the Windows/macOS simulator before packing. --skip-build and --dry-run use existing inputs only.');
         return;
     }
     const root = path.join(__dirname, '..');
     const source = values.source || (values.kind === 'engine' ? resolveEnginePath(root) : root);
-    console.log(JSON.stringify(await packSdk({ ...values, source, dryRun: values['dry-run'], onProgress: progress => console.error(`[${values.kind}] ${progress.copied}/${progress.total} files`) }), null, 2));
+    console.log(JSON.stringify(await packSdk({
+        ...values, source, dryRun: values['dry-run'], build: !values['skip-build'], skipSimulator: values['skip-simulator'],
+        onProgress: progress => console.error(`[${values.kind}] ${progress.copied}/${progress.total} files`),
+    }), null, 2));
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { packSdk, planSdk, dependencies, REQUIRED };
+module.exports = { isPrivateConfigName, portableCcDeclarations, MAX_CLI_RELATIVE_PATH_LENGTH, assertCliPathLengths, packSdk, planSdk, dependencies, REQUIRED, buildEngineSimulator, validateEngineOutputs };
