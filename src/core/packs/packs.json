@@ -15,7 +15,7 @@
                 "src/core/project-backend/client.ts",
                 "src/core/project-backend/ownership.ts"
             ],
-            "commands": ["commands/doctor"]
+            "commands": ["commands/doctor", "commands/agent", "commands/tools"]
         },
         "backend": {
             "deps": ["kernel"],

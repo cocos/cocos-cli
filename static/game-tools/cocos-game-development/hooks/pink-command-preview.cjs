@@ -1,0 +1,145 @@
+'use strict';
+
+const { spawnSync } = require('node:child_process');
+const { failureObservation } = require('./project-role.cjs');
+
+const EXIT = Object.freeze({ PASS: 0, FAIL: 1, UNVERIFIED: 2 });
+const ROLE_RECEIPTS = true;
+
+function compact(value) {
+    return value.replace(/[\x00-\x09\x0b-\x1f\x7f]/g, '').trim().slice(0, 1000);
+}
+
+function unverified(diagnostic) {
+    return { status: 'UNVERIFIED', exit_code: 2, diagnostic };
+}
+
+function executeReceipt(project, argv, timeout, env = process.env) {
+    const [command, ...args] = argv;
+    const child = spawnSync(command, args, { cwd: project, env, timeout: timeout * 1000,
+        stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1024 * 1024, windowsHide: true });
+    if (child.error?.code === 'ETIMEDOUT') return unverified(`试玩命令超过 ${timeout} 秒。`);
+    if (child.error && child.error.code !== 'ENOBUFS') return unverified(compact(child.error.message));
+    try {
+        if (child.stdout.length > 65536) throw new Error('oversized receipt');
+        const receipt = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(child.stdout));
+        if (!Object.hasOwn(EXIT, receipt.status) || EXIT[receipt.status] !== child.status
+            || receipt.exit_code !== child.status || typeof receipt.diagnostic !== 'string' && receipt.diagnostic !== undefined
+            || receipt.status !== 'PASS' && !receipt.diagnostic?.trim()) throw new Error('invalid receipt');
+        return receipt;
+    } catch {
+        const detail = compact(child.stderr?.subarray(0, 1500).toString('utf8') ?? '');
+        return unverified(`试玩命令退出 ${child.status}，缺少一致的 JSON 回执。${detail}`);
+    }
+}
+
+function verdict(receipt) {
+    if (receipt.status === 'PASS') return ['PASS', /^[a-f0-9]{64}$/.test(receipt.source) ? receipt.source.slice(0, 16) : ''];
+    let detail = compact(receipt.diagnostic);
+    if (typeof receipt.next_step === 'string' && receipt.next_step) detail += '\n' + compact(receipt.next_step);
+    if (typeof receipt.knowledge === 'string' && receipt.knowledge) detail += '\n首错参考 ' + compact(receipt.knowledge) + '。';
+    return [receipt.status, detail];
+}
+
+function stopped(stopReason) {
+    return { continue: false, stopReason };
+}
+
+function begin(db) {
+    if (!db.isTransaction) db.exec('BEGIN IMMEDIATE');
+}
+
+function commandTurn(db, event, key, fingerprint, run, timeout, options = {}) {
+    const { repairLimit = 1, verifyUnedited = false, observedPass, newRoleRequest = false,
+        receiptUsesFingerprint = false } = options;
+    db.exec(`CREATE TABLE IF NOT EXISTS command_sessions (id TEXT PRIMARY KEY, baseline TEXT,
+        phase TEXT, source TEXT, diagnostic TEXT, started REAL, repairs INTEGER NOT NULL DEFAULT 0,
+        submitted REAL NOT NULL DEFAULT 0)`);
+    const current = fingerprint();
+    const now = Date.now() / 1000;
+    begin(db);
+    const columns = new Set(db.prepare('PRAGMA table_info(command_sessions)').all().map(row => row.name));
+    for (const [column, type] of [
+        ['repairs', 'INTEGER NOT NULL DEFAULT 0'], ['submitted', 'REAL NOT NULL DEFAULT 0'],
+        ['role_observation', "TEXT NOT NULL DEFAULT ''"], ['role_offered', 'INTEGER NOT NULL DEFAULT 0'],
+    ]) {
+        if (!columns.has(column)) db.exec(`ALTER TABLE command_sessions ADD COLUMN ${column} ${type}`);
+    }
+    const row = db.prepare('SELECT * FROM command_sessions WHERE id=?').get(key);
+    if (row && ['checking', 'rechecking'].includes(row.phase)) {
+        if (now - row.started <= timeout + 60) {
+            if (event === 'UserPromptSubmit' && newRoleRequest) {
+                db.prepare("UPDATE command_sessions SET baseline=?,submitted=?,role_observation='',role_offered=0 WHERE id=?")
+                    .run(verifyUnedited ? '' : current, now, key);
+            }
+            return event === 'UserPromptSubmit' ? {} : stopped('当前会话的试玩正在运行，等待该次回执。');
+        }
+        row.phase = 'halted';
+        row.diagnostic = '上次试玩中断，请从新请求恢复。';
+        db.prepare("UPDATE command_sessions SET phase='halted',diagnostic=? WHERE id=?").run(row.diagnostic, key);
+    }
+    if (event === 'UserPromptSubmit') {
+        if (!row || row.phase === 'checked') {
+            db.prepare(`INSERT OR REPLACE INTO command_sessions (id,baseline,phase,source,diagnostic,started,submitted)
+                VALUES (?,?,'pending','','',0,?)`).run(key, verifyUnedited ? '' : current, now);
+        } else if (row.phase === 'halted') {
+            db.prepare("UPDATE command_sessions SET phase='pending',repairs=0,submitted=? WHERE id=?").run(now, key);
+        } else {
+            db.prepare('UPDATE command_sessions SET submitted=? WHERE id=?').run(now, key);
+        }
+        if (newRoleRequest) db.prepare("UPDATE command_sessions SET role_observation='',role_offered=0 WHERE id=?").run(key);
+        return {};
+    }
+    if (!row) return stopped('尚无修改前的游戏指纹。请对 UserPromptSubmit 和 Stop 配置同一试玩命令，再发送请求。');
+    if (current === row.baseline) {
+        db.prepare("UPDATE command_sessions SET phase='checked', diagnostic='' WHERE id=?").run(key);
+        return {};
+    }
+    const passed = row.submitted && observedPass?.(current, row.submitted);
+    if (passed) {
+        db.prepare("UPDATE command_sessions SET baseline=?,phase='checked',diagnostic='' WHERE id=?").run(current, key);
+        return { systemMessage: `项目试玩 PASS。回执源码 ${passed}。` };
+    }
+    if (row.phase === 'halted' || row.phase === 'retry' && row.source === current) {
+        db.prepare("UPDATE command_sessions SET phase='halted' WHERE id=?").run(key);
+        return stopped('当前版本仍未通过试玩。' + row.diagnostic);
+    }
+    const checking = row.phase === 'retry' ? 'rechecking' : 'checking';
+    db.prepare('UPDATE command_sessions SET phase=?,source=?,started=? WHERE id=?').run(checking, current, now, key);
+    db.exec('COMMIT');
+    const receipt = run();
+    let [status, diagnostic] = Array.isArray(receipt) ? receipt : verdict(receipt);
+    const sourceMatches = !receiptUsesFingerprint || receipt.source === current;
+    if (current !== fingerprint()) [status, diagnostic] = ['UNVERIFIED', '试玩期间游戏源码发生变化，请验证最新版本。'];
+    else if (status === 'PASS' && !sourceMatches) [status, diagnostic] = ['UNVERIFIED', '浏览器实际使用的源码与当前游戏不同。'];
+    begin(db);
+    const superseded = db.prepare(`UPDATE command_sessions SET phase='pending',source='',diagnostic='',started=0,repairs=0
+        WHERE id=? AND started=? AND submitted<>?`).run(key, now, row.submitted).changes;
+    if (superseded) return stopped('试玩期间已提交新请求，请验证新请求。');
+    if (status === 'PASS') {
+        db.prepare("UPDATE command_sessions SET baseline=?,phase='checked',diagnostic='' WHERE id=? AND started=?")
+            .run(current, key, now);
+        return { systemMessage: '项目试玩 PASS。' + (diagnostic ? `回执源码 ${diagnostic}。` : '') };
+    }
+    const retry = status === 'FAIL' && row.repairs < repairLimit;
+    let observation = '';
+    let roleHint = '';
+    const failure = retry && sourceMatches && !row.role_offered && !Array.isArray(receipt) && failureObservation(receipt);
+    if (failure) {
+        const [specialist, signature, failedSource] = failure;
+        const [previousSignature, previousSource] = row.role_observation.split(':');
+        observation = `${signature}:${failedSource}`;
+        if (previousSignature === signature && previousSource !== failedSource) {
+            roleHint = `角色介入：不同源码的实际试玩在同一 SDK、同一方案下再次出现该故障。需要时只请 ${specialist}`
+                + ' 提出一项修复建议，再由主会话修改和复验。若本轮已请过角色或宿主不支持，沿首错参考继续。详见 references/role-intervention.md。';
+        }
+    }
+    db.prepare(`UPDATE command_sessions SET phase=?,diagnostic=?,repairs=?,role_observation=?,role_offered=?
+        WHERE id=? AND started=?`).run(retry ? 'retry' : 'halted', diagnostic, row.repairs + Number(retry), observation,
+        Number(Boolean(row.role_offered || roleHint)), key, now);
+    const reason = `试玩 ${status}\n${diagnostic}` + (roleHint ? '\n' + roleHint : '');
+    if (!retry) return stopped(reason);
+    return { hookSpecificOutput: { hookEventName: 'Stop', decision: 'block', reason: reason + '\n修复后结束本轮，Hook 会对新版本再试玩一次。' } };
+}
+
+module.exports = { EXIT, ROLE_RECEIPTS, compact, executeReceipt, verdict, commandTurn, unverified };

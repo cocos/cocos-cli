@@ -1,0 +1,232 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const fs = require('node:fs');
+const { tmpdir } = require('node:os');
+const { basename, dirname, join } = require('node:path');
+const { test } = require('node:test');
+const { DatabaseSync } = require('node:sqlite');
+const tools = '../static/game-tools/cocos-game-development';
+const { assetGuidance } = require(`${tools}/hooks/claude-asset-review.cjs`);
+const { handle: progress } = require(`${tools}/hooks/pink-progress-guard.cjs`);
+const { commandTurn } = require(`${tools}/hooks/pink-command-preview.cjs`);
+const { handle: delivery } = require(`${tools}/hooks/pink-delivery-stop.cjs`);
+const { feedback, observedPass } = require(`${tools}/hooks/pink-preview-feedback.cjs`);
+const { play, PIN } = require(`${tools}/hooks/pink-project-preview.cjs`);
+const { evidence, gameFingerprint, status } = require(`${tools}/scripts/playtest-gate.cjs`);
+const { serveFiles } = require(`${tools}/scripts/serve-web.cjs`);
+
+function fixture(t) {
+    const root = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'cocos-tools-test-')));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    fs.mkdirSync(join(root, 'assets'));
+    fs.writeFileSync(join(root, 'package.json'), '{}');
+    return root;
+}
+
+function alternateCwd(directory) {
+    const alternate = join(dirname(directory), basename(directory).toUpperCase());
+    return fs.existsSync(alternate) ? alternate : directory;
+}
+
+function pin(root, filename, data) {
+    const script = join(root, filename);
+    fs.writeFileSync(script, data);
+    fs.mkdirSync(join(root, '.cocos-agent'), { recursive: true });
+    fs.writeFileSync(join(root, PIN), createHash('sha256').update(data).digest('hex') + '\n');
+    return script;
+}
+
+test('opening hook supplies a runnable preview command when cocos and Node are absent from PATH', t => {
+    const parent = fixture(t);
+    const game = "game with spaces and 'quotes'";
+    const project = join(parent, game);
+    fs.mkdirSync(join(project, 'assets'), { recursive: true });
+    const root = fs.realpathSync.native(project);
+    const eventCwd = alternateCwd(join(tmpdir(), basename(parent), game));
+    assert.equal(fs.realpathSync.native(eventCwd), root);
+    fs.writeFileSync(join(root, 'package.json'), JSON.stringify({ pink: { from: 'pink' } }));
+    const receipt = { status: 'PASS', exit_code: 0, stage: 'browser', source: 'a'.repeat(64), diagnostic: '' };
+    fs.writeFileSync(join(root, 'bench-preview.cjs'), `console.log(JSON.stringify(${JSON.stringify(receipt)}));\n`);
+
+    const win = process.platform === 'win32';
+    const system = win && join(process.env.SystemRoot || process.env.WINDIR, 'System32');
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PATH'));
+    Object.assign(env, { PATH: win ? system : '/usr/bin:/bin', HOME: root, USERPROFILE: root, LOCALAPPDATA: root });
+    const setup = spawnSync(process.execPath, [require.resolve(`${tools}/setup.cjs`), root, '--use-project-preview'], {
+        env, encoding: 'utf8',
+    });
+    assert.equal(setup.status, 0, setup.stderr);
+
+    function shell(command, input) {
+        const executable = win ? join(system, 'WindowsPowerShell/v1.0/powershell.exe') : '/bin/sh';
+        const args = win ? ['-NoProfile', '-NoLogo', '-Command', command] : ['-c', command];
+        return spawnSync(executable, args, { cwd: root, env, input, encoding: 'utf8' });
+    }
+
+    const config = JSON.parse(fs.readFileSync(join(root, '.github/hooks/cocos-game-development-startup.json'), 'utf8'));
+    const hook = config.hooks.UserPromptSubmit[0];
+    const command = win ? hook.windows : hook.command;
+    const event = { cwd: eventCwd, hook_event_name: 'UserPromptSubmit', prompt: 'Create a game with .effect' };
+    const otherProject = shell(command, JSON.stringify({ ...event, cwd: parent }));
+    assert.equal(otherProject.status, 0, otherProject.stderr);
+    assert.deepEqual(JSON.parse(otherProject.stdout), {});
+    const startup = shell(command, JSON.stringify(event));
+    assert.equal(startup.status, 0, startup.stderr);
+    assert.doesNotMatch(startup.stdout, /[\u0080-\uffff]/);
+    const payload = JSON.parse(startup.stdout);
+    assert.equal(payload.hookSpecificOutput?.hookEventName, 'UserPromptSubmit',
+        `Opening hook returned ${startup.stdout.trim()} for event cwd ${eventCwd} in ${root}`);
+    const context = payload.hookSpecificOutput.additionalContext;
+    assert.match(context, /工程试玩入口 cocos tools playtest/);
+    const invocation = context.split('\n').at(-1);
+    assert.match(invocation, /pink-project-preview\.cjs/);
+    const call = { cwd: eventCwd, session_id: 'fallback-session', tool_use_id: '1', tool_name: 'run_in_terminal',
+        tool_input: { command: invocation } };
+    assert.deepEqual(feedback({ ...call, hook_event_name: 'PreToolUse' }, root), {});
+    const preview = shell(invocation);
+    assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+    assert.equal(JSON.parse(preview.stdout).source, receipt.source);
+    const post = feedback({ ...call, hook_event_name: 'PostToolUse', tool_response: preview.stdout }, root);
+    assert.match(post.hookSpecificOutput.additionalContext, /直接用本回执汇报/);
+    assert.equal(observedPass(root, call.session_id, gameFingerprint(root), 1), receipt.source.slice(0, 16));
+});
+
+test('duplicate read protection recognizes exact and overlapping ranges and resets after edit or submission', t => {
+    const root = fixture(t);
+    const filePath = join(root, 'assets/Game.ts');
+    fs.writeFileSync(filePath, 'export const value = 1;\n'.repeat(320));
+    const started = { cwd: alternateCwd(root), session_id: 'session' };
+    const invoke = (kind, args, now = 100) => progress({ ...started, hook_event_name: kind, ...args }, root, now);
+    assert.deepEqual(invoke('UserPromptSubmit'), {});
+    function read(id, startLine, endLine, now = 100) {
+        const command = { tool_name: 'read_file', tool_use_id: id, tool_input: { filePath, startLine, endLine } };
+        const pre = invoke('PreToolUse', command, now);
+        if (!pre.hookSpecificOutput) assert.deepEqual(invoke('PostToolUse', { ...command, tool_response: '' }, now), {});
+        return pre.hookSpecificOutput?.permissionDecision;
+    }
+    assert.equal(read('a', 1, 150), undefined);
+    assert.equal(read('b', 151, 250), undefined);
+    assert.equal(read('c', 130, 180), undefined);
+    assert.equal(read('d', 85, 130), 'deny');
+    assert.equal(read('e', 245, 260), undefined);
+    assert.deepEqual(invoke('UserPromptSubmit', {}, 110), {});
+    assert.equal(read('f', 1, 20, 111), undefined);
+    assert.equal(read('g', 1, 20, 112), undefined);
+    assert.equal(read('h', 1, 20, 113), 'deny');
+    fs.appendFileSync(filePath, '// new version\n');
+    assert.equal(read('i', 1, 20, 114), undefined);
+});
+
+test('Claude asset review deduplicates scoped hints and ignores files outside the project', t => {
+    const root = fixture(t);
+    const input = { hook_event_name: 'PostToolUse', tool_name: 'Bash',
+        tool_response: { bashEditDiff: { changedFiles: [join(root, 'assets/A.scene'), join(root, 'assets/B.scene'), join(root, 'Fake.meta')] } } };
+    assert.match(assetGuidance(input, root), /^重新打开场景[^。]+。$/);
+    assert.equal(assetGuidance({ ...input, tool_name: 'Write', tool_input: { file_path: join(root, 'outside.prefab') } }, root), '');
+});
+
+test('delivery only resumes once for a failure without new evidence', t => {
+    const root = fixture(t);
+    const event = { cwd: alternateCwd(root), session_id: 'session' };
+    let fingerprint = 'before';
+    let passed = false;
+    const verify = (_, action) => action === 'status' ? passed : fingerprint;
+    assert.deepEqual(delivery({ ...event, hook_event_name: 'UserPromptSubmit' }, root, { verify }), {});
+    fingerprint = 'after';
+    const stop = { ...event, hook_event_name: 'Stop' };
+    assert.equal(delivery(stop, root, { verify }).hookSpecificOutput.decision, 'block');
+    assert.equal(delivery(stop, root, { verify }).continue, false);
+    passed = true;
+    assert.deepEqual(delivery(stop, root, { verify }), {});
+});
+
+test('role guidance requires an independent second failure with the same plan and active SDK', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+        let current = 'a'.repeat(64);
+        const fingerprint = () => current;
+        const run = () => ({ status: 'FAIL', exit_code: 1, reused: false, engine_topic: 'effect',
+            stage: 'build', execution: 'FAILED', build_exit_code: 1, source: current, plan_sha256: 'c'.repeat(64),
+            sdk_initialization: { cli: { path: '/sdk', version: '1' }, engine: { path: '/engine', version: '2' } },
+            diagnostic: 'assets/Demo.effect:53:1 EFX2205' });
+        const event = name => {
+            const result = commandTurn(db, name, 'session', fingerprint, run, 2,
+                { verifyUnedited: true, repairLimit: 3, receiptUsesFingerprint: true });
+            db.exec('COMMIT');
+            return result;
+        };
+        event('UserPromptSubmit');
+        assert.doesNotMatch(event('Stop').hookSpecificOutput.reason, /角色介入/);
+        current = 'b'.repeat(64);
+        assert.match(event('Stop').hookSpecificOutput.reason, /Effect 技术美术/);
+    } finally { db.close(); }
+});
+
+test('preview feedback accepts a current browser run and records it for Stop without a new launch', t => {
+    const root = fixture(t);
+    pin(root, 'bench-preview.cjs', 'process.exitCode = 2;\n');
+    const event = { session_id: 'session', tool_use_id: '1', tool_name: 'run_in_terminal', cwd: root,
+        tool_input: { command: 'cocos tools playtest; echo done' } };
+    assert.deepEqual(feedback({ ...event, hook_event_name: 'PreToolUse' }, root), {});
+    const source = 'd'.repeat(64);
+    const post = { ...event, hook_event_name: 'PostToolUse', tool_response: `banner\n${JSON.stringify({ status: 'PASS', exit_code: 0, stage: 'browser', source })}\n` };
+    assert.match(feedback(post, root).hookSpecificOutput.additionalContext, /直接用本回执汇报/);
+    assert.equal(observedPass(root, 'session', gameFingerprint(root), 1), source.slice(0, 16));
+    assert.deepEqual(feedback(post, root), {});
+    fs.writeFileSync(join(root, 'assets/new.ts'), '// updated');
+    assert.equal(observedPass(root, 'session', gameFingerprint(root), 1), '');
+});
+
+for (const extension of ['cjs', 'js', 'mjs']) {
+    test(`approved ${extension} preview executes its pinned entry and rejects edited bytes`, t => {
+        const root = fixture(t);
+        const source = 'e'.repeat(64);
+        const result = `{ status: 'PASS', exit_code: 0, stage: 'browser', source: '${source}' }`;
+        const body = extension === 'mjs' ? `export const report = ${result}; console.log(JSON.stringify(report));\n`
+            : `if (require.main === module) console.log(JSON.stringify(${result}));\n`;
+        const script = pin(root, `bench-preview.${extension}`, body);
+        const receipt = play(root);
+        assert.equal(receipt.status, 'PASS', receipt.diagnostic);
+        fs.writeFileSync(script, body + '\n');
+        assert.match(play(root).diagnostic, /摘要|版本/);
+    });
+}
+
+test('playtest gate requires independent screenshots and rejects changed assets and evidence', t => {
+    const root = fixture(t);
+    const local = join(root, '.cocos-agent/playtests');
+    const run = join(local, 'run-fixture');
+    fs.mkdirSync(run, { recursive: true });
+    const names = ['ready', 'move', 'jump', 'fire'];
+    const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(40)]);
+    for (const name of names) fs.writeFileSync(join(run, `${name}.png`), png);
+    const report = join(run, 'report.json');
+    fs.writeFileSync(report, JSON.stringify({ schemaVersion: 1, status: 'PASS', errors: [], inputs: ['click'], url: 'http://127.0.0.1/',
+        checks: ['visual', 'move', 'jump', 'fire'].map(id => ({ id, status: 'PASS' })),
+        artifacts: Object.fromEntries(names.map(name => [name, `${name}.png`])),
+    }));
+    fs.writeFileSync(join(local, 'latest.json'), JSON.stringify({ source: gameFingerprint(root), run: 'run-fixture', evidence: evidence(report) }));
+    assert.equal(status(root).report, report);
+    fs.appendFileSync(join(run, 'ready.png'), 'changed');
+    assert.match(status(root).error, /证据/);
+    fs.writeFileSync(join(root, 'assets/change.ts'), '// game edit');
+    assert.match(status(root).error, /源码/);
+});
+
+test('loopback preview serves the player page and rejects paths outside its build', async t => {
+    const root = fixture(t);
+    const build = join(root, 'out');
+    fs.mkdirSync(build);
+    fs.writeFileSync(join(build, 'index.html'), 'game');
+    fs.writeFileSync(join(root, 'private.txt'), 'outside');
+    const server = serveFiles(build);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const url = `http://127.0.0.1:${server.address().port}`;
+    assert.equal(await (await fetch(url)).text(), 'game');
+    assert.equal((await fetch(`${url}/favicon.ico`)).status, 204);
+    assert.equal((await fetch(`${url}/%2e%2e%2fprivate.txt`)).status, 404);
+});

@@ -1,0 +1,87 @@
+# 编写当前游戏的浏览器验收
+
+在游戏根创建 `settings/game-agent-playtest.json`。先根据用户原文确认启动场景、输入、成功和失败路径、重开条件。对每项玩家可见结果写一个或多个步骤。用户要求的第二关或结算必须实际走到。已有方案应与当前原需求逐项核对，保留已有约束；修复游戏时保持原断言。不要给游戏加入替代输入或伪造验收结果的接口。以下结构只示范 JSON 语义，需换成本工程已有节点、字段和玩法。
+
+```json
+{
+  "intent": "按空格切换电源，再按一次关闭",
+  "scene": "assets/scenes/Main.scene",
+  "viewport": [960, 640],
+  "steps": [
+    {
+      "requirement": "按空格切换电源",
+      "inputs": [{"key": "Space", "holdMs": 80}],
+      "observe": {"node": "Canvas/Switch", "component": "Switch", "field": "powered"},
+      "before": false,
+      "after": true
+    },
+    {
+      "requirement": "再按一次关闭",
+      "inputs": [{"key": "Space"}],
+      "observe": {"node": "Canvas/Switch", "component": "Switch", "field": "powered"},
+      "before": true,
+      "after": false
+    }
+  ]
+}
+```
+
+`intent` 保留用户的游戏需求，`requirement` 引用其中的原文。每步先等待 `before`，实际输入后再读 `after`。状态变化可以从场景根向下按精确节点路径读取公开属性，例如省略 `component` 后用 `field: "position.x"` 观察节点位置。数值差用 `before: 0, delta: 2` 表示至少增加 2，也可使用负阈值。需要看颜色时用 `observe: {"pixel": [0.5, 0.4], "tolerance": 12}` 和两个不同的 RGB 数组；取样来自游戏画布的浏览器截图。坐标是从画布左上角开始的 0 至 1 比例，右边界和下边界不含 1。点击用 `{"click":[0.5,0.4]}`。每步可依序执行多个输入，等待变化用 `timeoutMs`（200–15000）。
+
+在工程根运行 `cocos tools playtest`。回执含启动阶段、源码和方案摘要、首个错误及证据路径。失败时按回执的知识路径读对应章节，核对实际 SDK，修改游戏后重试。交付真实操作、观测值与截图，明确当前方案未覆盖的行为。方案缺失、空白、观测无变化、浏览器异常或所需输入未通过时保留待验。
+
+回执的 `status` 是验收结论，`execution` 记录流水线是否开始、执行失败或已收到有效浏览器报告。读 `build_exit_code`、`browser_exit_code` 和 `stage` 定位失败环节。`reused: true` 表示复用已有的报告和截图，本次未重新构建或操作浏览器。复用同时核对实际 SDK 和项目 `node_modules` 里的构建输入。文件变化、依赖链接指向检查范围之外或扫描超限时，重新构建和试玩。试玩期间这些输入变化时，本次回执不进入缓存。拆分 CLI 写出本次构建的实际 SDK 初始化记录时，`sdk_initialization` 保留其中的 CLI 和 Engine 身份；旧 SDK 或初始化前失败时该字段为空。构建日志另见 `build_evidence`。
+
+关卡会加载其他场景时，在顶层 `extraScenes` 列出相应的 `assets/...scene` 路径。试玩会为各步记录真实输入和前后观测，并在变化后保存画面。
+
+## 将验收步骤关联到 PinK 本轮需求
+
+Agent 在有可运行内容后，按原需求生成或复用方案。用开工上下文里的当前请求编号设置 `REQUEST_ID`。例如用户要求“点击第一个开关关闭，再点击打开”，Agent 核对方案后自行从游戏根执行以下命令，并在末尾列出本轮需要验收的步骤。
+
+```sh
+cocos tools playtest bind "$REQUEST_ID" "点击第一个开关关闭" "再点击打开"
+```
+
+PinK 终端找不到 `cocos` 时，Agent 从游戏根使用开工回执里的 Node 备用命令。命令使用 Hook 当前的 Node 路径和工程内的 `web-request.cjs`，关联的仍是同一个请求编号。
+
+每个名称须引用本轮原文，可关联某步的 `requirement` 或 `profilerHud.targets` 中的 `name`。若现有步骤已经验证相同动作，但本轮用户换了说法，可在核实输入与结果后给该步添加 `"alsoCovers": ["本轮的原文表述"]`。保留已有断言，增加本轮新增的步骤。关联写入本机数据库，不会修改游戏方案。方案修改后用本轮编号重新关联，纯游戏源码修复可以直接重试。独立 CLI 可随时复验现有方案。Stop 的 PASS 列出本轮关联的步骤，验收人仍须逐项核对用户原文的覆盖情况。
+
+PinK 的本轮模型请求中断时，保留聊天显示的模型错误及已有试玩回执。后续开发继续使用 Agent 的开工上下文生成并关联当前方案。
+
+每个步骤用两份独立浏览器页面重放相同的历史输入。两页均达到这步声明的前态后，先只向玩家页发送当前输入；对照页同时观测玩家页等待结果的时段。如果对照页也自行达到同一目标，回执为 UNVERIFIED。后续步骤开始前，再将同一输入补给对照页。随机玩法、持续移动和异步动画应选取可重复的起点和足够稳定的可观察状态，工程已有确定性随机种子时可以使用它。两页无法对齐时报告待验。字段检查只验证实际读到的字段；用户要求画面变化时应设置截图像素断言或另行核对画面。
+
+## 检查调试统计是否盖住玩家要读的 HUD
+
+目标配方、操作提示、分数等内容必须看清时，在方案中登记 `profilerHud`。`afterStep: 0` 检查开场，正整数检查相应玩家步骤完成后的画面。`node` 使用当前场景中的活动 `cc.Label` 或 `cc.Sprite` 精确路径。也可用 `rect` 指定从画布左上角起算的 `[x,y,宽,高]` 比例。区域适用于自绘文字和复杂 HUD。
+
+```json
+{
+  "afterStep": 2,
+  "targets": [
+    {"name": "目标配方", "node": "Canvas/HUD/Recipe"},
+    {"name": "操作提示", "rect": [0.08, 0.74, 0.20, 0.06]}
+  ]
+}
+```
+
+把以上对象放在方案顶层的 `profilerHud` 字段。一份方案可在一个时点检查至多四项。开发者有意让 Profiler 覆盖某个区域时，对该项设置 `"allowOverlap": true`，报告仍记录实测影响。没有登记 HUD 的方案沿用原有试玩步骤。
+
+`hud-player.png` 保留玩家实际看到的画面。独立对照页重放前序玩家输入，然后暂停 Cocos 场景逻辑，截图比较统计面板显示、隐藏、恢复后的像素。节点检查另行临时隐藏该节点的渲染组件，仅计算实际绘制的像素。已确认不允许的重叠会给出 FAIL；对照页不能稳定复现、节点不可测或证据不足时返回 UNVERIFIED。发现重叠后可调整游戏的调试显示或 HUD 布局，按同一方案重新试玩。统计初始关闭时会记录 `stats-hidden`。这里验证的是所选视口、时点和登记内容受到 Profiler 的画面影响，文字是否可读及其他遮挡仍可通过玩家截图核对。
+
+## 检查实际使用的 3D Effect 和材质实例
+
+要求特定自定义 Effect 或分对象更新材质时，在顶层加入可选的 `meshEffect`。普通试玩会从实际工程的 Effect 元数据取得 UUID，从场景根按路径定位启用的 MeshRenderer，并用 `getRenderMaterial` 只读取得当前渲染材质。每个目标的 Effect UUID、非空 Pass 和材质对象身份会写入回执。要求独立改色时将 `independent` 置为 true，同时用玩家真实按键和像素步骤观察选中对象与相邻对象。GPU draw 次数需另用图形采集。例子对应场景下两个塔节点的核心，项目应填写自己的实际路径。
+
+```json
+{
+  "meshEffect": {
+    "asset": "assets/resources/TowerLight.effect",
+    "nodes": ["WestTower/Core", "EastTower/Core"],
+    "slot": 0,
+    "independent": true,
+    "afterStep": 1
+  }
+}
+```
+
+`afterStep: 0` 检查初始场景。省略时检查最后一步。若缺少对应资产或节点，应先核对资源与节点路径。构建进程成功但指定 Effect 导入失败时，回执会带上匹配文件的 EFX 编译错误以及构建日志。运行时出现缺失资源时，也会尝试把被点名的资源与本次构建的 EFX 诊断对应。

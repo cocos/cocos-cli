@@ -1,0 +1,13 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "type": "command",
+        "command": "/bin/sh -c 'IFS= read -r cocos_hook_node < '\\''.cocos-agent/hook-node-path'\\'' && exec \"$cocos_hook_node\" --disable-warning=ExperimentalWarning \"$@\"' cocos-hook 'tools/cocos-game-development/hooks/pink-startup-check.cjs'",
+        "windows": "& (Get-Content -LiteralPath '.cocos-agent/hook-node-path' -Encoding UTF8 -TotalCount 1 -ErrorAction Stop) '--disable-warning=ExperimentalWarning' 'tools/cocos-game-development/hooks/pink-startup-check.cjs'",
+        "cwd": ".",
+        "timeout": 50
+      }
+    ]
+  }
+}

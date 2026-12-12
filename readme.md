@@ -95,6 +95,35 @@ cocos --help
 
 For detailed command documentation, see [Commands Documentation](docs/en/commands.md).
 
+## Cocos game development Agent
+
+Run this command in an existing game repository using the Cocos CLI Node.js runtime, version 22.17.0 or later. Playwright and Chromium are only needed for automated Web playtests.
+
+```bash
+cocos agent install
+```
+
+On a new computer, use `cocos agent install --with-browser` to prepare browser playtests in the same step. It reuses Playwright and Chrome when available and prepares any missing Playwright or Chromium components using the existing Node.js runtime and npm.
+
+The installer puts Markdown instructions, skills, rules, hook guides and engine references in `docs/game-agent/cocos-game-development/`. Projects with the existing `.agents/skills/cocos-game-development/` layout keep that layout. The CLI ships executable helpers in `static/game-tools/cocos-game-development/` and installs the project tools separately in `tools/cocos-game-development/`. PinK runs the generated hook configuration in `.github/hooks/`.
+
+Use `--project <path>` from another directory. Open the project as a trusted PinK workspace and describe the desired game. You can also use the tools from the game directory:
+
+```bash
+cocos tools engine-update check
+cocos tools capabilities Node.addComponent --project . --kind api --exact
+cocos tools check-assets
+cocos tools playtest --serve
+```
+
+Installation, SDK inspection, and the bundled playtest use the same CLI selection order. An explicit `--sdk <CLI installation>` on install takes precedence and is saved for the project. Subsequent runs prefer the explicit project binding, then `COCOS_AGENT_SDK` or `COCOS_CLI_ROOT`, then automatic discovery. For a separate Engine SDK, use `--engine-path <engine directory>` or let the selected CLI resolve the project's `engineSdk.path` or its `config.local.json`. Older distributions with `packages/engine` also work.
+
+The installer enables project hooks and respects existing explicit settings. The playtest host needs Node, Playwright and Chromium. Run `cocos tools --help` for the tool list and `cocos agent install --help` for installation options. Use `cocos agent install --upgrade` to update the bundled files while preserving local edits.
+
+The opening hook checks the Engine and CLI actually used by the game. If the observed version changes, the Agent asks whether to learn from the local source, sync the selected Git upstream first, or defer. Learning reviews the affected topics and records verified usage in the existing project learning database. See the [incremental learning workflow](static/game-agent/cocos-game-development/references/updates.md).
+
+See the [implementation and file map (Chinese)](docs/zh/cocos-game-tools.md) for entry points, tools, Markdown guides and regressions.
+
 ## 🖥️ Simulator Preview
 
 The simulator is not part of `npm run build` — `npm run release` builds it automatically, or you can build it directly:

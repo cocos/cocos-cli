@@ -1,0 +1,107 @@
+'use strict';
+
+const { createHash } = require('node:crypto');
+const { statSync, realpathSync } = require('node:fs');
+const { join } = require('node:path');
+const { parseArgs } = require('node:util');
+const { DatabaseSync } = require('node:sqlite');
+const { readHook, emitHook, statePath, transaction } = require('./hook-io.cjs');
+const { commandTurn, executeReceipt, verdict } = require('./pink-command-preview.cjs');
+
+const VERIFY = '游戏源码已改变，尚缺当前版本的试玩验收。请运行真实游戏，验证本次玩家操作与画面，保存报告，直到 cocos tools playtest-gate status 返回 PASS。';
+const UNVERIFIED = '试玩仍未验收，本轮已中止。请查看运行问题或证据报告，再继续此任务。';
+const UNAVAILABLE = '试玩门禁未能核对工程。请检查工程根目录、临时目录或 cocos tools playtest-gate 后重试。';
+const GAMEPLAY = /(?:制作|开发|做|创建|修复?|完成|修改|实现|交付|验收|试玩|玩通).{0,30}(?:游戏|玩法|关卡|可玩|可交付|试玩|玩通)|(?:游戏|玩法|关卡).{0,30}(?:修|交付|验收|试玩|玩通)|\b(?:make|create|build|fix|finish|test|playtest)\b.{0,50}\b(?:game|level|playable)\b/i;
+
+function fail(event, message) {
+    if (event === 'UserPromptSubmit') return { decision: 'block', reason: message };
+    return { continue: false, stopReason: message };
+}
+
+function gateResult(project, action) {
+    const { gameFingerprint, status } = require('../scripts/playtest-gate.cjs');
+    if (action === 'fingerprint') return gameFingerprint(project);
+    if (action === 'status') return Boolean(status(project).report);
+    throw new Error('Invalid gate action');
+}
+
+function handle(document, project, options = {}) {
+    const { verify = gateResult, command, timeout = 480, projectPreview = false } = options;
+    const event = document?.hook_event_name;
+    if (!['UserPromptSubmit', 'Stop'].includes(event)) return {};
+    try {
+        const root = realpathSync.native(project);
+        if (!statSync(join(root, 'package.json'), { throwIfNoEntry: false })?.isFile()
+            || !statSync(join(root, 'assets'), { throwIfNoEntry: false })?.isDirectory()) return {};
+        if (document.cwd && realpathSync.native(document.cwd) !== root) throw new Error('workspace mismatch');
+        const session = document.session_id;
+        if (typeof session !== 'string' || !session || session.length > 1024) throw new Error('missing session');
+        const key = createHash('sha256').update(session).digest('hex');
+        const db = new DatabaseSync(statePath(root, 'cocos-playtest-hooks.sqlite3'), { timeout: 4000 });
+        try {
+            db.exec('PRAGMA trusted_schema=OFF');
+            return transaction(db, () => {
+                if (projectPreview) {
+                    const { play } = require('./pink-project-preview.cjs');
+                    const { observedPass } = require('./pink-preview-feedback.cjs');
+                    const prompt = document.prompt;
+                    const gameplayRequest = typeof prompt === 'string' && GAMEPLAY.test(prompt);
+                    const result = commandTurn(db, event, `project:${key}`, () => verify(root, 'fingerprint'),
+                        () => play(root, timeout, { trigger: 'stop' }), timeout, {
+                            repairLimit: 3, verifyUnedited: gameplayRequest,
+                            observedPass: (current, submitted) => observedPass(root, session, current, submitted),
+                            newRoleRequest: typeof prompt === 'string' && Boolean(prompt.trim()),
+                        });
+                    if (event === 'UserPromptSubmit' && !Object.keys(result).length && gameplayRequest) {
+                        return { hookSpecificOutput: { hookEventName: event, additionalContext:
+                            '在工程根用 cocos tools playtest 试玩。维修先取当前回执，新玩法可操作时跑。'
+                            + 'FAIL 优先按诊断小改并复验。收到当前版本的 browser PASS 后，直接汇报已验动作并交付。' } };
+                    }
+                    return result;
+                }
+                if (command) {
+                    const scope = createHash('sha256').update(JSON.stringify([key, command, timeout])).digest('hex');
+                    const argv = command[0] === 'node' ? [process.execPath, ...command.slice(1)] : command;
+                    return commandTurn(db, event, scope, () => verify(root, 'fingerprint'),
+                        () => verdict(executeReceipt(root, argv, timeout)), timeout);
+                }
+                db.exec('CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, baseline TEXT NOT NULL, phase TEXT NOT NULL)');
+                const row = db.prepare('SELECT baseline, phase FROM sessions WHERE id=?').get(key);
+                if (event === 'UserPromptSubmit') {
+                    if (!row) db.prepare("INSERT OR IGNORE INTO sessions VALUES (?,?, 'pending')").run(key, verify(root, 'fingerprint'));
+                    else if (row.phase === 'checked') db.prepare("UPDATE sessions SET baseline=?,phase='pending' WHERE id=?").run(verify(root, 'fingerprint'), key);
+                    else db.prepare("UPDATE sessions SET phase='pending' WHERE id=?").run(key);
+                    return {};
+                }
+                if (!row) return fail(event, '此请求未记录开工版本。请确认 UserPromptSubmit 和 Stop 两项均已启用，再发送新请求。');
+                const current = verify(root, 'fingerprint');
+                if (current === row.baseline || verify(root, 'status')) {
+                    db.prepare("UPDATE sessions SET baseline=?,phase='checked' WHERE id=?").run(current, key);
+                    return {};
+                }
+                if (row.phase === 'retry') return fail(event, UNVERIFIED);
+                db.prepare("UPDATE sessions SET phase='retry' WHERE id=?").run(key);
+                return { hookSpecificOutput: { hookEventName: 'Stop', decision: 'block', reason: VERIFY } };
+            });
+        } finally { db.close(); }
+    } catch { return fail(event, UNAVAILABLE); }
+}
+
+function main(argv) {
+    let options;
+    try {
+        const index = argv.indexOf('--preview-command');
+        const command = index < 0 ? undefined : argv.slice(index + 1);
+        const { values } = parseArgs({ args: index < 0 ? argv : argv.slice(0, index), options: {
+            'preview-timeout': { type: 'string' }, 'project-preview': { type: 'boolean' },
+        } });
+        const timeout = Number(values['preview-timeout'] ?? 480);
+        if (command && (!command.length || values['project-preview']) || !Number.isInteger(timeout) || timeout <= 0) throw new Error('invalid options');
+        options = { timeout, command, projectPreview: values['project-preview'] };
+    } catch { return fail('Stop', '请检查试玩命令及超时配置。'); }
+    try { return handle(readHook(), process.cwd(), options); }
+    catch { return fail('Stop', '试玩门禁不能读取本轮 Hook 输入。'); }
+}
+
+if (require.main === module) emitHook(main(process.argv.slice(2)));
+module.exports = { gateResult, handle };
