@@ -1,7 +1,10 @@
 import { Scene, Component, instantiate, js, MissingScript, Node, Prefab } from 'cc';
+import type { IApplyPrefabInfo } from './node';
 import { prefabUtils } from './utils';
 import dumpUtil from '../dump';
 import { Rpc } from '../../rpc';
+import { preflightLoadedPrefab } from '../source-digest';
+import { setRootSourceDigest } from '../component/explicit-state';
 import { Service } from '../core';
 // import { SceneUndoCommand } from '../../../export/undo';
 
@@ -19,6 +22,7 @@ export interface IRemovedComponentInfo {
     nodeUUID: string;
     compIndex: number;
     compData: Component;
+    applyInfo?: IApplyPrefabInfo;
 }
 
 // class ApplyRemoveComponentCommand extends SceneUndoCommand {
@@ -181,6 +185,10 @@ class ComponentOperation {
                 return null;
             }
 
+            const target = await preflightLoadedPrefab(outMostPrefabInfo.asset);
+            if (!target) return null;
+            const { info, expectedDigest } = target;
+
             targetPath.splice(0, 1);
             targetPath.push(fileID);
 
@@ -222,25 +230,28 @@ class ComponentOperation {
             if (!ret) return null;
             const prefabData = ret.prefabData;
 
-            const info = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [outMostPrefabInfo.asset._uuid]);
-
-            if (!info) return null;
-
             prefabUtils.fireBeforeChangeMsg(outMostPrefabInstanceNode);
             prefabUtils.deleteRemovedComponent(outMostPrefabInstance, targetPath);
             prefabUtils.fireChangeMsg(outMostPrefabInstanceNode);
 
-            await Rpc.getInstance().request('assetManager', 'createAsset', [{
+            const saved = await Rpc.getInstance().request('assetManager', 'createAsset', [{
                 target: info.source,
                 content: prefabData,
-                overwrite: true
+                overwrite: true,
+                ...(expectedDigest ? { expectedDigest } : {}),
             }]);
+            if (expectedDigest) setRootSourceDigest(outMostPrefabInfo.asset.data, saved.sourceDigest);
 
-            // cce.SceneFacadeManager.abortSnapshot();
+            prefabUtils.removePrefabAssetNodeInstanceCache(outMostPrefabInfo);
             return {
                 nodeUUID,
                 compIndex,
                 compData,
+                applyInfo: target.originalText === undefined ? undefined : {
+                    nodeUUID, assetUuid: assetUUID, assetSource: info.source,
+                    oldPrefabContent: target.originalText, newPrefabContent: prefabData,
+                    sourceDigest: saved.sourceDigest,
+                },
             };
         }
 
@@ -274,6 +285,10 @@ class ComponentOperation {
         // @ts-ignore
         const outMostPrefabInfo = outMostPrefabInstanceNode['_prefab'];
         if (outMostPrefabInstance && outMostPrefabInfo && outMostPrefabInfo.asset) {
+            const target = await preflightLoadedPrefab(outMostPrefabInfo.asset);
+            if (!target) return;
+            const { info, expectedDigest } = target;
+
             targetPath.splice(0, 1);
             const nodeLocalID = targetPath.slice();
             // @ts-ignore
@@ -294,35 +309,23 @@ class ComponentOperation {
 
             if (!ret) return;
 
-            const info = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [outMostPrefabInfo.asset._uuid]);
-            if (!info) return;
-
             prefabUtils.fireBeforeChangeMsg(outMostPrefabInstanceNode);
             prefabUtils.addRemovedComponent(outMostPrefabInstance, targetPath);
             prefabUtils.fireChangeMsg(outMostPrefabInstanceNode);
 
-            await Rpc.getInstance().request('assetManager', 'createAsset', [{
+            const saved = await Rpc.getInstance().request('assetManager', 'createAsset', [{
                 target: info.source,
                 content: ret.prefabData,
-                overwrite: true
+                overwrite: true,
+                ...(expectedDigest ? { expectedDigest } : {}),
             }]);
+            if (expectedDigest) setRootSourceDigest(outMostPrefabInfo.asset.data, saved.sourceDigest);
             // cce.SceneFacadeManager.abortSnapshot();
         }
     }
 
     public async applyRemovedComponent(nodeUUID: string, fileID: string) {
-        // const command = new ApplyRemoveComponentCommand(
-        //     this.undoApplyRemovedComponent.bind(this), this.doApplyRemovedComponent.bind(this));
-        // const undoID = cce.SceneFacadeManager.beginRecording(nodeUUID, { customCommand: command });
-        const removedCompInfo = await this.doApplyRemovedComponent(nodeUUID, fileID);
-        if (removedCompInfo) {
-            // command.removedCompInfo = removedCompInfo;
-            // cce.SceneFacadeManager.endRecording(undoID);
-            // cce.SceneFacadeManager.snapshot();
-            // cce.SceneFacadeManager.abortSnapshot();
-        } else {
-            // cce.SceneFacadeManager.cancelRecording(undoID);
-        }
+        await this.doApplyRemovedComponent(nodeUUID, fileID);
     }
 
     public async cloneComponentToNode(node: Node, clonedComp: Component) {

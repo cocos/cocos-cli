@@ -1,4 +1,5 @@
 import dumpUtil from '../dump';
+import { clearExplicitFields } from './explicit-state';
 import get from 'lodash/get';
 import { registerDumpComponentAccess } from '../dump/service-access';
 
@@ -186,6 +187,7 @@ export class CompManager {
             await dumpUtil.restoreComponentSnapshotProperties(component, { ...dump, value });
             component?.resetInEditor?.();
             component?.onRestore?.();
+            clearExplicitFields(component);
         } catch (error) {
             console.error(error);
             try {

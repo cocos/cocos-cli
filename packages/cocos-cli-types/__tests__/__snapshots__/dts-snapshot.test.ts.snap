@@ -52,9 +52,11 @@ import { Meta } from './builder';
 import { MetaManager } from './builder';
 import { MissingAssetInfo } from './builder';
 import { ParallelQueue } from './builder';
+import { ProjectFormatMode } from './tscene';
 import { QueryAssetsOption as QueryAssetsOption_2 } from './assets';
 import { QueryAssetType as QueryAssetType_2 } from './assets';
 import { ReloadAnimationGraphOptions as ReloadAnimationGraphOptions_2 } from './assets';
+import { SaveAssetOptions as SaveAssetOptions_2 } from './assets';
 import { SetAnimationGraphInspectorPropertyRequest as SetAnimationGraphInspectorPropertyRequest_2 } from './assets';
 import { ThumbnailInfo as ThumbnailInfo_2 } from './assets';
 import { ThumbnailSize as ThumbnailSize_2 } from './assets';
@@ -543,6 +545,7 @@ declare class Asset_2 extends Asset {
     setData(name: string, data: any): void;
 }
 export declare const ASSET_HANDLER_TYPES: readonly ["directory", "unknown", "text", "json", "spine-data", "dragonbones", "dragonbones-atlas", "terrain", "javascript", "typescript", "scene", "prefab", "sprite-frame", "tiled-map", "buffer", "image", "sign-image", "alpha-image", "texture", "texture-cube", "erp-texture-cube", "render-texture", "texture-cube-face", "rt-sprite-frame", "gltf", "gltf-mesh", "gltf-animation", "gltf-skeleton", "gltf-material", "gltf-scene", "gltf-embeded-image", "fbx", "material", "physics-material", "effect", "effect-header", "audio-clip", "animation-clip", "animation-graph", "animation-graph-variant", "animation-mask", "ttf-font", "bitmap-font", "particle", "sprite-atlas", "auto-atlas", "label-atlas", "render-pipeline", "render-stage", "render-flow", "instantiation-material", "instantiation-mesh", "instantiation-skeleton", "instantiation-animation", "video-clip", "*", "database"];
+declare type AssetChangeOrigin = 'build-gate';
 declare class AssetDB extends EventEmitter {
     static readonly version = "1.0.1";
     options: AssetDBOptions_3;
@@ -586,6 +589,7 @@ declare class AssetDB extends EventEmitter {
     refresh(path: string, options?: AssetDBRefreshOptions): Promise<number>;
     private _replaceUUID;
     private _updateAssetPathCase;
+    private _isConflictingSceneFormatPair;
     private _checkAssetsStatSync;
     private _checkAssetStat;
 }
@@ -845,14 +849,16 @@ declare class AssetManager extends EventEmitter {
     queryAssetMeta: (uuidOrURLOrPath: string) => IAssetMeta_2 | null;
     querySubAssetName: (mainUuid: string, subId: string) => string | null;
     queryAssetMtime: (uuid: string) => number | null;
+    queryProjectFormatMode(): ProjectFormatMode;
     importAsset: (source: string, target: string, options?: AssetOperationOption_2) => Promise<IAssetInfo_2[]>;
     copyAsset: (source: string, target: string, options?: AssetOperationOption_2) => Promise<IAssetInfo_2>;
     saveAssetMeta: (uuid: string, meta: IAssetMeta_2, asset?: IAsset) => Promise<void>;
-    saveAsset: (uuidOrURLOrPath: string, content: string | Buffer) => Promise<IAssetInfo_2>;
+    saveAsset: (uuidOrURLOrPath: string, content: string | Buffer, options?: SaveAssetOptions_2) => Promise<IAssetInfo_2>;
     createAsset: (options: CreateAssetOptions_2) => Promise<IAssetInfo_2>;
     refreshAsset: (pathOrUrlOrUUID: string) => Promise<number>;
     refreshAssetOnly: (pathOrUrlOrUUID: string) => Promise<number>;
-    reimportAsset: (pathOrUrlOrUUID: string) => Promise<IAssetInfo_2>;
+    reimportAsset: (pathOrUrlOrUUID: string, options?: ReimportAssetOptions) => Promise<IAssetInfo_2>;
+    changeOriginOf: (uuid: string) => AssetChangeOrigin | undefined;
     renameAsset: (source: string, newName: string, option?: AssetOperationOption_2) => Promise<any>;
     removeAsset: (uuidOrURLOrPath: string, options?: DeleteAssetOptions_2) => Promise<IAssetInfo_2 | null>;
     moveAsset: (source: string, target: string, option?: AssetMoveOptions_2) => Promise<IAssetInfo_2>;
@@ -914,6 +920,9 @@ declare class AssetManager extends EventEmitter {
     _onAssetAdd: (asset: IAsset) => Promise<void>;
     _onAssetChange: (asset: IAsset) => Promise<void>;
     _onAssetDelete: (asset: IAsset) => Promise<void>;
+    private _isMetadataScriptAsset;
+    private _reconcileAfterAssetMutation;
+    private _ensureEagerAlias;
     _onAssetAdded: (asset: IAsset) => Promise<void>;
     _onAssetChanged: (asset: IAsset) => Promise<void>;
     _onAssetDeleted: (asset: IAsset) => Promise<void>;
@@ -950,8 +959,10 @@ declare class AssetOperation extends EventEmitter {
     saveAssetMeta(uuid: string, meta: IAssetMeta_2, asset?: IAsset): Promise<void>;
     updateUserData<T extends keyof AssetUserDataMap_2 = 'unknown'>(uuidOrURLOrPath: string, userData: AssetUserDataMap_2[T]): Promise<AssetUserDataMap_2[T] | undefined>;
     updateUserDataByPath<T extends keyof AssetUserDataMap_2 = 'unknown'>(uuidOrURLOrPath: string, path: string, value: any): Promise<AssetUserDataMap_2[T] | undefined>;
-    saveAsset(uuidOrURLOrPath: string, content: string | Buffer): Promise<IAssetInfo_2>;
+    saveAsset(uuidOrURLOrPath: string, content: string | Buffer, options?: SaveAssetOptions_2): Promise<IAssetInfo_2>;
     saveAnimationGraphDocument(uuidOrURLOrPath: string, content: string | Buffer): Promise<IAssetInfo_2>;
+    private readonly _tsceneSaveQueues;
+    private _withTsceneSaveLock;
     private _saveAssetContent;
     private _validateAssetContentBeforeSave;
     private _validateScriptContentBeforeSave;
@@ -978,7 +989,9 @@ declare class AssetOperation extends EventEmitter {
     private _pathToDbUrlIfInsideAssetDB;
     private _isSameFilesystemPath;
     private _dirnameForRefresh;
-    reimportAsset(pathOrUrlOrUUID: string): Promise<IAssetInfo_2>;
+    private readonly _changeOrigins;
+    changeOriginOf(uuid: string): AssetChangeOrigin | undefined;
+    reimportAsset(pathOrUrlOrUUID: string, options?: ReimportAssetOptions): Promise<IAssetInfo_2>;
     private _reimportAsset;
     preflightMoveAsset(source: string, target: string): Promise<IAssetMovePreflightResult_2>;
     moveAsset(source: string, target: string, option?: AssetMoveOptions_2): Promise<IAssetInfo_2>;
@@ -1109,6 +1122,7 @@ export declare interface CreateAssetByTypeOptions extends AssetOperationOption {
     content?: string | Buffer | JSON;
 }
 export declare interface CreateAssetOptions {
+    expectedDigest?: string;
     target: string;
     content?: string | Buffer | JSON;
     template?: string;
@@ -1387,6 +1401,7 @@ export declare interface IAssetInfo {
     depends?: string[];
     dependeds?: string[];
     temp?: string;
+    sourceDigest?: string;
 }
 export declare interface IAssetMeta<T extends ISupportCreateType | 'unknown' = 'unknown'> {
     ver: string;
@@ -1948,6 +1963,9 @@ export declare function refresh(dir: string): Promise<number>;
 declare function refresh_2(uuid_url_path: string, options?: AssetDBRefreshOptions): Promise<number | undefined>;
 declare function reimport(uuid_url_path: string): Promise<VirtualAsset_2 | null | undefined>;
 export declare function reimportAsset(pathOrUrlOrUUID: string): Promise<IAssetInfo>;
+declare interface ReimportAssetOptions {
+    origin?: AssetChangeOrigin;
+}
 export declare interface ReloadAnimationGraphOptions {
     expected?: AnimationGraphExpectedVersion;
     discardDirty?: boolean;
@@ -1963,7 +1981,11 @@ export declare interface RtSpriteFrameAssetUserData {
     width?: number;
     height?: number;
 }
-export declare function saveAsset(pathOrUrlOrUUID: string, data: string | Buffer): Promise<IAssetInfo>;
+export declare function saveAsset(pathOrUrlOrUUID: string, data: string | Buffer, options?: SaveAssetOptions): Promise<IAssetInfo>;
+export declare interface SaveAssetOptions {
+    expectedDigest?: string;
+    checkConflict?: boolean;
+}
 export declare function saveMaterial(uuidOrUrlOrPath: string, dump: MaterialDump): Promise<void>;
 declare function saveMaterial_2(uuidOrUrlOrPath: string, dump: MaterialDump_2): Promise<void>;
 export declare function saveSerializedData(uuidOrUrlOrPath: string, patch: SerializedAssetPatch): Promise<SerializedAssetQueryResult>;
@@ -2149,6 +2171,7 @@ declare interface TypedAssetManager extends EventEmitter {
     queryAssetMeta: typeof assetQuery_2.queryAssetMeta;
     querySubAssetName: typeof assetQuery_2.querySubAssetName;
     queryAssetMtime: typeof assetQuery_2.queryAssetMtime;
+    queryProjectFormatMode(): ProjectFormatMode;
     importAsset: typeof assetOperation.importAsset;
     copyAsset: typeof assetOperation.copyAsset;
     saveAssetMeta: typeof assetOperation.saveAssetMeta;
@@ -2157,6 +2180,7 @@ declare interface TypedAssetManager extends EventEmitter {
     refreshAsset: typeof assetOperation.refreshAsset;
     refreshAssetOnly: typeof assetOperation.refreshAssetOnly;
     reimportAsset: typeof assetOperation.reimportAsset;
+    changeOriginOf: typeof assetOperation.changeOriginOf;
     renameAsset: typeof assetOperation.renameAsset;
     removeAsset: typeof assetOperation.removeAsset;
     moveAsset: typeof assetOperation.moveAsset;
@@ -2825,6 +2849,7 @@ export declare class AssetDB extends EventEmitter_2 {
     refresh(path: string, options?: AssetDBRefreshOptions): Promise<number>;
     private _replaceUUID;
     private _updateAssetPathCase;
+    private _isConflictingSceneFormatPair;
     private _checkAssetsStatSync;
     private _checkAssetStat;
 }
@@ -2871,6 +2896,7 @@ declare class AssetDB_2 extends EventEmitter_2 {
     refresh(path: string, options?: AssetDBRefreshOptions_2): Promise<number>;
     private _replaceUUID;
     private _updateAssetPathCase;
+    private _isConflictingSceneFormatPair;
     private _checkAssetsStatSync;
     private _checkAssetStat;
 }
@@ -4359,6 +4385,7 @@ export declare interface IAssetInfo_2 {
     depends?: string[];
     dependeds?: string[];
     temp?: string;
+    sourceDigest?: string;
 }
 export declare type IAssetInfoMap = Record<UUID, IAssetInfo>;
 export declare interface IAssetMeta<T extends ISupportCreateType | 'unknown' = 'unknown'> {
@@ -8688,6 +8715,7 @@ export declare interface IAssetInfo {
     depends?: string[];
     dependeds?: string[];
     temp?: string;
+    sourceDigest?: string;
 }
 export declare interface IAssetMeta<T extends ISupportCreateType | 'unknown' = 'unknown'> {
     ver: string;
@@ -8928,6 +8956,7 @@ export declare interface ICreatePrefabFromNodeParams {
     nodePath: string;
     dbURL: string;
     overwrite?: boolean;
+    expectedDigest?: string;
 }
 export declare type ICreateType = typeof CREATE_TYPES[number];
 export declare interface ICustomLayerConfig {
@@ -8948,11 +8977,15 @@ export declare interface IDuplicateParams {
     paths: string[];
 }
 export declare interface IEditorService extends IServiceEvents {
+    querySyncState(): Promise<IEditorSyncState>;
+    setImplicitSaveCheckConflict(on: boolean): void;
     getCurrentEditorType(): 'scene' | 'prefab' | 'unknown';
     open(params: IOpenOptions): Promise<TEditorEntity>;
     close(params: ICloseOptions): Promise<boolean>;
     save(params: ISaveOptions): Promise<IAssetInfo>;
+    saveAs(params: ISaveOptions): Promise<IAssetInfo>;
     reload(params: IReloadOptions): Promise<ReloadResult>;
+    reloadFromDisk(params?: IReloadFromDiskOptions): Promise<IReloadFromDiskResult>;
     create(params: ICreateOptions): Promise<IBaseIdentifier>;
     hasOpen(): Promise<boolean>;
     queryCurrent(): Promise<TEditorEntity | null>;
@@ -8964,6 +8997,21 @@ export declare interface IEditorService extends IServiceEvents {
     releaseRuntimeScene(): void;
     lock(): Promise<void>;
     unlock(): void;
+}
+export declare interface IEditorSyncDependency {
+    uuid: string;
+    path: string;
+    sourceDigest?: string;
+}
+export declare interface IEditorSyncState {
+    uuid: string | null;
+    path: string | null;
+    generation: number;
+    dirty: boolean;
+    implicitSaveCheckConflict: boolean;
+    inPreview: boolean;
+    sourceDigest?: string;
+    dependencies: IEditorSyncDependency[];
 }
 export declare interface IEngineService extends IServiceEvents {
     init(): Promise<void>;
@@ -9367,6 +9415,7 @@ export declare interface INodeTreeItem {
 }
 export declare interface IOpenOptions extends INodeDumpOptions {
     urlOrUUID: string;
+    saveCurrent?: boolean;
 }
 export declare interface IOperationService {
     addListener(type: OperationEvent, listener: Function, priority?: number): void;
@@ -9741,6 +9790,28 @@ export declare interface IRegeneratePolygon2DPointsResult {
     pointCount: number;
     source: Polygon2DPointsSource;
 }
+export declare interface IReloadFromDiskDiagnostic {
+    severity: 'error' | 'warning';
+    code?: string;
+    message: string;
+    line?: number;
+    column?: number;
+}
+export declare interface IReloadFromDiskOptions {
+    expectedUuid?: string;
+    discardDirty?: boolean;
+}
+export declare interface IReloadFromDiskResult {
+    ok: boolean;
+    code: TReloadFromDiskCode;
+    uuid?: string;
+    url?: string;
+    message?: string;
+    diagnostics?: IReloadFromDiskDiagnostic[];
+    sourceDigest?: string;
+    restoredSelection?: string[];
+    rolledBack?: boolean;
+}
 export declare interface IReloadOptions {
     urlOrUUID?: string;
     preserveUndoHistory?: boolean;
@@ -9766,7 +9837,9 @@ export declare interface IRevertToPrefabParams {
     nodePath: string;
 }
 export declare interface ISaveOptions {
+    expectedDigest?: string;
     urlOrUUID?: string;
+    checkConflict?: boolean;
 }
 export declare interface IScene {
     path: string;
@@ -10109,6 +10182,7 @@ export declare interface IUndoRedoResult {
     commandId?: string;
     label?: string;
     reason?: string;
+    code?: string;
 }
 export declare interface IUndoScope {
     assetUuid?: string;
@@ -10141,6 +10215,7 @@ export declare interface IUndoService {
     canUndo(options?: IUndoOperationOptions): boolean;
     canRedo(options?: IUndoOperationOptions): boolean;
     markSaved(): void;
+    markSaved(checkpoint?: IUndoCheckpoint): void;
     hasActiveRecording(uuid?: string): boolean;
     isApplying(): boolean;
 }
@@ -10632,6 +10707,7 @@ export declare interface TextureCubeAssetUserData extends TextureBaseAssetUserDa
     top?: string;
     bottom?: string;
 }
+export declare type TReloadFromDiskCode = 'OK' | 'NO_EDITOR' | 'RUNTIME_SCENE' | 'UUID_MISMATCH' | 'DIRTY' | 'ASSET_NOT_FOUND' | 'IMPORT_FAILED' | 'LOAD_FAILED';
 export declare type TSceneTemplateType = typeof SCENE_TEMPLATE_TYPE[number];
 export declare type UIAlignType = 'top' | 'v-center' | 'bottom' | 'left' | 'h-center' | 'right';
 export declare type UpdateCreateDragResult = CreateDragResult<CreateDragSession | {
@@ -11346,7 +11422,7 @@ export declare function getConfig(useDefault?: boolean): Promise<IEngineConfig>;
 export declare function getInfo(): Promise<EngineInfo>;
 export declare function getRenderConfig(): Promise<ModuleRenderConfig>;
 declare function getRootData(data: IFileData): IFileData[File.Instances];
-declare function getUintArrayCtor(maxElement: number): Uint8ArrayConstructor | Uint16ArrayConstructor | Uint32ArrayConstructor;
+declare function getUintArrayCtor(maxElement: number): Uint32ArrayConstructor | Uint8ArrayConstructor | Uint16ArrayConstructor;
 declare function getUuidFromLibPath(path: string): string;
 declare function hasOwnConfigKey(object: object | undefined, key: string): boolean;
 declare interface IAddPrefabInfoOption {
@@ -12323,6 +12399,7 @@ export declare namespace Assets {
         AssetPropertySchemaMap,
         IAssetInfo,
         AssetOperationOption,
+        SaveAssetOptions,
         AssetMoveOptions,
         IAssetMoveConflict,
         IAssetMovePreflightResult,
@@ -12540,6 +12617,7 @@ export declare interface ConvertTarget {
 }
 export declare function copyAsset(source: string, target: string, options?: AssetOperationOption): Promise<IAssetInfo>;
 export declare type CoverageReason = 'tier0-missing' | 'roster-open' | 'class-open' | 'field-unknown' | 'class-opaque' | 'class-reference-only' | 'dynamic-enum' | 'dynamic-bitmask' | 'semantics-mismatch';
+export declare function create(projectPath: string, type?: ProjectType, sceneFormat?: 'text' | 'json'): Promise<boolean>;
 export declare function createAsset(options: CreateAssetOptions): Promise<IAssetInfo>;
 export declare function createAssetByType(ccType: ISupportCreateType, dirOrUrl: string, baseName: string, options?: CreateAssetByTypeOptions): Promise<IAssetInfo>;
 export declare interface CreateAssetByTypeOptions extends AssetOperationOption {
@@ -12547,6 +12625,7 @@ export declare interface CreateAssetByTypeOptions extends AssetOperationOption {
     content?: string | Buffer | JSON;
 }
 export declare interface CreateAssetOptions {
+    expectedDigest?: string;
     target: string;
     content?: string | Buffer | JSON;
     template?: string;
@@ -12951,6 +13030,7 @@ export declare interface IAssetInfo {
     depends?: string[];
     dependeds?: string[];
     temp?: string;
+    sourceDigest?: string;
 }
 export declare interface IAssetMeta<T extends ISupportCreateType | 'unknown' = 'unknown'> {
     ver: string;
@@ -13796,10 +13876,12 @@ export declare class ProgrammingFacet {
 export declare namespace Project {
     export {
         init_5 as init,
+        create,
         open_2 as open,
         close_2 as close,
         getInfo_2 as getInfo,
         get_2 as get,
+        ProjectType,
         discoverProjectBackend,
         ProjectBackendError,
         ProjectBackendDescriptor,
@@ -13824,6 +13906,7 @@ export declare class Project_2 implements IProject {
     get tmpDir(): string;
     get libraryDir(): string;
     static create(projectPath: string, type?: ProjectType): Promise<boolean>;
+    static create(projectPath: string, type?: ProjectType, explicitSceneFormat?: 'text' | 'json'): Promise<boolean>;
     getInfo(): ProjectInfo;
     getInfo(key: string): any;
     updateInfo<T>(keyOrValue: string | ProjectInfo, value?: T): Promise<boolean>;
@@ -13955,7 +14038,11 @@ export declare interface RuntimeModuleSource {
 }
 export declare function save(force?: boolean, scope?: ConfigurationScope): Promise<void>;
 export declare const SAVE_CONFLICT = "SAVE_CONFLICT";
-export declare function saveAsset(pathOrUrlOrUUID: string, data: string | Buffer): Promise<IAssetInfo>;
+export declare function saveAsset(pathOrUrlOrUUID: string, data: string | Buffer, options?: SaveAssetOptions): Promise<IAssetInfo>;
+export declare interface SaveAssetOptions {
+    expectedDigest?: string;
+    checkConflict?: boolean;
+}
 export declare function saveMaterial(uuidOrUrlOrPath: string, dump: MaterialDump): Promise<void>;
 export declare function saveSerializedData(uuidOrUrlOrPath: string, patch: SerializedAssetPatch): Promise<SerializedAssetQueryResult>;
 export declare namespace Scene {
@@ -14043,7 +14130,8 @@ export declare interface SceneSessionDescriptor {
 }
 export declare class SceneSessionError extends Error {
     readonly code: string;
-    constructor(code: string, message: string);
+    readonly errorCode?: string | undefined;
+    constructor(code: string, message: string, errorCode?: string | undefined);
 }
 export declare interface SceneSessionEvent {
     sequence: number;
@@ -14385,6 +14473,7 @@ export declare namespace CoreProjectIndex {
         project as default
     }
 }
+export declare function create(projectPath: string, type?: ProjectType, sceneFormat?: 'text' | 'json'): Promise<boolean>;
 export declare function discoverProjectBackend(project: string): Promise<ProjectBackendDescriptor | null>;
 export declare namespace Editor {
     export {
@@ -14431,6 +14520,7 @@ export declare class Project implements IProject {
     get tmpDir(): string;
     get libraryDir(): string;
     static create(projectPath: string, type?: ProjectType): Promise<boolean>;
+    static create(projectPath: string, type?: ProjectType, explicitSceneFormat?: 'text' | 'json'): Promise<boolean>;
     getInfo(): ProjectInfo;
     getInfo(key: string): any;
     updateInfo<T>(keyOrValue: string | ProjectInfo, value?: T): Promise<boolean>;
@@ -14619,6 +14709,8 @@ import { IDeleteNodeResult } from './cli';
 import { IDesignResolution } from './engine';
 import { IDuplicateParams } from './cli';
 import { IEditorService } from './cli';
+import { IEditorSyncDependency } from './cli';
+import { IEditorSyncState } from './cli';
 import { IEngineService } from './cli';
 import { IEraseLODOptions } from './cli';
 import { IExecuteComponentMethodOptions } from './cli';
@@ -14704,6 +14796,9 @@ import { IReflectionProbeService } from './cli';
 import { IReflectionProbeTaskState } from './cli';
 import { IRegeneratePolygon2DPointsOptions } from './cli';
 import { IRegeneratePolygon2DPointsResult } from './cli';
+import { IReloadFromDiskDiagnostic } from './cli';
+import { IReloadFromDiskOptions } from './cli';
+import { IReloadFromDiskResult } from './cli';
 import { IReloadOptions } from './cli';
 import { IRemoveArrayElementParams } from './cli';
 import { IRemoveComponentOptions } from './cli';
@@ -14775,6 +14870,7 @@ import { Prefab } from 'cc';
 import { PrefabCanvasHandling } from './cli';
 import { PrefabState } from './cli';
 import { PreviewPlayState } from './cli';
+import { ProjectFormatMode } from './tscene';
 import { QueryAssetsOption } from './assets';
 import { QueryAssetType } from './assets';
 import { ReferenceImageVisibilityReason } from './cli';
@@ -14782,6 +14878,7 @@ import { ReloadAnimationGraphOptions } from './assets';
 import { ReloadResult } from './cli';
 import type { Request as Request_2 } from 'express';
 import type { Response as Response_2 } from 'express';
+import { SaveAssetOptions } from './assets';
 import { Scene } from 'cc';
 import { SCENE_TEMPLATE_TYPE } from './cli';
 import { SceneAsset } from 'cc';
@@ -14816,6 +14913,7 @@ import { TerrainSculptTool } from './cli';
 import { Texture2D } from 'cc';
 import { ThumbnailInfo } from './assets';
 import { ThumbnailSize } from './assets';
+import { TReloadFromDiskCode } from './cli';
 import { TSceneTemplateType } from './cli';
 import { UIAlignType } from './cli';
 import { UpdateCreateDragResult } from './cli';
@@ -15005,6 +15103,7 @@ declare class Asset_2 extends Asset {
     setData(name: 'output', data: IExportData): void;
     setData(name: string, data: any): void;
 }
+declare type AssetChangeOrigin = 'build-gate';
 declare class AssetDB extends EventEmitter {
     static readonly version = "1.0.1";
     options: AssetDBOptions;
@@ -15048,6 +15147,7 @@ declare class AssetDB extends EventEmitter {
     refresh(path: string, options?: AssetDBRefreshOptions): Promise<number>;
     private _replaceUUID;
     private _updateAssetPathCase;
+    private _isConflictingSceneFormatPair;
     private _checkAssetsStatSync;
     private _checkAssetStat;
 }
@@ -15152,14 +15252,16 @@ declare class AssetManager extends EventEmitter {
     queryAssetMeta: (uuidOrURLOrPath: string) => IAssetMeta | null;
     querySubAssetName: (mainUuid: string, subId: string) => string | null;
     queryAssetMtime: (uuid: string) => number | null;
+    queryProjectFormatMode(): ProjectFormatMode;
     importAsset: (source: string, target: string, options?: AssetOperationOption) => Promise<IAssetInfo[]>;
     copyAsset: (source: string, target: string, options?: AssetOperationOption) => Promise<IAssetInfo>;
     saveAssetMeta: (uuid: string, meta: IAssetMeta, asset?: IAsset) => Promise<void>;
-    saveAsset: (uuidOrURLOrPath: string, content: string | Buffer) => Promise<IAssetInfo>;
+    saveAsset: (uuidOrURLOrPath: string, content: string | Buffer, options?: SaveAssetOptions) => Promise<IAssetInfo>;
     createAsset: (options: CreateAssetOptions) => Promise<IAssetInfo>;
     refreshAsset: (pathOrUrlOrUUID: string) => Promise<number>;
     refreshAssetOnly: (pathOrUrlOrUUID: string) => Promise<number>;
-    reimportAsset: (pathOrUrlOrUUID: string) => Promise<IAssetInfo>;
+    reimportAsset: (pathOrUrlOrUUID: string, options?: ReimportAssetOptions) => Promise<IAssetInfo>;
+    changeOriginOf: (uuid: string) => AssetChangeOrigin | undefined;
     renameAsset: (source: string, newName: string, option?: AssetOperationOption) => Promise<any>;
     removeAsset: (uuidOrURLOrPath: string, options?: DeleteAssetOptions) => Promise<IAssetInfo | null>;
     moveAsset: (source: string, target: string, option?: AssetMoveOptions) => Promise<IAssetInfo>;
@@ -15221,6 +15323,9 @@ declare class AssetManager extends EventEmitter {
     _onAssetAdd: (asset: IAsset) => Promise<void>;
     _onAssetChange: (asset: IAsset) => Promise<void>;
     _onAssetDelete: (asset: IAsset) => Promise<void>;
+    private _isMetadataScriptAsset;
+    private _reconcileAfterAssetMutation;
+    private _ensureEagerAlias;
     _onAssetAdded: (asset: IAsset) => Promise<void>;
     _onAssetChanged: (asset: IAsset) => Promise<void>;
     _onAssetDeleted: (asset: IAsset) => Promise<void>;
@@ -15254,8 +15359,10 @@ declare class AssetOperation extends EventEmitter {
     saveAssetMeta(uuid: string, meta: IAssetMeta, asset?: IAsset): Promise<void>;
     updateUserData<T extends keyof AssetUserDataMap = 'unknown'>(uuidOrURLOrPath: string, userData: AssetUserDataMap[T]): Promise<AssetUserDataMap[T] | undefined>;
     updateUserDataByPath<T extends keyof AssetUserDataMap = 'unknown'>(uuidOrURLOrPath: string, path: string, value: any): Promise<AssetUserDataMap[T] | undefined>;
-    saveAsset(uuidOrURLOrPath: string, content: string | Buffer): Promise<IAssetInfo>;
+    saveAsset(uuidOrURLOrPath: string, content: string | Buffer, options?: SaveAssetOptions): Promise<IAssetInfo>;
     saveAnimationGraphDocument(uuidOrURLOrPath: string, content: string | Buffer): Promise<IAssetInfo>;
+    private readonly _tsceneSaveQueues;
+    private _withTsceneSaveLock;
     private _saveAssetContent;
     private _validateAssetContentBeforeSave;
     private _validateScriptContentBeforeSave;
@@ -15282,7 +15389,9 @@ declare class AssetOperation extends EventEmitter {
     private _pathToDbUrlIfInsideAssetDB;
     private _isSameFilesystemPath;
     private _dirnameForRefresh;
-    reimportAsset(pathOrUrlOrUUID: string): Promise<IAssetInfo>;
+    private readonly _changeOrigins;
+    changeOriginOf(uuid: string): AssetChangeOrigin | undefined;
+    reimportAsset(pathOrUrlOrUUID: string, options?: ReimportAssetOptions): Promise<IAssetInfo>;
     private _reimportAsset;
     preflightMoveAsset(source: string, target: string): Promise<IAssetMovePreflightResult>;
     moveAsset(source: string, target: string, option?: AssetMoveOptions): Promise<IAssetInfo>;
@@ -15578,11 +15687,17 @@ export declare namespace CoreSceneCommonIndex {
         CREATE_TYPES,
         ICreateType,
         ReloadResult,
+        TReloadFromDiskCode,
+        IReloadFromDiskDiagnostic,
+        IReloadFromDiskResult,
+        IEditorSyncDependency,
+        IEditorSyncState,
         IBaseIdentifier,
         ICreateOptions,
         ISaveOptions,
         IOpenOptions,
         IReloadOptions,
+        IReloadFromDiskOptions,
         ICloseOptions,
         IScene,
         IScriptService,
@@ -15939,11 +16054,17 @@ export declare namespace CoreSceneIndex {
         CREATE_TYPES,
         ICreateType,
         ReloadResult,
+        TReloadFromDiskCode,
+        IReloadFromDiskDiagnostic,
+        IReloadFromDiskResult,
+        IEditorSyncDependency,
+        IEditorSyncState,
         IBaseIdentifier,
         ICreateOptions,
         ISaveOptions,
         IOpenOptions,
         IReloadOptions,
+        IReloadFromDiskOptions,
         ICloseOptions,
         IScene,
         IScriptService,
@@ -16323,14 +16444,24 @@ declare class EditorService extends BaseService<IEditorEvents> implements IEdito
     private lockPromise;
     private lockResolve;
     private _isReloading;
+    private isRuntimeSceneAdopted;
     private lifecyclePromise;
     private editorSessionGeneration;
+    private implicitSaveCheckConflict;
+    setImplicitSaveCheckConflict(on: boolean): void;
+    get checksImplicitSaves(): boolean;
+    get editsTextDocument(): boolean;
+    private _isCanvasPristine;
+    private saveBeforeClose;
+    private closeProtected;
     lock(): Promise<void>;
     unlock(): void;
     waitLocks(): Promise<void>;
     getCurrentEditorType(): 'scene' | 'prefab' | 'unknown';
     getCurrentEditorUuid(): string | null;
     getEditorSession(): IEditorSessionSnapshot;
+    querySyncState(): Promise<IEditorSyncState>;
+    private loadedPrefabs;
     isCurrentEditorSession(session: IEditorSessionSnapshot): boolean;
     runForSession<T>(session: IEditorSessionSnapshot, operation: (save: () => Promise<unknown>) => Promise<T>): Promise<T>;
     private invalidateEditorSession;
@@ -16359,6 +16490,12 @@ declare class EditorService extends BaseService<IEditorEvents> implements IEdito
     private assertSavedTarget;
     private isSaveTargetCompatible;
     reload(params: IReloadOptions): Promise<ReloadResult>;
+    reloadFromDisk(params?: IReloadFromDiskOptions): Promise<IReloadFromDiskResult>;
+    private reloadFromDiskUnlocked;
+    private withDiskReload;
+    private refreshImported;
+    private refreshTextClosure;
+    private reloadCandidate;
     reloadForSession(params: IReloadOptions, session: IEditorSessionSnapshot): Promise<ReloadResult>;
     private reloadUnlocked;
     private runLifecycle;
@@ -16366,6 +16503,7 @@ declare class EditorService extends BaseService<IEditorEvents> implements IEdito
     onScriptExecutionFinished(): void;
     private _clearUndoHistory;
     private _markUndoSaved;
+    private _isUndoDirty;
 }
 declare type EncodedPropertyOperation = 'reset' | 'create';
 declare interface EncodedPropertyOperationCapabilities {
@@ -16506,6 +16644,7 @@ export declare namespace Host {
         CoreSceneRuntimeResourcesSettings
     }
 }
+declare type HostEditorMethods = Pick<IEditorService, 'querySyncState' | 'setImplicitSaveCheckConflict'>;
 declare class I18n {
     _lang: string;
     private _instance;
@@ -16853,6 +16992,7 @@ declare interface ILightFXTextureSource {
     fileName: string;
 }
 declare interface IMainModule {
+    textAssetHost: typeof textAssetHost;
     'assetManager': typeof typedAssetManager;
     'programming': typeof _default;
     'sceneConfigInstance': typeof sceneConfigInstance;
@@ -17048,7 +17188,7 @@ declare type IPublicCameraService = Pick<ICameraService, 'focus' | 'defaultFocus
     is2D: boolean;
 };
 declare type IPublicComponentService = Omit<IComponentService, keyof IServiceEvents | 'init' | 'unregisterCompMgrEvents' | 'reset' | 'queryClasses' | 'queryFunctionOfNode' | 'queryComponents' | 'executeMethod' | 'hasScript'>;
-declare interface IPublicEditorService extends Omit<IEditorService, 'getRootNode' | 'getCurrentEditorType' | 'adoptRuntimeScene' | 'releaseRuntimeScene' | 'lock' | 'unlock' | keyof IServiceEvents> {
+declare interface IPublicEditorService extends Omit<IEditorService, 'querySyncState' | 'setImplicitSaveCheckConflict' | 'getRootNode' | 'getCurrentEditorType' | 'adoptRuntimeScene' | 'releaseRuntimeScene' | 'lock' | 'unlock' | keyof IServiceEvents> {
 }
 declare interface IPublicEngineService extends Omit<IEngineService, 'initCustomLayer' | 'pause' | 'resume' | 'stopTick' | 'enterAnimationMode' | 'exitAnimationMode' | keyof IServiceEvents> {
 }
@@ -17827,6 +17967,7 @@ declare class PrefabService extends BaseService<IPrefabEvents> implements IPrefa
     init(): void;
     createPrefabFromNode(params: ICreatePrefabFromNodeParams): Promise<INode>;
     applyPrefabChanges(params: IApplyPrefabChangesParams): Promise<boolean>;
+    private applyWithUndo;
     revertToPrefab(params: IRevertToPrefabParams): Promise<boolean>;
     unpackPrefabInstance(params: IUnpackPrefabInstanceParams): Promise<INode>;
     isPrefabInstance(params: IIsPrefabInstanceParams): Promise<boolean>;
@@ -17834,6 +17975,9 @@ declare class PrefabService extends BaseService<IPrefabEvents> implements IPrefa
     getPrefabInfo(params: IGetPrefabInfoParams): Promise<IPrefab | null>;
     onEditorOpened(): void;
     onEditorDisposed(): void;
+    private diskReloadActive;
+    setDiskReloadActive(active: boolean): void;
+    invalidateSoftReload(): void;
     onNodeRemoved(node: Node_2): void;
     onNodeChangedInGeneralMode(node: Node_2, opts: IChangeNodeOptions, root: Node_2 | Scene | null): void;
     onAddNode(node: Node_2): void;
@@ -17844,6 +17988,7 @@ declare class PrefabService extends BaseService<IPrefabEvents> implements IPrefa
     checkToRemoveTargetOverride(source: Node_2 | Component, root: Node_2 | Scene | null): void;
     createPrefabAssetFromNode(nodeUUID: string, url: string, options?: {
         overwrite: boolean;
+        expectedDigest?: string;
     }): Promise<Node_2 | null>;
     linkNodeWithPrefabAsset(nodeUUID: string | Node_2, assetUuid: string | any): Promise<void>;
     generatePrefabDataFromNode(nodeUUID: string | Node_2): {
@@ -18092,6 +18237,9 @@ declare function register(name?: string): ClassDecorator;
 declare function registerNodeCreateDragFactory(value: Factory): () => void;
 declare function registerTerrainSessionResolver(resolve: (terrain: Terrain) => TerrainSession | null): () => void;
 declare function registerViewUpdate(update: (dt: number) => void): () => void;
+declare interface ReimportAssetOptions {
+    origin?: AssetChangeOrigin;
+}
 declare function reloadLocalI18n(): Promise<void>;
 declare function removePrefabPreviewCanvasNode(previewCanvasNode: Node_2): void;
 declare function removePreviewAssetCache(uuid: string): void;
@@ -18117,6 +18265,7 @@ declare class RpcProxy implements SceneRpcClient {
     startup(prc?: undefined): undefined;
     setCommandProvider(provider: ISceneCommandProvider_2): SceneCommandProviderRegistration_2;
     resetCommandProvider(): void;
+    requestHostEditor<M extends keyof HostEditorMethods>(method: M, args: Parameters<HostEditorMethods[M]>): Promise<Awaited<ReturnType<HostEditorMethods[M]>>>;
     request<K extends keyof IPublicServiceManager, M extends keyof IPublicServiceManager[K]>(module: K, method: M, ...rest: Parameters<SceneServiceMethod<K, M>> extends [] ? [args?: [], options?: SceneCommandRequestOptions_2] : [args: Parameters<SceneServiceMethod<K, M>>, options?: SceneCommandRequestOptions_2]): Promise<Awaited<ReturnType<SceneServiceMethod<K, M>>>>;
     notify<K extends keyof IPublicServiceManager, M extends keyof IPublicServiceManager[K]>(module: K, method: M, args?: Parameters<SceneServiceMethod<K, M>>): void;
     executeLocal(module: string, method: string, args?: any[]): Promise<any>;
@@ -18161,12 +18310,16 @@ declare const Scene_2: {
     scriptChange: () => Promise<void>;
     queryScriptCid: (uuid: string) => Promise<string | null>;
     queryScriptName: (uuid: string) => Promise<string | null>;
+    querySyncState(): Promise<IEditorSyncState>;
+    setImplicitSaveCheckConflict(on: boolean): Promise<void>;
     open(params: IOpenOptions): Promise<ISceneInfo | INodeInfo>;
     queryCurrent(): Promise<ISceneInfo | INodeInfo | null>;
     close: (params: ICloseOptions) => Promise<boolean>;
     save: (params: ISaveOptions) => Promise<IAssetInfo>;
     create: (params: ICreateOptions) => Promise<IBaseIdentifier>;
     reload: (params: IReloadOptions) => Promise<ReloadResult>;
+    saveAs: (params: ISaveOptions) => Promise<IAssetInfo>;
+    reloadFromDisk: (params?: IReloadFromDiskOptions) => Promise<IReloadFromDiskResult>;
     hasOpen: () => Promise<boolean>;
     querySceneSerializedData: () => Promise<string>;
 };
@@ -18325,11 +18478,17 @@ export declare namespace SceneCommon {
         CREATE_TYPES,
         ICreateType,
         ReloadResult,
+        TReloadFromDiskCode,
+        IReloadFromDiskDiagnostic,
+        IReloadFromDiskResult,
+        IEditorSyncDependency,
+        IEditorSyncState,
         IBaseIdentifier,
         ICreateOptions,
         ISaveOptions,
         IOpenOptions,
         IReloadOptions,
+        IReloadFromDiskOptions,
         ICloseOptions,
         IScene,
         IScriptService,
@@ -18612,13 +18771,14 @@ export declare interface SceneEventBatch {
     events: SceneSessionEvent[];
 }
 declare class SceneHostLocalExecutor {
-    private readonly modules;
     private readonly rpc;
+    private readonly modules;
     constructor(modules?: SceneHostModules);
     executeLocal(module: string, method: string, args?: any[]): Promise<any>;
     dispose(): void;
 }
 declare interface SceneHostModules {
+    textAssetHost?: typeof textAssetHost;
     assetManager: typeof typedAssetManager;
     programming: typeof _default;
     sceneConfigInstance: typeof sceneConfigInstance;
@@ -18844,7 +19004,8 @@ export declare interface SceneSessionDescriptor {
 }
 export declare class SceneSessionError extends Error {
     readonly code: string;
-    constructor(code: string, message: string);
+    readonly errorCode?: string | undefined;
+    constructor(code: string, message: string, errorCode?: string | undefined);
 }
 export declare interface SceneSessionEvent {
     sequence: number;
@@ -19014,6 +19175,11 @@ declare class ScriptManager {
     isCompiling(): boolean;
     getCurrentTaskId(): string | null;
     isTargetReady(targetName: string): boolean;
+    flushCompilation(): Promise<{
+        revision: number;
+        loaderContext: unknown;
+        cceModuleMap: CCEModuleMap;
+    }>;
     ensureScriptsLoaded(scriptUuids: string[], pluginScripts?: IPluginScriptInfo[]): Promise<void>;
     loadScript(scriptUuids: string[], pluginScripts?: IPluginScriptInfo[]): Promise<void>;
     queryCCEModuleMap(): CCEModuleMap;
@@ -19202,6 +19368,18 @@ declare interface TerrainSession {
     setPaintBrushTexture(texture: Texture2D | null): void;
     readTerrainBlock(): ITerrainBlockData | null;
 }
+declare const textAssetHost: {
+    waitForTextAssetImport: typeof waitForTextAssetImport;
+    assertSceneOpenTarget(uuid: string, requireSource: boolean): void;
+    queryTextSourceDigest(uuid: string): string | null;
+    readTextPrefabSource(uuid: string, expectedDigest: string): string;
+    queryTextPrefabDependencies(uuid: string): {
+        uuid: string;
+        file: string;
+        digest: string;
+        importedDigest?: string;
+    }[];
+};
 declare class Transition<TState extends IState> {
     fromState: TState;
     toState: TState;
@@ -19239,6 +19417,7 @@ declare interface TypedAssetManager extends EventEmitter {
     queryAssetMeta: typeof assetQuery_2.queryAssetMeta;
     querySubAssetName: typeof assetQuery_2.querySubAssetName;
     queryAssetMtime: typeof assetQuery_2.queryAssetMtime;
+    queryProjectFormatMode(): ProjectFormatMode;
     importAsset: typeof assetOperation.importAsset;
     copyAsset: typeof assetOperation.copyAsset;
     saveAssetMeta: typeof assetOperation.saveAssetMeta;
@@ -19247,6 +19426,7 @@ declare interface TypedAssetManager extends EventEmitter {
     refreshAsset: typeof assetOperation.refreshAsset;
     refreshAssetOnly: typeof assetOperation.refreshAssetOnly;
     reimportAsset: typeof assetOperation.reimportAsset;
+    changeOriginOf: typeof assetOperation.changeOriginOf;
     renameAsset: typeof assetOperation.renameAsset;
     removeAsset: typeof assetOperation.removeAsset;
     moveAsset: typeof assetOperation.moveAsset;
@@ -19322,6 +19502,7 @@ declare class UndoService extends BaseService<IUndoEvents> implements IUndoServi
     push(command: IUndoCommand): void;
     pushWithPrevious(command: IUndoCommand, options: IUndoPushWithPreviousOptions): void;
     markSaved(): void;
+    markSaved(checkpoint?: IUndoCheckpoint): void;
     hasActiveRecording(uuid?: string): boolean;
     isApplying(): boolean;
     private _emitDirtyIfChanged;
@@ -19417,6 +19598,7 @@ declare class VirtualAsset_2 {
     depend(fileOrUuidOrUrl: string): void;
     getSwapSpace<T>(): T;
 }
+declare function waitForTextAssetImport(uuid: string): Promise<void>;
 declare function withLightProbeTransformScenes(nodes: Node_2[]): Node_2[];
 declare function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message?: string): Promise<T>;
 export declare class WorkerSceneCommandProvider implements ISceneCommandProvider {
@@ -19711,6 +19893,11 @@ declare class ScriptManager {
     isCompiling(): boolean;
     getCurrentTaskId(): string | null;
     isTargetReady(targetName: string): boolean;
+    flushCompilation(): Promise<{
+        revision: number;
+        loaderContext: unknown;
+        cceModuleMap: CCEModuleMap;
+    }>;
     ensureScriptsLoaded(scriptUuids: string[], pluginScripts?: IPluginScriptInfo_2[]): Promise<void>;
     loadScript(scriptUuids: string[], pluginScripts?: IPluginScriptInfo_2[]): Promise<void>;
     queryCCEModuleMap(): CCEModuleMap;

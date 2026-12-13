@@ -1,4 +1,5 @@
 import type { IUndoCheckpoint, IUndoCommand, IUndoGroupOptions, IUndoOperationOptions, IUndoPushWithPreviousOptions, IUndoRedoResult, IUndoScope } from '../../../common';
+import { isSaveConflictError, SAVE_CONFLICT } from '../../../../tscene/errors';
 import { SceneUndoCommand, SceneUndoCommandID } from './undo-command';
 import { CompositeCommand } from './commands/composite-command';
 import { ISnapshotAdapter, SnapshotCommand } from './commands/snapshot-command';
@@ -32,7 +33,11 @@ interface IActiveSnapshotRecording {
     before: Map<string, any> | Promise<Map<string, any>>;
 }
 
+// Distinct from null (the initial cursor) and every generated command id.
+const UNREACHABLE_SAVE = '\0unreachable-save';
+
 class SceneUndoManager {
+    private _bottomId: string | null = null;
     private _commandArray: IUndoCommand[] = [];
     private _index = -1;
     private _lastSavedCommandId: string | null = null;
@@ -142,6 +147,7 @@ class SceneUndoManager {
         this._commandArray.length = 0;
         this._index = -1;
         this._lastSavedCommandId = null;
+        this._bottomId = null;
         this._checkpointGeneration++;
         this._autoCommands.length = 0;
         this._manualCommands.length = 0;
@@ -155,8 +161,12 @@ class SceneUndoManager {
         this.reset();
     }
 
-    markSaved(): void {
-        this._lastSavedCommandId = this._currentCommandId();
+    markSaved(): void;
+    markSaved(checkpoint?: IUndoCheckpoint): void;
+    markSaved(checkpoint = this.createCheckpoint()): void {
+        this._lastSavedCommandId = checkpoint.generation === this._checkpointGeneration
+            && this._resolveCheckpointIndex(checkpoint) !== undefined
+            ? checkpoint.commandId : UNREACHABLE_SAVE;
     }
 
     isDirty(): boolean {
@@ -469,9 +479,11 @@ class SceneUndoManager {
 
         const removed = this._commandArray.splice(0, overflow);
         this._index = Math.max(-1, this._index - overflow);
-        if (this._lastSavedCommandId && removed.some(command => command.meta.id === this._lastSavedCommandId)) {
-            this._lastSavedCommandId = null;
+        if (this._lastSavedCommandId === this._bottomId || removed.some(command => command.meta.id === this._lastSavedCommandId)) {
+            this._lastSavedCommandId = UNREACHABLE_SAVE;
         }
+        // A checkpoint taken at the old empty cursor must not match the new bottom.
+        this._bottomId = this._createId('undo-base');
     }
 
     private async _applyCommand(command: IUndoCommand, direction: 'undo' | 'redo'): Promise<IUndoRedoResult> {
@@ -484,6 +496,7 @@ class SceneUndoManager {
                 commandId: command.meta.id,
                 label: command.meta.label,
                 reason: e instanceof Error ? e.message : String(e),
+                ...(isSaveConflictError(e) ? { code: SAVE_CONFLICT } : {}),
             };
         } finally {
             this._isApplying = false;
@@ -497,7 +510,7 @@ class SceneUndoManager {
     }
 
     private _currentCommandId(): string | null {
-        return this._index === -1 ? null : this._commandArray[this._index]?.meta.id ?? null;
+        return this._index === -1 ? this._bottomId : this._commandArray[this._index]?.meta.id ?? null;
     }
 
     private _hasDifferenceSince(checkpoint: IUndoCheckpoint, matches: (command: IUndoCommand) => boolean): boolean {
@@ -523,7 +536,7 @@ class SceneUndoManager {
     }
 
     private _resolveCheckpointIndex(checkpoint: IUndoCheckpoint): number | undefined {
-        if (checkpoint.commandId === null) {
+        if (checkpoint.commandId === this._bottomId) {
             return -1;
         }
         const index = this._commandArray.findIndex(command => command.meta.id === checkpoint.commandId);

@@ -22,10 +22,10 @@ class ProjectManager {
      * @param type 
      * @returns 
      */
-    async create(projectPath: string, type: ProjectType = '3d', template?: string) {
+    async create(projectPath: string, type: ProjectType = '3d', template?: string, sceneFormat?: 'text' | 'json') {
         const { Project } = await import('./project/script');
         // TODO 支持模板后，Project 模块，无需支持空项目的创建了，都由管理器拷贝模板
-        return await Project.create(projectPath, type);
+        return await Project.create(projectPath, type, sceneFormat);
     }
 
     /**
