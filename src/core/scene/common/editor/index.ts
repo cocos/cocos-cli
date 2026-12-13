@@ -1,8 +1,8 @@
 import type { IScene } from './scene';
 import type { Node, Scene } from 'cc';
 import type { INode } from '../node';
-import type { ICloseOptions, ICreateOptions, IOpenOptions, IReloadOptions, ISaveOptions } from './options';
-import { ReloadResult } from './type';
+import type { ICloseOptions, ICreateOptions, IOpenOptions, IReloadFromDiskOptions, IReloadOptions, ISaveOptions } from './options';
+import { IEditorSyncState, IReloadFromDiskResult, ReloadResult } from './type';
 import { IAssetInfo } from '../../../assets/@types/public';
 import { IBaseIdentifier } from './base';
 import { IServiceEvents } from '../../scene-process/service/core';
@@ -34,6 +34,8 @@ export interface IEditorTarget {
 }
 
 export interface IPublicEditorService extends Omit<IEditorService,
+    'querySyncState' |
+    'setImplicitSaveCheckConflict' |
     'getRootNode' |
     'getCurrentEditorType' |
     'adoptRuntimeScene' |
@@ -46,6 +48,8 @@ export interface IPublicEditorService extends Omit<IEditorService,
 }
 
 export interface IEditorService extends IServiceEvents {
+    querySyncState(): Promise<IEditorSyncState>;
+    setImplicitSaveCheckConflict(on: boolean): void;
 
     /**
      * 当前编辑器类型
@@ -69,10 +73,20 @@ export interface IEditorService extends IServiceEvents {
     save(params: ISaveOptions): Promise<IAssetInfo>;
 
     /**
+     * 另存为资产
+     */
+    saveAs(params: ISaveOptions): Promise<IAssetInfo>;
+
+    /**
      * 重载资产
      * @param params
      */
     reload(params: IReloadOptions): Promise<ReloadResult>;
+
+    /**
+     * 从磁盘重新导入并重载当前打开的场景或预制体
+     */
+    reloadFromDisk(params?: IReloadFromDiskOptions): Promise<IReloadFromDiskResult>;
 
     /**
      * 创建新资产

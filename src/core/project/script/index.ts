@@ -6,6 +6,7 @@ import { safeOutputJSON } from '../utils';
 
 import { createDefaultEngineSettings, defaultProjectSettings } from './settings-template';
 import { GlobalPaths } from '../../../global';
+import { importPackModule } from '../../packs';
 
 export interface IProject {
     /**
@@ -144,7 +145,13 @@ export class Project implements IProject {
         return this._libraryDir;
     }
 
-    public static async create(projectPath: string, type: ProjectType = '3d'): Promise<boolean> {
+    public static create(projectPath: string, type?: ProjectType): Promise<boolean>;
+    public static create(projectPath: string, type?: ProjectType, explicitSceneFormat?: 'text' | 'json'): Promise<boolean>;
+    public static async create(
+        projectPath: string,
+        type: ProjectType = '3d',
+        explicitSceneFormat?: 'text' | 'json',
+    ): Promise<boolean> {
         try {
             const packageJSONPath = Project.getPackageJsonPath(projectPath);
             if (existsSync(packageJSONPath)) {
@@ -152,6 +159,13 @@ export class Project implements IProject {
             }
             const { selectProjectEngine } = await import('../../engine/selection');
             await selectProjectEngine();
+            const sceneFormat: 'text' | 'json' = explicitSceneFormat
+                ?? (process.env.COCOS_PROJECT_SCENE_FORMAT?.trim().toLowerCase() === 'text' ? 'text' : 'json');
+            const createsScene = explicitSceneFormat !== undefined || sceneFormat === 'text';
+            if (createsScene && sceneFormat === 'json') {
+                const { prepareFormatDefaults } = await importPackModule<typeof import('../../tscene/defaults')>('tscene', 'core/tscene/defaults');
+                await prepareFormatDefaults();
+            }
             await mkdir(projectPath, { recursive: true });
             const requiredDirs = [
                 join(projectPath, 'temp'),
@@ -160,12 +174,41 @@ export class Project implements IProject {
             ].map(dir => !existsSync(dir) ? mkdir(dir, { recursive: true }) : Promise.resolve());
 
             await Promise.all(requiredDirs);
-            await safeOutputJSON(packageJSONPath, Project.generateProjectInfo(projectPath, type));
+            const projectInfo = Project.generateProjectInfo(projectPath, type);
+            if (!createsScene) {
+                await safeOutputJSON(packageJSONPath, projectInfo);
+            }
             
             // 写入默认的 settings
             const settingsDir = join(projectPath, 'settings', 'v2', 'packages');
             await safeOutputJSON(join(settingsDir, 'engine.json'), createDefaultEngineSettings(GlobalPaths.enginePath));
             await safeOutputJSON(join(settingsDir, 'project.json'), defaultProjectSettings);
+            if (!createsScene) {
+                return true;
+            }
+            const cocosConfig: Record<string, unknown> = {
+                sceneFormat,
+                engine: {
+                    designResolution: {
+                        width: defaultProjectSettings.general.designResolution.width,
+                        height: defaultProjectSettings.general.designResolution.height,
+                        fitWidth: true,
+                        fitHeight: false,
+                    },
+                },
+            };
+            await safeOutputJSON(join(projectPath, 'settings', 'cocos.config.json'), cocosConfig);
+            const { clearProjectFormatModeCache } = await import('../../tscene/format-registry');
+            clearProjectFormatModeCache(projectPath);
+            const { createSceneFile } = await importPackModule<typeof import('../../tscene/template')>('tscene', 'core/tscene/template');
+            const scene = createSceneFile(projectPath, {
+                file: sceneFormat === 'json' ? 'assets/Main.scene' : 'assets/Main.tscene',
+                template: type === '2d' ? '2d' : '3d',
+            });
+            if (!scene.ok) {
+                throw new Error(`Failed to create project, ${scene.message}`);
+            }
+            await safeOutputJSON(packageJSONPath, projectInfo);
 
             return true;
         } catch (error) {

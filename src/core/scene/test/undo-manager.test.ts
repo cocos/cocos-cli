@@ -21,6 +21,43 @@ class FakeCommand implements IUndoCommand {
 }
 
 describe('SceneUndoManager', () => {
+    it('never confuses a trimmed save point with the undo floor', async () => {
+        const manager = new SceneUndoManager();
+        const empty = manager.createCheckpoint();
+        manager.push(new ControlledCommand('0'));
+        manager.markSaved();
+        const saved = manager.createCheckpoint();
+        for (let i = 1; i <= 101; ++i) manager.push(new ControlledCommand(String(i)));
+        for (let i = 0; i < 100; ++i) await manager.undo();
+        expect(manager.canUndo()).toBe(false);
+        expect(manager.isDirty()).toBe(true);
+        for (const stale of [empty, saved]) {
+            manager.markSaved(stale);
+            expect(manager.isDirty()).toBe(true);
+        }
+        manager.markSaved();
+        expect(manager.isDirty()).toBe(false);
+    });
+
+    it('marks only the serialized checkpoint and rejects a replaced branch or generation', async () => {
+        const manager = new SceneUndoManager();
+        manager.push(new ControlledCommand('a'));
+        const saved = manager.createCheckpoint();
+        manager.push(new ControlledCommand('b'));
+        manager.markSaved(saved);
+        expect(manager.isDirty()).toBe(true);
+        await manager.undo();
+        expect(manager.isDirty()).toBe(false);
+        await manager.undo();
+        manager.push(new ControlledCommand('c'));
+        manager.markSaved(saved);
+        await manager.undo();
+        expect(manager.isDirty()).toBe(true);
+        manager.reset();
+        manager.markSaved(saved);
+        expect(manager.isDirty()).toBe(true);
+    });
+
     it('compares snapshot maps by key instead of insertion order', () => {
         const before = new Map<string, any>([
             ['node-1', { x: 1 }],

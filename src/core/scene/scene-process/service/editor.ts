@@ -7,14 +7,21 @@ import {
     ICreateOptions,
     IEditorEvents,
     IEditorService,
+    IEditorSyncState,
     IOpenOptions,
+    IReloadFromDiskOptions,
+    IReloadFromDiskResult,
     IReloadOptions,
     ISaveOptions,
+    IUndoCheckpoint,
     ReloadResult,
     TEditorEntity,
 } from '../../common';
 import { PrefabEditor, SceneEditor } from './editors';
-import { IAssetInfo } from '../../../assets/@types/public';
+import { IAssetInfo, SaveAssetOptions } from '../../../assets/@types/public';
+import { TsceneSaveConflictError } from '../../../tscene/errors';
+import { assertTextSourceFresh } from './source-digest';
+import { getRootSourceDigest, isTextSceneFile } from './component/explicit-state';
 import { Rpc } from '../rpc';
 import { enrichMissingDependencyError } from './error-utils';
 import type { IEditorSessionService, IEditorSessionSnapshot } from './core/editor-session';
@@ -25,6 +32,19 @@ import { editorPrefabUtils } from './prefab/prefab-editor-utils';
 import dumpUtil from './dump';
 import { restoreNodeSnapshotDump, restoreComponentSnapshotDump } from './undo/commands/command-utils-shared';
 import { ServiceEvents } from './core/global-events';
+
+function createSaveCheckpoint(): IUndoCheckpoint | undefined {
+    try {
+        const undo = Service.Undo;
+        if (!undo) return undefined;
+        if (undo.hasActiveRecording?.() || undo.isGroupActive?.()) {
+            return { commandId: null, generation: -1 };
+        }
+        return undo.createCheckpoint?.();
+    } catch {
+        return undefined;
+    }
+}
 
 /**
  * EditorAsset - 统一的编辑器管理入口
@@ -42,8 +62,52 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
     private lockPromise: Promise<void> | null = null;
     private lockResolve: (() => void) | null = null;
     private _isReloading = false;
+    private isRuntimeSceneAdopted = false;
     private lifecyclePromise: Promise<void> = Promise.resolve();
     private editorSessionGeneration = 0;
+    private implicitSaveCheckConflict = false;
+
+    setImplicitSaveCheckConflict(on: boolean): void {
+        this.implicitSaveCheckConflict = on;
+    }
+
+    get checksImplicitSaves(): boolean {
+        return this.implicitSaveCheckConflict;
+    }
+
+    get editsTextDocument(): boolean {
+        const editor = this.currentEditorUuid && this.editorMap.get(this.currentEditorUuid);
+        return !!editor && editor.isTextDocument;
+    }
+
+    private _isCanvasPristine(): boolean {
+        try {
+            const undo = Service.Undo;
+            const terrain = queryRegisteredService<ITerrainService>('Terrain');
+            return !undo.isDirty() && !undo.hasActiveRecording() && !undo.isGroupActive()
+                && (!terrain || terrain.isTerrainChange === false);
+        } catch {
+            return false;
+        }
+    }
+
+    private async saveBeforeClose(): Promise<void> {
+        if (!this._isCanvasPristine()) {
+            await this.saveUnlocked({});
+            if (!this._isCanvasPristine()) {
+                throw Object.assign(new Error('保存期间画布发生变化，无法关闭'), { code: 'DIRTY' });
+            }
+        }
+    }
+
+    private closeProtected(editor: SceneEditor | PrefabEditor, requireClean: boolean): Promise<boolean> {
+        // Importing the next document can yield to more edits, even after a successful save.
+        if (requireClean && !this._isCanvasPristine()) {
+            throw Object.assign(new Error('切换期间画布发生变化，无法关闭'), { code: 'DIRTY' });
+        }
+        this.invalidateEditorSession();
+        return editor.close({ save: false });
+    }
 
     public async lock() {
         if (this.reloadPromise) {
@@ -94,6 +158,41 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             uuid: this.currentEditorUuid,
             generation: this.editorSessionGeneration,
         };
+    }
+
+    /** Capture digests from loaded objects. Only paths are resolved through AssetDB's in-memory map. */
+    async querySyncState(): Promise<IEditorSyncState> {
+        const session = this.getEditorSession();
+        const root = this.getRootNode();
+        const snapshot = {
+            ...session,
+            dirty: !!root && !this._isCanvasPristine(),
+            implicitSaveCheckConflict: this.implicitSaveCheckConflict,
+            inPreview: this.isRuntimeSceneAdopted,
+            sourceDigest: getRootSourceDigest(root),
+        };
+        if (!session.uuid || !root) return { ...snapshot, path: null, dependencies: [] };
+        const loaded = this.loadedPrefabs(root);
+        const rpc = Rpc.getInstance();
+        const paths = await Promise.all([session.uuid, ...loaded.keys()].map(uuid => rpc.request('assetManager', 'queryPath', [uuid])));
+        const dependencies = Array.from(loaded, ([uuid, sourceDigest], i) => ({ uuid, sourceDigest, path: paths[i + 1] }))
+            .filter(dep => /\.tprefab$/i.test(dep.path));
+        return { ...snapshot, path: paths[0] || null, dependencies };
+    }
+
+    private loadedPrefabs(root: cc.Node | null): Map<string, string | undefined> {
+        const result = new Map<string, string | undefined>();
+        const visit = (node: cc.Node) => {
+            const info = node['_prefab'];
+            const asset = info?.instance && info.asset;
+            const uuid = asset?._uuid;
+            if (uuid && uuid !== this.currentEditorUuid && !uuid.includes('@')) {
+                result.set(uuid, getRootSourceDigest(asset.data));
+            }
+            for (const child of node.children ?? []) visit(child);
+        };
+        if (root) visit(root);
+        return result;
     }
 
     public isCurrentEditorSession(session: IEditorSessionSnapshot): boolean {
@@ -245,6 +344,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             },
         });
         this.currentEditorUuid = uuid;
+        this.isRuntimeSceneAdopted = true;
         this.invalidateEditorSession();
         this.isOpen = true;
     }
@@ -258,6 +358,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             this.editorMap.delete(uuid);
             this.currentEditorUuid = null;
         }
+        this.isRuntimeSceneAdopted = false;
         this.isOpen = false;
         this.invalidateEditorSession();
     }
@@ -269,22 +370,43 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
     private async openUnlocked(params: IOpenOptions): Promise<TEditorEntity> {
         const { urlOrUUID } = params;
 
-        const assetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [urlOrUUID]);
+        let assetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [urlOrUUID]);
         if (!assetInfo) {
             throw new Error(`通过 ${urlOrUUID} 无法打开，查询不到该资源信息`);
         }
 
+        // Both format and existence checks run on the host before disposing the old canvas.
+        await Rpc.getInstance().request('textAssetHost', 'assertSceneOpenTarget', [assetInfo.uuid, this.implicitSaveCheckConflict]);
         const currentEditorUuid = this.currentEditorUuid;
+        const currentEditor = currentEditorUuid ? this.editorMap.get(currentEditorUuid) : undefined;
+        const protectCurrent = this.implicitSaveCheckConflict && params.saveCurrent !== false;
+        if (currentEditor && protectCurrent) {
+            if (assetInfo.uuid === currentEditorUuid) {
+                const result = await this.reloadFromDiskUnlocked({ expectedUuid: currentEditorUuid });
+                if (!result.ok) throw Object.assign(new Error(result.message), { code: result.code });
+                const entity = await this.queryCurrent();
+                if (!entity) throw new Error('重载后没有打开的画布');
+                return entity;
+            }
+            await this.saveBeforeClose();
+        }
+        if (this.implicitSaveCheckConflict && !assetInfo.uuid.includes('@') && isTextSceneFile(assetInfo.file || assetInfo.url)) {
+            const target = assetInfo;
+            // Asset change events may have arrived with no active canvas. Import before detaching the old one.
+            assetInfo = await this.withDiskReload(async () => {
+                const root = await this.refreshImported(target.uuid, target.file);
+                return this.refreshTextClosure(root, true);
+            });
+        }
         if (currentEditorUuid) {
-            const currentEditor = this.editorMap.get(currentEditorUuid);
             if (currentEditor) {
-                this.invalidateEditorSession();
-                try {
+                if (protectCurrent) {
+                    await this.closeProtected(currentEditor, true);
+                } else {
+                    this.invalidateEditorSession();
                     const currentAssetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [currentEditorUuid]);
-                    await currentEditor.close({ save: Boolean(currentAssetInfo) });
-                } catch (error) {
-                    console.error(error);
-                    throw error;
+                    const shouldSave = params.saveCurrent !== false && Boolean(currentAssetInfo);
+                    await currentEditor.close({ save: shouldSave });
                 }
                 this.editorMap.delete(currentEditorUuid);
                 if (this.currentEditorUuid === currentEditorUuid) {
@@ -325,6 +447,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
 
             // 设置当前打开的编辑器
             this.currentEditorUuid = assetInfo.uuid;
+            this.isRuntimeSceneAdopted = false;
             this.invalidateEditorSession();
             this.emit('editor:open', cc.director.getScene());
             this.isOpen = true;
@@ -355,7 +478,8 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             const assetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [urlOrUUID]);
             const editor = assetInfo
                 ? this.editorMap.get(assetInfo.uuid)
-                : params.allowDeletedSourceFallback && params.expectedCurrentUuid === currentEditorUuid
+                : (this.implicitSaveCheckConflict && urlOrUUID === currentEditorUuid)
+                    || (params.allowDeletedSourceFallback && params.expectedCurrentUuid === currentEditorUuid)
                     ? this.editorMap.get(currentEditorUuid)
                     : undefined;
             if (!editor) {
@@ -365,11 +489,15 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
                 return true;
             }
 
-            this.invalidateEditorSession();
-            if (params.save !== false) {
-                await this.saveTerrainAssets();
+            let result: boolean;
+            if (this.implicitSaveCheckConflict) {
+                if (params.save !== false) await this.saveBeforeClose();
+                result = await this.closeProtected(editor, params.save !== false);
+            } else {
+                this.invalidateEditorSession();
+                if (params.save !== false) await this.saveTerrainAssets();
+                result = await editor.close({ save: params.save ?? true });
             }
-            const result = await editor.close({ save: params.save ?? true });
 
             if (editor === this.editorMap.get(currentEditorUuid)) {
                 this._clearUndoHistory();
@@ -384,6 +512,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             this.emit('editor:close');
             // 真正关闭编辑器时的会话清理边界；重载只复用内容卸载/挂载边界。
             this.emitInternal(InternalServiceEvents.EditorDisposed);
+            this.isRuntimeSceneAdopted = false;
             this.isOpen = false;
             console.log(`关闭 ${assetInfo?.url ?? urlOrUUID}`);
             return result;
@@ -404,14 +533,28 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
     private async saveUnlocked(params: ISaveOptions): Promise<IAssetInfo> {
         const urlOrUUID = params.urlOrUUID ?? this.currentEditorUuid;
         try {
-            const { assetInfo, currentEditorUuid, editor } = await this.resolveSaveTarget(urlOrUUID);
+            const checkConflict = params.checkConflict ?? this.implicitSaveCheckConflict;
+            const strict = (this.implicitSaveCheckConflict && checkConflict) || params.expectedDigest !== undefined;
+            const { assetInfo, currentEditorUuid, editor } = await this.resolveSaveTarget(urlOrUUID, strict);
+            let options: SaveAssetOptions | undefined = params.checkConflict ? { checkConflict: true } : undefined;
+            if (strict && isTextSceneFile(assetInfo.file || assetInfo.url)) {
+                if (params.checkConflict === false) throw new Error('expectedDigest cannot be combined with checkConflict: false');
+                if (assetInfo.uuid !== currentEditorUuid) {
+                    const current = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [currentEditorUuid]);
+                    if (!current) throw new TsceneSaveConflictError(currentEditorUuid, 'missing');
+                    throw new Error('不能保存到非当前资源，请使用另存为');
+                }
+                const expectedDigest = await assertTextSourceFresh(assetInfo, params.expectedDigest ?? getRootSourceDigest(editor.getRootNode()));
+                options = { checkConflict: true, expectedDigest };
+            }
             await this.saveTerrainAssets();
+            const checkpoint = createSaveCheckpoint();
             const result = assetInfo.uuid === currentEditorUuid
-                ? await editor.save()
+                ? await editor.save(options)
                 : await this.recoverDeletedSourceTo(assetInfo, currentEditorUuid, editor);
             this.assertSavedTarget(result, assetInfo);
 
-            this._markUndoSaved();
+            if (assetInfo.uuid === currentEditorUuid) this._markUndoSaved(checkpoint);
 
             this.emit('editor:save');
             console.log(`保存 ${assetInfo.url}`);
@@ -451,7 +594,11 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             throw new Error('另存为需要指定目标资源');
         }
         try {
-            const { assetInfo, editor } = await this.resolveSaveTarget(urlOrUUID);
+            const strict = (this.implicitSaveCheckConflict && params.checkConflict !== false) || params.expectedDigest !== undefined;
+            const { assetInfo, editor, currentEditorUuid } = await this.resolveSaveTarget(urlOrUUID, strict);
+            if (strict && assetInfo.uuid === currentEditorUuid && isTextSceneFile(assetInfo.file || assetInfo.url)) {
+                return this.saveUnlocked(params);
+            }
             const result = await editor.saveAs(assetInfo);
             this.assertSavedTarget(result, assetInfo);
             console.log(`另存为 ${assetInfo.url}`);
@@ -462,7 +609,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
         }
     }
 
-    private async resolveSaveTarget(urlOrUUID: string | null | undefined): Promise<{ assetInfo: IAssetInfo; currentEditorUuid: string; editor: SceneEditor | PrefabEditor }> {
+    private async resolveSaveTarget(urlOrUUID: string | null | undefined, strict = false): Promise<{ assetInfo: IAssetInfo; currentEditorUuid: string; editor: SceneEditor | PrefabEditor }> {
         const currentEditorUuid = this.currentEditorUuid;
         if (!urlOrUUID || !currentEditorUuid) {
             throw new Error('当前没有打开任何编辑器');
@@ -470,6 +617,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
 
         const assetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [urlOrUUID]);
         if (!assetInfo) {
+            if (strict) throw new TsceneSaveConflictError(urlOrUUID, 'missing');
             throw new Error(`通过 ${urlOrUUID} 请求资源失败`);
         }
 
@@ -499,6 +647,269 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
 
     async reload(params: IReloadOptions): Promise<ReloadResult> {
         return this.runLifecycle(() => this.reloadUnlocked(params));
+    }
+
+    async reloadFromDisk(params?: IReloadFromDiskOptions): Promise<IReloadFromDiskResult> {
+        return this.runLifecycle(() => this.reloadFromDiskUnlocked(params));
+    }
+
+    private async reloadFromDiskUnlocked(params?: IReloadFromDiskOptions): Promise<IReloadFromDiskResult> {
+        const currentEditorUuid = this.currentEditorUuid;
+        const editor = currentEditorUuid ? this.editorMap.get(currentEditorUuid) : undefined;
+        if (!currentEditorUuid || !editor) {
+            return { ok: false, code: 'NO_EDITOR', message: '当前没有打开任何编辑器' };
+        }
+        if (this.isRuntimeSceneAdopted) {
+            return {
+                ok: false,
+                code: 'RUNTIME_SCENE',
+                uuid: currentEditorUuid,
+                message: '预览运行期间不支持从磁盘重载，请退出预览后再重载',
+            };
+        }
+        if (params?.expectedUuid && params.expectedUuid !== currentEditorUuid) {
+            return {
+                ok: false,
+                code: 'UUID_MISMATCH',
+                uuid: currentEditorUuid,
+                message: `当前打开的资源 (${currentEditorUuid}) 与期望资源 (${params.expectedUuid}) 不一致`,
+            };
+        }
+        const protectedReload = this.implicitSaveCheckConflict;
+        if (!params?.discardDirty && (protectedReload ? !this._isCanvasPristine() : this._isUndoDirty())) {
+            return {
+                ok: false,
+                code: 'DIRTY',
+                uuid: currentEditorUuid,
+                message: '当前画布存在未保存修改，请先保存或显式传入 discardDirty: true',
+            };
+        }
+
+        const checkpoint = protectedReload && !params?.discardDirty ? Service.Undo.createCheckpoint() : undefined;
+        const load = () => this.reloadCandidate(editor, currentEditorUuid, protectedReload, checkpoint);
+        return protectedReload ? this.withDiskReload(load) : load();
+    }
+
+    private async withDiskReload<T>(load: () => Promise<T>): Promise<T> {
+        const prefab = queryRegisteredService<{ setDiskReloadActive(active: boolean): void }>('Prefab');
+        prefab?.setDiskReloadActive?.(true);
+        try {
+            return await load();
+        } finally {
+            prefab?.setDiskReloadActive?.(false);
+        }
+    }
+
+    private async refreshImported(uuid: string, file: string, only = true): Promise<IAssetInfo> {
+        const rpc = Rpc.getInstance();
+        // refreshAsset also sweeps the parent directory and can race an unrelated prefab import.
+        await rpc.request('assetManager', only ? 'refreshAssetOnly' : 'refreshAsset', [file || uuid]);
+        if (only) await rpc.request('textAssetHost', 'waitForTextAssetImport', [uuid]);
+        const info = await rpc.request('assetManager', 'queryAssetInfo', [uuid]);
+        if (!only && !info) throw Object.assign(new Error('查询不到该资源信息 ' + uuid), { code: 'ASSET_NOT_FOUND' });
+        if (!info?.imported || info.invalid) throw new Error('磁盘资源导入失败: ' + (info?.url || file || uuid));
+        return info;
+    }
+
+    private async refreshTextClosure(root: IAssetInfo, opening = false): Promise<IAssetInfo> {
+        const rpc = Rpc.getInstance();
+        const loaded = this.loadedPrefabs(opening ? null : this.getRootNode());
+        const evict = new Set<string>();
+        const allDepUuids = new Set<string>();
+        const refreshedDigests = new Map<string, string>();
+        const MAX_CLOSURE_PASSES = 4;
+        for (let pass = 0; pass < MAX_CLOSURE_PASSES; pass++) {
+            // Always use the refreshed root's facts. Old dependencies may have been removed or replaced.
+            const dependencies = await rpc.request('textAssetHost', 'queryTextPrefabDependencies', [root.uuid]);
+            let refreshed = false;
+            for (const dep of dependencies) {
+                allDepUuids.add(dep.uuid);
+                const cached = cc.assetManager.assets.get(dep.uuid) as cc.Prefab | undefined;
+                const staleCache = cached && getRootSourceDigest(cached.data) !== dep.digest;
+                const alreadyRefreshedAtDigest = refreshedDigests.get(dep.uuid) === dep.digest;
+                if (!alreadyRefreshedAtDigest && (dep.importedDigest !== dep.digest || (loaded.has(dep.uuid) && loaded.get(dep.uuid) !== dep.digest))) {
+                    await this.refreshImported(dep.uuid, dep.file);
+                    refreshedDigests.set(dep.uuid, dep.digest);
+                    refreshed = true;
+                    evict.add(dep.uuid);
+                } else if (staleCache || (opening && cached)) {
+                    // On open even a current parent may retain a stale nested prefab instance.
+                    evict.add(dep.uuid);
+                }
+            }
+            if (!refreshed) break;
+            root = await this.refreshImported(root.uuid, root.file);
+        }
+        // Detach from the lookup cache without destroying assets still referenced by the old canvas.
+        if (!evict.size) return root;
+        for (const uuid of allDepUuids) {
+            const dependsOnEvicted = cc.assetManager.dependUtil?.getDepsRecursively(uuid).some(id => evict.has(id));
+            if (evict.has(uuid) || dependsOnEvicted) {
+                if (refreshedDigests.size > 0 && !refreshedDigests.has(uuid)) {
+                    await rpc.request('textAssetHost', 'waitForTextAssetImport', [uuid]);
+                    const info = await rpc.request('assetManager', 'queryAssetInfo', [uuid]);
+                    if (!info?.imported || info.invalid) {
+                        throw new Error('磁盘资源导入失败: ' + (info?.url || uuid));
+                    }
+                }
+                cc.assetManager.assets.remove(uuid);
+            }
+        }
+        return root;
+    }
+
+    private async reloadCandidate(
+        editor: SceneEditor | PrefabEditor,
+        currentEditorUuid: string,
+        protectedReload: boolean,
+        checkpoint?: IUndoCheckpoint,
+    ): Promise<IReloadFromDiskResult> {
+        await this.waitLocks();
+        if (this.reloadPromise) {
+            await this.reloadPromise;
+        }
+        this.needReloadAgain = null;
+
+        const assetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [currentEditorUuid]);
+        if (!assetInfo) {
+            return {
+                ok: false,
+                code: 'ASSET_NOT_FOUND',
+                uuid: currentEditorUuid,
+                message: `通过 ${currentEditorUuid} 查询不到该资源信息`,
+            };
+        }
+
+        let refreshedInfo: IAssetInfo;
+        try {
+            refreshedInfo = await this.refreshImported(currentEditorUuid, assetInfo.file, protectedReload && isTextSceneFile(assetInfo.file || assetInfo.url));
+            if (protectedReload && isTextSceneFile(refreshedInfo.file || refreshedInfo.url)) {
+                refreshedInfo = await this.refreshTextClosure(refreshedInfo);
+            }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if ((error as { code?: string })?.code === 'ASSET_NOT_FOUND') {
+                return { ok: false, code: 'ASSET_NOT_FOUND', uuid: currentEditorUuid, url: assetInfo.url, message };
+            }
+            return {
+                ok: false,
+                code: 'IMPORT_FAILED',
+                uuid: currentEditorUuid,
+                url: assetInfo.url,
+                message,
+                diagnostics: [{ severity: 'error', code: 'IMPORT_FAILED', message }],
+            };
+        }
+
+        const savedSelection: Array<{ uuid: string; path: string }> = [];
+        try {
+            const paths = Service.Selection?.query?.() ?? [];
+            for (const nodePath of paths) {
+                if (typeof nodePath !== 'string' || !nodePath) continue;
+                const nodeUuid = typeof EditorExtends !== 'undefined'
+                    ? (EditorExtends.Node?.getNodeUuidByPath?.(nodePath) ?? '')
+                    : '';
+                savedSelection.push({ uuid: nodeUuid, path: nodePath });
+            }
+        } catch {
+            // Selection service may not be registered in isolated tests.
+        }
+
+        let prepared: unknown;
+        try {
+            prepared = await editor.prepareReloadFromDisk(refreshedInfo);
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return {
+                ok: false,
+                code: 'LOAD_FAILED',
+                uuid: currentEditorUuid,
+                url: refreshedInfo.url,
+                message,
+                diagnostics: [{ severity: 'error', code: 'LOAD_FAILED', message }],
+            };
+        }
+
+        if (checkpoint) {
+            const current = Service.Undo.createCheckpoint();
+            if (!this._isCanvasPristine() || current.generation !== checkpoint.generation || current.commandId !== checkpoint.commandId) {
+                return { ok: false, code: 'DIRTY', uuid: currentEditorUuid, message: '重载期间画布发生变化' };
+            }
+        }
+        this.emitInternal(InternalServiceEvents.EditorReloadClose);
+        let committed: { entity: TEditorEntity; sourceDigest?: string };
+        try {
+            committed = await editor.commitReloadFromDisk(prepared, refreshedInfo, !protectedReload);
+        } catch (error) {
+            let rolledBack = false;
+            try {
+                await editor.rollbackReloadFromDisk(prepared);
+                rolledBack = true;
+            } catch (rollbackError) {
+                console.error('[reloadFromDisk] rollback failed:', rollbackError);
+            }
+            const message = error instanceof Error ? error.message : String(error);
+            return {
+                ok: false,
+                code: 'LOAD_FAILED',
+                uuid: currentEditorUuid,
+                url: refreshedInfo.url,
+                message,
+                diagnostics: [{ severity: 'error', code: 'LOAD_FAILED', message }],
+                rolledBack,
+            };
+        } finally {
+            this.emitInternal(InternalServiceEvents.EditorReloadOpen);
+        }
+
+        this.invalidateEditorSession();
+        try {
+            const prefabService = queryRegisteredService<{ invalidateSoftReload?: () => void }>('Prefab');
+            prefabService?.invalidateSoftReload?.();
+        } catch {
+            // Prefab service may not be registered.
+        }
+        this._clearUndoHistory();
+        this._markUndoSaved();
+
+        const restoredSelection: string[] = [];
+        try {
+            if (savedSelection.length > 0 && Service.Selection) {
+                Service.Selection.clear();
+                for (const item of savedSelection) {
+                    let targetPath: string | undefined;
+                    if (item.uuid && typeof EditorExtends !== 'undefined') {
+                        const node = EditorExtends.Node?.getNode?.(item.uuid);
+                        if (node) {
+                            targetPath = EditorExtends.Node.getNodePath(node);
+                        }
+                    }
+                    if (!targetPath && item.path && typeof EditorExtends !== 'undefined') {
+                        const node = EditorExtends.Node?.getNodeByPath?.(item.path);
+                        if (node) {
+                            targetPath = EditorExtends.Node.getNodePath(node);
+                        }
+                    }
+                    if (targetPath) {
+                        Service.Selection.select(targetPath);
+                        restoredSelection.push(targetPath);
+                    }
+                }
+            }
+        } catch {
+            // Best-effort selection restoration.
+        }
+
+        this.broadcast('editor:reload');
+        console.log(`从磁盘重载 ${refreshedInfo.url}`);
+        return {
+            ok: true,
+            code: 'OK',
+            uuid: currentEditorUuid,
+            url: refreshedInfo.url,
+            sourceDigest: committed.sourceDigest,
+            restoredSelection,
+        };
     }
 
     public async reloadForSession(params: IReloadOptions, session: IEditorSessionSnapshot): Promise<ReloadResult> {
@@ -618,7 +1029,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             }
         });
         console.log('[Scene] Script suspend soft reload');
-        Service.Script.suspend(Promise.resolve(this.reload({})));
+        Service.Script.suspend(Promise.resolve(this.reload(this.implicitSaveCheckConflict ? { preserveUndoHistory: true } : {})));
     }
 
     private _clearUndoHistory(): void {
@@ -629,11 +1040,19 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
         }
     }
 
-    private _markUndoSaved(): void {
+    private _markUndoSaved(checkpoint?: IUndoCheckpoint): void {
         try {
-            Service.Undo?.markSaved();
+            Service.Undo?.markSaved(checkpoint);
         } catch (_e) {
             // UndoService may not be registered during early editor setup.
+        }
+    }
+
+    private _isUndoDirty(): boolean {
+        try {
+            return Boolean(Service.Undo?.isDirty?.());
+        } catch (_e) {
+            return false;
         }
     }
 }

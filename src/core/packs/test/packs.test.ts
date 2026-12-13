@@ -7,15 +7,15 @@ const SRC = join(__dirname, '../../..');
 
 describe('pack catalog', () => {
     it('orders packs so that dependencies come first', () => {
-        expect(resolvePackOrder(['asset-pipeline'])).toEqual(['kernel', 'backend', 'engine', 'scripting', 'asset-pipeline']);
+        expect(resolvePackOrder(['asset-pipeline'])).toEqual(['kernel', 'backend', 'engine', 'metadata', 'tscene', 'scripting', 'asset-pipeline']);
         // 预览用 web-desktop 的平台定义和构建器的共用层生成 settings，不需要产出文件的那一层
         expect(resolvePackOrder(['scene'])).toEqual([
-            'kernel', 'backend', 'engine', 'scripting', 'asset-pipeline',
+            'kernel', 'backend', 'engine', 'metadata', 'tscene', 'scripting', 'asset-pipeline',
             'build-core', 'platform-web-desktop', 'preview', 'scene',
         ]);
         // 构建 web-desktop 才需要构建执行层和这个平台的钩子
         expect(resolvePackOrder(['builder-web-desktop'])).toEqual([
-            'kernel', 'backend', 'engine', 'scripting', 'asset-pipeline',
+            'kernel', 'backend', 'engine', 'metadata', 'tscene', 'scripting', 'asset-pipeline',
             'build-core', 'builder-common', 'builder-web-common', 'platform-web-desktop', 'builder-web-desktop',
         ]);
         // 没有依赖关系的包保持调用方给的先后

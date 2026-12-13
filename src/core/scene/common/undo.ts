@@ -20,6 +20,7 @@ export interface IUndoRedoResult {
     commandId?: string;
     label?: string;
     reason?: string;
+    code?: string;
 }
 
 export interface IUndoOperationOptions {
@@ -134,11 +135,9 @@ export interface IUndoService {
     /** 至少有一条可重做命令时返回 true。 */
     canRedo(options?: IUndoOperationOptions): boolean;
 
-    /**
-     * 将当前 undo 栈位置标记为已保存状态。
-     * 调用后 isDirty() 会立即返回 false。
-     */
+    /** Mark the serialized cursor, or the current cursor for synchronous callers. */
     markSaved(): void;
+    markSaved(checkpoint?: IUndoCheckpoint): void;
 
     /**
      * 当前存在进行中的录制时返回 true。

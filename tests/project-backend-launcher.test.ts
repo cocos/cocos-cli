@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -23,6 +23,8 @@ const mockMcpUnregister = jest.fn(async () => undefined);
 const mockLibServerStop = jest.fn(async () => undefined);
 const callOrder = (...mocks: jest.Mock[]) => mocks.map(mock => mock.mock.invocationCallOrder[0]);
 const ascending = (order: number[]) => [...order].sort((a, b) => a - b);
+const mockMetadataPrepare = jest.fn(async (_input: unknown) => undefined);
+const mockFormatDefaultsPrepare = jest.fn(async (_input: unknown) => undefined);
 jest.mock('../src/core/base/utils', () => ({ __esModule: true, default: { Path: { register: jest.fn() } } }));
 jest.mock('../src/core/base/console', () => ({ newConsole: { init: jest.fn(), record: jest.fn() } }));
 jest.mock('../src/global', () => ({ GlobalPaths: { enginePath: 'engine' }, GlobalConfig: {} }));
@@ -42,6 +44,8 @@ jest.mock('../src/core/scene/main-process/scene-worker', () => ({ sceneWorker: {
 jest.mock('../src/core/scene/session/owned-session', () => ({ ensureOwnedSceneSession: mockSessionEnsure, closeOwnedSceneSession: mockSessionClose }));
 jest.mock('../src/lib/mcp/mcp', () => ({ unregister: mockMcpUnregister }));
 jest.mock('../src/lib/server/server', () => ({ stop: mockLibServerStop }));
+jest.mock('../src/core/metadata', () => ({ MetadataProvider: { prepare: mockMetadataPrepare } }));
+jest.mock('../src/core/tscene/defaults', () => ({ prepareFormatDefaults: mockFormatDefaultsPrepare }));
 import Launcher from '../src/core/launcher';
 import { ProjectBackendLease, discoverProjectBackend, ensureProjectOwnership, queryProjectBackend, releaseProjectOwnership } from '../src/core/project-backend/ownership';
 
@@ -112,6 +116,24 @@ describe('Launcher ownership boundary', () => {
         await releaseProjectOwnership(await ensureProjectOwnership(project));
         (Launcher as unknown as { active?: Launcher }).active = undefined;
         launcher = new Launcher(project);
+    });
+
+    it('prepares text scene metadata only for a text-format project, after the engine and before scripts and assets', async () => {
+        await launcher.import();
+        expect(mockMetadataPrepare).not.toHaveBeenCalled();
+        expect(mockFormatDefaultsPrepare).not.toHaveBeenCalled();
+        await launcher.close();
+
+        jest.clearAllMocks();
+        await mkdir(join(project, 'settings'));
+        await writeFile(join(project, 'settings/cocos.config.json'), JSON.stringify({ sceneFormat: 'text' }));
+        launcher = new Launcher(project);
+        await launcher.import();
+        expect(mockMetadataPrepare).toHaveBeenCalledTimes(1);
+        expect(mockFormatDefaultsPrepare).toHaveBeenCalledTimes(1);
+        expect(mockFormatDefaultsPrepare).toHaveBeenCalledWith(expect.objectContaining({ enginePath: 'engine' }));
+        const prepared = [mockEngineInit, mockMetadataPrepare, mockFormatDefaultsPrepare, mockScriptInit, mockAssetsInit];
+        expect(callOrder(...prepared)).toEqual(ascending(callOrder(...prepared)));
     });
 
     it('cleans partial initialization and allows a replacement owner after failure', async () => {

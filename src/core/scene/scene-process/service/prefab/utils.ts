@@ -339,8 +339,16 @@ class PrefabUtil {
         };
     }
 
-    public addPrefabInfo(node: Node, rootNode: Node, prefab: Prefab | undefined) {
-        return EditorExtends.PrefabUtils.addPrefabInfo(node, rootNode, prefab);
+    public addPrefabInfo(
+        node: Node,
+        rootNode: Node,
+        prefab: Prefab | undefined,
+        opts?: {
+            nodeFileIdGenerator?: (node: Node) => string;
+            compFileIdGenerator?: (comp: Component, index: number) => string;
+        },
+    ) {
+        return EditorExtends.PrefabUtils.addPrefabInfo(node, rootNode, prefab, opts);
     }
 
     public walkNode(node: Node, handle: (node: Node, isChild: boolean) => boolean | void, isChild = false) {

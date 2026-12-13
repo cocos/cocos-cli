@@ -1,7 +1,9 @@
 import { SceneSessionCoordinator } from '../src/core/scene/session/coordinator';
 import { createSceneSessionServer, type SceneSessionServer } from '../src/core/scene/session/server';
 import { SceneSessionClient } from '../src/core/scene/session/client';
+import { SceneSessionError } from '../src/core/scene/session/protocol';
 import type { ISceneCommandProvider } from '../src/core/scene/main-process/scene-command-provider';
+import { isSaveConflictError, SAVE_CONFLICT, TsceneSaveConflictError } from '../src/core/tscene/errors';
 
 function backend() {
     let name = 'saved';
@@ -62,9 +64,28 @@ describe('shared scene ownership', () => {
         server = await createSceneSessionServer(owner, { project: 'project-A' });
         expect((await fetch(`${server.descriptor.url}/snapshot`)).status).toBe(401);
         const client = new SceneSessionClient(server.descriptor);
-        for (const [module, method] of [['__proto__', 'toString'], ['Editor', 'constructor'], ['Editor', 'queryRenderSnapshot'], ['Asset', 'assetChanged']]) {
+        for (const [module, method] of [['__proto__', 'toString'], ['Editor', 'constructor'], ['Editor', 'queryRenderSnapshot'],
+            ['Editor', 'querySyncState'], ['Editor', 'setImplicitSaveCheckConflict'], ['Asset', 'assetChanged']]) {
             await expect(client.command({ module, method, source: 'x', operationId: '1', expected: owner.version }))
                 .rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' });
+        }
+    });
+
+    it('dispatches host editor methods without advancing a shared revision', async () => {
+        const { Rpc } = await import('../src/core/scene/main-process/rpc');
+        const { EditorProxy } = await import('../src/core/scene/main-process/proxy/editor-proxy');
+        const request = jest.fn(async (_module: string, method: string) => method === 'querySyncState' ? { dirty: false } : undefined);
+        const registration = Rpc.setCommandProvider({ request });
+        try {
+            const owner = Rpc.getSharedSession();
+            const original = owner.version;
+            await EditorProxy.setImplicitSaveCheckConflict(true);
+            expect(await EditorProxy.querySyncState()).toMatchObject({ dirty: false });
+            expect(request).toHaveBeenCalledWith('Editor', 'setImplicitSaveCheckConflict', [true]);
+            expect(owner.version).toEqual(original);
+        } finally {
+            registration.dispose();
+            Rpc.dispose();
         }
     });
 
@@ -213,5 +234,65 @@ describe('shared scene ownership', () => {
         const pending = client.events(owner.version, owner.cursor, abort.signal);
         abort.abort();
         await expect(pending).rejects.toThrow();
+    });
+
+    it.each([true, false])('maps save conflicts to HTTP 409 (structured code present: %s)', async structured => {
+        const provider: ISceneCommandProvider = {
+            request: jest.fn(async (module: string, method: string) => {
+                if (module === 'Editor' && method === 'save') {
+                    const conflict = new TsceneSaveConflictError('db://assets/Main.tscene', 'opened');
+                    throw structured ? conflict : new Error(conflict.message);
+                }
+                if (module === 'Editor' && method === 'queryCurrent') return { name: 'Main' };
+                if (module === 'Editor' && method === 'queryRenderSnapshot') return { serializedScene: '[]' };
+                return false;
+            }),
+        };
+        const owner = new SceneSessionCoordinator(() => provider);
+        server = await createSceneSessionServer(owner, { project: 'project-A' });
+        const client = new SceneSessionClient(server.descriptor);
+        const snap = await client.snapshot();
+
+        // Raw HTTP check verifies 409 status + errorCode JSON payload
+        const rawRes = await fetch(`${server.descriptor.url}/command`, {
+            method: 'POST',
+            headers: {
+                authorization: `Bearer ${server.descriptor.token}`,
+                'content-type': 'application/json',
+            },
+            body: JSON.stringify({
+                module: 'Editor',
+                method: 'save',
+                args: [],
+                source: 'editor',
+                operationId: 'save-conflict-http',
+                expected: snap.version,
+            }),
+        });
+        expect(rawRes.status).toBe(409);
+        const payload = await rawRes.json() as any;
+        expect(payload.code).toBe('COMMAND_FAILED');
+        expect(payload.errorCode).toBe(SAVE_CONFLICT);
+
+        // SceneSessionClient preserves errorCode on SceneSessionError and matches isSaveConflictError
+        const snap2 = await client.snapshot();
+        try {
+            await client.command({
+                module: 'Editor',
+                method: 'save',
+                args: [],
+                source: 'editor',
+                operationId: 'save-conflict-client',
+                expected: snap2.version,
+            });
+            throw new Error('Expected SceneSessionError');
+        } catch (err) {
+            expect(err).toBeInstanceOf(SceneSessionError);
+            expect((err as SceneSessionError).code).toBe('COMMAND_FAILED');
+            expect((err as SceneSessionError).errorCode).toBe(SAVE_CONFLICT);
+            expect(isSaveConflictError(err)).toBe(true);
+            // Also verify errorCode alone (without message prefix) satisfies isSaveConflictError
+            expect(isSaveConflictError(new SceneSessionError('COMMAND_FAILED', 'custom message', SAVE_CONFLICT))).toBe(true);
+        }
     });
 });

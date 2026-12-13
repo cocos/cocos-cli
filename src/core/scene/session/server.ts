@@ -1,3 +1,4 @@
+import { isSaveConflictError, SAVE_CONFLICT } from '../../tscene/errors';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { SceneSessionCoordinator } from './coordinator';
@@ -105,8 +106,16 @@ export async function createSceneSessionServer(session: SceneSessionCoordinator,
         } catch (error) {
             if (response.destroyed) return;
             const code = error instanceof SceneSessionError ? error.code : 'COMMAND_FAILED';
-            send(response, code === 'CONFLICT' || code === 'SESSION_REPLACED' ? 409 : code === 'UNAVAILABLE' ? 503 : 400,
-                { code, message: error instanceof Error ? error.message : String(error) });
+            const errorCode = isSaveConflictError(error) ? SAVE_CONFLICT
+                : error instanceof SceneSessionError ? error.errorCode || undefined : undefined;
+            const status = code === 'CONFLICT' || code === 'SESSION_REPLACED' || errorCode === 'SAVE_CONFLICT'
+                ? 409
+                : code === 'UNAVAILABLE' ? 503 : 400;
+            send(response, status, {
+                code,
+                message: error instanceof Error ? error.message : String(error),
+                ...(errorCode ? { errorCode } : {}),
+            });
         }
     });
     server.requestTimeout = 30000;

@@ -1,5 +1,6 @@
 import type { IBaseIdentifier, ICreateOptions, IEditorTarget, TEditorEntity, TEditorInstance, INodeDumpOptions } from '../../../common';
-import type { IAssetInfo } from '../../../../assets/@types/public';
+import type { IAssetInfo, SaveAssetOptions } from '../../../../assets/@types/public';
+import { isTextSceneFile } from '../component/explicit-state';
 
 /**
  * 编辑器基类
@@ -32,6 +33,10 @@ export abstract class BaseEditor {
 
     public getRootNode(): TEditorInstance | null {
         return this.entity ? this.entity.instance : null;
+    }
+
+    public get isTextDocument(): boolean {
+        return !!this.entity && isTextSceneFile(this.entity.identifier.assetUrl);
     }
 
     public setCurrentOpen(entity: IEditorTarget | null): void {
@@ -117,11 +122,14 @@ export abstract class BaseEditor {
     }
     protected abstract _doOpen(asset: IAssetInfo, options?: INodeDumpOptions): Promise<TEditorEntity>;
     abstract close(options?: { save?: boolean }): Promise<boolean>;
-    abstract save(): Promise<IAssetInfo>;
+    abstract save(options?: SaveAssetOptions): Promise<IAssetInfo>;
     abstract saveAs(asset: IAssetInfo): Promise<IAssetInfo>;
     /**
      * 执行实际的重载操作，子类需要实现具体的重载逻辑
      */
     protected abstract _doReload(): Promise<TEditorEntity>;
+    abstract prepareReloadFromDisk(asset: IAssetInfo): Promise<unknown>;
+    abstract commitReloadFromDisk(prepared: unknown, asset: IAssetInfo): Promise<{ entity: TEditorEntity; sourceDigest?: string }>;
+    abstract rollbackReloadFromDisk(prepared: unknown): Promise<void>;
     abstract create(params: ICreateOptions): Promise<IBaseIdentifier>;
 }
