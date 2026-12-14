@@ -303,7 +303,7 @@ test('init:update stashes each checkout, updates a tag and a branch, and leaves 
     write(external, 'tracked.txt', 'external change');
     const script = require('../../package.json').scripts['init:update'];
     write(root, 'package.json', { private: true, scripts: { 'init:update': script } });
-    for (const name of ['init.js', 'update-repo.js', 'engine-path.js']) {
+    for (const name of ['init.js', 'update-repo.js', 'engine-path.js', 'engine-parts.js']) {
         write(root, 'workflow/' + name, fs.readFileSync(path.join(__dirname, '..', name), 'utf8'));
     }
     write(root, 'workflow/install-engine.js', 'exports.installEngine = async () => console.log("install called");');
