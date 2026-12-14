@@ -53,6 +53,10 @@
             "paths": ["src/core/engine/", "src/api/engine/", "src/lib/engine/"],
             "entry": "core/engine/pack"
         },
+        "metadata": {
+            "deps": ["engine"],
+            "paths": ["src/core/metadata/"]
+        },
         "scripting": {
             "deps": ["engine"],
             "paths": ["src/core/scripting/", "src/lib/scripting/"],
