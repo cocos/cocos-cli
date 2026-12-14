@@ -322,9 +322,14 @@ function componentOf(components: Record<string, { packs: string[] }>, pack: stri
 export async function componentsFor(packs: readonly string[], platforms: readonly string[] = [], install: CliInstall = cliInstall()): Promise<string[]> {
     if (!install.managed) return [];
     const cached = indexForInstalledCheck(install);
-    const index = cached && packs.every(pack => componentOf(cached.components, pack))
+    let index = cached && packs.every(pack => componentOf(cached.components, pack))
         ? cached
         : await loadIndex(install);
+    // Cached index may be from another registry (e.g. public) that does not list this platform.
+    // Look it up in the active registry before treating it as an unknown/local plugin platform.
+    if (platforms.some(platform => !Object.hasOwn(index.platforms, platform))) {
+        index = await loadIndex(install);
+    }
     const names = packs.map(pack => {
         const name = componentOf(index.components, pack);
         if (!name) throw new Error(`No CLI component provides the pack "${pack}"`);

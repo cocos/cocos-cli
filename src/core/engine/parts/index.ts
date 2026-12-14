@@ -90,7 +90,6 @@ function withEngineLock<T>(enginePath: string, action: () => Promise<T>): Promis
         timedOut: owner => `Timed out waiting for another process${owner} to finish installing engine parts into ${enginePath}`,
     }, action);
 }
-
 async function installPart(enginePath: string, name: string, key: string, artifact: EngineArtifact, registry: string): Promise<void> {
     const stateDir = join(enginePath, shared.STATE_DIR);
     console.log(`[Engine] Downloading part ${name} (${megabytes(artifact.bytes)}) from ${registry}`);
@@ -105,6 +104,30 @@ async function installPart(enginePath: string, name: string, key: string, artifa
     };
     await writeJson(join(stateDir, 'parts', `${name}.json`), state);
     console.log(`[Engine] Installed part ${name} (${artifact.files} files, ${megabytes(artifact.unpackedBytes)})`);
+}
+
+/** Caller already holds withEngineLock for enginePath. */
+async function installMissingPartsLocked(
+    enginePath: string,
+    names: readonly string[],
+    options: EnsureEnginePartsOptions,
+    index: Awaited<ReturnType<typeof readEngineIndex>>,
+    registry: string,
+): Promise<string[]> {
+    const parts = enginePartsCatalog();
+    const installed: string[] = [];
+    const skipped = new Set<string>();
+    for (const name of shared.missingParts(parts, enginePath, names)) {
+        const key = shared.artifactKey(parts, name);
+        const artifact = index.parts[name]?.artifacts?.[key];
+        if (!artifact || parts.parts[name].deps.some(dep => skipped.has(dep))) {
+            if (options.ifAvailable) { skipped.add(name); continue; }
+            throw new Error(`Engine registry ${registry} has no part ${name}${key === 'any' ? '' : ` for ${key}`} of engine ${shared.readManagedEngine(enginePath)!.engineVersion}`);
+        }
+        await installPart(enginePath, name, key, artifact, registry);
+        installed.push(name);
+    }
+    return installed;
 }
 
 /**
@@ -127,21 +150,7 @@ export async function ensureEngineParts(names: readonly string[], options: Ensur
         if (index.revision !== managed.revision) {
             throw new Error(`Engine ${managed.engineVersion} at ${enginePath} was installed from revision ${managed.revision}, but ${registry} now publishes ${index.revision}. Parts of different revisions cannot be mixed; delete ${enginePath} to install the engine again.`);
         }
-        return withEngineLock(enginePath, async () => {
-            const installed: string[] = [];
-            const skipped = new Set<string>();
-            for (const name of shared.missingParts(parts, enginePath, names)) {
-                const key = shared.artifactKey(parts, name);
-                const artifact = index.parts[name]?.artifacts?.[key];
-                if (!artifact || parts.parts[name].deps.some(dep => skipped.has(dep))) {
-                    if (options.ifAvailable) { skipped.add(name); continue; }
-                    throw new Error(`Engine registry ${registry} has no part ${name}${key === 'any' ? '' : ` for ${key}`} of engine ${managed.engineVersion}`);
-                }
-                await installPart(enginePath, name, key, artifact, registry);
-                installed.push(name);
-            }
-            return installed;
-        });
+        return withEngineLock(enginePath, () => installMissingPartsLocked(enginePath, names, options, index, registry));
     });
 }
 
@@ -168,6 +177,22 @@ async function isEmptyOrAbsent(directory: string): Promise<boolean> {
     });
 }
 
+/**
+ * First install may already hold `.engine-parts/lock` while claiming the directory.
+ * Anything else (including a finished engine.json) means another install owns it.
+ */
+async function isReadyForFirstInstall(directory: string): Promise<boolean> {
+    const entries = await readdir(directory).then(list => list, error => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [] as string[];
+        throw error;
+    });
+    if (!entries.length) return true;
+    if (entries.length !== 1 || entries[0] !== shared.STATE_DIR) return false;
+    if (shared.readManagedEngine(directory)) return false;
+    const stateEntries = await readdir(join(directory, shared.STATE_DIR));
+    return stateEntries.every(name => name === 'lock' || name === 'tmp');
+}
+
 /** 在一个空目录里开始装某个版本的引擎：记下版本和修订号，再装基础分包 */
 export async function installEngine(target: string, version: string, registry: string, root?: EngineRegistryIndex): Promise<void> {
     const policy = readPolicy(GlobalPaths.workspace);
@@ -175,17 +200,21 @@ export async function installEngine(target: string, version: string, registry: s
         throw new Error(`Engine ${version} from ${registry} is not supported by this CLI. Supported: ${describePolicy(policy)}`);
     }
     const index = await readEngineIndex(registry, version, root);
-    const managed = shared.readManagedEngine(target);
-    if (managed) {
-        if (managed.engineVersion !== version || managed.revision !== index.revision) {
-            throw new Error(`${target} already holds engine ${managed.engineVersion} (${managed.revision}); ${registry} publishes ${version} (${index.revision}). Delete ${target} to install the engine again.`);
+    await queued(target, async () => withEngineLock(target, async () => {
+        const managed = shared.readManagedEngine(target);
+        if (managed) {
+            if (managed.engineVersion !== version || managed.revision !== index.revision) {
+                throw new Error(`${target} already holds engine ${managed.engineVersion} (${managed.revision}); ${registry} publishes ${version} (${index.revision}). Delete ${target} to install the engine again.`);
+            }
+        } else {
+            if (!await isReadyForFirstInstall(target)) {
+                throw new Error(`Cannot install engine ${version} into ${target}: the directory is not empty and was not created by cocos-cli`);
+            }
+            const state: ManagedEngine = { schemaVersion: 1, engineVersion: version, revision: index.revision, registry };
+            await writeJson(join(target, shared.STATE_DIR, 'engine.json'), state);
         }
-    } else {
-        if (!await isEmptyOrAbsent(target)) throw new Error(`Cannot install engine ${version} into ${target}: the directory is not empty and was not created by cocos-cli`);
-        const state: ManagedEngine = { schemaVersion: 1, engineVersion: version, revision: index.revision, registry };
-        await writeJson(join(target, shared.STATE_DIR, 'engine.json'), state);
-    }
-    await ensureEngineParts(enginePartsCatalog().base, { enginePath: target });
+        await installMissingPartsLocked(target, enginePartsCatalog().base, {}, index, registry);
+    }));
 }
 
 /**

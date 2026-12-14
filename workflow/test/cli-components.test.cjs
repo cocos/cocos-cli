@@ -248,21 +248,34 @@ test('each platform plugin becomes a component of its own, with its own node_mod
     write(plugins, 'WeChat/package.json', { name: 'wx', contributes: { builder: { register: true, platform: 'wechatgame' } } });
     write(plugins, 'WeChat/dist/hooks.js');
     write(plugins, 'WeChat/node_modules/dep/index.js');
+    write(plugins, 'WeChat/node_modules/native-opt/package.json', { name: 'native-opt', version: '1.0.0', os: ['darwin'], cpu: ['arm64'] });
+    write(plugins, 'WeChat/node_modules/native-opt/README.md', 'darwin');
     write(plugins, 'not-a-plugin/readme.md');
     const summary = await packCliComponents({ source: root, output, platforms: plugins });
     const tag = summary.revision.slice('sha256:'.length, 'sha256:'.length + 12);
     const index = read(path.join(output, '1.2.3', tag, 'index.json'));
     assert.deepEqual(index.platforms, { web: 'build', wechatgame: 'platform-wechat' });
     assert.deepEqual(index.components['platform-wechat'].deps, ['build']);
-    assert.deepEqual(await entries(path.join(output, '1.2.3', tag, 'platform-wechat.tgz')),
-        ['packages/platforms/WeChat/dist/hooks.js', 'packages/platforms/WeChat/node_modules/dep/index.js', 'packages/platforms/WeChat/package.json']);
+    // Restricted npm packages make the plugin host-specific; portable files still ship in that archive.
+    const pluginArchive = path.join(output, '1.2.3', tag, `platform-wechat-${host}.tgz`);
+    assert.ok(fs.existsSync(pluginArchive));
+    assert.deepEqual(await entries(pluginArchive), [
+        'packages/platforms/WeChat/dist/hooks.js',
+        'packages/platforms/WeChat/node_modules/dep/index.js',
+        'packages/platforms/WeChat/node_modules/native-opt/README.md',
+        'packages/platforms/WeChat/node_modules/native-opt/package.json',
+        'packages/platforms/WeChat/package.json',
+    ]);
+    // os/cpu-restricted plugin packages stay out of the portable revision (same as top-level deps).
+    write(plugins, 'WeChat/node_modules/native-opt/README.md', 'win32');
+    write(plugins, 'WeChat/node_modules/native-opt/package.json', { name: 'native-opt', version: '1.0.0', os: ['win32'], cpu: ['x64'] });
+    const hostOnly = await packCliComponents({ source: root, output, platforms: plugins });
+    assert.equal(hostOnly.revision, summary.revision);
     // Portable plugin files are part of the revision: changing a hook must not reuse the old archive directory.
     write(plugins, 'WeChat/dist/hooks.js', 'changed');
     const again = await packCliComponents({ source: root, output, platforms: plugins });
     assert.notEqual(again.revision, summary.revision);
-});
-
-/** The entry as npm installs it: the packed fixture's marker, in a directory of its own. */
+});/** The entry as npm installs it: the packed fixture's marker, in a directory of its own. */
 async function installedEntry(t, registry) {
     const { root, output } = fixture(t);
     const summary = await packCliComponents({ source: root, output });
@@ -344,7 +357,7 @@ test('a relative COCOS_CLI_STORE becomes an absolute install root', needsBuild, 
 });
 
 test('switching COCOS_CLI_REGISTRY does not reuse another registry index', needsBuild, async t => {
-    const { resolveCliInstall, ensureComponents } = manager();
+    const { resolveCliInstall, ensureComponents, componentsFor } = manager();
     const { root, output } = fixture(t);
     const full = path.join(output, 'full');
     const pub = path.join(output, 'public');
@@ -353,16 +366,22 @@ test('switching COCOS_CLI_REGISTRY does not reuse another registry index', needs
     const tag = summary.revision.slice('sha256:'.length, 'sha256:'.length + 12);
     assert.equal(read(path.join(pub, '1.2.3', tag, 'index.json')).revision, summary.revision);
     assert.ok(!read(path.join(pub, '1.2.3', tag, 'index.json')).components.extras);
+    // Public index only knows web; full also lists wechatgame via a plugin-style platform entry for this assert.
+    const fullIndexPath = path.join(full, '1.2.3', tag, 'index.json');
+    const fullIndex = read(fullIndexPath);
+    fullIndex.platforms.android = 'c';
+    write(path.dirname(fullIndexPath), 'index.json', fullIndex);
 
     const entry = path.join(root, 'entry');
     write(entry, 'cli-entry.json', { schemaVersion: 1, cliVersion: '1.2.3', revision: summary.revision });
     const store = path.join(root, 'store');
     await ensureComponents(['base'], resolveCliInstall(entry, { COCOS_CLI_STORE: store, COCOS_CLI_REGISTRY: pub }));
     const switched = resolveCliInstall(entry, { COCOS_CLI_STORE: store, COCOS_CLI_REGISTRY: full });
+    // Without refreshing the active registry, android would stay unknown after installing from public.
+    assert.deepEqual(await componentsFor(['a'], ['android'], switched), ['a', 'c']);
     await ensureComponents(['extras'], switched);
     assert.ok(fs.existsSync(path.join(switched.root, 'static/tools/keystore/tool')));
 });
-
 test('a damaged archive, an index of another revision and a missing registry are refused', needsBuild, async t => {
     const { resolveCliInstall, ensureComponents, STATE_DIR } = manager();
     const { output, entry, env, summary } = await installedEntry(t);

@@ -259,13 +259,15 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
     ensureBuildLogSink(options, options.taskName, options.logDest);
 
     try {
-        // 生成、运行这些后续阶段同样要读这个平台的引擎分包
-        await ensureEnginePlatform(options.platform);
+        // make/run stages use the engine path saved in cocos.compile.config.json, which may
+        // differ from the current default selection — install parts for that engine first.
         options.dest = utils.Path.resolveToRaw(options.dest);
         const buildOptions = readBuildTaskOptions(options.dest);
         if (!buildOptions) {
             throw new Error('Build options is not exist!');
         }
+        const savedEngine = buildOptions.engineInfo?.typescript?.path;
+        await ensureEnginePlatform(options.platform, savedEngine ? { enginePath: savedEngine } : undefined);
         mergeBuildStageRuntimeOptions(buildOptions, options);
         let result: IBuildResultData;
         if (shouldCascadeBuildStage(options, buildOptions)) {

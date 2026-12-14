@@ -282,7 +282,19 @@ async function planCliComponents({ source, platforms }) {
         // 插件挂在构建流程上
         components[plugin.component] = { title: plugin.title, deps: [graph.owner['builder-common']], packs: [], files: plugin.files, packages: [], plugin: true };
         platformMap[plugin.platform] = plugin.component;
-        for (const file of plugin.files) if (isHostBinary(file)) hostFiles.add(file.path);
+        // Same as top-level deps: whole os/cpu-restricted packages are host-specific, not just binaries.
+        const restrictedRoots = new Set();
+        for (const file of plugin.files) {
+            if (!file.path.endsWith('/package.json')) continue;
+            let manifest;
+            try { manifest = JSON.parse(fs.readFileSync(file.source, 'utf8')); } catch { continue; }
+            if (!manifest || typeof manifest !== 'object' || (!manifest.os && !manifest.cpu)) continue;
+            restrictedRoots.add(file.path.slice(0, -'/package.json'.length));
+        }
+        for (const file of plugin.files) {
+            const underRestricted = [...restrictedRoots].some(root => file.path === root || file.path.startsWith(`${root}/`));
+            if (underRestricted || isHostBinary(file)) hostFiles.add(file.path);
+        }
     }
 
     for (const component of Object.values(components)) {
