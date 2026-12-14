@@ -72,6 +72,7 @@ test('program keys have a single owner and localized global declarations', () =>
         androidStudio: [110, 'filepath'],
         androidNDK: [120, 'folderpath'],
         androidSDK: [130, 'folderpath'],
+        cMake: [140, 'folderpath'],
         devEcoStudio: [150, 'filepath'],
         harmonyOSNDK: [160, 'folderpath'],
         harmonyOSSDK: [170, 'folderpath'],
@@ -94,7 +95,7 @@ test('program keys have a single owner and localized global declarations', () =>
                     assert.deepEqual(schema.editPresentationOptions.filters, { Executables: ['exe', 'app', 'bat'], 'All files': ['*'] });
                 }
                 const localizedFields = [group.title, schema.title, schema.editPresentationOptions.placeholder];
-                if (program.endsWith('NDK') || program.endsWith('SDK')) {
+                if (schema.description !== undefined) {
                     localizedFields.push(schema.description);
                 }
                 for (const locale of ['package.nls.json', 'package.nls.zh.json']) {
@@ -112,7 +113,7 @@ test('program keys have a single owner and localized global declarations', () =>
     }
     for (const key of ['javaHome', 'androidStudio', 'androidNDK', 'androidSDK']) assert.equal(owners['programManager.' + key], 'android');
     for (const key of ['devEcoStudio', 'harmonyOSNDK', 'harmonyOSSDK']) assert.equal(owners['programManager.' + key], 'harmonyos-next');
-    assert.equal(owners['programManager.cMake'], undefined);
+    assert.equal(owners['programManager.cMake'], 'native-common');
     assert.equal(owners['programManager.defaultBrowser'], undefined);
     assert.equal(owners['programManager.defaultPictureEditor'], undefined);
 });
