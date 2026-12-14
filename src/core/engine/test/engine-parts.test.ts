@@ -275,7 +275,7 @@ describe('adding parts to an engine', () => {
         const install = jest.spyOn(components, 'cliInstall').mockReturnValue({ managed: true, root: base, cliVersion: '1.0.0', command: 'cocos', engineRegistry: registry });
         try {
             expect(describeEngineParts(engine).registry).toBe(registry);
-            expect(await ensureEngineParts(['editor-web'], { enginePath: engine })).toEqual(['editor-web']);
+            expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);
         } finally {
             install.mockRestore();
         }
