@@ -26,9 +26,17 @@ const { writeArchive } = require('./pack-engine-parts');
 
 const EXTRAS = 'extras';
 const PLATFORMS_DIR = 'packages/platforms';
+/** 公开发布：游戏预览 + MCP。不含 simulator / native / sdk / extras 等 PinK 全量组件 */
+const PUBLIC_COMPONENTS = ['project', 'assets', 'build-base', 'preview', 'mcp', 'scene', 'build-web'];
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const hostKey = () => `${process.platform}-${process.arch}`;
 const megabytes = bytes => `${(bytes / 1048576).toFixed(1)} MB`;
+
+function resolveRequestedComponents(planned, options) {
+    if (options.components?.length) return options.components;
+    if (options.profile === 'public') return [...PUBLIC_COMPONENTS];
+    return Object.keys(planned.components);
+}
 
 async function writeJson(file, value) {
     await fsp.mkdir(path.dirname(file), { recursive: true });
@@ -349,10 +357,14 @@ async function packEntry({ planned, revision, registry, engineRegistry, name, ve
 async function packCliComponents(options) {
     const source = options.source || path.join(__dirname, '..');
     const planned = await planCliComponents({ source, platforms: options.platforms });
-    const requested = options.components?.length ? options.components : Object.keys(planned.components);
+    const requested = resolveRequestedComponents(planned, options);
     for (const name of requested) if (!planned.components[name]) throw new Error(`Unknown CLI component: ${name}`);
+    const selected = new Set(requested);
+    const selectedPlatforms = Object.fromEntries(Object.entries(planned.platforms).filter(([, name]) => selected.has(name)));
+    // 公开索引单独目录、单独写干净，避免和 PinK 全量 registry 混在一起留下多余组件
+    const publicProfile = options.profile === 'public';
     const summary = {
-        cliVersion: planned.version, output: path.resolve(options.output),
+        cliVersion: planned.version, output: path.resolve(options.output), profile: options.profile || null,
         components: requested.map(name => {
             const component = planned.components[name];
             return { name, artifact: component.artifact, deps: component.deps, files: component.files.length, unpackedBytes: component.unpackedBytes, packages: component.packages.length };
@@ -366,9 +378,22 @@ async function packCliComponents(options) {
     const directory = path.join(summary.output, planned.version, tag);
     const indexFile = path.join(directory, 'index.json');
     await fsp.mkdir(directory, { recursive: true });
-    const index = fs.existsSync(indexFile) ? readJson(indexFile) : { schemaVersion: 1, cliVersion: planned.version, revision: summary.revision, components: {}, platforms: {} };
-    if (index.revision !== summary.revision) throw new Error(`${indexFile} belongs to another revision: ${index.revision}`);
-    index.platforms = { ...index.platforms, ...planned.platforms };
+    const existingIndex = fs.existsSync(indexFile) ? readJson(indexFile) : null;
+    if (existingIndex && existingIndex.revision !== summary.revision) {
+        throw new Error(`${indexFile} belongs to another revision: ${existingIndex.revision}`);
+    }
+    let index;
+    if (publicProfile) {
+        // 公开索引始终只含公开组件，不和 PinK 全量条目混写；同 revision 已有压缩包元数据可复用
+        index = {
+            schemaVersion: 1, cliVersion: planned.version, revision: summary.revision,
+            components: Object.fromEntries(requested.filter(name => existingIndex?.components?.[name]).map(name => [name, existingIndex.components[name]])),
+            platforms: selectedPlatforms,
+        };
+    } else {
+        index = existingIndex || { schemaVersion: 1, cliVersion: planned.version, revision: summary.revision, components: {}, platforms: {} };
+        index.platforms = { ...index.platforms, ...planned.platforms };
+    }
     for (const item of summary.components) {
         const component = planned.components[item.name];
         // 没有文件的组件（这台机器没有的工具）不发布
@@ -390,7 +415,9 @@ async function packCliComponents(options) {
     }
     await writeJson(indexFile, index);
     // 每个组件里有哪些第三方包，查归属用；运行时不读
-    await writeJson(path.join(directory, 'packages.json'), Object.fromEntries(Object.entries(planned.components).map(([name, component]) => [name, component.packages])));
+    await writeJson(path.join(directory, 'packages.json'), Object.fromEntries(
+        Object.entries(planned.components).filter(([name]) => selected.has(name)).map(([name, component]) => [name, component.packages]),
+    ));
 
     const registryFile = path.join(summary.output, 'index.json');
     const registry = fs.existsSync(registryFile) ? readJson(registryFile) : { schemaVersion: 1, latest: planned.version, versions: {} };
@@ -409,13 +436,17 @@ async function main() {
     const { values } = parseArgs({ options: {
         source: { type: 'string' }, output: { type: 'string' }, registry: { type: 'string' }, platforms: { type: 'string' },
         'engine-registry': { type: 'string' }, name: { type: 'string' }, 'package-version': { type: 'string' },
-        components: { type: 'string' }, force: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' },
+        profile: { type: 'string' }, components: { type: 'string' }, force: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' },
     } });
     if (values.help) {
         console.log('node workflow/pack-cli-components.js [--source CLI] [--output DIRECTORY] [--registry URL] [--engine-registry URL]\n'
-            + '    [--name NAME] [--package-version VERSION] [--platforms DIRECTORY] [--components a,b] [--force] [--dry-run]\n'
+            + '    [--name NAME] [--package-version VERSION] [--platforms DIRECTORY] [--profile public|pink]\n'
+            + '    [--components a,b] [--force] [--dry-run]\n'
             + 'Cuts a built CLI with installed dependencies into the components of src/entry/catalog.json, writes a download registry,\n'
             + 'and writes the npm package that holds only the command entry (npm/<name>-<version>.tgz in the output).\n'
+            + '--profile public (default) publishes only game preview + MCP components to .publish/cli-registry.\n'
+            + `--profile pink publishes every component to .publish/pink-cli-registry (${PUBLIC_COMPONENTS.join(', ')} plus native/simulator/sdk/extras).\n`
+            + '--components overrides the profile list. Public and PinK registries must use separate output directories.\n'
             + '--registry is the address the entry downloads from when COCOS_CLI_REGISTRY is not set.\n'
             + '--engine-registry is the address engine parts are downloaded from when no engine registry is configured.\n'
             + '--name publishes the entry under another npm package name, which is also the name of the command (default: cocos).\n'
@@ -424,11 +455,16 @@ async function main() {
             + 'Archives already published for the same revision are kept unless --force is given.');
         return;
     }
+    const profile = values.profile || (values.components ? undefined : 'public');
+    if (profile && profile !== 'public' && profile !== 'pink') {
+        throw new Error(`Unknown profile "${profile}"; use public or pink`);
+    }
     const root = path.join(__dirname, '..');
+    const defaultOutput = path.join(root, '.publish', profile === 'pink' ? 'pink-cli-registry' : 'cli-registry');
     const summary = await packCliComponents({
-        source: values.source || root, output: values.output || path.join(root, '.publish', 'cli-registry'),
+        source: values.source || root, output: values.output || defaultOutput,
         registry: values.registry, engineRegistry: values['engine-registry'], name: values.name, packageVersion: values['package-version'],
-        platforms: values.platforms, force: values.force, dryRun: values['dry-run'],
+        platforms: values.platforms, force: values.force, dryRun: values['dry-run'], profile,
         components: values.components?.split(',').map(name => name.trim()).filter(Boolean),
         onProgress: item => console.error(`[${item.name}] ${item.files} files, ${megabytes(item.unpackedBytes)}`),
     });
@@ -436,4 +472,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { packCliComponents, planCliComponents, resolveComponents, createPackResolver };
+module.exports = { packCliComponents, planCliComponents, resolveComponents, createPackResolver, PUBLIC_COMPONENTS };
