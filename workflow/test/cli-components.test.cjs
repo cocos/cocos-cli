@@ -9,6 +9,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const tar = require('tar');
 const { REQUIRED } = require('../pack-sdk');
+const { getToolsForPlatform } = require('../download-tools');
 const { packCliComponents, resolveComponents, PUBLIC_COMPONENTS } = require('../pack-cli-components');
 const { generateCommandManifest, serialize, OUTPUT } = require('../generate-command-manifest');
 
@@ -125,7 +126,8 @@ function fixture(t) {
             base: { title: 'Base', packs: ['entry', 'kernel'], files: ['package.json', 'engine-compatibility.json', 'engine-parts.json', 'workflow/', 'packages/'] },
             a: { title: 'A', packs: ['a'] },
             build: { title: 'Build', packs: ['builder-common'] },
-            c: { title: 'C', packs: ['c'], files: ['static/tools/x/'] },
+            // Use real host tool dirs so pack-sdk keeps them (unknown static/tools/* are filtered out).
+            c: { title: 'C', packs: ['c'], files: ['static/tools/cmft/'] },
             extras: { title: 'Extras', packs: [], files: ['static/tools/'] },
         },
         platforms: { web: 'build' },
@@ -143,8 +145,13 @@ exports.createProgram = () => {
     write(root, 'dist/a/index.js', "require('commander');");
     write(root, 'dist/build/index.js', "require('shared'); require('only-build/sub'); const name = 'native';");
     write(root, 'dist/c/index.js', "import shared from 'shared';");
-    write(root, 'static/tools/x/tool', 'tool');
-    write(root, 'static/tools/y/tool', 'tool');
+    write(root, 'static/tools/cmft/tool', 'tool');
+    write(root, 'static/tools/keystore/tool', 'tool');
+    // pack-sdk only keeps host tool dirs and checks their manifest origin before packing
+    const hostTools = Object.fromEntries(getToolsForPlatform()
+        .filter(tool => tool.dist === 'cmft' || tool.dist === 'keystore')
+        .map(tool => [tool.dist, { url: tool.url, sha256: tool.sha256, installedSha256: 'fixture' }]));
+    write(root, 'static/tools/manifest.json', hostTools);
     const dependency = (name, extra = {}) => {
         write(root, `node_modules/${name}/package.json`, { name, version: '3.2.1', ...extra });
         write(root, `node_modules/${name}/index.js`, name);
@@ -182,7 +189,7 @@ test('packing gives every file to one component, and every installed package to 
     // 有原生模块或工具的组件按机器发布
     assert.deepEqual(Object.fromEntries(Object.entries(index.components).map(([name, component]) => [name, Object.keys(component.artifacts)])),
         { base: ['any'], a: ['any'], build: [host], c: [host], extras: [host] });
-    assert.deepEqual(await entries(path.join(directory, `c-${host}.tgz`)), ['dist/c/index.js', 'static/tools/x/tool']);
+    assert.deepEqual(await entries(path.join(directory, `c-${host}.tgz`)), ['dist/c/index.js', 'static/tools/cmft/tool']);
     const base = await entries(path.join(directory, 'base.tgz'));
     for (const file of ['package.json', 'dist/cli.js', 'dist/entry/cli.js', 'dist/entry/cli.d.ts', 'dist/core/packs/packs.json', 'node_modules/tar/index.js', 'workflow/engine-parts.js']) assert.ok(base.includes(file), file);
     const artifact = index.components.base.artifacts.any;
@@ -275,8 +282,8 @@ test('components are installed on demand with the components they depend on, onc
 
     assert.deepEqual(await componentsFor(['c'], ['web', 'unknown-platform'], install), ['c', 'build']);
     assert.deepEqual(await ensureComponents(['c'], install), ['base', 'a', 'c']);
-    for (const file of ['dist/cli.js', 'dist/c/index.js', 'node_modules/shared/index.js', 'node_modules/deep/index.js', 'static/tools/x/tool']) assert.ok(fs.existsSync(path.join(install.root, file)), file);
-    for (const file of ['dist/build/index.js', 'node_modules/only-build', 'node_modules/unused', 'static/tools/y']) assert.ok(!fs.existsSync(path.join(install.root, file)), file);
+    for (const file of ['dist/cli.js', 'dist/c/index.js', 'node_modules/shared/index.js', 'node_modules/deep/index.js', 'static/tools/cmft/tool']) assert.ok(fs.existsSync(path.join(install.root, file)), file);
+    for (const file of ['dist/build/index.js', 'node_modules/only-build', 'node_modules/unused', 'static/tools/keystore']) assert.ok(!fs.existsSync(path.join(install.root, file)), file);
     assert.equal(read(path.join(install.root, STATE_DIR, 'components', 'c.json')).artifact, host);
     assert.deepEqual([isPackInstalled('kernel', install), isPackInstalled('c', install), isPackInstalled('builder-common', install)], [true, true, false]);
     assert.deepEqual((await describeComponents(install)).components.map(component => [component.name, component.installed]),

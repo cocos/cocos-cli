@@ -1,5 +1,5 @@
 {
-    "$comment": "CLI 组件目录：npm 只装命令入口，其余按组件下载。packs 是组成组件的能力包（见 src/core/packs/packs.json），组件之间的依赖由能力包的依赖推出，deps 只写推不出来的；files 是 dist 之外归这个组件的文件，目录以 / 结尾，最长的前缀胜出；第三方依赖在打包时按谁引用它来归组件。platforms 是构建目标平台到组件的对应。",
+    "$comment": "CLI \u7ec4\u4ef6\u76ee\u5f55\uff1anpm \u53ea\u88c5\u547d\u4ee4\u5165\u53e3\uff0c\u5176\u4f59\u6309\u7ec4\u4ef6\u4e0b\u8f7d\u3002packs \u662f\u7ec4\u6210\u7ec4\u4ef6\u7684\u80fd\u529b\u5305\uff08\u89c1 src/core/packs/packs.json\uff09\uff0c\u7ec4\u4ef6\u4e4b\u95f4\u7684\u4f9d\u8d56\u7531\u80fd\u529b\u5305\u7684\u4f9d\u8d56\u63a8\u51fa\uff0cdeps \u53ea\u5199\u63a8\u4e0d\u51fa\u6765\u7684\uff1bfiles \u662f dist \u4e4b\u5916\u5f52\u8fd9\u4e2a\u7ec4\u4ef6\u7684\u6587\u4ef6\uff0c\u76ee\u5f55\u4ee5 / \u7ed3\u5c3e\uff0c\u6700\u957f\u7684\u524d\u7f00\u80dc\u51fa\uff1b\u7b2c\u4e09\u65b9\u4f9d\u8d56\u5728\u6253\u5305\u65f6\u6309\u8c01\u5f15\u7528\u5b83\u6765\u5f52\u7ec4\u4ef6\u3002platforms \u662f\u6784\u5efa\u76ee\u6807\u5e73\u53f0\u5230\u7ec4\u4ef6\u7684\u5bf9\u5e94\u3002",
     "schemaVersion": 1,
     "components": {
         "project": {
@@ -19,6 +19,7 @@
                 "README-zh.md",
                 "docs/",
                 "workflow/",
+                "packages/cocos-cli-types/",
                 "dist/cocos.config.schema.json",
                 "static/i18n/",
                 "static/assets/",

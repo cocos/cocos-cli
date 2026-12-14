@@ -6692,6 +6692,7 @@ export declare class PluginManager extends EventEmitter_2 {
     private registrationQueue;
     registerContribution(input: BuildRegistration): Promise<void>;
     private applyRegistration;
+    private scanPlatforms;
     init(): Promise<void>;
     registerAllPlatform(): Promise<void>;
     register(platform: string): Promise<void>;
