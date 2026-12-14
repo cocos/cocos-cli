@@ -11,10 +11,10 @@ function load(platform, read) {
     const root = path.join(base, platform);
     const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json')));
     const entry = manifest.contributes.pinkBuildPlatforms[0].editorHooks;
-    assert.ok(entry);
+    assert.equal(entry, './src/editor-hooks.js');
     assert.equal(manifest.contributes.pinkBuildHooks, undefined);
     assert.equal(manifest.main, undefined);
-    const source = path.join(root, entry.replace('./dist/view/', './src/view/').replace(/\.js$/, '.ts'));
+    const source = path.join(root, entry.replace(/\.js$/, '.ts'));
     const { outputFiles } = esbuild.buildSync({ entryPoints: [source], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['pink'] });
     const module = { exports: {} };
     vm.runInNewContext(outputFiles[0].text, { module, exports: module.exports, process, console,
@@ -76,6 +76,7 @@ test('program keys have a single owner and localized global declarations', () =>
         harmonyOSNDK: [160, 'folderpath'],
         harmonyOSSDK: [170, 'folderpath'],
     };
+    require('node:child_process').execFileSync(process.execPath, [path.resolve(__dirname, '../build-platform-nls.js')]);
     const owners = {};
     for (const platform of fs.readdirSync(base)) {
         const file = path.join(base, platform, 'package.json');
@@ -90,7 +91,7 @@ test('program keys have a single owner and localized global declarations', () =>
                 const program = key.slice('programManager.'.length);
                 assert.deepEqual([schema.order, schema.editPresentation], programs[program], key);
                 if (schema.editPresentation === 'filepath') {
-                    assert.deepEqual(schema.editPresentationOptions.filters, { Executables: ['exe', 'app'] });
+                    assert.deepEqual(schema.editPresentationOptions.filters, { Executables: ['exe', 'app', 'bat'], 'All files': ['*'] });
                 }
                 const localizedFields = [group.title, schema.title, schema.editPresentationOptions.placeholder];
                 if (program.endsWith('NDK') || program.endsWith('SDK')) {
@@ -98,6 +99,9 @@ test('program keys have a single owner and localized global declarations', () =>
                 }
                 for (const locale of ['package.nls.json', 'package.nls.zh.json']) {
                     const messages = JSON.parse(fs.readFileSync(path.join(base, platform, locale)));
+                    for (const [key, value] of Object.entries(messages)) {
+                        assert.doesNotMatch(value, /\?\?|\uFFFD/, `${platform}/${locale}: ${key}`);
+                    }
                     for (const value of localizedFields) {
                         assert.match(value, /^%[^%]+%$/);
                         assert.ok(messages[value.slice(1, -1)], `${locale}: ${value}`);
@@ -127,4 +131,19 @@ test('standalone make uses the current CMake override and retains cached fallbac
     assert.equal(received, '/new/cmake');
     await exports.make.call(context, '/root', { platform: 'android', packages: { android: {} }, cocosParams: { cmakePath: '/cached/cmake' } });
     assert.equal(received, '/cached/cmake');
+});
+
+test('CMake folder preference resolves installation and bin folders, preserving explicit paths', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'platform-cmake-'));
+    try {
+        const bin = path.join(dir, 'bin');
+        fs.mkdirSync(bin);
+        const executable = path.join(bin, process.platform === 'win32' ? 'cmake.exe' : 'cmake');
+        fs.writeFileSync(executable, '');
+        for (const value of [dir, bin, executable]) {
+            const hook = load('android', async key => key === 'programManager.cMake' ? value : undefined);
+            assert.equal((await hook({})).packages.android.cmakePath, executable);
+            assert.equal(await hook({ packages: { android: { cmakePath: '/explicit/cmake' } } }), undefined);
+        }
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

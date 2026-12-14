@@ -102,6 +102,17 @@ module.exports = {
         label: '运行',
     },
     program: {
+        title: '程序管理器',
+        placeholders: {
+            javaHome: '请选择 Java Home 目录',
+            androidStudio: '请选择 Android Studio 可执行文件',
+            androidNDK: '请选择 Android NDK 目录',
+            androidSDK: '请选择 Android SDK 目录',
+        },
+        selectFolder: '请选择文件夹',
+        selectFile: '请选择可执行文件',
+        androidStudio: 'Android Studio',
+        cMake: 'CMake',
         androidNDK: '安卓 NDK',
         androidSDK: '安卓 SDK',
         androidNDKTips: '请使用 NDK r21～23',

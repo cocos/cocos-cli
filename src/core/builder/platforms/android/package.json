@@ -17,7 +17,7 @@
                 "platform": "android",
                 "config": "./src/pink-config.js",
                 "hooks": "./src/hooks.js",
-                "editorHooks": "./dist/view/build-config-host.js"
+                "editorHooks": "./src/editor-hooks.js"
             }
         ],
         "pinkConfiguration": [
@@ -34,11 +34,11 @@
                         "scope": [
                             "global"
                         ],
-                        "order": 100,
                         "editPresentation": "folderpath",
                         "editPresentationOptions": {
-                            "placeholder": "%android.program.javaHome.placeholder%"
-                        }
+                            "placeholder": "%android.program.placeholders.javaHome%"
+                        },
+                        "order": 100
                     },
                     "programManager.androidStudio": {
                         "type": "string",
@@ -47,17 +47,21 @@
                         "scope": [
                             "global"
                         ],
-                        "order": 110,
                         "editPresentation": "filepath",
                         "editPresentationOptions": {
-                            "placeholder": "%android.program.androidStudio.placeholder%",
+                            "placeholder": "%android.program.placeholders.androidStudio%",
                             "filters": {
                                 "Executables": [
                                     "exe",
-                                    "app"
+                                    "app",
+                                    "bat"
+                                ],
+                                "All files": [
+                                    "*"
                                 ]
                             }
-                        }
+                        },
+                        "order": 110
                     },
                     "programManager.androidNDK": {
                         "type": "string",
@@ -66,12 +70,12 @@
                         "scope": [
                             "global"
                         ],
-                        "order": 120,
                         "editPresentation": "folderpath",
                         "editPresentationOptions": {
-                            "placeholder": "%android.program.androidNDK.placeholder%"
+                            "placeholder": "%android.program.placeholders.androidNDK%"
                         },
-                        "description": "%android.program.androidNDK.description%"
+                        "order": 120,
+                        "description": "%android.program.androidNDKTips%"
                     },
                     "programManager.androidSDK": {
                         "type": "string",
@@ -80,20 +84,20 @@
                         "scope": [
                             "global"
                         ],
-                        "order": 130,
                         "editPresentation": "folderpath",
                         "editPresentationOptions": {
-                            "placeholder": "%android.program.androidSDK.placeholder%"
+                            "placeholder": "%android.program.placeholders.androidSDK%"
                         },
-                        "description": "%android.program.androidSDK.description%"
+                        "order": 130,
+                        "description": "%android.program.androidSDKTips%"
                     }
                 }
             }
         ]
     },
     "scripts": {
-        "build-view": "node scripts/build-view.js",
-        "watch-view": "node scripts/build-view.js --watch"
+        "build:nls": "node ../../../../../workflow/build-platform-nls.js android",
+        "prepack": "npm run build:nls"
     },
     "publisher": "pink-cli",
     "engines": {
