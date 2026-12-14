@@ -1,7 +1,7 @@
 'use strict';
 
 import { IPlatformBuildPluginConfig } from '../../../@types/protected';
-import { commonOptions } from '../../native-common';
+import { commonOptions, baseNativeCommonOptions } from '../../native-common';
 
 const config: IPlatformBuildPluginConfig = {
     ...commonOptions,
@@ -30,6 +30,11 @@ const config: IPlatformBuildPluginConfig = {
         },
     },
     options: {
+        // 平台面板直接声明脚本加密及任务调度选项，供 PinK 生成可见字段。
+        encrypted: { ...baseNativeCommonOptions.encrypted, hidden: false },
+        xxteaKey: { ...baseNativeCommonOptions.xxteaKey, hidden: false },
+        compressZip: { ...baseNativeCommonOptions.compressZip, hidden: false },
+        JobSystem: { ...baseNativeCommonOptions.JobSystem, hidden: false },
         swappy: {
             label: 'i18n:google-play.options.swappy',
             type: 'boolean',
@@ -91,7 +96,8 @@ const config: IPlatformBuildPluginConfig = {
             type: 'array',
             items: { type: 'string' },
             default: ['arm64-v8a'],
-            hidden: true,
+            // 通过平台配置显示原生引擎架构选择。
+            hidden: false,
         },
         useDebugKeystore: {
             label: 'i18n:google-play.KEYSTORE.use_debug_keystore',
