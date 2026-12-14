@@ -388,10 +388,14 @@ describe('two processes installing into one engine directory', () => {
         const engine = await managedEngine();
         write(engine, '.engine-parts/lock/owner.json', { pid: process.pid, host: hostname(), since: Date.now() });
 
+        // Waiting goes to stderr so stdout stays clean for --json; spy that stream.
+        const err = jest.spyOn(console, 'error').mockImplementation(() => undefined);
         // 另一个进程在等待期间装完并放开了锁
         const waiting = ensureEngineParts(['browser-engine'], { enginePath: engine });
         await new Promise(resolve => setTimeout(resolve, 400));
-        expect(logged()).toContain(`[Engine] Waiting for another process to finish installing engine parts into ${engine}`);
+        expect(err.mock.calls.map(call => String(call[0])))
+            .toContain(`[Engine] Waiting for another process to finish installing engine parts into ${engine}`);
+        err.mockRestore();
         write(engine, '.engine-parts/parts/browser-engine.json', { schemaVersion: 1, name: 'browser-engine' });
         rmSync(state(engine, 'lock'), { recursive: true });
         expect(await waiting).toEqual([]);
