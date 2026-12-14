@@ -17,7 +17,6 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { pipeline } = require('node:stream/promises');
 const { parseArgs } = require('node:util');
-const { planSdk } = require('./pack-sdk');
 const { readEngineParts, partOf, artifactKey } = require('./engine-parts');
 const { resolveEnginePath } = require('./engine-path');
 
@@ -45,7 +44,7 @@ async function hashFile(file) {
 /** Every file of the engine, grouped by the part that owns it. A file no part claims is an error, not a default. */
 async function planEngineParts({ root, source }) {
     const catalog = readEngineParts(root);
-    const plan = await planSdk({ kind: 'engine', source });
+    const plan = await require('./pack-sdk').planSdk({ kind: 'engine', source });
     const groups = new Map(Object.keys(catalog.parts).map(name => [name, []]));
     const unassigned = [];
     for (const file of plan.files) {

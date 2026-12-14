@@ -1,3 +1,5 @@
+jest.mock('globby', () => ({ globby: jest.fn(async () => []) }));
+
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import { cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
@@ -19,7 +21,19 @@ const REPO = join(__dirname, '../../../..');
 const { packEngineParts } = require('../../../../workflow/pack-engine-parts') as {
     packEngineParts(options: { root: string; source: string; output: string; parts?: string[]; makeDefault?: boolean }): Promise<{ revision: string }>;
 };
-const { REQUIRED } = require('../../../../workflow/pack-sdk') as { REQUIRED: { engine: string[] } };
+// Keep this list in sync with REQUIRED_ENGINE in workflow/pack-sdk.js without loading that module
+// (pack-sdk pulls ESM-only deps that Jest does not transform).
+const REQUIRED_ENGINE = [
+    'cc.config.json',
+    'cocos/core/platform/macro.ts',
+    'editor/engine-features/render-config.json',
+    'bin/.cache/dev-cli/editor/loader.js',
+    'bin/.cache/dev-cli/web/loader.js',
+    'bin/.editor/web-adapter.js',
+    'bin/.editor/engine-adapter.js',
+    'bin/.declarations/cc.d.ts',
+    'bin/.declarations/cc.editor.d.ts',
+];
 const { resolveEngineSelection } = require('../../../../workflow/engine-path') as {
     resolveEngineSelection(root: string, options: object): { path: string; version: string; revision?: string; source: string };
 };
@@ -44,7 +58,7 @@ function write(directory: string, file: string, value: unknown = file) {
 /** 一个每个分包里都有文件的假引擎；没有模拟器 */
 function fakeEngine(directory: string, version: string) {
     write(directory, 'package.json', { name: 'engine', version, dependencies: { dep: '*' } });
-    for (const file of REQUIRED.engine) write(directory, file, file.endsWith('.json') ? '{}' : file);
+    for (const file of REQUIRED_ENGINE) write(directory, file, file.endsWith('.json') ? '{}' : file);
     write(directory, 'cocos/2d/sprite.ts');
     write(directory, 'templates/web-mobile/index.ejs');
     write(directory, 'node_modules/dep/package.json', { name: 'dep', version: '1.0.0' });
