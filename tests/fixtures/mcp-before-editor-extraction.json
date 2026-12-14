@@ -619,7 +619,8 @@
     "parameters": [
       "@param(SchemaPlatform) platform: TPlatform",
       "@param(SchemaBuildDest) dest: TBuildDest",
-      "@param(SchemaUploadAccessToken) accessToken?: TUploadAccessToken"
+      "@param(SchemaUploadAccessToken) accessToken?: TUploadAccessToken",
+      "@param(SchemaUploadOptions) uploadOptions?: TUploadOptions"
     ],
     "returnType": "Promise<CommonResultType<IUploadResultData>>"
   },

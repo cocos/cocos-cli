@@ -1,5 +1,6 @@
+import type { TUploadOptions } from '../api/builder/schema';
 import { join } from 'path';
-import { IBuildCommandOption, Platform } from './builder/@types/protected';
+import type { IBuildCommandOption, IBuildResultData, Platform } from './builder/@types/protected';
 import utils from './base/utils';
 import { newConsole } from './base/console';
 import { startServer } from '../server';
@@ -169,18 +170,17 @@ export default class Launcher {
         });
     }
 
-    static async upload(platform: Platform, dest: string, accessToken?: string) {
+    static upload(platform: Platform, dest: string, accessToken?: string): Promise<IBuildResultData>;
+    static upload(platform: Platform, dest: string, accessToken: string | undefined, uploadOptions?: TUploadOptions): Promise<IBuildResultData>;
+    static async upload(platform: Platform, dest: string, accessToken?: string, uploadOptions?: TUploadOptions): Promise<IBuildResultData> {
         GlobalConfig.mode = 'simple';
         const { init, executeBuildStageTask } = await import('./builder');
+        const { getUploadStageOptions } = await import('./builder/share/platforms-options');
         await init([platform]);
         return await executeBuildStageTask('command upload', 'upload', {
             platform,
             dest,
-            packages: accessToken ? {
-                [platform]: {
-                    accessToken,
-                },
-            } : undefined,
+            ...getUploadStageOptions(platform, accessToken, uploadOptions),
         });
     }
 
