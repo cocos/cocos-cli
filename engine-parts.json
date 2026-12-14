@@ -29,7 +29,7 @@
     },
     "source": {
       "deps": ["core", "build-tools"],
-      "paths": ["cocos", "pal", "extensions", "external", "vendor", "predefine.ts", "tsconfig.json", "templates", "bin/adapter"]
+      "paths": ["cocos", "pal", "extensions", "external", "vendor", "predefine.ts", "tsconfig.json", "templates", "bin/adapter", "bin/dev/cc-min"]
     },
     "native-common": {
       "deps": ["source"],
@@ -45,7 +45,7 @@
     },
     "native-mac": {
       "deps": ["native-common"],
-      "paths": ["native/external/mac", "templates/mac"]
+      "paths": ["native/external/mac", "templates/mac", "scripts/native-pack-tool/xcode"]
     },
     "native-windows": {
       "deps": ["native-common"],

@@ -68,6 +68,10 @@ function fakeEngine(directory: string, version: string) {
     write(directory, 'native/external/android/arm64/libcocos.a');
     write(directory, 'templates/android/build.gradle');
     write(directory, 'native/external/mac/libcocos.a');
+    // planSdk includes these when present; engine-parts.json must own them or packing aborts
+    write(directory, 'bin/dev/cc-min/cc.js');
+    write(directory, 'scripts/native-pack-tool/xcode/package.json', { name: '@cocos/native-pack-tool-xcode', version: '1.0.0' });
+    write(directory, 'scripts/native-pack-tool/xcode/index.js');
     return directory;
 }
 

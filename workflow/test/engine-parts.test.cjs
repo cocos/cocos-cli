@@ -66,6 +66,9 @@ test('the repository catalog is valid and names a part for every built-in build 
     for (const pack of Object.values(packs)) for (const name of pack.engine ?? []) assert.ok(Object.hasOwn(parts.parts, name), name);
     // Every part reaches the base parts, so installing any part yields a usable engine.
     for (const name of Object.keys(parts.parts)) assert.ok(parts.base.every(base => resolvePartOrder(parts, [name]).includes(base)), name);
+    // planSdk ships these with a prepared Engine SDK; packing must have an owner
+    assert.equal(partOf(parts, 'bin/dev/cc-min/cc.js'), 'source');
+    assert.equal(partOf(parts, 'scripts/native-pack-tool/xcode/index.js'), 'native-mac');
 });
 
 test('a file belongs to the longest matching prefix, on whole path segments', t => {
