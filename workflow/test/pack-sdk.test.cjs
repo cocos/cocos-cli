@@ -7,7 +7,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { packSdk, dependencies, REQUIRED } = require('../pack-sdk.js');
+const { packSdk, dependencies, REQUIRED, validateEngineOutputs, BUILTIN_MANIFEST, BUILTIN_MANIFEST_CAPABILITY } = require('../pack-sdk.js');
+const { buildBuiltinManifest, planBuiltinManifest } = require('../build-component-manifest.js');
 const { platformArtifacts } = require('../build-simulator');
 
 function write(root, relative, content) {
@@ -205,6 +206,10 @@ test('Engine SDK build prepares a custom source before snapshotting and validate
         if (script === 'compiler-engine.js') {
             assert(args.includes('--force'));
             write(options.source, webLoader, 'compiled');
+        } else if (script === 'build-component-manifest.js') {
+            assert.deepEqual(args.slice(-2), ['--engine-path', fs.realpathSync.native(options.source)]);
+            assert.equal(fs.readFileSync(path.join(options.source, webLoader), 'utf8'), 'compiled');
+            write(options.source, BUILTIN_MANIFEST, { schemaVersion: 2 });
         } else if (script === 'build-simulator-runtime.js') {
             for (const file of ['bin/native-preview/base.js', 'bin/simulator/import-map.json', 'bin/simulator/system.bundle.js', 'bin/simulator/polyfills.bundle.js']) write(options.source, file, 'runtime');
             write(options.source, 'bin/simulator/simulator-artifact.json', { ...artifactInfo, kind: 'runtime' });
@@ -214,12 +219,16 @@ test('Engine SDK build prepares a custom source before snapshotting and validate
             write(options.source, 'native/simulator/Release/simulator-artifact.json', { ...artifactInfo, kind: 'native' });
         }
     };
-    const expected = ['build:declaration', 'compiler-engine.js', 'build:min'];
+    const expected = ['build:declaration', 'compiler-engine.js', 'build-component-manifest.js', 'build:min'];
     if (simulator && !skipSimulator) expected.push('build-simulator-runtime.js', 'build-simulator.js');
     await packSdk({ ...options, build: true, skipSimulator, run });
     assert.deepEqual(steps, expected);
     assert.equal(fs.readFileSync(path.join(options.output, 'bin/.declarations/cc.d.ts'), 'utf8'), 'fresh declarations');
     assert.equal(fs.readFileSync(path.join(options.output, webLoader), 'utf8'), 'compiled');
+    const manifest = JSON.parse(fs.readFileSync(path.join(options.output, 'engine-sdk.json')));
+    assert.deepEqual(manifest.capabilities, [BUILTIN_MANIFEST_CAPABILITY]);
+    assert(manifest.files.some(entry => entry.path === BUILTIN_MANIFEST));
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.output, BUILTIN_MANIFEST))), { schemaVersion: 2 });
     if (simulator && !skipSimulator) {
         assert.equal(fs.existsSync(path.join(options.output, `native/simulator/Release/${simulator.entry}`)), true);
         assert.equal(fs.existsSync(path.join(options.output, 'bin/native-preview/base.js')), true);
@@ -486,4 +495,93 @@ test('CLI snapshot prunes dependency source maps and TypeScript loc/lcl files, a
     const longRel = `node_modules/dep/${'a'.repeat(150)}/file.js`;
     write(options.source, longRel, 'too-long');
     await assert.rejects(packSdk({ ...options, output: `${options.output}-long`, dryRun: true }), /exceeding 160 chars/);
+});
+
+test('Engine SDK build generates the built-in manifest even when the caller compiled the engine, and fails without it', async t => {
+    const options = fixture(t, 'engine');
+    write(options.source, 'package.json', { name: 'custom-engine', version: '4.0.0', scripts: { 'build:min': 'stub' } });
+    const steps = [];
+    let writeManifest = false;
+    const run = async (command, args) => {
+        if (command === 'npm') {
+            steps.push(args[1]);
+            write(options.source, 'bin/dev/cc-min/base.js', 'minified');
+            return;
+        }
+        const script = path.basename(args.find(arg => arg.endsWith('.js')));
+        steps.push(script);
+        if (script === 'build-component-manifest.js' && writeManifest) write(options.source, BUILTIN_MANIFEST, { schemaVersion: 2 });
+    };
+    let manifestArgs;
+    const buildOptions = { ...options, build: true, compiledInThisRun: true, skipSimulator: true, manifestCliRoot: options.source,
+        run: (command, args) => { if (args.some(arg => arg.endsWith('build-component-manifest.js'))) manifestArgs = args.slice(1); return run(command, args); } };
+    await assert.rejects(packSdk(buildOptions), /Missing Engine SDK build artifact: bin\/components\.builtin\.manifest\.json/);
+    assert.deepEqual(steps, ['build-component-manifest.js', 'build:min']);
+    assert.equal(fs.existsSync(options.output), false);
+    // A harness without dist/ points the extractor at the prepared CLI.
+    assert.deepEqual(manifestArgs, ['--cli-root', path.resolve(options.source), '--engine-path', fs.realpathSync.native(options.source)]);
+    writeManifest = true;
+    await packSdk(buildOptions);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.output, 'engine-sdk.json'))).capabilities, [BUILTIN_MANIFEST_CAPABILITY]);
+});
+
+test('Engine SDKs without the built-in manifest stay valid and repack with their original capabilities', async t => {
+    const options = fixture(t, 'engine');
+    write(options.source, 'bin/dev/cc-min/base.js', 'minified');
+    await packSdk(options);
+    const legacy = JSON.parse(fs.readFileSync(path.join(options.output, 'engine-sdk.json')));
+    assert.deepEqual(legacy.capabilities, []);
+    assert.equal(legacy.files.some(entry => entry.path === BUILTIN_MANIFEST), false);
+    validateEngineOutputs(options.output, '4.0.0', true, legacy);
+    assert.throws(() => validateEngineOutputs(options.output, '4.0.0', true, legacy, true), /Missing Engine SDK manifest entry: bin\/components\.builtin\.manifest\.json/);
+    const copy = await packSdk({ kind: 'engine', source: options.output, output: options.output + '-copy', build: false });
+    assert.equal(copy.revision, legacy.revision);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.output + '-copy', 'engine-sdk.json'))).capabilities, []);
+
+    write(options.source, BUILTIN_MANIFEST, { schemaVersion: 2 });
+    const current = options.output + '-current';
+    await packSdk({ ...options, output: current });
+    const manifest = JSON.parse(fs.readFileSync(path.join(current, 'engine-sdk.json')));
+    assert.deepEqual(manifest.capabilities, [BUILTIN_MANIFEST_CAPABILITY]);
+    validateEngineOutputs(current, '4.0.0', true, manifest);
+    const repacked = await packSdk({ kind: 'engine', source: current, output: current + '-copy', build: false });
+    assert.equal(repacked.revision, manifest.revision);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(current + '-copy', 'engine-sdk.json'))).capabilities, [BUILTIN_MANIFEST_CAPABILITY]);
+    // A manifest that claims the capability must list and contain the file.
+    const stripped = { ...manifest, files: manifest.files.filter(entry => entry.path !== BUILTIN_MANIFEST) };
+    assert.throws(() => validateEngineOutputs(current, '4.0.0', true, stripped), /Missing Engine SDK manifest entry: bin\/components\.builtin\.manifest\.json/);
+    fs.unlinkSync(path.join(current, BUILTIN_MANIFEST));
+    assert.throws(() => validateEngineOutputs(current, '4.0.0', true, manifest), /Missing Engine SDK build artifact: bin\/components\.builtin\.manifest\.json/);
+});
+
+test('built-in manifest generation skips prepared SDKs and optional missing engines without writing', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cocos-manifest-plan-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const cliRoot = path.join(root, 'cli');
+    fs.mkdirSync(cliRoot);
+    const missing = path.join(root, 'missing-engine');
+    assert.equal(planBuiltinManifest({ root: cliRoot, optional: true }).action, 'skip');
+    assert.equal(planBuiltinManifest({ root: cliRoot, enginePath: missing, optional: true }).action, 'skip');
+    assert.throws(() => planBuiltinManifest({ root: cliRoot, enginePath: missing }), /Run "npm run compiler:engine" first/);
+
+    const uncompiled = path.join(root, 'uncompiled');
+    write(uncompiled, 'package.json', { version: '4.0.0' });
+    assert.match(planBuiltinManifest({ root: cliRoot, enginePath: uncompiled, optional: true }).reason, /no compiled engine/);
+    assert.throws(() => planBuiltinManifest({ root: cliRoot, enginePath: uncompiled }), /no compiled engine/);
+
+    const compiled = path.join(root, 'compiled');
+    write(compiled, 'package.json', { version: '4.0.0' });
+    write(compiled, 'bin/.cache/dev-cli/editor/loader.js', 'compiled');
+    assert.deepEqual(planBuiltinManifest({ root: cliRoot, enginePath: compiled }), { action: 'build', engine: fs.realpathSync(compiled) });
+    await assert.rejects(buildBuiltinManifest({ root: cliRoot, enginePath: compiled, log: () => {} }), /compiled CLI metadata extractor is missing/);
+
+    write(compiled, 'engine-sdk.json', { schemaVersion: 1, revision: 'sha256:fixture' });
+    const before = fs.readdirSync(path.join(compiled, 'bin'));
+    for (const optional of [false, true]) {
+        const messages = [];
+        const result = await buildBuiltinManifest({ root: cliRoot, enginePath: compiled, optional, log: message => messages.push(message) });
+        assert.equal(result.skipped, true);
+        assert.match(messages[0], /^\[Skip\] built-in component manifest: .*prepared Engine SDK/);
+    }
+    assert.deepEqual(fs.readdirSync(path.join(compiled, 'bin')), before);
 });
