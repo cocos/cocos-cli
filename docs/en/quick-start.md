@@ -59,18 +59,6 @@ cocos build --project ./my-game --platform web-mobile
 cocos build --project ./my-game --platform web-mobile --debug
 ```
 
-### 👀 Preview Project
-
-```bash
-# Start the preview server, then open the Preview URL it prints in a browser
-cocos start-preview-server --project ./my-game
-
-# Stop it: press Ctrl+C in the terminal that runs it, or from another terminal
-cocos stop-preview-server --project ./my-game
-```
-
-After changing a script, an image or a scene, reload the page to see the change. No build is needed.
-
 ## 🔌 MCP Server
 
 Start MCP server to support AI tool integration:

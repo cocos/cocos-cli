@@ -74,10 +74,6 @@
 # 创建项目
 cocos create --project ./my-project
 
-# 启动预览服务，在浏览器里运行项目；停止用 Ctrl+C 或 stop-preview-server
-cocos start-preview-server --project ./my-project
-cocos stop-preview-server --project ./my-project
-
 # 构建项目
 cocos build --project ./my-project --platform web-mobile
 

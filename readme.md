@@ -74,10 +74,6 @@ Use `--engine-path "D:/engines/custom engine"` to select the runtime engine. The
 # Create project
 cocos create --project ./my-project
 
-# Start the preview server, which runs the project in a browser; stop it with Ctrl+C or stop-preview-server
-cocos start-preview-server --project ./my-project
-cocos stop-preview-server --project ./my-project
-
 # Build project
 cocos build --project ./my-project --platform web-mobile
 

@@ -7,9 +7,10 @@
  *
  * 只有 npm 装的命令入口、以及由它装出来的目录才会下载组件；源码目录和整包 CLI SDK 当作完整的，不下载也不检查。
  */
+import { createHash } from 'crypto';
 import { existsSync, readFileSync } from 'fs';
 import { homedir } from 'os';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import catalog from './catalog.json';
 import { registryClient, type RegistryArtifact } from './registry';
 import { installArchive, megabytes, queued, withDirectoryLock, writeJson } from './store';
@@ -94,7 +95,8 @@ export function revisionTag(revision: string): string {
 
 /** 本机放按组件下载的 CLI 的目录，每个版本和修订号一个子目录 */
 export function cliStoreRoot(env: NodeJS.ProcessEnv = process.env): string {
-    return env.COCOS_CLI_STORE || join(homedir(), '.cocos', 'cli');
+    // Relative COCOS_CLI_STORE must become absolute: Node treats a relative require() as a package name.
+    return env.COCOS_CLI_STORE ? resolve(env.COCOS_CLI_STORE) : join(homedir(), '.cocos', 'cli');
 }
 
 /** 这份 CLI 是怎么装的。packageRoot、env 只在测试里传 */
@@ -133,14 +135,48 @@ function isCliIndex(index: CliIndex | undefined, install: CliInstall): index is 
 }
 
 const cachedIndexes = new Map<string, CliIndex>();
+/** Cache key: same store root can hold indexes from different registries for the same revision. */
+function indexCacheKey(install: CliInstall): string {
+    return `${install.root}\0${install.registry ?? ''}`;
+}
+function indexFile(install: CliInstall): string {
+    const registry = install.registry ?? '';
+    const tag = createHash('sha256').update(registry).digest('hex').slice(0, 12);
+    return join(install.root, STATE_DIR, 'indexes', tag || 'none', 'index.json');
+}
 /** 装第一个组件时存在本机的那份索引。还没装过任何东西时没有 */
 function cachedIndex(install: CliInstall): CliIndex | undefined {
-    let index = cachedIndexes.get(install.root);
-    if (!index) {
-        const stored = readJson<CliIndex>(join(install.root, STATE_DIR, 'index.json'));
-        if (isCliIndex(stored, install)) cachedIndexes.set(install.root, index = stored);
+    const key = indexCacheKey(install);
+    const memory = cachedIndexes.get(key);
+    if (memory) return memory;
+
+    const scoped = readJson<CliIndex>(indexFile(install));
+    if (isCliIndex(scoped, install)) {
+        cachedIndexes.set(key, scoped);
+        return scoped;
     }
-    return index;
+
+    // Older installs wrote a single index.json; only reuse it for the same registry.
+    const legacy = readJson<CliIndex>(join(install.root, STATE_DIR, 'index.json'));
+    if (!isCliIndex(legacy, install)) return undefined;
+    const marker = readJson<ManagedCli>(join(install.root, STATE_DIR, 'cli.json'));
+    if (install.registry && marker?.registry && install.registry !== marker.registry) return undefined;
+    cachedIndexes.set(key, legacy);
+    return legacy;
+}
+
+/**
+ * Index for "already installed?" checks: prefer the active registry, else the one recorded in the store.
+ * Env may point at another registry (or a missing one) while every needed component is already on disk.
+ */
+function indexForInstalledCheck(install: CliInstall): CliIndex | undefined {
+    const active = cachedIndex(install);
+    if (active) return active;
+    const marker = readJson<ManagedCli>(join(install.root, STATE_DIR, 'cli.json'));
+    if (marker?.registry && marker.registry !== install.registry) {
+        return cachedIndex({ ...install, registry: marker.registry });
+    }
+    return undefined;
 }
 
 function requireRegistry(install: CliInstall, purpose: string): string {
@@ -154,12 +190,18 @@ function requireRegistry(install: CliInstall, purpose: string): string {
  */
 export async function recordInstall(install: CliInstall = cliInstall()): Promise<void> {
     if (!install.managed) return;
-    const state: ManagedCli = {
-        schemaVersion: 1, cliVersion: install.cliVersion, revision: install.revision!, registry: install.registry,
-        engineRegistry: install.engineRegistry, command: install.command,
-    };
     const file = join(install.root, STATE_DIR, 'cli.json');
-    if (JSON.stringify(readJson(file)) !== JSON.stringify(state)) await writeJson(file, state);
+    const existing = readJson<ManagedCli>(file);
+    // Keep the last registry we actually loaded an index for. An env override that was never
+    // fetched (offline / already-installed path) must not erase it.
+    const registry = install.registry && existing?.registry && install.registry !== existing.registry && !cachedIndex(install)
+        ? existing.registry
+        : install.registry;
+    const state: ManagedCli = {
+        schemaVersion: 1, cliVersion: install.cliVersion, revision: install.revision!, registry,
+        engineRegistry: install.engineRegistry ?? existing?.engineRegistry, command: install.command,
+    };
+    if (JSON.stringify(existing) !== JSON.stringify(state)) await writeJson(file, state);
 }
 
 /** 这个修订号的索引：本机有就用本机的，没有就从下载源读，并记到本机 */
@@ -168,14 +210,22 @@ async function loadIndex(install: CliInstall): Promise<CliIndex> {
     if (cached) return cached;
     const registry = requireRegistry(install, `download CLI ${install.cliVersion} components from`);
     const relative = `${install.cliVersion}/${revisionTag(install.revision!)}/index.json`;
-    const index = await client.readRegistryJson<CliIndex>(registry, relative);
-    if (!isCliIndex(index, install)) {
-        throw new Error(`CLI registry ${registry} has an invalid index for CLI ${install.cliVersion} (${install.revision}): ${relative}`);
+    try {
+        const index = await client.readRegistryJson<CliIndex>(registry, relative);
+        if (!isCliIndex(index, install)) {
+            throw new Error(`CLI registry ${registry} has an invalid index for CLI ${install.cliVersion} (${install.revision}): ${relative}`);
+        }
+        await recordInstall({ ...install, registry });
+        const scoped = indexFile({ ...install, registry });
+        await writeJson(scoped, index);
+        cachedIndexes.set(indexCacheKey({ ...install, registry }), index);
+        return index;
+    } catch (error) {
+        // Keep a previously stored index when the active registry is unreachable (offline / gone path).
+        const fallback = indexForInstalledCheck(install);
+        if (fallback) return fallback;
+        throw error;
     }
-    await recordInstall({ ...install, registry });
-    await writeJson(join(install.root, STATE_DIR, 'index.json'), index);
-    cachedIndexes.set(install.root, index);
-    return index;
 }
 
 const installedNames = new Map<string, Set<string>>();
@@ -235,8 +285,14 @@ async function installComponent(install: CliInstall, index: CliIndex, name: stri
  */
 export async function ensureComponents(names: readonly string[], install: CliInstall = cliInstall()): Promise<string[]> {
     if (!install.managed || !names.length) return [];
-    const cached = cachedIndex(install);
-    if (cached && !missing(install, cached, names).length) return [];
+    const cached = indexForInstalledCheck(install);
+    if (cached) {
+        try {
+            if (!missing(install, cached, names).length) return [];
+        } catch {
+            // Cached index is from another registry and does not list these components.
+        }
+    }
     return queued(install.root, async () => {
         const index = await loadIndex(install);
         if (!missing(install, index, names).length) return [];
@@ -265,7 +321,10 @@ function componentOf(components: Record<string, { packs: string[] }>, pack: stri
 /** 这些能力包和构建目标平台分别在哪些组件里。不认识的平台不算（可能是本机另外放的平台插件），由构建去报错 */
 export async function componentsFor(packs: readonly string[], platforms: readonly string[] = [], install: CliInstall = cliInstall()): Promise<string[]> {
     if (!install.managed) return [];
-    const index = await loadIndex(install);
+    const cached = indexForInstalledCheck(install);
+    const index = cached && packs.every(pack => componentOf(cached.components, pack))
+        ? cached
+        : await loadIndex(install);
     const names = packs.map(pack => {
         const name = componentOf(index.components, pack);
         if (!name) throw new Error(`No CLI component provides the pack "${pack}"`);
@@ -278,7 +337,7 @@ export async function componentsFor(packs: readonly string[], platforms: readonl
 /** 这个能力包的代码在不在本机。完整的 CLI 里都在 */
 export function isPackInstalled(pack: string, install: CliInstall = cliInstall()): boolean {
     if (!install.managed) return true;
-    const index = cachedIndex(install);
+    const index = indexForInstalledCheck(install);
     const name = index && componentOf(index.components, pack);
     return !!name && isInstalled(install, name);
 }
@@ -297,7 +356,7 @@ export async function ensurePlatformComponents(platform: string, install: CliIns
 
 /** 一个能力包不在本机时的说明，给不能等下载的调用方报错用 */
 export function describeMissingPack(pack: string, install: CliInstall = cliInstall()): string {
-    const index = install.managed ? cachedIndex(install) : undefined;
+    const index = install.managed ? indexForInstalledCheck(install) : undefined;
     const name = index && componentOf(index.components, pack);
     return `The pack "${pack}" is not installed.${name ? ` Run: ${install.command} component install ${name}` : ''}`;
 }

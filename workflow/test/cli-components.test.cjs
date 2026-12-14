@@ -256,6 +256,10 @@ test('each platform plugin becomes a component of its own, with its own node_mod
     assert.deepEqual(index.components['platform-wechat'].deps, ['build']);
     assert.deepEqual(await entries(path.join(output, '1.2.3', tag, 'platform-wechat.tgz')),
         ['packages/platforms/WeChat/dist/hooks.js', 'packages/platforms/WeChat/node_modules/dep/index.js', 'packages/platforms/WeChat/package.json']);
+    // Portable plugin files are part of the revision: changing a hook must not reuse the old archive directory.
+    write(plugins, 'WeChat/dist/hooks.js', 'changed');
+    const again = await packCliComponents({ source: root, output, platforms: plugins });
+    assert.notEqual(again.revision, summary.revision);
 });
 
 /** The entry as npm installs it: the packed fixture's marker, in a directory of its own. */
@@ -315,6 +319,48 @@ test('a complete CLI never downloads components', needsBuild, async t => {
     const report = await describeComponents(install);
     assert.ok(report.components.length && report.components.every(component => component.installed === null));
     assert.equal(resolveCliInstall(cli, {}).managed, false, 'the source checkout is a complete CLI');
+});
+
+test('a relative COCOS_CLI_STORE becomes an absolute install root', needsBuild, async t => {
+    const { resolveCliInstall, cliStoreRoot } = manager();
+    const { root, output, summary } = await (async () => {
+        const { root, output } = fixture(t);
+        const summary = await packCliComponents({ source: root, output });
+        return { root, output, summary };
+    })();
+    const entry = path.join(root, 'entry');
+    write(entry, 'cli-entry.json', { schemaVersion: 1, cliVersion: '1.2.3', revision: summary.revision });
+    const tag = summary.revision.slice('sha256:'.length, 'sha256:'.length + 12);
+    const cwd = process.cwd();
+    try {
+        process.chdir(root);
+        assert.equal(cliStoreRoot({ COCOS_CLI_STORE: './cache' }), path.join(root, 'cache'));
+        const install = resolveCliInstall(entry, { COCOS_CLI_STORE: './cache', COCOS_CLI_REGISTRY: output });
+        assert.ok(path.isAbsolute(install.root));
+        assert.equal(install.root, path.join(root, 'cache', `1.2.3-${tag}`));
+    } finally {
+        process.chdir(cwd);
+    }
+});
+
+test('switching COCOS_CLI_REGISTRY does not reuse another registry index', needsBuild, async t => {
+    const { resolveCliInstall, ensureComponents } = manager();
+    const { root, output } = fixture(t);
+    const full = path.join(output, 'full');
+    const pub = path.join(output, 'public');
+    const summary = await packCliComponents({ source: root, output: full });
+    await packCliComponents({ source: root, output: pub, profile: 'public', components: ['base', 'a', 'build'] });
+    const tag = summary.revision.slice('sha256:'.length, 'sha256:'.length + 12);
+    assert.equal(read(path.join(pub, '1.2.3', tag, 'index.json')).revision, summary.revision);
+    assert.ok(!read(path.join(pub, '1.2.3', tag, 'index.json')).components.extras);
+
+    const entry = path.join(root, 'entry');
+    write(entry, 'cli-entry.json', { schemaVersion: 1, cliVersion: '1.2.3', revision: summary.revision });
+    const store = path.join(root, 'store');
+    await ensureComponents(['base'], resolveCliInstall(entry, { COCOS_CLI_STORE: store, COCOS_CLI_REGISTRY: pub }));
+    const switched = resolveCliInstall(entry, { COCOS_CLI_STORE: store, COCOS_CLI_REGISTRY: full });
+    await ensureComponents(['extras'], switched);
+    assert.ok(fs.existsSync(path.join(switched.root, 'static/tools/keystore/tool')));
 });
 
 test('a damaged archive, an index of another revision and a missing registry are refused', needsBuild, async t => {

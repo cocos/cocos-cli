@@ -199,7 +199,7 @@ CLI 自己也可以按需下载：npm 只装一个命令入口，里面是命令
 | `project` | `entry`、`kernel`、`backend` | `create`、`doctor`、`engine`，以及下面所有命令 |
 | `assets` | `engine`、`scripting`、`asset-pipeline` | 要打开工程、导入资源的命令 |
 | `build-base` | `build-core`、`platform-web-desktop` | 预览或构建。预览和构建共用的部分在这里 |
-| `preview` | `preview`、`preview-server` | `start-preview-server`、`stop-preview-server` |
+| `preview` | `preview` | 预览运行时（预览服务命令在单独的 PR） |
 | `scene` | `scene` | `start-mcp-server` |
 | `build-web` | `builder-common`、`builder-web-*` | `build`、`make`、`run`、`upload`、`publish`；`start-mcp-server` |
 | `mcp` | `mcp` | `start-mcp-server` |

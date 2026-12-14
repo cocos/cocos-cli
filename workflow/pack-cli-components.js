@@ -299,7 +299,14 @@ async function planCliComponents({ source, platforms }) {
  * 各台机器的本机专用压缩包才能放进同一个目录。
  */
 async function cliRevision(planned) {
-    const portable = planned.files.filter(file => !planned.hostFiles.has(file.path));
+    // Platform plugins live outside planned.files; their portable files still change the revision.
+    const byPath = new Map();
+    for (const file of planned.files) byPath.set(file.path, file);
+    for (const component of Object.values(planned.components)) {
+        if (!component.plugin) continue;
+        for (const file of component.files) byPath.set(file.path, file);
+    }
+    const portable = [...byPath.values()].filter(file => !planned.hostFiles.has(file.path));
     const hashes = await mapLimit(portable, fileHash);
     const hash = crypto.createHash('sha256');
     hash.update(JSON.stringify(portable.map((file, index) => [file.path, hashes[index]]).sort((a, b) => a[0] < b[0] ? -1 : 1)));

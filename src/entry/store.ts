@@ -47,7 +47,8 @@ export async function withDirectoryLock<T>(lock: string, options: DirectoryLockO
         const abandoned = owner ? owner.host === hostname() && !isAlive(owner.pid) : Date.now() - unreadableSince! > 10_000;
         if (abandoned) { await rm(lock, { recursive: true, force: true }); continue; }
         if (Date.now() > deadline) throw new Error(options.timedOut(owner ? ` (pid ${owner.pid})` : ''));
-        if (!announced) { console.log(options.waiting); announced = true; }
+        // Keep wait noise off stdout so commands like `doctor --json` stay parseable.
+        if (!announced) { console.error(options.waiting); announced = true; }
         await sleep(250);
     }
     try {

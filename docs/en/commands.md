@@ -5,7 +5,6 @@
 | Command | Purpose |
 | --- | --- |
 | [`create`](#cocos-create) | Create a project |
-| [`start-preview-server`](#cocos-start-preview-server) / [`stop-preview-server`](#cocos-stop-preview-server) | Start and stop the preview server, which runs the project in a browser |
 | [`build`](#cocos-build) | Build a project |
 | [`make`](#cocos-make) / [`run`](#cocos-run) | Compile and run a built project |
 | [`upload`](#cocos-upload) / [`publish`](#cocos-publish) | Upload and publish a built package |
@@ -31,40 +30,6 @@ cocos create --project <target-path> [options]
 cocos create --project /path/to/MyGame --type 3d
 cocos create --project ./My2dGame --type 2d
 ```
-
-### `cocos start-preview-server`
-
-Start the preview server, which runs the project in a browser. It prints the `Preview URL` once it is ready and keeps running until it is stopped. It does not open a browser for you.
-
-```bash
-cocos start-preview-server --project <project-path> [options]
-```
-
-- `-j, --project <path>` - Required. Cocos project path
-- `-p, --port <number>` - Port to listen on. Default: `7456`. When that port is taken the next free port is used, so rely on the address that is printed
-
-```bash
-cocos start-preview-server --project /path/to/project
-cocos start-preview-server --project /path/to/project --port 8080
-```
-
-What to know when using it:
-
-- **Picking up changes**: reload the page after changing a script, an image or a scene. Each time the page is opened the server imports what changed under `assets/`, and waits for scripts to compile before it returns the page. The server does not watch files and the page does not reload by itself.
-- **Which scene runs**: the start scene from the project settings, or the first scene of the project when none is set. Append `?scene=<uuid or db:// URL>` to the address to choose another one.
-- **Stopping**: press Ctrl+C in the terminal that runs it, or run `cocos stop-preview-server` from another terminal. SIGTERM and SIGHUP also stop it cleanly. If shutting down takes longer than 20 seconds the process exits anyway; a second Ctrl+C exits immediately.
-- **One preview server per project**: starting a second one for the same project fails and prints the address and process id of the one that is running. A preview server and an MCP server can run for the same project at the same time.
-- **Record of the running server**: its address and process id are kept in `<project>/temp/.cocos-cli-backend/preview-server.json`, which is removed when the server stops. A record left behind by a killed process is ignored on the next start.
-
-### `cocos stop-preview-server`
-
-Stop the preview server that `start-preview-server` is running for a project. The command also succeeds when no preview server is running.
-
-```bash
-cocos stop-preview-server --project <project-path>
-```
-
-- `-j, --project <path>` - Required. Cocos project path
 
 ### `cocos build`
 
@@ -146,8 +111,6 @@ cocos start-mcp-server --project <project-path> [options]
 ```bash
 cocos start-mcp-server --project /path/to/project --port 9527
 ```
-
-The MCP server does not preview the project; use `start-preview-server` for that.
 
 ### `cocos doctor`
 

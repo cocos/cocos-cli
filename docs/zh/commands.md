@@ -5,7 +5,6 @@
 | 命令 | 用途 |
 | --- | --- |
 | [`create`](#cocos-create) | 创建项目 |
-| [`start-preview-server`](#cocos-start-preview-server) / [`stop-preview-server`](#cocos-stop-preview-server) | 启动、停止预览服务，在浏览器里运行项目 |
 | [`build`](#cocos-build) | 构建项目 |
 | [`make`](#cocos-make) / [`run`](#cocos-run) | 编译、运行构建出来的工程 |
 | [`upload`](#cocos-upload) / [`publish`](#cocos-publish) | 上传、发布构建出来的包 |
@@ -31,40 +30,6 @@ cocos create --project <target-path> [options]
 cocos create --project /path/to/MyGame --type 3d
 cocos create --project ./My2dGame --type 2d
 ```
-
-### `cocos start-preview-server`
-
-启动预览服务，在浏览器里运行项目。服务启动后打印 `Preview URL`，然后一直运行，直到被停止；它不会替你打开浏览器。
-
-```bash
-cocos start-preview-server --project <project-path> [options]
-```
-
-- `-j, --project <path>` - 必需。Cocos 项目路径
-- `-p, --port <number>` - 监听的端口，默认 `7456`。这个端口被占用时用下一个空闲的端口，以打印出来的地址为准
-
-```bash
-cocos start-preview-server --project /path/to/project
-cocos start-preview-server --project /path/to/project --port 8080
-```
-
-使用时要知道的：
-
-- **改动怎么生效**：改完脚本、图片或场景后刷新页面。服务在每次打开页面时把 `assets/` 里的改动导入，有脚本改动时等脚本编译完再返回页面。服务不监听文件，页面不会自己刷新。
-- **预览哪个场景**：默认是项目设置里的启动场景，没有设置时是项目里的第一个场景。在地址后面加 `?scene=<uuid 或 db:// 地址>` 可以指定。
-- **怎么停止**：在运行它的终端里按 Ctrl+C，或者在另一个终端执行 `cocos stop-preview-server`。向进程发 SIGTERM、SIGHUP 也会正常停止。停止超过 20 秒没有完成时强制退出；再按一次 Ctrl+C 立即退出。
-- **一个项目一个预览服务**：同一个项目已经有预览服务在运行时，再次启动会失败，并打印正在运行的那个服务的地址和进程号。预览服务和 MCP 服务可以同时对同一个项目运行。
-- **运行记录**：服务的地址和进程号记在 `<项目>/temp/.cocos-cli-backend/preview-server.json`，停止时删除。进程被强制杀掉后留下的记录，下次启动时会被忽略。
-
-### `cocos stop-preview-server`
-
-停止 `start-preview-server` 为一个项目启动的预览服务。没有预览服务在运行时，命令照常成功退出。
-
-```bash
-cocos stop-preview-server --project <project-path>
-```
-
-- `-j, --project <path>` - 必需。Cocos 项目路径
 
 ### `cocos build`
 
@@ -146,8 +111,6 @@ cocos start-mcp-server --project <project-path> [options]
 ```bash
 cocos start-mcp-server --project /path/to/project --port 9527
 ```
-
-MCP 服务没有预览功能，预览用 `start-preview-server`。
 
 ### `cocos doctor`
 

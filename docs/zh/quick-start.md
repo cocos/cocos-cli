@@ -59,18 +59,6 @@ cocos build --project ./my-game --platform web-mobile
 cocos build --project ./my-game --platform web-mobile --debug
 ```
 
-### 👀 预览项目
-
-```bash
-# 启动预览服务，按打印出来的 Preview URL 在浏览器里打开
-cocos start-preview-server --project ./my-game
-
-# 停止：在运行它的终端里按 Ctrl+C，或者在另一个终端执行
-cocos stop-preview-server --project ./my-game
-```
-
-改完脚本、图片或场景后刷新页面即可看到改动，不需要重新构建。
-
 ## 🔌 MCP 服务器
 
 启动 MCP 服务器以支持 AI 工具集成：
