@@ -6,7 +6,7 @@ import { cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSy
 import { createServer, type Server } from 'http';
 import type { AddressInfo } from 'net';
 import { hostname, tmpdir } from 'os';
-import { dirname, join, relative } from 'path';
+import { dirname, isAbsolute, join, relative } from 'path';
 import { gzipSync } from 'zlib';
 
 let mockSelection: { path: string } | undefined;
@@ -232,16 +232,20 @@ describe('starting an engine from parts', () => {
 
     it('keeps a relative registry as an absolute path in engine.json, so other working directories find it again', async () => {
         const engine = fresh('engine');
-        const location = relative(process.cwd(), registry);
-        expect(location).not.toBe(registry);
-        process.env.COCOS_ENGINE_REGISTRY = location;
-        await prepareEngine({ explicitPath: engine });
-        expect(JSON.parse(readFileSync(state(engine, 'engine.json'), 'utf8')).registry).toBe(registry);
-
-        delete process.env.COCOS_ENGINE_REGISTRY;
         const cwd = process.cwd();
+        // path.relative returns an absolute path when cwd and the registry are on
+        // different drives (Windows CI: repo on D:, temp registry on C:). Resolve
+        // the relative form from a directory that shares the registry's drive.
         process.chdir(base);
         try {
+            const location = relative(process.cwd(), registry);
+            expect(isAbsolute(location)).toBe(false);
+            expect(location).not.toBe(registry);
+            process.env.COCOS_ENGINE_REGISTRY = location;
+            await prepareEngine({ explicitPath: engine });
+            expect(JSON.parse(readFileSync(state(engine, 'engine.json'), 'utf8')).registry).toBe(registry);
+
+            delete process.env.COCOS_ENGINE_REGISTRY;
             expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);
         } finally { process.chdir(cwd); }
     });
