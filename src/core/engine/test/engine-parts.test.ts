@@ -19,9 +19,14 @@ import { describeEngineParts, enginePartsForPlatform, ensureEnginePlatform, ensu
 import { registryFile } from '../parts/registry';
 
 const REPO = join(__dirname, '../../../..');
-const { packEngineParts } = require('../../../../workflow/pack-engine-parts') as {
-    packEngineParts(options: { root: string; source: string; output: string; parts?: string[]; makeDefault?: boolean }): Promise<{ revision: string }>;
+const { packEngineParts: packEnginePartsImpl } = require('../../../../workflow/pack-engine-parts') as {
+    packEngineParts(options: {
+        root: string; source: string; output: string; parts?: string[]; makeDefault?: boolean; publishAny?: boolean;
+    }): Promise<{ revision: string }>;
 };
+/** Fixture registries need `any` on every CI OS; production defaults to macOS-only for portable parts. */
+const packEngineParts = (options: Parameters<typeof packEnginePartsImpl>[0]) =>
+    packEnginePartsImpl({ publishAny: true, ...options });
 // Keep this list in sync with REQUIRED_ENGINE in workflow/pack-sdk.js without loading that module
 // (pack-sdk pulls ESM-only deps that Jest does not transform).
 const REQUIRED_ENGINE = [
