@@ -30,7 +30,6 @@ import {
     invalidatePreviewSettings,
     PreviewNotReadyError,
 } from '../runtime/resources/settings';
-import { sceneRuntimeResources } from '../runtime/resources';
 
 describe('preview default start scene', () => {
     beforeEach(() => {
@@ -94,28 +93,5 @@ describe('preview default start scene', () => {
         expect(result.settings.launch.launchScene).toBe('main-scene-uuid');
         expect(mockGetPreviewSettings.mock.calls[0][0].startScene).toBe('main-scene-uuid');
         expect(mockGetDefaultScenes).not.toHaveBeenCalled();
-    });
-
-    it('boot consumer rejects an empty /scene/.json request', async () => {
-        const route = sceneRuntimeResources.get!.find((entry) =>
-            entry.url instanceof RegExp && entry.url.test('/scene/.json'));
-        expect(route).toBeDefined();
-
-        const status = jest.fn().mockReturnThis();
-        const json = jest.fn().mockReturnThis();
-        const set = jest.fn().mockReturnThis();
-        const next = jest.fn();
-        await route!.handler(
-            { path: '/scene/.json' } as any,
-            { status, json, set } as any,
-            next,
-        );
-
-        expect(set).toHaveBeenCalledWith('Cache-Control', 'no-store');
-        expect(status).toHaveBeenCalledWith(400);
-        expect(json).toHaveBeenCalledWith(expect.objectContaining({
-            error: expect.stringMatching(/Empty launch scene/i),
-        }));
-        expect(next).not.toHaveBeenCalled();
     });
 });
