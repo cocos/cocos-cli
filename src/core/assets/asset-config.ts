@@ -9,6 +9,7 @@ import { createImportMetadataNodes } from './metadata';
 import { DEFAULT_CREATE_TEMPLATE_ROOT, resolveImportTemplateRoot } from './import-config-defaults';
 import { isLegacyProjectLocalization, resolveBuiltinExtensionsRoot } from '../extension-roots';
 import { scriptConfig } from '../scripting/shared/query-shared-settings';
+import type { AssetInitializationOptions } from './registration';
 
 export interface AssetDBConfig {
     restoreAssetDBFromCache: boolean;
@@ -251,7 +252,7 @@ class AssetConfig {
         return canonical.registerInfo;
     }
 
-    async init() {
+    async init(options?: AssetInitializationOptions) {
         if (this._init) {
             console.warn('AssetConfig already init');
             return;
@@ -286,6 +287,12 @@ class AssetConfig {
             visible: true,
             library: join(enginePath, 'editor/library'),
         }];
+
+        // The embedding host owns extension selection. Do not scan a second set here.
+        if (options?.discovery === 'external') {
+            this._init = true;
+            return;
+        }
 
         // 扫描项目扩展与打包内置扩展的 asset-db mount 声明，并注册 db:// 域
         const registeredNames = new Set<string>();

@@ -7,6 +7,7 @@ import { ModLo } from '@cocos/creator-programming-mod-lo/lib/mod-lo';
 import { ModuleNotFoundError } from '@cocos/creator-programming-mod-lo/lib/resolver/resolve-error';
 import { DBChangeType } from '../../scripting/packer-driver/asset-db-interop';
 import type AssetDBManager from '../manager/asset-db';
+import * as extensionRuntime from '../extension-runtime';
 
 const mockCreate = jest.fn();
 const mockUpdateDatabases = jest.fn();
@@ -150,6 +151,7 @@ describe('AssetDB startup scripting domains', () => {
                     importScripts(info.name);
                 },
                 async stop() { stopped.push(info.name); },
+                async refresh() { events.push(`refresh:${info.name}`); },
             });
         });
     });
@@ -198,6 +200,66 @@ describe('AssetDB startup scripting domains', () => {
         expect(events.at(-1)).toBe('assets:ready');
         expect(manager.ready).toBe(true);
     }
+
+    it.each(['cold', 'cached', 'fallback'])('%s runs DB hooks once and completes ready hooks before broadcasting Ready', async mode => {
+        (manager.constructor as typeof manager.constructor & { useCache: boolean }).useCache = mode !== 'cold';
+        cached = new Set(order);
+        corruptCache = mode === 'fallback' ? 'assets' : undefined;
+        const phases: string[] = [];
+        jest.spyOn(extensionRuntime, 'runAssetHook').mockImplementation(async (phase, database) => {
+            expect(manager.ready).toBe(false);
+            phases.push(`${phase}${database ? `:${database.name}` : ''}`);
+        });
+        manager.on('assets:ready', () => phases.push('Ready'));
+        await manager.start();
+        expect(phases).toEqual([
+            'beforePreStart', 'afterPreStart',
+            ...order.flatMap(name => [`beforeStartDB:${name}`, `afterStartDB:${name}`]),
+            'beforeReady', 'afterReady', 'Ready',
+        ]);
+    });
+
+    it('does not retry a cached database when its afterStartDB hook fails', async () => {
+        (manager.constructor as typeof manager.constructor & { useCache: boolean }).useCache = true;
+        cached = new Set(order);
+        jest.spyOn(extensionRuntime, 'runAssetHook').mockImplementation(async (phase, database) => {
+            if (phase === 'afterStartDB' && database?.name === 'assets') { throw new Error('control hook failed'); }
+        });
+        await expect(manager.start()).rejects.toThrow('control hook failed');
+        expect(imports).toEqual(['internal', 'assets']);
+        expect(events).not.toContain('assets:ready');
+        expect(manager.ready).toBe(false);
+        expect(Object.keys(manager.assetDBMap)).toEqual([]);
+    });
+
+    it('rolls back DBs when a ready hook fails, without publishing Ready', async () => {
+        jest.spyOn(extensionRuntime, 'runAssetHook').mockImplementation(async phase => {
+            if (phase === 'afterReady') { throw new Error('ready hook failed'); }
+        });
+        await expect(manager.start()).rejects.toThrow('ready hook failed');
+        expect(events).not.toContain('assets:ready');
+        expect(manager.ready).toBe(false);
+        expect(Object.keys(manager.assetDBMap)).toEqual([]);
+    });
+
+    it('restores the refresh queue after a control hook rejects', async () => {
+        await manager.start();
+        const hooks = jest.spyOn(extensionRuntime, 'runAssetHook').mockRejectedValueOnce(new Error('refresh hook failed'));
+        await expect(manager.refresh()).rejects.toThrow('refresh hook failed');
+        hooks.mockResolvedValue(undefined);
+        await manager.refresh();
+        expect(events.filter(event => event.startsWith('refresh:'))).toEqual(order.map(name => `refresh:${name}`));
+    });
+
+    it('continues stopping other databases after a stop hook rejects', async () => {
+        await manager.start();
+        jest.spyOn(extensionRuntime, 'runAssetHook').mockImplementation(async (phase, database) => {
+            if (phase === 'beforeStopDB' && database?.name === 'assets') { throw new Error('stop hook failed'); }
+        });
+        await expect(manager.stop()).rejects.toThrow('stop hook failed');
+        expect(Object.keys(manager.assetDBMap)).toEqual([]);
+        expect(stopped).toEqual(order);
+    });
 
     it.each([
         ['cold startup', false, []],
