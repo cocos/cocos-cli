@@ -262,7 +262,7 @@ function savedBuildEnginePath(buildOptions: IBuildTaskOption<any>): string | und
 
 /** Stages that only serve or ship an existing build do not need engine parts installed first. */
 function stageNeedsEngineParts(stageName: string): boolean {
-    return stageName !== 'run' && stageName !== 'upload';
+    return stageName !== 'run' && stageName !== 'upload' && stageName !== 'publish';
 }
 
 export async function executeBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions, onProgress?: BuildStageProgressCallback): Promise<IBuildResultData> {
@@ -282,8 +282,8 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
             throw new Error('Build options is not exist!');
         }
         const savedEngine = savedBuildEnginePath(buildOptions);
-        // Web `run` (and upload) only serve an existing build; they must not pull build-tools/source
-        // just because the platform's build parts list includes them.
+        // Web `run` / `upload` / `publish` only serve or ship an existing build; they must not pull
+        // build-tools/source just because the platform's build parts list includes them.
         if (stageNeedsEngineParts(stageName)) {
             await ensureEnginePlatform(options.platform, savedEngine ? { enginePath: savedEngine } : undefined);
         }

@@ -73,69 +73,12 @@ cocos start-mcp-server --project <project-path> [options]
 
 **可选参数:**
 
-- `-p, --port <number>` - MCP 服务器端口号 (默认: 3000)
+- `-p, --port <number>` - MCP 服务器端口号 (默认: 9527)
 
 **示例:**
 
 ```bash
-cocos start-mcp-server --project /path/to/project --port 3000
-```
-
-### `cocos wizard`
-
-启动交互式向导
-
-**用法:**
-
-```bash
-cocos wizard
-```
-
-**描述:**
-启动交互式向导，引导你完成项目设置和操作。提供友好的用户界面来执行各种 CLI 操作。
-
-**功能:**
-
-- 🏗️ 构建项目向导
-- 🚀 启动 MCP 服务器向导
-- ❓ 帮助信息查看
-
-**示例:**
-
-```bash
-cocos wizard
-```
-
-### `cocos simulator`
-
-构建并启动模拟器预览（对齐编辑器 simulator preview）
-
-**用法:**
-
-```bash
-cocos simulator --project <project-path> [options]
-```
-
-**必需参数:**
-
-- `-j, --project <path>` - Cocos 项目路径（也可通过 `config.local.json` 的 `project` 字段提供）
-
-**可选参数:**
-
-- `-p, --port <number>` - preview server 端口号 (默认: 9527)
-- `-s, --scene <sceneUrlOrUuid>` - 启动场景（uuid 或 `db://` url，默认使用项目启动场景）
-- `-e, --engine-path <path>` - Cocos 引擎路径（默认使用内置引擎）
-- `--build` - 启动前先构建 native 可执行程序 + runtime 产物
-- `--resolution <WxH>` - 模拟器窗口分辨率，如 `960x640`
-- `--landscape` - 以横屏启动
-- `--show-console` - 显示模拟器控制台窗口
-
-**示例:**
-
-```bash
-cocos simulator --project /path/to/project
-cocos simulator --project /path/to/project --build --scene db://assets/main.scene
-cocos simulator --project /path/to/project --resolution 1280x720 --landscape
+cocos start-mcp-server --project /path/to/project --port 9527
 ```
 
 ### `cocos engine`

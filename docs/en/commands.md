@@ -73,37 +73,12 @@ cocos start-mcp-server --project <project-path> [options]
 
 **Optional Parameters:**
 
-- `-p, --port <number>` - MCP server port number (default: 3000)
+- `-p, --port <number>` - MCP server port number (default: 9527)
 
 **Examples:**
 
 ```bash
-cocos start-mcp-server --project /path/to/project --port 3000
-```
-
-### `cocos wizard`
-
-Start interactive wizard
-
-**Usage:**
-
-```bash
-cocos wizard
-```
-
-**Description:**
-Start interactive wizard to guide you through project setup and operations. Provides a friendly user interface to perform various CLI operations.
-
-**Features:**
-
-- 🏗️ Build project wizard
-- 🚀 Start MCP server wizard
-- ❓ Help information viewer
-
-**Examples:**
-
-```bash
-cocos wizard
+cocos start-mcp-server --project /path/to/project --port 9527
 ```
 
 ### `cocos engine`
