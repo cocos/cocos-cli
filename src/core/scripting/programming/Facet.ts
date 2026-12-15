@@ -3,7 +3,7 @@
 import ps from 'path';
 import type { QuickPackLoader } from '@cocos/creator-programming-quick-pack/lib/loader';
 
-import { ImportMap } from '../../builder/@types/protected';
+import type { ImportMap } from '../../builder/@types/protected';
 import { GlobalPaths } from '../../../global';
 
 /**
@@ -210,4 +210,3 @@ export class ProgrammingFacet {
         this._quickPackLoader = quickPackLoader;
     }
 }
-

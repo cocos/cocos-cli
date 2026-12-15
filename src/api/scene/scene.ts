@@ -27,7 +27,6 @@ import { ReflectionProbeApi } from './reflection-probe';
 import { ReferenceImageApi } from './reference-image';
 import { LightFXBakeApi } from './lightfx-bake';
 import { ParticleApi } from './particle';
-import { options } from '../../core/builder/platforms/android/i18n/en';
 
 export class SceneApi {
     public component: ComponentApi;

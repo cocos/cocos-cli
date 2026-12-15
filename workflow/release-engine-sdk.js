@@ -80,7 +80,7 @@ async function downloadFromMirror(root, name, destination, fetcher) {
     if (!['ftps:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
         throw new Error('Invalid Engine SDK archive directory URL');
     }
-    if (!/^[\w.+-]+\.(zip|json)$/.test(name)) throw new Error('Invalid Engine SDK ZIP name for mirror download');
+    if (!/^[\w.+-]+\.(zip|json|tgz)$/.test(name)) throw new Error('Invalid archive name for mirror download');
     if (url.protocol === 'https:') {
         url.pathname = url.pathname.replace(/\/+$/, '') + '/';
         let file = new URL(encodeURIComponent(name), url);
@@ -291,4 +291,4 @@ async function publishEngineArchive(archive, publishDir) {
 }
 
 module.exports = { expectedEngineCommit, commitMismatch, releaseArtifactName, verifyEnginePayload, validateReleaseEngine, downloadEngineSdk,
-    sourceIdentity, engineRecordName, prepareReleaseEngineArchive, publishEngineArchive, stageReleaseEngine };
+    sourceIdentity, engineRecordName, prepareReleaseEngineArchive, publishEngineArchive, stageReleaseEngine, downloadFromMirror };

@@ -10,6 +10,7 @@ import { DEFAULT_CREATE_TEMPLATE_ROOT, resolveImportTemplateRoot } from './impor
 import { isLegacyProjectLocalization, resolveBuiltinExtensionsRoot } from '../extension-roots';
 import { GlobalPaths } from '../../global';
 import { resolveInternalAssetPaths } from './internal-assets';
+import { scriptConfig } from '../scripting/shared/query-shared-settings';
 
 export interface AssetDBConfig {
     restoreAssetDBFromCache: boolean;
@@ -369,6 +370,12 @@ class AssetConfig {
 
         configurationManager.on(MessageType.Reload, () => {
             void this.syncRuntimeConfigFromConfiguration();
+        });
+
+        scriptConfig.onDidSetProject((path, value) => {
+            if (path === 'sortingPlugin') {
+                this.setSortingPlugin(value);
+            }
         });
     }
 }

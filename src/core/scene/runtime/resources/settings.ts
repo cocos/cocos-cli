@@ -113,7 +113,8 @@ async function generatePreviewSettings(startScene: string, sceneEditor: boolean)
     const { assetManager } = await import('../../../assets/index');
     let result: IPreviewSettingsResult;
     try {
-        const { getPreviewSettings, queryDefaultBuildConfigByPlatform } = await import('../../../builder/index');
+        // 只引用构建器里和预览共用的那一层，不引用产出文件的 builder/index
+        const { getPreviewSettings, queryDefaultBuildConfigByPlatform } = await import('../../../builder/core');
         const { fillIncludeModulesFromProjectConfig } = await import('../../../builder/share/common-options-validator');
         const tmp = await queryDefaultBuildConfigByPlatform('web-desktop');
         const options = JSON.parse(JSON.stringify(tmp));

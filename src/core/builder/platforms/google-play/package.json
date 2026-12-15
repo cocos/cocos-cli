@@ -16,14 +16,8 @@
             {
                 "platform": "google-play",
                 "config": "./src/pink-config.js",
-                "hooks": "./src/hooks.js"
-            }
-        ],
-        "pinkBuildHooks": [
-            {
-                "platforms": [
-                    "google-play"
-                ]
+                "hooks": "./src/hooks.js",
+                "editorHooks": "./dist/view/build-config-host.js"
             }
         ]
     },
@@ -34,6 +28,5 @@
     "publisher": "pink-cli",
     "engines": {
         "vscode": "*"
-    },
-    "main": "./dist/view/build-config-host.js"
+    }
 }

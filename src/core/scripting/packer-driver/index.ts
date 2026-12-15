@@ -25,7 +25,7 @@ import { LanguageServiceAdapter } from '../language-service';
 import { AsyncDelegate } from '../utils/delegate';
 import JSON5 from 'json5';
 import { existsSync } from 'fs';
-import { url2path } from '../../assets/utils';
+import { url2path } from '../utils/url2path';
 import { compressUUID } from '../../base/utils/uuid';
 import { TypeScriptConfigBuilder } from '../intelligence';
 import { eventEmitter, compilationState } from '../event-emitter';

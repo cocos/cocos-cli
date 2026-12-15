@@ -122,9 +122,11 @@ npm run download-tools
 # Update repositories | 更新仓库
 npm run update:repos
 
-# Rebuild native modules | 重新构建原生模块
-npm run rebuild
+# Rebuild native modules for standalone Node.js | 为独立 Node.js 运行重新构建原生模块
+npm run rebuild:node-gyp
 ```
+
+PinK provides its own complete `sharp` and `gl` packages to hosted CLI processes, so the PinK release does not need an Electron rebuild.
 
 ## 📊 Reports & Logs | 报告和日志
 

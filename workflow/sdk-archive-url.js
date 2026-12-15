@@ -1,11 +1,11 @@
-function downloadRoot(base) {
+function downloadRoot(base, variable = 'DOWNLOAD_BASE_URL') {
     const root = new URL(base);
     if (!['https:', 'ftps:'].includes(root.protocol) || root.username || root.password || root.search || root.hash) {
-        throw new Error('DOWNLOAD_BASE_URL must be an anonymous HTTPS or FTPS directory URL');
+        throw new Error(variable + ' must be an anonymous HTTPS or FTPS directory URL');
     }
     const directory = decodeURIComponent(root.pathname);
     if (/[\\\x00-\x1f\x7f]/.test(directory) || /%2f/i.test(root.pathname)) {
-        throw new Error('Invalid DOWNLOAD_BASE_URL directory');
+        throw new Error('Invalid ' + variable + ' directory');
     }
     root.pathname = root.pathname.replace(/\/+$/, '') + '/';
     return root;
@@ -29,4 +29,4 @@ function sdkArchiveUrl(base, kind, name) {
     return new URL(encodeURIComponent(name), sdkArchiveRoot(base, kind)).href;
 }
 
-module.exports = { sdkArchiveRoot, sdkArchiveUrl, cliIconUrl };
+module.exports = { downloadRoot, sdkArchiveRoot, sdkArchiveUrl, cliIconUrl };

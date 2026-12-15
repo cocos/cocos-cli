@@ -3,10 +3,11 @@ import { initSentry } from './core/base/sentry';
 initSentry();
 
 import { Command } from 'commander';
-import { BuildCommand, McpServerCommand, CommandRegistry, CreateCommand, MakeCommand, RunCommand, UploadCommand, PublishCommand } from './commands';
+import { CommandRegistry } from './commands';
+import type { BaseCommand } from './commands/base';
 import { config } from './display/config';
 import { setEnginePathOverride } from './global';
-import { DoctorCommand } from './commands/doctor';
+import { loadPackContributions } from './core/packs';
 
 const program = new Command();
 
@@ -27,16 +28,11 @@ program.hook('preAction', () => {
 // 全局错误处理
 program.exitOverride();
 
-// 注册命令
+// 注册各包提供的命令
 const commandRegistry = new CommandRegistry();
-commandRegistry.register(new CreateCommand(program));
-commandRegistry.register(new BuildCommand(program));
-commandRegistry.register(new McpServerCommand(program));
-commandRegistry.register(new MakeCommand(program));
-commandRegistry.register(new RunCommand(program));
-commandRegistry.register(new UploadCommand(program));
-commandRegistry.register(new PublishCommand(program));
-commandRegistry.register(new DoctorCommand(program));
+for (const PackCommand of loadPackContributions<new (program: Command) => BaseCommand>('commands')) {
+    commandRegistry.register(new PackCommand(program));
+}
 
 // 注册所有命令
 commandRegistry.registerAll();

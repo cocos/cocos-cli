@@ -30,3 +30,5 @@ export class MakeCommand extends BaseCommand {
             });
     }
 }
+
+export default MakeCommand;

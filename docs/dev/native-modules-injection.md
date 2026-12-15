@@ -1,65 +1,16 @@
-# Native Module .node Injection (gl / sharp ABI Adaptation for Host Electron)
+# Native Packages in PinK and Standalone Node.js
 
-## Background
+When PinK starts a CLI process, its common process bootstrap redirects `sharp` and `gl` requests to the complete packages bundled with PinK. This includes their JavaScript code, package metadata, dependencies and native binaries. PinK handles Electron compatibility and the ASAR / unpacked layout when it builds the editor.
 
-cocos-cli depends on two native modules:
+The CLI does not initialize the host loader or select host `.node` files. The old `COCOS_CLI_GL_NODE` and `COCOS_CLI_SHARP_NODE` patches have been removed. Processes started through PinK inherit the host bootstrap configuration, including descendant CLI processes.
 
-- `gl` (headless-gl): loads `build/Release/webgl.node` via `bindings('webgl')`
-- `sharp`: loads its native binding via `require('../build/Release/sharp-<platformAndArch>.node')`
+## Release and Development
 
-These `.node` binaries are tightly coupled to the ABI of the Node/Electron runtime that
-loads them. When a cocos-cli process is started by a host Electron runtime (e.g. pink /
-Cocos Creator editor), the `.node` binaries bundled with cocos-cli may not match the
-host's Electron version, causing load failures.
+- The PinK (`--electron`) release skips Electron rebuilds. There is no CLI `npm run rebuild` command or pinned `engines.electron` version.
+- The standalone Node.js (`--nodejs`) release still runs `npm run rebuild:node-gyp`, which applies the remaining patches and runs `npm rebuild` for the Node.js runtime used to build the release.
+- For local standalone Node.js development, use `npm run rebuild:node-gyp` when native dependencies need rebuilding.
+- The remaining `gl` patch contains native-source V8 compatibility fixes; it does not select a host binary.
 
-## Mechanism
+## Compatibility
 
-Via patch-package patches (`patches/gl+9.0.0-rc.10.patch`, `patches/sharp+0.32.6.patch`),
-the gl / sharp native binding loaders read environment variables. When an env var is
-set, the `.node` file at the specified path is loaded; otherwise the bundled default
-binary is used. **When unset, behavior is identical to before.**
-
-## Env Var Contract (host side)
-
-| Env var | Meaning | Example value |
-|---|---|---|
-| `COCOS_CLI_GL_NODE` | Path to the gl (webgl) native binding `.node` | `/path/to/electron/webgl.node` |
-| `COCOS_CLI_SHARP_NODE` | Path to the sharp native binding `.node` | `/path/to/electron/sharp-darwin-arm64v8.node` |
-
-> The path should be absolute. When unset or empty, cocos-cli falls back to its bundled `.node`.
-
-### pink CocosMainService usage example
-
-Pass the env vars when spawning the cocos-cli process:
-
-```ts
-const child = spawn(cocosCliEntry, args, {
-    env: {
-        ...process.env,
-        COCOS_CLI_GL_NODE: path.join(pinkNativeDir, 'webgl.node'),
-        COCOS_CLI_SHARP_NODE: path.join(pinkNativeDir, 'sharp-darwin-arm64v8.node'),
-    },
-});
-```
-
-## Child Process Propagation
-
-cocos-cli's internal child processes (effect compilation, builder workers, scene process,
-script/engine compilation, etc.) are launched via `spawn`/`fork` without an explicit `env`
-override, so they **automatically inherit** the main process env vars. The host only needs
-to set the env vars on the main process to cover the whole chain.
-
-## Patch Maintenance
-
-- Patch files: `patches/gl+9.0.0-rc.10.patch`, `patches/sharp+0.32.6.patch`
-- Apply/rebuild: `npm run rebuild` (runs patch-package + @electron/rebuild)
-- Apply manually: `npx patch-package`
-- Regenerate patches (after modifying node_modules):
-
-  ```sh
-  npx patch-package gl sharp --exclude 'build/|node-addon-api'
-  ```
-
-  > Note: passing multiple `--exclude` values merges them into a single regex (with a
-  > literal comma), so use an alternation inside one regex (e.g. `'build/|node-addon-api'`);
-  > paths are relative to the package root (no leading `/`), so `build/` matches `build/...`.
+Ship this cleanup with the host package loader in [PinK PR #1894](https://github.com/SUD-GLOBAL/PinK/pull/1894). Older PinK versions rely on the removed native binding overrides and must continue using a compatible CLI release until the host is updated.
