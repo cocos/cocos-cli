@@ -149,7 +149,7 @@ test('an engine assembled from parts lists them, and is complete without the bro
     report = diagnose(root);
     assert.match(report.errors[0], /Missing required web file/);
     assert.equal(report.compatibility.profile, 'web');
-    assert.equal(report.parts.registry, '/mirror/engines');
+    assert.equal(report.parts.registry, path.resolve('/mirror/engines'));
 });
 test('a CLI with a registry and no engine yet says the engine is downloaded on first use', t => {
     const { root, engine } = fixture(t);
