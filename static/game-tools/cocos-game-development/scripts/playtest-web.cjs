@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const { performance } = require('node:perf_hooks');
+const { trackBuild } = require('./playtest-build.cjs');
 
 const usage = 'node playtest-web.cjs --config <game-playtest.json> --out <new-or-empty-directory>';
 const names = ['visual', 'move', 'jump', 'fire'];
@@ -70,7 +71,7 @@ function settings(raw) {
     const channel = raw.browser?.channel;
     requireThat(channel === undefined || (typeof channel === 'string' && channel.length > 0), 'Invalid browser.channel');
     return { url: url.href, probe, startKeys, move, jump, fire, viewport, visual, browser: { channel },
-        readyBeforeStart: raw.readyBeforeStart ?? true, canvas: raw.canvas || 'canvas', startDelayMs: number(raw.startDelayMs ?? 250, 0, 30000, 'startDelayMs'),
+        readyBeforeStart: raw.readyBeforeStart ?? true, canvas: raw.canvas, startDelayMs: number(raw.startDelayMs ?? 250, 0, 30000, 'startDelayMs'),
         idleMs: number(raw.idleMs ?? 180, 50, 5000, 'idleMs'),
         readyTimeoutMs: number(raw.readyTimeoutMs ?? 20000, 300, 120000, 'readyTimeoutMs') };
 }
@@ -145,7 +146,14 @@ async function runPlayer(page, config, ctx) {
     const clock = () => Math.round(performance.now() - ctx.start);
     const input = (action, type, key) => report.inputs.push({ action, type, ...(key ? { key } : {}), atMs: clock() });
     const read = () => page.evaluate(readPlayer, config.probe);
-    const canvas = page.locator(config.canvas).first();
+    const response = await page.goto(config.url, { waitUntil: 'domcontentloaded', timeout: config.readyTimeoutMs });
+    requireThat(response?.ok(), 'Game document failed to load');
+    await page.waitForFunction((probe) => {
+        const cc = window.cc || window.cclegacy;
+        return !!cc?.director?.getScene() || (probe.hook && !!probe.hook.split('.').reduce((v,k) => v?.[k], window));
+    }, config.probe, { timeout: config.readyTimeoutMs });
+    const selector = config.canvas || (await page.locator('canvas#GameCanvas').count() ? 'canvas#GameCanvas' : 'canvas:visible');
+    const canvas = page.locator(selector).first();
     async function screenshot(name) {
         const filename = name + '.png';
         await canvas.screenshot({ path: path.join(out, filename), timeout: config.readyTimeoutMs });
@@ -165,13 +173,7 @@ async function runPlayer(page, config, ctx) {
         }
         return samples;
     }
-    const response = await page.goto(config.url, { waitUntil: 'domcontentloaded', timeout: config.readyTimeoutMs });
-    requireThat(response?.ok(), 'Game document failed to load');
     await canvas.waitFor({ state: 'visible', timeout: config.readyTimeoutMs });
-    await page.waitForFunction((probe) => {
-        const cc = window.cc || window.cclegacy;
-        return !!cc?.director?.getScene() || (probe.hook && !!probe.hook.split('.').reduce((v,k) => v?.[k], window));
-    }, config.probe, { timeout: config.readyTimeoutMs });
     if (config.readyBeforeStart || !config.startKeys.length) await waitForSample(read, config.readyTimeoutMs);
     await sleep(config.startDelayMs);
     await screenshot('entry');
@@ -266,6 +268,7 @@ async function run(file, out) {
         report.browser = { name: 'chromium', version: browser.version() };
         const context = await browser.newContext({ viewport: config.viewport, deviceScaleFactor: 1 });
         const page = await context.newPage();
+        const finishBuild = trackBuild(page, config.url);
         page.on('pageerror', (err) => report.errors.push({ kind: 'pageerror', message: err.message }));
         page.on('crash', () => report.errors.push({ kind: 'crash', message: 'Game page crashed' }));
         function resourceError(kind, message, address) {
@@ -283,6 +286,7 @@ async function run(file, out) {
         });
         try {
             await runPlayer(page, config, { report, out, start });
+            report.build = await finishBuild();
         } catch (error) {
             report.errors.push({ kind: 'player', message: error.message });
             try {

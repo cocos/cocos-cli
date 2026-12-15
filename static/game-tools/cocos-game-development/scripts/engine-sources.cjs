@@ -14,7 +14,8 @@ const {
 const { sha256, sortedJson, utc } = require('./engine-format.cjs');
 
 const SKIP_DIRS = new Set(['node_modules', '__pycache__', 'build', 'builds', 'coverage', 'library']);
-const ENGINE_ARTIFACTS = ['bin/.declarations', 'bin/.editor', 'bin/.cache/dev-cli', 'bin/adapter', 'bin/temp'];
+const ENGINE_ARTIFACTS = ['bin/.declarations', 'bin/.editor', 'bin/.cache/dev-cli', 'bin/adapter', 'bin/temp',
+    'bin/dev/cc-min', 'bin/simulator', 'bin/native-preview'];
 const PLATFORM_ARTIFACTS = ['pal', '@types/pal'];
 const PLATFORM_FINGERPRINT = 'engine/@platform-runtime';
 const CLI_ARTIFACTS = ['dist', 'packages/cocos-cli-types', 'packages/platforms', 'packages/asset-db/dist',
@@ -78,11 +79,11 @@ function gameMetadata(project) {
     return settings || (info.pink?.from === 'pink' && assets) ? info : {};
 }
 
-function discover(project, engine, cli, info, profile = readToolProfile(project)) {
+function discover(project, engine, cli, info, profile = readToolProfile(project), fallback) {
     const wrapper = path.join(project, 'temp/declarations/cc.d.ts');
     const match = isFile(wrapper) && /<reference\s+path=["']([^"']*cc\.d\.ts)["']/.exec(readFileSync(wrapper, 'utf8'));
     const declared = match ? realPath(path.resolve(path.dirname(wrapper), match[1])) : undefined;
-    [cli] = selectCliSdk(project, { sdk: cli, profile });
+    [cli] = selectCliSdk(project, { sdk: cli, profile, fallback: profile.sdk ? undefined : fallback });
     if (cli) {
         cli = realPath(cli);
         if (!isFile(path.join(cli, 'package.json'))) throw new Error(`找不到 CLI package.json: ${cli}`);
@@ -169,9 +170,9 @@ function checkReadable(filename) {
     }
 }
 
-function capture(project, engine, cli, previousCache, db, profile) {
+function capture(project, engine, cli, previousCache, db, profile, fallback) {
     const projectInfo = gameMetadata(project);
-    const discovered = discover(project, engine, cli, projectInfo, profile);
+    const discovered = discover(project, engine, cli, projectInfo, profile, fallback);
     ({ engine, cli } = discovered);
     const { declared } = discovered;
     const files = Object.create(null);

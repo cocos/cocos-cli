@@ -1,10 +1,21 @@
 import { spawnSync } from 'node:child_process';
-import { delimiter, dirname, join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { BaseCommand } from './base';
 import { getEnginePathOverride, GlobalPaths } from '../global';
 
 export function gameToolPath(path: string): string {
     return join(GlobalPaths.workspace, 'static/game-tools/cocos-game-development', path);
+}
+
+// Installation and inspection share the same fallback even when there is no cocos shim on PATH.
+export function gameSdkArgs(sdk?: string): string[] {
+    const args: string[] = [];
+    if (sdk) args.push('--sdk', resolve(sdk));
+    else if (existsSync(join(GlobalPaths.workspace, 'dist/cli.js'))) args.push('--default-sdk', GlobalPaths.workspace);
+    const engine = getEnginePathOverride();
+    if (engine) args.push('--engine', engine);
+    return args;
 }
 
 export function runGameTool(path: string, args: string[]): void {
@@ -35,9 +46,8 @@ export class ToolsCommand extends BaseCommand {
             tools.command(name).description(description).helpOption(false).allowUnknownOption()
                 .argument('[args...]')
                 .action((args: string[]) => {
-                    const engine = getEnginePathOverride();
-                    if (engine && (name === 'engine-update' || name === 'capabilities')) {
-                        args = ['--engine', engine, ...args];
+                    if (name === 'engine-update' || name === 'capabilities') {
+                        args = [...gameSdkArgs(), ...args];
                     }
                     if (name === 'playtest-gate' && this.program.opts().config) {
                         args = [...args, '--config', this.program.opts().config];

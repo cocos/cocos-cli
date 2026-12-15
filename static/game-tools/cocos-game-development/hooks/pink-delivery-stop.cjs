@@ -37,6 +37,8 @@ function handle(document, project, options = {}) {
         if (document.cwd && realpathSync.native(document.cwd) !== root) throw new Error('workspace mismatch');
         const session = document.session_id;
         if (typeof session !== 'string' || !session || session.length > 1024) throw new Error('missing session');
+        const prompt = document.prompt;
+        const gameplayRequest = typeof prompt === 'string' && GAMEPLAY.test(prompt);
         const key = createHash('sha256').update(session).digest('hex');
         const db = new DatabaseSync(statePath(root, 'cocos-playtest-hooks.sqlite3'), { timeout: 4000 });
         try {
@@ -45,8 +47,6 @@ function handle(document, project, options = {}) {
                 if (projectPreview) {
                     const { play } = require('./pink-project-preview.cjs');
                     const { observedPass } = require('./pink-preview-feedback.cjs');
-                    const prompt = document.prompt;
-                    const gameplayRequest = typeof prompt === 'string' && GAMEPLAY.test(prompt);
                     const result = commandTurn(db, event, `project:${key}`, () => verify(root, 'fingerprint'),
                         () => play(root, timeout, { trigger: 'stop' }), timeout, {
                             repairLimit: 3, verifyUnedited: gameplayRequest,
@@ -67,16 +67,29 @@ function handle(document, project, options = {}) {
                         () => verdict(executeReceipt(root, argv, timeout)), timeout);
                 }
                 db.exec('CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, baseline TEXT NOT NULL, phase TEXT NOT NULL)');
-                const row = db.prepare('SELECT baseline, phase FROM sessions WHERE id=?').get(key);
+                const lookup = db.prepare('SELECT rowid, baseline, phase FROM sessions WHERE id=?');
+                const row = lookup.get(key);
                 if (event === 'UserPromptSubmit') {
-                    if (!row) db.prepare("INSERT OR IGNORE INTO sessions VALUES (?,?, 'pending')").run(key, verify(root, 'delivery'));
-                    else if (row.phase === 'checked') db.prepare("UPDATE sessions SET baseline=?,phase='pending' WHERE id=?").run(verify(root, 'delivery'), key);
-                    else db.prepare("UPDATE sessions SET phase='pending' WHERE id=?").run(key);
+                    // A request to verify the game must recheck the served build even without a source edit.
+                    const baseline = gameplayRequest ? '' : row && row.phase !== 'checked' ? row.baseline : verify(root, 'delivery');
+                    // A fresh rowid distinguishes two requests even when their baselines are identical.
+                    db.prepare("INSERT OR REPLACE INTO sessions VALUES (?,?, 'pending')").run(key, baseline);
                     return {};
                 }
                 if (!row) return fail(event, '此请求未记录开工版本。请确认 UserPromptSubmit 和 Stop 两项均已启用，再发送新请求。');
                 const current = verify(root, 'delivery');
-                if (current === row.baseline || verify(root, 'status')) {
+                let passed = current === row.baseline;
+                if (!passed) {
+                    // A status check may contact the preview server. Never hold the write lock across it.
+                    db.exec('COMMIT');
+                    passed = verify(root, 'status');
+                    db.exec('BEGIN IMMEDIATE');
+                    const active = lookup.get(key);
+                    if (active?.rowid !== row.rowid || active.phase !== row.phase) {
+                        return fail(event, '已有新请求或其他验收更新了本轮状态，请核对最新结果。');
+                    }
+                }
+                if (passed) {
                     db.prepare("UPDATE sessions SET baseline=?,phase='checked' WHERE id=?").run(current, key);
                     return {};
                 }

@@ -1,7 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
+const { once } = require('node:events');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const { tmpdir } = require('node:os');
@@ -143,6 +144,26 @@ test('delivery only resumes once for a failure without new evidence', t => {
     assert.deepEqual(delivery(stop, root, { verify }), {});
 });
 
+test('a pending build recheck releases the lock and cannot certify a newer request', t => {
+    const root = fixture(t);
+    const event = { cwd: root, session_id: 'overlapping', prompt: '验收游戏' };
+    const request = { ...event, hook_event_name: 'UserPromptSubmit' };
+    const stop = { ...event, hook_event_name: 'Stop' };
+    assert.deepEqual(delivery(request, root), {});
+    let newer;
+    const verify = (_, action) => {
+        if (action !== 'status') return 'same build';
+        newer = delivery(request, root);
+        return true;
+    };
+    const previous = delivery(stop, root, { verify });
+    assert.deepEqual(newer, {});
+    assert.equal(previous.continue, false);
+    assert.match(previous.stopReason, /新请求/);
+    const failed = delivery(stop, root, { verify: (_, action) => action === 'status' ? false : 'same build' });
+    assert.equal(failed.hookSpecificOutput?.decision, 'block');
+});
+
 test('role guidance requires an independent second failure with the same plan and active SDK', () => {
     const db = new DatabaseSync(':memory:');
     try {
@@ -195,17 +216,31 @@ for (const extension of ['cjs', 'js', 'mjs']) {
     });
 }
 
-function gateFixture(t) {
+async function gateFixture(t) {
     const root = fixture(t);
     const gate = join(root, 'playtest-gate.cjs');
-    fs.copyFileSync(require.resolve(`${tools}/scripts/playtest-gate.cjs`), gate);
+    for (const file of ['playtest-gate.cjs', 'project-files.cjs', 'playtest-build.cjs']) {
+        fs.copyFileSync(require.resolve(`${tools}/scripts/${file}`), join(root, file));
+    }
+    const build = join(root, 'build/web');
+    fs.mkdirSync(build, { recursive: true });
+    const entry = '<script src="/game.js"></script>';
+    fs.writeFileSync(join(build, 'index.html'), entry);
+    fs.writeFileSync(join(build, 'game.js'), 'game()');
+    const server = spawn(process.execPath, [require.resolve(`${tools}/scripts/serve-web.cjs`), '--dir', build, '--port', '0']);
+    const closed = once(server, 'close');
+    t.after(async () => { server.kill(); await closed; });
+    const [banner] = await Promise.race([once(server.stdout, 'data'), closed]);
+    const url = new URL(String(banner).trim()).href;
+    const digest = value => createHash('sha256').update(value).digest('hex');
     const run = join(root, 'fixture-report');
     fs.mkdirSync(run, { recursive: true });
     const names = ['ready', 'move', 'jump', 'fire'];
     const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(40)]);
     for (const name of names) fs.writeFileSync(join(run, `${name}.png`), png);
     const report = join(run, 'report.json');
-    fs.writeFileSync(report, JSON.stringify({ schemaVersion: 1, status: 'PASS', errors: [], inputs: ['click'], url: 'http://127.0.0.1/',
+    fs.writeFileSync(report, JSON.stringify({ schemaVersion: 1, status: 'PASS', errors: [], inputs: ['click'], url,
+        build: { '/': digest(entry), '/game.js': digest('game()') },
         checks: ['visual', 'move', 'jump', 'fire'].map(id => ({ id, status: 'PASS' })),
         artifacts: Object.fromEntries(names.map(name => [name, `${name}.png`])),
     }));
@@ -216,17 +251,17 @@ function gateFixture(t) {
         const config = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
         if (status(process.cwd()).report) throw new Error('a pending attempt cannot pass');
         if (config.fail) process.exit(1);
-        if (config.edit) fs.writeFileSync(process.argv[3], '{}');
+        if (config.edit) fs.writeFileSync(process.argv[3], JSON.stringify({ url: config.url }));
         if (config.overlap) {
             const newer = spawnSync(process.execPath, ['playtest-gate.cjs', 'run', '--config', 'fail.json']);
             if (newer.status !== 1) throw new Error('expected a failed nested attempt');
         }
         fs.cpSync('fixture-report', process.argv[5], { recursive: true });
     `);
-    fs.writeFileSync(join(root, 'pass.json'), '{}');
+    fs.writeFileSync(join(root, 'pass.json'), JSON.stringify({ url }));
     fs.writeFileSync(join(root, 'fail.json'), '{"fail":true}');
-    fs.writeFileSync(join(root, 'edit.json'), '{"edit":true}');
-    fs.writeFileSync(join(root, 'overlap.json'), '{"overlap":true}');
+    fs.writeFileSync(join(root, 'edit.json'), JSON.stringify({ url, edit: true }));
+    fs.writeFileSync(join(root, 'overlap.json'), JSON.stringify({ url, overlap: true }));
     const invoke = (...args) => spawnSync(process.execPath, [gate, ...args], { cwd: root, encoding: 'utf8' });
     const pass = () => {
         const result = invoke('run', '--config', 'pass.json');
@@ -236,20 +271,40 @@ function gateFixture(t) {
         assert.ok(current.report, current.error);
         return current.report;
     };
-    return { root, invoke, pass };
+    return { root, invoke, pass, url, build };
 }
 
-test('playtest gate requires independent screenshots and rejects changed assets and evidence', t => {
-    const { root, pass } = gateFixture(t);
+test('playtest gate requires independent screenshots and rejects changed assets and evidence', async t => {
+    const { root, pass } = await gateFixture(t);
     const report = pass();
-    fs.appendFileSync(join(dirname(report), 'ready.png'), 'changed');
+    const image = join(dirname(report), 'ready.png');
+    const original = fs.readFileSync(image);
+    fs.appendFileSync(image, 'changed');
     assert.match(status(root).error, /证据/);
+    fs.writeFileSync(image, original);
     fs.writeFileSync(join(root, 'assets/change.ts'), '// game edit');
     assert.match(status(root).error, /源码/);
 });
 
-test('playtest gate invalidates a pass when the root Engine SDK or preview config changes', t => {
-    const { root, invoke, pass } = gateFixture(t);
+test('playtest gate rejects a replaced build at the same URL even with unchanged HTML', async t => {
+    const { root, build, invoke, pass } = await gateFixture(t);
+    const report = pass();
+    const event = { cwd: root, session_id: 'changed-build', prompt: '验收游戏' };
+    assert.ok(!delivery({ ...event, hook_event_name: 'UserPromptSubmit' }, root).decision);
+    fs.writeFileSync(join(build, 'game.js'), 'fail()');
+    assert.equal(invoke('status').status, 1);
+    assert.match(status(root).error, /构建内容已改变/);
+    assert.equal(delivery({ ...event, hook_event_name: 'Stop' }, root).hookSpecificOutput?.decision, 'block');
+    fs.writeFileSync(join(build, 'game.js'), 'game()');
+    assert.equal(status(root).report, report);
+    assert.deepEqual(delivery({ ...event, hook_event_name: 'Stop' }, root), {});
+    fs.unlinkSync(join(build, 'index.html'));
+    assert.equal(invoke('status').status, 1);
+    assert.match(status(root).error, /无法复核/);
+});
+
+test('playtest gate invalidates a pass when the root Engine SDK or preview config changes', async t => {
+    const { root, invoke, pass, url } = await gateFixture(t);
     const sdk = join(root, 'cocos.config.json');
     fs.writeFileSync(sdk, '{"engineSdk":{"path":"engine-a"}}');
     const source = gameFingerprint(root);
@@ -263,15 +318,15 @@ test('playtest gate invalidates a pass when the root Engine SDK or preview confi
     assert.equal(invoke('status', '--config', 'other.json').status, 1);
     const event = { cwd: root, session_id: 'config-only' };
     assert.deepEqual(delivery({ ...event, hook_event_name: 'UserPromptSubmit' }, root), {});
-    fs.writeFileSync(join(root, 'pass.json'), '{"url":"http://127.0.0.1:4567/"}');
+    fs.writeFileSync(join(root, 'pass.json'), JSON.stringify({ url, idleMs: 200 }));
     assert.equal(invoke('status').status, 1);
     assert.equal(delivery({ ...event, hook_event_name: 'Stop' }, root).hookSpecificOutput?.decision, 'block');
     pass();
     assert.deepEqual(delivery({ ...event, hook_event_name: 'Stop' }, root), {});
 });
 
-test('playtest gate reports the latest attempt even on failure, setup errors or overlapping runs', t => {
-    const { root, invoke, pass } = gateFixture(t);
+test('playtest gate reports the latest attempt even on failure, setup errors or overlapping runs', async t => {
+    const { root, invoke, pass } = await gateFixture(t);
     for (const config of ['fail.json', 'missing.json', undefined, 'edit.json', 'overlap.json']) {
         const event = { cwd: root, session_id: config || 'no-config' };
         pass();

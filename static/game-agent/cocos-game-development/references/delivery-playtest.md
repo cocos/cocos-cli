@@ -54,6 +54,6 @@ cocos tools playtest-gate status --config "$CONFIG"
 
 执行器会打开预览页、聚焦画布并发键盘事件。查看 `.cocos-agent/playtests/` 中本次的 `report.json` 和截图。画面检查会排除单色或主要为背景色的画布，同时看截图确认角色、场景和 HUD 正常。生成包与源码的对应关系以本次构建日志和预览来源为准。
 
-`status` 只核对最近一次 `run`。该次仍在运行、失败或缺少通过记录时返回 `NEEDS_PLAYTEST`。传入 `--config` 可同时确认验收对应指定的配置文件。更改试玩配置、游戏文件（包括根目录的 `cocos.config.json`）或截图后需重新验收。运行环境发生变化时，用实际目标重新构建、预览和试玩。
+`status` 只核对最近一次 `run`，传入 `--config` 可指定配置。保持预览服务在线，直到 `status` 和 Stop 完成。两者复核实际加载的同源静态资源摘要，包括入口页和脚本。同一网址换包、服务无法复核、试玩未通过或记录不完整时返回 `NEEDS_PLAYTEST`。游戏文件（含根目录 `cocos.config.json`）、配置或截图变化后需重新验收。跨域资源和服务端行为另验。
 
 PinK 的键鼠射击工程可以按[接入说明](../hooks/pink-shooter-stop.md)启用 Stop Hook。在该项目中，使用上面的 `run` 命令记录当前版本的试玩证据。源码变化后缺少有效证据，Hook 会要求 Agent 继续补测。

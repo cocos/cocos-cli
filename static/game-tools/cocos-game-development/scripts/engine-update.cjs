@@ -139,7 +139,7 @@ function observe(args, db) {
         // defaults for projects without a tool profile and cannot shadow an installation.
         const engine = args.engine !== undefined || !profile.sdk ? bindings.engine : undefined;
         const cli = args.cli !== undefined || !profile.sdk ? bindings.cli : undefined;
-        captured = capture(args.project, engine, cli, cache, db, profile);
+        captured = capture(args.project, engine, cli, cache, db, profile, args['default-sdk']);
     } catch (error) {
         if (denied(error)) throw new SourceAccessDenied();
         throw error;
@@ -420,8 +420,8 @@ const SUBCOMMANDS = {
 };
 
 function parse(argv) {
-    const globals = ['project', 'engine', 'cli', 'auto', 'help'];
-    const strings = ['project', 'engine', 'cli', 'task', 'area', 'target', 'input', 'source', 'minutes',
+    const globals = ['project', 'engine', 'cli', 'default-sdk', 'auto', 'help'];
+    const strings = ['project', 'engine', 'cli', 'default-sdk', 'task', 'area', 'target', 'input', 'source', 'minutes',
         'upstream', 'report', 'limit', 'offset', 'file', 'key', 'finding', 'evidence'];
     const options = Object.fromEntries(strings.map(key => [key, { type: 'string' }]));
     for (const key of ['auto', 'dates', 'previous', 'help']) options[key] = { type: 'boolean' };
@@ -475,7 +475,7 @@ function main(argv = process.argv.slice(2)) {
                 return;
             }
         }
-        showTask(args.project, args.task, { engine });
+        showTask(args.project, args.task, { engine, fallback: args['default-sdk'] });
         return;
     }
     const target = path.join(args.project, STATE_FILE);

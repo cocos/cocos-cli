@@ -7,8 +7,8 @@ const fs = require('node:fs');
 const { basename, join, relative, resolve, sep } = require('node:path');
 const { parseArgs } = require('node:util');
 
-const projectFiles = ['assets', 'settings', 'build-templates', 'package.json', 'tsconfig.json', 'profiles', 'extensions',
-    'preview-template', 'project.json', 'cocos.config.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'node_modules/.package-lock.json'];
+const { projectFiles, fileHash } = require('./project-files.cjs');
+const { verifyBuild } = require('./playtest-build.cjs');
 const actions = new Set(['visual', 'move', 'jump', 'fire']);
 const screenshots = ['fire', 'jump', 'move', 'ready'];
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -17,18 +17,9 @@ function hash(bytes) {
     return createHash('sha256').update(bytes).digest();
 }
 
-function fileHash(path) {
-    const sha = createHash('sha256');
-    const handle = fs.openSync(path, 'r');
-    const buffer = Buffer.allocUnsafe(1024 * 1024);
-    try {
-        for (let count; (count = fs.readSync(handle, buffer)) > 0;) sha.update(buffer.subarray(0, count));
-    } finally { fs.closeSync(handle); }
-    return sha.digest();
-}
-
 function gameFingerprint(project) {
     const digest = createHash('sha256');
+    const chunk = Buffer.allocUnsafe(1024 * 1024);
     function add(path, ancestors) {
         const parts = relative(project, path).split(sep);
         if (['.DS_Store', '.gitkeep'].includes(basename(path)) || parts.includes('.git')) return;
@@ -43,7 +34,7 @@ function gameFingerprint(project) {
             const next = new Set([...ancestors, real]);
             const names = fs.readdirSync(path).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
             for (const child of names) add(join(path, child), next);
-        } else if (info?.isFile()) digest.update('F').update(identity).update(fileHash(path));
+        } else if (info?.isFile()) digest.update('F').update(identity).update(fileHash(path, chunk));
     }
     for (const file of projectFiles) add(join(project, file), new Set([project]));
     return digest.digest('hex');
@@ -74,7 +65,7 @@ function evidence(path) {
         hashes[name] = hash(raw).toString('hex');
     }
     if (Object.keys(hashes).length !== screenshots.length + 1) throw new Error('各验收动作需要各自的截图');
-    return hashes;
+    return { hashes, report: data };
 }
 
 function writeRecord(filename, data) {
@@ -101,14 +92,17 @@ function checkedReport(project, root, expectedConfig) {
         throw new Error(`最新一次试玩缺少通过记录，请核对 ${folder} 并重新试玩`);
     }
     const stored = readJSON(completion);
-    if (stored?.source !== gameFingerprint(project)) throw new Error('验收以后游戏源码或配置发生变化，请重新试玩');
-    if (configDigest(config) !== stored.configHash || (expectedConfig && configDigest(expectedConfig) !== stored.configHash)) {
+    if (configDigest(config) !== stored?.configHash || (expectedConfig && configDigest(expectedConfig) !== stored.configHash)) {
         throw new Error('试玩配置已改变，请重新试玩');
     }
     const report = join(folder, 'report.json');
-    const actual = evidence(report);
+    const { hashes: actual, report: data } = evidence(report);
     if (fs.realpathSync(report) !== report || !stored.evidence || Object.keys(actual).length !== Object.keys(stored.evidence).length
         || Object.entries(actual).some(([name, hash]) => stored.evidence[name] !== hash)) throw new Error('验收证据发生变化，请重新试玩');
+    verifyBuild(readJSON(config).url, data);
+    if (stored.source !== gameFingerprint(project) || stored.configHash !== configDigest(config)) {
+        throw new Error('验收以后游戏源码或配置发生变化，请重新试玩');
+    }
     if (readJSON(latest).run !== run) throw new Error('已开始新的试玩，请核对最新结果');
     return report;
 }
@@ -148,13 +142,14 @@ function run(project, config) {
     const report = join(folder, 'report.json');
     const source = gameFingerprint(project);
     const child = spawnSync(process.execPath, [join(__dirname, 'playtest-web.cjs'), '--config', fs.realpathSync.native(config), '--out', folder],
-        { cwd: project, stdio: 'inherit' });
+        { cwd: project, stdio: ['ignore', 'ignore', 'inherit'] });
     if (child.error) throw child.error;
     if (child.status !== 0) {
         console.log(`NEEDS_PLAYTEST 浏览器验收未通过；本次证据路径 ${folder}`);
         return 1;
     }
-    const hashes = evidence(report);
+    const { hashes, report: data } = evidence(report);
+    verifyBuild(readJSON(config).url, data);
     if (gameFingerprint(project) !== source || configDigest(config) !== configHash) {
         throw new Error('试玩中发生了代码或配置变化，请重新构建、预览并试玩');
     }

@@ -155,11 +155,21 @@ function sameSdk(profile, cli) {
 }
 
 function projectEngineConfig(project) {
-    const settings = path.join(project, 'settings/cocos.config.json');
-    const file = statIfPresent(settings) ? settings : path.join(project, 'cocos.config.json');
-    const config = statIfPresent(file) ? readJson(file) : {};
-    if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error(`项目配置需要 JSON 对象：${file}`);
-    return config.engineSdk || {};
+    // Mirror ConfigurationManager.relocateLegacyRootConfig without migrating the user's project.
+    // engineSdk has scalar path/version fields. Settings override only fields they specify.
+    const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+    let sdk = {};
+    for (const name of ['cocos.config.json', 'settings/cocos.config.json']) {
+        const file = path.join(project, name);
+        if (!statIfPresent(file)) continue;
+        const config = readJson(file);
+        if (!record(config)) throw new Error(`项目配置需要 JSON 对象：${file}`);
+        if (Object.hasOwn(config, 'engineSdk')) {
+            const next = config.engineSdk;
+            sdk = record(sdk) && record(next) ? { ...sdk, ...next } : next;
+        }
+    }
+    return sdk;
 }
 
 function selectedEngine(project, sdk, node, explicit) {

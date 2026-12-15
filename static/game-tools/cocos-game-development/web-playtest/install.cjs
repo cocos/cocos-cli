@@ -19,8 +19,8 @@ const stopConfig = '.github/hooks/cocos-game-development-preview.json';
 
 function clientSource(tools) {
     // Keep the entire approved launcher in one pinned file, including the code given to the browser runner.
-    const sources = ['../scripts/engine-selection.cjs', '../scripts/serve-web.cjs', './web-source.cjs',
-        './portable-tools.cjs', './client.cjs'];
+    const sources = ['../scripts/engine-selection.cjs', '../scripts/serve-web.cjs', '../scripts/project-files.cjs',
+        './web-source.cjs', './build-inputs.cjs', './portable-tools.cjs', './client.cjs'];
     const factories = sources.map(name => {
         const source = fs.readFileSync(path.resolve(__dirname, name), 'utf8').replace(/^#![^\r\n]*/, '');
         return `${JSON.stringify(name)}: function (require, module, exports, __filename, __dirname) {\n${source}\n}`;

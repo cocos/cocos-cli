@@ -5,11 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const projectFiles = [
-    'assets', 'settings', 'build-templates', 'package.json', 'tsconfig.json', 'profiles', 'extensions',
-    'preview-template', 'project.json', 'cocos.config.json', 'package-lock.json', 'pnpm-lock.yaml',
-    'yarn.lock', 'node_modules/.package-lock.json',
-];
+const { projectFiles, fileHash } = require('../scripts/project-files.cjs');
 
 function fileInfo(file) {
     try { return fs.lstatSync(file); } catch (error) {
@@ -45,19 +41,6 @@ function compareNames(left, right) {
 function sourceFingerprint(root) {
     const hash = createHash('sha256');
     const chunk = Buffer.allocUnsafe(1024 * 1024);
-    function addFile(file) {
-        const relative = path.relative(root, file);
-        const fileHash = createHash('sha256');
-        const fd = fs.openSync(file, 'r');
-        try {
-            let bytes;
-            while ((bytes = fs.readSync(fd, chunk)) > 0) fileHash.update(chunk.subarray(0, bytes));
-        } finally {
-            fs.closeSync(fd);
-        }
-        hash.update(`${relative}\0`);
-        hash.update(fileHash.digest());
-    }
     function visit(file) {
         const info = fileInfo(file);
         if (!info) return;
@@ -66,7 +49,7 @@ function sourceFingerprint(root) {
             if (info.isSymbolicLink()) throw new Error(`请在当前工程内配置实际构建目录，暂不支持目录链接：${path.relative(root, file)}`);
             for (const name of fs.readdirSync(file).sort(compareNames)) visit(path.join(file, name));
         } else if (followed?.isFile() && path.basename(file) !== '.DS_Store') {
-            addFile(file);
+            hash.update(`${path.relative(root, file)}\0`).update(fileHash(file, chunk));
         }
     }
     for (const name of projectFiles) visit(path.join(root, name));

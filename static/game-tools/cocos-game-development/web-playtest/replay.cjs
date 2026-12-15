@@ -11,6 +11,17 @@ const fraction = v => Number.isFinite(v) && v >= 0 && v < 1;
 const scalar = v => typeof v === 'boolean' || Number.isFinite(v) || typeof v === 'string';
 const color = v => Array.isArray(v) && v.length === 3 && v.every(n => Number.isInteger(n) && n >= 0 && n <= 255);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const responseWindow = step => step.timeoutMs ?? 2500;
+const holdTime = input => input.key ? input.holdMs ?? 60 : 0;
+const replayOnControl = (plan, index) => index + 1 < plan.steps.length || plan.profilerHud?.afterStep === index + 1;
+
+function minimumReplayTime(plan) {
+    return plan.steps.reduce((total, step, index) => {
+        const held = step.inputs.reduce((ms, input) => ms + holdTime(input), 0);
+        return total + responseWindow(step) + held * (replayOnControl(plan, index) ? 2 : 1);
+    }, 0);
+}
+
 function planOf(raw) {
     const assetScene = name => text(name) && /^assets\/.+\.scene$/.test(name) && !name.includes('\\') && name.split('/').every(part => part && part !== '..' && part !== '.');
     check(assetScene(raw.scene), 'scene must be an assets/*.scene path');
@@ -103,7 +114,11 @@ async function samplePixel({png, pos}) {
 
 async function main() {
     const plan = planOf(JSON.parse(fs.readFileSync(file, 'utf8')));
-    if (!url) return;
+    if (!url) {
+        // The build client budgets for control observations before launching the browser.
+        process.stdout.write(String(minimumReplayTime(plan)));
+        return;
+    }
     const library = require(playwright);
     const browser = await library.chromium.launch(chrome ? {executablePath:chrome} : {});
     const report = {scene:plan.scene, intent:plan.intent, steps:[], errors:[], screenshots:[]};
@@ -117,7 +132,8 @@ async function main() {
         async function openGame(target) {
             target.on('pageerror', e => errors.push(String(e.stack || e.message).slice(0,1500)));
             target.on('console', m => { if (m.type() === 'error') errors.push(m.text().slice(0,1500)); });
-            const canvas = target.locator('#GameCanvas, canvas').first();
+            const gameCanvas = target.locator('canvas#GameCanvas');
+            const fallback = target.locator('canvas:visible').first();
             await target.goto(url, {waitUntil:'domcontentloaded', timeout:20000});
             const deadline = Date.now()+25000;
             const expected = path.basename(plan.scene, '.scene');
@@ -125,9 +141,13 @@ async function main() {
             do {
                 healthy();
                 actual = await target.evaluate(() => (globalThis.cc || globalThis.cclegacy)?.director?.getScene()?.name || '');
-                if (actual === expected && await canvas.isVisible()) {
-                    await canvas.focus();
-                    return {page:target, canvas};
+                if (actual === expected) {
+                    // A hidden game canvas can still be initializing behind a visible status canvas.
+                    const canvas = await gameCanvas.count() ? gameCanvas : fallback;
+                    if (await canvas.isVisible()) {
+                        await canvas.focus();
+                        return {page:target, canvas};
+                    }
                 }
                 await delay(120);
             } while (Date.now() < deadline);
@@ -137,7 +157,7 @@ async function main() {
             for (const input of inputs) {
                 if (input.key) {
                     await game.page.keyboard.down(input.key);
-                    await delay(input.holdMs ?? 60);
+                    await delay(holdTime(input));
                     await game.page.keyboard.up(input.key);
                 } else {
                     const box = await game.canvas.boundingBox();
@@ -202,15 +222,14 @@ async function main() {
             const after = v => 'delta' in step
                 ? Number.isFinite(v) && (v-step.before)*Math.sign(step.delta) >= Math.abs(step.delta)
                 : matches(v,step.after);
-            async function expect(g, before, label) {
-                const end = Date.now() + (step.timeoutMs ?? 2500);
+            async function expect(g, before, label, end = performance.now() + responseWindow(step)) {
                 let value;
                 do {
                     healthy(); value=await sample(g);
                     observed[label] = value;
                     if (before ? matches(value,step.before) : after(value)) return;
                     await delay(45);
-                } while (Date.now() < end);
+                } while (performance.now() < end);
                 throw new Error('Failed player step '+(index+1)+' '+step.requirement+' ('+label+'). Expected '+JSON.stringify(before ? step.before : (step.after ?? 'delta '+step.delta))+', observed '+JSON.stringify(value)+' at '+JSON.stringify(step.observe));
             }
             status='FAIL';
@@ -222,30 +241,35 @@ async function main() {
                 'Cannot align player and no-input starting states: '+step.requirement);
             observed.idle = controlBaseline;
             // Both pages have replayed all earlier inputs. Only the player receives this step now.
-            let watching=true, independent=false, watchError;
+            // Start before input. Both pages get the entire response window after the final key or click.
+            let controlEnd = Infinity, independent = false, watchError;
             const watch=(async () => {
-                do {
+                while (controlEnd > 0) {
+                    const finalSample = performance.now() >= controlEnd;
                     observed.controlAfter=await sample(idleGame);
                     if (after(observed.controlAfter)) { independent=true; break; }
+                    if (finalSample) break;
                     await delay(45);
-                } while (watching);
+                }
             })().catch(error => { watchError=error; });
             try {
                 status='FAIL';
                 if (hudGame && index < hudStep) await Promise.all([act(game,step.inputs), act(hudGame,step.inputs)]);
                 else await act(game,step.inputs);
                 observed.inputs.push(...step.inputs);
-                await expect(game,false,'after');
+                controlEnd = performance.now() + responseWindow(step);
+                await expect(game, false, 'after', controlEnd);
                 await snap('step-'+(index+1)+'.png');
-                await delay(180);
+            } catch (error) {
+                controlEnd = 0;
+                throw error;
             } finally {
-                watching=false;
                 await watch;
             }
             status='UNVERIFIED';
             if (watchError) throw watchError;
             check(!independent,'No-input control reached the same result: '+step.requirement);
-            if (index+1 < plan.steps.length || hudStep === index+1) {
+            if (replayOnControl(plan, index)) {
                 await act(idleGame,step.inputs);
                 await expect(idleGame,false,'controlAfterReplay');
             }

@@ -11,7 +11,8 @@ const { packSdk, REQUIRED } = require('../workflow/pack-sdk.js');
 const bundle = 'static/game-tools/cocos-game-development';
 const knowledge = 'static/game-agent/cocos-game-development';
 const required = [`${bundle}/setup.cjs`, `${bundle}/scripts/engine-update.cjs`,
-    `${bundle}/web-playtest/client.cjs`, `${knowledge}/SKILL.md`];
+    `${bundle}/scripts/project-files.cjs`, `${bundle}/scripts/playtest-build.cjs`,
+    `${bundle}/web-playtest/client.cjs`, `${bundle}/web-playtest/build-inputs.cjs`, `${knowledge}/SKILL.md`];
 const releaseCollector = path.join(__dirname, '../workflow/release-files.js');
 const foreignDownload = 'static/tools/fixture-foreign-tool/binary';
 const repository = path.dirname(__dirname);
@@ -37,7 +38,11 @@ function fixture(t) {
 
 function verifyRuntime(output) {
     for (const entry of required) assert.ok(fs.existsSync(path.join(output, entry)), entry);
-    for (const [script, usage] of [['setup.cjs', /cocos agent install/], ['scripts/engine-update.cjs', /cocos tools engine-update/]]) {
+    for (const [script, usage] of [
+        ['setup.cjs', /cocos agent install/],
+        ['scripts/engine-update.cjs', /cocos tools engine-update/],
+        ['scripts/playtest-gate.cjs', /cocos tools playtest-gate/],
+    ]) {
         const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning',
             path.join(output, bundle, script), '--help'], { cwd: output, encoding: 'utf8' });
         assert.ifError(result.error);

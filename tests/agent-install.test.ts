@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 
@@ -320,6 +320,40 @@ describe('cocos agent install', () => {
         expect(JSON.parse(bind.stdout)).toMatchObject({ request: requestId, requirements: [submit.prompt] });
     }, 30_000);
 
+    it('discovers the running CLI and project engine without an installation or PATH shim', () => {
+        rmSync(sdk, { recursive: true });
+        const running = join(dir, 'unpacked CLI');
+        const engine = join(dir, 'custom engine');
+        writeEngine(engine);
+        mkdirSync(join(game, 'settings'));
+        writeFileSync(join(game, 'settings/cocos.config.json'), JSON.stringify({ engineSdk: { path: relative(game, engine) } }));
+        mkdirSync(join(running, 'workflow'), { recursive: true });
+        copyFileSync(join(root, 'workflow/engine-path.js'), join(running, 'workflow/engine-path.js'));
+        const scripts = 'static/game-tools/cocos-game-development/scripts';
+        cpSync(join(root, scripts), join(running, scripts), { recursive: true });
+        writeFileSync(join(running, 'package.json'), '{"name":"cocos-cli","version":"0.0.0-test"}');
+        mkdirSync(join(running, 'dist'));
+        const entry = join(running, 'dist/cli.js');
+        // Run the real command registry with a small unpacked SDK in place of the development checkout.
+        writeFileSync(entry, `
+            require(${JSON.stringify(join(root, 'src/global.ts'))}).GlobalPaths.workspace = require('node:path').resolve(__dirname, '..');
+            require(${JSON.stringify(join(root, 'src/cli.ts'))});
+        `);
+        function inspect(...args: string[]) {
+            const result = spawnSync(process.execPath, ['--require', require.resolve('tsx/cjs'), entry, 'tools', ...args], {
+                cwd: game, env: { ...testEnvironment(), PATH: '' }, encoding: 'utf8',
+            });
+            if (result.status !== 0) throw new Error(result.stderr + result.stdout);
+            return JSON.parse(result.stdout);
+        }
+        const { roots } = inspect('capabilities', '--project', game, '--json', '--kind', 'feature');
+        const { sources } = inspect('engine-update', 'sources').observed;
+        expectSamePath(sources.cli.root, running);
+        expectSamePath(sources.engine.root, engine);
+        expectSamePath(roots.cli, running);
+        expectSamePath(roots.engine, engine);
+    }, 30_000);
+
     it('uses the project Engine SDK path with a split SDK and keeps explicit tool choices across upgrades', () => {
         rmSync(join(sdk, 'packages/engine'), { recursive: true });
         mkdirSync(join(sdk, 'workflow'));
@@ -337,7 +371,8 @@ describe('cocos agent install', () => {
         mkdirSync(join(game, 'settings'));
         const settings = join(game, 'settings/cocos.config.json');
         const setEngine = (path: string) => writeFileSync(settings, JSON.stringify({ engineSdk: { path: relative(game, path) } }));
-        setEngine(engine);
+        writeFileSync(join(game, 'cocos.config.json'), JSON.stringify({ engineSdk: { path: relative(game, engine) } }));
+        writeFileSync(settings, JSON.stringify({ engineSdk: { version: '4.0.0-beta.3' } }));
 
         const playwright = join(dir, 'playwright.cjs');
         writeFileSync(playwright, 'throw new Error("unexpected browser launch");');
@@ -458,14 +493,15 @@ process.exitCode = 1;
         }
 
         git('init', '-q');
-        writeFileSync(join(game, 'assets/Example.ts'), 'export const value = 1;\n');
-        git('add', '--', 'assets/Example.ts');
+        const files = ['assets/Example.ts', 'assets/Movement.js', 'assets/A.cjs', 'assets/B.mjs', 'assets/Rules.json'];
+        for (const file of files) writeFileSync(join(game, file), file.endsWith('.json') ? '{}' : 'const value = 1;\n');
+        git('add', '--', ...files);
+        for (const [i, file] of files.entries()) writeFileSync(join(game, file + '.meta'), JSON.stringify({ uuid: `asset-${i}` }));
         const missing = cli(dir, 'tools', 'check-assets', '--project', game);
         expect(missing.status).toBe(1);
-        expect(missing.stderr).toContain('assets/Example.ts');
+        for (const file of files) expect(missing.stderr).toContain(file);
 
-        writeFileSync(join(game, 'assets/Example.ts.meta'), '{"uuid":"example-id"}');
-        git('add', '--', 'assets/Example.ts.meta');
+        git('add', '--', ...files.map(file => file + '.meta'));
         expect(cli(dir, 'tools', 'check-assets', '--project', game).status).toBe(0);
     }, 30_000);
 

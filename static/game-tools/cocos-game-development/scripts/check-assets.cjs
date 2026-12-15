@@ -5,7 +5,8 @@ const { execFileSync } = require('node:child_process');
 const { extname, resolve } = require('node:path');
 const { parseArgs } = require('node:util');
 
-const paired = new Set(['.scene', '.prefab', '.effect', '.mtl', '.ts', '.anim', '.png', '.jpg', '.jpeg', '.fbx', '.gltf', '.glb', '.mp3', '.wav']);
+const paired = new Set(['.scene', '.prefab', '.effect', '.mtl', '.ts', '.js', '.cjs', '.mjs', '.json', '.anim',
+    '.png', '.jpg', '.jpeg', '.fbx', '.gltf', '.glb', '.mp3', '.wav']);
 const lfsHeader = Buffer.from('version https://git-lfs.github.com/spec/v1\n');
 
 function git(project, ...args) {

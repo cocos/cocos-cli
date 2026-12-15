@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { effectImportError } = require('./client.cjs');
+const { effectImportError, pruneRuns, replayTimeout } = require('./client.cjs');
 const { installClient } = require('./install.cjs');
 const installer = require('../install.cjs');
 const { sha } = require('./web-source.cjs');
@@ -184,8 +184,93 @@ test('renews the project host lease during a blocking project read', { timeout: 
     }
 });
 
+test('a managed SDK switch after the Web output invalidates the current attempt', t => {
+    const { root, put } = fixture(t);
+    const home = path.join(root, 'home');
+    const env = { ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home };
+    const selection = require.resolve('../scripts/engine-selection.cjs');
+    const resolve = spawnSync(process.execPath, ['-p', 'require(process.argv[1]).toolProfile(process.cwd())', selection],
+        { cwd: root, env, encoding: 'utf8' });
+    assert.equal(resolve.status, 0, resolve.stderr);
+    const profile = resolve.stdout.trim();
+    const relative = path.relative(home, profile);
+    assert(!relative.startsWith('..') && !path.isAbsolute(relative));
+    const sdk = path.join(root, 'first');
+    const next = path.join(root, 'second');
+    const settings = { sdk, sdkSource: 'explicit', node: process.execPath, nodeSource: 'explicit',
+        playwright: put('mock.cjs', ''), playwrightSource: 'explicit', chrome: process.execPath, chromeSource: 'explicit' };
+    put(path.relative(root, profile), JSON.stringify(settings));
+    put('assets/Main.scene', '[]');
+    put('assets/Main.scene.meta', '{"uuid":"main"}');
+    put('settings/game-agent-playtest.json', '{"scene":"assets/Main.scene"}');
+    for (const dir of ['first', 'second']) put(dir + '/packages/engine/package.json', '{}');
+    put('first/dist/cli.js', `
+        const fs = require('node:fs');
+        const path = require('node:path');
+        const config = JSON.parse(fs.readFileSync(process.argv[process.argv.indexOf('--build-config') + 1], 'utf8'));
+        const output = path.join(config.buildPath, config.outputName);
+        fs.mkdirSync(output, { recursive: true });
+        fs.writeFileSync(path.join(output, 'index.html'), 'first');
+        fs.writeFileSync(${JSON.stringify(profile)}, JSON.stringify(${JSON.stringify({ ...settings, sdk: next })}));
+    `);
+    put('second/dist/cli.js', 'process.exitCode = 1;');
+    const browser = `
+        if (process.argv[3]) require('node:fs').writeFileSync(require('node:path').join(process.argv[4], 'browser.json'),
+            JSON.stringify({ status: 'PASS', diagnostic: '', screenshots: [] }));
+    `;
+    const driver = put('driver.cjs', `void require(${JSON.stringify(require.resolve('./client.cjs'))}).main([], {
+        root: process.cwd(), clientFile: __filename, browser: ${JSON.stringify(browser)}, hud: ''
+    });`);
+    const play = () => spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', driver], { cwd: root, env, encoding: 'utf8' });
+    const switched = play();
+    assert.equal(switched.status, 2, switched.stderr + switched.stdout);
+    const result = JSON.parse(switched.stdout);
+    assert.equal(result.sdk, sdk);
+    assert.equal(result.browser_exit_code, 0);
+    assert.match(result.diagnostic, /工具配置/);
+    assert(!fs.existsSync(path.join(root, 'temp/game-agent-web/latest.json')));
+    const current = play();
+    assert.equal(current.status, 1, current.stderr + current.stdout);
+    assert.equal(JSON.parse(current.stdout).sdk, next);
+});
+
+test('cleanup tolerates a concurrent removal of an old directory, marker or screenshot', t => {
+    const { root, put } = fixture(t);
+    for (let i = 0; i < 4; i++) put(`run-new-${i}/.web-playtest-run`, 'cocos-web-playtest-v1');
+    for (const op of ['readdirSync', 'readFileSync', 'unlinkSync']) {
+        const dir = path.join(root, 'run-old');
+        const marker = put('run-old/.web-playtest-run', 'cocos-web-playtest-v1');
+        const screenshot = put('run-old/start.png', '');
+        fs.utimesSync(dir, 1, 1);
+        const target = { readdirSync: dir, readFileSync: marker, unlinkSync: screenshot }[op];
+        let removed = false;
+        const original = fs[op];
+        const mock = t.mock.method(fs, op, (file, ...args) => {
+            if (file === target && !removed) {
+                removed = true;
+                fs.rmSync(file, { recursive: true });
+            }
+            return original(file, ...args);
+        });
+        try { pruneRuns(root); } finally { mock.mock.restore(); }
+        assert(removed);
+        assert(fs.existsSync(path.join(root, 'run-new-0/.web-playtest-run')));
+    }
+});
+
+test('browser time covers long controls within the remaining request budget', () => {
+    assert.equal(replayTimeout(2500, 450000), 110000);
+    assert(replayTimeout(120000, 450000) > 120000);
+    assert.equal(replayTimeout(70000, 115000), 85000);
+    assert.equal(replayTimeout(120000, 115000), 0);
+});
+
 test('builds in a disposable copy and invalidates a receipt when evidence or build inputs change', { timeout: 30000 }, async t => {
     const { root: sdk, put: sdkFile } = fixture(t, 'cocos local sdk-');
+    const { put: toolFile } = fixture(t, 'cocos replay tools-');
+    const playwright = toolFile('playwright.cjs', 'module.exports = true; ');
+    fs.utimesSync(playwright, 1700000000, 1700000000);
+    const chrome = toolFile('browser', 'version one');
     const game = 'game with spaces';
     const root = path.join(sdk, game);
     const put = (file, content) => sdkFile(path.join(game, file), content);
@@ -243,7 +328,7 @@ test('builds in a disposable copy and invalidates a receipt when evidence or bui
         if (process.argv[3]) {
             (async () => {
                 const response = await fetch(process.argv[3]);
-                const valid = response.ok && await response.text() === 'isolated SDK output valid';
+                const valid = require(process.argv[5]) && response.ok && await response.text() === 'isolated SDK output valid';
                 const { writeFileSync } = require('node:fs');
                 const { join } = require('node:path');
                 const status = valid ? 'PASS' : 'FAIL';
@@ -254,7 +339,7 @@ test('builds in a disposable copy and invalidates a receipt when evidence or bui
         }
     `;
     const driver = path.join(root, 'driver.cjs');
-    const options = { root, clientFile: driver, tools: { sdk, node: process.execPath, playwright: 'stub', chrome: '' }, browser, hud: '' };
+    const options = { root, clientFile: driver, tools: { sdk, node: process.execPath, playwright, chrome }, browser, hud: '' };
     put('driver.cjs', `void require(${JSON.stringify(path.join(__dirname, 'client.cjs'))}).main(process.argv.slice(2), ${JSON.stringify(options)});`);
     function run(exitCode = 0, overrides = {}) {
         const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', driver], {
@@ -278,6 +363,15 @@ test('builds in a disposable copy and invalidates a receipt when evidence or bui
     assert.equal(run(1, variant).reused, true);
     assert.doesNotMatch(fs.readFileSync(latest, 'utf8'), /COCOS_TEST_PLAYTEST_VARIANT|private-build-variant/);
     assert.equal(run().reused, false);
+
+    fs.writeFileSync(playwright, 'module.exports = false;');
+    fs.utimesSync(playwright, 1700000000, 1700000000);
+    assert.equal(run(1).reused, false);
+    fs.writeFileSync(playwright, 'module.exports = true;');
+    assert.equal(run().reused, false);
+    fs.writeFileSync(chrome, 'version two');
+    assert.equal(run().reused, false);
+    assert.equal(run().reused, true);
 
     const { mtimeNs, size } = fs.statSync(dependencyEntry, { bigint: true });
     fs.writeFileSync(dependencyEntry, changedDependency);
@@ -313,13 +407,22 @@ test('builds in a disposable copy and invalidates a receipt when evidence or bui
     linkDependency(workspace);
     assert.equal(run().reused, false);
     assert.equal(run().reused, false);
-    workspaceFile('index.cjs', changedDependency);
+    put('temp/change-dependency', '');
+    const linked = run(2);
+    assert.equal(linked.status, 'UNVERIFIED');
+    assert.equal(linked.browser_exit_code, 0);
+    assert.match(linked.diagnostic, /依赖/);
     const afterWorkspaceEdit = run(1);
     assert.equal(afterWorkspaceEdit.diagnostic, 'Bad served output');
     assert.equal(afterWorkspaceEdit.reused, false);
     fs.rmSync(dependencyLink, { recursive: true });
     linkDependency(path.join(root, dependency));
     fs.writeFileSync(dependencyEntry, originalDependency);
+
+    const unsafe = path.join(root, 'node_modules/unbounded');
+    fs.symlinkSync(root, unsafe, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.match(run(2).diagnostic, /无法核对/);
+    fs.rmSync(unsafe, { recursive: true });
 
     fs.writeFileSync(index, '{"assetCount":2}');
     assert.equal(run().reused, false);
@@ -371,9 +474,17 @@ test('builds in a disposable copy and invalidates a receipt when evidence or bui
     assert(!fs.readdirSync(path.join(root, 'temp/game-agent-web')).some(name => name.startsWith('work-')));
 });
 
-test('Effect diagnostics require the named Effect or corresponding runtime failure', () => {
+test('Effect diagnostics distinguish project paths and Cocos importer names with the same basename', () => {
     const log = 'ERROR ../resources/Door.effect - EFX2205 implicit padding\n';
-    assert.match(effectImportError(log, 'assets/Door.effect', ''), /EFX2205/);
+    const requested = 'assets/used/Glow.effect';
+    const other = 'ERROR assets/unused/Glow.effect - EFX2205 implicit padding\n';
+    assert.equal(effectImportError(other, requested, ''), '');
+    assert.equal(effectImportError(other, requested, "Bundle doesn't contain used/Glow"), '');
+    for (const filename of ['../used/Glow.effect', 'db://assets/used/Glow.effect', 'C:\\build\\assets\\used\\Glow.effect']) {
+        assert.match(effectImportError(other + 'ERROR ' + filename + ' - EFX2400 invalid shader', requested, ''), /EFX2400/);
+    }
+    assert.match(effectImportError(log, 'assets/resources/Door.effect', ''), /EFX2205/);
+    assert.equal(effectImportError(log, 'assets/Door.effect', ''), '');
     assert.match(effectImportError(log, 'other.effect', "Bundle doesn't contain fx/Door"), /EFX2205/);
     assert.equal(effectImportError(log, 'other.effect', 'runtime warning for Door'), '');
 });

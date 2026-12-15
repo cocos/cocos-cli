@@ -1,8 +1,6 @@
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { BaseCommand } from './base';
-import { getEnginePathOverride, GlobalPaths } from '../global';
-import { runGameTool } from './tools';
+import { gameSdkArgs, runGameTool } from './tools';
 
 interface InstallOptions {
     project: string;
@@ -17,7 +15,6 @@ interface InstallOptions {
 
 export class AgentCommand extends BaseCommand {
     register(): void {
-        const sdk = GlobalPaths.workspace;
         this.program.command('agent')
             .description('Manage the project Cocos game development Agent')
             .command('install')
@@ -31,15 +28,8 @@ export class AgentCommand extends BaseCommand {
             .option('--with-browser', 'Provision Playwright and Chromium on this computer when missing')
             .option('--upgrade', 'Update distributed files while preserving local customizations')
             .action((options: InstallOptions) => {
-                const args = [resolve(options.project)];
+                const args = [resolve(options.project), ...gameSdkArgs(options.sdk)];
                 if (options.node) args.push('--node', options.node);
-                if (options.sdk) {
-                    args.push('--sdk', resolve(options.sdk));
-                } else if (existsSync(join(sdk, 'dist/cli.js'))) {
-                    args.push('--default-sdk', sdk);
-                }
-                const engine = getEnginePathOverride();
-                if (engine) args.push('--engine', engine);
                 if (options.playwright) args.push('--playwright', options.playwright);
                 if (options.chrome) args.push('--chrome', options.chrome);
                 if (options.upgrade) args.push('--upgrade');

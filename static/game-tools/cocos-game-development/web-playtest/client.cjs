@@ -1,19 +1,23 @@
 'use strict';
 
 const { spawn } = require('node:child_process');
-const { createHash, randomUUID } = require('node:crypto');
+const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { Worker } = require('node:worker_threads');
 const { selectedEngine, splitEngineSelection } = require('../scripts/engine-selection.cjs');
+const { projectFiles } = require('../scripts/project-files.cjs');
 const { serveFiles } = require('../scripts/serve-web.cjs');
+const { buildInputFingerprint } = require('./build-inputs.cjs');
 const { locateTools } = require('./portable-tools.cjs');
 const { assertUnlinked, fileInfo, openState, sha, sourceFingerprint } = require('./web-source.cjs');
 
 const CODE = { PASS: 0, FAIL: 1, UNVERIFIED: 2 };
 const GUIDE = '.cocos-agent/web-playtest.md';
+const requestTimeoutMs = 450000;
+const splitPlan = '剩余试玩时间不足以完成所有对照观察。请拆分验收方案后重试。';
 const runMarker = 'cocos-web-playtest-v1';
 const retainedNames = /^(?:\.web-playtest-run|build\.log|browser\.json|start\.png|step-\d+\.png|hud-(?:player|reference-on|reference-off|reference-restored|node-\d+-hidden)\.png)$/;
 
@@ -91,22 +95,29 @@ function buildDiagnostic(log) {
 }
 
 function effectImportError(log, requested, runtime) {
-    const requestedName = requested ? path.basename(requested).toLowerCase() : '';
+    const wanted = requested?.replaceAll('\\', '/');
     for (const line of plainLog(log).split(/\r?\n/)) {
-        const match = /([^/\\]+?\.effect)\s+-.*?\bEFX\d+\b/i.exec(line);
+        const match = /^(.+?\.effect)\s+-.*?\bEFX\d+\b/i.exec(line);
         if (!match) continue;
-        const name = match[1].trim().replace(/^ERROR\s+/i, '');
+        // The CLI's Effect importer names shaders relative to assets/effects. Build logs
+        // can also give db://assets URLs or absolute (including Windows) paths.
+        const file = match[1].trim().replaceAll('\\', '/').replace(/^.*\bERROR\b[:\]]*\s+/i, '');
+        const asset = /(?:^|[\s/])(assets\/.+)$/.exec(file)?.[1];
+        const source = asset ? path.posix.normalize(asset) : path.posix.join('assets/effects', file);
+        if (source === wanted) return line.trim().slice(0, 1200);
+        const name = path.posix.basename(source);
+        if (!runtime || (wanted && path.posix.basename(wanted) === name)) continue;
         const stem = name.slice(0, -'.effect'.length).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const missing = new RegExp(`(?:doesn.t contain|failed to load|cannot find)\\b[^\\n]*?${stem}(?![\\w.-])`, 'i');
-        if (name.toLowerCase() === requestedName || missing.test(runtime)) return line.trim().slice(0, 1200);
+        if (missing.test(runtime)) return line.trim().slice(0, 1200);
     }
     return '';
 }
 
 function copyProject(root, shadow) {
     fs.mkdirSync(shadow);
-    for (const name of ['assets', 'settings', 'profiles', 'extensions', 'build-templates', 'preview-template',
-        'package.json', 'tsconfig.json', 'project.json', 'cocos.config.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock']) {
+    for (const name of projectFiles) {
+        if (name === 'node_modules/.package-lock.json') continue;
         const source = path.join(root, name);
         if (fs.statSync(source, { throwIfNoEntry: false })) fs.cpSync(source, path.join(shadow, name), { recursive: true, dereference: true });
     }
@@ -152,79 +163,6 @@ function cacheEntry(file) {
     return {};
 }
 
-function inside(root, file) {
-    const relative = path.relative(root, file);
-    return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`);
-}
-
-function buildInputFingerprint(sdk, engine, project, artifacts) {
-    // SDK files and project dependencies can change while their manifests and lockfiles stay the same.
-    // Scan metadata without rereading those files. ctime also changes when an editor restores mtime.
-    const hash = createHash('sha256');
-    const deadline = performance.now() + 8000;
-    let remaining = 400000;
-    const ignored = name => name === '.git' || name === '.DS_Store';
-    try {
-        const modules = path.join(project, 'node_modules');
-        const modulesInfo = fileInfo(modules);
-        if (modulesInfo && !modulesInfo.isDirectory()) return undefined;
-        const dependencyRoot = modulesInfo && fs.realpathSync.native(modules);
-        const engineRoot = fs.realpathSync.native(engine);
-        const sdkRoots = [...new Set([fs.realpathSync.native(sdk), engineRoot])]
-            .filter(root => !dependencyRoot || !inside(dependencyRoot, root));
-        // Asset DB rewrites these indexes even when their contents are identical.
-        const assetIndexes = new Set(['.internal', '.internal-data.json', '.internal-dependency.json', '.internal-info.json']
-            .map(name => path.join(engineRoot, 'editor', 'library', name)));
-        // A game inside the SDK has its own source fingerprint. Scan its dependencies as a separate scope.
-        const excluded = sdkRoots.some(root => inside(root, project)) ? project : fs.realpathSync.native(artifacts);
-        if (sdkRoots.some(root => inside(excluded, root))) return undefined;
-        const scopes = sdkRoots.filter(root => !sdkRoots.some(other => other !== root && inside(other, root)))
-            .map(root => ({ root, skip: inside(root, excluded) ? path.relative(root, excluded) : undefined, dependencies: false }));
-        if (dependencyRoot) scopes.push({ root: dependencyRoot, dependencies: true });
-
-        function covered(scope, target) {
-            if (!inside(scope.root, target)) return false;
-            if (scope.skip && inside(path.join(scope.root, scope.skip), target)) return false;
-            return scope.dependencies || !path.relative(scope.root, target).split(path.sep).some(ignored);
-        }
-
-        function visit(file, name, scope) {
-            if (--remaining < 0 || performance.now() > deadline) return false;
-            const info = fs.lstatSync(file, { bigint: true });
-            if (info.isDirectory()) {
-                hash.update(`directory\0${name}\0${info.mode}\0`);
-                for (const entry of fs.readdirSync(file).sort()) {
-                    const relative = name ? name + path.sep + entry : entry;
-                    if ((scope.dependencies || !ignored(entry)) && relative !== scope.skip &&
-                        !visit(path.join(file, entry), relative, scope)) return false;
-                }
-            } else if (info.isFile()) {
-                if (assetIndexes.has(file)) {
-                    if (info.size > 8388608n) return false;
-                    const bytes = fs.readFileSync(file);
-                    hash.update(`index\0${name}\0${info.mode}\0${bytes.length}\0`).update(bytes);
-                } else {
-                    hash.update(`file\0${name}\0${info.dev}\0${info.ino}\0${info.mode}\0${info.size}\0${info.mtimeNs}\0${info.ctimeNs}\0`);
-                }
-            } else if (info.isSymbolicLink()) {
-                // In-tree links, such as pnpm links, map to targets visited separately. Uncovered links disable reuse.
-                const target = fs.realpathSync.native(file);
-                if (!scopes.some(candidate => covered(candidate, target))) return false;
-                hash.update(`link\0${name}\0${target}\0${info.ctimeNs}\0`);
-            } else {
-                return false;
-            }
-            return true;
-        }
-
-        for (const scope of scopes) {
-            hash.update(`root\0${scope.root}\0`);
-            if (!visit(scope.root, '', scope) || performance.now() > deadline) return undefined;
-        }
-        return hash.digest('hex');
-    } catch { return undefined; }
-}
-
 function reusedReceipt(previous, identity, root, artifacts, source, planDigest) {
     try {
         if (previous?.key !== identity) return undefined;
@@ -243,18 +181,24 @@ function reusedReceipt(previous, identity, root, artifacts, source, planDigest) 
 }
 
 function pruneRuns(artifacts) {
+    // Another foreground playtest can retire the same evidence between any two operations.
+    function ifPresent(read) {
+        try { return read(); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
     const owned = fs.readdirSync(artifacts).flatMap(name => {
         const folder = path.join(artifacts, name);
         const info = fileInfo(folder);
         if (!name.startsWith('run-') || !info?.isDirectory()) return [];
         const marker = path.join(folder, '.web-playtest-run');
-        return fileInfo(marker)?.isFile() && fs.readFileSync(marker, 'utf8') === runMarker ? [{ folder, modified: info.mtimeMs }] : [];
+        return fileInfo(marker)?.isFile() && ifPresent(() => fs.readFileSync(marker, 'utf8')) === runMarker
+            ? [{ folder, modified: info.mtimeMs }] : [];
     }).sort((a, b) => b.modified - a.modified);
     for (const { folder, modified } of owned.slice(4)) {
         if (Date.now() - modified <= 480000) continue;
-        const names = fs.readdirSync(folder);
-        if (names.every(name => retainedNames.test(name) && fileInfo(path.join(folder, name))?.isFile())) {
-            for (const name of names) fs.unlinkSync(path.join(folder, name));
+        const names = ifPresent(() => fs.readdirSync(folder));
+        if (names?.every(name => retainedNames.test(name) && fileInfo(path.join(folder, name))?.isFile())) {
+            for (const name of names) ifPresent(() => fs.unlinkSync(path.join(folder, name)));
             try { fs.rmdirSync(folder); } catch { /* Preserve new files from a concurrent writer. */ }
         }
     }
@@ -279,7 +223,31 @@ function buildEnvironment(node, sdk) {
     return env;
 }
 
+function activeTools({ root, tools }) {
+    const bindings = tools ?? locateTools(root);
+    const { sdk, node } = bindings;
+    const cli = path.join(sdk, 'dist/cli.js');
+    if (!fileInfo(cli)?.isFile()) throw new Error('已绑定 SDK 缺少 dist/cli.js，请检查开发机 SDK。');
+    const split = splitEngineSelection(sdk);
+    const explicit = bindings.engine_override || (split ? process.env.COCOS_ENGINE_ROOT : undefined);
+    const selection = selectedEngine(root, sdk, node, explicit);
+    return { ...bindings, cli, split, engine: selection.path, key: sha(JSON.stringify([bindings, selection])) };
+}
+
+function sameBinding(context, tools) {
+    try { return activeTools(context).key === tools.key; }
+    catch { return false; }
+}
+
+function replayTimeout(minimumMs, remainingMs) {
+    // Reserve time to recheck the SDK, dependencies and project after the browser finishes.
+    const available = Math.floor(remainingMs - 30000);
+    if (available <= minimumMs) return 0;
+    return Math.min(available, Math.max(110000, 45000 + 2 * minimumMs));
+}
+
 async function run(context, signal) {
+    const deadline = context.deadline ?? performance.now() + requestTimeoutMs;
     const { root, planPath, artifacts, clientFile } = context;
     const info = fs.statSync(planPath, { throwIfNoEntry: false });
     if (!info?.isFile()) {
@@ -290,14 +258,8 @@ async function run(context, signal) {
     const plan = JSON.parse(planBytes.toString('utf8'));
     const planDigest = sha(planBytes);
     const source = sourceFingerprint(root);
-    const bindings = context.tools ?? locateTools(root);
-    const { sdk, node, playwright, chrome } = bindings;
-    const cli = path.join(sdk, 'dist/cli.js');
-    if (!fileInfo(cli)?.isFile()) return receipt('UNVERIFIED', 'setup', '已绑定 SDK 缺少 dist/cli.js，请检查开发机 SDK。');
-    const split = splitEngineSelection(sdk);
-    const explicit = bindings.engine_override || (split ? process.env.COCOS_ENGINE_ROOT : undefined);
-    const selection = selectedEngine(root, sdk, node, explicit);
-    const { path: engine } = selection;
+    const tools = activeTools(context);
+    const { sdk, node } = tools;
     assertUnlinked(root, path.relative(root, artifacts));
     fs.mkdirSync(artifacts, { recursive: true });
     const tmp = fs.mkdtempSync(path.join(artifacts, 'work-'));
@@ -311,6 +273,8 @@ async function run(context, signal) {
         if (validation.code !== 0) {
             return receipt('UNVERIFIED', 'plan', `请核对 ${path.relative(root, planPath)} 和 ${GUIDE}。${validation.stderr.trim().slice(0, 500)}`);
         }
+        const minimumMs = Number(validation.stdout) || 0;
+        if (!replayTimeout(minimumMs, deadline - performance.now())) return receipt('UNVERIFIED', 'plan', splitPlan);
         const scenes = [];
         for (const name of new Set([plan.scene, ...(plan.extraScenes ?? [])])) {
             const scene = path.join(root, name);
@@ -322,14 +286,15 @@ async function run(context, signal) {
         }
         const last = path.join(artifacts, 'latest.json');
         const { writable, previous } = cacheEntry(last);
-        const buildInputs = buildInputFingerprint(sdk, engine, root, artifacts);
+        const buildInputs = buildInputFingerprint(tools, root, artifacts);
         const env = buildEnvironment(node, sdk);
-        const identity = writable && buildInputs && sha(JSON.stringify([
-            source, planDigest, sha(fs.readFileSync(clientFile)), bindings, selection, buildInputs,
+        const identity = writable && buildInputs?.reusable && sha(JSON.stringify([
+            source, planDigest, sha(fs.readFileSync(clientFile)), tools.key, buildInputs.digest,
             Object.keys(env).sort().map(key => [key, env[key]]),
         ]));
         const reused = identity && reusedReceipt(previous, identity, root, artifacts, source, planDigest);
-        if (reused) return reused;
+        if (reused) return sameBinding(context, tools) ? reused
+            : receipt('UNVERIFIED', 'setup', '核对回执期间 SDK 或工具配置已变化，请重新试玩。');
         pruneRuns(artifacts);
         const shadow = path.join(tmp, 'game');
         const dest = path.join(tmp, 'out/web');
@@ -343,8 +308,8 @@ async function run(context, signal) {
             if (sourceFingerprint(shadow) !== source || !fs.readFileSync(path.join(shadow, 'settings/game-agent-playtest.json')).equals(planBytes)) {
                 return receipt('UNVERIFIED', 'build', '试玩副本与本次源码或方案不同，请验证当前版本。');
             }
-            return await buildAndReplay({ root, tmp, artifacts, node, cli, sdk, engine, split, source, plan, planDigest, scenes,
-                dest, shadow, localPlan, runner, playwright, chrome, url, last, buildInputs, identity, env, signal });
+            return await buildAndReplay({ context, tools, tmp, source, plan, planDigest, scenes, dest, shadow, localPlan,
+                runner, url, last, buildInputs, identity, env, signal, deadline, minimumMs });
         } finally {
             server.closeAllConnections();
             await new Promise(resolve => server.close(resolve));
@@ -352,8 +317,10 @@ async function run(context, signal) {
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
 
-async function buildAndReplay({ root, tmp, artifacts, node, cli, sdk, engine, split, source, plan, planDigest, scenes,
-    dest, shadow, localPlan, runner, playwright, chrome, url, last, buildInputs, identity, env, signal }) {
+async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, scenes, dest, shadow, localPlan,
+    runner, url, last, buildInputs, identity, env, signal, deadline, minimumMs }) {
+    const { root, artifacts } = context;
+    const { node, cli, sdk, engine, split, playwright, chrome } = tools;
     const out = fs.mkdtempSync(path.join(artifacts, 'run-'));
     fs.writeFileSync(path.join(out, '.web-playtest-run'), runMarker);
     const config = path.join(tmp, 'build.json');
@@ -390,9 +357,11 @@ async function buildAndReplay({ root, tmp, artifacts, node, cli, sdk, engine, sp
         effectUuid = JSON.parse(fs.readFileSync(meta, 'utf8')).uuid;
         if (!effectUuid) return receipt('FAIL', 'build', `目标 Effect 没有导入 UUID：${required}`, details);
     }
+    const timeout = replayTimeout(minimumMs, deadline - performance.now());
+    if (!timeout) return receipt('UNVERIFIED', 'plan', splitPlan, details);
     let replay;
     try {
-        replay = await capture(node, [runner, localPlan, url, out, playwright, chrome, effectUuid], { timeout: 110000, env, signal });
+        replay = await capture(node, [runner, localPlan, url, out, playwright, chrome, effectUuid], { timeout, env, signal });
     } catch (error) { return receipt('UNVERIFIED', 'browser', error.message.slice(0, 1000), details); }
     details.browser_exit_code = replay.code;
     const evidence = path.join(out, 'browser.json');
@@ -403,11 +372,17 @@ async function buildAndReplay({ root, tmp, artifacts, node, cli, sdk, engine, sp
     details.execution = 'COMPLETED';
     let result = receipt(report.status, 'browser', report.diagnostic.slice(0, 1500), details);
     if (required || report.status !== 'PASS') {
-        const diagnostic = effectImportError(fs.readFileSync(log, 'utf8'), required, report.diagnostic);
+        const diagnostic = effectImportError(fs.readFileSync(log, 'utf8'), required, report.status === 'PASS' ? '' : report.diagnostic);
         if (diagnostic) result = receipt('FAIL', 'build', diagnostic, { ...details, browser_diagnostic: report.diagnostic.slice(0, 800) });
     }
-    if (buildInputs && buildInputs !== buildInputFingerprint(sdk, engine, root, artifacts)) {
+    if (!buildInputs && result.status === 'PASS') {
+        return receipt('UNVERIFIED', 'browser', '无法核对 SDK 和项目依赖，请检查外部链接及扫描范围后重新试玩。', details);
+    }
+    if (buildInputs && buildInputs.digest !== buildInputFingerprint(tools, root, artifacts)?.digest) {
         return receipt('UNVERIFIED', 'browser', '试玩期间 SDK 或项目依赖发生变化或无法复核，请验证最新版本。', details);
+    }
+    if (!sameBinding(context, tools)) {
+        return receipt('UNVERIFIED', 'browser', '试玩期间 SDK 或工具配置已变化或无法复核，请重新试玩。', details);
     }
     if (source !== sourceFingerprint(root)) {
         return receipt('UNVERIFIED', 'browser', '试玩期间游戏源码或验收方案变化，请验证最新版本。', details);
@@ -492,16 +467,17 @@ async function serve(context) {
         process.on('SIGINT', terminate);
         process.on('SIGTERM', terminate);
         console.log(`Web 试玩宿主已就绪，仅服务 ${root}。Ctrl+C 结束。`);
-        const find = db.prepare('SELECT id FROM requests WHERE owner=? AND result IS NULL AND created>? ORDER BY created LIMIT 1');
+        const find = db.prepare('SELECT id,created FROM requests WHERE owner=? AND result IS NULL AND created>? ORDER BY created LIMIT 1');
         const respond = db.prepare('UPDATE requests SET result=? WHERE id=? AND owner=?');
         const prune = db.prepare('DELETE FROM requests WHERE created<?');
         while (!controller.signal.aborted && lease(db)?.owner === owner) {
-            const job = find.get(owner, now() - 450);
+            const job = find.get(owner, now() - requestTimeoutMs / 1000);
             if (!job) {
                 await sleep(200);
                 continue;
             }
-            let result = sameClient() ? await checkedRun(context, controller.signal) : undefined;
+            const deadline = performance.now() + requestTimeoutMs - (now() - job.created) * 1000;
+            let result = sameClient() ? await checkedRun({ ...context, deadline }, controller.signal) : undefined;
             if (!result || !sameClient()) result = receipt('UNVERIFIED', 'host', '已登记客户端发生变化，请维护者重启本工程试玩宿主。');
             respond.run(JSON.stringify({ ...result, transport: 'project-host' }), job.id, owner);
             prune.run(now() - 480);
@@ -528,8 +504,8 @@ async function requestOrRun(context) {
         request = randomUUID().replace(/-/g, '');
         db.prepare('INSERT INTO requests VALUES (?,?,?,NULL)').run(request, owner.owner, now());
         const response = db.prepare('SELECT result FROM requests WHERE id=?');
-        const deadline = process.hrtime.bigint() + 450000000000n;
-        while (process.hrtime.bigint() < deadline) {
+        const deadline = performance.now() + requestTimeoutMs;
+        while (performance.now() < deadline) {
             const result = response.get(request)?.result;
             if (result) return JSON.parse(result);
             const current = lease(db);
@@ -560,4 +536,4 @@ async function main(args, options) {
     process.exitCode = result.exit_code;
 }
 
-module.exports = { main, buildDiagnostic, copyProject, effectImportError, receipt };
+module.exports = { main, buildDiagnostic, copyProject, effectImportError, pruneRuns, receipt, replayTimeout };

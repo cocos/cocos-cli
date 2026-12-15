@@ -82,6 +82,23 @@ test('preserves the prior engine fingerprint and opens the same learning databas
     assert.match(run('notes', '--area', 'effect').stdout, /更新后的用法/);
 });
 
+test('tracks packaged simulator and preview outputs without scanning unrelated bin files', t => {
+    const sdk = fixture(t);
+    const files = ['bin/simulator/system.bundle.js', 'bin/native-preview/base.js', 'bin/dev/cc-min/game.js'];
+    for (const file of files) sdk.put(sdk.engine, file, 'original');
+    const run = (...args) => runEngine(sdk, ...args);
+    const revision = run('check').stdout.match(/^FIRST (\S+)/)?.[1];
+    assert(revision);
+    assert.equal(run('begin', revision).status, 0);
+    assert.match(run('register', revision).stdout, /^CURRENT /);
+    sdk.put(sdk.engine, 'bin/local/transient.js', 'temporary');
+    assert.match(run('check').stdout, /^CURRENT /);
+    for (const file of files) sdk.put(sdk.engine, file, 'changed');
+    assert.match(run('check').stdout, /^UPDATE /);
+    const plan = run('plan', '--area', 'engine').stdout;
+    for (const file of files) assert(plan.includes('M engine/' + file), plan);
+});
+
 test('discloses Worker knowledge only for a matching request and uses project declarations', t => {
     const { project, put } = fixture(t);
     const reference = 'docs/game-agent/cocos-game-development/references/worker-multithreading.md';
