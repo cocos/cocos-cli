@@ -38,10 +38,13 @@ export async function stop(): Promise<void> {
     }
 
     const { serverService } = await import('../../server/server');
-    await serverService.stop();
-
-    isRunning = false;
-    serverUrl = undefined;
+    try {
+        await serverService.stop();
+    } finally {
+        // stop() 即使报错，监听器也已经关了。状态要跟着清掉，否则下一次 start() 会直接返回旧地址。
+        isRunning = false;
+        serverUrl = undefined;
+    }
 }
 
 /**
