@@ -151,6 +151,13 @@ async function generatePreviewSettings(startScene: string, sceneEditor: boolean)
         if (!effectiveScene) {
             effectiveScene = await resolveDefaultStartScene();
         }
+        // PinK 0.0.2.4 在 launchScene 为空时仍会请求 /scene/.json；预览不得把空启动场景交给 boot。
+        // 场景编辑器路径不走该 boot，允许空。
+        if (!effectiveScene && !sceneEditor) {
+            throw new PreviewNotReadyError(
+                'No launchable start scene for preview. Configure a start scene outside custom Asset Bundles, or pass an explicit scene override.',
+            );
+        }
         (options as any).startScene = effectiveScene;
         (options as any).sceneEditor = sceneEditor;
         // 预览模式下注册项目中的全部场景，使运行时 cc.director.loadScene(name)/(uuid) 可加载任意场景，
@@ -160,6 +167,9 @@ async function generatePreviewSettings(startScene: string, sceneEditor: boolean)
         (options as any).scenes = allScenes.map((scene) => ({ url: scene.url, uuid: scene.uuid }));
         result = await getPreviewSettings(options);
     } catch (err) {
+        if (err instanceof PreviewNotReadyError) {
+            throw err;
+        }
         // asset-db.ready 置位后、内置资源库/内置 bundle 尚未完全导入时，getPreviewSettings 会因
         // bundleMap[INTERNAL] 缺失等抛错。这属于「尚未就绪」，转成可重试错误（503）而非裸 500，
         // 且不缓存，交由 live-reload 在真正就绪后推送 browser:reload 自愈。
@@ -206,18 +216,29 @@ export async function isPreviewSettingsReady(startScene = ''): Promise<boolean> 
 }
 
 /**
- * 项目未配置启动场景（或配置已失效）时，回退到与构建校验一致的默认启动场景。
- * 只选不在自定义 Asset Bundle 里的场景（与 `getDefaultStartScene` / `checkStartScene` 同规则）；
- * 工程里若只有 bundled 场景，则返回空字符串，不再把 bundled 场景写进预览启动配置。
+ * 项目未配置启动场景（或配置已失效）时，回退到预览可 boot 的默认启动场景。
+ * 优先与构建校验一致：只选不在自定义 Asset Bundle 里的场景（`getDefaultStartScene`）。
+ * 若工程里只有 bundled 场景，预览仍取 `getDefaultScenes()[0]`（已排除 internal 模板）作为 boot 兜底，
+ * 避免 PinK 在空 launchScene 下请求 `/scene/.json`；构建侧 `checkStartScene` 规则不变。
  * 保持模块私有，避免经 HostModules 进入已发布的 scene DTS。
  */
 async function resolveDefaultStartScene(): Promise<string> {
     try {
-        // 排除 db://internal/default_file_content 模板，也排除自定义 Bundle 内场景
-        const { getDefaultStartScene } = await import('../../../builder/share/common-options-validator');
+        const { getDefaultStartScene, getDefaultScenes } = await import('../../../builder/share/common-options-validator');
         const scene = getDefaultStartScene();
         if (scene) {
             return scene;
+        }
+        // Preview-only last resort: bundled scenes are rejected as build start scenes,
+        // but an empty launchScene breaks the shipped PinK preview boot path.
+        const previewFallback = getDefaultScenes()[0]?.uuid;
+        if (previewFallback) {
+            console.warn(
+                '[Preview Server] No start scene outside custom Asset Bundles; '
+                + 'using first project scene for preview boot:',
+                previewFallback,
+            );
+            return previewFallback;
         }
         console.warn('[Preview Server] No launchable start scene found in project; launch scene will be empty.');
     } catch (err) {
@@ -225,6 +246,7 @@ async function resolveDefaultStartScene(): Promise<string> {
     }
     return '';
 }
+
 
 /**
  * 清空预览 settings 缓存。脚本重编译或资源变化后调用。

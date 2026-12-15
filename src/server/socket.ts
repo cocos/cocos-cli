@@ -69,9 +69,32 @@ export class SocketService {
     /**
      * 关闭 Engine.IO 层连接（含尚未完成 Socket.IO 握手的已升级 WebSocket）。
      * 仅 disconnectSockets 够不到这些传输；HTTP closeAllConnections 也会跳过已升级的 socket。
+     * @param forceAfterMs 对未确认 close 的传输做强制销毁的时限；0 表示立即强制。
      */
-    closeTransports() {
-        this.io?.engine?.close();
+    closeTransports(forceAfterMs = 2_000) {
+        const engine = this.io?.engine as undefined | {
+            close: () => void;
+            clients?: Map<string, { close?: (discard?: boolean) => void }>;
+        };
+        if (!engine) {
+            return;
+        }
+        engine.close();
+        const forceClose = () => {
+            for (const client of engine.clients?.values?.() ?? []) {
+                try {
+                    client.close?.(true);
+                } catch {
+                    // ignore peers that are already gone
+                }
+            }
+        };
+        if (forceAfterMs <= 0) {
+            forceClose();
+            return;
+        }
+        const timer = setTimeout(forceClose, forceAfterMs);
+        timer.unref?.();
     }
 }
 
