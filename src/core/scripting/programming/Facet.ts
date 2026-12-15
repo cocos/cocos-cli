@@ -4,7 +4,7 @@ import ps from 'path';
 import fs from 'fs-extra';
 import type { QuickPackLoader } from '@cocos/creator-programming-quick-pack/lib/loader';
 
-import { ImportMap } from '../../builder/@types/protected';
+import type { ImportMap } from '../../builder/@types/protected';
 import { StatsQuery } from '@cocos/ccbuild';
 import * as moduleSystem from '@cocos/module-system';
 

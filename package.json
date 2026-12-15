@@ -39,12 +39,14 @@
         "compiler": "npm run build",
         "setup:cli": "node workflow/setup-dev.js --skip-engine",
         "setup:dev": "node workflow/setup-dev.js",
-        "test:install-workflow": "node --test workflow/test/install-workflow.test.cjs workflow/test/release-ftp.test.cjs workflow/test/platform-npm.test.cjs workflow/test/upload-release-info.test.cjs workflow/test/sdk-platform-tools.test.cjs",
+        "test:install-workflow": "node --test workflow/test/install-workflow.test.cjs workflow/test/release-ftp.test.cjs workflow/test/release-macos-sign.test.cjs workflow/test/platform-npm.test.cjs workflow/test/upload-release-info.test.cjs workflow/test/sdk-platform-tools.test.cjs",
         "test:sdk-matrix": "node --test workflow/test/sdk-matrix.test.cjs",
         "test:sdk-tags": "node workflow/sdk-engine-sources.js",
         "test:engine-diagnostics": "node --test workflow/test/engine-diagnostics.test.cjs",
         "test:engine-selection": "node --test workflow/test/engine-selection.test.cjs",
         "test:engine-compatibility": "node --test workflow/test/engine-compatibility.test.cjs",
+        "check:packs": "node workflow/check-pack-boundaries.cjs",
+        "test:pack-boundaries": "node --test workflow/test/pack-boundaries.test.cjs",
         "compiler:engine": "node --max-old-space-size=8192 workflow/compiler-engine.js --force",
         "build:cc-module": "node workflow/build-cc-module.js",
         "build:asset-db": "npm run build --workspace @cocos/asset-db",
@@ -85,6 +87,15 @@
     "overrides": {
         "fsevents": "2.3.3",
         "terser": "5.44.1",
+        "@cocos/creator-programming-babel-preset-cc@1.0.1-alpha.5": {
+            "@babel/core": "^7.22.20",
+            "@babel/generator": "^7.28.5",
+            "@babel/helper-plugin-utils": "^7.27.1",
+            "@babel/plugin-proposal-optional-chaining": "^7.21.0",
+            "@babel/plugin-syntax-decorators": "^7.27.1",
+            "@babel/traverse": "^7.28.5",
+            "@babel/types": "^7.28.5"
+        },
         "@cocos/build-polyfills": {
             "rollup": "2.79.2",
             "rollup-plugin-terser": "7.0.2"

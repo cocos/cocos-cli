@@ -7,7 +7,7 @@ import { InternalBuildResult, BuilderCache, IBuilder, IBuildStageTask } from '..
 import { IBuildResult } from './type';
 import { relativeUrl, transformCode } from '../../../worker/builder/utils';
 import * as commonUtils from '../../web-common/utils';
-import { ITaskOption } from '../../native-common/type';
+import type { ITaskOption } from '../../native-common/type';
 
 export const throwError = true;
 

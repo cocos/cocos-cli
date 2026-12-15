@@ -1,4 +1,5 @@
 import { existsSync } from 'fs';
+import { getEngineAssetSource } from './asset-source';
 import type {
     ICustomJointTextureLayout,
     IJointTextureLayoutDeviceTip,
@@ -166,10 +167,10 @@ export async function calculateJointTextureLength(
 }
 
 export async function readJointTextureLayoutAssetState(uuid: string): Promise<IJointTextureLayoutAssetState | null> {
-    const { assetManager } = await import('../assets');
-    const meta = assetManager.queryAssetMeta(uuid);
+    const assetSource = getEngineAssetSource();
+    const meta = assetSource.queryAssetMeta(uuid);
     const jointsLength = normalizePositiveInteger(meta?.userData && (meta.userData as { jointsLength?: unknown }).jointsLength);
-    const info = assetManager.queryAssetInfo(uuid);
+    const info = assetSource.queryAssetInfo(uuid);
     if (!info) {
         return jointsLength ? { jointsLength } : null;
     }
@@ -180,8 +181,7 @@ export async function readJointTextureLayoutAssetState(uuid: string): Promise<IJ
     }
 
     try {
-        const { getRawInstanceFromImportFile } = await import('../assets/utils');
-        const rawInstanceResult = await getRawInstanceFromImportFile(libraryPath, {
+        const rawInstanceResult = await assetSource.getRawInstanceFromImportFile(libraryPath, {
             uuid: info.uuid,
             url: info.url,
         });

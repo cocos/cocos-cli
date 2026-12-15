@@ -5,6 +5,16 @@ import { newConsole } from '../base/console';
 import assetDBManager from './manager/asset-db';
 import assetManager from './manager/asset';
 import assetConfig from './asset-config';
+import { getRawInstanceFromImportFile } from './utils';
+import { registerEngineAssetSource } from '../engine/asset-source';
+
+// 引擎初始化要读 bundle 列表和骨骼动画资源，引擎在资源库之下，由资源库把查询入口交给它
+registerEngineAssetSource({
+    queryBundleNames: () => assetManager.queryAssets({ isBundle: true }).map((item: any) => item.meta?.userData?.bundleName ?? item.name),
+    queryAssetMeta: (uuid) => assetManager.queryAssetMeta(uuid),
+    queryAssetInfo: (uuid) => assetManager.queryAssetInfo(uuid),
+    getRawInstanceFromImportFile,
+});
 
 /**
  * 初始化资源数据库相关配置与管理器

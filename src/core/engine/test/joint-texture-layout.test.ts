@@ -1,8 +1,10 @@
 import {
     getJointTextureLayoutDeviceTip,
     queryJointTextureLayoutPreview,
+    readJointTextureLayoutAssetState,
     resolveCustomJointTextureLayouts,
 } from '../joint-texture-layout';
+import { getEngineAssetSource, registerEngineAssetSource } from '../asset-source';
 
 describe('joint texture layout', () => {
     it('resolves UUID layouts to runtime hashes and calculates textureLength', async () => {
@@ -140,6 +142,26 @@ describe('joint texture layout', () => {
         });
         expect(onMissingAsset).toHaveBeenCalledTimes(1);
         expect(onMissingAsset).toHaveBeenCalledWith('missing-clip');
+    });
+
+    it('reads asset state from the registered asset source by default', async () => {
+        const original = getEngineAssetSource();
+        const getRawInstanceFromImportFile = jest.fn(async () => ({ asset: { hash: 9, sample: 30, duration: 2, joints: ['a', 'b', 'c'] } }));
+        registerEngineAssetSource({
+            queryBundleNames: () => [],
+            queryAssetMeta: (uuid) => uuid === 'skeleton-with-meta' ? { userData: { jointsLength: 5 } } : null,
+            // __filename 只是一个确实存在的文件，代替 library 里的导入产物
+            queryAssetInfo: (uuid) => uuid === 'clip' ? { uuid, url: 'db://assets/clip.anim', library: { '.json': __filename } } : null,
+            getRawInstanceFromImportFile,
+        });
+        try {
+            expect(await readJointTextureLayoutAssetState('skeleton-with-meta')).toEqual({ jointsLength: 5 });
+            expect(await readJointTextureLayoutAssetState('missing')).toBeNull();
+            expect(await readJointTextureLayoutAssetState('clip')).toEqual({ hash: 9, sample: 30, duration: 2, jointsLength: 3 });
+            expect(getRawInstanceFromImportFile).toHaveBeenCalledWith(__filename, { uuid: 'clip', url: 'db://assets/clip.anim' });
+        } finally {
+            registerEngineAssetSource(original);
+        }
     });
 
     it('matches Creator device-size tips', () => {
