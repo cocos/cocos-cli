@@ -198,7 +198,8 @@ async function isReadyForFirstInstall(directory: string): Promise<boolean> {
     if (entries.length !== 1 || entries[0] !== shared.STATE_DIR) return false;
     if (shared.readManagedEngine(directory)) return false;
     const stateEntries = await readdir(join(directory, shared.STATE_DIR)).catch(error => { if (missing(error)) return [] as string[]; throw error; });
-    return stateEntries.every(name => name === 'lock' || name === 'tmp');
+    // `.write-<uuid>` is a writeJson staging directory left if a process dies mid-write.
+    return stateEntries.every(name => name === 'lock' || name === 'tmp' || name.startsWith('.write-'));
 }
 
 /** 在一个空目录里开始装某个版本的引擎：记下版本和修订号，再装基础分包 */

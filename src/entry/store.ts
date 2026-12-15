@@ -11,18 +11,22 @@ import type { RegistryArtifact, RegistryClient } from './registry';
 export const megabytes = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MB`;
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-/** 先写到临时文件再改名，读的一方不会读到写了一半的内容。临时文件放在同级 tmp/ 下，避免崩溃留下 engine.json.*.tmp 挡住首次安装恢复。 */
+/**
+ * 先写到临时文件再改名，读的一方不会读到写了一半的内容。
+ * 临时目录用唯一的 `.write-<uuid>/`，写完删掉：既不会在组件目录留下常驻 `tmp`，
+ * 也不会在 `.engine-parts` 旁留下 `engine.json.<uuid>.tmp` 挡住首次安装恢复。
+ */
 export async function writeJson(file: string, value: unknown): Promise<void> {
     const parent = join(file, '..');
-    const staging = join(parent, 'tmp');
-    await mkdir(staging, { recursive: true });
-    const temporary = join(staging, `${basename(file)}.${randomUUID()}.tmp`);
+    await mkdir(parent, { recursive: true });
+    const staging = join(parent, `.write-${randomUUID()}`);
+    await mkdir(staging);
+    const temporary = join(staging, basename(file));
     try {
         await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`);
         await rename(temporary, file);
-    } catch (error) {
-        await rm(temporary, { force: true }).catch(() => undefined);
-        throw error;
+    } finally {
+        await rm(staging, { recursive: true, force: true }).catch(() => undefined);
     }
 }
 
