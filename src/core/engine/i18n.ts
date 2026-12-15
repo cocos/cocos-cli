@@ -1,4 +1,4 @@
-import { lookupTranslation, type I18n } from '../base/i18n-class';
+import { lookupTranslation, type I18n, type TranslationParameters } from '../base/i18n-class';
 import type { IProperty } from '../base/property';
 
 const referencePrefix = 'i18n:';
@@ -8,14 +8,14 @@ const automaticDisplayFields = ['displayName', 'tooltip'] as const;
 export function translateEngineKey(
     i18n: I18n,
     key: string,
-    parameters?: Readonly<Record<string, string>>,
+    parameters?: TranslationParameters,
     languages?: readonly string[],
 ): string | undefined {
     const engineKey = key.startsWith(enginePrefix) ? key : enginePrefix + key;
     return lookupTranslation(i18n, engineKey, parameters, languages);
 }
 
-/** Resolve an Engine display field against the resources registered during Engine.init(). */
+/** Engine-owned fields may use short references such as `i18n:label.font_size`. */
 export function translateEngineDisplayText(i18n: I18n, value: string, languages?: readonly string[]): string {
     if (!value.startsWith(referencePrefix)) {
         return value;
@@ -70,8 +70,9 @@ export function localizePropertyDisplay(
 }
 
 function translatePropertyText(i18n: I18n, value: string): string {
+    // A property can also carry CLI, Scene or project references, even on an Engine class.
     if (value.startsWith(referencePrefix + enginePrefix)) {
-        return translateEngineKey(i18n, value.slice(referencePrefix.length)) || value;
+        return translateEngineDisplayText(i18n, value) || value;
     }
     return i18n.transI18nName(value);
 }

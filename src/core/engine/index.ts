@@ -12,6 +12,7 @@ import { cloneDeep, mergeWith } from 'lodash';
 import { configurationRegistry, IBaseConfiguration } from '../configuration';
 import { getEngineAssetSource } from './asset-source';
 import { getEngineDynamicConfigDefaults, getEngineRenderConfig, getLocalizedEngineRenderConfig } from './dynamic-metadata';
+import { translateEngineDisplayText } from './i18n';
 import { createEngineMetadataNodes } from './metadata';
 import i18n from '../base/i18n';
 import {
@@ -721,7 +722,8 @@ class EngineManager implements IEngine {
         }
         // Engine details traditionally fall back to Chinese if the English primary catalog cannot be loaded.
         const languages = i18n._lang === 'en' && !this._hasEnglishLocalization ? ['zh', 'en'] : undefined;
-        return getLocalizedEngineRenderConfig(this._info.typescript.path, languages);
+        return getLocalizedEngineRenderConfig(this._info.typescript.path, value =>
+            translateEngineDisplayText(i18n, value, languages));
     }
 
     async queryJointTextureLayoutPreview(): Promise<IJointTextureLayoutPreviewResult> {

@@ -117,11 +117,13 @@ export class I18n {
     }
 }
 
+export type TranslationParameters = Readonly<Record<string, string | number>>;
+
 /** Look up a literal key with optional replacements and an explicit language order. */
 export function lookupTranslation(
     i18n: I18n,
     key: string,
-    parameters?: Readonly<Record<string, string>>,
+    parameters?: TranslationParameters,
     languages?: readonly string[],
 ): string | undefined {
     // i18next may modify the replacement object while expanding nested translations.

@@ -5,12 +5,14 @@ import ts from 'typescript';
 import i18n from '../base/i18n';
 import type { ICocosConfigurationPropertySchema } from '../configuration/script/metadata';
 import { objectSchema, translateMetadataText } from '../configuration/script/metadata';
-import { translateEngineDisplayText } from './i18n';
 import type { IEngineConfig } from './@types/config';
 import type { IFeatureItem, IModuleItem, ModuleRenderConfig } from './@types/modules';
 
 type Primitive = string | number | boolean;
 type FlagValue = boolean | number;
+// The backend can read raw defaults without loading the engine pack.
+type TranslateDisplayText = (value: string) => string;
+
 export interface IEngineDynamicMetadataSchemas {
     includeModules: ICocosConfigurationPropertySchema;
     flagProperties: Record<string, ICocosConfigurationPropertySchema>;
@@ -59,31 +61,31 @@ export function getEngineRenderConfig(engineRoot: string): ModuleRenderConfig {
     return JSON.parse(readUtf8File(renderConfigPath)) as ModuleRenderConfig;
 }
 
-export function getLocalizedEngineRenderConfig(engineRoot: string, languages?: readonly string[]): ModuleRenderConfig {
+export function getLocalizedEngineRenderConfig(engineRoot: string, translate: TranslateDisplayText): ModuleRenderConfig {
     const renderConfig = getEngineRenderConfig(engineRoot);
-    Object.values(renderConfig.categories ?? {}).forEach((item) => localizeDisplayFields(item, languages));
-    Object.values(renderConfig.features ?? {}).forEach((item) => localizeModuleItem(item, languages));
+    Object.values(renderConfig.categories ?? {}).forEach((item) => localizeDisplayFields(item, translate));
+    Object.values(renderConfig.features ?? {}).forEach((item) => localizeModuleItem(item, translate));
     return renderConfig;
 }
 
-function localizeDisplayFields(item: DisplayFields | null, languages?: readonly string[]): void {
+function localizeDisplayFields(item: DisplayFields | null, translate: TranslateDisplayText): void {
     if (typeof item?.label === 'string') {
-        item.label = translateEngineDisplayText(i18n, item.label, languages);
+        item.label = translate(item.label);
     }
     if (typeof item?.description === 'string') {
-        item.description = translateEngineDisplayText(i18n, item.description, languages);
+        item.description = translate(item.description);
     }
 }
 
-function localizeModuleItem(item: IModuleItem, languages: readonly string[] | undefined): void {
+function localizeModuleItem(item: IModuleItem, translate: TranslateDisplayText): void {
     if (!item || typeof item !== 'object') {
         return;
     }
-    localizeDisplayFields(item, languages);
+    localizeDisplayFields(item, translate);
     if (isFeatureGroup(item)) {
-        Object.values(item.options ?? {}).forEach((option) => localizeModuleItem(option, languages));
+        Object.values(item.options ?? {}).forEach((option) => localizeModuleItem(option, translate));
     } else {
-        Object.values(item.flags ?? {}).forEach((flag) => localizeDisplayFields(flag, languages));
+        Object.values(item.flags ?? {}).forEach((flag) => localizeDisplayFields(flag, translate));
     }
 }
 
@@ -111,15 +113,18 @@ export function getEngineDynamicConfigDefaults(options: IEngineDynamicConfigOpti
     };
 }
 
-export function getEngineDynamicConfigMetadata(options: IEngineDynamicConfigOptions): IEngineDynamicMetadataSchemas {
+export function getEngineDynamicConfigMetadata(
+    options: IEngineDynamicConfigOptions,
+    translate: TranslateDisplayText,
+): IEngineDynamicMetadataSchemas {
     const config = readDynamicConfig(options.engineRoot);
     if (!config) {
         return createFallbackMetadata(normalizeFallbackConfig(options.fallbackConfig));
     }
 
     const features = config.features.map((feature) => ({
-        ...localizeDescriptor(feature, feature.id),
-        flags: feature.flags.map((flag) => localizeDescriptor(flag, flag.key)),
+        ...localizeDescriptor(feature, feature.id, translate),
+        flags: feature.flags.map((flag) => localizeDescriptor(flag, flag.key, translate)),
     }));
     const flagProperties = buildFlagProperties(collectFlagDescriptors(features));
     return {
@@ -130,9 +135,9 @@ export function getEngineDynamicConfigMetadata(options: IEngineDynamicConfigOpti
     };
 }
 
-function localizeDescriptor<T extends DisplayFields>(descriptor: T, id: string): T & { label: string } {
+function localizeDescriptor<T extends DisplayFields>(descriptor: T, id: string, translate: TranslateDisplayText): T & { label: string } {
     const localized = { ...descriptor };
-    localizeDisplayFields(localized);
+    localizeDisplayFields(localized, translate);
     return {
         ...localized,
         label: typeof localized.label === 'string' && localized.label ? localized.label : lodash.startCase(id),

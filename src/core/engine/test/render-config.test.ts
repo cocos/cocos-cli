@@ -5,6 +5,7 @@ import i18n from '../../base/i18n';
 import { TestGlobalEnv } from '../../../tests/global-env';
 import { Engine } from '..';
 import { getEngineDynamicConfigDefaults, getEngineDynamicConfigMetadata } from '../dynamic-metadata';
+import { translateEngineDisplayText, translateEngineKey } from '../i18n';
 import { createEngineMetadataNodes } from '../metadata';
 
 describe('engine render-config localization', () => {
@@ -31,6 +32,19 @@ describe('engine render-config localization', () => {
         expect(config.categories.graphics.label).toBe(localization.features.graphics.label);
     });
 
+    it.each(['en', 'zh'])('keeps inherited and supplemental Engine labels in %s', async (language) => {
+        await i18n.setLanguage(language);
+        const directory = join(TestGlobalEnv.engineRoot, 'editor', 'i18n', language);
+        const catalog = require(join(directory, 'localization.js'));
+        const assets = require(join(directory, 'assets.js'));
+        const input = catalog.classes.cc.animation.PoseNodeBlendTwoPose.inputs.pose0.displayName;
+        const flipVertical = assets.assets.image.flipVertical;
+        expect(input).toEqual(expect.any(String));
+        expect(flipVertical).toEqual(expect.any(String));
+        expect(translateEngineKey(i18n, 'classes.cc.animation.PoseNodeBlendTwoPose.inputs.pose0.displayName')).toBe(input);
+        expect(translateEngineKey(i18n, 'assets.image.flipVertical')).toBe(flipVertical);
+    });
+
     it('uses the same registered feature text in engine details and project settings', () => {
         const original = Engine.queryLocalizedRenderConfig().features.base.label!;
         const label = 'Registered core label';
@@ -40,7 +54,7 @@ describe('engine render-config localization', () => {
             const metadata = getEngineDynamicConfigMetadata({
                 engineRoot: TestGlobalEnv.engineRoot,
                 fallbackConfig: Engine.getConfig(true),
-            });
+            }, value => translateEngineDisplayText(i18n, value));
             const items = metadata.includeModules.items;
             if (!items || Array.isArray(items)) throw new Error('Expected module options');
             expect(details.label).toBe(label);
@@ -187,6 +201,9 @@ describe('engine details language fallback', () => {
                         default: true,
                     });
                     expect(language.transI18nName(label)).toBe(catalog === 'available' ? 'Core feature' : label);
+                    if (catalog !== 'available') {
+                        expect(translateEngineKey(language, 'supplementalLabel')).toBe('English supplement');
+                    }
                     expect(language._lang).toBe('en');
                 });
             } finally {

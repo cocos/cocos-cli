@@ -1,7 +1,9 @@
 import type { IEngineConfig } from './@types/config';
+import i18n from '../base/i18n';
 import type { ICocosConfigurationNode, ICocosConfigurationPropertySchema } from '../configuration/script/metadata';
 import { arraySchema, createNode, createPropertySchema, objectSchema, translateMetadataText } from '../configuration/script/metadata';
 import { getEngineDynamicConfigMetadata } from './dynamic-metadata';
+import { translateEngineDisplayText } from './i18n';
 import { createDefaultEngineModuleProjectDefaults } from './module-config-defaults';
 
 const CUSTOM_PIPELINE_NAME_KEY = 'CUSTOM_PIPELINE_NAME';
@@ -20,7 +22,7 @@ export function createEngineMetadataNodes(options: IEngineMetadataOptions): ICoc
             flags: options.defaultConfig.flags,
             macroConfig: options.defaultConfig.macroConfig,
         },
-    });
+    }, value => translateEngineDisplayText(i18n, value));
     const moduleProjectDefaults = createDefaultEngineModuleProjectDefaults(options.engineRoot);
     const macroProperties = omitProperties(dynamicMetadata.macroProperties, [CUSTOM_PIPELINE_NAME_KEY]);
     const customPipelineNameDefault = options.defaultConfig.macroConfig?.[CUSTOM_PIPELINE_NAME_KEY];
