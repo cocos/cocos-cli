@@ -65,8 +65,9 @@ export function writeSession(file: string, session: TokenSession): void {
     try {
         writeFileSync(temp, JSON.stringify(session), { encoding: 'utf8', mode: 0o600 });
         chmodSync(temp, 0o600);
+        // The rename carries the temp file's mode over and is the last step that can fail:
+        // once the new session is in place nothing can turn the login into an error.
         renameSync(temp, file);
-        chmodSync(file, 0o600);
     } catch (error) {
         try {
             unlinkSync(temp);
@@ -299,13 +300,18 @@ async function requestToken(
             throw error;
         }
         if (body.ret_code !== 0 || !body.data) {
-            throw new Error(`Token request failed: ${body.ret_msg || body.ret_code}`);
+            // The server's message is not printed: only a numeric code can reach the terminal.
+            const code = Number.isSafeInteger(body.ret_code) ? ` (code ${body.ret_code})` : '';
+            throw new Error(`Token request failed${code}.`);
         }
         const accessToken = body.data.access_token;
         const refreshToken = body.data.refresh_token;
         const expireAt = body.data.expire_at;
         if (typeof accessToken !== 'string' || !accessToken || typeof refreshToken !== 'string' || !refreshToken || !isValidExpireAt(expireAt)) {
             throw new Error('Token response is incomplete.');
+        }
+        if (expireAt <= Date.now()) {
+            throw new Error('Token response has already expired.');
         }
         return {
             access_token: accessToken,

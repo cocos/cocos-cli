@@ -23,6 +23,9 @@ function tokenResponse(data: Record<string, unknown>, status = 200): Response {
     return new Response(JSON.stringify({ ret_code: 0, ret_msg: '成功', data }), { status });
 }
 
+/** A token expiry the exchange accepts: token responses that have already expired are rejected. */
+const unexpired = () => Date.now() + 60 * 60 * 1000;
+
 describe('oauth login', () => {
     it('hardcodes the authorize channel to cocos_cli', () => {
         const url = new URL(buildAuthorizeUrl(`${OAUTH_ENDPOINTS.auth}/`, 'http://localhost:9/cb', 'state-1'));
@@ -115,7 +118,7 @@ describe('oauth login', () => {
                     return tokenResponse({
                         access_token: secret,
                         refresh_token: 'secret-refresh-token',
-                        expire_at: 1_796_631_027_148,
+                        expire_at: unexpired(),
                     });
                 },
                 open: (url) => {
@@ -176,6 +179,44 @@ describe('oauth login', () => {
             expire_at: Number.MAX_VALUE,
         });
         await expect(exchangeAuthCode('https://auth.example', 'code', fetchImpl)).rejects.toThrow('Token response is incomplete.');
+    });
+
+    it('rejects an already expired token response and keeps the saved session', async () => {
+        const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-oauth-'));
+        const sessionFile = join(directory, 'auth.json');
+        const previous: TokenSession = { access_token: 'old-access', refresh_token: 'old-refresh', expire_at: unexpired() };
+        const lines: string[] = [];
+        try {
+            writeSession(sessionFile, previous);
+            await expect(startLogin({
+                sessionFile,
+                timeoutMs: 5000,
+                log: (line) => lines.push(line),
+                fetchImpl: async () => tokenResponse({
+                    access_token: 'expired-access',
+                    refresh_token: 'expired-refresh',
+                    expire_at: Date.now() - 1000,
+                }),
+                open: (url) => {
+                    const parsed = new URL(url);
+                    void fetch(`${parsed.searchParams.get('redirect_uri')}?state=${parsed.searchParams.get('state')}&sud_auth_code=the-code`);
+                },
+            })).rejects.toThrow('Token response has already expired.');
+            expect(readSession(sessionFile)).toEqual(previous);
+            expect(lines.join('\n')).not.toContain('Signed in.');
+        } finally {
+            rmSync(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('reports a token error by numeric code only, never the server message', async () => {
+        const withCode = async () => new Response(JSON.stringify({ ret_code: 40101, ret_msg: 'rejected secret-credential' }), { status: 200 });
+        const failure = await exchangeAuthCode('https://auth.example', 'code', withCode).then(() => undefined, (error: Error) => error);
+        expect(failure?.message).toBe('Token request failed (code 40101).');
+
+        const withText = async () => new Response(JSON.stringify({ ret_code: 'secret-credential', ret_msg: 'secret-credential' }), { status: 200 });
+        const opaque = await exchangeAuthCode('https://auth.example', 'code', withText).then(() => undefined, (error: Error) => error);
+        expect(opaque?.message).toBe('Token request failed.');
     });
 
     it('turns malformed token JSON into a fixed message', async () => {
@@ -244,7 +285,7 @@ describe('oauth login', () => {
                     return tokenResponse({
                         access_token: 'manual-access',
                         refresh_token: 'manual-refresh',
-                        expire_at: 1_796_631_027_148,
+                        expire_at: unexpired(),
                     });
                 },
             });
