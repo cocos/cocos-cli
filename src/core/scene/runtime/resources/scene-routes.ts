@@ -4,21 +4,6 @@ import { existsSync } from 'fs';
 import { pathExists } from 'fs-extra';
 export const sceneResourceRoutes = [
 {
-            // PinK 0.0.2.4 在 launchScene 为空时仍会请求 /scene/.json；明确拒绝，避免落到模糊 404。
-            url: /^\/scene\/(.*)\.json$/,
-            async handler(req: Request, res: Response, next: NextFunction) {
-                const match = req.path.match(/^\/scene\/(.*)\.json$/);
-                const sceneId = match?.[1] ?? '';
-                if (!sceneId) {
-                    res.set('Cache-Control', 'no-store');
-                    return res.status(400).json({
-                        error: 'Empty launch scene. Configure a start scene outside custom Asset Bundles, or pass an explicit scene override.',
-                    });
-                }
-                return next();
-            },
-        },
-{
             url: '/scene-editor/settings.json',
             async handler(req: Request, res: Response, next: NextFunction) {
                 try {
