@@ -79,6 +79,14 @@ export interface CliInstall {
 }
 
 const DEFAULT_COMMAND = 'cocos';
+
+/** Registry locations that mean the same from any cwd: URLs stay, directories become absolute. */
+function normalizeCliRegistry(value: string | undefined, base: string = process.cwd()): string | undefined {
+    if (!value) return undefined;
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return value;
+    return resolve(base, value);
+}
+
 const PACKAGE_ROOT = join(__dirname, '..', '..');
 const client = registryClient('CLI');
 
@@ -110,10 +118,13 @@ export function cliStoreRoot(env: NodeJS.ProcessEnv = process.env): string {
 
 /** 这份 CLI 是怎么装的。packageRoot、env 只在测试里传 */
 export function resolveCliInstall(packageRoot: string = PACKAGE_ROOT, env: NodeJS.ProcessEnv = process.env): CliInstall {
-    const registry = env.COCOS_CLI_REGISTRY || undefined;
+    const registry = normalizeCliRegistry(env.COCOS_CLI_REGISTRY);
     const managed = (found: ManagedCli, root: string): CliInstall => ({
         managed: true, root, cliVersion: found.cliVersion, revision: found.revision,
-        registry: registry ?? found.registry, engineRegistry: found.engineRegistry, command: found.command || DEFAULT_COMMAND,
+        // Marker/registry paths may have been written relative at pack time; freeze them against the entry package.
+        registry: registry ?? normalizeCliRegistry(found.registry, packageRoot),
+        engineRegistry: normalizeCliRegistry(found.engineRegistry, packageRoot),
+        command: found.command || DEFAULT_COMMAND,
     });
     const marker = readJson<ManagedCli>(join(packageRoot, ENTRY_MARKER));
     if (isManagedCli(marker)) return managed(marker, join(cliStoreRoot(env), `${marker.cliVersion}-${revisionTag(marker.revision)}-${hostKey()}`));

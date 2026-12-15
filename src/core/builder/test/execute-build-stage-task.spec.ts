@@ -149,10 +149,25 @@ describe('executeBuildStageTask', () => {
         const { executeBuildStageTask } = await import('../index');
         const options = () => ({ dest: 'build/web-desktop', platform: 'web-desktop' });
 
-        // Web run only serves the existing build — it must not pull engine parts first.
+        // Web run / upload / publish only serve or ship the existing build — no engine parts first.
         expect(await executeBuildStageTask('task-id', 'run', options(), jest.fn())).toMatchObject({ code: 0 });
         expect(mockEnsureEnginePlatform).not.toHaveBeenCalled();
         expect(hookModule.run).toHaveBeenCalled();
+
+        for (const stage of ['upload', 'publish'] as const) {
+            jest.clearAllMocks();
+            mockGetBuildStageWithHookTasks.mockReturnValue({
+                name: stage,
+                hook: stage,
+                root: 'platforms/web-desktop',
+            });
+            mockRequireFile.mockReturnValue({
+                throwError: true,
+                [stage]: jest.fn(async () => undefined),
+            });
+            expect(await executeBuildStageTask('task-id', stage, options(), jest.fn())).toMatchObject({ code: 0 });
+            expect(mockEnsureEnginePlatform).not.toHaveBeenCalled();
+        }
 
         jest.clearAllMocks();
         mockGetBuildStageWithHookTasks.mockReturnValue({

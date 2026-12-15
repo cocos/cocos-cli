@@ -233,7 +233,7 @@ async function planPlatformPlugins(directory) {
                 const destination = `${PLATFORMS_DIR}/${entry}${relative}`;
                 if (!platformRuntimePath(destination, { includeDependencies: true })) return;
                 const content = await platformRuntimeContent(real, destination);
-                files.push({ source: real, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777 });
+                files.push({ source: real, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
             }
         };
         await walk(root, '', new Set());
@@ -509,8 +509,12 @@ async function packCliComponents(options) {
     registry.latest = planned.version;
     await writeJson(registryFile, registry);
 
+    const asRegistry = (value) => {
+        if (!value) return undefined;
+        return /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : path.resolve(value);
+    };
     summary.entry = await packEntry({
-        planned, revision: summary.revision, registry: options.registry, engineRegistry: options.engineRegistry,
+        planned, revision: summary.revision, registry: asRegistry(options.registry), engineRegistry: asRegistry(options.engineRegistry),
         name: options.name, version: options.packageVersion, output: summary.output,
     });
     return summary;

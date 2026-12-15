@@ -360,6 +360,35 @@ test('a relative COCOS_CLI_STORE becomes an absolute install root', needsBuild, 
     }
 });
 
+test('a relative COCOS_CLI_REGISTRY becomes absolute and survives cwd change', needsBuild, async t => {
+    const { resolveCliInstall } = manager();
+    const { root, output, summary } = await (async () => {
+        const { root, output } = await fixture(t);
+        const summary = await packCliComponents({ source: root, output });
+        return { root, output, summary };
+    })();
+    const entry = path.join(root, 'entry');
+    write(entry, 'cli-entry.json', { schemaVersion: 1, cliVersion: '1.2.3', revision: summary.revision });
+    const cwd = process.cwd();
+    const parent = path.dirname(output);
+    const elsewhere = path.join(root, 'elsewhere');
+    fs.mkdirSync(elsewhere, { recursive: true });
+    try {
+        process.chdir(parent);
+        const relative = `./${path.basename(output)}`;
+        assert.equal(path.isAbsolute(relative), false);
+        const install = resolveCliInstall(entry, { COCOS_CLI_STORE: path.join(root, 'store'), COCOS_CLI_REGISTRY: relative });
+        assert.ok(path.isAbsolute(install.registry), String(install.registry));
+        assert.equal(install.registry, output);
+        process.chdir(elsewhere);
+        assert.equal(install.registry, output, 'absolutized registry must not depend on a later cwd');
+        assert.ok(fs.existsSync(path.join(install.registry, 'index.json')));
+    } finally {
+        process.chdir(cwd);
+    }
+});
+
+
 test('switching COCOS_CLI_REGISTRY does not reuse another registry index', needsBuild, async t => {
     const { resolveCliInstall, ensureComponents, componentsFor } = manager();
     const { root, output } = await fixture(t);
@@ -552,6 +581,38 @@ test('platform plugin archives follow the SDK release policy: no secrets, no lin
     fs.mkdirSync(unpacked);
     await tar.extract({ file: archive, cwd: unpacked });
     assert.equal(fs.readFileSync(path.join(unpacked, 'packages/platforms/WeChat/dist/hooks.js'), 'utf8'), 'exports.hook = 1;\n', 'source map directives are removed like in the SDK');
+});
+
+
+test('hardlinked plugin node_modules pack as plain files', {
+    ...needsBuild,
+    skip: process.platform === 'win32' ? 'hard links need privileges on some Windows setups' : needsBuild.skip,
+}, async t => {
+    const { root, output } = await fixture(t);
+    const plugins = path.join(root, 'plugins');
+    write(plugins, 'WeChat/package.json', { name: 'wx', contributes: { builder: { register: true, platform: 'wechatgame' } } });
+    write(plugins, 'WeChat/dist/hooks.js', 'exports.hook = 1;\n');
+    // Mimic an npm store hardlink: two names, one inode, under packages/platforms so writeArchive's direct path applies.
+    const dep = path.join(plugins, 'WeChat/node_modules/dep');
+    fs.mkdirSync(dep, { recursive: true });
+    const a = path.join(dep, 'a.js');
+    const b = path.join(dep, 'b.js');
+    fs.writeFileSync(a, 'shared');
+    fs.linkSync(a, b);
+    assert.equal(fs.statSync(a).nlink, 2);
+    // Move plugins into packages/platforms layout expected when packing the in-tree default.
+    const inTree = path.join(root, 'packages/platforms');
+    fs.mkdirSync(path.dirname(inTree), { recursive: true });
+    fs.renameSync(plugins, inTree);
+    const summary = await packCliComponents({ source: root, output, platforms: inTree });
+    const archive = archiveOf(output, summary, 'platform-wechat');
+    const names = await entries(archive);
+    assert.ok(names.includes('packages/platforms/WeChat/node_modules/dep/a.js'));
+    assert.ok(names.includes('packages/platforms/WeChat/node_modules/dep/b.js'));
+    // Installer refuses non-File entries; packing must not emit Link.
+    const types = [];
+    await tar.list({ file: archive, onReadEntry: entry => types.push(entry.type) });
+    assert.deepEqual([...new Set(types)], ['File']);
 });
 
 test('a platform plugin link that leaves the plugin directory stops packing', { ...needsBuild, skip: process.platform === 'win32' ? 'symbolic links need privileges' : needsBuild.skip }, async t => {
