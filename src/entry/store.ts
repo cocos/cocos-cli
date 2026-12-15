@@ -78,12 +78,21 @@ async function observeLock(lock: string, ownerFile: string): Promise<LockObserva
  * 如果各自直接删锁，后到的会把先到的刚建好的新锁删掉，两边就同时进了临界区；
  * 所以先抢一个“接手”标记，抢到的才能删，并且删之前再确认一遍锁还是当初判断的那一把。
  */
+/** Windows often returns EPERM/EACCES for a brief window after another process deleted a directory. */
+function isTransientMkdirError(error: unknown): boolean {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === 'EPERM' || code === 'EACCES';
+}
+
 async function reclaimLock(lock: string, ownerFile: string, observed: LockObservation): Promise<void> {
     const marker = `${lock}.reclaim`;
     try {
         await mkdir(marker);
     } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'EEXIST' && !isTransientMkdirError(error)) throw error;
+        // Pending-delete races look like EPERM with no marker left; just back off.
+        if (code !== 'EEXIST') return;
         const stat = await lstat(marker).catch(() => undefined);
         if (stat && Date.now() - stat.mtimeMs > RECLAIM_STALE_MS) await rm(marker, { recursive: true, force: true });
         return;
@@ -103,7 +112,19 @@ export async function withDirectoryLock<T>(lock: string, options: DirectoryLockO
     let announced = false;
     await mkdir(join(lock, '..'), { recursive: true });
     for (;;) {
-        try { await mkdir(lock); break; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+        try {
+            await mkdir(lock);
+            break;
+        } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code;
+            if (code !== 'EEXIST' && !isTransientMkdirError(error)) throw error;
+            // After a delete, Windows may refuse mkdir until the directory is fully gone.
+            if (isTransientMkdirError(error) && !(await lstat(lock).catch(() => undefined))) {
+                if (Date.now() > deadline) throw error;
+                await sleep(250);
+                continue;
+            }
+        }
         const observed = await observeLock(lock, ownerFile);
         if (observed.gone) continue;
         if (observed.abandoned) { await reclaimLock(lock, ownerFile, observed); continue; }
