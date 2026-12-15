@@ -18480,11 +18480,11 @@ export declare interface SceneRenderSnapshot {
     prefabUUIDs: unknown;
 }
 declare const sceneResourceRoutes: ({
-    url: RegExp;
-    handler(req: Request_2, res: Response_2, next: NextFunction): Promise<void | Response_2<any, Record<string, any>>>;
-} | {
     url: string;
     handler(req: Request_2, res: Response_2, next: NextFunction): Promise<Response_2<any, Record<string, any>> | undefined>;
+} | {
+    url: RegExp;
+    handler(req: Request_2, res: Response_2, next: NextFunction): Promise<void>;
 } | {
     url: string;
     handler(req: Request_2, res: Response_2, next: NextFunction): Promise<void>;
