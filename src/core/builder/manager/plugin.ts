@@ -428,17 +428,42 @@ export class PluginManager extends EventEmitter {
         }
     }
 
+    /**
+     * 找到平台插件的注册信息。本机还没有时，按组件下载的 CLI 会先把这个平台的组件装上再重新扫一遍。
+     * 即使这个进程没有新装任何东西也要重扫：等锁的时候，可能是别的进程把组件装好了。
+     */
+    private async resolvePlatformInfo(platform: string) {
+        let info = this.platformRegisterInfoPool.get(platform);
+        if (info) {
+            return info;
+        }
+        await ensurePlatformComponents(platform);
+        await this.scanPlatforms();
+        info = this.platformRegisterInfoPool.get(platform);
+        return info;
+    }
+
+    /**
+     * 保证平台已经注册：没注册就先找（必要时下载平台的组件）再注册。
+     * 本机找不到这个平台时返回 false，由调用方报“不支持的平台”。
+     */
+    public async ensurePlatform(platform: string): Promise<boolean> {
+        if (this.checkPlatform(platform)) {
+            return true;
+        }
+        if (!platform || !(await this.resolvePlatformInfo(platform))) {
+            return false;
+        }
+        await this.register(platform);
+        return this.checkPlatform(platform);
+    }
+
     public async register(platform: string) {
         if (this.platformConfig[platform]) {
             console.debug(`platform ${platform} has register already!`);
             return;
         }
-        let info = this.platformRegisterInfoPool.get(platform);
-        if (!info && (await ensurePlatformComponents(platform)).length) {
-            // 按组件下载的 CLI：这个平台的组件刚装上，重新扫一遍
-            await this.scanPlatforms();
-            info = this.platformRegisterInfoPool.get(platform);
-        }
+        const info = await this.resolvePlatformInfo(platform);
         if (!info) {
             throw new Error(`Can not find platform register info for ${platform}`);
         }
@@ -856,13 +881,10 @@ export class PluginManager extends EventEmitter {
     }
 
     private async ensurePlatformRegistered(platform: string) {
-        if (this.checkPlatform(platform)) {
-            return;
-        }
-        if (!this.platformRegisterInfoPool.has(platform)) {
+        // 合并构建里被点名的子平台如果是单独打包的目标，它的组件也要装、要注册
+        if (!(await this.ensurePlatform(platform))) {
             throw new Error(`Support platform ${platform} is not registered`);
         }
-        await this.register(platform);
     }
 
     /**

@@ -21,7 +21,8 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseArgs } = require('node:util');
-const { planSdk } = require('./pack-sdk');
+const { planSdk, isExcludedName } = require('./pack-sdk');
+const { platformRuntimePath, platformRuntimeContent } = require('./release-files');
 const { writeArchive } = require('./pack-engine-parts');
 
 const EXTRAS = 'extras';
@@ -194,7 +195,17 @@ async function attributePackages({ files, nodes, assigned, closure }) {
     return owners;
 }
 
-/** 目录里的平台插件：每个一个组件，原样放进 packages/platforms/<目录名> */
+const within = (parent, child) => {
+    const relative = path.relative(parent, child);
+    return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+};
+
+/**
+ * 目录里的平台插件：每个一个组件，放进 packages/platforms/<目录名>，连同插件自带的 node_modules。
+ * 收哪些文件和 CLI SDK 一致：私有配置（.npmrc、.env*）、编辑器和版本库的残留一律不收，
+ * 插件自己的文件只收发布用的那几类（dist、static、i18n、tools、webgame、package.json、说明文档），
+ * 并且去掉脚本里的 sourceMappingURL。指到插件目录之外的链接不跟，直接报错。
+ */
 async function planPlatformPlugins(directory) {
     const plugins = [];
     for (const entry of (await fsp.readdir(directory)).sort()) {
@@ -204,19 +215,25 @@ async function planPlatformPlugins(directory) {
         const platform = readJson(manifestFile).contributes?.builder?.platform;
         if (typeof platform !== 'string' || !platform) continue;
         const component = `platform-${entry.toLowerCase().replace(/[^a-z0-9-]/g, '-')}`;
+        const realRoot = await fsp.realpath(root);
         const files = [];
         const walk = async (source, relative, ancestors) => {
             const name = path.basename(source);
-            if (['.git', '.bin', '.DS_Store', '.github', '.vscode', '.idea'].includes(name)) return;
+            if (name === '.bin' || isExcludedName(name)) return;
             const real = await fsp.realpath(source).catch(() => undefined);
             if (!real) return; // 断掉的链接
+            if (!within(realRoot, real)) throw new Error(`Platform plugin link escapes its directory: ${source} -> ${real}`);
+            if (isExcludedName(path.basename(real))) return; // 换个名字指向私有文件的链接
             const stat = await fsp.stat(real);
             if (stat.isDirectory()) {
                 if (ancestors.has(real)) throw new Error(`Circular link: ${source}`);
                 const next = new Set(ancestors).add(real);
                 for (const child of (await fsp.readdir(real)).sort()) await walk(path.join(source, child), `${relative}/${child}`, next);
             } else if (stat.isFile()) {
-                files.push({ source: real, path: `${PLATFORMS_DIR}/${entry}${relative}`, bytes: stat.size, mode: stat.mode & 0o777 });
+                const destination = `${PLATFORMS_DIR}/${entry}${relative}`;
+                if (!platformRuntimePath(destination, { includeDependencies: true })) return;
+                const content = await platformRuntimeContent(real, destination);
+                files.push({ source: real, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777 });
             }
         };
         await walk(root, '', new Set());
@@ -225,8 +242,37 @@ async function planPlatformPlugins(directory) {
     return plugins;
 }
 
-async function planCliComponents({ source, platforms }) {
-    const plan = await planSdk({ kind: 'cli', source });
+/** 文件所在的第三方包的目录（最里面一层 node_modules/<包名>）。不在任何包里时没有 */
+function packageRootOf(file) {
+    let found;
+    for (const match of file.matchAll(/(?:^|\/)node_modules\/(@[^/]+\/[^/]+|[^/@][^/]*)/g)) found = file.slice(0, match.index + match[0].length);
+    return found;
+}
+
+/**
+ * 装的时候在这台机器上生成的、不是二进制的文件：node-gyp 的 build 目录（config.gypi、Makefile……）、
+ * 预编译产物目录、sharp 的 vendor/<版本>/<平台>/platform.json。它们的内容随机器而变，不能算进与机器无关的修订号。
+ * 只对带原生模块的包（有二进制文件，或者有 binding.gyp）生效，纯脚本的包里叫 build、vendor 的目录照常算。
+ */
+const HOST_GENERATED_DIRECTORIES = new Set(['build', 'prebuilds', 'vendor']);
+const HOST_GENERATED_NAMES = new Set(['config.gypi', 'platform.json']);
+function markHostGenerated(files, hostFiles) {
+    const native = new Set();
+    for (const file of files) {
+        const root = packageRootOf(file.path);
+        if (root && (isHostBinary(file) || path.posix.basename(file.path) === 'binding.gyp')) native.add(root);
+    }
+    for (const file of files) {
+        const root = packageRootOf(file.path);
+        if (!root || !native.has(root)) continue;
+        const relative = file.path.slice(root.length + 1);
+        if (HOST_GENERATED_DIRECTORIES.has(relative.split('/')[0]) || HOST_GENERATED_NAMES.has(path.posix.basename(relative))) hostFiles.add(file.path);
+    }
+}
+
+/** dryRun：只看不改。真正打包（不是 dry-run）时和 CLI SDK 一样核对、必要时重新取一遍本机已装的工具 */
+async function planCliComponents({ source, platforms, dryRun = true }) {
+    const plan = await planSdk({ kind: 'cli', source, dryRun });
     const root = plan.root;
     // 入口靠命令清单认命令；清单和实际的命令对不上，装出来的入口就会认错命令
     const { generateCommandManifest, serialize } = require('./generate-command-manifest');
@@ -266,6 +312,7 @@ async function planCliComponents({ source, platforms }) {
         }
         if (file.path.startsWith('static/tools/') || isHostBinary(file)) hostFiles.add(file.path);
     }
+    markHostGenerated(files, hostFiles);
 
     const components = {};
     for (const [name, component] of Object.entries(catalog.components)) {
@@ -295,6 +342,7 @@ async function planCliComponents({ source, platforms }) {
             const underRestricted = [...restrictedRoots].some(root => file.path === root || file.path.startsWith(`${root}/`));
             if (underRestricted || isHostBinary(file)) hostFiles.add(file.path);
         }
+        markHostGenerated(plugin.files, hostFiles);
     }
 
     for (const component of Object.values(components)) {
@@ -373,12 +421,45 @@ async function packEntry({ planned, revision, registry, engineRegistry, name, ve
     }
 }
 
+/**
+ * 写一个组件的压缩包。已经发布出去的下载地址对应的内容不能再变（装过它的机器记着摘要，缓存也可能按地址存着）：
+ * 默认的文件名还没有，就用默认的；已经有了而且内容一样，就沿用；内容不一样（--force 重打，比如工具或依赖变了），
+ * 写成带摘要的新文件名，旧文件原样留着。
+ */
+async function publishArchive(directory, file, files, root) {
+    const staged = path.join(directory, `.${crypto.randomUUID()}.partial`);
+    try {
+        const archive = await writeArchive(files, root, staged);
+        const content = base => `${base.replace(/\.tgz$/, '')}-${archive.sha256.slice(0, 12)}.tgz`;
+        let name = file;
+        let kept = false;
+        const current = path.join(directory, file);
+        if (fs.existsSync(current)) {
+            if (await fileHash({ source: current }) === archive.sha256) kept = true;
+            else name = content(file);
+        }
+        if (kept || (name !== file && fs.existsSync(path.join(directory, name)))) {
+            await fsp.rm(staged, { force: true });
+            return { name, kept: true, ...archive };
+        }
+        await fsp.rename(staged, path.join(directory, name));
+        return { name, kept: false, ...archive };
+    } finally {
+        await fsp.rm(staged, { force: true });
+    }
+}
+
 async function packCliComponents(options) {
     const source = options.source || path.join(__dirname, '..');
-    const planned = await planCliComponents({ source, platforms: options.platforms });
+    const planned = await planCliComponents({ source, platforms: options.platforms, dryRun: Boolean(options.dryRun) });
     const requested = resolveRequestedComponents(planned, options);
     for (const name of requested) if (!planned.components[name]) throw new Error(`Unknown CLI component: ${name}`);
     const selected = new Set(requested);
+    // 只发布一部分组件时，它们依赖的组件也得在里面，否则装出来的索引里有指向不存在组件的依赖，谁也装不了
+    for (const name of requested) {
+        const absent = planned.components[name].deps.filter(dep => !selected.has(dep));
+        if (absent.length) throw new Error(`Component "${name}" depends on ${absent.map(dep => `"${dep}"`).join(', ')}, which ${absent.length > 1 ? 'are' : 'is'} not selected. Add ${absent.length > 1 ? 'them' : 'it'} to --components, or publish with a profile.`);
+    }
     const selectedPlatforms = Object.fromEntries(Object.entries(planned.platforms).filter(([, name]) => selected.has(name)));
     // 公开索引单独目录、单独写干净，避免和 PinK 全量 registry 混在一起留下多余组件
     const publicProfile = options.profile === 'public';
@@ -407,12 +488,17 @@ async function packCliComponents(options) {
         index = {
             schemaVersion: 1, cliVersion: planned.version, revision: summary.revision,
             components: Object.fromEntries(requested.filter(name => existingIndex?.components?.[name]).map(name => [name, existingIndex.components[name]])),
-            platforms: selectedPlatforms,
+            platforms: {},
         };
     } else {
         index = existingIndex || { schemaVersion: 1, cliVersion: planned.version, revision: summary.revision, components: {}, platforms: {} };
-        index.platforms = { ...index.platforms, ...planned.platforms };
     }
+    // 只列组件真的在索引里的平台：没发布的组件不能让它的平台被当成装得上
+    const advertise = () => {
+        const candidates = { ...(publicProfile ? {} : index.platforms), ...selectedPlatforms };
+        index.platforms = Object.fromEntries(Object.entries(candidates).filter(([, name]) => index.components[name]));
+    };
+    advertise();
     for (const item of summary.components) {
         const component = planned.components[item.name];
         // 没有文件的组件（这台机器没有的工具）不发布
@@ -421,16 +507,23 @@ async function packCliComponents(options) {
         Object.assign(entry, { title: component.title, deps: component.deps, packs: component.packs });
         const file = `${item.name}${item.artifact === 'any' ? '' : `-${item.artifact}`}.tgz`;
         const existing = entry.artifacts[item.artifact];
-        if (existing && !options.force && fs.existsSync(path.join(directory, file))) {
+        if (existing && !options.force && fs.existsSync(path.join(summary.output, existing.file))) {
             // 修订号相同，内容就相同；已经发布的压缩包不重写，装过它的机器记着它的摘要
             Object.assign(item, { sha256: existing.sha256, bytes: existing.bytes, kept: true });
             continue;
         }
         options.onProgress?.(item);
-        const archive = await writeArchive(component.files, planned.root, path.join(directory, file));
-        Object.assign(item, archive);
-        entry.artifacts[item.artifact] = { file: `${relative}/${file}`, ...archive, files: item.files, unpackedBytes: item.unpackedBytes };
+        const archive = await publishArchive(directory, file, component.files, planned.root);
+        Object.assign(item, { sha256: archive.sha256, bytes: archive.bytes });
+        if (archive.kept) item.kept = true;
+        entry.artifacts[item.artifact] = { file: `${relative}/${archive.name}`, sha256: archive.sha256, bytes: archive.bytes, files: item.files, unpackedBytes: item.unpackedBytes };
+        advertise();
         await writeJson(indexFile, index); // 每写完一个就落盘，中途打断也留下可用的索引
+    }
+    advertise();
+    for (const [name, component] of Object.entries(index.components)) {
+        const absent = component.deps.filter(dep => !index.components[dep]);
+        if (absent.length) throw new Error(`${indexFile}: component "${name}" depends on ${absent.join(', ')}, which ${absent.length > 1 ? 'are' : 'is'} not in the index`);
     }
     await writeJson(indexFile, index);
     // 每个组件里有哪些第三方包，查归属用；运行时不读

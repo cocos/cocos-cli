@@ -96,10 +96,14 @@ function isPrivateConfigName(name) {
     return /^\.(?:npmrc$|env(?:\.|$))/i.test(name);
 }
 
+/** Names no SDK or release archive may contain, at any depth: editor and VCS leftovers, and private configuration. */
+function isExcludedName(name) {
+    return ['.git', '.github', '.idea', '.vscode', '.omc', '.DS_Store'].includes(name) || isPrivateConfigName(name);
+}
+
 function excluded(relative, kind, dependency, packageName) {
     const parts = relative.split('/');
-    if (parts.some(part => ['node_modules', '.git', '.github', '.idea', '.vscode', '.omc', '.DS_Store'].includes(part)
-        || isPrivateConfigName(part))) return true;
+    if (parts.some(part => part === 'node_modules' || isExcludedName(part))) return true;
     if (kind === 'engine' && ['.gitignore', '.gitmodules'].includes(parts.at(-1))) return true;
     if (dependency) {
         if (kind === 'cli') {
@@ -506,4 +510,4 @@ async function main() {
     }), null, 2));
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { isPrivateConfigName, portableCcDeclarations, MAX_CLI_RELATIVE_PATH_LENGTH, assertCliPathLengths, packSdk, planSdk, dependencies, REQUIRED, buildEngineSimulator, validateEngineOutputs };
+module.exports = { isPrivateConfigName, isExcludedName, portableCcDeclarations, MAX_CLI_RELATIVE_PATH_LENGTH, assertCliPathLengths, packSdk, planSdk, dependencies, REQUIRED, buildEngineSimulator, validateEngineOutputs };

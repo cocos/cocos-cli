@@ -3,7 +3,7 @@
  * 引擎分包和 CLI 组件都用这里的实现。
  */
 import { randomUUID } from 'crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'fs/promises';
+import { lstat, mkdir, readFile, rename, rm, writeFile } from 'fs/promises';
 import { hostname } from 'os';
 import { join } from 'path';
 import type { RegistryArtifact, RegistryClient } from './registry';
@@ -32,30 +32,97 @@ export interface DirectoryLockOptions {
     timedOut(owner: string): string;
 }
 
+interface LockOwner {
+    pid: number;
+    host: string;
+    since?: number;
+    token?: string;
+}
+
+/** 刚建好锁、还没写下占用者的那一瞬间读不到；锁目录超过这么久没有动静还是读不到，就是建完锁进程就没了 */
+const UNREADABLE_GRACE_MS = 10_000;
+/** 接手别人留下的锁时要先占一个“接手”标记；标记超过这么久还在，就是接手的那个进程中途没了 */
+const RECLAIM_STALE_MS = 30_000;
+
+/** 只认写完整的 owner.json：缺 pid、host，或者 pid 不是正整数，都当作读不到，不能据此判断进程已经不在 */
+function parseOwner(text: string): LockOwner | undefined {
+    try {
+        const owner = JSON.parse(text) as Partial<LockOwner> | null;
+        if (owner && typeof owner === 'object' && Number.isInteger(owner.pid) && owner.pid! > 0 && typeof owner.host === 'string' && owner.host) {
+            return owner as LockOwner;
+        }
+    } catch { /* 写了一半 */ }
+    return undefined;
+}
+
+interface LockObservation {
+    /** 锁已经没了 */
+    gone?: boolean;
+    owner?: LockOwner;
+    /** 读到的 owner.json 原文。接手前后用它确认锁还是同一个 */
+    text?: string;
+    abandoned?: boolean;
+}
+
+async function observeLock(lock: string, ownerFile: string): Promise<LockObservation> {
+    const text = await readFile(ownerFile, 'utf8').catch(() => undefined);
+    const owner = text === undefined ? undefined : parseOwner(text);
+    if (owner) return { owner, text, abandoned: owner.host === hostname() && !isAlive(owner.pid) };
+    const stat = await lstat(lock).catch(() => undefined);
+    if (!stat) return { gone: true };
+    return { text, abandoned: Date.now() - stat.mtimeMs > UNREADABLE_GRACE_MS };
+}
+
+/**
+ * 清掉一把被判定为没人用的锁。多个等锁的进程可能同时做出同样的判断，
+ * 如果各自直接删锁，后到的会把先到的刚建好的新锁删掉，两边就同时进了临界区；
+ * 所以先抢一个“接手”标记，抢到的才能删，并且删之前再确认一遍锁还是当初判断的那一把。
+ */
+async function reclaimLock(lock: string, ownerFile: string, observed: LockObservation): Promise<void> {
+    const marker = `${lock}.reclaim`;
+    try {
+        await mkdir(marker);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        const stat = await lstat(marker).catch(() => undefined);
+        if (stat && Date.now() - stat.mtimeMs > RECLAIM_STALE_MS) await rm(marker, { recursive: true, force: true });
+        return;
+    }
+    try {
+        const current = await observeLock(lock, ownerFile);
+        if (!current.gone && current.abandoned && current.text === observed.text) await rm(lock, { recursive: true, force: true });
+    } finally {
+        await rm(marker, { recursive: true, force: true });
+    }
+}
+
 /** 一个目录一次只让一个进程往里装东西。占着锁的进程已经不在了就接手 */
 export async function withDirectoryLock<T>(lock: string, options: DirectoryLockOptions, action: () => Promise<T>): Promise<T> {
     const ownerFile = join(lock, 'owner.json');
     const deadline = Date.now() + options.timeoutMs;
     let announced = false;
-    let unreadableSince: number | undefined;
     await mkdir(join(lock, '..'), { recursive: true });
     for (;;) {
         try { await mkdir(lock); break; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-        const owner = await readFile(ownerFile, 'utf8').then(text => JSON.parse(text) as { pid: number; host: string }, () => undefined);
-        // 刚建好锁、还没写下占用者的那一瞬间读不到；连续 10 秒都读不到，就是建完锁进程就没了
-        if (owner) unreadableSince = undefined; else unreadableSince ??= Date.now();
-        const abandoned = owner ? owner.host === hostname() && !isAlive(owner.pid) : Date.now() - unreadableSince! > 10_000;
-        if (abandoned) { await rm(lock, { recursive: true, force: true }); continue; }
-        if (Date.now() > deadline) throw new Error(options.timedOut(owner ? ` (pid ${owner.pid})` : ''));
+        const observed = await observeLock(lock, ownerFile);
+        if (observed.gone) continue;
+        if (observed.abandoned) { await reclaimLock(lock, ownerFile, observed); continue; }
+        if (Date.now() > deadline) throw new Error(options.timedOut(observed.owner ? ` (pid ${observed.owner.pid})` : ''));
         // Keep wait noise off stdout so commands like `doctor --json` stay parseable.
         if (!announced) { console.error(options.waiting); announced = true; }
         await sleep(250);
     }
+    const mine = JSON.stringify({ pid: process.pid, host: hostname(), since: Date.now(), token: randomUUID() } satisfies LockOwner);
     try {
-        await writeFile(ownerFile, JSON.stringify({ pid: process.pid, host: hostname(), since: Date.now() }));
+        // 先写临时文件再改名：等锁的进程读到的要么没有 owner.json，要么是完整的
+        const temporary = join(lock, `owner.${randomUUID()}.tmp`);
+        await writeFile(temporary, mine);
+        await rename(temporary, ownerFile);
         return await action();
     } finally {
-        await rm(lock, { recursive: true, force: true });
+        // 只放自己的锁：万一锁被当成没人用的接手了，不要把接手者的锁删掉
+        const current = await readFile(ownerFile, 'utf8').catch(() => undefined);
+        if (current === undefined || current === mine) await rm(lock, { recursive: true, force: true });
     }
 }
 

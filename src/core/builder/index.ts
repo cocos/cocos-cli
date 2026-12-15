@@ -75,6 +75,8 @@ function ensureBuildLogSink(options: { logDest?: string; taskName?: string; plat
 }
 
 export async function createBuildTask<P extends Platform>(platform: P, options?: IBuildCommandOption) {
+    // 不经过命令入口的调用（比如 MCP 的 builder-build）：按组件下载的 CLI 里这个平台的组件可能还没装、没注册
+    await pluginManager.ensurePlatform(platform);
     if (!options) {
         options = await pluginManager.getOptionsByPlatform(platform);
     }

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
-/* global require, process, __dirname */
+/* global require, process, __dirname, console, setTimeout */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -9,7 +9,8 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const tar = require('tar');
 const { REQUIRED } = require('../pack-sdk');
-const { getToolsForPlatform } = require('../download-tools');
+const { getToolsForPlatform, ToolDownloader } = require('../download-tools');
+const { installedDigest } = require('../tool-integrity');
 const { packCliComponents, resolveComponents, PUBLIC_COMPONENTS } = require('../pack-cli-components');
 const { generateCommandManifest, serialize, OUTPUT } = require('../generate-command-manifest');
 
@@ -18,6 +19,7 @@ const built = fs.existsSync(path.join(cli, 'dist', 'commands', 'program.js')) &&
 const needsBuild = built ? {} : { skip: 'the CLI is not built' };
 const manager = () => require(path.join(cli, 'dist', 'entry', 'components.js'));
 const host = `${process.platform}-${process.arch}`;
+const cmftFile = () => getToolsForPlatform().find(tool => tool.dist === 'cmft').requiredFile;
 
 function write(root, file, value = file) {
     const target = path.join(root, file);
@@ -73,7 +75,7 @@ test('public profile dry-run selects only the public components of the built CLI
 });
 
 test('public profile writes a clean index without leftover components', needsBuild, async t => {
-    const { root, output } = fixture(t);
+    const { root, output } = await fixture(t);
     const full = path.join(output, 'full');
     const pub = path.join(output, 'public');
     await packCliComponents({ source: root, output: full });
@@ -109,7 +111,7 @@ test('the command manifest next to the built entry matches the commands of the b
 });
 
 /** A built CLI with five packs in four components, installed packages, and a tool. */
-function fixture(t) {
+async function fixture(t) {
     const root = temporary(t);
     write(root, 'package.json', { name: 'cocos-cli', version: '1.2.3', license: 'MIT', dependencies: { commander: '*', tar: '*', shared: '*', 'only-build': '*', native: '*', unused: '*' } });
     for (const file of REQUIRED.cli) write(root, file, file.endsWith('.json') ? '{}' : `// ${file}`);
@@ -145,12 +147,12 @@ exports.createProgram = () => {
     write(root, 'dist/a/index.js', "require('commander');");
     write(root, 'dist/build/index.js', "require('shared'); require('only-build/sub'); const name = 'native';");
     write(root, 'dist/c/index.js', "import shared from 'shared';");
-    write(root, 'static/tools/cmft/tool', 'tool');
-    write(root, 'static/tools/keystore/tool', 'tool');
-    // pack-sdk only keeps host tool dirs and checks their manifest origin before packing
-    const hostTools = Object.fromEntries(getToolsForPlatform()
-        .filter(tool => tool.dist === 'cmft' || tool.dist === 'keystore')
-        .map(tool => [tool.dist, { url: tool.url, sha256: tool.sha256, installedSha256: 'fixture' }]));
+    // pack-sdk only keeps host tool dirs; a real (not dry-run) pack checks each one against its manifest record.
+    const hostTools = {};
+    for (const tool of getToolsForPlatform().filter(candidate => candidate.dist === 'cmft' || candidate.dist === 'keystore')) {
+        write(root, `static/tools/${tool.dist}/${tool.requiredFile}`, 'tool');
+        hostTools[tool.dist] = { url: tool.url, sha256: tool.sha256, installedSha256: await installedDigest(path.join(root, 'static/tools', tool.dist)) };
+    }
     write(root, 'static/tools/manifest.json', hostTools);
     const dependency = (name, extra = {}) => {
         write(root, `node_modules/${name}/package.json`, { name, version: '3.2.1', ...extra });
@@ -170,7 +172,7 @@ exports.createProgram = () => {
 const entries = async file => { const names = []; await tar.list({ file, onReadEntry: entry => names.push(entry.path.replace(/^\.\//, '')) }); return names.sort(); };
 
 test('packing gives every file to one component, and every installed package to the component that refers to it', needsBuild, async t => {
-    const { root, output } = fixture(t);
+    const { root, output } = await fixture(t);
     const summary = await packCliComponents({ source: root, output, registry: 'https://example.test/cli' });
     const tag = summary.revision.slice('sha256:'.length, 'sha256:'.length + 12);
     const directory = path.join(output, '1.2.3', tag);
@@ -189,7 +191,7 @@ test('packing gives every file to one component, and every installed package to 
     // 有原生模块或工具的组件按机器发布
     assert.deepEqual(Object.fromEntries(Object.entries(index.components).map(([name, component]) => [name, Object.keys(component.artifacts)])),
         { base: ['any'], a: ['any'], build: [host], c: [host], extras: [host] });
-    assert.deepEqual(await entries(path.join(directory, `c-${host}.tgz`)), ['dist/c/index.js', 'static/tools/cmft/tool']);
+    assert.deepEqual(await entries(path.join(directory, `c-${host}.tgz`)), ['dist/c/index.js', `static/tools/cmft/${cmftFile()}`]);
     const base = await entries(path.join(directory, 'base.tgz'));
     for (const file of ['package.json', 'dist/cli.js', 'dist/entry/cli.js', 'dist/entry/cli.d.ts', 'dist/core/packs/packs.json', 'node_modules/tar/index.js', 'workflow/engine-parts.js']) assert.ok(base.includes(file), file);
     const artifact = index.components.base.artifacts.any;
@@ -233,7 +235,7 @@ test('packing gives every file to one component, and every installed package to 
 });
 
 test('a file that no component claims, and a stale command manifest, stop packing', needsBuild, async t => {
-    const { root, output } = fixture(t);
+    const { root, output } = await fixture(t);
     write(root, 'static/readme.txt');
     await assert.rejects(packCliComponents({ source: root, output }), /not assigned to any component[\s\S]*static\/readme\.txt/);
     fs.rmSync(path.join(root, 'static/readme.txt'));
@@ -243,7 +245,7 @@ test('a file that no component claims, and a stale command manifest, stop packin
 });
 
 test('each platform plugin becomes a component of its own, with its own node_modules', needsBuild, async t => {
-    const { root, output } = fixture(t);
+    const { root, output } = await fixture(t);
     const plugins = path.join(root, 'plugins');
     write(plugins, 'WeChat/package.json', { name: 'wx', contributes: { builder: { register: true, platform: 'wechatgame' } } });
     write(plugins, 'WeChat/dist/hooks.js');
@@ -277,7 +279,7 @@ test('each platform plugin becomes a component of its own, with its own node_mod
     assert.notEqual(again.revision, summary.revision);
 });/** The entry as npm installs it: the packed fixture's marker, in a directory of its own. */
 async function installedEntry(t, registry) {
-    const { root, output } = fixture(t);
+    const { root, output } = await fixture(t);
     const summary = await packCliComponents({ source: root, output });
     const entry = path.join(root, 'entry');
     write(entry, 'cli-entry.json', { schemaVersion: 1, cliVersion: '1.2.3', revision: summary.revision });
@@ -291,7 +293,7 @@ test('components are installed on demand with the components they depend on, onc
     const install = resolveCliInstall(entry, env);
     const tag = summary.revision.slice('sha256:'.length, 'sha256:'.length + 12);
     assert.deepEqual(install, {
-        managed: true, root: path.join(root, 'store', `1.2.3-${tag}`), cliVersion: '1.2.3', revision: summary.revision,
+        managed: true, root: path.join(root, 'store', `1.2.3-${tag}-${host}`), cliVersion: '1.2.3', revision: summary.revision,
         registry: output, engineRegistry: undefined, command: 'cocos',
     });
     assert.equal(isPackInstalled('kernel', install), false);
@@ -299,7 +301,7 @@ test('components are installed on demand with the components they depend on, onc
 
     assert.deepEqual(await componentsFor(['c'], ['web', 'unknown-platform'], install), ['c', 'build']);
     assert.deepEqual(await ensureComponents(['c'], install), ['base', 'a', 'c']);
-    for (const file of ['dist/cli.js', 'dist/c/index.js', 'node_modules/shared/index.js', 'node_modules/deep/index.js', 'static/tools/cmft/tool']) assert.ok(fs.existsSync(path.join(install.root, file)), file);
+    for (const file of ['dist/cli.js', 'dist/c/index.js', 'node_modules/shared/index.js', 'node_modules/deep/index.js', `static/tools/cmft/${cmftFile()}`]) assert.ok(fs.existsSync(path.join(install.root, file)), file);
     for (const file of ['dist/build/index.js', 'node_modules/only-build', 'node_modules/unused', 'static/tools/keystore']) assert.ok(!fs.existsSync(path.join(install.root, file)), file);
     assert.equal(read(path.join(install.root, STATE_DIR, 'components', 'c.json')).artifact, host);
     assert.deepEqual([isPackInstalled('kernel', install), isPackInstalled('c', install), isPackInstalled('builder-common', install)], [true, true, false]);
@@ -337,7 +339,7 @@ test('a complete CLI never downloads components', needsBuild, async t => {
 test('a relative COCOS_CLI_STORE becomes an absolute install root', needsBuild, async t => {
     const { resolveCliInstall, cliStoreRoot } = manager();
     const { root, output, summary } = await (async () => {
-        const { root, output } = fixture(t);
+        const { root, output } = await fixture(t);
         const summary = await packCliComponents({ source: root, output });
         return { root, output, summary };
     })();
@@ -350,7 +352,7 @@ test('a relative COCOS_CLI_STORE becomes an absolute install root', needsBuild, 
         assert.equal(cliStoreRoot({ COCOS_CLI_STORE: './cache' }), path.join(root, 'cache'));
         const install = resolveCliInstall(entry, { COCOS_CLI_STORE: './cache', COCOS_CLI_REGISTRY: output });
         assert.ok(path.isAbsolute(install.root));
-        assert.equal(install.root, path.join(root, 'cache', `1.2.3-${tag}`));
+        assert.equal(install.root, path.join(root, 'cache', `1.2.3-${tag}-${host}`));
     } finally {
         process.chdir(cwd);
     }
@@ -358,7 +360,7 @@ test('a relative COCOS_CLI_STORE becomes an absolute install root', needsBuild, 
 
 test('switching COCOS_CLI_REGISTRY does not reuse another registry index', needsBuild, async t => {
     const { resolveCliInstall, ensureComponents, componentsFor } = manager();
-    const { root, output } = fixture(t);
+    const { root, output } = await fixture(t);
     const full = path.join(output, 'full');
     const pub = path.join(output, 'public');
     const summary = await packCliComponents({ source: root, output: full });
@@ -380,7 +382,7 @@ test('switching COCOS_CLI_REGISTRY does not reuse another registry index', needs
     // Without refreshing the active registry, android would stay unknown after installing from public.
     assert.deepEqual(await componentsFor(['a'], ['android'], switched), ['a', 'c']);
     await ensureComponents(['extras'], switched);
-    assert.ok(fs.existsSync(path.join(switched.root, 'static/tools/keystore/tool')));
+    assert.ok(fs.existsSync(path.join(switched.root, 'static/tools/keystore', getToolsForPlatform().find(tool => tool.dist === 'keystore').requiredFile)));
 });
 test('a damaged archive, an index of another revision and a missing registry are refused', needsBuild, async t => {
     const { resolveCliInstall, ensureComponents, STATE_DIR } = manager();
@@ -441,7 +443,7 @@ test('the entry shows help without downloading, and installs what a command need
         encoding: 'utf8',
         env: { ...process.env, NODE_PATH: path.join(cli, 'node_modules'), COCOS_CLI_STORE: store, COCOS_CLI_REGISTRY: registryPath },
     });
-    const installed = () => fs.existsSync(store) ? fs.readdirSync(path.join(store, '0.2.0-abababababab', '.cli-components', 'components')).sort() : [];
+    const installed = () => fs.existsSync(store) ? fs.readdirSync(path.join(store, `0.2.0-abababababab-${host}`, '.cli-components', 'components')).sort() : [];
 
     const help = run(['--help']);
     assert.equal(help.status, 0, help.stderr);
@@ -462,7 +464,7 @@ test('the entry shows help without downloading, and installs what a command need
     assert.match(doctor.stderr, /Installed component project/);
     assert.deepEqual(installed(), ['project.json']);
     // 运行时从组件目录里的记录知道下载源和命令名
-    const state = () => read(path.join(store, '0.2.0-abababababab', '.cli-components', 'cli.json'));
+    const state = () => read(path.join(store, `0.2.0-abababababab-${host}`, '.cli-components', 'cli.json'));
     assert.deepEqual(state(), { schemaVersion: 1, cliVersion: '0.2.0', revision, registry, engineRegistry: 'https://example.test/engines', command: 'other' });
 
     const build = run(['build', '-j', root, '-p', 'android']);
@@ -495,4 +497,259 @@ test('the entry shows help without downloading, and installs what a command need
     write(entry, 'cli-entry.json', { schemaVersion: 1, cliVersion: '0.2.0', revision, engineRegistry: 'https://example.test/moved', command: 'other' });
     assert.equal(run(['doctor']).status, 0);
     assert.equal(state().engineRegistry, 'https://example.test/moved');
+});
+
+const revisionTag = summary => summary.revision.slice('sha256:'.length, 'sha256:'.length + 12);
+
+test('files a dependency generates on the machine do not change the portable revision', needsBuild, async t => {
+    const { root, output } = await fixture(t);
+    // node-gyp output and sharp-style vendor metadata of a package with a native module; plus a script-only package with a build directory.
+    write(root, 'node_modules/native/build/config.gypi', 'darwin-arm64');
+    write(root, 'node_modules/native/build/Makefile', 'cc=clang');
+    write(root, 'node_modules/native/vendor/8.15.0/darwin-arm64/platform.json', 'darwin-arm64');
+    write(root, 'node_modules/native/binding.gyp', '{}');
+    write(root, 'node_modules/only-build/build/portable.js', 'one');
+    const first = await packCliComponents({ source: root, output });
+    write(root, 'node_modules/native/build/config.gypi', 'win32-x64');
+    write(root, 'node_modules/native/build/Makefile', 'cl=msvc');
+    write(root, 'node_modules/native/vendor/8.15.0/darwin-arm64/platform.json', 'win32-x64');
+    const second = await packCliComponents({ source: root, output });
+    assert.equal(second.revision, first.revision, 'machine-generated files of a native package stay out of the revision');
+    assert.ok(second.components.find(component => component.name === 'build').artifact === host);
+    // A script-only package keeps its build directory in the revision.
+    write(root, 'node_modules/only-build/build/portable.js', 'two');
+    assert.notEqual((await packCliComponents({ source: root, output })).revision, first.revision);
+});
+
+test('platform plugin archives follow the SDK release policy: no secrets, no links out of the plugin', needsBuild, async t => {
+    const { root, output } = await fixture(t);
+    const plugins = path.join(root, 'plugins');
+    write(plugins, 'WeChat/package.json', { name: 'wx', contributes: { builder: { register: true, platform: 'wechatgame' } } });
+    write(plugins, 'WeChat/dist/hooks.js', 'exports.hook = 1;\n//# sourceMappingURL=hooks.js.map');
+    write(plugins, 'WeChat/dist/hooks.js.map', '{}');
+    write(plugins, 'WeChat/dist/.env', 'SECRET=1');
+    write(plugins, 'WeChat/.npmrc', '//registry/:_authToken=secret');
+    write(plugins, 'WeChat/.env.local', 'SECRET=2');
+    write(plugins, 'WeChat/.git/config', 'repo');
+    write(plugins, 'WeChat/src/hooks.ts', 'export {};');
+    write(plugins, 'WeChat/node_modules/dep/index.js', 'dep');
+    write(plugins, 'WeChat/node_modules/dep/.npmrc', 'token');
+    write(plugins, 'WeChat/node_modules/dep/.env.production', 'SECRET=3');
+    write(plugins, 'WeChat/node_modules/@scope/pkg/index.js', 'scoped');
+    const summary = await packCliComponents({ source: root, output, platforms: plugins });
+    const archive = path.join(output, '1.2.3', revisionTag(summary), 'platform-wechat.tgz');
+    assert.deepEqual(await entries(archive), [
+        'packages/platforms/WeChat/dist/hooks.js',
+        'packages/platforms/WeChat/node_modules/@scope/pkg/index.js',
+        'packages/platforms/WeChat/node_modules/dep/index.js',
+        'packages/platforms/WeChat/package.json',
+    ]);
+    const unpacked = path.join(root, 'unpacked');
+    fs.mkdirSync(unpacked);
+    await tar.extract({ file: archive, cwd: unpacked });
+    assert.equal(fs.readFileSync(path.join(unpacked, 'packages/platforms/WeChat/dist/hooks.js'), 'utf8'), 'exports.hook = 1;\n', 'source map directives are removed like in the SDK');
+});
+
+test('a platform plugin link that leaves the plugin directory stops packing', { ...needsBuild, skip: process.platform === 'win32' ? 'symbolic links need privileges' : needsBuild.skip }, async t => {
+    const { root, output } = await fixture(t);
+    const plugins = path.join(root, 'plugins');
+    write(plugins, 'WeChat/package.json', { name: 'wx', contributes: { builder: { register: true, platform: 'wechatgame' } } });
+    write(plugins, 'WeChat/dist/hooks.js');
+    write(root, 'outside/secret.txt', 'secret');
+    // A link inside the plugin to a file inside it is fine; one to the outside is refused, even when the target looks harmless.
+    fs.symlinkSync(path.join(plugins, 'WeChat/dist/hooks.js'), path.join(plugins, 'WeChat/dist/alias.js'));
+    fs.symlinkSync(path.join(root, 'outside/secret.txt'), path.join(plugins, 'WeChat/dist/leak.js'));
+    await assert.rejects(packCliComponents({ source: root, output, platforms: plugins }), /link escapes its directory.*leak\.js/);
+    fs.rmSync(path.join(plugins, 'WeChat/dist/leak.js'));
+    const summary = await packCliComponents({ source: root, output, platforms: plugins });
+    assert.ok((await entries(path.join(output, '1.2.3', revisionTag(summary), 'platform-wechat.tgz'))).includes('packages/platforms/WeChat/dist/alias.js'));
+});
+
+test('a real pack verifies the installed tool bytes; a dry run only looks', needsBuild, async t => {
+    const { root, output } = await fixture(t);
+    const tool = getToolsForPlatform().find(candidate => candidate.dist === 'cmft');
+    fs.writeFileSync(path.join(root, 'static/tools/cmft', tool.requiredFile), 'tampered');
+    const downloads = t.mock.method(ToolDownloader.prototype, 'downloadFile', async () => { throw new Error('offline'); });
+    const logs = t.mock.method(console, 'log', () => undefined);
+    t.mock.method(console, 'warn', () => undefined);
+    await assert.rejects(packCliComponents({ source: root, output }), /Unable to prepare cmft: offline/);
+    assert.equal(downloads.mock.callCount(), 1, 'the bytes were checked against the manifest and the tool was fetched again');
+    assert.ok(!fs.existsSync(output));
+    logs.mock.restore();
+    assert.equal((await packCliComponents({ source: root, output, dryRun: true })).components.length > 0, true);
+});
+
+test('--components must include the dependencies of what it selects, and platforms of absent components are not advertised', needsBuild, async t => {
+    const { root, output } = await fixture(t);
+    await assert.rejects(packCliComponents({ source: root, output, components: ['build'] }), /Component "build" depends on "a", which is not selected/);
+    await assert.rejects(packCliComponents({ source: root, output, components: ['a', 'build'], dryRun: true }), /Component "a" depends on "base"/);
+    assert.ok(!fs.existsSync(output));
+    const summary = await packCliComponents({ source: root, output, components: ['base', 'a'] });
+    const index = read(path.join(output, '1.2.3', revisionTag(summary), 'index.json'));
+    assert.deepEqual(Object.keys(index.components), ['base', 'a']);
+    assert.deepEqual(index.platforms, {}, 'web is provided by build, which is not in this index');
+    // Adding the missing component later makes its platform appear, and the earlier archives stay.
+    const more = await packCliComponents({ source: root, output, components: ['base', 'a', 'build'] });
+    assert.equal(more.revision, summary.revision);
+    const updated = read(path.join(output, '1.2.3', revisionTag(summary), 'index.json'));
+    assert.deepEqual(updated.platforms, { web: 'build' });
+    assert.ok(more.components.filter(component => component.name !== 'build').every(component => component.kept));
+});
+
+test('--force never puts different bytes behind a published archive URL', needsBuild, async t => {
+    const { root, output } = await fixture(t);
+    const first = await packCliComponents({ source: root, output });
+    const directory = path.join(output, '1.2.3', revisionTag(first));
+    const indexFile = path.join(directory, 'index.json');
+    const before = read(indexFile).components.build.artifacts[host];
+    const published = path.join(output, before.file);
+    const bytes = fs.readFileSync(published);
+
+    // Same content: the URL and the entry stay as they are.
+    const same = await packCliComponents({ source: root, output, force: true });
+    assert.equal(same.revision, first.revision);
+    assert.deepEqual(read(indexFile).components.build.artifacts[host], before);
+    assert.deepEqual(fs.readFileSync(published), bytes);
+
+    // A machine-specific file changed (the revision does not cover it): the new archive gets a content-addressed name.
+    write(root, 'node_modules/native/build/binding.node', 'rebuilt binary');
+    const rebuilt = await packCliComponents({ source: root, output, force: true });
+    assert.equal(rebuilt.revision, first.revision);
+    const after = read(indexFile).components.build.artifacts[host];
+    assert.notEqual(after.sha256, before.sha256);
+    assert.equal(after.file, `${before.file.replace(/\.tgz$/, '')}-${after.sha256.slice(0, 12)}.tgz`);
+    assert.deepEqual(fs.readFileSync(published), bytes, 'the old URL still serves the old bytes');
+    assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(output, after.file))).digest('hex'), after.sha256);
+    assert.deepEqual(fs.readdirSync(directory).filter(name => name.startsWith('.')), [], 'no staging files are left behind');
+    // Without --force the entry keeps pointing at what it points at.
+    const kept = await packCliComponents({ source: root, output });
+    assert.deepEqual(read(indexFile).components.build.artifacts[host], after);
+    assert.ok(kept.components.find(component => component.name === 'build').kept);
+});
+
+test('the install store is separated by host architecture and receipts name the host', needsBuild, async t => {
+    const { resolveCliInstall, ensureComponents, isPackInstalled } = manager();
+    const { entry, env } = await installedEntry(t);
+    const native = resolveCliInstall(entry, env);
+    assert.equal(path.basename(native.root).endsWith(`-${host}`), true);
+    await ensureComponents(['base'], native);
+    assert.equal(read(path.join(native.root, '.cli-components/components/base.json')).host, host);
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch');
+    const other = process.arch === 'x64' ? 'arm64' : 'x64';
+    Object.defineProperty(process, 'arch', { ...arch, value: other });
+    try {
+        const translated = resolveCliInstall(entry, env);
+        assert.notEqual(translated.root, native.root);
+        assert.equal(path.basename(translated.root).endsWith(`-${process.platform}-${other}`), true);
+        assert.equal(isPackInstalled('kernel', translated), false, 'the other architecture has its own receipts');
+        // A receipt written by another host in this directory does not count either.
+        write(translated.root, '.cli-components/components/base.json', { schemaVersion: 1, name: 'base', host });
+        assert.equal(isPackInstalled('kernel', translated), false);
+    } finally {
+        Object.defineProperty(process, 'arch', arch);
+    }
+    assert.equal(isPackInstalled('kernel', native), true);
+});
+
+test('a stored index without this machine\'s archive is refreshed from the registry', needsBuild, async t => {
+    const { resolveCliInstall, ensureComponents } = manager();
+    const { entry, env, summary, output } = await installedEntry(t);
+    const install = resolveCliInstall(entry, env);
+    // The store was warmed by another machine: its index has no archive for this one yet.
+    const index = read(path.join(output, '1.2.3', revisionTag(summary), 'index.json'));
+    assert.ok(index.components.c.artifacts[host]);
+    index.components.c.artifacts = {};
+    delete index.components.extras;
+    const registryTag = crypto.createHash('sha256').update(env.COCOS_CLI_REGISTRY).digest('hex').slice(0, 12);
+    write(install.root, `.cli-components/indexes/${registryTag}/index.json`, index);
+    write(install.root, '.cli-components/cli.json', { schemaVersion: 1, cliVersion: '1.2.3', revision: summary.revision, registry: env.COCOS_CLI_REGISTRY, command: 'cocos' });
+    assert.deepEqual(await ensureComponents(['c'], install), ['base', 'a', 'c']);
+    assert.ok(fs.existsSync(path.join(install.root, 'dist/c/index.js')));
+    // Components the stored index does not know are looked up in the registry too.
+    assert.deepEqual(await ensureComponents(['extras'], install), ['extras']);
+});
+
+test('the engine registry a CLI entry carries is what diagnostics report and use', t => {
+    const { diagnose } = require('../engine-diagnostics');
+    const root = temporary(t);
+    write(root, 'package.json', { version: '1.2.3' });
+    for (const file of ['engine-compatibility.json', 'engine-parts.json']) fs.copyFileSync(path.join(cli, file), path.join(root, file));
+    const saved = { registry: process.env.COCOS_ENGINE_REGISTRY, store: process.env.COCOS_ENGINE_STORE };
+    t.after(() => { for (const [key, value] of [['COCOS_ENGINE_REGISTRY', saved.registry], ['COCOS_ENGINE_STORE', saved.store]]) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+    delete process.env.COCOS_ENGINE_REGISTRY;
+    process.env.COCOS_ENGINE_STORE = path.join(root, 'no-engines');
+    const defaultRegistry = 'https://example.test/entry-engines';
+    const message = registry => [`No engine is installed yet. It is downloaded from ${registry} when a project is first opened.`];
+    assert.deepEqual(diagnose(root, { defaultRegistry }).warnings, message(defaultRegistry));
+    assert.deepEqual(diagnose(root).warnings, []);
+    // What the environment or local configuration names wins over the entry's default, as it does for downloads.
+    process.env.COCOS_ENGINE_REGISTRY = 'https://example.test/env';
+    assert.deepEqual(diagnose(root, { defaultRegistry }).warnings, message('https://example.test/env'));
+    delete process.env.COCOS_ENGINE_REGISTRY;
+
+    // An engine assembled from downloads reports the entry's registry, not only the one recorded at install time.
+    const policy = read(path.join(cli, 'engine-compatibility.json'));
+    const engine = path.join(root, 'engine');
+    write(engine, 'package.json', { version: '4.0.0' });
+    write(engine, 'engine-sdk.json', { schemaVersion: 1, engineVersion: '4.0.0', revision: 'sha256:parts' });
+    for (const file of Object.values(policy.requiredFiles).flat()) write(engine, file, {});
+    write(engine, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: '4.0.0', revision: 'sha256:parts', registry: 'https://example.test/recorded' });
+    write(root, 'config.local.json', { enginePath: './engine' });
+    assert.equal(diagnose(root).parts.registry, 'https://example.test/recorded');
+    assert.equal(diagnose(root, { defaultRegistry }).parts.registry, defaultRegistry);
+});
+
+test('a lock owner file that is incomplete is unreadable, and unreadable locks are only reclaimed once they are stale', needsBuild, async t => {
+    const { withDirectoryLock } = require(path.join(cli, 'dist', 'entry', 'store.js'));
+    const root = temporary(t);
+    const lock = path.join(root, 'lock');
+    const options = timeoutMs => ({ timeoutMs, waiting: 'waiting', timedOut: owner => `timed out${owner}` });
+    t.mock.method(console, 'error', () => undefined);
+    for (const text of ['{', '{}', '{"pid":"12"}', '{"pid":12}', '{"pid":-1,"host":"x"}', 'null']) {
+        write(root, 'lock/owner.json', text);
+        await assert.rejects(withDirectoryLock(lock, options(300), async () => 'stolen'), /timed out/, `incomplete owner ${text} is not an abandoned lock`);
+        assert.ok(fs.existsSync(path.join(lock, 'owner.json')));
+    }
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(lock, old, old);
+    assert.equal(await withDirectoryLock(lock, options(300), async () => 'taken over'), 'taken over');
+    assert.ok(!fs.existsSync(lock));
+});
+
+test('waiters that find a dead owner cannot both take the lock', needsBuild, async t => {
+    const { withDirectoryLock } = require(path.join(cli, 'dist', 'entry', 'store.js'));
+    const root = temporary(t);
+    const lock = path.join(root, 'lock');
+    t.mock.method(console, 'error', () => undefined);
+    for (let round = 0; round < 5; round++) {
+        write(root, 'lock/owner.json', { pid: spawnSync(process.execPath, ['-e', '']).pid, host: os.hostname(), since: Date.now() });
+        let inside = 0;
+        let maximum = 0;
+        let entered = 0;
+        await Promise.all(Array.from({ length: 8 }, () => withDirectoryLock(lock, { timeoutMs: 20_000, waiting: 'waiting', timedOut: owner => `timed out${owner}` }, async () => {
+            inside++; entered++;
+            maximum = Math.max(maximum, inside);
+            await new Promise(resolve => setTimeout(resolve, 20));
+            inside--;
+        })));
+        assert.equal(maximum, 1, 'at most one holder at a time');
+        assert.equal(entered, 8);
+        assert.ok(!fs.existsSync(lock) && !fs.existsSync(`${lock}.reclaim`));
+    }
+});
+
+test('the lock owner is written whole, and a holder never removes a lock that now belongs to someone else', needsBuild, async t => {
+    const { withDirectoryLock } = require(path.join(cli, 'dist', 'entry', 'store.js'));
+    const root = temporary(t);
+    const lock = path.join(root, 'lock');
+    await withDirectoryLock(lock, { timeoutMs: 1000, waiting: 'waiting', timedOut: owner => `timed out${owner}` }, async () => {
+        const owner = read(path.join(lock, 'owner.json'));
+        assert.equal(owner.pid, process.pid);
+        assert.equal(owner.host, os.hostname());
+        assert.equal(typeof owner.token, 'string');
+        assert.deepEqual(fs.readdirSync(lock), ['owner.json'], 'no temporary files remain beside the owner');
+        // Pretend another process took the lock over after deciding this one was gone.
+        write(root, 'lock/owner.json', { pid: process.pid, host: os.hostname(), since: 1, token: 'someone-else' });
+    });
+    assert.equal(read(path.join(lock, 'owner.json')).token, 'someone-else');
 });

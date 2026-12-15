@@ -5,13 +5,21 @@ const { resolveEngineSelection } = require('./engine-path');
 const { readPolicy, describePolicy, checkEngineCompatibility } = require('./engine-compatibility');
 const { readEngineParts, readManagedEngine, readInstalledPart, engineRegistry } = require('./engine-parts');
 
+/**
+ * Where engine parts are downloaded from: the environment and local configuration first, then the default the CLI entry
+ * was published with (cli-entry.json), then the address recorded when the engine was installed.
+ */
+function resolveRegistry(root, defaultRegistry) {
+    return engineRegistry(root) ?? defaultRegistry;
+}
+
 /** Which parts an engine assembled from downloads has. Undefined for an engine directory that is used as a whole. */
-function describeParts(root, enginePath) {
+function describeParts(root, enginePath, defaultRegistry) {
     const managed = readManagedEngine(enginePath);
     if (!managed) return undefined;
     const names = Object.keys(readEngineParts(root).parts);
     const installed = names.filter(name => readInstalledPart(enginePath, name));
-    return { registry: engineRegistry(root) ?? managed.registry ?? null, installed, notInstalled: names.filter(name => !installed.includes(name)) };
+    return { registry: resolveRegistry(root, defaultRegistry) ?? managed.registry ?? null, installed, notInstalled: names.filter(name => !installed.includes(name)) };
 }
 
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
@@ -36,7 +44,8 @@ function projectEngineSettings(projectRoot) {
     return config.engineSdk;
 }
 
-function diagnose(root, { projectRoot, explicitPath } = {}) {
+/** defaultRegistry is the engine registry the CLI entry carries; callers that know it pass it so reports match what a download would use. */
+function diagnose(root, { projectRoot, explicitPath, defaultRegistry } = {}) {
     const report = {
         schemaVersion: 1, ok: false, cli: cliIdentity(root),
         environment: { node: process.version, platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules },
@@ -51,7 +60,7 @@ function diagnose(root, { projectRoot, explicitPath } = {}) {
         const selection = resolveEngineSelection(root, { explicitPath, projectRoot: report.project, projectConfig });
         report.engine = engineIdentity(selection);
         // The engine built for the browser is a part of its own; a downloaded engine has it only once preview or scene was used.
-        report.parts = describeParts(root, selection.path) ?? null;
+        report.parts = describeParts(root, selection.path, defaultRegistry) ?? null;
         if (report.parts && !report.parts.installed.includes('browser-engine')) report.compatibility.profile = 'runtime';
         const match = checkEngineCompatibility(selection, root, report.compatibility.profile);
         report.compatibility.passed = true;
@@ -61,7 +70,7 @@ function diagnose(root, { projectRoot, explicitPath } = {}) {
     } catch (error) {
         report.errors.push(error.message);
         try {
-            const registry = !report.engine && engineRegistry(root);
+            const registry = !report.engine && resolveRegistry(root, defaultRegistry);
             if (registry) report.warnings.push(`No engine is installed yet. It is downloaded from ${registry} when a project is first opened.`);
         } catch { /* the registry setting is reported where it is used */ }
     }

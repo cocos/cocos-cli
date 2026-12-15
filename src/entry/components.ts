@@ -54,6 +54,8 @@ export interface InstalledComponent {
     schemaVersion: 1;
     name: string;
     artifact: string;
+    /** 装这个组件的机器（系统-CPU 架构） */
+    host?: string;
     sha256: string;
     bytes: number;
     files: number;
@@ -86,6 +88,12 @@ function readJson<T>(file: string): T | undefined {
 const isManagedCli = (value: ManagedCli | undefined): value is ManagedCli =>
     value?.schemaVersion === 1 && typeof value.cliVersion === 'string' && typeof value.revision === 'string';
 
+/**
+ * 这台机器的系统和 CPU 架构。装在 Rosetta 下的 x64 Node 和原生 arm64 Node 看到的不一样，
+ * 本机专用的组件（原生模块、工具）不能互相借用，所以也用它给本机的目录分开。
+ */
+export const hostKey = () => `${process.platform}-${process.arch}`;
+
 /** 修订号里用来给目录和下载路径取名的一段 */
 export function revisionTag(revision: string): string {
     const tag = revision.replace(/^sha256:/, '').slice(0, 12);
@@ -93,7 +101,7 @@ export function revisionTag(revision: string): string {
     return tag;
 }
 
-/** 本机放按组件下载的 CLI 的目录，每个版本和修订号一个子目录 */
+/** 本机放按组件下载的 CLI 的目录，每个版本、修订号和机器（系统-CPU 架构）一个子目录 */
 export function cliStoreRoot(env: NodeJS.ProcessEnv = process.env): string {
     // Relative COCOS_CLI_STORE must become absolute: Node treats a relative require() as a package name.
     return env.COCOS_CLI_STORE ? resolve(env.COCOS_CLI_STORE) : join(homedir(), '.cocos', 'cli');
@@ -107,7 +115,7 @@ export function resolveCliInstall(packageRoot: string = PACKAGE_ROOT, env: NodeJ
         registry: registry ?? found.registry, engineRegistry: found.engineRegistry, command: found.command || DEFAULT_COMMAND,
     });
     const marker = readJson<ManagedCli>(join(packageRoot, ENTRY_MARKER));
-    if (isManagedCli(marker)) return managed(marker, join(cliStoreRoot(env), `${marker.cliVersion}-${revisionTag(marker.revision)}`));
+    if (isManagedCli(marker)) return managed(marker, join(cliStoreRoot(env), `${marker.cliVersion}-${revisionTag(marker.revision)}-${hostKey()}`));
     const state = readJson<ManagedCli>(join(packageRoot, STATE_DIR, 'cli.json'));
     if (isManagedCli(state)) return managed(state, packageRoot);
     return {
@@ -120,8 +128,6 @@ let current: CliInstall | undefined;
 export function cliInstall(): CliInstall {
     return current ??= resolveCliInstall();
 }
-
-const hostKey = () => `${process.platform}-${process.arch}`;
 
 /** 组件名会用来拼本机的文件名，只接受小写字母、数字和连字符 */
 const isComponentName = (name: string) => /^[a-z0-9][a-z0-9-]*$/.test(name);
@@ -204,12 +210,21 @@ export async function recordInstall(install: CliInstall = cliInstall()): Promise
     if (JSON.stringify(existing) !== JSON.stringify(state)) await writeJson(file, state);
 }
 
-/** 这个修订号的索引：本机有就用本机的，没有就从下载源读，并记到本机 */
-async function loadIndex(install: CliInstall): Promise<CliIndex> {
+/** 这个进程里已经向下载源要过最新索引的，不再为同一个缺口反复访问（下载源连不上时尤其） */
+const refreshedIndexes = new Set<string>();
+
+/**
+ * 这个修订号的索引：本机有就用本机的，没有就从下载源读，并记到本机。
+ * refresh：本机的索引里找不到要的东西（这台机器的压缩包、新的组件或平台）时，再向下载源要一次，
+ * 因为同一个修订号的下载源可以事后给别的机器补发压缩包。下载源读不了就仍用本机的。
+ */
+async function loadIndex(install: CliInstall, refresh = false): Promise<CliIndex> {
+    const key = indexCacheKey(install);
     const cached = cachedIndex(install);
-    if (cached) return cached;
+    if (cached && (!refresh || refreshedIndexes.has(key))) return cached;
     const registry = requireRegistry(install, `download CLI ${install.cliVersion} components from`);
     const relative = `${install.cliVersion}/${revisionTag(install.revision!)}/index.json`;
+    if (cached) refreshedIndexes.add(key);
     try {
         const index = await client.readRegistryJson<CliIndex>(registry, relative);
         if (!isCliIndex(index, install)) {
@@ -219,10 +234,11 @@ async function loadIndex(install: CliInstall): Promise<CliIndex> {
         const scoped = indexFile({ ...install, registry });
         await writeJson(scoped, index);
         cachedIndexes.set(indexCacheKey({ ...install, registry }), index);
+        refreshedIndexes.add(indexCacheKey({ ...install, registry }));
         return index;
     } catch (error) {
         // Keep a previously stored index when the active registry is unreachable (offline / gone path).
-        const fallback = indexForInstalledCheck(install);
+        const fallback = cached ?? indexForInstalledCheck(install);
         if (fallback) return fallback;
         throw error;
     }
@@ -233,7 +249,11 @@ function isInstalled(install: CliInstall, name: string): boolean {
     let names = installedNames.get(install.root);
     if (!names) installedNames.set(install.root, names = new Set());
     if (names.has(name)) return true;
-    if (!existsSync(join(install.root, STATE_DIR, 'components', `${name}.json`))) return false;
+    const file = join(install.root, STATE_DIR, 'components', `${name}.json`);
+    if (!existsSync(file)) return false;
+    // 别的机器（系统或 CPU 架构不同，比如 Rosetta 下的 x64 和原生 arm64）装的不算
+    const host = readJson<InstalledComponent>(file)?.host;
+    if (host !== undefined && host !== hostKey()) return false;
     names.add(name);
     return true;
 }
@@ -259,11 +279,22 @@ export function resolveComponentOrder(components: Record<string, { deps: string[
 const missing = (install: CliInstall, index: CliIndex, names: readonly string[]) =>
     resolveComponentOrder(index.components, names).filter(name => !isInstalled(install, name));
 
-async function installComponent(install: CliInstall, index: CliIndex, name: string, registry: string): Promise<void> {
+/** 这台机器用哪个压缩包：专给这台机器的优先，其次是通用的 */
+function artifactOf(index: CliIndex, name: string): { key: string; artifact: RegistryArtifact } | undefined {
     const artifacts = index.components[name].artifacts;
     const key = Object.hasOwn(artifacts, hostKey()) ? hostKey() : 'any';
-    const artifact = Object.hasOwn(artifacts, key) ? artifacts[key] : undefined;
-    if (!artifact) throw new Error(`CLI registry ${registry} has no component ${name} of CLI ${install.cliVersion} for ${hostKey()}`);
+    return Object.hasOwn(artifacts, key) ? { key, artifact: artifacts[key] } : undefined;
+}
+
+/** 要装的组件都认识，而且下载源给这台机器提供 */
+function installable(install: CliInstall, index: CliIndex, names: readonly string[]): boolean {
+    try { return missing(install, index, names).every(name => artifactOf(index, name)); } catch { return false; }
+}
+
+async function installComponent(install: CliInstall, index: CliIndex, name: string, registry: string): Promise<void> {
+    const found = artifactOf(index, name);
+    if (!found) throw new Error(`CLI registry ${registry} has no component ${name} of CLI ${install.cliVersion} for ${hostKey()}`);
+    const { key, artifact } = found;
     const stateDir = join(install.root, STATE_DIR);
     // 进度写到标准错误，不混进命令自己的输出
     console.error(`[CLI] Downloading component ${name} (${megabytes(artifact.bytes)}) from ${registry}`);
@@ -272,7 +303,7 @@ async function installComponent(install: CliInstall, index: CliIndex, name: stri
         onProgress: percent => console.error(`[CLI] Downloading component ${name}: ${percent}%`),
     });
     const state: InstalledComponent = {
-        schemaVersion: 1, name, artifact: key, sha256: artifact.sha256, bytes: artifact.bytes,
+        schemaVersion: 1, name, artifact: key, host: hostKey(), sha256: artifact.sha256, bytes: artifact.bytes,
         files: artifact.files, unpackedBytes: artifact.unpackedBytes, installedAt: new Date().toISOString(),
     };
     await writeJson(join(stateDir, 'components', `${name}.json`), state);
@@ -294,7 +325,9 @@ export async function ensureComponents(names: readonly string[], install: CliIns
         }
     }
     return queued(install.root, async () => {
-        const index = await loadIndex(install);
+        let index = await loadIndex(install);
+        // 本机存着的索引可能是别的机器先装时留下的：没有这台机器的压缩包，或者不认识要装的组件，就去下载源看看现在有没有
+        if (!installable(install, index, names)) index = await loadIndex(install, true);
         if (!missing(install, index, names).length) return [];
         const registry = requireRegistry(install, `download the CLI components ${missing(install, index, names).join(', ')} from`);
         return withDirectoryLock(join(install.root, STATE_DIR, 'lock'), {
@@ -325,10 +358,10 @@ export async function componentsFor(packs: readonly string[], platforms: readonl
     let index = cached && packs.every(pack => componentOf(cached.components, pack))
         ? cached
         : await loadIndex(install);
-    // Cached index may be from another registry (e.g. public) that does not list this platform.
-    // Look it up in the active registry before treating it as an unknown/local plugin platform.
-    if (platforms.some(platform => !Object.hasOwn(index.platforms, platform))) {
-        index = await loadIndex(install);
+    // The stored index may be from another registry (e.g. public), or from before the registry added this pack or platform.
+    // Ask the active registry before treating it as an unknown/local plugin platform.
+    if (packs.some(pack => !componentOf(index.components, pack)) || platforms.some(platform => !Object.hasOwn(index.platforms, platform))) {
+        index = await loadIndex(install, true);
     }
     const names = packs.map(pack => {
         const name = componentOf(index.components, pack);

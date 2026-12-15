@@ -6695,6 +6695,8 @@ export declare class PluginManager extends EventEmitter_2 {
     private scanPlatforms;
     init(): Promise<void>;
     registerAllPlatform(): Promise<void>;
+    private resolvePlatformInfo;
+    ensurePlatform(platform: string): Promise<boolean>;
     register(platform: string): Promise<void>;
     private registerExtensionBuilderHooks;
     private scanBuiltinExtensionBuilderHooks;

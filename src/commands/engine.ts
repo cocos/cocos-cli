@@ -2,6 +2,7 @@ import chalk from 'chalk';
 import { resolve } from 'path';
 import { BaseCommand } from './base';
 import { GlobalPaths } from '../global';
+import { cliInstall } from '../entry/components';
 
 /**
  * 查看、预先下载引擎分包。
@@ -18,7 +19,9 @@ export class EngineCommand extends BaseCommand {
             .option('--json', 'Print one JSON report for automation')
             .action((options: { project?: string; json?: boolean }) => {
                 const { diagnose } = require('../../workflow/engine-diagnostics');
-                const report = diagnose(GlobalPaths.workspace, { projectRoot: options.project, explicitPath: this.program.opts().enginePath });
+                const report = diagnose(GlobalPaths.workspace, {
+                    projectRoot: options.project, explicitPath: this.program.opts().enginePath, defaultRegistry: cliInstall().engineRegistry,
+                });
                 if (options.json) {
                     console.log(JSON.stringify({ engine: report.engine, parts: report.parts, warnings: report.warnings, errors: report.engine ? [] : report.errors }, null, 2));
                 } else if (!report.engine) {

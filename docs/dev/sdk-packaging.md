@@ -228,16 +228,18 @@ npm run test:cli-components
 ```
 
 - `--profile public`（默认）只发布公开组件到 `.publish/cli-registry`；`--profile pink` 发布全部组件到 `.publish/pink-cli-registry`。两套 registry 必须分目录，不要混写。
-- `--components a,b` 覆盖 profile 清单。`--registry`、`--engine-registry` 写进入口包的 `cli-entry.json`，是没有设置环境变量时默认使用的下载源。`--name` 换一个 npm 包名，同时也是命令的名字（默认 `cocos`）；`--package-version` 让 npm 包的版本和 CLI 版本不同。
+- `--components a,b` 覆盖 profile 清单，清单必须包含所选组件依赖的组件（否则报错），索引里只列组件已经在索引中的平台。`--registry`、`--engine-registry` 写进入口包的 `cli-entry.json`，是没有设置环境变量时默认使用的下载源。`--name` 换一个 npm 包名，同时也是命令的名字（默认 `cocos`）；`--package-version` 让 npm 包的版本和 CLI 版本不同。
 - 每个文件必须恰好归一个组件，否则打包失败。`node_modules` 里的包归到引用它的组件，被多个组件引用时归到这些组件共同依赖的那个，宁可多算不漏。
-- 含有原生模块、可执行文件或 `static/tools` 的组件按 `<系统>-<架构>` 发布，其余的各种机器通用。同一个 revision 下已有的压缩包保留不重写，别的机器可以往同一个下载源里补自己的那一份；`--force` 强制重写。
+- 含有原生模块、可执行文件或 `static/tools` 的组件按 `<系统>-<架构>` 发布，其余的各种机器通用。同一个 revision 下已有的压缩包保留不重写，别的机器可以往同一个下载源里补自己的那一份；`--force` 强制重打，但已发布的下载地址不会换成不同的内容：内容变了就写成带摘要的新文件名（`<组件>-<系统>-<架构>-<摘要前 12 位>.tgz`），旧文件原样保留。
+- 与机器无关的修订号不包含本机生成的文件：原生二进制、带原生模块的包里 node-gyp 的 `build/`（`config.gypi`、Makefile）、`prebuilds/`、`vendor/`（含 sharp 的 `platform.json`）、`static/tools`。平台插件的收集规则和 CLI SDK 一致：不收 `.npmrc`、`.env*`、`.git` 等，只收发布用的目录，指到插件目录之外的链接直接报错。
+- 真正打包（非 `--dry-run`）时，已装的工具按 SDK 的完整性检查核对字节。
 - 把输出目录原样放到任意静态文件服务即可，入口包用 `npm publish <下载源>/npm/<包名>-<版本>.tgz` 发布。首次公开发布时应用干净安装对公开 index 跑 `component install --all`，确认只有上述公开组件且 preview / MCP 可用。
 
 使用：
 
-- 组件装在 `~/.cocos/cli/<CLI 版本>-<revision 前 12 位>`（`COCOS_CLI_STORE` 可改根目录），不同 revision 互不影响。所有组件解压进同一个目录，结构和一份完整的 CLI 一样。
+- 组件装在 `~/.cocos/cli/<CLI 版本>-<revision 前 12 位>-<系统>-<架构>`（`COCOS_CLI_STORE` 可改根目录），不同 revision、不同机器架构（比如 Rosetta 下的 x64 和原生 arm64）互不影响。所有组件解压进同一个目录，结构和一份完整的 CLI 一样。
 - 下载源取环境变量 `COCOS_CLI_REGISTRY`，没有设置时取入口包 `cli-entry.json` 里的地址，值是 http(s) 地址或本机目录。
-- 下载按索引核对大小和 SHA-256。同一个目录同时只有一个进程在装，其它进程等它装完。
+- 下载按索引核对大小和 SHA-256。同一个目录同时只有一个进程在装，其它进程等它装完；本机存着的索引里没有这台机器的压缩包（别的机器先装过）或不认识要装的组件时，会向下载源重新读一次索引。
 - 只有 npm 装的命令入口、以及由它装出来的目录会下载组件。源码目录和整包 CLI SDK 当作完整的 CLI，不下载也不检查。
 
 `cocos component list` 查看已装的组件，`cocos component install [组件...] [-p 平台...] [--all]` 提前下载。
