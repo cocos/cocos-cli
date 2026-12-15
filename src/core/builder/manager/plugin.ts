@@ -1182,13 +1182,11 @@ export class PluginManager extends EventEmitter {
         }
     }
 
-    private getPlatformDisplayName(platform: string): string {
-        return this.platformDisplayNames.get(platform) ?? (translateDisplayValue(this.platformConfig[platform]?.name || platform) || platform);
-    }
-
-    public getPlatformLogLabel(platform: string): string {
-        const name = this.platformDisplayNames.get(platform);
-        return name && name !== platform ? `${name} (${platform})` : platform;
+    /** Return the override or a caller-provided fallback. By default, use the localized registration name, then the ID. */
+    public getPlatformDisplayName(platform: string, fallback?: string): string {
+        return this.platformDisplayNames.get(platform)
+            ?? fallback
+            ?? (translateDisplayValue(this.platformConfig[platform]?.name) || platform);
     }
 
     public getTexturePlatformConfigs(): Record<string, ITextureCompressConfig> {

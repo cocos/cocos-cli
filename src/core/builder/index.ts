@@ -109,7 +109,9 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
     let buildSuccess = true;
     const restoreLogSink = newConsole.createLogSinkRestorer();
 
-    const platformLabel = pluginManager.getPlatformLogLabel(platform);
+    // Keep the ID-only output when the host hasn't supplied a display name.
+    const displayName = pluginManager.getPlatformDisplayName(platform, platform);
+    const platformLabel = displayName === platform ? platform : `${displayName} (${platform})`;
     // 显示构建开始信息
     try {
         const builder = await createBuildTask(platform, options);
