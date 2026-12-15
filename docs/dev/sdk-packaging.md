@@ -167,10 +167,12 @@ Engine 源码打包前先安装引擎依赖并准备 adapter。独立执行 `pac
 
 ```sh
 npm run pack:engine-parts -- --dry-run
-npm run pack:engine-parts                                   # 输出到 .publish/engine-registry
-npm run pack:engine-parts -- --parts build-tools,simulator  # 在另一种机器上补上随机器不同的分包
+npm run pack:engine-parts                                   # macOS：any + 本机 host → .publish/engine-registry
+npm run pack:engine-parts -- --parts build-tools,simulator  # Windows：只补本机 host（any 固定由 macOS 发布）
 npm run test:engine-parts
 ```
+
+`any`（与机器无关的分包）固定由 **macOS** 写入同一份 `index.json`；Windows / Linux 只补 `artifacts[<系统>-<架构>]`。需要在非 Mac 上强行打 any 时用 `--publish-any`（测试用）。
 
 ```text
 <下载源>/index.json                      有哪些引擎版本，默认用哪个
