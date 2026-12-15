@@ -132,7 +132,9 @@ cocos engine list [options]
 cocos engine install [parts...] [options]
 ```
 
-- `-j, --project <path>` - 使用这个项目选中的引擎
+**可选参数:**
+
+- `-j, --project <path>` - 使用这个项目选中的引擎。只读取工程里的引擎设置，不会打开、迁移或锁定工程
 - `--json` - （`list`）输出一份 JSON
 - `-p, --platform <platform...>` - （`install`）安装构建这些平台要用的分包
 - `--all` - （`install`）安装下载源为本机提供的全部分包

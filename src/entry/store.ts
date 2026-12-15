@@ -146,6 +146,8 @@ export interface InstallArchiveOptions {
     /** 报错和进度里怎么称呼它，例如 "Engine part html5" */
     label: string;
     onProgress?(percent: number): void;
+    /** 下载校验通过、开始解压之前调用。用来先去掉旧的“已装好”记录：解压中途失败时不能留着它 */
+    beforeExtract?(): Promise<void>;
 }
 
 /**
@@ -162,6 +164,7 @@ export async function installArchive(options: InstallArchiveOptions): Promise<vo
             reported = Date.now();
             options.onProgress?.(Math.floor(received / artifact.bytes * 100));
         });
+        await options.beforeExtract?.();
         const tar = await import('tar');
         let files = 0;
         const rejected: string[] = [];

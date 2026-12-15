@@ -191,13 +191,15 @@ test('packing gives every file to one component, and every installed package to 
     // 有原生模块或工具的组件按机器发布
     assert.deepEqual(Object.fromEntries(Object.entries(index.components).map(([name, component]) => [name, Object.keys(component.artifacts)])),
         { base: ['any'], a: ['any'], build: [host], c: [host], extras: [host] });
-    assert.deepEqual(await entries(path.join(directory, `c-${host}.tgz`)), ['dist/c/index.js', `static/tools/cmft/${cmftFile()}`]);
-    const base = await entries(path.join(directory, 'base.tgz'));
+    assert.deepEqual(await entries(archiveOf(output, summary, 'c', host)), ['dist/c/index.js', `static/tools/cmft/${cmftFile()}`]);
+    const baseArchive = archiveOf(output, summary, 'base');
+    const base = await entries(baseArchive);
     for (const file of ['package.json', 'dist/cli.js', 'dist/entry/cli.js', 'dist/entry/cli.d.ts', 'dist/core/packs/packs.json', 'node_modules/tar/index.js', 'workflow/engine-parts.js']) assert.ok(base.includes(file), file);
     const artifact = index.components.base.artifacts.any;
-    assert.equal(artifact.file, `1.2.3/${tag}/base.tgz`);
+    assert.match(artifact.file, new RegExp(`^1\\.2\\.3/${tag}/base-[0-9a-f]{16}\\.tgz$`));
+    assert.equal(artifact.file, `1.2.3/${tag}/base-${artifact.sha256.slice(0, 16)}.tgz`);
     assert.equal(artifact.files, base.length);
-    assert.equal(artifact.sha256, crypto.createHash('sha256').update(fs.readFileSync(path.join(directory, 'base.tgz'))).digest('hex'));
+    assert.equal(artifact.sha256, crypto.createHash('sha256').update(fs.readFileSync(baseArchive)).digest('hex'));
     assert.deepEqual(read(path.join(output, 'index.json')), { schemaVersion: 1, latest: '1.2.3', versions: { '1.2.3': { revision: summary.revision, index: `1.2.3/${tag}/index.json` } } });
 
     // npm 装的包只有入口
@@ -222,11 +224,11 @@ test('packing gives every file to one component, and every installed package to 
     assert.deepEqual(other, { name: 'other', version: '0.0.1', license: 'MIT', bin: { other: './dist/entry/cli.js' }, dependencies: { commander: '3.2.1', tar: '3.2.1' } });
 
     // 修订号没变：已有的压缩包不重写
-    const before = fs.statSync(path.join(directory, 'base.tgz')).mtimeMs;
+    const before = fs.statSync(baseArchive).mtimeMs;
     const again = await packCliComponents({ source: root, output });
     assert.equal(again.revision, summary.revision);
     assert.ok(again.components.every(component => component.kept));
-    assert.equal(fs.statSync(path.join(directory, 'base.tgz')).mtimeMs, before);
+    assert.equal(fs.statSync(baseArchive).mtimeMs, before);
     // 与机器无关的内容变了，修订号就变，放进另一个目录
     write(root, 'dist/a/index.js', "require('commander'); // changed");
     const changed = await packCliComponents({ source: root, output });
@@ -259,7 +261,7 @@ test('each platform plugin becomes a component of its own, with its own node_mod
     assert.deepEqual(index.platforms, { web: 'build', wechatgame: 'platform-wechat' });
     assert.deepEqual(index.components['platform-wechat'].deps, ['build']);
     // Restricted npm packages make the plugin host-specific; portable files still ship in that archive.
-    const pluginArchive = path.join(output, '1.2.3', tag, `platform-wechat-${host}.tgz`);
+    const pluginArchive = archiveOf(output, summary, 'platform-wechat', host);
     assert.ok(fs.existsSync(pluginArchive));
     assert.deepEqual(await entries(pluginArchive), [
         'packages/platforms/WeChat/dist/hooks.js',
@@ -389,8 +391,8 @@ test('a damaged archive, an index of another revision and a missing registry are
     const { output, entry, env, summary } = await installedEntry(t);
     const tag = summary.revision.slice('sha256:'.length, 'sha256:'.length + 12);
     const install = resolveCliInstall(entry, env);
-    fs.appendFileSync(path.join(output, '1.2.3', tag, 'base.tgz'), 'x');
-    await assert.rejects(ensureComponents(['base'], install), /Cannot download .*base\.tgz: expected/);
+    fs.appendFileSync(archiveOf(output, summary, 'base'), 'x');
+    await assert.rejects(ensureComponents(['base'], install), /Cannot download .*base-[0-9a-f]+\.tgz: expected/);
     assert.ok(!fs.existsSync(path.join(install.root, STATE_DIR, 'components', 'base.json')));
     assert.deepEqual(fs.readdirSync(path.join(install.root, STATE_DIR, 'tmp')), []);
 
@@ -500,6 +502,8 @@ test('the entry shows help without downloading, and installs what a command need
 });
 
 const revisionTag = summary => summary.revision.slice('sha256:'.length, 'sha256:'.length + 12);
+/** Archives are named by content (<name>-<hash>.tgz): the index is where the file of a component is found. */
+const archiveOf = (output, summary, name, artifact = 'any') => path.join(output, read(path.join(output, '1.2.3', revisionTag(summary), 'index.json')).components[name].artifacts[artifact].file);
 
 test('files a dependency generates on the machine do not change the portable revision', needsBuild, async t => {
     const { root, output } = await fixture(t);
@@ -537,7 +541,7 @@ test('platform plugin archives follow the SDK release policy: no secrets, no lin
     write(plugins, 'WeChat/node_modules/dep/.env.production', 'SECRET=3');
     write(plugins, 'WeChat/node_modules/@scope/pkg/index.js', 'scoped');
     const summary = await packCliComponents({ source: root, output, platforms: plugins });
-    const archive = path.join(output, '1.2.3', revisionTag(summary), 'platform-wechat.tgz');
+    const archive = archiveOf(output, summary, 'platform-wechat');
     assert.deepEqual(await entries(archive), [
         'packages/platforms/WeChat/dist/hooks.js',
         'packages/platforms/WeChat/node_modules/@scope/pkg/index.js',
@@ -562,7 +566,7 @@ test('a platform plugin link that leaves the plugin directory stops packing', { 
     await assert.rejects(packCliComponents({ source: root, output, platforms: plugins }), /link escapes its directory.*leak\.js/);
     fs.rmSync(path.join(plugins, 'WeChat/dist/leak.js'));
     const summary = await packCliComponents({ source: root, output, platforms: plugins });
-    assert.ok((await entries(path.join(output, '1.2.3', revisionTag(summary), 'platform-wechat.tgz'))).includes('packages/platforms/WeChat/dist/alias.js'));
+    assert.ok((await entries(archiveOf(output, summary, 'platform-wechat'))).includes('packages/platforms/WeChat/dist/alias.js'));
 });
 
 test('a real pack verifies the installed tool bytes; a dry run only looks', needsBuild, async t => {
@@ -617,7 +621,8 @@ test('--force never puts different bytes behind a published archive URL', needsB
     assert.equal(rebuilt.revision, first.revision);
     const after = read(indexFile).components.build.artifacts[host];
     assert.notEqual(after.sha256, before.sha256);
-    assert.equal(after.file, `${before.file.replace(/\.tgz$/, '')}-${after.sha256.slice(0, 12)}.tgz`);
+    assert.notEqual(after.file, before.file);
+    assert.match(after.file, new RegExp(`-${after.sha256.slice(0, 16)}\\.tgz$`));
     assert.deepEqual(fs.readFileSync(published), bytes, 'the old URL still serves the old bytes');
     assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(output, after.file))).digest('hex'), after.sha256);
     assert.deepEqual(fs.readdirSync(directory).filter(name => name.startsWith('.')), [], 'no staging files are left behind');

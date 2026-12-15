@@ -1,10 +1,12 @@
 /**
  * How an engine is cut into parts, and which parts an engine directory already has.
- * Synchronous and read-only: downloading lives in src/core/engine/parts.
+ * Read-only apart from the directory lock at the end: downloading lives in src/core/engine/parts.
  */
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
+const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -100,10 +102,21 @@ function readInstalledPart(enginePath, name) {
     return fs.existsSync(file) ? readJson(file) : undefined;
 }
 
+/**
+ * A part counts as installed when its marker exists and, for a part with machine-specific files,
+ * records the artifact of this machine: switching between Rosetta and native Node, or moving the engine
+ * directory to another OS or CPU, leaves a marker for the wrong build, which is installed again.
+ */
+function partIsInstalled(catalog, enginePath, name) {
+    const state = readInstalledPart(enginePath, name);
+    if (!state) return false;
+    return !catalog.parts[name].host || state.artifact === artifactKey(catalog, name);
+}
+
 /** Parts still to install, dependencies first. Empty for an engine directory cocos-cli does not manage. */
 function missingParts(catalog, enginePath, names) {
     if (!readManagedEngine(enginePath)) return [];
-    return resolvePartOrder(catalog, names).filter(name => !readInstalledPart(enginePath, name));
+    return resolvePartOrder(catalog, names).filter(name => !partIsInstalled(catalog, enginePath, name));
 }
 
 function readLocalConfig(root) {
@@ -121,14 +134,21 @@ function engineStoreRoot(env = process.env) {
     return path.resolve(env.COCOS_ENGINE_STORE || path.join(os.homedir(), '.cocos', 'engines'));
 }
 
+const isUrl = value => /^[a-z][a-z0-9+.-]*:\/\//i.test(value);
+
+/** A registry location that means the same from any working directory: URLs stay as they are, directories become absolute. */
+function normalizeRegistry(value, base = process.cwd()) {
+    return isUrl(value) ? value : path.resolve(base, value);
+}
+
 /** Where parts are downloaded from: an http(s) URL, a file URL or a directory. Undefined when none is configured. */
 function engineRegistry(root, env = process.env) {
-    if (env.COCOS_ENGINE_REGISTRY) return env.COCOS_ENGINE_REGISTRY;
+    if (env.COCOS_ENGINE_REGISTRY) return normalizeRegistry(env.COCOS_ENGINE_REGISTRY);
     const { file, config } = readLocalConfig(root);
     if (!Object.hasOwn(config, 'engineRegistry')) return undefined;
     if (typeof config.engineRegistry !== 'string' || !config.engineRegistry.trim()) throw new Error(`engineRegistry in ${file} must be a URL or a directory`);
     const value = config.engineRegistry.trim();
-    return /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : path.resolve(root, value);
+    return normalizeRegistry(value, root);
 }
 
 /** A downloaded engine with its base parts in place: the requested version, otherwise the newest one this CLI supports. */
@@ -151,7 +171,83 @@ function findManagedEngine(root, { version, env = process.env } = {}) {
     return path.join(store, usable.sort(semver.rcompare)[0]);
 }
 
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+function isAlive(pid) {
+    try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
+}
+
+/** Names one lock directory instance: a lock removed and created again is a different instance. */
+const lockInstance = stat => `${stat.dev}:${stat.ino}:${stat.birthtimeMs}:${stat.mtimeMs}`;
+
+/** Who holds the lock. Undefined while it is not written yet, or when the file is empty, cut short or not JSON. */
+async function readLockOwner(lock) {
+    try {
+        const owner = JSON.parse(await fsp.readFile(path.join(lock, 'owner.json'), 'utf8'));
+        return Number.isInteger(owner?.pid) && typeof owner.host === 'string' ? owner : undefined;
+    } catch { return undefined; }
+}
+
+/**
+ * Remove an abandoned lock, but only the instance the caller inspected (`seen`, from lockInstance).
+ * Moving it away is atomic, so two waiters that saw the same abandoned lock cannot both remove it,
+ * and a waiter whose view is old cannot remove the lock another waiter has taken since.
+ */
+async function reclaimLock(lock, seen) {
+    const current = await fsp.stat(lock).catch(() => undefined);
+    if (!current || lockInstance(current) !== seen) return false;
+    const stale = `${lock}.stale-${crypto.randomUUID()}`;
+    try { await fsp.rename(lock, stale); } catch { return false; }
+    const taken = await fsp.stat(stale).catch(() => undefined);
+    if (taken && lockInstance(taken) === seen) {
+        await fsp.rm(stale, { recursive: true, force: true });
+        return true;
+    }
+    // A new lock was created between the check and the move; put it back where its owner expects it.
+    await fsp.rename(stale, lock).catch(() => fsp.rm(stale, { recursive: true, force: true }));
+    return false;
+}
+
+/**
+ * Run `action` while holding a lock directory, so that one process at a time works on what it guards.
+ * A lock whose owner process is gone (same host), or that nobody managed to write an owner into for `graceMs`, is taken over.
+ */
+async function withDirectoryLock(lock, action, { timeoutMs = 60 * 60 * 1000, graceMs = 10_000, pollMs = 250, onWait, timeoutMessage } = {}) {
+    const deadline = Date.now() + timeoutMs;
+    const token = crypto.randomUUID();
+    let announced = false;
+    let unreadable;
+    let mine;
+    await fsp.mkdir(path.dirname(lock), { recursive: true });
+    for (;;) {
+        try { await fsp.mkdir(lock); mine = await fsp.stat(lock).catch(() => undefined); break; } catch (error) { if (error.code !== 'EEXIST') throw error; }
+        const stat = await fsp.stat(lock).catch(() => undefined);
+        if (!stat) continue;
+        const seen = lockInstance(stat);
+        const owner = await readLockOwner(lock);
+        // The owner is not readable for a moment after the lock is created, and for good when its process died right then.
+        if (owner) unreadable = undefined; else if (unreadable?.instance !== seen) unreadable = { instance: seen, since: Date.now() };
+        const abandoned = owner ? owner.host === os.hostname() && !isAlive(owner.pid) : Date.now() - unreadable.since > graceMs;
+        if (abandoned && await reclaimLock(lock, seen)) continue;
+        if (Date.now() > deadline) throw new Error(timeoutMessage?.(owner) ?? `Timed out waiting for the lock ${lock}${owner ? ` held by pid ${owner.pid}` : ''}`);
+        if (!announced) { onWait?.(owner); announced = true; }
+        await sleep(pollMs);
+    }
+    try {
+        // Written whole under a temporary name, so a waiter never reads half an owner.
+        const ownerFile = path.join(lock, 'owner.json');
+        await fsp.writeFile(`${ownerFile}.tmp`, JSON.stringify({ pid: process.pid, host: os.hostname(), since: Date.now(), token }));
+        await fsp.rename(`${ownerFile}.tmp`, ownerFile);
+        return await action();
+    } finally {
+        // Release only a lock that is still ours: it may have been taken over while this process was stalled.
+        const owner = await readLockOwner(lock);
+        const stat = owner ? undefined : await fsp.stat(lock).catch(() => undefined);
+        if (owner ? owner.token === token : stat && mine && stat.dev === mine.dev && stat.ino === mine.ino) await fsp.rm(lock, { recursive: true, force: true });
+    }
+}
+
 module.exports = {
     STATE_DIR, readEngineParts, partOf, resolvePartOrder, platformParts, hostKey, artifactKey,
-    readManagedEngine, readInstalledPart, missingParts, readLocalConfig, engineStoreRoot, engineRegistry, findManagedEngine,
+    readManagedEngine, readInstalledPart, partIsInstalled, missingParts, readLocalConfig, engineStoreRoot, normalizeRegistry, engineRegistry, findManagedEngine,
+    lockInstance, reclaimLock, withDirectoryLock,
 };

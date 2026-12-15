@@ -142,7 +142,7 @@ async function scanUnit(unit, kind) {
             for (const entry of await fsp.readdir(source)) await walk(path.join(source, entry), relative ? `${relative}/${entry}` : entry, next);
         } else if (stat.isFile()) {
             const content = kind === 'cli' && isPlatformPath(destination) ? await platformRuntimeContent(source, destination) : undefined;
-            files.push({ source, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777 });
+            files.push({ source, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
         }
     }
     await walk(unit.source, '', new Set());
@@ -194,7 +194,14 @@ async function prepareSnapshotTools(root, dryRun) {
     if (!dryRun && tools.length) downloader.cleanupTempDir();
 }
 
-async function planSdk({ kind, source, dryRun = true }) {
+/** Packages from the root's node_modules that the plan must carry although they are not runtime dependencies. Missing ones are skipped. */
+function withExtraDependencies(root, manifest, names) {
+    const extra = names.filter(name => !Object.hasOwn(manifest.dependencies || {}, name) && fs.existsSync(path.join(root, 'node_modules', name, 'package.json')));
+    if (!extra.length) return manifest;
+    return { ...manifest, optionalDependencies: { ...manifest.optionalDependencies, ...Object.fromEntries(extra.map(name => [name, '*'])) } };
+}
+
+async function planSdk({ kind, source, dryRun = true, extraDependencies = [] }) {
     const { root, pkg } = resolveSdkSource(kind, source);
     for (const required of REQUIRED[kind]) {
         const stat = fs.statSync(path.join(root, required), { throwIfNoEntry: false });
@@ -202,7 +209,7 @@ async function planSdk({ kind, source, dryRun = true }) {
     }
     if (kind === 'cli') await prepareSnapshotTools(root, dryRun);
     const bundledPackages = kind === 'engine' && fs.existsSync(path.join(root, XCODE_TOOL, 'package.json')) ? [XCODE_TOOL] : [];
-    const graph = dependencies(root, pkg, bundledPackages);
+    const graph = dependencies(root, withExtraDependencies(root, pkg, extraDependencies), bundledPackages);
     const units = (kind === 'cli' ? CLI_ROOTS : ENGINE_ROOTS)
         .filter(relative => relative !== 'packages/platforms' || !usesPlatformReleaseLock())
         .filter(relative => fs.existsSync(path.join(root, relative)))

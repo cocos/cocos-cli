@@ -2,10 +2,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { findManagedEngine, readManagedEngine } = require('./engine-parts');
 
-/** The engine shipped inside the CLI; a CLI installed without one uses the engine it downloaded. */
-function defaultEnginePath(cliRoot, version) {
+/**
+ * The engine shipped inside the CLI (the repo.json destination). Only runtime selection goes on to the engine a CLI
+ * installed without one has downloaded; source management commands (fetch:engine, install:engine, ...) keep targeting the checkout.
+ */
+function defaultEnginePath(cliRoot, version, { useStore = false } = {}) {
     const bundled = path.join(cliRoot, 'packages', 'engine');
-    if (fs.existsSync(path.join(bundled, 'package.json'))) return bundled;
+    if (!useStore || fs.existsSync(path.join(bundled, 'package.json'))) return bundled;
     return findManagedEngine(cliRoot, { version }) ?? bundled;
 }
 
@@ -32,14 +35,23 @@ function assertSdkComplete(root) {
     }
 }
 
-/** CLI-machine default. Relative values are always relative to the CLI root, not cwd. */
-function resolveEnginePath(root, explicitPath, version) {
+function resolveEnginePathWith(root, explicitPath, version, options) {
     const cliRoot = path.resolve(root);
     if (explicitPath !== undefined) {
         if (typeof explicitPath !== 'string' || !explicitPath.trim()) throw new Error('engine-path must be a non-empty path');
         return path.resolve(explicitPath);
     }
-    return configuredEnginePath(cliRoot) ?? defaultEnginePath(cliRoot, version);
+    return configuredEnginePath(cliRoot) ?? defaultEnginePath(cliRoot, version, options);
+}
+
+/** Engine source of this checkout for build and maintenance tooling: enginePath, else the repo.json destination. */
+function resolveEnginePath(root, explicitPath, version) {
+    return resolveEnginePathWith(root, explicitPath, version, { useStore: false });
+}
+
+/** The engine the CLI runs with: like resolveEnginePath, but a CLI without a bundled engine uses the downloaded one. */
+function resolveRuntimeEnginePath(root, explicitPath, version) {
+    return resolveEnginePathWith(root, explicitPath, version, { useStore: true });
 }
 
 /**
@@ -58,7 +70,7 @@ function locateEngine(root, { explicitPath, projectRoot, projectConfig = {} } = 
     const configured = configuredEnginePath(cliRoot);
     if (configured) return { path: configured, source: 'default', configured: true };
     const version = typeof projectConfig.version === 'string' && projectConfig.version.trim() ? projectConfig.version : undefined;
-    return { path: defaultEnginePath(cliRoot, version), source: 'default', configured: false };
+    return { path: defaultEnginePath(cliRoot, version, { useStore: true }), source: 'default', configured: false };
 }
 
 /** Resolve one SDK identity without loading engine code or writing project files. */
@@ -96,4 +108,4 @@ function resolveEngineSelection(root, options = {}) {
     }
 }
 
-module.exports = { assertSdkComplete, resolveConfiguredEnginePath, resolveEnginePath, resolveEngineSelection, locateEngine };
+module.exports = { assertSdkComplete, resolveConfiguredEnginePath, resolveEnginePath, resolveRuntimeEnginePath, resolveEngineSelection, locateEngine };

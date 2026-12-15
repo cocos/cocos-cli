@@ -51,7 +51,7 @@ function diagnose(root, { projectRoot, explicitPath, defaultRegistry } = {}) {
         environment: { node: process.version, platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules },
         project: projectRoot ? path.resolve(projectRoot) : null,
         engine: null, compatibility: null, runtimeInterfaces: 'not-tested',
-        parts: null, lastInitialization: null, warnings: [], errors: [],
+        parts: null, partsError: null, lastInitialization: null, warnings: [], errors: [],
     };
     try {
         const policy = readPolicy(root);
@@ -60,10 +60,13 @@ function diagnose(root, { projectRoot, explicitPath, defaultRegistry } = {}) {
         const selection = resolveEngineSelection(root, { explicitPath, projectRoot: report.project, projectConfig });
         report.engine = engineIdentity(selection);
         // The engine built for the browser is a part of its own; a downloaded engine has it only once preview or scene was used.
-        report.parts = describeParts(root, selection.path, defaultRegistry) ?? null;
+        // A failed inspection must not turn into "a complete engine": keep the error where callers can tell it from the engine's own.
+        try { report.parts = describeParts(root, selection.path, defaultRegistry) ?? null; }
+        catch (error) { report.parts = null; report.partsError = error.message; }
         if (report.parts && !report.parts.installed.includes('browser-engine')) report.compatibility.profile = 'runtime';
         const match = checkEngineCompatibility(selection, root, report.compatibility.profile);
         report.compatibility.passed = true;
+        if (report.partsError) throw new Error(`Cannot inspect the engine parts of ${selection.path}: ${report.partsError}`);
         if (match.experimental) report.warnings.push('Experimental successor engine; full compatibility is not guaranteed.');
         if (!selection.revision) report.warnings.push('Engine revision is unrecorded; the version alone does not identify source changes.');
         report.ok = true;
@@ -109,4 +112,4 @@ function recordInitialization(root, projectRoot, selection) {
     return record;
 }
 
-module.exports = { diagnose, recordInitialization };
+module.exports = { diagnose, recordInitialization, projectEngineSettings };

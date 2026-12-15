@@ -421,34 +421,6 @@ async function packEntry({ planned, revision, registry, engineRegistry, name, ve
     }
 }
 
-/**
- * 写一个组件的压缩包。已经发布出去的下载地址对应的内容不能再变（装过它的机器记着摘要，缓存也可能按地址存着）：
- * 默认的文件名还没有，就用默认的；已经有了而且内容一样，就沿用；内容不一样（--force 重打，比如工具或依赖变了），
- * 写成带摘要的新文件名，旧文件原样留着。
- */
-async function publishArchive(directory, file, files, root) {
-    const staged = path.join(directory, `.${crypto.randomUUID()}.partial`);
-    try {
-        const archive = await writeArchive(files, root, staged);
-        const content = base => `${base.replace(/\.tgz$/, '')}-${archive.sha256.slice(0, 12)}.tgz`;
-        let name = file;
-        let kept = false;
-        const current = path.join(directory, file);
-        if (fs.existsSync(current)) {
-            if (await fileHash({ source: current }) === archive.sha256) kept = true;
-            else name = content(file);
-        }
-        if (kept || (name !== file && fs.existsSync(path.join(directory, name)))) {
-            await fsp.rm(staged, { force: true });
-            return { name, kept: true, ...archive };
-        }
-        await fsp.rename(staged, path.join(directory, name));
-        return { name, kept: false, ...archive };
-    } finally {
-        await fsp.rm(staged, { force: true });
-    }
-}
-
 async function packCliComponents(options) {
     const source = options.source || path.join(__dirname, '..');
     const planned = await planCliComponents({ source, platforms: options.platforms, dryRun: Boolean(options.dryRun) });
@@ -505,7 +477,7 @@ async function packCliComponents(options) {
         if (!item.files) { item.skipped = 'no files'; continue; }
         const entry = index.components[item.name] ??= { title: component.title, deps: component.deps, packs: component.packs, artifacts: {} };
         Object.assign(entry, { title: component.title, deps: component.deps, packs: component.packs });
-        const file = `${item.name}${item.artifact === 'any' ? '' : `-${item.artifact}`}.tgz`;
+        const baseName = `${item.name}${item.artifact === 'any' ? '' : `-${item.artifact}`}`;
         const existing = entry.artifacts[item.artifact];
         if (existing && !options.force && fs.existsSync(path.join(summary.output, existing.file))) {
             // 修订号相同，内容就相同；已经发布的压缩包不重写，装过它的机器记着它的摘要
@@ -513,10 +485,10 @@ async function packCliComponents(options) {
             continue;
         }
         options.onProgress?.(item);
-        const archive = await publishArchive(directory, file, component.files, planned.root);
+        // 压缩包按内容命名（<名字>-<摘要前缀>.tgz）：同一个下载地址永远是同一份内容，--force 重打出不同内容也不会动已经发布的文件
+        const archive = await writeArchive(component.files, planned.root, directory, baseName);
         Object.assign(item, { sha256: archive.sha256, bytes: archive.bytes });
-        if (archive.kept) item.kept = true;
-        entry.artifacts[item.artifact] = { file: `${relative}/${archive.name}`, sha256: archive.sha256, bytes: archive.bytes, files: item.files, unpackedBytes: item.unpackedBytes };
+        entry.artifacts[item.artifact] = { file: `${relative}/${archive.file}`, sha256: archive.sha256, bytes: archive.bytes, files: item.files, unpackedBytes: item.unpackedBytes };
         advertise();
         await writeJson(indexFile, index); // 每写完一个就落盘，中途打断也留下可用的索引
     }

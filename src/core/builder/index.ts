@@ -252,6 +252,16 @@ function mergeBuildStageRuntimeOptions(buildOptions: IBuildTaskOption<any>, opti
     }
 }
 
+/**
+ * 保存下来的构建配置里记的引擎目录。原生平台的 make 读的是 cocosParams.enginePath，
+ * 旧的配置甚至没有 engineInfo（整个文件就是 cocosParams），这时候也要装对应引擎的分包。
+ */
+function savedBuildEnginePath(buildOptions: IBuildTaskOption<any>): string | undefined {
+    const saved = buildOptions as { cocosParams?: { enginePath?: unknown }; cMakeConfig?: unknown; enginePath?: unknown };
+    const candidates = [buildOptions.engineInfo?.typescript?.path, saved.cocosParams?.enginePath, saved.cMakeConfig ? saved.enginePath : undefined];
+    return candidates.find((value): value is string => typeof value === 'string' && !!value);
+}
+
 export async function executeBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions, onProgress?: BuildStageProgressCallback): Promise<IBuildResultData> {
     if (!options.taskName) {
         options.taskName = stageName;
@@ -268,7 +278,7 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
         if (!buildOptions) {
             throw new Error('Build options is not exist!');
         }
-        const savedEngine = buildOptions.engineInfo?.typescript?.path;
+        const savedEngine = savedBuildEnginePath(buildOptions);
         await ensureEnginePlatform(options.platform, savedEngine ? { enginePath: savedEngine } : undefined);
         mergeBuildStageRuntimeOptions(buildOptions, options);
         let result: IBuildResultData;

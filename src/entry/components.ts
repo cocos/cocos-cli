@@ -9,6 +9,7 @@
  */
 import { createHash } from 'crypto';
 import { existsSync, readFileSync } from 'fs';
+import { rm } from 'fs/promises';
 import { homedir } from 'os';
 import { join, resolve } from 'path';
 import catalog from './catalog.json';
@@ -301,6 +302,7 @@ async function installComponent(install: CliInstall, index: CliIndex, name: stri
     await installArchive({
         client, registry, artifact, target: install.root, temporary: join(stateDir, 'tmp'), label: `CLI component ${name}`,
         onProgress: percent => console.error(`[CLI] Downloading component ${name}: ${percent}%`),
+        beforeExtract: () => rm(join(stateDir, 'components', `${name}.json`), { force: true }),
     });
     const state: InstalledComponent = {
         schemaVersion: 1, name, artifact: key, host: hostKey(), sha256: artifact.sha256, bytes: artifact.bytes,

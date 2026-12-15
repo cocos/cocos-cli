@@ -39,13 +39,17 @@
       "deps": ["native-common"],
       "paths": ["native/external/android", "templates/android", "templates/google-play"]
     },
-    "native-ios": {
+    "native-apple": {
       "deps": ["native-common"],
+      "paths": ["scripts/native-pack-tool/xcode"]
+    },
+    "native-ios": {
+      "deps": ["native-apple"],
       "paths": ["native/external/ios", "native/external/ios-xcframework", "native/external/ios-m1-simulator", "templates/ios"]
     },
     "native-mac": {
-      "deps": ["native-common"],
-      "paths": ["native/external/mac", "templates/mac", "scripts/native-pack-tool/xcode"]
+      "deps": ["native-apple"],
+      "paths": ["native/external/mac", "templates/mac"]
     },
     "native-windows": {
       "deps": ["native-common"],
