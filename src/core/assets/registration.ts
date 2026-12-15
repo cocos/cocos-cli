@@ -156,7 +156,9 @@ export class AssetRegistrationRegistry {
                     root: input.root, phase, database: database && Object.freeze({ ...database }),
                 } satisfies AssetHookContext));
             } catch (error) {
-                throw new Error(`Asset hook ${phase} failed: ${input.extensionId}@${input.version}, ${reference.entry}#${reference.export}`, { cause: error });
+                const failure = new Error(`Asset hook ${phase} failed: ${input.extensionId}@${input.version}, ${reference.entry}#${reference.export}`, { cause: error });
+                // Creator executes lifecycle callbacks safely: report and continue.
+                console.error(failure);
             }
         }
     }

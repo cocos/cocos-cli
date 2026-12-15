@@ -9,8 +9,10 @@ describe('explicit asset registration', () => {
     let root: string;
     let loader: jest.Mock;
     let registry: AssetRegistrationRegistry;
+    let report: jest.SpyInstance;
 
     beforeEach(async () => {
+        report = jest.spyOn(console, 'error').mockImplementation(() => {});
         fixture = await realpath(await mkdtemp(join(tmpdir(), 'asset-registration-')));
         root = join(fixture, 'plugin');
         await mkdir(join(root, 'resources'), { recursive: true });
@@ -18,7 +20,7 @@ describe('explicit asset registration', () => {
         loader = jest.fn().mockResolvedValue({});
         registry = createRegistry();
     });
-    afterEach(async () => { await rm(fixture, { recursive: true, force: true }); });
+    afterEach(async () => { jest.restoreAllMocks(); await rm(fixture, { recursive: true, force: true }); });
 
     function createRegistry() {
         return new AssetRegistrationRegistry(fixture, join(fixture, 'library'), [
@@ -147,6 +149,39 @@ describe('explicit asset registration', () => {
         expect(loader).not.toHaveBeenCalled();
     });
 
+    it.each([1, 2])('runs remaining afterReady callbacks and logs %i failure(s) like Creator', async failureCount => {
+        const calls: string[] = [];
+        loader.mockResolvedValue({ hook: async (context: { extensionId: string }) => {
+            calls.push(context.extensionId);
+            if (context.extensionId === 'a.first' || failureCount === 2) { throw new Error('callback failed'); }
+        } });
+        for (const [publisher, name] of [['a', 'first'], ['z', 'last']]) {
+            await registry.register(registration({ extensionId: `${publisher}.${name}`, name, mount: undefined,
+                hooks: { afterReady: { entry: './handler.cjs', export: 'hook' } } }));
+        }
+        await registry.freeze();
+        await expect(registry.runHook('afterReady')).resolves.toBeUndefined();
+        expect(report).toHaveBeenCalledTimes(failureCount);
+        expect(report.mock.calls[0][0].message).toMatch(/afterReady.*a.first@1.0.0.*handler.cjs#hook/);
+        expect(calls).toEqual(['a.first', 'z.last']);
+    });
+
+    it('continues beforeReady callbacks after a plugin failure like Creator', async () => {
+        const calls: string[] = [];
+        loader.mockResolvedValue({ hook: async (context: { extensionId: string }) => {
+            calls.push(context.extensionId);
+            throw new Error('pre-ready failed');
+        } });
+        for (const [publisher, name] of [['a', 'first'], ['z', 'last']]) {
+            await registry.register(registration({ extensionId: `${publisher}.${name}`, name, mount: undefined,
+                hooks: { beforeReady: { entry: './handler.cjs', export: 'hook' } } }));
+        }
+        await registry.freeze();
+        await expect(registry.runHook('beforeReady')).resolves.toBeUndefined();
+        expect(report).toHaveBeenCalledTimes(2);
+        expect(calls).toEqual(['a.first', 'z.last']);
+    });
+
     it('rejects reserved handler names before publishing a mount', async () => {
         await expect(registry.register(registration({ handlers: [
             { name: 'text', extensions: ['.custom'], entry: './handler.cjs', factory: 'create' },
@@ -168,7 +203,8 @@ describe('explicit asset registration', () => {
         ], hooks: { beforeInit: { entry: './handler.cjs', export: 'missing' } } }));
         await registry.freeze();
         await expect(registry.handlers[0].handlers[0].load()).rejects.toThrow(/example.resources@1.0.0.*handler.cjs#missing/);
-        await expect(registry.runHook('beforeInit')).rejects.toThrow(/beforeInit.*example.resources@1.0.0/);
+        await registry.runHook('beforeInit');
+        expect(report.mock.calls[0][0].message).toMatch(/beforeInit.*example.resources@1.0.0/);
     });
 
     it('loads an actual CJS module without calling load/unload or undeclared methods', async () => {
@@ -189,7 +225,8 @@ describe('explicit asset registration', () => {
         await rm(moduleDir, { recursive: true });
         await symlink(fixture, moduleDir, 'junction');
         await writeFile(join(fixture, 'entry.cjs'), 'exports.hook = () => {};');
-        await expect(registry.runHook('afterInit')).rejects.toThrow('afterInit');
+        await registry.runHook('afterInit');
+        expect(report.mock.calls[0][0].message).toContain('afterInit');
         expect(loader).not.toHaveBeenCalled();
     });
 
@@ -206,7 +243,8 @@ describe('explicit asset registration', () => {
         await registry.register(registration({ hooks: { beforeRefresh: { entry: './handler.cjs', export: 'hook' } } }));
         await registry.freeze();
         setAssetExtensionRegistry(registry);
-        await expect(runAssetHook('beforeRefresh')).rejects.toThrow('beforeRefresh');
+        await runAssetHook('beforeRefresh');
+        expect(report.mock.calls[0][0].cause.message).toContain('Cannot refresh assets from control hook beforeRefresh');
         expect(() => assertAssetOperationAllowed('refresh')).not.toThrow();
     });
 
@@ -258,6 +296,7 @@ describe('explicit asset registration', () => {
     it('does not invoke inherited object methods as named hook exports', async () => {
         await registry.register(registration({ hooks: { afterInit: { entry: './handler.cjs', export: 'toString' } } }));
         await registry.freeze();
-        await expect(registry.runHook('afterInit')).rejects.toThrow('afterInit');
+        await registry.runHook('afterInit');
+        expect(report.mock.calls[0][0].message).toContain('afterInit');
     });
 });

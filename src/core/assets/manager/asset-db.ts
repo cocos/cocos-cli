@@ -26,8 +26,9 @@ const AssetDBPriority: Record<string, number> = {
 
 interface IStartupDatabaseHandleInfo {
     name: string;
-    afterPreImportResolve: Function;
-    finish?: Function;
+    resume: () => void;
+    cancel: (reason: unknown) => void;
+    completion: Promise<void>;
 }
 
 interface IStartupDatabaseCleanupInfo {
@@ -140,15 +141,14 @@ class AssetDBManager extends EventEmitter {
         try {
             await runAssetHook('beforePreStart');
             assetDBNames = await this._prepareStartupDatabases();
-            await runAssetHook('afterPreStart');
             if (AssetDBManager.useCache) {
                 await this._startFromCache(assetDBNames);
             } else {
                 await this._startDirectly(assetDBNames);
             }
-            await afterStartDB(this.assetDBInfo);
+            await finalizeStartup();
             await runAssetHook('beforeReady');
-            await runAssetHook('afterReady');
+            assertAssetExtensionsCurrent();
         } catch (error) {
             await this._rollbackStartupDatabases(assetDBNames);
             throw error;
@@ -158,6 +158,12 @@ class AssetDBManager extends EventEmitter {
         // 性能测试: 资源冷导入
         newConsole.trackTimeEnd('asset-db:ready', { output: true });
         this.emit('assets:ready');
+        // Ready is already public. Post-ready hook failures cannot undo it.
+        try {
+            await runAssetHook('afterReady');
+        } catch (error) {
+            console.error(error);
+        }
         // TODO 不是常驻模式，则无需开启，启动成功后，开始加载尚未注册的资源处理器
         // this.assetHandlerManager.activateRegisterAll();
 
@@ -177,8 +183,6 @@ class AssetDBManager extends EventEmitter {
         for (const name in this.assetDBMap) {
             const db = this.assetDBMap[name];
             if (db) {
-                try { await runAssetHook('beforeStopDB', { name, target: db.options.target }); }
-                catch (error) { errors.push(error); }
                 try { await db.stop(); }
                 catch (error) { errors.push(error); continue; }
                 this.emit('db-removed', db);
@@ -188,34 +192,10 @@ class AssetDBManager extends EventEmitter {
                         this.assetDBInfo[name].state = 'none';
                     }
                 }
-                try { await runAssetHook('afterStopDB', { name, target: db.options.target }); }
-                catch (error) { errors.push(error); }
             }
         }
         if (errors.length === 1) { throw errors[0]; }
         if (errors.length > 1) { throw new AggregateError(errors, 'Failed to stop all asset databases cleanly.'); }
-    }
-
-    /**
-     * 首次启动数据库
-     */
-    private async _start() {
-        newConsole.trackMemoryStart('assets:worker-init: preStart');
-        const assetDBNames = Object.keys(this.assetDBInfo).sort((a, b) => (AssetDBPriority[b] || 0) - (AssetDBPriority[a] || 0));
-        const startupDatabaseQueue: IStartupDatabaseHandleInfo[] = [];
-        for (const assetDBName of assetDBNames) {
-            const db = await this._createDB(this.assetDBInfo[assetDBName]);
-            const waitingStartupDBInfo = await this._preStartDB(db);
-            startupDatabaseQueue.push(waitingStartupDBInfo);
-        }
-        newConsole.trackMemoryEnd('asset-db:worker-init: preStart');
-
-        newConsole.trackMemoryStart('assets:worker-init: startup');
-        for (let i = 0; i < startupDatabaseQueue.length; i++) {
-            const startupDatabase = startupDatabaseQueue[i];
-            await this._startupDB(startupDatabase);
-        }
-        newConsole.trackMemoryEnd('asset-db:worker-init: startup');
     }
 
     /**
@@ -296,9 +276,23 @@ class AssetDBManager extends EventEmitter {
      * 全部目录注册完成后，按原优先级直接启动已创建的数据库。
      */
     private async _startDirectly(assetDBNames: readonly string[]) {
-        for (const assetDBName of assetDBNames) {
-            await this._startDB(assetDBName);
-            this.emit('assets:db-ready', this.assetDBInfo[assetDBName]);
+        const prepared: IStartupDatabaseHandleInfo[] = [];
+        try {
+            for (const name of assetDBNames) {
+                await runAssetHook('beforeStartDB', { name, target: this.assetDBInfo[name].target });
+                prepared.push(await this._preStartDB(this.assetDBMap[name]));
+            }
+            // Creator finishes pre-imports in every DB before full imports resume.
+            await runAssetHook('afterPreStart');
+            for (const handle of prepared) {
+                await this._startupDB(handle);
+                await runAssetHook('afterStartDB', { name: handle.name, target: this.assetDBInfo[handle.name].target });
+                this.emit('assets:db-ready', this.assetDBInfo[handle.name]);
+            }
+        } catch (error) {
+            for (const handle of prepared) { handle.cancel(error); }
+            await Promise.allSettled(prepared.map(handle => handle.completion));
+            throw error;
         }
     }
 
@@ -308,9 +302,12 @@ class AssetDBManager extends EventEmitter {
     private async _startFromCache(assetDBNames: readonly string[]) {
         console.debug('try start all assetDB from cache...');
         for (const assetDBName of assetDBNames) {
-            await this._startDB(assetDBName, true);
+            // Creator's cache path does not dispatch per-DB startup hooks,
+            // including when a missing or corrupt cache falls back to imports.
+            await this._startDB(assetDBName, true, false);
             this.emit('assets:db-ready', this.assetDBInfo[assetDBName]);
         }
+        await runAssetHook('afterPreStart');
     }
 
     public isBusy() {
@@ -400,38 +397,31 @@ class AssetDBManager extends EventEmitter {
      * @returns 
      */
     private async _preStartDB(db: assetdb.AssetDB) {
-        const hooks: Record<string, Function> = {
-            afterScan,
-        };
-        // HACK 目前因为一些特殊的导入需求，将 db 启动流程强制分成了两次
-        return await new Promise<IStartupDatabaseHandleInfo>(async (resolve, reject) => {
-            const handleInfo: IStartupDatabaseHandleInfo = {
-                name: db.options.name,
-                afterPreImportResolve: () => {
-                    console.error(`Start database ${db.options.name} failed!`);
-                    // 防止意外情况下，资源进程卡死无任何信息
-                    handleInfo.finish && handleInfo.finish();
+        let resume!: () => void;
+        let cancel!: (reason: unknown) => void;
+        const continuation = new Promise<void>((resolve, reject) => { resume = resolve; cancel = reject; });
+        let prepared!: (handle: IStartupDatabaseHandleInfo) => void;
+        let failed!: (reason: unknown) => void;
+        const result = new Promise<IStartupDatabaseHandleInfo>((resolve, reject) => { prepared = resolve; failed = reject; });
+        const name = db.options.name;
+        newConsole.trackTimeStart(`asset-db:worker-startup-database[${name}]`);
+        newConsole.trackMemoryStart(`asset-db:worker-startup-database[${name}]`);
+        this.assetDBInfo[name].state = 'start';
+        const preImporterHandler = getPreImporterHandler(this.assetDBInfo[name].preImportExtList);
+        if (preImporterHandler) { db.preImporterHandler = preImporterHandler; }
+        const completion = Promise.resolve().then(async () => {
+            await db.start({ hooks: {
+                afterScan,
+                afterPreImport: async () => {
+                    await afterPreImport(db);
+                    prepared({ name, resume, cancel, completion });
+                    await continuation;
                 },
-            };
-            // HACK 1/3 启动数据库时，不导入全部资源，先把预导入资源导入完成后进入等待状态
-            hooks.afterPreImport = async () => {
-                await afterPreImport(db);
-                console.debug(`PreImport db ${db.options.name} success`);
-                resolve(handleInfo);
-                return new Promise((resolve) => {
-                    handleInfo.afterPreImportResolve = resolve;
-                });
-            };
-            hooks.afterStart = () => {
-                handleInfo.finish && handleInfo.finish();
-            };
-            db.start({
-                hooks,
-            }).catch((error) => {
-                reject(error);
-            });
-            this.assetDBInfo[db.options.name].state = 'start';
+            } });
         });
+        // Observe failures even while another database is being prepared.
+        void completion.then(() => prepared({ name, resume, cancel, completion }), failed);
+        return result;
     }
 
     /**
@@ -441,11 +431,8 @@ class AssetDBManager extends EventEmitter {
     private async _startupDB(startupDatabase: IStartupDatabaseHandleInfo) {
         console.debug(`Start up the '${startupDatabase.name}' database...`);
         newConsole.trackTimeStart(`asset-db: startup '${startupDatabase.name}' database...`);
-        // 2/3 结束 afterPreImport 预留的等待状态，正常进入资源的导入流程,标记 finish 作为结束判断
-        await new Promise(async (resolve) => {
-            startupDatabase.finish = resolve;
-            startupDatabase.afterPreImportResolve();
-        });
+        startupDatabase.resume();
+        await startupDatabase.completion;
         newConsole.trackTimeEnd(`asset-db:worker-startup-database[${startupDatabase.name}]`, { output: true });
         newConsole.trackMemoryEnd(`asset-db:worker-startup-database[${startupDatabase.name}]`);
 
@@ -459,10 +446,10 @@ class AssetDBManager extends EventEmitter {
      * 启动某个指定数据库
      * @param name 
      */
-    public async _startDB(name: string, useCache = false) {
+    public async _startDB(name: string, useCache = false, notifyHooks = true) {
         assertAssetExtensionsCurrent();
         const database = { name, target: this.assetDBInfo[name].target };
-        await runAssetHook('beforeStartDB', database);
+        if (notifyHooks) { await runAssetHook('beforeStartDB', database); }
         const db = this.assetDBMap[name];
         let restored = false;
         if (useCache && existsSync(db.cachePath)) {
@@ -478,7 +465,7 @@ class AssetDBManager extends EventEmitter {
         }
         if (!restored) { await this._startDBDirectly(name); }
         // Hook failures must not be treated as a corrupt cache and retried.
-        await runAssetHook('afterStartDB', database);
+        if (notifyHooks) { await runAssetHook('afterStartDB', database); }
     }
 
     private async _startDBDirectly(name: string) {
@@ -599,13 +586,14 @@ class AssetDBManager extends EventEmitter {
         if (!db) {
             return;
         }
-        await runAssetHook('beforeStopDB', { name, target: db.options.target });
+        const database = { name, target: db.options.target };
+        if (this.ready) { await runAssetHook('beforeStopDB', database); }
         await db.stop();
+        if (this.ready) { await runAssetHook('afterStopDB', database); }
         this.emit('db-removed', db);
         delete this.assetDBMap[name];
         delete this.assetDBInfo[name];
         this.emit('assets:db-close', name);
-        await runAssetHook('afterStopDB', { name, target: db.options.target });
     }
 
     /**
@@ -943,7 +931,7 @@ async function afterPreImport(db: assetdb.AssetDB) {
     db.taskManager.stop();
 }
 
-async function afterStartDB(dbInfoMap: Record<string, IAssetDBInfo>) {
+async function finalizeStartup() {
     await assetHandlerManager.compileEffect(true);
     // 启动数据库后，打开 effect 导入后的自动重新生成 effect.bin 开关
     await assetHandlerManager.startAutoGenEffectBin();

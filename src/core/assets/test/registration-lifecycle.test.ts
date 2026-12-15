@@ -114,16 +114,19 @@ describe('asset initialization / registration / start boundary', () => {
         expect(await readFile(log, 'utf8')).toBe('beforeInit\nafterInit\n');
     });
 
-    it('fails closed after a startup hook failure and requires a fresh project session', async () => {
+    it('logs a plugin callback failure and continues initialization like Creator', async () => {
+        const report = jest.spyOn(console, 'error').mockImplementation(() => {});
         await writeFile(join(fixture, 'hooks.cjs'), 'exports.fail = () => { throw Error("hook failure"); };');
         input.hooks = { afterInit: { entry: './hooks.cjs', export: 'fail' } };
         await core.initAssetDB({ discovery: 'external' });
         await core.registerAssetExtension(input);
-        await expect(core.startAssetDB()).rejects.toThrow('afterInit');
-        await expect(core.startAssetDB()).rejects.toThrow('afterInit');
-        expect(mockDBStart).not.toHaveBeenCalled();
+        await expect(core.startAssetDB()).resolves.toBeUndefined();
+        await core.startAssetDB();
+        expect(report.mock.calls[0][0].message).toContain('afterInit');
+        expect(mockDBStart).toHaveBeenCalledTimes(1);
         expect(mockDBInit).toHaveBeenCalledTimes(1);
-        expect(mockDBStop).toHaveBeenCalledTimes(1);
+        expect(mockDBStop).not.toHaveBeenCalled();
+        report.mockRestore();
     });
 
     it('preserves default init/start and prevents mixing discovery modes', async () => {

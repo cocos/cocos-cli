@@ -46,7 +46,13 @@ Supported phases are `beforeInit` / `afterInit`, `beforePreStart` / `afterPreSta
 
 Hooks receive `AssetHookContext`: project path, extension identity, canonical extension root, phase, and database name / target when applicable. The context does not expose an internal manager. Hook execution is serial and follows `dependsOn` extension IDs; unrelated extensions use stable ID order. Missing dependencies and cycles fail before extension code runs.
 
-Both cold startup and cache restoration execute a single pair of DB startup hooks. A corrupt cache falls back inside that pair; a hook failure does not cause a second startup attempt. Ready hooks complete before the Ready event. Startup failure rolls back newly created DBs and an external registration session requires a new project process before retrying. Stop attempts cleanup for all DBs and reports failures. A hook cannot recursively start, stop, or refresh assets and wait for its own operation.
+Hook timing follows Creator. Cold startup calls `beforePreStart`, prepares all databases, then runs each database's `beforeStartDB` and pre-import phase. `afterPreStart` runs after every database has finished pre-import, before full imports resume. Full startup then completes per database, followed by its `afterStartDB` callback. Cache startup calls `beforePreStart` and restores databases, then calls `afterPreStart`; like Creator, this path does not call `beforeStartDB` / `afterStartDB`, including when a missing or corrupt cache falls back to imports.
+
+After all databases and CLI core finalization complete, `beforeReady` runs while `ready` is false. CLI then sets `ready = true`, emits `assets:ready`, and awaits `afterReady`. Work needed before database preparation belongs in `beforePreStart`; work before a cold-start database's pre-import belongs in `beforeStartDB`. The start promise waits for `afterReady`, but the Ready event has already been published.
+
+Creator executes lifecycle callbacks safely. A plugin callback or hook module failure is reported with extension identity and the remaining callbacks and lifecycle continue. This applies to every phase, including `beforeReady` and `afterReady`; plugin callback errors do not veto startup. Invalid registration, stale plugin sessions and core DB or finalization failures remain host errors and prevent successful startup. Core startup failure rolls back newly created DBs, and an external registration session requires a new project process before retrying.
+
+An explicit removal of a running database calls `beforeStopDB`, stops the database, calls `afterStopDB`, then publishes removal notifications and removes the instance. Full resource-service shutdown does not dispatch those removal hooks. Stop attempts cleanup for all DBs and reports failures. A hook cannot recursively start, stop, or refresh assets and wait for its own operation.
 
 ## Validation
 
