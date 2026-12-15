@@ -105,7 +105,8 @@ function withEngineLock<T>(enginePath: string, action: () => Promise<T>): Promis
     return shared.withDirectoryLock(join(enginePath, shared.STATE_DIR, 'lock'), action, {
         timeoutMs: Number(process.env.COCOS_ENGINE_LOCK_TIMEOUT_MS || 60 * 60 * 1000),
         graceMs: Number(process.env.COCOS_ENGINE_LOCK_GRACE_MS || 10_000),
-        onWait: () => console.log(`[Engine] Waiting for another process to finish installing engine parts into ${enginePath}`),
+        // 等待的提示写到 stderr，stdout 留给 --json
+        onWait: () => console.error(`[Engine] Waiting for another process to finish installing engine parts into ${enginePath}`),
         timeoutMessage: owner => `Timed out waiting for another process${owner ? ` (pid ${owner.pid})` : ''} to finish installing engine parts into ${enginePath}`,
     });
 }
