@@ -41,6 +41,8 @@ const config: IPlatformBuildPluginConfig = {
         encrypted: { ...baseNativeCommonOptions.encrypted, hidden: false },
         xxteaKey: { ...baseNativeCommonOptions.xxteaKey, hidden: false },
         compressZip: { ...baseNativeCommonOptions.compressZip, hidden: false },
+        // 在平台面板显示原生任务调度系统。
+        JobSystem: { ...baseNativeCommonOptions.JobSystem, hidden: false },
         executableName: {
             label: 'i18n:ios.options.executable_name',
             default: '',
