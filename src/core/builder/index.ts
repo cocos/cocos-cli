@@ -109,10 +109,11 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
     let buildSuccess = true;
     const restoreLogSink = newConsole.createLogSinkRestorer();
 
+    const platformLabel = pluginManager.getPlatformLogLabel(platform);
     // 显示构建开始信息
     try {
         const builder = await createBuildTask(platform, options);
-        newConsole.buildStart(platform);
+        newConsole.buildStart(platformLabel);
 
         // 监听构建进度
         builder.on('update', (message: string, progress: number) => {
@@ -125,7 +126,7 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
         if (!buildSuccess) {
             restoreLogSink();
         }
-        newConsole.buildComplete(platform, duration, buildSuccess);
+        newConsole.buildComplete(platformLabel, duration, buildSuccess);
         builder.buildExitRes.dest = utils.Path.resolveToUrl(builder.buildExitRes.dest, 'project');
         console.debug(JSON.stringify(builder.buildExitRes));
         return buildSuccess ? builder.buildExitRes : { code: BuildExitCode.BUILD_FAILED, reason: 'Build failed!' };
@@ -133,7 +134,7 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
         buildSuccess = false;
         const duration = formatMSTime(Date.now() - startTime);
         newConsole.error(error);
-        newConsole.buildComplete(platform, duration, false);
+        newConsole.buildComplete(platformLabel, duration, false);
         // 如果错误对象包含 code 属性，使用该错误码（如 500）
         let errorCode = error?.code && typeof error.code === 'number' ? error.code as BuildExitCode : BuildExitCode.BUILD_FAILED;
         if (errorCode === BuildExitCode.BUILD_SUCCESS) {
@@ -406,6 +407,10 @@ export function queryBundleConfig() {
 
 export function queryTextureCompressConfig() {
     return pluginManager.queryTextureCompressConfig();
+}
+
+export function updatePlatformDisplayNames(names: Record<string, string>): void {
+    pluginManager.updatePlatformDisplayNames(names);
 }
 
 export function queryPlatformConfig() {

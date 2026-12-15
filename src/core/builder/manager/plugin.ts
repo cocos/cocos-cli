@@ -14,7 +14,7 @@ import { configGroups, textureFormatConfigs, formatsInfo, defaultSupport } from 
 import { BundlecompressionTypeMap, BundlePlatformTypes } from '../share/bundle-utils';
 import { newConsole } from '../../base/console';
 import builderConfig from '../share/builder-config';
-import { createBuilderPlatformMetadataNodes, createBuilderRenderSchema } from '../share/metadata';
+import { createBuilderPlatformMetadataNodes, createBuilderRenderSchema, formatBuilderPlatformTitle } from '../share/metadata';
 import { configurationRegistry } from '../../configuration';
 import type { ICocosConfigurationPropertySchema } from '../../configuration/script/metadata';
 import { GlobalPaths } from '../../../global';
@@ -273,6 +273,7 @@ export class PluginManager extends EventEmitter {
     // 记录已注册的插件名称
     public packageRegisterInfo: Map<string, InternalPackageInfo> = new Map();
 
+    private platformDisplayNames = new Map<string, string>();
     private platformRegisterInfoPool: Map<string, IPlatformRegisterInfo> = new Map();
 
     constructor() {
@@ -367,7 +368,14 @@ export class PluginManager extends EventEmitter {
         });
         // The configuration registry publishes defaults and metadata together. No separate
         // setProject writes may survive a failed registration.
-        await configurationRegistry.register('builder', { defaults, nodes });
+        await configurationRegistry.register('builder', {
+            defaults,
+            // Reuse the validated schema, but resolve the title when settings are queried.
+            nodes: () => nodes.map(node => ({
+                ...node,
+                title: this.platformConfig[platform] ? formatBuilderPlatformTitle(this.getPlatformDisplayName(platform)) : node.title,
+            })),
+        });
         for (const field of fields) { Object.assign(this, { [field]: draft[field] }); }
         if (info.type === 'register') {
             this.platformRegisterInfoPool.set(platform, info);
@@ -378,6 +386,8 @@ export class PluginManager extends EventEmitter {
                 group.support.rgba = lodash.union(group.support.rgba, texture.support.rgba);
             }
         }
+        // A name update may arrive while the registration draft is being validated.
+        this.refreshPlatformNames();
         for (const [ruleName, rule] of Object.entries(config.verifyRuleMap || {})) {
             validatorManager.addRule(ruleName, rule, platform + pkgName);
         }
@@ -699,7 +709,7 @@ export class PluginManager extends EventEmitter {
             }
             const { config } = registerInfo;
             const configWithDisplayKeys = config as I18nDisplayRecord;
-            platformConfig.name = config.displayName;
+            platformConfig.name = this.platformDisplayNames.get(platform) ?? config.displayName;
             platformConfig.nameI18nKey = configWithDisplayKeys.displayNameI18nKey;
 
             if (config.buildTemplateConfig && config.buildTemplateConfig.templates.length) {
@@ -1147,11 +1157,45 @@ export class PluginManager extends EventEmitter {
         return Object.assign({}, commonOptions, options);
     }
 
+    /** Replace this Builder instance's labels without changing registration or platform IDs. */
+    public updatePlatformDisplayNames(names: Record<string, string>): void {
+        if (!names || typeof names !== 'object' || (Object.getPrototypeOf(names) !== Object.prototype && Object.getPrototypeOf(names) !== null)) {
+            throw new TypeError('Expected a platform display name map.');
+        }
+        const next = new Map<string, string>();
+        for (const [id, name] of Object.entries(names)) {
+            if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(id) || Object.hasOwn(Object.prototype, id) || typeof name !== 'string' || !name.trim()) {
+                throw new TypeError(`Invalid display name entry for platform: ${id}`);
+            }
+            next.set(id, name.trim());
+        }
+        this.platformDisplayNames = next;
+        this.refreshPlatformNames();
+    }
+
+    private refreshPlatformNames(): void {
+        for (const [id, info] of this.platformRegisterInfoPool) {
+            const config = this.platformConfig[id];
+            if (config) {
+                config.name = this.platformDisplayNames.get(id) ?? info.config.displayName;
+            }
+        }
+    }
+
+    private getPlatformDisplayName(platform: string): string {
+        return this.platformDisplayNames.get(platform) ?? (translateDisplayValue(this.platformConfig[platform]?.name || platform) || platform);
+    }
+
+    public getPlatformLogLabel(platform: string): string {
+        const name = this.platformDisplayNames.get(platform);
+        return name && name !== platform ? `${name} (${platform})` : platform;
+    }
+
     public getTexturePlatformConfigs(): Record<string, ITextureCompressConfig> {
         const result: Record<string, ITextureCompressConfig> = {};
         Object.keys(this.platformConfig).forEach((platform) => {
             result[platform] = {
-                name: translateDisplayValue(this.platformConfig[platform].name || platform) || platform,
+                name: this.getPlatformDisplayName(platform),
                 textureCompressConfig: this.platformConfig[platform].texture,
             };
         });
@@ -1246,7 +1290,7 @@ export class PluginManager extends EventEmitter {
 
             return {
                 platform,
-                displayName: translateDisplayValue(config.name || platform) || platform,
+                displayName: this.getPlatformDisplayName(platform),
                 platformType: config.platformType,
                 isNative: config.type === 'native',
                 doc: config.doc,
@@ -1279,10 +1323,8 @@ export class PluginManager extends EventEmitter {
                 };
             }
 
-            const platformConfig = this.platformConfig[platform];
-            const platformName = translateDisplayValue(platformConfig?.name || platform) || platform;
             result[platformType].platformConfigs[platform] = {
-                platformName,
+                platformName: this.getPlatformDisplayName(platform),
                 platformType: bundleConfig.platformType,
                 supportOptions: bundleConfig.supportOptions,
             };
@@ -1310,9 +1352,8 @@ export class PluginManager extends EventEmitter {
                 };
             }
 
-            const platformName = translateDisplayValue(config.name || platform) || platform;
             platformRenderConfigs[platformType].platformConfigs[platform] = {
-                platformName,
+                platformName: this.getPlatformDisplayName(platform),
                 platformType: config.texture.platformType,
                 support: config.texture.support,
             };

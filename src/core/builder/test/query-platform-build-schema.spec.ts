@@ -556,8 +556,12 @@ describe('PluginManager platform config schema queries', () => {
             'Test Platform': platformConfig.buildTemplateConfig,
         };
 
+        pm.updatePlatformDisplayNames({ [TEST_PLATFORM]: 'Custom name' });
         mockLanguage = 'zh';
         pm.refreshDisplayI18nFields();
+        expect(pm.queryPlatformConfig()[0].displayName).toBe('Custom name');
+        expect(pm.platformConfig[TEST_PLATFORM].name).toBe('Custom name');
+        pm.updatePlatformDisplayNames({});
 
         const platforms = pm.queryPlatformConfig();
         const schema = pm.getPlatformBuildSchema(TEST_PLATFORM);

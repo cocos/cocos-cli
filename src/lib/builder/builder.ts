@@ -102,6 +102,15 @@ export async function queryTextureCompressConfig() {
     return builder.queryTextureCompressConfig();
 }
 
+/**
+ * Replace the current Builder session's display names, keyed by platform ID.
+ * Omitted IDs use their registered names. Pass {} to clear all overrides.
+ */
+export async function updatePlatformDisplayNames(names: Record<string, string>): Promise<void> {
+    const builder = await import('../../core/builder');
+    builder.updatePlatformDisplayNames(names);
+}
+
 export async function queryPlatformConfig(): Promise<PlatformConfigItem[]> {
     const builder = await import('../../core/builder');
     return builder.queryPlatformConfig();
