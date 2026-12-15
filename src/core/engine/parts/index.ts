@@ -87,16 +87,16 @@ const megabytes = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MB`;
 
 async function writeJson(file: string, value: unknown): Promise<void> {
     const parent = join(file, '..');
-    // Stage under tmp/ so a crashed rename cannot leave a sibling of engine.json that blocks first-install recovery.
-    const staging = join(parent, 'tmp');
-    await mkdir(staging, { recursive: true });
-    const temporary = join(staging, `${basename(file)}.${randomUUID()}.tmp`);
+    await mkdir(parent, { recursive: true });
+    // Unique staging dir removed after rename: no lasting `tmp` sibling, no `engine.json.*.tmp` beside the target.
+    const staging = join(parent, `.write-${randomUUID()}`);
+    await mkdir(staging);
+    const temporary = join(staging, basename(file));
     try {
         await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`);
         await rename(temporary, file);
-    } catch (error) {
-        await rm(temporary, { force: true }).catch(() => undefined);
-        throw error;
+    } finally {
+        await rm(staging, { recursive: true, force: true }).catch(() => undefined);
     }
 }
 
@@ -239,7 +239,8 @@ async function isReadyForFirstInstall(directory: string): Promise<boolean> {
     if (entries.length !== 1 || entries[0] !== shared.STATE_DIR) return false;
     if (shared.readManagedEngine(directory)) return false;
     const stateEntries = await readdir(join(directory, shared.STATE_DIR)).catch(error => { if (missing(error)) return [] as string[]; throw error; });
-    return stateEntries.every(name => name === 'lock' || name === 'tmp');
+    // `.write-<uuid>` is a writeJson staging directory left if a process dies mid-write.
+    return stateEntries.every(name => name === 'lock' || name === 'tmp' || name.startsWith('.write-'));
 }
 
 /** 在一个空目录里开始装某个版本的引擎：记下版本和修订号，再装基础分包 */
