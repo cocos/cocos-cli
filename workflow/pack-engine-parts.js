@@ -93,6 +93,22 @@ async function portableSourceMaps(files) {
         file.content = Buffer.from(normalized);
         file.bytes = file.content.length;
     });
+    // QuickCompiler also writes the absolute bundle path into the map's `file` field.
+    const maps = files.filter(file => !file.content && file.source && /^bin\/\.cache\/dev-cli\/.+\.js\.map$/.test(file.path));
+    await mapLimit(maps, async file => {
+        let parsed;
+        try {
+            parsed = JSON.parse(await fsp.readFile(file.source, 'utf8'));
+        } catch {
+            return;
+        }
+        if (!parsed || typeof parsed !== 'object' || typeof parsed.file !== 'string' || !parsed.file) return;
+        const portable = path.posix.basename(parsed.file.replace(/\\/g, '/'));
+        if (parsed.file === portable) return;
+        parsed.file = portable;
+        file.content = Buffer.from(`${JSON.stringify(parsed)}\n`);
+        file.bytes = file.content.length;
+    });
 }
 
 /** Every file of the engine, grouped by the part that owns it. A file no part claims is an error, not a default. */
@@ -225,15 +241,14 @@ async function packEngineParts(options) {
         const archive = await writeArchive(groups.get(part.name), plan.root, directory, baseName);
         Object.assign(part, archive);
         // The index changes only now that the archive is whole, so an interrupted run leaves the index as it was.
-        const previous = await updateIndex(index => {
+        await updateIndex(index => {
             const entry = index.parts[part.name] ??= { deps: catalog.parts[part.name].deps, artifacts: {} };
             entry.deps = catalog.parts[part.name].deps;
-            const replaced = entry.artifacts[part.artifact]?.file;
             entry.artifacts[part.artifact] = { file: `${plan.version}/${archive.file}`, sha256: archive.sha256, bytes: archive.bytes, files: part.files, unpackedBytes: part.unpackedBytes };
-            return replaced;
         });
-        // The archive this one replaces is no longer listed; downloads started from the old index may still be reading it on some systems.
-        if (previous && previous !== `${plan.version}/${archive.file}`) await fsp.rm(path.join(summary.output, ...previous.split('/')), { force: true }).catch(() => undefined);
+        // Keep superseded content-addressed archives on disk. Clients that already read the old
+        // index may still be downloading them, and concurrent publishers must not delete an
+        // archive another publish just put back into the live index. Cleanup is a separate step.
     }
 
     const registryFile = path.join(summary.output, 'index.json');
@@ -257,7 +272,8 @@ async function main() {
         console.log('node workflow/pack-engine-parts.js [--source ENGINE] [--output DIRECTORY] [--parts a,b] [--default] [--dry-run]\n'
             + 'Cuts a prepared engine into the parts of engine-parts.json and writes a download registry.\n'
             + 'Existing archives of the same engine build are kept, so machine-specific parts can be added from another machine with --parts.\n'
-            + 'Archives are named by content and the indexes are replaced in one step, so a run that stops half way leaves the registry usable; publishers can run at the same time.');
+            + 'Archives are named by content and the indexes are replaced in one step, so a run that stops half way leaves the registry usable; publishers can run at the same time.\n'
+            + 'Superseded archives are kept on disk so in-flight downloads and concurrent publishes stay valid; clean them up separately.');
         return;
     }
     const root = path.join(__dirname, '..');

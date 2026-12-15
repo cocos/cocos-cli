@@ -7,7 +7,7 @@
 import { randomUUID } from 'crypto';
 import { existsSync } from 'fs';
 import { mkdir, readdir, rename, rm, writeFile } from 'fs/promises';
-import { join } from 'path';
+import { basename, join } from 'path';
 import { getEngineSelection, GlobalPaths } from '../../../global';
 import { downloadRegistryFile, readEngineIndex, readRegistryIndex, type EngineArtifact, type EngineRegistryIndex } from './registry';
 
@@ -86,10 +86,18 @@ function currentEnginePath(enginePath?: string): string {
 const megabytes = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MB`;
 
 async function writeJson(file: string, value: unknown): Promise<void> {
-    await mkdir(join(file, '..'), { recursive: true });
-    const temporary = `${file}.${randomUUID()}.tmp`;
-    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`);
-    await rename(temporary, file);
+    const parent = join(file, '..');
+    // Stage under tmp/ so a crashed rename cannot leave a sibling of engine.json that blocks first-install recovery.
+    const staging = join(parent, 'tmp');
+    await mkdir(staging, { recursive: true });
+    const temporary = join(staging, `${basename(file)}.${randomUUID()}.tmp`);
+    try {
+        await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`);
+        await rename(temporary, file);
+    } catch (error) {
+        await rm(temporary, { force: true }).catch(() => undefined);
+        throw error;
+    }
 }
 
 /** 同一个引擎目录一次只让一个进程装分包。占着锁的进程已经不在了就接手 */
@@ -274,7 +282,14 @@ export async function prepareEngine(request: EngineRequest = {}): Promise<void> 
     if (existsSync(join(located.path, 'package.json'))) return;
     const registry = shared.engineRegistry(root);
     if (!registry) return; // 没有下载源：交给选引擎那一步报“引擎不存在”
-    if (located.configured && !await isReadyForFirstInstall(located.path)) return;
+    if (located.configured && !await isReadyForFirstInstall(located.path)) {
+        // Another process may have claimed the path (written engine.json) since the check above.
+        // Join its locked install instead of returning and later failing engine selection.
+        if (shared.readManagedEngine(located.path)) {
+            await ensureEngineParts(enginePartsCatalog().base, { enginePath: located.path });
+        }
+        return;
+    }
     const index = await readRegistryIndex(registry);
     const pinned = request.projectConfig?.version;
     const version = typeof pinned === 'string' && pinned.trim() ? pinned : index.default;
