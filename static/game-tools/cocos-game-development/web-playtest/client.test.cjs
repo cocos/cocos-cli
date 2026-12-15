@@ -75,16 +75,25 @@ test('migrates only unmodified legacy preview scripts and reuses the project sta
     const database = put('temp/game-agent-web/turns.sqlite3', 'project-owned ledger');
     const original = 'old client\n';
     put(old, original);
+    const helper = '.cocos-agent/web_source.py';
+    put(helper, 'legacy companion');
     put(pin, `${sha(original)}\n`);
-    put(saved, JSON.stringify({ [old]: sha(original), [pin]: sha(`${sha(original)}\n`) }));
+    put(saved, JSON.stringify({ [old]: sha(original), [pin]: sha(`${sha(original)}\n`), [helper]: sha('legacy companion') }));
     assert.throws(() => installClient(root), /--upgrade/);
     put(old, 'maintainer edit\n');
     assert.throws(() => installClient(root, null, { upgrade: true }), /保留开发者修改过/);
     assert.equal(fs.readFileSync(path.join(root, old), 'utf8'), 'maintainer edit\n');
     put(old, original);
+    put('package.json', JSON.stringify({ pink: { from: 'pink' }, scripts: { preview: 'py -3 bench-preview.py' } }));
+    assert.throws(() => installClient(root, null, { upgrade: true }), /scripts\.preview.*bench-preview\.py.*cocos tools playtest/);
+    assert.equal(fs.readFileSync(path.join(root, old), 'utf8'), original);
+    assert.equal(fs.readFileSync(path.join(root, helper), 'utf8'), 'legacy companion');
+    assert.equal(fs.readFileSync(path.join(root, pin), 'utf8').trim(), sha(original));
+    put('package.json', JSON.stringify({ pink: { from: 'pink' }, scripts: { preview: 'cocos tools playtest' } }));
     installClient(root, null, { upgrade: true });
     installClient(root);
     assert(!fs.existsSync(path.join(root, old)));
+    assert(!fs.existsSync(path.join(root, helper)));
     assert.equal(fs.readFileSync(database, 'utf8'), 'project-owned ledger');
     const launcher = path.join(root, 'tools/cocos-game-development/web-playtest/bench-preview.cjs');
     assert.equal(fs.readFileSync(path.join(root, pin), 'utf8').trim(), sha(fs.readFileSync(launcher)));
@@ -138,7 +147,44 @@ test('serves a real project-host SQLite request and releases the lease on restar
     }
 });
 
-test('builds in a disposable copy and invalidates a receipt when evidence or build inputs change', { timeout: 15000 }, async t => {
+test('renews the project host lease during a blocking project read', { timeout: 15000 }, async t => {
+    const { root, put } = fixture(t);
+    installClient(root);
+    const client = path.join(root, 'tools/cocos-game-development/web-playtest/bench-preview.cjs');
+    const slowRead = put('slow-read.cjs', `
+        const fs = require('node:fs');
+        const { DatabaseSync } = require('node:sqlite');
+        const stat = fs.statSync;
+        fs.statSync = function (file, ...args) {
+            if (String(file).endsWith('game-agent-playtest.json')) {
+                fs.statSync = stat;
+                const db = new DatabaseSync('temp/game-agent-web/host.sqlite3', { readOnly: true, timeout: 5000 });
+                const lease = db.prepare('SELECT owner,heartbeat FROM host WHERE id=1');
+                const before = lease.get();
+                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3500);
+                fs.writeFileSync('temp/pulses.json', JSON.stringify([before, lease.get()]));
+                db.close();
+            }
+            return stat(file, ...args);
+        };
+    `);
+    const host = launch(root, '--require', [slowRead, client, '--serve']);
+    const exit = once(host, 'close');
+    try {
+        const banner = await Promise.race([once(host.stdout, 'data'), exit]);
+        assert.match(String(banner[0]), /Web 试玩宿主已就绪/);
+        const response = await collect(launch(root, client));
+        assert.equal(JSON.parse(response.output).transport, 'project-host');
+        const [before, after] = JSON.parse(fs.readFileSync(path.join(root, 'temp/pulses.json'), 'utf8'));
+        assert.equal(after.owner, before.owner);
+        assert(after.heartbeat > before.heartbeat);
+    } finally {
+        host.kill('SIGTERM');
+        await exit;
+    }
+});
+
+test('builds in a disposable copy and invalidates a receipt when evidence or build inputs change', { timeout: 30000 }, async t => {
     const { root: sdk, put: sdkFile } = fixture(t, 'cocos local sdk-');
     const game = 'game with spaces';
     const root = path.join(sdk, game);
@@ -178,7 +224,8 @@ test('builds in a disposable copy and invalidates a receipt when evidence or bui
         fs.mkdirSync(output, { recursive: true });
         const fromProject = createRequire(path.join(shadow, 'package.json'));
         const dependency = fromProject('fixture-dependency');
-        fs.writeFileSync(path.join(output, 'index.html'), dependency(require('./builder.cjs')(require('../packages/engine/entry.cjs'))));
+        const variant = process.env.COCOS_TEST_PLAYTEST_VARIANT;
+        fs.writeFileSync(path.join(output, 'index.html'), variant || dependency(require('./builder.cjs')(require('../packages/engine/entry.cjs'))));
         const changeDependency = path.join(${JSON.stringify(root)}, 'temp', 'change-dependency');
         if (fs.existsSync(changeDependency)) {
             fs.writeFileSync(fromProject.resolve('fixture-dependency'), ${JSON.stringify(changedDependency)});
@@ -209,8 +256,10 @@ test('builds in a disposable copy and invalidates a receipt when evidence or bui
     const driver = path.join(root, 'driver.cjs');
     const options = { root, clientFile: driver, tools: { sdk, node: process.execPath, playwright: 'stub', chrome: '' }, browser, hud: '' };
     put('driver.cjs', `void require(${JSON.stringify(path.join(__dirname, 'client.cjs'))}).main(process.argv.slice(2), ${JSON.stringify(options)});`);
-    function run(exitCode = 0) {
-        const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', driver], { cwd: root, encoding: 'utf8' });
+    function run(exitCode = 0, overrides = {}) {
+        const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', driver], {
+            cwd: root, encoding: 'utf8', env: { ...process.env, ...overrides },
+        });
         assert.equal(result.status, exitCode, result.stderr + result.stdout);
         return JSON.parse(result.stdout);
     }
@@ -222,6 +271,12 @@ test('builds in a disposable copy and invalidates a receipt when evidence or bui
     put('temp/preview.log', 'Other diagnostic output');
     assert.equal(run().reused, true);
     put(fresh.evidence, '{}');
+    assert.equal(run().reused, false);
+    const latest = path.join(root, 'temp/game-agent-web/latest.json');
+    const variant = { COCOS_TEST_PLAYTEST_VARIANT: 'private-build-variant' };
+    assert.equal(run(1, variant).reused, false);
+    assert.equal(run(1, variant).reused, true);
+    assert.doesNotMatch(fs.readFileSync(latest, 'utf8'), /COCOS_TEST_PLAYTEST_VARIANT|private-build-variant/);
     assert.equal(run().reused, false);
 
     const { mtimeNs, size } = fs.statSync(dependencyEntry, { bigint: true });
@@ -237,13 +292,17 @@ test('builds in a disposable copy and invalidates a receipt when evidence or bui
     assert.equal(run(1).reused, true);
     fs.writeFileSync(dependencyEntry, originalDependency);
 
-    const latest = path.join(root, 'temp/game-agent-web/latest.json');
     const passing = run();
     assert.equal(passing.reused, false);
     const beforeDependencyBuild = fs.readFileSync(latest, 'utf8');
     put(passing.evidence, '{}');
     put('temp/change-dependency', '');
-    assert.equal(run().reused, false);
+    const unstable = run(2);
+    assert.equal(unstable.status, 'UNVERIFIED');
+    assert.equal(unstable.execution, 'COMPLETED');
+    assert.equal(unstable.browser_exit_code, 0);
+    assert.equal(unstable.reused, false);
+    assert.match(unstable.diagnostic, /SDK.*依赖/);
     assert.equal(fs.readFileSync(latest, 'utf8'), beforeDependencyBuild);
     assert.equal(run(1).reused, false);
 
@@ -278,7 +337,7 @@ test('builds in a disposable copy and invalidates a receipt when evidence or bui
     fs.writeFileSync(entry, original);
     sdkFile('dist/change-engine', '');
     const previous = fs.readFileSync(latest, 'utf8');
-    assert.equal(run().reused, false);
+    assert.equal(run(2).status, 'UNVERIFIED');
     assert.equal(fs.readFileSync(latest, 'utf8'), previous);
     assert.equal(run(1).reused, false);
 

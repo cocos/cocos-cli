@@ -30,7 +30,9 @@
 
 在工程根运行 `cocos tools playtest`。回执含启动阶段、源码和方案摘要、首个错误及证据路径。失败时按回执的知识路径读对应章节，核对实际 SDK，修改游戏后重试。交付真实操作、观测值与截图，明确当前方案未覆盖的行为。方案缺失、空白、观测无变化、浏览器异常或所需输入未通过时保留待验。
 
-回执的 `status` 是验收结论，`execution` 记录流水线是否开始、执行失败或已收到有效浏览器报告。读 `build_exit_code`、`browser_exit_code` 和 `stage` 定位失败环节。`reused: true` 表示复用已有的报告和截图，本次未重新构建或操作浏览器。复用同时核对实际 SDK 和项目 `node_modules` 里的构建输入。文件变化、依赖链接指向检查范围之外或扫描超限时，重新构建和试玩。试玩期间这些输入变化时，本次回执不进入缓存。拆分 CLI 写出本次构建的实际 SDK 初始化记录时，`sdk_initialization` 保留其中的 CLI 和 Engine 身份；旧 SDK 或初始化前失败时该字段为空。构建日志另见 `build_evidence`。
+以 `status` 判断是否通过。`execution: COMPLETED` 只说明已收到有效的浏览器报告。若试玩期间源码、方案、SDK 或项目依赖发生变化，验收返回 `UNVERIFIED`，需用最新版本重跑。读 `stage`、`build_exit_code`、`browser_exit_code` 和 `build_evidence` 定位问题。拆分 CLI 写出的实际 CLI 和 Engine 身份见 `sdk_initialization`，旧 SDK 或初始化前失败时该字段为空。
+
+`reused: true` 表示复用已有报告和截图。复用会核对实际构建环境、SDK 和项目 `node_modules`。输入变化、依赖链接超出扫描范围或扫描超限时重新构建和试玩。使用 `--serve` 时，构建继承宿主启动时的环境。需要切换环境变量时，在新环境重启宿主。
 
 关卡会加载其他场景时，在顶层 `extraScenes` 列出相应的 `assets/...scene` 路径。试玩会为各步记录真实输入和前后观测，并在变化后保存画面。
 

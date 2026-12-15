@@ -8,7 +8,7 @@ const { basename, join, relative, resolve, sep } = require('node:path');
 const { parseArgs } = require('node:util');
 
 const projectFiles = ['assets', 'settings', 'build-templates', 'package.json', 'tsconfig.json', 'profiles', 'extensions',
-    'preview-template', 'project.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'node_modules/.package-lock.json'];
+    'preview-template', 'project.json', 'cocos.config.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'node_modules/.package-lock.json'];
 const actions = new Set(['visual', 'move', 'jump', 'fire']);
 const screenshots = ['fire', 'jump', 'move', 'ready'];
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -77,15 +77,39 @@ function evidence(path) {
     return hashes;
 }
 
-function checkedReport(project, root) {
-    const stored = readJSON(join(root, 'latest.json'));
-    if (stored?.source !== gameFingerprint(project)) throw new Error('验收以后游戏源码或配置发生变化，请重新试玩');
-    const run = stored.run;
+function writeRecord(filename, data) {
+    const temporary = `${filename}.${randomUUID()}.tmp`;
+    try {
+        fs.writeFileSync(temporary, JSON.stringify(data, null, 2), { flag: 'wx' });
+        fs.renameSync(temporary, filename);
+    } finally { fs.rmSync(temporary, { force: true }); }
+}
+
+function configDigest(config) {
+    if (!config || !fs.statSync(config, { throwIfNoEntry: false })?.isFile()) throw new Error('请指定有效的 --config 试玩配置');
+    const file = fs.realpathSync.native(config);
+    return createHash('sha256').update(file).update('\0').update(fileHash(file)).digest('hex');
+}
+
+function checkedReport(project, root, expectedConfig) {
+    const latest = join(root, 'latest.json');
+    const { run, config } = readJSON(latest);
     if (typeof run !== 'string' || !run.startsWith('run-') || /[/\\]/.test(run)) throw new Error('验收记录无效');
-    const report = join(root, run, 'report.json');
+    const folder = join(root, run);
+    const completion = join(folder, 'receipt.json');
+    if (!fs.lstatSync(folder)?.isDirectory() || !fs.lstatSync(completion, { throwIfNoEntry: false })?.isFile()) {
+        throw new Error(`最新一次试玩缺少通过记录，请核对 ${folder} 并重新试玩`);
+    }
+    const stored = readJSON(completion);
+    if (stored?.source !== gameFingerprint(project)) throw new Error('验收以后游戏源码或配置发生变化，请重新试玩');
+    if (configDigest(config) !== stored.configHash || (expectedConfig && configDigest(expectedConfig) !== stored.configHash)) {
+        throw new Error('试玩配置已改变，请重新试玩');
+    }
+    const report = join(folder, 'report.json');
     const actual = evidence(report);
     if (fs.realpathSync(report) !== report || !stored.evidence || Object.keys(actual).length !== Object.keys(stored.evidence).length
         || Object.entries(actual).some(([name, hash]) => stored.evidence[name] !== hash)) throw new Error('验收证据发生变化，请重新试玩');
+    if (readJSON(latest).run !== run) throw new Error('已开始新的试玩，请核对最新结果');
     return report;
 }
 
@@ -96,33 +120,46 @@ function stateRoot(project) {
     return join(project, '.cocos-agent/playtests');
 }
 
-function status(project) {
-    try { return { report: checkedReport(project, stateRoot(project)) }; }
+function deliveryFingerprint(project) {
+    const latest = join(stateRoot(project), 'latest.json');
+    const source = gameFingerprint(project);
+    if (!fs.lstatSync(latest, { throwIfNoEntry: false })?.isFile()) return source;
+    // Detect a new attempt or a config-only edit, without requiring previews for pure discussion.
+    const { run, config } = readJSON(latest);
+    const current = config && fs.statSync(config, { throwIfNoEntry: false })?.isFile() ? configDigest(config) : '';
+    return hash(JSON.stringify([source, run, current])).toString('hex');
+}
+
+function status(project, config) {
+    try { return { report: checkedReport(project, stateRoot(project), config) }; }
     catch (error) { return { error: error.message }; }
 }
 
 function run(project, config) {
     const root = stateRoot(project);
     fs.mkdirSync(root, { recursive: true });
+    const folder = fs.mkdtempSync(join(root, 'run-'));
+    // Publish once, before validating inputs. An older run can only complete its own receipt.
+    const latest = join(root, 'latest.json');
+    writeRecord(latest, { run: basename(folder), config });
     try { fs.writeFileSync(join(root, '.gitignore'), '*\n', { flag: 'wx' }); }
     catch (error) { if (error.code !== 'EEXIST') throw error; }
-    const folder = fs.mkdtempSync(join(root, 'run-'));
+    const configHash = configDigest(config);
     const report = join(folder, 'report.json');
     const source = gameFingerprint(project);
-    const child = spawnSync(process.execPath, [join(__dirname, 'playtest-web.cjs'), '--config', config, '--out', folder],
+    const child = spawnSync(process.execPath, [join(__dirname, 'playtest-web.cjs'), '--config', fs.realpathSync.native(config), '--out', folder],
         { cwd: project, stdio: 'inherit' });
     if (child.error) throw child.error;
-    if (child.status) {
+    if (child.status !== 0) {
         console.log(`NEEDS_PLAYTEST 浏览器验收未通过；本次证据路径 ${folder}`);
         return 1;
     }
     const hashes = evidence(report);
-    if (gameFingerprint(project) !== source) throw new Error('试玩中发生了代码或配置变化，请重新构建、预览并试玩');
-    const temporary = join(root, `.receipt-${randomUUID()}.tmp`);
-    try {
-        fs.writeFileSync(temporary, JSON.stringify({ source, run: basename(folder), evidence: hashes }, null, 2), { flag: 'wx' });
-        fs.renameSync(temporary, join(root, 'latest.json'));
-    } finally { fs.rmSync(temporary, { force: true }); }
+    if (gameFingerprint(project) !== source || configDigest(config) !== configHash) {
+        throw new Error('试玩中发生了代码或配置变化，请重新构建、预览并试玩');
+    }
+    writeRecord(join(folder, 'receipt.json'), { source, configHash, evidence: hashes });
+    if (readJSON(latest).run !== basename(folder)) throw new Error('已开始新的试玩，请核对最新结果');
     console.log(`PASS ${report}`);
     return 0;
 }
@@ -137,11 +174,11 @@ function main(args) {
     if (positionals.length !== 1) throw new Error('指定 fingerprint、status 或 run');
     if (positionals[0] === 'fingerprint') { console.log(gameFingerprint(project)); return 0; }
     if (positionals[0] === 'status') {
-        const result = status(project);
+        const result = status(project, values.config);
         console.log(result.report ? `PASS ${result.report}` : `NEEDS_PLAYTEST ${result.error}`);
         return result.report ? 0 : 1;
     }
-    if (positionals[0] === 'run' && values.config) return run(project, fs.realpathSync(values.config));
+    if (positionals[0] === 'run') return run(project, values.config && resolve(values.config));
     throw new Error('使用 run 时必须指定 --config');
 }
 
@@ -149,4 +186,4 @@ if (require.main === module) {
     try { process.exitCode = main(process.argv.slice(2)); }
     catch (error) { console.error(error.message); process.exitCode = 1; }
 }
-module.exports = { gameFingerprint, evidence, status, main };
+module.exports = { gameFingerprint, deliveryFingerprint, evidence, status, main };

@@ -320,7 +320,7 @@ describe('cocos agent install', () => {
         expect(JSON.parse(bind.stdout)).toMatchObject({ request: requestId, requirements: [submit.prompt] });
     }, 30_000);
 
-    it('uses the project Engine SDK path with a split SDK and keeps an explicit CLI across tools and upgrades', () => {
+    it('uses the project Engine SDK path with a split SDK and keeps explicit tool choices across upgrades', () => {
         rmSync(join(sdk, 'packages/engine'), { recursive: true });
         mkdirSync(join(sdk, 'workflow'));
         copyFileSync(join(root, 'workflow/engine-path.js'), join(sdk, 'workflow/engine-path.js'));
@@ -367,7 +367,12 @@ process.exitCode = 1;
                 observe: { node: 'Door', field: 'open' }, before: false, after: true,
             }],
         }));
-        const env = { COCOS_AGENT_SDK: environmentSdk };
+        const env = {
+            COCOS_AGENT_SDK: environmentSdk,
+            COCOS_AGENT_NODE: join(dir, 'deleted-node'),
+            PLAYWRIGHT_MODULE: join(dir, 'deleted-playwright'),
+            CHROME_BIN: join(dir, 'deleted-chrome'),
+        };
         function conflictingEnvironment(...args: string[]) {
             const result = cliWithEnv(game, env, ...args);
             if (result.status !== 0) throw new Error(result.stderr + result.stdout);
@@ -395,7 +400,12 @@ process.exitCode = 1;
             expect(linkType).toBe('Junction');
         }
 
-        conflictingEnvironment('agent', 'install', '--sdk', sdk);
+        // The first install saved the current Node as a fallback, so an environment override still applies.
+        const unpinned = runNode(`${webTools}/bench-preview.cjs`, { env });
+        expect(JSON.parse(unpinned.stdout)).toMatchObject({ stage: 'setup', diagnostic: expect.stringContaining('--node') });
+
+        conflictingEnvironment('agent', 'install', '--sdk', sdk, '--with-browser', '--node', process.execPath,
+            '--playwright', playwright, '--chrome', process.execPath);
         // A one-off inspection may use another SDK without changing the project's binding.
         expectSamePath(sources('--cli', environmentSdk).cli.root, environmentSdk);
         const { roots: capabilities } = JSON.parse(conflictingEnvironment(
@@ -409,7 +419,7 @@ process.exitCode = 1;
         expect(pinnedReceipt.evidence).not.toBe(receipt.evidence);
         const { builder } = JSON.parse(readFileSync(join(game, pinnedReceipt.evidence), 'utf8'));
 
-        conflictingEnvironment('agent', 'install', '--upgrade');
+        conflictingEnvironment('agent', 'install', '--upgrade', '--with-browser');
         const upgradedSources = sources();
         expect({
             capabilitiesSdk: realpathSync.native(capabilities.cli),

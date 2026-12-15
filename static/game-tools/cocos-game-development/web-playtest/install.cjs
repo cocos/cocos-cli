@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { parseArgs } = require('node:util');
 const installer = require('../install.cjs');
+const { checkPreviewScripts } = require('../legacy-web.cjs');
 const { resolveExecutable, selectedEngine } = require('../scripts/engine-selection.cjs');
 const { resolvePlaywright } = require('./portable-tools.cjs');
 
@@ -80,6 +81,7 @@ function installClient(project, tools = null, { upgrade = false, pinkDocs = true
         legacyFiles ? installer.validateHashes(legacyFiles) : {};
     const retired = legacyNames.filter(name => Object.hasOwn(previous, name));
     if (retired.length && !upgrade) throw new Error('迁移已有试玩工具需要显式传 --upgrade。');
+    if (retired.length) checkPreviewScripts(project, retired);
     for (const name of retired) {
         const current = installer.fileHash(installer.checkedPath(project, name));
         if (current !== null && current !== previous[name]) {

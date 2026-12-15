@@ -15,7 +15,7 @@ const { commandTurn } = require(`${tools}/hooks/pink-command-preview.cjs`);
 const { handle: delivery } = require(`${tools}/hooks/pink-delivery-stop.cjs`);
 const { feedback, observedPass } = require(`${tools}/hooks/pink-preview-feedback.cjs`);
 const { play, PIN } = require(`${tools}/hooks/pink-project-preview.cjs`);
-const { evidence, gameFingerprint, status } = require(`${tools}/scripts/playtest-gate.cjs`);
+const { gameFingerprint, status } = require(`${tools}/scripts/playtest-gate.cjs`);
 const { serveFiles } = require(`${tools}/scripts/serve-web.cjs`);
 
 function fixture(t) {
@@ -195,10 +195,11 @@ for (const extension of ['cjs', 'js', 'mjs']) {
     });
 }
 
-test('playtest gate requires independent screenshots and rejects changed assets and evidence', t => {
+function gateFixture(t) {
     const root = fixture(t);
-    const local = join(root, '.cocos-agent/playtests');
-    const run = join(local, 'run-fixture');
+    const gate = join(root, 'playtest-gate.cjs');
+    fs.copyFileSync(require.resolve(`${tools}/scripts/playtest-gate.cjs`), gate);
+    const run = join(root, 'fixture-report');
     fs.mkdirSync(run, { recursive: true });
     const names = ['ready', 'move', 'jump', 'fire'];
     const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(40)]);
@@ -208,12 +209,85 @@ test('playtest gate requires independent screenshots and rejects changed assets 
         checks: ['visual', 'move', 'jump', 'fire'].map(id => ({ id, status: 'PASS' })),
         artifacts: Object.fromEntries(names.map(name => [name, `${name}.png`])),
     }));
-    fs.writeFileSync(join(local, 'latest.json'), JSON.stringify({ source: gameFingerprint(root), run: 'run-fixture', evidence: evidence(report) }));
-    assert.equal(status(root).report, report);
-    fs.appendFileSync(join(run, 'ready.png'), 'changed');
+    fs.writeFileSync(join(root, 'playtest-web.cjs'), `
+        const fs = require('node:fs');
+        const { spawnSync } = require('node:child_process');
+        const { status } = require('./playtest-gate.cjs');
+        const config = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+        if (status(process.cwd()).report) throw new Error('a pending attempt cannot pass');
+        if (config.fail) process.exit(1);
+        if (config.edit) fs.writeFileSync(process.argv[3], '{}');
+        if (config.overlap) {
+            const newer = spawnSync(process.execPath, ['playtest-gate.cjs', 'run', '--config', 'fail.json']);
+            if (newer.status !== 1) throw new Error('expected a failed nested attempt');
+        }
+        fs.cpSync('fixture-report', process.argv[5], { recursive: true });
+    `);
+    fs.writeFileSync(join(root, 'pass.json'), '{}');
+    fs.writeFileSync(join(root, 'fail.json'), '{"fail":true}');
+    fs.writeFileSync(join(root, 'edit.json'), '{"edit":true}');
+    fs.writeFileSync(join(root, 'overlap.json'), '{"overlap":true}');
+    const invoke = (...args) => spawnSync(process.execPath, [gate, ...args], { cwd: root, encoding: 'utf8' });
+    const pass = () => {
+        const result = invoke('run', '--config', 'pass.json');
+        assert.equal(result.status, 0, result.stderr + result.stdout);
+        assert.match(result.stdout, /^PASS /);
+        const current = status(root);
+        assert.ok(current.report, current.error);
+        return current.report;
+    };
+    return { root, invoke, pass };
+}
+
+test('playtest gate requires independent screenshots and rejects changed assets and evidence', t => {
+    const { root, pass } = gateFixture(t);
+    const report = pass();
+    fs.appendFileSync(join(dirname(report), 'ready.png'), 'changed');
     assert.match(status(root).error, /证据/);
     fs.writeFileSync(join(root, 'assets/change.ts'), '// game edit');
     assert.match(status(root).error, /源码/);
+});
+
+test('playtest gate invalidates a pass when the root Engine SDK or preview config changes', t => {
+    const { root, invoke, pass } = gateFixture(t);
+    const sdk = join(root, 'cocos.config.json');
+    fs.writeFileSync(sdk, '{"engineSdk":{"path":"engine-a"}}');
+    const source = gameFingerprint(root);
+    pass();
+    fs.writeFileSync(sdk, '{"engineSdk":{"path":"engine-b"}}');
+    assert.notEqual(gameFingerprint(root), source);
+    assert.equal(invoke('status').status, 1);
+    pass();
+    fs.copyFileSync(join(root, 'pass.json'), join(root, 'other.json'));
+    assert.equal(invoke('status', '--config', 'pass.json').status, 0);
+    assert.equal(invoke('status', '--config', 'other.json').status, 1);
+    const event = { cwd: root, session_id: 'config-only' };
+    assert.deepEqual(delivery({ ...event, hook_event_name: 'UserPromptSubmit' }, root), {});
+    fs.writeFileSync(join(root, 'pass.json'), '{"url":"http://127.0.0.1:4567/"}');
+    assert.equal(invoke('status').status, 1);
+    assert.equal(delivery({ ...event, hook_event_name: 'Stop' }, root).hookSpecificOutput?.decision, 'block');
+    pass();
+    assert.deepEqual(delivery({ ...event, hook_event_name: 'Stop' }, root), {});
+});
+
+test('playtest gate reports the latest attempt even on failure, setup errors or overlapping runs', t => {
+    const { root, invoke, pass } = gateFixture(t);
+    for (const config of ['fail.json', 'missing.json', undefined, 'edit.json', 'overlap.json']) {
+        const event = { cwd: root, session_id: config || 'no-config' };
+        pass();
+        assert.deepEqual(delivery({ ...event, hook_event_name: 'UserPromptSubmit' }, root), {});
+        const rerun = config ? invoke('run', '--config', config) : invoke('run');
+        assert.equal(rerun.status, 1, rerun.stderr + rerun.stdout);
+        if (config === 'edit.json') assert.match(rerun.stderr, /试玩中/);
+        if (config === 'overlap.json') assert.match(rerun.stderr, /新的试玩/);
+        const check = invoke('status');
+        assert.equal(check.status, 1, check.stdout);
+        assert.match(check.stdout, /^NEEDS_PLAYTEST/);
+        assert.equal(delivery({ ...event, hook_event_name: 'Stop' }, root).hookSpecificOutput?.decision, 'block');
+    }
+    const discussion = { cwd: root, session_id: 'discussion' };
+    assert.deepEqual(delivery({ ...discussion, hook_event_name: 'UserPromptSubmit' }, root), {});
+    assert.deepEqual(delivery({ ...discussion, hook_event_name: 'Stop' }, root), {});
 });
 
 test('loopback preview serves the player page and rejects paths outside its build', async t => {

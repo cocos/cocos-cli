@@ -75,6 +75,7 @@ function toolOverrides(values, sdk) {
         const found = engines.resolveExecutable(values[name]);
         if (!found) throw new Error(`找不到 --${name} 的程序：${values[name]}`);
         chosen[name] = fs.realpathSync.native(found);
+        chosen[`${name}Source`] = 'explicit';
     }
     if (values.playwright) {
         const module = values.playwright;
@@ -82,6 +83,7 @@ function toolOverrides(values, sdk) {
             throw new Error(`找不到 --playwright 的模块：${module}`);
         }
         chosen.playwright = fs.existsSync(module) ? fs.realpathSync.native(path.resolve(module)) : module;
+        chosen.playwrightSource = 'explicit';
     }
     return chosen;
 }
@@ -118,15 +120,18 @@ function runNpm(node, args, env) {
 function prepareBrowser(project, chosen, saved) {
     const { resolvePlaywright } = require('./web-playtest/portable-tools.cjs');
     const bindings = { ...saved, ...chosen };
-    const node = bindings.node || process.execPath;
+    const tools = engines.selectToolPaths(bindings);
+    const node = engines.resolveExecutable(tools.node);
+    if (!node) throw new Error(`找不到指定的 Node：${tools.node}`);
     const roots = bindings.sdk ? [project, bindings.sdk] : [project];
     const version = '1.62.1';
     const shared = path.join(path.dirname(path.dirname(engines.toolProfile(project))), 'browsers', `playwright-${version}`);
-    const explicit = chosen.playwright || process.env.PLAYWRIGHT_MODULE;
     const pathKey = Object.keys(process.env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
     const env = { ...process.env, [pathKey]: [path.dirname(node), process.env[pathKey]].filter(Boolean).join(path.delimiter) };
-    let module = resolvePlaywright(node, explicit || bindings.playwright || 'playwright', roots);
-    if (explicit && !module) throw new Error(`找不到指定的 Playwright：${explicit}`);
+    let module = resolvePlaywright(node, tools.playwright || 'playwright', roots);
+    if (!module && (bindings.playwrightSource === 'explicit' || process.env.PLAYWRIGHT_MODULE)) {
+        throw new Error(`找不到指定的 Playwright：${tools.playwright}`);
+    }
     module ||= resolvePlaywright(node, 'playwright', [shared]);
     if (!module) {
         fs.mkdirSync(shared, { recursive: true });
@@ -134,7 +139,7 @@ function prepareBrowser(project, chosen, saved) {
         module = resolvePlaywright(node, 'playwright', [shared]);
         if (!module) throw new Error('npm 安装结束后未找到 Playwright。');
     }
-    let chrome = chosen.chrome || process.env.CHROME_BIN || bindings.chrome;
+    let chrome = tools.chrome;
     if (!chrome) {
         const executable = runChecked(node, ['-p', 'require(process.argv[1]).chromium.executablePath()', '--', module], { env }).trim();
         const candidates = [executable];
@@ -194,6 +199,7 @@ function setup(project, values) {
     const saved = legacy ? {
         ...currentProfile, sdk: legacy.tools.sdk, sdkSource: 'explicit', engine: legacy.tools.engine_override ?? null,
         node: legacy.tools.node, playwright: legacy.tools.playwright, chrome: legacy.tools.chrome,
+        nodeSource: 'explicit', playwrightSource: 'explicit', chromeSource: legacy.tools.chrome ? 'explicit' : undefined,
     } : currentProfile;
     const [sdk, origin] = engines.selectCliSdk(project, { sdk: values.sdk, fallback: values['default-sdk'], profile: saved });
     const chosen = toolOverrides(values, sdk);
@@ -209,7 +215,7 @@ function setup(project, values) {
         } else if (saved.engine) {
             chosen.engine = null;
         }
-        const node = process.env.COCOS_AGENT_NODE || chosen.node || saved.node || process.execPath;
+        const { node } = engines.selectToolPaths({ ...saved, ...chosen });
         const inferred = engines.splitEngineSelection(chosen.sdk) ? process.env.COCOS_ENGINE_ROOT : undefined;
         engines.selectedEngine(project, chosen.sdk, node, explicitEngine || inferred);
     }

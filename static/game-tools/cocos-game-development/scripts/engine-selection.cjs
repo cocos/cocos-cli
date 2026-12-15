@@ -76,6 +76,19 @@ function readToolProfile(project) {
     }
 }
 
+function selectToolPaths(profile) {
+    // Older profiles also saved automatically discovered paths. Only pin known explicit choices.
+    function choose(key, env) {
+        if (profile[`${key}Source`] === 'explicit' && profile[key]) return profile[key];
+        return env || profile[key];
+    }
+    return {
+        node: choose('node', process.env.COCOS_AGENT_NODE) || process.execPath,
+        playwright: choose('playwright', process.env.PLAYWRIGHT_MODULE),
+        chrome: choose('chrome', process.env.CHROME_BIN),
+    };
+}
+
 function splitEngineSelection(cli) {
     return Boolean(statIfPresent(path.join(cli, 'workflow/engine-path.js'))?.isFile());
 }
@@ -183,5 +196,5 @@ try {
 
 module.exports = {
     environmentCliSdk, findCli, missing, projectEngineConfig, readJson, readToolProfile, realPath, resolveExecutable,
-    sameSdk, selectCliSdk, selectedEngine, splitEngineSelection, statIfPresent, toolProfile,
+    sameSdk, selectCliSdk, selectedEngine, selectToolPaths, splitEngineSelection, statIfPresent, toolProfile,
 };

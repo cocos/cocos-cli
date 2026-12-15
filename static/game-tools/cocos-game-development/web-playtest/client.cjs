@@ -2,9 +2,11 @@
 
 const { spawn } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
+const { once } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
+const { Worker } = require('node:worker_threads');
 const { selectedEngine, splitEngineSelection } = require('../scripts/engine-selection.cjs');
 const { serveFiles } = require('../scripts/serve-web.cjs');
 const { locateTools } = require('./portable-tools.cjs');
@@ -266,6 +268,17 @@ function saveCache(artifacts, last, value) {
     } finally { fs.rmSync(pending, { force: true }); }
 }
 
+function buildEnvironment(node, sdk) {
+    const env = { ...process.env };
+    // The per-run scratch paths are assigned after the cache lookup.
+    for (const key of Object.keys(env)) {
+        if (['TMPDIR', 'TMP', 'TEMP'].includes(process.platform === 'win32' ? key.toUpperCase() : key)) delete env[key];
+    }
+    const pathVariable = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
+    env[pathVariable] = [path.dirname(node), path.join(sdk, 'node_modules/.bin'), env[pathVariable] ?? ''].join(path.delimiter);
+    return env;
+}
+
 async function run(context, signal) {
     const { root, planPath, artifacts, clientFile } = context;
     const info = fs.statSync(planPath, { throwIfNoEntry: false });
@@ -309,9 +322,11 @@ async function run(context, signal) {
         }
         const last = path.join(artifacts, 'latest.json');
         const { writable, previous } = cacheEntry(last);
-        const buildInputs = writable && buildInputFingerprint(sdk, engine, root, artifacts);
-        const identity = buildInputs && sha(JSON.stringify([
+        const buildInputs = buildInputFingerprint(sdk, engine, root, artifacts);
+        const env = buildEnvironment(node, sdk);
+        const identity = writable && buildInputs && sha(JSON.stringify([
             source, planDigest, sha(fs.readFileSync(clientFile)), bindings, selection, buildInputs,
+            Object.keys(env).sort().map(key => [key, env[key]]),
         ]));
         const reused = identity && reusedReceipt(previous, identity, root, artifacts, source, planDigest);
         if (reused) return reused;
@@ -329,7 +344,7 @@ async function run(context, signal) {
                 return receipt('UNVERIFIED', 'build', '试玩副本与本次源码或方案不同，请验证当前版本。');
             }
             return await buildAndReplay({ root, tmp, artifacts, node, cli, sdk, engine, split, source, plan, planDigest, scenes,
-                dest, shadow, localPlan, runner, playwright, chrome, url, last, buildInputs, identity, signal });
+                dest, shadow, localPlan, runner, playwright, chrome, url, last, buildInputs, identity, env, signal });
         } finally {
             server.closeAllConnections();
             await new Promise(resolve => server.close(resolve));
@@ -338,16 +353,14 @@ async function run(context, signal) {
 }
 
 async function buildAndReplay({ root, tmp, artifacts, node, cli, sdk, engine, split, source, plan, planDigest, scenes,
-    dest, shadow, localPlan, runner, playwright, chrome, url, last, buildInputs, identity, signal }) {
+    dest, shadow, localPlan, runner, playwright, chrome, url, last, buildInputs, identity, env, signal }) {
     const out = fs.mkdtempSync(path.join(artifacts, 'run-'));
     fs.writeFileSync(path.join(out, '.web-playtest-run'), runMarker);
     const config = path.join(tmp, 'build.json');
     fs.writeFileSync(config, JSON.stringify({ buildPath: path.dirname(dest), outputName: 'web', debug: true,
         scenes, startScene: scenes[0].uuid }));
     const log = path.join(out, 'build.log');
-    const env = { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp };
-    const pathVariable = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
-    env[pathVariable] = [path.dirname(node), path.join(sdk, 'node_modules/.bin'), env[pathVariable] ?? ''].join(path.delimiter);
+    Object.assign(env, { TMPDIR: tmp, TMP: tmp, TEMP: tmp });
     const args = [cli, ...(split ? ['--engine-path', engine] : []), 'build', '--project', shadow,
         '--platform', 'web-mobile', '--build-config', config];
     const buildLog = path.relative(root, log);
@@ -393,11 +406,13 @@ async function buildAndReplay({ root, tmp, artifacts, node, cli, sdk, engine, sp
         const diagnostic = effectImportError(fs.readFileSync(log, 'utf8'), required, report.diagnostic);
         if (diagnostic) result = receipt('FAIL', 'build', diagnostic, { ...details, browser_diagnostic: report.diagnostic.slice(0, 800) });
     }
+    if (buildInputs && buildInputs !== buildInputFingerprint(sdk, engine, root, artifacts)) {
+        return receipt('UNVERIFIED', 'browser', '试玩期间 SDK 或项目依赖发生变化或无法复核，请验证最新版本。', details);
+    }
     if (source !== sourceFingerprint(root)) {
         return receipt('UNVERIFIED', 'browser', '试玩期间游戏源码或验收方案变化，请验证最新版本。', details);
     }
-    // Only stable SDK and project dependency inputs can qualify this completed replay for reuse.
-    if (identity && buildInputs === buildInputFingerprint(sdk, engine, root, artifacts)) {
+    if (identity) {
         const names = ['browser.json', 'build.log', ...report.screenshots];
         const evidenceHashes = Object.fromEntries(names.map(name => {
             const file = path.join(out, name);
@@ -421,6 +436,25 @@ function hostDb(context) {
     const { root, artifacts } = context;
     assertUnlinked(root, path.relative(root, artifacts));
     return openState(path.join(artifacts, 'host.sqlite3'), 0x43574831);
+}
+
+// Run only this pinned function off the main thread. Synchronous hashing and staging can outlast the lease.
+function renewLease() {
+    const { parentPort, workerData } = require('node:worker_threads');
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(workerData.file, { timeout: 5000 });
+    db.exec('PRAGMA trusted_schema=OFF');
+    const heartbeat = db.prepare('UPDATE host SET heartbeat=? WHERE id=1 AND owner=?');
+    function beat() {
+        if (!heartbeat.run(Date.now() / 1000, workerData.owner).changes) throw new Error('试玩宿主租约已失效');
+    }
+    beat();
+    const timer = setInterval(beat, 2000);
+    parentPort.once('message', () => {
+        clearInterval(timer);
+        db.close();
+    });
+    parentPort.postMessage('ready');
 }
 
 async function serve(context) {
@@ -449,11 +483,12 @@ async function serve(context) {
         db.prepare('INSERT OR REPLACE INTO host VALUES (1,?,?)').run(owner, now());
         db.exec('COMMIT');
         held = true;
-        const heartbeat = db.prepare('UPDATE host SET heartbeat=? WHERE id=1 AND owner=?');
-        pulse = setInterval(() => {
-            try { heartbeat.run(now(), owner); }
-            catch { terminate(); }
-        }, 2000);
+        pulse = new Worker(`(${renewLease.toString()})()`, {
+            eval: true, execArgv: [], workerData: { file: path.join(artifacts, 'host.sqlite3'), owner },
+        });
+        pulse.on('error', terminate);
+        pulse.on('exit', terminate);
+        await once(pulse, 'message');
         process.on('SIGINT', terminate);
         process.on('SIGTERM', terminate);
         console.log(`Web 试玩宿主已就绪，仅服务 ${root}。Ctrl+C 结束。`);
@@ -472,7 +507,11 @@ async function serve(context) {
             prune.run(now() - 480);
         }
     } finally {
-        clearInterval(pulse);
+        if (pulse && pulse.threadId !== -1) {
+            const stopped = once(pulse, 'exit');
+            pulse.postMessage('stop');
+            await stopped.catch(terminate);
+        }
         process.off('SIGINT', terminate);
         process.off('SIGTERM', terminate);
         try { if (held) db.prepare('DELETE FROM host WHERE owner=?').run(owner); } finally { db.close(); }

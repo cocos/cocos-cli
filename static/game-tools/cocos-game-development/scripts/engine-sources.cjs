@@ -9,7 +9,7 @@ const path = require('node:path');
 const { deflateSync } = require('node:zlib');
 const {
     missing, readJson, readToolProfile, realPath, resolveExecutable,
-    sameSdk, selectCliSdk, selectedEngine, splitEngineSelection, statIfPresent,
+    sameSdk, selectCliSdk, selectedEngine, selectToolPaths, splitEngineSelection, statIfPresent,
 } = require('./engine-selection.cjs');
 const { sha256, sortedJson, utc } = require('./engine-format.cjs');
 
@@ -88,7 +88,7 @@ function discover(project, engine, cli, info, profile = readToolProfile(project)
         if (!isFile(path.join(cli, 'package.json'))) throw new Error(`找不到 CLI package.json: ${cli}`);
         if (!engine && splitEngineSelection(cli)) {
             const explicit = sameSdk(profile, cli) ? profile.engine : undefined;
-            const node = process.env.COCOS_AGENT_NODE || profile.node;
+            const { node } = selectToolPaths(profile);
             engine = selectedEngine(project, cli, node, explicit || process.env.COCOS_ENGINE_ROOT).path;
         }
         const bundled = path.join(cli, 'packages/engine');

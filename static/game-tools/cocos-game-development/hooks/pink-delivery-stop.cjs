@@ -8,7 +8,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { readHook, emitHook, statePath, transaction } = require('./hook-io.cjs');
 const { commandTurn, executeReceipt, verdict } = require('./pink-command-preview.cjs');
 
-const VERIFY = '游戏源码已改变，尚缺当前版本的试玩验收。请运行真实游戏，验证本次玩家操作与画面，保存报告，直到 cocos tools playtest-gate status 返回 PASS。';
+const VERIFY = '尚缺当前版本和配置的有效试玩验收。请运行真实游戏，验证本次玩家操作与画面，保存报告，直到 cocos tools playtest-gate status 返回 PASS。';
 const UNVERIFIED = '试玩仍未验收，本轮已中止。请查看运行问题或证据报告，再继续此任务。';
 const UNAVAILABLE = '试玩门禁未能核对工程。请检查工程根目录、临时目录或 cocos tools playtest-gate 后重试。';
 const GAMEPLAY = /(?:制作|开发|做|创建|修复?|完成|修改|实现|交付|验收|试玩|玩通).{0,30}(?:游戏|玩法|关卡|可玩|可交付|试玩|玩通)|(?:游戏|玩法|关卡).{0,30}(?:修|交付|验收|试玩|玩通)|\b(?:make|create|build|fix|finish|test|playtest)\b.{0,50}\b(?:game|level|playable)\b/i;
@@ -19,7 +19,8 @@ function fail(event, message) {
 }
 
 function gateResult(project, action) {
-    const { gameFingerprint, status } = require('../scripts/playtest-gate.cjs');
+    const { gameFingerprint, deliveryFingerprint, status } = require('../scripts/playtest-gate.cjs');
+    if (action === 'delivery') return deliveryFingerprint(project);
     if (action === 'fingerprint') return gameFingerprint(project);
     if (action === 'status') return Boolean(status(project).report);
     throw new Error('Invalid gate action');
@@ -68,13 +69,13 @@ function handle(document, project, options = {}) {
                 db.exec('CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, baseline TEXT NOT NULL, phase TEXT NOT NULL)');
                 const row = db.prepare('SELECT baseline, phase FROM sessions WHERE id=?').get(key);
                 if (event === 'UserPromptSubmit') {
-                    if (!row) db.prepare("INSERT OR IGNORE INTO sessions VALUES (?,?, 'pending')").run(key, verify(root, 'fingerprint'));
-                    else if (row.phase === 'checked') db.prepare("UPDATE sessions SET baseline=?,phase='pending' WHERE id=?").run(verify(root, 'fingerprint'), key);
+                    if (!row) db.prepare("INSERT OR IGNORE INTO sessions VALUES (?,?, 'pending')").run(key, verify(root, 'delivery'));
+                    else if (row.phase === 'checked') db.prepare("UPDATE sessions SET baseline=?,phase='pending' WHERE id=?").run(verify(root, 'delivery'), key);
                     else db.prepare("UPDATE sessions SET phase='pending' WHERE id=?").run(key);
                     return {};
                 }
                 if (!row) return fail(event, '此请求未记录开工版本。请确认 UserPromptSubmit 和 Stop 两项均已启用，再发送新请求。');
-                const current = verify(root, 'fingerprint');
+                const current = verify(root, 'delivery');
                 if (current === row.baseline || verify(root, 'status')) {
                     db.prepare("UPDATE sessions SET baseline=?,phase='checked' WHERE id=?").run(current, key);
                     return {};

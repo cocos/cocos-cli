@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const path = require('node:path');
 const base = require('./install.cjs');
 
 const toolDir = `${base.TOOLS_PATH}/web-playtest`;
@@ -23,6 +24,20 @@ const releases = [
     },
 ];
 const sourceHash = 'e849f73b3da9fb66eb9334414f5a50eaeb7029633dbda020a9be257687d270d8';
+
+// The Python and Node hosts share a pin. Keeping the old files alone would break Python --serve.
+function checkPreviewScripts(project, retired) {
+    const scripts = base.readJSON(path.join(project, 'package.json')).scripts;
+    if (!base.isRecord(scripts)) return;
+    for (const [name, command] of Object.entries(scripts)) {
+        if (typeof command !== 'string') continue;
+        const words = command.replaceAll('\\', '/').toLowerCase().split(/[\s"'=;&|()<>]+/).map(path.posix.normalize);
+        const entry = retired.find(file => words.some(word => word === file || word.endsWith(`/${file}`)));
+        if (entry) {
+            throw new Error(`package.json 的 scripts.${name} 仍引用 ${entry}。已保留旧试玩工具。请将该脚本迁移到 cocos tools playtest 后重新运行 cocos agent install --upgrade。`);
+        }
+    }
+}
 
 function parseBindings(literal) {
     const allowed = new Set(['sdk', 'node', 'playwright', 'chrome', 'engine_override']);
@@ -85,10 +100,11 @@ function legacyBoundWeb(project) {
     if (matches.length !== 1 || base.digest(text.replace(/^TOOLS = \{[^\r\n]*\}$/m, 'TOOLS = LEGACY_BINDINGS')) !== release.launcher) {
         throw mismatched(release.client);
     }
+    checkPreviewScripts(project, [release.client, release.request, release.source]);
     return {
         tools: parseBindings(matches[0][1]),
         files: Object.fromEntries([...auxiliary, [release.client, hash], [previewHook, currentStop], [base.PREVIEW_PIN, pinHash]]),
     };
 }
 
-module.exports = { legacyBoundWeb };
+module.exports = { checkPreviewScripts, legacyBoundWeb };

@@ -27,7 +27,9 @@
 | `legacy-web.cjs` | 识别旧版分发的试玩客户端和配置。核对脚本摘要，再解析旧配置中嵌入的 SDK、Node、Playwright 和浏览器路径。迁移过程由 Node 完成。 |
 | `previous-install.json` | 旧版分发文件的摘要清单。安装器据此判断遗留文件是否是可以升级的原分发文件。 |
 
-`--upgrade` 会迁移能核对出归属的旧文件并更新分发的入口。已有定制 Hook、规则或试玩脚本时，安装器保留其内容。`package.json` 的 npm 脚本仍引用旧入口时，保留该安装目录中的旧工具和依赖。脚本迁移后可再次升级清理。维护者可以用 `--use-project-preview` 登记自有 `bench-preview.cjs`、`.js` 或 `.mjs`。编辑已登记的脚本后，核对内容并同时传入 `--upgrade --use-project-preview` 更新摘要。下一次启动预览前还会核对实际执行的入口字节。
+`--upgrade` 会迁移能核对出归属的旧文件并保留已有定制内容。`package.json` 的 npm 脚本仍直接引用旧版 Python 试玩入口或配套脚本时，升级暂停并指出脚本名。例如，将 `py -3 bench-preview.py` 迁移为 `cocos tools playtest` 后再次升级。维护者可以用 `--use-project-preview` 登记自有 `bench-preview.cjs`、`.js` 或 `.mjs`。编辑已登记的脚本后，核对内容并同时传入 `--upgrade --use-project-preview` 更新摘要。下一次启动预览前还会核对实际执行的入口字节。
+
+托管 Web 试玩按工具分别选择路径。安装时的 `--node`、`--playwright` 和 `--chrome` 优先，并保存到本机的项目配置。后续准备浏览器和试玩时，已显式登记的路径优先于 `COCOS_AGENT_NODE`、`PLAYWRIGHT_MODULE` 和 `CHROME_BIN`。环境变量仍可覆盖自动发现的路径。旧配置没有记录路径来源时，重新显式指定一次即可固定。
 
 | 游戏工程生成的文件 | 用途 |
 | --- | --- |
@@ -73,7 +75,7 @@
 | `scripts/check-script.cjs` | `cocos tools check-script` 用选定 SDK 的 Babel 和 Cocos TypeScript 预设做语法解析，保留文件、行列和诊断。项目 API 类型另查实际引擎声明。 |
 | `scripts/check-effect.cjs` | `cocos tools check-effect` 调用当前 SDK 的 Effect 编译器，列出实际生成的 technique、pass 和 shader。 |
 | `scripts/cocos-mcp.cjs` | `cocos tools mcp` 连接已就绪的本地 MCP，查询、读取 schema 或按显式请求调用工具。 |
-| `scripts/playtest-gate.cjs` | `cocos tools playtest-gate` 记录游戏指纹，验证画面、移动、跳跃、射击报告与独立截图，并在源码或证据改变时作废结果。 |
+| `scripts/playtest-gate.cjs` | `cocos tools playtest-gate` 只核对最新一次试玩的配置、游戏指纹、画面、移动、跳跃、射击报告与独立截图。升级后缺少配置摘要的旧记录需要重新验收。 |
 | `scripts/playtest-web.cjs` | 用 Playwright 打开玩法预览，实际聚焦、按键、点击和读取运行状态，输出射击玩法的结构化验收报告。 |
 | `scripts/serve-web.cjs` | `cocos tools serve-web` 在本地回环地址提供已有 Web 构建。项目自动试玩也复用同一文件服务。 |
 | `scripts/test-effect-pixels.cjs` | 编译 Effect 并测试选定像素，供图形专题验证实际输出。 |
