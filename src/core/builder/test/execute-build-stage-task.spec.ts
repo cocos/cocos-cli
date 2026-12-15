@@ -160,6 +160,27 @@ describe('executeBuildStageTask', () => {
         expect(mockRestoreLogSink).toHaveBeenCalled();
     });
 
+    it('installs the parts of the engine the saved build configuration names, also for native make configurations', async () => {
+        const { executeBuildStageTask } = await import('../index');
+        const options = () => ({ dest: 'build/web-desktop', platform: 'web-desktop' });
+        const saved = (extra: object) => mockReadJSONSync.mockReturnValue({ platform: 'web-desktop', packages: { 'web-desktop': {} }, ...extra });
+
+        saved({ engineInfo: { typescript: { path: '/engines/from-engine-info' } }, cocosParams: { enginePath: '/engines/ignored' } });
+        await executeBuildStageTask('task-id', 'run', options(), jest.fn());
+        // 原生平台的 make 配置没有 engineInfo，引擎目录在 cocosParams 里
+        saved({ cocosParams: { enginePath: '/engines/native-make' } });
+        await executeBuildStageTask('task-id', 'run', options(), jest.fn());
+        // 更旧的配置整个文件就是 cocosParams
+        saved({ cMakeConfig: {}, enginePath: '/engines/legacy-params' });
+        await executeBuildStageTask('task-id', 'run', options(), jest.fn());
+
+        expect(mockEnsureEnginePlatform.mock.calls).toEqual([
+            ['web-desktop', { enginePath: '/engines/from-engine-info' }],
+            ['web-desktop', { enginePath: '/engines/native-make' }],
+            ['web-desktop', { enginePath: '/engines/legacy-params' }],
+        ]);
+    });
+
     it('returns the thrown hook error message as failed result reason', async () => {
         const { executeBuildStageTask } = await import('../index');
         hookModule.run.mockRejectedValueOnce(new Error('custom stage failed'));

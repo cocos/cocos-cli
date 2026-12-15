@@ -154,9 +154,10 @@ Engine 源码打包前先安装引擎依赖并准备 adapter。独立执行 `pac
 | `core` | 编辑器引擎（Node 用）、声明文件、功能配置、wasm | 打开工程 |
 | `browser-engine` | 编译好、给浏览器加载的引擎，包含全部引擎模块 | 启动预览或场景 |
 | `browser-engine-maps` | 上面这份引擎的 source map | 不会自动下载，`cocos engine install browser-engine-maps` |
-| `build-tools` | 引擎的 node_modules，随系统和 CPU 架构不同 | 第一次构建 |
+| `build-tools` | 引擎的 node_modules，随系统和 CPU 架构不同；包含本机编译模拟器要用的 gulp 等开发依赖 | 第一次构建 |
 | `source` | 引擎 TypeScript 源码、Web 模板 | 第一次构建 |
 | `native-common` | 原生引擎源码、各原生平台共用的模板 | 构建任一原生平台 |
+| `native-apple` | iOS 和 macOS 共用的 Xcode 打包工具 | 构建 iOS 或 macOS（由 `native-ios`、`native-mac` 依赖） |
 | `native-<平台>` | 该平台的预编译库和模板 | 构建该平台 |
 | `simulator` | 编译好的模拟器，随系统和 CPU 架构不同 | 构建模拟器；下载源没有时照旧在本机编译 |
 
@@ -174,17 +175,17 @@ npm run test:engine-parts
 ```text
 <下载源>/index.json                      有哪些引擎版本，默认用哪个
 <下载源>/<引擎版本>/index.json            每个分包的压缩包、大小、文件数、SHA-256
-<下载源>/<引擎版本>/<分包>[-<系统>-<架构>].tgz
+<下载源>/<引擎版本>/<分包>[-<系统>-<架构>]-<内容哈希>.tgz
 ```
 
-引擎里有文件不属于任何分包时打包失败，需要先在 `engine-parts.json` 里给它指定分包。`revision` 是对不随机器变化的全部文件清单计算的 SHA-256；同一个版本目录只收同一个 revision 的分包。把输出目录原样放到任意静态文件服务即可。
+引擎里有文件不属于任何分包时打包失败，需要先在 `engine-parts.json` 里给它指定分包。`revision` 是对不随机器变化的全部文件（路径、所属分包、内容）计算的 SHA-256，所以把文件挪到另一个分包会得到新的 revision；浏览器和编辑器引擎产物里写着构建机器绝对路径的 `sourceMappingURL` 打包时改成同目录的文件名，换目录构建、再补随机器不同的分包不会被当成另一个构建；同一个版本目录只收同一个 revision 的分包。压缩包按内容命名，索引在压缩包写完之后整体替换，中途中断不会让已发布的索引指向写坏的压缩包；几台机器可以同时往同一个输出目录补分包，索引的读取、合并、写入由输出目录里的 `.publish.lock` 串行。压缩包里同一个 inode 的多个文件（硬链接）按各自独立的普通文件打包。把输出目录原样放到任意静态文件服务即可。
 
 使用下载源：设置环境变量 `COCOS_ENGINE_REGISTRY`，或在 CLI 根目录的 `config.local.json` 里写 `engineRegistry`，值是 http(s) 地址或本机目录。
 
 - 没有指定引擎目录、CLI 也没有自带 `packages/engine` 时，引擎装到 `~/.cocos/engines/<引擎版本>`（`COCOS_ENGINE_STORE` 可改）。版本取工程的 `engineSdk.version`，没有就取下载源的默认版本。
 - 指定的引擎目录（`--engine-path`、工程 `engineSdk.path`、`config.local.json` 的 `enginePath`）不存在或为空时，引擎装在那个目录里。
 - 只有这样装出来的引擎目录会被补装分包。源码目录和整份 Engine SDK 当作完整引擎使用，CLI 不向里面下载，也不检查分包。
-- 下载按索引核对大小和 SHA-256，压缩包里只接受普通文件。同一个引擎目录同时只有一个进程在装，其它进程等它装完。下载源换成了同版本的另一个 revision 时报错，不混装。
+- 下载按索引核对大小和 SHA-256，压缩包里只接受普通文件。同一个引擎目录同时只有一个进程在装，其它进程等它装完。下载源换成了同版本的另一个 revision 时报错，不混装。随机器不同的分包（`build-tools`、`simulator`）的记录里写着装的是哪一份；在 Rosetta 和原生 Node 之间切换、或者把引擎目录搬到另一种机器上之后，记录对不上就重新下载这台机器的那一份。`COCOS_ENGINE_REGISTRY` 和 `engineRegistry` 写成相对路径时，记进 `engine.json` 的是绝对路径。
 
 `cocos engine list` 查看已装的分包，`cocos engine install [分包...] [-p 平台...] [--all]` 提前下载，`cocos doctor` 也会列出分包。
 

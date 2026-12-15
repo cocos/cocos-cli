@@ -6,8 +6,7 @@
  */
 import { randomUUID } from 'crypto';
 import { existsSync } from 'fs';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'fs/promises';
-import { hostname } from 'os';
+import { mkdir, readdir, rename, rm, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { getEngineSelection, GlobalPaths } from '../../../global';
 import { downloadRegistryFile, readEngineIndex, readRegistryIndex, type EngineArtifact, type EngineRegistryIndex } from './registry';
@@ -46,9 +45,16 @@ const shared = require('../../../../workflow/engine-parts') as {
     artifactKey(catalog: EnginePartsCatalog, name: string): string;
     readManagedEngine(enginePath: string): ManagedEngine | undefined;
     readInstalledPart(enginePath: string, name: string): InstalledEnginePart | undefined;
+    partIsInstalled(catalog: EnginePartsCatalog, enginePath: string, name: string): boolean;
     missingParts(catalog: EnginePartsCatalog, enginePath: string, names: readonly string[]): string[];
     engineStoreRoot(env?: NodeJS.ProcessEnv): string;
+    normalizeRegistry(value: string, base?: string): string;
     engineRegistry(root: string, env?: NodeJS.ProcessEnv): string | undefined;
+    withDirectoryLock<T>(lock: string, action: () => Promise<T>, options?: {
+        timeoutMs?: number; graceMs?: number; pollMs?: number;
+        onWait?(owner?: { pid: number; host: string }): void;
+        timeoutMessage?(owner?: { pid: number; host: string }): string;
+    }): Promise<T>;
 };
 const { locateEngine } = require('../../../../workflow/engine-path') as {
     locateEngine(root: string, options: EngineRequest): { path: string; source: string; configured: boolean };
@@ -78,7 +84,6 @@ function currentEnginePath(enginePath?: string): string {
 }
 
 const megabytes = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MB`;
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 async function writeJson(file: string, value: unknown): Promise<void> {
     await mkdir(join(file, '..'), { recursive: true });
@@ -87,35 +92,14 @@ async function writeJson(file: string, value: unknown): Promise<void> {
     await rename(temporary, file);
 }
 
-function isAlive(pid: number): boolean {
-    try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
-}
-
 /** 同一个引擎目录一次只让一个进程装分包。占着锁的进程已经不在了就接手 */
-async function withEngineLock<T>(enginePath: string, action: () => Promise<T>): Promise<T> {
-    const lock = join(enginePath, shared.STATE_DIR, 'lock');
-    const ownerFile = join(lock, 'owner.json');
-    const deadline = Date.now() + Number(process.env.COCOS_ENGINE_LOCK_TIMEOUT_MS || 60 * 60 * 1000);
-    let announced = false;
-    let unreadableSince: number | undefined;
-    await mkdir(join(lock, '..'), { recursive: true });
-    for (;;) {
-        try { await mkdir(lock); break; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-        const owner = await readFile(ownerFile, 'utf8').then(text => JSON.parse(text) as { pid: number; host: string }, () => undefined);
-        // 刚建好锁、还没写下占用者的那一瞬间读不到；连续 10 秒都读不到，就是建完锁进程就没了
-        if (owner) unreadableSince = undefined; else unreadableSince ??= Date.now();
-        const abandoned = owner ? owner.host === hostname() && !isAlive(owner.pid) : Date.now() - unreadableSince! > 10_000;
-        if (abandoned) { await rm(lock, { recursive: true, force: true }); continue; }
-        if (Date.now() > deadline) throw new Error(`Timed out waiting for another process${owner ? ` (pid ${owner.pid})` : ''} to finish installing engine parts into ${enginePath}`);
-        if (!announced) { console.log(`[Engine] Waiting for another process to finish installing engine parts into ${enginePath}`); announced = true; }
-        await sleep(250);
-    }
-    try {
-        await writeFile(ownerFile, JSON.stringify({ pid: process.pid, host: hostname(), since: Date.now() }));
-        return await action();
-    } finally {
-        await rm(lock, { recursive: true, force: true });
-    }
+function withEngineLock<T>(enginePath: string, action: () => Promise<T>): Promise<T> {
+    return shared.withDirectoryLock(join(enginePath, shared.STATE_DIR, 'lock'), action, {
+        timeoutMs: Number(process.env.COCOS_ENGINE_LOCK_TIMEOUT_MS || 60 * 60 * 1000),
+        graceMs: Number(process.env.COCOS_ENGINE_LOCK_GRACE_MS || 10_000),
+        onWait: () => console.log(`[Engine] Waiting for another process to finish installing engine parts into ${enginePath}`),
+        timeoutMessage: owner => `Timed out waiting for another process${owner ? ` (pid ${owner.pid})` : ''} to finish installing engine parts into ${enginePath}`,
+    });
 }
 
 async function installPart(enginePath: string, name: string, key: string, artifact: EngineArtifact, registry: string): Promise<void> {
@@ -129,6 +113,8 @@ async function installPart(enginePath: string, name: string, key: string, artifa
             reported = Date.now();
             console.log(`[Engine] Downloading part ${name}: ${Math.floor(received / artifact.bytes * 100)}%`);
         });
+        // 先去掉旧记录：解压中途失败时，不能留着一份说“已装好”的记录
+        await rm(join(stateDir, 'parts', `${name}.json`), { force: true });
         const tar = await import('tar');
         let files = 0;
         const rejected: string[] = [];
@@ -183,6 +169,10 @@ async function installMissingPartsLocked(
             if (options.ifAvailable) { skipped.add(name); continue; }
             throw new Error(`Engine registry ${registry} has no part ${name}${key === 'any' ? '' : ` for ${key}`} of engine ${shared.readManagedEngine(enginePath)!.engineVersion}`);
         }
+        const previous = shared.readInstalledPart(enginePath, name);
+        if (previous && previous.artifact !== key) {
+            console.log(`[Engine] Part ${name} in ${enginePath} was installed for ${previous.artifact}; installing it again for ${key}`);
+        }
         await installPart(enginePath, name, key, artifact, registry);
         installed.push(name);
     }
@@ -213,10 +203,10 @@ export async function ensureEngineParts(names: readonly string[], options: Ensur
     });
 }
 
-/** 这个分包是不是下载装好的。不是由分包装出来的引擎目录一律返回 false */
+/** 这个分包是不是下载装好的，并且装的是这台机器用的那一份。不是由分包装出来的引擎目录一律返回 false */
 export function hasInstalledEnginePart(name: string, enginePath?: string): boolean {
     const directory = currentEnginePath(enginePath);
-    return !!shared.readManagedEngine(directory) && !!shared.readInstalledPart(directory, name);
+    return !!shared.readManagedEngine(directory) && shared.partIsInstalled(enginePartsCatalog(), directory, name);
 }
 
 /** 构建这个目标平台要读的引擎分包 */
@@ -229,31 +219,25 @@ export function ensureEnginePlatform(platform: string, options?: EnsureEnginePar
     return ensureEngineParts(enginePartsForPlatform(platform), options);
 }
 
-async function isEmptyOrAbsent(directory: string): Promise<boolean> {
-    return readdir(directory).then(entries => entries.length === 0, error => {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
-        throw error;
-    });
-}
-
 /**
- * First install may already hold `.engine-parts/lock` while claiming the directory.
- * Anything else (including a finished engine.json) means another install owns it.
+ * 目录里还没有引擎、可以开始第一次安装：空的或不存在，或者只有上一次没装完留下的状态目录
+ * （已经建了 .engine-parts，但没写下 engine.json）。其它情况，包括已经写好 engine.json 的，都当作别人的目录。
+ * 第一次安装可能已经拿着 .engine-parts/lock 在认领这个目录，所以锁和临时目录不算内容。
  */
 async function isReadyForFirstInstall(directory: string): Promise<boolean> {
-    const entries = await readdir(directory).then(list => list, error => {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [] as string[];
-        throw error;
-    });
+    const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
+    const entries = await readdir(directory).catch(error => { if (missing(error)) return [] as string[]; throw error; });
     if (!entries.length) return true;
     if (entries.length !== 1 || entries[0] !== shared.STATE_DIR) return false;
     if (shared.readManagedEngine(directory)) return false;
-    const stateEntries = await readdir(join(directory, shared.STATE_DIR));
+    const stateEntries = await readdir(join(directory, shared.STATE_DIR)).catch(error => { if (missing(error)) return [] as string[]; throw error; });
     return stateEntries.every(name => name === 'lock' || name === 'tmp');
 }
 
 /** 在一个空目录里开始装某个版本的引擎：记下版本和修订号，再装基础分包 */
 export async function installEngine(target: string, version: string, registry: string, root?: EngineRegistryIndex): Promise<void> {
+    // engine.json 里记的下载源要在别的工作目录下也指向同一处
+    registry = shared.normalizeRegistry(registry);
     const policy = readPolicy(GlobalPaths.workspace);
     if (!matchEngineVersion(version, policy).supported) {
         throw new Error(`Engine ${version} from ${registry} is not supported by this CLI. Supported: ${describePolicy(policy)}`);
@@ -290,7 +274,7 @@ export async function prepareEngine(request: EngineRequest = {}): Promise<void> 
     if (existsSync(join(located.path, 'package.json'))) return;
     const registry = shared.engineRegistry(root);
     if (!registry) return; // 没有下载源：交给选引擎那一步报“引擎不存在”
-    if (located.configured && !await isEmptyOrAbsent(located.path)) return;
+    if (located.configured && !await isReadyForFirstInstall(located.path)) return;
     const index = await readRegistryIndex(registry);
     const pinned = request.projectConfig?.version;
     const version = typeof pinned === 'string' && pinned.trim() ? pinned : index.default;
@@ -318,7 +302,8 @@ export function describeEngineParts(enginePath?: string): EnginePartsReport {
         engineVersion: managed?.engineVersion, revision: managed?.revision,
         registry: shared.engineRegistry(GlobalPaths.workspace) ?? managed?.registry,
         parts: Object.keys(parts.parts).map(name => {
-            const state = managed ? shared.readInstalledPart(directory, name) : undefined;
+            // 记录是别的机器那一份的分包算没装
+            const state = managed && shared.partIsInstalled(parts, directory, name) ? shared.readInstalledPart(directory, name) : undefined;
             return { name, deps: parts.parts[name].deps, installed: managed ? !!state : null, files: state?.files, unpackedBytes: state?.unpackedBytes, installedAt: state?.installedAt };
         }),
     };

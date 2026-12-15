@@ -91,3 +91,30 @@ it('uses a downloaded simulator instead of compiling one, when the engine has it
         expect(spawn.mock.calls.map(call => call[1][0])).toEqual([expect.stringMatching(/build-simulator\.js$/), expect.stringMatching(/build-simulator-runtime\.js$/)]);
     } finally { hasInstalledEnginePart.mockReturnValue(false); await remove(engine); }
 });
+
+it('compiles locally when the registry cannot be reached for the optional prebuilt simulator, if the build inputs are present', async () => {
+    const engine = await mkdtemp(join(tmpdir(), 'simulator-build-offline-'));
+    spawn.mockReset();
+    spawn.mockImplementation(() => { const process = child(); setImmediate(() => process.emit('close', 0)); return process; });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+        await outputJSON(join(engine, 'package.json'), { version: '4.0.0' });
+        ensureEngineParts.mockClear();
+        ensureEngineParts.mockImplementation(async (names: string[]) => { if (names[0] === 'simulator') throw new Error('Cannot read the engine registry'); return []; });
+
+        // 本地编译要的东西不全：还是把下载源的错误报出来
+        await expect(simulatorBuilder.build(engine)).rejects.toThrow('Cannot read the engine registry');
+        expect(spawn).not.toHaveBeenCalled();
+
+        await outputFile(join(engine, 'native/gulpfile.js'), '');
+        await outputFile(join(engine, 'node_modules/gulp/package.json'), '{}');
+        await outputFile(join(engine, 'cocos/index.ts'), '');
+        await simulatorBuilder.build(engine);
+        expect(spawn.mock.calls.map(call => call[1][0])).toEqual([expect.stringMatching(/build-simulator\.js$/), expect.stringMatching(/build-simulator-runtime\.js$/)]);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('compiling it locally'));
+    } finally {
+        ensureEngineParts.mockImplementation(async () => []);
+        warn.mockRestore();
+        await remove(engine);
+    }
+});

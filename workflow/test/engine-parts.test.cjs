@@ -8,10 +8,10 @@ const path = require('node:path');
 const tar = require('tar');
 const { REQUIRED } = require('../pack-sdk');
 const { packEngineParts } = require('../pack-engine-parts');
-const { resolveEngineSelection, resolveEnginePath } = require('../engine-path');
+const { resolveEngineSelection, resolveEnginePath, resolveRuntimeEnginePath } = require('../engine-path');
 const {
-    readEngineParts, partOf, resolvePartOrder, platformParts, hostKey, missingParts, readManagedEngine,
-    findManagedEngine, engineRegistry, engineStoreRoot,
+    readEngineParts, partOf, resolvePartOrder, platformParts, hostKey, artifactKey, missingParts, readManagedEngine, partIsInstalled,
+    findManagedEngine, engineRegistry, engineStoreRoot, normalizeRegistry,
 } = require('../engine-parts');
 
 const cli = path.join(__dirname, '..', '..');
@@ -68,7 +68,10 @@ test('the repository catalog is valid and names a part for every built-in build 
     for (const name of Object.keys(parts.parts)) assert.ok(parts.base.every(base => resolvePartOrder(parts, [name]).includes(base)), name);
     // planSdk ships these with a prepared Engine SDK; packing must have an owner
     assert.equal(partOf(parts, 'bin/dev/cc-min/cc.js'), 'source');
-    assert.equal(partOf(parts, 'scripts/native-pack-tool/xcode/index.js'), 'native-mac');
+    // Both Apple platforms call the shared Xcode helper, so the part that owns it is one both of them depend on.
+    assert.equal(partOf(parts, 'scripts/native-pack-tool/xcode/index.js'), 'native-apple');
+    for (const part of ['native-ios', 'native-mac']) assert.ok(resolvePartOrder(parts, [part]).includes('native-apple'), part);
+    for (const platform of ['ios', 'mac']) assert.ok(resolvePartOrder(parts, platformParts(parts, platform)).includes('native-apple'), platform);
 });
 
 test('a file belongs to the longest matching prefix, on whole path segments', t => {
@@ -154,7 +157,10 @@ test('packing writes one archive per part with files, an index with sizes and ha
     const index = JSON.parse(fs.readFileSync(path.join(output, '4.0.0/index.json'), 'utf8'));
     assert.deepEqual(Object.keys(index.parts), ['core', 'source', 'tools', 'android']);
     assert.deepEqual(index.parts.android.deps, ['source']);
-    assert.equal(index.parts.tools.artifacts[host].file, `4.0.0/tools-${host}.tgz`);
+    // Archives are named by content, so a repack never writes over one the index still lists.
+    assert.match(index.parts.tools.artifacts[host].file, new RegExp(`^4\\.0\\.0/tools-${host}-[0-9a-f]{16}\\.tgz$`));
+    assert.match(index.parts.core.artifacts.any.file, /^4\.0\.0\/core-[0-9a-f]{16}\.tgz$/);
+    assert.deepEqual(fs.readdirSync(path.join(output, '4.0.0')).filter(name => name.endsWith('.tgz')).length, 4);
 
     const listed = {};
     for (const [name, part] of Object.entries(index.parts)) {
@@ -232,6 +238,24 @@ test('only directories assembled from parts report missing parts', t => {
     assert.throws(() => missingParts(parts, directory, ['core']), /Invalid engine state/);
 });
 
+test('a part of this machine counts as installed only when its marker names the artifact of this machine', t => {
+    const { root } = fixture(t);
+    const parts = readEngineParts(root);
+    const directory = path.join(root, 'assembled');
+    managed(directory, '4.0.0', ['core', 'source']);
+    write(directory, '.engine-parts/parts/tools.json', { name: 'tools', artifact: hostKey() });
+    assert.equal(partIsInstalled(parts, directory, 'tools'), true);
+    assert.deepEqual(missingParts(parts, directory, ['tools']), []);
+    // Node switched between Rosetta and native, or the directory came from another machine.
+    write(directory, '.engine-parts/parts/tools.json', { name: 'tools', artifact: 'darwin-x64-other' });
+    assert.equal(partIsInstalled(parts, directory, 'tools'), false);
+    assert.deepEqual(missingParts(parts, directory, ['tools']), ['tools']);
+    // Parts without machine-specific files have one artifact for everybody.
+    write(directory, '.engine-parts/parts/source.json', { name: 'source', artifact: 'any' });
+    assert.equal(partIsInstalled(parts, directory, 'source'), true);
+    assert.equal(artifactKey(parts, 'source'), 'any');
+});
+
 test('a CLI without a bundled engine uses the downloaded engine: the pinned version, else the newest supported one', t => {
     const { root } = fixture(t);
     const store = path.join(root, 'store');
@@ -251,7 +275,9 @@ test('a CLI without a bundled engine uses the downloaded engine: the pinned vers
     const previous = process.env.COCOS_ENGINE_STORE;
     process.env.COCOS_ENGINE_STORE = store;
     t.after(() => { if (previous === undefined) delete process.env.COCOS_ENGINE_STORE; else process.env.COCOS_ENGINE_STORE = previous; });
-    assert.equal(resolveEnginePath(root), path.join(store, '4.0.1'));
+    assert.equal(resolveRuntimeEnginePath(root), path.join(store, '4.0.1'));
+    // Source management commands (fetch:engine, install:engine, ...) keep targeting the repo.json destination.
+    assert.equal(resolveEnginePath(root), path.join(root, 'packages', 'engine'));
     const selection = resolveEngineSelection(root, { projectConfig: { version: '4.0.0' } });
     assert.deepEqual(selection, { path: fs.realpathSync(path.join(store, '4.0.0')), version: '4.0.0', revision: 'sha256:one', source: 'default' });
     // Project settings only pin path/version after Engine SDK packaging; revision remains an SDK identity field.
@@ -263,6 +289,7 @@ test('a CLI without a bundled engine uses the downloaded engine: the pinned vers
     // A bundled engine always wins over downloaded ones.
     write(root, 'packages/engine/package.json', { version: '4.0.0' });
     assert.equal(resolveEnginePath(root), path.join(root, 'packages', 'engine'));
+    assert.equal(resolveRuntimeEnginePath(root), path.join(root, 'packages', 'engine'));
 });
 
 test('downloaded parts of another engine version than package.json are refused', t => {
@@ -276,6 +303,11 @@ test('downloaded parts of another engine version than package.json are refused',
 test('the registry comes from the environment, then config.local.json relative to the CLI', t => {
     const root = temporary(t);
     assert.equal(engineRegistry(root, {}), undefined);
+    // A directory registry is absolute wherever it is written down, so engine.json can keep it.
+    assert.equal(engineRegistry(root, { COCOS_ENGINE_REGISTRY: './registry' }), path.resolve('registry'));
+    assert.equal(normalizeRegistry('file:///srv/engines'), 'file:///srv/engines');
+    assert.equal(normalizeRegistry('https://cdn.example.com/engines'), 'https://cdn.example.com/engines');
+    assert.equal(normalizeRegistry('engines', root), path.join(root, 'engines'));
     write(root, 'config.local.json', { engineRegistry: 'engines' });
     assert.equal(engineRegistry(root, {}), path.join(root, 'engines'));
     write(root, 'config.local.json', { engineRegistry: 'https://cdn.example.com/engines' });
@@ -283,4 +315,125 @@ test('the registry comes from the environment, then config.local.json relative t
     assert.equal(engineRegistry(root, { COCOS_ENGINE_REGISTRY: '/mirror' }), '/mirror');
     write(root, 'config.local.json', { engineRegistry: '' });
     assert.throws(() => engineRegistry(root, {}), /engineRegistry .* must be a URL or a directory/);
+});
+
+test('the revision changes when a file moves to another part', async t => {
+    const { root, engine, output } = fixture(t);
+    const before = await packEngineParts({ root, source: engine, output, parts: ['core'] });
+    // Same files, same content; only the part that owns templates/web-mobile differs.
+    const moved = structuredClone(catalog);
+    moved.parts.core.paths.push('templates/web-mobile');
+    moved.parts.source.paths = ['cocos', 'templates'];
+    write(root, 'engine-parts.json', moved);
+    const after = await packEngineParts({ root, source: engine, output: path.join(root, 'moved'), parts: ['core'] });
+    assert.notEqual(after.revision, before.revision);
+    // The registry of the first catalog refuses parts cut with the second.
+    await assert.rejects(packEngineParts({ root, source: engine, output, parts: ['source'] }), /already holds parts of another build/);
+});
+
+test('bundles with the build machine in sourceMappingURL pack to the same revision from any directory', async t => {
+    const revisions = [];
+    let archived;
+    for (const directory of ['/builds/one', 'C:\\builds\\two']) {
+        const { root, engine, output } = fixture(t);
+        const bundle = 'bin/.cache/dev-cli/web/bundled/index.js';
+        const url = directory.startsWith('/') ? `file://${directory}/bundled/index.js.map` : 'file:///C:/builds/two/bundled/index.js.map';
+        write(engine, bundle, `export const a = 1;\n//# sourceMappingURL=${url}\n`);
+        write(engine, `${bundle}.map`, '{}');
+        // A URL naming some other file, and a relative one, are left alone.
+        write(engine, 'bin/.cache/dev-cli/web/bundled/other.js', '//# sourceMappingURL=file:///builds/elsewhere/not-other.js.map\n');
+        write(engine, 'bin/.cache/dev-cli/web/bundled/relative.js', '//# sourceMappingURL=relative.js.map\n');
+        const summary = await packEngineParts({ root, source: engine, output, parts: ['core'] });
+        revisions.push(summary.revision);
+        archived ??= { output, summary };
+    }
+    assert.equal(revisions[0], revisions[1]);
+
+    const index = JSON.parse(fs.readFileSync(path.join(archived.output, '4.0.0/index.json'), 'utf8'));
+    const unpacked = temporary(t);
+    await tar.extract({ file: path.join(archived.output, index.parts.core.artifacts.any.file), cwd: unpacked });
+    const read = file => fs.readFileSync(path.join(unpacked, 'bin/.cache/dev-cli/web/bundled', file), 'utf8');
+    assert.equal(read('index.js'), 'export const a = 1;\n//# sourceMappingURL=index.js.map\n');
+    assert.equal(read('other.js'), '//# sourceMappingURL=file:///builds/elsewhere/not-other.js.map\n');
+    assert.equal(read('relative.js'), '//# sourceMappingURL=relative.js.map\n');
+});
+
+test('files sharing an inode are packed as separate plain files', async t => {
+    const { root, engine, output } = fixture(t);
+    fs.linkSync(path.join(engine, 'cocos/2d/sprite.ts'), path.join(engine, 'cocos/2d/sprite-copy.ts'));
+    fs.linkSync(path.join(engine, 'node_modules/dep/index.js'), path.join(engine, 'cocos/2d/from-node-modules.ts'));
+    await packEngineParts({ root, source: engine, output, parts: ['source'] });
+    const index = JSON.parse(fs.readFileSync(path.join(output, '4.0.0/index.json'), 'utf8'));
+    const types = [];
+    await tar.list({ file: path.join(output, index.parts.source.artifacts.any.file), onReadEntry: entry => types.push([entry.path.replace(/^\.\//, ''), entry.type, entry.size]) });
+    assert.deepEqual(types.sort(), [
+        ['cocos/2d/from-node-modules.ts', 'File', 'node_modules/dep/index.js'.length],
+        ['cocos/2d/sprite-copy.ts', 'File', 'cocos/2d/sprite.ts'.length],
+        ['cocos/2d/sprite.ts', 'File', 'cocos/2d/sprite.ts'.length],
+        ['templates/web-mobile/index.ejs', 'File', 'templates/web-mobile/index.ejs'.length],
+    ]);
+});
+
+test('the dependencies the simulator is compiled with travel in the machine-specific tools part', async t => {
+    const { root, engine, output } = fixture(t);
+    write(engine, 'package.json', { name: 'engine', version: '4.0.0', dependencies: { dep: '*' }, devDependencies: { gulp: '^4.0.2', unrelated: '*' } });
+    write(engine, 'node_modules/gulp/package.json', { name: 'gulp', version: '4.0.2' });
+    write(engine, 'node_modules/gulp/index.js');
+    write(engine, 'node_modules/unrelated/package.json', { name: 'unrelated', version: '1.0.0' });
+    await packEngineParts({ root, source: engine, output, parts: ['tools'] });
+    const index = JSON.parse(fs.readFileSync(path.join(output, '4.0.0/index.json'), 'utf8'));
+    const listed = [];
+    await tar.list({ file: path.join(output, index.parts.tools.artifacts[hostKey()].file), onReadEntry: entry => listed.push(entry.path.replace(/^\.\//, '')) });
+    assert.ok(listed.includes('node_modules/gulp/index.js'));
+    assert.ok(!listed.some(file => file.startsWith('node_modules/unrelated/')));
+});
+
+test('publishers working on the same registry at the same time keep each other\'s parts in the indexes', async t => {
+    const { root, engine, output } = fixture(t);
+    await Promise.all([
+        packEngineParts({ root, source: engine, output, parts: ['core'] }),
+        packEngineParts({ root, source: engine, output, parts: ['source'] }),
+        packEngineParts({ root, source: engine, output, parts: ['tools'] }),
+        packEngineParts({ root, source: engine, output, parts: ['android'], makeDefault: true }),
+    ]);
+    const index = JSON.parse(fs.readFileSync(path.join(output, '4.0.0/index.json'), 'utf8'));
+    assert.deepEqual(Object.keys(index.parts).sort(), ['android', 'core', 'source', 'tools']);
+    for (const part of Object.values(index.parts)) for (const artifact of Object.values(part.artifacts)) assert.ok(fs.existsSync(path.join(output, artifact.file)));
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(output, 'index.json'), 'utf8')).engines['4.0.0'].index, '4.0.0/index.json');
+    assert.equal(fs.existsSync(path.join(output, '.publish.lock')), false);
+    assert.deepEqual(fs.readdirSync(path.join(output, '4.0.0')).filter(name => name.endsWith('.tmp')), []);
+});
+
+test('repacking a part writes a new archive and replaces the index in one step; a failed pack leaves the index as it was', async t => {
+    const { root, engine, output } = fixture(t);
+    await packEngineParts({ root, source: engine, output, parts: ['tools'] });
+    const indexFile = path.join(output, '4.0.0/index.json');
+    const published = JSON.parse(fs.readFileSync(indexFile, 'utf8')).parts.tools.artifacts[hostKey()];
+    const sha256 = file => require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+
+    // Only machine-specific files change, so the revision stays and the same part is published again.
+    write(engine, 'node_modules/dep/index.js', 'rebuilt for this machine');
+    let during;
+    await packEngineParts({
+        root, source: engine, output, parts: ['tools'],
+        onProgress: () => { during = { index: fs.readFileSync(indexFile, 'utf8'), archive: sha256(path.join(output, published.file)) }; },
+    });
+    assert.equal(during.archive, published.sha256, 'the listed archive is whole until the new one replaces it');
+    assert.equal(JSON.parse(during.index).parts.tools.artifacts[hostKey()].file, published.file);
+    const replaced = JSON.parse(fs.readFileSync(indexFile, 'utf8')).parts.tools.artifacts[hostKey()];
+    assert.notEqual(replaced.file, published.file);
+    assert.equal(sha256(path.join(output, replaced.file)), replaced.sha256);
+    assert.equal(fs.existsSync(path.join(output, published.file)), false);
+
+    // An archive that cannot be written leaves the index, and the archive it lists, untouched.
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+        const file = path.join(engine, 'node_modules/dep/index.js');
+        fs.chmodSync(file, 0);
+        const before = fs.readFileSync(indexFile, 'utf8');
+        await assert.rejects(packEngineParts({ root, source: engine, output, parts: ['tools'] }));
+        fs.chmodSync(file, 0o644);
+        assert.equal(fs.readFileSync(indexFile, 'utf8'), before);
+        assert.equal(sha256(path.join(output, replaced.file)), replaced.sha256);
+        assert.deepEqual(fs.readdirSync(path.join(output, '4.0.0')).filter(name => name.endsWith('.tmp') || name.endsWith('.tar')), []);
+    }
 });

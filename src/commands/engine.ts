@@ -19,10 +19,18 @@ export class EngineCommand extends BaseCommand {
             .action((options: { project?: string; json?: boolean }) => {
                 const { diagnose } = require('../../workflow/engine-diagnostics');
                 const report = diagnose(GlobalPaths.workspace, { projectRoot: options.project, explicitPath: this.program.opts().enginePath });
+                // 引擎在、但没能读出分包的状态：这是错误，不能当成“完整的引擎”
+                const failed = !report.engine || !!report.partsError;
                 if (options.json) {
-                    console.log(JSON.stringify({ engine: report.engine, parts: report.parts, warnings: report.warnings, errors: report.engine ? [] : report.errors }, null, 2));
+                    console.log(JSON.stringify({
+                        engine: report.engine, parts: report.parts, partsError: report.partsError, warnings: report.warnings,
+                        errors: report.partsError ? [report.partsError] : report.engine ? [] : report.errors,
+                    }, null, 2));
                 } else if (!report.engine) {
                     for (const message of [...report.errors, ...report.warnings]) console.log(message);
+                } else if (report.partsError) {
+                    console.log(`Engine: ${report.engine.version} (${report.engine.path})`);
+                    console.log(`Cannot inspect the engine parts: ${report.partsError}`);
                 } else {
                     console.log(`Engine: ${report.engine.version} (${report.engine.path})`);
                     if (!report.parts) {
@@ -33,7 +41,7 @@ export class EngineCommand extends BaseCommand {
                         for (const name of report.parts.notInstalled) console.log(`  ${chalk.gray('not installed')}  ${name}`);
                     }
                 }
-                process.exitCode = report.engine ? 0 : 1;
+                process.exitCode = failed ? 1 : 0;
             });
 
         engine.command('install [parts...]')
@@ -44,8 +52,9 @@ export class EngineCommand extends BaseCommand {
             .action(async (parts: string[], options: { project?: string; platform?: string[]; all?: boolean }) => {
                 try {
                     const { selectProjectEngine } = await import('../core/engine/selection');
-                    // 引擎还没装的话，这一步会先装好基础分包
-                    const selection = await selectProjectEngine(options.project ? resolve(options.project) : undefined);
+                    // 引擎还没装的话，这一步会先装好基础分包。只读工程里的引擎设置：
+                    // 不打开工程配置，不迁移旧配置，也不碰工程的占用锁
+                    const selection = await selectProjectEngine(options.project ? resolve(options.project) : undefined, undefined, { readOnly: true });
                     const { describeEngineParts, enginePartsCatalog, enginePartsForPlatform, ensureEngineParts } = await import('../core/engine/parts');
                     console.log(`Engine: ${selection.version} (${selection.path})`);
                     if (!describeEngineParts(selection.path).managed) {

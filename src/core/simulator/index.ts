@@ -93,9 +93,21 @@ class SimulatorBuilder extends EventEmitter {
     async isBuilt(enginePath?: string): Promise<boolean> { return !!await this.getExecutablePath(enginePath); }
     buildNative(enginePath?: string): Promise<void> { return this.enqueue('native', enginePath); }
     buildRuntime(enginePath?: string): Promise<void> { return this.enqueue('runtime', enginePath); }
+    /** Compiling here needs the native sources, the engine's own gulp, and the engine source for the runtime. */
+    private async hasLocalBuildInputs(enginePath = GlobalPaths.enginePath): Promise<boolean> {
+        const engine = resolve(enginePath);
+        const required = ['native/gulpfile.js', 'node_modules/gulp/package.json', 'cocos'];
+        return (await Promise.all(required.map(file => pathExists(join(engine, file))))).every(Boolean);
+    }
     async build(enginePath?: string): Promise<void> {
         // An engine assembled from downloaded parts takes the prebuilt simulator when one is published for this machine.
-        await ensureEngineParts(['simulator'], { enginePath, ifAvailable: true });
+        try {
+            await ensureEngineParts(['simulator'], { enginePath, ifAvailable: true });
+        } catch (error) {
+            // The prebuilt part is optional: with the registry unreachable or not configured, compile when everything it takes is already here.
+            if (!await this.hasLocalBuildInputs(enginePath)) throw error;
+            console.warn(`[Simulator] Cannot look up a prebuilt simulator (${error instanceof Error ? error.message : error}); compiling it locally.`);
+        }
         if (hasInstalledEnginePart('simulator', enginePath) && await this.isBuilt(enginePath)) return;
         await this.buildNative(enginePath);
         await this.buildRuntime(enginePath);

@@ -3,7 +3,9 @@
  *
  *   <output>/index.json                 engine versions and the default one
  *   <output>/<version>/index.json       parts of that engine with size and SHA-256
- *   <output>/<version>/<part>.tgz       one archive per part; machine-specific parts are <part>-<os>-<arch>.tgz
+ *   <output>/<version>/<part>[-<os>-<arch>]-<hash>.tgz
+ *                                       one archive per part (machine-specific parts per OS and CPU), named by content,
+ *                                       so a repack never touches an archive the published index still points to
  *
  * Serve the output directory over HTTP, or point COCOS_ENGINE_REGISTRY at it. Nothing is uploaded from here.
  */
@@ -17,11 +19,33 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { pipeline } = require('node:stream/promises');
 const { parseArgs } = require('node:util');
-const { readEngineParts, partOf, artifactKey } = require('./engine-parts');
+const { readEngineParts, partOf, artifactKey, withDirectoryLock } = require('./engine-parts');
 const { resolveEnginePath } = require('./engine-path');
 
+// What native/gulpfile.js requires. The simulator is compiled with them when no prebuilt part is published, so build-tools carries them
+// although the engine lists them as development dependencies.
+const SIMULATOR_BUILD_DEPENDENCIES = ['gulp', 'del', 'which', 'fs-extra'];
+
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
-const writeJson = (file, value) => fsp.writeFile(file, `${JSON.stringify(value, null, 2)}\n`);
+/** Replace the file in one step: a reader sees the old content or the new, never half of it. */
+async function writeJson(file, value) {
+    const temporary = `${file}.${crypto.randomUUID()}.tmp`;
+    try {
+        await fsp.writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`);
+        await fsp.rename(temporary, file);
+    } finally {
+        await fsp.rm(temporary, { force: true });
+    }
+}
+
+/** One publisher at a time reads, merges and writes the registry's indexes. Archives are written outside the lock. */
+function withPublishLock(output, action) {
+    return withDirectoryLock(path.join(output, '.publish.lock'), action, {
+        timeoutMs: 10 * 60 * 1000, pollMs: 50,
+        onWait: () => console.error('[engine parts] waiting for another publisher to finish updating the registry index'),
+        timeoutMessage: owner => `Timed out waiting for another publisher${owner ? ` (pid ${owner.pid})` : ''} to update the registry index in ${output}`,
+    });
+}
 
 async function mapLimit(items, action, concurrency = 8) {
     let cursor = 0;
@@ -41,10 +65,41 @@ async function hashFile(file) {
     return hash.digest('hex');
 }
 
+const SOURCE_MAP_URL = /(\/\/[#@] sourceMappingURL=)(?:file:\/\/\/?|[A-Za-z]:[\\/]|\/)[^\s]*?([^\\/\s]+\.map)(\s*)$/;
+
+/**
+ * The compiler that builds the browser and editor bundles writes the absolute location of the build machine into them
+ * (`sourceMappingURL=file:///<build dir>/bundled/index.js.map`). The map sits next to the bundle, so the file name is the portable
+ * form: the same engine built in two directories gets one revision, and an installed bundle finds its map wherever the engine lives.
+ */
+async function portableSourceMaps(files) {
+    const candidates = files.filter(file => !file.content && file.source && /^bin\/\.cache\/dev-cli\/.+\.js$/.test(file.path));
+    await mapLimit(candidates, async file => {
+        const handle = await fsp.open(file.source, 'r');
+        let tail;
+        try {
+            const length = Math.min(file.bytes, 2048);
+            const buffer = Buffer.alloc(length);
+            await handle.read(buffer, 0, length, file.bytes - length);
+            tail = buffer.toString('latin1');
+        } finally {
+            await handle.close();
+        }
+        if (!tail.includes('sourceMappingURL=')) return;
+        const text = await fsp.readFile(file.source, 'utf8');
+        const expected = `${path.posix.basename(file.path)}.map`;
+        const normalized = text.replace(SOURCE_MAP_URL, (match, prefix, name, trailing) => name === expected ? `${prefix}${name}${trailing}` : match);
+        if (normalized === text) return;
+        file.content = Buffer.from(normalized);
+        file.bytes = file.content.length;
+    });
+}
+
 /** Every file of the engine, grouped by the part that owns it. A file no part claims is an error, not a default. */
 async function planEngineParts({ root, source }) {
     const catalog = readEngineParts(root);
-    const plan = await require('./pack-sdk').planSdk({ kind: 'engine', source });
+    const plan = await require('./pack-sdk').planSdk({ kind: 'engine', source, extraDependencies: SIMULATOR_BUILD_DEPENDENCIES });
+    await portableSourceMaps(plan.files);
     const groups = new Map(Object.keys(catalog.parts).map(name => [name, []]));
     const unassigned = [];
     for (const file of plan.files) {
@@ -61,62 +116,73 @@ async function planEngineParts({ root, source }) {
 
 /**
  * Identifies the engine the parts were cut from, so parts of different engines are never mixed in one directory.
+ * Each file is listed with the part that owns it: a file moved to another part changes what an installed part holds.
  * Machine-specific parts are left out: the same engine packed on another machine keeps its revision.
  */
 async function engineRevision({ catalog, groups }) {
-    const files = [...groups].filter(([name]) => !catalog.parts[name].host).flatMap(([, entries]) => entries);
-    const hashes = await mapLimit(files, async file => ({
-        path: file.path, bytes: file.bytes,
+    const files = [...groups].filter(([name]) => !catalog.parts[name].host).flatMap(([name, entries]) => entries.map(file => ({ file, part: name })));
+    const hashes = await mapLimit(files, async ({ file, part }) => ({
+        path: file.path, part, bytes: file.bytes,
         sha256: file.content ? crypto.createHash('sha256').update(file.content).digest('hex') : await hashFile(file.source),
     }));
     hashes.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     return `sha256:${crypto.createHash('sha256').update(JSON.stringify(hashes)).digest('hex')}`;
 }
 
-/** One gzipped tar of plain files, paths relative to the engine directory. */
-async function writeArchive(files, root, archive) {
+/**
+ * One gzipped tar of plain files, paths relative to the engine directory, written under a name made of its content hash.
+ * Nothing that exists is overwritten, so the archive an index already lists stays whole while a new one is written.
+ */
+async function writeArchive(files, root, directory, baseName) {
     const tar = require('tar');
+    const archive = path.join(directory, `.${baseName}-${crypto.randomUUID()}.tgz.tmp`);
     const unpacked = `${archive}.tar`;
     // Leading ./ keeps names such as @types/... from being read as "@archive" arguments.
     const names = entries => entries.map(file => `./${file.path}`);
-    const direct = files.filter(file => file.source && path.relative(path.join(root, ...file.path.split('/')), file.source) === '');
+    // Files sharing an inode with another file would be stored as hard-link entries; those are staged as copies, which are plain files.
+    const direct = files.filter(file => file.source && !file.content && !(file.nlink > 1) && path.relative(path.join(root, ...file.path.split('/')), file.source) === '');
     const overlaid = files.filter(file => !direct.includes(file));
     // Links are stored as the files they point to, like the Engine SDK snapshot does.
     const options = { file: unpacked, portable: true, follow: true };
-    if (direct.length) await tar.create({ ...options, cwd: root }, names(direct));
-    if (overlaid.length) {
-        // Generated files and files that live outside their place in the engine are staged first.
-        const overlay = await fsp.mkdtemp(path.join(os.tmpdir(), 'engine-part-'));
-        try {
-            for (const file of overlaid) {
-                const destination = path.join(overlay, ...file.path.split('/'));
-                await fsp.mkdir(path.dirname(destination), { recursive: true });
-                if (file.content) await fsp.writeFile(destination, file.content, { mode: file.mode });
-                else await fsp.copyFile(file.source, destination);
-            }
-            await (direct.length ? tar.replace : tar.create)({ ...options, cwd: overlay }, names(overlaid));
-        } finally {
-            await fsp.rm(overlay, { recursive: true, force: true });
-        }
-    }
     const hash = crypto.createHash('sha256');
     let bytes = 0;
     try {
+        if (direct.length) await tar.create({ ...options, cwd: root }, names(direct));
+        if (overlaid.length) {
+            // Generated files and files that live outside their place in the engine are staged first.
+            const overlay = await fsp.mkdtemp(path.join(os.tmpdir(), 'engine-part-'));
+            try {
+                for (const file of overlaid) {
+                    const destination = path.join(overlay, ...file.path.split('/'));
+                    await fsp.mkdir(path.dirname(destination), { recursive: true });
+                    if (file.content) await fsp.writeFile(destination, file.content, { mode: file.mode });
+                    else await fsp.copyFile(file.source, destination);
+                }
+                await (direct.length ? tar.replace : tar.create)({ ...options, cwd: overlay }, names(overlaid));
+            } finally {
+                await fsp.rm(overlay, { recursive: true, force: true });
+            }
+        }
         await pipeline(fs.createReadStream(unpacked), zlib.createGzip(), async function* (chunks) {
             for await (const chunk of chunks) { hash.update(chunk); bytes += chunk.length; yield chunk; }
         }, fs.createWriteStream(archive));
+        // The installer refuses anything but plain files; find out here rather than on a user's machine.
+        let plain = 0;
+        const others = [];
+        await tar.list({ file: archive, onReadEntry: entry => { if (entry.type === 'File') plain++; else others.push(`${entry.path} (${entry.type})`); } });
+        if (others.length || plain !== files.length) {
+            throw new Error(`${baseName} holds ${plain} plain files of ${files.length} expected${others.length ? `, and other entries: ${others.slice(0, 5).join(', ')}` : ''}`);
+        }
+    } catch (error) {
+        await fsp.rm(archive, { force: true });
+        throw error;
     } finally {
         await fsp.rm(unpacked, { force: true });
     }
-    // The installer refuses anything but plain files; find out here rather than on a user's machine.
-    let plain = 0;
-    const others = [];
-    await tar.list({ file: archive, onReadEntry: entry => { if (entry.type === 'File') plain++; else others.push(`${entry.path} (${entry.type})`); } });
-    if (others.length || plain !== files.length) {
-        await fsp.rm(archive, { force: true });
-        throw new Error(`${path.basename(archive)} holds ${plain} plain files of ${files.length} expected${others.length ? `, and other entries: ${others.slice(0, 5).join(', ')}` : ''}`);
-    }
-    return { sha256: hash.digest('hex'), bytes };
+    const sha256 = hash.digest('hex');
+    const file = `${baseName}-${sha256.slice(0, 16)}.tgz`;
+    await fsp.rename(archive, path.join(directory, file));
+    return { file, sha256, bytes };
 }
 
 async function packEngineParts(options) {
@@ -138,29 +204,46 @@ async function packEngineParts(options) {
     const directory = path.join(summary.output, plan.version);
     const indexFile = path.join(directory, 'index.json');
     await fsp.mkdir(directory, { recursive: true });
-    const index = fs.existsSync(indexFile) ? readJson(indexFile) : { schemaVersion: 1, engineVersion: plan.version, revision: summary.revision, parts: {} };
-    if (index.revision !== summary.revision) {
-        throw new Error(`${directory} already holds parts of another build of engine ${plan.version} (${index.revision}); this one is ${summary.revision}. Parts of different builds cannot share a version directory: remove it or use another output.`);
-    }
+
+    /** Read, merge and write the version index while no other publisher does the same. */
+    const updateIndex = change => withPublishLock(summary.output, async () => {
+        const index = fs.existsSync(indexFile) ? readJson(indexFile) : { schemaVersion: 1, engineVersion: plan.version, revision: summary.revision, parts: {} };
+        if (index.revision !== summary.revision) {
+            throw new Error(`${directory} already holds parts of another build of engine ${plan.version} (${index.revision}); this one is ${summary.revision}. Parts of different builds cannot share a version directory: remove it or use another output.`);
+        }
+        const superseded = change(index);
+        await writeJson(indexFile, index);
+        return superseded;
+    });
+    await updateIndex(() => undefined); // fail before any archive is written when the directory holds another build
+
     for (const part of summary.parts) {
         // A part without files (a simulator that was never built, a platform this engine lacks) is simply not published.
         if (!part.files) { part.skipped = 'no files'; continue; }
-        const file = `${part.name}${part.artifact === 'any' ? '' : `-${part.artifact}`}.tgz`;
+        const baseName = `${part.name}${part.artifact === 'any' ? '' : `-${part.artifact}`}`;
         options.onProgress?.(part);
-        const archive = await writeArchive(groups.get(part.name), plan.root, path.join(directory, file));
+        const archive = await writeArchive(groups.get(part.name), plan.root, directory, baseName);
         Object.assign(part, archive);
-        index.parts[part.name] ??= { deps: catalog.parts[part.name].deps, artifacts: {} };
-        index.parts[part.name].deps = catalog.parts[part.name].deps;
-        index.parts[part.name].artifacts[part.artifact] = { file: `${plan.version}/${file}`, ...archive, files: part.files, unpackedBytes: part.unpackedBytes };
-        await writeJson(indexFile, index); // after every archive, so an interrupted run leaves a usable index
+        // The index changes only now that the archive is whole, so an interrupted run leaves the index as it was.
+        const previous = await updateIndex(index => {
+            const entry = index.parts[part.name] ??= { deps: catalog.parts[part.name].deps, artifacts: {} };
+            entry.deps = catalog.parts[part.name].deps;
+            const replaced = entry.artifacts[part.artifact]?.file;
+            entry.artifacts[part.artifact] = { file: `${plan.version}/${archive.file}`, sha256: archive.sha256, bytes: archive.bytes, files: part.files, unpackedBytes: part.unpackedBytes };
+            return replaced;
+        });
+        // The archive this one replaces is no longer listed; downloads started from the old index may still be reading it on some systems.
+        if (previous && previous !== `${plan.version}/${archive.file}`) await fsp.rm(path.join(summary.output, ...previous.split('/')), { force: true }).catch(() => undefined);
     }
-    await writeJson(indexFile, index);
 
     const registryFile = path.join(summary.output, 'index.json');
-    const registry = fs.existsSync(registryFile) ? readJson(registryFile) : { schemaVersion: 1, default: plan.version, engines: {} };
-    registry.engines[plan.version] = { revision: summary.revision, index: `${plan.version}/index.json` };
-    if (options.makeDefault) registry.default = plan.version;
-    await writeJson(registryFile, registry);
+    const registry = await withPublishLock(summary.output, async () => {
+        const current = fs.existsSync(registryFile) ? readJson(registryFile) : { schemaVersion: 1, default: plan.version, engines: {} };
+        current.engines[plan.version] = { revision: summary.revision, index: `${plan.version}/index.json` };
+        if (options.makeDefault) current.default = plan.version;
+        await writeJson(registryFile, current);
+        return current;
+    });
     summary.default = registry.default;
     return summary;
 }
@@ -173,7 +256,8 @@ async function main() {
     if (values.help) {
         console.log('node workflow/pack-engine-parts.js [--source ENGINE] [--output DIRECTORY] [--parts a,b] [--default] [--dry-run]\n'
             + 'Cuts a prepared engine into the parts of engine-parts.json and writes a download registry.\n'
-            + 'Existing archives of the same engine build are kept, so machine-specific parts can be added from another machine with --parts.');
+            + 'Existing archives of the same engine build are kept, so machine-specific parts can be added from another machine with --parts.\n'
+            + 'Archives are named by content and the indexes are replaced in one step, so a run that stops half way leaves the registry usable; publishers can run at the same time.');
         return;
     }
     const root = path.join(__dirname, '..');

@@ -119,7 +119,7 @@ cocos engine install [parts...] [options]
 
 **Optional Parameters:**
 
-- `-j, --project <path>` - Use the engine this project selects
+- `-j, --project <path>` - Use the engine this project selects. Only the project's engine setting is read; the project is not opened, migrated or locked
 - `--json` - (`list`) Print one JSON report
 - `-p, --platform <platform...>` - (`install`) Install what building these platforms needs
 - `--all` - (`install`) Install every part the registry publishes for this machine

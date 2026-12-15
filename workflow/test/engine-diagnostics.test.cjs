@@ -165,3 +165,22 @@ test('a CLI with a registry and no engine yet says the engine is downloaded on f
     assert.equal(report.ok, false);
     assert.deepEqual(report.warnings, ['No engine is installed yet. It is downloaded from https://example.invalid/engines when a project is first opened.']);
 });
+test('a failed inspection of the engine parts is reported, not taken for a complete engine', t => {
+    const { root, engine } = fixture(t);
+    const previous = process.env.COCOS_ENGINE_REGISTRY;
+    t.after(() => { if (previous === undefined) delete process.env.COCOS_ENGINE_REGISTRY; else process.env.COCOS_ENGINE_REGISTRY = previous; });
+    delete process.env.COCOS_ENGINE_REGISTRY;
+    fs.writeFileSync(path.join(root, 'engine-parts.json'), fs.readFileSync(path.join(cli, 'engine-parts.json')));
+    fs.rmSync(path.join(engine, 'engine-sdk.json'));
+    write(engine, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: '4.0.0', revision: 'sha256:parts' });
+    write(engine, '.engine-parts/parts/core.json', { name: 'core' });
+    assert.equal(diagnose(root).partsError, null);
+
+    write(root, 'config.local.json', { enginePath: './custom engine', engineRegistry: '' });
+    const report = diagnose(root);
+    assert.equal(report.ok, false);
+    assert.equal(report.engine.version, '4.0.0');
+    assert.equal(report.parts, null);
+    assert.match(report.partsError, /engineRegistry .* must be a URL or a directory/);
+    assert.match(report.errors[0], /Cannot inspect the engine parts of .*engineRegistry/);
+});
