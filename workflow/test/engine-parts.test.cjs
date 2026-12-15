@@ -312,7 +312,7 @@ test('the registry comes from the environment, then config.local.json relative t
     assert.equal(engineRegistry(root, {}), path.join(root, 'engines'));
     write(root, 'config.local.json', { engineRegistry: 'https://cdn.example.com/engines' });
     assert.equal(engineRegistry(root, {}), 'https://cdn.example.com/engines');
-    assert.equal(engineRegistry(root, { COCOS_ENGINE_REGISTRY: '/mirror' }), '/mirror');
+    assert.equal(engineRegistry(root, { COCOS_ENGINE_REGISTRY: '/mirror' }), path.resolve('/mirror'));
     write(root, 'config.local.json', { engineRegistry: '' });
     assert.throws(() => engineRegistry(root, {}), /engineRegistry .* must be a URL or a directory/);
 });
