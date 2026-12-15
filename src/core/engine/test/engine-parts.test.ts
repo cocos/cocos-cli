@@ -19,9 +19,14 @@ import { describeEngineParts, enginePartsForPlatform, ensureEnginePlatform, ensu
 import { registryFile } from '../parts/registry';
 
 const REPO = join(__dirname, '../../../..');
-const { packEngineParts } = require('../../../../workflow/pack-engine-parts') as {
-    packEngineParts(options: { root: string; source: string; output: string; parts?: string[]; makeDefault?: boolean }): Promise<{ revision: string }>;
+const { packEngineParts: packEnginePartsImpl } = require('../../../../workflow/pack-engine-parts') as {
+    packEngineParts(options: {
+        root: string; source: string; output: string; parts?: string[]; makeDefault?: boolean; publishAny?: boolean;
+    }): Promise<{ revision: string }>;
 };
+/** Fixture registries need `any` on every CI OS; production defaults to macOS-only for portable parts. */
+const packEngineParts = (options: Parameters<typeof packEnginePartsImpl>[0]) =>
+    packEnginePartsImpl({ publishAny: true, ...options });
 // Keep this list in sync with REQUIRED_ENGINE in workflow/pack-sdk.js without loading that module
 // (pack-sdk pulls ESM-only deps that Jest does not transform).
 const REQUIRED_ENGINE = [
@@ -43,6 +48,8 @@ const { hostKey, lockInstance, reclaimLock } = require('../../../../workflow/eng
     lockInstance(stat: ReturnType<typeof statSync>): string;
     reclaimLock(lock: string, seen: string): Promise<boolean>;
 };
+// require 拿到的是模块自己的导出对象，替换它上面的函数才对被测代码生效
+const components = require('../../../entry/components') as typeof import('../../../entry/components');
 
 const VERSION = '4.0.0';
 const environment = ['COCOS_ENGINE_REGISTRY', 'COCOS_ENGINE_STORE', 'COCOS_ENGINE_LOCK_TIMEOUT_MS', 'COCOS_ENGINE_LOCK_GRACE_MS', 'ENGINE_PARTS_TEST_ROOT'] as const;
@@ -362,6 +369,19 @@ describe('adding parts to an engine', () => {
         delete process.env.COCOS_ENGINE_REGISTRY;
         expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);
     });
+
+    it('uses the engine registry the CLI was installed with when none is configured', async () => {
+        const engine = await managedEngine();
+        write(engine, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: VERSION, revision });
+        delete process.env.COCOS_ENGINE_REGISTRY;
+        const install = jest.spyOn(components, 'cliInstall').mockReturnValue({ managed: true, root: base, cliVersion: '1.0.0', command: 'cocos', engineRegistry: registry });
+        try {
+            expect(describeEngineParts(engine).registry).toBe(registry);
+            expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);
+        } finally {
+            install.mockRestore();
+        }
+    });
 });
 
 describe('failures leave the engine without the part', () => {
@@ -516,10 +536,14 @@ describe('two processes installing into one engine directory', () => {
         const engine = await managedEngine();
         write(engine, '.engine-parts/lock/owner.json', { pid: process.pid, host: hostname(), since: Date.now() });
 
+        // Waiting goes to stderr so stdout stays clean for --json; spy that stream.
+        const err = jest.spyOn(console, 'error').mockImplementation(() => undefined);
         // 另一个进程在等待期间装完并放开了锁
         const waiting = ensureEngineParts(['browser-engine'], { enginePath: engine });
         await new Promise(resolve => setTimeout(resolve, 400));
-        expect(logged()).toContain(`[Engine] Waiting for another process to finish installing engine parts into ${engine}`);
+        expect(err.mock.calls.map(call => String(call[0])))
+            .toContain(`[Engine] Waiting for another process to finish installing engine parts into ${engine}`);
+        err.mockRestore();
         write(engine, '.engine-parts/parts/browser-engine.json', { schemaVersion: 1, name: 'browser-engine' });
         rmSync(state(engine, 'lock'), { recursive: true });
         expect(await waiting).toEqual([]);
