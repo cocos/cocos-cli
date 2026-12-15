@@ -176,6 +176,7 @@ function scanExtensionMounts(
 }
 
 class AssetConfig {
+    private restoreAssetDBFromCacheOverride: boolean | undefined;
     /**
      * 环境共享的资源库配置
      */
@@ -257,6 +258,7 @@ class AssetConfig {
             console.warn('AssetConfig already init');
             return;
         }
+        this.restoreAssetDBFromCacheOverride = options?.restoreAssetDBFromCache;
         this._configInstance = await configurationRegistry.register('import', {
             defaults: {
                 restoreAssetDBFromCache: this._assetConfig.restoreAssetDBFromCache,
@@ -341,7 +343,7 @@ class AssetConfig {
 
     private async syncRuntimeConfigFromConfiguration() {
         const importConfig = await this._configInstance.get<Partial<Pick<AssetDBConfig, 'restoreAssetDBFromCache' | 'globList' | 'createTemplateRoot'>>>();
-        this._assetConfig.restoreAssetDBFromCache = importConfig.restoreAssetDBFromCache ?? false;
+        this._assetConfig.restoreAssetDBFromCache = this.restoreAssetDBFromCacheOverride ?? importConfig.restoreAssetDBFromCache ?? false;
         this._assetConfig.globList = importConfig.globList ?? [];
         this._assetConfig.createTemplateRoot = resolveImportTemplateRoot(
             this._assetConfig.root,

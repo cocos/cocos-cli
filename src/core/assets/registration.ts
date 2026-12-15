@@ -8,6 +8,8 @@ import type { AssetHandlerInfo } from './asset-handler/config';
 /** The embedding host supplies the complete enabled extension set. */
 export interface AssetInitializationOptions {
     discovery: 'external';
+    /** Host preference for this startup; omitted values use the CLI project configuration. */
+    restoreAssetDBFromCache?: boolean;
 }
 
 export const assetHookNames = [

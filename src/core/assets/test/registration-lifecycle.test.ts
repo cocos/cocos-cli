@@ -75,6 +75,16 @@ describe('asset initialization / registration / start boundary', () => {
         await expect(core.registerAssetExtension(input)).rejects.toThrow('frozen');
     });
 
+    it('rejects malformed cache preferences and requires reload when startup options change', async () => {
+        await expect(core.initAssetDB({ discovery: 'external', restoreAssetDBFromCache: 'true' as unknown as boolean })).rejects.toThrow('boolean');
+        const options = { discovery: 'external' as const, restoreAssetDBFromCache: false };
+        await core.initAssetDB(options);
+        expect(mockConfigInit).toHaveBeenCalledWith(options);
+        await core.initAssetDB({ ...options });
+        await expect(core.initAssetDB({ ...options, restoreAssetDBFromCache: true })).rejects.toThrow('cannot change');
+        await expect(core.initAssetDB({ discovery: 'external' })).rejects.toThrow('cannot change');
+    });
+
     it('waits for queued registrations and shares a concurrent start', async () => {
         await core.initAssetDB({ discovery: 'external' });
         const registration = core.registerAssetExtension(input);

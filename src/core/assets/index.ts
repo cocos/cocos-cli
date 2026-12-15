@@ -33,9 +33,12 @@ export function initAssetDB(options?: AssetInitializationOptions): Promise<void>
     if (options && options.discovery !== 'external') {
         return Promise.reject(new Error('Unsupported asset discovery mode.'));
     }
+    if (options?.restoreAssetDBFromCache !== undefined && typeof options.restoreAssetDBFromCache !== 'boolean') {
+        return Promise.reject(new Error('restoreAssetDBFromCache must be a boolean.'));
+    }
     if (initialization) {
-        if (options?.discovery !== initializationOptions?.discovery) {
-            return Promise.reject(new Error('Asset discovery mode cannot change; reload the project.'));
+        if (options?.discovery !== initializationOptions?.discovery || options?.restoreAssetDBFromCache !== initializationOptions?.restoreAssetDBFromCache) {
+            return Promise.reject(new Error('Asset initialization options cannot change; reload the project.'));
         }
         return initialization;
     }
