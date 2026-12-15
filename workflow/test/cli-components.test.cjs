@@ -261,6 +261,58 @@ test('non-mac publishers skip any and only add host artifacts into the same inde
     assert.deepEqual(Object.keys(after.components.build.artifacts), [host]);
 });
 
+test('a host-only publisher refuses a revision whose portable archives were never published and writes nothing', needsBuild, async t => {
+    const { root, output } = await fixture(t);
+    await assert.rejects(packCliComponentsImpl({ source: root, output, publishAny: false }), /no portable archive for .*base.*publish there first/i);
+    assert.deepEqual(fs.readdirSync(output), []);
+
+    // 另一台机器发布过这个版本，但这台机器打出来的不是同一份内容：说出已发布的修订号，不新开目录
+    const published = await packCliComponentsImpl({ source: root, output, publishAny: true });
+    write(root, 'dist/a/index.js', "require('commander'); // built from something else");
+    const before = fs.readdirSync(path.join(output, '1.2.3'));
+    await assert.rejects(
+        packCliComponentsImpl({ source: root, output, publishAny: false }),
+        new RegExp(`already has 1\\.2\\.3 under revision ${revisionTag(published)}`),
+    );
+    assert.deepEqual(fs.readdirSync(path.join(output, '1.2.3')), before);
+    assert.equal(read(path.join(output, 'index.json')).versions['1.2.3'].revision, published.revision);
+});
+
+test('a checkout whose line endings git converted is refused instead of publishing under its own revision', needsBuild, async t => {
+    const { root, output } = await fixture(t);
+    const git = (...args) => {
+        const result = spawnSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8' });
+        assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
+        return result.stdout;
+    };
+    const tracked = ['workflow/engine-path.js', 'workflow/utils.js'];
+    for (const file of tracked) write(root, file, `// ${file}\nmodule.exports = {};\n`);
+    const checkout = () => {
+        for (const file of tracked) fs.rmSync(path.join(root, file));
+        git('checkout', '--', ...tracked);
+    };
+    git('init', '-q');
+    git('config', 'core.autocrlf', 'false');
+    git('add', ...tracked);
+    git('commit', '-q', '-m', 'release files');
+    const committed = await packCliComponents({ source: root, output });
+
+    // 同一个提交，按 Git for Windows 的默认设置重新 checkout
+    git('config', 'core.autocrlf', 'true');
+    checkout();
+    assert.match(fs.readFileSync(path.join(root, tracked[0]), 'utf8'), /\r\n/);
+    const versions = fs.readdirSync(path.join(output, '1.2.3'));
+    await assert.rejects(packCliComponents({ source: root, output }), /2 release files were checked out with converted line endings \(workflow\/engine-path\.js, workflow\/utils\.js\)/);
+    await assert.rejects(packCliEntry({ source: root, output, registry: 'https://example.test/cli' }), /converted line endings/);
+    assert.deepEqual(fs.readdirSync(path.join(output, '1.2.3')), versions);
+    assert.ok(!fs.existsSync(path.join(output, 'npm')));
+
+    // 换回按提交内容 checkout，就是原来的修订号
+    git('config', 'core.autocrlf', 'false');
+    checkout();
+    assert.equal((await packCliComponents({ source: root, output })).revision, committed.revision);
+});
+
 test('publishers writing the same registry at the same time keep each other\'s components and platforms', needsBuild, async t => {
     const { root, output } = await fixture(t);
     const [first, second] = await Promise.all([

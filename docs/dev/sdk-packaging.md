@@ -233,7 +233,8 @@ npm run test:cli-components
 
 - `--profile public`（默认）只发布公开组件到 `.publish/cli-registry`；`--profile pink` 发布全部组件到 `.publish/pink-cli-registry`。两套 registry 必须分目录，不要混写。
 - `--components a,b` 覆盖 profile 清单，清单必须包含所选组件依赖的组件（否则报错），索引里只列组件已经在索引中的平台。
-- `any` 固定由 **macOS** 发布；Windows / Linux 只写本机 `artifacts[<系统>-<架构>]`，并保留索引里已有的 any。非 Mac 上要用 `--publish-any` 才能打 any（测试用）。请先 Mac 后 Win，否则 host 组件依赖的 any 还不在索引里会失败。
+- `any` 固定由 **macOS** 发布；Windows / Linux 只写本机 `artifacts[<系统>-<架构>]`，并保留索引里已有的 any。非 Mac 上要用 `--publish-any` 才能打 any（测试用）。请先 Mac 后 Win：本机修订号下还没有 any 时，非 Mac 的发布直接报错，不写任何文件。
+- 修订号按文件字节算，两台机器必须用同一个提交、同一份 lockfile，并且 checkout 不转换换行（Windows 上用 `git clone -c core.autocrlf=false`）。git 把换行转成 CRLF 的 checkout 会算出别的修订号，`pack:cli-components` 和 `pack:cli-entry` 发现后直接报错并列出文件。同一个 registry 目录同时只有一个发布在写（`.publish.lock`），其它的等它写完。
 - npm 入口：`npm run pack:cli-entry`。`--registry`、`--engine-registry` 写进 `cli-entry.json`；`--name` 换包名和命令名（默认 `cocos`）；`--package-version` 可与 CLI 版本不同。
 - 每个文件必须恰好归一个组件，否则打包失败。`node_modules` 里的包归到引用它的组件，被多个组件引用时归到这些组件共同依赖的那个，宁可多算不漏。
 - 含有原生模块、可执行文件或 `static/tools` 的组件按 `<系统>-<架构>` 发布，其余的各种机器通用。同一个 revision 下已有的压缩包保留不重写，别的机器可以往同一个下载源里补自己的那一份；`--force` 强制重打。压缩包按内容命名（文件名末尾是 SHA-256 前 16 位），所以已发布的下载地址永远对应同一份内容：重打出不同内容就得到新的文件名，索引改指向它，旧文件原样保留；内容一样则文件名也一样。

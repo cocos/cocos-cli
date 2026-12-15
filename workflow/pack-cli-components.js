@@ -20,6 +20,7 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { spawnSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
 const { planSdk, isExcludedName } = require('./pack-sdk');
 const { platformRuntimePath, platformRuntimeContent } = require('./release-files');
@@ -376,8 +377,28 @@ async function planCliComponents({ source, platforms, dryRun = true }) {
 }
 
 /**
+ * 被 git 转过换行的发布文件：仓库里是 LF、工作区是 CRLF（或反过来）。只认 git 自己报告的结果；
+ * 不是 git checkout（发布包、测试夹具）或没有 git 时没有可比的东西，返回空。
+ */
+function convertedLineEndings(root, portable) {
+    const listed = spawnSync('git', ['ls-files', '--eol', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, windowsHide: true });
+    if (listed.error || listed.status !== 0) return [];
+    const converted = [];
+    for (const record of listed.stdout.split('\0')) {
+        const match = /^i\/(\S+)\s+w\/(\S+)\s+attr\/[^\t]*\t(.+)$/s.exec(record);
+        if (!match) continue;
+        const [, committed, checkedOut, file] = match;
+        const flipped = (committed === 'lf' && checkedOut === 'crlf') || (committed === 'crlf' && checkedOut === 'lf');
+        if (flipped && portable.has(file)) converted.push(file);
+    }
+    return converted.sort();
+}
+
+/**
  * 修订号：这份 CLI 里与机器无关的文件的内容。同一份源码和依赖在不同机器上打出来的是同一个修订号，
  * 各台机器的本机专用压缩包才能放进同一个目录。
+ * 修订号按字节算，所以 git 把换行转掉的 checkout（Windows 上 core.autocrlf=true 的默认行为）不能用来发布：
+ * 算出来的是另一个修订号，压缩包会落到入口永远不去找的目录。发现这种 checkout 直接报错，不去猜哪些文件该按文本归一。
  */
 async function cliRevision(planned) {
     // Platform plugins live outside planned.files; their portable files still change the revision.
@@ -388,6 +409,13 @@ async function cliRevision(planned) {
         for (const file of component.files) byPath.set(file.path, file);
     }
     const portable = [...byPath.values()].filter(file => !planned.hostFiles.has(file.path));
+    const converted = convertedLineEndings(planned.root, new Set(portable.map(file => file.path)));
+    if (converted.length) {
+        throw new Error(`${converted.length} release file${converted.length > 1 ? 's were' : ' was'} checked out with converted line endings (${converted.slice(0, 3).join(', ')}${converted.length > 3 ? ', ...' : ''}). `
+            + 'The CLI revision is computed from file bytes, so this checkout would publish under a revision no other machine produces. '
+            + 'Use a checkout that keeps line endings as committed: git clone -c core.autocrlf=false, or in this one: '
+            + 'git config core.autocrlf false && git rm -r -q --cached . && git reset --hard, then rebuild.');
+    }
     const hashes = await mapLimit(portable, fileHash);
     const hash = crypto.createHash('sha256');
     hash.update(JSON.stringify(portable.map((file, index) => [file.path, hashes[index]]).sort((a, b) => a[0] < b[0] ? -1 : 1)));
@@ -470,12 +498,29 @@ async function packCliComponents(options) {
     const relative = `${planned.version}/${tag}`;
     const directory = path.join(summary.output, planned.version, tag);
     const indexFile = path.join(directory, 'index.json');
-    await fsp.mkdir(directory, { recursive: true });
+    await fsp.mkdir(summary.output, { recursive: true });
     return withPublishLock(summary.output, async () => {
         const existingIndex = fs.existsSync(indexFile) ? readJson(indexFile) : null;
         if (existingIndex && existingIndex.revision !== summary.revision) {
             throw new Error(`${indexFile} belongs to another revision: ${existingIndex.revision}`);
         }
+        // 这台机器不写 any 时，any 必须已经在同一个修订号下发布过。否则本机压缩包会落进一个入口不会去找的目录：
+        // 要么 macOS 还没发布，要么两台机器打的不是同一份内容。什么都不写，直接说清楚。
+        if (!publishesPortable(options)) {
+            const missing = summary.components
+                .filter(item => item.files && item.artifact === 'any' && !existingIndex?.components?.[item.name]?.artifacts?.any)
+                .map(item => item.name);
+            if (missing.length) {
+                const registryFile = path.join(summary.output, 'index.json');
+                const published = fs.existsSync(registryFile) ? readJson(registryFile).versions?.[planned.version]?.revision : undefined;
+                throw new Error(`Revision ${tag} of CLI ${planned.version} has no portable archive for ${missing.join(', ')} in ${summary.output}. `
+                    + `Portable archives are published from ${PORTABLE_PUBLISHER}; publish there first. `
+                    + (published && published !== summary.revision
+                        ? `This registry already has ${planned.version} under revision ${published.replace(/^sha256:/, '').slice(0, 12)}, so this machine is not packing the same files: build both from the same commit and lockfile.`
+                        : 'If it has been published, this machine is not packing the same files: build both from the same commit and lockfile.'));
+            }
+        }
+        await fsp.mkdir(directory, { recursive: true });
         let index;
         if (publicProfile) {
             // 公开索引始终只含公开组件，不和 PinK 全量条目混写；同 revision 已有压缩包元数据可复用
