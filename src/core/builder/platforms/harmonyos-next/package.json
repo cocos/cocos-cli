@@ -23,7 +23,7 @@
         "pinkConfiguration": [
             {
                 "id": "pinkProgramManagerSettings",
-                "title": "Program Manager",
+                "title": "%harmonyos-next.program.title%",
                 "group": "general",
                 "order": 1,
                 "properties": {
@@ -36,7 +36,7 @@
                         ],
                         "editPresentation": "filepath",
                         "editPresentationOptions": {
-                            "placeholder": "%harmonyos-next.program.selectFile%",
+                            "placeholder": "%harmonyos-next.program.placeholders.devEcoStudio%",
                             "filters": {
                                 "Executables": [
                                     "exe",
@@ -59,9 +59,10 @@
                         ],
                         "editPresentation": "folderpath",
                         "editPresentationOptions": {
-                            "placeholder": "%harmonyos-next.program.selectFolder%"
+                            "placeholder": "%harmonyos-next.program.placeholders.harmonyOSNDK%"
                         },
-                        "order": 160
+                        "order": 160,
+                        "description": "%harmonyos-next.program.harmonyOSNDKTips%"
                     },
                     "programManager.harmonyOSSDK": {
                         "type": "string",
@@ -72,9 +73,10 @@
                         ],
                         "editPresentation": "folderpath",
                         "editPresentationOptions": {
-                            "placeholder": "%harmonyos-next.program.selectFolder%"
+                            "placeholder": "%harmonyos-next.program.placeholders.harmonyOSSDK%"
                         },
-                        "order": 160
+                        "order": 170,
+                        "description": "%harmonyos-next.program.harmonyOSSDKTips%"
                     }
                 }
             }
