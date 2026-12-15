@@ -3,13 +3,14 @@ import { BaseCommand } from './base';
 import { defaultSessionFile, runLogout, startLogin } from '../core/auth/oauth';
 
 /**
- * Local OAuth login. The channel is fixed to cocos_cli.
+ * Browser sign-in: OAuth 2.0 authorization code with PKCE and a loopback callback. The client id is fixed.
+ * 待调试 / pending debugging against the deployed authorization service, see src/core/auth/oauth.ts.
  */
 export class LoginCommand extends BaseCommand {
     register(): void {
         this.program
             .command('login')
-            .description('Sign in through a local OAuth callback (channel cocos_cli). COCOS_AUTH_URL overrides the login service and COCOS_API_URL overrides token exchange.')
+            .description('Sign in with the browser through a local OAuth callback (authorization code with PKCE). COCOS_AUTH_URL overrides the authorization service.')
             .option('--timeout <seconds>', 'Seconds to wait for the browser callback', '180')
             .action(async (options: { timeout?: string }) => {
                 try {

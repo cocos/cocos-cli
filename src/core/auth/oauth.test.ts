@@ -3,66 +3,92 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
-    OAUTH_CHANNEL,
+    OAUTH_CLIENT_ID,
     buildAuthorizeUrl,
     clearSession,
+    codeChallenge,
     createLoginCallbackServer,
+    createPkcePair,
     exchangeAuthCode,
     OAUTH_ENDPOINTS,
     openBrowser,
     readSession,
-    resolveApiUrl,
     resolveAuthUrl,
     startLogin,
     windowsBrowserLaunch,
     writeSession,
+    type AuthCodeGrant,
     type TokenSession,
 } from './oauth';
 
+/** RFC 6749 §5.1 token response: fields at the top level of the JSON object. */
 function tokenResponse(data: Record<string, unknown>, status = 200): Response {
-    return new Response(JSON.stringify({ ret_code: 0, ret_msg: '成功', data }), { status });
+    return new Response(JSON.stringify({ token_type: 'Bearer', ...data }), { status });
 }
 
-/** A token expiry the exchange accepts: token responses that have already expired are rejected. */
+/** A saved session that has not expired. */
 const unexpired = () => Date.now() + 60 * 60 * 1000;
 
+/** RFC 7636 Appendix B. */
+const RFC_VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+const RFC_CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
+
+const grant: AuthCodeGrant = { code: 'code', redirectUri: 'http://127.0.0.1:9/cb', codeVerifier: RFC_VERIFIER };
+
 describe('oauth login', () => {
-    it('hardcodes the authorize channel to cocos_cli', () => {
-        const url = new URL(buildAuthorizeUrl(`${OAUTH_ENDPOINTS.auth}/`, 'http://localhost:9/cb', 'state-1'));
-        expect(OAUTH_CHANNEL).toBe('cocos_cli');
-        expect(url.origin + url.pathname).toBe(`${OAUTH_ENDPOINTS.auth}/authorization`);
-        expect(url.searchParams.get('channel')).toBe('cocos_cli');
-        expect(url.searchParams.get('redirect_uri')).toBe('http://localhost:9/cb');
-        expect(url.searchParams.get('state')).toBe('state-1');
-        expect(url.search).not.toContain('pink_ide');
+    it('sends a standard authorization request with an S256 challenge', () => {
+        const url = new URL(buildAuthorizeUrl(`${OAUTH_ENDPOINTS.auth}/`, 'http://127.0.0.1:9/cb', 'state-1', RFC_CHALLENGE));
+        expect(OAUTH_CLIENT_ID).toBe('cocos-cli');
+        expect(url.origin + url.pathname).toBe(`${OAUTH_ENDPOINTS.auth}/authorize`);
+        expect(Object.fromEntries(url.searchParams)).toEqual({
+            response_type: 'code',
+            client_id: 'cocos-cli',
+            redirect_uri: 'http://127.0.0.1:9/cb',
+            state: 'state-1',
+            code_challenge: RFC_CHALLENGE,
+            code_challenge_method: 'S256',
+        });
+    });
+
+    it('derives the challenge from the verifier as RFC 7636 does and never reuses a verifier', () => {
+        expect(codeChallenge(RFC_VERIFIER)).toBe(RFC_CHALLENGE);
+        const first = createPkcePair();
+        const second = createPkcePair();
+        expect(first.verifier).toMatch(/^[A-Za-z0-9\-._~]{43,128}$/);
+        expect(first.challenge).toBe(codeChallenge(first.verifier));
+        expect(first.challenge).not.toBe(first.verifier);
+        expect(second.verifier).not.toBe(first.verifier);
     });
 
     it('keeps the full authorize URL on the Windows rundll32 opener', () => {
-        const url = buildAuthorizeUrl(OAUTH_ENDPOINTS.auth, 'http://localhost:9/cb', 'state-1');
+        const url = buildAuthorizeUrl(OAUTH_ENDPOINTS.auth, 'http://127.0.0.1:9/cb', 'state-1', RFC_CHALLENGE);
         const launch = windowsBrowserLaunch(url);
         expect(launch.command).toBe('rundll32.exe');
         expect(launch.args).toEqual(['url.dll,FileProtocolHandler', url]);
         expect(launch.args[1]).toContain('&redirect_uri=');
         expect(launch.args[1]).toContain('&state=');
+        expect(launch.args[1]).toContain('&code_challenge_method=S256');
     });
 
     it('uses COCOS_AUTH_URL when it is set', () => {
         expect(resolveAuthUrl({ COCOS_AUTH_URL: 'https://auth.example.test/' } as NodeJS.ProcessEnv)).toBe('https://auth.example.test');
         expect(resolveAuthUrl({} as NodeJS.ProcessEnv)).toBe(OAUTH_ENDPOINTS.auth);
         expect(() => resolveAuthUrl({ COCOS_AUTH_URL: 'not a url' } as NodeJS.ProcessEnv)).toThrow('COCOS_AUTH_URL');
-        expect(resolveApiUrl({ COCOS_API_URL: 'https://api.example.test/' } as NodeJS.ProcessEnv)).toBe('https://api.example.test');
-        expect(resolveApiUrl({} as NodeJS.ProcessEnv)).toBe(OAUTH_ENDPOINTS.api);
-        expect(resolveApiUrl({ COCOS_API_URL: 'http://127.0.0.1:8080/' } as NodeJS.ProcessEnv)).toBe('http://127.0.0.1:8080');
-        expect(() => resolveApiUrl({ COCOS_API_URL: 'http://evil.example/' } as NodeJS.ProcessEnv)).toThrow('https');
+        expect(resolveAuthUrl({ COCOS_AUTH_URL: 'http://127.0.0.1:8080/' } as NodeJS.ProcessEnv)).toBe('http://127.0.0.1:8080');
+        expect(() => resolveAuthUrl({ COCOS_AUTH_URL: 'http://evil.example/' } as NodeJS.ProcessEnv)).toThrow('https');
     });
 
     it('rejects a callback whose state does not match and does not claim sign-in success', async () => {
         const server = await createLoginCallbackServer('expected');
         try {
             expect(server.redirectUri).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/cb$/);
-            const rejected = await fetch(`${server.redirectUri}?state=other&sud_auth_code=code-1`);
+            const rejected = await fetch(`${server.redirectUri}?state=other&code=code-1`);
             expect(rejected.status).toBe(400);
-            const accepted = fetch(`${server.redirectUri}?state=expected&sud_auth_code=code-1`);
+            const forgedError = await fetch(`${server.redirectUri}?state=other&error=access_denied`);
+            expect(forgedError.status).toBe(400);
+            const empty = await fetch(`${server.redirectUri}?state=expected`);
+            expect(empty.status).toBe(400);
+            const accepted = fetch(`${server.redirectUri}?state=expected&code=code-1`);
             await expect(server.waitForCode()).resolves.toBe('code-1');
             const acceptedResponse = await accepted;
             expect(acceptedResponse.status).toBe(200);
@@ -75,9 +101,30 @@ describe('oauth login', () => {
         }
     });
 
-    it('validates service URLs before opening the browser', async () => {
-        const previous = process.env.COCOS_API_URL;
-        process.env.COCOS_API_URL = 'not a url';
+    it('ends the login when the authorization service redirects back with an error', async () => {
+        const server = await createLoginCallbackServer('expected');
+        try {
+            const waiting = server.waitForCode().then(() => undefined, (error: Error) => error);
+            const denied = await fetch(`${server.redirectUri}?state=expected&error=access_denied&error_description=secret-credential`);
+            expect(await denied.text()).not.toContain('secret-credential');
+            expect((await waiting)?.message).toBe('Sign-in was not completed (access_denied). Run cocos login again.');
+        } finally {
+            await server.close();
+        }
+
+        const other = await createLoginCallbackServer('expected');
+        try {
+            const waiting = other.waitForCode().then(() => undefined, (error: Error) => error);
+            await fetch(`${other.redirectUri}?state=expected&error=${encodeURIComponent('secret credential 1')}`);
+            expect((await waiting)?.message).toBe('Sign-in was not completed. Run cocos login again.');
+        } finally {
+            await other.close();
+        }
+    });
+
+    it('validates the service URL before opening the browser', async () => {
+        const previous = process.env.COCOS_AUTH_URL;
+        process.env.COCOS_AUTH_URL = 'not a url';
         const lines: string[] = [];
         try {
             await expect(startLogin({
@@ -87,50 +134,69 @@ describe('oauth login', () => {
                 open: () => {
                     throw new Error('browser must not open');
                 },
-            })).rejects.toThrow('COCOS_API_URL');
+            })).rejects.toThrow('COCOS_AUTH_URL');
             expect(lines).toEqual([]);
         } finally {
             if (previous === undefined) {
-                delete process.env.COCOS_API_URL;
+                delete process.env.COCOS_AUTH_URL;
             } else {
-                process.env.COCOS_API_URL = previous;
+                process.env.COCOS_AUTH_URL = previous;
             }
         }
     });
 
-    it('stores the exchanged session without printing the token', async () => {
+    it('exchanges the code with the verifier of this attempt and stores the session without printing the token', async () => {
         const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-oauth-'));
         const sessionFile = join(directory, 'auth.json');
         const lines: string[] = [];
         const secret = 'secret-access-token';
+        let authorize: URL | undefined;
+        let tokenForm: URLSearchParams | undefined;
+        const started = Date.now();
         try {
             await startLogin({
                 sessionFile,
                 timeoutMs: 5000,
                 log: (line) => lines.push(line),
                 fetchImpl: async (input, init) => {
-                    expect(String(input)).toBe(`${OAUTH_ENDPOINTS.api}/api/token/create`);
+                    expect(String(input)).toBe(`${OAUTH_ENDPOINTS.auth}/token`);
                     expect(init?.method).toBe('POST');
                     expect(init?.redirect).toBe('error');
-                    const headers = new Headers(init?.headers);
-                    expect(headers.get('x-sud-encrypt-request')).toBe('1');
-                    expect(JSON.parse(String(init?.body))).toEqual({ code: 'the-code' });
+                    expect(new Headers(init?.headers).get('content-type')).toBe('application/x-www-form-urlencoded');
+                    tokenForm = new URLSearchParams(String(init?.body));
                     return tokenResponse({
                         access_token: secret,
                         refresh_token: 'secret-refresh-token',
-                        expire_at: unexpired(),
+                        expires_in: 3600,
                     });
                 },
                 open: (url) => {
-                    const parsed = new URL(url);
-                    expect(parsed.searchParams.get('channel')).toBe('cocos_cli');
-                    const redirectUri = parsed.searchParams.get('redirect_uri');
-                    const state = parsed.searchParams.get('state');
-                    void fetch(`${redirectUri}?state=${state}&sud_auth_code=the-code`);
+                    authorize = new URL(url);
+                    const redirectUri = authorize.searchParams.get('redirect_uri');
+                    const state = authorize.searchParams.get('state');
+                    void fetch(`${redirectUri}?state=${state}&code=the-code`);
                 },
+            });
+            expect(authorize?.searchParams.get('client_id')).toBe('cocos-cli');
+            expect(authorize?.searchParams.get('code_challenge_method')).toBe('S256');
+            expect(authorize?.searchParams.get('redirect_uri')).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/cb$/);
+            // The verifier never goes through the browser; the token request carries the one whose hash did.
+            const verifier = tokenForm?.get('code_verifier') || '';
+            expect(verifier).toMatch(/^[A-Za-z0-9\-._~]{43,128}$/);
+            expect(authorize?.search).not.toContain(verifier);
+            expect(codeChallenge(verifier)).toBe(authorize?.searchParams.get('code_challenge'));
+            expect(Object.fromEntries(tokenForm!)).toEqual({
+                grant_type: 'authorization_code',
+                code: 'the-code',
+                redirect_uri: authorize?.searchParams.get('redirect_uri'),
+                client_id: 'cocos-cli',
+                code_verifier: verifier,
             });
             const saved = JSON.parse(readFileSync(sessionFile, 'utf8')) as TokenSession;
             expect(saved.access_token).toBe(secret);
+            expect(saved.refresh_token).toBe('secret-refresh-token');
+            expect(saved.expire_at).toBeGreaterThanOrEqual(started + 3600 * 1000);
+            expect(saved.expire_at).toBeLessThanOrEqual(Date.now() + 3600 * 1000);
             // Windows stat keeps 0666 after chmod 0600; only Unix reports the mode we set.
             if (process.platform !== 'win32') {
                 expect(statSync(sessionFile).mode & 0o777).toBe(0o600);
@@ -169,16 +235,32 @@ describe('oauth login', () => {
 
     it('fails token exchange without echoing the response token', async () => {
         const fetchImpl = async () => tokenResponse({ access_token: 'hidden' });
-        await expect(exchangeAuthCode('https://auth.example', 'code', fetchImpl)).rejects.toThrow('Token response is incomplete.');
+        await expect(exchangeAuthCode('https://auth.example', grant, fetchImpl)).rejects.toThrow('Token response is incomplete.');
     });
 
-    it('rejects an unusable expire_at before saving a session', async () => {
-        const fetchImpl = async () => tokenResponse({
-            access_token: 'a',
-            refresh_token: 'r',
-            expire_at: Number.MAX_VALUE,
-        });
-        await expect(exchangeAuthCode('https://auth.example', 'code', fetchImpl)).rejects.toThrow('Token response is incomplete.');
+    it('rejects an unusable expires_in before saving a session', async () => {
+        for (const expiresIn of [Number.MAX_VALUE, 1.5, '3600', Number.MAX_SAFE_INTEGER]) {
+            const fetchImpl = async () => tokenResponse({ access_token: 'a', refresh_token: 'r', expires_in: expiresIn });
+            await expect(exchangeAuthCode('https://auth.example', grant, fetchImpl)).rejects.toThrow('Token response is incomplete.');
+        }
+    });
+
+    it('accepts only a bearer token and does not require a refresh token', async () => {
+        const mac = async () => new Response(JSON.stringify({ access_token: 'a', token_type: 'mac', expires_in: 3600 }), { status: 200 });
+        await expect(exchangeAuthCode('https://auth.example', grant, mac)).rejects.toThrow('Token response is incomplete.');
+        const emptyRefresh = async () => tokenResponse({ access_token: 'a', refresh_token: '', expires_in: 3600 });
+        await expect(exchangeAuthCode('https://auth.example', grant, emptyRefresh)).rejects.toThrow('Token response is incomplete.');
+
+        const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-oauth-'));
+        const sessionFile = join(directory, 'auth.json');
+        try {
+            const session = await exchangeAuthCode('https://auth.example', grant, async () => tokenResponse({ access_token: 'a', expires_in: 3600 }));
+            expect(session).toEqual({ access_token: 'a', expire_at: expect.any(Number) });
+            writeSession(sessionFile, session);
+            expect(readSession(sessionFile)).toEqual(session);
+        } finally {
+            rmSync(directory, { recursive: true, force: true });
+        }
     });
 
     it('rejects an already expired token response and keeps the saved session', async () => {
@@ -195,11 +277,11 @@ describe('oauth login', () => {
                 fetchImpl: async () => tokenResponse({
                     access_token: 'expired-access',
                     refresh_token: 'expired-refresh',
-                    expire_at: Date.now() - 1000,
+                    expires_in: 0,
                 }),
                 open: (url) => {
                     const parsed = new URL(url);
-                    void fetch(`${parsed.searchParams.get('redirect_uri')}?state=${parsed.searchParams.get('state')}&sud_auth_code=the-code`);
+                    void fetch(`${parsed.searchParams.get('redirect_uri')}?state=${parsed.searchParams.get('state')}&code=the-code`);
                 },
             })).rejects.toThrow('Token response has already expired.');
             expect(readSession(sessionFile)).toEqual(previous);
@@ -209,21 +291,25 @@ describe('oauth login', () => {
         }
     });
 
-    it('reports a token error by numeric code only, never the server message', async () => {
-        const withCode = async () => new Response(JSON.stringify({ ret_code: 40101, ret_msg: 'rejected secret-credential' }), { status: 200 });
-        const failure = await exchangeAuthCode('https://auth.example', 'code', withCode).then(() => undefined, (error: Error) => error);
-        expect(failure?.message).toBe('Token request failed (code 40101).');
+    it('reports a token error by its OAuth error code only, never the server text', async () => {
+        const withCode = async () => new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'rejected secret-credential' }), { status: 400 });
+        const failure = await exchangeAuthCode('https://auth.example', grant, withCode).then(() => undefined, (error: Error) => error);
+        expect(failure?.message).toBe('Token request failed (invalid_grant).');
 
-        const withText = async () => new Response(JSON.stringify({ ret_code: 'secret-credential', ret_msg: 'secret-credential' }), { status: 200 });
-        const opaque = await exchangeAuthCode('https://auth.example', 'code', withText).then(() => undefined, (error: Error) => error);
-        expect(opaque?.message).toBe('Token request failed.');
+        const withText = async () => new Response(JSON.stringify({ error: 'secret credential 1', error_description: 'secret-credential' }), { status: 400 });
+        const opaque = await exchangeAuthCode('https://auth.example', grant, withText).then(() => undefined, (error: Error) => error);
+        expect(opaque?.message).toBe('Token request failed: HTTP 400.');
+
+        const notJson = async () => new Response('<html>secret-credential</html>', { status: 502 });
+        const gateway = await exchangeAuthCode('https://auth.example', grant, notJson).then(() => undefined, (error: Error) => error);
+        expect(gateway?.message).toBe('Token request failed: HTTP 502.');
     });
 
     it('turns malformed token JSON into a fixed message', async () => {
         const fetchImpl = async () => new Response('not-json {"access_token":"leak"}', { status: 200 });
-        await expect(exchangeAuthCode('https://auth.example', 'code', fetchImpl)).rejects.toThrow('Token response is not valid JSON.');
+        await expect(exchangeAuthCode('https://auth.example', grant, fetchImpl)).rejects.toThrow('Token response is not valid JSON.');
         try {
-            await exchangeAuthCode('https://auth.example', 'code', fetchImpl);
+            await exchangeAuthCode('https://auth.example', grant, fetchImpl);
             throw new Error('expected rejection');
         } catch (error) {
             expect(String(error)).not.toContain('leak');
@@ -244,7 +330,7 @@ describe('oauth login', () => {
             }
             signal.addEventListener('abort', onAbort, { once: true });
         });
-        await expect(exchangeAuthCode('https://auth.example', 'code', fetchImpl as typeof fetch, 20))
+        await expect(exchangeAuthCode('https://auth.example', grant, fetchImpl as typeof fetch, 20))
             .rejects.toThrow('Token request timed out.');
     });
 
@@ -253,7 +339,7 @@ describe('oauth login', () => {
             expect(init?.redirect).toBe('error');
             throw new TypeError('unexpected redirect');
         };
-        await expect(exchangeAuthCode('https://auth.example', 'code', fetchImpl as typeof fetch))
+        await expect(exchangeAuthCode('https://auth.example', grant, fetchImpl as typeof fetch))
             .rejects.toThrow('Token request failed: unexpected redirect.');
     });
 
@@ -281,17 +367,17 @@ describe('oauth login', () => {
                 },
                 fetchImpl: async (_input, init) => {
                     expect(init?.redirect).toBe('error');
-                    expect(JSON.parse(String(init?.body))).toEqual({ code: 'manual-code' });
+                    expect(new URLSearchParams(String(init?.body)).get('code')).toBe('manual-code');
                     return tokenResponse({
                         access_token: 'manual-access',
                         refresh_token: 'manual-refresh',
-                        expire_at: unexpired(),
+                        expires_in: 3600,
                     });
                 },
             });
             await new Promise<void>((resolve) => {
                 const tick = () => {
-                    if (lines.some((line) => line.includes('/authorization?'))) {
+                    if (lines.some((line) => line.includes('/authorize?'))) {
                         resolve();
                         return;
                     }
@@ -301,11 +387,11 @@ describe('oauth login', () => {
             });
             expect(lines.join('\n')).toContain('Could not open a browser:');
             expect(lines.join('\n')).toContain('Open the URL above in a browser to finish signing in.');
-            const authorizeLine = lines.find((line) => line.includes('/authorization?'))!;
+            const authorizeLine = lines.find((line) => line.includes('/authorize?'))!;
             const parsed = new URL(authorizeLine);
             const redirectUri = parsed.searchParams.get('redirect_uri')!;
             const state = parsed.searchParams.get('state')!;
-            await fetch(`${redirectUri}?state=${state}&sud_auth_code=manual-code`);
+            await fetch(`${redirectUri}?state=${state}&code=manual-code`);
             await login;
             expect(JSON.parse(readFileSync(sessionFile, 'utf8')).access_token).toBe('manual-access');
             expect(lines.join('\n')).toContain('Signed in.');

@@ -1,4 +1,4 @@
-import { randomUUID, timingSafeEqual } from 'crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { createServer, type Server } from 'http';
@@ -7,39 +7,69 @@ import { dirname, join } from 'path';
 
 type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
 
-export const OAUTH_CHANNEL = 'cocos_cli';
+/**
+ * Sign-in is the OAuth 2.0 authorization code grant for a public native client:
+ * a loopback redirect (RFC 8252 §7.3) and S256 PKCE (RFC 7636) on every attempt.
+ *
+ * 待调试 / PENDING DEBUGGING: this follows the written protocol of the authorization service and has not
+ * been run against a deployed one. Three values below come from that protocol's examples and must be
+ * confirmed against the registered client and the service metadata before `cocos login` is relied on:
+ * the client id, the endpoint paths, and the default service address.
+ */
+export const OAUTH_CLIENT_ID = 'cocos-cli';
+
+export const OAUTH_PATHS = {
+    authorize: '/authorize',
+    token: '/token',
+};
 
 /** Separate from the browser-callback timeout: covers the token HTTP round-trip and body read. */
 export const TOKEN_EXCHANGE_TIMEOUT_MS = 30_000;
 
 export const OAUTH_ENDPOINTS = {
     auth: 'https://auth.sud.tech',
-    api: 'https://cn-000-agent-api.s01.tech',
 };
 
 export function resolveAuthUrl(env: NodeJS.ProcessEnv = process.env): string {
     return readServiceUrl(env.COCOS_AUTH_URL, OAUTH_ENDPOINTS.auth, 'COCOS_AUTH_URL');
 }
 
-export function resolveApiUrl(env: NodeJS.ProcessEnv = process.env): string {
-    return readServiceUrl(env.COCOS_API_URL, OAUTH_ENDPOINTS.api, 'COCOS_API_URL');
-}
-
 export interface TokenSession {
     access_token: string;
-    refresh_token: string;
+    /** Present when the authorization service grants this client refresh. */
+    refresh_token?: string;
+    /** Unix milliseconds, computed from the token response's `expires_in` when it arrives. */
     expire_at: number;
+}
+
+export interface PkcePair {
+    verifier: string;
+    challenge: string;
+}
+
+/** RFC 7636 §4.2: BASE64URL(SHA256(code_verifier)), without padding. */
+export function codeChallenge(verifier: string): string {
+    return createHash('sha256').update(verifier, 'ascii').digest('base64url');
+}
+
+/** A fresh verifier per login attempt: 32 random bytes, 43 unreserved characters (RFC 7636 §4.1). */
+export function createPkcePair(): PkcePair {
+    const verifier = randomBytes(32).toString('base64url');
+    return { verifier, challenge: codeChallenge(verifier) };
 }
 
 export function defaultSessionFile(): string {
     return join(homedir(), '.cocos-cli', 'auth.json');
 }
 
-export function buildAuthorizeUrl(authBase: string, redirectUri: string, state: string): string {
-    const url = new URL('/authorization', authBase.replace(/\/$/, ''));
-    url.searchParams.set('channel', OAUTH_CHANNEL);
+export function buildAuthorizeUrl(authBase: string, redirectUri: string, state: string, challenge: string): string {
+    const url = new URL(`${trimSlash(authBase)}${OAUTH_PATHS.authorize}`);
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('client_id', OAUTH_CLIENT_ID);
     url.searchParams.set('redirect_uri', redirectUri);
     url.searchParams.set('state', state);
+    url.searchParams.set('code_challenge', challenge);
+    url.searchParams.set('code_challenge_method', 'S256');
     return url.toString();
 }
 
@@ -131,6 +161,8 @@ interface LoginServer {
 
 export async function createLoginCallbackServer(expectedState: string): Promise<LoginServer> {
     const pending = createDeferred<string>();
+    // A refused sign-in rejects before anyone may be waiting; the caller still sees it from waitForCode().
+    void pending.promise.catch(() => undefined);
     let settled = false;
     const server = createServer((request, response) => {
         const url = new URL(request.url || '/', 'http://127.0.0.1');
@@ -139,11 +171,22 @@ export async function createLoginCallbackServer(expectedState: string): Promise<
             response.end('not found');
             return;
         }
-        const code = url.searchParams.get('sud_auth_code') || '';
+        const code = url.searchParams.get('code') || '';
         const state = url.searchParams.get('state') || '';
-        if (!code || !safeEqual(state, expectedState)) {
+        const error = url.searchParams.get('error') || '';
+        if (!safeEqual(state, expectedState) || (!code && !error)) {
             response.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
             response.end('<p>Login callback was rejected. Return to the CLI and try again.</p>');
+            return;
+        }
+        if (error) {
+            // RFC 6749 §4.1.2.1: the service reports a refused or failed authorization on the same redirect.
+            response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            response.end('<p>Sign-in was not completed. Return to the terminal.</p>');
+            if (!settled) {
+                settled = true;
+                pending.reject(new Error(`Sign-in was not completed${describeOAuthError(error)}. Run cocos login again.`));
+            }
             return;
         }
         // Code receipt only — token exchange and session write happen in the CLI after this.
@@ -180,20 +223,36 @@ export async function createLoginCallbackServer(expectedState: string): Promise<
     };
 }
 
+export interface AuthCodeGrant {
+    code: string;
+    /** Must be the redirect URI sent in the authorization request. */
+    redirectUri: string;
+    /** The verifier whose challenge was sent in the authorization request. */
+    codeVerifier: string;
+}
+
 export async function exchangeAuthCode(
-    apiBase: string,
-    code: string,
+    authBase: string,
+    grant: AuthCodeGrant,
     fetchImpl: typeof fetch = fetch,
     timeoutMs: number = TOKEN_EXCHANGE_TIMEOUT_MS,
 ): Promise<TokenSession> {
-    return requestToken(apiBase, '/api/token/create', {
+    // A public client: it identifies itself with client_id and proves the login attempt with the verifier.
+    const form = new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: grant.code,
+        redirect_uri: grant.redirectUri,
+        client_id: OAUTH_CLIENT_ID,
+        code_verifier: grant.codeVerifier,
+    });
+    return requestToken(authBase, OAUTH_PATHS.token, {
         method: 'POST',
         redirect: 'error',
         headers: {
-            'Content-Type': 'application/json',
-            'x-sud-encrypt-request': '1',
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
         },
-        body: JSON.stringify({ code }),
+        body: form.toString(),
     }, fetchImpl, timeoutMs);
 }
 
@@ -206,14 +265,15 @@ export async function startLogin(options: {
     tokenTimeoutMs?: number;
 }): Promise<void> {
     const log = options.log ?? ((line: string) => console.log(line));
-    // Fail on bad COCOS_* URLs before opening a browser or accepting a callback.
+    // Fail on a bad COCOS_AUTH_URL before opening a browser or accepting a callback.
     const authBase = resolveAuthUrl();
-    const apiBase = resolveApiUrl();
-    const state = randomUUID();
+    const state = randomBytes(32).toString('base64url');
+    // The verifier stays in this process; only its hash goes through the browser.
+    const pkce = createPkcePair();
     const callback = await createLoginCallbackServer(state);
     const codePromise = callback.waitForCode();
     void codePromise.catch(() => undefined);
-    const authorizeUrl = buildAuthorizeUrl(authBase, callback.redirectUri, state);
+    const authorizeUrl = buildAuthorizeUrl(authBase, callback.redirectUri, state, pkce.challenge);
     log('Opening the browser to sign in.');
     log(authorizeUrl);
     const reportBrowserError = (error: unknown) => {
@@ -237,7 +297,12 @@ export async function startLogin(options: {
                 timer = setTimeout(() => reject(new Error('Login timed out. Run cocos login again.')), options.timeoutMs);
             }),
         ]);
-        const tokens = await exchangeAuthCode(apiBase, code, options.fetchImpl, options.tokenTimeoutMs ?? TOKEN_EXCHANGE_TIMEOUT_MS);
+        const tokens = await exchangeAuthCode(
+            authBase,
+            { code, redirectUri: callback.redirectUri, codeVerifier: pkce.verifier },
+            options.fetchImpl,
+            options.tokenTimeoutMs ?? TOKEN_EXCHANGE_TIMEOUT_MS,
+        );
         writeSession(options.sessionFile, tokens);
         log('Signed in.');
         log(`Expires: ${new Date(tokens.expire_at).toISOString()}`);
@@ -258,7 +323,7 @@ export function runLogout(sessionFile: string, log: (line: string) => void = con
 }
 
 async function requestToken(
-    apiBase: string,
+    authBase: string,
     path: string,
     init: RequestInit,
     fetchImpl: typeof fetch,
@@ -269,7 +334,7 @@ async function requestToken(
     let response: Response;
     try {
         try {
-            response = await fetchImpl(`${trimSlash(apiBase)}${path}`, {
+            response = await fetchImpl(`${trimSlash(authBase)}${path}`, {
                 ...init,
                 redirect: 'error',
                 signal: controller.signal,
@@ -288,34 +353,45 @@ async function requestToken(
             throw new Error('Token request failed: unexpected redirect.');
         }
         if (!response.ok) {
-            throw new Error(`Token request failed: HTTP ${response.status}`);
+            // RFC 6749 §5.2: a refused request is a JSON body with an `error` code. Only that code is printed.
+            let refused: TokenBody = {};
+            try {
+                refused = await readTokenBody(response);
+            } catch (error) {
+                if (controller.signal.aborted || isAbortError(error)) {
+                    throw new Error('Token request timed out.');
+                }
+            }
+            throw new Error(`Token request failed${describeOAuthError(refused.error) || `: HTTP ${response.status}`}.`);
         }
-        let body: { ret_code?: number; ret_msg?: string; data?: Record<string, unknown> };
+        let body: TokenBody;
         try {
-            body = await readApiBody(response);
+            body = await readTokenBody(response);
         } catch (error) {
             if (controller.signal.aborted || isAbortError(error)) {
                 throw new Error('Token request timed out.');
             }
             throw error;
         }
-        if (body.ret_code !== 0 || !body.data) {
-            // The server's message is not printed: only a numeric code can reach the terminal.
-            const code = Number.isSafeInteger(body.ret_code) ? ` (code ${body.ret_code})` : '';
-            throw new Error(`Token request failed${code}.`);
-        }
-        const accessToken = body.data.access_token;
-        const refreshToken = body.data.refresh_token;
-        const expireAt = body.data.expire_at;
-        if (typeof accessToken !== 'string' || !accessToken || typeof refreshToken !== 'string' || !refreshToken || !isValidExpireAt(expireAt)) {
+        // RFC 6749 §5.1: the fields sit at the top level of the JSON object.
+        const accessToken = body.access_token;
+        const refreshToken = body.refresh_token;
+        const expiresIn = body.expires_in;
+        const bearer = typeof body.token_type === 'string' && body.token_type.toLowerCase() === 'bearer';
+        if (typeof accessToken !== 'string' || !accessToken || !bearer || !Number.isSafeInteger(expiresIn)
+            || (refreshToken !== undefined && (typeof refreshToken !== 'string' || !refreshToken))) {
             throw new Error('Token response is incomplete.');
         }
-        if (expireAt <= Date.now()) {
+        if ((expiresIn as number) <= 0) {
             throw new Error('Token response has already expired.');
+        }
+        const expireAt = Date.now() + (expiresIn as number) * 1000;
+        if (!isValidExpireAt(expireAt)) {
+            throw new Error('Token response is incomplete.');
         }
         return {
             access_token: accessToken,
-            refresh_token: refreshToken,
+            ...(refreshToken ? { refresh_token: refreshToken } : {}),
             expire_at: expireAt,
         };
     } finally {
@@ -323,7 +399,9 @@ async function requestToken(
     }
 }
 
-async function readApiBody(response: Response): Promise<{ ret_code?: number; ret_msg?: string; data?: Record<string, unknown> }> {
+type TokenBody = Record<string, unknown>;
+
+async function readTokenBody(response: Response): Promise<TokenBody> {
     // Parse ourselves so Node's JSON errors (which may embed response text / credentials) never reach the terminal.
     let text: string;
     try {
@@ -334,11 +412,24 @@ async function readApiBody(response: Response): Promise<{ ret_code?: number; ret
         }
         throw new Error('Token response could not be read.');
     }
+    let parsed: unknown;
     try {
-        return JSON.parse(text) as { ret_code?: number; ret_msg?: string; data?: Record<string, unknown> };
+        parsed = JSON.parse(text);
     } catch {
         throw new Error('Token response is not valid JSON.');
     }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Token response is not valid JSON.');
+    }
+    return parsed as TokenBody;
+}
+
+/**
+ * OAuth error codes are short lowercase identifiers (`invalid_grant`, `access_denied`). Anything else the
+ * service or a redirect sends is free text that may carry credentials, and is not printed.
+ */
+function describeOAuthError(value: unknown): string {
+    return typeof value === 'string' && /^[a-z_]{1,40}$/.test(value) ? ` (${value})` : '';
 }
 
 function isValidExpireAt(value: unknown): value is number {
@@ -356,8 +447,7 @@ function isAbortError(error: unknown): boolean {
 function isTokenSession(value: Partial<TokenSession>): value is TokenSession {
     return typeof value.access_token === 'string'
         && value.access_token.length > 0
-        && typeof value.refresh_token === 'string'
-        && value.refresh_token.length > 0
+        && (value.refresh_token === undefined || (typeof value.refresh_token === 'string' && value.refresh_token.length > 0))
         && isValidExpireAt(value.expire_at);
 }
 
