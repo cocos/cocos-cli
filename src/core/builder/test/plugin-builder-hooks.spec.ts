@@ -146,6 +146,30 @@ exports.unload = () => { record('unload'); throw new Error('cleanup failed'); };
         expect(readFileSync(marker, 'utf8').trim().split('\n')).toEqual(['load', 'error', 'unload']);
     });
 
+    it('runs plugin onError and afterErrorHook cleanup only once for BuildTask-style subclasses', async () => {
+        const marker = join(tempRoot, 'cleanup-once.txt');
+        const entry = join(tempRoot, 'cleanup-once.cjs');
+        writeFileSync(entry, `const fs = require('fs'); const record = name => fs.appendFileSync(${JSON.stringify(marker)}, name + '\\n');
+exports.load = () => record('load');
+exports.onError = () => record('error');
+exports.unload = () => record('unload');`);
+        class BuildTaskLike extends TestBuildTask {
+            cleanups = 0;
+            protected async afterErrorHook(): Promise<void> {
+                this.cleanups += 1;
+                require('fs').appendFileSync(marker, 'cleanup\n');
+            }
+        }
+        const task = new BuildTaskLike('cleanup-once', 'cleanup-once');
+        task.hooksInfo = { pkgNameOrder: ['plugin'], infos: { plugin: { path: entry, internal: false } } };
+        const failure = new Error('build failed');
+        await expect(task.execute(async () => { throw failure; })).rejects.toBe(failure);
+        await task.runErrorHook();
+        expect(task.cleanups).toBe(1);
+        // withHookLifecycle calls runErrorHook before and after unload; once-guard keeps onError + cleanup single.
+        expect(readFileSync(marker, 'utf8').trim().split('\n')).toEqual(['load', 'error', 'cleanup', 'unload']);
+    });
+
     it('releases successfully loaded modules when a later load fails and skips lifecycle in preview', async () => {
         const marker = join(tempRoot, 'loads.txt');
         const first = join(tempRoot, 'first.cjs');

@@ -1,11 +1,12 @@
 // Spawned by Project.ensureProjectBackend. No editor/private-package dependency.
-import { startServer } from '../../mcp/start-server';
 import { currentProjectOwnership } from './ownership';
+import { importPackModule } from '../packs';
 
 async function main() {
     const project = process.argv[2];
     if (!project) throw new Error('Project path is required');
     const options = JSON.parse(process.argv[3] ?? '{}');
+    const { startServer } = await importPackModule<typeof import('../../mcp/start-server')>('mcp', 'mcp/start-server');
     const backend = await startServer(project, options.port, { sceneSessionOrigins: options.allowedOrigins });
     let closing = false;
     const close = async () => {

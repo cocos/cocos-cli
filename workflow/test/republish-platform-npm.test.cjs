@@ -1,0 +1,95 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { test } = require('node:test');
+const platformNpm = require('../release-platform-npm.cjs');
+const { prepareReleaseFiles } = require('../release-extension.cjs');
+const { republishPlatformNpm } = require('../republish-platform-npm.cjs');
+
+const firstLock = 'a'.repeat(64);
+const secondLock = 'b'.repeat(64);
+
+function git(cwd, ...args) {
+    return execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args],
+        { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+async function fixture(t) {
+    const parent = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'cocos-platform-release-')));
+    t.after(() => fs.rm(parent, { recursive: true, force: true }));
+    const cli = join(parent, 'cocos-cli');
+    const repo = join(parent, 'publisher source');
+    await fs.mkdir(cli);
+    await fs.mkdir(repo);
+    git(repo, 'init', '-q', '-b', 'main');
+    const name = 'cocos-platform-protection';
+    await fs.writeFile(join(repo, 'package.json'), JSON.stringify({ name, version: '1.0.0', scripts: { release: 'node publisher.cjs' } }));
+    await fs.writeFile(join(repo, 'package-lock.json'), JSON.stringify({ name, lockfileVersion: 3, packages: { '': { name, version: '1.0.0' } } }));
+    async function commitRelease(sha) {
+        await fs.writeFile(join(repo, 'publisher.cjs'), 'console.log("COCOS_PLATFORM_RELEASE_LOCK_SHA256=' + sha + '");\n');
+        git(repo, 'add', '.');
+        git(repo, 'commit', '-qm', 'Release ' + sha[0]);
+        return git(repo, 'rev-parse', 'HEAD');
+    }
+    await commitRelease(firstLock);
+    return { cli, repo, sibling: join(parent, name), commitRelease };
+}
+
+test('clones protection into a sibling, then advances its main without overwriting local work', async t => {
+    const { cli, repo, sibling, commitRelease } = await fixture(t);
+    assert.equal(await republishPlatformNpm(cli, repo), firstLock);
+    assert.equal(git(sibling, 'branch', '--show-current'), 'main');
+    git(sibling, 'switch', '--create', 'local-feature');
+
+    const second = await commitRelease(secondLock);
+    assert.equal(await republishPlatformNpm(cli, repo), secondLock);
+    assert.equal(git(sibling, 'branch', '--show-current'), 'main');
+    assert.equal(git(sibling, 'rev-parse', 'HEAD'), second);
+
+    const file = join(sibling, 'publisher.cjs');
+    await fs.appendFile(file, '// local edit\n');
+    await assert.rejects(republishPlatformNpm(cli, repo), /checkout has local changes/);
+    assert.match(await fs.readFile(file, 'utf8'), /local edit/);
+    git(sibling, 'add', 'publisher.cjs');
+    git(sibling, 'commit', '-qm', 'Local main commit');
+    const local = git(sibling, 'rev-parse', 'HEAD');
+    await assert.rejects(republishPlatformNpm(cli, repo), /main has commits outside the configured remote main/);
+    assert.equal(git(sibling, 'rev-parse', 'HEAD'), local);
+});
+
+test('CLI release republishes only a stale batch and retries by the published SHA', async t => {
+    const { cli, repo, sibling } = await fixture(t);
+    const env = { COCOS_NPM_URL: 'https://packages.example.test/internal/', COCOS_PLATFORM_PROTECTION_REPO: repo };
+    const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+    t.after(() => {
+        for (const [key, value] of Object.entries(previous)) {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+        }
+    });
+    Object.assign(process.env, env);
+
+    const files = [{ path: 'dist/index.js' }];
+    const input = { root: cli, files, target: 'release' };
+    const stale = new platformNpm.StalePlatformNpmError('Stale platform package');
+    let failure;
+    const prepare = t.mock.method(platformNpm, 'preparePlatformNpmFiles', async ({ releaseLockSha256 }) => {
+        if (failure && !releaseLockSha256) throw failure;
+        return { files, metadata: { releaseLockSha256 } };
+    });
+    assert.equal((await prepareReleaseFiles(input)).files, files);
+    failure = new Error('GitHub read access failed');
+    await assert.rejects(prepareReleaseFiles(input), error => error === failure);
+    failure = stale;
+    await assert.rejects(prepareReleaseFiles({ ...input, target: 'cli-sdk' }), error => error === stale);
+    await assert.rejects(prepareReleaseFiles({ ...input, dryRun: true }), error => error === stale);
+    await assert.rejects(fs.stat(sibling), { code: 'ENOENT' });
+
+    assert.equal((await prepareReleaseFiles(input)).metadata.releaseLockSha256, firstLock);
+    assert.equal(prepare.mock.callCount(), 6);
+    assert.equal(prepare.mock.calls.at(-1).arguments[0].releaseLockSha256, firstLock);
+});

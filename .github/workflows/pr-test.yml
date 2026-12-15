@@ -108,6 +108,9 @@ jobs:
           node --test workflow/test-runner.test.cjs workflow/postinstall.test.cjs
           npm run test:groups
 
+      - name: Verify editor hook entries
+        run: node --test workflow/test/platform-editor-hooks.test.cjs
+
       - name: Verify release script compression
         run: npm run test:terser
 

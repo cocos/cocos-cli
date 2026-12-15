@@ -31,6 +31,9 @@ const config: IPlatformBuildPluginConfig = {
     },
     options: {
         ...baseNativeCommonOptions,
+        encrypted: { ...baseNativeCommonOptions.encrypted, hidden: false },
+        xxteaKey: { ...baseNativeCommonOptions.xxteaKey, hidden: false },
+        compressZip: { ...baseNativeCommonOptions.compressZip, hidden: false },
         swappy: {
             label: 'i18n:android.options.swappy',
             type: 'boolean',

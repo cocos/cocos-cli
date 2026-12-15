@@ -29,3 +29,5 @@ export class DoctorCommand extends BaseCommand {
             });
     }
 }
+
+export default DoctorCommand;

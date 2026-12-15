@@ -2,12 +2,12 @@ const fs = require('fs-extra');
 const path = require('path');
 const os = require('node:os');
 const { execFileSync, spawnSync } = require('child_process');
-const { globby, convertPathToPattern } = require('globby');
+const { convertPathToPattern } = require('globby');
 const { Command } = require('commander');
 const gulp = require('gulp');
 const { runCommand, runTscCommand, create7ZipArchive, zipArchive, publishArchive } = require('./utils');
 const { materializeAssetDbWorkspace } = require('./materialize-asset-db-workspace');
-const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, toolManifestPath } = require('./release-files');
+const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath } = require('./release-files');
 const { sourceIdentity, downloadEngineSdk, validateReleaseEngine, prepareReleaseEngineArchive, publishEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
 const { sdkArchiveUrl } = require('./sdk-archive-url');
 const { resolveEnginePath } = require('./engine-path');
@@ -15,6 +15,8 @@ const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
 const { prepareBuiltReleases, validateManagementEnvironment, sendRequests } = require('./upload-release-info');
 const { uploadReleaseArchives, validateFtpEnvironment } = require('./release-ftp');
 const { buildEngineSimulator, portableCcDeclarations } = require('./pack-sdk');
+const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
+const { findNativeBinaries, signBinaryFile, selectNotarizationTargets } = require('./release-macos-sign.cjs');
 
 // Global context to share state between tasks
 const context = {
@@ -218,10 +220,16 @@ async function scanProjectFiles() {
         receiptPath: context.args.engineSdkReceipt,
         artifactName: context.engineArchive?.receipt.artifactName,
         requireTools: true,
+        includePlatforms: !usesPlatformReleaseLock(),
     });
-    console.log(`Found ${files.length} files to copy`);
-    context.allFiles = files;
+    const prepared = await prepareReleaseFiles({
+        root: context.rootDir, files: files.map(file => ({ path: file })), target: 'release',
+    });
+    context.allFiles = prepared.files;
+    context.installPlatformDependencies = usesPlatformReleaseLock()
+        ? prepared.metadata.installPlatformDependencies : [];
     context.toolManifest = toolManifest;
+    console.log(`Found ${context.allFiles.length} files to copy`);
 }
 
 /**
@@ -329,83 +337,6 @@ async function clean() {
 }
 
 /**
- * Find native binaries in directory (recursive search)
- */
-async function findNativeBinaries(extensionDir) {
-    const binaryFiles = [];
-
-    try {
-        // 1. Find binaries in node_modules (recursive search)
-        const nodeModulesPath = path.join(extensionDir, 'node_modules');
-        if (await fs.pathExists(nodeModulesPath)) {
-            console.log('Recursively scanning node_modules for binaries...');
-            const nodeModulesBinaries = await globby([
-                '**/*.node',
-                '**/*.dylib',
-                '**/ffprobe',
-                '**/ffmpeg',
-                '**/FBX-glTF-conv',
-            ], {
-                cwd: nodeModulesPath,
-                absolute: true,
-                onlyFiles: true
-            });
-
-            binaryFiles.push(...nodeModulesBinaries);
-            console.log(`  Found ${nodeModulesBinaries.length} binaries in node_modules`);
-        }
-
-        // 2. Locate specific binaries under static/tools
-        const staticToolsPath = path.join(extensionDir, 'static', 'tools');
-        if (await fs.pathExists(staticToolsPath)) {
-            console.log('Scanning static/tools for binaries...');
-            const toolBinaries = await globby([
-                'astc-encoder/astcenc',
-                'cmft/cmftRelease64',
-                'libwebp_darwin/bin/cwebp',
-                'lightmap-tools/LightFX',
-                'LightFX/uvunwrap',
-                'mali_darwin/astcenc',
-                'mali_darwin/composite',
-                'mali_darwin/convert',
-                'mali_darwin/etcpack',
-                'PVRTexTool_darwin/PVRTexToolCLI',
-                'process-info/mac_arm.node',
-                'process-info/mac_x64.node',
-            ], {
-                cwd: staticToolsPath,
-                absolute: true,
-                onlyFiles: true
-            });
-
-            binaryFiles.push(...toolBinaries);
-            console.log(`  Found ${toolBinaries.length} tool binaries in static/tools`);
-        }
-
-        return binaryFiles;
-    } catch (error) {
-        console.error('Failed to locate native binaries:', error.message);
-        return [];
-    }
-}
-
-/**
- * Sign a single native binary (.node or .dylib)
- */
-async function signBinaryFile(filePath, identity) {
-    try {
-        console.log(`Signing: ${path.basename(filePath)}`);
-        execFileSync('codesign', ['--force', '--options', 'runtime', '--sign', identity, filePath], {
-            stdio: 'pipe'
-        });
-        console.log(`Signing completed: ${path.basename(filePath)}`);
-    } catch (error) {
-        console.error(`Failed to sign ${path.basename(filePath)}:`, error.message);
-        throw error;
-    }
-}
-
-/**
  * Sign and notarize native binaries (macOS only)
  */
 async function signAndNotarizeNativeBinaries(extensionDir, config) {
@@ -427,23 +358,27 @@ async function signAndNotarizeNativeBinaries(extensionDir, config) {
         console.log('No native binaries found; skipping signing');
         return;
     }
+    console.log(`Found ${binaryFiles.length} Mach-O binaries / bundles to sign`);
 
-    // Ensure executable permissions
+    // Ensure executable permissions on regular binary files (skip bundle directories)
     const isWindows = process.platform === 'win32';
     if (!isWindows) {
         console.log('Setting executable permissions on binary files...');
         for (const binaryFile of binaryFiles) {
             try {
-                await fs.chmod(binaryFile, (await fs.stat(binaryFile)).mode | 0o111);
+                const stat = await fs.lstat(binaryFile);
+                if (stat.isFile()) {
+                    await fs.chmod(binaryFile, stat.mode | 0o111);
+                }
             } catch (error) {
                 console.warn(`Failed to set permissions: ${path.relative(extensionDir, binaryFile)}`);
             }
         }
     }
 
-    // Sign binaries
+    // Sign binaries deepest-first with Hardened Runtime and secure timestamp
     for (const binaryFile of binaryFiles) {
-        await signBinaryFile(binaryFile, identity);
+        await signBinaryFile(binaryFile, identity, { rootDir: extensionDir });
     }
 
     // Notarization
@@ -469,11 +404,12 @@ async function notarizationNativeBinaries (extensionDir, binaryFiles) {
 
         try {
             await fs.ensureDir(tempDir);
-            for (const binaryFile of binaryFiles) {
+            const notarizationTargets = selectNotarizationTargets(binaryFiles);
+            for (const binaryFile of notarizationTargets) {
                 const relativePath = path.relative(extensionDir, binaryFile);
                 const targetPath = path.join(tempDir, relativePath);
                 await fs.ensureDir(path.dirname(targetPath));
-                await fs.copy(binaryFile, targetPath);
+                await fs.copy(binaryFile, targetPath, { dereference: false });
             }
 
             await create7ZipArchive(tempDir, tempZipPath, {
@@ -562,12 +498,14 @@ async function buildRelease(config, outputs) {
         console.log('Copying files into release directory...');
         const dir = extensionDir();
         let copiedCount = 0;
-        for (const file of context.allFiles) {
+        for (const { path: file, content, mode } of context.allFiles) {
             const srcPath = path.join(context.rootDir, file);
             const destPath = path.join(dir, file);
             await fs.ensureDir(path.dirname(destPath));
             if (file === toolManifestPath) {
                 await fs.writeJson(destPath, context.toolManifest, { spaces: 2 });
+            } else if (content) {
+                await fs.writeFile(destPath, content, { mode });
             } else {
                 await copyReleaseFile(srcPath, destPath, file);
             }
@@ -582,6 +520,7 @@ async function buildRelease(config, outputs) {
         await runCommand('npm', ['install', '--production'], {
             cwd: dir, env: { ...process.env, COCOS_SKIP_POSTINSTALL_PREPARE: 'true' },
         });
+        await installPlatformDependencies(dir, context.installPlatformDependencies);
     };
 
     const materializeWorkspaces = async () => {
@@ -589,9 +528,8 @@ async function buildRelease(config, outputs) {
     };
 
     const rebuild = async () => {
-        if (config.type === 'electron') {
-            await runCommand('npm', ['run', 'rebuild'], { cwd: extensionDir() });
-        } else {
+        // PinK supplies its complete native packages to hosted CLI processes.
+        if (config.type === 'nodejs') {
             await runCommand('npm', ['run', 'rebuild:node-gyp'], { cwd: extensionDir() });
         }
     };
@@ -611,7 +549,7 @@ async function buildRelease(config, outputs) {
         if (config.type === 'electron') {
             if (!config.zip) return;
             const snapshot = context.engineArchive?.snapshot ?? context.engine?.snapshot;
-            // Electron rebuilds native modules for a different ABI. Test the packaged JS selection path in isolation.
+            // Validate packaged engine selection without loading Electron-hosted native dependencies.
             execFileSync(process.execPath, [path.join(__dirname, 'test/electron-engine-selection.cjs'),
                 extensionDir(), snapshot, engineReceipt.version, engineReceipt.revision], {
                 cwd: extensionDir(), stdio: 'inherit', timeout: 60000, env: { ...process.env, NODE_PATH: '' },

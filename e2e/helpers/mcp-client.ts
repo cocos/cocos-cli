@@ -125,7 +125,8 @@ export class MCPTestClient {
                 }
             }, this.startTimeout);
 
-            // 监听服务器输出，判断是否启动成功
+            // Wait for the complete endpoint line. The startup banner may arrive in a separate chunk.
+            let pendingOutput = '';
             this.serverProcess.stdout?.on('data', (data) => {
                 const output = data.toString();
 
@@ -133,39 +134,32 @@ export class MCPTestClient {
                     console.log('[MCP Server stdout]:', output);
                 }
 
-                // 从日志中解析端口号："Server is running on: http://localhost:PORT"
-                const portMatch = output.match(/Server is running on:.*:(\d+)/);
-                if (portMatch) {
-                    const actualPort = parseInt(portMatch[1], 10);
-                    // 始终以服务端实际绑定的端口为准。
-                    // 即使显式指定了端口，服务端在端口被占用时也会自动回退到其它端口
-                    // （见 server.ts 的 createServerWithRetry），此时必须跟随真实端口，
-                    // 否则客户端会连接到一个无人监听的端口而触发 "fetch failed"。
-                    if (actualPort !== this.port) {
-                        if (E2E_DEBUG && this.port > 0) {
-                            console.warn(`⚠️ MCP server fell back from port ${this.port} to ${actualPort}`);
-                        }
-                        this.port = actualPort;
-                    }
-                    if (E2E_DEBUG) {
-                        console.log(`✅ MCP server started on port: ${actualPort}`);
-                    }
-                }
+                if (this.serverReady) return;
 
-                // 检查服务器启动成功的标志
-                if (output.includes('MCP Server started') || output.includes('Server listening') || output.includes('Server is running on:')) {
-                    if (!this.serverReady) {
-                        this.serverReady = true;
-                        if (this.startTimeoutTimer) {
-                            clearTimeout(this.startTimeoutTimer);
-                            this.startTimeoutTimer = null;
-                        }
+                pendingOutput += output;
+                const lastNewline = pendingOutput.lastIndexOf('\n');
+                if (lastNewline === -1) return;
 
-                        // The endpoint has announced readiness; connectClient retries
-                        // if the transport still needs time to become available.
-                        this.connectClient().then(() => resolve()).catch(reject);
-                    }
+                const portMatch = pendingOutput.slice(0, lastNewline).match(
+                    /Server is running on:[^\r\n]*?http:\/\/(?:127\.0\.0\.1|localhost):(\d+)\/mcp\b/,
+                );
+                pendingOutput = pendingOutput.slice(lastNewline + 1);
+                if (!portMatch) return;
+
+                const actualPort = Number(portMatch[1]);
+                if (E2E_DEBUG && this.port > 0 && this.port !== actualPort) {
+                    console.warn(`⚠️ MCP server fell back from port ${this.port} to ${actualPort}`);
                 }
+                this.port = actualPort;
+                this.serverReady = true;
+                if (this.startTimeoutTimer) {
+                    clearTimeout(this.startTimeoutTimer);
+                    this.startTimeoutTimer = null;
+                }
+                if (E2E_DEBUG) {
+                    console.log(`✅ MCP server started on port: ${actualPort}`);
+                }
+                this.connectClient().then(() => resolve()).catch(reject);
             });
 
             this.serverProcess.stderr?.on('data', (data) => {
@@ -216,7 +210,8 @@ export class MCPTestClient {
             }
 
             // 每次重试都重建 transport / client，失败后的实例可能处于不可用状态
-            const mcpUrl = new URL(`http://localhost:${this.port}/mcp`);
+            // Match the CLI's IPv4 listener. localhost may reach a different server on ::1.
+            const mcpUrl = new URL(`http://127.0.0.1:${this.port}/mcp`);
             this.transport = new StreamableHTTPClientTransport(mcpUrl);
             this.client = new Client({
                 name: 'e2e-test-client',

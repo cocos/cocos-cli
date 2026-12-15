@@ -38,6 +38,9 @@ const config: IPlatformBuildPluginConfig = {
         }
     },
     options: {
+        encrypted: { ...baseNativeCommonOptions.encrypted, hidden: false },
+        xxteaKey: { ...baseNativeCommonOptions.xxteaKey, hidden: false },
+        compressZip: { ...baseNativeCommonOptions.compressZip, hidden: false },
         executableName: {
             label: 'i18n:ios.options.executable_name',
             default: '',

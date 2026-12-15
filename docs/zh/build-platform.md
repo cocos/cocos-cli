@@ -201,7 +201,7 @@ await builder.register({
 
 自带 Web 和原生平台保留 `contributes.builder`，继续服务独立 CLI。PinK 另读 `pinkBuildPlatforms`，其 config 入口由内部打包适配器提供 schema 和翻译资源。两条入口复用同一执行配置及 hooks，不改生命周期钩子的名称、参数或 `this`。
 
-适配器保留不显示在表单中的执行字段和默认值，并递归保留显示字段的校验元数据。Android、Google Play、HarmonyOS Next 的编辑器前置钩子通过标准扩展 main 的 `activate()` 返回 `buildHooks`；独立 CLI 不激活这些编辑器脚本。
+适配器保留不显示在表单中的执行字段和默认值，并递归保留显示字段的校验元数据。Android、Google Play、HarmonyOS Next 在 pinkBuildPlatforms 的 editorHooks 中指定模块，直接导出 preBuildHook，由 PinK 扩展宿主加载。CLI 生命周期 hooks 及其调用约定不变，独立 CLI 不加载编辑器钩子模块。
 
 这些声明需配合新的 PinK 注册实现使用。独立平台仓库迁移和实际项目构建仍在联调中，因此本次提交保持草稿。
 
