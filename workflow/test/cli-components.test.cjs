@@ -261,6 +261,25 @@ test('non-mac publishers skip any and only add host artifacts into the same inde
     assert.deepEqual(Object.keys(after.components.build.artifacts), [host]);
 });
 
+test('publishers writing the same registry at the same time keep each other\'s components and platforms', needsBuild, async t => {
+    const { root, output } = await fixture(t);
+    const [first, second] = await Promise.all([
+        packCliComponents({ source: root, output, components: ['base', 'a', 'build'] }),
+        packCliComponents({ source: root, output, components: ['base', 'a', 'c'] }),
+    ]);
+    assert.equal(first.revision, second.revision);
+    const directory = path.join(output, '1.2.3', revisionTag(first));
+    const index = read(path.join(directory, 'index.json'));
+    assert.deepEqual(Object.keys(index.components).sort(), ['a', 'base', 'build', 'c']);
+    assert.deepEqual(index.platforms, { web: 'build' });
+    for (const component of Object.values(index.components)) {
+        for (const artifact of Object.values(component.artifacts)) assert.ok(fs.existsSync(path.join(output, artifact.file)), artifact.file);
+    }
+    assert.equal(read(path.join(output, 'index.json')).versions['1.2.3'].revision, first.revision);
+    assert.equal(fs.existsSync(path.join(output, '.publish.lock')), false);
+    assert.deepEqual(fs.readdirSync(directory).filter(name => name.endsWith('.tmp')), []);
+});
+
 test('a file that no component claims, and a stale command manifest, stop packing', needsBuild, async t => {
     const { root, output } = await fixture(t);
     write(root, 'static/readme.txt');

@@ -24,6 +24,7 @@ const { parseArgs } = require('node:util');
 const { planSdk, isExcludedName } = require('./pack-sdk');
 const { platformRuntimePath, platformRuntimeContent } = require('./release-files');
 const { writeArchive } = require('./pack-engine-parts');
+const { withDirectoryLock } = require('./engine-parts');
 const { PORTABLE_PUBLISHER, publishesPortable } = require('./publish-portable');
 
 const EXTRAS = 'extras';
@@ -40,9 +41,28 @@ function resolveRequestedComponents(planned, options) {
     return Object.keys(planned.components);
 }
 
+/** 先写到旁边的临时文件再改名：读的人看到的要么是旧内容，要么是新内容，不会是写了一半的 */
 async function writeJson(file, value) {
     await fsp.mkdir(path.dirname(file), { recursive: true });
-    await fsp.writeFile(file, `${JSON.stringify(value, null, 2)}\n`);
+    const temporary = `${file}.${crypto.randomUUID()}.tmp`;
+    try {
+        await fsp.writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`);
+        await fsp.rename(temporary, file);
+    } finally {
+        await fsp.rm(temporary, { force: true });
+    }
+}
+
+/**
+ * 一个下载源同时只让一个发布方写：从读索引到写回索引整段排队做。
+ * 两个发布方（比如两台打包机）各自读到旧索引再写回时，后写的会把先写的组件和平台条目盖掉。
+ */
+function withPublishLock(output, action) {
+    return withDirectoryLock(path.join(output, '.publish.lock'), action, {
+        timeoutMs: 60 * 60 * 1000,
+        onWait: () => console.error('[cli components] waiting for another publisher to finish writing this registry'),
+        timeoutMessage: owner => `Timed out waiting for another publisher${owner ? ` (pid ${owner.pid})` : ''} to finish writing the registry in ${output}`,
+    });
 }
 
 async function fileHash(file) {
@@ -451,71 +471,73 @@ async function packCliComponents(options) {
     const directory = path.join(summary.output, planned.version, tag);
     const indexFile = path.join(directory, 'index.json');
     await fsp.mkdir(directory, { recursive: true });
-    const existingIndex = fs.existsSync(indexFile) ? readJson(indexFile) : null;
-    if (existingIndex && existingIndex.revision !== summary.revision) {
-        throw new Error(`${indexFile} belongs to another revision: ${existingIndex.revision}`);
-    }
-    let index;
-    if (publicProfile) {
-        // 公开索引始终只含公开组件，不和 PinK 全量条目混写；同 revision 已有压缩包元数据可复用
-        index = {
-            schemaVersion: 1, cliVersion: planned.version, revision: summary.revision,
-            components: Object.fromEntries(requested.filter(name => existingIndex?.components?.[name]).map(name => [name, existingIndex.components[name]])),
-            platforms: {},
+    return withPublishLock(summary.output, async () => {
+        const existingIndex = fs.existsSync(indexFile) ? readJson(indexFile) : null;
+        if (existingIndex && existingIndex.revision !== summary.revision) {
+            throw new Error(`${indexFile} belongs to another revision: ${existingIndex.revision}`);
+        }
+        let index;
+        if (publicProfile) {
+            // 公开索引始终只含公开组件，不和 PinK 全量条目混写；同 revision 已有压缩包元数据可复用
+            index = {
+                schemaVersion: 1, cliVersion: planned.version, revision: summary.revision,
+                components: Object.fromEntries(requested.filter(name => existingIndex?.components?.[name]).map(name => [name, existingIndex.components[name]])),
+                platforms: {},
+            };
+        } else {
+            index = existingIndex || { schemaVersion: 1, cliVersion: planned.version, revision: summary.revision, components: {}, platforms: {} };
+        }
+        // 只列组件真的在索引里的平台：没发布的组件不能让它的平台被当成装得上
+        const advertise = () => {
+            const candidates = { ...(publicProfile ? {} : index.platforms), ...selectedPlatforms };
+            index.platforms = Object.fromEntries(Object.entries(candidates).filter(([, name]) => index.components[name]));
         };
-    } else {
-        index = existingIndex || { schemaVersion: 1, cliVersion: planned.version, revision: summary.revision, components: {}, platforms: {} };
-    }
-    // 只列组件真的在索引里的平台：没发布的组件不能让它的平台被当成装得上
-    const advertise = () => {
-        const candidates = { ...(publicProfile ? {} : index.platforms), ...selectedPlatforms };
-        index.platforms = Object.fromEntries(Object.entries(candidates).filter(([, name]) => index.components[name]));
-    };
-    advertise();
-    const publishAny = publishesPortable(options);
-    for (const item of summary.components) {
-        const component = planned.components[item.name];
-        // 没有文件的组件（这台机器没有的工具）不发布
-        if (!item.files) { item.skipped = 'no files'; continue; }
-        // any 固定由 macOS 写；其它机器只补 host，保留索引里已有的 any
-        if (item.artifact === 'any' && !publishAny) {
-            item.skipped = `portable archives are published from ${PORTABLE_PUBLISHER} only`;
-            continue;
-        }
-        const entry = index.components[item.name] ??= { title: component.title, deps: component.deps, packs: component.packs, artifacts: {} };
-        Object.assign(entry, { title: component.title, deps: component.deps, packs: component.packs });
-        const baseName = `${item.name}${item.artifact === 'any' ? '' : `-${item.artifact}`}`;
-        const existing = entry.artifacts[item.artifact];
-        if (existing && !options.force && fs.existsSync(path.join(summary.output, existing.file))) {
-            // 修订号相同，内容就相同；已经发布的压缩包不重写，装过它的机器记着它的摘要
-            Object.assign(item, { sha256: existing.sha256, bytes: existing.bytes, kept: true });
-            continue;
-        }
-        options.onProgress?.(item);
-        // 压缩包按内容命名（<名字>-<摘要前缀>.tgz）：同一个下载地址永远是同一份内容，--force 重打出不同内容也不会动已经发布的文件
-        const archive = await writeArchive(component.files, planned.root, directory, baseName);
-        Object.assign(item, { sha256: archive.sha256, bytes: archive.bytes });
-        entry.artifacts[item.artifact] = { file: `${relative}/${archive.file}`, sha256: archive.sha256, bytes: archive.bytes, files: item.files, unpackedBytes: item.unpackedBytes };
         advertise();
-        await writeJson(indexFile, index); // 每写完一个就落盘，中途打断也留下可用的索引
-    }
-    advertise();
-    for (const [name, component] of Object.entries(index.components)) {
-        const absent = component.deps.filter(dep => !index.components[dep]);
-        if (absent.length) throw new Error(`${indexFile}: component "${name}" depends on ${absent.join(', ')}, which ${absent.length > 1 ? 'are' : 'is'} not in the index`);
-    }
-    await writeJson(indexFile, index);
-    // 每个组件里有哪些第三方包，查归属用；运行时不读
-    await writeJson(path.join(directory, 'packages.json'), Object.fromEntries(
-        Object.entries(planned.components).filter(([name]) => selected.has(name)).map(([name, component]) => [name, component.packages]),
-    ));
+        const publishAny = publishesPortable(options);
+        for (const item of summary.components) {
+            const component = planned.components[item.name];
+            // 没有文件的组件（这台机器没有的工具）不发布
+            if (!item.files) { item.skipped = 'no files'; continue; }
+            // any 固定由 macOS 写；其它机器只补 host，保留索引里已有的 any
+            if (item.artifact === 'any' && !publishAny) {
+                item.skipped = `portable archives are published from ${PORTABLE_PUBLISHER} only`;
+                continue;
+            }
+            const entry = index.components[item.name] ??= { title: component.title, deps: component.deps, packs: component.packs, artifacts: {} };
+            Object.assign(entry, { title: component.title, deps: component.deps, packs: component.packs });
+            const baseName = `${item.name}${item.artifact === 'any' ? '' : `-${item.artifact}`}`;
+            const existing = entry.artifacts[item.artifact];
+            if (existing && !options.force && fs.existsSync(path.join(summary.output, existing.file))) {
+                // 修订号相同，内容就相同；已经发布的压缩包不重写，装过它的机器记着它的摘要
+                Object.assign(item, { sha256: existing.sha256, bytes: existing.bytes, kept: true });
+                continue;
+            }
+            options.onProgress?.(item);
+            // 压缩包按内容命名（<名字>-<摘要前缀>.tgz）：同一个下载地址永远是同一份内容，--force 重打出不同内容也不会动已经发布的文件
+            const archive = await writeArchive(component.files, planned.root, directory, baseName);
+            Object.assign(item, { sha256: archive.sha256, bytes: archive.bytes });
+            entry.artifacts[item.artifact] = { file: `${relative}/${archive.file}`, sha256: archive.sha256, bytes: archive.bytes, files: item.files, unpackedBytes: item.unpackedBytes };
+            advertise();
+            await writeJson(indexFile, index); // 每写完一个就落盘，中途打断也留下可用的索引
+        }
+        advertise();
+        for (const [name, component] of Object.entries(index.components)) {
+            const absent = component.deps.filter(dep => !index.components[dep]);
+            if (absent.length) throw new Error(`${indexFile}: component "${name}" depends on ${absent.join(', ')}, which ${absent.length > 1 ? 'are' : 'is'} not in the index`);
+        }
+        await writeJson(indexFile, index);
+        // 每个组件里有哪些第三方包，查归属用；运行时不读
+        await writeJson(path.join(directory, 'packages.json'), Object.fromEntries(
+            Object.entries(planned.components).filter(([name]) => selected.has(name)).map(([name, component]) => [name, component.packages]),
+        ));
 
-    const registryFile = path.join(summary.output, 'index.json');
-    const registry = fs.existsSync(registryFile) ? readJson(registryFile) : { schemaVersion: 1, latest: planned.version, versions: {} };
-    registry.versions[planned.version] = { revision: summary.revision, index: `${relative}/index.json` };
-    registry.latest = planned.version;
-    await writeJson(registryFile, registry);
-    return summary;
+        const registryFile = path.join(summary.output, 'index.json');
+        const registry = fs.existsSync(registryFile) ? readJson(registryFile) : { schemaVersion: 1, latest: planned.version, versions: {} };
+        registry.versions[planned.version] = { revision: summary.revision, index: `${relative}/index.json` };
+        registry.latest = planned.version;
+        await writeJson(registryFile, registry);
+        return summary;
+    });
 }
 
 async function main() {
