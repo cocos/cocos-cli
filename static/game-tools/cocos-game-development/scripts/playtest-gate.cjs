@@ -36,7 +36,7 @@ function gameFingerprint(project) {
             for (const child of names) add(join(path, child), next);
         } else if (info?.isFile()) digest.update('F').update(identity).update(fileHash(path, chunk));
     }
-    for (const file of projectFiles) add(join(project, file), new Set([project]));
+    for (const file of projectFiles(project, digest)) add(join(project, file), new Set([project]));
     return digest.digest('hex');
 }
 
@@ -52,6 +52,10 @@ function evidence(path) {
     const { checks, errors, inputs, url, artifacts } = data;
     if (!Array.isArray(checks) || checks.length !== actions.size || new Set(checks.map(check => check?.id)).size !== actions.size
         || checks.some(check => !actions.has(check?.id) || check.status !== 'PASS')) throw new Error('画面、移动、跳跃和射击必须全部通过');
+    for (const { id, control } of checks) {
+        if (id !== 'visual' && (control?.matched !== false || !Number.isInteger(control.samples) || control.samples < 1 ||
+            !control.before || !control.after)) throw new Error(`缺少有效的无输入对照证据：${id}，请重新试玩`);
+    }
     if (!Array.isArray(errors) || errors.length || !inputs?.length || !url) throw new Error('报告需要实际预览、输入记录和无异常的运行结果');
     if (!artifacts || screenshots.some(key => !Object.hasOwn(artifacts, key))) throw new Error('报告缺少四个关键画面');
     const hashes = { 'report.json': fileHash(path).toString('hex') };

@@ -15,15 +15,9 @@ const maxEventBytes = 1024 * 1024;
 function state(root) {
     const folder = assertUnlinked(root, path.join('temp', 'game-agent-web'));
     fs.mkdirSync(folder, { recursive: true });
-    const db = openState(path.join(folder, 'turns.sqlite3'), 0x43575431);
-    try {
-        db.exec(`CREATE TABLE IF NOT EXISTS web_turns (session TEXT PRIMARY KEY, id TEXT UNIQUE, prompt TEXT,
+    return openState(path.join(folder, 'turns.sqlite3'), 0x43575431,
+        `CREATE TABLE IF NOT EXISTS web_turns (session TEXT PRIMARY KEY, id TEXT UNIQUE, prompt TEXT,
             baseline TEXT, check_unedited INTEGER, plan TEXT, selected TEXT, prompted INTEGER DEFAULT 0)`);
-        return db;
-    } catch (error) {
-        db.close();
-        throw error;
-    }
 }
 
 function plan(root) {

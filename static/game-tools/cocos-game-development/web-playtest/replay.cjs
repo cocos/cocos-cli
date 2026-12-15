@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const hud = require('./hud.cjs');
+const { gameCanvas, observeWithControl } = require('../scripts/playtest-control.cjs');
 const [file, url, output, playwright, chrome, expectedEffect] = process.argv.slice(2);
 const save = (name, data) => fs.writeFileSync(path.join(output, name), JSON.stringify(data, null, 2));
 const check = (v, message) => { if (!v) throw new Error(message); };
@@ -132,8 +133,6 @@ async function main() {
         async function openGame(target) {
             target.on('pageerror', e => errors.push(String(e.stack || e.message).slice(0,1500)));
             target.on('console', m => { if (m.type() === 'error') errors.push(m.text().slice(0,1500)); });
-            const gameCanvas = target.locator('canvas#GameCanvas');
-            const fallback = target.locator('canvas:visible').first();
             await target.goto(url, {waitUntil:'domcontentloaded', timeout:20000});
             const deadline = Date.now()+25000;
             const expected = path.basename(plan.scene, '.scene');
@@ -143,7 +142,7 @@ async function main() {
                 actual = await target.evaluate(() => (globalThis.cc || globalThis.cclegacy)?.director?.getScene()?.name || '');
                 if (actual === expected) {
                     // A hidden game canvas can still be initializing behind a visible status canvas.
-                    const canvas = await gameCanvas.count() ? gameCanvas : fallback;
+                    const canvas = await gameCanvas(target);
                     if (await canvas.isVisible()) {
                         await canvas.focus();
                         return {page:target, canvas};
@@ -240,35 +239,19 @@ async function main() {
             check(matches(baseline,step.before) && matches(controlBaseline,step.before),
                 'Cannot align player and no-input starting states: '+step.requirement);
             observed.idle = controlBaseline;
-            // Both pages have replayed all earlier inputs. Only the player receives this step now.
-            // Start before input. Both pages get the entire response window after the final key or click.
-            let controlEnd = Infinity, independent = false, watchError;
-            const watch=(async () => {
-                while (controlEnd > 0) {
-                    const finalSample = performance.now() >= controlEnd;
-                    observed.controlAfter=await sample(idleGame);
-                    if (after(observed.controlAfter)) { independent=true; break; }
-                    if (finalSample) break;
-                    await delay(45);
-                }
-            })().catch(error => { watchError=error; });
-            try {
+            const controlResult = await observeWithControl({
+                sample: () => sample(idleGame), matches: after,
+            }, async endAfter => {
                 status='FAIL';
                 if (hudGame && index < hudStep) await Promise.all([act(game,step.inputs), act(hudGame,step.inputs)]);
                 else await act(game,step.inputs);
                 observed.inputs.push(...step.inputs);
-                controlEnd = performance.now() + responseWindow(step);
-                await expect(game, false, 'after', controlEnd);
+                await expect(game, false, 'after', endAfter(responseWindow(step)));
                 await snap('step-'+(index+1)+'.png');
-            } catch (error) {
-                controlEnd = 0;
-                throw error;
-            } finally {
-                await watch;
-            }
-            status='UNVERIFIED';
-            if (watchError) throw watchError;
-            check(!independent,'No-input control reached the same result: '+step.requirement);
+                status='UNVERIFIED';
+            });
+            observed.controlAfter = controlResult.after;
+            check(!controlResult.matched,'No-input control reached the same result: '+step.requirement);
             if (replayOnControl(plan, index)) {
                 await act(idleGame,step.inputs);
                 await expect(idleGame,false,'controlAfterReplay');

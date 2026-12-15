@@ -116,7 +116,7 @@ function effectImportError(log, requested, runtime) {
 
 function copyProject(root, shadow) {
     fs.mkdirSync(shadow);
-    for (const name of projectFiles) {
+    for (const name of projectFiles(root)) {
         if (name === 'node_modules/.package-lock.json') continue;
         const source = path.join(root, name);
         if (fs.statSync(source, { throwIfNoEntry: false })) fs.cpSync(source, path.join(shadow, name), { recursive: true, dereference: true });
@@ -266,7 +266,6 @@ async function run(context, signal) {
     try {
         const runner = path.join(tmp, 'replay.cjs');
         fs.writeFileSync(runner, context.browser);
-        fs.writeFileSync(path.join(tmp, 'hud.cjs'), context.hud);
         const localPlan = path.join(tmp, 'plan.json');
         fs.writeFileSync(localPlan, planBytes);
         const validation = await capture(node, [runner, localPlan], { timeout: 15000, signal });
@@ -410,7 +409,9 @@ const lease = db => db.prepare('SELECT owner,heartbeat FROM host WHERE id=1').ge
 function hostDb(context) {
     const { root, artifacts } = context;
     assertUnlinked(root, path.relative(root, artifacts));
-    return openState(path.join(artifacts, 'host.sqlite3'), 0x43574831);
+    return openState(path.join(artifacts, 'host.sqlite3'), 0x43574831,
+        `CREATE TABLE IF NOT EXISTS host (id INTEGER PRIMARY KEY, owner TEXT, heartbeat REAL);
+         CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, owner TEXT, created REAL, result TEXT)`);
 }
 
 // Run only this pinned function off the main thread. Synchronous hashing and staging can outlast the lease.
@@ -450,8 +451,7 @@ async function serve(context) {
     let pulse;
     let held = false;
     try {
-        db.exec('CREATE TABLE IF NOT EXISTS host (id INTEGER PRIMARY KEY, owner TEXT, heartbeat REAL);' +
-            'CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, owner TEXT, created REAL, result TEXT); BEGIN IMMEDIATE');
+        db.exec('BEGIN IMMEDIATE');
         const current = lease(db);
         if (current && current.heartbeat > now() - 12) throw new Error('本工程已有活动试玩宿主');
         db.exec('DELETE FROM requests');

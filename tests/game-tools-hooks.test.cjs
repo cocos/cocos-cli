@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
-const { once } = require('node:events');
+const { EventEmitter, once } = require('node:events');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const { tmpdir } = require('node:os');
@@ -17,6 +17,7 @@ const { handle: delivery } = require(`${tools}/hooks/pink-delivery-stop.cjs`);
 const { feedback, observedPass } = require(`${tools}/hooks/pink-preview-feedback.cjs`);
 const { play, PIN } = require(`${tools}/hooks/pink-project-preview.cjs`);
 const { gameFingerprint, status } = require(`${tools}/scripts/playtest-gate.cjs`);
+const { trackBuild } = require(`${tools}/scripts/playtest-build.cjs`);
 const { serveFiles } = require(`${tools}/scripts/serve-web.cjs`);
 
 function fixture(t) {
@@ -216,6 +217,55 @@ for (const extension of ['cjs', 'js', 'mjs']) {
     });
 }
 
+function resource(page, url, type, content, mime = '') {
+    page.emit('response', {
+        url: () => url, ok: () => true, headers: () => ({ 'content-type': mime }),
+        request: () => ({ method: () => 'GET', resourceType: () => type }),
+        body: async () => {
+            assert.notEqual(content, undefined, 'Only same-origin static resources should be read');
+            return Buffer.from(content);
+        },
+    });
+}
+
+test('playtest gate withholds a pass for cross-origin gameplay resources', async () => {
+    for (const [file, type, mime] of [
+        ['input', 'script'], ['level.json', 'xhr'], ['code', 'fetch', 'application/wasm'],
+    ]) {
+        const page = new EventEmitter();
+        const finish = trackBuild(page, 'https://game.test/');
+        resource(page, 'https://cdn.test/' + file, type, undefined, mime);
+        await assert.rejects(finish(), /跨域/);
+    }
+});
+
+test('playtest gate ignores generated resources and ordinary game API requests', async () => {
+    const url = 'https://game.test/';
+    const page = new EventEmitter();
+    const finish = trackBuild(page, url);
+    resource(page, 'blob:' + url + 'temporary', 'image');
+    resource(page, 'data:image/png;base64,AAAA', 'image');
+    resource(page, 'https://api.test/score', 'fetch', undefined, 'application/json');
+    await finish();
+});
+
+test('playtest gate checks both pages for conflicting or unverified resources', async () => {
+    const url = 'https://game.test/';
+    const player = new EventEmitter(), control = new EventEmitter();
+    const start = () => {
+        const finish = trackBuild([player, control], url);
+        resource(player, url + 'game.js', 'script', 'old');
+        return finish;
+    };
+    const changed = start();
+    resource(control, url + 'game.js', 'script', 'new');
+    await assert.rejects(changed(), /构建发生变化/);
+    const external = start();
+    resource(control, 'https://cdn.test/input.js', 'script');
+    await assert.rejects(external(), /跨域/);
+    for (const page of [player, control]) assert.equal(page.listenerCount('response'), 0);
+});
+
 async function gateFixture(t) {
     const root = fixture(t);
     const gate = join(root, 'playtest-gate.cjs');
@@ -232,7 +282,10 @@ async function gateFixture(t) {
     t.after(async () => { server.kill(); await closed; });
     const [banner] = await Promise.race([once(server.stdout, 'data'), closed]);
     const url = new URL(String(banner).trim()).href;
-    const digest = value => createHash('sha256').update(value).digest('hex');
+    const page = new EventEmitter();
+    const finish = trackBuild(page, url);
+    resource(page, url, 'document', entry);
+    resource(page, url + 'game.js', 'script', 'game()');
     const run = join(root, 'fixture-report');
     fs.mkdirSync(run, { recursive: true });
     const names = ['ready', 'move', 'jump', 'fire'];
@@ -240,8 +293,9 @@ async function gateFixture(t) {
     for (const name of names) fs.writeFileSync(join(run, `${name}.png`), png);
     const report = join(run, 'report.json');
     fs.writeFileSync(report, JSON.stringify({ schemaVersion: 1, status: 'PASS', errors: [], inputs: ['click'], url,
-        build: { '/': digest(entry), '/game.js': digest('game()') },
-        checks: ['visual', 'move', 'jump', 'fire'].map(id => ({ id, status: 'PASS' })),
+        build: await finish(),
+        checks: ['visual', 'move', 'jump', 'fire'].map(id => ({ id, status: 'PASS',
+            control: id === 'visual' ? undefined : { before: { x: 0 }, after: { x: 0 }, samples: 3, matched: false } })),
         artifacts: Object.fromEntries(names.map(name => [name, `${name}.png`])),
     }));
     fs.writeFileSync(join(root, 'playtest-web.cjs'), `
@@ -273,6 +327,36 @@ async function gateFixture(t) {
     };
     return { root, invoke, pass, url, build };
 }
+
+test('playtest gate rejects older receipts with only same-origin URL digests', async t => {
+    const { root, pass } = await gateFixture(t);
+    const report = pass();
+    const data = JSON.parse(fs.readFileSync(report));
+    const receipt = join(dirname(report), 'receipt.json');
+    const stored = JSON.parse(fs.readFileSync(receipt));
+    // Reproduce a consistent legacy pair so the integrity check itself still passes.
+    data.build = data.build.files ?? data.build;
+    fs.writeFileSync(report, JSON.stringify(data));
+    stored.evidence['report.json'] = createHash('sha256').update(fs.readFileSync(report)).digest('hex');
+    fs.writeFileSync(receipt, JSON.stringify(stored));
+    assert.match(status(root).error, /构建.*重新试玩/);
+});
+
+test('playtest gate requires a negative control for each action', async t => {
+    const { root, invoke } = await gateFixture(t);
+    const file = join(root, 'fixture-report/report.json');
+    const sample = JSON.parse(fs.readFileSync(file));
+    for (const check of sample.checks.slice(1)) {
+        const previous = check.control;
+        check.control = check.id === 'fire' ? { ...previous, matched: true } : undefined;
+        fs.writeFileSync(file, JSON.stringify(sample));
+        const result = invoke('run', '--config', 'pass.json');
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, /无输入对照/);
+        assert.ok(!status(root).report);
+        check.control = previous;
+    }
+});
 
 test('playtest gate requires independent screenshots and rejects changed assets and evidence', async t => {
     const { root, pass } = await gateFixture(t);

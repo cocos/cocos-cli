@@ -556,9 +556,11 @@ process.exitCode = 1;
         const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '--test', '--test-concurrency=1',
             join(root, 'tests/game-tools-hooks.test.cjs'), join(root, 'tests/game-tools-sdk-packaging.test.cjs'),
             join(bundled, 'scripts/test_engine_node.cjs'),
-            join(bundled, 'web-playtest/client.test.cjs'), join(bundled, 'web-playtest/browser-controls.test.cjs')], {
+            join(bundled, 'web-playtest/mounts.test.cjs'), join(bundled, 'web-playtest/state.test.cjs'),
+            join(bundled, 'web-playtest/client.test.cjs'), join(bundled, 'web-playtest/browser-controls.test.cjs'),
+            join(root, 'tests/game-tools-browser.test.cjs')], {
             cwd: root, env: testEnvironment(), encoding: 'utf8',
         });
         if (result.status !== 0) throw new Error(result.stderr + result.stdout);
-    }, 60_000);
+    }, process.env.PLAYWRIGHT_MODULE ? 180_000 : 60_000);
 });

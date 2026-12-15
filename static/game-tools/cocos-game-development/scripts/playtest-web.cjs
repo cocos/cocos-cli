@@ -6,6 +6,7 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 const { performance } = require('node:perf_hooks');
 const { trackBuild } = require('./playtest-build.cjs');
+const { gameCanvas, observeWithControl } = require('./playtest-control.cjs');
 
 const usage = 'node playtest-web.cjs --config <game-playtest.json> --out <new-or-empty-directory>';
 const names = ['visual', 'move', 'jump', 'fire'];
@@ -141,10 +142,7 @@ function delta(samples, field, direction) {
     return Math.max(...samples.map((sample) => (sample[field] - samples[0][field]) * sign));
 }
 
-async function runPlayer(page, config, ctx) {
-    const { report, out } = ctx;
-    const clock = () => Math.round(performance.now() - ctx.start);
-    const input = (action, type, key) => report.inputs.push({ action, type, ...(key ? { key } : {}), atMs: clock() });
+async function openGame(page, config) {
     const read = () => page.evaluate(readPlayer, config.probe);
     const response = await page.goto(config.url, { waitUntil: 'domcontentloaded', timeout: config.readyTimeoutMs });
     requireThat(response?.ok(), 'Game document failed to load');
@@ -152,15 +150,29 @@ async function runPlayer(page, config, ctx) {
         const cc = window.cc || window.cclegacy;
         return !!cc?.director?.getScene() || (probe.hook && !!probe.hook.split('.').reduce((v,k) => v?.[k], window));
     }, config.probe, { timeout: config.readyTimeoutMs });
-    const selector = config.canvas || (await page.locator('canvas#GameCanvas').count() ? 'canvas#GameCanvas' : 'canvas:visible');
-    const canvas = page.locator(selector).first();
+    const canvas = await gameCanvas(page, config.canvas);
+    await canvas.waitFor({ state: 'visible', timeout: config.readyTimeoutMs });
+    if (config.readyBeforeStart || !config.startKeys.length) await waitForSample(read, config.readyTimeoutMs);
+    return { canvas, read };
+}
+
+function reached(id, action, before, state) {
+    if (id === 'jump') return !state.ground && state.y - before.y >= action.minRise;
+    return delta([before, state], id === 'move' ? 'x' : 'shot', action.direction) >= action.minDelta;
+}
+
+async function runPlayer(page, control, config, ctx) {
+    const { report, out } = ctx;
+    const clock = () => Math.round(performance.now() - ctx.start);
+    const input = (action, type, key) => report.inputs.push({ action, type, ...(key ? { key } : {}), atMs: clock() });
+    const [{ canvas, read }, replica] = await Promise.all([openGame(page, config), openGame(control, config)]);
     async function screenshot(name) {
         const filename = name + '.png';
         await canvas.screenshot({ path: path.join(out, filename), timeout: config.readyTimeoutMs });
         report.artifacts[name] = filename;
     }
-    const snap = async () => {
-        const value = await read();
+    const snap = async (probe = read) => {
+        const value = await probe();
         requireThat(value, 'Player state became unavailable');
         return { ...value, atMs: clock() };
     };
@@ -173,58 +185,61 @@ async function runPlayer(page, config, ctx) {
         }
         return samples;
     }
-    await canvas.waitFor({ state: 'visible', timeout: config.readyTimeoutMs });
-    if (config.readyBeforeStart || !config.startKeys.length) await waitForSample(read, config.readyTimeoutMs);
     await sleep(config.startDelayMs);
     await screenshot('entry');
-    await canvas.click({ timeout: config.readyTimeoutMs });
+    await Promise.all([canvas, replica.canvas].map(c => c.click({ timeout: config.readyTimeoutMs })));
     input('prepare', 'canvasClick');
     for (const key of config.startKeys) {
-        await page.keyboard.press(key);
+        await Promise.all([page.keyboard.press(key), control.keyboard.press(key)]);
         input('prepare', 'press', key);
     }
-    const ready = await waitForSample(read, config.readyTimeoutMs);
+    const [ready] = await Promise.all([read, replica.read].map(probe => waitForSample(probe, config.readyTimeoutMs)));
     report.runtime = { scene: ready.scene, engine: ready.engine, ready };
     await screenshot('ready');
     for (const id of ['move', 'jump', 'fire']) {
         const action = config[id];
-        if (id === 'jump') await waitForSample(read, config.readyTimeoutMs, (s) => s.ground);
+        if (id === 'jump') {
+            await Promise.all([read, replica.read].map(probe => waitForSample(probe, config.readyTimeoutMs, s => s.ground)));
+        }
         const idle = await sampleFor(config.idleMs);
-        const before = idle.at(-1);
+        const [before, controlBefore] = await Promise.all([snap(), snap(replica.read)]);
+        idle.push(before);
+        const field = id === 'move' ? 'x' : id === 'jump' ? 'y' : 'shot';
+        const tolerance = id === 'jump' ? action.minRise : action.minDelta;
+        const check = report.checks.find(c => c.id === id);
+        if (before.scene !== controlBefore.scene || before.engine !== controlBefore.engine ||
+            (id === 'jump' && (!before.ground || !controlBefore.ground)) ||
+            Math.abs(before[field] - controlBefore[field]) >= tolerance) {
+            Object.assign(check, { status: 'UNVERIFIED', before, control: { before: controlBefore },
+                reason: 'Cannot align player and no-input starting states' });
+            return;
+        }
         const samples = [before];
-        await page.keyboard.down(action.key);
-        input(id, 'down', action.key);
-        const releaseAt = performance.now() + action.holdMs;
-        let releaseError;
-        const release = sleep(Math.max(0, releaseAt - performance.now())).then(async () => {
-            await page.keyboard.up(action.key);
-            input(id, 'up', action.key);
-        }).catch((e) => { releaseError = e; });
-        try {
-            const end = releaseAt + action.settleMs;
-            do {
+        const observed = await observeWithControl({
+            sample: () => snap(replica.read), matches: s => reached(id, action, controlBefore, s), interval: 16,
+            async samplePlayer() {
                 const sample = await snap();
                 samples.push(sample);
-                if (id === 'jump' && !report.artifacts.jump && !sample.ground && sample.y - before.y >= action.minRise) {
-                    await screenshot('jump');
-                }
-                await sleep(16);
-            } while (performance.now() < end);
-        } finally {
-            await release;
-        }
-        if (releaseError) throw releaseError;
+                if (id === 'jump' && !report.artifacts.jump && reached(id, action, before, sample)) await screenshot(id);
+            },
+        }, async endAfter => {
+            await page.keyboard.down(action.key);
+            input(id, 'down', action.key);
+            await sleep(action.holdMs);
+            await page.keyboard.up(action.key);
+            input(id, 'up', action.key);
+            endAfter(action.settleMs);
+        });
         const after = samples.at(-1);
         let ok, evidence;
         if (id === 'jump') {
-            const airborne = samples.findIndex((s) => !s.ground && s.y - before.y >= action.minRise);
+            const airborne = samples.findIndex(s => reached(id, action, before, s));
             const peak = samples.reduce((max, s) => max.y > s.y ? max : s);
             const landed = airborne >= 0 && after.ground && samples.slice(airborne + 1).some((s) => s.ground);
             const idleGrounded = idle.every((s) => s.ground && Math.abs(s.y - before.y) < action.minRise);
             ok = idleGrounded && landed;
             evidence = { idleGrounded, minRise: action.minRise, peak, airborne: airborne >= 0, landed };
         } else {
-            const field = id === 'move' ? 'x' : 'shot';
             const idleDelta = delta(idle, field, action.direction);
             const actualDelta = delta(samples, field, action.direction);
             const idleDuration = Math.max(1, before.atMs - idle[0].atMs);
@@ -234,8 +249,19 @@ async function runPlayer(page, config, ctx) {
                 min: Math.min(...samples.map((s) => s[field])), max: Math.max(...samples.map((s) => s[field])) };
         }
         if (!report.artifacts[id]) await screenshot(id);
-        Object.assign(report.checks.find((c) => c.id === id), { status: status(ok), before, after,
-            evidence: { ...evidence, samples: samples.length }, ...(ok ? {} : { reason: 'Observed state did not meet the action criteria' }) });
+        Object.assign(check, { status: status(ok), before, after, control: { before: controlBefore, ...observed },
+            evidence: { ...evidence, samples: samples.length } });
+        if (!ok) check.reason = 'Observed state did not meet the action criteria';
+        else if (observed.matched) {
+            check.status = 'UNVERIFIED';
+            check.reason = 'No-input control reached the same result';
+            return;
+        }
+        // Only after the observation window may the replica catch up with the player's history.
+        if (id !== 'fire') {
+            await control.keyboard.press(action.key, { delay: action.holdMs });
+            await sleep(action.settleMs);
+        }
     }
 }
 
@@ -268,25 +294,27 @@ async function run(file, out) {
         report.browser = { name: 'chromium', version: browser.version() };
         const context = await browser.newContext({ viewport: config.viewport, deviceScaleFactor: 1 });
         const page = await context.newPage();
-        const finishBuild = trackBuild(page, config.url);
-        page.on('pageerror', (err) => report.errors.push({ kind: 'pageerror', message: err.message }));
-        page.on('crash', () => report.errors.push({ kind: 'crash', message: 'Game page crashed' }));
+        const control = await browser.newPage({ viewport: config.viewport, deviceScaleFactor: 1 });
+        const finishBuild = trackBuild([page, control], config.url);
         function resourceError(kind, message, address) {
             // Chromium probes /favicon.ico even when the game never requests a tab icon.
             const item = { kind, message, url: address };
             const missingTabIcon = address && new URL(address, config.url).pathname === '/favicon.ico' && /\b404\b/.test(message);
             (missingTabIcon ? report.warnings : report.errors).push(item);
         }
-        page.on('console', (m) => {
-            if (m.type() === 'error') resourceError('console', m.text(), m.location().url);
-            if (m.type() === 'warning') report.warnings.push({ kind: 'console', message: m.text() });
-        });
-        page.on('response', (r) => {
-            if (r.status() >= 400) resourceError('http', r.status() + ' ' + r.url(), r.url());
-        });
+        for (const target of [page, control]) {
+            target.on('pageerror', err => report.errors.push({ kind: 'pageerror', message: err.message }));
+            target.on('crash', () => report.errors.push({ kind: 'crash', message: 'Game page crashed' }));
+            target.on('console', m => {
+                if (m.type() === 'error') resourceError('console', m.text(), m.location().url);
+                if (m.type() === 'warning') report.warnings.push({ kind: 'console', message: m.text() });
+            });
+            target.on('response', r => {
+                if (r.status() >= 400) resourceError('http', r.status() + ' ' + r.url(), r.url());
+            });
+        }
         try {
-            await runPlayer(page, config, { report, out, start });
-            report.build = await finishBuild();
+            await runPlayer(page, control, config, { report, out, start });
         } catch (error) {
             report.errors.push({ kind: 'player', message: error.message });
             try {
@@ -295,6 +323,11 @@ async function run(file, out) {
             } catch (captureError) {
                 report.warnings.push({ kind: 'screenshot', message: captureError.message });
             }
+        }
+        try { report.build = await finishBuild(); }
+        catch (error) {
+            report.build = { complete: false };
+            report.errors.push({ kind: 'build', message: error.message });
         }
         // Analyse the ready (or, on startup failure, entry) frame and the last
         // resulting frame; geometry or text in only one frame is insufficient.
@@ -313,7 +346,9 @@ async function run(file, out) {
         report.errors.push({ kind: 'setup', message: error.message });
     } finally {
         if (browser) await browser.close().catch((e) => report.errors.push({ kind: 'browser', message: e.message }));
-        report.status = status(!report.errors.length && report.checks.every((c) => c.status === 'PASS'));
+        const failed = report.errors.some(e => e.kind !== 'build') || report.checks.some(c => c.status === 'FAIL');
+        const verified = report.build?.complete === true && report.checks.every(c => c.status === 'PASS');
+        report.status = failed ? 'FAIL' : verified ? 'PASS' : 'UNVERIFIED';
         report.finishedAt = new Date().toISOString();
         const complete = path.join(out, '.report-complete.json');
         fs.writeFileSync(complete, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
@@ -322,7 +357,7 @@ async function run(file, out) {
     console.log(report.status, path.join(out, 'report.json'));
     if (report.status !== 'PASS') {
         for (const error of report.errors) console.error(error.kind + ':', error.message);
-        for (const check of report.checks.filter((c) => c.status === 'FAIL')) console.error(check.id + ':', check.reason);
+        for (const check of report.checks.filter(c => c.reason)) console.error(check.id + ':', check.reason);
         process.exitCode = 1;
     }
 }

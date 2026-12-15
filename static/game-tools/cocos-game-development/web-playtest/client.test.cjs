@@ -219,7 +219,7 @@ test('a managed SDK switch after the Web output invalidates the current attempt'
             JSON.stringify({ status: 'PASS', diagnostic: '', screenshots: [] }));
     `;
     const driver = put('driver.cjs', `void require(${JSON.stringify(require.resolve('./client.cjs'))}).main([], {
-        root: process.cwd(), clientFile: __filename, browser: ${JSON.stringify(browser)}, hud: ''
+        root: process.cwd(), clientFile: __filename, browser: ${JSON.stringify(browser)}
     });`);
     const play = () => spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', driver], { cwd: root, env, encoding: 'utf8' });
     const switched = play();
@@ -339,7 +339,7 @@ test('builds in a disposable copy and invalidates a receipt when evidence or bui
         }
     `;
     const driver = path.join(root, 'driver.cjs');
-    const options = { root, clientFile: driver, tools: { sdk, node: process.execPath, playwright, chrome }, browser, hud: '' };
+    const options = { root, clientFile: driver, tools: { sdk, node: process.execPath, playwright, chrome }, browser };
     put('driver.cjs', `void require(${JSON.stringify(path.join(__dirname, 'client.cjs'))}).main(process.argv.slice(2), ${JSON.stringify(options)});`);
     function run(exitCode = 0, overrides = {}) {
         const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', driver], {

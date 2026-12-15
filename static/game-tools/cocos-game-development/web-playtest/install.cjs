@@ -17,17 +17,12 @@ const webInstall = '.cocos-agent/web-install.json';
 const webPending = '.cocos-agent/web-install.pending.json';
 const stopConfig = '.github/hooks/cocos-game-development-preview.json';
 
-function clientSource(tools) {
-    // Keep the entire approved launcher in one pinned file, including the code given to the browser runner.
-    const sources = ['../scripts/engine-selection.cjs', '../scripts/serve-web.cjs', '../scripts/project-files.cjs',
-        './web-source.cjs', './build-inputs.cjs', './portable-tools.cjs', './client.cjs'];
+function bundle(sources, entry) {
     const factories = sources.map(name => {
         const source = fs.readFileSync(path.resolve(__dirname, name), 'utf8').replace(/^#![^\r\n]*/, '');
         return `${JSON.stringify(name)}: function (require, module, exports, __filename, __dirname) {\n${source}\n}`;
     });
-    const browser = fs.readFileSync(path.join(__dirname, 'replay.cjs'), 'utf8');
-    const hud = fs.readFileSync(path.join(__dirname, 'hud.cjs'), 'utf8');
-    return Buffer.from(`'use strict';\n` +
+    return `'use strict';\n` +
 `const factories = {${factories.join(',\n')}};
 const modules = new Map();
 function load(name) {
@@ -38,10 +33,18 @@ function load(name) {
     factories[name](load, module, module.exports, __filename, __dirname);
     return module.exports;
 }
-void load('./client.cjs').main(process.argv.slice(2), {
+${entry}\n`;
+}
+
+function clientSource(tools) {
+    // Both processes run only the modules bundled into the pinned launcher.
+    const browser = bundle(['../scripts/playtest-control.cjs', './hud.cjs', './replay.cjs'], "load('./replay.cjs');");
+    const sources = ['../scripts/engine-selection.cjs', '../scripts/serve-web.cjs', '../scripts/project-files.cjs',
+        './web-source.cjs', './build-inputs.cjs', './portable-tools.cjs', './client.cjs'];
+    return Buffer.from(bundle(sources, `void load('./client.cjs').main(process.argv.slice(2), {
     root: require('node:path').resolve(__dirname, '../../..'), clientFile: __filename,
-    tools: ${JSON.stringify(tools)}, browser: ${JSON.stringify(browser)}, hud: ${JSON.stringify(hud)},
-});\n`);
+    tools: ${JSON.stringify(tools)}, browser: ${JSON.stringify(browser)},
+});`));
 }
 
 function nextFiles(tools, pinkDocs) {

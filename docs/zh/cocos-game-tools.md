@@ -75,9 +75,10 @@
 | `scripts/check-script.cjs` | `cocos tools check-script` 用选定 SDK 的 Babel 和 Cocos TypeScript 预设做语法解析，保留文件、行列和诊断。项目 API 类型另查实际引擎声明。 |
 | `scripts/check-effect.cjs` | `cocos tools check-effect` 调用当前 SDK 的 Effect 编译器，列出实际生成的 technique、pass 和 shader。 |
 | `scripts/cocos-mcp.cjs` | `cocos tools mcp` 连接已就绪的本地 MCP，查询、读取 schema 或按显式请求调用工具。 |
-| `scripts/project-files.cjs` | 为独立验收、内置试玩和临时构建副本提供同一份项目输入清单与文件摘要算法。 |
-| `scripts/playtest-gate.cjs` | `cocos tools playtest-gate` 核对最近一次试玩的配置、游戏指纹、预览构建、画面、移动、跳跃、射击报告与独立截图。旧记录缺少摘要时需要重新验收。 |
-| `scripts/playtest-build.cjs` | 记录浏览器实际加载的同源静态资源摘要。验收时从原服务复核入口和资源，识别网址不变但构建已替换的情况。 |
+| `scripts/project-files.cjs` | 为独立验收、内置试玩和构建副本提供共享清单。按项目扩展的 `asset-db.mount` 声明和开关解析资源目录，合并重叠路径，记录生效的挂载映射。 |
+| `scripts/playtest-gate.cjs` | `cocos tools playtest-gate` 核对最近一次试玩的配置、游戏指纹、预览构建、四项验收、无输入对照和独立截图。旧记录缺少证据时需要重新验收。 |
+| `scripts/playtest-build.cjs` | 记录两页实际加载的同源静态资源摘要，验收时从原服务复核。两页同一资源内容不同或有无法复核的跨域构建资源时，保留逐项观测并拒绝签发通过回执。 |
+| `scripts/playtest-control.cjs` | 两种试玩共用画布选择和计时逻辑。输入前开始观察对照页，直到最后一次输入后的响应窗口结束。 |
 | `scripts/playtest-web.cjs` | 用 Playwright 打开玩法预览，实际聚焦、按键、点击和读取运行状态，输出射击玩法的结构化验收报告。 |
 | `scripts/serve-web.cjs` | `cocos tools serve-web` 在本地回环地址提供已有 Web 构建。项目自动试玩也复用同一文件服务。 |
 | `scripts/test-effect-pixels.cjs` | 编译 Effect 并测试选定像素，供图形专题验证实际输出。 |
@@ -107,7 +108,7 @@
 | `web-playtest/client.cjs` | 试玩运行主流程。解析方案、按 SDK 构建临时副本、启动本地 Web 服务、运行浏览器回放，保留失败阶段和证据。通过 SQLite 支持已登记宿主与当前项目请求。 |
 | `web-playtest/build-inputs.cjs` | 核对构建和回放所用的 SDK、项目依赖、外部工作区包和浏览器工具，判断回执能否复用。 |
 | `web-playtest/request-hook.cjs` | 处理 `UserPromptSubmit`、`Stop` 和 `bind`。按会话关联原始需求、方案和源码，保留模型中断时 PinK 的真实错误。 |
-| `web-playtest/web-source.cjs` | 计算游戏源文件指纹，校验 Web 状态库归属并检查数据库旁路文件。 |
+| `web-playtest/web-source.cjs` | 计算游戏源文件指纹，检查状态库与旁路文件。在同一事务内登记归属并建表。首次写入中断留下的无归属空文件可重试，已有外部数据库保留。 |
 | `web-playtest/portable-tools.cjs` | 定位项目实际使用的 CLI、Engine、Node、Playwright 和 Chrome。让同一套项目工具可以在不同机器安装。 |
 | `web-playtest/replay.cjs` | 按方案在游戏画布执行输入，记录状态、截图和错误。无输入对照页观察至每步超时，排除计时器等自行触发的结果。 |
 | `web-playtest/hud.cjs` | 为回放测量 Profiler 面板与已登记 HUD 的画面重叠，提供可复查的截图和像素证据。 |
@@ -176,9 +177,12 @@
 | --- | --- |
 | `tests/agent-install.test.ts` | 通过真实 CLI 源码入口验证安装、空 PATH 下的 Hook、保留定制、旧布局迁移、拆分 SDK、资产检查、模型异常及学习审批。 |
 | `tests/game-tools-hooks.test.cjs` | 验证重复读取、Claude 资产范围、Stop 重试、角色条件、批准的 JS 入口、回执复用、证据校验与回环服务。 |
+| `tests/game-tools-browser.test.cjs` | 用 Chrome 验证独立验收的历史输入重放、延时自动触发和跨域脚本处理。 |
 | `tests/game-tools-sdk-packaging.test.cjs` | 检查 SDK 打包结果中的知识和工具文件，执行已打包的 CLI 工具入口，核对发行 ZIP 收集器对 macOS 和 Windows 的文件选择。 |
 | `scripts/test_engine_node.cjs` | 验证旧状态格式、Git 无关的本地引擎学习、能力探针、场景声明读取及 Worker/RHI 的按需路由。 |
 | `web-playtest/client.test.cjs` | 验证已有客户端迁移、中断后的续跑、宿主租约、隔离构建及回执复用和失效。 |
+| `web-playtest/mounts.test.cjs` | 验证扩展挂载、开关、路径去重、构建副本、两种指纹及越界处理。 |
+| `web-playtest/state.test.cjs` | 验证 Hook 和宿主初始化中断后的重试、写入回滚和已有数据库保护。 |
 | `web-playtest/browser-controls.test.cjs` | 在配置 Playwright 和现成浏览器时验证真实输入、未绑定输入、无输入对照和 Profiler HUD。 |
 
 CLI 回归在临时项目运行。另用同一 3D Effect 游戏的两份干净副本，对照原 Python 工具与新 Node CLI。两边均用 CLI `0.2.0-beta.3` 和显式选定的 Engine `4.0.0-alpha.36` 实际构建，并在 macOS Chrome 验证移动、射击和自定义 Effect 挂载。新入口的重复试玩验证了当前通过回执的复用。PinK 图形界面、Windows 普通权限和新专题的目标设备验收需要独立执行。
