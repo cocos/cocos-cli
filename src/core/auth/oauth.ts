@@ -1,6 +1,6 @@
 import { randomUUID, timingSafeEqual } from 'crypto';
 import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { createServer, type Server } from 'http';
 import { homedir } from 'os';
 import { dirname, join } from 'path';
@@ -8,6 +8,9 @@ import { dirname, join } from 'path';
 type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
 
 export const OAUTH_CHANNEL = 'cocos_cli';
+
+/** Separate from the browser-callback timeout: covers the token HTTP round-trip and body read. */
+export const TOKEN_EXCHANGE_TIMEOUT_MS = 30_000;
 
 export const OAUTH_ENDPOINTS = {
     auth: 'https://auth.sud.tech',
@@ -57,8 +60,21 @@ export function readSession(file: string): TokenSession | undefined {
 
 export function writeSession(file: string, session: TokenSession): void {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    writeFileSync(file, JSON.stringify(session), { encoding: 'utf8', mode: 0o600 });
-    chmodSync(file, 0o600);
+    // Write beside the target and rename only after success so a failed write cannot truncate the previous session.
+    const temp = join(dirname(file), `.auth-${process.pid}-${randomUUID()}.tmp`);
+    try {
+        writeFileSync(temp, JSON.stringify(session), { encoding: 'utf8', mode: 0o600 });
+        chmodSync(temp, 0o600);
+        renameSync(temp, file);
+        chmodSync(file, 0o600);
+    } catch (error) {
+        try {
+            unlinkSync(temp);
+        } catch {
+            // Best-effort cleanup of a partial temp file.
+        }
+        throw error;
+    }
 }
 
 export function clearSession(file: string): boolean {
@@ -144,7 +160,8 @@ export async function createLoginCallbackServer(expectedState: string): Promise<
         throw new Error('Failed to bind the local login callback.');
     }
     return {
-        redirectUri: `http://localhost:${address.port}/cb`,
+        // Advertise the address we bound (RFC 8252 §8.3): localhost may resolve to ::1 only.
+        redirectUri: `http://127.0.0.1:${address.port}/cb`,
         waitForCode: () => pending.promise,
         close: () => new Promise((resolve, reject) => {
             server.close((error) => {
@@ -162,7 +179,12 @@ export async function createLoginCallbackServer(expectedState: string): Promise<
     };
 }
 
-export async function exchangeAuthCode(apiBase: string, code: string, fetchImpl: typeof fetch = fetch): Promise<TokenSession> {
+export async function exchangeAuthCode(
+    apiBase: string,
+    code: string,
+    fetchImpl: typeof fetch = fetch,
+    timeoutMs: number = TOKEN_EXCHANGE_TIMEOUT_MS,
+): Promise<TokenSession> {
     return requestToken(apiBase, '/api/token/create', {
         method: 'POST',
         redirect: 'error',
@@ -171,7 +193,7 @@ export async function exchangeAuthCode(apiBase: string, code: string, fetchImpl:
             'x-sud-encrypt-request': '1',
         },
         body: JSON.stringify({ code }),
-    }, fetchImpl);
+    }, fetchImpl, timeoutMs);
 }
 
 export async function startLogin(options: {
@@ -180,13 +202,17 @@ export async function startLogin(options: {
     open?: (url: string) => void;
     fetchImpl?: typeof fetch;
     log?: (line: string) => void;
+    tokenTimeoutMs?: number;
 }): Promise<void> {
     const log = options.log ?? ((line: string) => console.log(line));
+    // Fail on bad COCOS_* URLs before opening a browser or accepting a callback.
+    const authBase = resolveAuthUrl();
+    const apiBase = resolveApiUrl();
     const state = randomUUID();
     const callback = await createLoginCallbackServer(state);
     const codePromise = callback.waitForCode();
     void codePromise.catch(() => undefined);
-    const authorizeUrl = buildAuthorizeUrl(resolveAuthUrl(), callback.redirectUri, state);
+    const authorizeUrl = buildAuthorizeUrl(authBase, callback.redirectUri, state);
     log('Opening the browser to sign in.');
     log(authorizeUrl);
     const reportBrowserError = (error: unknown) => {
@@ -210,7 +236,7 @@ export async function startLogin(options: {
                 timer = setTimeout(() => reject(new Error('Login timed out. Run cocos login again.')), options.timeoutMs);
             }),
         ]);
-        const tokens = await exchangeAuthCode(resolveApiUrl(), code, options.fetchImpl);
+        const tokens = await exchangeAuthCode(apiBase, code, options.fetchImpl, options.tokenTimeoutMs ?? TOKEN_EXCHANGE_TIMEOUT_MS);
         writeSession(options.sessionFile, tokens);
         log('Signed in.');
         log(`Expires: ${new Date(tokens.expire_at).toISOString()}`);
@@ -230,43 +256,95 @@ export function runLogout(sessionFile: string, log: (line: string) => void = con
     log('Not signed in.');
 }
 
-async function requestToken(apiBase: string, path: string, init: RequestInit, fetchImpl: typeof fetch): Promise<TokenSession> {
+async function requestToken(
+    apiBase: string,
+    path: string,
+    init: RequestInit,
+    fetchImpl: typeof fetch,
+    timeoutMs: number = TOKEN_EXCHANGE_TIMEOUT_MS,
+): Promise<TokenSession> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     let response: Response;
     try {
-        response = await fetchImpl(`${trimSlash(apiBase)}${path}`, { ...init, redirect: 'error' });
-    } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (/redirect/i.test(message)) {
+        try {
+            response = await fetchImpl(`${trimSlash(apiBase)}${path}`, {
+                ...init,
+                redirect: 'error',
+                signal: controller.signal,
+            });
+        } catch (error) {
+            if (controller.signal.aborted || isAbortError(error)) {
+                throw new Error('Token request timed out.');
+            }
+            const message = error instanceof Error ? error.message : String(error);
+            if (/redirect/i.test(message)) {
+                throw new Error('Token request failed: unexpected redirect.');
+            }
+            throw error;
+        }
+        if (response.redirected || (response.status >= 300 && response.status < 400)) {
             throw new Error('Token request failed: unexpected redirect.');
         }
-        throw error;
+        if (!response.ok) {
+            throw new Error(`Token request failed: HTTP ${response.status}`);
+        }
+        let body: { ret_code?: number; ret_msg?: string; data?: Record<string, unknown> };
+        try {
+            body = await readApiBody(response);
+        } catch (error) {
+            if (controller.signal.aborted || isAbortError(error)) {
+                throw new Error('Token request timed out.');
+            }
+            throw error;
+        }
+        if (body.ret_code !== 0 || !body.data) {
+            throw new Error(`Token request failed: ${body.ret_msg || body.ret_code}`);
+        }
+        const accessToken = body.data.access_token;
+        const refreshToken = body.data.refresh_token;
+        const expireAt = body.data.expire_at;
+        if (typeof accessToken !== 'string' || !accessToken || typeof refreshToken !== 'string' || !refreshToken || !isValidExpireAt(expireAt)) {
+            throw new Error('Token response is incomplete.');
+        }
+        return {
+            access_token: accessToken,
+            refresh_token: refreshToken,
+            expire_at: expireAt,
+        };
+    } finally {
+        clearTimeout(timer);
     }
-    if (response.redirected || (response.status >= 300 && response.status < 400)) {
-        throw new Error('Token request failed: unexpected redirect.');
-    }
-    if (!response.ok) {
-        throw new Error(`Token request failed: HTTP ${response.status}`);
-    }
-    const body = await readApiBody(response);
-    if (body.ret_code !== 0 || !body.data) {
-        throw new Error(`Token request failed: ${body.ret_msg || body.ret_code}`);
-    }
-    const accessToken = body.data.access_token;
-    const refreshToken = body.data.refresh_token;
-    const expireAt = body.data.expire_at;
-    if (typeof accessToken !== 'string' || !accessToken || typeof refreshToken !== 'string' || !refreshToken || typeof expireAt !== 'number') {
-        throw new Error('Token response is incomplete.');
-    }
-    return {
-        access_token: accessToken,
-        refresh_token: refreshToken,
-        expire_at: expireAt,
-    };
 }
 
 async function readApiBody(response: Response): Promise<{ ret_code?: number; ret_msg?: string; data?: Record<string, unknown> }> {
-    const body = await response.json() as { ret_code?: number; ret_msg?: string; data?: Record<string, unknown> };
-    return body;
+    // Parse ourselves so Node's JSON errors (which may embed response text / credentials) never reach the terminal.
+    let text: string;
+    try {
+        text = await response.text();
+    } catch (error) {
+        if (isAbortError(error)) {
+            throw error;
+        }
+        throw new Error('Token response could not be read.');
+    }
+    try {
+        return JSON.parse(text) as { ret_code?: number; ret_msg?: string; data?: Record<string, unknown> };
+    } catch {
+        throw new Error('Token response is not valid JSON.');
+    }
+}
+
+function isValidExpireAt(value: unknown): value is number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return false;
+    }
+    const date = new Date(value);
+    return !Number.isNaN(date.getTime());
+}
+
+function isAbortError(error: unknown): boolean {
+    return error instanceof Error && (error.name === 'AbortError' || /aborted/i.test(error.message));
 }
 
 function isTokenSession(value: Partial<TokenSession>): value is TokenSession {
@@ -274,7 +352,7 @@ function isTokenSession(value: Partial<TokenSession>): value is TokenSession {
         && value.access_token.length > 0
         && typeof value.refresh_token === 'string'
         && value.refresh_token.length > 0
-        && typeof value.expire_at === 'number';
+        && isValidExpireAt(value.expire_at);
 }
 
 function readServiceUrl(value: string | undefined, fallback: string, name: string): string {

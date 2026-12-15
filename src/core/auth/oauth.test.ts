@@ -56,6 +56,7 @@ describe('oauth login', () => {
     it('rejects a callback whose state does not match and does not claim sign-in success', async () => {
         const server = await createLoginCallbackServer('expected');
         try {
+            expect(server.redirectUri).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/cb$/);
             const rejected = await fetch(`${server.redirectUri}?state=other&sud_auth_code=code-1`);
             expect(rejected.status).toBe(400);
             const accepted = fetch(`${server.redirectUri}?state=expected&sud_auth_code=code-1`);
@@ -68,6 +69,29 @@ describe('oauth login', () => {
             expect(body).not.toContain('Signed in');
         } finally {
             await server.close();
+        }
+    });
+
+    it('validates service URLs before opening the browser', async () => {
+        const previous = process.env.COCOS_API_URL;
+        process.env.COCOS_API_URL = 'not a url';
+        const lines: string[] = [];
+        try {
+            await expect(startLogin({
+                sessionFile: join(tmpdir(), 'unused-auth.json'),
+                timeoutMs: 1000,
+                log: (line) => lines.push(line),
+                open: () => {
+                    throw new Error('browser must not open');
+                },
+            })).rejects.toThrow('COCOS_API_URL');
+            expect(lines).toEqual([]);
+        } finally {
+            if (previous === undefined) {
+                delete process.env.COCOS_API_URL;
+            } else {
+                process.env.COCOS_API_URL = previous;
+            }
         }
     });
 
@@ -123,7 +147,13 @@ describe('oauth login', () => {
             refresh_token: 'r',
             expire_at: 10,
         };
+        const previous: TokenSession = {
+            access_token: 'old-access',
+            refresh_token: 'old-refresh',
+            expire_at: 20,
+        };
         try {
+            writeSession(sessionFile, previous);
             writeSession(sessionFile, session);
             expect(readSession(sessionFile)).toEqual(session);
             expect(clearSession(sessionFile)).toBe(true);
@@ -137,6 +167,44 @@ describe('oauth login', () => {
     it('fails token exchange without echoing the response token', async () => {
         const fetchImpl = async () => tokenResponse({ access_token: 'hidden' });
         await expect(exchangeAuthCode('https://auth.example', 'code', fetchImpl)).rejects.toThrow('Token response is incomplete.');
+    });
+
+    it('rejects an unusable expire_at before saving a session', async () => {
+        const fetchImpl = async () => tokenResponse({
+            access_token: 'a',
+            refresh_token: 'r',
+            expire_at: Number.MAX_VALUE,
+        });
+        await expect(exchangeAuthCode('https://auth.example', 'code', fetchImpl)).rejects.toThrow('Token response is incomplete.');
+    });
+
+    it('turns malformed token JSON into a fixed message', async () => {
+        const fetchImpl = async () => new Response('not-json {"access_token":"leak"}', { status: 200 });
+        await expect(exchangeAuthCode('https://auth.example', 'code', fetchImpl)).rejects.toThrow('Token response is not valid JSON.');
+        try {
+            await exchangeAuthCode('https://auth.example', 'code', fetchImpl);
+            throw new Error('expected rejection');
+        } catch (error) {
+            expect(String(error)).not.toContain('leak');
+            expect(String(error)).toContain('Token response is not valid JSON.');
+        }
+    });
+
+    it('times out a stalled token exchange', async () => {
+        const fetchImpl = async (_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+            const signal = init?.signal;
+            if (!signal) {
+                return;
+            }
+            const onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+            if (signal.aborted) {
+                onAbort();
+                return;
+            }
+            signal.addEventListener('abort', onAbort, { once: true });
+        });
+        await expect(exchangeAuthCode('https://auth.example', 'code', fetchImpl as typeof fetch, 20))
+            .rejects.toThrow('Token request timed out.');
     });
 
     it('rejects token exchange redirects so the code is not forwarded', async () => {
