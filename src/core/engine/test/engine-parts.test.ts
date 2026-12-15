@@ -539,16 +539,26 @@ describe('two processes installing into one engine directory', () => {
 
         // Waiting goes to stderr so stdout stays clean for --json; spy that stream.
         const err = jest.spyOn(console, 'error').mockImplementation(() => undefined);
-        // 另一个进程在等待期间装完并放开了锁
+        const waitingMessage = `[Engine] Waiting for another process to finish installing engine parts into ${engine}`;
+        // 另一个进程在等待期间装完并放开了锁（先读 index 再进锁，CI 上可能超过固定 400ms）
         const waiting = ensureEngineParts(['browser-engine'], { enginePath: engine });
-        await new Promise(resolve => setTimeout(resolve, 400));
-        expect(err.mock.calls.map(call => String(call[0])))
-            .toContain(`[Engine] Waiting for another process to finish installing engine parts into ${engine}`);
-        err.mockRestore();
-        write(engine, '.engine-parts/parts/browser-engine.json', { schemaVersion: 1, name: 'browser-engine' });
-        rmSync(state(engine, 'lock'), { recursive: true });
-        expect(await waiting).toEqual([]);
-        expect(existsSync(join(engine, 'bin/.cache/dev-cli/web'))).toBe(false);
+        try {
+            const deadline = Date.now() + 10_000;
+            while (!err.mock.calls.some(call => String(call[0]) === waitingMessage)) {
+                if (Date.now() > deadline) {
+                    expect(err.mock.calls.map(call => String(call[0]))).toContain(waitingMessage);
+                }
+                await new Promise(resolve => setTimeout(resolve, 50));
+            }
+            write(engine, '.engine-parts/parts/browser-engine.json', { schemaVersion: 1, name: 'browser-engine' });
+            rmSync(state(engine, 'lock'), { recursive: true });
+            expect(await waiting).toEqual([]);
+            expect(existsSync(join(engine, 'bin/.cache/dev-cli/web'))).toBe(false);
+        } finally {
+            err.mockRestore();
+            rmSync(state(engine, 'lock'), { recursive: true, force: true });
+            await waiting.catch(() => undefined);
+        }
 
         write(engine, '.engine-parts/lock/owner.json', { pid: process.pid, host: hostname(), since: Date.now() });
         process.env.COCOS_ENGINE_LOCK_TIMEOUT_MS = '1';
