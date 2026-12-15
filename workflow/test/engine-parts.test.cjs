@@ -7,12 +7,15 @@ const os = require('node:os');
 const path = require('node:path');
 const tar = require('tar');
 const { REQUIRED } = require('../pack-sdk');
-const { packEngineParts } = require('../pack-engine-parts');
+const { packEngineParts: packEnginePartsImpl } = require('../pack-engine-parts');
 const { resolveEngineSelection, resolveEnginePath, resolveRuntimeEnginePath } = require('../engine-path');
 const {
     readEngineParts, partOf, resolvePartOrder, platformParts, hostKey, artifactKey, missingParts, readManagedEngine, partIsInstalled,
     findManagedEngine, engineRegistry, engineStoreRoot, normalizeRegistry,
 } = require('../engine-parts');
+
+/** Tests pack any+host on every CI OS; production defaults to macOS-only for `any`. */
+const packEngineParts = (options) => packEnginePartsImpl({ publishAny: true, ...options });
 
 const cli = path.join(__dirname, '..', '..');
 
@@ -142,6 +145,23 @@ test('invalid catalogs are rejected', t => {
     assert.throws(invalid(value => { value.parts.core.deps = ['android']; }), /cycle/);
     assert.throws(invalid(value => { value.base = []; }), /base/);
     assert.throws(invalid(value => { value.platforms.ios = ['ios']; }), /platforms/);
+});
+
+test('non-mac publishers skip any parts and keep mac-published any in the index', async t => {
+    const { root, engine, output } = fixture(t);
+    const host = hostKey();
+    await packEnginePartsImpl({ root, source: engine, output, publishAny: true, parts: ['core', 'tools'] });
+    const indexFile = path.join(output, '4.0.0/index.json');
+    const before = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
+    assert.ok(before.parts.core.artifacts.any);
+    assert.ok(before.parts.tools.artifacts[host]);
+
+    const hostOnly = await packEnginePartsImpl({ root, source: engine, output, publishAny: false, parts: ['core', 'tools'] });
+    assert.equal(hostOnly.parts.find(part => part.name === 'core').skipped, 'portable archives are published from darwin only');
+    assert.ok(!hostOnly.parts.find(part => part.name === 'tools').skipped);
+    const after = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
+    assert.deepEqual(after.parts.core.artifacts.any, before.parts.core.artifacts.any);
+    assert.ok(after.parts.tools.artifacts[host]);
 });
 
 test('packing writes one archive per part with files, an index with sizes and hashes, and a registry index', async t => {

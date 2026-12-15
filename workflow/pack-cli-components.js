@@ -1,6 +1,6 @@
 /**
- * 把一份准备好的 CLI（已编译、依赖已安装）切成 src/entry/catalog.json 里的组件，写出下载源，
- * 再生成 npm 装的那个只有命令入口的包。不安装、不编译、不上传。
+ * 把一份准备好的 CLI（已编译、依赖已安装）切成 src/entry/catalog.json 里的组件，写出下载源。
+ * 不安装、不编译、不上传；npm 入口包由 workflow/pack-cli-entry.js 单独打，避免绑进旧 dailybuild。
  *
  * 归组件的规则：
  * - dist 下的文件按 src/core/packs/packs.json 归能力包，再归到包含这个包的组件；
@@ -11,7 +11,7 @@
  * - 每个文件必须恰好归一个组件，否则报错。
  *
  * 含有本机专用文件（原生模块、可执行文件、static/tools）的组件按 <系统>-<CPU 架构> 发布，其余是 any。
- * 同一个修订号下已有的压缩包保留不重写，所以别的机器可以往同一个下载源里补自己的那一份。
+ * any 固定由 macOS 发布；Windows / Linux 只补本机专用压缩包。同一个修订号下已有的压缩包保留不重写。
  */
 'use strict';
 
@@ -24,6 +24,7 @@ const { parseArgs } = require('node:util');
 const { planSdk, isExcludedName } = require('./pack-sdk');
 const { platformRuntimePath, platformRuntimeContent } = require('./release-files');
 const { writeArchive } = require('./pack-engine-parts');
+const { PORTABLE_PUBLISHER, publishesPortable } = require('./publish-portable');
 
 const EXTRAS = 'extras';
 const PLATFORMS_DIR = 'packages/platforms';
@@ -471,10 +472,16 @@ async function packCliComponents(options) {
         index.platforms = Object.fromEntries(Object.entries(candidates).filter(([, name]) => index.components[name]));
     };
     advertise();
+    const publishAny = publishesPortable(options);
     for (const item of summary.components) {
         const component = planned.components[item.name];
         // 没有文件的组件（这台机器没有的工具）不发布
         if (!item.files) { item.skipped = 'no files'; continue; }
+        // any 固定由 macOS 写；其它机器只补 host，保留索引里已有的 any
+        if (item.artifact === 'any' && !publishAny) {
+            item.skipped = `portable archives are published from ${PORTABLE_PUBLISHER} only`;
+            continue;
+        }
         const entry = index.components[item.name] ??= { title: component.title, deps: component.deps, packs: component.packs, artifacts: {} };
         Object.assign(entry, { title: component.title, deps: component.deps, packs: component.packs });
         const baseName = `${item.name}${item.artifact === 'any' ? '' : `-${item.artifact}`}`;
@@ -508,37 +515,24 @@ async function packCliComponents(options) {
     registry.versions[planned.version] = { revision: summary.revision, index: `${relative}/index.json` };
     registry.latest = planned.version;
     await writeJson(registryFile, registry);
-
-    const asRegistry = (value) => {
-        if (!value) return undefined;
-        return /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : path.resolve(value);
-    };
-    summary.entry = await packEntry({
-        planned, revision: summary.revision, registry: asRegistry(options.registry), engineRegistry: asRegistry(options.engineRegistry),
-        name: options.name, version: options.packageVersion, output: summary.output,
-    });
     return summary;
 }
 
 async function main() {
     const { values } = parseArgs({ options: {
-        source: { type: 'string' }, output: { type: 'string' }, registry: { type: 'string' }, platforms: { type: 'string' },
-        'engine-registry': { type: 'string' }, name: { type: 'string' }, 'package-version': { type: 'string' },
-        profile: { type: 'string' }, components: { type: 'string' }, force: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' },
+        source: { type: 'string' }, output: { type: 'string' }, platforms: { type: 'string' },
+        profile: { type: 'string' }, components: { type: 'string' }, force: { type: 'boolean' },
+        'publish-any': { type: 'boolean' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' },
     } });
     if (values.help) {
-        console.log('node workflow/pack-cli-components.js [--source CLI] [--output DIRECTORY] [--registry URL] [--engine-registry URL]\n'
-            + '    [--name NAME] [--package-version VERSION] [--platforms DIRECTORY] [--profile public|pink]\n'
-            + '    [--components a,b] [--force] [--dry-run]\n'
-            + 'Cuts a built CLI with installed dependencies into the components of src/entry/catalog.json, writes a download registry,\n'
-            + 'and writes the npm package that holds only the command entry (npm/<name>-<version>.tgz in the output).\n'
+        console.log('node workflow/pack-cli-components.js [--source CLI] [--output DIRECTORY] [--platforms DIRECTORY]\n'
+            + '    [--profile public|pink] [--components a,b] [--publish-any] [--force] [--dry-run]\n'
+            + 'Cuts a built CLI with installed dependencies into the components of src/entry/catalog.json and writes a download registry.\n'
+            + 'Does not build the npm entry package; use workflow/pack-cli-entry.js (npm run pack:cli-entry) for that.\n'
             + '--profile public (default) publishes only game preview + MCP components to .publish/cli-registry.\n'
             + `--profile pink publishes every component to .publish/pink-cli-registry (${PUBLIC_COMPONENTS.join(', ')} plus native/simulator/sdk/extras).\n`
             + '--components overrides the profile list. Public and PinK registries must use separate output directories.\n'
-            + '--registry is the address the entry downloads from when COCOS_CLI_REGISTRY is not set.\n'
-            + '--engine-registry is the address engine parts are downloaded from when no engine registry is configured.\n'
-            + '--name publishes the entry under another npm package name, which is also the name of the command (default: cocos).\n'
-            + '--package-version is the version of the npm package when it differs from the CLI version.\n'
+            + `Portable (any) archives are published from ${PORTABLE_PUBLISHER} only; other machines add host-specific archives. --publish-any overrides that.\n`
             + '--platforms is a directory of platform plugins; each becomes a component of its own. Default: packages/platforms of the CLI, if present.\n'
             + 'Archives already published for the same revision are kept unless --force is given.');
         return;
@@ -551,8 +545,8 @@ async function main() {
     const defaultOutput = path.join(root, '.publish', profile === 'pink' ? 'pink-cli-registry' : 'cli-registry');
     const summary = await packCliComponents({
         source: values.source || root, output: values.output || defaultOutput,
-        registry: values.registry, engineRegistry: values['engine-registry'], name: values.name, packageVersion: values['package-version'],
         platforms: values.platforms, force: values.force, dryRun: values['dry-run'], profile,
+        publishAny: values['publish-any'] || undefined,
         components: values.components?.split(',').map(name => name.trim()).filter(Boolean),
         onProgress: item => console.error(`[${item.name}] ${item.files} files, ${megabytes(item.unpackedBytes)}`),
     });
@@ -560,4 +554,7 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { packCliComponents, planCliComponents, resolveComponents, createPackResolver, PUBLIC_COMPONENTS };
+module.exports = {
+    packCliComponents, planCliComponents, resolveComponents, createPackResolver, PUBLIC_COMPONENTS,
+    cliRevision, packEntry, writeJson, readJson,
+};

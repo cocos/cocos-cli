@@ -167,10 +167,12 @@ Engine 源码打包前先安装引擎依赖并准备 adapter。独立执行 `pac
 
 ```sh
 npm run pack:engine-parts -- --dry-run
-npm run pack:engine-parts                                   # 输出到 .publish/engine-registry
-npm run pack:engine-parts -- --parts build-tools,simulator  # 在另一种机器上补上随机器不同的分包
+npm run pack:engine-parts                                   # macOS：any + 本机 host → .publish/engine-registry
+npm run pack:engine-parts -- --parts build-tools,simulator  # Windows：只补本机 host（any 固定由 macOS 发布）
 npm run test:engine-parts
 ```
+
+`any`（与机器无关的分包）固定由 **macOS** 写入同一份 `index.json`；Windows / Linux 只补 `artifacts[<系统>-<架构>]`。需要在非 Mac 上强行打 any 时用 `--publish-any`（测试用）。
 
 ```text
 <下载源>/index.json                      有哪些引擎版本，默认用哪个
@@ -211,13 +213,14 @@ CLI 自己也可以按需下载：npm 只装一个命令入口，里面是命令
 
 预览服务只需要 `project`、`assets`、`build-base`、`preview` 四个组件，不需要执行构建的 `build-web` 和场景编辑的 `scene`。公开 npm 入口默认提供的组件是游戏预览 + MCP：`project`、`assets`、`build-base`、`preview`、`mcp`、`scene`、`build-web`（`assets` 只覆盖游戏资源导入与加载，不含独立资源查看器）。PinK 宿主继续打全量组件，输出到另一目录。
 
-生成下载源和 npm 入口包（需要一份已编译、依赖已安装的 CLI）：
+生成下载源（需要一份已编译、依赖已安装的 CLI）。**npm 入口包是另一条命令**，不绑在组件打包里，也不进旧的 `release` / `pack:*-sdk` dailybuild：
 
 ```sh
 npm run pack:cli-components -- --dry-run
-npm run pack:cli-components                                  # 公开版 → .publish/cli-registry
+npm run pack:cli-components                                  # macOS：公开版 any + host → .publish/cli-registry
 npm run pack:cli-components:pink                             # PinK 全量 → .publish/pink-cli-registry
-npm run pack:cli-components -- --registry <组件下载源地址> --engine-registry <引擎下载源地址>
+# Windows dailybuild：同一输出目录上只补本机 host（any 已由 macOS 写入）
+npm run pack:cli-entry -- --registry <组件下载源> --engine-registry <引擎下载源>
 npm run test:cli-components
 ```
 
@@ -225,11 +228,13 @@ npm run test:cli-components
 <下载源>/index.json                               有哪些 CLI 版本，各自的 revision
 <下载源>/<CLI 版本>/<revision 前 12 位>/index.json   每个组件的依赖、能力包、压缩包大小和 SHA-256
 <下载源>/<CLI 版本>/<revision 前 12 位>/<组件>[-<系统>-<架构>]-<内容哈希>.tgz
-<下载源>/npm/<包名>-<版本>.tgz                     只有命令入口的 npm 包
+<下载源>/npm/<包名>-<版本>.tgz                     只有命令入口的 npm 包（pack:cli-entry 单独产出）
 ```
 
 - `--profile public`（默认）只发布公开组件到 `.publish/cli-registry`；`--profile pink` 发布全部组件到 `.publish/pink-cli-registry`。两套 registry 必须分目录，不要混写。
-- `--components a,b` 覆盖 profile 清单，清单必须包含所选组件依赖的组件（否则报错），索引里只列组件已经在索引中的平台。`--registry`、`--engine-registry` 写进入口包的 `cli-entry.json`，是没有设置环境变量时默认使用的下载源。`--name` 换一个 npm 包名，同时也是命令的名字（默认 `cocos`）；`--package-version` 让 npm 包的版本和 CLI 版本不同。
+- `--components a,b` 覆盖 profile 清单，清单必须包含所选组件依赖的组件（否则报错），索引里只列组件已经在索引中的平台。
+- `any` 固定由 **macOS** 发布；Windows / Linux 只写本机 `artifacts[<系统>-<架构>]`，并保留索引里已有的 any。非 Mac 上要用 `--publish-any` 才能打 any（测试用）。请先 Mac 后 Win，否则 host 组件依赖的 any 还不在索引里会失败。
+- npm 入口：`npm run pack:cli-entry`。`--registry`、`--engine-registry` 写进 `cli-entry.json`；`--name` 换包名和命令名（默认 `cocos`）；`--package-version` 可与 CLI 版本不同。
 - 每个文件必须恰好归一个组件，否则打包失败。`node_modules` 里的包归到引用它的组件，被多个组件引用时归到这些组件共同依赖的那个，宁可多算不漏。
 - 含有原生模块、可执行文件或 `static/tools` 的组件按 `<系统>-<架构>` 发布，其余的各种机器通用。同一个 revision 下已有的压缩包保留不重写，别的机器可以往同一个下载源里补自己的那一份；`--force` 强制重打。压缩包按内容命名（文件名末尾是 SHA-256 前 16 位），所以已发布的下载地址永远对应同一份内容：重打出不同内容就得到新的文件名，索引改指向它，旧文件原样保留；内容一样则文件名也一样。
 - 与机器无关的修订号不包含本机生成的文件：原生二进制、带原生模块的包里 node-gyp 的 `build/`（`config.gypi`、Makefile）、`prebuilds/`、`vendor/`（含 sharp 的 `platform.json`）、`static/tools`。平台插件的收集规则和 CLI SDK 一致：不收 `.npmrc`、`.env*`、`.git` 等，只收发布用的目录，指到插件目录之外的链接直接报错。

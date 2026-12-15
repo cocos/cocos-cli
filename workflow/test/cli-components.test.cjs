@@ -11,8 +11,14 @@ const tar = require('tar');
 const { REQUIRED } = require('../pack-sdk');
 const { getToolsForPlatform, ToolDownloader } = require('../download-tools');
 const { installedDigest } = require('../tool-integrity');
-const { packCliComponents, resolveComponents, PUBLIC_COMPONENTS } = require('../pack-cli-components');
+const {
+    packCliComponents: packCliComponentsImpl, resolveComponents, PUBLIC_COMPONENTS,
+} = require('../pack-cli-components');
+const { packCliEntry } = require('../pack-cli-entry');
 const { generateCommandManifest, serialize, OUTPUT } = require('../generate-command-manifest');
+
+/** Tests pack any+host on every CI OS; production defaults to macOS-only for `any`. */
+const packCliComponents = (options) => packCliComponentsImpl({ publishAny: true, ...options });
 
 const cli = path.join(__dirname, '..', '..');
 const built = fs.existsSync(path.join(cli, 'dist', 'commands', 'program.js')) && fs.existsSync(OUTPUT);
@@ -202,18 +208,20 @@ test('packing gives every file to one component, and every installed package to 
     assert.equal(artifact.sha256, crypto.createHash('sha256').update(fs.readFileSync(baseArchive)).digest('hex'));
     assert.deepEqual(read(path.join(output, 'index.json')), { schemaVersion: 1, latest: '1.2.3', versions: { '1.2.3': { revision: summary.revision, index: `1.2.3/${tag}/index.json` } } });
 
-    // npm 装的包只有入口
-    assert.equal(summary.entry.file, path.join(output, 'npm', 'cocos-cli-1.2.3.tgz'));
-    assert.deepEqual(await entries(summary.entry.file), ['package/', 'package/cli-entry.json', 'package/dist/', 'package/dist/entry/', 'package/dist/entry/cli.js', 'package/dist/entry/commands.json', 'package/dist/entry/catalog.json', 'package/dist/entry/store.js', 'package/package.json'].sort());
+    // npm 入口由 pack:cli-entry 单独打，不挂在组件打包上
+    const entrySummary = await packCliEntry({ source: root, output, registry: 'https://example.test/cli' });
+    assert.equal(entrySummary.revision, summary.revision);
+    assert.equal(entrySummary.entry.file, path.join(output, 'npm', 'cocos-cli-1.2.3.tgz'));
+    assert.deepEqual(await entries(entrySummary.entry.file), ['package/', 'package/cli-entry.json', 'package/dist/', 'package/dist/entry/', 'package/dist/entry/cli.js', 'package/dist/entry/commands.json', 'package/dist/entry/catalog.json', 'package/dist/entry/store.js', 'package/package.json'].sort());
     const unpacked = path.join(root, 'unpacked');
     fs.mkdirSync(unpacked);
-    await tar.extract({ file: summary.entry.file, cwd: unpacked });
+    await tar.extract({ file: entrySummary.entry.file, cwd: unpacked });
     assert.deepEqual(read(path.join(unpacked, 'package/cli-entry.json')), { schemaVersion: 1, cliVersion: '1.2.3', revision: summary.revision, registry: 'https://example.test/cli' });
     const manifest = read(path.join(unpacked, 'package/package.json'));
     assert.deepEqual(manifest.bin, { cocos: './dist/entry/cli.js' });
     assert.deepEqual(manifest.dependencies, { commander: '3.2.1', tar: '3.2.1' });
     // 换一个包名发布：包名和命令名跟着换，包有自己的版本号，标记里带上引擎下载源
-    const renamed = await packCliComponents({ source: root, output, registry: 'https://example.test/cli', engineRegistry: 'https://example.test/engines', name: 'other', packageVersion: '0.0.1' });
+    const renamed = await packCliEntry({ source: root, output, registry: 'https://example.test/cli', engineRegistry: 'https://example.test/engines', name: 'other', packageVersion: '0.0.1' });
     assert.equal(renamed.entry.file, path.join(output, 'npm', 'other-0.0.1.tgz'));
     fs.rmSync(unpacked, { recursive: true });
     fs.mkdirSync(unpacked);
@@ -234,6 +242,23 @@ test('packing gives every file to one component, and every installed package to 
     const changed = await packCliComponents({ source: root, output });
     assert.notEqual(changed.revision, summary.revision);
     assert.ok(fs.existsSync(path.join(directory, 'index.json')));
+});
+
+test('non-mac publishers skip any and only add host artifacts into the same index', needsBuild, async t => {
+    const { root, output } = await fixture(t);
+    await packCliComponentsImpl({ source: root, output, publishAny: true });
+    const tag = (await packCliComponentsImpl({ source: root, output, publishAny: true })).revision.slice('sha256:'.length, 'sha256:'.length + 12);
+    const indexFile = path.join(output, '1.2.3', tag, 'index.json');
+    const before = read(indexFile);
+    assert.deepEqual(Object.keys(before.components.base.artifacts), ['any']);
+    assert.deepEqual(Object.keys(before.components.build.artifacts), [host]);
+
+    const hostOnly = await packCliComponentsImpl({ source: root, output, publishAny: false });
+    assert.ok(hostOnly.components.filter(c => c.artifact === 'any').every(c => c.skipped && /darwin/.test(c.skipped)));
+    assert.ok(hostOnly.components.filter(c => c.artifact === host).every(c => c.kept || c.sha256));
+    const after = read(indexFile);
+    assert.deepEqual(after.components.base.artifacts.any, before.components.base.artifacts.any);
+    assert.deepEqual(Object.keys(after.components.build.artifacts), [host]);
 });
 
 test('a file that no component claims, and a stale command manifest, stop packing', needsBuild, async t => {

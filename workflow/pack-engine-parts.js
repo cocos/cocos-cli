@@ -20,6 +20,7 @@ const zlib = require('node:zlib');
 const { pipeline } = require('node:stream/promises');
 const { parseArgs } = require('node:util');
 const { readEngineParts, partOf, artifactKey, withDirectoryLock } = require('./engine-parts');
+const { PORTABLE_PUBLISHER, publishesPortable } = require('./publish-portable');
 const { resolveEnginePath } = require('./engine-path');
 
 // What native/gulpfile.js requires. The simulator is compiled with them when no prebuilt part is published, so build-tools carries them
@@ -233,9 +234,15 @@ async function packEngineParts(options) {
     });
     await updateIndex(() => undefined); // fail before any archive is written when the directory holds another build
 
+    const publishAny = publishesPortable(options);
     for (const part of summary.parts) {
         // A part without files (a simulator that was never built, a platform this engine lacks) is simply not published.
         if (!part.files) { part.skipped = 'no files'; continue; }
+        // any is published from macOS only; other machines only add host-specific parts.
+        if (part.artifact === 'any' && !publishAny) {
+            part.skipped = `portable archives are published from ${PORTABLE_PUBLISHER} only`;
+            continue;
+        }
         const baseName = `${part.name}${part.artifact === 'any' ? '' : `-${part.artifact}`}`;
         options.onProgress?.(part);
         const archive = await writeArchive(groups.get(part.name), plan.root, directory, baseName);
@@ -266,12 +273,13 @@ async function packEngineParts(options) {
 async function main() {
     const { values } = parseArgs({ options: {
         source: { type: 'string' }, output: { type: 'string' }, parts: { type: 'string' },
-        default: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' },
+        default: { type: 'boolean' }, 'publish-any': { type: 'boolean' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' },
     } });
     if (values.help) {
-        console.log('node workflow/pack-engine-parts.js [--source ENGINE] [--output DIRECTORY] [--parts a,b] [--default] [--dry-run]\n'
+        console.log('node workflow/pack-engine-parts.js [--source ENGINE] [--output DIRECTORY] [--parts a,b] [--default] [--publish-any] [--dry-run]\n'
             + 'Cuts a prepared engine into the parts of engine-parts.json and writes a download registry.\n'
             + 'Existing archives of the same engine build are kept, so machine-specific parts can be added from another machine with --parts.\n'
+            + `Portable (any) parts are published from ${PORTABLE_PUBLISHER} only; other machines add host-specific parts. --publish-any overrides that.\n`
             + 'Archives are named by content and the indexes are replaced in one step, so a run that stops half way leaves the registry usable; publishers can run at the same time.\n'
             + 'Superseded archives are kept on disk so in-flight downloads and concurrent publishes stay valid; clean them up separately.');
         return;
@@ -281,6 +289,7 @@ async function main() {
     const summary = await packEngineParts({
         root, source: values.source || resolveEnginePath(root), output: values.output || path.join(root, '.publish', 'engine-registry'),
         parts: values.parts?.split(',').map(name => name.trim()).filter(Boolean), makeDefault: values.default, dryRun: values['dry-run'],
+        publishAny: values['publish-any'] || undefined,
         onProgress: part => console.error(`[engine parts] ${part.name}: ${part.files} files, ${megabytes(part.unpackedBytes)}`),
     });
     console.log(JSON.stringify(summary, null, 2));
