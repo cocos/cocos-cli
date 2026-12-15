@@ -104,14 +104,17 @@ export async function createBuildTask<P extends Platform>(platform: P, options?:
     return new BuildTask(options.taskId, realOptions);
 }
 
+function formatBuildPlatformLabel(platform: string): string {
+    const name = pluginManager.platformConfig[platform]?.name;
+    return name && name !== platform ? `${name} (${platform})` : platform;
+}
+
 export async function build<P extends Platform>(platform: P, options?: IBuildCommandOption): Promise<IBuildResultData> {
     const startTime = Date.now();
     let buildSuccess = true;
     const restoreLogSink = newConsole.createLogSinkRestorer();
 
-    // Keep the ID-only output when the host hasn't supplied a display name.
-    const displayName = pluginManager.getPlatformDisplayName(platform, platform);
-    const platformLabel = displayName === platform ? platform : `${displayName} (${platform})`;
+    const platformLabel = formatBuildPlatformLabel(platform);
     // 显示构建开始信息
     try {
         const builder = await createBuildTask(platform, options);

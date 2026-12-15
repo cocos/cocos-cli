@@ -562,7 +562,7 @@ describe('PluginManager platform config schema queries', () => {
         expect(pm.queryPlatformConfig()[0].displayName).toBe('Custom name');
         expect(pm.platformConfig[TEST_PLATFORM].name).toBe('Custom name');
         pm.updatePlatformDisplayNames({});
-        expect(pm.getPlatformDisplayName(TEST_PLATFORM)).toBe('测试平台');
+        expect(pm.platformConfig[TEST_PLATFORM].name).toBe('测试平台');
 
         const platforms = pm.queryPlatformConfig();
         const schema = pm.getPlatformBuildSchema(TEST_PLATFORM);

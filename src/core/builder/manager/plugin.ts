@@ -373,7 +373,7 @@ export class PluginManager extends EventEmitter {
             // Reuse the validated schema, but resolve the title when settings are queried.
             nodes: () => nodes.map(node => ({
                 ...node,
-                title: this.platformConfig[platform] ? formatBuilderPlatformTitle(this.getPlatformDisplayName(platform)) : node.title,
+                title: this.platformConfig[platform]?.name ? formatBuilderPlatformTitle(this.platformConfig[platform].name) : node.title,
             })),
         });
         for (const field of fields) { Object.assign(this, { [field]: draft[field] }); }
@@ -1182,18 +1182,11 @@ export class PluginManager extends EventEmitter {
         }
     }
 
-    /** Return the override or a caller-provided fallback. By default, use the localized registration name, then the ID. */
-    public getPlatformDisplayName(platform: string, fallback?: string): string {
-        return this.platformDisplayNames.get(platform)
-            ?? fallback
-            ?? (translateDisplayValue(this.platformConfig[platform]?.name) || platform);
-    }
-
     public getTexturePlatformConfigs(): Record<string, ITextureCompressConfig> {
         const result: Record<string, ITextureCompressConfig> = {};
         Object.keys(this.platformConfig).forEach((platform) => {
             result[platform] = {
-                name: this.getPlatformDisplayName(platform),
+                name: translateDisplayValue(this.platformConfig[platform].name || platform) || platform,
                 textureCompressConfig: this.platformConfig[platform].texture,
             };
         });
@@ -1288,7 +1281,7 @@ export class PluginManager extends EventEmitter {
 
             return {
                 platform,
-                displayName: this.getPlatformDisplayName(platform),
+                displayName: translateDisplayValue(config.name || platform) || platform,
                 platformType: config.platformType,
                 isNative: config.type === 'native',
                 doc: config.doc,
@@ -1321,8 +1314,10 @@ export class PluginManager extends EventEmitter {
                 };
             }
 
+            const platformConfig = this.platformConfig[platform];
+            const platformName = translateDisplayValue(platformConfig?.name || platform) || platform;
             result[platformType].platformConfigs[platform] = {
-                platformName: this.getPlatformDisplayName(platform),
+                platformName,
                 platformType: bundleConfig.platformType,
                 supportOptions: bundleConfig.supportOptions,
             };
@@ -1350,8 +1345,9 @@ export class PluginManager extends EventEmitter {
                 };
             }
 
+            const platformName = translateDisplayValue(config.name || platform) || platform;
             platformRenderConfigs[platformType].platformConfigs[platform] = {
-                platformName: this.getPlatformDisplayName(platform),
+                platformName,
                 platformType: config.texture.platformType,
                 support: config.texture.support,
             };

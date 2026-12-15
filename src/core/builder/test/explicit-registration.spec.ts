@@ -293,30 +293,23 @@ describe('explicit build registration', () => {
         const title = async () => (await registry.getMetadata()).find(node => node.id === 'builder.platforms.web-a')!.title;
         const originalTitle = await title();
         expect(originalTitle).toContain('Registered');
-        expect(manager.getPlatformDisplayName('web-a')).toBe('Registered');
-        expect(manager.getPlatformDisplayName('web-a', 'web-a')).toBe('web-a');
+        expect(readNames()).toEqual(Array(5).fill('Registered'));
         const names = { 'web-a': ' Mobile ' };
         manager.updatePlatformDisplayNames(names);
         names['web-a'] = 'Mutated';
         expect(readNames()).toEqual(Array(5).fill('Mobile'));
         expect(await title()).toBe(originalTitle.replace('Registered', 'Mobile'));
-        expect(manager.getPlatformDisplayName('web-a')).toBe('Mobile');
-        expect(manager.getPlatformDisplayName('web-a', 'web-a')).toBe('Mobile');
         expect(manager.getRegisteredPlatforms()).toEqual(['web-a']);
         expect(configuration.getDefaultConfig()).toEqual(defaults);
         expect(input.config.displayName).toBe('Registered');
         manager.updatePlatformDisplayNames({});
         expect(readNames()).toEqual(Array(5).fill('Registered'));
         expect(await title()).toBe(originalTitle);
-        expect(manager.getPlatformDisplayName('web-a')).toBe('Registered');
-        expect(manager.getPlatformDisplayName('web-a', 'web-a')).toBe('web-a');
     });
 
     it('applies names supplied before registration and replaces the entire map atomically', async () => {
         const manager = new PluginManager();
-        expect(manager.getPlatformDisplayName('web-a')).toBe('web-a');
         manager.updatePlatformDisplayNames({ 'web-a': 'First' });
-        expect(manager.getPlatformDisplayName('web-a')).toBe('First');
         await manager.registerContribution(platform('web-a'));
         expect(manager.platformConfig['web-a'].name).toBe('First');
         expect(() => manager.updatePlatformDisplayNames({ 'web-a': 'Partial', other: ' ' })).toThrow(TypeError);
