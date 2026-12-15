@@ -30,6 +30,7 @@ import {
     invalidatePreviewSettings,
     PreviewNotReadyError,
 } from '../runtime/resources/settings';
+import { CURRENT_SCENE_SNAPSHOT, needsSavedLaunchScene } from '../runtime/resources/launch-scene';
 
 describe('preview default start scene', () => {
     beforeEach(() => {
@@ -68,5 +69,22 @@ describe('preview default start scene', () => {
 
         await expect(getCachedPreviewSettings('')).rejects.toBeInstanceOf(PreviewNotReadyError);
         expect(mockGetPreviewSettings).not.toHaveBeenCalled();
+    });
+});
+
+// PinK's Play in Editor runs the live scene snapshot and asks for settings with scene=__current__.
+// The snapshot has no Asset DB entry, and the project may not have a single saved scene yet.
+// Asserted on the rule itself: a settings-level success case would reach getPreviewSettings, whose
+// jest.mock is not reliable in CI's serial worker (see the note above).
+describe('needsSavedLaunchScene', () => {
+    it('requires a saved launch scene for a normal preview boot', () => {
+        expect(needsSavedLaunchScene('', false)).toBe(true);
+        expect(needsSavedLaunchScene('some-scene-uuid', false)).toBe(true);
+    });
+
+    it('does not require one for the current-scene snapshot or the scene editor', () => {
+        expect(CURRENT_SCENE_SNAPSHOT).toBe('__current__');
+        expect(needsSavedLaunchScene(CURRENT_SCENE_SNAPSHOT, false)).toBe(false);
+        expect(needsSavedLaunchScene('', true)).toBe(false);
     });
 });

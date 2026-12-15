@@ -1,4 +1,5 @@
 import type { IPreviewSettingsResult } from '../../../builder/@types/private/index';
+import { needsSavedLaunchScene } from './launch-scene';
 
 /**
  * 动态预览的 settings 缓存。
@@ -152,8 +153,8 @@ async function generatePreviewSettings(startScene: string, sceneEditor: boolean)
             effectiveScene = await resolveDefaultStartScene();
         }
         // PinK 0.0.2.4 在 launchScene 为空时仍会请求 /scene/.json；预览不得把空启动场景交给 boot。
-        // 场景编辑器路径不走该 boot，允许空。
-        if (!effectiveScene && !sceneEditor) {
+        // 场景编辑器路径不走该 boot，「在编辑器里运行」跑的是实时场景快照，这两种允许空。
+        if (!effectiveScene && needsSavedLaunchScene(startScene, sceneEditor)) {
             throw new PreviewNotReadyError(
                 'No launchable start scene for preview. Configure a start scene outside custom Asset Bundles, or pass an explicit scene override.',
             );
