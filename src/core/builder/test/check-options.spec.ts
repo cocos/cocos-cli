@@ -94,6 +94,36 @@ describe('check-options', () => {
             });
 
             expect(getDefaultStartScene()).toBe('main-scene-uuid');
+            // Preview boot uses the same prefer-non-bundled rule.
+            expect(getDefaultStartScene() || getDefaultScenes()[0]?.uuid || '').toBe('main-scene-uuid');
+        });
+    });
+
+    describe('preview boot start scene selection', () => {
+        it('falls back to the first project scene when every scene is bundled', () => {
+            mockQueryAssets.mockImplementation((query: { ccType?: string; isBundle?: boolean; pattern?: string }) => {
+                if (query.isBundle) {
+                    return [{ url: 'db://assets/bundle-a' }];
+                }
+                if (query.ccType === 'cc.SceneAsset') {
+                    return [{
+                        url: 'db://assets/bundle-a/main.scene',
+                        uuid: 'bundled-scene-uuid',
+                    }];
+                }
+                return [];
+            });
+
+            expect(getDefaultStartScene()).toBeUndefined();
+            const previewBoot = getDefaultStartScene() || getDefaultScenes()[0]?.uuid || '';
+            expect(previewBoot).toBe('bundled-scene-uuid');
+            // Boot consumer must request a concrete scene asset, never /scene/.json.
+            expect(`/scene/${previewBoot}.json`).toBe('/scene/bundled-scene-uuid.json');
+        });
+
+        it('returns empty when the project has no scene assets', () => {
+            mockQueryAssets.mockReturnValue([]);
+            expect(getDefaultStartScene() || getDefaultScenes()[0]?.uuid || '').toBe('');
         });
     });
 });

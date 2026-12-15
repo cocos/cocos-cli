@@ -224,20 +224,9 @@ export async function isPreviewSettingsReady(startScene = ''): Promise<boolean> 
 async function resolveDefaultStartScene(): Promise<string> {
     try {
         const { getDefaultStartScene, getDefaultScenes } = await import('../../../builder/share/common-options-validator');
-        const scene = getDefaultStartScene();
+        const scene = getDefaultStartScene() || getDefaultScenes()[0]?.uuid || '';
         if (scene) {
             return scene;
-        }
-        // Preview-only last resort: bundled scenes are rejected as build start scenes,
-        // but an empty launchScene breaks the shipped PinK preview boot path.
-        const previewFallback = getDefaultScenes()[0]?.uuid;
-        if (previewFallback) {
-            console.warn(
-                '[Preview Server] No start scene outside custom Asset Bundles; '
-                + 'using first project scene for preview boot:',
-                previewFallback,
-            );
-            return previewFallback;
         }
         console.warn('[Preview Server] No launchable start scene found in project; launch scene will be empty.');
     } catch (err) {
