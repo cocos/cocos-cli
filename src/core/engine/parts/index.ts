@@ -241,7 +241,14 @@ export async function prepareEngine(request: EngineRequest = {}): Promise<void> 
     if (existsSync(join(located.path, 'package.json'))) return;
     const registry = configuredRegistry();
     if (!registry) return; // 没有下载源：交给选引擎那一步报“引擎不存在”
-    if (located.configured && !await isReadyForFirstInstall(located.path)) return;
+    if (located.configured && !await isReadyForFirstInstall(located.path)) {
+        // Another process may have claimed the path (written engine.json) since the check above.
+        // Join its locked install instead of returning and later failing engine selection.
+        if (shared.readManagedEngine(located.path)) {
+            await ensureEngineParts(enginePartsCatalog().base, { enginePath: located.path });
+        }
+        return;
+    }
     const index = await readRegistryIndex(registry);
     const pinned = request.projectConfig?.version;
     const version = typeof pinned === 'string' && pinned.trim() ? pinned : index.default;

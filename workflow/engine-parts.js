@@ -187,24 +187,34 @@ async function readLockOwner(lock) {
     } catch { return undefined; }
 }
 
+/** Marker left by a reclaim that died mid-flight; waiters may clear it after this long. */
+const RECLAIM_STALE_MS = 30_000;
+
 /**
  * Remove an abandoned lock, but only the instance the caller inspected (`seen`, from lockInstance).
- * Moving it away is atomic, so two waiters that saw the same abandoned lock cannot both remove it,
- * and a waiter whose view is old cannot remove the lock another waiter has taken since.
+ * Reclaimers take an exclusive marker first so a paused rename cannot move a lock another waiter
+ * has already taken (and so acquisition and reclaim stay mutually exclusive).
  */
 async function reclaimLock(lock, seen) {
-    const current = await fsp.stat(lock).catch(() => undefined);
-    if (!current || lockInstance(current) !== seen) return false;
-    const stale = `${lock}.stale-${crypto.randomUUID()}`;
-    try { await fsp.rename(lock, stale); } catch { return false; }
-    const taken = await fsp.stat(stale).catch(() => undefined);
-    if (taken && lockInstance(taken) === seen) {
-        await fsp.rm(stale, { recursive: true, force: true });
-        return true;
+    const marker = `${lock}.reclaim`;
+    try {
+        await fsp.mkdir(marker);
+    } catch (error) {
+        if (error.code !== 'EEXIST' && error.code !== 'EPERM' && error.code !== 'EACCES') throw error;
+        if (error.code === 'EEXIST') {
+            const stat = await fsp.stat(marker).catch(() => undefined);
+            if (stat && Date.now() - stat.mtimeMs > RECLAIM_STALE_MS) await fsp.rm(marker, { recursive: true, force: true });
+        }
+        return false;
     }
-    // A new lock was created between the check and the move; put it back where its owner expects it.
-    await fsp.rename(stale, lock).catch(() => fsp.rm(stale, { recursive: true, force: true }));
-    return false;
+    try {
+        const current = await fsp.stat(lock).catch(() => undefined);
+        if (!current || lockInstance(current) !== seen) return false;
+        await fsp.rm(lock, { recursive: true, force: true });
+        return true;
+    } finally {
+        await fsp.rm(marker, { recursive: true, force: true });
+    }
 }
 
 /**
@@ -219,7 +229,19 @@ async function withDirectoryLock(lock, action, { timeoutMs = 60 * 60 * 1000, gra
     let mine;
     await fsp.mkdir(path.dirname(lock), { recursive: true });
     for (;;) {
-        try { await fsp.mkdir(lock); mine = await fsp.stat(lock).catch(() => undefined); break; } catch (error) { if (error.code !== 'EEXIST') throw error; }
+        try {
+            await fsp.mkdir(lock);
+            mine = await fsp.stat(lock).catch(() => undefined);
+            break;
+        } catch (error) {
+            if (error.code !== 'EEXIST' && error.code !== 'EPERM' && error.code !== 'EACCES') throw error;
+            // Windows may refuse mkdir briefly after another process deleted the directory.
+            if (error.code !== 'EEXIST' && !(await fsp.stat(lock).catch(() => undefined))) {
+                if (Date.now() > deadline) throw error;
+                await sleep(pollMs);
+                continue;
+            }
+        }
         const stat = await fsp.stat(lock).catch(() => undefined);
         if (!stat) continue;
         const seen = lockInstance(stat);

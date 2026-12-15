@@ -262,6 +262,11 @@ function savedBuildEnginePath(buildOptions: IBuildTaskOption<any>): string | und
     return candidates.find((value): value is string => typeof value === 'string' && !!value);
 }
 
+/** Stages that only serve or ship an existing build do not need engine parts installed first. */
+function stageNeedsEngineParts(stageName: string): boolean {
+    return stageName !== 'run' && stageName !== 'upload';
+}
+
 export async function executeBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions, onProgress?: BuildStageProgressCallback): Promise<IBuildResultData> {
     if (!options.taskName) {
         options.taskName = stageName;
@@ -279,7 +284,11 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
             throw new Error('Build options is not exist!');
         }
         const savedEngine = savedBuildEnginePath(buildOptions);
-        await ensureEnginePlatform(options.platform, savedEngine ? { enginePath: savedEngine } : undefined);
+        // Web `run` (and upload) only serve an existing build; they must not pull build-tools/source
+        // just because the platform's build parts list includes them.
+        if (stageNeedsEngineParts(stageName)) {
+            await ensureEnginePlatform(options.platform, savedEngine ? { enginePath: savedEngine } : undefined);
+        }
         mergeBuildStageRuntimeOptions(buildOptions, options);
         let result: IBuildResultData;
         if (shouldCascadeBuildStage(options, buildOptions)) {

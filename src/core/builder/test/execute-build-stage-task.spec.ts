@@ -145,17 +145,23 @@ describe('executeBuildStageTask', () => {
         }));
     });
 
-    it('installs the engine parts of the platform before the stage, and fails the stage when that fails', async () => {
+    it('installs the engine parts of the platform before stages that use them, and fails the stage when that fails', async () => {
         const { executeBuildStageTask } = await import('../index');
         const options = () => ({ dest: 'build/web-desktop', platform: 'web-desktop' });
 
+        // Web run only serves the existing build — it must not pull engine parts first.
         expect(await executeBuildStageTask('task-id', 'run', options(), jest.fn())).toMatchObject({ code: 0 });
-        expect(mockEnsureEnginePlatform.mock.calls).toEqual([['web-desktop']]);
-        expect(mockEnsureEnginePlatform.mock.invocationCallOrder[0]).toBeLessThan(hookModule.run.mock.invocationCallOrder[0]);
+        expect(mockEnsureEnginePlatform).not.toHaveBeenCalled();
+        expect(hookModule.run).toHaveBeenCalled();
 
         jest.clearAllMocks();
+        mockGetBuildStageWithHookTasks.mockReturnValue({
+            name: 'make',
+            hook: 'run',
+            root: 'platforms/web-desktop',
+        });
         mockEnsureEnginePlatform.mockRejectedValueOnce(new Error('Engine registry has no part source'));
-        expect(await executeBuildStageTask('task-id', 'run', options(), jest.fn())).toEqual({ code: 34, reason: 'Engine registry has no part source' });
+        expect(await executeBuildStageTask('task-id', 'make', options(), jest.fn())).toEqual({ code: 34, reason: 'Engine registry has no part source' });
         expect(hookModule.run).not.toHaveBeenCalled();
         expect(mockRestoreLogSink).toHaveBeenCalled();
     });
@@ -164,15 +170,20 @@ describe('executeBuildStageTask', () => {
         const { executeBuildStageTask } = await import('../index');
         const options = () => ({ dest: 'build/web-desktop', platform: 'web-desktop' });
         const saved = (extra: object) => mockReadJSONSync.mockReturnValue({ platform: 'web-desktop', packages: { 'web-desktop': {} }, ...extra });
+        mockGetBuildStageWithHookTasks.mockReturnValue({
+            name: 'make',
+            hook: 'run',
+            root: 'platforms/web-desktop',
+        });
 
         saved({ engineInfo: { typescript: { path: '/engines/from-engine-info' } }, cocosParams: { enginePath: '/engines/ignored' } });
-        await executeBuildStageTask('task-id', 'run', options(), jest.fn());
+        await executeBuildStageTask('task-id', 'make', options(), jest.fn());
         // 原生平台的 make 配置没有 engineInfo，引擎目录在 cocosParams 里
         saved({ cocosParams: { enginePath: '/engines/native-make' } });
-        await executeBuildStageTask('task-id', 'run', options(), jest.fn());
+        await executeBuildStageTask('task-id', 'make', options(), jest.fn());
         // 更旧的配置整个文件就是 cocosParams
         saved({ cMakeConfig: {}, enginePath: '/engines/legacy-params' });
-        await executeBuildStageTask('task-id', 'run', options(), jest.fn());
+        await executeBuildStageTask('task-id', 'make', options(), jest.fn());
 
         expect(mockEnsureEnginePlatform.mock.calls).toEqual([
             ['web-desktop', { enginePath: '/engines/from-engine-info' }],

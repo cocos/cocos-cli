@@ -338,8 +338,10 @@ test('bundles with the build machine in sourceMappingURL pack to the same revisi
         const { root, engine, output } = fixture(t);
         const bundle = 'bin/.cache/dev-cli/web/bundled/index.js';
         const url = directory.startsWith('/') ? `file://${directory}/bundled/index.js.map` : 'file:///C:/builds/two/bundled/index.js.map';
+        const mapFile = directory.startsWith('/') ? `${directory}/bundled/index.js` : 'C:\\builds\\two\\bundled\\index.js';
         write(engine, bundle, `export const a = 1;\n//# sourceMappingURL=${url}\n`);
-        write(engine, `${bundle}.map`, '{}');
+        // QuickCompiler writes the absolute bundle path into the map's `file` field too.
+        write(engine, `${bundle}.map`, JSON.stringify({ version: 3, file: mapFile, sources: [], mappings: '' }));
         // A URL naming some other file, and a relative one, are left alone.
         write(engine, 'bin/.cache/dev-cli/web/bundled/other.js', '//# sourceMappingURL=file:///builds/elsewhere/not-other.js.map\n');
         write(engine, 'bin/.cache/dev-cli/web/bundled/relative.js', '//# sourceMappingURL=relative.js.map\n');
@@ -354,6 +356,7 @@ test('bundles with the build machine in sourceMappingURL pack to the same revisi
     await tar.extract({ file: path.join(archived.output, index.parts.core.artifacts.any.file), cwd: unpacked });
     const read = file => fs.readFileSync(path.join(unpacked, 'bin/.cache/dev-cli/web/bundled', file), 'utf8');
     assert.equal(read('index.js'), 'export const a = 1;\n//# sourceMappingURL=index.js.map\n');
+    assert.equal(JSON.parse(read('index.js.map')).file, 'index.js');
     assert.equal(read('other.js'), '//# sourceMappingURL=file:///builds/elsewhere/not-other.js.map\n');
     assert.equal(read('relative.js'), '//# sourceMappingURL=relative.js.map\n');
 });
@@ -423,7 +426,9 @@ test('repacking a part writes a new archive and replaces the index in one step; 
     const replaced = JSON.parse(fs.readFileSync(indexFile, 'utf8')).parts.tools.artifacts[hostKey()];
     assert.notEqual(replaced.file, published.file);
     assert.equal(sha256(path.join(output, replaced.file)), replaced.sha256);
-    assert.equal(fs.existsSync(path.join(output, published.file)), false);
+    // Superseded archives stay on disk so in-flight downloads and concurrent publishes remain valid.
+    assert.equal(fs.existsSync(path.join(output, published.file)), true);
+    assert.equal(sha256(path.join(output, published.file)), published.sha256);
 
     // An archive that cannot be written leaves the index, and the archive it lists, untouched.
     if (process.platform !== 'win32' && process.getuid?.() !== 0) {

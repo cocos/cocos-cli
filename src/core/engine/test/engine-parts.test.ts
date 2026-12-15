@@ -499,12 +499,12 @@ describe('two processes installing into one engine directory', () => {
         write(engine, '.engine-parts/lock/owner.json', { pid: dead, host: hostname(), since: Date.now() });
         const seen = lockInstance(statSync(lock));
 
-        // 另一个等待者先接手了：旧的锁被移走，新的锁由活着的进程持有
+        // 另一个等待者先接手了：旧的锁被删掉，新的锁由活着的进程持有
         rmSync(lock, { recursive: true });
         write(engine, '.engine-parts/lock/owner.json', { pid: process.pid, host: hostname(), since: Date.now() });
         expect(await reclaimLock(lock, seen)).toBe(false);
         expect(JSON.parse(readFileSync(join(lock, 'owner.json'), 'utf8')).pid).toBe(process.pid);
-        expect(readdirSync(state(engine, '.')).filter(name => name.startsWith('lock.stale'))).toEqual([]);
+        expect(readdirSync(state(engine, '.')).filter(name => name.startsWith('lock.reclaim') || name.startsWith('lock.stale'))).toEqual([]);
 
         // 没人动过的废弃锁照常回收
         const abandoned = fresh('lock');

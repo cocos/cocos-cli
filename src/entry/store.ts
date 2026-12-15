@@ -5,18 +5,25 @@
 import { randomUUID } from 'crypto';
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'fs/promises';
 import { hostname } from 'os';
-import { join } from 'path';
+import { basename, join } from 'path';
 import type { RegistryArtifact, RegistryClient } from './registry';
 
 export const megabytes = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MB`;
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-/** 先写到临时文件再改名，读的一方不会读到写了一半的内容 */
+/** 先写到临时文件再改名，读的一方不会读到写了一半的内容。临时文件放在同级 tmp/ 下，避免崩溃留下 engine.json.*.tmp 挡住首次安装恢复。 */
 export async function writeJson(file: string, value: unknown): Promise<void> {
-    await mkdir(join(file, '..'), { recursive: true });
-    const temporary = `${file}.${randomUUID()}.tmp`;
-    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`);
-    await rename(temporary, file);
+    const parent = join(file, '..');
+    const staging = join(parent, 'tmp');
+    await mkdir(staging, { recursive: true });
+    const temporary = join(staging, `${basename(file)}.${randomUUID()}.tmp`);
+    try {
+        await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`);
+        await rename(temporary, file);
+    } catch (error) {
+        await rm(temporary, { force: true }).catch(() => undefined);
+        throw error;
+    }
 }
 
 function isAlive(pid: number): boolean {
