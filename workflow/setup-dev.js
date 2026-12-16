@@ -22,8 +22,9 @@ async function setupDev({ compileEngine = true, force = false, minimalTools = fa
         await run(process.execPath, ['--max-old-space-size=8192', path.join(workflow, 'compiler-engine.js'), '--engine-path', engine, ...forceArgs], nodeOptions);
     }
     await run(process.execPath, [path.join(workflow, 'build-cc-module.js'), '--engine-path', engine], nodeOptions);
-    await run('npm', ['run', 'build'], { cwd: root, env: { ...process.env, COCOS_BUILD_ENGINE_PATH: engine } });
     await run(process.execPath, [path.join(workflow, 'download-tools.js'), ...forceArgs, ...(minimalTools ? ['--minimal'] : [])], nodeOptions);
+    // Runs last: build:internal-assets needs the prepared Engine SDK and tool archives above.
+    await run('npm', ['run', 'build'], { cwd: root, env: { ...process.env, COCOS_BUILD_ENGINE_PATH: engine } });
 }
 
 if (require.main === module) {

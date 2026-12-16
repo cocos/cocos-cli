@@ -92,6 +92,9 @@ function getDefaultRecordInfo(): RecordInfoMap {
 export class InfoManager {
     static version = '1.0.1';
 
+    /** A mounted prebuilt database shares its record files with other projects, so they stay untouched. */
+    readonly = false;
+
     // 固化数据的保存路径
     private file: string | undefined;
     pathRoot: string;
@@ -183,6 +186,7 @@ export class InfoManager {
      * 延迟保存依赖文件
      */
     save() {
+        if (this.readonly) return;
         this._saveTimer && clearTimeout(this._saveTimer);
         this._saveTimer = setTimeout(() => {
             this.saveImmediate();
@@ -194,6 +198,7 @@ export class InfoManager {
      */
     saveImmediate() {
         this._saveTimer && clearTimeout(this._saveTimer);
+        if (this.readonly) return;
         if (this.file) {
             // 保存记录之前需要将绝对路径转换为相对路径
             const recordInfo = getDefaultRecordInfo()
