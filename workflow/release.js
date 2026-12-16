@@ -591,18 +591,15 @@ gulp.task('release', gulp.series(
     prepareTask,
     initTask,
     collectFilesTask,
-    async (cb) => {
+    async () => {
         // Dynamically create and execute pipelines based on configs
         const pipelines = context.configs.map(config => createReleasePipeline(config));
         if (pipelines.length > 0) {
             // Run pipelines in parallel
             const parallelRelease = gulp.parallel(...pipelines);
-            return new Promise((resolve, reject) => {
-                parallelRelease(cb);
-                resolve();
+            await new Promise((resolve, reject) => {
+                parallelRelease(error => error ? reject(error) : resolve());
             });
-        } else {
-            cb();
         }
     }
 ));

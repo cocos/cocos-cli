@@ -3,6 +3,7 @@ const path = require('node:path');
 const { parseArgs } = require('node:util');
 const utils = require('./utils');
 const { resolveEnginePath } = require('./engine-path');
+const { buildPlatformPlugins } = require('./build-platform-plugins');
 
 /** Explicit environment preparation; never called by an npm install lifecycle. */
 async function setupDev({ compileEngine = true, force = false, minimalTools = false, root = path.resolve(__dirname, '..'), run = utils.runCommand } = {}) {
@@ -23,6 +24,7 @@ async function setupDev({ compileEngine = true, force = false, minimalTools = fa
     }
     await run(process.execPath, [path.join(workflow, 'build-cc-module.js'), '--engine-path', engine], nodeOptions);
     await run('npm', ['run', 'build'], { cwd: root });
+    await buildPlatformPlugins({ root, run });
     await run(process.execPath, [path.join(workflow, 'download-tools.js'), ...forceArgs, ...(minimalTools ? ['--minimal'] : [])], nodeOptions);
 }
 
