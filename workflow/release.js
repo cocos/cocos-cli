@@ -8,7 +8,8 @@ const gulp = require('gulp');
 const { runCommand, runTscCommand, create7ZipArchive, zipArchive, publishArchive } = require('./utils');
 const { materializeAssetDbWorkspace } = require('./materialize-asset-db-workspace');
 const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath } = require('./release-files');
-const { sourceIdentity, downloadEngineSdk, validateReleaseEngine, prepareReleaseEngineArchive, publishEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
+const { sourceIdentity, downloadEngineSdk, inspectReleaseEngine, verifyEnginePayload, validateReleaseEngine, prepareReleaseEngineArchive,
+    publishEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
 const { sdkArchiveUrl } = require('./sdk-archive-url');
 const { resolveEnginePath } = require('./engine-path');
 const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
@@ -309,23 +310,21 @@ async function selectPreparedEngine() {
     const publishing = context.configs.some(config => config.upload);
     const receiptPath = context.args.engineSdkReceipt;
     const selection = receiptPath ? await fs.readJson(receiptPath) : undefined;
-    const identity = await validateReleaseEngine(context.rootDir, sdk, undefined, {
-        requireClean: publishing,
-        checkIdentity(identity) {
-            const expected = expectedEngineCommit(context.rootDir, identity.version, context.args.engineCommit);
-            if (identity.commitId !== expected) throw commitMismatch(identity.version, expected, identity.commitId);
-            if (receiptPath && Object.entries(identity).some(([key, value]) => selection?.[key] !== value)) {
-                throw new Error('Release Engine SDK no longer matches the downloaded artifact');
-            }
-        },
-    });
+    const { engine, manifest, identity } = await inspectReleaseEngine(context.rootDir, sdk);
+    const expected = expectedEngineCommit(context.rootDir, identity.version, context.args.engineCommit);
+    if (identity.commitId !== expected) throw commitMismatch(identity.version, expected, identity.commitId);
+    if (receiptPath && Object.entries(identity).some(([key, value]) => selection?.[key] !== value)) {
+        throw new Error('Release Engine SDK no longer matches the downloaded artifact');
+    }
+    const verifyPreparedPayload = () => verifyEnginePayload(engine, manifest, { requireClean: publishing });
     if (selection) {
         context.engineArchive = await prepareReleaseEngineArchive({
-            root: context.rootDir, receiptPath, receipt: selection, localOnly: !publishing,
+            root: context.rootDir, receiptPath, receipt: selection, localOnly: !publishing, verifyPreparedPayload,
         });
         context.engine = { path: sdk, snapshot: context.engineArchive.snapshot, receipt: selection };
     } else {
         // Ignore local extras. Only files in the manifest will reach the published SDK.
+        await verifyPreparedPayload();
         await prepareLocalSnapshot(sdk, identity);
     }
     console.log(`Using prepared Engine SDK ${identity.version}, ${identity.revision}`);

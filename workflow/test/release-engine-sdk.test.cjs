@@ -57,7 +57,7 @@ test('release resolves the current target of annotated and moved engine tags', t
     assert.throws(() => expectedEngineCommit(root, version, 'main'), /40-character/);
 });
 
-test('release resolves relative SDK and receipt paths and checks identity before the payload', { skip: !['win32', 'darwin'].includes(process.platform) }, async t => {
+test('release checks local compatibility and SDK identities before validating payload files', { skip: !['win32', 'darwin'].includes(process.platform) }, async t => {
     const work = fs.mkdtempSync(path.join(root, '.release-test-'));
     t.after(() => fs.rmSync(work, { recursive: true, force: true }));
     const source = path.join(work, 'source');
@@ -75,9 +75,9 @@ test('release resolves relative SDK and receipt paths and checks identity before
     const check = (pattern, { expectedCommit = commitId, withReceipt = false } = {}) => {
         const result = spawnSync(process.execPath, [path.join(root, 'node_modules/gulp/bin/gulp.js'), 'release',
             '--gulpfile', 'workflow/release.js', '--nodejs', '--zip', '--engine-sdk', path.relative(root, sdk),
-            '--publish-dir', publishDir, '--engine-commit', expectedCommit,
+            '--publish-dir', publishDir, ...(expectedCommit ? ['--engine-commit', expectedCommit] : []),
             ...(withReceipt ? ['--engine-sdk-receipt', path.relative(root, receipt)] : [])],
-        { cwd: root, encoding: 'utf8', env: { ...process.env, INIT_CWD: root }, timeout: 30000 });
+        { cwd: root, encoding: 'utf8', env: { ...process.env, INIT_CWD: root, GIT_ALLOW_PROTOCOL: '' }, timeout: 30000 });
         assert.ifError(result.error);
         assert.notEqual(result.status, 0);
         const log = result.stdout + result.stderr;
@@ -88,6 +88,16 @@ test('release resolves relative SDK and receipt paths and checks identity before
     const file = path.join(sdk, 'engine-sdk.json');
     const stampCommit = () => fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), commitId }));
     stampCommit();
+    const manifest = JSON.parse(fs.readFileSync(file));
+    const packageFile = path.join(sdk, 'package.json');
+    const packageJson = fs.readFileSync(packageFile);
+    const unsupportedVersion = '4.0.0-alpha.31';
+    fs.writeFileSync(packageFile, JSON.stringify({ ...JSON.parse(packageJson), version: unsupportedVersion }));
+    fs.writeFileSync(file, JSON.stringify({ ...manifest, engineVersion: unsupportedVersion }));
+    check(/\[Engine compatibility\].*4\.0\.0-alpha\.31.*N >= 32/, { expectedCommit: null });
+    fs.writeFileSync(packageFile, packageJson);
+    fs.writeFileSync(file, JSON.stringify(manifest));
+
     fs.writeFileSync(receipt, '{}');
     check(/no longer matches the downloaded artifact/, { withReceipt: true });
     // A stale SDK should report its commit even when its payload would also fail validation.
@@ -106,6 +116,24 @@ test('release resolves relative SDK and receipt paths and checks identity before
     assert.match(action.stderr, mismatch);
     assert.equal(fs.existsSync(publishDir), false);
     check(/SDK content SHA256 mismatch: .*cc\.d\.ts/);
+
+    // With a receipt, reject a stale ZIP even when the prepared directory has corrupt payload files.
+    const archive = new (require('jszip'))();
+    const artifactName = 'engine.zip';
+    const writeArchive = async archiveCommit => {
+        archive.file('engine-sdk.json', JSON.stringify({ ...manifest, commitId: archiveCommit }));
+        const bytes = await archive.generateAsync({ type: 'nodebuffer' });
+        fs.writeFileSync(path.join(work, artifactName), bytes);
+        fs.writeFileSync(receipt, JSON.stringify({
+            version, commitId, platform: manifest.platform, arch: manifest.arch, nodeAbi: manifest.nodeAbi,
+            revision: manifest.revision, artifactName, zipSha256: 'sha256:' + crypto.createHash('sha256').update(bytes).digest('hex'),
+        }));
+    };
+    await writeArchive(nextCommit);
+    check(new RegExp('expected commit ' + commitId + ', found ' + nextCommit), { withReceipt: true });
+    await writeArchive(commitId);
+    check(/SDK content SHA256 mismatch: .*cc\.d\.ts/, { withReceipt: true });
+
     fs.rmSync(sdk, { recursive: true });
     fs.rmSync(path.join(source, 'native/simulator/Release'), { recursive: true });
     await packSdk({ kind: 'engine', source, output: sdk });

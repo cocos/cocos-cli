@@ -148,7 +148,7 @@ async function verifyEnginePayload(engine, manifest, { requireClean = false, str
     await verifySdkFiles(engine.location, manifest, { strict });
 }
 
-async function validateReleaseEngine(root, sdkPath, selected, options) {
+async function inspectReleaseEngine(root, sdkPath, selected) {
     const selection = resolveEngineSelection(root, { explicitPath: sdkPath });
     const engine = await describeArtifact(selection.path, 'engine');
     const manifest = JSON.parse(await fs.promises.readFile(path.join(engine.location, 'engine-sdk.json'), 'utf8'));
@@ -159,10 +159,14 @@ async function validateReleaseEngine(root, sdkPath, selected, options) {
         || (selected.revision && selected.revision !== engine.revision) || (selected.commitId && selected.commitId !== manifest.commitId))) {
         throw new Error('Downloaded Engine SDK manifest does not match the selected artifact');
     }
-    const identity = { version: engine.version, platform: engine.platform, arch: engine.arch, nodeAbi: engine.nodeAbi, revision: engine.revision,
-        ...(/^[a-f0-9]{40}$/.test(manifest.commitId) ? { commitId: manifest.commitId } : {}) };
-    options?.checkIdentity?.(identity);
     checkEngineCompatibility(selection, root, 'web');
+    const identity = { version: engine.version, platform: engine.platform, arch: engine.arch, nodeAbi: engine.nodeAbi, revision: engine.revision,
+        ...(commitPattern.test(manifest.commitId) ? { commitId: manifest.commitId } : {}) };
+    return { engine, manifest, identity };
+}
+
+async function validateReleaseEngine(root, sdkPath, selected, options) {
+    const { engine, manifest, identity } = await inspectReleaseEngine(root, sdkPath, selected);
     await verifyEnginePayload(engine, manifest, options);
     return identity;
 }
@@ -199,7 +203,7 @@ async function downloadEngineSdk({ root, identity, downloadBase = process.env.DO
     }
 }
 
-async function verifyArchive(root, workspace, file, receipt, { allowLegacyProvenance = false } = {}) {
+async function verifyArchive(root, workspace, file, receipt, { allowLegacyProvenance = false, verifyPreparedPayload } = {}) {
     const { sha256 } = await hashReleaseZip(file);
     if (`sha256:${sha256}` !== receipt.zipSha256) throw new Error(`Engine SDK ZIP SHA-256 mismatch: ${file}`);
     // The extracted SDK and receipt can match even when the ZIP contains a different build.
@@ -213,6 +217,7 @@ async function verifyArchive(root, workspace, file, receipt, { allowLegacyProven
     if (!manifest || manifest.engineVersion !== receipt.version || manifest.revision !== receipt.revision || !sameHost(manifest, receipt)) {
         throw new Error('Engine SDK ZIP does not match the release receipt');
     }
+    await verifyPreparedPayload?.();
     const snapshot = path.join(workspace, 'engine');
     await fs.promises.mkdir(snapshot);
     extractEngineArchive(file, snapshot);
@@ -245,7 +250,7 @@ async function stageReleaseEngine({ source, receipt, archive, destination }) {
 }
 
 async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'), source, receiptPath, receipt, publishDir,
-    keepSnapshot = false, localOnly = false, deferPublish = false }) {
+    keepSnapshot = false, localOnly = false, deferPublish = false, verifyPreparedPayload }) {
     if (receiptPath) {
         if (!/^[\w.+-]+\.zip$/i.test(receipt?.artifactName) || !digestPattern.test(receipt.zipSha256)) {
             throw new Error('Engine SDK receipt must identify the original ZIP filename and SHA-256 for release metadata');
@@ -256,7 +261,7 @@ async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'
             // Keep the exact validated ZIP for bundling and upload, even if the download directory changes.
             const file = path.join(workspace, receipt.artifactName);
             await fs.promises.copyFile(original, file, fs.constants.COPYFILE_FICLONE);
-            return await verifyArchive(root, workspace, file, receipt, { allowLegacyProvenance: localOnly });
+            return await verifyArchive(root, workspace, file, receipt, { allowLegacyProvenance: localOnly, verifyPreparedPayload });
         } catch (error) {
             await fs.promises.rm(workspace, { recursive: true, force: true });
             throw error;
@@ -303,5 +308,5 @@ async function publishEngineArchive(archive, publishDir) {
     return file;
 }
 
-module.exports = { expectedEngineCommit, commitMismatch, releaseArtifactName, verifyEnginePayload, validateReleaseEngine, downloadEngineSdk,
+module.exports = { expectedEngineCommit, commitMismatch, releaseArtifactName, inspectReleaseEngine, verifyEnginePayload, validateReleaseEngine, downloadEngineSdk,
     sourceIdentity, engineRecordName, prepareReleaseEngineArchive, publishEngineArchive, stageReleaseEngine, downloadFromMirror };
