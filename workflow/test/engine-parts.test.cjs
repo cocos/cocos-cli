@@ -385,7 +385,7 @@ test('files sharing an inode are packed as separate plain files', async t => {
     const { root, engine, output } = fixture(t);
     fs.linkSync(path.join(engine, 'cocos/2d/sprite.ts'), path.join(engine, 'cocos/2d/sprite-copy.ts'));
     fs.linkSync(path.join(engine, 'node_modules/dep/index.js'), path.join(engine, 'cocos/2d/from-node-modules.ts'));
-    await packEngineParts({ root, source: engine, output, parts: ['source'] });
+    await packEngineParts({ root, source: engine, output, parts: ['core', 'source'] });
     const index = JSON.parse(fs.readFileSync(path.join(output, '4.0.0/index.json'), 'utf8'));
     const types = [];
     await tar.list({ file: path.join(output, index.parts.source.artifacts.any.file), onReadEntry: entry => types.push([entry.path.replace(/^\.\//, ''), entry.type, entry.size]) });
@@ -403,7 +403,7 @@ test('the dependencies the simulator is compiled with travel in the machine-spec
     write(engine, 'node_modules/gulp/package.json', { name: 'gulp', version: '4.0.2' });
     write(engine, 'node_modules/gulp/index.js');
     write(engine, 'node_modules/unrelated/package.json', { name: 'unrelated', version: '1.0.0' });
-    await packEngineParts({ root, source: engine, output, parts: ['tools'] });
+    await packEngineParts({ root, source: engine, output, parts: ['core', 'tools'] });
     const index = JSON.parse(fs.readFileSync(path.join(output, '4.0.0/index.json'), 'utf8'));
     const listed = [];
     await tar.list({ file: path.join(output, index.parts.tools.artifacts[hostKey()].file), onReadEntry: entry => listed.push(entry.path.replace(/^\.\//, '')) });
@@ -413,6 +413,8 @@ test('the dependencies the simulator is compiled with travel in the machine-spec
 
 test('publishers working on the same registry at the same time keep each other\'s parts in the indexes', async t => {
     const { root, engine, output } = fixture(t);
+    // A version starts with its base part; everything after that may arrive in any order and at the same time.
+    await packEngineParts({ root, source: engine, output, parts: ['core'] });
     await Promise.all([
         packEngineParts({ root, source: engine, output, parts: ['core'] }),
         packEngineParts({ root, source: engine, output, parts: ['source'] }),
@@ -423,13 +425,13 @@ test('publishers working on the same registry at the same time keep each other\'
     assert.deepEqual(Object.keys(index.parts).sort(), ['android', 'core', 'source', 'tools']);
     for (const part of Object.values(index.parts)) for (const artifact of Object.values(part.artifacts)) assert.ok(fs.existsSync(path.join(output, artifact.file)));
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(output, 'index.json'), 'utf8')).engines['4.0.0'].index, '4.0.0/index.json');
-    assert.equal(fs.existsSync(path.join(output, '.publish.lock')), false);
+    assert.deepEqual(fs.readdirSync(output).sort(), ['4.0.0', 'index.json'], 'no lock, and nothing a lock was made from, is left behind');
     assert.deepEqual(fs.readdirSync(path.join(output, '4.0.0')).filter(name => name.endsWith('.tmp')), []);
 });
 
 test('repacking a part writes a new archive and replaces the index in one step; a failed pack leaves the index as it was', async t => {
     const { root, engine, output } = fixture(t);
-    await packEngineParts({ root, source: engine, output, parts: ['tools'] });
+    await packEngineParts({ root, source: engine, output, parts: ['core', 'tools'] });
     const indexFile = path.join(output, '4.0.0/index.json');
     const published = JSON.parse(fs.readFileSync(indexFile, 'utf8')).parts.tools.artifacts[hostKey()];
     const sha256 = file => require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -461,4 +463,144 @@ test('repacking a part writes a new archive and replaces the index in one step; 
         assert.equal(sha256(path.join(output, replaced.file)), replaced.sha256);
         assert.deepEqual(fs.readdirSync(path.join(output, '4.0.0')).filter(name => name.endsWith('.tmp') || name.endsWith('.tar')), []);
     }
+});
+
+test('a version starts with its base parts: a run that would leave it without them writes nothing', async t => {
+    const { root, engine, output } = fixture(t);
+    // The machine that adds only its own parts came first.
+    await assert.rejects(packEnginePartsImpl({ root, source: engine, output, publishAny: false, parts: ['core', 'tools'], makeDefault: true }),
+        /Engine 4\.0\.0 in .* has no core yet, and an engine cannot be installed without it\. Portable parts are published from darwin: publish there first/);
+    // So did a portable part that is not the base.
+    await assert.rejects(packEngineParts({ root, source: engine, output, parts: ['source'] }), /has no core yet.*Publish it first, or in the same run\./);
+    assert.equal(fs.existsSync(output), false);
+
+    // Asked for last, the base part is still published first.
+    const order = [];
+    await packEngineParts({ root, source: engine, output, parts: ['tools', 'source', 'core'], onProgress: part => order.push(part.name) });
+    assert.deepEqual(order, ['core', 'tools', 'source']);
+
+    // A version directory without its base part is never listed, whoever wrote it.
+    write(engine, 'package.json', { name: 'engine', version: '4.0.1', dependencies: { dep: '*' } });
+    write(output, '4.0.1/index.json', { schemaVersion: 1, engineVersion: '4.0.1', revision: 'sha256:interrupted', parts: {} });
+    await assert.rejects(packEnginePartsImpl({ root, source: engine, output, publishAny: false, parts: ['tools'], makeDefault: true }), /Engine 4\.0\.1 in .* has no core yet/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(output, 'index.json'), 'utf8')), { schemaVersion: 1, default: '4.0.0', engines: { '4.0.0': JSON.parse(fs.readFileSync(path.join(output, 'index.json'), 'utf8')).engines['4.0.0'] } });
+    assert.deepEqual(fs.readdirSync(path.join(output, '4.0.1')), ['index.json']);
+});
+
+const git = (cwd, ...args) => require('node:child_process').execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' }).trim();
+
+/** The fixture engine as a clean git checkout with line endings as committed; node_modules is not tracked, as in the engine repository. */
+function checkout(t) {
+    const made = fixture(t);
+    write(made.engine, 'cocos/core/platform/macro.ts', 'export const first = 1;\nexport const second = 2;\n');
+    git(made.engine, 'init', '-q');
+    git(made.engine, 'config', 'core.autocrlf', 'false');
+    write(made.engine, '.git/info/exclude', 'node_modules/\n');
+    git(made.engine, 'add', '-A');
+    git(made.engine, 'commit', '-q', '-m', 'engine');
+    return { ...made, commit: git(made.engine, 'rev-parse', 'HEAD') };
+}
+
+test('a machine adding its own parts publishes under the revision in the index when its engine is at the same commit, whatever its line endings', async t => {
+    const { root, engine, output, commit } = checkout(t);
+    const portable = await packEnginePartsImpl({ root, source: engine, output, publishAny: true, parts: ['core', 'source'] });
+    const indexFile = path.join(output, '4.0.0/index.json');
+    assert.equal(JSON.parse(fs.readFileSync(indexFile, 'utf8')).builtFrom.engineCommit, commit);
+
+    // The same commit checked out the way Git for Windows does by default: text files get CRLF, and git still calls the checkout clean.
+    git(engine, 'config', 'core.autocrlf', 'true');
+    git(engine, 'rm', '-r', '-q', '--cached', '.');
+    git(engine, 'reset', '-q', '--hard');
+    assert.match(fs.readFileSync(path.join(engine, 'cocos/core/platform/macro.ts'), 'utf8'), /first = 1;\r\n/);
+    assert.equal(git(engine, 'status', '--porcelain'), '');
+
+    const host = await packEnginePartsImpl({ root, source: engine, output, publishAny: false, parts: ['core', 'tools'] });
+    assert.equal(host.revision, portable.revision);
+    const index = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
+    assert.equal(index.revision, portable.revision);
+    assert.ok(index.parts.tools.artifacts[hostKey()]);
+    // The files themselves are not the ones that were published: a portable publisher is still held to them.
+    await assert.rejects(packEnginePartsImpl({ root, source: engine, output, publishAny: true, parts: ['source'] }), /already holds parts of another build of engine 4\.0\.0/);
+});
+
+test('a machine adding its own parts is refused when its engine is not the one the portable parts were built from', async t => {
+    const { root, engine, output, commit } = checkout(t);
+    await packEnginePartsImpl({ root, source: engine, output, publishAny: true, parts: ['core'] });
+    const indexFile = path.join(output, '4.0.0/index.json');
+    const before = fs.readFileSync(indexFile, 'utf8');
+    const add = () => packEnginePartsImpl({ root, source: engine, output, publishAny: false, parts: ['tools'] });
+    const untouched = () => {
+        assert.equal(fs.readFileSync(indexFile, 'utf8'), before);
+        assert.deepEqual(fs.readdirSync(path.join(output, '4.0.0')).filter(name => name.startsWith('tools')), []);
+    };
+
+    // Local changes: the commit no longer says what was built, so the files decide, and they differ.
+    write(engine, 'cocos/core/platform/macro.ts', 'export const first = 3;\n');
+    await assert.rejects(add(), new RegExp(`already holds parts of another build of engine 4\\.0\\.0 .*published from engine commit ${commit}; the engine in .* has local changes or is not a git checkout`));
+    untouched();
+    git(engine, 'checkout', '-q', '--', '.');
+
+    // Another commit, even one that changes no portable file.
+    git(engine, 'commit', '-q', '--allow-empty', '-m', 'later');
+    await assert.rejects(add(), new RegExp(`built from commit ${commit}; the engine in .* is at ${git(engine, 'rev-parse', 'HEAD')}`));
+    untouched();
+    git(engine, 'reset', '-q', '--hard', commit);
+
+    // Another engine-parts.json: this machine would cut its parts differently.
+    const other = structuredClone(catalog);
+    other.parts.tools.paths.push('bin/simulator-tools');
+    write(root, 'engine-parts.json', other);
+    await assert.rejects(add(), /engine-parts\.json here cuts the engine differently/);
+    untouched();
+    write(root, 'engine-parts.json', catalog);
+
+    await add();
+    assert.ok(JSON.parse(fs.readFileSync(indexFile, 'utf8')).parts.tools.artifacts[hostKey()]);
+});
+
+test('without a commit on both sides the files are compared, and a snapshot is identified by its engine-sdk.json', async t => {
+    const { root, engine, output } = fixture(t);
+    await packEnginePartsImpl({ root, source: engine, output, publishAny: true, parts: ['core'] });
+    const indexFile = path.join(output, '4.0.0/index.json');
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(indexFile, 'utf8')).builtFrom), ['catalog']);
+    await packEnginePartsImpl({ root, source: engine, output, publishAny: false, parts: ['tools'] });
+    write(engine, 'cocos/core/platform/macro.ts', 'changed');
+    await assert.rejects(packEnginePartsImpl({ root, source: engine, output, publishAny: false, parts: ['tools'] }), /already holds parts of another build of engine 4\.0\.0 .*It records no engine commit/);
+
+    // An Engine SDK snapshot carries the commit it was built from; one built from a modified engine does not count.
+    const snapshot = fixture(t);
+    const commitId = 'a'.repeat(40);
+    write(snapshot.engine, 'engine-sdk.json', { commitId });
+    await packEnginePartsImpl({ ...snapshot, source: snapshot.engine, publishAny: true, parts: ['core'] });
+    assert.equal(JSON.parse(fs.readFileSync(path.join(snapshot.output, '4.0.0/index.json'), 'utf8')).builtFrom.engineCommit, commitId);
+    write(snapshot.engine, 'engine-sdk.json', { commitId: 'b'.repeat(40) });
+    await assert.rejects(packEnginePartsImpl({ ...snapshot, source: snapshot.engine, publishAny: false, parts: ['tools'] }), new RegExp(`built from commit ${commitId}`));
+    // Built from a modified engine, the commit is not trusted and the files decide: the same files are accepted, others are not.
+    write(snapshot.engine, 'engine-sdk.json', { commitId: 'b'.repeat(40), sourceDirty: true });
+    await packEnginePartsImpl({ ...snapshot, source: snapshot.engine, publishAny: false, parts: ['tools'] });
+    write(snapshot.engine, 'cocos/core/platform/macro.ts', 'changed');
+    await assert.rejects(packEnginePartsImpl({ ...snapshot, source: snapshot.engine, publishAny: false, parts: ['tools'] }), /has local changes or is not a git checkout/);
+});
+
+test('a registry lock held from another machine is not taken over; the error names the file to delete once that publisher is known to be gone', async t => {
+    const { root, engine, output } = fixture(t);
+    await packEngineParts({ root, source: engine, output, parts: ['core'] });
+    const indexFile = path.join(output, '4.0.0/index.json');
+    const before = fs.readFileSync(indexFile, 'utf8');
+    // A pid that is not running here says nothing about a process on another machine.
+    const owner = path.join(output, '.publish.lock', 'retired.json');
+    write(output, '.publish.lock/retired.json', { pid: 2 ** 22 + 1, host: 'retired-build-host', since: Date.now(), token: 'retired' });
+
+    await assert.rejects(packEngineParts({ root, source: engine, output, parts: ['source'], lockTimeoutMs: 300 }), error => {
+        assert.match(error.message, /^Timed out waiting for another publisher \(pid \d+ on retired-build-host\) to update the registry index in /);
+        assert.ok(error.message.endsWith(`It was started on retired-build-host, which cannot be checked from this machine. If it is no longer running, delete ${owner} and try again.`), error.message);
+        return true;
+    });
+    assert.equal(fs.readFileSync(indexFile, 'utf8'), before);
+    assert.ok(fs.existsSync(owner));
+
+    fs.rmSync(owner);
+    await packEngineParts({ root, source: engine, output, parts: ['source'] });
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(indexFile, 'utf8')).parts), ['core', 'source']);
+    assert.deepEqual(fs.readdirSync(output).sort(), ['4.0.0', 'index.json']);
 });
