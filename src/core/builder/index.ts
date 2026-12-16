@@ -75,6 +75,9 @@ function ensureBuildLogSink(options: { logDest?: string; taskName?: string; plat
 }
 
 export async function createBuildTask<P extends Platform>(platform: P, options?: IBuildCommandOption) {
+    // 构建这个平台要读的引擎分包还没装的话，先装上。
+    // 放在创建任务这一处：build() 和直接拿任务自己跑的调用方（SDK）走的是同一个检查
+    await ensureEnginePlatform(platform);
     if (!options) {
         options = await pluginManager.getOptionsByPlatform(platform);
     }
@@ -112,8 +115,6 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
 
     // 显示构建开始信息
     try {
-        // 构建这个平台要读的引擎分包还没装的话，先装上
-        await ensureEnginePlatform(platform);
         const builder = await createBuildTask(platform, options);
         newConsole.buildStart(platform);
 
@@ -151,6 +152,7 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
 export async function createBundleBuildTask(bundleOptions: IBundleBuildOptions) {
     const { BundleManager } = await import('./worker/builder/asset-handler/bundle');
     const options = bundleOptions.buildTaskOptions;
+    await ensureEnginePlatform(options.platform);
     return await BundleManager.create(options);
 }
 
@@ -163,7 +165,6 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
 
     try {
         bundleOptions.logDest = ensureBuildLogSink({ platform: options.platform }, tasksLabel, bundleOptions.logDest);
-        await ensureEnginePlatform(options.platform);
         newConsole.stage('BUNDLE', `${tasksLabel} (${options.platform}) starting...`);
         console.debug('Start build task, options:', options);
         newConsole.trackMemoryStart(`builder:build-bundle-total`);
@@ -204,8 +205,13 @@ export async function createBuildStageTask(taskId: string, stageName: string, op
 
 async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: string, options: IBuildStageOptions, buildOptions?: IBuildTaskOption<any>) {
     options.dest = utils.Path.resolveToRaw(options.dest);
+    const registered = pluginManager.getBuildStageWithHookTasks(options.platform, stageName);
+    // A stage the platform does not have is skipped when the task runs, and reads nothing from the engine.
+    if (registered) {
+        await ensureStageEngineParts(stageName, options.platform, buildOptions);
+    }
     const { BuildStageTask } = await import('./worker/builder/stage-task-manager');
-    const stageConfig = pluginManager.getBuildStageWithHookTasks(options.platform, stageName) || {
+    const stageConfig = registered || {
         name: stageName,
         hook: stageName,
     };
@@ -265,6 +271,19 @@ function stageNeedsEngineParts(stageName: string): boolean {
     return stageName !== 'run' && stageName !== 'upload' && stageName !== 'publish';
 }
 
+/**
+ * Called where a stage task is created, so that executeBuildStageTask, each platform of a cascade, and callers that take
+ * the task from createBuildStageTask all pass the same check. make/run stages use the engine path saved in
+ * cocos.compile.config.json, which may differ from the current default selection: parts are installed for that engine.
+ * Web `run` / `upload` / `publish` only serve or ship an existing build; they must not pull build-tools/source just
+ * because the platform's build parts list includes them.
+ */
+async function ensureStageEngineParts(stageName: string, platform: string, buildOptions?: IBuildTaskOption<any>): Promise<void> {
+    if (!stageNeedsEngineParts(stageName)) return;
+    const savedEngine = buildOptions && savedBuildEnginePath(buildOptions);
+    await ensureEnginePlatform(platform, savedEngine ? { enginePath: savedEngine } : undefined);
+}
+
 export async function executeBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions, onProgress?: BuildStageProgressCallback): Promise<IBuildResultData> {
     if (!options.taskName) {
         options.taskName = stageName;
@@ -274,18 +293,12 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
     ensureBuildLogSink(options, options.taskName, options.logDest);
 
     try {
-        // make/run stages use the engine path saved in cocos.compile.config.json, which may
-        // differ from the current default selection — install parts for that engine first.
+        // The saved build options are read first: they name the engine the stage will use, and
+        // ensureStageEngineParts installs parts for that engine when the stage task is created.
         options.dest = utils.Path.resolveToRaw(options.dest);
         const buildOptions = readBuildTaskOptions(options.dest);
         if (!buildOptions) {
             throw new Error('Build options is not exist!');
-        }
-        const savedEngine = savedBuildEnginePath(buildOptions);
-        // Web `run` / `upload` / `publish` only serve or ship an existing build; they must not pull
-        // build-tools/source just because the platform's build parts list includes them.
-        if (stageNeedsEngineParts(stageName)) {
-            await ensureEnginePlatform(options.platform, savedEngine ? { enginePath: savedEngine } : undefined);
         }
         mergeBuildStageRuntimeOptions(buildOptions, options);
         let result: IBuildResultData;
