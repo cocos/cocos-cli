@@ -635,6 +635,53 @@ describe('two processes installing into one engine directory', () => {
         }
     });
 
+    it('joins a first install that claimed the directory after it was looked at, whatever that install had written by then', async () => {
+        const lib = require('../../../../workflow/engine-parts') as { readManagedEngine(directory: string): unknown };
+        const readManagedEngine = lib.readManagedEngine;
+        // 另一个进程的第一次安装走到了哪一步：只写了 engine.json；还是已经开始解压，package.json 刚落地、内容还不全
+        for (const extracting of [false, true]) {
+            const engine = fresh('engine');
+            const waitingMessage = `[Engine] Waiting for another process to finish installing engine parts into ${engine}`;
+            const err = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+            let looked = false;
+            // 这个进程第一次看目录时还什么都没有；它一看完，另一个进程就占了目录、拿着锁开始装
+            const look = jest.spyOn(lib, 'readManagedEngine').mockImplementation((directory: string) => {
+                const seen = readManagedEngine(directory);
+                if (directory === engine && !looked) {
+                    looked = true;
+                    write(engine, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: VERSION, revision, registry });
+                    write(engine, '.engine-parts/lock/first-installer.json', { pid: process.pid, host: hostname(), since: Date.now() });
+                    if (extracting) write(engine, 'package.json', '{ "name": "engine", "vers');
+                }
+                return seen;
+            });
+            let returned = false;
+            const preparing = prepareEngine({ explicitPath: engine });
+            void preparing.then(() => { returned = true; }, () => { returned = true; });
+            try {
+                // 不能把装到一半的目录当成完整的引擎返回：要去等那把锁
+                const deadline = Date.now() + 10_000;
+                while (!err.mock.calls.some(call => String(call[0]) === waitingMessage)) {
+                    expect(returned).toBe(false);
+                    expect(Date.now()).toBeLessThan(deadline);
+                    await new Promise(resolve => setTimeout(resolve, 20));
+                }
+                expect(installed(engine)).toEqual([]);
+                // 那个进程没装完就停了：放开锁之后由这个进程接着装完，返回时基础分包已经在了
+                rmSync(state(engine, 'lock'), { recursive: true });
+                await preparing;
+                expect(installed(engine)).toEqual(['core']);
+                expect(JSON.parse(readFileSync(join(engine, 'package.json'), 'utf8')).version).toBe(VERSION);
+                expect(existsSync(state(engine, 'lock'))).toBe(false);
+            } finally {
+                look.mockRestore();
+                err.mockRestore();
+                rmSync(state(engine, 'lock'), { recursive: true, force: true });
+                await preparing.catch(() => undefined);
+            }
+        }
+    });
+
     it('does not remove a lock somebody else holds when it finishes', async () => {
         const engine = await managedEngine();
         const taken = { pid: process.pid, host: hostname(), since: Date.now(), token: 'someone-else' };

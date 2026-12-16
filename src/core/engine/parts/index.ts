@@ -303,19 +303,24 @@ export async function installEngine(target: string, version: string, registry: s
 export async function prepareEngine(request: EngineRequest = {}): Promise<void> {
     const root = GlobalPaths.workspace;
     const located = locateEngine(root, request);
-    if (shared.readManagedEngine(located.path)) {
+    // 目录已经归安装器管：等正在装的那个进程装完，没装完的基础分包接着装
+    const joinInstall = async (): Promise<boolean> => {
+        if (!shared.readManagedEngine(located.path)) return false;
         await ensureEngineParts(enginePartsCatalog().base, { enginePath: located.path });
+        return true;
+    };
+    if (await joinInstall()) return;
+    // 下面每一处“这个目录不归我们装”的判断，看的都是另一个进程可能正在装的目录，看的时候没有拿锁。
+    // 安装器先写 engine.json，再往目录里放引擎的文件。所以判断完再读一次 engine.json：
+    // 刚才看到的东西如果是安装器放的，这时一定读得到，就去等它装完，而不是把装到一半的目录当成完整的引擎。
+    if (existsSync(join(located.path, 'package.json'))) {
+        await joinInstall();
         return;
     }
-    if (existsSync(join(located.path, 'package.json'))) return;
     const registry = shared.engineRegistry(root);
     if (!registry) return; // 没有下载源：交给选引擎那一步报“引擎不存在”
     if (located.configured && !await isReadyForFirstInstall(located.path)) {
-        // Another process may have claimed the path (written engine.json) since the check above.
-        // Join its locked install instead of returning and later failing engine selection.
-        if (shared.readManagedEngine(located.path)) {
-            await ensureEngineParts(enginePartsCatalog().base, { enginePath: located.path });
-        }
+        await joinInstall();
         return;
     }
     const index = await readRegistryIndex(registry);
