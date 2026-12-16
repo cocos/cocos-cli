@@ -307,18 +307,21 @@ async function selectPreparedEngine() {
     const sdk = await fs.realpath(context.args.engineSdk);
     if (path.relative(context.rootDir, sdk) === '') throw new Error('The Engine SDK must be a separate directory from the CLI workspace');
     const publishing = context.configs.some(config => config.upload);
+    const receiptPath = context.args.engineSdkReceipt;
+    const selection = receiptPath ? await fs.readJson(receiptPath) : undefined;
     const identity = await validateReleaseEngine(context.rootDir, sdk, undefined, {
         requireClean: publishing,
+        checkIdentity(identity) {
+            const expected = expectedEngineCommit(context.rootDir, identity.version, context.args.engineCommit);
+            if (identity.commitId !== expected) throw commitMismatch(identity.version, expected, identity.commitId);
+            if (receiptPath && Object.entries(identity).some(([key, value]) => selection?.[key] !== value)) {
+                throw new Error('Release Engine SDK no longer matches the downloaded artifact');
+            }
+        },
     });
-    const expected = expectedEngineCommit(context.rootDir, identity.version, context.args.engineCommit);
-    if (identity.commitId !== expected) throw commitMismatch(identity.version, expected, identity.commitId);
-    const selection = context.args.engineSdkReceipt ? await fs.readJson(context.args.engineSdkReceipt) : undefined;
-    if (context.args.engineSdkReceipt && Object.entries(identity).some(([key, value]) => selection?.[key] !== value)) {
-        throw new Error('Release Engine SDK no longer matches the downloaded artifact');
-    }
     if (selection) {
         context.engineArchive = await prepareReleaseEngineArchive({
-            root: context.rootDir, receiptPath: context.args.engineSdkReceipt, receipt: selection, localOnly: !publishing,
+            root: context.rootDir, receiptPath, receipt: selection, localOnly: !publishing,
         });
         context.engine = { path: sdk, snapshot: context.engineArchive.snapshot, receipt: selection };
     } else {

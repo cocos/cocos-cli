@@ -57,12 +57,13 @@ test('release resolves the current target of annotated and moved engine tags', t
     assert.throws(() => expectedEngineCommit(root, version, 'main'), /40-character/);
 });
 
-test('release resolves relative SDK and receipt paths before installing dependencies', { skip: !['win32', 'darwin'].includes(process.platform) }, async t => {
+test('release resolves relative SDK and receipt paths and checks identity before the payload', { skip: !['win32', 'darwin'].includes(process.platform) }, async t => {
     const work = fs.mkdtempSync(path.join(root, '.release-test-'));
     t.after(() => fs.rmSync(work, { recursive: true, force: true }));
     const source = path.join(work, 'source');
     const sdk = path.join(work, 'local sdk');
     const receipt = path.join(work, 'selection record.json');
+    const publishDir = path.join(work, 'publish');
     for (const file of [...REQUIRED.engine, ...policy.requiredFiles.source]) {
         fs.mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
         fs.writeFileSync(path.join(source, file), '{}');
@@ -71,37 +72,48 @@ test('release resolves relative SDK and receipt paths before installing dependen
     fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ name: 'engine', version }));
     require('./engine-output-fixture.cjs')(source, version);
     const commitId = 'a'.repeat(40);
-    const check = pattern => {
+    const check = (pattern, { expectedCommit = commitId, withReceipt = false } = {}) => {
         const result = spawnSync(process.execPath, [path.join(root, 'node_modules/gulp/bin/gulp.js'), 'release',
             '--gulpfile', 'workflow/release.js', '--nodejs', '--zip', '--engine-sdk', path.relative(root, sdk),
-            '--engine-sdk-receipt', path.relative(root, receipt), '--engine-commit', commitId],
+            '--publish-dir', publishDir, '--engine-commit', expectedCommit,
+            ...(withReceipt ? ['--engine-sdk-receipt', path.relative(root, receipt)] : [])],
         { cwd: root, encoding: 'utf8', env: { ...process.env, INIT_CWD: root }, timeout: 30000 });
         assert.ifError(result.error);
         assert.notEqual(result.status, 0);
         const log = result.stdout + result.stderr;
         assert.match(log, pattern);
-        assert.doesNotMatch(log, /Starting 'installDeps'/);
+        assert.equal(fs.existsSync(publishDir), false);
     };
     await packSdk({ kind: 'engine', source, output: sdk });
     const file = path.join(sdk, 'engine-sdk.json');
-    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), commitId }));
+    const stampCommit = () => fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), commitId }));
+    stampCommit();
     fs.writeFileSync(receipt, '{}');
-    check(/no longer matches the downloaded artifact/);
+    check(/no longer matches the downloaded artifact/, { withReceipt: true });
+    // A stale SDK should report its commit even when its payload would also fail validation.
+    fs.writeFileSync(path.join(sdk, 'bin/.declarations/cc.d.ts'), 'corrupted');
+    const nextCommit = 'b'.repeat(40);
+    const mismatch = new RegExp(`expected commit ${nextCommit}, found ${commitId}`);
+    check(mismatch, { expectedCommit: nextCommit });
+    const action = spawnSync(process.execPath, [path.join(root, '.github/actions/release/release-build.js')], {
+        cwd: root, encoding: 'utf8', timeout: 30000,
+        env: { ...process.env, GITHUB_WORKSPACE: root, GITHUB_OUTPUT: path.join(work, 'github-output'), PUBLISH_DIR: publishDir,
+            NODEJS: 'true', ELECTRON: 'false', UPLOAD: 'false', CREATE_ZIP: 'true', RELEASE_ENGINE_SDK: sdk,
+            RELEASE_ENGINE_SDK_RECEIPT: '', RELEASE_ENGINE_COMMIT: nextCommit },
+    });
+    assert.ifError(action.error);
+    assert.equal(action.status, 1);
+    assert.match(action.stderr, mismatch);
+    assert.equal(fs.existsSync(publishDir), false);
+    check(/SDK content SHA256 mismatch: .*cc\.d\.ts/);
     fs.rmSync(sdk, { recursive: true });
     fs.rmSync(path.join(source, 'native/simulator/Release'), { recursive: true });
     await packSdk({ kind: 'engine', source, output: sdk });
+    stampCommit();
     check(/Missing Engine SDK build artifact: native\/simulator/);
     // Adding loose files after packing cannot repair a manifest that omits the simulator.
     require('./engine-output-fixture.cjs')(sdk, version);
-    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), commitId }));
-    fs.rmSync(receipt);
-    const result = spawnSync(process.execPath, [path.join(root, 'node_modules/gulp/bin/gulp.js'), 'release',
-        '--gulpfile', 'workflow/release.js', '--nodejs', '--zip', '--engine-sdk', sdk, '--engine-commit', commitId],
-    { cwd: root, encoding: 'utf8', timeout: 30000 });
-    assert.ifError(result.error);
-    assert.notEqual(result.status, 0);
-    assert.match(result.stdout + result.stderr, /Missing Engine SDK manifest entry: native\/simulator/);
-    assert.doesNotMatch(result.stdout + result.stderr, /Starting 'installDeps'/);
+    check(/Missing Engine SDK manifest entry: native\/simulator/);
 });
 
 test('release Engine downloads require HTTPS or certificate-verified FTPS', async t => {
@@ -305,8 +317,19 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     const receiptPath = path.join(downloaded.workspace, key);
     assert.equal(await downloadEngineSdk({ ...args, identity: { ...identity, commitId: 'b'.repeat(40) } }), undefined);
     objects.set(base + key, () => Response.json({ ...receipt, commitId: 'b'.repeat(40) }));
+    objects.set(base + released.name, () => assert.fail('A stale CDN record must not download its ZIP'));
     await assert.rejects(downloadEngineSdk(args), /Invalid Engine SDK CDN record/);
     objects.set(base + key, () => Response.json(receipt));
+    // A ZIP can have a valid recorded digest and still contain an older SDK than the receipt describes.
+    const staleCommit = 'b'.repeat(40);
+    const staleZip = await require('jszip').loadAsync(payload);
+    staleZip.file('engine-sdk.json', JSON.stringify({ ...JSON.parse(originalManifest), commitId: staleCommit }));
+    staleZip.remove('package.json');
+    const staleBytes = await staleZip.generateAsync({ type: 'nodebuffer', platform: 'UNIX' });
+    fs.writeFileSync(path.join(work, released.name), staleBytes);
+    await assert.rejects(prepareReleaseEngineArchive({ root, receiptPath: path.join(work, key), receipt: {
+        ...receipt, zipSha256: 'sha256:' + crypto.createHash('sha256').update(staleBytes).digest('hex'),
+    } }), new RegExp(`expected commit ${commitId}, found ${staleCommit}`));
     objects.set(base + released.name, () => new Response('corrupted'));
     await assert.rejects(downloadEngineSdk(args), /ZIP SHA-256 mismatch/);
     objects.set(base + released.name, () => new Response(null, { status: 503 }));

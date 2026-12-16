@@ -17,6 +17,8 @@ const { zipArchive, publishArchive, windowsTar, readGitCommit, hasGitChanges } =
 const sourcePolicy = require('./engine-source-policy.json');
 const { selectRefs } = require('./sdk-engine-sources');
 const commitPattern = /^[a-f0-9]{40}$/;
+// Git for Windows can put GNU tar ahead of the ZIP-capable Windows tar.
+const archiveTar = process.platform === 'win32' ? windowsTar : 'tar';
 
 function readEngineRefs(repository) {
     return execFileSync('git', ['ls-remote', '--heads', '--tags', repository], {
@@ -157,10 +159,12 @@ async function validateReleaseEngine(root, sdkPath, selected, options) {
         || (selected.revision && selected.revision !== engine.revision) || (selected.commitId && selected.commitId !== manifest.commitId))) {
         throw new Error('Downloaded Engine SDK manifest does not match the selected artifact');
     }
+    const identity = { version: engine.version, platform: engine.platform, arch: engine.arch, nodeAbi: engine.nodeAbi, revision: engine.revision,
+        ...(/^[a-f0-9]{40}$/.test(manifest.commitId) ? { commitId: manifest.commitId } : {}) };
+    options?.checkIdentity?.(identity);
     checkEngineCompatibility(selection, root, 'web');
     await verifyEnginePayload(engine, manifest, options);
-    return { version: engine.version, platform: engine.platform, arch: engine.arch, nodeAbi: engine.nodeAbi, revision: engine.revision,
-        ...(/^[a-f0-9]{40}$/.test(manifest.commitId) ? { commitId: manifest.commitId } : {}) };
+    return identity;
 }
 
 function hashedArchiveName(engine, sha256) {
@@ -198,6 +202,17 @@ async function downloadEngineSdk({ root, identity, downloadBase = process.env.DO
 async function verifyArchive(root, workspace, file, receipt, { allowLegacyProvenance = false } = {}) {
     const { sha256 } = await hashReleaseZip(file);
     if (`sha256:${sha256}` !== receipt.zipSha256) throw new Error(`Engine SDK ZIP SHA-256 mismatch: ${file}`);
+    // The extracted SDK and receipt can match even when the ZIP contains a different build.
+    // Read only the identity metadata before extracting the SDK payload.
+    const manifest = JSON.parse(execFileSync(archiveTar, ['-xOf', file, 'engine-sdk.json'], {
+        encoding: 'utf8', maxBuffer: Infinity,
+    }));
+    if (manifest?.commitId !== receipt.commitId) {
+        throw commitMismatch(receipt.version, receipt.commitId, manifest?.commitId);
+    }
+    if (!manifest || manifest.engineVersion !== receipt.version || manifest.revision !== receipt.revision || !sameHost(manifest, receipt)) {
+        throw new Error('Engine SDK ZIP does not match the release receipt');
+    }
     const snapshot = path.join(workspace, 'engine');
     await fs.promises.mkdir(snapshot);
     extractEngineArchive(file, snapshot);
@@ -209,9 +224,7 @@ async function verifyArchive(root, workspace, file, receipt, { allowLegacyProven
 }
 
 function extractEngineArchive(archive, destination) {
-    // Git for Windows can put GNU tar ahead of the ZIP-capable Windows tar.
-    const tar = process.platform === 'win32' ? windowsTar : 'tar';
-    execFileSync(tar, ['-xf', archive, '-C', destination], { stdio: 'inherit' });
+    execFileSync(archiveTar, ['-xf', archive, '-C', destination], { stdio: 'inherit' });
 }
 
 async function stageReleaseEngine({ source, receipt, archive, destination }) {
