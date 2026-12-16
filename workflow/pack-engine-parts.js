@@ -168,33 +168,59 @@ function engineCommit(source) {
 /** How engine-parts.json cuts the engine. Read from the parsed file, so line endings and spacing do not change it. */
 const catalogDigest = catalog => `sha256:${crypto.createHash('sha256').update(JSON.stringify({ base: catalog.base, parts: catalog.parts })).digest('hex')}`;
 
+/** What a version records about the build it holds. Every publisher that adds to the version is held to it. */
+const buildIdentity = (catalog, commit) => ({ ...(commit ? { engineCommit: commit } : {}), catalog: catalogDigest(catalog) });
+
 /**
- * The revision a machine that adds only its own parts publishes under: the one the portable publisher wrote into the index.
- * The portable files here are not what clients download, and they are not the same bytes on every machine (a checkout that
- * converts line endings, a rebuild), so they are not hashed again when the engine commit says both machines built the same
- * source. Without a commit on both sides the files are all there is to compare.
+ * The revision to publish under when the version is already in the registry, after checking that this run publishes the same build.
+ *
+ * The cut of the engine and the engine commit are checked for every publisher, the one that republishes portable parts included:
+ * a version whose index says one thing while some of its archives were made from another cannot be added to by anybody afterwards.
+ *
+ * A machine that adds only its own parts publishes none of the portable files, and its copy of them is not the same bytes on
+ * every machine (a checkout that converts line endings, a rebuild), so they are not hashed again when the engine commit says
+ * both machines built the same source. A portable publisher is identified by the files it publishes, and so is any publisher
+ * when there is no commit on both sides.
  */
-async function hostPublisherRevision(planned, index, directory) {
+async function publishedRevision(planned, index, directory, { commit, publishAny }) {
     const { plan } = planned;
     const from = index.builtFrom ?? {};
     if (from.catalog && from.catalog !== catalogDigest(planned.catalog)) {
-        throw new Error(`engine-parts.json here cuts the engine differently from the one engine ${plan.version} in ${directory} was published with. Add this machine's parts with the cocos-cli commit that published the portable parts.`);
+        throw new Error(`engine-parts.json here cuts the engine differently from the one engine ${plan.version} in ${directory} was published with. `
+            + `Parts cut in different ways cannot share a version: add to it with the cocos-cli commit that published it, or remove ${directory} (or use another output) to publish the version again.`);
     }
-    const commit = engineCommit(plan.root);
-    if (from.engineCommit && commit) {
-        if (commit !== from.engineCommit) {
-            throw new Error(`${directory} holds engine ${plan.version} built from commit ${from.engineCommit}; the engine in ${plan.root} is at ${commit}. Add this machine's parts from the same engine commit.`);
-        }
-        return index.revision;
+    if (from.engineCommit && commit && commit !== from.engineCommit) {
+        throw new Error(`${directory} holds engine ${plan.version} built from commit ${from.engineCommit}; the engine in ${plan.root} is at ${commit}. Add to this version from the same engine commit.`);
     }
+    if (!publishAny && from.engineCommit && commit) return index.revision;
     const revision = await engineRevision(planned);
     if (revision !== index.revision) {
-        const why = from.engineCommit
-            ? `It was published from engine commit ${from.engineCommit}; the engine in ${plan.root} has local changes or is not a git checkout, so its files were compared instead and they differ.`
-            : 'It records no engine commit (its portable parts came from an engine with local changes or without git), so the files were compared instead and they differ: a checkout that converts line endings, or a rebuild, is enough for that. Publish the portable parts from a clean git checkout to have machines matched by commit.';
+        const why = publishAny
+            ? `The portable parts of a version come from one build${from.engineCommit && commit ? ` (both are at engine commit ${commit}, so this is a rebuild whose files differ)` : ''}: remove ${directory} or use another output to publish the version again.`
+            : from.engineCommit
+                ? `It was published from engine commit ${from.engineCommit}; the engine in ${plan.root} has local changes or is not a git checkout, so its files were compared instead and they differ.`
+                : 'It records no engine commit (its portable parts came from an engine with local changes or without git), so the files were compared instead and they differ: a checkout that converts line endings, or a rebuild, is enough for that. Publish the portable parts from a clean git checkout to have machines matched by commit.';
         throw new Error(`${directory} already holds parts of another build of engine ${plan.version} (${index.revision}); this one is ${revision}. ${why}`);
     }
     return index.revision;
+}
+
+/**
+ * Simulator output is ignored by git and stays where it is when another commit is checked out, so neither a clean checkout nor
+ * the portable files say which build it belongs to. Its own marker does: the commit when the version records one, and always the
+ * engine version and the machine it was built for, which is what the index will say about the archive.
+ */
+function checkSimulatorOutput(root, files, { commit, version }) {
+    const { simulatorDirectories, requireSimulatorCommit } = require('./pack-sdk');
+    if (commit) requireSimulatorCommit(root, files, commit);
+    for (const [directory] of simulatorDirectories) {
+        const relative = `${directory}/simulator-artifact.json`;
+        if (!files.some(file => file.path === relative)) continue;
+        const marker = readJson(path.join(root, relative));
+        if (marker.engineVersion !== version || marker.platform !== process.platform || marker.arch !== process.arch) {
+            throw new Error(`Simulator output in ${root} is not a build of engine ${version} for ${process.platform}-${process.arch}: ${relative} records engine ${marker.engineVersion} for ${marker.platform}-${marker.arch}. Rebuild the simulator.`);
+        }
+    }
 }
 
 /**
@@ -265,6 +291,9 @@ async function packEngineParts(options) {
             const files = groups.get(name);
             return { name, artifact: artifactKey(catalog, name), files: files.length, unpackedBytes: files.reduce((sum, file) => sum + file.bytes, 0) };
         }),
+        // node_modules has no marker of the build it belongs to. What can be told is whether it fits what the engine asks for:
+        // dependencies left from another commit show up here.
+        dependencyWarnings: plan.graph.warnings,
     };
     if (options.dryRun) return summary;
 
@@ -286,25 +315,21 @@ async function packEngineParts(options) {
                 ? `Portable parts are published from ${PORTABLE_PUBLISHER}: publish there first, then add the parts of this machine.`
                 : `Publish ${lacking.length > 1 ? 'them' : 'it'} first, or in the same run.`));
     }
-    summary.revision = existing && !publishAny ? await hostPublisherRevision(planned, existing, directory) : await engineRevision(planned);
+    const commit = engineCommit(plan.root);
+    summary.revision = existing ? await publishedRevision(planned, existing, directory, { commit, publishAny }) : await engineRevision(planned);
+    // What the version is held to: what its index records, or what this run records when it is the first to publish the version.
+    const builtFrom = existing ? existing.builtFrom ?? {} : buildIdentity(catalog, commit);
+    for (const part of summary.parts) {
+        if (willPublish(part)) checkSimulatorOutput(plan.root, groups.get(part.name), { commit: builtFrom.engineCommit ?? commit, version: plan.version });
+    }
     await fsp.mkdir(directory, { recursive: true });
 
     /** Read, merge and write the version index while no other publisher does the same. */
     const locked = action => withPublishLock(summary.output, action, options.lockTimeoutMs);
     const updateIndex = change => locked(async () => {
-        let index;
-        if (fs.existsSync(indexFile)) {
-            index = readJson(indexFile);
-        } else {
-            // What every later publisher of this version is matched against.
-            const commit = engineCommit(plan.root);
-            index = {
-                schemaVersion: 1, engineVersion: plan.version, revision: summary.revision,
-                builtFrom: { ...(commit ? { engineCommit: commit } : {}), catalog: catalogDigest(catalog) },
-                parts: {},
-            };
-        }
-        if (index.revision !== summary.revision) {
+        const index = fs.existsSync(indexFile) ? readJson(indexFile) : { schemaVersion: 1, engineVersion: plan.version, revision: summary.revision, builtFrom, parts: {} };
+        // The checks above read the index before the lock was taken. Another publisher may have created or replaced the version since.
+        if (index.revision !== summary.revision || JSON.stringify(index.builtFrom ?? {}) !== JSON.stringify(builtFrom)) {
             throw new Error(`${directory} already holds parts of another build of engine ${plan.version} (${index.revision}); this one is ${summary.revision}. Parts of different builds cannot share a version directory: remove it or use another output.`);
         }
         const superseded = change(index);
@@ -364,8 +389,9 @@ async function main() {
             + 'Cuts a prepared engine into the parts of engine-parts.json and writes a download registry.\n'
             + 'Existing archives of the same engine build are kept, so machine-specific parts can be added from another machine with --parts.\n'
             + `Portable (any) parts are published from ${PORTABLE_PUBLISHER} only; other machines add host-specific parts. --publish-any overrides that.\n`
-            + 'A version starts with its base parts. A machine that adds only its own parts publishes under the revision already in the index,\n'
-            + 'after checking that its engine is at the commit the portable parts were built from (or, without a commit on both sides, has the same files).\n'
+            + 'A version starts with its base parts, and records the engine commit and the cut of engine-parts.json it was published with: every later publisher must match both.\n'
+            + 'A machine that adds only its own parts then publishes under the revision already in the index; without a commit on both sides the files are compared instead.\n'
+            + 'Simulator output must carry the marker of a build from that commit, for this engine version and this machine.\n'
             + 'Archives are named by content and the indexes are replaced in one step, so a run that stops half way leaves the registry usable; publishers can run at the same time.\n'
             + 'Superseded archives are kept on disk so in-flight downloads and concurrent publishes stay valid; clean them up separately.');
         return;
@@ -378,6 +404,7 @@ async function main() {
         publishAny: values['publish-any'] || undefined,
         onProgress: part => console.error(`[engine parts] ${part.name}: ${part.files} files, ${megabytes(part.unpackedBytes)}`),
     });
+    for (const warning of summary.dependencyWarnings) console.error(`[engine parts] installed dependency does not match what the engine asks for: ${warning}`);
     console.log(JSON.stringify(summary, null, 2));
 }
 

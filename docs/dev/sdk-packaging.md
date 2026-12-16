@@ -179,7 +179,10 @@ npm run test:engine-parts
 - **先发基础分包。** 引擎是从基础分包（`engine-parts.json` 的 `base`，现在是 `core`）装起来的，所以一个版本先要有它：下载源里还没有基础分包、这次也不发它的话，命令在写任何文件之前报错。一次发多个分包时基础分包排在最前面。版本只有在基础分包发布之后才写进根目录的 `index.json`、才能成为默认版本。实际流程就是先在 macOS 上发，再到 Windows 上补。
 - **只补本机分包的机器不重新算 revision。** 版本的 `index.json` 由发 `any` 的那台机器建立，里面的 `revision` 就是这个版本的 revision，`builtFrom` 记着它是从哪个引擎提交（`engineCommit`）、按哪份 `engine-parts.json`（`catalog`）切出来的。补本机分包的机器核对两件事：自己的 `engine-parts.json` 切法相同；自己的引擎在同一个提交上、没有本地修改（引擎是 Engine SDK 快照时读它的 `engine-sdk.json`）。对上了就直接用索引里的 revision，不比较文件内容——Windows 上 Git 默认把换行转成 CRLF，重新编译的产物也不保证逐字节相同，这些都不影响。提交不同会报错并写出两边的提交。
 - 任何一边没有可用的提交（引擎不是 git 仓库、有本地修改，或者 `any` 是从这样的引擎发的）时，退回到比较文件内容：内容相同才接受。这种情况下换行被转换过的检出对不上，报错里会说明原因。
-- 再次发 `any` 的机器仍然按文件内容核对 revision，和以前一样。
+- **再次发 `any` 的机器也按 `builtFrom` 核对。** 切法和提交这两项对每一台往已有版本里加分包的机器都查，重发 `any` 的那台也一样：`engine-parts.json` 改过（哪怕只改了分包的依赖、文件一个没动）或者引擎换了提交，都会报错。它发的就是 `any` 的文件，所以在这之外仍然按文件内容核对 revision。要按新的切法或新的提交重发这个版本，先删掉下载源里这个版本的目录（或者换一个输出目录），再从基础分包发起。
+- **模拟器产物要有对得上的构建标记。** 模拟器的产物被 git 忽略，切换提交之后旧的还留在原地，检出是否干净说明不了它是哪次构建的。所以发布带模拟器产物的分包时读它的 `simulator-artifact.json`：版本记了引擎提交的，标记里的提交必须相同，没有标记或对不上都报 `Simulator commit mismatch` / `Missing Engine SDK build artifact`，重新构建模拟器即可；标记里的引擎版本、系统和架构也必须是这个版本、这台机器。版本没有记提交时只查后面这几项。
+- **编译产物没有构建标记。** `bin` 下的引擎编译产物（声明文件、dev-cli、cc-min 等）也被 git 忽略，但不像模拟器那样带标记；分包命令只切分已经准备好的引擎，不重新编译。所以从源码检出发布时，命令无法证明这些产物是当前提交编译出来的：切换提交后请先重新编译再发布。`pack:engine-sdk` 是在同一次运行里重新编译来保证这一点的，分包命令没有这一步。
+- **`node_modules` 没有构建标记。** `build-tools` 装的是引擎的 `node_modules`，同样被 git 忽略，但没有东西记录它是在哪个提交上安装的，发布时无法证明。能查的是装的版本是否满足引擎 `package.json` 的要求：不满足的列在输出的 `dependencyWarnings` 里并打印到 stderr，不拦截发布。切换提交后请先重新安装依赖再发 `build-tools`。
 
 ```text
 <下载源>/index.json                      有哪些引擎版本，默认用哪个
@@ -194,7 +197,7 @@ npm run test:engine-parts
 - 没有指定引擎目录、CLI 也没有自带 `packages/engine` 时，引擎装到 `~/.cocos/engines/<引擎版本>`（`COCOS_ENGINE_STORE` 可改）。版本取工程的 `engineSdk.version`，没有就取下载源的默认版本。
 - 指定的引擎目录（`--engine-path`、工程 `engineSdk.path`、`config.local.json` 的 `enginePath`）不存在或为空时，引擎装在那个目录里。
 - 只有这样装出来的引擎目录会被补装分包。源码目录和整份 Engine SDK 当作完整引擎使用，CLI 不向里面下载，也不检查分包。
-- 下载按索引核对大小和 SHA-256，压缩包里只接受普通文件。同一个引擎目录同时只有一个进程在装，其它进程等它装完。重装一个分包之前先删掉引擎目录里属于它的旧文件（按 `engine-parts.json` 判断归属，不动别的分包的文件），上一份里有、这一份里没有的文件不会留下。下载源换成了同版本的另一个 revision 时报错，不混装。随机器不同的分包（`build-tools`、`simulator`）的记录里写着装的是哪一份；在 Rosetta 和原生 Node 之间切换、或者把引擎目录搬到另一种机器上之后，记录对不上就重新下载这台机器的那一份。`COCOS_ENGINE_REGISTRY` 和 `engineRegistry` 写成相对路径时，记进 `engine.json` 的是绝对路径。
+- 下载按索引核对大小和 SHA-256，压缩包里只接受普通文件。同一个引擎目录同时只有一个进程在装，其它进程等它装完；另一个进程的第一次安装刚开始、目录里已经有了一部分文件时也一样，不会把装到一半的目录当成完整的引擎来用。重装一个分包之前先删掉引擎目录里属于它的旧文件（按 `engine-parts.json` 判断归属，不动别的分包的文件），上一份里有、这一份里没有的文件不会留下。下载源换成了同版本的另一个 revision 时报错，不混装。随机器不同的分包（`build-tools`、`simulator`）的记录里写着装的是哪一份；在 Rosetta 和原生 Node 之间切换、或者把引擎目录搬到另一种机器上之后，记录对不上就重新下载这台机器的那一份。`COCOS_ENGINE_REGISTRY` 和 `engineRegistry` 写成相对路径时，记进 `engine.json` 的是绝对路径。
 
 `cocos engine list` 查看已装的分包，`cocos engine install [分包...] [-p 平台...] [--all]` 提前下载，`cocos doctor` 也会列出分包。
 

@@ -308,6 +308,21 @@ function checkSimulatorCommit(artifact, expected, relative) {
     }
 }
 
+/**
+ * Git ignores simulator outputs, so a clean checkout cannot prove which commit they were built from: the marker each build writes has to.
+ * Checks every simulator directory that has files among `files`.
+ */
+function requireSimulatorCommit(root, files, commit) {
+    for (const [directory, kind] of simulatorDirectories) {
+        const hasOutput = files.some(entry => entry.path.startsWith(directory + '/')
+            || (kind === 'runtime' && entry.path.startsWith('bin/native-preview/')));
+        if (!hasOutput) continue;
+        const relative = directory + '/simulator-artifact.json';
+        requireBuildArtifact(root, relative);
+        checkSimulatorCommit(readJson(path.join(root, relative)), commit, relative);
+    }
+}
+
 function validateNativeInputs(source, requireListed = () => {}) {
     function requireNative(relative) {
         requireListed(relative);
@@ -424,17 +439,7 @@ async function packSdkSnapshot(options, dependencyStage) {
         await verifySdkFiles(root, previous);
     }
     const plan = await planSdk({ kind, source: root, dryRun: Boolean(dryRun) });
-    if (initialCommit && !dirtyAtStart && !previous) {
-        // Git ignores simulator outputs. A clean checkout alone cannot prove their provenance.
-        for (const [directory, artifactKind] of simulatorDirectories) {
-            const hasOutput = plan.files.some(entry => entry.path.startsWith(directory + '/')
-                || (artifactKind === 'runtime' && entry.path.startsWith('bin/native-preview/')));
-            if (!hasOutput) continue;
-            const relative = directory + '/simulator-artifact.json';
-            requireBuildArtifact(root, relative);
-            checkSimulatorCommit(readJson(path.join(root, relative)), initialCommit, relative);
-        }
-    }
+    if (initialCommit && !dirtyAtStart && !previous) requireSimulatorCommit(root, plan.files, initialCommit);
     const prepared = kind === 'cli'
         ? await prepareReleaseFiles({ root, files: plan.files, target: 'cli-sdk', dryRun })
         : plan;
@@ -513,4 +518,4 @@ async function main() {
     }), null, 2));
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { isPrivateConfigName, portableCcDeclarations, MAX_CLI_RELATIVE_PATH_LENGTH, assertCliPathLengths, packSdk, planSdk, dependencies, REQUIRED, buildEngineSimulator, validateEngineOutputs };
+module.exports = { isPrivateConfigName, portableCcDeclarations, MAX_CLI_RELATIVE_PATH_LENGTH, assertCliPathLengths, packSdk, planSdk, dependencies, REQUIRED, buildEngineSimulator, validateEngineOutputs, simulatorDirectories, requireSimulatorCommit };
