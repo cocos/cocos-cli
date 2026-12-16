@@ -38,7 +38,7 @@ const catalog = {
         source: { deps: ['core'], paths: ['cocos', 'templates'] },
         tools: { deps: ['core'], host: true, paths: ['node_modules'] },
         android: { deps: ['source'], paths: ['native/external/android', 'templates/android'] },
-        simulator: { deps: ['core'], host: true, paths: ['bin/simulator'] },
+        simulator: { deps: ['core'], host: true, paths: ['bin/simulator', 'bin/native-preview', 'native/simulator'] },
     },
     platforms: { android: ['android'] }, defaultPlatform: ['source'],
 };
@@ -218,6 +218,7 @@ test('the revision follows engine content, not the machine-specific parts, and a
     // Adding parts later, and changing only machine-specific files, keeps the revision and the archives already there.
     write(engine, 'node_modules/dep/index.js', 'rebuilt for this machine');
     write(engine, 'bin/simulator/main.js');
+    write(engine, 'bin/simulator/simulator-artifact.json', { engineVersion: '4.0.0', platform: process.platform, arch: process.arch });
     const second = await packEngineParts({ root, source: engine, output, parts: ['tools', 'simulator'] });
     assert.equal(second.revision, first.revision);
     assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(output, '4.0.0/index.json'), 'utf8')).parts), ['core', 'tools', 'simulator']);
@@ -524,8 +525,13 @@ test('a machine adding its own parts publishes under the revision in the index w
     const index = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
     assert.equal(index.revision, portable.revision);
     assert.ok(index.parts.tools.artifacts[hostKey()]);
-    // The files themselves are not the ones that were published: a portable publisher is still held to them.
+    // What counts is what the run publishes, not the machine it runs on: a second Mac, which may publish portable parts,
+    // is matched by commit as well when it adds only its own.
+    const mac = await packEnginePartsImpl({ root, source: engine, output, publishAny: true, parts: ['tools'] });
+    assert.equal(mac.revision, portable.revision);
+    // The files themselves are not the ones that were published: a run that publishes portable parts is still held to them.
     await assert.rejects(packEnginePartsImpl({ root, source: engine, output, publishAny: true, parts: ['source'] }), /already holds parts of another build of engine 4\.0\.0/);
+    await assert.rejects(packEnginePartsImpl({ root, source: engine, output, publishAny: true, parts: ['tools', 'source'] }), /already holds parts of another build of engine 4\.0\.0/);
 });
 
 test('a machine adding its own parts is refused when its engine is not the one the portable parts were built from', async t => {
@@ -609,7 +615,7 @@ test('a publisher of portable parts adding to a version is held to the cut and t
     assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(indexFile, 'utf8')).parts), ['core', 'source', 'tools']);
 });
 
-test('simulator output is published only with the marker of a build from the commit of the version, for this engine version and machine', async t => {
+test('simulator output is published only with the marker of a finished build for this engine version and machine, from the commit of the version when it records one', async t => {
     const { root, engine, output, commit } = checkout(t);
     // As in the engine repository, git ignores simulator output: it stays in place when another commit is checked out, and the checkout is still clean.
     fs.appendFileSync(path.join(engine, '.git/info/exclude'), 'bin/simulator/\n');
@@ -618,9 +624,9 @@ test('simulator output is published only with the marker of a build from the com
     write(engine, 'bin/simulator/main.js');
     const earlier = 'a'.repeat(40);
     const stale = [
-        [{ ...marker, commitId: earlier }, new RegExp(`Simulator commit mismatch in bin/simulator/simulator-artifact\\.json: expected ${commit}, found ${earlier}`)],
-        [{ ...marker, commitId: undefined }, new RegExp(`Simulator commit mismatch .* expected ${commit}, found \\(missing\\)`)],
-        [undefined, /Missing Engine SDK build artifact: bin\/simulator\/simulator-artifact\.json/],
+        [{ ...marker, commitId: earlier }, new RegExp(`was built from engine commit ${earlier}, according to bin/simulator/simulator-artifact\\.json; engine 4\\.0\\.0 is published from commit ${commit}`)],
+        [{ ...marker, commitId: undefined }, new RegExp(`was built from an engine with local changes, .* is published from commit ${commit}`)],
+        [undefined, /has no bin\/simulator\/simulator-artifact\.json, which a finished simulator build leaves there/],
         [{ ...marker, engineVersion: '3.9.9' }, /is not a build of engine 4\.0\.0 for .*records engine 3\.9\.9/],
         [{ ...marker, arch: 'other' }, new RegExp(`is not a build of engine 4\\.0\\.0 for ${hostKey()}: .* for ${process.platform}-other`)],
     ];
@@ -655,8 +661,49 @@ test('simulator output is published only with the marker of a build from the com
     write(plain.engine, 'bin/simulator/simulator-artifact.json', { ...marker, commitId: undefined, engineVersion: '3.9.9' });
     await assert.rejects(packEnginePartsImpl({ ...plain, source: plain.engine, publishAny: true }), /is not a build of engine 4\.0\.0/);
     assert.equal(fs.existsSync(plain.output), false);
+    // Nor is there a build to speak of without a marker: a rebuild that was interrupted has removed it.
+    fs.rmSync(path.join(plain.engine, 'bin/simulator/simulator-artifact.json'));
+    await assert.rejects(packEnginePartsImpl({ ...plain, source: plain.engine, publishAny: true }), /has no bin\/simulator\/simulator-artifact\.json/);
+    // What only the runtime's other directory holds is simulator output too.
+    fs.rmSync(path.join(plain.engine, 'bin/simulator'), { recursive: true });
+    write(plain.engine, 'bin/native-preview/base.js');
+    await assert.rejects(packEnginePartsImpl({ ...plain, source: plain.engine, publishAny: true }), /has no bin\/simulator\/simulator-artifact\.json/);
+    write(plain.engine, 'bin/simulator/main.js');
     write(plain.engine, 'bin/simulator/simulator-artifact.json', { ...marker, commitId: undefined });
-    await packEnginePartsImpl({ ...plain, source: plain.engine, publishAny: true });
+
+    // The compiled simulator is built under native/simulator and assembled in Release, where its marker is.
+    // What the build left next to Release is published with it, so it is covered by the same marker.
+    write(plain.engine, 'native/simulator/win64/build/CMakeCache.txt');
+    await assert.rejects(packEnginePartsImpl({ ...plain, source: plain.engine, publishAny: true }), /has no native\/simulator\/Release\/simulator-artifact\.json/);
+    assert.equal(fs.existsSync(plain.output), false);
+    write(plain.engine, 'native/simulator/Release/simulator-artifact.json', { ...marker, kind: 'native', commitId: undefined });
+    const published = await packEnginePartsImpl({ ...plain, source: plain.engine, publishAny: true });
+    assert.equal(published.parts.find(part => part.name === 'simulator').files, 5);
+});
+
+test('an archive is listed only while it is there: a version directory removed and published again during a run does not get the archive that went with it', async t => {
+    const { root, engine, output } = fixture(t);
+    await packEngineParts({ root, source: engine, output, parts: ['core'] });
+    const directory = path.join(output, '4.0.0');
+    const indexFile = path.join(directory, 'index.json');
+    const republished = fs.readdirSync(directory).map(name => [name, fs.readFileSync(path.join(directory, name))]);
+    // Archives are written outside the lock. Right after this run has put its archive in place, the version is removed
+    // and the same build is published again from the start, which the check of revision and build under the lock accepts.
+    const fsp = require('node:fs/promises');
+    const rename = fsp.rename;
+    t.mock.method(fsp, 'rename', async (from, to) => {
+        await rename(from, to);
+        if (!/tools-.*\.tgz$/.test(to)) return;
+        fs.rmSync(directory, { recursive: true });
+        fs.mkdirSync(directory);
+        for (const [name, content] of republished) fs.writeFileSync(path.join(directory, name), content);
+    });
+    await assert.rejects(packEnginePartsImpl({ root, source: engine, output, publishAny: false, parts: ['tools'] }), /4\.0\.0 was removed while this run was publishing tools, and the archive went with it\. Run again\./);
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(indexFile, 'utf8')).parts), ['core']);
+    t.mock.restoreAll();
+    await packEnginePartsImpl({ root, source: engine, output, publishAny: false, parts: ['tools'] });
+    const index = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
+    assert.ok(fs.existsSync(path.join(output, index.parts.tools.artifacts[hostKey()].file)));
 });
 
 test('without a commit on both sides the files are compared, and a snapshot is identified by its engine-sdk.json', async t => {
