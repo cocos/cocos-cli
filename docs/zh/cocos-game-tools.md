@@ -23,7 +23,7 @@
 | 文件 | 职责和调用方式 |
 | --- | --- |
 | `setup.cjs` | 安装总入口。验证项目及运行时，选择当前 SDK，保留工作区中的显式 Hook 设置。处理已有自有预览客户端、可选的 Playwright/Chromium 准备、安装完成提示。 |
-| `install.cjs` | 安装 Markdown 树、工具树、项目入口和 PinK Hook。分别记录 SHA256 清单。升级时只替换或迁移能核对出来源的分发文件，开发者自己的内容单独保留。也提供供 Web 安装复用的路径、写入和 Hook 生成函数。 |
+| `install.cjs` | 安装 Markdown、工具、项目入口和 PinK Hook。分别记录 SHA256 清单。写入前检测共享运行时依赖冲突。显式升级可恢复经清单确认的换行转换，保留其他本地定制。 |
 | `legacy-web.cjs` | 识别旧版分发的试玩客户端和配置。核对脚本摘要，再解析旧配置中嵌入的 SDK、Node、Playwright 和浏览器路径。迁移过程由 Node 完成。 |
 | `previous-install.json` | 旧版分发文件的摘要清单。安装器据此判断遗留文件是否是可以升级的原分发文件。 |
 
@@ -77,8 +77,8 @@
 | `scripts/cocos-mcp.cjs` | `cocos tools mcp` 连接已就绪的本地 MCP，查询、读取 schema 或按显式请求调用工具。 |
 | `scripts/project-files.cjs` | 为独立验收、内置试玩和构建副本提供共享清单。按项目扩展的 `asset-db.mount` 声明和开关解析资源目录，合并重叠路径，记录生效的挂载映射。 |
 | `scripts/playtest-gate.cjs` | `cocos tools playtest-gate` 核对最近一次试玩的配置、游戏指纹、预览构建、四项验收、无输入对照和独立截图。旧记录缺少证据时需要重新验收。 |
-| `scripts/playtest-build.cjs` | 记录两页实际加载的同源静态资源摘要，验收时从原服务复核。两页同一资源内容不同或有无法复核的跨域构建资源时，保留逐项观测并拒绝签发通过回执。 |
-| `scripts/playtest-control.cjs` | 两种试玩共用画布选择和计时逻辑。输入前开始观察对照页，直到最后一次输入后的响应窗口结束。 |
+| `scripts/playtest-build.cjs` | 独立验收有时限地采集同源构建摘要，拒绝重定向、身份不明或响应未完成的资源。托管试玩检测外部网络输入，决定能否复用结果。 |
+| `scripts/playtest-control.cjs` | 两种试玩共用画布选择、画面统计、Profiler 排除和计时逻辑。输入前开始观察对照页，直到最后一次输入后的响应窗口结束。 |
 | `scripts/playtest-web.cjs` | 用 Playwright 打开玩法预览，实际聚焦、按键、点击和读取运行状态，输出射击玩法的结构化验收报告。 |
 | `scripts/serve-web.cjs` | `cocos tools serve-web` 在本地回环地址提供已有 Web 构建。项目自动试玩也复用同一文件服务。 |
 | `scripts/test-effect-pixels.cjs` | 编译 Effect 并测试选定像素，供图形专题验证实际输出。 |
@@ -94,10 +94,10 @@
 | `hooks/pink-startup-check.cjs` | 收到提交事件时调用引擎检查。根据任务类型返回少量 API、场景挂载、自进化状态和验收入口。 |
 | `hooks/pink-progress-guard.cjs` | 在同一任务中跟踪对同版本文件的成功读取范围。重复读取时给出可复用上下文提示；文件变化或新任务后恢复读取。 |
 | `hooks/pink-delivery-stop.cjs` | 支持项目自有预览、维护者指定的试玩命令和四项玩家验收模式。按当前文件指纹决定交付、补测或显示阻塞原因。 |
-| `hooks/pink-command-preview.cjs` | 管理 Stop 的请求隔离、真实执行回执、失败重试和并发状态。一次长构建期间释放数据库锁。 |
+| `hooks/pink-command-preview.cjs` | 统一判断未修改工程时是否要求试玩。管理 Stop 的请求隔离、真实执行回执、失败重试和并发状态。长构建期间释放数据库锁。 |
 | `hooks/pink-project-preview.cjs` | 按项目登记启动试玩，检查输入证据和退出码。识别第一个引擎错误并定位资料，保存最近回执。`--serve` 使用同一客户端。 |
 | `hooks/pinned-preview.cjs` | 从项目入口读取并验证登记过的字节。用 Node 加载钩子执行已核对的入口文件。支持 CommonJS 和 ESM。 |
-| `hooks/pink-preview-feedback.cjs` | 将终端试玩回执与本轮、客户端和游戏指纹关联。当前版本的通过证据可供 Stop 复用；失败时补一条相关资料。 |
+| `hooks/pink-preview-feedback.cjs` | 按终端试玩启动顺序登记尝试。Stop 只接受会话中最新一次与本轮、客户端和游戏指纹匹配的成功回执。失败时补一条相关资料。 |
 | `hooks/project-role.cjs` | 判断独立的再次失败是否值得请 Effect、Spine 或引擎专项角色介入。使用实际 SDK、方案和故障摘要。 |
 | `hooks/claude-asset-review.cjs` | 可选的 Claude Code 资产编辑后提示。只提醒本工程资产的场景、Prefab 或 `.meta` 复查。 |
 | `hooks/pink-startup-hooks.json` | 手动配置开工 Hook 的参考模板。 |
@@ -111,7 +111,7 @@
 | `web-playtest/web-source.cjs` | 计算游戏源文件指纹，检查状态库与旁路文件。在同一事务内登记归属并建表。首次写入中断留下的无归属空文件可重试，已有外部数据库保留。 |
 | `web-playtest/portable-tools.cjs` | 定位项目实际使用的 CLI、Engine、Node、Playwright 和 Chrome。让同一套项目工具可以在不同机器安装。 |
 | `web-playtest/replay.cjs` | 按方案在游戏画布执行输入，记录状态、截图和错误。无输入对照页观察至每步超时，排除计时器等自行触发的结果。 |
-| `web-playtest/hud.cjs` | 为回放测量 Profiler 面板与已登记 HUD 的画面重叠，提供可复查的截图和像素证据。 |
+| `web-playtest/hud.cjs` | 在对照页验证 MeshRenderer 的可见像素，测量 Profiler 面板与已登记 HUD 的画面重叠。 |
 
 ## Markdown 知识与示例
 
@@ -177,7 +177,7 @@
 | --- | --- |
 | `tests/agent-install.test.ts` | 通过真实 CLI 源码入口验证安装、空 PATH 下的 Hook、保留定制、旧布局迁移、拆分 SDK、资产检查、模型异常及学习审批。 |
 | `tests/game-tools-hooks.test.cjs` | 验证重复读取、Claude 资产范围、Stop 重试、角色条件、批准的 JS 入口、回执复用、证据校验与回环服务。 |
-| `tests/game-tools-browser.test.cjs` | 用 Chrome 验证独立验收的历史输入重放、延时自动触发和跨域脚本处理。 |
+| `tests/game-tools-browser.test.cjs` | 用 Chrome 验证独立验收的输入重放、延时自动触发、跨域、无扩展名数据、重定向和响应超时。 |
 | `tests/game-tools-sdk-packaging.test.cjs` | 检查 SDK 打包结果中的知识和工具文件，执行已打包的 CLI 工具入口，核对发行 ZIP 收集器对 macOS 和 Windows 的文件选择。 |
 | `scripts/test_engine_node.cjs` | 验证旧状态格式、Git 无关的本地引擎学习、能力探针、场景声明读取及 Worker/RHI 的按需路由。 |
 | `web-playtest/client.test.cjs` | 验证已有客户端迁移、中断后的续跑、宿主租约、隔离构建及回执复用和失效。 |

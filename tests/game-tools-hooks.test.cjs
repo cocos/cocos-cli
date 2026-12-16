@@ -17,7 +17,7 @@ const { handle: delivery } = require(`${tools}/hooks/pink-delivery-stop.cjs`);
 const { feedback, observedPass } = require(`${tools}/hooks/pink-preview-feedback.cjs`);
 const { play, PIN } = require(`${tools}/hooks/pink-project-preview.cjs`);
 const { gameFingerprint, status } = require(`${tools}/scripts/playtest-gate.cjs`);
-const { trackBuild } = require(`${tools}/scripts/playtest-build.cjs`);
+const { trackBuild, trackLocalBuild } = require(`${tools}/scripts/playtest-build.cjs`);
 const { serveFiles } = require(`${tools}/scripts/serve-web.cjs`);
 
 function fixture(t) {
@@ -187,6 +187,58 @@ test('role guidance requires an independent second failure with the same plan an
     } finally { db.close(); }
 });
 
+test('managed and custom Stop require explicit playtests, edits and bound plans but allow discussion', t => {
+    const root = fixture(t);
+    fs.writeFileSync(join(root, 'package.json'), '{"pink":{"from":"pink"}}');
+    require(`${tools}/web-playtest/install.cjs`).installClient(root);
+    const script = join(root, 'tools/cocos-game-development/web-playtest/web-request.cjs');
+    const invoke = (event, ...args) => {
+        const job = spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: 'utf8',
+            input: JSON.stringify({ session_id: 'intent', cwd: root, ...event }) });
+        assert.equal(job.status, 0, job.stderr);
+        return JSON.parse(job.stdout);
+    };
+    const custom = fixture(t);
+    pin(custom, 'bench-preview.cjs', 'process.exitCode = 2;');
+    const project = event => delivery({ ...event, session_id: 'intent' }, custom, { projectPreview: true });
+    const stop = { hook_event_name: 'Stop' };
+    const question = '只解释一下 Cocos 如何实现跳跃，不要改文件，也不要运行项目。';
+    const submit = prompt => ({ hook_event_name: 'UserPromptSubmit', prompt });
+    for (const [prompt, required] of [
+        ['请实际试玩当前版本，验证三次点击获胜和重新开始。', true],
+        [question, false],
+        ['Please playtest three clicks and restart without editing the project.', true],
+        ["Just explain how to build a game. Don't run or playtest it.", false],
+        ['请试玩一下，确认点击三次能获胜。', true],
+        ['如何实现跳跃？', false],
+    ]) {
+        invoke(submit(prompt));
+        project(submit(prompt));
+        if (required) {
+            assert.equal(invoke(stop).hookSpecificOutput?.decision, 'block', prompt);
+            assert.equal(project(stop).continue, false, prompt);
+        } else {
+            assert.deepEqual(invoke(stop), {}, prompt);
+            assert.deepEqual(project(stop), {}, prompt);
+        }
+    }
+
+    invoke(submit(question));
+    project(submit(question));
+    for (const dir of [root, custom]) fs.writeFileSync(join(dir, 'assets/game.ts'), '// edit');
+    assert.equal(invoke(stop).hookSpecificOutput?.decision, 'block');
+    assert.equal(project(stop).continue, false);
+
+    // A bound plan must reach verification even when the prompt alone would not require a run.
+    fs.mkdirSync(join(root, 'settings'));
+    fs.writeFileSync(join(root, 'settings/game-agent-playtest.json'), '{"steps":[{"requirement":"跳跃"}]}');
+    fs.unlinkSync(join(root, PIN));
+    const context = invoke(submit(question)).hookSpecificOutput.additionalContext;
+    const request = /playtest bind ([a-f0-9]{32})/.exec(context)[1];
+    invoke({}, 'bind', request, '跳跃');
+    assert.match(invoke(stop).stopReason, /试玩客户端/);
+});
+
 test('preview feedback accepts a current browser run and records it for Stop without a new launch', t => {
     const root = fixture(t);
     pin(root, 'bench-preview.cjs', 'process.exitCode = 2;\n');
@@ -200,6 +252,91 @@ test('preview feedback accepts a current browser run and records it for Stop wit
     assert.deepEqual(feedback(post, root), {});
     fs.writeFileSync(join(root, 'assets/new.ts'), '// updated');
     assert.equal(observedPass(root, 'session', gameFingerprint(root), 1), '');
+});
+
+test('Stop only accepts the latest started preview, including after a feedback database upgrade', t => {
+    const root = fixture(t);
+    pin(root, 'bench-preview.cjs', 'process.exitCode = 2;');
+    const base = { session_id: 'session', cwd: root };
+    const options = { projectPreview: true };
+    const submit = () => delivery({ ...base, hook_event_name: 'UserPromptSubmit', prompt: '请试玩当前版本' }, root, options);
+    const stop = () => delivery({ ...base, hook_event_name: 'Stop' }, root, options);
+    const current = gameFingerprint(root);
+    const pass = { status: 'PASS', exit_code: 0, stage: 'browser', source: 'a'.repeat(64) };
+    const failed = { ...pass, status: 'FAIL', exit_code: 1, diagnostic: 'input failure' };
+    const unknown = { ...failed, status: 'UNVERIFIED', exit_code: 2 };
+    const time = Date.now();
+    t.mock.method(Date, 'now', () => time); // PreToolUse events can share a timestamp.
+    submit();
+    const legacy = new DatabaseSync(join(root, 'temp/cocos-preview-feedback.sqlite3'));
+    try {
+        legacy.exec(`PRAGMA application_id=0x43504642;
+            CREATE TABLE calls (session TEXT, call TEXT, opened REAL, terminal TEXT, PRIMARY KEY(session,call));
+            CREATE TABLE passes (session TEXT PRIMARY KEY, fingerprint TEXT, client TEXT, opened REAL, source TEXT);`);
+        legacy.prepare('INSERT INTO passes VALUES (?,?,?,?,?)').run(base.session_id, current,
+            fs.readFileSync(join(root, PIN), 'utf8').trim(), time / 1000, pass.source);
+    } finally { legacy.close(); }
+    const observed = () => observedPass(root, base.session_id, current, 1);
+    assert.equal(observed(), '');
+    function begin(id) {
+        const event = { ...base, tool_name: 'run_in_terminal', tool_use_id: id, tool_input: { command: 'cocos tools playtest' } };
+        feedback({ ...event, hook_event_name: 'PreToolUse' }, root);
+        return value => feedback({ ...event, hook_event_name: 'PostToolUse',
+            tool_response: typeof value === 'string' ? value : JSON.stringify(value) }, root);
+    }
+    const first = begin('a');
+    begin('b')(failed);
+    assert.deepEqual(first(pass), {});
+    assert.equal(observed(), '');
+    assert.equal(stop().continue, false);
+
+    submit();
+    begin('c')(pass);
+    assert.equal(observed(), pass.source.slice(0, 16));
+    const next = begin('d');
+    assert.equal(observed(), '');
+    next(unknown);
+    assert.equal(observed(), '');
+    assert.equal(stop().continue, false);
+
+    submit();
+    const late = begin('e');
+    const id = '11111111-2222-3333-4444-555555555555';
+    begin('f')('Background terminal ' + id);
+    assert.deepEqual(late(pass), {});
+    assert.equal(observed(), '');
+    const poll = { ...base, hook_event_name: 'PostToolUse', tool_name: 'get_terminal_output',
+        tool_use_id: 'poll', tool_input: { id }, tool_response: JSON.stringify(pass) };
+    assert.match(feedback(poll, root).hookSpecificOutput.additionalContext, /直接用本回执汇报/);
+    assert.deepEqual(feedback(poll, root), {});
+    assert.match(stop().systemMessage, /项目试玩 PASS/);
+    begin('g')('no valid receipt');
+    assert.equal(observed(), '');
+});
+
+test('empty terminal output can only reuse a durable receipt from an unambiguous call', t => {
+    const root = fixture(t);
+    pin(root, 'bench-preview.cjs', 'process.exitCode = 2;');
+    const file = join(root, 'temp/game-agent-web/latest.json');
+    fs.mkdirSync(dirname(file), { recursive: true });
+    const pass = { status: 'PASS', exit_code: 0, stage: 'browser', source: 'a'.repeat(64) };
+    let time = Date.now();
+    t.mock.method(Date, 'now', () => time);
+    function open(session, id) {
+        const event = { cwd: root, session_id: session, tool_name: 'run_in_terminal', tool_use_id: id,
+            tool_input: { command: 'cocos tools playtest' } };
+        feedback({ ...event, hook_event_name: 'PreToolUse' }, root);
+        return () => {
+            fs.writeFileSync(file, JSON.stringify({ result: pass }));
+            fs.utimesSync(file, time / 1000 + 1, time / 1000 + 1);
+            return feedback({ ...event, hook_event_name: 'PostToolUse', tool_response: '' }, root);
+        };
+    }
+    assert.match(open('a', 'first')().hookSpecificOutput.additionalContext, /直接用本回执汇报/);
+    time += 2000;
+    open('b', 'pending');
+    assert.deepEqual(open('a', 'overlap')(), {});
+    assert.equal(observedPass(root, 'a', gameFingerprint(root), 1), '');
 });
 
 for (const extension of ['cjs', 'js', 'mjs']) {
@@ -228,9 +365,27 @@ function resource(page, url, type, content, mime = '') {
     });
 }
 
+test('managed cache requires local network inputs on every page, including the control', () => {
+    const url = 'http://127.0.0.1:12345/';
+    for (const [event, value] of [
+        ['request', { url: () => 'http://127.0.0.1:54321/game-rules.json' }],
+        ['websocket'], ['serviceworker'],
+    ]) {
+        const pages = [new EventEmitter(), new EventEmitter()];
+        for (const page of pages) page.context = () => page;
+        const isLocal = trackLocalBuild(pages, url);
+        pages[0].emit('request', {url: () => url + 'game-rules'});
+        pages[1].emit('request', {url: () => 'data:image/png;base64,AAAA'});
+        assert.equal(isLocal(), true);
+        pages[1].emit(event, value);
+        assert.equal(isLocal(), false);
+    }
+});
+
 test('playtest gate withholds a pass for cross-origin gameplay resources', async () => {
     for (const [file, type, mime] of [
         ['input', 'script'], ['level.json', 'xhr'], ['code', 'fetch', 'application/wasm'],
+        ['game-rules', 'fetch', 'application/octet-stream'],
     ]) {
         const page = new EventEmitter();
         const finish = trackBuild(page, 'https://game.test/');
@@ -247,6 +402,19 @@ test('playtest gate ignores generated resources and ordinary game API requests',
     resource(page, 'data:image/png;base64,AAAA', 'image');
     resource(page, 'https://api.test/score', 'fetch', undefined, 'application/json');
     await finish();
+});
+
+test('a same-origin fetch without verifiable static identity is never read back as an API', async () => {
+    const page = new EventEmitter();
+    for (const mime of ['application/octet-stream', 'application/json']) {
+        const finish = trackBuild(page, 'https://game.test/');
+        resource(page, 'https://game.test/game-rules', 'fetch', undefined, mime);
+        await assert.rejects(finish(), /静态构建资源/);
+    }
+    const finish = trackBuild(page, 'https://game.test/');
+    page.emit('request', { method: () => 'GET', url: () => 'https://game.test/never-sent.js' });
+    await assert.rejects(finish(), /尚未收到完整响应/);
+    assert.equal(page.listenerCount('request'), 0);
 });
 
 test('playtest gate checks both pages for conflicting or unverified resources', async () => {
@@ -335,7 +503,7 @@ test('playtest gate rejects older receipts with only same-origin URL digests', a
     const receipt = join(dirname(report), 'receipt.json');
     const stored = JSON.parse(fs.readFileSync(receipt));
     // Reproduce a consistent legacy pair so the integrity check itself still passes.
-    data.build = data.build.files ?? data.build;
+    delete data.build.version;
     fs.writeFileSync(report, JSON.stringify(data));
     stored.evidence['report.json'] = createHash('sha256').update(fs.readFileSync(report)).digest('hex');
     fs.writeFileSync(receipt, JSON.stringify(stored));

@@ -265,6 +265,20 @@ test('browser time covers long controls within the remaining request budget', ()
     assert.equal(replayTimeout(120000, 115000), 0);
 });
 
+test('a verification deadline cannot produce a partial reusable SDK identity', t => {
+    const { buildInputFingerprint } = require('./build-inputs.cjs');
+    const { root, put } = fixture(t);
+    const sdk = path.join(root, 'sdk');
+    const engine = path.join(sdk, 'packages/engine');
+    put('sdk/packages/engine/package.json', '{}');
+    const artifacts = path.join(root, 'temp');
+    fs.mkdirSync(artifacts);
+    const expired = buildInputFingerprint({ sdk, engine }, root, artifacts, performance.now() - 1);
+    assert.match(expired.diagnostic, /超时/);
+    assert.equal(expired.digest, undefined);
+    assert(!expired.reusable);
+});
+
 test('builds in a disposable copy and invalidates a receipt when evidence or build inputs change', { timeout: 30000 }, async t => {
     const { root: sdk, put: sdkFile } = fixture(t, 'cocos local sdk-');
     const { put: toolFile } = fixture(t, 'cocos replay tools-');
@@ -333,7 +347,8 @@ test('builds in a disposable copy and invalidates a receipt when evidence or bui
                 const { join } = require('node:path');
                 const status = valid ? 'PASS' : 'FAIL';
                 const diagnostic = valid ? 'stub replay' : 'Bad served output';
-                writeFileSync(join(process.argv[4], 'browser.json'), JSON.stringify({ status, diagnostic, screenshots: [] }));
+                const localResourcesOnly = !process.env.COCOS_TEST_REMOTE_RULES;
+                writeFileSync(join(process.argv[4], 'browser.json'), JSON.stringify({ status, diagnostic, screenshots: [], localResourcesOnly }));
                 process.exitCode = valid ? 0 : 1;
             })().catch(error => { console.error(error.message); process.exitCode = 2; });
         }
@@ -355,7 +370,12 @@ test('builds in a disposable copy and invalidates a receipt when evidence or bui
     put('.cocos-agent/run-note', 'Recorded after the last run');
     put('temp/preview.log', 'Other diagnostic output');
     assert.equal(run().reused, true);
-    put(fresh.evidence, '{}');
+    const remote = { COCOS_TEST_REMOTE_RULES: 'external' };
+    assert.equal(run(0, remote).local_resources_only, false);
+    assert.equal(run(0, remote).reused, false);
+    assert.equal(run().reused, false);
+    assert.equal(run().reused, true);
+    put(run().evidence, '{}');
     assert.equal(run().reused, false);
     const latest = path.join(root, 'temp/game-agent-web/latest.json');
     const variant = { COCOS_TEST_PLAYTEST_VARIANT: 'private-build-variant' };

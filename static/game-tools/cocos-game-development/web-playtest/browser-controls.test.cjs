@@ -13,7 +13,7 @@ const chrome = process.env.CHROME_PATH ?? '';
 const runner = path.join(__dirname, 'replay.cjs');
 const exitCodes = { PASS: 0, FAIL: 1, UNVERIFIED: 2 };
 
-function runCase(expected, { init = '', read = '', repeat = false, profilerHud, inputs = [{ key: 'Space' }], timeoutMs = 2400 } = {}) {
+function runCase(expected, { init = '', read = '', repeat = false, profilerHud, meshEffect, inputs = [{ key: 'Space' }], timeoutMs = 2400 } = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cocos-browser-controls-'));
     try {
         const scene = path.join(root, 'scene.html');
@@ -21,6 +21,7 @@ function runCase(expected, { init = '', read = '', repeat = false, profilerHud, 
             let state = false, timer;
             const door = { get open() { ${read} return state; } };
             window.cc = { director: { getScene: () => ({ name: 'Main', getChildByName: () => door }) } };
+            document.querySelector('canvas').getContext('2d').fillRect(50, 50, 30, 30);
             ${init}
         </script>`);
 
@@ -29,9 +30,9 @@ function runCase(expected, { init = '', read = '', repeat = false, profilerHud, 
         const steps = [step];
         if (repeat) steps.push({ ...step, requirement: '再关闭', before: true, after: false });
         const plan = path.join(root, 'plan.json');
-        fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/Main.scene', intent: '打开门再关闭', steps, profilerHud }));
+        fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/Main.scene', intent: '打开门再关闭', steps, profilerHud, meshEffect }));
 
-        const job = spawnSync(process.execPath, [runner, plan, pathToFileURL(scene).href, root, playwright, chrome],
+        const job = spawnSync(process.execPath, [runner, plan, pathToFileURL(scene).href, root, playwright, chrome, 'expected'],
             { encoding: 'utf8', timeout: 45000, windowsHide: true });
         assert.ifError(job.error);
         const report = path.join(root, 'browser.json');
@@ -58,10 +59,66 @@ test('reports the minimum observation and input time when validating a plan', ()
         };
         assert.equal(minimum(), 2500 + 15000 + (300 + 60) * 3);
         assert.equal(minimum({ afterStep: 2, targets: [{ name: 'Title', rect: [0, 0, 0.2, 0.3] }] }), 2500 + 15000 + (300 + 60) * 4);
+        step.inputs = [{ key: 'Space', click: [0.2, 0.3] }];
+        fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/Main.scene', intent: '打开门', steps }));
+        const mixed = spawnSync(process.execPath, [runner, plan], { encoding: 'utf8' });
+        assert.equal(mixed.status, 2);
+        assert.match(mixed.stderr, /exactly one key or click/);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 describe('real Chromium browser controls', { skip: !playwright && 'Set PLAYWRIGHT_MODULE to run the browser checks' }, () => {
+    test('records separate key and pointer actions only after performing them', () => {
+        const inputs = [{key: 'Space', holdMs: 40}, {click: [0.3, 0.5]}];
+        const result = runCase('PASS', {inputs, timeoutMs: 350, init: `
+            let pressed = false;
+            onkeydown = () => { pressed = true; };
+            document.querySelector('canvas').onclick = () => { state = pressed; };`});
+        assert.deepEqual(result.steps[0].inputs, inputs);
+        assert.equal(result.localResourcesOnly, true);
+    });
+
+    test('withholds visual acceptance for blank and profiler-only games even when inputs work', () => {
+        const init = `
+            const ctx = document.querySelector('canvas').getContext('2d');
+            ctx.fillRect(0,0,300,150);
+            onkeydown = () => { state = true; };`;
+        const blank = runCase('UNVERIFIED', { init, timeoutMs: 300 });
+        assert.equal(blank.steps[0].after, true);
+        assert.equal(blank.visual.visible, false);
+        const stats = runCase('UNVERIFIED', {timeoutMs: 300, init: init + `
+            let shown = true;
+            cc.profiler = {isShowingStats: () => shown,
+                hideStats() { shown = false; ctx.fillRect(0,0,300,150); },
+                showStats() { shown = true; ctx.clearRect(10,10,40,40); }};
+            cc.profiler.showStats();`});
+        assert.equal(stats.visual.visible, false);
+        assert(stats.screenshots.includes('game-only.png'));
+    });
+
+    test('a bound effect must contribute visible pixels on the replayed control', () => {
+        const meshEffect = {asset:'assets/light.effect', nodes:['Door'], afterStep:0};
+        const init = `
+            const ctx = document.querySelector('canvas').getContext('2d');
+            let paused = false, enabled = true;
+            cc.director.isPaused = () => paused;
+            cc.director.pause = () => { paused = true; };
+            cc.director.resume = () => { paused = false; };
+            const renderer = {get enabledInHierarchy() { return enabled; },
+                set enabled(value) { enabled = value; draw(); },
+                getRenderMaterial: () => ({effectAsset:{uuid:'expected'},passes:[{}]})};
+            door.activeInHierarchy = true;
+            door.getComponent = () => renderer;
+            onkeydown = () => { state = enabled && !paused; };
+            function draw() { ctx[enabled ? 'fillRect' : 'clearRect'](20,20,20,20); }
+            draw();`;
+        const good = runCase('PASS', {meshEffect, init, timeoutMs: 300});
+        assert.equal(good.meshEffect.targets[0].visiblePixels, 400);
+        const hidden = runCase('UNVERIFIED', {meshEffect, init:init.replace('enabled = value; draw();', 'enabled = value;')});
+        assert.equal(hidden.meshEffect.bound, true);
+        assert.equal(hidden.meshEffect.targets[0].visiblePixels, 0);
+    });
+
     test('rejects a state change that also occurs without player input', () => {
         const result = runCase('UNVERIFIED', { read: 'if (!timer) timer = setTimeout(() => state = true, 1000);' });
         assert.match(result.diagnostic, /No-input control/);
@@ -101,6 +158,7 @@ describe('real Chromium browser controls', { skip: !playwright && 'Set PLAYWRIGH
             let shown = true, paused = false;
             function draw() {
                 ctx.fillStyle = '#101010'; ctx.fillRect(0, 0, 300, 150);
+                ctx.fillStyle = 'green'; ctx.fillRect(150, 100, 25, 30);
                 if (shown) { ctx.fillStyle = '#808080'; ctx.fillRect(10, 10, 75, 35); }
             }
             cc.profiler = { isShowingStats: () => shown,

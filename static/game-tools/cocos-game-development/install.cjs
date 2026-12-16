@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
+const { isUtf8 } = require('node:buffer');
 const { parseArgs } = require('node:util');
 
 const PACKAGE = 'cocos-game-development';
@@ -17,6 +18,22 @@ const SKILL_RECEIPT = '.cocos-agent/skill-install.json';
 const TOOLS_RECEIPT = '.cocos-agent/tools-install.json';
 const HOOK_NODE = '.cocos-agent/hook-node-path';
 const PREVIEW_PIN = '.cocos-agent/preview-client.sha256';
+
+// Shared modules loaded by the shipped hooks. Standalone commands, optional hook
+// entry points, samples and Markdown can keep project edits independently.
+const hookDependencies = new Set([
+    'hooks/hook-io.cjs', 'hooks/pink-command-preview.cjs', 'hooks/pink-project-preview.cjs',
+    'hooks/pink-preview-feedback.cjs', 'hooks/pinned-preview.cjs', 'hooks/project-role.cjs',
+    'scripts/scene-hint.cjs', 'scripts/capabilities.cjs',
+]);
+
+function runtimeConflict(name, current, previous, latest) {
+    // Older installers recorded the new hash even when they left an incompatible
+    // projectFiles array in place. The Web hook now requires the function API.
+    if (name === 'scripts/project-files.cjs') return true;
+    if (current && current !== 'occupied' && previous === latest) return false;
+    return hookDependencies.has(name) || /^scripts\/(?:engine|playtest)-.+\.cjs$/.test(name);
+}
 
 const oldCheck = `python3 ${SKILL_PATH}/scripts/engine_update.py check`;
 const ruleTemplate = `# Cocos 游戏开发
@@ -87,6 +104,17 @@ function fileHash(filename) {
     if (!stats) return null;
     if (!stats.isFile()) throw new Error(`目标路径已被其他类型占用：${filename}`);
     return digest(fs.readFileSync(filename));
+}
+
+// Only an explicit upgrade may repair Git's LF/CRLF conversion of distributed text.
+// Writes still compare the original bytes and the launcher always checks its exact pin.
+function matchesRelease(filename, current, expected, upgrade) {
+    if (current === expected) return true;
+    if (!upgrade || !expected || !current || current === 'occupied' || !/\.(?:cjs|json|md|sha256|ts|effect)$/.test(filename)) return false;
+    const bytes = fs.readFileSync(filename);
+    if (!isUtf8(bytes) || digest(bytes) !== current) return false;
+    const lf = bytes.toString('utf8').replaceAll('\r\n', '\n');
+    return digest(lf) === expected || digest(lf.replaceAll('\n', '\r\n')) === expected;
 }
 
 function writeFile(filename, data, mode, previous) {
@@ -215,21 +243,29 @@ function planTree(project, layout, files, receiptName, upgrade, legacy) {
         throw new Error(`目标已有不同内容。需要安全更新时显式传 --upgrade：${target}`);
     }
     const writes = [];
+    const installed = { ...previous };
     for (const [name, old] of hashes) {
-        if (old === latest[name]) continue;
-        if (old !== (Object.hasOwn(previous, name) ? previous[name] : null)) {
+        const dest = checkedPath(target, name);
+        const expected = Object.hasOwn(previous, name) ? previous[name] : null;
+        if (old !== latest[name] && !matchesRelease(dest, old, expected, upgrade)) {
             const state = old === null ? '本地删除' : '本地修改或已有自定义文件';
-            console.log(`保留${state}：${path.join(target, name)}`);
+            // The installed hooks import the runtime directly. Never update their callers
+            // while leaving a missing dependency or an edited older implementation behind.
+            if (layout === TOOLS_PATH && runtimeConflict(name, old, expected, latest[name])) {
+                throw new Error(`工具运行时升级冲突（${state}），请保留自定义改动，核对并恢复原分发文件后重试：${dest}`);
+            }
+            console.log(`保留${state}：${dest}`);
             continue;
         }
-        const dest = checkedPath(target, name);
+        installed[name] = latest[name];
+        if (old === latest[name]) continue;
         const { data, mode } = files.get(name);
         writes.push({ dest, data, mode: old === null ? mode : fs.statSync(dest).mode & 0o777, old });
     }
     return {
         receipt, receiptHash, writes,
         baseline: !receiptHash && legacy ? receiptBytes(previous, layout) : null,
-        latest: receiptBytes({ ...previous, ...latest }, layout),
+        latest: receiptBytes(installed, layout),
     };
 }
 
@@ -337,8 +373,9 @@ function writeHookConfig(target, data, legacy, upgrade) {
     if (stats && !stats.isFile()) return false;
     const current = fileHash(target);
     if (current === digest(data)) return true;
-    const candidates = Array.isArray(legacy) ? legacy : [legacy];
-    if (current !== null && (!upgrade || !candidates.some(value => value && current === digest(value)))) return false;
+    const candidates = [data, ...(Array.isArray(legacy) ? legacy : [legacy])];
+    if (current !== null && (!upgrade || !candidates.some(value =>
+        value && matchesRelease(target, current, digest(value), upgrade)))) return false;
     writeFile(target, data, 0o644, current);
     return true;
 }
@@ -402,8 +439,8 @@ function pinkPlaytest(project, pinkDocs = true, upgrade = false, approveEdited =
     if (conflict) throw new Error(`请维护者核对 ${conflict} 并选择一套交付检查，已有文件保留。`);
     const pinData = Buffer.from(`${fileHash(client)}\n`);
     const priorPin = fileHash(pin);
-    if (priorPin !== null && priorPin !== digest(pinData)) {
-        const ownsCurrentHook = fileHash(target) === digest(data);
+    if (priorPin !== null && !matchesRelease(pin, priorPin, digest(pinData), upgrade)) {
+        const ownsCurrentHook = matchesRelease(target, fileHash(target), digest(data), upgrade);
         const validPin = /^[a-f0-9]{64}$/.test(fs.readFileSync(pin, 'utf8').trim());
         const legacyHash = !ownsCurrentHook && fileHash(checkedPath(project, 'bench-preview.py'));
         const matchesLegacyPin = legacyHash && priorPin === digest(`${legacyHash}\n`);
@@ -553,7 +590,7 @@ if (require.main === module) {
 
 module.exports = {
     PACKAGE, HERE, MARKDOWN, DOCS_PATH, SKILL_PATH, TOOLS_PATH, PREVIEW_PIN,
-    digest, jsonBytes, readJSON, isRecord, lstat, validateHashes, checkedPath, fileHash, writeFile,
+    digest, jsonBytes, readJSON, isRecord, lstat, validateHashes, checkedPath, fileHash, matchesRelease, writeFile,
     validateProject, validateNodeRuntime, hasDocsInstall, install, finishMigration, projectEntry, installHookRuntime,
     pinkStartupHook, pinkFeedback, pinkPlaytest, hookAction, hookConfig, legacyAction, writeHookConfig,
 };

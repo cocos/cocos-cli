@@ -25,7 +25,7 @@ function validate(spec, stepCount) {
 
 // Runs inside the isolated decoder page. Node coverage is the reversible difference made by
 // disabling just its renderer with stats hidden. A UITransform's transparent padding is excluded.
-async function compare({images, rect}) {
+async function compare({images, rect, mesh}) {
     const frames = await Promise.all(images.map(async source => {
         const image = new Image();
         image.src = 'data:image/png;base64,' + source;
@@ -40,6 +40,15 @@ async function compare({images, rect}) {
     if (frames.some(frame => frame.width !== width || frame.height !== height)) throw new Error('HUD canvas size changed');
     const [player, visible, hidden, hiddenAgain, playerAgain, visibleAgain, noNode, restored] = frames.map(f => f.data);
     const distance = (a,b,i) => Math.max(Math.abs(a[i]-b[i]),Math.abs(a[i+1]-b[i+1]),Math.abs(a[i+2]-b[i+2]));
+    if (mesh) {
+        // Only count pixels changed by hiding the renderer and restored on re-enabling it.
+        const [before, off, offAgain, after] = frames.map(frame => frame.data);
+        let pixels = 0;
+        for (let i = 0; i < before.length; i += 4) {
+            if (distance(before, off, i) >= 12 && distance(before, after, i) <= 4 && distance(off, offAgain, i) <= 4) pixels++;
+        }
+        return pixels;
+    }
     const [x,y,w,h] = rect || [0,0,1,1];
     const x0=Math.floor(x*width), y0=Math.floor(y*height), x1=Math.ceil((x+w)*width), y1=Math.ceil((y+h)*height);
     let pixels=0, affected=0, uncertain=0;
@@ -73,15 +82,50 @@ function runtime(action) {
     return {shown:profiler.isShowingStats(), scene:cc.director.getScene()?.name};
 }
 
-function renderer({nodePath, enabled}) {
+function renderer({nodePath, enabled, mesh}) {
     const cc = globalThis.cc || globalThis.cclegacy;
     let node = cc.director.getScene();
     for (const part of nodePath.split('/')) node=node?.getChildByName(part);
-    const target = node?.getComponent('cc.Label') || node?.getComponent('cc.Sprite');
+    const target = mesh ? node?.getComponent('cc.MeshRenderer') :
+        node?.getComponent('cc.Label') || node?.getComponent('cc.Sprite');
     if (!node?.activeInHierarchy || !target || (!enabled && !target.enabledInHierarchy)) {
-        throw new Error('无法识别活动 Label/Sprite 的可见像素：'+nodePath);
+        throw new Error('无法识别活动渲染组件的可见像素：'+nodePath);
     }
     target.enabled=enabled;
+}
+
+const redraw = target => target.page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+// Use only the replayed control, never toggle a renderer on the player's page.
+async function inspectMeshes(reference, decoder, targets) {
+    const {page, canvas} = reference;
+    const resume = await page.evaluate(() => {
+        const {director} = globalThis.cc || globalThis.cclegacy;
+        if (director.isPaused()) return false;
+        director.pause();
+        if (!director.isPaused()) throw new Error('无法暂停 MeshRenderer 对照页');
+        return true;
+    });
+    const frame = async () => {
+        await redraw(reference);
+        return (await canvas.screenshot()).toString('base64');
+    };
+    try {
+        let before = await frame();
+        for (const target of targets) {
+            const toggle = enabled => page.evaluate(renderer, {nodePath:target.node, enabled, mesh:true});
+            await toggle(false);
+            let off, offAgain;
+            try { off = await frame(); offAgain = await frame(); }
+            finally { await toggle(true); }
+            const after = await frame();
+            target.visiblePixels = await decoder.evaluate(compare, {images:[before, off, offAgain, after], mesh:true});
+            if (!target.visiblePixels) throw new Error('无法确认 MeshRenderer 实际出画，请检查相机可见层、遮挡和材质：'+target.node);
+            before = after;
+        }
+    } finally {
+        if (resume) await page.evaluate(() => (globalThis.cc || globalThis.cclegacy).director.resume());
+    }
 }
 
 async function inspect({game, reference, decoder, spec, output, report}) {
@@ -95,7 +139,6 @@ async function inspect({game, reference, decoder, spec, output, report}) {
         }
         return bytes.toString('base64');
     };
-    const redraw = target => target.page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const player=await screenshot(game,'hud-player.png');
     const original=await game.page.evaluate(runtime,'read');
     hud.statsShown=original.shown;
@@ -154,4 +197,4 @@ async function inspect({game, reference, decoder, spec, output, report}) {
     }
 }
 
-module.exports={validate,inspect};
+module.exports={validate,inspect,inspectMeshes};

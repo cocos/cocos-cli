@@ -59,7 +59,8 @@ function evidence(path) {
     if (!Array.isArray(errors) || errors.length || !inputs?.length || !url) throw new Error('报告需要实际预览、输入记录和无异常的运行结果');
     if (!artifacts || screenshots.some(key => !Object.hasOwn(artifacts, key))) throw new Error('报告缺少四个关键画面');
     const hashes = { 'report.json': fileHash(path).toString('hex') };
-    for (const key of screenshots) {
+    const captures = checks.find(check => check.id === 'visual').clean ? [...screenshots, 'gameOnly'] : screenshots;
+    for (const key of captures) {
         const name = artifacts[key];
         if (typeof name !== 'string' || /[/\\]/.test(name) || !name.endsWith('.png')) throw new Error(`截图路径异常: ${key}`);
         const image = join(resolve(path, '..'), name);
@@ -68,7 +69,7 @@ function evidence(path) {
         if (raw.length < 33 || !raw.subarray(0, png.length).equals(png)) throw new Error(`截图无效: ${key}`);
         hashes[name] = hash(raw).toString('hex');
     }
-    if (Object.keys(hashes).length !== screenshots.length + 1) throw new Error('各验收动作需要各自的截图');
+    if (Object.keys(hashes).length !== captures.length + 1) throw new Error('各验收动作需要各自的截图');
     return { hashes, report: data };
 }
 
@@ -146,10 +147,15 @@ function run(project, config) {
     const report = join(folder, 'report.json');
     const source = gameFingerprint(project);
     const child = spawnSync(process.execPath, [join(__dirname, 'playtest-web.cjs'), '--config', fs.realpathSync.native(config), '--out', folder],
-        { cwd: project, stdio: ['ignore', 'ignore', 'inherit'] });
+        { cwd: project, stdio: ['ignore', 'ignore', 'inherit'], timeout: 450000, killSignal: 'SIGKILL' });
+    if (child.error?.code === 'ETIMEDOUT') {
+        console.log(`UNVERIFIED 浏览器试玩超时，请检查预览服务后重试。本次证据路径 ${folder}`);
+        return 1;
+    }
     if (child.error) throw child.error;
     if (child.status !== 0) {
-        console.log(`NEEDS_PLAYTEST 浏览器验收未通过；本次证据路径 ${folder}`);
+        const state = fs.existsSync(report) && readJSON(report).status === 'UNVERIFIED' ? 'UNVERIFIED' : 'NEEDS_PLAYTEST';
+        console.log(`${state} 浏览器验收未通过。本次证据路径 ${folder}`);
         return 1;
     }
     const { hashes, report: data } = evidence(report);

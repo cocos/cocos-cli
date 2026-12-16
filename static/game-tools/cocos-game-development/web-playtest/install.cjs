@@ -19,7 +19,8 @@ const stopConfig = '.github/hooks/cocos-game-development-preview.json';
 
 function bundle(sources, entry) {
     const factories = sources.map(name => {
-        const source = fs.readFileSync(path.resolve(__dirname, name), 'utf8').replace(/^#![^\r\n]*/, '');
+        // Keep the generated launcher byte-identical across LF and CRLF SDK checkouts.
+        const source = fs.readFileSync(path.resolve(__dirname, name), 'utf8').replaceAll('\r\n', '\n').replace(/^#![^\r\n]*/, '');
         return `${JSON.stringify(name)}: function (require, module, exports, __filename, __dirname) {\n${source}\n}`;
     });
     return `'use strict';\n` +
@@ -38,7 +39,8 @@ ${entry}\n`;
 
 function clientSource(tools) {
     // Both processes run only the modules bundled into the pinned launcher.
-    const browser = bundle(['../scripts/playtest-control.cjs', './hud.cjs', './replay.cjs'], "load('./replay.cjs');");
+    const browser = bundle(['../scripts/playtest-control.cjs', '../scripts/playtest-build.cjs', './hud.cjs', './replay.cjs'],
+        "load('./replay.cjs');");
     const sources = ['../scripts/engine-selection.cjs', '../scripts/serve-web.cjs', '../scripts/project-files.cjs',
         './web-source.cjs', './build-inputs.cjs', './portable-tools.cjs', './client.cjs'];
     return Buffer.from(bundle(sources, `void load('./client.cjs').main(process.argv.slice(2), {
@@ -97,7 +99,9 @@ function installClient(project, tools = null, { upgrade = false, pinkDocs = true
         const destination = installer.checkedPath(project, name);
         const current = installer.fileHash(destination);
         if (current === installer.digest(data)) continue;
-        if (current !== (previous[name] ?? null)) throw new Error(`保留开发者修改或删除的文件，请核对后重试：${destination}`);
+        if (!installer.matchesRelease(destination, current, previous[name] ?? null, upgrade)) {
+            throw new Error(`保留开发者修改或删除的文件，请核对后重试：${destination}`);
+        }
         if (current !== null && !upgrade) throw new Error(`已有分发版本，请显式传 --upgrade：${destination}`);
         targets.push([destination, data, current]);
     }
@@ -106,11 +110,10 @@ function installClient(project, tools = null, { upgrade = false, pinkDocs = true
     const marker = installer.checkedPath(project, webPending);
     const expectedMarker = installer.digest(manifest);
     let markerHash = installer.fileHash(marker);
-    if (markerHash && (!managed || markerHash !== expectedMarker)) {
+    if (markerHash && (!managed || !installer.matchesRelease(marker, markerHash, expectedMarker, upgrade))) {
         throw new Error(`上次 Web 安装尚未完成，请先使用原分发版本恢复。已保留 ${marker}。`);
     }
     installer.install(project, upgrade, pinkDocs);
-    installer.installHookRuntime(project);
     if (managed && oldReceipt === null && legacyFiles) {
         // Record the verified old files before changing the first one so an interrupted upgrade can resume.
         const baseline = installer.jsonBytes(previous);

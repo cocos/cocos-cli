@@ -3,7 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const hud = require('./hud.cjs');
-const { gameCanvas, observeWithControl } = require('../scripts/playtest-control.cjs');
+const { gameCanvas, imageStats, observeWithControl, withoutStats } = require('../scripts/playtest-control.cjs');
+const { trackLocalBuild } = require('../scripts/playtest-build.cjs');
 const [file, url, output, playwright, chrome, expectedEffect] = process.argv.slice(2);
 const save = (name, data) => fs.writeFileSync(path.join(output, name), JSON.stringify(data, null, 2));
 const check = (v, message) => { if (!v) throw new Error(message); };
@@ -14,7 +15,9 @@ const color = v => Array.isArray(v) && v.length === 3 && v.every(n => Number.isI
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const responseWindow = step => step.timeoutMs ?? 2500;
 const holdTime = input => input.key ? input.holdMs ?? 60 : 0;
-const replayOnControl = (plan, index) => index + 1 < plan.steps.length || plan.profilerHud?.afterStep === index + 1;
+const meshStep = plan => plan.meshEffect && (plan.meshEffect.afterStep ?? plan.steps.length);
+const replayOnControl = (plan, index) => index + 1 < plan.steps.length ||
+    plan.profilerHud?.afterStep === index + 1 || meshStep(plan) === index + 1;
 
 function minimumReplayTime(plan) {
     return plan.steps.reduce((total, step, index) => {
@@ -33,13 +36,15 @@ function planOf(raw) {
         check(step.alsoCovers === undefined || (Array.isArray(step.alsoCovers) && step.alsoCovers.length <= 16 && step.alsoCovers.every(text)), 'Invalid alsoCovers');
         check(Array.isArray(step.inputs) && step.inputs.length > 0 && step.inputs.length <= 12, 'Each step needs 1–12 real inputs');
         for (const a of step.inputs) {
+            check(a && typeof a === 'object' && Object.hasOwn(a, 'key') !== Object.hasOwn(a, 'click'),
+                'Each input must specify exactly one key or click. Use separate inputs for both.');
             if (a.key) check(text(a.key) && a.key.length <= 40 && (!('holdMs' in a) || (Number.isInteger(a.holdMs) && a.holdMs >= 0 && a.holdMs <= 3000)), 'Invalid key/holdMs');
-            else check(Array.isArray(a.click) && a.click.length === 2 && a.click.every(fraction), 'Use a key or click [x,y] in canvas fractions');
+            else check(!('holdMs' in a) && Array.isArray(a.click) && a.click.length === 2 && a.click.every(fraction), 'Use a key or click [x,y] in canvas fractions');
         }
         check(!('timeoutMs' in step) || (Number.isInteger(step.timeoutMs) && step.timeoutMs >= 200 && step.timeoutMs <= 15000), 'Invalid timeoutMs');
         const p = step.observe;
         if (p?.pixel) {
-            check(Array.isArray(p.pixel) && p.pixel.length === 2 && p.pixel.every(fraction) && color(step.before) && color(step.after), 'Set pixel and two RGB colors');
+            check(!('delta' in step) && Array.isArray(p.pixel) && p.pixel.length === 2 && p.pixel.every(fraction) && color(step.before) && color(step.after), 'Set pixel and two RGB colors');
             const t = p.tolerance ?? 12;
             check(Number.isInteger(t) && t >= 0 && t <= 64 && step.before.some((v,i) => Math.abs(v-step.after[i]) > 2*t), 'Pixel colors must be distinct outside both tolerances');
         } else {
@@ -123,6 +128,7 @@ async function main() {
     const library = require(playwright);
     const browser = await library.chromium.launch(chrome ? {executablePath:chrome} : {});
     const report = {scene:plan.scene, intent:plan.intent, steps:[], errors:[], screenshots:[]};
+    let localResourcesOnly;
     let status = 'UNVERIFIED', diagnostic = '';
     try {
         const page = await browser.newPage({viewport:plan.viewport});
@@ -152,16 +158,18 @@ async function main() {
             } while (Date.now() < deadline);
             throw new Error('Expected running scene '+expected+', observed '+actual);
         }
-        async function act(game, inputs) {
+        async function act(game, inputs, performed) {
             for (const input of inputs) {
                 if (input.key) {
                     await game.page.keyboard.down(input.key);
                     await delay(holdTime(input));
                     await game.page.keyboard.up(input.key);
+                    performed?.push({key:input.key, holdMs:holdTime(input)});
                 } else {
                     const box = await game.canvas.boundingBox();
                     check(box && box.width && box.height, 'Game canvas has no visible area');
                     await game.page.mouse.click(box.x+input.click[0]*box.width, box.y+input.click[1]*box.height);
+                    performed?.push({click:input.click});
                 }
             }
         }
@@ -170,17 +178,24 @@ async function main() {
         // The last input-control page is disposable. Earlier checkpoints get a separate replica.
         const replica = hudStep !== undefined && hudStep < plan.steps.length
             ? await browser.newPage({viewport:plan.viewport}) : null;
+        localResourcesOnly = trackLocalBuild([page, control, replica].filter(Boolean), url);
         const [game, idleGame, hudGame] = await Promise.all([openGame(page), openGame(control), replica && openGame(replica)]);
         async function inspectMesh(checkpoint) {
             const spec = plan.meshEffect;
-            if (!spec || checkpoint !== (spec.afterStep ?? plan.steps.length)) return;
+            if (checkpoint !== meshStep(plan)) return;
             check(expectedEffect, 'Missing the imported project Effect UUID');
             status = 'FAIL';
             const end = Date.now() + 3000;
             do {
                 healthy();
                 report.meshEffect = await page.evaluate(meshBindings, {spec, expected: expectedEffect});
-                if (report.meshEffect.bound && report.meshEffect.independent) return;
+                if (report.meshEffect.bound && report.meshEffect.independent) {
+                    status = 'UNVERIFIED';
+                    const reference = await control.evaluate(meshBindings, {spec, expected:expectedEffect});
+                    check(reference.bound && reference.independent, '无法在对照页复现目标 MeshRenderer 和材质绑定');
+                    await withoutStats(control, () => hud.inspectMeshes(idleGame, decoder, report.meshEffect.targets));
+                    return;
+                }
                 await delay(80);
             } while (Date.now() < end);
             const observed = JSON.stringify(report.meshEffect.targets);
@@ -202,9 +217,13 @@ async function main() {
             const unclear = report.profilerHud.targets.filter(t => t.result === 'inconclusive');
             check(!unclear.length,'HUD 无法稳定核对：'+unclear.map(t=>t.name+(t.diagnostic?'（'+t.diagnostic+'）':'')).join('、')+'。请核对节点或使用稳定区域重试，并查看 hud-player.png。');
         };
+        const frames = [];
         const snap = async name => {
-            await game.canvas.screenshot({path:path.join(output,name)});
+            const bytes = await game.canvas.screenshot({path:path.join(output,name)});
             report.screenshots.push(name);
+            if (!await page.evaluate(() => (globalThis.cc || globalThis.cclegacy)?.profiler?.isShowingStats?.())) {
+                frames.push({name, ...await decoder.evaluate(imageStats, bytes.toString('base64'))});
+            }
         };
         await snap('start.png');
         await inspectMesh(0);
@@ -243,9 +262,7 @@ async function main() {
                 sample: () => sample(idleGame), matches: after,
             }, async endAfter => {
                 status='FAIL';
-                if (hudGame && index < hudStep) await Promise.all([act(game,step.inputs), act(hudGame,step.inputs)]);
-                else await act(game,step.inputs);
-                observed.inputs.push(...step.inputs);
+                await Promise.all([act(game, step.inputs, observed.inputs), hudGame && index < hudStep && act(hudGame, step.inputs)]);
                 await expect(game, false, 'after', endAfter(responseWindow(step)));
                 await snap('step-'+(index+1)+'.png');
                 status='UNVERIFIED';
@@ -260,12 +277,19 @@ async function main() {
             await inspectHud(index+1);
         }
         await delay(100); healthy();
+        status = 'UNVERIFIED';
+        // Keep the actual player screenshots. Exclude the debug overlay from the visibility check.
+        if (!frames.length) await withoutStats(page, () => snap('game-only.png'));
+        const visible = frames.some(frame => frame.colors > 1 && frame.contentFraction > 0);
+        report.visual = { visible, frames };
+        check(visible, '未确认可见游戏画面。请检查相机可见层、渲染节点和游戏截图，Profiler 面板不计入画面。');
+        healthy();
         status='PASS';
     } catch (e) {
         diagnostic=report.errors[0] || e.message;
     } finally {
         await browser.close();
-        Object.assign(report,{status,diagnostic});
+        Object.assign(report,{status,diagnostic, localResourcesOnly:localResourcesOnly?.() === true});
         save('browser.json',report);
     }
     process.exitCode = status === 'PASS' ? 0 : status === 'FAIL' ? 1 : 2;

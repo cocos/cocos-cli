@@ -10,6 +10,8 @@ CLI 工具的来源路径参数放在学习子命令前。平时只执行 `agent
 
 ## 定位来源
 
+模块裁剪按工程根和 `settings` 中的 `cocos.config.json` 合并后的 `engine` 配置检查，沿用 CLI 迁移规则。只有生效的模块变化才触发对应学习。配置原样迁移、被覆盖的字段或仅设计分辨率变化不会触发重复学习。
+
 - 若检查首行返回 `SOURCES_LIMITED`，本次扫描遇到访问限制，上次完整观察和学习基线保留。可继续使用列出的工程文件、只读 `task` 查询和试玩。需要核验 SDK 版本时，按下述方法绑定已确认且有权读取的实际来源。
 - `agent sources` 显示本次观察时间、来源路径、包版本、Git 提交及日期、采集到的最新文件修改日期、上次完成学习的版本。检查目标是本地实际使用的版本。团队可选[跟踪 Git 上游](upstream.md)，查询远端变化；同步后新版本才进入本地学习基线。
 - 已安装的游戏优先使用 `cocos agent install --sdk "$CLI_ROOT"` 显式登记的 CLI，其次使用 `COCOS_AGENT_SDK` 或 `COCOS_CLI_ROOT`，再自动定位。检查和内置试玩沿用这一选择。直接运行拆分 CLI 时可从当前 CLI 目录定位。项目根和 `settings` 的 `cocos.config.json` 按字段合并 `engineSdk`，同名字段以 `settings` 为准。切换实际构建 SDK 时重新安装并指定目标。临时检查可传 `agent --engine "$ENGINE_ROOT" --cli "$CLI_ROOT" check`。未安装工具的项目会沿用这类学习绑定，可用 `agent --auto check` 恢复自动定位。结合启动日志和声明确认运行来源和类型来源。

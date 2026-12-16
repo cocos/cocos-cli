@@ -19,7 +19,7 @@ const GUIDE = '.cocos-agent/web-playtest.md';
 const requestTimeoutMs = 450000;
 const splitPlan = '剩余试玩时间不足以完成所有对照观察。请拆分验收方案后重试。';
 const runMarker = 'cocos-web-playtest-v1';
-const retainedNames = /^(?:\.web-playtest-run|build\.log|browser\.json|start\.png|step-\d+\.png|hud-(?:player|reference-on|reference-off|reference-restored|node-\d+-hidden)\.png)$/;
+const retainedNames = /^(?:\.web-playtest-run|build\.log|browser\.json|start\.png|game-only\.png|step-\d+\.png|hud-(?:player|reference-on|reference-off|reference-restored|node-\d+-hidden)\.png)$/;
 
 function receipt(status, stage, diagnostic = '', details = {}) {
     return {
@@ -285,15 +285,16 @@ async function run(context, signal) {
         }
         const last = path.join(artifacts, 'latest.json');
         const { writable, previous } = cacheEntry(last);
-        const buildInputs = buildInputFingerprint(tools, root, artifacts);
+        const buildInputs = buildInputFingerprint(tools, root, artifacts, deadline);
+        if (buildInputs?.diagnostic) return receipt('UNVERIFIED', 'setup', buildInputs.diagnostic, {source, plan_sha256: planDigest});
         const env = buildEnvironment(node, sdk);
         const identity = writable && buildInputs?.reusable && sha(JSON.stringify([
             source, planDigest, sha(fs.readFileSync(clientFile)), tools.key, buildInputs.digest,
             Object.keys(env).sort().map(key => [key, env[key]]),
         ]));
         const reused = identity && reusedReceipt(previous, identity, root, artifacts, source, planDigest);
-        if (reused) return sameBinding(context, tools) ? reused
-            : receipt('UNVERIFIED', 'setup', '核对回执期间 SDK 或工具配置已变化，请重新试玩。');
+        if (reused) return sameBinding(context, tools) && sourceFingerprint(root) === source ? reused
+            : receipt('UNVERIFIED', 'setup', '核对回执期间源码、SDK 或工具配置已变化，请重新试玩。');
         pruneRuns(artifacts);
         const shadow = path.join(tmp, 'game');
         const dest = path.join(tmp, 'out/web');
@@ -369,6 +370,7 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
     details.evidence = path.relative(root, evidence);
     if (CODE[report.status] !== replay.code) return receipt('UNVERIFIED', 'browser', '浏览器进程退出码和报告不一致', details);
     details.execution = 'COMPLETED';
+    details.local_resources_only = report.localResourcesOnly === true;
     let result = receipt(report.status, 'browser', report.diagnostic.slice(0, 1500), details);
     if (required || report.status !== 'PASS') {
         const diagnostic = effectImportError(fs.readFileSync(log, 'utf8'), required, report.status === 'PASS' ? '' : report.diagnostic);
@@ -377,8 +379,13 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
     if (!buildInputs && result.status === 'PASS') {
         return receipt('UNVERIFIED', 'browser', '无法核对 SDK 和项目依赖，请检查外部链接及扫描范围后重新试玩。', details);
     }
-    if (buildInputs && buildInputs.digest !== buildInputFingerprint(tools, root, artifacts)?.digest) {
-        return receipt('UNVERIFIED', 'browser', '试玩期间 SDK 或项目依赖发生变化或无法复核，请验证最新版本。', details);
+    if (buildInputs) {
+        const current = buildInputFingerprint(tools, root, artifacts, deadline);
+        if (buildInputs.digest !== current?.digest) {
+            const diagnostic = current?.diagnostic ?? (current ? '试玩期间 SDK 或项目依赖发生变化，请验证最新版本。'
+                : '试玩后无法复核 SDK 或项目依赖，请检查外部链接及扫描范围。');
+            return receipt('UNVERIFIED', 'browser', diagnostic, details);
+        }
     }
     if (!sameBinding(context, tools)) {
         return receipt('UNVERIFIED', 'browser', '试玩期间 SDK 或工具配置已变化或无法复核，请重新试玩。', details);
@@ -393,7 +400,8 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
             if (name !== path.basename(name) || !retainedNames.test(name) || !fileInfo(file)?.isFile()) throw new Error('浏览器回执证据路径无效');
             return [name, sha(fs.readFileSync(file))];
         }));
-        saveCache(artifacts, last, { key: identity, result, artifacts: evidenceHashes });
+        // Keep the latest attempt and evidence even when its network inputs cannot be replayed.
+        saveCache(artifacts, last, { key: details.local_resources_only ? identity : null, result, artifacts: evidenceHashes });
     }
     return result;
 }

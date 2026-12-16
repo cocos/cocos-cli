@@ -54,6 +54,6 @@ cocos tools playtest-gate status --config "$CONFIG"
 
 执行器同步打开玩家页和对照页，重放先前输入。当前按键只发给玩家页，对照页持续观察至松键后的 `settleMs` 结束。对照页自行达标或前态无法对齐时保留 `UNVERIFIED`。查看 `.cocos-agent/playtests/` 中本次的 `report.json`、各动作的 `control` 和截图，确认角色、场景和 HUD 正常。生成包与源码的对应关系以构建日志和预览来源为准。
 
-`status` 只核对最近一次 `run`，传入 `--config` 可指定配置。保持预览服务在线，直到 `status` 和 Stop 完成。入口和构建资源应同源。跨域静态资源无法复核时，使用同源预览包重新试玩。同一网址换包、服务不可用、试玩未通过或旧记录缺少对照和构建摘要时返回 `NEEDS_PLAYTEST`。游戏文件、挂载资源、配置或截图变化后需重新验收。服务端行为另验。
+`status` 只核对最近一次 `run`，传入 `--config` 可指定配置。保持预览服务在线，直到 `status` 和 Stop 完成。入口和构建资源应同源，直接使用最终资源地址。无扩展名的玩法数据优先用 `cocos tools serve-web` 提供，该服务会标记静态文件。遇到重定向、无法区分的同源数据请求、跨域静态资源或采集超时，保留 `UNVERIFIED`。同一网址换包、服务不可用、试玩未通过或旧记录缺少对照和构建摘要时，`status` 返回 `NEEDS_PLAYTEST`。游戏文件、挂载资源、配置或截图变化后需重新验收。服务端行为另验。
 
 PinK 的键鼠射击工程可以按[接入说明](../hooks/pink-shooter-stop.md)启用 Stop Hook。在该项目中，使用上面的 `run` 命令记录当前版本的试玩证据。源码变化后缺少有效证据，Hook 会要求 Agent 继续补测。

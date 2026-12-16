@@ -4,11 +4,10 @@ const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { emitHook, nodeToolCommand } = require('../hooks/hook-io.cjs');
-const { ROLE_RECEIPTS, commandTurn, verdict } = require('../hooks/pink-command-preview.cjs');
+const { ROLE_RECEIPTS, commandTurn, requiresPlaytest, verdict } = require('../hooks/pink-command-preview.cjs');
 const { play } = require('../hooks/pink-project-preview.cjs');
 const { assertUnlinked, fileInfo, openState, sha, sourceFingerprint } = require('./web-source.cjs');
 
-const game = /(?:制作|开发|做|创建|修复?|完成|修改|实现|交付|验收|试玩|玩通).{0,35}(?:游戏|玩法|关卡|跳跃|射击|碰撞|可玩)|(?:游戏|玩法|关卡).{0,30}(?:修复|交付|验收|试玩|玩通)|\b(?:make|create|build|fix|finish|test|playtest)\b.{0,50}\b(?:game|gameplay|level|playable)\b/i;
 const transcriptTail = 256 * 1024;
 const maxEventBytes = 1024 * 1024;
 
@@ -126,7 +125,7 @@ function submit(db, root, document, session, fingerprint) {
     const { prompt } = document;
     if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('缺少本轮用户原文，请检查 UserPromptSubmit 事件。');
     const request = randomUUID().replace(/-/g, '');
-    const verifyUnedited = game.test(prompt);
+    const verifyUnedited = requiresPlaytest(prompt);
     const current = fingerprint();
     commandTurn(db, 'UserPromptSubmit', request, () => current, null, 480, { verifyUnedited });
     const old = db.prepare('SELECT id FROM web_turns WHERE session=?').get(session);

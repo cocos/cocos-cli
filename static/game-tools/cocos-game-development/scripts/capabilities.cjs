@@ -9,7 +9,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { parseArgs } = require('node:util');
 const { inflateSync } = require('node:zlib');
 const { environmentCliSdk, readJson, readToolProfile, realPath, resolveExecutable, statIfPresent } = require('./engine-selection.cjs');
-const { discover, gameMetadata } = require('./engine-sources.cjs');
+const { discover, gameMetadata, selectLearningBindings } = require('./engine-sources.cjs');
 
 const ROUTES = {
     feature: '核对 modules、dependentModules 和游戏的引擎裁剪选项，构建后在目标平台启动对应场景。',
@@ -351,29 +351,33 @@ function rank(row, query) {
     return Infinity;
 }
 
-function projectSources(project, warnings, fallback) {
+function readLearningBindings(project, warnings) {
     const state = path.join(project, '.cocos-agent/engine-state-v1.sqlite3');
     try {
-        const profile = readToolProfile(project);
-        const info = gameMetadata(project);
-        if (profile.sdk || !statIfPresent(state)?.size) {
-            if (!profile.sdk && !fallback && !environmentCliSdk()) return {};
-            return discover(project, undefined, undefined, info, profile, fallback);
-        }
-        if (realPath(state) !== state) {
-            warnings.push(`学习状态路径含符号链接，请传 --engine 或 --cli 指定实际来源：${state}`);
-            return {};
-        }
+        if (!statIfPresent(state)?.size) return;
+        if (realPath(state) !== state) throw new Error(`学习状态路径含符号链接：${state}`);
         const db = new DatabaseSync(state, { readOnly: true });
         try {
             db.exec('BEGIN');
             const row = db.prepare('SELECT value FROM state WHERE key=?').get('bindings');
-            const bindings = row ? JSON.parse(inflateSync(row.value).toString('utf8')) : {};
-            return discover(project, bindings.engine, bindings.cli, info, profile, fallback);
+            return row ? JSON.parse(inflateSync(row.value).toString('utf8')) : {};
         } finally {
             db.close();
         }
     } catch (error) {
+        warnings.push(`无法读取学习绑定：${error.message}`);
+    }
+}
+
+function projectSources(project, warnings, fallback, cli) {
+    try {
+        const profile = readToolProfile(project);
+        const previous = profile.sdk ? undefined : readLearningBindings(project, warnings);
+        if (!cli && !profile.sdk && !previous && !fallback && !environmentCliSdk()) return {};
+        const bindings = selectLearningBindings(previous, { cli });
+        return discover(project, bindings.engine, bindings.cli, gameMetadata(project), profile, fallback);
+    } catch (error) {
+        if (cli && !['EACCES', 'EPERM'].includes(error.code)) throw error;
         warnings.push(`无法读取项目的 SDK 绑定，请传 --engine 或 --cli 指定实际来源：${error.message}`);
         return {};
     }
@@ -399,11 +403,11 @@ function compareEntries(a, b) {
         || compare(a.line, b.line) || compare(a.detail, b.detail) || compare(a.origin, b.origin);
 }
 
-function queryApi(project, names, { engine, projectOnly = false, fallback } = {}) {
+function queryApi(project, names, { engine, cli, projectOnly = false, fallback } = {}) {
     const warnings = [];
     project = realPath(project);
     if (projectOnly) engine = undefined;
-    else engine = boundRoot('engine', engine ? { engine: realPath(engine) } : projectSources(project, warnings, fallback), warnings);
+    else engine = boundRoot('engine', engine ? { engine: realPath(engine) } : projectSources(project, warnings, fallback, cli), warnings);
     const results = Object.fromEntries(names.map(name => [name, []]));
     if (names.length) {
         try {
@@ -458,15 +462,12 @@ function main(argv = process.argv.slice(2)) {
     if (!query && kind === 'source') throw new Error('--kind source 需要查询字词');
     if (values.exact && (!query || kind === 'source')) throw new Error('--exact 需要查询索引名称；源码字面量检索用 --kind source');
     const warnings = [];
-    const projectOnly = project && !engine && !cli;
-    if (projectOnly) {
-        const roots = projectSources(project, warnings, values['default-sdk']);
+    const boundApi = Boolean(project && !engine && kind === 'api');
+    if (project && !engine) {
+        const roots = projectSources(project, warnings, values['default-sdk'], cli);
         engine = boundRoot('engine', roots, warnings);
         cli = boundRoot('cli', roots, warnings);
-    } else if (project && cli && !engine && isFile(path.join(cli, 'packages/engine/cc.config.json'))) {
-        engine = realPath(path.join(cli, 'packages/engine'));
     }
-    const boundApi = Boolean(projectOnly && kind === 'api');
     const index = kind === 'source' ? [] : inventory(engine, cli, project, warnings, boundApi);
     const counts = {};
     for (const row of index) counts[row.kind] = (counts[row.kind] || 0) + 1;

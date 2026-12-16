@@ -154,22 +154,35 @@ function sameSdk(profile, cli) {
     return Boolean(profile.sdk && realPath(profile.sdk) === realPath(cli));
 }
 
-function projectEngineConfig(project) {
-    // Mirror ConfigurationManager.relocateLegacyRootConfig without migrating the user's project.
-    // engineSdk has scalar path/version fields. Settings override only fields they specify.
+// Match ConfigurationManager.relocateLegacyRootConfig without migrating the project.
+// Object fields merge recursively. Arrays, scalars and explicit null replace the old field.
+function mergeSection(previous, next) {
     const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-    let sdk = {};
+    if (!record(previous) || !record(next)) return next;
+    const merged = { ...previous, ...next };
+    for (const key of Object.keys(next)) {
+        if (Object.hasOwn(previous, key)) merged[key] = mergeSection(previous[key], next[key]);
+    }
+    return merged;
+}
+
+function projectConfigSection(project, section) {
+    let value = {};
+    let mtimeMs;
     for (const name of ['cocos.config.json', 'settings/cocos.config.json']) {
         const file = path.join(project, name);
-        if (!statIfPresent(file)) continue;
+        const info = statIfPresent(file);
+        if (!info) continue;
         const config = readJson(file);
-        if (!record(config)) throw new Error(`项目配置需要 JSON 对象：${file}`);
-        if (Object.hasOwn(config, 'engineSdk')) {
-            const next = config.engineSdk;
-            sdk = record(sdk) && record(next) ? { ...sdk, ...next } : next;
-        }
+        if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error(`项目配置需要 JSON 对象：${file}`);
+        if (Object.hasOwn(config, section)) value = mergeSection(value, config[section]);
+        mtimeMs = Math.max(mtimeMs ?? 0, info.mtimeMs);
     }
-    return sdk;
+    return { value, mtimeMs };
+}
+
+function projectEngineConfig(project) {
+    return projectConfigSection(project, 'engineSdk').value;
 }
 
 function selectedEngine(project, sdk, node, explicit) {
@@ -205,6 +218,6 @@ try {
 }
 
 module.exports = {
-    environmentCliSdk, findCli, missing, projectEngineConfig, readJson, readToolProfile, realPath, resolveExecutable,
+    environmentCliSdk, findCli, missing, projectConfigSection, projectEngineConfig, readJson, readToolProfile, realPath, resolveExecutable,
     sameSdk, selectCliSdk, selectedEngine, selectToolPaths, splitEngineSelection, statIfPresent, toolProfile,
 };

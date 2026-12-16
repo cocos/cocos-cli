@@ -59,6 +59,11 @@ function pinnedClient(root) {
     return null;
 }
 
+// Record attempts at PreToolUse. Completion order and millisecond timestamps cannot order overlapping runs.
+function latestCall(db, session) {
+    return db.prepare('SELECT rowid, * FROM calls WHERE session=? ORDER BY rowid DESC LIMIT 1').get(session);
+}
+
 function observedPass(root, session, current, submitted) {
     try {
         const path = statePath(root, DATABASE, false);
@@ -66,9 +71,9 @@ function observedPass(root, session, current, submitted) {
         const db = new DatabaseSync(path, { readOnly: true, timeout: 1000 });
         try {
             if (db.prepare('PRAGMA application_id').get().application_id !== APPLICATION_ID) return '';
-            const row = db.prepare('SELECT source FROM passes WHERE session=? AND fingerprint=? AND client=? AND opened>=?')
-                .get(session, current, pinnedClient(root), submitted);
-            return row?.source.slice(0, 16) ?? '';
+            const row = latestCall(db, session);
+            return row?.status === 'PASS' && row.opened >= submitted && row.fingerprint === current
+                && row.client === pinnedClient(root) ? row.source.slice(0, 16) : '';
         } finally { db.close(); }
     } catch { return ''; }
 }
@@ -100,7 +105,12 @@ function* parsedReceipts(output) {
     }
 }
 
-function durable(root, since) {
+function durable(root, db, started, now) {
+    // A file without a call ID cannot distinguish concurrent terminals, even across sessions.
+    const since = started.opened;
+    const overlap = db.prepare(`SELECT 1 FROM calls WHERE rowid<>?
+        AND (finished>=? OR (finished IS NULL AND opened>=?)) LIMIT 1`).get(started.rowid, since, now - 1200);
+    if (overlap) return undefined;
     const directory = join(root, '.bench-ipc');
     const requests = [];
     if (fs.lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
@@ -133,14 +143,17 @@ function openTables(db, existed, now) {
         if (existed || id || db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get()) return false;
         db.exec(`PRAGMA application_id=${APPLICATION_ID}`);
     }
-    db.exec(`CREATE TABLE IF NOT EXISTS calls (session TEXT, call TEXT, opened REAL, terminal TEXT, PRIMARY KEY(session,call));
-        CREATE TABLE IF NOT EXISTS seen (session TEXT, failure TEXT, seen REAL, PRIMARY KEY(session,failure));
-        CREATE TABLE IF NOT EXISTS passes (session TEXT PRIMARY KEY, fingerprint TEXT, client TEXT, opened REAL, source TEXT);`);
+    db.exec(`CREATE TABLE IF NOT EXISTS calls (session TEXT, call TEXT, opened REAL, terminal TEXT,
+            fingerprint TEXT, client TEXT, status TEXT, source TEXT, finished REAL, PRIMARY KEY(session,call));
+        CREATE TABLE IF NOT EXISTS seen (session TEXT, failure TEXT, seen REAL, PRIMARY KEY(session,failure));`);
+    // Older databases kept successes separately from calls, losing the ordering of failed attempts.
+    // Only new calls can have a verified status. Do not import legacy passes.
     const fields = new Set(db.prepare('PRAGMA table_info(calls)').all().map(row => row.name));
-    for (const field of ['fingerprint', 'client']) if (!fields.has(field)) db.exec(`ALTER TABLE calls ADD COLUMN ${field} TEXT`);
-    db.prepare('DELETE FROM calls WHERE opened<?').run(now - 1200);
+    for (const field of ['fingerprint', 'client', 'status', 'source', 'finished']) {
+        if (!fields.has(field)) db.exec(`ALTER TABLE calls ADD COLUMN ${field} ${field === 'finished' ? 'REAL' : 'TEXT'}`);
+    }
+    db.prepare('DELETE FROM calls WHERE opened<?').run(now - 86400);
     db.prepare('DELETE FROM seen WHERE seen<?').run(now - 86400);
-    db.prepare('DELETE FROM passes WHERE opened<?').run(now - 86400);
     return true;
 }
 
@@ -164,43 +177,36 @@ function feedback(event, root) {
         const result = transaction(db, () => {
             if (!openTables(db, existed, now)) return {};
             if (name === 'PreToolUse') {
-                db.prepare('INSERT OR IGNORE INTO calls (session,call,opened,fingerprint,client) VALUES (?,?,?,?,?)')
+                db.prepare("INSERT OR IGNORE INTO calls (session,call,opened,fingerprint,client,status) VALUES (?,?,?,?,?,'pending')")
                     .run(session, call, now, gameFingerprint(root), client);
                 return {};
             }
             const output = event.tool_response;
             if (typeof output !== 'string') return {};
-            let started;
-            if (tool === 'run_in_terminal') started = db.prepare('SELECT * FROM calls WHERE session=? AND call=?').get(session, call);
-            else {
-                if (typeof args.id !== 'string' || TERM_ID.exec(args.id)?.[0] !== args.id) return {};
-                started = db.prepare('SELECT * FROM calls WHERE session=? AND terminal=? ORDER BY opened DESC LIMIT 1').get(session, args.id);
-                if (!started) return {};
-            }
+            const started = latestCall(db, session);
+            if (started?.status !== 'pending' || started.client !== client || started.opened < now - 1200) return {};
+            if (tool === 'run_in_terminal' ? started.call !== call : !started.terminal || started.terminal !== args.id) return {};
             const receipts = [...parsedReceipts(output)];
             if (receipts.length > 1) return {};
-            const receipt = receipts[0] ?? (started && durable(root, started.opened));
+            const receipt = receipts[0] ?? (!output.trim() && durable(root, db, started, now));
             if (!receipt || typeof receipt !== 'object') {
-                if (started && tool === 'run_in_terminal') {
+                if (tool === 'run_in_terminal') {
                     const ids = new Set(output.match(new RegExp(TERM_ID, 'gi')) ?? []);
                     if (ids.size === 1) db.prepare('UPDATE calls SET terminal=? WHERE session=? AND call=?').run([...ids][0], session, call);
                 }
                 return {};
             }
-            if (started) db.prepare('DELETE FROM calls WHERE session=? AND call=?').run(session, started.call);
             const { diagnostic, source } = receipt;
             const sha = typeof source === 'string' && /^[a-f0-9]{64}$/.test(source);
-            if (receipt.status === 'PASS' && receipt.exit_code === 0 && receipt.stage === 'browser' && sha
-                && started?.fingerprint && started.client === client && gameFingerprint(root) === started.fingerprint) {
-                db.prepare(`INSERT INTO passes VALUES (?,?,?,?,?) ON CONFLICT(session) DO UPDATE SET
-                    fingerprint=excluded.fingerprint,client=excluded.client,opened=excluded.opened,source=excluded.source
-                    WHERE excluded.opened>=passes.opened`).run(session, started.fingerprint, client, started.opened, source);
+            const current = sha && gameFingerprint(root) === started.fingerprint;
+            const passed = current && receipt.status === 'PASS' && receipt.exit_code === 0 && receipt.stage === 'browser';
+            const failed = current && receipt.status === 'FAIL' && receipt.exit_code === 1;
+            db.prepare('UPDATE calls SET status=?,source=?,finished=? WHERE rowid=?')
+                .run(passed ? 'PASS' : failed ? 'FAIL' : 'UNVERIFIED', sha ? source : null, now, started.rowid);
+            if (passed) {
                 return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: DELIVER } };
             }
-            if (started && receipt.status === 'FAIL') db.prepare('DELETE FROM passes WHERE session=? AND fingerprint=? AND opened<=?')
-                .run(session, started.fingerprint, started.opened);
-            if (receipt.status !== 'FAIL' || receipt.exit_code !== 1 || !sha || typeof diagnostic !== 'string'
-                || !diagnostic.trim() || receipt.knowledge) return {};
+            if (!failed || typeof diagnostic !== 'string' || !diagnostic.trim() || receipt.knowledge) return {};
             const hint = guidance(root, diagnostic);
             const { knowledge = '', next_step: next = '' } = hint;
             if (!knowledge && !next) return {};

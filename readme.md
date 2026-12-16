@@ -120,6 +120,8 @@ Installation, SDK inspection, and the bundled playtest use the same CLI selectio
 
 The installer enables project hooks and respects existing explicit settings. The playtest host needs Node, Playwright and Chromium. Run `cocos tools --help` for the tool list and `cocos agent install --help` for installation options. Use `cocos agent install --upgrade` to update the bundled files while preserving local edits.
 
+An upgrade stops before replacing shared runtime dependencies that conflict with local changes. It can repair line-ending conversions when the original file matches the release manifest. The launcher still checks the exact client bytes before executing them.
+
 The opening hook checks the Engine and CLI actually used by the game. If the observed version changes, the Agent asks whether to learn from the local source, sync the selected Git upstream first, or defer. Learning reviews the affected topics and records verified usage in the existing project learning database. See the [incremental learning workflow](static/game-agent/cocos-game-development/references/updates.md).
 
 See the [implementation and file map (Chinese)](docs/zh/cocos-game-tools.md) for entry points, tools, Markdown guides and regressions.

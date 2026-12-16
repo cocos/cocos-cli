@@ -120,6 +120,8 @@ cocos tools playtest --serve
 
 安装器会启用项目 Hook，并保留已有的显式设置。试玩宿主需要 Node、Playwright 和 Chromium。运行 `cocos tools --help` 查看可用工具，运行 `cocos agent install --help` 查看安装选项。用 `cocos agent install --upgrade` 更新分发内容并保留开发者的本地修改。
 
+共享运行时依赖与本地定制冲突时，升级会在写入前停止并列出冲突路径。显式升级可以恢复经原清单核实的换行转换，执行前仍严格校验客户端的原始字节。
+
 开工 Hook 检查游戏实际使用的引擎和 CLI。版本有变化时，Agent 询问按本地版本学习、先同步指定 Git 上游再学习，还是暂缓。学习只复核受影响的主题，经验证的用法继续写入项目原有学习库。见[引擎增量学习流程](static/game-agent/cocos-game-development/references/updates.md)。
 
 各入口、执行文件、Markdown 专题和回归测试见[实现与逐文件说明](docs/zh/cocos-game-tools.md)。

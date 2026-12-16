@@ -6,7 +6,7 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 const { performance } = require('node:perf_hooks');
 const { trackBuild } = require('./playtest-build.cjs');
-const { gameCanvas, observeWithControl } = require('./playtest-control.cjs');
+const { gameCanvas, imageStats, observeWithControl, withoutStats } = require('./playtest-control.cjs');
 
 const usage = 'node playtest-web.cjs --config <game-playtest.json> --out <new-or-empty-directory>';
 const names = ['visual', 'move', 'jump', 'fire'];
@@ -107,34 +107,6 @@ async function waitForSample(read, timeout, accept = () => true) {
         await sleep(30);
     } while (performance.now() < until);
     throw new Error('Timed out waiting for readable player state (numeric x, y, shot and boolean ground) or grounded start');
-}
-
-// Decode Chromium's canvas screenshot in a separate blank page, independent of the
-// game's WebGL drawing-buffer lifetime and without requiring an extra image codec.
-function imageStats(base64) {
-    return (async () => {
-        const image = new Image();
-        image.src = 'data:image/png;base64,' + base64;
-        await image.decode();
-        const canvas = document.createElement('canvas');
-        canvas.width = 64; canvas.height = 36;
-        const ctx = canvas.getContext('2d');
-        ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-        const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-        const bins = new Map(), low = [255, 255, 255], high = [0, 0, 0];
-        for (let i = 0; i < data.length; i += 4) {
-            for (let c = 0; c < 3; c++) {
-                low[c] = Math.min(low[c], data[i + c]);
-                high[c] = Math.max(high[c], data[i + c]);
-            }
-            const bin = ((data[i] >> 4) << 8) | ((data[i + 1] >> 4) << 4) | (data[i + 2] >> 4);
-            bins.set(bin, (bins.get(bin) || 0) + 1);
-        }
-        return { width: image.width, height: image.height, colors: bins.size,
-            range: Math.max(...high.map((n, i) => n - low[i])),
-            contentFraction: 1 - Math.max(...bins.values()) / (data.length / 4) };
-    })();
 }
 
 function delta(samples, field, direction) {
@@ -337,9 +309,16 @@ async function run(file, out) {
             const inspector = await context.newPage();
             const measure = (name) => inspector.evaluate(imageStats, fs.readFileSync(path.join(out, name)).toString('base64'));
             const before = await measure(first), after = await measure(last);
-            const ok = [before, after].every((s) => s.range >= config.visual.minRange && s.colors >= config.visual.minColors
+            const clean = await withoutStats(page, async hidden => {
+                if (!hidden) return;
+                const canvas = await gameCanvas(page, config.canvas);
+                report.artifacts.gameOnly = 'game-only.png';
+                await canvas.screenshot({path: path.join(out, report.artifacts.gameOnly)});
+                return measure(report.artifacts.gameOnly);
+            });
+            const ok = [before, after, clean].filter(Boolean).every((s) => s.range >= config.visual.minRange && s.colors >= config.visual.minColors
                 && s.contentFraction >= config.visual.minContentFraction);
-            Object.assign(report.checks[0], { status: status(ok), before, after, evidence: { ...config.visual, first, last },
+            Object.assign(report.checks[0], { status: status(ok), before, after, clean, evidence: { ...config.visual, first, last },
                 ...(ok ? {} : { reason: 'Captured canvas lacks the configured color range or non-dominant content' }) });
         }
     } catch (error) {

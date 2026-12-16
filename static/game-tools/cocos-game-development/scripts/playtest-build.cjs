@@ -6,25 +6,72 @@ const fs = require('node:fs');
 
 // A stable preview URL can serve several builds. Capture the bytes the player actually loaded.
 // Only recheck same-origin static GETs. Never replay API calls or forward browser credentials.
-const staticTypes = new Set(['document', 'script', 'stylesheet', 'font', 'image']);
+const staticTypes = new Set(['document', 'script', 'stylesheet', 'font', 'image', 'media', 'manifest']);
 const asset = /\.(?:[cm]?js|json|wasm|bin|cconb?|png|webp|jpe?g|ktx2?|pvr|astc|atlas|skel|css)$/i;
 const codeType = /^(?:application\/wasm|(?:text|application)\/(?:x-)?(?:java|ecma)script)(?:;|$)/i;
 const maxFiles = 4096;
 const timeout = 6000;
 const changed = 2;
+const captureVersion = 2;
+
+function networkUrl(address) {
+    const url = new URL(address);
+    if (url.protocol === 'http:' || url.protocol === 'https:') return url;
+}
+
+// The managed server serves only the disposable local build. Its port and files
+// disappear on exit. Never replay a game's external requests to validate a cache hit.
+function trackLocalBuild(pages, entry) {
+    const { origin } = new URL(entry);
+    let local = true;
+    const external = () => { local = false; };
+    for (const page of pages) {
+        const context = page.context();
+        context.on('request', request => {
+            const url = networkUrl(request.url());
+            if (url && url.origin !== origin) external();
+        });
+        context.on('serviceworker', external);
+        page.on('websocket', external);
+    }
+    return () => local;
+}
 
 function trackBuild(targets, entry) {
     const pages = Array.isArray(targets) ? targets : [targets];
     const { origin } = new URL(entry);
     const files = new Map();
     const pending = [];
+    const waiting = new Set();
     let error;
+    function requested(request) {
+        if (request.method() === 'GET' && networkUrl(request.url())) waiting.add(request);
+    }
     function observe(response) {
         const request = response.request();
-        const url = new URL(response.url());
-        if (error || !response.ok() || request.method() !== 'GET' || !['http:', 'https:'].includes(url.protocol)) return;
-        if (!staticTypes.has(request.resourceType()) && !asset.test(url.pathname) &&
-            !codeType.test(response.headers()['content-type'])) return;
+        waiting.delete(request);
+        const url = networkUrl(response.url());
+        if (error || !url || request.method() !== 'GET') return;
+        // A digest of the final URL cannot prove that the original URL still points there.
+        const status = response.status?.();
+        if (request.redirectedFrom?.() || status >= 300 && status < 400) {
+            error = new Error('预览资源发生重定向，请使用最终静态资源地址重新试玩');
+            return;
+        }
+        if (!response.ok()) return;
+        const headers = response.headers();
+        const type = request.resourceType();
+        if (!staticTypes.has(type) && !asset.test(url.pathname) && !codeType.test(headers['content-type']) &&
+            headers['x-cocos-static'] !== '1') {
+            // An extensionless fetch might be a rules file or an API. Only a static
+            // server can disambiguate these without reissuing an arbitrary request.
+            if ((url.origin === origin || /^application\/octet-stream\b/i.test(headers['content-type'])) &&
+                (type === 'fetch' || type === 'xhr')) {
+                const source = url.origin === origin ? '同源' : '跨域';
+                error = new Error(`无法确认${source}请求是否为静态构建资源，请用 cocos tools serve-web 提供构建目录后重新试玩`);
+            }
+            return;
+        }
         // A missing digest would let status accept a different build served by a CDN.
         // Never follow arbitrary hosts from a report or expose signed resource URLs.
         if (url.origin !== origin) {
@@ -42,20 +89,33 @@ function trackBuild(targets, entry) {
             files.set(key, digest);
         }).catch(reason => { error ??= reason; }));
     }
-    for (const page of pages) page.on('response', observe);
+    for (const page of pages) {
+        page.on('request', requested);
+        page.on('response', observe);
+    }
     return async () => {
-        for (const page of pages) page.off('response', observe);
-        await Promise.all(pending);
+        for (const page of pages) {
+            page.off('request', requested);
+            page.off('response', observe);
+        }
+        if (error) throw error;
+        if (waiting.size) throw new Error('预览构建资源尚未收到完整响应，请检查网络后重新试玩');
+        let timer;
+        try {
+            await Promise.race([Promise.all(pending), new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('预览构建资源采集超时，请检查网络后重新试玩')), timeout);
+            })]);
+        } finally { clearTimeout(timer); }
         if (error) throw error;
         if (files.size > maxFiles) throw new Error('预览构建的资源数量超过可复核上限');
-        return { complete: true, files: Object.fromEntries(files) };
+        return { complete: true, version: captureVersion, files: Object.fromEntries(files) };
     };
 }
 
 // The standalone gate and Stop hook are synchronous. Keep networking bounded and outside their process.
 function verifyBuild(entry, report) {
     const url = new URL(entry);
-    if (report.build?.complete !== true) throw new Error('缺少完整的预览构建记录，请重新试玩');
+    if (report.build?.complete !== true || report.build.version !== captureVersion) throw new Error('缺少完整的预览构建记录，请重新试玩');
     const files = report.build.files;
     if (url.href !== report.url || !Object.hasOwn(files ?? {}, url.pathname + url.search)) {
         throw new Error('缺少本次预览构建的入口摘要，请重新试玩');
@@ -91,4 +151,4 @@ if (require.main === module) {
     check(JSON.parse(fs.readFileSync(0, 'utf8'))).catch(() => process.exit(1));
 }
 
-module.exports = { trackBuild, verifyBuild };
+module.exports = { trackBuild, trackLocalBuild, verifyBuild };

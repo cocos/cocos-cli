@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
-const { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -35,11 +35,90 @@ function fixture(t) {
     return { engine, project, cli, put };
 }
 
-function runEngine({ engine, project, cli }, ...args) {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PATH'));
-    return spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(__dirname, 'engine-update.cjs'),
-        '--engine', engine, '--cli', cli, '--project', project, ...args], { encoding: 'utf8', env: { ...env, PATH: '' } });
+function runTool(project, tool, ...args) {
+    const ignored = ['PATH', 'COCOS_AGENT_NODE', 'COCOS_AGENT_SDK', 'COCOS_CLI_ROOT', 'COCOS_ENGINE_ROOT'];
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !ignored.includes(name.toUpperCase())));
+    return spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(__dirname, tool + '.cjs'),
+        '--project', project, ...args], { encoding: 'utf8', env: { ...env, PATH: '' } });
 }
+
+function runEngine({ engine, project, cli }, ...args) {
+    return runTool(project, 'engine-update', '--engine', engine, '--cli', cli, ...args);
+}
+
+test('capabilities with an explicit split CLI uses the project engine unless comparing another engine', t => {
+    const { engine, project, cli, put } = fixture(t);
+    const bundled = path.join(cli, 'packages/engine');
+    put(cli, 'dist/cli.js', '');
+    const resolver = readFileSync(path.resolve(__dirname, '../../../../workflow/engine-path.js'));
+    put(cli, 'workflow/engine-path.js', resolver);
+    put(bundled, 'package.json', '{"version":"4.0"}');
+    put(bundled, 'cc.config.json', '{"features":{"bundled-only":{}}}');
+    put(engine, 'cc.config.json', '{"features":{"project-only":{}}}');
+    const settings = put(project, 'settings/cocos.config.json', JSON.stringify({ engineSdk: { path: path.relative(project, engine) } }));
+    const query = (...args) => runTool(project, 'capabilities', '--kind', 'feature', '--json', ...args);
+    function expectEngine(result, root, feature) {
+        assert.equal(result.status, 0, result.stderr);
+        const { roots, results } = JSON.parse(result.stdout);
+        assert.equal(realpathSync.native(roots.engine), root);
+        assert.deepEqual(results.map(item => item.name), [feature]);
+    }
+    const sources = runTool(project, 'engine-update', '--cli', cli, 'sources');
+    assert.equal(sources.status, 0, sources.stderr);
+    assert.equal(realpathSync.native(JSON.parse(sources.stdout).observed.sources.engine.root), engine);
+    expectEngine(query(), engine, 'project-only');
+    expectEngine(query('--cli', cli), engine, 'project-only');
+    writeFileSync(settings, '{"engineSdk":{"path":"../missing"}}');
+    const missing = query('--cli', cli);
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.stderr, /Cannot use Engine SDK.*missing/);
+    expectEngine(query('--cli', cli, '--engine', bundled), bundled, 'bundled-only');
+
+    // A project without an installation can already have an explicit learning binding.
+    const pinned = runTool(project, 'engine-update', '--cli', cli, '--engine', engine, 'sources');
+    assert.equal(pinned.status, 0, pinned.stderr);
+    expectEngine(query('--cli', cli), engine, 'project-only');
+    const declaration = put(engine, 'bin/.declarations/cc.d.ts', 'declare module "cc" {\n    export class Camera {}\n}');
+    const task = runTool(project, 'engine-update', '--cli', cli, 'task', 'first-playable-3d');
+    assert.equal(task.status, 0, task.stderr);
+    assert(task.stdout.includes('API cc.Camera ' + declaration + ':2'), task.stdout);
+
+    const other = path.resolve(cli, '../other-cli');
+    put(other, 'dist/cli.js', '');
+    put(other, 'workflow/engine-path.js', resolver);
+    put(other, 'package.json', '{"name":"other-cli"}');
+    writeFileSync(settings, JSON.stringify({ engineSdk: { path: path.relative(project, bundled) } }));
+    expectEngine(query('--cli', other), bundled, 'bundled-only');
+    const changed = runTool(project, 'engine-update', '--cli', other, 'sources');
+    assert.equal(changed.status, 0, changed.stderr);
+    assert.equal(realpathSync.native(JSON.parse(changed.stdout).observed.sources.engine.root), bundled);
+});
+
+test('tracks effective engine modules across legacy config migration and nested settings overrides', t => {
+    const sdk = fixture(t);
+    const run = (...args) => runEngine(sdk, ...args);
+    const config = options => ({ engine: { configs: { defaultConfig: options } } });
+    const modules = ['base', 'spine-3.8'];
+    const initial = config({ includeModules: modules, excludeModules: ['audio'] });
+    sdk.put(sdk.project, 'package.json', '{"name":"legacy-game"}');
+    const legacy = sdk.put(sdk.project, 'cocos.config.json', JSON.stringify(initial));
+    const revision = run('check').stdout.match(/^FIRST (\S+)/)?.[1];
+    assert(revision);
+    assert.equal(run('begin', revision).status, 0);
+    assert.match(run('register', revision).stdout, /^CURRENT /);
+    const settings = sdk.put(sdk.project, 'settings/cocos.config.json', JSON.stringify(config({ excludeModules: ['audio'] })));
+    assert.match(run('check').stdout, /^CURRENT /);
+    writeFileSync(legacy, JSON.stringify(config({ includeModules: ['base'], excludeModules: ['physics'] })));
+    assert.match(run('check').stdout, /^UPDATE \S+ api \(1 paths\)/);
+    const diff = run('diff', '--file', 'project/settings/cocos.config.json#modules');
+    assert.match(diff.stdout, /^-.*spine-3\.8/m);
+    assert.doesNotMatch(diff.stdout, /physics/);
+    initial.engine.designResolution = { width: 720 };
+    writeFileSync(settings, JSON.stringify(initial));
+    assert.match(run('check').stdout, /^CURRENT /);
+    rmSync(legacy);
+    assert.match(run('check').stdout, /^CURRENT /);
+});
 
 test('preserves the prior engine fingerprint and opens the same learning database', t => {
     const { engine, project, cli, put } = fixture(t);
@@ -100,7 +179,8 @@ test('tracks packaged simulator and preview outputs without scanning unrelated b
 });
 
 test('discloses Worker knowledge only for a matching request and uses project declarations', t => {
-    const { project, put } = fixture(t);
+    const sdk = fixture(t);
+    const { project, put } = sdk;
     const reference = 'docs/game-agent/cocos-game-development/references/worker-multithreading.md';
     put(project, reference, '# Worker');
     put(project, 'temp/declarations/cc.d.ts', `declare module "cc" {
@@ -115,6 +195,9 @@ test('discloses Worker knowledge only for a matching request and uses project de
 
     assert.deepEqual(routes('给工人角色起名 Worker NPC'), []);
     assert.deepEqual(routes('在微信小游戏用WorkerPool并行计算'), ['worker-multithreading', 'mini-game-platform']);
+    // Keep the startup hook on the fixture SDK even if a developer's cocos is on PATH.
+    const check = runEngine(sdk, 'check');
+    assert.equal(check.status, 0, check.stderr);
     const context = startup({ hook_event_name: 'UserPromptSubmit', cwd: project,
         prompt: '在微信小游戏用WorkerPool并行计算' }, project).hookSpecificOutput.additionalContext;
     assert.match(context, /^TASK worker-multithreading$/m);

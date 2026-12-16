@@ -34,11 +34,13 @@ function toolInputs({ node, chrome, playwright }) {
     return new Set(files.map(file => fs.realpathSync.native(file)));
 }
 
-function buildInputFingerprint({ sdk, engine, ...tools }, project, artifacts) {
+function buildInputFingerprint({ sdk, engine, ...tools }, project, artifacts, requestDeadline = Infinity) {
     // SDK files and project dependencies can change while their manifests and lockfiles stay the same.
     // Scan metadata without rereading those files. ctime also changes when an editor restores mtime.
     const hash = createHash('sha256');
-    const deadline = performance.now() + 8000;
+    // Large source SDKs can have several hundred thousand entries. Use spare request
+    // time on a busy machine without extending the overall playtest deadline.
+    const deadline = Math.min(requestDeadline - 1000, performance.now() + 60000);
     let remaining = 400000;
     const ignored = name => name === '.git' || name === '.DS_Store';
     try {
@@ -80,14 +82,14 @@ function buildInputFingerprint({ sdk, engine, ...tools }, project, artifacts) {
         } catch { reusable = false; }
 
         function visit(file, name, scope) {
-            if (--remaining < 0 || performance.now() > deadline) return false;
+            if (--remaining < 0 || (remaining % 128 === 0 && performance.now() > deadline)) return false;
             const info = fs.lstatSync(file, { bigint: true });
             if (info.isDirectory()) {
                 hash.update(`directory\0${name}\0${info.mode}\0`);
                 for (const entry of fs.readdirSync(file).sort()) {
                     const relative = name ? name + path.sep + entry : entry;
                     if ((scope.dependencies || !ignored(entry)) && relative !== scope.skip &&
-                        !visit(path.join(file, entry), relative, scope)) return false;
+                        !visit(file + path.sep + entry, relative, scope)) return false;
                 }
             } else if (info.isFile()) {
                 if (assetIndexes.has(file)) {
@@ -118,7 +120,10 @@ function buildInputFingerprint({ sdk, engine, ...tools }, project, artifacts) {
 
         for (const scope of scopes) {
             hash.update(`root\0${scope.root}\0`);
-            if (!visit(scope.root, '', scope) || performance.now() > deadline) return undefined;
+            const complete = visit(scope.root, '', scope);
+            if (performance.now() > deadline) return { diagnostic: '核对 SDK 和依赖超时，请在机器空闲时重试。' };
+            if (remaining < 0) return { diagnostic: 'SDK 和项目依赖超过 40 万个条目的核对上限，请使用精简的 SDK 目录。' };
+            if (!complete) return undefined;
         }
         return { digest: hash.digest('hex'), reusable };
     } catch { return undefined; }

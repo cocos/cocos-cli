@@ -39,7 +39,8 @@ function serveFiles(root) {
             const file = fs.realpathSync.native(candidate);
             const info = fs.statSync(file);
             if (!under(origin, file) || !info.isFile()) throw new Error('Invalid asset path');
-            response.writeHead(200, { 'Content-Type': types[path.extname(file).toLowerCase()] ?? 'application/octet-stream',
+            response.writeHead(200, { 'X-Cocos-Static': '1',
+                'Content-Type': types[path.extname(file).toLowerCase()] ?? 'application/octet-stream',
                 'Content-Length': info.size });
             if (request.method === 'HEAD') response.end();
             else fs.createReadStream(file).on('error', () => response.destroy()).pipe(response);

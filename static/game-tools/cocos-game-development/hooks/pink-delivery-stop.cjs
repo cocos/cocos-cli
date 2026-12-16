@@ -6,12 +6,11 @@ const { join } = require('node:path');
 const { parseArgs } = require('node:util');
 const { DatabaseSync } = require('node:sqlite');
 const { readHook, emitHook, statePath, transaction } = require('./hook-io.cjs');
-const { commandTurn, executeReceipt, verdict } = require('./pink-command-preview.cjs');
+const { commandTurn, executeReceipt, requiresPlaytest, verdict } = require('./pink-command-preview.cjs');
 
 const VERIFY = '尚缺当前版本和配置的有效试玩验收。请运行真实游戏，验证本次玩家操作与画面，保存报告，直到 cocos tools playtest-gate status 返回 PASS。';
 const UNVERIFIED = '试玩仍未验收，本轮已中止。请查看运行问题或证据报告，再继续此任务。';
 const UNAVAILABLE = '试玩门禁未能核对工程。请检查工程根目录、临时目录或 cocos tools playtest-gate 后重试。';
-const GAMEPLAY = /(?:制作|开发|做|创建|修复?|完成|修改|实现|交付|验收|试玩|玩通).{0,30}(?:游戏|玩法|关卡|可玩|可交付|试玩|玩通)|(?:游戏|玩法|关卡).{0,30}(?:修|交付|验收|试玩|玩通)|\b(?:make|create|build|fix|finish|test|playtest)\b.{0,50}\b(?:game|level|playable)\b/i;
 
 function fail(event, message) {
     if (event === 'UserPromptSubmit') return { decision: 'block', reason: message };
@@ -38,7 +37,8 @@ function handle(document, project, options = {}) {
         const session = document.session_id;
         if (typeof session !== 'string' || !session || session.length > 1024) throw new Error('missing session');
         const prompt = document.prompt;
-        const gameplayRequest = typeof prompt === 'string' && GAMEPLAY.test(prompt);
+        const newRequest = typeof prompt === 'string' && Boolean(prompt.trim());
+        const gameplayRequest = requiresPlaytest(prompt);
         const key = createHash('sha256').update(session).digest('hex');
         const db = new DatabaseSync(statePath(root, 'cocos-playtest-hooks.sqlite3'), { timeout: 4000 });
         try {
@@ -49,9 +49,8 @@ function handle(document, project, options = {}) {
                     const { observedPass } = require('./pink-preview-feedback.cjs');
                     const result = commandTurn(db, event, `project:${key}`, () => verify(root, 'fingerprint'),
                         () => play(root, timeout, { trigger: 'stop' }), timeout, {
-                            repairLimit: 3, verifyUnedited: gameplayRequest,
+                            repairLimit: 3, verifyUnedited: gameplayRequest, newRequest,
                             observedPass: (current, submitted) => observedPass(root, session, current, submitted),
-                            newRoleRequest: typeof prompt === 'string' && Boolean(prompt.trim()),
                         });
                     if (event === 'UserPromptSubmit' && !Object.keys(result).length && gameplayRequest) {
                         return { hookSpecificOutput: { hookEventName: event, additionalContext:
@@ -64,14 +63,14 @@ function handle(document, project, options = {}) {
                     const scope = createHash('sha256').update(JSON.stringify([key, command, timeout])).digest('hex');
                     const argv = command[0] === 'node' ? [process.execPath, ...command.slice(1)] : command;
                     return commandTurn(db, event, scope, () => verify(root, 'fingerprint'),
-                        () => verdict(executeReceipt(root, argv, timeout)), timeout);
+                        () => verdict(executeReceipt(root, argv, timeout)), timeout, { verifyUnedited: gameplayRequest, newRequest });
                 }
                 db.exec('CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, baseline TEXT NOT NULL, phase TEXT NOT NULL)');
                 const lookup = db.prepare('SELECT rowid, baseline, phase FROM sessions WHERE id=?');
                 const row = lookup.get(key);
                 if (event === 'UserPromptSubmit') {
                     // A request to verify the game must recheck the served build even without a source edit.
-                    const baseline = gameplayRequest ? '' : row && row.phase !== 'checked' ? row.baseline : verify(root, 'delivery');
+                    const baseline = gameplayRequest ? '' : !newRequest && row && row.phase !== 'checked' ? row.baseline : verify(root, 'delivery');
                     // A fresh rowid distinguishes two requests even when their baselines are identical.
                     db.prepare("INSERT OR REPLACE INTO sessions VALUES (?,?, 'pending')").run(key, baseline);
                     return {};

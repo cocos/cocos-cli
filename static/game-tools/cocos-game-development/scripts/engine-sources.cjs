@@ -8,7 +8,7 @@ const {
 const path = require('node:path');
 const { deflateSync } = require('node:zlib');
 const {
-    missing, readJson, readToolProfile, realPath, resolveExecutable,
+    missing, projectConfigSection, readJson, readToolProfile, realPath, resolveExecutable,
     sameSdk, selectCliSdk, selectedEngine, selectToolPaths, splitEngineSelection, statIfPresent,
 } = require('./engine-selection.cjs');
 const { sha256, sortedJson, utc } = require('./engine-format.cjs');
@@ -71,12 +71,25 @@ function git(root, args, { optional = false, timeout } = {}) {
 
 function gameMetadata(project) {
     const manifest = path.join(project, 'package.json');
-    const settings = isDirectory(path.join(project, 'settings'));
+    const settings = isDirectory(path.join(project, 'settings')) || isFile(path.join(project, 'cocos.config.json'));
     const assets = isDirectory(path.join(project, 'assets'));
     if (!isFile(manifest) || (!settings && !assets)) return {};
     const info = readJson(manifest);
     if (!info || typeof info !== 'object' || Array.isArray(info)) return {};
     return settings || (info.pink?.from === 'pink' && assets) ? info : {};
+}
+
+// Learning bindings are defaults for uninstalled projects. A different CLI must
+// resolve its own engine unless the caller explicitly supplies both roots.
+function selectLearningBindings(previous, { engine, cli }) {
+    const bindings = { ...previous };
+    if (cli !== undefined) {
+        const selected = realPath(cli);
+        if (bindings.cli && bindings.cli !== selected) delete bindings.engine;
+        bindings.cli = selected;
+    }
+    if (engine !== undefined) bindings.engine = realPath(engine);
+    return bindings;
 }
 
 function discover(project, engine, cli, info, profile = readToolProfile(project), fallback) {
@@ -290,7 +303,8 @@ function capture(project, engine, cli, previousCache, db, profile, fallback) {
         if (Object.keys(adaptation).length) files[PLATFORM_FINGERPRINT] = sha256(sortedJson(adaptation, { spaced: true }));
     }
     if (cli) rootFiles('cli', cli, CLI_ARTIFACTS);
-    if (Object.keys(projectInfo).length || isDirectory(path.join(project, 'settings'))) {
+    const modules = projectConfigSection(project, 'engine');
+    if (Object.keys(projectInfo).length || modules.mtimeMs !== undefined || isDirectory(path.join(project, 'settings'))) {
         const source = sources.project = { root: project };
         if (Object.keys(projectInfo).length) {
             const versions = {};
@@ -301,18 +315,21 @@ function capture(project, engine, cli, previousCache, db, profile, fallback) {
             source.declared_versions = versions;
             files['project/@versions'] = sortedJson(versions, { spaced: true });
         }
-        const configs = children(path.join(project, 'settings')).map(entry => path.join(entry, 'packages/engine.json'));
-        configs.push(path.join(project, 'settings/cocos.config.json'));
-        for (const filename of configs.filter(isFile)) {
-            const config = readJson(filename);
-            const options = path.basename(filename) === 'cocos.config.json' ? config.engine : config.modules;
+        function recordModules(relative, options, mtimeMs) {
             const { designResolution, ...selected } = options || {};
             const data = Buffer.from(sortedJson(selected, { ascii: false, indent: 2 }));
             const digest = sha256(data);
-            files[`project/${toPosix(path.relative(project, filename))}#modules`] = digest;
+            files[`project/${relative}#modules`] = digest;
             if (!db.prepare('SELECT 1 FROM blobs WHERE id=?').get(digest)) putBlob.run(digest, deflateSync(data));
-            source.mtime = Math.max(source.mtime || 0, statIfPresent(filename).mtimeMs);
+            source.mtime = Math.max(source.mtime || 0, mtimeMs);
         }
+        for (const entry of children(path.join(project, 'settings'))) {
+            const filename = path.join(entry, 'packages/engine.json');
+            const info = statIfPresent(filename);
+            if (info?.isFile()) recordModules(toPosix(path.relative(project, filename)), readJson(filename).modules, info.mtimeMs);
+        }
+        // A migration with identical effective modules must keep the existing learning key.
+        if (modules.mtimeMs !== undefined) recordModules('settings/cocos.config.json', modules.value, modules.mtimeMs);
         for (const extension of children(path.join(project, 'extensions'))) {
             const manifest = path.join(extension, 'package.json');
             if (path.basename(extension).includes('profiler') && isFile(manifest)) {
@@ -353,4 +370,6 @@ function capture(project, engine, cli, previousCache, db, profile, fallback) {
     return { files, sources, cache };
 }
 
-module.exports = { AREAS, PLATFORM_ARTIFACTS, PLATFORM_FINGERPRINT, area, capture, discover, gameMetadata, git, sourcePath };
+module.exports = {
+    AREAS, PLATFORM_ARTIFACTS, PLATFORM_FINGERPRINT, area, capture, discover, gameMetadata, git, selectLearningBindings, sourcePath,
+};

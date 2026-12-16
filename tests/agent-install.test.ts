@@ -50,6 +50,11 @@ describe('cocos agent install', () => {
         });
     }
 
+    // Exercise repeated upgrade preflights without booting the entire CLI for each conflict.
+    function setup(...args: string[]) {
+        return runNode(join(root, 'static/game-tools/cocos-game-development/setup.cjs'), { args: ['--sdk', sdk, ...args] });
+    }
+
     function observedEngine(): string {
         const result = runNode(`${toolDir}/scripts/engine-update.cjs`, { args: ['sources'] });
         if (result.status !== 0) throw new Error(result.stderr + result.stdout);
@@ -102,10 +107,91 @@ describe('cocos agent install', () => {
         if (noPath.status !== 0) throw new Error(noPath.stderr + noPath.stdout);
         expect(JSON.parse(noPath.stdout).hookSpecificOutput.additionalContext).toContain('cocos tools playtest bind');
         writeFileSync(guide, 'My project guidance\n');
+        const optional = 'hooks/claude-asset-review.cjs';
+        const toolsReceipt = join(game, '.cocos-agent/tools-install.json');
+        const tools = JSON.parse(readFileSync(toolsReceipt, 'utf8'));
+        tools.files[optional] = createHash('sha256').update('previous optional hook').digest('hex');
+        writeFileSync(toolsReceipt, JSON.stringify(tools));
+        writeFileSync(join(game, toolDir, optional), '// custom asset review\n');
 
         const second = run(dir, '--project', game, '--upgrade');
         if (second.status !== 0) throw new Error(second.stderr + second.stdout);
         expect(readFileSync(guide, 'utf8')).toBe('My project guidance\n');
+        expect(readFileSync(join(game, toolDir, optional), 'utf8')).toBe('// custom asset review\n');
+        expect(JSON.parse(readFileSync(toolsReceipt, 'utf8')).files[optional]).toBe(tools.files[optional]);
+    }, 30_000);
+
+    it('preflights edited and deleted runtime dependencies before upgrading their callers', () => {
+        expect(setup().status).toBe(0);
+        const dependency = 'scripts/project-files.cjs';
+        const helper = join(game, toolDir, dependency);
+        const caller = `${webTools}/web-source.cjs`;
+        const toolsReceipt = join(game, '.cocos-agent/tools-install.json');
+        const webReceipt = join(game, '.cocos-agent/web-install.json');
+        const originalReceipt = readFileSync(toolsReceipt, 'utf8');
+        const tools = JSON.parse(originalReceipt);
+        const web = JSON.parse(readFileSync(webReceipt, 'utf8'));
+        // The previous release exported an array. The new web-source calls a function.
+        const oldHelper = 'module.exports = { projectFiles: ["assets"] };\n';
+        const oldCaller = 'module.exports = require("../scripts/project-files.cjs").projectFiles;\n';
+        const edited = oldHelper + '// local edit\n';
+        tools.files[dependency] = createHash('sha256').update(oldHelper).digest('hex');
+        web[caller] = createHash('sha256').update(oldCaller).digest('hex');
+        writeFileSync(toolsReceipt, JSON.stringify(tools));
+        writeFileSync(webReceipt, JSON.stringify(web));
+        writeFileSync(join(game, caller), oldCaller);
+        writeFileSync(helper, edited);
+        for (const deleted of [false, true]) {
+            if (deleted) rmSync(helper);
+            const result = setup('--upgrade');
+            expect(result.status).toBe(1);
+            expect(result.stderr).toMatch(/升级冲突.*project-files\.cjs/);
+            expect(readFileSync(toolsReceipt, 'utf8')).toBe(JSON.stringify(tools));
+            expect(readFileSync(webReceipt, 'utf8')).toBe(JSON.stringify(web));
+            expect(readFileSync(join(game, caller), 'utf8')).toBe(oldCaller);
+            if (deleted) expect(existsSync(helper)).toBe(false);
+            else expect(readFileSync(helper, 'utf8')).toBe(edited);
+        }
+        writeFileSync(helper, oldHelper);
+        expect(run(game, '--upgrade').status).toBe(0);
+        const submit = runNode(`${webTools}/web-request.cjs`, {
+            input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: game, session_id: 'upgrade', prompt: 'Create a game' }),
+        });
+        expect(JSON.parse(submit.stdout).hookSpecificOutput.additionalContext).toContain('cocos tools playtest bind');
+
+        // A previous installer could already have advanced the receipt despite skipping the module.
+        writeFileSync(helper, edited);
+        writeFileSync(toolsReceipt, originalReceipt);
+        expect(setup('--upgrade').stderr).toMatch(/升级冲突.*project-files\.cjs/);
+        expect(readFileSync(helper, 'utf8')).toBe(edited);
+    }, 30_000);
+
+    it('repairs Git line endings only on upgrade without relaxing launcher or local edit checks', () => {
+        expect(setup().status).toBe(0);
+        const launcher = join(game, webTools, 'bench-preview.cjs');
+        const source = join(game, webTools, 'web-source.cjs');
+        const files = [launcher, source, join(game, toolDir, 'scripts/project-files.cjs'),
+            join(game, '.github/hooks/cocos-game-development-preview.json'), join(game, '.cocos-agent/preview-client.sha256')];
+        const originals = files.map(file => readFileSync(file, 'utf8'));
+        for (const [i, file] of files.entries()) {
+            const text = originals[i];
+            writeFileSync(file, text.includes('\r\n') ? text.replaceAll('\r\n', '\n') : text.replaceAll('\n', '\r\n'));
+        }
+        const converted = readFileSync(launcher, 'utf8');
+        expect(converted).not.toBe(originals[0]);
+        const blocked = runNode(`${toolDir}/hooks/pink-project-preview.cjs`);
+        expect(blocked.status).toBe(2);
+        expect(JSON.parse(blocked.stdout).diagnostic).toContain('试玩客户端与接入时的版本不同');
+        expect(setup().status).not.toBe(0);
+        const checkout = readFileSync(source, 'utf8');
+        writeFileSync(source, checkout + '// local edit\r\n');
+        expect(setup('--upgrade').status).not.toBe(0);
+        expect(readFileSync(source, 'utf8')).toBe(checkout + '// local edit\r\n');
+        expect(readFileSync(launcher, 'utf8')).toBe(converted);
+        writeFileSync(source, checkout);
+        expect(run(game, '--upgrade').status).toBe(0);
+        expect(files.map(file => readFileSync(file, 'utf8'))).toEqual(originals);
+        expect(JSON.parse(cli(game, 'tools', 'playtest').stdout).stage).toBe('plan');
     }, 30_000);
 
     it('moves managed files out of a legacy mixed skill and keeps project Markdown', () => {

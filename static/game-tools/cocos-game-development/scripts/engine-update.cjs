@@ -11,7 +11,9 @@ const { unifiedDiff } = require('./engine-diff.cjs');
 const { revision, sha256, sortedJson, utc } = require('./engine-format.cjs');
 const { MAX_BYTES, normalizeProbe } = require('./engine-probe.cjs');
 const { missing, readJson, readToolProfile, realPath, statIfPresent } = require('./engine-selection.cjs');
-const { AREAS, PLATFORM_ARTIFACTS, PLATFORM_FINGERPRINT, area, capture, discover, gameMetadata, git } = require('./engine-sources.cjs');
+const {
+    AREAS, PLATFORM_ARTIFACTS, PLATFORM_FINGERPRINT, area, capture, git, selectLearningBindings,
+} = require('./engine-sources.cjs');
 const { TASKS, showTask } = require('./engine-tasks.cjs');
 const { inspectUpstream } = require('./engine-upstream.cjs');
 
@@ -127,14 +129,11 @@ function restrictedSources(project) {
 }
 
 function observe(args, db) {
-    const bindings = args.auto ? {} : get(db, 'bindings', {});
     const cache = get(db, 'cache', {});
-    let captured;
+    let captured, bindings;
     try {
         const profile = readToolProfile(args.project);
-        for (const label of ['engine', 'cli']) {
-            if (args[label] !== undefined) bindings[label] = realPath(args[label]);
-        }
+        bindings = selectLearningBindings(args.auto ? {} : get(db, 'bindings', {}), args);
         // The installed profile is shared with playtest. Learning-only bindings are
         // defaults for projects without a tool profile and cannot shadow an installation.
         const engine = args.engine !== undefined || !profile.sdk ? bindings.engine : undefined;
@@ -465,17 +464,7 @@ function main(argv = process.argv.slice(2)) {
     if (!args) return;
     if (args.command === 'task') {
         if (args.auto) throw new Error('--auto 请与 check 一起使用');
-        let engine = args.engine;
-        if (args.cli && !engine) {
-            try {
-                engine = discover(args.project, undefined, args.cli, gameMetadata(args.project)).engine;
-            } catch (error) {
-                if (!denied(error)) throw error;
-                showTask(args.project, args.task, { projectOnly: true });
-                return;
-            }
-        }
-        showTask(args.project, args.task, { engine, fallback: args['default-sdk'] });
+        showTask(args.project, args.task, { engine: args.engine, cli: args.cli, fallback: args['default-sdk'] });
         return;
     }
     const target = path.join(args.project, STATE_FILE);
