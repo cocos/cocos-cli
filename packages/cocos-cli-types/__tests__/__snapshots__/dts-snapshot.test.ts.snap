@@ -3908,7 +3908,9 @@ export declare namespace CoreBuilderTypesProtected {
         ITrimInfo_2 as ITrimInfo
     }
 }
+export declare function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions): Promise<BuildStageTask>;
 export declare function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions): Promise<BuildStageTask>;
+declare function createBuildStageTask_2(taskId: string, stageName: string, options: IBuildStageOptions_2): Promise<BuildStageTask_2>;
 declare function createBuildStageTask_2(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions_2): Promise<BuildStageTask_2>;
 export declare function createBuildTask<P extends Platform>(platform: P, options?: IBuildCommandOption): Promise<BuildTask>;
 declare function createBuildTask_2<P extends Platform_2>(platform: P, options?: IBuildCommandOption_2): Promise<BuildTask_2>;

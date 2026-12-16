@@ -194,6 +194,8 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
     }
 }
 
+export function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions): Promise<import('./worker/builder/stage-task-manager').BuildStageTask>;
+export function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions): Promise<import('./worker/builder/stage-task-manager').BuildStageTask>;
 export async function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions) {
     return createBuildStageTaskWithBuildOptions(taskId, stageName, options, readBuildOptionsForBuildStage(stageName, options));
 }
