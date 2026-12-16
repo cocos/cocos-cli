@@ -6,7 +6,7 @@
  */
 import { randomUUID } from 'crypto';
 import { existsSync } from 'fs';
-import { mkdir, readdir, rename, rm, writeFile } from 'fs/promises';
+import { lstat, mkdir, readdir, rename, rm, rmdir, writeFile } from 'fs/promises';
 import { basename, join } from 'path';
 import { getEngineSelection, GlobalPaths } from '../../../global';
 import { downloadRegistryFile, readEngineIndex, readRegistryIndex, type EngineArtifact, type EngineRegistryIndex } from './registry';
@@ -40,6 +40,7 @@ export interface InstalledEnginePart {
 const shared = require('../../../../workflow/engine-parts') as {
     STATE_DIR: string;
     readEngineParts(root: string): EnginePartsCatalog;
+    partOf(catalog: EnginePartsCatalog, relative: string): string | undefined;
     resolvePartOrder(catalog: EnginePartsCatalog, names: readonly string[]): string[];
     platformParts(catalog: EnginePartsCatalog, platform: string): string[];
     artifactKey(catalog: EnginePartsCatalog, name: string): string;
@@ -52,10 +53,13 @@ const shared = require('../../../../workflow/engine-parts') as {
     engineRegistry(root: string, env?: NodeJS.ProcessEnv): string | undefined;
     withDirectoryLock<T>(lock: string, action: () => Promise<T>, options?: {
         timeoutMs?: number; graceMs?: number; pollMs?: number;
-        onWait?(owner?: { pid: number; host: string }): void;
-        timeoutMessage?(owner?: { pid: number; host: string }): string;
+        onWait?(owner?: LockOwner): void;
+        timeoutMessage?(owner?: LockOwner): string;
     }): Promise<T>;
+    lockRecoveryHint(owner?: LockOwner): string;
 };
+/** 占着锁的进程，以及记着它的那个文件 */
+interface LockOwner { pid: number; host: string; file: string }
 const { locateEngine } = require('../../../../workflow/engine-path') as {
     locateEngine(root: string, options: EngineRequest): { path: string; source: string; configured: boolean };
 };
@@ -107,8 +111,32 @@ function withEngineLock<T>(enginePath: string, action: () => Promise<T>): Promis
         graceMs: Number(process.env.COCOS_ENGINE_LOCK_GRACE_MS || 10_000),
         // 等待的提示写到 stderr，stdout 留给 --json
         onWait: () => console.error(`[Engine] Waiting for another process to finish installing engine parts into ${enginePath}`),
-        timeoutMessage: owner => `Timed out waiting for another process${owner ? ` (pid ${owner.pid})` : ''} to finish installing engine parts into ${enginePath}`,
+        timeoutMessage: owner => `Timed out waiting for another process${owner ? ` (pid ${owner.pid})` : ''} to finish installing engine parts into ${enginePath}.${shared.lockRecoveryHint(owner)}`,
     });
+}
+
+/**
+ * 删掉引擎目录里属于这个分包的文件。重装一个分包（换了机器架构、上次装到一半）时，
+ * 上一份里有、这一份里没有的文件不能留下：留下的 node_modules 包照样会被 Node 找到。
+ * 哪些文件属于这个分包按 engine-parts.json 判断，同一个目录下属于别的分包的文件不动。
+ */
+async function removePartFiles(enginePath: string, name: string): Promise<void> {
+    const parts = enginePartsCatalog();
+    const clear = async (relative: string, directory: boolean): Promise<void> => {
+        const absolute = join(enginePath, ...relative.split('/'));
+        if (!directory) {
+            if (shared.partOf(parts, relative) === name) await rm(absolute, { force: true });
+            return;
+        }
+        for (const entry of await readdir(absolute, { withFileTypes: true })) await clear(`${relative}/${entry.name}`, entry.isDirectory());
+        // 只有空目录删得掉：里面还有别的分包的文件就留着
+        await rmdir(absolute).catch(() => undefined);
+    };
+    for (const prefix of parts.parts[name].paths) {
+        const relative = prefix.split(/[\\/]/).join('/');
+        const stat = await lstat(join(enginePath, ...relative.split('/'))).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return undefined; throw error; });
+        if (stat) await clear(relative, stat.isDirectory());
+    }
 }
 
 async function installPart(enginePath: string, name: string, key: string, artifact: EngineArtifact, registry: string): Promise<void> {
@@ -124,6 +152,8 @@ async function installPart(enginePath: string, name: string, key: string, artifa
         });
         // 先去掉旧记录：解压中途失败时，不能留着一份说“已装好”的记录
         await rm(join(stateDir, 'parts', `${name}.json`), { force: true });
+        // 再去掉旧文件：这一份压缩包里没有的文件，不能因为上一份装过就留在引擎目录里
+        await removePartFiles(enginePath, name);
         const tar = await import('tar');
         let files = 0;
         const rejected: string[] = [];
@@ -231,17 +261,13 @@ export function ensureEnginePlatform(platform: string, options?: EnsureEnginePar
 /**
  * 目录里还没有引擎、可以开始第一次安装：空的或不存在，或者只有上一次没装完留下的状态目录
  * （已经建了 .engine-parts，但没写下 engine.json）。其它情况，包括已经写好 engine.json 的，都当作别人的目录。
- * 第一次安装可能已经拿着 .engine-parts/lock 在认领这个目录，所以锁和临时目录不算内容。
+ * 状态目录是安装器自己的，里面不管留着什么（锁、下载到一半的文件、写到一半的记录）都不算目录里的内容：
+ * 这里不逐个认名字，安装器以后多写一种文件，也不会让没装完的目录再也装不下去。
  */
 async function isReadyForFirstInstall(directory: string): Promise<boolean> {
-    const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
-    const entries = await readdir(directory).catch(error => { if (missing(error)) return [] as string[]; throw error; });
+    const entries = await readdir(directory).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return [] as string[]; throw error; });
     if (!entries.length) return true;
-    if (entries.length !== 1 || entries[0] !== shared.STATE_DIR) return false;
-    if (shared.readManagedEngine(directory)) return false;
-    const stateEntries = await readdir(join(directory, shared.STATE_DIR)).catch(error => { if (missing(error)) return [] as string[]; throw error; });
-    // `.write-<uuid>` is a writeJson staging directory left if a process dies mid-write.
-    return stateEntries.every(name => name === 'lock' || name === 'tmp' || name.startsWith('.write-'));
+    return entries.length === 1 && entries[0] === shared.STATE_DIR && !shared.readManagedEngine(directory);
 }
 
 /** 在一个空目录里开始装某个版本的引擎：记下版本和修订号，再装基础分包 */

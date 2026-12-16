@@ -1,6 +1,6 @@
 jest.mock('globby', () => ({ globby: jest.fn(async () => []) }));
 
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import { cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
 import { createServer, type Server } from 'http';
@@ -43,10 +43,11 @@ const REQUIRED_ENGINE = [
 const { resolveEngineSelection } = require('../../../../workflow/engine-path') as {
     resolveEngineSelection(root: string, options: object): { path: string; version: string; revision?: string; source: string };
 };
-const { hostKey, lockInstance, reclaimLock } = require('../../../../workflow/engine-parts') as {
+const { hostKey, readLockOwners, dropLockOwners, withDirectoryLock } = require('../../../../workflow/engine-parts') as {
     hostKey(): string;
-    lockInstance(stat: ReturnType<typeof statSync>): string;
-    reclaimLock(lock: string, seen: string): Promise<boolean>;
+    readLockOwners(lock: string): Promise<Array<{ name: string; owner?: { pid: number; host: string; file: string } }> | undefined>;
+    dropLockOwners(lock: string, names: string[]): Promise<void>;
+    withDirectoryLock<T>(lock: string, action: () => Promise<T>, options?: { timeoutMs?: number; pollMs?: number; graceMs?: number }): Promise<T>;
 };
 
 const VERSION = '4.0.0';
@@ -219,7 +220,12 @@ describe('starting an engine from parts', () => {
         mkdirSync(state(engine, 'tmp'), { recursive: true });
         // 上一次装到一半的进程已经不在了，它的锁还留着
         const dead = spawnSync(process.execPath, ['-e', '']).pid;
-        write(engine, '.engine-parts/lock/owner.json', { pid: dead, host: hostname(), since: Date.now() });
+        write(engine, '.engine-parts/lock/another-process.json', { pid: dead, host: hostname(), since: Date.now() });
+        // 状态目录里不管还留着什么都不挡重装：拿锁到一半留下的目录、写到一半的记录、旧版本留下的回收标记
+        write(engine, '.engine-parts/lock.0d0c7a1e-0000-4000-8000-000000000000/0d0c7a1e-0000-4000-8000-000000000000.json', { pid: dead, host: hostname(), since: Date.now() });
+        mkdirSync(state(engine, 'lock.reclaim'));
+        write(engine, '.engine-parts/.write-interrupted/engine.json', '{');
+        write(engine, '.engine-parts/something-a-later-version-writes');
         await prepareEngine({ explicitPath: engine });
         expect(installed(engine)).toEqual(['core']);
         expect(JSON.parse(readFileSync(state(engine, 'engine.json'), 'utf8'))).toMatchObject({ engineVersion: VERSION, revision });
@@ -331,6 +337,27 @@ describe('adding parts to an engine', () => {
         expect(JSON.parse(readFileSync(marker, 'utf8'))).toMatchObject({ artifact: hostKey() });
         expect(hasInstalledEnginePart('build-tools', engine)).toBe(true);
         expect(await ensureEngineParts(['build-tools'], { enginePath: engine })).toEqual([]);
+    });
+
+    it('removes the files of the build it replaces, and leaves the files other parts own in the same directories', async () => {
+        const engine = await managedEngine(['build-tools', 'native-android']);
+        // 上一份（别的机器架构的）build-tools 里有、这一份里没有的包和文件
+        write(engine, 'node_modules/only-for-x64/package.json', { name: 'only-for-x64', version: '1.0.0' });
+        write(engine, 'node_modules/dep/only-for-x64.js');
+        const marker = state(engine, 'parts/build-tools.json');
+        write(engine, '.engine-parts/parts/build-tools.json', { ...JSON.parse(readFileSync(marker, 'utf8')), artifact: 'darwin-x64-elsewhere' });
+        expect(await ensureEngineParts(['build-tools'], { enginePath: engine })).toEqual(['build-tools']);
+        expect(readdirSync(join(engine, 'node_modules'))).toEqual(['dep']);
+        expect(readdirSync(join(engine, 'node_modules/dep'))).toEqual(['package.json']);
+
+        // 上一次装到一半（记录已经删了）也一样。native-common 认领 native，native-android 认领它下面的子目录：
+        // 重装 native-common 只动它自己的文件
+        write(engine, 'native/cocos/removed-in-this-build.cpp');
+        rmSync(state(engine, 'parts/native-common.json'));
+        expect(await ensureEngineParts(['native-common'], { enginePath: engine })).toEqual(['native-common']);
+        expect(readdirSync(join(engine, 'native/cocos'))).toEqual(['base.cpp']);
+        expect(existsSync(join(engine, 'native/external/android/arm64/libcocos.a'))).toBe(true);
+        expect(await ensureEngineParts(['build-tools', 'native-android'], { enginePath: engine })).toEqual([]);
     });
 
     it('uses the selected engine when no directory is given', async () => {
@@ -467,7 +494,7 @@ describe('two processes installing into one engine directory', () => {
     it('takes over a lock whose owner is gone', async () => {
         const engine = await managedEngine();
         const dead = spawnSync(process.execPath, ['-e', '']).pid;
-        write(engine, '.engine-parts/lock/owner.json', { pid: dead, host: hostname(), since: Date.now() });
+        write(engine, '.engine-parts/lock/another-process.json', { pid: dead, host: hostname(), since: Date.now() });
         expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);
         expect(existsSync(state(engine, 'lock'))).toBe(false);
     });
@@ -476,32 +503,136 @@ describe('two processes installing into one engine directory', () => {
         process.env.COCOS_ENGINE_LOCK_GRACE_MS = '100';
         for (const content of ['', '{"pid": 12', 'null', '{"pid":"x"}']) {
             const engine = await managedEngine();
-            write(engine, '.engine-parts/lock/owner.json', content);
+            write(engine, '.engine-parts/lock/another-process.json', content);
             expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);
             expect(existsSync(state(engine, 'lock'))).toBe(false);
         }
     });
 
-    it('takes over only the lock instance it inspected, never one created since', async () => {
-        const engine = await managedEngine();
-        const lock = state(engine, 'lock');
+    it('a waiter stalled since it saw an abandoned lock cannot remove the lock taken after it', async () => {
+        const lock = join(fresh('locks'), 'lock');
         const dead = spawnSync(process.execPath, ['-e', '']).pid;
-        write(engine, '.engine-parts/lock/owner.json', { pid: dead, host: hostname(), since: Date.now() });
-        const seen = lockInstance(statSync(lock));
+        write(lock, 'abandoned.json', { pid: dead, host: hostname(), since: Date.now() });
+        // 第一个等待者看到了这把废弃的锁，然后停住。停多久都一样
+        const seen = (await readLockOwners(lock))!.map(entry => entry.name);
+        expect(seen).toEqual(['abandoned.json']);
 
-        // 另一个等待者先接手了：旧的锁被删掉，新的锁由活着的进程持有
-        rmSync(lock, { recursive: true });
-        write(engine, '.engine-parts/lock/owner.json', { pid: process.pid, host: hostname(), since: Date.now() });
-        expect(await reclaimLock(lock, seen)).toBe(false);
-        expect(JSON.parse(readFileSync(join(lock, 'owner.json'), 'utf8')).pid).toBe(process.pid);
-        expect(readdirSync(state(engine, '.')).filter(name => name.startsWith('lock.reclaim') || name.startsWith('lock.stale'))).toEqual([]);
+        // 第二个等待者接手了，正在锁里干活
+        let entered!: () => void;
+        let finish!: () => void;
+        const inside = new Promise<void>(resolve => { entered = resolve; });
+        const holder = withDirectoryLock(lock, () => { entered(); return new Promise<void>(resolve => { finish = resolve; }); });
+        await inside;
+        const held = readdirSync(lock);
+        expect(held).toHaveLength(1);
+        expect(held).not.toContain('abandoned.json');
 
-        // 没人动过的废弃锁照常回收
-        const abandoned = fresh('lock');
-        write(abandoned, 'owner.json', { pid: dead, host: hostname(), since: Date.now() });
-        expect(await reclaimLock(abandoned, lockInstance(statSync(abandoned)))).toBe(true);
-        expect(existsSync(abandoned)).toBe(false);
-        expect(await reclaimLock(abandoned, 'gone')).toBe(false);
+        // 第一个等待者恢复，照它当时看到的去回收：删的是那把废弃锁的名字，现在这把锁不受影响
+        await dropLockOwners(lock, seen);
+        expect(readdirSync(lock)).toEqual(held);
+        await expect(withDirectoryLock(lock, async () => 'entered', { timeoutMs: 300, pollMs: 20 })).rejects.toThrow('Timed out waiting for the lock');
+        expect(readdirSync(lock)).toEqual(held);
+
+        finish();
+        await holder;
+        expect(readdirSync(dirname(lock))).toEqual([]);
+    });
+
+    it('keeps waiting when the lock cannot be listed because it is being deleted, as Windows answers for a moment', async () => {
+        const lock = join(fresh('leaving'), 'lock');
+        const dead = spawnSync(process.execPath, ['-e', '']).pid;
+        write(lock, 'abandoned.json', { pid: dead, host: hostname(), since: Date.now() });
+        const fsp = require('node:fs/promises') as typeof import('fs/promises');
+        const readdir = fsp.readdir.bind(fsp) as (...args: unknown[]) => Promise<unknown>;
+        const refuse = (code: string) => Object.assign(new Error(`${code}: operation not permitted, scandir '${lock}'`), { code });
+        let refusals = 2;
+        const listing = jest.spyOn(fsp, 'readdir') as unknown as jest.SpyInstance<Promise<unknown>, unknown[]>;
+        listing.mockImplementation(async (...args) => {
+            if (args[0] === lock && refusals-- > 0) throw refuse('EPERM');
+            return readdir(...args);
+        });
+        try {
+            expect(await withDirectoryLock(lock, async () => 'entered', { pollMs: 5 })).toBe('entered');
+            expect(refusals).toBeLessThanOrEqual(0);
+            expect(existsSync(lock)).toBe(false);
+
+            // 换成别的错误就不是“正在删除”，照原样报出来
+            write(lock, 'abandoned.json', { pid: dead, host: hostname(), since: Date.now() });
+            listing.mockImplementation(async (...args) => {
+                if (args[0] === lock) throw refuse('EIO');
+                return readdir(...args);
+            });
+            await expect(withDirectoryLock(lock, async () => 'entered', { pollMs: 5 })).rejects.toThrow('EIO');
+        } finally {
+            listing.mockRestore();
+        }
+    });
+
+    it('lets one process in at a time, also while processes die holding the lock', async () => {
+        const directory = fresh('contended');
+        mkdirSync(directory, { recursive: true });
+        // 每个进程在锁里：记下自己进来了，读计数，停一下，写回加一，再确认这期间没有别人进来过
+        const script = `
+            const fs = require('fs');
+            const path = require('path');
+            const { withDirectoryLock } = require(${JSON.stringify(join(REPO, 'workflow/engine-parts'))});
+            const [directory, rounds, dieAt] = [process.argv[1], Number(process.argv[2]), Number(process.argv[3])];
+            (async () => {
+                for (let round = 0; round < rounds; round++) {
+                    await withDirectoryLock(path.join(directory, 'lock'), async () => {
+                        const inside = path.join(directory, 'inside');
+                        const counter = path.join(directory, 'counter');
+                        fs.writeFileSync(inside, String(process.pid));
+                        const value = fs.existsSync(counter) ? Number(fs.readFileSync(counter, 'utf8')) : 0;
+                        await new Promise(resolve => setTimeout(resolve, Math.random() * 3));
+                        if (fs.readFileSync(inside, 'utf8') !== String(process.pid)) throw new Error('another process entered the lock');
+                        fs.writeFileSync(counter, String(value + 1));
+                        if (round === dieAt) {
+                            setInterval(() => undefined, 1000);
+                            process.kill(process.pid, 'SIGKILL');
+                            await new Promise(() => undefined);
+                        }
+                    }, { pollMs: 5, timeoutMs: 100000 });
+                }
+            })().catch(error => { console.error(error); process.exit(3); });`;
+        const run = (rounds: number, dieAt: number) => new Promise<{ code: number | null; stderr: string }>((resolve, reject) => {
+            const child = spawn(process.execPath, ['-e', script, directory, String(rounds), String(dieAt)], { stdio: ['ignore', 'ignore', 'pipe'] });
+            let stderr = '';
+            child.stderr.on('data', chunk => { stderr += chunk; });
+            child.on('error', reject);
+            child.on('exit', code => resolve({ code, stderr }));
+        });
+        // 四个进程各进 25 次；另外两个在第 6 次进去之后拿着锁被杀掉
+        const results = await Promise.all([run(25, -1), run(25, -1), run(25, -1), run(25, -1), run(25, 5), run(25, 5)]);
+        expect(results.map(result => result.stderr).join('')).toBe('');
+        expect(results.slice(0, 4).map(result => result.code)).toEqual([0, 0, 0, 0]);
+        expect(results.slice(4).map(result => result.code)).not.toContain(0);
+        expect(Number(readFileSync(join(directory, 'counter'), 'utf8'))).toBe(4 * 25 + 2 * 6);
+        expect(readdirSync(directory).sort()).toEqual(['counter', 'inside']);
+    }, 120_000);
+
+    it('never takes over a lock held from another machine, and names the file to delete once that process is known to be gone', async () => {
+        const engine = await managedEngine();
+        // 本机上没有这个进程号也不算数：它是另一台机器上的进程
+        const dead = spawnSync(process.execPath, ['-e', '']).pid;
+        write(engine, '.engine-parts/lock/remote.json', { pid: dead, host: 'retired-build-host', since: Date.now() });
+        const file = state(engine, join('lock', 'remote.json'));
+        process.env.COCOS_ENGINE_LOCK_TIMEOUT_MS = '200';
+        process.env.COCOS_ENGINE_LOCK_GRACE_MS = '10';
+        const err = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+            await expect(ensureEngineParts(['browser-engine'], { enginePath: engine })).rejects.toThrow(
+                `Timed out waiting for another process (pid ${dead}) to finish installing engine parts into ${engine}. `
+                + `It was started on retired-build-host, which cannot be checked from this machine. If it is no longer running, delete ${file} and try again.`);
+            expect(existsSync(file)).toBe(true);
+            expect(installed(engine)).toEqual(['core']);
+
+            rmSync(file);
+            expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);
+            expect(existsSync(state(engine, 'lock'))).toBe(false);
+        } finally {
+            err.mockRestore();
+        }
     });
 
     it('does not remove a lock somebody else holds when it finishes', async () => {
@@ -510,16 +641,16 @@ describe('two processes installing into one engine directory', () => {
         // 持锁期间锁被换成了别人的（比如这个进程停顿太久被接手）
         const original = log.getMockImplementation();
         log.mockImplementation((message?: unknown) => {
-            if (String(message).startsWith('[Engine] Installed part')) { rmSync(state(engine, 'lock'), { recursive: true }); write(engine, '.engine-parts/lock/owner.json', taken); }
+            if (String(message).startsWith('[Engine] Installed part')) { rmSync(state(engine, 'lock'), { recursive: true }); write(engine, '.engine-parts/lock/another-process.json', taken); }
             return original?.(message);
         });
         await ensureEngineParts(['browser-engine'], { enginePath: engine });
-        expect(JSON.parse(readFileSync(state(engine, 'lock/owner.json'), 'utf8'))).toEqual(taken);
+        expect(JSON.parse(readFileSync(state(engine, 'lock/another-process.json'), 'utf8'))).toEqual(taken);
     });
 
     it('waits for a live owner, and gives up after the timeout', async () => {
         const engine = await managedEngine();
-        write(engine, '.engine-parts/lock/owner.json', { pid: process.pid, host: hostname(), since: Date.now() });
+        write(engine, '.engine-parts/lock/another-process.json', { pid: process.pid, host: hostname(), since: Date.now() });
 
         // Waiting goes to stderr so stdout stays clean for --json; spy that stream.
         const err = jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -544,11 +675,11 @@ describe('two processes installing into one engine directory', () => {
             await waiting.catch(() => undefined);
         }
 
-        write(engine, '.engine-parts/lock/owner.json', { pid: process.pid, host: hostname(), since: Date.now() });
+        write(engine, '.engine-parts/lock/another-process.json', { pid: process.pid, host: hostname(), since: Date.now() });
         process.env.COCOS_ENGINE_LOCK_TIMEOUT_MS = '1';
         await expect(ensureEngineParts(['source'], { enginePath: engine }))
             .rejects.toThrow(`Timed out waiting for another process (pid ${process.pid}) to finish installing engine parts into ${engine}`);
-        expect(existsSync(state(engine, 'lock/owner.json'))).toBe(true);
+        expect(existsSync(state(engine, 'lock/another-process.json'))).toBe(true);
     });
 });
 
