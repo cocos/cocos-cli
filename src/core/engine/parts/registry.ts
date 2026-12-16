@@ -26,6 +26,8 @@ export interface EngineIndex {
     schemaVersion: 1;
     engineVersion: string;
     revision: string;
+    /** 这个版本是从哪个引擎提交、按哪一份 engine-parts.json 切出来的 */
+    builtFrom?: { engineCommit?: string; catalog?: string };
     parts: Record<string, { deps: string[]; artifacts: Record<string, EngineArtifact> }>;
 }
 

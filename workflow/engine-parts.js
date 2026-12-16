@@ -85,6 +85,12 @@ function platformParts(catalog, platform) {
     return Object.hasOwn(catalog.platforms, platform) ? catalog.platforms[platform] : catalog.defaultPlatform;
 }
 
+/**
+ * How engine-parts.json cuts the engine. A version in a registry records it, and so does an engine installed from one:
+ * archives cut one way do not hold the files another cut expects of them. Read from the parsed file, so line endings and spacing do not change it.
+ */
+const catalogDigest = catalog => `sha256:${crypto.createHash('sha256').update(JSON.stringify({ base: catalog.base, parts: catalog.parts })).digest('hex')}`;
+
 const hostKey = () => `${process.platform}-${process.arch}`;
 /** Which artifact of a part fits this machine: parts with machine-specific files have one per OS and CPU. */
 const artifactKey = (catalog, name) => catalog.parts[name].host ? hostKey() : 'any';
@@ -365,7 +371,7 @@ async function runLocked(lock, token, leftovers, action, { timeoutMs = 60 * 60 *
 }
 
 module.exports = {
-    STATE_DIR, readEngineParts, partOf, resolvePartOrder, platformParts, hostKey, artifactKey,
+    STATE_DIR, readEngineParts, catalogDigest, partOf, resolvePartOrder, platformParts, hostKey, artifactKey,
     readManagedEngine, readInstalledPart, partIsInstalled, missingParts, readLocalConfig, engineStoreRoot, normalizeRegistry, engineRegistry, findManagedEngine,
     readLockOwners, dropLockOwners, lockRecoveryHint, withDirectoryLock,
 };

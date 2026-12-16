@@ -173,7 +173,7 @@ describe('starting an engine from parts', () => {
         await prepareEngine({ explicitPath: engine });
 
         expect(installed(engine)).toEqual(['core']);
-        expect(JSON.parse(readFileSync(state(engine, 'engine.json'), 'utf8'))).toEqual({ schemaVersion: 1, engineVersion: VERSION, revision, registry });
+        expect(JSON.parse(readFileSync(state(engine, 'engine.json'), 'utf8'))).toEqual({ schemaVersion: 1, engineVersion: VERSION, revision, registry, catalog: expect.stringMatching(/^sha256:/) });
         expect(existsSync(join(engine, 'bin/.cache/dev-cli/editor/loader.js'))).toBe(true);
         expect(existsSync(join(engine, 'bin/.cache/dev-cli/web'))).toBe(false);
         expect(existsSync(join(engine, 'cocos/2d'))).toBe(false);
@@ -417,6 +417,34 @@ describe('failures leave the engine without the part', () => {
         await expect(ensureEngineParts(['source'], { enginePath: engine })).rejects.toThrow(/Parts of different revisions cannot be mixed/);
         expect(installed(engine)).toEqual(['core']);
         expect(existsSync(join(engine, 'cocos/2d'))).toBe(false);
+    });
+
+    it('refuses a registry, and an installed engine, cut into parts by another engine-parts.json than this CLI has', async () => {
+        const engine = await managedEngine();
+        const recorded = JSON.parse(readFileSync(state(engine, 'engine.json'), 'utf8'));
+        expect(recorded.catalog).toMatch(/^sha256:[a-f0-9]{64}$/);
+        expect(recorded.catalog).toBe(JSON.parse(readFileSync(join(registry, VERSION, 'index.json'), 'utf8')).builtFrom.catalog);
+
+        // 下载源是按另一份切法发布的：已有的引擎不从它补装，新的引擎不从它开始装
+        const other = copyRegistry();
+        const indexFile = join(other, VERSION, 'index.json');
+        const index = JSON.parse(readFileSync(indexFile, 'utf8'));
+        writeFileSync(indexFile, JSON.stringify({ ...index, builtFrom: { ...index.builtFrom, catalog: 'sha256:another-cut' } }));
+        process.env.COCOS_ENGINE_REGISTRY = other;
+        await expect(ensureEngineParts(['source'], { enginePath: engine }))
+            .rejects.toThrow(`Engine ${VERSION} in ${other} was cut into parts by another engine-parts.json than the one this CLI has`);
+        expect(installed(engine)).toEqual(['core']);
+        const target = fresh('engine');
+        await expect(installEngine(target, VERSION, other)).rejects.toThrow(/publish the engine again with this one/);
+        expect(existsSync(target)).toBe(false);
+
+        // 引擎目录是切法不同的 CLI 装的：分包记录齐全也不用，因为记录说“装好了”的分包里可能没有这个 CLI 要的文件
+        process.env.COCOS_ENGINE_REGISTRY = registry;
+        const complete = await managedEngine(['source']);
+        write(complete, '.engine-parts/engine.json', { ...recorded, catalog: 'sha256:another-cut' });
+        await expect(ensureEngineParts(['source'], { enginePath: complete }))
+            .rejects.toThrow(`The engine in ${complete} was cut into parts by another engine-parts.json than the one this CLI has`);
+        await expect(prepareEngine({ explicitPath: complete })).rejects.toThrow(`Delete ${complete} to install the engine again with this CLI`);
     });
 
     it('rejects an archive whose content does not match the index', async () => {

@@ -19,7 +19,7 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { pipeline } = require('node:stream/promises');
 const { parseArgs } = require('node:util');
-const { readEngineParts, partOf, artifactKey, resolvePartOrder, withDirectoryLock, lockRecoveryHint } = require('./engine-parts');
+const { readEngineParts, catalogDigest, partOf, artifactKey, resolvePartOrder, withDirectoryLock, lockRecoveryHint } = require('./engine-parts');
 const { PORTABLE_PUBLISHER, publishesPortable } = require('./publish-portable');
 const { resolveEnginePath } = require('./engine-path');
 const { readGitCommit, hasGitChanges } = require('./utils');
@@ -164,9 +164,6 @@ function engineCommit(source) {
         return undefined;
     }
 }
-
-/** How engine-parts.json cuts the engine. Read from the parsed file, so line endings and spacing do not change it. */
-const catalogDigest = catalog => `sha256:${crypto.createHash('sha256').update(JSON.stringify({ base: catalog.base, parts: catalog.parts })).digest('hex')}`;
 
 /** What a version records about the build it holds. Every publisher that adds to the version is held to it. */
 const buildIdentity = (catalog, commit) => ({ ...(commit ? { engineCommit: commit } : {}), catalog: catalogDigest(catalog) });

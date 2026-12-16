@@ -24,6 +24,8 @@ export interface ManagedEngine {
     engineVersion: string;
     revision: string;
     registry?: string;
+    /** 装进来的压缩包是按哪一份 engine-parts.json 切的 */
+    catalog?: string;
 }
 
 export interface InstalledEnginePart {
@@ -40,6 +42,7 @@ export interface InstalledEnginePart {
 const shared = require('../../../../workflow/engine-parts') as {
     STATE_DIR: string;
     readEngineParts(root: string): EnginePartsCatalog;
+    catalogDigest(catalog: EnginePartsCatalog): string;
     partOf(catalog: EnginePartsCatalog, relative: string): string | undefined;
     resolvePartOrder(catalog: EnginePartsCatalog, names: readonly string[]): string[];
     platformParts(catalog: EnginePartsCatalog, platform: string): string[];
@@ -81,6 +84,30 @@ export interface EnsureEnginePartsOptions {
 let catalog: EnginePartsCatalog | undefined;
 export function enginePartsCatalog(): EnginePartsCatalog {
     return catalog ??= shared.readEngineParts(GlobalPaths.workspace);
+}
+
+/**
+ * 哪个文件属于哪个分包、分包之间谁依赖谁，这里一律按这个 CLI 自己的 engine-parts.json 算。
+ * 压缩包如果是按另一份切的，分包记成装好了，它该有的文件却可能在别的压缩包里。所以切法对不上就不装、不用，而不是装出一个缺文件的引擎。
+ */
+function requireSameCut(cut: string | undefined, where: string, remedy: string): void {
+    if (cut && cut !== shared.catalogDigest(enginePartsCatalog())) {
+        throw new Error(`${where} was cut into parts by another engine-parts.json than the one this CLI has, so its parts do not hold the files this CLI expects of them. ${remedy}`);
+    }
+}
+
+/** 下载源里这个引擎版本的索引。它的分包必须是按这个 CLI 的 engine-parts.json 切的 */
+async function readIndex(registry: string, version: string, root?: EngineRegistryIndex) {
+    const index = await readEngineIndex(registry, version, root);
+    requireSameCut(index.builtFrom?.catalog, `Engine ${version} in ${registry}`, 'Use the cocos-cli version the registry was published with, or publish the engine again with this one.');
+    return index;
+}
+
+/** 分包装出来的引擎目录的记录；不是这样的目录返回 undefined。装它的那个 CLI 切法和这个 CLI 不一样就报错 */
+function managedEngine(enginePath: string): ManagedEngine | undefined {
+    const managed = shared.readManagedEngine(enginePath);
+    requireSameCut(managed?.catalog, `The engine in ${enginePath}`, `Delete ${enginePath} to install the engine again with this CLI, or use the cocos-cli version that installed it.`);
+    return managed;
 }
 
 function currentEnginePath(enginePath?: string): string {
@@ -195,7 +222,7 @@ async function installMissingPartsLocked(
     enginePath: string,
     names: readonly string[],
     options: EnsureEnginePartsOptions,
-    index: Awaited<ReturnType<typeof readEngineIndex>>,
+    index: Awaited<ReturnType<typeof readIndex>>,
     registry: string,
 ): Promise<string[]> {
     const parts = enginePartsCatalog();
@@ -225,16 +252,17 @@ async function installMissingPartsLocked(
 export async function ensureEngineParts(names: readonly string[], options: EnsureEnginePartsOptions = {}): Promise<string[]> {
     const enginePath = currentEnginePath(options.enginePath);
     const parts = enginePartsCatalog();
-    if (!shared.missingParts(parts, enginePath, names).length) return [];
+    // 分包齐不齐是按这个 CLI 的切法问的，先确认目录里装的也是这个切法
+    if (!managedEngine(enginePath) || !shared.missingParts(parts, enginePath, names).length) return [];
     return queued(enginePath, async () => {
         const missing = shared.missingParts(parts, enginePath, names);
         if (!missing.length) return [];
-        const managed = shared.readManagedEngine(enginePath)!;
+        const managed = managedEngine(enginePath)!;
         const registry = shared.engineRegistry(GlobalPaths.workspace) ?? managed.registry;
         if (!registry) {
             throw new Error(`Engine ${managed.engineVersion} at ${enginePath} does not have the parts ${missing.join(', ')} yet, and no engine registry is configured to download them from. Set COCOS_ENGINE_REGISTRY, or engineRegistry in config.local.json.`);
         }
-        const index = await readEngineIndex(registry, managed.engineVersion);
+        const index = await readIndex(registry, managed.engineVersion);
         if (index.revision !== managed.revision) {
             throw new Error(`Engine ${managed.engineVersion} at ${enginePath} was installed from revision ${managed.revision}, but ${registry} now publishes ${index.revision}. Parts of different revisions cannot be mixed; delete ${enginePath} to install the engine again.`);
         }
@@ -278,9 +306,9 @@ export async function installEngine(target: string, version: string, registry: s
     if (!matchEngineVersion(version, policy).supported) {
         throw new Error(`Engine ${version} from ${registry} is not supported by this CLI. Supported: ${describePolicy(policy)}`);
     }
-    const index = await readEngineIndex(registry, version, root);
+    const index = await readIndex(registry, version, root);
     await queued(target, async () => withEngineLock(target, async () => {
-        const managed = shared.readManagedEngine(target);
+        const managed = managedEngine(target);
         if (managed) {
             if (managed.engineVersion !== version || managed.revision !== index.revision) {
                 throw new Error(`${target} already holds engine ${managed.engineVersion} (${managed.revision}); ${registry} publishes ${version} (${index.revision}). Delete ${target} to install the engine again.`);
@@ -289,7 +317,7 @@ export async function installEngine(target: string, version: string, registry: s
             if (!await isReadyForFirstInstall(target)) {
                 throw new Error(`Cannot install engine ${version} into ${target}: the directory is not empty and was not created by cocos-cli`);
             }
-            const state: ManagedEngine = { schemaVersion: 1, engineVersion: version, revision: index.revision, registry };
+            const state: ManagedEngine = { schemaVersion: 1, engineVersion: version, revision: index.revision, registry, catalog: index.builtFrom?.catalog };
             await writeJson(join(target, shared.STATE_DIR, 'engine.json'), state);
         }
         await installMissingPartsLocked(target, enginePartsCatalog().base, {}, index, registry);
