@@ -7,6 +7,7 @@ import { createServer, type Server } from 'http';
 import type { AddressInfo } from 'net';
 import { hostname, tmpdir } from 'os';
 import { dirname, isAbsolute, join, relative } from 'path';
+import { threadId } from 'worker_threads';
 import { gzipSync } from 'zlib';
 
 let mockSelection: { path: string } | undefined;
@@ -611,6 +612,74 @@ describe('two processes installing into one engine directory', () => {
         expect(readdirSync(directory).sort()).toEqual(['counter', 'inside']);
     }, 120_000);
 
+    it('takes over a lock left by an earlier process that had this process number, as a container started again gives it', async () => {
+        const engine = await managedEngine();
+        write(engine, '.engine-parts/lock/earlier.json', { pid: process.pid, thread: threadId, host: hostname(), since: Date.now(), token: 'earlier' });
+        expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);
+        expect(existsSync(state(engine, 'lock'))).toBe(false);
+
+        // 这个进程自己正拿着的锁不算丢下的：同一个进程里另一处要等它放开
+        const lock = join(fresh('own'), 'lock');
+        const entered: string[] = [];
+        let leave!: () => void;
+        const first = withDirectoryLock(lock, () => new Promise<void>(resolve => { entered.push('first'); leave = resolve; }));
+        while (!entered.length) await new Promise(resolve => setTimeout(resolve, 5));
+        const second = withDirectoryLock(lock, async () => { entered.push('second'); }, { pollMs: 5 });
+        await new Promise(resolve => setTimeout(resolve, 100));
+        expect(entered).toEqual(['first']);
+        leave();
+        await Promise.all([first, second]);
+        expect(entered).toEqual(['first', 'second']);
+    });
+
+    it('keeps waiting when the directory it prepared for a refused attempt could not be removed', async () => {
+        const lock = join(fresh('candidate'), 'lock');
+        write(lock, 'holder.json', { pid: process.pid, host: hostname(), since: Date.now() });
+        const fsp = require('node:fs/promises') as typeof import('fs/promises');
+        const rm = fsp.rm.bind(fsp) as (...args: unknown[]) => Promise<unknown>;
+        let refusals = 1;
+        const removing = jest.spyOn(fsp, 'rm') as unknown as jest.SpyInstance<Promise<unknown>, unknown[]>;
+        removing.mockImplementation(async (...args) => {
+            if (String(args[0]).startsWith(`${lock}.`) && refusals-- > 0) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+            return rm(...args);
+        });
+        try {
+            const waiting = withDirectoryLock(lock, async () => 'entered', { pollMs: 5 });
+            await new Promise(resolve => setTimeout(resolve, 100));
+            expect(refusals).toBeLessThanOrEqual(0);
+            rmSync(lock, { recursive: true });
+            expect(await waiting).toBe('entered');
+            // 当时没删掉的那个目录，等锁结束时再删一次，不留在锁旁边
+            expect(readdirSync(dirname(lock))).toEqual([]);
+        } finally {
+            removing.mockRestore();
+        }
+    });
+
+    it('reports a lock it could not release without failing the work that was done, and takes that lock over itself the next time', async () => {
+        const lock = join(fresh('release'), 'lock');
+        const fsp = require('node:fs/promises') as typeof import('fs/promises');
+        const rm = fsp.rm.bind(fsp) as (...args: unknown[]) => Promise<unknown>;
+        const removing = jest.spyOn(fsp, 'rm') as unknown as jest.SpyInstance<Promise<unknown>, unknown[]>;
+        removing.mockImplementation(async (...args) => {
+            if (dirname(String(args[0])) === lock) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+            return rm(...args);
+        });
+        const err = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+            expect(await withDirectoryLock(lock, async () => 'done')).toBe('done');
+            const [left] = readdirSync(lock);
+            expect(err.mock.calls.map(call => String(call[0]))).toEqual([expect.stringContaining(`Could not release the lock ${lock}: EPERM: operation not permitted.`)]);
+            expect(String(err.mock.calls[0][0])).toContain(`delete ${join(lock, left)} if others keep waiting for it`);
+            removing.mockRestore();
+            expect(await withDirectoryLock(lock, async () => 'again', { timeoutMs: 5000, pollMs: 5 })).toBe('again');
+            expect(existsSync(lock)).toBe(false);
+        } finally {
+            removing.mockRestore();
+            err.mockRestore();
+        }
+    });
+
     it('never takes over a lock held from another machine, and names the file to delete once that process is known to be gone', async () => {
         const engine = await managedEngine();
         // 本机上没有这个进程号也不算数：它是另一台机器上的进程
@@ -641,7 +710,7 @@ describe('two processes installing into one engine directory', () => {
         // 另一个进程的第一次安装走到了哪一步：只写了 engine.json；还是已经开始解压，package.json 刚落地、内容还不全
         for (const extracting of [false, true]) {
             const engine = fresh('engine');
-            const waitingMessage = `[Engine] Waiting for another process to finish installing engine parts into ${engine}`;
+            const waitingMessage = `[Engine] Waiting for another process (pid ${process.pid}) to finish installing engine parts into ${engine}`;
             const err = jest.spyOn(console, 'error').mockImplementation(() => undefined);
             let looked = false;
             // 这个进程第一次看目录时还什么都没有；它一看完，另一个进程就占了目录、拿着锁开始装
@@ -701,7 +770,7 @@ describe('two processes installing into one engine directory', () => {
 
         // Waiting goes to stderr so stdout stays clean for --json; spy that stream.
         const err = jest.spyOn(console, 'error').mockImplementation(() => undefined);
-        const waitingMessage = `[Engine] Waiting for another process to finish installing engine parts into ${engine}`;
+        const waitingMessage = `[Engine] Waiting for another process (pid ${process.pid}) to finish installing engine parts into ${engine}`;
         // 另一个进程在等待期间装完并放开了锁（先读 index 再进锁，CI 上可能超过固定 400ms）
         const waiting = ensureEngineParts(['browser-engine'], { enginePath: engine });
         try {
@@ -724,8 +793,11 @@ describe('two processes installing into one engine directory', () => {
 
         write(engine, '.engine-parts/lock/another-process.json', { pid: process.pid, host: hostname(), since: Date.now() });
         process.env.COCOS_ENGINE_LOCK_TIMEOUT_MS = '1';
+        // 进程号在本机有进程在用，可能已经不是拿锁的那个了（重启后进程号会重用）：不接手，但要说清楚删哪个文件
         await expect(ensureEngineParts(['source'], { enginePath: engine }))
-            .rejects.toThrow(`Timed out waiting for another process (pid ${process.pid}) to finish installing engine parts into ${engine}`);
+            .rejects.toThrow(`Timed out waiting for another process (pid ${process.pid}) to finish installing engine parts into ${engine}. `
+                + `Process ${process.pid} is running on this machine. If it is not the one that took the lock (a process number is used again after a restart), `
+                + `delete ${state(engine, join('lock', 'another-process.json'))} and try again.`);
         expect(existsSync(state(engine, 'lock/another-process.json'))).toBe(true);
     });
 });
