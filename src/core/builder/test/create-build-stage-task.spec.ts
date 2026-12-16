@@ -90,6 +90,29 @@ describe('createBuildStageTask', () => {
         jest.restoreAllMocks();
     });
 
+    it('loads saved stage options on request for web platforms', async () => {
+        const { createBuildStageTask } = await import('../index');
+        mockReadJSONSync.mockReturnValue({ packages: { 'web-desktop': { mode: 'saved', retained: true } } });
+        const task = await createBuildStageTask('task-id', 'run', {
+            dest: 'build/web-desktop', platform: 'web-desktop', loadSavedOptions: true,
+            packages: { 'web-desktop': { mode: 'explicit' } },
+        });
+        expect(mockReadJSONSync).toHaveBeenCalledWith(join('raw:build/web-desktop', 'cocos.compile.config.json'));
+        expect(task.options.packages).toEqual({ 'web-desktop': { mode: 'explicit', retained: true } });
+    });
+
+    it('follows the registered stage requirements when saved options are missing', async () => {
+        const { createBuildStageTask } = await import('../index');
+        const missing = Object.assign(new Error('Build options missing'), { code: 'ENOENT' });
+        mockReadJSONSync.mockImplementation(() => { throw missing; });
+        const options = { dest: 'build/windows', platform: 'windows', loadSavedOptions: true };
+        await expect(createBuildStageTask('task-id', 'run', { ...options })).rejects.toBe(missing);
+        mockGetBuildStageWithHookTasks.mockReturnValue({ ...stageConfig, requiredBuildOptions: false });
+        await expect(createBuildStageTask('task-id', 'run', { ...options })).resolves.toMatchObject({ options: { platform: 'windows', packages: {} } });
+        mockReadJSONSync.mockReturnValue([]);
+        await expect(createBuildStageTask('task-id', 'run', { ...options })).rejects.toThrow('Build options must be an object.');
+    });
+
     it('synthesizes build options for registered web stage tasks without reading the compile config', async () => {
         const { createBuildStageTask } = await import('../index');
         const persistedBuildOptions = {

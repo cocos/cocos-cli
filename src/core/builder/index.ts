@@ -1,7 +1,7 @@
 import type { BuildInitializationOptions, BuildRegistration } from './registration';
 import { readJSONSync } from 'fs-extra';
 import i18n from '../base/i18n';
-import { BuildExitCode, BuildStageProgressCallback, IBuildCommandOption, IBuildResultData, IBuildStageOptions, IBuildTaskOption, IBundleBuildOptions, Platform } from './@types/private';
+import { BuildExitCode, BuildStageProgressCallback, IBuildCommandOption, IBuildResultData, IBuildStageOptions, IBuildStageTaskCreationOptions, IBuildTaskOption, IBundleBuildOptions, Platform } from './@types/private';
 import { pluginManager } from './manager/plugin';
 import { formatMSTime } from './share/utils';
 import { newConsole } from '../base/console';
@@ -194,8 +194,8 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
     }
 }
 
-export async function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions) {
-    return createBuildStageTaskWithBuildOptions(taskId, stageName, options, readBuildOptionsForBuildStage(options));
+export async function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions) {
+    return createBuildStageTaskWithBuildOptions(taskId, stageName, options, readBuildOptionsForBuildStage(stageName, options));
 }
 
 async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: string, options: IBuildStageOptions, buildOptions?: IBuildTaskOption<any>) {
@@ -214,10 +214,21 @@ async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: s
     });
 }
 
-function readBuildOptionsForBuildStage(options: IBuildStageOptions) {
-    options.dest = utils.Path.resolveToRaw(options.dest);   // 顺便补回这行
+function readBuildOptionsForBuildStage(stageName: string, options: IBuildStageTaskCreationOptions) {
+    options.dest = utils.Path.resolveToRaw(options.dest);
     let buildOptions;
-    if (options.platform.startsWith('web')) {
+    if (options.loadSavedOptions) {
+        const required = pluginManager.getBuildStageWithHookTasks(options.platform, stageName)?.requiredBuildOptions !== false;
+        try {
+            buildOptions = readBuildTaskOptions(options.dest);
+        } catch (error) {
+            if (required || (error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
+            buildOptions = { platform: options.platform, packages: {} };
+        }
+        if (!buildOptions || typeof buildOptions !== 'object' || Array.isArray(buildOptions)) {
+            throw new Error('Build options must be an object.');
+        }
+    } else if (options.platform.startsWith('web')) {
         buildOptions = { platform: options.platform, packages: {} } as any;
     } else {
         buildOptions = readBuildTaskOptions(options.dest);
