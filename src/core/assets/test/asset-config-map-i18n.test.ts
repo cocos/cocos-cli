@@ -140,6 +140,30 @@ describe('asset config map i18n', () => {
         }
     });
 
+    it.each([
+        ['$t(ENGINE.shared.label, {"name":"纹理"})', '翻转纹理'],
+        ['$t(ENGINE.shared.flip, {"lng":"en"})', 'Flip'],
+        ['', ''],
+    ])('keeps the image config and schema aligned for Engine translation "%s"', async (term, expected) => {
+        addAssetHandler(ImageHandler);
+        await i18n.setLanguage('zh');
+        i18n.registerLanguagePatch('zh', 'ENGINE.shared', { label: '翻转{name}', flip: '翻转' });
+        i18n.registerLanguagePatch('en', 'ENGINE.shared', { flip: 'Flip' });
+        i18n.registerLanguagePatch('en', 'ENGINE.assets.image', { flipVertical: 'English fallback' });
+        i18n.registerLanguagePatch('zh', 'ENGINE.assets.image', { flipVertical: term });
+
+        const image = (await assetManager.queryAssetConfigMap()).image;
+        const schema = await assetManager.queryPropertySchema('image');
+        expect(image.userDataConfig?.flipVertical.label).toBe(expected);
+        expect(schema.flipVertical.title).toBe(expected);
+        expect(image.userDataConfig?.flipVertical.description).toBe('ENGINE.assets.image.flipVerticalTip');
+        expect(schema.flipVertical.description).toBe('i18n:ENGINE.assets.image.flipVerticalTip');
+        expect(image.userDataConfig?.type.default).toBe('sprite-frame');
+        expect(image.userDataConfig?.type.render?.items?.map(item => item.value)).toEqual(schema.type.enum);
+        expect(ImageHandler.userDataConfig?.default.flipVertical.label).toBe('i18n:ENGINE.assets.image.flipVertical');
+        expect(ImageHandler.propertySchemaConfig?.flipVertical.title).toBe('i18n:ENGINE.assets.image.flipVertical');
+    });
+
     it.each(['en', 'zh'])('uses Engine terms and the CLI image description in %s', async language => {
         addAssetHandler(ImageHandler);
         await i18n.setLanguage(language);

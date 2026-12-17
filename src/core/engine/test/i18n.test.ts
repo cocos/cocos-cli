@@ -65,6 +65,49 @@ describe('Engine display metadata', () => {
         expect(translateEngineKey(i18n, 'missing.$t(common.save)')).toBeUndefined();
     });
 
+    it('scopes nested options to their subtree and keeps project values literal', () => {
+        i18n.registerLanguagePatch('zh', 'ENGINE.scope', {
+            title: '$t(ENGINE.scope.branch, {"name":"纹理"}) / $t(ENGINE.scope.leaf) / {name} {index}',
+            branch: '$t(ENGINE.scope.leaf) + $t(ENGINE.scope.leaf, {"name":"图层"})',
+            leaf: '翻转{name}',
+        });
+        for (const name of ['$&', '$t(common.save)', '{index}', 'Walk/Run']) {
+            const args = Object.freeze({ name, index: 0, lng: 'en' });
+            expect(translateEngineKey(i18n, 'scope.title', args)).toBe(`翻转纹理 + 翻转图层 / 翻转${name} / ${name} 0`);
+        }
+    });
+
+    it('uses i18next to select nested variants without changing the surrounding language', () => {
+        i18n.registerLanguagePatch('zh', 'ENGINE.variants', {
+            title: '数量 $t(ENGINE.variants.title, {"lng":"en-US","count":2}) / $t(label.font_size)',
+            label: '$t(ENGINE.variants.term, {"context":"image"})',
+            term: '通用', term_image: '图片',
+        });
+        i18n.registerLanguagePatch('en', 'ENGINE.variants', { title_one: '{count} item', title_other: '{count} items' });
+        expect(translateEngineKey(i18n, 'variants.title')).toBe('数量 2 items / CLI label');
+        expect(translateEngineKey(i18n, 'variants.label')).toBe('图片');
+    });
+
+    it('falls back on invalid options and rejects cycles across languages', () => {
+        i18n.registerLanguagePatch('zh', 'ENGINE.nesting', {
+            label: '中文 $t(ENGINE.nesting.label, {"lng":"en"})',
+            invalid: '$t(ENGINE.nesting.label, {"lngs":10})',
+            cycle: '$t(ENGINE.nesting.cycle, {"lng":"en"})',
+        });
+        i18n.registerLanguagePatch('en', 'ENGINE.nesting', {
+            label: 'English', invalid: 'Fallback', cycle: '$t(ENGINE.nesting.cycle, {"lng":"zh"})',
+        });
+        expect(translateEngineKey(i18n, 'nesting.label')).toBe('中文 English');
+        expect(translateEngineKey(i18n, 'nesting.invalid')).toBe('Fallback');
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            expect(translateEngineKey(i18n, 'nesting.cycle')).toBeUndefined();
+            expect(warn).toHaveBeenCalled();
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
     it('distinguishes missing, empty, group and broken references and tries the next language', () => {
         i18n.registerLanguagePatch('zh', 'ENGINE.limit', {
             group: { x: 'X', __extends__: 'not a label' }, empty: '', bad: '$t(ENGINE.limit.group)',

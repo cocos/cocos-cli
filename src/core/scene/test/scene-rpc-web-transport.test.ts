@@ -25,15 +25,20 @@ import { translateEngineKey } from '../../engine/i18n';
 it('uses host interpolation and replaces removed terms when reloading the Web RPC bundle', async () => {
     await Rpc.startup({ serverURL: 'http://localhost' });
     try {
-        const data = { zh: { ENGINE: { pose: '姿态 {index}', obsolete: '旧词条' } }, en: {} };
+        const data = {
+            zh: { ENGINE: { pose: '姿态 {index}', obsolete: '旧词条', nested: '$t(ENGINE.pose, {"lng":"en","index":2}) / $t(ENGINE.pose)' } },
+            en: { ENGINE: { pose: 'Pose {index}' } },
+        };
         mockRequest.mockResolvedValueOnce({ lang: 'zh', data });
         await initLocalI18n();
         expect(translateEngineKey(local, 'pose', { index: 0 })).toBe('姿态 0');
+        expect(translateEngineKey(local, 'nested', { index: 0 })).toBe('Pose 2 / 姿态 0');
         expect(translateEngineKey(local, 'obsolete')).toBe('旧词条');
         mockRequest.mockResolvedValueOnce({ lang: 'en', data: { zh: {}, en: { ENGINE: { pose: 'Pose {index}' } } } });
         await reloadLocalI18n();
         expect(translateEngineKey(local, 'pose', { index: 1 })).toBe('Pose 1');
         expect(translateEngineKey(local, 'obsolete', undefined, ['zh'])).toBeUndefined();
+        expect(translateEngineKey(local, 'nested')).toBeUndefined();
     } finally {
         Rpc.dispose();
     }

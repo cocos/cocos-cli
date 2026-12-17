@@ -761,11 +761,7 @@ function translateAssetConfigText(value: string | undefined): string | undefined
     }
 
     const translated = translateMixedDisplayText(i18n, value);
-    if (translated && translated !== value) {
-        return translated;
-    }
-
-    return key;
+    return translated !== value ? translated : key;
 }
 
 function patchHandler(info: ICreateMenuInfo, handler: string, extensions: string[]) {
