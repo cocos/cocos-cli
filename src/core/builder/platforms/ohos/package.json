@@ -16,13 +16,14 @@
             {
                 "platform": "ohos",
                 "config": "./src/pink-config.js",
-                "hooks": "./src/hooks.js"
+                "hooks": "./src/hooks.js",
+                "editorHooks": "./src/editor-hooks.js"
             }
         ]
     },
     "scripts": {
-        "build-view": "node scripts/build-view.js",
-        "watch-view": "node scripts/build-view.js --watch"
+        "build:nls": "node ../../../../../workflow/build-platform-nls.js ohos",
+        "prepack": "npm run build:nls"
     },
     "publisher": "pink-cli",
     "engines": {

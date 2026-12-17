@@ -17,6 +17,12 @@ const customBuildStages: IBuildStageItem[] = [{
 }];
 
 export const baseNativeCommonOptions: IDisplayOptions = {
+    cmakePath: {
+        label: 'CMake',
+        type: 'string',
+        default: '',
+        hidden: true,
+    },
     hotModuleReload: {
         label: 'Hot Module Reload',
         type: 'boolean',

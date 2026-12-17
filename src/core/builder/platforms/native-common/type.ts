@@ -57,6 +57,8 @@ export interface ICustomBuildScriptParam extends IBuildScriptParam {
 }
 
 export interface IOptions {
+    /** Explicit CMake executable, supplied by the editor preference when unset. */
+    cmakePath?: string;
     template: string;
     engine?: string;
     runAfterMake: boolean;
