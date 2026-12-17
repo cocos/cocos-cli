@@ -1,9 +1,11 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { createServer, type Server } from 'http';
 import { homedir } from 'os';
 import { dirname, join } from 'path';
+import { discoverMetadata, METADATA_TIMEOUT_MS } from './metadata';
+import { isServiceUrl, readServiceUrl } from './service-url';
 
 type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
 
@@ -18,9 +20,13 @@ type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions)
  * 待确认 / TO CONFIRM: the default service address and the endpoint paths below come from the examples of
  * the service's protocol. No production deployment answers under them yet. Until one does, `cocos auth`
  * needs COCOS_AUTH_URL, and COCOS_TOKEN_URL where the token endpoint is on another host.
+ *
+ * A service that publishes its metadata (RFC 8414) is taken at its word instead of the paths below: its
+ * endpoints, its issuer, which the callback is then checked against (RFC 9207), and where to revoke a login.
  */
 export const OAUTH_CLIENT_ID = 'cocos-cli';
 
+/** Where the endpoints are when the service publishes no metadata. */
 export const OAUTH_PATHS = {
     authorize: '/authorize',
     token: '/token',
@@ -28,6 +34,9 @@ export const OAUTH_PATHS = {
 
 /** Separate from the browser-callback timeout: covers the token HTTP round-trip and body read. */
 export const TOKEN_EXCHANGE_TIMEOUT_MS = 30_000;
+
+/** Signing out does not wait on the service for longer than this. */
+export const REVOCATION_TIMEOUT_MS = 10_000;
 
 export const OAUTH_ENDPOINTS = {
     auth: 'https://auth.sud.tech',
@@ -45,12 +54,52 @@ export function resolveTokenUrl(env: NodeJS.ProcessEnv = process.env): string {
     return readServiceUrl(env.COCOS_TOKEN_URL, resolveAuthUrl(env), 'COCOS_TOKEN_URL');
 }
 
+/** What one sign-in talks to. */
+export interface AuthEndpoints {
+    authorizationEndpoint: string;
+    tokenEndpoint: string;
+    /** Known from the service's metadata only. The callback has to come from this issuer. */
+    issuer?: string;
+    /** The service says every authorization response names its issuer, so one that does not is refused. */
+    issuerRequired: boolean;
+    /** Known from the service's metadata only. */
+    revocationEndpoint?: string;
+}
+
+/**
+ * The endpoints of the service the environment names: from its metadata when it publishes one, otherwise
+ * the configured paths. COCOS_TOKEN_URL, when set, decides the token endpoint either way.
+ */
+export async function resolveEndpoints(
+    env: NodeJS.ProcessEnv = process.env,
+    fetchImpl: typeof fetch = fetch,
+    timeoutMs: number = METADATA_TIMEOUT_MS,
+): Promise<AuthEndpoints> {
+    // Both addresses are checked before anything is asked of the network.
+    const authBase = resolveAuthUrl(env);
+    const tokenBase = resolveTokenUrl(env);
+    const tokenEndpoint = `${tokenBase}${OAUTH_PATHS.token}`;
+    const metadata = await discoverMetadata(authBase, fetchImpl, timeoutMs);
+    if (!metadata) {
+        return { authorizationEndpoint: `${authBase}${OAUTH_PATHS.authorize}`, tokenEndpoint, issuerRequired: false };
+    }
+    return {
+        authorizationEndpoint: metadata.authorizationEndpoint,
+        tokenEndpoint: env.COCOS_TOKEN_URL?.trim() ? tokenEndpoint : metadata.tokenEndpoint,
+        issuer: metadata.issuer,
+        issuerRequired: metadata.issOnAuthorizationResponse,
+        ...(metadata.revocationEndpoint ? { revocationEndpoint: metadata.revocationEndpoint } : {}),
+    };
+}
+
 export interface TokenSession {
     access_token: string;
     /** Present when the authorization service grants this client refresh. */
     refresh_token?: string;
     /** Unix milliseconds, computed from the token response's `expires_in` when it arrives. */
     expire_at: number;
+    /** Where the service that issued this session revokes it, when its metadata says so. */
+    revocation_endpoint?: string;
 }
 
 export interface PkcePair {
@@ -73,8 +122,8 @@ export function defaultSessionFile(): string {
     return join(homedir(), '.cocos-cli', 'auth.json');
 }
 
-export function buildAuthorizeUrl(authBase: string, redirectUri: string, state: string, challenge: string): string {
-    const url = new URL(`${trimSlash(authBase)}${OAUTH_PATHS.authorize}`);
+export function buildAuthorizeUrl(authorizationEndpoint: string, redirectUri: string, state: string, challenge: string): string {
+    const url = new URL(authorizationEndpoint);
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('client_id', OAUTH_CLIENT_ID);
     url.searchParams.set('redirect_uri', redirectUri);
@@ -84,27 +133,71 @@ export function buildAuthorizeUrl(authBase: string, redirectUri: string, state: 
     return url.toString();
 }
 
-export function readSession(file: string): TokenSession | undefined {
-    if (!existsSync(file)) {
-        return undefined;
-    }
+/** What the session file holds: the session, and the sign-out mark that was there when its sign-in began. */
+type StoredSession = TokenSession & { signed_out?: string };
+
+/**
+ * Every sign-out writes a new mark into this file, next to the session, before it removes the session.
+ * A session counts only when it names the mark that is there now. So a sign-in that began before a sign-out
+ * cannot leave a session behind it, in whatever order the two processes touch the files:
+ * what it writes names the mark from before the sign-out, and no reader takes that for a session.
+ */
+function signOutMarkFile(sessionFile: string): string {
+    return `${sessionFile}.signed-out`;
+}
+
+/** The mark of the last sign-out, or an empty string when there has been none. */
+export function readSignOutMark(sessionFile: string): string {
     try {
-        const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<TokenSession>;
-        if (!isTokenSession(parsed)) {
+        return readFileSync(signOutMarkFile(sessionFile), 'utf8').trim();
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+            return '';
+        }
+        throw error;
+    }
+}
+
+/** What is in the session file, whatever sign-out mark it names. Undefined when that is not a session. */
+function readStoredSession(file: string): StoredSession | undefined {
+    try {
+        const stored = JSON.parse(readFileSync(file, 'utf8')) as Partial<StoredSession>;
+        const { signed_out: signedOut, ...session } = stored;
+        if (!isTokenSession(session) || (signedOut !== undefined && typeof signedOut !== 'string')) {
             return undefined;
         }
-        return parsed;
+        return stored as StoredSession;
     } catch {
         return undefined;
     }
 }
 
-export function writeSession(file: string, session: TokenSession): void {
+export function readSession(file: string): TokenSession | undefined {
+    try {
+        const stored = readStoredSession(file);
+        // A session that names another mark was left by a sign-in that began before the last sign-out.
+        if (!stored || (stored.signed_out ?? '') !== readSignOutMark(file)) {
+            return undefined;
+        }
+        const { signed_out: _signedOut, ...session } = stored;
+        return session;
+    } catch {
+        return undefined;
+    }
+}
+
+/** `signOutMark` is the mark read when the sign-in began; without it the session is written as of now. */
+export function writeSession(file: string, session: TokenSession, signOutMark: string = readSignOutMark(file)): void {
+    const stored: StoredSession = signOutMark ? { ...session, signed_out: signOutMark } : session;
+    writeBeside(file, JSON.stringify(stored));
+}
+
+function writeBeside(file: string, content: string): void {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    // Write beside the target and rename only after success so a failed write cannot truncate the previous session.
+    // Write beside the target and rename only after success so a failed write cannot truncate what is there.
     const temp = join(dirname(file), `.auth-${process.pid}-${randomUUID()}.tmp`);
     try {
-        writeFileSync(temp, JSON.stringify(session), { encoding: 'utf8', mode: 0o600 });
+        writeFileSync(temp, content, { encoding: 'utf8', mode: 0o600 });
         chmodSync(temp, 0o600);
         // The rename carries the temp file's mode over and is the last step that can fail:
         // once the new session is in place nothing can turn the login into an error.
@@ -162,7 +255,13 @@ interface LoginServer {
     close(): Promise<void>;
 }
 
-export async function createLoginCallbackServer(expectedState: string): Promise<LoginServer> {
+export interface ExpectedIssuer {
+    value: string;
+    /** Refuse a response that names no issuer at all. */
+    required: boolean;
+}
+
+export async function createLoginCallbackServer(expectedState: string, expectedIssuer?: ExpectedIssuer): Promise<LoginServer> {
     const pending = createDeferred<string>();
     // A refused sign-in rejects before anyone may be waiting; the caller still sees it from waitForCode().
     void pending.promise.catch(() => undefined);
@@ -181,6 +280,22 @@ export async function createLoginCallbackServer(expectedState: string): Promise<
             response.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
             response.end('<p>Login callback was rejected. Return to the CLI and try again.</p>');
             return;
+        }
+        if (expectedIssuer) {
+            // RFC 9207 §2.4: the response, a code or an error, has to come from the service that was asked.
+            // The state matched, so this is the answer to this sign-in and nothing later can replace it.
+            const issuer = url.searchParams.get('iss');
+            if (issuer === null ? expectedIssuer.required : issuer !== expectedIssuer.value) {
+                response.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+                response.end('<p>Login callback was rejected. Return to the CLI and try again.</p>');
+                if (!settled) {
+                    settled = true;
+                    pending.reject(new Error(issuer === null
+                        ? 'The sign-in response does not name the service that sent it. Run cocos auth again.'
+                        : 'The sign-in response came from another service than the one asked. Run cocos auth again.'));
+                }
+                return;
+            }
         }
         if (error) {
             // RFC 6749 §4.1.2.1: the service reports a refused or failed authorization on the same redirect.
@@ -235,7 +350,7 @@ export interface AuthCodeGrant {
 }
 
 export async function exchangeAuthCode(
-    tokenBase: string,
+    tokenEndpoint: string,
     grant: AuthCodeGrant,
     fetchImpl: typeof fetch = fetch,
     timeoutMs: number = TOKEN_EXCHANGE_TIMEOUT_MS,
@@ -248,7 +363,7 @@ export async function exchangeAuthCode(
         client_id: OAUTH_CLIENT_ID,
         code_verifier: grant.codeVerifier,
     });
-    return requestToken(tokenBase, OAUTH_PATHS.token, {
+    return requestToken(tokenEndpoint, {
         method: 'POST',
         redirect: 'error',
         headers: {
@@ -266,18 +381,23 @@ export async function startLogin(options: {
     fetchImpl?: typeof fetch;
     log?: (line: string) => void;
     tokenTimeoutMs?: number;
+    metadataTimeoutMs?: number;
 }): Promise<void> {
     const log = options.log ?? ((line: string) => console.log(line));
+    // A sign-out that completes while this attempt is under way ends it: see signOutMarkFile.
+    const signOutMark = readSignOutMark(options.sessionFile);
     // Fail on a bad COCOS_AUTH_URL or COCOS_TOKEN_URL before opening a browser or accepting a callback.
-    const authBase = resolveAuthUrl();
-    const tokenBase = resolveTokenUrl();
+    const endpoints = await resolveEndpoints(process.env, options.fetchImpl, options.metadataTimeoutMs);
     const state = randomBytes(32).toString('base64url');
     // The verifier stays in this process; only its hash goes through the browser.
     const pkce = createPkcePair();
-    const callback = await createLoginCallbackServer(state);
+    const callback = await createLoginCallbackServer(
+        state,
+        endpoints.issuer ? { value: endpoints.issuer, required: endpoints.issuerRequired } : undefined,
+    );
     const codePromise = callback.waitForCode();
     void codePromise.catch(() => undefined);
-    const authorizeUrl = buildAuthorizeUrl(authBase, callback.redirectUri, state, pkce.challenge);
+    const authorizeUrl = buildAuthorizeUrl(endpoints.authorizationEndpoint, callback.redirectUri, state, pkce.challenge);
     log('Opening the browser to sign in.');
     log(authorizeUrl);
     const reportBrowserError = (error: unknown) => {
@@ -302,12 +422,15 @@ export async function startLogin(options: {
             }),
         ]);
         const tokens = await exchangeAuthCode(
-            tokenBase,
+            endpoints.tokenEndpoint,
             { code, redirectUri: callback.redirectUri, codeVerifier: pkce.verifier },
             options.fetchImpl,
             options.tokenTimeoutMs ?? TOKEN_EXCHANGE_TIMEOUT_MS,
         );
-        writeSession(options.sessionFile, tokens);
+        commitSession(options.sessionFile, {
+            ...tokens,
+            ...(endpoints.revocationEndpoint ? { revocation_endpoint: endpoints.revocationEndpoint } : {}),
+        }, signOutMark);
         log('Signed in.');
         log(`Expires: ${new Date(tokens.expire_at).toISOString()}`);
     } finally {
@@ -318,9 +441,101 @@ export async function startLogin(options: {
     }
 }
 
+const SIGNED_OUT_MEANWHILE = 'Signed out while this sign-in was in progress. Run cocos auth again.';
+
+/** Saves the session of a sign-in that began under `signOutMark`, unless a sign-out has completed since. */
+function commitSession(file: string, session: TokenSession, signOutMark: string): void {
+    if (readSignOutMark(file) !== signOutMark) {
+        throw new Error(SIGNED_OUT_MEANWHILE);
+    }
+    writeSession(file, session, signOutMark);
+    if (readSignOutMark(file) === signOutMark) {
+        return;
+    }
+    // The sign-out came between the check and the write. Readers already ignore what was written;
+    // take it off the disk too, unless the sign-out or a later sign-in has replaced it.
+    const stored = readStoredSession(file);
+    if (stored && stored.access_token === session.access_token && (stored.signed_out ?? '') === signOutMark) {
+        rmSync(file, { force: true });
+    }
+    throw new Error(SIGNED_OUT_MEANWHILE);
+}
+
+/**
+ * Signing out removes the session from this machine whatever the service answers. Before that, a session
+ * that can be renewed is revoked at the service that issued it (RFC 7009), when that service has said where.
+ */
+export async function runLogout(
+    sessionFile: string,
+    log: (line: string) => void = console.log,
+    fetchImpl: typeof fetch = fetch,
+    timeoutMs: number = REVOCATION_TIMEOUT_MS,
+): Promise<void> {
+    // The mark first: from here on no sign-in that began earlier can leave a session, also one that is
+    // waiting for its token response right now and would write after the session is removed below.
+    writeBeside(signOutMarkFile(sessionFile), randomUUID());
+    // Whatever is in the file is signed out, also what a sign-in from before an earlier sign-out left there.
+    const session = readStoredSession(sessionFile);
+    if (session?.refresh_token && session.revocation_endpoint) {
+        const revoked = await revokeToken(session.revocation_endpoint, session.refresh_token, fetchImpl, timeoutMs);
+        if (!revoked) {
+            log('The service did not confirm that the login is revoked. It is removed from this machine.');
+        }
+    }
+    const removed = clearSession(sessionFile);
+    log(session || removed ? 'Signed out.' : 'Not signed in.');
+}
+
+/** Removes the session file. False when there was none. */
+function clearSession(file: string): boolean {
+    try {
+        unlinkSync(file);
+        return true;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+            return false;
+        }
+        throw error;
+    }
+}
+
+/** RFC 7009 §2: the service answers 200 for a token it has revoked and for one it does not know. */
+export async function revokeToken(
+    revocationEndpoint: string,
+    refreshToken: string,
+    fetchImpl: typeof fetch = fetch,
+    timeoutMs: number = REVOCATION_TIMEOUT_MS,
+): Promise<boolean> {
+    const form = new URLSearchParams({
+        token: refreshToken,
+        token_type_hint: 'refresh_token',
+        client_id: OAUTH_CLIENT_ID,
+    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const response = await fetchImpl(revocationEndpoint, {
+            method: 'POST',
+            // The token goes to the endpoint recorded at sign-in and nowhere that endpoint points to.
+            redirect: 'error',
+            headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                Accept: 'application/json',
+            },
+            body: form.toString(),
+            signal: controller.signal,
+        });
+        return response.ok && !response.redirected;
+    } catch {
+        // Not reachable, too slow, or a redirect. Nothing the service or the network says is printed.
+        return false;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 async function requestToken(
-    tokenBase: string,
-    path: string,
+    tokenEndpoint: string,
     init: RequestInit,
     fetchImpl: typeof fetch,
     timeoutMs: number = TOKEN_EXCHANGE_TIMEOUT_MS,
@@ -330,7 +545,7 @@ async function requestToken(
     let response: Response;
     try {
         try {
-            response = await fetchImpl(`${trimSlash(tokenBase)}${path}`, {
+            response = await fetchImpl(tokenEndpoint, {
                 ...init,
                 redirect: 'error',
                 signal: controller.signal,
@@ -458,36 +673,9 @@ function isTokenSession(value: Partial<TokenSession>): value is TokenSession {
     return typeof value.access_token === 'string'
         && value.access_token.length > 0
         && (value.refresh_token === undefined || (typeof value.refresh_token === 'string' && value.refresh_token.length > 0))
+        // The refresh token is sent there on sign-out, so the file may not name an address sign-in would refuse.
+        && (value.revocation_endpoint === undefined || (typeof value.revocation_endpoint === 'string' && isServiceUrl(value.revocation_endpoint)))
         && isValidExpireAt(value.expire_at);
-}
-
-function readServiceUrl(value: string | undefined, fallback: string, name: string): string {
-    const trimmed = value?.trim();
-    if (!trimmed) {
-        return fallback;
-    }
-    let url: URL;
-    try {
-        url = new URL(trimmed);
-    } catch {
-        throw new Error(`${name} is not a valid URL.`);
-    }
-    if (url.protocol === 'https:') {
-        return trimmed.replace(/\/$/, '');
-    }
-    if (url.protocol === 'http:' && isLoopbackHost(url.hostname)) {
-        return trimmed.replace(/\/$/, '');
-    }
-    throw new Error(`${name} must use https (http is only allowed for loopback).`);
-}
-
-function isLoopbackHost(hostname: string): boolean {
-    const host = hostname.toLowerCase();
-    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
-}
-
-function trimSlash(value: string): string {
-    return value.replace(/\/$/, '');
 }
 
 function safeEqual(left: string, right: string): boolean {
