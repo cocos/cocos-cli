@@ -317,7 +317,8 @@ describe('engine module config synchronization', () => {
             }),
         }));
         const { Engine } = require('../src/core/engine') as typeof import('../src/core/engine');
-        await Engine.init(resolve(__dirname, '..', 'packages', 'engine'));
+        const { GlobalPaths } = require('../src/global') as typeof import('../src/global');
+        await Engine.init(GlobalPaths.enginePath);
 
         expect(Engine.getConfig().includeModules).toEqual(modules);
         expect(Engine.getConfig()).toMatchObject({

@@ -103,7 +103,7 @@ class EngineManager implements IEngine {
 
     /**
      * 加载引擎包的 i18n 文件（.js CommonJS 模块）
-     * 将 packages/engine/editor/i18n/{lang}/*.js 注册到 ENGINE.* 命名空间
+     * 将所选 Engine 的 editor/i18n/{lang}/*.js 注册到 ENGINE.* 命名空间
      * 递归处理子目录（如 modules/physics.js → ENGINE.physics.*）
      */
     private _loadEngineI18n(enginePath: string): boolean {
@@ -115,21 +115,28 @@ class EngineManager implements IEngine {
         const englishLocalizationPath = join(i18nDir, 'en', 'localization.js');
         let hasEnglishLocalization = false;
         const loadDir = (dir: string, lang: string, prefix: string) => {
-            readdirSync(dir).forEach((entry) => {
+            let entries: string[];
+            try {
+                entries = readdirSync(dir);
+            } catch (error) {
+                console.warn(`[i18n] Cannot read engine i18n directory: ${dir}`, error);
+                return;
+            }
+            entries.forEach((entry) => {
                 const fullPath = join(dir, entry);
-                if (entry.endsWith('.js')) {
-                    try {
+                try {
+                    if (entry.endsWith('.js')) {
                         const resolved = require.resolve(fullPath);
                         const data = require(resolved);
                         i18n.registerLanguagePatch(lang, prefix, data);
                         if (fullPath === englishLocalizationPath) {
                             hasEnglishLocalization = true;
                         }
-                    } catch (error) {
-                        console.warn(`[i18n] Failed to load engine i18n: ${fullPath}`, error);
+                    } else if (statSync(fullPath).isDirectory()) {
+                        loadDir(fullPath, lang, prefix);
                     }
-                } else if (statSync(fullPath).isDirectory()) {
-                    loadDir(fullPath, lang, prefix);
+                } catch (error) {
+                    console.warn(`[i18n] Failed to load engine i18n: ${fullPath}`, error);
                 }
             });
         };

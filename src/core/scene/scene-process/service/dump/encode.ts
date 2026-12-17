@@ -16,7 +16,7 @@ import { prefabUtils } from './../prefab/utils';
 import { Service } from './../core';
 import { MobilityMode, Node, Prefab, Component, js } from 'cc';
 import i18n from '../../i18n';
-import { localizePropertyDisplay } from '../../../../engine/i18n';
+import { localizePropertyDisplay, resolveComponentHelp } from '../../../../engine/i18n';
 
 const attributeProps = [
     'enumList',
@@ -315,8 +315,6 @@ export function encodeComponent(component: any): IComponent {
         component_path: componentAccess.getPathFromUuid(component.uuid) ?? '',
     };
 
-    let shapeModule: object | undefined;
-
     // 遍历组件内所有属性
     ctor.__props__.forEach((key: string) => {
         if (!data.value) {
@@ -331,13 +329,9 @@ export function encodeComponent(component: any): IComponent {
                  * 比如 sp.Skeleton 当 skeletonData 属性有数据时取 _animationIndex 属性的 enumList 数据  
                  */
                 const attrs = cc.Class.attr(component, key);
-                const value = component[key];
-                const dumpData = encodeObject(value, attrs, component, key);
+                const dumpData = encodeObject(component[key], attrs, component, key);
                 if (dumpData.type !== 'Unknown') {
                     data.value[key] = dumpData;
-                    if (key === 'shapeModule' && value && typeof value === 'object') {
-                        shapeModule = value;
-                    }
                 }
                 _checkConstructorRewriteType(dumpData, component[key], attrs);
             }
@@ -355,7 +349,7 @@ export function encodeComponent(component: any): IComponent {
     data.editor = {
         inspector: ctor._inspector || '',
         icon: ctor._icon || '',
-        help: i18n.transI18nName(`${ctor._help}`.replace('i18n:cc', 'i18n:ENGINE.help.cc')) || '',
+        help: resolveComponentHelp(i18n, ctor._help),
         _showTick:
             typeof component.start === 'function' ||
             typeof component.update === 'function' ||
@@ -390,7 +384,7 @@ export function encodeComponent(component: any): IComponent {
     // component的__prefab只有一个属性，所以这里可以直接复制
     (data as any).__compPrefab__ = (component as any).__prefab || null;
 
-    applyParticleInspectorMetadata(data, field => shapeModule && cc.Class.attr(shapeModule, field).enumList);
+    applyParticleInspectorMetadata(data);
     return data;
 }
 

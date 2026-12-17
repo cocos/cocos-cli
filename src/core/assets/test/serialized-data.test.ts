@@ -58,7 +58,7 @@ describe('serialized asset data', function () {
             displayName: reference,
             tooltip: '',
             group: { id: reference, name: engineReference },
-            bitmaskList: [{ name: reference, value: reference }],
+            bitmaskList: [{ name: reference, value: reference, displayName: reference }],
             userData: { resourceId: reference },
         };
         const label = i18n.transI18nName(reference);
@@ -69,7 +69,7 @@ describe('serialized asset data', function () {
             displayName: label,
             tooltip: '',
             group: { id: reference, name: 'Save' },
-            bitmaskList: [{ name: label, value: reference }],
+            bitmaskList: [{ name: reference, value: reference, displayName: label }],
             userData: { resourceId: reference },
         });
         expect(attributes.group.name).toBe(engineReference);

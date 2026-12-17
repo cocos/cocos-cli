@@ -2431,11 +2431,15 @@ function getNodeTitle(node: any): string {
         return translateEngineKey(i18n, title[0], title[1]) ?? title[0];
     }
 
-    const className = getClassName(node);
-    return translateEngineKey(i18n, `classes.${className}.displayName`)
-        || className
-        || node.constructor?.name
-        || 'Unknown';
+    // Concrete nodes can share an Engine-defined display name on a base class.
+    const js = getCC().js;
+    for (let ctor = node.constructor; typeof ctor === 'function' && ctor !== Function.prototype; ctor = Object.getPrototypeOf(ctor)) {
+        const name = js.getClassName(ctor);
+        if (!name) continue;
+        const label = translateEngineKey(i18n, `classes.${name}.displayName`);
+        if (label) return label;
+    }
+    return getClassName(node);
 }
 
 function getPoseInputDisplayName(key: unknown, metadata: any): string {

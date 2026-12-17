@@ -1,7 +1,18 @@
 'use strict';
 
-import type { i18n as I18Next } from 'i18next';
+import type { i18n as I18Next, InterpolationOptions } from 'i18next';
 import type { I18nKeys } from '../../i18n/types/generated';
+
+// Engine and CLI catalogs both use single braces, including in Scene RPC bundles.
+export const interpolation: InterpolationOptions = {
+    escapeValue: false,
+    formatSeparator: ',',
+    unescapeSuffix: '',
+    unescapePrefix: '',
+    prefix: '{',
+    suffix: '}',
+    format: value => value,
+};
 
 /**
  * 通用 I18n 封装：接受一个 i18next 实例，提供翻译/资源管理 API。
@@ -119,15 +130,55 @@ export class I18n {
 
 export type TranslationParameters = Readonly<Record<string, string | number>>;
 
-/** Look up a literal key with optional replacements and an explicit language order. */
+/**
+ * Look up a display reference without formatting missing keys or diagnostics.
+ * An empty string is valid. undefined means absent, null an invalid reference.
+ */
 export function lookupTranslation(
     i18n: I18n,
     key: string,
     parameters?: TranslationParameters,
-    languages?: readonly string[],
-): string | undefined {
-    // i18next may modify the replacement object while expanding nested translations.
-    const options = { nsSeparator: false as const, replace: parameters && { ...parameters }, lngs: languages };
-    const translated = i18n.instance.t(key, options);
-    return translated === key ? undefined : translated;
+    languages: readonly string[] = i18n.instance.languages ?? [i18n._lang, 'en'],
+): string | null | undefined {
+    const runtime = i18n.instance;
+    if (!key || !runtime.isInitialized) return undefined;
+    const { interpolator } = runtime.services;
+    // Limit work on cyclic or repeatedly branching templates from custom catalogs.
+    let remaining = 128;
+
+    // Resolve catalog references before inserting names from the project.
+    // i18next's nest() treats its callback result as a JS replacement string.
+    function template(name: string, parents: string[]): string | null | undefined {
+        if (!name || parents.includes(name) || --remaining < 0) return null;
+        let invalid = false;
+        for (const lang of languages) {
+            const raw: unknown = runtime.getResource(lang, 'translation', name);
+            if (raw === undefined) continue;
+            if (typeof raw === 'string') {
+                if (!raw.includes('$t(')) return raw;
+                let broken = false;
+                interpolator.resetRegExp();
+                const text = interpolator.nest(raw, child => {
+                    const value = template(child, [...parents, name]);
+                    if (value == null) broken = true;
+                    interpolator.resetRegExp();
+                    return value?.replaceAll('$', '$$$$') ?? '';
+                }, {});
+                if (!broken && !text.includes('$t(')) return text;
+            }
+            invalid = true;
+        }
+        return invalid ? null : undefined;
+    }
+
+    try {
+        const text = template(key, []);
+        if (text === null) console.warn('[i18n] Invalid translation entry or nested reference', key);
+        if (!parameters || !text) return text;
+        return text.replace(/\{[^{}]+\}/g, token =>
+            interpolator.interpolate(token, parameters, i18n._lang, {}));
+    } catch (error) {
+        console.warn('[i18n] Cannot resolve display text', key, error);
+        return null;
+    }
 }

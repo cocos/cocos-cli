@@ -129,7 +129,8 @@ describe('engine render-config localization', () => {
                 },
             },
         };
-        const filename = join(TestGlobalEnv.engineRoot, 'editor', 'engine-features', 'render-config.json');
+        const engineRoot = Engine.getInfo().typescript.path;
+        const filename = join(engineRoot, 'editor', 'engine-features', 'render-config.json');
         const raw = JSON.stringify(config);
         const readFile = fs.readFileSync;
         const read = jest.spyOn(fs, 'readFileSync').mockImplementation((...args) => (
@@ -140,7 +141,7 @@ describe('engine render-config localization', () => {
             expect(details.features.base.label).toBe('Engine save');
             expect(details.features.base.description).toBe('Engine save / 保存');
             const moduleConfig = createEngineMetadataNodes({
-                engineRoot: TestGlobalEnv.engineRoot,
+                engineRoot,
                 defaultConfig: Engine.getConfig(true),
             }).find((node) => node.id === 'engine.moduleConfig');
             const options = moduleConfig?.properties['engine.configs'].additionalProperties;
@@ -160,7 +161,7 @@ describe('engine render-config localization', () => {
 });
 
 describe('engine details language fallback', () => {
-    it.each(['missing', 'unloadable', 'available'] as const)(
+    it.each(['missing', 'unloadable', 'available', 'not-a-directory'] as const)(
         'handles an English primary catalog that is %s',
         async (catalog) => {
             const engineRoot = fs.mkdtempSync(join(tmpdir(), 'cocos-engine-details-'));
@@ -183,6 +184,8 @@ describe('engine details language fallback', () => {
                 write('editor/i18n/zh/localization.js', 'module.exports = { renderConfigFallback: { label: "核心功能", description: "中文说明" } };');
                 if (catalog === 'available') {
                     write('editor/i18n/en/localization.js', 'module.exports = { renderConfigFallback: { label: "Core feature" } };');
+                } else if (catalog === 'not-a-directory') {
+                    write('editor/i18n/en', 'invalid optional catalog');
                 } else {
                     write('editor/i18n/en/supplement.js', 'module.exports = { supplementalLabel: "English supplement" };');
                     if (catalog === 'unloadable') {
@@ -201,7 +204,7 @@ describe('engine details language fallback', () => {
                         default: true,
                     });
                     expect(language.transI18nName(label)).toBe(catalog === 'available' ? 'Core feature' : label);
-                    if (catalog !== 'available') {
+                    if (catalog === 'missing' || catalog === 'unloadable') {
                         expect(translateEngineKey(language, 'supplementalLabel')).toBe('English supplement');
                     }
                     expect(language._lang).toBe('en');
