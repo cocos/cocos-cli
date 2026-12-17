@@ -127,6 +127,11 @@ export class ConsoleLogService {
         });
     }
     
+    /** 断开所有页面的日志连接。它们不断开，HTTP 服务就关不掉 */
+    public disconnect() {
+        for (const client of this.wss?.clients ?? []) client.terminate();
+    }
+
     public injectMiddleware = (req: Request, res: Response, next: NextFunction) => {
         const originalSend = res.send;
         const originalSendFile = res.sendFile;

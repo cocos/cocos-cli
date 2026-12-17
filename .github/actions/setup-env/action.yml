@@ -56,6 +56,7 @@ runs:
         npm run test:pack-sdk
         npm run test:engine-compatibility
         npm run test:pack-boundaries
+        npm run test:engine-parts
 
     - name: Fetch engine source explicitly
       if: inputs.prepare-engine-source == 'true'

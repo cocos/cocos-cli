@@ -12,3 +12,26 @@ it('exposes resource data without editor pages, private scripts or project initi
     expect(sceneRuntimeResources.post).toBeUndefined();
     expect(sceneRuntimeResources.staticFiles).toBeUndefined();
 });
+
+it('boot consumer rejects an empty /scene/.json request', async () => {
+    const route = sceneRuntimeResources.get!.find((entry) =>
+        entry.url instanceof RegExp && entry.url.test('/scene/.json'));
+    expect(route).toBeDefined();
+
+    const status = jest.fn().mockReturnThis();
+    const json = jest.fn().mockReturnThis();
+    const set = jest.fn().mockReturnThis();
+    const next = jest.fn();
+    await route!.handler(
+        { path: '/scene/.json' } as any,
+        { status, json, set } as any,
+        next,
+    );
+
+    expect(set).toHaveBeenCalledWith('Cache-Control', 'no-store');
+    expect(status).toHaveBeenCalledWith(400);
+    expect(json).toHaveBeenCalledWith(expect.objectContaining({
+        error: expect.stringMatching(/Empty launch scene/i),
+    }));
+    expect(next).not.toHaveBeenCalled();
+});

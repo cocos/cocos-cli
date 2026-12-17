@@ -21,12 +21,12 @@ const CLI_TYPES = ['packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types
 const MAX_CLI_RELATIVE_PATH_LENGTH = 160;
 // Both packages/cc-module and node_modules/cc are two levels below the SDK root.
 const portableCcDeclarations = CLI_TYPES.map(file => `/// <reference path="../../${file}" />\n`).join('');
-const CLI_ROOTS = [...CLI_TYPES, 'dist', 'static', 'docs/en', 'docs/zh', 'docs/dev/environment-setup.md', 'readme.md', 'README-zh.md', 'config.local.example.json', 'engine-compatibility.json', 'workflow/engine-path.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'packages/cc-module', 'packages/engine-compiler/dist', 'packages/platforms', 'LICENSE'];
+const CLI_ROOTS = [...CLI_TYPES, 'dist', 'static', 'docs/en', 'docs/zh', 'docs/dev/environment-setup.md', 'readme.md', 'README-zh.md', 'config.local.example.json', 'engine-compatibility.json', 'engine-parts.json', 'workflow/engine-path.js', 'workflow/engine-parts.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'workflow/build-simulator.js', 'workflow/build-simulator-runtime.js', 'workflow/simulator-artifact.js', 'workflow/utils.js', 'packages/cc-module', 'packages/engine-compiler/dist', 'packages/platforms', 'LICENSE'];
 const XCODE_TOOL = 'scripts/native-pack-tool/xcode';
 const ENGINE_COMPILER_OUTPUTS = ['bin/.cache/dev-cli/editor/loader.js', 'bin/.cache/dev-cli/web/loader.js', 'bin/.editor/web-adapter.js', 'bin/.editor/engine-adapter.js'];
 const ENGINE_ROOTS = ['cocos', 'editor', 'exports', 'extensions', 'external', 'native', 'pal', 'templates', 'vendor', 'licenses', '@types', XCODE_TOOL, 'bin/.cache/dev-cli', 'bin/.declarations', 'bin/.editor', 'bin/adapter', 'bin/dev/cc-min', 'bin/simulator', 'bin/native-preview', 'cc.config.json', 'cc.config.schema.json', 'DebugInfos.json', 'DebugInfos.d.ts', 'predefine.ts', 'tsconfig.json', 'LICENSE', 'AUTHORS.txt'];
 const REQUIRED = {
-    cli: [...CLI_TYPES, 'dist/cli.js', 'dist/index.js', 'workflow/engine-path.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'engine-compatibility.json', 'packages/cc-module/loader.js', 'packages/cc-module/preload.js', 'packages/engine-compiler/dist/index.js'],
+    cli: [...CLI_TYPES, 'dist/cli.js', 'dist/index.js', 'workflow/engine-path.js', 'workflow/engine-parts.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'workflow/build-simulator.js', 'workflow/build-simulator-runtime.js', 'workflow/simulator-artifact.js', 'workflow/utils.js', 'engine-compatibility.json', 'engine-parts.json', 'packages/cc-module/loader.js', 'packages/cc-module/preload.js', 'packages/engine-compiler/dist/index.js'],
     engine: ['cc.config.json', 'cocos/core/platform/macro.ts', 'editor/engine-features/render-config.json', ...ENGINE_COMPILER_OUTPUTS, 'bin/.declarations/cc.d.ts', 'bin/.declarations/cc.editor.d.ts'],
 };
 const slash = value => value.split(path.sep).join('/');
@@ -138,7 +138,7 @@ async function scanUnit(unit, kind) {
             for (const entry of await fsp.readdir(source)) await walk(path.join(source, entry), relative ? `${relative}/${entry}` : entry, next);
         } else if (stat.isFile()) {
             const content = kind === 'cli' && isPlatformPath(destination) ? await platformRuntimeContent(source, destination) : undefined;
-            files.push({ source, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777 });
+            files.push({ source, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
         }
     }
     await walk(unit.source, '', new Set());
@@ -190,7 +190,14 @@ async function prepareSnapshotTools(root, dryRun) {
     if (!dryRun && tools.length) downloader.cleanupTempDir();
 }
 
-async function planSdk({ kind, source, dryRun = true }) {
+/** Packages from the root's node_modules that the plan must carry although they are not runtime dependencies. Missing ones are skipped. */
+function withExtraDependencies(root, manifest, names) {
+    const extra = names.filter(name => !Object.hasOwn(manifest.dependencies || {}, name) && fs.existsSync(path.join(root, 'node_modules', name, 'package.json')));
+    if (!extra.length) return manifest;
+    return { ...manifest, optionalDependencies: { ...manifest.optionalDependencies, ...Object.fromEntries(extra.map(name => [name, '*'])) } };
+}
+
+async function planSdk({ kind, source, dryRun = true, extraDependencies = [] }) {
     const { root, pkg } = resolveSdkSource(kind, source);
     for (const required of REQUIRED[kind]) {
         const stat = fs.statSync(path.join(root, required), { throwIfNoEntry: false });
@@ -198,7 +205,7 @@ async function planSdk({ kind, source, dryRun = true }) {
     }
     if (kind === 'cli') await prepareSnapshotTools(root, dryRun);
     const bundledPackages = kind === 'engine' && fs.existsSync(path.join(root, XCODE_TOOL, 'package.json')) ? [XCODE_TOOL] : [];
-    const graph = dependencies(root, pkg, bundledPackages);
+    const graph = dependencies(root, withExtraDependencies(root, pkg, extraDependencies), bundledPackages);
     const units = (kind === 'cli' ? CLI_ROOTS : ENGINE_ROOTS)
         .filter(relative => relative !== 'packages/platforms' || !usesPlatformReleaseLock())
         .filter(relative => fs.existsSync(path.join(root, relative)))
@@ -506,4 +513,4 @@ async function main() {
     }), null, 2));
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { isPrivateConfigName, portableCcDeclarations, MAX_CLI_RELATIVE_PATH_LENGTH, assertCliPathLengths, packSdk, planSdk, dependencies, REQUIRED, buildEngineSimulator, validateEngineOutputs };
+module.exports = { isPrivateConfigName, portableCcDeclarations, MAX_CLI_RELATIVE_PATH_LENGTH, assertCliPathLengths, packSdk, planSdk, dependencies, REQUIRED, buildEngineSimulator, validateEngineOutputs, simulatorDirectories };

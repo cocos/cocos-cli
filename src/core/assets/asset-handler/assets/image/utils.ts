@@ -200,6 +200,8 @@ export async function handleImageUserData(asset: Asset | VirtualAsset, imageData
 
 export async function importWithType(asset: Asset | VirtualAsset, type: ImageImportType, displayName: string, extName: string) {
     const userData = asset.userData;
+    // A previous import may have redirected to a texture that this type no longer creates.
+    delete userData.redirect;
     switch (type) {
         case 'texture':
             {
