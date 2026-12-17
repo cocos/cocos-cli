@@ -122,7 +122,11 @@ cocos tools playtest --serve
 
 用 `cocos --engine-path <引擎目录> tools playtest` 可以只为本次试玩选择引擎，保留项目原有绑定。普通请求会保留工程的引擎选择。宿主的 SDK、引擎或覆盖参数不匹配时，CLI 会在前台执行。托管试玩会自动构建，只有[独立键鼠射击门禁](static/game-agent/cocos-game-development/references/delivery-playtest.md)需要在 Web 构建时加 `--playtest-proof`，以核对预览文件、源码、SDK 和依赖。升级后首次使用独立门禁需要重新构建。
 
-安装器会启用项目 Hook，并保留已有的显式设置。试玩宿主需要 Node、Playwright 和 Chromium。运行 `cocos tools --help` 查看可用工具，运行 `cocos agent install --help` 查看安装选项。用 `cocos agent install --upgrade` 更新分发内容并保留开发者的本地修改。
+开工时，Agent 会检查本机 CLI 自带的开发工具和 Markdown。没有变化时不增加提示。同一份更新只提醒一次。开发者明确同意后，Agent 执行回执中的 `cocos agent update --confirm <id>`，只写入发生变化的分发文件，保留本地修改和删除。关键运行时有冲突时，整批更新会在写入前停止。
+
+旧版 Node 工程首次接入、暂缓后想重新查看，或切换 CLI 安装目录时，可让 Agent 运行 `cocos agent update`。此检查不下载 CLI，也不改变构建 SDK。手动迁移旧布局仍可用 `cocos agent install --upgrade`。
+
+安装器会启用项目 Hook，并保留已有的显式设置。试玩宿主需要 Node、Playwright 和 Chromium。运行 `cocos tools --help` 查看可用工具，运行 `cocos agent install --help` 查看安装选项。
 
 共享运行时依赖与本地定制冲突时，升级会在写入前停止并列出冲突路径。显式升级可以恢复经原清单核实的换行转换，执行前仍严格校验客户端的原始字节。
 

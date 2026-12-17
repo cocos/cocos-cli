@@ -10,7 +10,7 @@
 | --- | --- |
 | `src/cli.ts` | 从分包清单加载并注册命令，统一处理 CLI 参数和全局 SDK 选择。 |
 | `src/core/packs/packs.json` | 在 `kernel` 包声明 `agent` 和 `tools` 命令，加载各命令模块的默认导出。 |
-| `src/commands/agent.ts` | 解析 `install`、`--upgrade`、SDK 路径和可选浏览器参数，从当前 CLI 的分发目录启动 `setup.cjs`。 |
+| `src/commands/agent.ts` | `install` 调用安装器，`update` 查看本机分发版本，`update --confirm <id>` 执行获准的增量更新。 |
 | `src/commands/tools.ts` | 将公开命令映射到固定的工具文件。用当前 Node 启动工具、传参并传回退出码。`playtest bind`、`playtest --serve` 和普通 `playtest` 分别进入绑定、宿主和作者试玩路径。 |
 | `.gitignore` | 排除下载到 `static/tools` 的 SDK 二进制。跨平台的 Cocos 游戏工具随 `static/game-tools` 正常跟踪和分发。 |
 | `package.json` | npm 分发清单沿用 `static` 和 `docs`，因此同时包含知识、工具和说明。此次迁移沿用原有 Node 运行时及依赖。 |
@@ -23,6 +23,8 @@
 | 文件 | 职责和调用方式 |
 | --- | --- |
 | `setup.cjs` | 安装总入口。验证项目及运行时，选择当前 SDK，保留工作区中的显式 Hook 设置。处理已有自有预览客户端、可选的 Playwright/Chromium 准备、安装完成提示。 |
+| `scripts/agent-release.cjs` | 读取 CLI 版本和分发文件摘要。区分同版本的内容变化，忽略测试、时间戳和文本换行差异。在本机工具配置里单独记录分发位置。 |
+| `scripts/agent-update.cjs` | 复用开工检查与本地状态，按项目和候选版本去重。核对确认编号、分发来源和内容，预检通过后才写入变化文件。 |
 | `install.cjs` | 安装 Markdown、工具、项目入口和 PinK Hook。分别记录 SHA256 清单。写入前检测共享运行时依赖冲突。显式升级可恢复经清单确认的换行转换，保留其他本地定制。 |
 | `legacy-web.cjs` | 识别旧版分发的试玩客户端和配置。核对脚本摘要，再解析旧配置中嵌入的 SDK、Node、Playwright 和浏览器路径。迁移过程由 Node 完成。 |
 | `previous-install.json` | 旧版分发文件的摘要清单。安装器据此判断遗留文件是否是可以升级的原分发文件。 |
@@ -41,11 +43,26 @@
 | `.github/hooks/cocos-game-development-preview.json` | 关联本轮需求并在 Stop 时核对试玩。自有预览可使用维护者选定的执行模式。 |
 | `.github/hooks/cocos-game-preview-feedback.json` | 将可归属的终端回执传给项目交付检查。 |
 | `.cocos-agent/skill-install.json`、`tools-install.json`、`web-install.json` | 分别保存已分发知识、工具和 Web 入口的摘要。`web-install.pending.json` 用于首次生成中断后续跑。 |
+| `.cocos-agent/agent-release.json` | 记录已接入的分发版本、内容摘要和安装布局。逐文件的分发基线单独保存，保留的本地修改不会被作为新版内容登记。 |
 | `.cocos-agent/hook-node-path` | 本机 Node 路径。每台开发机安装时登记，文件由项目内的忽略规则排除。 |
 | `.cocos-agent/preview-client.sha256` | 登记实际获准执行的项目预览客户端。 |
 | `tools/cocos-game-development/web-playtest/bench-preview.cjs` | 安装器打包出的试玩运行入口，连同回放与所需工具模块一并纳入摘要。 |
 | `tools/cocos-game-development/web-playtest/web-request.cjs`、`web-source.cjs` | 项目本地的 Web 请求入口和源码状态工具。 |
 | `.cocos-agent/web-playtest.md` | 安装后的 Web 方案格式说明。Agent 写入 `settings/game-agent-playtest.json` 时使用。 |
+
+## Agent 工具包更新
+
+PinK 的开工 Hook 与独立 CLI 都复用 `cocos tools engine-update check` 的检查结果。只读本地分发目录，不访问 npm 或 Git，也不运行候选安装器。构建用的 `--sdk` 可以和分发 CLI 不同。CLI 版本号单独变化不触发更新。开工检查把通知编号存在本机学习库中，内容未变时不增加模型上下文。
+
+| 状态 | Agent 的处理 |
+| --- | --- |
+| `AGENT_UPDATE` | 报告可用版本，询问开发者。暂缓时继续当前任务。明确同意后由 Agent 运行回执给出的 `cocos agent update --confirm <id>`。 |
+| `AGENT_UPDATED` | 报告实际写入和保留数量。若托管试玩客户端发生变化，重启之前启动的试玩宿主。 |
+| `AGENT_CURRENT`、`AGENT_OLDER_CLI` | 只在主动查询时返回。内容相同或本机 CLI 版本较旧时保留当前安装。 |
+
+确认编号只适用于当前工程、已装版本和本次候选。升级前同时检查 Markdown、工具及托管试玩客户端。保留本地修改、删除、自有预览、工作区设置与自定义入口。共享运行时或试玩摘要冲突会阻止整批写入。升级不会授权引擎学习或更换 SDK。
+
+暂缓后可用 `cocos agent update` 再次查询。已有 Node 版项目的旧 Hook 不会自行发现新增的检查入口，可先由 Agent 用新版 CLI 执行一次开工检查或主动查询。仍使用旧 Python 布局的工程通过 `cocos agent install --upgrade` 迁移。
 
 ## 引擎增量学习
 
@@ -182,6 +199,7 @@
 | `tests/game-tools-hooks.test.cjs` | 验证重复读取、Claude 资产范围、Stop 重试、角色条件、批准的 JS 入口、回执复用、证据校验与回环服务。 |
 | `tests/game-tools-browser.test.cjs` | 用 Chrome 验证独立验收的输入重放、上层游戏依赖变更和重建、延时自动触发、跨域、无扩展名数据、重定向和响应超时。 |
 | `tests/game-tools-sdk-packaging.test.cjs` | 检查 SDK 打包结果中的知识和工具文件，执行已打包的 CLI 工具入口，核对发行 ZIP 收集器对 macOS 和 Windows 的文件选择。 |
+| `tests/game-tools-agent-update.test.cjs` | 覆盖开工提醒去重、无 PATH 确认、本地定制、版本变化、共享运行时和试玩客户端冲突。 |
 | `scripts/test_engine_node.cjs` | 验证旧状态格式、Git 无关的本地引擎学习、能力探针、场景声明读取及 Worker/RHI 的按需路由。 |
 | `web-playtest/client.test.cjs` | 验证已有客户端迁移、中断后的续跑、宿主租约、双向引擎路由与环境变量冲突、隔离构建及回执复用和失效。 |
 | `web-playtest/mounts.test.cjs` | 验证扩展挂载、开关、路径去重、构建副本、两种指纹及越界处理。 |

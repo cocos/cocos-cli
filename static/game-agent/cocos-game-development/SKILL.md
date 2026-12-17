@@ -5,6 +5,7 @@ description: 在 Cocos 游戏、cocos-cli 和 cocos4 项目中开发玩法、场
 
 如果 PinK 已返回本轮 Cocos 开工检查状态，直接使用该结果。否则从目标工程根执行一次 `cocos tools engine-update check`。任务匹配下文的 `--task` 时直接追加该参数。已检查过且需要另一项指引时，用 `cocos tools engine-update task <任务名>`。
 
+- 仅遇到 `AGENT_UPDATE` 时按[工具包更新](references/updates.md#工具包更新)询问并代办。引擎学习单独授权。
 - `CURRENT` 或 `DEFERRED` 直接开工。同一任务复用这次检查与已读指引。任务指引足以执行时，先在当前启动场景完成一次可操作的玩法，再按实际错误或 `API_UNRESOLVED` 查询单项能力。增量学习说明用于处理待确认或已经获准的更新。
 - `FIRST` 或 `UPDATE` 向开发者展示来源日期和变化，询问本地学习、从 Git 更新后学习或暂缓。当前回执里的场景挂载和 API 可以用于本次玩法。开发者选定后按[增量学习](references/updates.md)执行。`LEARNING` 继续此前获准的版本。
 - 若已启用远端跟踪且出现 `REMOTE`，按[上游检查](references/upstream.md)询问是否同步；远端查询失败仍可用本地版本。

@@ -7,6 +7,7 @@ const { spawnSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
 const base = require('./install.cjs');
 const engines = require('./scripts/engine-selection.cjs');
+const agent = require('./scripts/agent-release.cjs');
 
 // Keep JSONC comments, formatting and explicit user choices when adding the Hook setting.
 const JSONC_TOKEN = /"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|[{}\[\],:]|[^"/{}\[\],:\s]+|[^\s]/g;
@@ -151,7 +152,7 @@ function prepareBrowser(project, chosen, saved) {
 function saveProfile(project, chosen, saved) {
     const filename = engines.toolProfile(project);
     const old = base.fileHash(filename);
-    const profile = { node: process.execPath, ...saved, ...chosen };
+    const profile = { node: process.execPath, ...saved, ...chosen, agentRoot: __dirname };
     const data = base.jsonBytes(profile);
     if (old !== base.digest(data)) base.writeFile(filename, data, 0o600, old);
 }
@@ -159,6 +160,8 @@ function saveProfile(project, chosen, saved) {
 function setup(project, values) {
     base.validateNodeRuntime();
     base.validateProject(project);
+    const previous = agent.installed(project);
+    const release = agent.release(__dirname);
     const docs = base.checkedPath(project, base.DOCS_PATH);
     const skill = base.checkedPath(project, base.SKILL_PATH);
     const pinkDocs = !(base.lstat(skill) || (base.lstat(docs)?.isDirectory() && !base.hasDocsInstall(project)));
@@ -252,9 +255,10 @@ function setup(project, values) {
             if (explicitEngine) args.push('--engine', explicitEngine);
         }
         args.push('check');
-        runChecked(process.execPath, args, { stdio: 'inherit' });
+        runChecked(process.execPath, args, { stdio: 'inherit', env: { ...process.env, COCOS_AGENT_INSTALLING: '1' } });
     }
     base.finishMigration(project, pinkDocs, upgrade);
+    agent.record(base, project, previous, release, { pinkDocs, web: !custom && !standaloneWeb });
     console.log(`Cocos 游戏开发 Agent 已安装到 ${project}`);
     if (!custom && !standaloneWeb) console.log('本地试玩宿主：从游戏根运行 cocos tools playtest --serve。');
 }

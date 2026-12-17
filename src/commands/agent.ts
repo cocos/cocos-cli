@@ -15,9 +15,18 @@ interface InstallOptions {
 
 export class AgentCommand extends BaseCommand {
     register(): void {
-        this.program.command('agent')
-            .description('Manage the project Cocos game development Agent')
-            .command('install')
+        const agent = this.program.command('agent')
+            .description('Manage the project Cocos game development Agent');
+        agent.command('update')
+            .description('Check the local Agent bundle or apply the exact update approved by the developer')
+            .option('-j, --project <path>', 'Game project directory', '.')
+            .option('--confirm <id>', 'Apply the reviewed bundle shown by the startup check')
+            .action((options: { project: string; confirm?: string }) => {
+                const args = ['--project', resolve(options.project)];
+                if (options.confirm !== undefined) args.push('--confirm', options.confirm);
+                runGameTool('scripts/agent-update.cjs', args);
+            });
+        agent.command('install')
             .description('Install the bundled Agent, PinK hooks and Web playtest into an existing game')
             .option('-j, --project <path>', 'Game project directory', '.')
             .option('--sdk <path>', 'Use the cocos-cli installation at this path for preview builds')

@@ -5,6 +5,7 @@ const { lstatSync, realpathSync, statSync } = require('node:fs');
 const { isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { readHook, emitHook, nodeToolCommand } = require('./hook-io.cjs');
 const { clientPin, projectClient } = require('./pink-project-preview.cjs');
+const { resolveExecutable } = require('../scripts/engine-selection.cjs');
 
 const routesByTask = new Map([
     ['spine-animation', [/(?<![a-z0-9_])spine(?![a-z0-9_])|sp\.skeleton/i]],
@@ -53,12 +54,22 @@ function handle(event, project) {
     if (task) args.push('--task', task);
     const result = spawnSync(process.execPath, args, { cwd: project, timeout: 40000, encoding: 'utf8', windowsHide: true,
         stdio: ['ignore', 'pipe', 'ignore'] });
-    if (result.error || result.status !== 0) return message(unavailable);
+    if (result.error) return message(unavailable);
     const rows = result.stdout.split(/\r?\n/);
     const limited = rows[0]?.startsWith('SOURCES_LIMITED ');
     const status = limited ? rows[0] : rows.find(line => /^(?:CURRENT|DEFERRED|FIRST|UPDATE|LEARNING) [0-9a-f]{12,64}\b/.test(line));
-    if (!status) return message(unavailable);
-    const parts = ['项目已执行 Cocos 开工检查，可复用本轮结果。', status.slice(0, 150)];
+    const ready = status && result.status === 0;
+    const parts = ready ? ['项目已执行 Cocos 开工检查，可复用本轮结果。', status.slice(0, 150)] : [unavailable];
+    const update = rows.find(line => /^(AGENT_UPDATE|AGENT_CHECK_UNAVAILABLE) /.test(line));
+    if (update) {
+        parts.push(update);
+        const id = /--confirm ([a-f0-9]{16})\b/.exec(update)?.[1];
+        if (id && !resolveExecutable('cocos')) {
+            parts.push('CLI 不在 PATH，获准后改用 ' +
+                nodeToolCommand('tools/cocos-game-development/scripts/agent-update.cjs', ['--confirm', id]));
+        }
+    }
+    if (!ready) return message(parts.join('\n'));
     if (/^(CURRENT|DEFERRED) /.test(status)) {
         parts.push('本版检查已结束，直接处理当前需求；已有挂载可就地修改。');
     } else if (limited) {

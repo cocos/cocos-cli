@@ -479,16 +479,22 @@ function main(argv = process.argv.slice(2)) {
     const db = new DatabaseSync(target, { timeout: 60_000 });
     let taskSources;
     try {
-        db.exec(`BEGIN IMMEDIATE;
-            CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value BLOB NOT NULL);
+        // A first engine scan can roll back on denied SDK access. Keep the
+        // state table available for the independent Agent bundle notice.
+        db.exec(`CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value BLOB NOT NULL);
+            BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS blobs (id TEXT PRIMARY KEY, value BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS experience (area TEXT, scope TEXT, name TEXT, value TEXT, deps TEXT, PRIMARY KEY(area,scope,name));
             CREATE TABLE IF NOT EXISTS probes (area TEXT, target TEXT, at TEXT, source TEXT, entries TEXT, PRIMARY KEY(area,target));`);
         taskSources = run(args, db);
+        checkAgent(args, db);
         db.exec('COMMIT');
     } catch (error) {
         if (db.isTransaction) db.exec('ROLLBACK');
-        if (!(error instanceof SourceAccessDenied)) throw error;
+        if (!(error instanceof SourceAccessDenied)) {
+            checkAgent(args, db);
+            throw error;
+        }
         const info = restrictedSources(args.project);
         if (args.command === 'sources') {
             console.log(JSON.stringify(info, null, 2));
@@ -499,12 +505,28 @@ function main(argv = process.argv.slice(2)) {
         console.log(message);
         if (info.project_files.length) console.log('PROJECT_SOURCES', info.project_files.join(', '));
         console.log('SDK_BIND', info.hint);
+        checkAgent(args, db);
         if (args.task) showTask(args.project, args.task, { projectOnly: true });
         return;
     } finally {
         db.close();
     }
     if (args.command === 'check' && taskSources) showTask(args.project, args.task, { engine: taskSources.engine?.root });
+}
+
+// Reuse the startup process and its local state. A missing distribution must
+// never interrupt an engine check or hide the current task's guidance.
+function checkAgent(args, db) {
+    if (args.command !== 'check' || process.env.COCOS_AGENT_INSTALLING === '1') return;
+    try {
+        const notice = require('./agent-update.cjs').check(args.project, db, { automatic: true });
+        if (get(db, 'agent-check-unavailable')) put(db, 'agent-check-unavailable', false);
+        if (notice) console.log(notice);
+    } catch {
+        if (get(db, 'agent-check-unavailable')) return;
+        put(db, 'agent-check-unavailable', true);
+        console.log('AGENT_CHECK_UNAVAILABLE 本机 Agent 分发包暂时无法核对，沿用当前版。可用 cocos agent update 查看原因。');
+    }
 }
 
 if (require.main === module) {

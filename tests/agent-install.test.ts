@@ -135,6 +135,36 @@ describe('cocos agent install', () => {
         expect(JSON.parse(readFileSync(toolsReceipt, 'utf8')).files[optional]).toBe(tools.files[optional]);
     }, 30_000);
 
+    it('offers the current CLI bundle to a pre-versioned project without switching its chosen build SDK', () => {
+        expect(run(game, '--sdk', sdk).status).toBe(0);
+        const state = join(game, '.cocos-agent');
+        const release = join(state, 'agent-release.json');
+        const receipt = join(state, 'tools-install.json');
+        const tools = JSON.parse(readFileSync(receipt, 'utf8'));
+        const installed = 'scripts/agent-update.cjs';
+        rmSync(release);
+        for (const script of [installed, 'scripts/agent-release.cjs']) {
+            delete tools.files[script];
+            rmSync(join(game, toolDir, script));
+        }
+        writeFileSync(receipt, JSON.stringify(tools));
+        const check = cli(game, 'tools', 'engine-update', 'check');
+        expect(check.stdout).toContain('AGENT_UPDATE legacy@');
+        const id = /--confirm ([0-9a-f]{16})/.exec(check.stdout)?.[1];
+        expect(id).toBeDefined();
+        const query = cli(dir, 'agent', 'update', '--project', game);
+        expect(query.stdout).toContain(`--confirm ${id}`);
+        expect(existsSync(release)).toBe(false);
+        expect(existsSync(join(game, toolDir, installed))).toBe(false);
+        const update = cli(game, 'agent', 'update', '--confirm', id!);
+        if (update.status !== 0) throw new Error(update.stderr + update.stdout);
+        expect(update.stdout).toContain('AGENT_UPDATED');
+        expect(existsSync(join(game, toolDir, installed))).toBe(true);
+        expectSamePath(observedEngine(), join(sdk, 'packages/engine'));
+        expect(cli(game, 'agent', 'update', '--confirm', id!).status).not.toBe(0);
+        expect(cli(game, 'agent', 'update').stdout).toContain('AGENT_CURRENT');
+    }, 45_000);
+
     it('preflights edited and deleted runtime dependencies before upgrading their callers', () => {
         expect(setup().status).toBe(0);
         const dependency = 'scripts/project-files.cjs';
@@ -683,6 +713,7 @@ process.exitCode = 1;
         const bundled = join(root, 'static/game-tools/cocos-game-development');
         const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '--test', '--test-concurrency=1',
             join(root, 'tests/game-tools-hooks.test.cjs'), join(root, 'tests/game-tools-sdk-packaging.test.cjs'),
+            join(root, 'tests/game-tools-agent-update.test.cjs'),
             join(bundled, 'scripts/test_engine_node.cjs'),
             join(bundled, 'web-playtest/mounts.test.cjs'), join(bundled, 'web-playtest/state.test.cjs'),
             join(bundled, 'web-playtest/client.test.cjs'), join(bundled, 'web-playtest/browser-controls.test.cjs'),

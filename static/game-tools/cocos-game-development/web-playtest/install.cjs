@@ -179,7 +179,7 @@ function main(argv) {
     installClient(project, { sdk, node, playwright, chrome, ...(engine && { engine_override: engine }) }, { upgrade: values.upgrade });
 }
 
-module.exports = { clientSource, installClient };
+module.exports = { clientSource, installClient, nextFiles, webInstall, webPending };
 if (require.main === module) {
     try { main(process.argv.slice(2)); } catch (error) {
         console.error(error.message);

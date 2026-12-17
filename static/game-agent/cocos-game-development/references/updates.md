@@ -6,7 +6,15 @@
 agent() { cocos tools engine-update "$@"; }
 ```
 
-CLI 工具的来源路径参数放在学习子命令前。平时只执行 `agent check` 查看首行状态。相同内容、相同日期的任务无需重读资料。仅时间戳变化会核实内容并更新观察日期。
+CLI 工具的来源路径参数放在学习子命令前。平时只执行 `agent check`，看首行引擎状态和可选的 `AGENT_UPDATE`。相同内容、相同日期的任务无需重读资料。仅时间戳变化会核实内容并更新观察日期。
+
+## 工具包更新
+
+1. 收到 `AGENT_UPDATE` 时，用一句话告诉开发者本机 CLI 有新版技能和工具、会保留本地定制，询问是否更新。暂缓或未答复时沿用项目当前版本，继续游戏任务。同一候选无需再问。日常无需单独调用升级命令。
+2. 只接受开发者对这次更新的明确同意。由你在游戏根执行回执中的 `cocos agent update --confirm <id>`。若终端找不到 CLI，用回执给出的 Node 命令，或以 `.cocos-agent/hook-node-path` 登记的 Node 运行 `tools/cocos-game-development/scripts/agent-update.cjs --confirm <id>`。无需开发者手动执行。
+3. 只在返回 `AGENT_UPDATED` 后报告写入和保留数量。若版本已变，重新查询并征求新版本的同意。发生冲突时保留本地文件，说明冲突位置，禁止强制覆盖或改用安装命令绕过。需要找回提示时运行 `cocos agent update`。
+
+此确认只适用于当前工程的工具包。它不授权引擎学习、Git 同步、浏览器安装或变更自有试玩脚本。
 
 ## 定位来源
 

@@ -122,7 +122,11 @@ Installation, SDK inspection, and the bundled playtest use the same CLI selectio
 
 Use `cocos --engine-path <engine directory> tools playtest` for a single run without changing the project's SDK binding. A host accepts only matching SDK and engine selections. An unqualified request keeps the project's selection even when the host was started with an override. A mismatch runs in the foreground. The managed playtest builds the game automatically. Only the [standalone shooter gate](static/game-agent/cocos-game-development/references/delivery-playtest.md) requires a Web build with `--playtest-proof` to match the served files to the current source, SDK and dependencies. Rebuild before using older standalone receipts.
 
-The installer enables project hooks and respects existing explicit settings. The playtest host needs Node, Playwright and Chromium. Run `cocos tools --help` for the tool list and `cocos agent install --help` for installation options. Use `cocos agent install --upgrade` to update the bundled files while preserving local edits.
+At startup the Agent checks the Markdown and tools bundled with the local CLI. Unchanged bundles add nothing to the prompt. The Agent offers each update once and runs `cocos agent update --confirm <id>` only after you approve that version. It writes only changed distribution files, preserves local edits and deletions, and stops before writing if a required runtime file conflicts.
+
+Ask the Agent to run `cocos agent update` to onboard an existing Node installation, revisit a deferred update, or check a different CLI installation. The check runs offline and leaves the build SDK selection intact. Use `cocos agent install --upgrade` for manual migrations from older layouts.
+
+The installer enables project hooks and respects existing explicit settings. The playtest host needs Node, Playwright and Chromium. Run `cocos tools --help` for the tool list and `cocos agent install --help` for installation options.
 
 An upgrade stops before replacing shared runtime dependencies that conflict with local changes. It can repair line-ending conversions when the original file matches the release manifest. The launcher still checks the exact client bytes before executing them.
 
