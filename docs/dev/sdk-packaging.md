@@ -10,13 +10,13 @@
 npm run release -- --nodejs --zip --engine-sdk D:/sdk/cocos-engine-sdk
 ```
 
-`npm run release` 和 GitHub Actions 的 `Publish` 使用同一流程。发布时按引擎源码版本、完整 Git commit、平台、架构和 Node ABI 查找已验证的 Engine SDK。CDN 记录包含 ZIP 文件名、SHA-256 和 SDK 身份信息。
+`npm run release` 和 GitHub Actions 的 `Publish` 使用同一流程。发布时按引擎源码版本、完整 Git commit、平台、架构和 Node ABI 查找已验证的 Engine SDK。CDN 记录包含 ZIP 文件名、SHA-256 和 SDK 身份信息，记录匹配后才下载 ZIP。
 
 `native/external` 随 Engine 提交中的 `native/external-config.json` 一起更新。默认源码发布会在同步 external 前校验 CLI 的 `repo.json` 是否与该声明指定同一仓库和 tag。发布使用的 external tag 不应移动。
 
 没有可复用的 SDK 时，发布流程会在当前机器编译引擎，需要准备下文列出的原生构建工具。网络异常、身份不匹配或摘要错误会中止发布。默认的 `packages/engine` 会先执行 `update:repos`。该目录有未提交修改时，即使只打包也会停止。若要验证本地修改，可在 `config.local.json` 中将 `enginePath` 指向另一个自定义源码目录。自定义源码有未提交修改或缺少 Git 提交时，允许只打包，不复用 CDN，也不能上传该引擎。
 
-本地使用 `--engine-sdk` 和 `--engine-sdk-receipt` 时，相对路径从执行命令的目录解析。发布前会逐文件校验 SDK 清单。目录中仍有 `.sdk-incomplete` 时，即使清单已经写入，也不能使用或重新打包该 SDK。`cc-min` 和当前平台的模拟器等必要产物必须同时存在于清单和实际目录中。指定下载记录时，发布流程还会校验原始 ZIP 的摘要和引擎身份，用该 ZIP 的独立副本构建、测试和打包。
+本地使用 `--engine-sdk` 和 `--engine-sdk-receipt` 时，相对路径从执行命令的目录解析。发布流程先检查本地 SDK 的兼容性，再核对清单中的引擎 commit。指定下载记录时，还会校验原始 ZIP 的摘要和清单中的引擎身份，通过后才逐文件校验本地 SDK 并完整解压 ZIP。构建、测试和打包使用该 ZIP 的独立副本。目录中仍有 `.sdk-incomplete` 时，即使清单已经写入，也不能使用或重新打包该 SDK。`cc-min` 和当前平台的模拟器等必要产物必须同时存在于清单和实际目录中。
 
 Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作区标记、必要产物和清单中的文件摘要。归档和解压校验会拒绝清单以外的文件及符号链接，清单本身 `engine-sdk.json` 除外。直接指定本地 SDK 目录时，运行缓存可以保留在原目录，发布快照只复制清单内的文件。
 
@@ -24,7 +24,7 @@ Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作�
 
 使用 `--skip-build` 直接打包源码目录时，请先确认本地编译产物与当前提交一致。重新打包已解压的 SDK 时，脚本会校验原始清单、文件摘要和打包后的 revision，内容变化时需要从源码重新构建。
 
-本地发布同样会核对 SDK 内的 `commitId`。离线构建、复现历史版本或使用自定义引擎时，可用 `--engine-commit <完整 Git SHA>` 明确指定本次要发布的源码提交。
+本地发布同样会核对 SDK 内的 `commitId`。离线构建、复现历史版本或使用自定义引擎时，可用 `--engine-commit <完整 Git SHA>` 明确指定本次要发布的源码提交。GitHub Actions 的 `release` action 可通过 `engine-commit` 输入传入下载阶段已经确定的完整 SHA。
 
 仅本地打包时，`--engine-sdk-receipt` 可使用早于 `buildProvenance` 字段的旧 ZIP，仍会核对源码提交、ZIP 摘要和清单内容。本地 receipt 不可用于将缺少构建来源证明的旧包上传为新制品。
 
