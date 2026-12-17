@@ -235,7 +235,11 @@ export class md5CacheHandler {
         fileInfo.depends.forEach((info, i) => {
             // 替换已经处理 md5 的路径
             if (this.hashedPathMap[info.path]) {
-                fileInfo.code = fileInfo.code.replaceAll(info.matchStr, info.matchStr.replace(basename(info.fileName), basename(this.hashedPathMap[info.path])));
+                const replacement = info.matchStr.replace(basename(info.fileName), basename(this.hashedPathMap[info.path]));
+                // 同一文件可能同时包含 require('ral') 和 window['ral']，替换时也要按位置判断。
+                fileInfo.code = fileInfo.code.replaceAll(info.matchStr, (matchStr, offset) => {
+                    return isComputedPropertyAccess(fileInfo.code, offset, matchStr.length) ? matchStr : replacement;
+                });
             } else {
                 // 1. 循环引用
                 if (this.waitUpdateFiles[info.path] && this.waitUpdateFiles[info.path].depends.find((item) => item.path === filePath) ||
@@ -263,6 +267,9 @@ export class md5CacheHandler {
         const code = readFileSync(path, 'utf-8');
         // 匹配代码内的引用地址信息
         const relativePathRegex = /(?:'|\")([^\s'"]+)(?:'|\")/g;
+        const matchScriptPaths = (source: string) => Array.from(source.matchAll(relativePathRegex)).filter((match) => {
+            return match.index === undefined || !isComputedPropertyAccess(source, match.index, match[0].length);
+        });
         let matches: RegExpMatchArray[] = [];
         if (extName === '.html') {
             // 匹配 html 里常规的路径链接
@@ -271,11 +278,11 @@ export class md5CacheHandler {
             const scriptCodes = extractScriptContents(code);
             if (scriptCodes.length) {
                 for (const scriptCode of scriptCodes) {
-                    matches = matches.concat(Array.from(scriptCode.matchAll(relativePathRegex)));
+                    matches = matches.concat(matchScriptPaths(scriptCode));
                 }
             }
         } else {
-            matches = Array.from(code.matchAll(relativePathRegex));
+            matches = matchScriptPaths(code);
         }
         const depends: FileDepend[] = [];
         const root = dirname(path);
@@ -296,6 +303,18 @@ export class md5CacheHandler {
             code,
         };
     }
+}
+
+// 区分 obj['property'] 形式的属性访问与 ['path'] 形式的路径数组。
+function isComputedPropertyAccess(code: string, start: number, length: number) {
+    let openBracket = start - 1;
+    while (/\s/.test(code[openBracket])) {
+        openBracket--;
+    }
+    if (code[openBracket] !== '[' || !/^\s*\]/.test(code.slice(start + length))) {
+        return false;
+    }
+    return openBracket > 0 && /[\w$)\]}'"`.]/.test(code[openBracket - 1]);
 }
 
 function extractScriptContents(htmlContent: string): string[] {
