@@ -4,7 +4,7 @@
 
 ## 接入工程
 
-1. 在游戏根目录打开 PinK，确认使用本地 Agent，工作区已受信任，设置 `chat.useHooks` 已开启，`chat.hookFilesLocations` 包含 `.github/hooks`。准备预览服务和该游戏的键鼠射击试玩配置，先用 `cocos tools playtest-gate --project <游戏根> run --config <试玩配置>` 跑通四项验收。
+1. 在游戏根目录打开 PinK，确认使用本地 Agent，工作区已受信任，设置 `chat.useHooks` 已开启，`chat.hookFilesLocations` 包含 `.github/hooks`。按[独立试玩流程](../references/delivery-playtest.md#自动验收-3d-横版射击)用 `cocos build --playtest-proof` 生成带本地来源记录的 Web 产物，准备预览服务和该游戏的键鼠射击试玩配置，先用 `cocos tools playtest-gate --project <游戏根> run --config <试玩配置>` 跑通四项验收。
 2. 将 `tools/cocos-game-development/hooks/pink-shooter-hooks.json` 复制为游戏根下的 `.github/hooks/cocos-playtest.json`。两个事件从项目工具目录启动执行器。macOS 和 Windows 都使用安装时登记的本机 Node。已有同名配置时合并两个事件的命令。
 3. 发送一个新请求。`UserPromptSubmit` 记录游戏文件、试玩配置和最近一次试玩。纯讨论且这些信息未变时直接放行。明确要求开发或试玩游戏、本轮改动游戏、切换配置或发起新试玩时，`Stop` 只接受最新一次试玩的有效 PASS。保持预览服务在线，以便核对页面和脚本是否仍对应通过的版本。缺证时 Agent 会收到补测要求，下一次 Stop 仍缺证时 PinK 显示未验收并终止这一轮。发送新请求可继续处理。需撤销时，移除上述两个命令。
 

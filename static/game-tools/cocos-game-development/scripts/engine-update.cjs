@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-const { closeSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } = require('node:fs');
+const { closeSync, mkdirSync, openSync, readSync, realpathSync } = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { parseArgs } = require('node:util');
@@ -11,27 +11,18 @@ const { unifiedDiff } = require('./engine-diff.cjs');
 const { revision, sha256, sortedJson, utc } = require('./engine-format.cjs');
 const { MAX_BYTES, normalizeProbe } = require('./engine-probe.cjs');
 const { missing, readJson, readToolProfile, realPath, statIfPresent } = require('./engine-selection.cjs');
+const { STATE_FILE, ensureStateIgnore, get, put, learningBindings } = require('./engine-state.cjs');
 const {
-    AREAS, PLATFORM_ARTIFACTS, PLATFORM_FINGERPRINT, area, capture, git, selectLearningBindings,
+    AREAS, PLATFORM_ARTIFACTS, PLATFORM_FINGERPRINT, area, capture, gameBoundary, git, selectLearningBindings,
 } = require('./engine-sources.cjs');
 const { TASKS, showTask } = require('./engine-tasks.cjs');
 const { inspectUpstream } = require('./engine-upstream.cjs');
 
-const STATE_FILE = '.cocos-agent/engine-state-v1.sqlite3';
 const LEGACY_PLATFORM_PATHS = PLATFORM_ARTIFACTS.map(name => `engine/${name}/`);
 const object = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 const denied = error => ['EACCES', 'EPERM'].includes(error.code);
 
 class SourceAccessDenied extends Error {}
-
-function get(db, key, fallback = null) {
-    const row = db.prepare('SELECT value FROM state WHERE key=?').get(key);
-    return row ? JSON.parse(inflateSync(row.value).toString('utf8')) : fallback;
-}
-
-function put(db, key, value) {
-    db.prepare('INSERT OR REPLACE INTO state VALUES (?,?)').run(key, deflateSync(Buffer.from(sortedJson(value)), { level: 1 }));
-}
 
 function same(left, right) {
     return sortedJson(left) === sortedJson(right);
@@ -133,7 +124,7 @@ function observe(args, db) {
     let captured, bindings;
     try {
         const profile = readToolProfile(args.project);
-        bindings = selectLearningBindings(args.auto ? {} : get(db, 'bindings', {}), args);
+        bindings = selectLearningBindings(args.auto ? {} : learningBindings(db), args);
         // The installed profile is shared with playtest. Learning-only bindings are
         // defaults for projects without a tool profile and cannot shadow an installation.
         const engine = args.engine !== undefined || !profile.sdk ? bindings.engine : undefined;
@@ -144,6 +135,7 @@ function observe(args, db) {
         throw error;
     }
     const { files, sources, cache: fresh } = captured;
+    if (args.engine !== undefined && !bindings.cli) bindings.engineCli = sources.cli?.root ?? null;
     const localId = revision(files);
     if (args.command === 'probe') {
         if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(args.target)) {
@@ -216,12 +208,25 @@ function showUpstream(db, sources) {
     }
 }
 
-function learningStatus(db, files, current) {
+function learningStatus(db, files, current, sources) {
     const learned = get(db, 'learned', {});
     const baseline = learned.files || {};
-    const pending = current !== learned.id;
+    // Older snapshots included nested projects. Don't expose their contents
+    // as removed SDK files on upgrade or rewrite the approved baseline.
+    if (learned.id && learned.id !== current) {
+        for (const label of ['cli', 'engine']) {
+            const root = sources[label]?.root;
+            if (!root || root !== learned.sources?.[label]?.root) continue;
+            const excluded = gameBoundary(root, sources.project?.root);
+            for (const key of Object.keys(baseline)) {
+                if (!Object.hasOwn(files, key) && key.startsWith(label + '/')
+                    && excluded(path.dirname(path.join(root, key.slice(label.length + 1))))) delete baseline[key];
+            }
+        }
+    }
     const available = new Set([...Object.keys(files), ...Object.keys(baseline)]);
-    const changed = pending ? [...available].filter(key => files[key] !== baseline[key]) : [];
+    const changed = current !== learned.id ? [...available].filter(key => files[key] !== baseline[key]) : [];
+    const pending = !learned.id || changed.length > 0;
     const delta = [...new Set(changed.map(publicKey))].sort();
     const deltaSet = new Set(delta);
     const notes = Object.fromEntries(AREAS.map(name => [name, get(db, 'note/' + name, {})]));
@@ -323,7 +328,7 @@ function remember(args, db, files, state) {
 
 function run(args, db) {
     const { files, sources, current, last } = observe(args, db);
-    const state = learningStatus(db, files, current);
+    const state = learningStatus(db, files, current, sources);
     if (args.command === 'watch' || args.command === 'unwatch') {
         const settings = get(db, 'watch', {});
         if (args.command === 'watch') {
@@ -470,11 +475,7 @@ function main(argv = process.argv.slice(2)) {
     const target = path.join(args.project, STATE_FILE);
     if (realPath(target) !== target) throw new Error(`学习状态路径含符号链接: ${target}`);
     mkdirSync(path.dirname(target), { recursive: true });
-    try {
-        writeFileSync(path.join(path.dirname(target), '.gitignore'), '/engine-state-v1.sqlite3*\n/.gitignore\n', { flag: 'wx' });
-    } catch (error) {
-        if (error.code !== 'EEXIST') throw error;
-    }
+    ensureStateIgnore(args.project);
     const db = new DatabaseSync(target, { timeout: 60_000 });
     let taskSources;
     try {

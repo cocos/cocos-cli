@@ -10,4 +10,4 @@
 
 ## 检查已暂存的资产
 
-提交前从游戏根运行 `cocos tools check-assets`。工具读取 Git 暂存区，核对常见资产和 `.meta` 是否成对、元数据能否解析且包含 UUID，以及场景和 Prefab 的局部对象索引是否越界。跨资产引用与导入结果由 AssetDB 和实际预览核对。若项目已有 Git `pre-commit` 流程，可把同一命令加到现有 Hook。
+提交前从游戏根运行 `cocos tools check-assets`。工具读取 Git 暂存区，核对 CLI 内置导入器登记的资产扩展名和 Spine 配套的 `.atlas` 文件是否有成对的 `.meta`，包括 `.skel`、`.chunk` 和 `.webp`。工具还检查元数据能否解析且包含 UUID，以及场景和 Prefab 的局部对象索引是否越界。跨资产引用与导入结果由 AssetDB 和实际预览核对。若项目已有 Git `pre-commit` 流程，可把同一命令加到现有 Hook。

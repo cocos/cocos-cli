@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const hud = require('./hud.cjs');
-const { gameCanvas, imageStats, observeWithControl, withoutStats } = require('../scripts/playtest-control.cjs');
+const { controlLimit, gameCanvas, holdTime, imageStats, observeWithControl, performInputs, withoutStats } = require('../scripts/playtest-control.cjs');
 const { trackLocalBuild } = require('../scripts/playtest-build.cjs');
 const [file, url, output, playwright, chrome, expectedEffect] = process.argv.slice(2);
 const save = (name, data) => fs.writeFileSync(path.join(output, name), JSON.stringify(data, null, 2));
@@ -14,16 +14,30 @@ const scalar = v => typeof v === 'boolean' || Number.isFinite(v) || typeof v ===
 const color = v => Array.isArray(v) && v.length === 3 && v.every(n => Number.isInteger(n) && n >= 0 && n <= 255);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const responseWindow = step => step.timeoutMs ?? 2500;
-const holdTime = input => input.key ? input.holdMs ?? 60 : 0;
 const meshStep = plan => plan.meshEffect && (plan.meshEffect.afterStep ?? plan.steps.length);
-const replayOnControl = (plan, index) => index + 1 < plan.steps.length ||
-    plan.profilerHud?.afterStep === index + 1 || meshStep(plan) === index + 1;
 
+// Start with a short batch, so the longest history is replayed the fewest times.
+function* batches(count) {
+    let start = 0;
+    for (let end = count % controlLimit || controlLimit; end <= count; end += controlLimit) {
+        yield {start, end};
+        start = end;
+    }
+}
 function minimumReplayTime(plan) {
-    return plan.steps.reduce((total, step, index) => {
-        const held = step.inputs.reduce((ms, input) => ms + holdTime(input), 0);
-        return total + responseWindow(step) + held * (replayOnControl(plan, index) ? 2 : 1);
-    }, 0);
+    let total = 0;
+    for (const {end} of batches(plan.steps.length)) {
+        for (const step of plan.steps.slice(0, end)) {
+            total += responseWindow(step) + step.inputs.reduce((ms, input) => ms + holdTime(input), 0);
+        }
+    }
+    return total;
+}
+
+function actionIdentity(step) {
+    const p = step.observe;
+    const target = p.pixel ? [p.pixel, p.tolerance ?? 12] : [p.node, p.component, p.field];
+    return JSON.stringify([target, step.inputs.map(a => a.key ? [a.key, holdTime(a)] : a.click)]);
 }
 
 function planOf(raw) {
@@ -31,6 +45,7 @@ function planOf(raw) {
     check(assetScene(raw.scene), 'scene must be an assets/*.scene path');
     check(raw.extraScenes === undefined || (Array.isArray(raw.extraScenes) && raw.extraScenes.length <= 128 && raw.extraScenes.every(assetScene)), 'Invalid extraScenes');
     check(text(raw.intent) && Array.isArray(raw.steps) && raw.steps.length > 0 && raw.steps.length <= 32, 'Set original intent and 1–32 player steps');
+    const proven = new Set();
     for (const step of raw.steps) {
         check(text(step.requirement) && raw.intent.includes(step.requirement), 'Each requirement must quote the original intent');
         check(step.alsoCovers === undefined || (Array.isArray(step.alsoCovers) && step.alsoCovers.length <= 16 && step.alsoCovers.every(text)), 'Invalid alsoCovers');
@@ -43,17 +58,22 @@ function planOf(raw) {
         }
         check(!('timeoutMs' in step) || (Number.isInteger(step.timeoutMs) && step.timeoutMs >= 200 && step.timeoutMs <= 15000), 'Invalid timeoutMs');
         const p = step.observe;
+        const stable = step.unchanged === true;
+        check(step.unchanged === undefined || stable, 'Use unchanged: true for a state that must stay constant');
+        if (stable) check(!('after' in step) && !('delta' in step), 'unchanged uses before only');
         if (p?.pixel) {
-            check(!('delta' in step) && Array.isArray(p.pixel) && p.pixel.length === 2 && p.pixel.every(fraction) && color(step.before) && color(step.after), 'Set pixel and two RGB colors');
+            check(!('delta' in step) && Array.isArray(p.pixel) && p.pixel.length === 2 && p.pixel.every(fraction) && color(step.before) && (stable || color(step.after)), 'Set pixel and RGB values');
             const t = p.tolerance ?? 12;
-            check(Number.isInteger(t) && t >= 0 && t <= 64 && step.before.some((v,i) => Math.abs(v-step.after[i]) > 2*t), 'Pixel colors must be distinct outside both tolerances');
+            check(Number.isInteger(t) && t >= 0 && t <= 64 && (stable || step.before.some((v,i) => Math.abs(v-step.after[i]) > 2*t)), 'Pixel colors must be distinct outside both tolerances');
         } else {
             check(text(p?.node) && p.node.split('/').every(x => x && x !== '..') && (p.component === undefined || text(p.component)), 'Set an exact scene node path and optional component');
             check(text(p.field) && p.field.split('.').every(k => /^[a-zA-Z_]\w*$/.test(k) && !['__proto__','prototype','constructor'].includes(k)), 'Invalid field path');
             check(scalar(step.before), 'Set a scalar before value');
             if ('delta' in step) check(!('after' in step) && Number.isFinite(step.before) && Number.isFinite(step.delta) && step.delta !== 0, 'delta needs a numeric baseline and a nonzero signed threshold');
-            else check(scalar(step.after) && typeof step.before === typeof step.after && step.before !== step.after, 'Require a real state transition');
+            else if (!stable) check(scalar(step.after) && typeof step.before === typeof step.after && step.before !== step.after, 'Require a real state transition');
         }
+        if (stable) check(proven.has(actionIdentity(step)), 'unchanged requires an earlier transition with the same input and observation');
+        else proven.add(actionIdentity(step));
     }
     if (raw.meshEffect !== undefined) {
         const spec = raw.meshEffect;
@@ -128,11 +148,9 @@ async function main() {
     const library = require(playwright);
     const browser = await library.chromium.launch(chrome ? {executablePath:chrome} : {});
     const report = {scene:plan.scene, intent:plan.intent, steps:[], errors:[], screenshots:[]};
-    let localResourcesOnly;
+    const monitors = [];
     let status = 'UNVERIFIED', diagnostic = '';
     try {
-        const page = await browser.newPage({viewport:plan.viewport});
-        const control = await browser.newPage({viewport:plan.viewport});
         const decoder = await browser.newPage();
         const errors = report.errors;
         const healthy = () => check(errors.length === 0, errors[0]);
@@ -158,29 +176,10 @@ async function main() {
             } while (Date.now() < deadline);
             throw new Error('Expected running scene '+expected+', observed '+actual);
         }
-        async function act(game, inputs, performed) {
-            for (const input of inputs) {
-                if (input.key) {
-                    await game.page.keyboard.down(input.key);
-                    await delay(holdTime(input));
-                    await game.page.keyboard.up(input.key);
-                    performed?.push({key:input.key, holdMs:holdTime(input)});
-                } else {
-                    const box = await game.canvas.boundingBox();
-                    check(box && box.width && box.height, 'Game canvas has no visible area');
-                    await game.page.mouse.click(box.x+input.click[0]*box.width, box.y+input.click[1]*box.height);
-                    performed?.push({click:input.click});
-                }
-            }
-        }
-        status = 'FAIL';
         const hudStep = plan.profilerHud?.afterStep;
-        // The last input-control page is disposable. Earlier checkpoints get a separate replica.
-        const replica = hudStep !== undefined && hudStep < plan.steps.length
-            ? await browser.newPage({viewport:plan.viewport}) : null;
-        localResourcesOnly = trackLocalBuild([page, control, replica].filter(Boolean), url);
-        const [game, idleGame, hudGame] = await Promise.all([openGame(page), openGame(control), replica && openGame(replica)]);
-        async function inspectMesh(checkpoint) {
+        async function inspectMesh(checkpoint, game, referenceGame) {
+            const {page} = game;
+            const {page:control} = referenceGame;
             const spec = plan.meshEffect;
             if (checkpoint !== meshStep(plan)) return;
             check(expectedEffect, 'Missing the imported project Effect UUID');
@@ -193,7 +192,7 @@ async function main() {
                     status = 'UNVERIFIED';
                     const reference = await control.evaluate(meshBindings, {spec, expected:expectedEffect});
                     check(reference.bound && reference.independent, '无法在对照页复现目标 MeshRenderer 和材质绑定');
-                    await withoutStats(control, () => hud.inspectMeshes(idleGame, decoder, report.meshEffect.targets));
+                    await withoutStats(control, () => hud.inspectMeshes(referenceGame, decoder, report.meshEffect.targets));
                     return;
                 }
                 await delay(80);
@@ -202,11 +201,10 @@ async function main() {
             check(report.meshEffect.bound, 'Custom Effect failed to bind active MeshRenderer passes: ' + observed);
             throw new Error('Expected independent material instances across renderers: ' + observed);
         }
-        const inspectHud = async checkpoint => {
+        const inspectHud = async (checkpoint, game, reference) => {
             if (hudStep !== checkpoint) return;
             status='UNVERIFIED';
-            await hud.inspect({game,reference:hudGame || idleGame,decoder,spec:plan.profilerHud,output,report});
-            if (replica) await replica.close();
+            await hud.inspect({game,reference,decoder,spec:plan.profilerHud,output,report});
             const hits = report.profilerHud.targets.filter(t => t.result === 'overlap' && !t.allowOverlap);
             check(!report.errors.length, report.errors[0]);
             if (hits.length) {
@@ -218,19 +216,17 @@ async function main() {
             check(!unclear.length,'HUD 无法稳定核对：'+unclear.map(t=>t.name+(t.diagnostic?'（'+t.diagnostic+'）':'')).join('、')+'。请核对节点或使用稳定区域重试，并查看 hud-player.png。');
         };
         const frames = [];
-        const snap = async name => {
+        const snap = async (game, name) => {
             const bytes = await game.canvas.screenshot({path:path.join(output,name)});
             report.screenshots.push(name);
-            if (!await page.evaluate(() => (globalThis.cc || globalThis.cclegacy)?.profiler?.isShowingStats?.())) {
+            if (!await game.page.evaluate(() => (globalThis.cc || globalThis.cclegacy)?.profiler?.isShowingStats?.())) {
                 frames.push({name, ...await decoder.evaluate(imageStats, bytes.toString('base64'))});
             }
         };
-        await snap('start.png');
-        await inspectMesh(0);
-        await inspectHud(0);
-        for (const [index,step] of plan.steps.entries()) {
+        async function verifyStep(index, game, idleGame, recipients) {
+            const step = plan.steps[index];
             const observed = {requirement:step.requirement, observe:step.observe, inputs:[]};
-            report.steps.push(observed);
+            if (idleGame) report.steps.push(observed);
             const sample = async g => step.observe.pixel
                 ? decoder.evaluate(samplePixel, {png:(await g.canvas.screenshot()).toString('base64'), pos:step.observe.pixel})
                 : g.page.evaluate(sceneField, step.observe);
@@ -250,46 +246,100 @@ async function main() {
                 } while (performance.now() < end);
                 throw new Error('Failed player step '+(index+1)+' '+step.requirement+' ('+label+'). Expected '+JSON.stringify(before ? step.before : (step.after ?? 'delta '+step.delta))+', observed '+JSON.stringify(value)+' at '+JSON.stringify(step.observe));
             }
-            status='FAIL';
+            status = idleGame ? 'FAIL' : 'UNVERIFIED';
             await expect(game,true,'before');
-            status='UNVERIFIED';
-            await expect(idleGame,true,'controlBefore');
-            const [baseline, controlBaseline] = await Promise.all([sample(game),sample(idleGame)]);
-            check(matches(baseline,step.before) && matches(controlBaseline,step.before),
+            status = 'UNVERIFIED';
+            const peers = idleGame ? [...recipients.slice(1), idleGame] : recipients.slice(1);
+            await Promise.all(peers.map(g => expect(g,true,'controlBefore')));
+            const baseline = await Promise.all([game, ...peers].map(sample));
+            check(baseline.every(value => matches(value,step.before)),
                 'Cannot align player and no-input starting states: '+step.requirement);
-            observed.idle = controlBaseline;
+            observed.idle = baseline.at(-1);
+            const stable = step.unchanged;
+            const departed = value => !matches(value,step.before);
+            const windowMs = responseWindow(step);
+            if (stable) Object.assign(observed, {unchanged:true, windowMs, samples:0});
+            // Replaying the prefix in a later batch uses all pages. No old idle page is
+            // allowed to "catch up" by running its timers one observation window late.
             const controlResult = await observeWithControl({
-                sample: () => sample(idleGame), matches: after,
+                sample: () => sample(idleGame || peers[0]),
+                matches: stable ? departed : v => !!idleGame && after(v),
+                interval: stable ? 16 : 45,
+                samplePlayer: stable && (async () => {
+                    const value = await sample(game);
+                    observed.samples++;
+                    observed.after = value;
+                    check(!departed(value), 'State changed during '+step.requirement+': '+JSON.stringify(value));
+                }),
             }, async endAfter => {
-                status='FAIL';
-                await Promise.all([act(game, step.inputs, observed.inputs), hudGame && index < hudStep && act(hudGame, step.inputs)]);
-                await expect(game, false, 'after', endAfter(responseWindow(step)));
-                await snap('step-'+(index+1)+'.png');
-                status='UNVERIFIED';
+                if (idleGame) status = 'FAIL';
+                await performInputs(recipients, step.inputs, observed.inputs);
+                const deadline = endAfter(windowMs);
+                if (!stable) {
+                    await expect(game,false,'after',deadline);
+                    if (idleGame) await snap(game,'step-'+(index+1)+'.png');
+                }
             });
+            status = 'UNVERIFIED';
             observed.controlAfter = controlResult.after;
-            check(!controlResult.matched,'No-input control reached the same result: '+step.requirement);
-            if (replayOnControl(plan, index)) {
-                await act(idleGame,step.inputs);
-                await expect(idleGame,false,'controlAfterReplay');
-            }
-            await inspectMesh(index+1);
-            await inspectHud(index+1);
+            observed.controlSamples = controlResult.samples;
+            check(!controlResult.matched, (stable ? 'No-input control changed: ' : 'No-input control reached the same result: ')+step.requirement);
+            if (stable && idleGame) await snap(game,'step-'+(index+1)+'.png');
         }
-        await delay(100); healthy();
-        status = 'UNVERIFIED';
-        // Keep the actual player screenshots. Exclude the debug overlay from the visibility check.
-        if (!frames.length) await withoutStats(page, () => snap('game-only.png'));
-        const visible = frames.some(frame => frame.colors > 1 && frame.contentFraction > 0);
-        report.visual = { visible, frames };
-        check(visible, '未确认可见游戏画面。请检查相机可见层、渲染节点和游戏截图，Profiler 面板不计入画面。');
+
+        // Limit live game instances. Every batch replays the full prefix, sharing
+        // key down/up, pointer events and observation delays across its pages.
+        for (const {start, end} of batches(plan.steps.length)) {
+            const checkpoints = [...new Set([hudStep, meshStep(plan)])].filter(i =>
+                i === 0 && start === 0 || i > start && i <= end);
+            const pages = [];
+            for (let i = 0; i < 1 + end - start + checkpoints.length; i++) {
+                pages.push(await browser.newPage({viewport:plan.viewport}));
+            }
+            monitors.push(trackLocalBuild(pages, url));
+            status = 'FAIL';
+            const [game, ...controls] = await Promise.all(pages.map(openGame));
+            const references = new Map(checkpoints.map(i => [i, controls.pop()]));
+            const inspect = async i => {
+                const reference = references.get(i);
+                if (!reference) return;
+                await inspectMesh(i,game,reference);
+                await inspectHud(i,game,reference);
+                references.delete(i);
+                await reference.page.close();
+            };
+            if (!start) {
+                await snap(game,'start.png');
+                await inspect(0);
+            }
+            for (let i = 0; i < end; i++) {
+                const idle = i >= start ? controls.pop() : null;
+                await verifyStep(i, game, idle, [game, ...controls, ...references.values()]);
+                if (idle) await idle.page.close();
+                await inspect(i+1);
+            }
+            healthy();
+            if (end === plan.steps.length) {
+                await delay(100);
+                healthy();
+                status = 'UNVERIFIED';
+                // A title screen must never certify a blank final scene. Resample
+                // after the full response window, even if the state changed early.
+                await withoutStats(game.page, () => snap(game,'game-only.png'));
+                const visible = frames.at(-1)?.name === 'game-only.png' &&
+                    frames.filter(frame => frame.name !== 'start.png').every(frame => frame.colors > 1 && frame.contentFraction > 0);
+                report.visual = { visible, frames };
+                check(visible, '未确认可见游戏画面。请检查相机可见层、渲染节点和游戏截图，Profiler 面板不计入画面。');
+            }
+            await game.page.close();
+        }
         healthy();
         status='PASS';
     } catch (e) {
         diagnostic=report.errors[0] || e.message;
     } finally {
         await browser.close();
-        Object.assign(report,{status,diagnostic, localResourcesOnly:localResourcesOnly?.() === true});
+        Object.assign(report,{status,diagnostic, localResourcesOnly:monitors.length > 0 && monitors.every(local => local())});
         save('browser.json',report);
     }
     process.exitCode = status === 'PASS' ? 0 : status === 'FAIL' ? 1 : 2;

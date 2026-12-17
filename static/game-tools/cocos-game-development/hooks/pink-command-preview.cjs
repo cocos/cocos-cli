@@ -6,26 +6,40 @@ const { failureObservation } = require('./project-role.cjs');
 const EXIT = Object.freeze({ PASS: 0, FAIL: 1, UNVERIFIED: 2 });
 const ROLE_RECEIPTS = true;
 
-const noRun = [
-    /(?:不要|不用|无需|不必|禁止|别|不需要)\s*(?:再|实际|自动|直接|去|进行)*(?:运行|启动|执行|试玩|玩通|测试|验收)/,
-    /\b(?:do not|don['’]t|never|skip|without|no)\s+(?:actually\s+)?(?:run(?:ning)?|launch(?:ing)?|test(?:ing)?|play[- ]?test(?:ing)?)\b/i,
-];
+const negation = /不要|不用|无需|不必|禁止|(?<![分特区个])别|不需要|跳过|\b(?:do not|don['’]t|never|skip|without|no(?: need to)?)\b/i;
+const playtest = /试玩|玩通|\bplay[- ]?test\b/i;
 const gameplay = [
-    /试玩|玩通|\bplay[- ]?test\b/i,
     /(?:制作|开发|做|创建|修复?|完成|修改|实现|交付|验收|验证|实测|测试).{0,35}(?:游戏|玩法|关卡|跳跃|射击|碰撞|可玩|可交付|点击|获胜|重开)/,
     /(?:游戏|玩法|关卡).{0,30}(?:修复|交付|验收)/,
     /\b(?:make|create|build|fix|finish|test|verify)\b.{0,50}\b(?:game|gameplay|level|playable|clicks?|jumping|shooting|restart)\b/i,
 ];
 const discussion = /解释|说明|介绍|如何|怎么|为什么|只读|讲解|讲讲|\b(?:explain|describe|how|why|what|read[- ]only)\b/i;
 
+// Inspect the action immediately following each negation. "Do not run unit
+// tests" and "no game changes" do not cancel a request to playtest.
+function skipsPlaytest(fragment) {
+    const action = fragment.trim().replace(/^(?:再|实际|自动|直接|去|actually\b)*/i, '').trimStart();
+    const verb = /^(?:运行|启动|执行|跑|测试|进行|做|(?:run(?:ning)?|launch(?:ing)?|test(?:ing)?|perform(?:ing)?|start(?:ing)?)\b)/i.exec(action);
+    const target = action.slice(verb?.[0].length ?? 0).trimStart()
+        .replace(/^(?:or|and)\s+/i, '').replace(/^(?:本轮|本次|这次|当前|这个|这款|(?:the|a|this)\s+)/i, '');
+    if (/^(?:试玩|玩通|验收|play[- ]?test(?:ing)?\b)/i.test(target)) return true;
+    return Boolean(verb) && /^(?:$|游戏|项目|预览|(?:game|project|preview|it)\b)/i.test(target);
+}
+
 // This only decides whether an unchanged game needs a run. Edits and bound plans have their own checks.
 function requiresPlaytest(prompt) {
-    if (typeof prompt !== 'string' || noRun.some(pattern => pattern.test(prompt))) return false;
-    return prompt.split(/[，。！？；,;!?\n]|然后|\bthen\b/i).some(part => {
+    if (typeof prompt !== 'string') return false;
+    let explicit;
+    let implied = false;
+    for (const part of prompt.split(/[，。！？；,;!?\n]|\.(?=\s|$)|然后|但是|\b(?:then|but)\b/i)) {
         const explanation = part.search(discussion);
         const request = explanation < 0 ? part : part.slice(0, explanation);
-        return gameplay.some(pattern => pattern.test(request));
-    });
+        const [positive, ...excluded] = request.split(negation);
+        if (excluded.some(skipsPlaytest)) explicit = false;
+        else if (playtest.test(request)) explicit = true;
+        else if (gameplay.some(pattern => pattern.test(positive))) implied = true;
+    }
+    return explicit ?? implied;
 }
 
 function compact(value) {

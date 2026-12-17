@@ -60,7 +60,8 @@ export class ToolsCommand extends BaseCommand {
                 if (args[0] === 'bind') {
                     runGameTool('web-playtest/request-hook.cjs', args);
                 } else if (args.length === 0 || (args.length === 1 && args[0] === '--serve')) {
-                    runGameTool('hooks/pink-project-preview.cjs', args);
+                    const engine = getEnginePathOverride();
+                    runGameTool('hooks/pink-project-preview.cjs', engine ? ['--engine-path', engine, ...args] : args);
                 } else {
                     console.log('Usage: cocos tools playtest [--serve | bind <request> <requirement...>]');
                     if (!['--help', '-h'].includes(args[0])) process.exitCode = 2;

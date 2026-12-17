@@ -7,7 +7,7 @@ const { homedir } = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { parseArgs } = require('node:util');
-const { inflateSync } = require('node:zlib');
+const { STATE_FILE, learningBindings } = require('./engine-state.cjs');
 const { environmentCliSdk, readJson, readToolProfile, realPath, resolveExecutable, statIfPresent } = require('./engine-selection.cjs');
 const { discover, gameMetadata, selectLearningBindings } = require('./engine-sources.cjs');
 
@@ -352,15 +352,14 @@ function rank(row, query) {
 }
 
 function readLearningBindings(project, warnings) {
-    const state = path.join(project, '.cocos-agent/engine-state-v1.sqlite3');
+    const state = path.join(project, STATE_FILE);
     try {
         if (!statIfPresent(state)?.size) return;
         if (realPath(state) !== state) throw new Error(`学习状态路径含符号链接：${state}`);
         const db = new DatabaseSync(state, { readOnly: true });
         try {
             db.exec('BEGIN');
-            const row = db.prepare('SELECT value FROM state WHERE key=?').get('bindings');
-            return row ? JSON.parse(inflateSync(row.value).toString('utf8')) : {};
+            return learningBindings(db);
         } finally {
             db.close();
         }

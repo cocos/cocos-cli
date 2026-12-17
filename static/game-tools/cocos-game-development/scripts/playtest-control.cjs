@@ -8,6 +8,32 @@ async function gameCanvas(page, selector) {
     return await game.count() ? game : page.locator('canvas:visible').first();
 }
 
+// Each future control participates in every earlier action in real time. Once
+// it sits out its own action it must never be used as a control again.
+const controlLimit = 3;
+const holdTime = input => input.key ? input.holdMs ?? 60 : 0;
+async function performInputs(games, inputs, performed, keyEvent) {
+    for (const input of inputs) {
+        if (input.key) {
+            const holdMs = holdTime(input);
+            await Promise.all(games.map(game => game.page.keyboard.down(input.key)));
+            keyEvent?.('down', input.key);
+            await delay(holdMs);
+            await Promise.all(games.map(game => game.page.keyboard.up(input.key)));
+            keyEvent?.('up', input.key);
+            performed?.push({key:input.key, holdMs});
+        } else {
+            const boxes = await Promise.all(games.map(game => game.canvas.boundingBox()));
+            if (boxes.some(box => !box?.width || !box.height)) throw new Error('Game canvas has no visible area');
+            await Promise.all(games.map(({page}, i) => {
+                const {x, y, width, height} = boxes[i];
+                return page.mouse.click(x + input.click[0]*width, y + input.click[1]*height);
+            }));
+            performed?.push({click:input.click});
+        }
+    }
+}
+
 // Start sampling before input. Only the final key release or click sets the deadline.
 // An early player success must never shorten the observation on the idle page.
 async function observeWithControl({ sample, matches, samplePlayer, interval = 45 }, play) {
@@ -29,7 +55,7 @@ async function observeWithControl({ sample, matches, samplePlayer, interval = 45
         control.matched = matches(control.after);
         return control.matched;
     });
-    // The standalone gate samples the player while a key is held to capture short jumps.
+    // Sample during the press as well as after release for jumps and invariants.
     const player = samplePlayer && watch(samplePlayer);
     try {
         await play(ms => {
@@ -93,4 +119,4 @@ async function withoutStats(page, capture) {
     finally { if (hidden) await toggle(true); }
 }
 
-module.exports = { gameCanvas, imageStats, observeWithControl, withoutStats };
+module.exports = { controlLimit, gameCanvas, holdTime, imageStats, observeWithControl, performInputs, withoutStats };

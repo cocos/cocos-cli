@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const { realPath, resolveExecutable } = require('./engine-selection.cjs');
-const { git, sourcePath } = require('./engine-sources.cjs');
+const { gameBoundary, git, sourcePath } = require('./engine-sources.cjs');
 
 const SEEDS = {
     engine: 'ec635d169bfb55342838a595116fa5b5f455c269',
@@ -48,15 +48,17 @@ function seedBaseline(files, sources, seeds = SEEDS) {
             '--ignore-submodules=all', oid, '--'], optional);
         const loose = git(root, [...flags, 'ls-files', '-o', '--exclude-standard', '-z'], optional);
         if (!meta || !raw || !loose) continue;
+        const excluded = gameBoundary(root, sources.project?.root);
+        const include = name => comparablePath(label, name) && !excluded(path.dirname(path.join(root, name)));
         // Re-add an old tracked file from its old blob after excluding the newly untracked paths.
         for (const name of loose.toString('utf8').split('\0').filter(Boolean)) {
-            if (comparablePath(label, name)) delete before[`${label}/${name}`];
+            if (include(name)) delete before[`${label}/${name}`];
         }
         const parts = raw.toString('utf8').split('\0');
         for (let i = 0; i + 1 < parts.length; i += 2) {
             const [oldMode, newMode, oldBlob] = parts[i].slice(1).split(' ');
             const name = parts[i + 1];
-            if (!comparablePath(label, name) || [oldMode, newMode].includes('160000')) continue;
+            if (!include(name) || [oldMode, newMode].includes('160000')) continue;
             const key = `${label}/${name}`;
             if (oldMode === '000000') delete before[key];
             else before[key] = oldBlob;

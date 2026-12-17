@@ -13,7 +13,7 @@ const chrome = process.env.CHROME_PATH ?? '';
 const runner = path.join(__dirname, 'replay.cjs');
 const exitCodes = { PASS: 0, FAIL: 1, UNVERIFIED: 2 };
 
-function runCase(expected, { init = '', read = '', repeat = false, profilerHud, meshEffect, inputs = [{ key: 'Space' }], timeoutMs = 2400 } = {}) {
+function runCase(expected, { init = '', read = '', repeat = false, profilerHud, meshEffect, inputs = [{ key: 'Space' }], timeoutMs = 2400, planSteps } = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cocos-browser-controls-'));
     try {
         const scene = path.join(root, 'scene.html');
@@ -30,7 +30,9 @@ function runCase(expected, { init = '', read = '', repeat = false, profilerHud, 
         const steps = [step];
         if (repeat) steps.push({ ...step, requirement: '再关闭', before: true, after: false });
         const plan = path.join(root, 'plan.json');
-        fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/Main.scene', intent: '打开门再关闭', steps, profilerHud, meshEffect }));
+        const selected = planSteps || steps;
+        fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/Main.scene', intent: selected.map(s => s.requirement).join('，'),
+            steps: selected, profilerHud, meshEffect }));
 
         const job = spawnSync(process.execPath, [runner, plan, pathToFileURL(scene).href, root, playwright, chrome, 'expected'],
             { encoding: 'utf8', timeout: 45000, windowsHide: true });
@@ -57,8 +59,25 @@ test('reports the minimum observation and input time when validating a plan', ()
             assert.equal(result.status, 0, result.stderr);
             return Number(result.stdout);
         };
-        assert.equal(minimum(), 2500 + 15000 + (300 + 60) * 3);
-        assert.equal(minimum({ afterStep: 2, targets: [{ name: 'Title', rect: [0, 0, 0.2, 0.3] }] }), 2500 + 15000 + (300 + 60) * 4);
+        assert.equal(minimum(), 2500 + 15000 + (300 + 60) * 2);
+        assert.equal(minimum({ afterStep: 2, targets: [{ name: 'Title', rect: [0, 0, 0.2, 0.3] }] }), 2500 + 15000 + (300 + 60) * 2);
+        steps.push(step, step);
+        assert.equal(minimum(), 4 * 2500 + 15000 + (300 + 60) * 5);
+        const validate = (sequence = [step]) => {
+            fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/Main.scene', intent: '打开门', steps: sequence }));
+            return spawnSync(process.execPath, [runner, plan], { encoding: 'utf8' });
+        };
+        step.unchanged = true;
+        assert.match(validate().stderr, /before only/);
+        delete step.after;
+        assert.match(validate().stderr, /earlier transition/);
+        const pixel = { ...step, observe: { pixel: [0.5, 0.5] }, before: [255, 0, 0] };
+        const first = { ...pixel, unchanged: undefined, before: [0, 0, 0], after: pixel.before };
+        assert.equal(validate([first, pixel]).status, 0);
+        assert.match(validate([first, { ...pixel, observe: { ...pixel.observe, tolerance: 64 } }]).stderr, /earlier transition/);
+        assert.match(validate([first, { ...pixel, inputs: [{ key: 'KeyJ' }] }]).stderr, /earlier transition/);
+        delete step.unchanged;
+        step.after = true;
         step.inputs = [{ key: 'Space', click: [0.2, 0.3] }];
         fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/Main.scene', intent: '打开门', steps }));
         const mixed = spawnSync(process.execPath, [runner, plan], { encoding: 'utf8' });
@@ -68,6 +87,47 @@ test('reports the minimum observation and input time when validating a plan', ()
 });
 
 describe('real Chromium browser controls', { skip: !playwright && 'Set PLAYWRIGHT_MODULE to run the browser checks' }, () => {
+    test('a valid opening frame cannot certify gameplay that clears the canvas', () => {
+        const result = runCase('UNVERIFIED', { timeoutMs: 350, init: `
+            onkeydown = () => { state = true; setTimeout(() => document.querySelector('canvas')
+                .getContext('2d').clearRect(0,0,300,150), 160); };` });
+        assert.equal(result.visual.visible, false);
+        assert.equal(result.visual.frames.at(-1).colors, 1);
+    });
+
+    test('a prior timer reaches the player and idle pages together', () => {
+        const result = runCase('UNVERIFIED', { init: `
+            door.shot = false;
+            onkeydown = e => {
+                if (e.code === 'KeyD') { state = true; setTimeout(() => door.shot = true, 1180); }
+            };`, planSteps: [
+            {requirement:'move', inputs:[{key:'KeyD'}], observe:{node:'Door',field:'open'}, before:false, after:true, timeoutMs:800},
+            {requirement:'fire', inputs:[{key:'KeyJ'}], observe:{node:'Door',field:'shot'}, before:false, after:true, timeoutMs:700},
+        ]});
+        assert.equal(result.steps[1].controlAfter, true);
+        assert.match(result.diagnostic, /No-input control/);
+    });
+
+    test('three clicks, an ignored fourth click and restart, including a transient failure', () => {
+        const click = {inputs:[{click:[0.5,0.5]}],observe:{node:'Door', field:'count'},timeoutMs:350};
+        const planSteps = [0,1,2].map(n => ({...click,requirement:'score '+(n+1),before:n,after:n+1}));
+        planSteps.push({...click,requirement:'stay won',before:3,unchanged:true},
+            {...click,requirement:'restart',inputs:[{key:'KeyR'}],before:3,after:0},
+            {...click,requirement:'score again',before:0,after:1});
+        const init = `
+            door.count = 0;
+            onkeydown = e => { if (e.code === 'KeyR') door.count = 0; };
+            document.querySelector('canvas').onclick = () => { if (door.count < 3) door.count++; };`;
+        const good = runCase('PASS', {init,planSteps});
+        assert.equal(good.steps[3].after, 3);
+        assert(good.steps[3].samples > 2);
+        assert.equal(good.steps[4].after, 0);
+        assert.equal(good.steps[5].after, 1);
+        const bad = runCase('FAIL', {planSteps,init:init.replace('door.count++;', 'door.count++; else { door.count++; setTimeout(() => door.count--, 150); }')});
+        assert.match(bad.diagnostic, /State changed/);
+        assert.equal(bad.steps[3].after, 4);
+    });
+
     test('records separate key and pointer actions only after performing them', () => {
         const inputs = [{key: 'Space', holdMs: 40}, {click: [0.3, 0.5]}];
         const result = runCase('PASS', {inputs, timeoutMs: 350, init: `

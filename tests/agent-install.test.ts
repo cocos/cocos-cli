@@ -43,6 +43,13 @@ describe('cocos agent install', () => {
         writeFileSync(join(engine, 'cc.config.json'), '{}');
     }
 
+    function copyEngineResolver(target: string) {
+        mkdirSync(join(target, 'workflow'), { recursive: true });
+        for (const name of ['engine-path.js', 'engine-parts.js']) {
+            copyFileSync(join(root, 'workflow', name), join(target, 'workflow', name));
+        }
+    }
+
     function runNode(script: string, options: { args?: string[]; input?: string; env?: NodeJS.ProcessEnv } = {}) {
         const { args = [], input, env } = options;
         return spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', script, ...args], {
@@ -78,6 +85,13 @@ describe('cocos agent install', () => {
         writeEngine(join(sdk, 'packages/engine'));
     });
     afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+    it('registers the Agent tools alongside the diagnostic and engine part commands', () => {
+        const help = cli(game, '--help');
+        expect(help.status).toBe(0);
+        const commands = (help.stdout + help.stderr).split('\n').map(line => line.match(/^  ([\w-]+)\s+/)?.[1]);
+        expect(commands).toEqual(expect.arrayContaining(['doctor', 'engine', 'agent', 'tools']));
+    }, 15_000);
 
     it('imports the bundled release into the current game and preserves developer edits on upgrade', () => {
         const first = run(game);
@@ -413,8 +427,7 @@ describe('cocos agent install', () => {
         writeEngine(engine);
         mkdirSync(join(game, 'settings'));
         writeFileSync(join(game, 'settings/cocos.config.json'), JSON.stringify({ engineSdk: { path: relative(game, engine) } }));
-        mkdirSync(join(running, 'workflow'), { recursive: true });
-        copyFileSync(join(root, 'workflow/engine-path.js'), join(running, 'workflow/engine-path.js'));
+        copyEngineResolver(running);
         const scripts = 'static/game-tools/cocos-game-development/scripts';
         cpSync(join(root, scripts), join(running, scripts), { recursive: true });
         writeFileSync(join(running, 'package.json'), '{"name":"cocos-cli","version":"0.0.0-test"}');
@@ -442,8 +455,7 @@ describe('cocos agent install', () => {
 
     it('uses the project Engine SDK path with a split SDK and keeps explicit tool choices across upgrades', () => {
         rmSync(join(sdk, 'packages/engine'), { recursive: true });
-        mkdirSync(join(sdk, 'workflow'));
-        copyFileSync(join(root, 'workflow/engine-path.js'), join(sdk, 'workflow/engine-path.js'));
+        copyEngineResolver(sdk);
         const engine = join(dir, 'separate engine');
         const other = join(dir, 'updated engine');
         const environmentSdk = join(dir, 'environment SDK A');
@@ -521,6 +533,20 @@ process.exitCode = 1;
             expect(linkType).toBe('Junction');
         }
 
+        // A per-command selection overrides the project without rebinding future runs.
+        function verifyOverride() {
+            const result = cliWithEnv(game, { COCOS_ENGINE_ROOT: engine },
+                '--engine-path', relative(game, other), 'tools', 'playtest');
+            const selected = JSON.parse(result.stdout);
+            expect(selected).toMatchObject({ stage: 'build', build_exit_code: 1, reused: false });
+            expectSamePath(selected.engine, other);
+            const log = JSON.parse(readFileSync(join(game, selected.build_evidence), 'utf8'));
+            expect(log.args.slice(0, 4)).toEqual(['--engine-path', expect.any(String), 'build', '--project']);
+            expectSamePath(log.args[1], other);
+            expectSamePath(observedEngine(), engine);
+        }
+        verifyOverride();
+
         // The first install saved the current Node as a fallback, so an environment override still applies.
         const unpinned = runNode(`${webTools}/bench-preview.cjs`, { env });
         expect(JSON.parse(unpinned.stdout)).toMatchObject({ stage: 'setup', diagnostic: expect.stringContaining('--node') });
@@ -570,7 +596,23 @@ process.exitCode = 1;
         const override = run(dir, '--project', game, '--engine-path', engine);
         if (override.status !== 0) throw new Error(override.stderr + override.stdout);
         expectSamePath(observedEngine(), engine);
+        verifyOverride();
+
+        // A pre-upgrade pinned client cannot acknowledge the override, including on --serve.
+        const old = 'throw new Error("old launcher should not run");';
+        writeFileSync(join(game, webTools, 'bench-preview.cjs'), old);
+        writeFileSync(join(game, '.cocos-agent/preview-client.sha256'), createHash('sha256').update(old).digest('hex'));
+        const stale = cli(game, '--engine-path', other, 'tools', 'playtest', '--serve');
+        expect(stale.status).toBe(2);
+        expect(JSON.parse(stale.stdout)).toMatchObject({ status: 'UNVERIFIED', diagnostic: expect.stringContaining('--upgrade') });
     }, 60_000);
+
+    it('limits standalone playtest build records to Web targets', () => {
+        const result = cli(game, 'build', '--project', game, '--platform', 'android', '--playtest-proof');
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain('--playtest-proof requires web-mobile or web-desktop');
+        expect(existsSync(join(game, '.cocos-agent'))).toBe(false);
+    }, 15_000);
 
     it('checks staged metadata through the CLI tools command', () => {
         function git(...args: string[]) {
@@ -648,5 +690,5 @@ process.exitCode = 1;
             cwd: root, env: testEnvironment(), encoding: 'utf8',
         });
         if (result.status !== 0) throw new Error(result.stderr + result.stdout);
-    }, process.env.PLAYWRIGHT_MODULE ? 180_000 : 60_000);
+    }, process.env.PLAYWRIGHT_MODULE ? 240_000 : 120_000);
 });

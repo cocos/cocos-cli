@@ -48,9 +48,10 @@ async function fixture(t, intercept) {
         }
     }
     return {
-        serve, config, invoke, web: join(root, 'web'),
+        serve, config, invoke, root, web: join(root, 'web'),
         async replay(script, origin = url) {
             fs.writeFileSync(join(root, 'plan.json'), JSON.stringify(config));
+            const finish = require(gate).beginBuild(root);
             fs.writeFileSync(join(root, 'web/index.html'), `<canvas id="GameCanvas" tabindex="0"></canvas><script>
                 window.sample = { x: 0, y: 0, ground: true, shot: 0 };
                 const ctx = document.querySelector('canvas').getContext('2d');
@@ -59,6 +60,7 @@ async function fixture(t, intercept) {
                 ctx.fillStyle = gradient; ctx.fillRect(0,0,300,150);
             </script><script src="${origin}game.js"></script>`);
             fs.writeFileSync(join(root, origin === url ? 'web' : 'cdn', 'game.js'), script);
+            finish(join(root, 'web'));
             const result = await invoke('run');
             const dir = join(root, '.cocos-agent/playtests');
             const { run } = JSON.parse(fs.readFileSync(join(dir, 'latest.json')));
@@ -88,6 +90,28 @@ test('standalone gate replays previous keys on the control and checks every inpu
     assert.match((await invoke('status')).stdout, /^PASS /);
 });
 
+test('a delayed KeyD timer cannot pass a missing KeyJ handler', browser, async t => {
+    const { config, replay, invoke } = await fixture(t);
+    config.fire.settleMs = 1800;
+    const { report } = await replay(keyboard.replace('sample.x += 5;', '{ sample.x += 5; setTimeout(() => sample.shot++, 2100); }')
+        .replace("if (e.code === 'KeyJ' && sample.jumped) sample.shot++;", ''));
+    assert.equal(report.status, 'UNVERIFIED');
+    assert.equal(report.checks[3].control.matched, true);
+    assert.equal((await invoke('status')).code, 1);
+});
+
+test('replaying the previous Web output after a source edit cannot issue a new PASS', browser, async t => {
+    const { root, replay, invoke } = await fixture(t);
+    const file = join(root, 'assets/Game.js');
+    fs.writeFileSync(file, keyboard);
+    assert.equal((await replay(keyboard)).report.status, 'PASS');
+    fs.writeFileSync(file, 'onkeydown = null;');
+    const result = await invoke('run');
+    assert.equal(result.code, 1);
+    assert.match(result.stdout, /UNVERIFIED.*--playtest-proof/);
+    assert.equal((await invoke('status')).code, 1);
+});
+
 test('standalone gate rechecks an extensionless static gameplay file', browser, async t => {
     const { web, replay, invoke } = await fixture(t);
     const file = join(web, 'game-rules');
@@ -103,6 +127,27 @@ test('standalone gate rechecks an extensionless static gameplay file', browser, 
     assert.match((await invoke('status')).stdout, /NEEDS_PLAYTEST.*构建内容已改变/);
     const changed = await replay(script);
     assert.deepEqual(changed.report.checks.slice(1).map(check => check.status), ['FAIL', 'FAIL', 'FAIL']);
+});
+
+test('an extensionless JSON file served by a second origin never authorizes reuse', browser, async t => {
+    let enabled = true;
+    const cdn = require('node:http').createServer((_request, response) => {
+        response.writeHead(200, {'Content-Type':'application/json', 'Access-Control-Allow-Origin':'*'});
+        response.end(JSON.stringify({enabled}));
+    });
+    t.after(() => { cdn.closeAllConnections(); cdn.close(); });
+    cdn.listen(0, '127.0.0.1');
+    await once(cdn, 'listening');
+    const { replay, invoke } = await fixture(t);
+    const script = `fetch("http://127.0.0.1:${cdn.address().port}/rules").then(r => r.json()).then(data => {
+        if (data.enabled) { ${keyboard} }
+    });`;
+    const { report, result } = await replay(script);
+    assert.equal(report.status, 'UNVERIFIED');
+    assert.match(result.stderr, /跨域/);
+    enabled = false;
+    assert.equal((await invoke('status')).code, 1);
+    assert.equal((await replay(script)).report.status, 'FAIL');
 });
 
 test('a redirect cannot silently move script execution away from the captured URL', browser, async t => {

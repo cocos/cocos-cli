@@ -279,6 +279,101 @@ test('a verification deadline cannot produce a partial reusable SDK identity', t
     assert(!expired.reusable);
 });
 
+test('hoisted imports and a one-off engine override select the actual build, including with a host', { timeout: 30000 }, async t => {
+    const { root: workspace, put } = fixture(t);
+    const { root: sdk, put: sdkFile } = fixture(t);
+    const root = path.join(workspace, 'games/demo');
+    const engineA = path.join(workspace, 'engine A');
+    const engineB = path.join(workspace, 'engine B');
+    for (const dir of ['engine A', 'engine B']) put(dir + '/package.json', '{"version":"4.0"}');
+    for (const file of ['workflow/engine-path.js', 'workflow/engine-parts.js']) {
+        sdkFile(file, fs.readFileSync(path.resolve(__dirname, '../../../..', file)));
+    }
+    put('games/demo/package.json', '{"name":"demo","dependencies":{"game-rules":"1.0.0"}}');
+    put('games/demo/assets/Main.scene', '[]');
+    put('games/demo/assets/Main.scene.meta', '{"uuid":"main"}');
+    put('games/demo/assets/Rules.js', "module.exports = require('game-rules');");
+    put('games/demo/settings/cocos.config.json', JSON.stringify({ engineSdk: { path: engineA } }));
+    put('games/demo/settings/game-agent-playtest.json', '{"scene":"assets/Main.scene"}');
+    const rules = put('node_modules/game-rules/index.js', 'module.exports = true;');
+    assert(!fs.existsSync(path.join(root, 'node_modules')));
+    sdkFile('dist/cli.js', `
+        const fs = require('node:fs'), path = require('node:path');
+        const flag = name => process.argv[process.argv.indexOf(name) + 1];
+        const config = JSON.parse(fs.readFileSync(flag('--build-config'), 'utf8'));
+        const output = path.join(config.buildPath, config.outputName);
+        const engine = flag('--engine-path');
+        console.log(engine);
+        const enabled = require(path.join(flag('--project'), 'assets/Rules.js'));
+        const temp = path.join(flag('--project'), 'temp');
+        fs.mkdirSync(temp, { recursive: true });
+        fs.writeFileSync(path.join(temp, 'engine-sdk.json'), JSON.stringify({
+            schemaVersion: 1, status: 'initialized', cli: { path: process.cwd(), version: '1' },
+            engine: { path: fs.existsSync('wrong-engine') ? ${JSON.stringify(engineB)} : engine, version: '4.0' },
+        }));
+        fs.mkdirSync(output, { recursive: true });
+        fs.writeFileSync(path.join(output, 'index.html'), enabled ? path.basename(engine) : 'disabled');
+    `);
+    const browser = `
+        if (process.argv[3]) (async () => {
+            const body = await (await fetch(process.argv[3])).text();
+            const status = body === 'engine A' ? 'PASS' : 'FAIL';
+            const data = { status, diagnostic: body, localResourcesOnly: true, screenshots: [] };
+            require('node:fs').writeFileSync(require('node:path').join(process.argv[4], 'browser.json'), JSON.stringify(data));
+            process.exitCode = status === 'PASS' ? 0 : 1;
+        })();
+    `;
+    const tools = { sdk, node: process.execPath, playwright: put('playwright.cjs', ''), chrome: process.execPath };
+    const driver = put('games/demo/driver.cjs', `void require(${JSON.stringify(require.resolve('./client.cjs'))})
+        .main(process.argv.slice(2), { root: process.cwd(), clientFile: __filename, tools: ${JSON.stringify(tools)}, browser: ${JSON.stringify(browser)} });`);
+    const explicit = ['--playtest-engine', engineB];
+    async function run(expected, args = [], disabled = false) {
+        const { exitCode, output, errors } = await collect(launch(root, driver, args));
+        const receipt = JSON.parse(output);
+        assert.equal(exitCode, expected === engineA && !disabled ? 0 : 1, errors + output);
+        assert.equal(fs.realpathSync.native(receipt.engine), expected);
+        assert.equal(fs.realpathSync.native(receipt.sdk_initialization.engine.path), expected);
+        assert.equal(fs.realpathSync.native(fs.readFileSync(path.join(root, receipt.build_evidence), 'utf8').trim()), expected);
+        assert.equal(receipt.diagnostic, disabled ? 'disabled' : path.basename(expected));
+        return receipt;
+    }
+    assert.equal((await run(engineA)).reused, false);
+    assert.equal((await run(engineA)).reused, true);
+    fs.writeFileSync(rules, 'module.exports = false;');
+    assert.equal((await run(engineA, [], true)).reused, false);
+    fs.writeFileSync(rules, 'module.exports = true;');
+    assert.equal((await run(engineA)).reused, false);
+    assert.equal((await run(engineB, explicit)).reused, false);
+    assert.equal((await run(engineA)).reused, false);
+    const mismatch = sdkFile('wrong-engine', '');
+    const rejected = await collect(launch(root, driver));
+    assert.equal(rejected.exitCode, 2, rejected.errors + rejected.output);
+    assert.match(JSON.parse(rejected.output).diagnostic, /实际初始化/);
+    fs.unlinkSync(mismatch);
+
+    put('games/demo/.cocos-agent/preview-client.sha256', sha(fs.readFileSync(driver)));
+    for (const args of [[], explicit]) {
+        const host = launch(root, driver, [...args, '--serve']);
+        const exit = once(host, 'close');
+        try {
+            const banner = await Promise.race([once(host.stdout, 'data'), exit]);
+            assert.match(String(banner[0]), /Web 试玩宿主已就绪/);
+            const selected = await run(engineB, explicit);
+            assert.equal(selected.transport, args.length ? 'project-host' : undefined);
+            const next = await run(args.length ? engineB : engineA);
+            assert.equal(next.transport, 'project-host');
+        } finally {
+            host.kill('SIGTERM');
+            await exit;
+        }
+        // Windows terminates the child without releasing its short-lived lease.
+        if (process.platform === 'win32') fs.rmSync(path.join(root, 'temp/game-agent-web/host.sqlite3'));
+    }
+    fs.symlinkSync(root, path.join(workspace, 'node_modules/demo'), process.platform === 'win32' ? 'junction' : 'dir');
+    assert.equal((await run(engineA)).reused, false);
+    assert.equal((await run(engineA)).reused, false);
+});
+
 test('builds in a disposable copy and invalidates a receipt when evidence or build inputs change', { timeout: 30000 }, async t => {
     const { root: sdk, put: sdkFile } = fixture(t, 'cocos local sdk-');
     const { put: toolFile } = fixture(t, 'cocos replay tools-');

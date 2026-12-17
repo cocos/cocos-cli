@@ -2,6 +2,26 @@ import chalk from 'chalk';
 import { BaseCommand, CommandUtils } from './base';
 import { IBuildCommandOption, BuildExitCode } from '../core/builder/@types/protected';
 import { existsSync, readJSONSync } from 'fs-extra';
+import { gameToolPath } from './tools';
+import { GlobalConfig } from '../global';
+
+// Keep the gate optional. Importing for the first time may create or upgrade
+// .meta files. Snapshot the inputs after that import, under the same ownership
+// as the build. Launcher.build reuses the already completed import.
+async function buildForPlaytest(project: string, options: IBuildCommandOption & { platform: 'web-mobile' | 'web-desktop' }) {
+    const { default: Launcher } = await import('../core/launcher');
+    const launcher = new Launcher(project);
+    try {
+        GlobalConfig.mode = 'simple';
+        await launcher.import();
+        const finish = require(gameToolPath('scripts/playtest-gate.cjs')).beginBuild(project);
+        const result = await launcher.build(options.platform, options);
+        if (result.code === BuildExitCode.BUILD_SUCCESS) finish(result.dest);
+        return result;
+    } finally {
+        await launcher.close();
+    }
+}
 
 /**
  * Build 命令类
@@ -14,11 +34,17 @@ export class BuildCommand extends BaseCommand {
             .requiredOption('-j, --project <path>', 'Path to the Cocos project (required)')
             .requiredOption('-p, --platform <platform>', 'Target platform (web-desktop, web-mobile, android, ios, etc.)')
             .option('-c,--build-config <path>', 'Specify build config file path')
+            .option('--playtest-proof', 'Record source and Web output hashes for the standalone playtest gate')
             .option('--ndkPath <path>', 'Android NDK path (for Android platform)')
             .option('--sdkPath <path>', 'Android SDK path (for Android platform)')
             .action(async (options: any) => {
                 try {
                     const resolvedPath = this.validateProjectPath(options.project);
+                    const recordPlaytest = options.playtestProof;
+                    delete options.playtestProof;
+                    if (recordPlaytest && !['web-mobile', 'web-desktop'].includes(options.platform)) {
+                        throw new Error('--playtest-proof requires web-mobile or web-desktop');
+                    }
 
                     if (options.buildConfig) {
                         if (!existsSync(options.buildConfig)) {
@@ -92,7 +118,9 @@ export class BuildCommand extends BaseCommand {
                     }
 
                     const { CocosAPI } = await import('../api/index');
-                    const result = await CocosAPI.buildProject(resolvedPath, options.platform, options);
+                    const result = recordPlaytest
+                        ? await buildForPlaytest(resolvedPath, options)
+                        : await CocosAPI.buildProject(resolvedPath, options.platform, options);
                     if (result.code === BuildExitCode.BUILD_SUCCESS) {
                         console.log(chalk.green('✓ Build completed successfully! Build Dest: ' + result.dest));
                     } else {

@@ -12,7 +12,7 @@ const { DatabaseSync } = require('node:sqlite');
 const tools = '../static/game-tools/cocos-game-development';
 const { assetGuidance } = require(`${tools}/hooks/claude-asset-review.cjs`);
 const { handle: progress } = require(`${tools}/hooks/pink-progress-guard.cjs`);
-const { commandTurn } = require(`${tools}/hooks/pink-command-preview.cjs`);
+const { commandTurn, requiresPlaytest } = require(`${tools}/hooks/pink-command-preview.cjs`);
 const { handle: delivery } = require(`${tools}/hooks/pink-delivery-stop.cjs`);
 const { feedback, observedPass } = require(`${tools}/hooks/pink-preview-feedback.cjs`);
 const { play, PIN } = require(`${tools}/hooks/pink-project-preview.cjs`);
@@ -130,6 +130,35 @@ test('Claude asset review deduplicates scoped hints and ignores files outside th
     assert.equal(assetGuidance({ ...input, tool_name: 'Write', tool_input: { file_path: join(root, 'outside.prefab') } }, root), '');
 });
 
+test('staged asset checks cover CLI importers and Spine atlas companions without an installed SDK', t => {
+    const root = fixture(t);
+    const { assetHandlerInfos } = require('tsx/cjs/api').require('../src/core/assets/asset-handler/config.ts', __filename);
+    const extensions = new Set(assetHandlerInfos.flatMap(handler => handler.extensions));
+    extensions.delete('*');
+    extensions.add('.atlas');
+    const assets = [...extensions].map(ext => 'assets/player' + ext);
+    const git = (...args) => {
+        const job = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+        assert.equal(job.status, 0, job.stderr);
+    };
+    const check = () => spawnSync(process.execPath, [join(root, 'check-assets.cjs')], { cwd: root, encoding: 'utf8' });
+    fs.copyFileSync(require.resolve(`${tools}/scripts/check-assets.cjs`), join(root, 'check-assets.cjs'));
+    git('init', '-q');
+    for (const asset of assets) fs.writeFileSync(join(root, asset), '[]');
+    git('add', '-f', '--', ...assets);
+    const missing = check();
+    assert.equal(missing.status, 1, missing.stderr);
+    for (const asset of assets) assert(missing.stderr.includes(asset + ' '), asset);
+
+    git('rm', '-q', '--cached', '--', ...assets);
+    const pairs = ['assets/player.skel', 'assets/player.atlas', 'assets/player.chunk', 'assets/player.webp'];
+    for (const asset of pairs) fs.writeFileSync(join(root, asset + '.meta'), JSON.stringify({ uuid: asset }));
+    git('add', '-f', '--', ...pairs, ...pairs.map(asset => asset + '.meta'));
+    assert.equal(check().status, 0);
+    git('rm', '-q', '--cached', '--', pairs[0]);
+    assert.equal(check().status, 1);
+});
+
 test('delivery only resumes once for a failure without new evidence', t => {
     const root = fixture(t);
     const event = { cwd: alternateCwd(root), session_id: 'session' };
@@ -143,6 +172,30 @@ test('delivery only resumes once for a failure without new evidence', t => {
     assert.equal(delivery(stop, root, { verify }).continue, false);
     passed = true;
     assert.deepEqual(delivery(stop, root, { verify }), {});
+});
+
+test('a project broken during a registered request cannot bypass any delivery mode', t => {
+    for (const options of [{}, { projectPreview: true }, { command: ['node', 'preview.cjs'] }]) {
+        const root = fixture(t);
+        const submit = { hook_event_name: 'UserPromptSubmit', session_id: 'game', prompt: 'Please playtest the game.' };
+        const stop = { hook_event_name: 'Stop', session_id: 'game' };
+        const move = name => fs.renameSync(join(root, name), join(root, name + '.saved'));
+        const restore = name => fs.renameSync(join(root, name + '.saved'), join(root, name));
+        move('assets');
+        assert.deepEqual(delivery(submit, root, options), {});
+        assert.deepEqual(delivery(stop, root, options), {});
+        assert(!fs.existsSync(join(root, 'temp')));
+        restore('assets');
+        delivery(submit, root, options);
+        for (const name of ['assets', 'package.json']) {
+            move(name);
+            assert.deepEqual(delivery({ ...stop, session_id: 'other' }, root, options), {});
+            const result = delivery(stop, root, options);
+            assert.equal(result.continue, false);
+            assert.match(result.stopReason, /UNVERIFIED.*package\.json.*assets/);
+            restore(name);
+        }
+    }
 });
 
 test('a pending build recheck releases the lock and cannot certify a newer request', t => {
@@ -187,7 +240,25 @@ test('role guidance requires an independent second failure with the same plan an
     } finally { db.close(); }
 });
 
-test('managed and custom Stop require explicit playtests, edits and bound plans but allow discussion', t => {
+test('playtest intent distinguishes unrelated tests, discussion and an explicit opt-out', () => {
+    for (const [prompt, expected] of [
+        ['Please playtest the game without running unit tests.', true],
+        ['Please playtest. No game changes needed.', true],
+        ['请分别试玩两款游戏。', true],
+        ['Do not run unit tests, 请试玩游戏。', true],
+        ['请试玩，skip the unit tests.', true],
+        ['Explain what changed. Please playtest the game.', true],
+        ['Skip the playtest. Actually, please playtest.', true],
+        ['Create the game but skip the playtest.', false],
+        ['Do not run a unit test for the game.', false],
+        ['No need to playtest the game.', false],
+        ["Please fix the game. Don't run or playtest it.", false],
+        ['请实现跳跃，但不要运行游戏。', false],
+        ['跳过试玩，解释一下玩法。', false],
+    ]) assert.equal(requiresPlaytest(prompt), expected, prompt);
+});
+
+test('managed, standalone and custom Stop require explicit playtests, edits and bound plans but allow discussion', t => {
     const root = fixture(t);
     fs.writeFileSync(join(root, 'package.json'), '{"pink":{"from":"pink"}}');
     require(`${tools}/web-playtest/install.cjs`).installClient(root);
@@ -199,6 +270,7 @@ test('managed and custom Stop require explicit playtests, edits and bound plans 
         return JSON.parse(job.stdout);
     };
     const custom = fixture(t);
+    const standalone = fixture(t);
     pin(custom, 'bench-preview.cjs', 'process.exitCode = 2;');
     const project = event => delivery({ ...event, session_id: 'intent' }, custom, { projectPreview: true });
     const stop = { hook_event_name: 'Stop' };
@@ -208,16 +280,24 @@ test('managed and custom Stop require explicit playtests, edits and bound plans 
         ['请实际试玩当前版本，验证三次点击获胜和重新开始。', true],
         [question, false],
         ['Please playtest three clicks and restart without editing the project.', true],
+        ['Please playtest the game. Do not run unit tests.', true],
+        ['Please skip the playtest.', false],
+        ['请试玩游戏，不需要运行单元测试。', true],
+        ['请跳过试玩。', false],
         ["Just explain how to build a game. Don't run or playtest it.", false],
         ['请试玩一下，确认点击三次能获胜。', true],
         ['如何实现跳跃？', false],
     ]) {
         invoke(submit(prompt));
         project(submit(prompt));
+        delivery({ ...submit(prompt), session_id: 'intent' }, standalone);
+        const gate = delivery({ ...stop, session_id: 'intent' }, standalone);
         if (required) {
+            assert.equal(gate.hookSpecificOutput?.decision, 'block', prompt);
             assert.equal(invoke(stop).hookSpecificOutput?.decision, 'block', prompt);
             assert.equal(project(stop).continue, false, prompt);
         } else {
+            assert.deepEqual(gate, {}, prompt);
             assert.deepEqual(invoke(stop), {}, prompt);
             assert.deepEqual(project(stop), {}, prompt);
         }
@@ -394,14 +474,18 @@ test('playtest gate withholds a pass for cross-origin gameplay resources', async
     }
 });
 
-test('playtest gate ignores generated resources and ordinary game API requests', async () => {
+test('playtest gate ignores generated resources but cannot certify unknown external GETs', async () => {
     const url = 'https://game.test/';
     const page = new EventEmitter();
     const finish = trackBuild(page, url);
     resource(page, 'blob:' + url + 'temporary', 'image');
     resource(page, 'data:image/png;base64,AAAA', 'image');
-    resource(page, 'https://api.test/score', 'fetch', undefined, 'application/json');
     await finish();
+    for (const type of ['fetch', 'xhr']) {
+        const external = trackBuild(page, url);
+        resource(page, 'https://cdn.test/game-rules', type, undefined, 'application/json');
+        await assert.rejects(external(), /跨域/);
+    }
 });
 
 test('a same-origin fetch without verifiable static identity is never read back as an API', async () => {
@@ -443,8 +527,13 @@ async function gateFixture(t) {
     const build = join(root, 'build/web');
     fs.mkdirSync(build, { recursive: true });
     const entry = '<script src="/game.js"></script>';
-    fs.writeFileSync(join(build, 'index.html'), entry);
-    fs.writeFileSync(join(build, 'game.js'), 'game()');
+    const rebuild = () => {
+        const finishBuild = require(`${tools}/scripts/playtest-gate.cjs`).beginBuild(root);
+        fs.writeFileSync(join(build, 'index.html'), entry);
+        fs.writeFileSync(join(build, 'game.js'), 'game()');
+        finishBuild('project://build/web');
+    };
+    rebuild();
     const server = spawn(process.execPath, [require.resolve(`${tools}/scripts/serve-web.cjs`), '--dir', build, '--port', '0']);
     const closed = once(server, 'close');
     t.after(async () => { server.kill(); await closed; });
@@ -493,8 +582,29 @@ async function gateFixture(t) {
         assert.ok(current.report, current.error);
         return current.report;
     };
-    return { root, invoke, pass, url, build };
+    return { root, invoke, pass, url, build, rebuild };
 }
+
+test('gate requires matching source and actual served bytes from a successful build', async t => {
+    const { root, build, pass, invoke } = await gateFixture(t);
+    const { beginBuild } = require(`${tools}/scripts/playtest-gate.cjs`);
+    pass();
+    const finish = beginBuild(root);
+    assert.match(status(root).error, /构建记录/);
+    fs.writeFileSync(join(root, 'assets/Input.ts'), 'export const fire = false;');
+    assert.throws(() => finish(build), /输入已改变/);
+    assert.equal(invoke('run', '--config', 'pass.json').status, 1);
+    const otherOutput = join(root, 'build/other');
+    fs.mkdirSync(otherOutput);
+    const publish = beginBuild(root);
+    fs.copyFileSync(join(build, 'index.html'), join(otherOutput, 'index.html'));
+    fs.writeFileSync(join(otherOutput, 'game.js'), 'updated()');
+    publish(otherOutput);
+    const mismatch = invoke('run', '--config', 'pass.json');
+    assert.equal(mismatch.status, 1);
+    assert.match(mismatch.stdout, /UNVERIFIED.*构建不一致/);
+    assert(!status(root).report);
+});
 
 test('playtest gate rejects older receipts with only same-origin URL digests', async t => {
     const { root, pass } = await gateFixture(t);
@@ -556,14 +666,22 @@ test('playtest gate rejects a replaced build at the same URL even with unchanged
 });
 
 test('playtest gate invalidates a pass when the root Engine SDK or preview config changes', async t => {
-    const { root, invoke, pass, url } = await gateFixture(t);
+    const { root, invoke, pass, url, rebuild } = await gateFixture(t);
     const sdk = join(root, 'cocos.config.json');
     fs.writeFileSync(sdk, '{"engineSdk":{"path":"engine-a"}}');
     const source = gameFingerprint(root);
+    rebuild();
     pass();
     fs.writeFileSync(sdk, '{"engineSdk":{"path":"engine-b"}}');
     assert.notEqual(gameFingerprint(root), source);
     assert.equal(invoke('status').status, 1);
+    const stale = invoke('run', '--config', 'pass.json');
+    assert.equal(stale.status, 1);
+    assert.match(stale.stdout, /UNVERIFIED.*构建记录/);
+    const records = join(root, '.cocos-agent/playtests');
+    const { run } = JSON.parse(fs.readFileSync(join(records, 'latest.json'), 'utf8'));
+    assert(!fs.existsSync(join(records, run, 'report.json')), 'stale builds should be rejected before starting a browser');
+    rebuild();
     pass();
     fs.copyFileSync(join(root, 'pass.json'), join(root, 'other.json'));
     assert.equal(invoke('status', '--config', 'pass.json').status, 0);

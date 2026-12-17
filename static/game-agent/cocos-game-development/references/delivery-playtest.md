@@ -16,9 +16,12 @@ PinK 项目已接入 Web 试玩时，由 Agent 根据本轮原需求和已实现
 
 以下流程适用于桌面可用键盘操作的 Web 预览。项目可复用已有的可重复运行测试。使用配套脚本时，需要本机 Node.js、可加载的 Playwright 和 Chromium 或 Google Chrome。配置中的 `browser.channel` 选择已安装的 Chrome；使用 Playwright 随附的 Chromium 时省略 `browser`。已有依赖可通过环境变量 `PLAYWRIGHT_MODULE` 指向其模块路径，`CHROME_BIN` 指向本机浏览器。
 
-先构建含实际关卡和组件的 Web 调试包。通过构建工具取得 URL。SDK 的预览 URL 可以通过路由映射到实际构建目录，也可能给 HTML 注入控制台代码。遇到版本难以区分时，比对 URL 提供的玩法脚本与本次构建的脚本摘要。也可以对这次的实际输出目录启动只监听回环的预览服务：
+只有使用独立键鼠射击门禁时，才需要在 CLI 的 Web 构建命令上加 `--playtest-proof`。CLI 完成资产导入后记录源码摘要，构建成功时核对源码并记录产物摘要。记录仅保存在本机 `.cocos-agent/playtests/`。浏览器加载的资源必须与这份构建记录一致。缺少记录、源码已变化或服务仍提供旧包时，重新构建并使用本次输出目录。普通 `cocos tools playtest` 会自动构建，无需这一步。
 
 ```sh
+# 如有项目专用构建配置，再加 --build-config <配置文件>
+cocos build --project . --platform web-mobile --playtest-proof
+# BUILD_DEST 指本次构建实际返回的 Web 目录
 cocos tools serve-web --dir "$BUILD_DEST" --port 8765
 ```
 
@@ -52,8 +55,8 @@ cocos tools playtest-gate run --config "$CONFIG"
 cocos tools playtest-gate status --config "$CONFIG"
 ```
 
-执行器同步打开玩家页和对照页，重放先前输入。当前按键只发给玩家页，对照页持续观察至松键后的 `settleMs` 结束。对照页自行达标或前态无法对齐时保留 `UNVERIFIED`。查看 `.cocos-agent/playtests/` 中本次的 `report.json`、各动作的 `control` 和截图，确认角色、场景和 HUD 正常。生成包与源码的对应关系以构建日志和预览来源为准。
+执行器在一个浏览器内为移动、跳跃、射击各设一个独立对照页。每项操作只在对应对照页省略，其余后续对照页与玩家页同步按下和释放按键。对照页持续观察至松键后的 `settleMs` 结束。对照页自行达标或前态无法对齐时保留 `UNVERIFIED`。查看 `.cocos-agent/playtests/` 中本次的 `report.json`、各动作的 `control` 和截图，确认角色、场景和 HUD 正常。生成包与源码的对应关系以构建日志和预览来源为准。
 
-`status` 只核对最近一次 `run`，传入 `--config` 可指定配置。保持预览服务在线，直到 `status` 和 Stop 完成。入口和构建资源应同源，直接使用最终资源地址。无扩展名的玩法数据优先用 `cocos tools serve-web` 提供，该服务会标记静态文件。遇到重定向、无法区分的同源数据请求、跨域静态资源或采集超时，保留 `UNVERIFIED`。同一网址换包、服务不可用、试玩未通过或旧记录缺少对照和构建摘要时，`status` 返回 `NEEDS_PLAYTEST`。游戏文件、挂载资源、配置或截图变化后需重新验收。服务端行为另验。
+`status` 只核对最近一次 `run`，传入 `--config` 可指定配置。保持预览服务在线，直到 `status` 和 Stop 完成。入口和构建资源应同源，直接使用最终资源地址。无扩展名的玩法数据优先用 `cocos tools serve-web` 提供，该服务会标记静态文件。遇到重定向、无法确认来源的同源或跨域数据请求、跨域静态资源或采集超时，保留 `UNVERIFIED`。同一网址换包、服务不可用、试玩未通过或旧记录缺少对照和构建摘要时，`status` 返回 `NEEDS_PLAYTEST`。游戏文件、挂载资源、配置或截图变化后需重新验收。服务端行为另验。
 
 PinK 的键鼠射击工程可以按[接入说明](../hooks/pink-shooter-stop.md)启用 Stop Hook。在该项目中，使用上面的 `run` 命令记录当前版本的试玩证据。源码变化后缺少有效证据，Hook 会要求 Agent 继续补测。

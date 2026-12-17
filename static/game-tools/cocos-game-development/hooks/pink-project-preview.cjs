@@ -135,25 +135,33 @@ function clientPin(project) {
     return undefined;
 }
 
-function approvedClient(project) {
+function approvedClient(project, engine) {
     const expected = clientPin(project);
     const path = projectClient(project);
     if (!expected || !fileInfo(path)?.isFile() || realpathSync(path) !== path) return undefined;
-    return { path, expected };
+    // Older pinned launchers silently ignore per-invocation engine selection.
+    if (engine && (path !== join(project, MANAGED_CLIENT) || !readFileSync(path).includes('--playtest-engine'))) {
+        throw new Error('--engine-path 需要支持引擎选择的托管 Web 客户端。请核对工程后使用 cocos agent install --upgrade。');
+    }
+    return { path, expected, engine };
 }
 
 function pinnedCommand(client, args = []) {
     const preloader = join(__dirname, 'pinned-preview.cjs');
+    if (client.engine) args = ['--playtest-engine', client.engine, ...args];
     return { argv: [process.execPath, '--require', preloader, client.path, ...args],
         env: { ...process.env, COCOS_PREVIEW_CLIENT_SHA256: client.expected } };
 }
 
-function projectReceipt(project, timeout) {
+function projectReceipt(project, timeout, engine) {
     try {
-        const client = approvedClient(project);
+        const client = approvedClient(project, engine);
         if (!client) return unverified('请核对工程已登记的试玩客户端和摘要。');
         const { argv, env } = pinnedCommand(client);
         const receipt = executeReceipt(project, argv, timeout, env);
+        if (engine && receipt.status === 'PASS' && (!receipt.engine || realpathSync.native(receipt.engine) !== engine)) {
+            return unverified('浏览器回执与本次 --engine-path 指定的引擎不一致。');
+        }
         if (receipt.status === 'PASS' && (receipt.stage !== 'browser' || !/^[a-f0-9]{64}$/.test(receipt.source))) {
             return unverified('通过回执缺少当前游戏的浏览器验收阶段或完整源码摘要。');
         }
@@ -167,20 +175,20 @@ function projectReceipt(project, timeout) {
     } catch (error) { return unverified(compact(error.message)); }
 }
 
-function play(project, timeout = 480, { trigger = 'author' } = {}) {
+function play(project, timeout = 480, { trigger = 'author', engine } = {}) {
     let receipt;
     try {
         const { gameFingerprint } = require('../scripts/playtest-gate.cjs');
         const before = trigger === 'stop' ? null : gameFingerprint(project);
-        receipt = projectReceipt(project, timeout);
+        receipt = projectReceipt(project, timeout, engine);
         if (before && before !== gameFingerprint(project)) receipt = unverified('试玩期间游戏源码发生变化，请验证最新版本。');
     } catch (error) { receipt = unverified(compact(error.message)); }
     try { record(project, trigger, receipt); } catch { /* Optional local history is independent of the host receipt. */ }
     return receipt;
 }
 
-function invokeApproved(project, expected, args) {
-    const client = approvedClient(project);
+function invokeApproved(project, expected, args, engine) {
+    const client = approvedClient(project, engine);
     if (!client || client.expected !== expected) return undefined;
     const { argv: [command, ...parameters], env } = pinnedCommand(client, args);
     const child = spawnSync(command, parameters, { cwd: project, env, stdio: 'inherit' });
@@ -192,14 +200,19 @@ function main(args) {
     const project = realpathSync(process.cwd());
     let result;
     try {
+        let engine;
+        if (args[0] === '--engine-path') {
+            engine = realpathSync.native(args[1]);
+            args = args.slice(2);
+        }
         if (args[0] === '--approved-client' && args.length === 2 || args.length === 1 && args[0] === '--serve') {
             const served = args[0] === '--serve';
-            const exit = invokeApproved(project, served ? clientPin(project) : args[1], served ? args : []);
+            const exit = invokeApproved(project, served ? clientPin(project) : args[1], served ? args : [], engine);
             if (exit !== undefined) return exit;
             result = unverified('请核对工程已登记的试玩客户端和摘要。');
         } else if (args.length) {
             result = unverified('从工程根运行试玩命令，使用 --serve 可启动已登记的试玩宿主。');
-        } else result = play(project);
+        } else result = play(project, undefined, { engine });
     } catch (error) { result = unverified(compact(error.message)); }
     emitHook(result);
     return EXIT[result.status];

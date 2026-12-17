@@ -39,26 +39,6 @@ function workspaceSetting(project) {
     return { filename, data: Buffer.from(updated), old };
 }
 
-function progressHook(project, pinkDocs, upgrade) {
-    const folder = base.checkedPath(project, '.github/hooks');
-    const filename = path.join(folder, 'cocos-game-progress.json');
-    const events = [['UserPromptSubmit', 5], ['PreToolUse', 5], ['PostToolUse', 5]];
-    const entry = 'hooks/pink-progress-guard.cjs';
-    const data = base.hookConfig(events, timeout => base.hookAction(`${base.TOOLS_PATH}/${entry}`, timeout));
-    const legacy = [base.TOOLS_PATH, pinkDocs ? base.DOCS_PATH : base.SKILL_PATH].map(layout =>
-        base.hookConfig(events, timeout => base.legacyAction(`${layout}/hooks/pink_progress_guard.py`, timeout)));
-    if (!base.lstat(filename) && base.lstat(folder)?.isDirectory()) {
-        for (const name of fs.readdirSync(folder)) {
-            const existing = path.join(folder, name);
-            if (name.endsWith('.json') && base.lstat(existing)?.isFile()
-                && /pink[_-]progress[_-]guard\.(?:py|cjs)/.test(fs.readFileSync(existing, 'utf8'))) return;
-        }
-    }
-    if (!base.writeHookConfig(filename, data, legacy, upgrade)) {
-        console.log(`保留已有自定义 Hook：${filename}。请核对重复读取保护的接入。`);
-    }
-}
-
 function isFile(filename) {
     return fs.statSync(filename, { throwIfNoEntry: false })?.isFile() ?? false;
 }
@@ -262,7 +242,7 @@ function setup(project, values) {
     if ((custom || standaloneWeb) && requestedTools) {
         console.log(`工具配置已登记到 ${engines.toolProfile(project)}。现有试玩客户端需自行读取这些配置。`);
     }
-    progressHook(project, pinkDocs, upgrade);
+    base.progressHook(project, pinkDocs, upgrade);
     if (workspace.data) {
         const mode = workspace.old === null ? 0o644 : fs.statSync(workspace.filename).mode & 0o777;
         base.writeFile(workspace.filename, workspace.data, mode, workspace.old);

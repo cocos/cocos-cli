@@ -97,6 +97,8 @@ For detailed command documentation, see [Commands Documentation](docs/en/command
 
 ## Cocos game development Agent
 
+If your CLI uses downloadable engine parts and the project has no installed engine yet, run `cocos engine install --project .` first. Add `--platform web-mobile` to prepare a Web playtest before the first build. Use `cocos engine list --project .` to inspect installed parts without downloading anything.
+
 Run this command in an existing game repository using the Cocos CLI Node.js runtime, version 22.17.0 or later. Playwright and Chromium are only needed for automated Web playtests.
 
 ```bash
@@ -117,6 +119,8 @@ cocos tools playtest --serve
 ```
 
 Installation, SDK inspection, and the bundled playtest use the same CLI selection order. An explicit `--sdk <CLI installation>` on install takes precedence and is saved for the project. Subsequent runs prefer the explicit project binding, then `COCOS_AGENT_SDK` or `COCOS_CLI_ROOT`, then automatic discovery. For a separate Engine SDK, use `--engine-path <engine directory>` or let the selected CLI resolve the project's `engineSdk.path` or its `config.local.json`. Older distributions with `packages/engine` also work.
+
+Use `cocos --engine-path <engine directory> tools playtest` for a single run without changing the project's SDK binding. If an active host has a different engine override, the CLI runs the check in the foreground. The managed playtest builds the game automatically. Only the [standalone shooter gate](static/game-agent/cocos-game-development/references/delivery-playtest.md) requires a Web build with `--playtest-proof` to match the served files to the current source.
 
 The installer enables project hooks and respects existing explicit settings. The playtest host needs Node, Playwright and Chromium. Run `cocos tools --help` for the tool list and `cocos agent install --help` for installation options. Use `cocos agent install --upgrade` to update the bundled files while preserving local edits.
 

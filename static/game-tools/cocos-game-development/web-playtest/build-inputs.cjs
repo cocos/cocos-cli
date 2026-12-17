@@ -11,6 +11,25 @@ function inside(root, file) {
     return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`);
 }
 
+// The disposable game lives under the project artifacts. Bare imports resolve
+// through its linked local install and then each ancestor, including workspaces.
+function dependencyRoots(project, artifacts, hash) {
+    const roots = new Set();
+    for (let dir = artifacts; ; dir = path.dirname(dir)) {
+        const modules = path.join(dir, 'node_modules');
+        if (path.basename(dir) !== 'node_modules' && fileInfo(modules)) {
+            const target = fs.realpathSync.native(modules);
+            if (!fileInfo(target)?.isDirectory() || inside(target, project) || inside(artifacts, target)) return;
+            // Preserve lookup order even when two symlinks resolve to the same install.
+            hash.update(`modules\0${modules}\0${target}\0`);
+            roots.add(target);
+        }
+        if (path.dirname(dir) === dir) break;
+    }
+    const directories = [...roots];
+    return directories.filter(root => !directories.some(other => root !== other && inside(other, root)));
+}
+
 // A launcher may live outside both the SDK and the game. Follow official Playwright wrappers
 // to playwright-core. Never infer that an arbitrary executable's parent is a package root.
 function toolInputs({ node, chrome, playwright }) {
@@ -44,14 +63,11 @@ function buildInputFingerprint({ sdk, engine, ...tools }, project, artifacts, re
     let remaining = 400000;
     const ignored = name => name === '.git' || name === '.DS_Store';
     try {
-        const modules = path.join(project, 'node_modules');
-        const modulesInfo = fileInfo(modules);
-        if (modulesInfo && !fs.statSync(modules).isDirectory()) return undefined;
-        const dependencyRoot = modulesInfo && fs.realpathSync.native(modules);
-        if (dependencyRoot && (inside(dependencyRoot, project) || inside(artifacts, dependencyRoot))) return undefined;
+        const dependencies = dependencyRoots(project, artifacts, hash);
+        if (!dependencies) return undefined;
         const engineRoot = fs.realpathSync.native(engine);
         const sdkRoots = [...new Set([fs.realpathSync.native(sdk), engineRoot])]
-            .filter(root => !dependencyRoot || !inside(dependencyRoot, root));
+            .filter(root => !dependencies.some(modules => inside(modules, root)));
         // Asset DB rewrites these indexes even when their contents are identical.
         const assetIndexes = new Set(['.internal', '.internal-data.json', '.internal-dependency.json', '.internal-info.json']
             .map(name => path.join(engineRoot, 'editor', 'library', name)));
@@ -60,12 +76,14 @@ function buildInputFingerprint({ sdk, engine, ...tools }, project, artifacts, re
         if (sdkRoots.some(root => inside(excluded, root))) return undefined;
         const scopes = sdkRoots.filter(root => !sdkRoots.some(other => other !== root && inside(other, root)))
             .map(root => ({ root, skip: inside(root, excluded) ? path.relative(root, excluded) : undefined, dependencies: false }));
-        if (dependencyRoot) scopes.push({ root: dependencyRoot, dependencies: true });
 
         function covered(scope, target) {
             if (!inside(scope.root, target)) return false;
             if (scope.skip && inside(path.join(scope.root, scope.skip), target)) return false;
             return scope.dependencies || !path.relative(scope.root, target).split(path.sep).some(ignored);
+        }
+        for (const root of dependencies) {
+            if (!scopes.some(scope => covered(scope, root))) scopes.push({ root, dependencies: true });
         }
 
         // With no explicit executable Playwright can choose an unobserved headless shell.
@@ -101,7 +119,11 @@ function buildInputFingerprint({ sdk, engine, ...tools }, project, artifacts, re
                 }
             } else if (info.isSymbolicLink()) {
                 const target = fs.realpathSync.native(file);
-                if (!scopes.some(candidate => covered(candidate, target))) {
+                if (target === project && !inside(project, file) && dependencies.some(modules => inside(modules, file))) {
+                    // npm workspaces can link the game back from a parent install.
+                    // Its playable inputs have their own digest. Never scan back into temp.
+                    reusable = false;
+                } else if (!scopes.some(candidate => covered(candidate, target))) {
                     // Visit an external workspace package once under the same time and entry limits.
                     // Don't traverse an arbitrary parent directory or include our own build state.
                     if (!(scope.dependencies || name.split(path.sep).includes('node_modules')) ||

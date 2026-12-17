@@ -12,7 +12,7 @@ const codeType = /^(?:application\/wasm|(?:text|application)\/(?:x-)?(?:java|ecm
 const maxFiles = 4096;
 const timeout = 6000;
 const changed = 2;
-const captureVersion = 2;
+const captureVersion = 3;
 
 function networkUrl(address) {
     const url = new URL(address);
@@ -65,8 +65,7 @@ function trackBuild(targets, entry) {
             headers['x-cocos-static'] !== '1') {
             // An extensionless fetch might be a rules file or an API. Only a static
             // server can disambiguate these without reissuing an arbitrary request.
-            if ((url.origin === origin || /^application\/octet-stream\b/i.test(headers['content-type'])) &&
-                (type === 'fetch' || type === 'xhr')) {
+            if (type === 'fetch' || type === 'xhr') {
                 const source = url.origin === origin ? '同源' : '跨域';
                 error = new Error(`无法确认${source}请求是否为静态构建资源，请用 cocos tools serve-web 提供构建目录后重新试玩`);
             }

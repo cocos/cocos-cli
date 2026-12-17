@@ -6,6 +6,7 @@ const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { isUtf8 } = require('node:buffer');
 const { parseArgs } = require('node:util');
+const { ensureStateIgnore } = require('./scripts/engine-state.cjs');
 
 const PACKAGE = 'cocos-game-development';
 const SKILL_PATH = `.agents/skills/${PACKAGE}`;
@@ -27,11 +28,25 @@ const hookDependencies = new Set([
     'scripts/scene-hint.cjs', 'scripts/capabilities.cjs',
 ]);
 
-function runtimeConflict(name, current, previous, latest) {
+function referencedHook(project, name) {
+    if (!name.startsWith('hooks/') || !name.endsWith('.cjs')) return false;
+    const folder = checkedPath(project, '.github/hooks');
+    if (!lstat(folder)?.isDirectory()) return false;
+    return fs.readdirSync(folder).some(filename => {
+        const file = path.join(folder, filename);
+        return filename.endsWith('.json') && lstat(file)?.isFile()
+            && fs.readFileSync(file, 'utf8').replace(/\\+/g, '/').includes(`${TOOLS_PATH}/${name}`);
+    });
+}
+
+function runtimeConflict(project, name, current, previous, latest) {
     // Older installers recorded the new hash even when they left an incompatible
     // projectFiles array in place. The Web hook now requires the function API.
     if (name === 'scripts/project-files.cjs') return true;
     if (current && current !== 'occupied' && previous === latest) return false;
+    // A project may remove an optional entry point, but an active hook must
+    // keep its executable. Reject the upgrade before updating either tree.
+    if ((!current || current === 'occupied') && referencedHook(project, name)) return true;
     return hookDependencies.has(name) || /^scripts\/(?:engine|playtest)-.+\.cjs$/.test(name);
 }
 
@@ -251,7 +266,7 @@ function planTree(project, layout, files, receiptName, upgrade, legacy) {
             const state = old === null ? '本地删除' : '本地修改或已有自定义文件';
             // The installed hooks import the runtime directly. Never update their callers
             // while leaving a missing dependency or an edited older implementation behind.
-            if (layout === TOOLS_PATH && runtimeConflict(name, old, expected, latest[name])) {
+            if (layout === TOOLS_PATH && runtimeConflict(project, name, old, expected, latest[name])) {
                 throw new Error(`工具运行时升级冲突（${state}），请保留自定义改动，核对并恢复原分发文件后重试：${dest}`);
             }
             console.log(`保留${state}：${dest}`);
@@ -336,14 +351,9 @@ function validateNodeRuntime() {
 
 function installHookRuntime(project) {
     validateNodeRuntime();
-    const ignore = checkedPath(project, '.cocos-agent/.gitignore');
-    const oldIgnore = fileHash(ignore);
-    const content = oldIgnore === null ? '/engine-state-v1.sqlite3*\n/.gitignore\n' : fs.readFileSync(ignore, 'utf8');
-    if (!content.split(/\r?\n/).includes('/hook-node-path')) {
-        const newline = content.includes('\r\n') ? '\r\n' : '\n';
-        const separator = !content || content.endsWith('\n') ? '' : newline;
-        writeFile(ignore, `${content}${separator}/hook-node-path${newline}`, 0o644, oldIgnore);
-    }
+    const folder = checkedPath(project, '.cocos-agent');
+    fs.mkdirSync(folder, { recursive: true });
+    ensureStateIgnore(project, ['/hook-node-path']);
     const filename = checkedPath(project, HOOK_NODE);
     const oldNode = fileHash(filename);
     const node = `${process.execPath}\n`;
@@ -368,7 +378,7 @@ function hookConfig(events, makeAction) {
     return jsonBytes({ hooks: Object.fromEntries(events.map(([event, timeout]) => [event, [makeAction(timeout)]])) });
 }
 
-function writeHookConfig(target, data, legacy, upgrade) {
+function writeHookConfig(target, data, legacy, upgrade, beforeWrite) {
     const stats = lstat(target);
     if (stats && !stats.isFile()) return false;
     const current = fileHash(target);
@@ -376,6 +386,7 @@ function writeHookConfig(target, data, legacy, upgrade) {
     const candidates = [data, ...(Array.isArray(legacy) ? legacy : [legacy])];
     if (current !== null && (!upgrade || !candidates.some(value =>
         value && matchesRelease(target, current, digest(value), upgrade)))) return false;
+    beforeWrite?.();
     writeFile(target, data, 0o644, current);
     return true;
 }
@@ -387,6 +398,11 @@ function checkOtherHooks(folder, managed, pattern) {
         if (!lstat(existing)?.isFile() || pattern.test(fs.readFileSync(existing, 'utf8'))) return existing;
     }
     return null;
+}
+
+function requireHook(project, entry) {
+    const file = checkedPath(project, `${TOOLS_PATH}/${entry}`);
+    if (!lstat(file)?.isFile()) throw new Error(`保留本地修改，无法登记缺失的 Hook 入口：${file}`);
 }
 
 function installHook(project, filename, events, entry, legacyEntry, { pinkDocs, upgrade, pattern, flags, omitLegacyNewline }) {
@@ -404,9 +420,16 @@ function installHook(project, filename, events, entry, legacyEntry, { pinkDocs, 
             return;
         }
     }
-    if (!writeHookConfig(target, data, legacy, upgrade)) {
+    if (!writeHookConfig(target, data, legacy, upgrade, () => requireHook(project, entry))) {
         console.log(`保留已有自定义 Hook：${target}。`);
     }
+}
+
+function progressHook(project, pinkDocs, upgrade) {
+    installHook(project, 'cocos-game-progress.json', [['UserPromptSubmit', 5], ['PreToolUse', 5], ['PostToolUse', 5]],
+        'hooks/pink-progress-guard.cjs', 'hooks/pink_progress_guard.py', {
+            pinkDocs, upgrade, pattern: /pink[_-]progress[_-]guard\.(?:py|cjs)/,
+        });
 }
 
 function pinkStartupHook(project, pinkDocs = true, upgrade = false) {
@@ -424,6 +447,7 @@ function pinkFeedback(project, pinkDocs = true, upgrade = false) {
 }
 
 function pinkPlaytest(project, pinkDocs = true, upgrade = false, approveEdited = false) {
+    requireHook(project, 'hooks/pink-delivery-stop.cjs');
     const { authoredClient } = require('./hooks/pink-project-preview.cjs');
     const candidate = authoredClient(project);
     if (!candidate) throw new Error('请先在游戏根放入维护者提供的真实试玩命令 bench-preview.cjs、.js 或 .mjs。');
@@ -592,5 +616,5 @@ module.exports = {
     PACKAGE, HERE, MARKDOWN, DOCS_PATH, SKILL_PATH, TOOLS_PATH, PREVIEW_PIN,
     digest, jsonBytes, readJSON, isRecord, lstat, validateHashes, checkedPath, fileHash, matchesRelease, writeFile,
     validateProject, validateNodeRuntime, hasDocsInstall, install, finishMigration, projectEntry, installHookRuntime,
-    pinkStartupHook, pinkFeedback, pinkPlaytest, hookAction, hookConfig, legacyAction, writeHookConfig,
+    progressHook, pinkStartupHook, pinkFeedback, pinkPlaytest, hookAction, hookConfig, legacyAction, writeHookConfig,
 };

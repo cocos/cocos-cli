@@ -25,14 +25,24 @@ function gateResult(project, action) {
     throw new Error('Invalid gate action');
 }
 
+function missingProject(db, scope, commandMode) {
+    // Non-game workspaces do not participate. Once a game has submitted this
+    // request, a broken project must not bypass the receipt check at Stop.
+    const table = commandMode ? 'command_sessions' : 'sessions';
+    const known = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)
+        && db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(scope);
+    return known ? fail('Stop', '试玩 UNVERIFIED。当前工程缺少 package.json 或 assets/，请恢复工程结构后重新试玩。') : {};
+}
+
 function handle(document, project, options = {}) {
     const { verify = gateResult, command, timeout = 480, projectPreview = false } = options;
     const event = document?.hook_event_name;
     if (!['UserPromptSubmit', 'Stop'].includes(event)) return {};
     try {
         const root = realpathSync.native(project);
-        if (!statSync(join(root, 'package.json'), { throwIfNoEntry: false })?.isFile()
-            || !statSync(join(root, 'assets'), { throwIfNoEntry: false })?.isDirectory()) return {};
+        const valid = Boolean(statSync(join(root, 'package.json'), { throwIfNoEntry: false })?.isFile()
+            && statSync(join(root, 'assets'), { throwIfNoEntry: false })?.isDirectory());
+        if (!valid && event !== 'Stop') return {};
         if (document.cwd && realpathSync.native(document.cwd) !== root) throw new Error('workspace mismatch');
         const session = document.session_id;
         if (typeof session !== 'string' || !session || session.length > 1024) throw new Error('missing session');
@@ -40,14 +50,19 @@ function handle(document, project, options = {}) {
         const newRequest = typeof prompt === 'string' && Boolean(prompt.trim());
         const gameplayRequest = requiresPlaytest(prompt);
         const key = createHash('sha256').update(session).digest('hex');
-        const db = new DatabaseSync(statePath(root, 'cocos-playtest-hooks.sqlite3'), { timeout: 4000 });
+        const scope = projectPreview ? `project:${key}`
+            : command ? createHash('sha256').update(JSON.stringify([key, command, timeout])).digest('hex') : key;
+        const file = statePath(root, 'cocos-playtest-hooks.sqlite3', valid);
+        if (!valid && !statSync(file, { throwIfNoEntry: false })) return {};
+        const db = new DatabaseSync(file, { timeout: 4000, readOnly: !valid });
         try {
             db.exec('PRAGMA trusted_schema=OFF');
+            if (!valid) return missingProject(db, scope, projectPreview || command);
             return transaction(db, () => {
                 if (projectPreview) {
                     const { play } = require('./pink-project-preview.cjs');
                     const { observedPass } = require('./pink-preview-feedback.cjs');
-                    const result = commandTurn(db, event, `project:${key}`, () => verify(root, 'fingerprint'),
+                    const result = commandTurn(db, event, scope, () => verify(root, 'fingerprint'),
                         () => play(root, timeout, { trigger: 'stop' }), timeout, {
                             repairLimit: 3, verifyUnedited: gameplayRequest, newRequest,
                             observedPass: (current, submitted) => observedPass(root, session, current, submitted),
@@ -60,7 +75,6 @@ function handle(document, project, options = {}) {
                     return result;
                 }
                 if (command) {
-                    const scope = createHash('sha256').update(JSON.stringify([key, command, timeout])).digest('hex');
                     const argv = command[0] === 'node' ? [process.execPath, ...command.slice(1)] : command;
                     return commandTurn(db, event, scope, () => verify(root, 'fingerprint'),
                         () => verdict(executeReceipt(root, argv, timeout)), timeout, { verifyUnedited: gameplayRequest, newRequest });

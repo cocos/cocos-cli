@@ -70,6 +70,16 @@ function sdkInitialization(project) {
     } catch { return null; }
 }
 
+function initializedWith(record, sdk, engine) {
+    // Older SDKs do not emit initialization records. If present, verify both
+    // identities independently of the arguments passed to the build command.
+    if (!record) return true;
+    try {
+        return fs.realpathSync.native(record.cli.path) === fs.realpathSync.native(sdk)
+            && fs.realpathSync.native(record.engine.path) === fs.realpathSync.native(engine);
+    } catch { return false; }
+}
+
 function plainLog(log) {
     return log.replace(/\x1b\[[0-9;]*m/g, '');
 }
@@ -223,13 +233,13 @@ function buildEnvironment(node, sdk) {
     return env;
 }
 
-function activeTools({ root, tools }) {
+function activeTools({ root, tools, engineOverride }) {
     const bindings = tools ?? locateTools(root);
     const { sdk, node } = bindings;
     const cli = path.join(sdk, 'dist/cli.js');
     if (!fileInfo(cli)?.isFile()) throw new Error('已绑定 SDK 缺少 dist/cli.js，请检查开发机 SDK。');
     const split = splitEngineSelection(sdk);
-    const explicit = bindings.engine_override || (split ? process.env.COCOS_ENGINE_ROOT : undefined);
+    const explicit = engineOverride || bindings.engine_override || (split ? process.env.COCOS_ENGINE_ROOT : undefined);
     const selection = selectedEngine(root, sdk, node, explicit);
     return { ...bindings, cli, split, engine: selection.path, key: sha(JSON.stringify([bindings, selection])) };
 }
@@ -346,6 +356,9 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
         const infrastructure = /EPERM|EACCES|operation not permitted|permission denied|Cannot find platform register info|module not found.*node_modules/i;
         return receipt(infrastructure.test(diagnostic) ? 'UNVERIFIED' : 'FAIL', 'build', diagnostic, details);
     }
+    if (!initializedWith(details.sdk_initialization, sdk, engine)) {
+        return receipt('UNVERIFIED', 'build', '构建实际初始化的 CLI 或引擎与本次选择不一致，请核对 SDK 和构建日志。', details);
+    }
     const required = plan.meshEffect?.asset;
     let effectUuid = '';
     if (required) {
@@ -413,6 +426,9 @@ async function checkedRun(context, signal) {
 
 const now = () => Date.now() / 1000;
 const lease = db => db.prepare('SELECT owner,heartbeat FROM host WHERE id=1').get();
+// Keep engine paths out of the project-writable request queue. Only a host
+// started with this same explicit engine can handle the one-off override.
+const engineScope = engine => engine ? sha(engine) + ':' : '';
 
 function hostDb(context) {
     const { root, artifacts } = context;
@@ -452,7 +468,7 @@ async function serve(context) {
     if (!sameClient()) throw new Error('请核对维护者登记的客户端后启动宿主');
     assertUnlinked(root, path.relative(root, artifacts));
     fs.mkdirSync(artifacts, { recursive: true });
-    const owner = randomUUID().replace(/-/g, '');
+    const owner = engineScope(context.engineOverride) + randomUUID().replace(/-/g, '');
     const db = hostDb(context);
     const controller = new AbortController();
     const terminate = () => controller.abort();
@@ -508,7 +524,8 @@ async function requestOrRun(context) {
     let request;
     try {
         const owner = lease(db);
-        if (!owner || owner.heartbeat < now() - 12) return checkedRun(context);
+        if (!owner || owner.heartbeat < now() - 12 ||
+            !owner.owner.startsWith(engineScope(context.engineOverride))) return checkedRun(context);
         request = randomUUID().replace(/-/g, '');
         db.prepare('INSERT INTO requests VALUES (?,?,?,NULL)').run(request, owner.owner, now());
         const response = db.prepare('SELECT result FROM requests WHERE id=?');
@@ -534,6 +551,10 @@ async function main(args, options) {
         artifacts: path.join(root, 'temp/game-agent-web') };
     let result;
     try {
+        if (args[0] === '--playtest-engine') {
+            context.engineOverride = fs.realpathSync.native(args[1]);
+            args = args.slice(2);
+        }
         if (args.length === 1 && args[0] === '--serve') {
             await serve(context);
             return;

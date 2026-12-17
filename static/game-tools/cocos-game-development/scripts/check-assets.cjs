@@ -5,8 +5,18 @@ const { execFileSync } = require('node:child_process');
 const { extname, resolve } = require('node:path');
 const { parseArgs } = require('node:util');
 
-const paired = new Set(['.scene', '.prefab', '.effect', '.mtl', '.ts', '.js', '.cjs', '.mjs', '.json', '.anim',
-    '.png', '.jpg', '.jpeg', '.fbx', '.gltf', '.glb', '.mp3', '.wav']);
+// The installed pre-commit hook runs without an SDK. Cover the concrete
+// extensions in assetHandlerInfos plus Spine's companion atlas, never '*'.
+const paired = new Set([
+    '.scene', '.fire', '.prefab', '.terrain', '.tmx', '.bin',
+    '.ts', '.tsx', '.js', '.cjs', '.mjs', '.json', '.txt', '.html', '.htm', '.xml', '.css', '.less', '.scss',
+    '.stylus', '.yaml', '.ini', '.csv', '.proto', '.md', '.markdown',
+    '.effect', '.chunk', '.mtl', '.pmtl', '.material', '.rpp', '.stg', '.flow',
+    '.jpg', '.png', '.jpeg', '.webp', '.tga', '.hdr', '.bmp', '.psd', '.tif', '.tiff', '.exr', '.znt',
+    '.texture', '.cubemap', '.rt', '.plist', '.pac', '.labelatlas', '.ttf', '.fnt',
+    '.fbx', '.gltf', '.glb', '.mesh', '.skeleton', '.animation', '.anim', '.animgraph', '.animgraphvari',
+    '.animask', '.skel', '.atlas', '.dbbin', '.mp3', '.wav', '.ogg', '.aac', '.pcm', '.m4a', '.mp4',
+]);
 const lfsHeader = Buffer.from('version https://git-lfs.github.com/spec/v1\n');
 
 function git(project, ...args) {
@@ -41,7 +51,7 @@ function check(project) {
         if (paired.has(extname(asset).toLowerCase()) && tracked.has(asset) !== tracked.has(`${asset}.meta`)) {
             issues.add(`${asset} 与其 .meta 未成对进入暂存区；先完成导入或同步移动/删除`);
         }
-        if (!tracked.has(path) || !/\.(?:meta|scene|prefab)$/.test(path)) continue;
+        if (!tracked.has(path) || !/\.(?:meta|scene|fire|prefab)$/.test(path)) continue;
         const raw = git(project, 'cat-file', 'blob', `:./${path}`);
         if (raw.subarray(0, lfsHeader.length).equals(lfsHeader)) {
             console.log(`跳过 LFS 指针内容：${path}`);

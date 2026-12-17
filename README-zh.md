@@ -97,6 +97,8 @@ cocos --help
 
 ## Cocos 游戏开发 Agent
 
+使用按需下载引擎分包的 CLI 且尚未安装引擎时，先在游戏根目录运行 `cocos engine install --project .`。准备 Web 试玩时可加 `--platform web-mobile`，一次装好构建需要的分包。运行 `cocos engine list --project .` 可查看本地分包状态，不会触发下载。
+
 在已有游戏的仓库根目录执行以下命令，沿用 Cocos CLI 的 Node.js 22.17.0 或以上。Playwright 和 Chromium 只在 Web 自动试玩需要时准备。
 
 ```bash
@@ -117,6 +119,8 @@ cocos tools playtest --serve
 ```
 
 安装、SDK 检查和内置试玩使用同一选取顺序。安装命令传入 `--sdk <CLI 安装目录>` 时优先选用并登记该路径。之后优先使用项目显式登记的 CLI，其次使用 `COCOS_AGENT_SDK` 或 `COCOS_CLI_ROOT`，最后自动定位。分离的 Engine SDK 可用 `--engine-path <引擎目录>` 指定，也可由实际 CLI 根据项目的 `engineSdk.path` 或 `config.local.json` 定位。旧版随 CLI 提供的 `packages/engine` 也可以使用。
+
+用 `cocos --engine-path <引擎目录> tools playtest` 可以只为本次试玩选择引擎，保留项目原有绑定。已启动的宿主使用不同的引擎参数时，CLI 会在前台执行。托管试玩会自动构建，只有[独立键鼠射击门禁](static/game-agent/cocos-game-development/references/delivery-playtest.md)需要在 Web 构建时加 `--playtest-proof`，以核对预览文件和当前源码。
 
 安装器会启用项目 Hook，并保留已有的显式设置。试玩宿主需要 Node、Playwright 和 Chromium。运行 `cocos tools --help` 查看可用工具，运行 `cocos agent install --help` 查看安装选项。用 `cocos agent install --upgrade` 更新分发内容并保留开发者的本地修改。
 

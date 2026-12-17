@@ -3,13 +3,16 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
-const { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = require('node:fs');
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { test } = require('node:test');
 const { deflateSync } = require('node:zlib');
 const { queryApi } = require('./capabilities.cjs');
+const { seedBaseline } = require('./engine-baseline.cjs');
+const { revision } = require('./engine-format.cjs');
+const { STATE_FILE, get, put: save } = require('./engine-state.cjs');
 const { normalizeProbe } = require('./engine-probe.cjs');
 const { capture } = require('./engine-sources.cjs');
 const { sceneHint } = require('./scene-hint.cjs');
@@ -32,7 +35,12 @@ function fixture(t) {
     put(cli, 'package.json', '{"name":"fixture-cli","version":"0.1"}');
     put(project, 'package.json', '{"pink":{"from":"pink"}}');
     mkdirSync(path.join(project, 'assets'));
-    return { engine, project, cli, put };
+    function copyEngineResolver(target) {
+        for (const file of ['workflow/engine-path.js', 'workflow/engine-parts.js']) {
+            put(target, file, readFileSync(path.resolve(__dirname, '../../../..', file)));
+        }
+    }
+    return { root, engine, project, cli, put, copyEngineResolver };
 }
 
 function runTool(project, tool, ...args) {
@@ -46,12 +54,156 @@ function runEngine({ engine, project, cli }, ...args) {
     return runTool(project, 'engine-update', '--engine', engine, '--cli', cli, ...args);
 }
 
+function git(directory, ...args) {
+    const result = spawnSync('git', ['-C', directory, ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+}
+
+test('changing an implicitly selected CLI drops its learning-only engine in both inspection paths', t => {
+    const { root, engine, project, cli, put, copyEngineResolver } = fixture(t);
+    const override = path.join(root, 'override');
+    const other = path.join(root, 'other');
+    put(override, 'package.json', '{"version":"4.0"}');
+    put(override, 'cc.config.json', '{"features":{"override":{}}}');
+    put(project, 'settings/cocos.config.json', JSON.stringify({ engineSdk: { path: engine } }));
+    for (const sdk of [cli, other]) {
+        put(sdk, 'dist/cli.js', '');
+        put(sdk, 'package.json', '{"name":"fixture-cli","version":"0.1"}');
+        copyEngineResolver(sdk);
+    }
+    const selected = (...args) => {
+        const result = runTool(project, 'engine-update', '--default-sdk', cli, ...args, 'sources');
+        assert.equal(result.status, 0, result.stderr);
+        return realpathSync.native(JSON.parse(result.stdout).observed.sources.engine.root);
+    };
+    const queried = target => {
+        const result = runTool(project, 'capabilities', '--cli', target, '--kind', 'feature', '--json');
+        assert.equal(result.status, 0, result.stderr);
+        return realpathSync.native(JSON.parse(result.stdout).roots.engine);
+    };
+    assert.equal(selected('--engine', override), override);
+    assert.equal(queried(cli), override);
+    assert.equal(queried(other), engine);
+    const database = new DatabaseSync(path.join(project, STATE_FILE));
+    try { save(database, 'bindings', { engine: override }); } finally { database.close(); }
+    assert.equal(queried(cli), override);
+    assert.equal(selected('--cli', other), engine);
+    assert.equal(selected('--cli', cli, '--engine', override), override);
+});
+
+test('a nested game and its siblings stay out of SDK snapshots and Git baselines', t => {
+    const { engine, cli, put } = fixture(t);
+    const project = path.join(cli, 'projects/game');
+    const sibling = path.join(cli, 'projects/neighbor');
+    const other = path.join(engine, 'examples/game');
+    for (const game of [project, sibling, other]) {
+        put(game, 'package.json', '{"pink":{"from":"pink"}}');
+        put(game, 'assets/Player.ts', 'original');
+    }
+    put(project, 'settings/cocos.config.json', '{"engine":{"enable":true}}');
+    put(project, 'temp/declarations/cc.d.ts', 'declare class Demo {}');
+    put(cli, 'src/core.ts', 'SDK');
+    const db = new DatabaseSync(':memory:');
+    t.after(() => db.close());
+    db.exec('CREATE TABLE blobs (id TEXT PRIMARY KEY, value BLOB NOT NULL)');
+    const snapshot = () => capture(project, engine, cli, {}, db);
+    const before = snapshot();
+    assert(before.files['cli/src/core.ts']);
+    assert(before.files['project/settings/cocos.config.json#modules']);
+    assert(before.files['declarations/cc.d.ts']);
+    assert(!Object.keys(before.files).some(key => /projects\/|examples\/game\//.test(key)));
+    const sdk = { project, engine, cli };
+    const run = (...args) => runEngine(sdk, ...args);
+    const initial = run('check').stdout.match(/^FIRST (\S+)/)?.[1];
+    assert(initial);
+    assert.equal(run('begin', initial).status, 0);
+    assert.match(run('register', initial).stdout, /^CURRENT /);
+    // Simulate an existing project whose previous tool version learned game scripts.
+    const database = new DatabaseSync(path.join(project, STATE_FILE));
+    try {
+        const old = get(database, 'learned');
+        old.files['cli/projects/game/assets/Player.ts'] = 'old-player';
+        old.files['cli/projects/neighbor/assets/Player.ts'] = 'old-neighbor';
+        old.id = revision(old.files);
+        save(database, 'learned', old);
+    } finally { database.close(); }
+    put(project, 'assets/Player.ts', 'edited');
+    assert.match(run('check').stdout, /^CURRENT /);
+    put(cli, 'src/core.ts', 'new SDK');
+    const changes = run('plan', '--area', 'cli').stdout;
+    assert.match(changes, /M cli\/src\/core.ts/);
+    assert.doesNotMatch(changes, /Player.ts/);
+    put(cli, 'src/core.ts', 'SDK');
+    git(cli, 'init', '-q');
+    git(cli, 'add', '-f', '--', 'package.json', 'src', 'projects/game');
+    // Make a local fixture tree without invoking any developer commit hooks.
+    const seed = git(cli, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.org',
+        'commit-tree', git(cli, 'write-tree'), '-m', 'fixture');
+    git(cli, 'update-ref', 'HEAD', seed);
+    const tracked = snapshot();
+    for (const game of [project, sibling, other]) {
+        put(game, 'assets/Player.ts', 'changed');
+        put(game, 'build/game.js', 'bundle');
+    }
+    const after = snapshot();
+    assert.deepEqual(after.files, tracked.files);
+    const seeded = seedBaseline(after.files, after.sources, { cli: seed });
+    assert.deepEqual(seeded.comparable, ['cli']);
+    assert.deepEqual(seeded.files, { ...after.files });
+    put(cli, 'src/core.ts', 'updated SDK');
+    assert.notEqual(snapshot().files['cli/src/core.ts'], tracked.files['cli/src/core.ts']);
+    put(project, 'temp/declarations/cc.d.ts', 'declare class Changed {}');
+    assert.notEqual(snapshot().files['declarations/cc.d.ts'], tracked.files['declarations/cc.d.ts']);
+    assert(capture(cli, engine, cli, {}, db).files['cli/src/core.ts']);
+});
+
+test('setup preflights deleted active hooks and shares state exclusions with standalone learning', t => {
+    const sdk = fixture(t);
+    const { root, project, cli, put } = sdk;
+    const existing = '# Project-specific rules\r\n/keep-me';
+    const ignore = put(project, '.cocos-agent/.gitignore', existing);
+    git(project, 'init', '-q');
+    put(cli, 'dist/cli.js', '');
+    put(cli, 'packages/engine/package.json', '{"version":"4.0"}');
+    const setup = (...args) => spawnSync(process.execPath, [path.join(__dirname, '../setup.cjs'), '--sdk', cli, ...args], {
+        cwd: project, encoding: 'utf8', env: { ...process.env, HOME: root, USERPROFILE: root, LOCALAPPDATA: root, XDG_CONFIG_HOME: root },
+    });
+    const installed = setup();
+    assert.equal(installed.status, 0, installed.stderr);
+    assert(existsSync(path.join(project, STATE_FILE)));
+    const rules = existing + '\r\n/engine-state-v1.sqlite3*\r\n/hook-node-path\r\n';
+    assert.equal(readFileSync(ignore, 'utf8'), rules);
+    assert.equal(git(project, 'ls-files', '-o', '--exclude-standard', '--', '.cocos-agent/engine-state-v1.sqlite3*'), '');
+    const tool = file => path.join(project, 'tools/cocos-game-development/hooks', file);
+    rmSync(tool('claude-asset-review.cjs'));
+    const upgraded = setup('--upgrade');
+    assert.equal(upgraded.status, 0, upgraded.stderr);
+    assert(!existsSync(tool('claude-asset-review.cjs')));
+    assert.equal(readFileSync(ignore, 'utf8'), rules);
+    const receipt = path.join(project, '.cocos-agent/tools-install.json');
+    const previous = readFileSync(receipt, 'utf8');
+    for (const name of ['pink-startup-check.cjs', 'pink-progress-guard.cjs']) {
+        const contents = readFileSync(tool(name));
+        rmSync(tool(name));
+        const conflict = setup('--upgrade');
+        assert.equal(conflict.status, 1, conflict.stdout);
+        assert.match(conflict.stderr, /升级冲突/);
+        assert(conflict.stderr.includes(name));
+        assert(!existsSync(tool(name)));
+        assert.equal(readFileSync(receipt, 'utf8'), previous);
+        writeFileSync(tool(name), contents);
+    }
+    writeFileSync(ignore, '/custom\n');
+    assert.equal(runEngine(sdk, 'check').status, 0);
+    assert.equal(readFileSync(ignore, 'utf8'), '/custom\n/engine-state-v1.sqlite3*\n');
+});
+
 test('capabilities with an explicit split CLI uses the project engine unless comparing another engine', t => {
-    const { engine, project, cli, put } = fixture(t);
+    const { engine, project, cli, put, copyEngineResolver } = fixture(t);
     const bundled = path.join(cli, 'packages/engine');
     put(cli, 'dist/cli.js', '');
-    const resolver = readFileSync(path.resolve(__dirname, '../../../../workflow/engine-path.js'));
-    put(cli, 'workflow/engine-path.js', resolver);
+    copyEngineResolver(cli);
     put(bundled, 'package.json', '{"version":"4.0"}');
     put(bundled, 'cc.config.json', '{"features":{"bundled-only":{}}}');
     put(engine, 'cc.config.json', '{"features":{"project-only":{}}}');
@@ -85,7 +237,7 @@ test('capabilities with an explicit split CLI uses the project engine unless com
 
     const other = path.resolve(cli, '../other-cli');
     put(other, 'dist/cli.js', '');
-    put(other, 'workflow/engine-path.js', resolver);
+    copyEngineResolver(other);
     put(other, 'package.json', '{"name":"other-cli"}');
     writeFileSync(settings, JSON.stringify({ engineSdk: { path: path.relative(project, bundled) } }));
     expectEngine(query('--cli', other), bundled, 'bundled-only');

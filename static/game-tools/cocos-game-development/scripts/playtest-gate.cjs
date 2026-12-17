@@ -108,6 +108,7 @@ function checkedReport(project, root, expectedConfig) {
     if (stored.source !== gameFingerprint(project) || stored.configHash !== configDigest(config)) {
         throw new Error('验收以后游戏源码或配置发生变化，请重新试玩');
     }
+    verifySource(root, stored.source, data);
     if (readJSON(latest).run !== run) throw new Error('已开始新的试玩，请核对最新结果');
     return report;
 }
@@ -117,6 +118,64 @@ function stateRoot(project) {
         if (fs.lstatSync(join(project, file), { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('验收路径不能指向其他目录');
     }
     return join(project, '.cocos-agent/playtests');
+}
+
+function prepareRoot(project) {
+    const root = stateRoot(project);
+    fs.mkdirSync(root, { recursive: true });
+    try { fs.writeFileSync(join(root, '.gitignore'), '*\n', { flag: 'wx' }); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+    return root;
+}
+
+// Only the builder can associate the source it consumed with the bytes it
+// produced. Never mint this association when serving or testing an existing URL.
+const proofName = 'standalone-build-v1.json';
+function beginBuild(project) {
+    project = fs.realpathSync.native(project);
+    const target = join(prepareRoot(project), proofName);
+    const prior = fs.lstatSync(target, { throwIfNoEntry: false });
+    if (prior && (!prior.isFile() || readJSON(target)?.kind !== proofName)) throw new Error('试玩构建记录路径已被占用');
+    const id = randomUUID();
+    writeRecord(target, { kind: proofName, id });
+    const source = gameFingerprint(project);
+    return dest => {
+        if (!dest) throw new Error('构建没有返回 Web 产物目录');
+        // The CLI reports a project:// URL, including ../ for external output.
+        if (dest.startsWith('project://')) dest = resolve(project, dest.slice('project://'.length));
+        const files = Object.create(null);
+        const chunk = Buffer.allocUnsafe(1024 * 1024);
+        function visit(dir, prefix) {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const file = join(dir, entry.name);
+                const name = prefix + entry.name;
+                if (entry.isDirectory()) visit(file, name + '/');
+                else if (entry.isFile()) files[name] = fileHash(file, chunk).toString('hex');
+            }
+        }
+        visit(dest, '');
+        if (!files['index.html']) throw new Error('构建缺少 Web 入口 index.html');
+        if (gameFingerprint(project) !== source) throw new Error('构建期间游戏输入已改变，请确认导入完成后重新构建');
+        if (readJSON(target).id !== id) throw new Error('已有更新的试玩构建');
+        const proof = { kind: proofName, id, source, files };
+        if (Buffer.byteLength(JSON.stringify(proof, null, 2)) >= 4_000_000) throw new Error('试玩构建记录超过 4 MB');
+        writeRecord(target, proof);
+    };
+}
+
+function verifySource(root, source, report) {
+    const target = join(root, proofName);
+    const proof = fs.lstatSync(target, { throwIfNoEntry: false })?.isFile() && readJSON(target);
+    const retry = '请用 cocos build --playtest-proof 构建当前游戏并预览对应产物';
+    if (proof?.kind !== proofName || proof.source !== source || !proof.files) throw new Error('缺少当前源码的构建记录，' + retry);
+    if (!report) return; // Preflight. Check the actual responses again after the browser finishes.
+    const base = new URL('.', report.url).pathname;
+    for (const [url, digest] of Object.entries(report.build.files)) {
+        const pathname = new URL(url, report.url).pathname;
+        const name = decodeURIComponent(pathname.slice(base.length));
+        const file = !name || name.endsWith('/') ? name + 'index.html' : name;
+        if (!pathname.startsWith(base) || proof.files[file] !== digest) throw new Error('预览资源与本次构建不一致，' + retry);
+    }
 }
 
 function deliveryFingerprint(project) {
@@ -135,17 +194,19 @@ function status(project, config) {
 }
 
 function run(project, config) {
-    const root = stateRoot(project);
-    fs.mkdirSync(root, { recursive: true });
+    const root = prepareRoot(project);
     const folder = fs.mkdtempSync(join(root, 'run-'));
     // Publish once, before validating inputs. An older run can only complete its own receipt.
     const latest = join(root, 'latest.json');
     writeRecord(latest, { run: basename(folder), config });
-    try { fs.writeFileSync(join(root, '.gitignore'), '*\n', { flag: 'wx' }); }
-    catch (error) { if (error.code !== 'EEXIST') throw error; }
     const configHash = configDigest(config);
     const report = join(folder, 'report.json');
     const source = gameFingerprint(project);
+    try { verifySource(root, source); }
+    catch (error) {
+        console.log('UNVERIFIED ' + error.message);
+        return 1;
+    }
     const child = spawnSync(process.execPath, [join(__dirname, 'playtest-web.cjs'), '--config', fs.realpathSync.native(config), '--out', folder],
         { cwd: project, stdio: ['ignore', 'ignore', 'inherit'], timeout: 450000, killSignal: 'SIGKILL' });
     if (child.error?.code === 'ETIMEDOUT') {
@@ -163,6 +224,11 @@ function run(project, config) {
     if (gameFingerprint(project) !== source || configDigest(config) !== configHash) {
         throw new Error('试玩中发生了代码或配置变化，请重新构建、预览并试玩');
     }
+    try { verifySource(root, source, data); }
+    catch (error) {
+        console.log('UNVERIFIED ' + error.message);
+        return 1;
+    }
     writeRecord(join(folder, 'receipt.json'), { source, configHash, evidence: hashes });
     if (readJSON(latest).run !== basename(folder)) throw new Error('已开始新的试玩，请核对最新结果');
     console.log(`PASS ${report}`);
@@ -173,7 +239,11 @@ function main(args) {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
         project: { type: 'string' }, config: { type: 'string' }, help: { type: 'boolean', short: 'h' },
     } });
-    if (values.help) { console.log('Usage: cocos tools playtest-gate [--project <game>] fingerprint|status|run [--config <config>]'); return 0; }
+    if (values.help) {
+        console.log('Usage: cocos tools playtest-gate [--project <game>] fingerprint|status|run [--config <config>]');
+        console.log('Before run, serve the output of cocos build --project <game> --platform web-mobile --playtest-proof');
+        return 0;
+    }
     const project = fs.realpathSync(resolve(values.project ?? '.'));
     if (!fs.statSync(join(project, 'package.json'), { throwIfNoEntry: false })?.isFile()) throw new Error('在游戏项目根运行验收');
     if (positionals.length !== 1) throw new Error('指定 fingerprint、status 或 run');
@@ -191,4 +261,4 @@ if (require.main === module) {
     try { process.exitCode = main(process.argv.slice(2)); }
     catch (error) { console.error(error.message); process.exitCode = 1; }
 }
-module.exports = { gameFingerprint, deliveryFingerprint, evidence, status, main };
+module.exports = { beginBuild, gameFingerprint, deliveryFingerprint, evidence, status, main };

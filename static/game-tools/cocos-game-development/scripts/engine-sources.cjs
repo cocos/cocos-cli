@@ -85,7 +85,8 @@ function selectLearningBindings(previous, { engine, cli }) {
     const bindings = { ...previous };
     if (cli !== undefined) {
         const selected = realPath(cli);
-        if (bindings.cli && bindings.cli !== selected) delete bindings.engine;
+        if ((bindings.cli ?? bindings.engineCli) !== selected) delete bindings.engine;
+        delete bindings.engineCli;
         bindings.cli = selected;
     }
     if (engine !== undefined) bindings.engine = realPath(engine);
@@ -139,7 +140,36 @@ function metadataDirectory(name) {
     return name.startsWith('.') && name !== '.github';
 }
 
-function* walkFiles(directory, skip = []) {
+// A checkout may contain several games. SDK scans (including the historical
+// baseline) exclude these trees. Project configuration and declaration inputs
+// are read explicitly below, even for games nested inside the selected SDK.
+function gameBoundary(root, project) {
+    const cache = new Map([[root, false]]);
+    if (project && inside(root, project)) cache.set(project, true);
+    function gameRoot(directory) {
+        const manifest = path.join(directory, 'package.json');
+        if (!statIfPresent(manifest, { throwIfNoEntry: false })?.isFile() || !isDirectory(path.join(directory, 'assets'))) return false;
+        if (isDirectory(path.join(directory, 'settings')) || isFile(path.join(directory, 'cocos.config.json'))) return true;
+        // A newly created PinK game may not have settings yet.
+        try {
+            const info = readJson(manifest);
+            return info?.pink?.from === 'pink' || Boolean(info?.creator);
+        } catch (error) {
+            if (error instanceof SyntaxError) return false;
+            throw error;
+        }
+    }
+    return function excluded(directory) {
+        if (cache.has(directory)) return cache.get(directory);
+        if (!inside(root, directory)) return false;
+        const skip = excluded(path.dirname(directory)) || gameRoot(directory);
+        cache.set(directory, skip);
+        return skip;
+    };
+}
+
+function* walkFiles(directory, skip = [], excluded) {
+    if (excluded?.(directory)) return;
     const info = statIfPresent(directory);
     if (info?.isFile()) {
         yield directory;
@@ -148,7 +178,7 @@ function* walkFiles(directory, skip = []) {
             const filename = path.join(directory, entry.name);
             if (entry.isDirectory()) {
                 if (!SKIP_DIRS.has(entry.name) && !skip.includes(entry.name) && !metadataDirectory(entry.name)) {
-                    yield* walkFiles(filename, skip);
+                    yield* walkFiles(filename, skip, excluded);
                 }
             } else if (!(entry.isSymbolicLink() && isDirectory(filename))
                     && entry.name !== '.DS_Store' && !/\.(map|pyc)$/.test(entry.name)) {
@@ -249,6 +279,8 @@ function capture(project, engine, cli, previousCache, db, profile, fallback) {
     }
 
     function rootFiles(label, root, artifacts) {
+        const excluded = gameBoundary(root, project);
+        const include = file => sourcePath(label, file) && !excluded(path.dirname(path.join(root, file)));
         const manifest = path.join(root, 'package.json');
         const version = isFile(manifest) ? readJson(manifest).version ?? '' : '';
         const source = sources[label] = { root, version };
@@ -261,14 +293,14 @@ function capture(project, engine, cli, previousCache, db, profile, fallback) {
                 const tab = item.indexOf('\t');
                 const [, oid, stage] = item.slice(0, tab).split(' ');
                 const filename = item.slice(tab + 1);
-                if (stage === '0' && sourcePath(label, filename)) files[`${label}/${filename}`] = oid;
+                if (stage === '0' && include(filename)) files[`${label}/${filename}`] = oid;
             }
             const loose = git(root, ['ls-files', '-z', '-m', '-d', '-o', '--exclude-standard']).toString('utf8').split('\0');
             for (const filename of new Set(loose.filter(Boolean))) {
-                if (sourcePath(label, filename)) record(label, path.join(root, filename), `${label}/${filename}`, algorithm);
+                if (include(filename)) record(label, path.join(root, filename), `${label}/${filename}`, algorithm);
             }
         } else {
-            for (const filename of walkFiles(root, ['bin', 'dist', 'temp', 'my-project', '.cache', 'external'])) {
+            for (const filename of walkFiles(root, ['bin', 'dist', 'temp', 'my-project', '.cache', 'external'], excluded)) {
                 const relative = toPosix(path.relative(root, filename));
                 if (sourcePath(label, relative)) record(label, filename, `${label}/${relative}`, algorithm);
             }
@@ -277,26 +309,27 @@ function capture(project, engine, cli, previousCache, db, profile, fallback) {
             const target = path.join(root, directory);
             if (directory === 'packages/platforms' && isDirectory(target)) {
                 for (const plugin of children(target).filter(isDirectory)) {
-                    for (const filename of walkFiles(plugin, ['docs', 'tests', 'test'])) {
+                    for (const filename of walkFiles(plugin, ['docs', 'tests', 'test'], excluded)) {
                         record(label, filename, `${label}/${toPosix(path.relative(root, filename))}`, algorithm);
                     }
                 }
             } else {
-                for (const filename of walkFiles(target)) {
+                for (const filename of walkFiles(target, [], excluded)) {
                     record(label, filename, `${label}/${toPosix(path.relative(root, filename))}`, algorithm);
                 }
             }
         }
         files[`${label}/@origin`] = root;
+        return excluded;
     }
 
     if (engine) {
         const config = path.join(engine, 'cc.config.json');
         if (isFile(config)) checkReadable(config);
-        rootFiles('engine', engine, ENGINE_ARTIFACTS);
+        const excluded = rootFiles('engine', engine, ENGINE_ARTIFACTS);
         const adaptation = Object.create(null);
         for (const directory of PLATFORM_ARTIFACTS) {
-            for (const filename of walkFiles(path.join(engine, directory))) {
+            for (const filename of walkFiles(path.join(engine, directory), [], excluded)) {
                 record('engine', filename, toPosix(path.relative(engine, filename)), 'sha1', adaptation);
             }
         }
@@ -371,5 +404,5 @@ function capture(project, engine, cli, previousCache, db, profile, fallback) {
 }
 
 module.exports = {
-    AREAS, PLATFORM_ARTIFACTS, PLATFORM_FINGERPRINT, area, capture, discover, gameMetadata, git, selectLearningBindings, sourcePath,
+    AREAS, PLATFORM_ARTIFACTS, PLATFORM_FINGERPRINT, area, capture, discover, gameBoundary, gameMetadata, git, selectLearningBindings, sourcePath,
 };
