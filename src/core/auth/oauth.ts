@@ -11,10 +11,13 @@ type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions)
  * Sign-in is the OAuth 2.0 authorization code grant for a public native client:
  * a loopback redirect (RFC 8252 §7.3) and S256 PKCE (RFC 7636) on every attempt.
  *
- * 待调试 / PENDING DEBUGGING: this follows the written protocol of the authorization service and has not
- * been run against a deployed one. Three values below come from that protocol's examples and must be
- * confirmed against the registered client and the service metadata before `cocos login` is relied on:
- * the client id, the endpoint paths, and the default service address.
+ * Run against the authorization service's test deployment on 2026-12-17, with COCOS_AUTH_URL and
+ * COCOS_TOKEN_URL naming it: a sign-in with the registered client id below, and the service's refusal of
+ * an authorization request without a challenge and of a token request whose verifier is missing or wrong.
+ *
+ * 待确认 / TO CONFIRM: the default service address and the endpoint paths below come from the examples of
+ * the service's protocol. No production deployment answers under them yet. Until one does, `cocos login`
+ * needs COCOS_AUTH_URL, and COCOS_TOKEN_URL where the token endpoint is on another host.
  */
 export const OAUTH_CLIENT_ID = 'cocos-cli';
 

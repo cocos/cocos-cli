@@ -4,7 +4,7 @@ import { defaultSessionFile, runLogout, startLogin } from '../core/auth/oauth';
 
 /**
  * Browser sign-in: OAuth 2.0 authorization code with PKCE and a loopback callback. The client id is fixed.
- * 待调试 / pending debugging against the deployed authorization service, see src/core/auth/oauth.ts.
+ * 待确认 / to confirm: the default service address, see src/core/auth/oauth.ts.
  */
 export class LoginCommand extends BaseCommand {
     register(): void {
