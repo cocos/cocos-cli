@@ -28,6 +28,8 @@ const config: IPlatformBuildPluginConfig = {
     },
     options: {
         ...baseNativeCommonOptions,
+        encrypted: { ...baseNativeCommonOptions.encrypted, hidden: false },
+        JobSystem: { ...baseNativeCommonOptions.JobSystem, hidden: false },
         compressZip: { ...baseNativeCommonOptions.compressZip, hidden: false },
         xxteaKey: { ...baseNativeCommonOptions.xxteaKey, hidden: false },
         executableName: {
@@ -72,7 +74,7 @@ const config: IPlatformBuildPluginConfig = {
             label: 'i18n:windows.options.cmakeGenerators',
             type: 'string',
             default: '',
-            hidden: true,
+            hidden: false,
         },
     },
     hooks: './hooks',
