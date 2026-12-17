@@ -122,7 +122,7 @@ export async function compressPVR(option: ICompressConfig) {
         '-q',
         quality,
         '-f',
-        `${compressFormat},UBN,lRGB`,
+        `${compressFormat},UBN,sRGB`,
     ];
 
     console.debug(`pvrtc compress command :  ${pvrTool} ${pvrOpts.join(' ')}`);
