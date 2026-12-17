@@ -150,6 +150,13 @@ import {
 import { ProcessRPC } from '../process-rpc';
 import { ReloadResult } from '../common';
 import { EditorService } from '../scene-process/service/editor';
+import {
+    canvasRevision,
+    resetCanvasRevisionForTesting,
+    STALE_SNAPSHOT,
+    type IGuardedSyncState,
+} from '../scene-process/service/core/canvas-revision';
+import type { ISaveOptions } from '../common';
 import { withoutRootSourceDigest } from '../scene-process/service/component/explicit-state';
 import { SchemaInsertTextAtLineInfo } from '../../../api/system/file-editor-schema';
 import { flushLiveSceneMutation } from '../../../api/scene/live-mutation';
@@ -201,6 +208,7 @@ describe('Editor lifecycle: saveCurrent, SAVE_CONFLICT RPC, reloadFromDisk, save
         let duringSave: () => void;
         const save = jest.fn();
         beforeEach(async () => {
+            resetCanvasRevisionForTesting();
             editor = new EditorService();
             editor.setImplicitSaveCheckConflict(true);
             disk = 'initial';
@@ -224,6 +232,10 @@ describe('Editor lifecycle: saveCurrent, SAVE_CONFLICT RPC, reloadFromDisk, save
                 }
             });
             await editor.open({ urlOrUUID: 'a' });
+        });
+
+        afterEach(() => {
+            resetCanvasRevisionForTesting();
         });
 
         test('rejects the invalid target before detaching or saving the old editor', async () => {
@@ -307,6 +319,107 @@ describe('Editor lifecycle: saveCurrent, SAVE_CONFLICT RPC, reloadFromDisk, save
             await editor.close({});
             expect(mockTerrain.saveAsset).toHaveBeenCalledTimes(1);
             expect(save).toHaveBeenCalledTimes(1);
+        });
+
+        test('save with expectedCanvas rejects an edit made before serialization without saving or marking undo saved', async () => {
+            mockUndo.isDirty.mockReturnValue(true);
+            const state = await editor.querySyncState() as IGuardedSyncState;
+            const prevImpl = mockRpcRequest.getMockImplementation()!;
+            let bumped = false;
+            mockRpcRequest.mockImplementation(async (mod, method, args) => {
+                if (method === 'queryTextSourceDigest' && !bumped) {
+                    bumped = true;
+                    canvasRevision.bump();
+                }
+                return prevImpl(mod, method, args);
+            });
+            mockUndo.markSaved.mockClear();
+
+            await expect(editor.save({
+                expectedCanvas: {
+                    runtimeId: state.runtimeId,
+                    uuid: state.uuid!,
+                    generation: state.generation,
+                    editRevision: state.editRevision,
+                },
+            } as ISaveOptions)).rejects.toMatchObject({ code: STALE_SNAPSHOT });
+            expect(save).not.toHaveBeenCalled();
+            expect(mockUndo.markSaved).not.toHaveBeenCalled();
+        });
+
+        test('save with expectedCanvas succeeds when the canvas version still matches', async () => {
+            mockUndo.isDirty.mockReturnValue(true);
+            const state = await editor.querySyncState() as IGuardedSyncState;
+
+            const saved = await editor.save({
+                expectedCanvas: {
+                    runtimeId: state.runtimeId,
+                    uuid: state.uuid!,
+                    generation: state.generation,
+                    editRevision: state.editRevision,
+                },
+            } as ISaveOptions);
+            expect(saved).toMatchObject({ uuid: 'a', sourceDigest: 'initial+' });
+            expect(save).toHaveBeenCalledTimes(1);
+            expect(mockUndo.markSaved).toHaveBeenCalledTimes(1);
+        });
+
+        test('save with expectedCanvas notes terrain assets if an edit arrives during terrain save', async () => {
+            mockUndo.isDirty.mockReturnValue(true);
+            const state = await editor.querySyncState() as IGuardedSyncState;
+            mockTerrain.saveAsset.mockImplementationOnce(async () => {
+                canvasRevision.bump();
+                return 0;
+            });
+
+            await expect(editor.save({
+                expectedCanvas: {
+                    runtimeId: state.runtimeId,
+                    uuid: state.uuid!,
+                    generation: state.generation,
+                    editRevision: state.editRevision,
+                },
+            } as ISaveOptions)).rejects.toThrow(/terrain assets may have been saved/);
+            expect(save).not.toHaveBeenCalled();
+        });
+
+        test('save leaves an edit made while terrain assets are written unsaved', async () => {
+            mockUndo.isDirty.mockReturnValue(true);
+            mockUndo.createCheckpoint.mockReturnValue({ commandId: 'before-terrain', generation: 1 });
+            mockTerrain.saveAsset.mockImplementationOnce(async () => {
+                mockUndo.createCheckpoint.mockReturnValue({ commandId: 'during-terrain', generation: 1 });
+                return 0;
+            });
+            mockUndo.markSaved.mockClear();
+            try {
+                await editor.save({});
+                expect(save).toHaveBeenCalledTimes(1);
+                expect(mockUndo.markSaved).toHaveBeenCalledWith({ commandId: 'before-terrain', generation: 1 });
+            } finally {
+                mockUndo.createCheckpoint.mockReset().mockReturnValue({ generation: 1, commandId: 'a' });
+            }
+        });
+
+        test('save with expectedCanvas rejects another target or an edit in progress before any write', async () => {
+            mockUndo.isDirty.mockReturnValue(true);
+            const state = await editor.querySyncState() as IGuardedSyncState;
+            const expectedCanvas = {
+                runtimeId: state.runtimeId,
+                uuid: state.uuid!,
+                generation: state.generation,
+                editRevision: state.editRevision,
+            };
+            await expect(editor.save({ urlOrUUID: 'b', expectedCanvas } as ISaveOptions)).rejects.toMatchObject({ code: STALE_SNAPSHOT });
+            const endInteraction = canvasRevision.beginInteraction();
+            try {
+                await expect(editor.save({
+                    expectedCanvas: { ...expectedCanvas, editRevision: canvasRevision.value },
+                } as ISaveOptions)).rejects.toMatchObject({ code: STALE_SNAPSHOT });
+            } finally {
+                endInteraction();
+            }
+            expect(mockTerrain.saveAsset).not.toHaveBeenCalled();
+            expect(save).not.toHaveBeenCalled();
         });
     });
 

@@ -17,6 +17,7 @@ interface ISceneUndoOption {
 interface ISceneUndoManagerOptions {
     maxStackSize?: number;
     snapshotAdapter?: ISnapshotAdapter;
+    onChange?: () => void;
 }
 
 interface IActiveGroup {
@@ -51,15 +52,22 @@ class SceneUndoManager {
     private _isApplying = false;
     private readonly _maxStackSize: number;
     private readonly _snapshotAdapter?: ISnapshotAdapter;
+    private readonly _onChange?: () => void;
 
     constructor(options: ISceneUndoManagerOptions = {}) {
         this._maxStackSize = options.maxStackSize ?? 100;
         this._snapshotAdapter = options.snapshotAdapter;
+        this._onChange = options.onChange;
+    }
+
+    private _notifyChange(): void {
+        this._onChange?.();
     }
 
     push(command: IUndoCommand): void {
         if (this._activeGroup) {
             this._activeGroup.children.push(command);
+            this._notifyChange();
             return;
         }
         this._pushToStack(command);
@@ -68,6 +76,7 @@ class SceneUndoManager {
     pushWithPrevious(command: IUndoCommand, options: IUndoPushWithPreviousOptions): void {
         if (this._activeGroup) {
             this._activeGroup.children.push(command);
+            this._notifyChange();
             return;
         }
 
@@ -154,6 +163,7 @@ class SceneUndoManager {
         this._snapshotRecordings.clear();
         this._activeRecordingUuidCounts.clear();
         this._activeGroup = null;
+        this._notifyChange();
     }
 
     // reset 的对外别名（IUndoService 同时暴露 reset/clearHistory）。
@@ -252,6 +262,7 @@ class SceneUndoManager {
             const keptCommands = appliedCommands.filter(command => !matchesUndoScope(command.meta.scope, scope));
             this._commandArray.splice(checkpointIndex + 1, appliedCommands.length, ...keptCommands);
             this._index = checkpointIndex;
+            this._notifyChange();
 
             const redoneCommands: IUndoCommand[] = [];
             for (const command of keptCommands) {
@@ -260,6 +271,7 @@ class SceneUndoManager {
                     await restoreCommands([...redoneCommands].reverse(), 'undo');
                     this._commandArray.splice(0, this._commandArray.length, ...originalCommands);
                     this._index = checkpointIndex;
+                    this._notifyChange();
                     await restoreCommands(appliedCommands, 'redo');
                     this._index = originalIndex;
                     return result;
@@ -298,6 +310,7 @@ class SceneUndoManager {
             label: options.label ?? 'Group',
             children: [],
         };
+        this._notifyChange();
         return id;
     }
 
@@ -310,6 +323,7 @@ class SceneUndoManager {
         this._activeGroup = null;
 
         if (group.children.length === 0) {
+            this._notifyChange();
             return { success: true, commandId: group.id, label: group.label };
         }
 
@@ -329,6 +343,7 @@ class SceneUndoManager {
         }
         const label = this._activeGroup.label;
         this._activeGroup = null;
+        this._notifyChange();
         return { success: true, commandId: groupId, label };
     }
 
@@ -363,6 +378,7 @@ class SceneUndoManager {
                 command.uuids.push(uuid);
             }
             this._addActiveRecordingUuids(uuidSet);
+            this._notifyChange();
             return command.id;
         }
 
@@ -376,6 +392,7 @@ class SceneUndoManager {
                 before: this._snapshotAdapter.capture([...uuidSet]),
             });
             this._addActiveRecordingUuids(uuidSet);
+            this._notifyChange();
             return id;
         }
 
@@ -387,6 +404,7 @@ class SceneUndoManager {
             }
         }
         this._addActiveRecordingUuids(uuidSet);
+        this._notifyChange();
         return command.id;
     }
 
@@ -411,6 +429,7 @@ class SceneUndoManager {
             } finally {
                 this._snapshotRecordings.delete(id);
                 this._removeActiveRecordingUuids(recording.uuids);
+                this._notifyChange();
             }
         }
 
@@ -422,6 +441,7 @@ class SceneUndoManager {
             this._removeCommand(this._autoCommands, id);
             this._removeCommand(this._manualCommands, id);
             this._removeActiveRecordingUuids(command.uuids);
+            this._notifyChange();
             return false;
         }
         if (!command.custom) {
@@ -447,16 +467,19 @@ class SceneUndoManager {
         if (snapshotRecording) {
             this._snapshotRecordings.delete(id);
             this._removeActiveRecordingUuids(snapshotRecording.uuids);
+            this._notifyChange();
             return true;
         }
         let removed = this._removeCommand(this._autoCommands, id);
         if (removed) {
             this._removeActiveRecordingUuids(removed.uuids);
+            this._notifyChange();
             return true;
         }
         removed = this._removeCommand(this._manualCommands, id);
         if (removed) {
             this._removeActiveRecordingUuids(removed.uuids);
+            this._notifyChange();
             return true;
         }
         return false;
@@ -469,6 +492,7 @@ class SceneUndoManager {
         this._commandArray.push(command);
         this._index = this._commandArray.length - 1;
         this._trimToMaxStackSize();
+        this._notifyChange();
     }
 
     private _trimToMaxStackSize(): void {
@@ -488,6 +512,7 @@ class SceneUndoManager {
 
     private async _applyCommand(command: IUndoCommand, direction: 'undo' | 'redo'): Promise<IUndoRedoResult> {
         this._isApplying = true;
+        this._notifyChange();
         try {
             return await command[direction]();
         } catch (e) {
@@ -500,6 +525,7 @@ class SceneUndoManager {
             };
         } finally {
             this._isApplying = false;
+            this._notifyChange();
         }
     }
 

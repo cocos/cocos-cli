@@ -1,4 +1,5 @@
 import { BaseService } from './core';
+import { canvasRevision } from './core/canvas-revision';
 import { register } from './core/decorator';
 import { SceneUndoManager } from './undo/scene-undo-manager';
 import { EventSourceType, NodeEventType, type IUndoService, type IUndoEvents, type IUndoBeginOptions, type IUndoCheckpoint, type IUndoCommand, type IUndoGroupOptions, type IUndoOperationOptions, type IUndoPushWithPreviousOptions, type IUndoRedoResult, type IUndoScope } from '../../common';
@@ -54,6 +55,7 @@ export class UndoService extends BaseService<IUndoEvents> implements IUndoServic
         super();
         this._undoMgr = new SceneUndoManager({
             snapshotAdapter: this._createSceneSnapshotAdapter(),
+            onChange: () => canvasRevision.bump(),
         });
     }
 
@@ -92,35 +94,49 @@ export class UndoService extends BaseService<IUndoEvents> implements IUndoServic
     }
 
     async undo(options?: IUndoOperationOptions): Promise<IUndoRedoResult> {
-        const wasDirty = this._undoMgr.isDirty();
-        const result = await this._undoMgr.undo(options);
-        if (result.success) {
-            try {
-                const { Service } = require('./core/decorator');
-                Service.Engine?.repaintInEditMode?.();
-            } catch (e) {
-                // Engine 可能还没初始化完成。
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        const endWrite = canvasRevision.beginWrite();
+        try {
+            const wasDirty = this._undoMgr.isDirty();
+            const result = await this._undoMgr.undo(options);
+            if (result.success) {
+                try {
+                    const { Service } = require('./core/decorator');
+                    Service.Engine?.repaintInEditMode?.();
+                } catch {
+                    // Engine 可能还没初始化完成。
+                }
+                this._emitDirtyIfChanged(wasDirty);
             }
-            this._emitDirtyIfChanged(wasDirty);
+            this.broadcast('undo:changed');
+            return result;
+        } finally {
+            endWrite();
         }
-        this.broadcast('undo:changed');
-        return result;
     }
 
     async redo(options?: IUndoOperationOptions): Promise<IUndoRedoResult> {
-        const wasDirty = this._undoMgr.isDirty();
-        const result = await this._undoMgr.redo(options);
-        if (result.success) {
-            try {
-                const { Service } = require('./core/decorator');
-                Service.Engine?.repaintInEditMode?.();
-            } catch (e) {
-                // Engine 可能还没初始化完成。
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        const endWrite = canvasRevision.beginWrite();
+        try {
+            const wasDirty = this._undoMgr.isDirty();
+            const result = await this._undoMgr.redo(options);
+            if (result.success) {
+                try {
+                    const { Service } = require('./core/decorator');
+                    Service.Engine?.repaintInEditMode?.();
+                } catch {
+                    // Engine 可能还没初始化完成。
+                }
+                this._emitDirtyIfChanged(wasDirty);
             }
-            this._emitDirtyIfChanged(wasDirty);
+            this.broadcast('undo:changed');
+            return result;
+        } finally {
+            endWrite();
         }
-        this.broadcast('undo:changed');
-        return result;
     }
 
     reset(): void {
@@ -158,13 +174,20 @@ export class UndoService extends BaseService<IUndoEvents> implements IUndoServic
     }
 
     async discardScopedChangesAfterCheckpoint(checkpoint: IUndoCheckpoint, scope: Partial<IUndoScope>): Promise<IUndoRedoResult> {
-        const wasDirty = this._undoMgr.isDirty();
-        const result = await this._undoMgr.discardScopedChangesAfterCheckpoint(checkpoint, scope);
-        if (result.success) {
-            this._emitDirtyIfChanged(wasDirty);
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        const endWrite = canvasRevision.beginWrite();
+        try {
+            const wasDirty = this._undoMgr.isDirty();
+            const result = await this._undoMgr.discardScopedChangesAfterCheckpoint(checkpoint, scope);
+            if (result.success) {
+                this._emitDirtyIfChanged(wasDirty);
+            }
+            this.broadcast('undo:changed');
+            return result;
+        } finally {
+            endWrite();
         }
-        this.broadcast('undo:changed');
-        return result;
     }
 
     hasDifferenceOutsideScope(checkpoint: IUndoCheckpoint, scope: Partial<IUndoScope>): boolean {
