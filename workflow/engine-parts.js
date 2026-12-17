@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { threadId } = require('node:worker_threads');
 
 const STATE_DIR = '.engine-parts';
 const NAME = /^[a-z][a-z0-9-]*$/;
@@ -83,6 +84,12 @@ function resolvePartOrder(catalog, names) {
 function platformParts(catalog, platform) {
     return Object.hasOwn(catalog.platforms, platform) ? catalog.platforms[platform] : catalog.defaultPlatform;
 }
+
+/**
+ * How engine-parts.json cuts the engine. A version in a registry records it, and so does an engine installed from one:
+ * archives cut one way do not hold the files another cut expects of them. Read from the parsed file, so line endings and spacing do not change it.
+ */
+const catalogDigest = catalog => `sha256:${crypto.createHash('sha256').update(JSON.stringify({ base: catalog.base, parts: catalog.parts })).digest('hex')}`;
 
 const hostKey = () => `${process.platform}-${process.arch}`;
 /** Which artifact of a part fits this machine: parts with machine-specific files have one per OS and CPU. */
@@ -176,100 +183,195 @@ function isAlive(pid) {
     try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
 }
 
-/** Names one lock directory instance: a lock removed and created again is a different instance. */
-const lockInstance = stat => `${stat.dev}:${stat.ino}:${stat.birthtimeMs}:${stat.mtimeMs}`;
+/*
+ * The directory lock.
+ *
+ * A held lock is the directory `lock` with one file in it, named after a token only its owner has. Each step that
+ * changes who holds the lock is a single file system operation that names exactly what it means to change:
+ *
+ *  - Taking the lock renames a directory prepared next to it, with the owner file already inside, to `lock`.
+ *    A held lock is never empty, and a directory cannot be renamed over a non-empty one, so this fails while somebody holds it.
+ *  - Giving the lock up, or taking over an abandoned one, deletes the owner file by its name, then the directory with rmdir,
+ *    which removes a directory only when it is empty.
+ *
+ * So a process that looked at the lock and was then stalled for any length of time cannot remove a lock taken since:
+ * that lock holds a file with another name, and the stalled process deletes nothing but the name it saw.
+ */
 
-/** Who holds the lock. Undefined while it is not written yet, or when the file is empty, cut short or not JSON. */
-async function readLockOwner(lock) {
-    try {
-        const owner = JSON.parse(await fsp.readFile(path.join(lock, 'owner.json'), 'utf8'));
-        return Number.isInteger(owner?.pid) && typeof owner.host === 'string' ? owner : undefined;
-    } catch { return undefined; }
-}
-
-/** Marker left by a reclaim that died mid-flight; waiters may clear it after this long. */
-const RECLAIM_STALE_MS = 30_000;
+/** What refuses a rename over an existing lock: ENOTEMPTY and EEXIST on POSIX, EPERM, EACCES and EBUSY on Windows. */
+const LOCK_TAKEN = new Set(['ENOTEMPTY', 'EEXIST', 'EPERM', 'EACCES', 'EBUSY']);
+/** What Windows answers when a directory that is being deleted is listed: it is gone a moment later. */
+const LOCK_LEAVING = new Set(['EPERM', 'EACCES', 'EBUSY']);
+/** How long the lock may stay out of reach while none is there (Windows, around the deletion of a directory) before it is an error. */
+const REFUSED_WITHOUT_LOCK_MS = 10_000;
 
 /**
- * Remove an abandoned lock, but only the instance the caller inspected (`seen`, from lockInstance).
- * Reclaimers take an exclusive marker first so a paused rename cannot move a lock another waiter
- * has already taken (and so acquisition and reclaim stay mutually exclusive).
+ * The locks this thread holds right now, by token. Shared through globalThis by every copy of this file loaded into the process.
+ * An owner file that names this process and thread but none of these tokens was left by an earlier process with the same number:
+ * a container that is started again gives its first process the same pid every time.
  */
-async function reclaimLock(lock, seen) {
-    const marker = `${lock}.reclaim`;
+const heldLocks = globalThis[Symbol.for('cocos-cli.engine-parts.held-locks')] ??= new Set();
+
+/** The owner's process has ended. Only a process on this machine can be checked. */
+function ownerIsGone(owner) {
+    if (owner.host !== os.hostname()) return false;
+    if (!isAlive(owner.pid)) return true;
+    return owner.pid === process.pid && owner.thread === threadId && !heldLocks.has(owner.token);
+}
+
+const removeCandidate = candidate => fsp.rm(candidate, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
+
+/**
+ * Put this process's lock in place. Returns true, or the error that refused it because the name is taken.
+ * The lock is prepared under a name of its own every time: a directory that could not be removed after a refused attempt
+ * (it goes to `leftovers`) is not in the way of the next one.
+ */
+async function takeLock(lock, token, leftovers) {
+    const candidate = `${lock}.${crypto.randomUUID()}`;
+    await fsp.mkdir(candidate);
     try {
-        await fsp.mkdir(marker);
-    } catch (error) {
-        if (error.code !== 'EEXIST' && error.code !== 'EPERM' && error.code !== 'EACCES') throw error;
-        if (error.code === 'EEXIST') {
-            const stat = await fsp.stat(marker).catch(() => undefined);
-            if (stat && Date.now() - stat.mtimeMs > RECLAIM_STALE_MS) await fsp.rm(marker, { recursive: true, force: true });
-        }
-        return false;
-    }
-    try {
-        const current = await fsp.stat(lock).catch(() => undefined);
-        if (!current || lockInstance(current) !== seen) return false;
-        await fsp.rm(lock, { recursive: true, force: true });
+        await fsp.writeFile(path.join(candidate, `${token}.json`), JSON.stringify({ pid: process.pid, thread: threadId, host: os.hostname(), since: Date.now(), token }));
+        await fsp.rename(candidate, lock);
         return true;
-    } finally {
-        await fsp.rm(marker, { recursive: true, force: true });
+    } catch (error) {
+        await removeCandidate(candidate).catch(() => leftovers.push(candidate));
+        if (!LOCK_TAKEN.has(error.code)) throw error;
+        return error;
     }
+}
+
+/**
+ * The files in the lock directory, each with the owner it names: `{ pid, host, since, token, file }`.
+ * `owner` is undefined for a file that is empty, cut short or not an owner. Undefined when there is no lock directory.
+ */
+async function readLockOwners(lock) {
+    let names;
+    try { names = await fsp.readdir(lock); } catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
+    const entries = [];
+    for (const name of names) {
+        const file = path.join(lock, name);
+        let owner;
+        try {
+            const parsed = JSON.parse(await fsp.readFile(file, 'utf8'));
+            if (Number.isInteger(parsed?.pid) && typeof parsed.host === 'string') owner = { ...parsed, file };
+        } catch (error) {
+            if (error.code === 'ENOENT') continue; // released while we were reading
+        }
+        entries.push({ name, owner });
+    }
+    return entries;
+}
+
+/** rmdir removes only an empty directory, so a lock somebody has taken in the meantime stays. */
+async function removeEmptyLock(lock) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+        try { await fsp.rmdir(lock); return; } catch (error) {
+            if (error.code === 'ENOENT') return;
+            const names = await fsp.readdir(lock).catch(() => undefined);
+            if (!names || names.length) return;
+            await sleep(20); // Windows keeps a directory for a moment after the last file in it was deleted
+        }
+    }
+}
+
+/** End the hold of exactly the owners named: delete their files, then the directory if that left it empty. */
+async function dropLockOwners(lock, names) {
+    for (const name of names) await fsp.rm(path.join(lock, name), { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
+    await removeEmptyLock(lock);
+}
+
+/**
+ * What to delete by hand when a lock is not taken over although its owner may be gone: the owner started on another machine,
+ * whose processes cannot be checked from here, or its process number is in use on this one, possibly by another program by now.
+ */
+function lockRecoveryHint(owner) {
+    if (!owner) return '';
+    if (owner.host !== os.hostname()) return ` It was started on ${owner.host}, which cannot be checked from this machine. If it is no longer running, delete ${owner.file} and try again.`;
+    return ` Process ${owner.pid} is running on this machine. If it is not the one that took the lock (a process number is used again after a restart), delete ${owner.file} and try again.`;
 }
 
 /**
  * Run `action` while holding a lock directory, so that one process at a time works on what it guards.
- * A lock whose owner process is gone (same host), or that nobody managed to write an owner into for `graceMs`, is taken over.
+ * A lock is taken over when its owner's process is gone (same machine), or when what is in it has not been a readable owner for `graceMs`.
+ * A lock held from another machine is never taken over: nothing here can tell a publisher that died from one that is slow.
+ * Nor is one whose process number belongs to another running program by now; the timeout message names the file to delete for both.
  */
-async function withDirectoryLock(lock, action, { timeoutMs = 60 * 60 * 1000, graceMs = 10_000, pollMs = 250, onWait, timeoutMessage } = {}) {
-    const deadline = Date.now() + timeoutMs;
+async function withDirectoryLock(lock, action, options) {
     const token = crypto.randomUUID();
-    let announced = false;
-    let unreadable;
-    let mine;
-    await fsp.mkdir(path.dirname(lock), { recursive: true });
-    for (;;) {
-        try {
-            await fsp.mkdir(lock);
-            mine = await fsp.stat(lock).catch(() => undefined);
-            break;
-        } catch (error) {
-            if (error.code !== 'EEXIST' && error.code !== 'EPERM' && error.code !== 'EACCES') throw error;
-            // Windows may refuse mkdir briefly after another process deleted the directory.
-            if (error.code !== 'EEXIST' && !(await fsp.stat(lock).catch(() => undefined))) {
-                if (Date.now() > deadline) throw error;
-                await sleep(pollMs);
-                continue;
-            }
-        }
-        const stat = await fsp.stat(lock).catch(() => undefined);
-        if (!stat) continue;
-        const seen = lockInstance(stat);
-        const owner = await readLockOwner(lock);
-        // The owner is not readable for a moment after the lock is created, and for good when its process died right then.
-        if (owner) unreadable = undefined; else if (unreadable?.instance !== seen) unreadable = { instance: seen, since: Date.now() };
-        const abandoned = owner ? owner.host === os.hostname() && !isAlive(owner.pid) : Date.now() - unreadable.since > graceMs;
-        if (abandoned && await reclaimLock(lock, seen)) continue;
-        if (Date.now() > deadline) throw new Error(timeoutMessage?.(owner) ?? `Timed out waiting for the lock ${lock}${owner ? ` held by pid ${owner.pid}` : ''}`);
-        if (!announced) { onWait?.(owner); announced = true; }
-        await sleep(pollMs);
-    }
+    const leftovers = [];
+    heldLocks.add(token);
     try {
-        // Written whole under a temporary name, so a waiter never reads half an owner.
-        const ownerFile = path.join(lock, 'owner.json');
-        await fsp.writeFile(`${ownerFile}.tmp`, JSON.stringify({ pid: process.pid, host: os.hostname(), since: Date.now(), token }));
-        await fsp.rename(`${ownerFile}.tmp`, ownerFile);
-        return await action();
+        return await runLocked(lock, token, leftovers, action, options);
     } finally {
-        // Release only a lock that is still ours: it may have been taken over while this process was stalled.
-        const owner = await readLockOwner(lock);
-        const stat = owner ? undefined : await fsp.stat(lock).catch(() => undefined);
-        if (owner ? owner.token === token : stat && mine && stat.dev === mine.dev && stat.ino === mine.ino) await fsp.rm(lock, { recursive: true, force: true });
+        heldLocks.delete(token);
+        for (const candidate of leftovers) await removeCandidate(candidate).catch(() => undefined);
     }
 }
 
+async function runLocked(lock, token, leftovers, action, { timeoutMs = 60 * 60 * 1000, graceMs = 10_000, pollMs = 250, onWait, timeoutMessage } = {}) {
+    const deadline = Date.now() + timeoutMs;
+    const unreadableSince = new Map();
+    let announced = false;
+    let refusedSince;
+    await fsp.mkdir(path.dirname(lock), { recursive: true });
+    for (;;) {
+        const refused = await takeLock(lock, token, leftovers);
+        if (refused === true) break;
+        let entries;
+        let unlisted;
+        try { entries = await readLockOwners(lock); } catch (error) {
+            if (!LOCK_LEAVING.has(error.code)) throw error;
+            unlisted = error;
+        }
+        const owner = entries?.find(entry => entry.owner)?.owner;
+        const expired = () => Date.now() > deadline;
+        const timeout = () => new Error(timeoutMessage?.(owner) ?? `Timed out waiting for the lock ${lock}${owner ? ` held by pid ${owner.pid}` : ''}.${lockRecoveryHint(owner)}`);
+        if (!entries) {
+            // No lock is there, or it is on its way out: its holder left just now. Anything else keeps failing, and is reported.
+            refusedSince ??= Date.now();
+            if (expired() || Date.now() - refusedSince > REFUSED_WITHOUT_LOCK_MS) throw unlisted ?? refused;
+            await sleep(Math.min(pollMs, 20));
+            continue;
+        }
+        refusedSince = undefined;
+        if (!entries.length) {
+            // An empty directory nobody holds: left by a process that stopped between deleting its owner file and the directory.
+            await removeEmptyLock(lock);
+            if (expired()) throw timeout();
+            await sleep(Math.min(pollMs, 20));
+            continue;
+        }
+        const now = Date.now();
+        for (const name of [...unreadableSince.keys()]) if (!entries.some(entry => entry.name === name)) unreadableSince.delete(name);
+        const abandoned = entries.every(entry => {
+            if (entry.owner) return ownerIsGone(entry.owner);
+            if (!unreadableSince.has(entry.name)) unreadableSince.set(entry.name, now);
+            return now - unreadableSince.get(entry.name) > graceMs;
+        });
+        if (abandoned) {
+            await dropLockOwners(lock, entries.map(entry => entry.name));
+            continue;
+        }
+        if (expired()) throw timeout();
+        if (!announced) { onWait?.(owner); announced = true; }
+        await sleep(pollMs);
+    }
+    // Only this process's own file: a lock that was taken over while this process was stalled belongs to somebody else now.
+    const release = () => dropLockOwners(lock, [`${token}.json`]);
+    let result;
+    try {
+        result = await action();
+    } catch (error) {
+        await release().catch(() => undefined);
+        throw error;
+    }
+    // What was asked for is done. A lock that would not go away is reported; it does not turn finished work into a failure.
+    await release().catch(error => console.error(`Could not release the lock ${lock}: ${error.message}. It ends with this process; delete ${path.join(lock, `${token}.json`)} if others keep waiting for it.`));
+    return result;
+}
+
 module.exports = {
-    STATE_DIR, readEngineParts, partOf, resolvePartOrder, platformParts, hostKey, artifactKey,
+    STATE_DIR, readEngineParts, catalogDigest, partOf, resolvePartOrder, platformParts, hostKey, artifactKey,
     readManagedEngine, readInstalledPart, partIsInstalled, missingParts, readLocalConfig, engineStoreRoot, normalizeRegistry, engineRegistry, findManagedEngine,
-    lockInstance, reclaimLock, withDirectoryLock,
+    readLockOwners, dropLockOwners, lockRecoveryHint, withDirectoryLock,
 };
