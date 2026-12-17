@@ -97,6 +97,7 @@
             "filter_linear": "线性"
         },
         "image": {
+            "description": "选择图片的导入类型，并设置是否垂直翻转。",
             "type_raw": "原始资源",
             "type_texture": "纹理",
             "type_normal_map": "法线贴图",

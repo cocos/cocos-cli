@@ -27,7 +27,7 @@ export const MaterialHandler: AssetHandler = {
         generateMenuInfo() {
             return [
                 {
-                    label: 'i18n:ENGINE.assets.newMaterial',
+                    label: 'i18n:assets.create_asset.material',
                     fullFileName: 'material.mtl',
                     template: `db://internal/default_file_content/${MaterialHandler.name}/default.mtl`,
                     group: 'material',

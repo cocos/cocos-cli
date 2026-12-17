@@ -24,7 +24,7 @@ export const RenderTextureHandler: AssetHandler = {
         generateMenuInfo() {
             return [
                 {
-                    label: 'i18n:ENGINE.assets.newRenderTexture',
+                    label: 'i18n:assets.create_asset.render_texture',
                     fullFileName: 'render-texture.rt',
                     template: `db://internal/default_file_content/${RenderTextureHandler.name}/default.rt`,
                     name: 'default',

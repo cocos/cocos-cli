@@ -14,7 +14,7 @@ const AnimationGraphVariantHandler: AssetHandler = {
         generateMenuInfo() {
             return [
                 {
-                    label: 'i18n:ENGINE.assets.newAnimationGraphVariant',
+                    label: 'i18n:assets.create_asset.animation_graph_variant',
                     fullFileName: 'Animation Graph Varint.animgraphvari',
                     template: `db://internal/default_file_content/${AnimationGraphVariantHandler.name}/default.animgraphvari`,
                     group: 'animation',

@@ -53,6 +53,28 @@
     "create_asset": {
         "title": "创建资源",
         "folder": "文件夹",
+        "terrain": "地形",
+        "typescript": "脚本 (TypeScript)",
+        "scene": {
+            "3d": "3D 场景",
+            "2d": "2D 场景",
+            "quality": "高质量场景"
+        },
+        "prefab": "预制 (Prefab)",
+        "texture_cube": "立方体贴图",
+        "render_texture": "渲染纹理 (Render Texture)",
+        "material": "材质",
+        "physics_material": "物理材质",
+        "effect": "传统无光照着色器 (Effect)",
+        "surface_effect": "表面着色器 (Effect)",
+        "effect_header": "着色器片段 (Chunk)",
+        "animation_clip": "动画剪辑 (Animation Clip)",
+        "animation_graph": "动画图 (Animation Graph)",
+        "animation_graph_script": "动画状态组件 (Animation Graph Script)",
+        "animation_graph_variant": "动画图变体 (Animation Graph Variant)",
+        "animation_mask": "动画遮罩 (Animation Mask)",
+        "auto_atlas": "自动图集配置",
+        "label_atlas": "艺术字配置",
         "fail": {
             "unknown": "创建资源 ({target}) 失败: 未知错误",
             "type": "创建资源失败: 传入的资源类型 ({type}) 无法识别",
