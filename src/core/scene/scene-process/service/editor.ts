@@ -1,5 +1,15 @@
 import cc from 'cc';
 import { BaseService, register, Service, queryRegisteredService } from './core';
+import {
+    canvasRevision,
+    readExpectedCanvas,
+    runtimeIdOf,
+    STALE_SNAPSHOT,
+    STALE_SNAPSHOT_PREFIX,
+    staleSnapshotError,
+    type ExpectedCanvas,
+    type GuardedReloadResult,
+} from './core/canvas-revision';
 import { InternalServiceEvents } from './core/internal-events';
 import {
     IBaseIdentifier,
@@ -33,16 +43,64 @@ import dumpUtil from './dump';
 import { restoreNodeSnapshotDump, restoreComponentSnapshotDump } from './undo/commands/command-utils-shared';
 import { ServiceEvents } from './core/global-events';
 
+/** Marks no command as saved, so the canvas stays dirty. */
+const UNSAVED_CHECKPOINT: IUndoCheckpoint = { commandId: null, generation: -1 };
+const MAX_RECORDED_CHANGES = 1000;
+
 function createSaveCheckpoint(): IUndoCheckpoint | undefined {
     try {
         const undo = Service.Undo;
         if (!undo) return undefined;
         if (undo.hasActiveRecording?.() || undo.isGroupActive?.()) {
-            return { commandId: null, generation: -1 };
+            return UNSAVED_CHECKPOINT;
         }
         return undo.createCheckpoint?.();
     } catch {
         return undefined;
+    }
+}
+
+interface ReloadGuard {
+    generation: number;
+    editRevision: number;
+    stale: boolean;
+}
+
+function undoHasActiveRecordingOrGroup(): boolean {
+    try {
+        const undo = Service.Undo;
+        return Boolean(undo?.hasActiveRecording?.() || undo?.isGroupActive?.());
+    } catch {
+        return false;
+    }
+}
+
+function matchesCanvas(service: EditorService, expected: ExpectedCanvas, uuid: string | null, generation: number): boolean {
+    return expected.runtimeId === runtimeIdOf(service)
+        && expected.uuid === uuid
+        && expected.generation === generation
+        && expected.editRevision === canvasRevision.value;
+}
+
+/** Edits that have started but not finished. A guarded save or close must not interleave with them. */
+function isCanvasBusy(lockCount: number): boolean {
+    return canvasRevision.busy
+        || lockCount > 0
+        || canvasRevision.swapGate() !== undefined
+        || undoHasActiveRecordingOrGroup();
+}
+
+/** Throws unless `expected` still names the open canvas at its current revision with no edit in progress. */
+function assertExpectedCanvas(
+    service: EditorService,
+    expected: ExpectedCanvas | 'invalid',
+    targetsCurrent: boolean,
+    busy: boolean,
+    action: string,
+): void {
+    const session = service.getEditorSession();
+    if (expected === 'invalid' || !targetsCurrent || busy || !matchesCanvas(service, expected, session.uuid, session.generation)) {
+        throw staleSnapshotError(`canvas changed before ${action}`);
     }
 }
 
@@ -68,7 +126,10 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
     private implicitSaveCheckConflict = false;
 
     setImplicitSaveCheckConflict(on: boolean): void {
-        this.implicitSaveCheckConflict = on;
+        if (this.implicitSaveCheckConflict !== on) {
+            this.implicitSaveCheckConflict = on;
+            canvasRevision.bump();
+        }
     }
 
     get checksImplicitSaves(): boolean {
@@ -91,9 +152,9 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
         }
     }
 
-    private async saveBeforeClose(): Promise<void> {
+    private async saveBeforeClose(expected?: ExpectedCanvas | 'invalid'): Promise<void> {
         if (!this._isCanvasPristine()) {
-            await this.saveUnlocked({});
+            await this.saveUnlocked(expected === undefined ? {} : { expectedCanvas: expected } as ISaveOptions);
             if (!this._isCanvasPristine()) {
                 throw Object.assign(new Error('保存期间画布发生变化，无法关闭'), { code: 'DIRTY' });
             }
@@ -110,6 +171,8 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
     }
 
     public async lock() {
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
         if (this.reloadPromise) {
             await this.reloadPromise;
         }
@@ -166,6 +229,9 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
         const root = this.getRootNode();
         const snapshot = {
             ...session,
+            runtimeId: runtimeIdOf(this),
+            editRevision: canvasRevision.value,
+            busy: isCanvasBusy(this.lockCount),
             dirty: !!root && !this._isCanvasPristine(),
             implicitSaveCheckConflict: this.implicitSaveCheckConflict,
             inPreview: this.isRuntimeSceneAdopted,
@@ -175,6 +241,12 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
         const loaded = this.loadedPrefabs(root);
         const rpc = Rpc.getInstance();
         const paths = await Promise.all([session.uuid, ...loaded.keys()].map(uuid => rpc.request('assetManager', 'queryPath', [uuid])));
+        // The fields above were read before the await; an edit or swap since then makes them inconsistent.
+        if (canvasRevision.value !== snapshot.editRevision
+            || this.editorSessionGeneration !== session.generation
+            || this.currentEditorUuid !== session.uuid) {
+            snapshot.busy = true;
+        }
         const dependencies = Array.from(loaded, ([uuid, sourceDigest], i) => ({ uuid, sourceDigest, path: paths[i + 1] }))
             .filter(dep => /\.tprefab$/i.test(dep.path));
         return { ...snapshot, path: paths[0] || null, dependencies };
@@ -280,36 +352,43 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
 
     /** Apply one remote gesture under the owner's undo recorder. Transport checks the base revision. */
     async applyRecordedChanges(changes: SceneRecordedChange[], label = 'Editor gesture'): Promise<void> {
-        if (!Array.isArray(changes) || !changes.length || changes.length > 1000) throw new Error('Invalid recorded change set');
-        const scene = cc.director.getScene();
-        const targets = changes.map(change => {
-            if (!change || typeof change.uuid !== 'string' || !['node', 'component'].includes(change.kind) || !change.dump) {
-                throw new Error('Invalid recorded change');
-            }
-            const target = change.kind === 'node' ? EditorExtends.Node.getNode(change.uuid) : EditorExtends.Component.getComponent(change.uuid);
-            const node = change.kind === 'node' ? target as cc.Node : (target as cc.Component)?.node;
-            if (!target || !node || (node !== scene && !node.isChildOf(scene!))) throw new Error(`Recorded target no longer exists: ${change.uuid}`);
-            const before = change.kind === 'node' ? dumpUtil.dumpNode(target as cc.Node) : dumpUtil.dumpComponent(target as cc.Component);
-            return { change, target, node, before: JSON.parse(JSON.stringify(before)) };
-        });
-        const restore = async (item: typeof targets[number], dump: any) => {
-            if (item.change.kind === 'node') {
-                await restoreNodeSnapshotDump(item.target as cc.Node, dump, {
-                    updateNodeName: (uuid, name) => EditorExtends.Node.updateNodeName(uuid, name),
-                });
-            } else await restoreComponentSnapshotDump(item.target as cc.Component, dump);
-        };
-        const recording = Service.Undo.beginRecording(changes.map(change => change.uuid), { label });
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        const endWrite = canvasRevision.beginWrite();
         try {
-            for (const item of targets) await restore(item, item.change.dump);
-            await Service.Undo.endRecording(recording);
-        } catch (error) {
-            try { for (const item of targets) await restore(item, item.before); }
-            finally { Service.Undo.cancelRecording(recording); }
-            throw error;
+            if (!Array.isArray(changes) || !changes.length || changes.length > MAX_RECORDED_CHANGES) throw new Error('Invalid recorded change set');
+            const scene = cc.director.getScene();
+            const targets = changes.map(change => {
+                if (!change || typeof change.uuid !== 'string' || !['node', 'component'].includes(change.kind) || !change.dump) {
+                    throw new Error('Invalid recorded change');
+                }
+                const target = change.kind === 'node' ? EditorExtends.Node.getNode(change.uuid) : EditorExtends.Component.getComponent(change.uuid);
+                const node = change.kind === 'node' ? target as cc.Node : (target as cc.Component)?.node;
+                if (!target || !node || (node !== scene && !node.isChildOf(scene!))) throw new Error(`Recorded target no longer exists: ${change.uuid}`);
+                const before = change.kind === 'node' ? dumpUtil.dumpNode(target as cc.Node) : dumpUtil.dumpComponent(target as cc.Component);
+                return { change, target, node, before: JSON.parse(JSON.stringify(before)) };
+            });
+            const restore = async (item: typeof targets[number], dump: any) => {
+                if (item.change.kind === 'node') {
+                    await restoreNodeSnapshotDump(item.target as cc.Node, dump, {
+                        updateNodeName: (uuid, name) => EditorExtends.Node.updateNodeName(uuid, name),
+                    });
+                } else await restoreComponentSnapshotDump(item.target as cc.Component, dump);
+            };
+            const recording = Service.Undo.beginRecording(changes.map(change => change.uuid), { label });
+            try {
+                for (const item of targets) await restore(item, item.change.dump);
+                await Service.Undo.endRecording(recording);
+            } catch (error) {
+                try { for (const item of targets) await restore(item, item.before); }
+                finally { Service.Undo.cancelRecording(recording); }
+                throw error;
+            }
+            for (const item of targets) ServiceEvents.emit('node:change', item.node, { source: 'editor-session', type: 'set-property' });
+            Service.Engine.repaintInEditMode();
+        } finally {
+            endWrite();
         }
-        for (const item of targets) ServiceEvents.emit('node:change', item.node, { source: 'editor-session', type: 'set-property' });
-        Service.Engine.repaintInEditMode();
     }
 
     getRootNode(): cc.Scene | cc.Node | null {
@@ -473,7 +552,13 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
         const urlOrUUID = params.urlOrUUID ?? this.currentEditorUuid;
         try {
             const currentEditorUuid = this.currentEditorUuid;
-            if (!urlOrUUID || !currentEditorUuid) return true;
+            const expected = readExpectedCanvas(params);
+            if (!urlOrUUID || !currentEditorUuid) {
+                if (expected !== undefined) {
+                    throw staleSnapshotError('canvas changed before close');
+                }
+                return true;
+            }
 
             const assetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [urlOrUUID]);
             const editor = assetInfo
@@ -482,6 +567,11 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
                     || (params.allowDeletedSourceFallback && params.expectedCurrentUuid === currentEditorUuid)
                     ? this.editorMap.get(currentEditorUuid)
                     : undefined;
+            if (expected !== undefined) {
+                // A guarded close must close the canvas the caller observed, not report success for another asset.
+                const targetsCurrent = !!editor && editor === this.editorMap.get(currentEditorUuid);
+                assertExpectedCanvas(this, expected, targetsCurrent, isCanvasBusy(this.lockCount), 'close');
+            }
             if (!editor) {
                 if (!assetInfo) {
                     throw new Error(`通过 ${urlOrUUID} 请求资源失败`);
@@ -491,11 +581,16 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
 
             let result: boolean;
             if (this.implicitSaveCheckConflict) {
-                if (params.save !== false) await this.saveBeforeClose();
+                if (params.save !== false) await this.saveBeforeClose(expected);
                 result = await this.closeProtected(editor, params.save !== false);
             } else {
                 this.invalidateEditorSession();
-                if (params.save !== false) await this.saveTerrainAssets();
+                if (params.save !== false) {
+                    await this.saveTerrainAssets();
+                    if (expected !== undefined) {
+                        assertExpectedCanvas(this, expected, true, isCanvasBusy(this.lockCount), 'close (terrain assets may have been saved)');
+                    }
+                }
                 result = await editor.close({ save: params.save ?? true });
             }
 
@@ -533,9 +628,16 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
     private async saveUnlocked(params: ISaveOptions): Promise<IAssetInfo> {
         const urlOrUUID = params.urlOrUUID ?? this.currentEditorUuid;
         try {
+            const expected = readExpectedCanvas(params);
             const checkConflict = params.checkConflict ?? this.implicitSaveCheckConflict;
             const strict = (this.implicitSaveCheckConflict && checkConflict) || params.expectedDigest !== undefined;
             const { assetInfo, currentEditorUuid, editor } = await this.resolveSaveTarget(urlOrUUID, strict);
+            const assertExpected = (action: string) => {
+                if (expected !== undefined) {
+                    assertExpectedCanvas(this, expected, assetInfo.uuid === currentEditorUuid, isCanvasBusy(this.lockCount), action);
+                }
+            };
+            assertExpected('save');
             let options: SaveAssetOptions | undefined = params.checkConflict ? { checkConflict: true } : undefined;
             if (strict && isTextSceneFile(assetInfo.file || assetInfo.url)) {
                 if (params.checkConflict === false) throw new Error('expectedDigest cannot be combined with checkConflict: false');
@@ -546,9 +648,12 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
                 }
                 const expectedDigest = await assertTextSourceFresh(assetInfo, params.expectedDigest ?? getRootSourceDigest(editor.getRootNode()));
                 options = { checkConflict: true, expectedDigest };
+                assertExpected('save');
             }
-            await this.saveTerrainAssets();
+            // Taken before the terrain write, so edits made while it is pending stay unsaved.
             const checkpoint = createSaveCheckpoint();
+            await this.saveTerrainAssets();
+            assertExpected('save (terrain assets may have been saved)');
             const result = assetInfo.uuid === currentEditorUuid
                 ? await editor.save(options)
                 : await this.recoverDeletedSourceTo(assetInfo, currentEditorUuid, editor);
@@ -675,6 +780,17 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
                 message: `当前打开的资源 (${currentEditorUuid}) 与期望资源 (${params.expectedUuid}) 不一致`,
             };
         }
+        const expected = readExpectedCanvas(params);
+        if (expected !== undefined && (expected === 'invalid' || !matchesCanvas(this, expected, currentEditorUuid, this.editorSessionGeneration))) {
+            const stale: GuardedReloadResult = {
+                ok: false,
+                code: 'DIRTY',
+                reason: STALE_SNAPSHOT,
+                uuid: currentEditorUuid,
+                message: `${STALE_SNAPSHOT_PREFIX}canvas changed before reload`,
+            };
+            return stale;
+        }
         const protectedReload = this.implicitSaveCheckConflict;
         if (!params?.discardDirty && (protectedReload ? !this._isCanvasPristine() : this._isUndoDirty())) {
             return {
@@ -686,7 +802,14 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
         }
 
         const checkpoint = protectedReload && !params?.discardDirty ? Service.Undo.createCheckpoint() : undefined;
-        const load = () => this.reloadCandidate(editor, currentEditorUuid, protectedReload, checkpoint);
+        const guard: ReloadGuard | undefined = protectedReload
+            ? {
+                generation: this.editorSessionGeneration,
+                editRevision: expected !== undefined ? expected.editRevision : canvasRevision.value,
+                stale: expected !== undefined,
+            }
+            : undefined;
+        const load = () => this.reloadCandidate(editor, currentEditorUuid, protectedReload, checkpoint, guard);
         return protectedReload ? this.withDiskReload(load) : load();
     }
 
@@ -763,6 +886,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
         currentEditorUuid: string,
         protectedReload: boolean,
         checkpoint?: IUndoCheckpoint,
+        guard?: ReloadGuard,
     ): Promise<IReloadFromDiskResult> {
         await this.waitLocks();
         if (this.reloadPromise) {
@@ -830,47 +954,85 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             };
         }
 
-        if (checkpoint) {
-            const current = Service.Undo.createCheckpoint();
-            if (!this._isCanvasPristine() || current.generation !== checkpoint.generation || current.commandId !== checkpoint.commandId) {
-                return { ok: false, code: 'DIRTY', uuid: currentEditorUuid, message: '重载期间画布发生变化' };
-            }
-        }
-        this.emitInternal(InternalServiceEvents.EditorReloadClose);
         let committed: { entity: TEditorEntity; sourceDigest?: string };
-        try {
-            committed = await editor.commitReloadFromDisk(prepared, refreshedInfo, !protectedReload);
-        } catch (error) {
-            let rolledBack = false;
-            try {
-                await editor.rollbackReloadFromDisk(prepared);
-                rolledBack = true;
-            } catch (rollbackError) {
-                console.error('[reloadFromDisk] rollback failed:', rollbackError);
+        let editedDuringSwap = false;
+        let releaseSwap: (() => void) | undefined;
+        if (guard) {
+            if (this.lockPromise) {
+                await this.waitLocks();
             }
-            const message = error instanceof Error ? error.message : String(error);
-            return {
+            const rejectDirty = (detail: string): GuardedReloadResult => ({
                 ok: false,
-                code: 'LOAD_FAILED',
+                code: 'DIRTY',
+                ...(guard.stale ? { reason: STALE_SNAPSHOT } : {}),
                 uuid: currentEditorUuid,
-                url: refreshedInfo.url,
-                message,
-                diagnostics: [{ severity: 'error', code: 'LOAD_FAILED', message }],
-                rolledBack,
-            };
-        } finally {
-            this.emitInternal(InternalServiceEvents.EditorReloadOpen);
+                message: guard.stale ? `${STALE_SNAPSHOT_PREFIX}${detail}` : detail,
+            });
+            if (this.lockCount !== 0) {
+                return rejectDirty('提交重载前画布仍被锁定');
+            }
+            if (canvasRevision.value !== guard.editRevision) {
+                return rejectDirty('重载期间画布发生变化');
+            }
+            // An undo recording is not checked here: the pristine check covers it, and `discardDirty` overrides it.
+            if (canvasRevision.busy) {
+                return rejectDirty('提交重载前画布仍有进行中的编辑');
+            }
+            if (this.currentEditorUuid !== currentEditorUuid || this.editorSessionGeneration !== guard.generation) {
+                return rejectDirty('提交重载前编辑会话已变化');
+            }
+            if (checkpoint) {
+                const current = Service.Undo.createCheckpoint();
+                if (!this._isCanvasPristine() || current.generation !== checkpoint.generation || current.commandId !== checkpoint.commandId) {
+                    return rejectDirty('重载期间画布发生变化');
+                }
+            }
+            releaseSwap = canvasRevision.holdSwap();
         }
 
-        this.invalidateEditorSession();
         try {
-            const prefabService = queryRegisteredService<{ invalidateSoftReload?: () => void }>('Prefab');
-            prefabService?.invalidateSoftReload?.();
-        } catch {
-            // Prefab service may not be registered.
+            this.emitInternal(InternalServiceEvents.EditorReloadClose);
+            // Previews end on close; only edits after this point count as made during the swap.
+            const baseline = canvasRevision.value;
+            try {
+                committed = await editor.commitReloadFromDisk(prepared, refreshedInfo, !protectedReload);
+                editedDuringSwap = guard !== undefined && canvasRevision.value !== baseline;
+            } catch (error) {
+                let rolledBack = false;
+                try {
+                    await editor.rollbackReloadFromDisk(prepared);
+                    rolledBack = true;
+                } catch (rollbackError) {
+                    console.error('[reloadFromDisk] rollback failed:', rollbackError);
+                }
+                const message = error instanceof Error ? error.message : String(error);
+                const failed: GuardedReloadResult = {
+                    ok: false,
+                    code: 'LOAD_FAILED',
+                    uuid: currentEditorUuid,
+                    url: refreshedInfo.url,
+                    message,
+                    diagnostics: [{ severity: 'error', code: 'LOAD_FAILED', message }],
+                    rolledBack,
+                    ...(guard && canvasRevision.value !== baseline ? { editedDuringSwap: true } : {}),
+                };
+                return failed;
+            } finally {
+                this.emitInternal(InternalServiceEvents.EditorReloadOpen);
+            }
+
+            this.invalidateEditorSession();
+            try {
+                const prefabService = queryRegisteredService<{ invalidateSoftReload?: () => void }>('Prefab');
+                prefabService?.invalidateSoftReload?.();
+            } catch {
+                // Prefab service may not be registered.
+            }
+            this._clearUndoHistory();
+            this._markUndoSaved(editedDuringSwap ? UNSAVED_CHECKPOINT : undefined);
+        } finally {
+            releaseSwap?.();
         }
-        this._clearUndoHistory();
-        this._markUndoSaved();
 
         const restoredSelection: string[] = [];
         try {
@@ -902,14 +1064,16 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
 
         this.broadcast('editor:reload');
         console.log(`从磁盘重载 ${refreshedInfo.url}`);
-        return {
+        const reloaded: GuardedReloadResult = {
             ok: true,
             code: 'OK',
             uuid: currentEditorUuid,
             url: refreshedInfo.url,
             sourceDigest: committed.sourceDigest,
             restoredSelection,
+            ...(editedDuringSwap ? { editedDuringSwap: true } : {}),
         };
+        return reloaded;
     }
 
     public async reloadForSession(params: IReloadOptions, session: IEditorSessionSnapshot): Promise<ReloadResult> {
@@ -951,15 +1115,18 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             }
 
             this.reloadPromise = (async () => {
+                const endWrite = canvasRevision.beginWrite();
                 try {
                     let currentParams: IReloadOptions | null = params;
                     while (currentParams) {
                         await this.waitLocks();
                         // 重载不是对外的编辑器关闭/打开；这里只复用内部内容卸载/挂载边界。
                         this.emitInternal(InternalServiceEvents.EditorReloadClose);
+                        canvasRevision.bump();
                         try {
                             await editor.reload();
                         } finally {
+                            canvasRevision.bump();
                             this.emitInternal(InternalServiceEvents.EditorReloadOpen);
                         }
 
@@ -982,6 +1149,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
                     console.error(error);
                     return ReloadResult.FAILED;
                 } finally {
+                    endWrite();
                     this.reloadPromise = null;
                     this._isReloading = false;
                 }

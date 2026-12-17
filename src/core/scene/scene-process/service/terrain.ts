@@ -1,5 +1,6 @@
 import { Component, Terrain, TerrainAsset, TerrainInfo, TerrainLayer, Texture2D, TERRAIN_MAX_LAYER_COUNT } from 'cc';
 import { BaseService, queryRegisteredService, register } from './core';
+import { canvasRevision } from './core/canvas-revision';
 import { ServiceEvents } from './core/global-events';
 import { TerrainDataSession, resolveTerrainSession, type TerrainSession } from './core/terrain-session';
 import { getEditorNodeByUuid, getEditorNodeByPath } from './utils/editor-node';
@@ -193,6 +194,9 @@ function normalizeLayerPatch(value: unknown): ITerrainLayerPatch | null {
 function statesEqual(left: unknown, right: unknown): boolean {
     return JSON.stringify(left) === JSON.stringify(right);
 }
+
+/** Bumped on every edit, so a save only clears the dirty flag for the data it wrote. */
+const editSerials = new WeakMap<Terrain, number>();
 
 /**
  * Terrain asset lifecycle and target-safe editor-session access.
@@ -622,6 +626,8 @@ export class TerrainService extends BaseService<ITerrainEvents> implements ITerr
     private setDirty(component: Terrain, value: boolean) {
         (component as any).isTerrainChange = value;
         if (value) {
+            editSerials.set(component, (editSerials.get(component) ?? 0) + 1);
+            canvasRevision.bump();
             this.emit('terrain:changed', component);
         }
     }
@@ -708,12 +714,13 @@ export class TerrainService extends BaseService<ITerrainEvents> implements ITerr
                 continue;
             }
             try {
+                const serial = editSerials.get(terrain);
                 const saved = await sceneAssetBinaryClient.save(uuid, this.serialize(terrain));
                 if (!saved || saved.uuid !== uuid) {
                     result = 2;
                     continue;
                 }
-                this.setDirty(terrain, false);
+                if (editSerials.get(terrain) === serial) this.setDirty(terrain, false);
                 if (result !== 2) result = 0;
             } catch (error) {
                 console.error('[Terrain] saveAsset failed:', error);

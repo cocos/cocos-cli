@@ -616,6 +616,131 @@ describe('SceneUndoManager', () => {
         expect(unrelatedCommand.calls).toEqual([]);
         expect(sceneCommand.calls).toEqual([]);
     });
+
+    describe('onChange notifications', () => {
+        it('notifies on every structural mutation and never on read/save-mark queries', async () => {
+            let value = 0;
+            const onChange = jest.fn();
+            const manager = new SceneUndoManager({
+                onChange,
+                snapshotAdapter: {
+                    capture: () => new Map([['n1', value]]),
+                    apply: async (data: Map<string, number>) => {
+                        value = data.get('n1') ?? value;
+                        return { success: true };
+                    },
+                    equals: (a: Map<string, number>, b: Map<string, number>) => a.get('n1') === b.get('n1'),
+                },
+            });
+
+            const expectNotifies = async (label: string, action: () => unknown | Promise<unknown>) => {
+                onChange.mockClear();
+                await action();
+                // The label names the action in a failure diff.
+                expect({ label, notified: onChange.mock.calls.length > 0 }).toEqual({ label, notified: true });
+            };
+
+            await expectNotifies('push', () => manager.push(new ControlledCommand('p1')));
+            const groupId = (() => {
+                onChange.mockClear();
+                const id = manager.beginGroup({ label: 'G' });
+                expect(onChange.mock.calls.length).toBeGreaterThanOrEqual(1);
+                return id;
+            })();
+            await expectNotifies('push inside group', () => manager.push(new ControlledCommand('g1')));
+            await expectNotifies('endGroup', () => manager.endGroup(groupId));
+
+            const emptyGroupId = manager.beginGroup({ label: 'Empty' });
+            await expectNotifies('endGroup empty', () => manager.endGroup(emptyGroupId));
+
+            const canceledGroupId = manager.beginGroup({ label: 'Cancel' });
+            await expectNotifies('cancelGroup', () => manager.cancelGroup(canceledGroupId));
+
+            await expectNotifies('pushWithPrevious', () => manager.pushWithPrevious(
+                new ControlledCommand('p2', true, { editorType: 'scene' }, 'node:set-property'),
+                { type: 'merged', scope: { editorType: 'scene' }, previousScope: { editorType: 'scene' }, previousTypes: ['test'] },
+            ));
+
+            await expectNotifies('undo success', () => manager.undo());
+            await expectNotifies('redo success', () => manager.redo());
+
+            manager.push(new ControlledCommand('fail-cmd', false));
+            await expectNotifies('undo failure', () => manager.undo());
+
+            // Recording with changes
+            const rec1 = (() => {
+                onChange.mockClear();
+                const id = manager.beginRecording('n1', { label: 'rec1' });
+                expect(onChange.mock.calls.length).toBeGreaterThanOrEqual(1);
+                return id;
+            })();
+            value = 42;
+            await expectNotifies('endRecording with change', () => manager.endRecording(rec1));
+
+            // Recording without changes
+            const rec2 = manager.beginRecording('n1', { label: 'rec2' });
+            await expectNotifies('endRecording without change', () => manager.endRecording(rec2));
+
+            // Canceled recording
+            const rec3 = manager.beginRecording('n1', { label: 'rec3' });
+            await expectNotifies('cancelRecording', () => manager.cancelRecording(rec3));
+
+            // discardScopedChangesAfterCheckpoint
+            const cp = manager.createCheckpoint();
+            manager.push(new ControlledCommand('scoped', true, { editorType: 'animation' }, 'anim'));
+            await expectNotifies('discardScopedChangesAfterCheckpoint', () =>
+                manager.discardScopedChangesAfterCheckpoint(cp, { editorType: 'animation' }),
+            );
+
+            await expectNotifies('reset', () => manager.reset());
+            await expectNotifies('clearHistory', () => manager.clearHistory());
+
+            // Queries & save-marking must NOT invoke onChange
+            manager.push(new ControlledCommand('q1'));
+            onChange.mockClear();
+            manager.markSaved();
+            const queryCp = manager.createCheckpoint();
+            manager.isDirty();
+            manager.canUndo();
+            manager.canRedo();
+            manager.isApplying();
+            manager.isGroupActive();
+            manager.hasActiveRecording();
+            manager.hasScopedDifference(queryCp, {});
+            manager.hasScopedDifferenceAfterCheckpoint(queryCp, {});
+            manager.hasDifferenceOutsideScope(queryCp, {});
+            expect(onChange).not.toHaveBeenCalled();
+        });
+
+        it('notifies before an async undo command settles', async () => {
+            const onChange = jest.fn();
+            const manager = new SceneUndoManager({ onChange });
+            const delayed = new DelayedCommand('delayed-1');
+            manager.push(delayed);
+            onChange.mockClear();
+
+            const pending = manager.undo();
+            await delayed.waitForUndoStart();
+            expect(onChange).toHaveBeenCalledTimes(1);
+
+            delayed.resolveUndo();
+            await expect(pending).resolves.toMatchObject({ success: true, commandId: 'delayed-1' });
+            expect(onChange).toHaveBeenCalledTimes(2);
+        });
+
+        it('still notifies when undoing back to the original checkpoint cursor', async () => {
+            const onChange = jest.fn();
+            const manager = new SceneUndoManager({ onChange });
+            const before = manager.createCheckpoint();
+            onChange.mockClear();
+
+            manager.push(new ControlledCommand('roundtrip'));
+            await manager.undo();
+
+            expect(manager.createCheckpoint()).toEqual(before);
+            expect(onChange.mock.calls.length).toBeGreaterThan(0);
+        });
+    });
 });
 
 class ControlledCommand implements IUndoCommand {

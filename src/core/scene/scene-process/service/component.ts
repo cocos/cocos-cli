@@ -2,6 +2,7 @@ import { backendView } from './core/backend-view';
 import { Component, Constructor, animation, Animation, Node, RigidBody, Collider, ERigidBodyType, EColliderType, MeshCollider, UITransform, director, Canvas, Scene, PolygonCollider2D } from 'cc';
 import { Rpc } from '../rpc';
 import { register, Service, BaseService } from './core';
+import { canvasRevision } from './core/canvas-revision';
 import {
     IComponentEvents,
     IAddComponentOptions,
@@ -29,6 +30,7 @@ import componentUtils from './component/utils';
 import getComponentFunctionOfNode from './component/get-component-function-of-node';
 import { hasOneKindOfComponent } from './node/node-utils';
 import { isEditorNode } from './node/node-utils';
+import { isCurrentCanvasNode } from './node/canvas-node';
 import { createShouldHideInHierarchyCanvasNode } from './node/node-create';
 import PrefabService from './prefab';
 import { SnapshotCommand, type ISnapshotAdapter } from './undo/commands/snapshot-command';
@@ -64,6 +66,12 @@ import {
 } from './component/explicit-state';
 
 const NodeMgr = EditorExtends.Node;
+
+function isCurrentComponent(component: Component): boolean {
+    if (!component?.isValid) return false;
+    const registered = compMgr.query(component.uuid);
+    return (!registered || registered === component) && isCurrentCanvasNode(component.node);
+}
 
 function resolveNodeByPath(nodePath: string): Node | null {
     // '/' 指当前编辑器的根：prefab 模式下是 prefab 根节点（可以挂组件），而不是承载它的虚拟场景
@@ -490,6 +498,9 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
     async setProperty(options: ISetPropertyOptions): Promise<boolean> {
         // 多个节点更新值
         if (Array.isArray(options.nodePath)) {
+            // An undo group opened during a reload swap would be dropped with the cleared history.
+            const gate = canvasRevision.swapGate();
+            if (gate) await gate;
             // 仅当需要记录 undo 且当前没有更外层 group 时，用 group 包裹，
             // 使多节点的修改成为一次可整体撤销的复合命令
             const useGroup =
@@ -607,45 +618,56 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
         options: { label: string; type: string; path?: string; record?: boolean },
         mutate: () => Promise<boolean>,
     ): Promise<boolean> {
-        if (
-            options.record === false ||
-            Service.Undo?.isApplying?.() ||
-            Service.Undo?.hasActiveRecording?.(component.node.uuid) ||
-            Service.Undo?.hasActiveRecording?.(component.uuid)
-        ) {
-            return mutate();
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        if (!isCurrentComponent(component)) {
+            console.warn(`${options.label} skipped: component ${component.uuid} is no longer in the open canvas`);
+            return false;
         }
+        const endWrite = canvasRevision.beginWrite();
+        try {
+            if (
+                options.record === false ||
+                Service.Undo?.isApplying?.() ||
+                Service.Undo?.hasActiveRecording?.(component.node.uuid) ||
+                Service.Undo?.hasActiveRecording?.(component.uuid)
+            ) {
+                return await mutate();
+            }
 
-        const snapshotPath = options.path ?? options.type;
-        const before = this._captureComponentSnapshot(component, snapshotPath);
-        const result = await mutate();
-        if (!result) {
+            const snapshotPath = options.path ?? options.type;
+            const before = this._captureComponentSnapshot(component, snapshotPath);
+            const result = await mutate();
+            if (!result) {
+                return result;
+            }
+
+            const beforeSnapshot = [...before.values()][0];
+            if (!beforeSnapshot) {
+                return result;
+            }
+
+            const latestComponent = this._findSnapshotComponent(beforeSnapshot);
+            if (!latestComponent) {
+                return result;
+            }
+
+            const after = this._captureComponentSnapshot(latestComponent, snapshotPath);
+            if (this._snapshotMapsEqual(before, after)) {
+                return result;
+            }
+
+            Service.Undo?.push(new SnapshotCommand({
+                id: this._createUndoSnapshotId(options.type),
+                label: options.label,
+                type: options.type,
+                scope: { editorType: 'scene' },
+                timestamp: Date.now(),
+            }, before, after, this._createComponentPropertySnapshotAdapter()));
             return result;
+        } finally {
+            endWrite();
         }
-
-        const beforeSnapshot = [...before.values()][0];
-        if (!beforeSnapshot) {
-            return result;
-        }
-
-        const latestComponent = this._findSnapshotComponent(beforeSnapshot);
-        if (!latestComponent) {
-            return result;
-        }
-
-        const after = this._captureComponentSnapshot(latestComponent, snapshotPath);
-        if (this._snapshotMapsEqual(before, after)) {
-            return result;
-        }
-
-        Service.Undo?.push(new SnapshotCommand({
-            id: this._createUndoSnapshotId(options.type),
-            label: options.label,
-            type: options.type,
-            scope: { editorType: 'scene' },
-            timestamp: Date.now(),
-        }, before, after, this._createComponentPropertySnapshotAdapter()));
-        return result;
     }
 
     private async _recordComponentPropertySnapshot(
@@ -653,46 +675,57 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
         options: { label: string; type: string; nodePath: string; path: string; record?: boolean },
         mutate: () => Promise<boolean>,
     ): Promise<boolean> {
-        if (options.record === false || Service.Undo?.isApplying?.()) {
-            return mutate();
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        if (!isCurrentCanvasNode(node)) {
+            console.warn(`${options.label} skipped: node ${node.uuid} is no longer in the open canvas`);
+            return false;
         }
+        const endWrite = canvasRevision.beginWrite();
+        try {
+            if (options.record === false || Service.Undo?.isApplying?.()) {
+                return await mutate();
+            }
 
-        const target = this._resolveComponentPropertyTarget(node, options.path);
-        if (
-            Service.Undo?.hasActiveRecording?.(node.uuid) ||
-            (target && Service.Undo?.hasActiveRecording?.(target.component.uuid))
-        ) {
-            return mutate();
-        }
+            const target = this._resolveComponentPropertyTarget(node, options.path);
+            if (
+                Service.Undo?.hasActiveRecording?.(node.uuid) ||
+                (target && Service.Undo?.hasActiveRecording?.(target.component.uuid))
+            ) {
+                return await mutate();
+            }
 
-        const before = this._captureComponentPropertySnapshot(node, options.path);
-        const result = await mutate();
-        if (!result) {
+            const before = this._captureComponentPropertySnapshot(node, options.path);
+            const result = await mutate();
+            if (!result) {
+                return result;
+            }
+
+            const latestNode = NodeMgr.getNode(node.uuid) as Node | null;
+            if (!latestNode) {
+                return result;
+            }
+
+            const after = this._captureComponentPropertySnapshot(latestNode, options.path);
+            if (this._snapshotMapsEqual(before, after)) {
+                return result;
+            }
+
+            Service.Undo?.push(new SnapshotCommand({
+                id: this._createUndoSnapshotId(options.type),
+                label: options.label,
+                type: options.type,
+                scope: {
+                    editorType: 'scene',
+                    nodePath: options.nodePath,
+                    propPath: this._createComponentAnimationPropPath(node, options.path),
+                },
+                timestamp: Date.now(),
+            }, before, after, this._createComponentPropertySnapshotAdapter()));
             return result;
+        } finally {
+            endWrite();
         }
-
-        const latestNode = NodeMgr.getNode(node.uuid) as Node | null;
-        if (!latestNode) {
-            return result;
-        }
-
-        const after = this._captureComponentPropertySnapshot(latestNode, options.path);
-        if (this._snapshotMapsEqual(before, after)) {
-            return result;
-        }
-
-        Service.Undo?.push(new SnapshotCommand({
-            id: this._createUndoSnapshotId(options.type),
-            label: options.label,
-            type: options.type,
-            scope: {
-                editorType: 'scene',
-                nodePath: options.nodePath,
-                propPath: this._createComponentAnimationPropPath(node, options.path),
-            },
-            timestamp: Date.now(),
-        }, before, after, this._createComponentPropertySnapshotAdapter()));
-        return result;
     }
 
     private _captureComponentSnapshot(component: Component, path: string): Map<string, IComponentPropertySnapshot> {
@@ -1043,7 +1076,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
         const comp = requireLODGroup(await this.findComponent(options.path), options.path);
 
         const componentIndex = comp.node.components.indexOf(comp);
-        await this._recordComponentSnapshot(comp, {
+        const applied = await this._recordComponentSnapshot(comp, {
             label: 'Recalculate LODGroup Bounds',
             type: 'component:recalculate-lod-group-bounds',
             path: componentIndex >= 0 ? `__comps__.${componentIndex}` : undefined,
@@ -1052,6 +1085,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
             comp.recalculateBounds();
             return true;
         });
+        if (!applied) throw new Error(`LODGroup ${options.path} is no longer in the open canvas`);
 
         return serializeLODGroupBounds(comp);
     }
@@ -1061,7 +1095,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
         validateLODInsert(comp, options.index, options.screenUsagePercentage);
 
         const componentIndex = comp.node.components.indexOf(comp);
-        await this._recordComponentSnapshot(comp, {
+        const applied = await this._recordComponentSnapshot(comp, {
             label: 'Insert LOD',
             type: 'component:insert-lod',
             path: componentIndex >= 0 ? `__comps__.${componentIndex}` : undefined,
@@ -1070,6 +1104,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
             comp.insertLOD(options.index, options.screenUsagePercentage);
             return true;
         });
+        if (!applied) throw new Error(`LODGroup ${options.path} is no longer in the open canvas`);
 
         return serializeLODGroupLevels(comp);
     }
@@ -1079,7 +1114,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
         validateLODErase(comp, options.index);
 
         const componentIndex = comp.node.components.indexOf(comp);
-        await this._recordComponentSnapshot(comp, {
+        const applied = await this._recordComponentSnapshot(comp, {
             label: 'Erase LOD',
             type: 'component:erase-lod',
             path: componentIndex >= 0 ? `__comps__.${componentIndex}` : undefined,
@@ -1088,6 +1123,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
             comp.eraseLOD(options.index);
             return true;
         });
+        if (!applied) throw new Error(`LODGroup ${options.path} is no longer in the open canvas`);
 
         return serializeLODGroupLevels(comp);
     }

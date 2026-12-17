@@ -1,3 +1,5 @@
+import { canvasRevision } from './canvas-revision';
+
 /** Serialized, property-scoped previews. Engine operations are supplied by the owner service. */
 export interface PropertyPreviewTarget { uuid: string; path: string; previewId: string }
 export interface PropertyPreviewAdapter<T> {
@@ -8,8 +10,15 @@ export interface PropertyPreviewAdapter<T> {
 export class PropertyPreviewError extends Error {
     constructor(public readonly code: string) { super(code); this.name = 'PropertyPreviewError'; }
 }
+interface PreviewEntry<T> {
+    id: string;
+    before: T;
+    hint: T;
+    /** Unset while the target is missing: the entry is kept for a retry, but no longer holds the canvas busy. */
+    endInteraction?: () => void;
+}
 export class PropertyPreviewStore<T> {
-    private entries = new Map<string, { id: string; before: T; hint: T }>();
+    private entries = new Map<string, PreviewEntry<T>>();
     private completed = new Set<string>();
     private pending: Promise<unknown> = Promise.resolve();
     private generation = 0;
@@ -26,7 +35,10 @@ export class PropertyPreviewStore<T> {
     }
     private run<R>(operation: () => Promise<R>): Promise<R> {
         const generation = this.generation;
-        const result = this.pending.then(() => {
+        const result = this.pending.then(async () => {
+            // A reload swap clears previews; an operation queued behind it must not touch the replaced canvas.
+            const gate = canvasRevision.swapGate();
+            if (gate) await gate;
             if (generation !== this.generation) throw new PropertyPreviewError('PREVIEW_SCENE_CLOSED');
             return operation();
         });
@@ -52,13 +64,31 @@ export class PropertyPreviewStore<T> {
     preview(target: PropertyPreviewTarget, value: T): Promise<boolean> {
         return this.run(async () => {
             let entry = this.entry(target);
+            const created = !entry;
             if (!entry) {
                 const before = this.adapter.read(target, value);
                 if (before === undefined) return false;
                 entry = { id: target.previewId, before, hint: value };
                 this.entries.set(this.key(target), entry);
             }
-            const result = await this.adapter.write(target, value, false);
+            entry.endInteraction ??= canvasRevision.beginInteraction();
+            canvasRevision.bump();
+            let result = false;
+            try {
+                result = await this.adapter.write(target, value, false);
+            } catch (error) {
+                // A throwing write may have applied part of the value.
+                if (created) await this.adapter.write(target, entry.before, true).catch(() => false);
+                throw error;
+            } finally {
+                canvasRevision.bump();
+                if (!result && this.entries.get(this.key(target)) === entry) {
+                    // A first preview that never took effect leaves nothing for the caller to commit or cancel.
+                    if (created) this.entries.delete(this.key(target));
+                    if (created || this.isGone(target, value)) this.release(entry);
+                }
+            }
+            if (created && !result) return false;
             if (this.entries.get(this.key(target)) !== entry) throw new PropertyPreviewError('PREVIEW_SCENE_CLOSED');
             if (result) entry.hint = value;
             return result;
@@ -68,7 +98,17 @@ export class PropertyPreviewStore<T> {
         return this.run(async () => {
             const entry = this.entry(target);
             if (!entry) return false;
-            if (!await this.adapter.write(target, entry.before, true)) return false;
+            canvasRevision.bump();
+            let restored: boolean;
+            try {
+                restored = await this.adapter.write(target, entry.before, true);
+            } finally {
+                canvasRevision.bump();
+            }
+            if (!restored) {
+                if (this.entries.get(this.key(target)) === entry && this.isGone(target, entry.before)) this.release(entry);
+                return false;
+            }
             if (this.entries.get(this.key(target)) !== entry) throw new PropertyPreviewError('PREVIEW_SCENE_CLOSED');
             this.finish(target);
             return true;
@@ -79,15 +119,46 @@ export class PropertyPreviewStore<T> {
             const entry = this.entry(target);
             if (!entry) return false;
             const after = this.adapter.read(target, entry.hint);
-            if (after === undefined) return false;
-            this.adapter.commit(target, entry.before, after);
+            if (after === undefined) {
+                this.release(entry);
+                return false;
+            }
+            canvasRevision.bump();
+            try {
+                this.adapter.commit(target, entry.before, after);
+            } finally {
+                canvasRevision.bump();
+            }
             this.finish(target);
             return true;
         });
     }
-    private finish(target: PropertyPreviewTarget) {
-        this.entries.delete(this.key(target));
-        this.completed.add(this.identity(target));
+    /** A deleted target can come back through undo, so its entry stays for cancel while the canvas stops being busy. */
+    private release(entry: PreviewEntry<T>) {
+        entry.endInteraction?.();
+        entry.endInteraction = undefined;
     }
-    clear() { this.generation++; this.entries.clear(); this.completed.clear(); }
+    private isGone(target: PropertyPreviewTarget, hint: T): boolean {
+        try {
+            return this.adapter.read(target, hint) === undefined;
+        } catch {
+            return false;
+        }
+    }
+    private finish(target: PropertyPreviewTarget) {
+        const key = this.key(target);
+        const entry = this.entries.get(key);
+        this.entries.delete(key);
+        this.completed.add(this.identity(target));
+        if (entry) this.release(entry);
+    }
+    clear() {
+        this.generation++;
+        const entries = [...this.entries.values()];
+        this.entries.clear();
+        this.completed.clear();
+        for (const entry of entries) {
+            this.release(entry);
+        }
+    }
 }

@@ -1,4 +1,5 @@
 import { BaseService, queryRegisteredService, register, Service, ServiceEvents } from './core';
+import { canvasRevision } from './core/canvas-revision';
 import { Component, instantiate, Node, Scene } from 'cc';
 import { componentOperation } from './prefab/component';
 import { protectsPrefabWrites } from './source-digest';
@@ -54,6 +55,9 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * 将节点转换为预制体资源
      */
     async createPrefabFromNode(params: ICreatePrefabFromNodeParams): Promise<INode> {
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        const endWrite = canvasRevision.beginWrite();
         try {
             await this._softReload.waitForIdle();
 
@@ -92,6 +96,8 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         } catch (e) {
             console.error(`创建预制体失败: 节点路径: ${params.nodePath} 资源 URL: ${params.dbURL} 错误信息:`, e);
             throw e;
+        } finally {
+            endWrite();
         }
     }
 
@@ -99,6 +105,9 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * 将节点的修改应用回预制体资源
      */
     async applyPrefabChanges(params: IApplyPrefabChangesParams): Promise<boolean> {
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        const endWrite = canvasRevision.beginWrite();
         try {
             await this._softReload.waitForIdle();
             validateNodePathParams(params);
@@ -114,6 +123,8 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         } catch (e) {
             console.error(`应用回预制体资源失败: 节点路径: ${params.nodePath} 错误信息:`, e);
             throw e;
+        } finally {
+            endWrite();
         }
     }
 
@@ -169,6 +180,9 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * 重置节点到预制体原始状态
      */
     async revertToPrefab(params: IRevertToPrefabParams): Promise<boolean> {
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        const endWrite = canvasRevision.beginWrite();
         try {
             await this._softReload.waitForIdle();
             validateNodePathParams(params);
@@ -182,6 +196,8 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         } catch (e) {
             console.error(`重置节点到预制体原始状态失败：节点路径 ${params.nodePath} 错误信息:`, e);
             throw e;
+        } finally {
+            endWrite();
         }
     }
 
@@ -189,6 +205,9 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * 解耦预制体实例，使其成为普通节点
      */
     async unpackPrefabInstance(params: IUnpackPrefabInstanceParams): Promise<INode> {
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        const endWrite = canvasRevision.beginWrite();
         try {
             await this._softReload.waitForIdle();
             validateNodePathParams(params);
@@ -208,6 +227,8 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         } catch (e) {
             console.error(`解耦为普通节点失败：节点路径 ${params.nodePath} 是否递归: ${params.recursive} 错误信息:`, e);
             throw e;
+        } finally {
+            endWrite();
         }
     }
 
@@ -228,6 +249,9 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * 解绑预制体实例，使其成为普通节点
      */
     async unlinkPrefab(params: IUnlinkPrefabParams): Promise<boolean> {
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        const endWrite = canvasRevision.beginWrite();
         try {
             await this._softReload.waitForIdle();
             validateNodePathParams(params);
@@ -242,6 +266,8 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         } catch (e) {
             console.error(`解绑预制体失败：节点路径 ${params.nodePath} 是否递归: ${params.removeNested} 错误信息:`, e);
             throw e;
+        } finally {
+            endWrite();
         }
     }
 
@@ -437,32 +463,46 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
     }
 
     public async revertRemovedComponent(nodeUUID: string, fileID: string) {
-        const node = EditorExtends.Node.getNode(nodeUUID) as Node | null;
-        const before = this._undo.captureSnapshot(node);
-        await componentOperation.revertRemovedComponent(nodeUUID, fileID);
-        const after = this._undo.captureSnapshot(EditorExtends.Node.getNode(nodeUUID) as Node | null);
-        this._undo.pushNodeStructureCommand('prefab:revert-removed-component', 'Revert Removed Component', before, after);
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        const endWrite = canvasRevision.beginWrite();
+        try {
+            const node = EditorExtends.Node.getNode(nodeUUID) as Node | null;
+            const before = this._undo.captureSnapshot(node);
+            await componentOperation.revertRemovedComponent(nodeUUID, fileID);
+            const after = this._undo.captureSnapshot(EditorExtends.Node.getNode(nodeUUID) as Node | null);
+            this._undo.pushNodeStructureCommand('prefab:revert-removed-component', 'Revert Removed Component', before, after);
+        } finally {
+            endWrite();
+        }
     }
 
     public async applyRemovedComponent(nodeUUID: string, fileID: string) {
-        const protectedWrite = protectsPrefabWrites();
-        if (protectedWrite) await this._softReload.waitForIdle();
-        const node = EditorExtends.Node.getNode(nodeUUID) as Node | null;
-        if (protectedWrite && node) {
-            // Removed components belong to the outermost instance, including nested overrides.
-            const root = prefabUtils.getOutMostPrefabInstanceInfo(node).outMostPrefabInstanceNode;
-            const asset = root?.['_prefab']?.asset;
-            if (root && asset && getRootSourceDigest(asset.data)) {
-                await this.applyWithUndo(root, EditorExtends.Node.getNodePath(root), asset._uuid,
-                    'prefab:apply-removed-component', 'Apply Removed Component',
-                    async () => (await componentOperation.doApplyRemovedComponent(nodeUUID, fileID))?.applyInfo ?? null);
-                return;
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        const endWrite = canvasRevision.beginWrite();
+        try {
+            const protectedWrite = protectsPrefabWrites();
+            if (protectedWrite) await this._softReload.waitForIdle();
+            const node = EditorExtends.Node.getNode(nodeUUID) as Node | null;
+            if (protectedWrite && node) {
+                // Removed components belong to the outermost instance, including nested overrides.
+                const root = prefabUtils.getOutMostPrefabInstanceInfo(node).outMostPrefabInstanceNode;
+                const asset = root?.['_prefab']?.asset;
+                if (root && asset && getRootSourceDigest(asset.data)) {
+                    await this.applyWithUndo(root, EditorExtends.Node.getNodePath(root), asset._uuid,
+                        'prefab:apply-removed-component', 'Apply Removed Component',
+                        async () => (await componentOperation.doApplyRemovedComponent(nodeUUID, fileID))?.applyInfo ?? null);
+                    return;
+                }
             }
+            const before = this._undo.captureSnapshot(node);
+            await componentOperation.applyRemovedComponent(nodeUUID, fileID);
+            const after = this._undo.captureSnapshot(EditorExtends.Node.getNode(nodeUUID) as Node | null);
+            this._undo.pushNodeStructureCommand('prefab:apply-removed-component', 'Apply Removed Component', before, after);
+        } finally {
+            endWrite();
         }
-        const before = this._undo.captureSnapshot(node);
-        await componentOperation.applyRemovedComponent(nodeUUID, fileID);
-        const after = this._undo.captureSnapshot(EditorExtends.Node.getNode(nodeUUID) as Node | null);
-        this._undo.pushNodeStructureCommand('prefab:apply-removed-component', 'Apply Removed Component', before, after);
     }
 
     public async onAssetChanged(uuid: string) {

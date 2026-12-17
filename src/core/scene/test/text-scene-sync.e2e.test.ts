@@ -170,4 +170,138 @@ describe('text scene sync through the host and scene worker', () => {
         expect(await EditorProxy.querySyncState()).toEqual(reopened);
         await EditorProxy.close({ save: false });
     });
+
+    it('advances editRevision for real scene edits and keeps it stable across read queries', async () => {
+        const { assetManager } = await import('../../assets');
+        const rpc = Rpc.getInstance();
+        const rawRpc = rpc as unknown as { request(module: string, method: string, args: unknown[]): Promise<unknown> };
+        const revPrefab = join(assets, 'RevBox.tprefab');
+        const revScene = join(assets, 'RevMain.tscene');
+        await assetManager.createAsset({
+            target: revPrefab,
+            content: 'format: tprefab\n\n.:\n  name: RevBox\n',
+        });
+        await assetManager.createAsset({
+            target: revScene,
+            content: 'format: tscene\n\n.:\n  name: RevMain\n\nRevBox:\n  instance: db://assets/RevBox.tprefab\n',
+        });
+        await EditorProxy.open({ urlOrUUID: 'db://assets/RevMain.tscene' });
+
+        const readRev = async () => {
+            const state = await EditorProxy.querySyncState() as { editRevision?: number; runtimeId?: string };
+            expect(typeof state.runtimeId).toBe('string');
+            expect(typeof state.editRevision).toBe('number');
+            return state.editRevision!;
+        };
+
+        const assertAdvances = async (label: string, action: () => Promise<unknown>) => {
+            const before = await readRev();
+            await action();
+            const after = await readRev();
+            expect({ label, advanced: after > before }).toEqual({ label, advanced: true });
+        };
+
+        // Read-only query must not change editRevision
+        const revBeforeQuery = await readRev();
+        expect(await rpc.request('Node', 'queryNodeTree', [{ path: 'RevBox' }])).toBeTruthy();
+        expect(await readRev()).toBe(revBeforeQuery);
+
+        await assertAdvances('create node', () =>
+            rpc.request('Node', 'createByType', [{ path: '/', name: 'Holder', nodeType: NodeType.EMPTY }]));
+        await assertAdvances('create child node', () =>
+            rpc.request('Node', 'createByType', [{ path: '/', name: 'Mover', nodeType: NodeType.EMPTY }]));
+        await assertAdvances('set node property', () =>
+            rawRpc.request('Node', 'setProperty', [{ nodePath: 'Mover', path: 'position', dump: { path: 'position', value: { x: 5, y: 6, z: 7 }, type: 'cc.Vec3' } }]));
+        await assertAdvances('add component', () =>
+            rpc.request('Component', 'add', [{ nodePath: 'Mover', component: 'cc.UITransform' }]));
+        await assertAdvances('set component property', () =>
+            rawRpc.request('Component', 'setProperty', [{ nodePath: 'Mover', path: '__comps__.0.priority', dump: { path: '__comps__.0.priority', value: 3, type: 'Number' } }]));
+        await assertAdvances('move node', () =>
+            rawRpc.request('Node', 'setParent', [{ paths: ['Mover'], parentPath: 'Holder' }]));
+        await assertAdvances('delete node', () =>
+            rpc.request('Node', 'delete', [{ path: 'Holder/Mover' }]));
+        await assertAdvances('undo', () => rpc.request('Undo', 'undo', []));
+        await assertAdvances('redo', () => rpc.request('Redo', 'redo', []));
+        await assertAdvances('create prefab override child', () =>
+            rpc.request('Node', 'createByType', [{ path: 'RevBox', name: 'Added', nodeType: NodeType.EMPTY }]));
+        await assertAdvances('apply to prefab', () =>
+            rpc.request('Prefab', 'applyPrefabChanges', [{ nodePath: 'RevBox' }]));
+
+        await EditorProxy.close({ save: false });
+    });
+
+    it('cleanly reloads external child prefab edit without rejecting itself or flagging editedDuringSwap', async () => {
+        const { assetManager } = await import('../../assets');
+        const child = join(assets, 'CleanChild.tprefab');
+        const main = join(assets, 'CleanMain.tscene');
+        const childInit = 'format: tprefab\n\n.:\n  name: CleanChild\n\nLeaf:\n  position: [0, 0, 0]\n';
+        await assetManager.createAsset({ target: child, content: childInit });
+        await assetManager.createAsset({
+            target: main,
+            content: 'format: tscene\n\n.:\n  name: CleanMain\n\nCleanChild:\n  instance: db://assets/CleanChild.tprefab\n',
+        });
+        await EditorProxy.open({ urlOrUUID: 'db://assets/CleanMain.tscene' });
+
+        writeFileSync(child, childInit.replace('Leaf:', 'RenamedLeaf:'));
+        const res = await EditorProxy.reloadFromDisk({}) as any;
+        expect(res).toMatchObject({ ok: true, code: 'OK' });
+        expect(res.editedDuringSwap).toBeUndefined();
+        const after = await EditorProxy.querySyncState();
+        expect(after.dirty).toBe(false);
+        expect(await Rpc.getInstance().request('Node', 'queryNodeTree', [{ path: 'CleanChild/RenamedLeaf' }])).toBeTruthy();
+
+        await EditorProxy.close({ save: false });
+    });
+
+    it('rejects discardDirty reload with stale expectedCanvas, preserves edit, and succeeds with fresh state', async () => {
+        const { assetManager } = await import('../../assets');
+        const rpc = Rpc.getInstance();
+        const rawRpc = rpc as unknown as { request(module: string, method: string, args: unknown[]): Promise<unknown> };
+        const guarded = join(assets, 'Guarded.tscene');
+        const initial = 'format: tscene\n\n.:\n  name: Guarded\n\nActor:\n  position: [1, 2, 3]\n';
+        await assetManager.createAsset({ target: guarded, content: initial });
+        await EditorProxy.open({ urlOrUUID: 'db://assets/Guarded.tscene' });
+
+        const before = await EditorProxy.querySyncState() as any;
+        expect(await rawRpc.request('Node', 'setProperty', [{
+            nodePath: 'Actor',
+            path: 'position',
+            dump: { path: 'position', value: { x: 99, y: 2, z: 3 }, type: 'cc.Vec3' },
+        }])).toBe(true);
+
+        writeFileSync(guarded, initial.replace('[1, 2, 3]', '[4, 5, 6]'));
+        const staleRes = await EditorProxy.reloadFromDisk({
+            expectedUuid: before.uuid,
+            discardDirty: true,
+            expectedCanvas: {
+                runtimeId: before.runtimeId,
+                uuid: before.uuid,
+                generation: before.generation,
+                editRevision: before.editRevision,
+            },
+        } as any) as any;
+        expect(staleRes).toMatchObject({ ok: false, code: 'DIRTY', reason: 'STALE_SNAPSHOT' });
+
+        // Local property edit must still be preserved on canvas
+        const actor = await rpc.request('Node', 'query', [{ path: 'Actor' }]) as any;
+        expect(actor?.position?.value?.x).toBe(99);
+
+        // Retry with fresh state succeeds and loads disk value
+        const fresh = await EditorProxy.querySyncState() as any;
+        const okRes = await EditorProxy.reloadFromDisk({
+            expectedUuid: fresh.uuid,
+            discardDirty: true,
+            expectedCanvas: {
+                runtimeId: fresh.runtimeId,
+                uuid: fresh.uuid,
+                generation: fresh.generation,
+                editRevision: fresh.editRevision,
+            },
+        } as any);
+        expect(okRes).toMatchObject({ ok: true, code: 'OK' });
+        const reloadedActor = await rpc.request('Node', 'query', [{ path: 'Actor' }]) as any;
+        expect(reloadedActor?.position?.value?.x).toBe(4);
+
+        await EditorProxy.close({ save: false });
+    });
 });

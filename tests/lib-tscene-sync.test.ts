@@ -8,14 +8,25 @@ import { TsceneSaveConflictError } from '../src/core/tscene/errors';
 import {
     createDefaultDiskPort,
     createSceneSync,
+    isStaleSnapshotError,
+    withExpectedCanvas,
     type ConflictSnapshot,
     type DocumentPort,
     type EditorPort,
+    type ExpectedCanvas,
     type IReloadFromDiskResult,
     type LoadedState,
+    type SceneSync,
     type SceneSyncOptions,
     type SyncResult,
+    type SyncToken,
 } from '../src/lib/tscene/sync';
+
+function deferred<T = void>() {
+    let resolve!: (v: T) => void;
+    const promise = new Promise<T>(r => { resolve = r; });
+    return { promise, resolve };
+}
 
 const ROOT = resolve(__dirname, '..');
 const ROOT_UUID = '8f9f621e-600f-4ec4-b854-dfdbaa77e54b';
@@ -31,20 +42,46 @@ type Call =
 /** Mirrors the scene worker's contract: digests are captured at load time and saves compare against the disk. */
 class FakeEditor implements EditorPort {
     readonly calls: Call[] = [];
+    readonly enhanced: boolean;
     protection = false;
     canvasText = '';
     reloadOverride: IReloadFromDiskResult | undefined;
     saveError: unknown;
     beforeSave: (() => void) | undefined;
+    afterSave: (() => void) | undefined;
+    duringReload: ((options: Parameters<EditorPort['reloadFromDisk']>[0]) => void) | undefined;
+    afterReload: ((options: Parameters<EditorPort['reloadFromDisk']>[0]) => void) | undefined;
+    beforeQuery: ((n: number) => void) | undefined;
+    queryCount = 0;
     state: LoadedState;
 
-    constructor(readonly files: { root: string; deps: Array<{ uuid: string; path: string }> }) {
-        this.state = { uuid: ROOT_UUID, path: files.root, generation: 1, dirty: false, inPreview: false, dependencies: [] };
+    constructor(
+        readonly files: { root: string; deps: Array<{ uuid: string; path: string }> },
+        opts: { enhanced?: boolean } = {},
+    ) {
+        this.enhanced = Boolean(opts.enhanced);
+        this.state = {
+            uuid: ROOT_UUID,
+            path: files.root,
+            generation: 1,
+            dirty: false,
+            inPreview: false,
+            dependencies: [],
+            ...(this.enhanced ? { runtimeId: 'rt-1', editRevision: 1, busy: false } : {}),
+        };
         this.load();
     }
 
     private digest(path: string): string {
         return computeSourceDigest(readFileSync(path, 'utf8'));
+    }
+
+    private matchesExpected(expected?: ExpectedCanvas): boolean {
+        if (!expected) return true;
+        return expected.runtimeId === this.state.runtimeId
+            && expected.uuid === this.state.uuid
+            && expected.generation === this.state.generation
+            && expected.editRevision === this.state.editRevision;
     }
 
     /** Record what is on disk now as the loaded version. */
@@ -59,7 +96,11 @@ class FakeEditor implements EditorPort {
 
     edit(text: string): void {
         this.canvasText = text;
-        this.state = { ...this.state, dirty: true };
+        this.state = {
+            ...this.state,
+            dirty: true,
+            ...(this.enhanced ? { editRevision: (this.state.editRevision ?? 0) + 1 } : {}),
+        };
     }
 
     count(method: Call[0]): number {
@@ -78,6 +119,8 @@ class FakeEditor implements EditorPort {
     }
 
     async querySyncState(): Promise<LoadedState> {
+        this.queryCount++;
+        this.beforeQuery?.(this.queryCount);
         this.calls.push(['querySyncState']);
         return { ...this.state, implicitSaveCheckConflict: this.protection, dependencies: this.state.dependencies.map(dep => ({ ...dep })) };
     }
@@ -86,12 +129,16 @@ class FakeEditor implements EditorPort {
         this.calls.push(['save', options]);
         this.beforeSave?.();
         if (this.saveError) throw this.saveError;
+        if (this.enhanced && options.expectedCanvas && !this.matchesExpected(options.expectedCanvas)) {
+            throw Object.assign(new Error('Stale canvas snapshot: canvas changed before save'), { code: 'STALE_SNAPSHOT' });
+        }
         const expected = options.expectedDigest ?? this.state.sourceDigest;
         if (options.checkConflict && this.digest(this.files.root) !== expected) {
             throw new TsceneSaveConflictError('db://assets/Main.tscene', 'opened');
         }
         writeFileSync(this.files.root, this.canvasText, 'utf8');
         this.state = { ...this.state, dirty: false, sourceDigest: computeSourceDigest(this.canvasText) };
+        this.afterSave?.();
         return { uuid: ROOT_UUID };
     }
 
@@ -99,7 +146,34 @@ class FakeEditor implements EditorPort {
         this.calls.push(['reloadFromDisk', options]);
         if (this.reloadOverride) return this.reloadOverride;
         if (options.expectedUuid !== this.state.uuid) return { ok: false, code: 'UUID_MISMATCH', message: 'uuid mismatch' };
+        if (this.enhanced && options.expectedCanvas && !this.matchesExpected(options.expectedCanvas)) {
+            return {
+                ok: false,
+                code: 'DIRTY',
+                reason: 'STALE_SNAPSHOT',
+                message: 'Stale canvas snapshot: mismatch before reload',
+            } as IReloadFromDiskResult;
+        }
         if (this.state.dirty && !options.discardDirty) return { ok: false, code: 'DIRTY', message: 'canvas has unsaved edits' };
+        if (this.enhanced) {
+            const entryRevision = this.state.editRevision;
+            this.duringReload?.(options);
+            if (this.state.editRevision !== entryRevision) {
+                return {
+                    ok: false,
+                    code: 'DIRTY',
+                    ...(options.expectedCanvas ? { reason: 'STALE_SNAPSHOT', message: 'Stale canvas snapshot: edited during reload' } : { message: 'canvas edited during reload' }),
+                } as IReloadFromDiskResult;
+            }
+            this.load();
+            this.state = {
+                ...this.state,
+                generation: this.state.generation + 1,
+                editRevision: (this.state.editRevision ?? 0) + 1,
+            };
+            this.afterReload?.(options);
+            return { ok: true, code: 'OK', uuid: ROOT_UUID, sourceDigest: this.state.sourceDigest };
+        }
         this.load();
         return { ok: true, code: 'OK', uuid: ROOT_UUID, sourceDigest: this.state.sourceDigest };
     }
@@ -804,6 +878,705 @@ describe('createSceneSync', () => {
             warn.mockRestore();
         });
     });
+
+    describe('enhanced sync protection, tokens and runSynced', () => {
+        let enhEditor: FakeEditor;
+        let enhEvents: SyncResult[];
+
+        function createEnhanced(options?: SceneSyncOptions) {
+            const sync = createSceneSync({ editor: enhEditor, documents }, options);
+            sync.onDidChange(result => enhEvents.push(result));
+            return sync;
+        }
+
+        async function attachedEnhanced(options?: SceneSyncOptions) {
+            const sync = createEnhanced(options);
+            await sync.attach();
+            enhEditor.calls.length = 0;
+            enhEditor.queryCount = 0;
+            return sync;
+        }
+
+        async function enhancedConflicted(changedFile = rootFile) {
+            const sync = await attachedEnhanced();
+            enhEditor.edit('format: tscene\n.: {name: Canvas1}\n');
+            agentWrites(changedFile, 'format: tscene\n.: {name: Agent}\n');
+            const result = await sync.reconcile();
+            expect(result.status).toBe('conflict');
+            return { sync, conflict: result.conflict as ConflictSnapshot };
+        }
+
+        beforeEach(() => {
+            enhEditor = new FakeEditor(
+                {
+                    root: rootFile,
+                    deps: [{ uuid: CHILD_UUID, path: childFile }, { uuid: SIBLING_UUID, path: siblingFile }],
+                },
+                { enhanced: true },
+            );
+            enhEvents = [];
+        });
+
+        it('issues a new conflict id and notifies listeners when canvas keeps being edited', async () => {
+            const { sync, conflict: conflictA } = await enhancedConflicted();
+            const revA = conflictA.runtime.editRevision!;
+            enhEditor.edit('format: tscene\n.: {name: Canvas2}\n');
+
+            const second = await sync.reconcile();
+            expect(second.status).toBe('conflict');
+            expect(second.conflict!.id).not.toBe(conflictA.id);
+            expect(second.conflict!.runtime.editRevision).toBeGreaterThan(revA);
+            expect(enhEvents).toHaveLength(2);
+        });
+
+        it('refuses stale conflict take-disk after further edits without calling reloadFromDisk', async () => {
+            const { sync, conflict: conflictA } = await enhancedConflicted();
+            enhEvents.length = 0;
+            enhEditor.edit('format: tscene\n.: {name: Canvas2}\n');
+
+            const res = await sync.resolve(conflictA.id, 'take-disk');
+            expect(res.status).toBe('conflict');
+            expect(res.code).toBe('STALE_SNAPSHOT');
+            expect(res.conflict!.id).not.toBe(conflictA.id);
+            expect(enhEvents).toEqual([res]);
+            expect(enhEditor.count('reloadFromDisk')).toBe(0);
+            expect(enhEditor.canvasText).toBe('format: tscene\n.: {name: Canvas2}\n');
+        });
+
+        it('refuses stale conflict keep-local after further edits without calling save', async () => {
+            const { sync, conflict: conflictA } = await enhancedConflicted();
+            const diskBefore = readFileSync(rootFile, 'utf8');
+            enhEvents.length = 0;
+            enhEditor.edit('format: tscene\n.: {name: Canvas2}\n');
+
+            const res = await sync.resolve(conflictA.id, 'keep-local');
+            expect(res.status).toBe('conflict');
+            expect(res.code).toBe('STALE_SNAPSHOT');
+            expect(res.conflict!.id).not.toBe(conflictA.id);
+            expect(enhEvents).toEqual([res]);
+            expect(enhEditor.count('save')).toBe(0);
+            expect(readFileSync(rootFile, 'utf8')).toBe(diskBefore);
+        });
+
+        it('rejects take-disk when edited during reload and passes expectedCanvas from snapshot', async () => {
+            const { sync, conflict: conflictA } = await enhancedConflicted();
+            enhEditor.duringReload = () => {
+                enhEditor.edit('format: tscene\n.: {name: EditedDuringImport}\n');
+            };
+
+            const res = await sync.resolve(conflictA.id, 'take-disk');
+            expect(res.status).toBe('conflict');
+            expect(res.code).toBe('STALE_SNAPSHOT');
+            expect(res.conflict!.id).not.toBe(conflictA.id);
+            expect(enhEditor.canvasText).toBe('format: tscene\n.: {name: EditedDuringImport}\n');
+            expect(enhEditor.last('reloadFromDisk')).toEqual({
+                expectedUuid: ROOT_UUID,
+                discardDirty: true,
+                expectedCanvas: {
+                    runtimeId: conflictA.runtime.runtimeId,
+                    uuid: conflictA.runtime.uuid,
+                    generation: conflictA.runtime.generation,
+                    editRevision: conflictA.runtime.editRevision,
+                },
+            });
+        });
+
+        it('maps keep-local save STALE_SNAPSHOT into a fresh conflict with code', async () => {
+            const { sync, conflict: conflictA } = await enhancedConflicted();
+            const diskBefore = readFileSync(rootFile, 'utf8');
+            enhEditor.beforeSave = () => {
+                enhEditor.edit('format: tscene\n.: {name: EditedBeforeSave}\n');
+            };
+
+            const res = await sync.resolve(conflictA.id, 'keep-local');
+            expect(res.status).toBe('conflict');
+            expect(res.code).toBe('STALE_SNAPSHOT');
+            expect(res.conflict!.id).not.toBe(conflictA.id);
+            expect(readFileSync(rootFile, 'utf8')).toBe(diskBefore);
+        });
+
+        it('rejects both resolve choices when worker runtimeId changed even with same generation', async () => {
+            for (const choice of ['take-disk', 'keep-local'] as const) {
+                const { sync, conflict: conflictA } = await enhancedConflicted();
+                enhEditor.state = { ...enhEditor.state, runtimeId: 'rt-replacement' };
+                const res = await sync.resolve(conflictA.id, choice);
+                expect(res.status).toBe('conflict');
+                expect(res.code).toBe('STALE_SNAPSHOT');
+                expect(enhEditor.count('reloadFromDisk')).toBe(0);
+                expect(enhEditor.count('save')).toBe(0);
+
+                // Reset for next choice
+                enhEditor = new FakeEditor(
+                    {
+                        root: rootFile,
+                        deps: [{ uuid: CHILD_UUID, path: childFile }, { uuid: SIBLING_UUID, path: siblingFile }],
+                    },
+                    { enhanced: true },
+                );
+                writeFileSync(rootFile, 'format: tscene\n.: {name: Main}\n', 'utf8');
+                enhEditor.load();
+            }
+        });
+
+        it('converges with a second reload when disk changes once after the first reload', async () => {
+            const sync = await attachedEnhanced();
+            agentWrites(rootFile, 'format: tscene\n.: {name: DiskB}\n');
+            let rewritten = false;
+            enhEditor.afterReload = () => {
+                if (!rewritten) {
+                    rewritten = true;
+                    agentWrites(rootFile, 'format: tscene\n.: {name: DiskC}\n');
+                }
+            };
+
+            const res = await sync.reconcile({ token: true });
+            expect(res.status).toBe('reloaded');
+            expect(enhEditor.count('reloadFromDisk')).toBe(2);
+            expect(enhEditor.state.sourceDigest).toBe(digestOf(rootFile));
+            expect(res.token).toBeDefined();
+        });
+
+        it('caps reload retries at two when disk keeps changing and omits token', async () => {
+            const sync = await attachedEnhanced();
+            agentWrites(rootFile, 'format: tscene\n.: {name: Disk0}\n');
+            let counter = 1;
+            enhEditor.afterReload = () => {
+                agentWrites(rootFile, `format: tscene\n.: {name: Disk${counter++}}\n`);
+            };
+
+            const res = await sync.reconcile({ token: true });
+            expect(res.status).toBe('reloaded');
+            expect(enhEditor.count('reloadFromDisk')).toBe(2);
+            expect(res.token).toBeUndefined();
+            expect(res.message).toBeTruthy();
+        });
+
+        it('retries once when reload is rejected with DIRTY while canvas remains clean', async () => {
+            const sync = await attachedEnhanced();
+            agentWrites(rootFile, 'format: tscene\n.: {name: DiskB}\n');
+            let bumped = false;
+            enhEditor.duringReload = () => {
+                if (!bumped) {
+                    bumped = true;
+                    enhEditor.state = { ...enhEditor.state, editRevision: (enhEditor.state.editRevision ?? 0) + 1 };
+                }
+            };
+
+            const res = await sync.reconcile();
+            expect(res.status).toBe('reloaded');
+            expect(enhEditor.count('reloadFromDisk')).toBe(2);
+            expect(enhEvents).toEqual([]);
+        });
+
+        it('does not auto-reload while canvas reports busy', async () => {
+            const sync = await attachedEnhanced();
+            agentWrites(rootFile, 'format: tscene\n.: {name: DiskB}\n');
+            enhEditor.state = { ...enhEditor.state, busy: true };
+
+            const res = await sync.reconcile();
+            expect(res.status).toBe('failed');
+            expect(enhEditor.count('reloadFromDisk')).toBe(0);
+            expect(enhEvents).toEqual([]);
+        });
+
+        it.each([false, true])('issues a token for an aligned canvas (dirty: %s)', async dirty => {
+            const sync = await attachedEnhanced();
+            if (dirty) enhEditor.edit('format: tscene\n.: {name: LocalDraft}\n');
+            const res = await sync.reconcile({ token: true });
+            expect(res).toMatchObject({ status: 'unchanged', dirty });
+            expect(res.token).toBeDefined();
+        });
+
+        it.each<[string, () => Promise<SceneSync>, SyncResult['status']]>([
+            ['the closure conflicts with a draft', async () => {
+                const sync = await attachedEnhanced();
+                enhEditor.edit('format: tscene\n.: {name: Draft}\n');
+                agentWrites(rootFile, 'format: tscene\n.: {name: External}\n');
+                return sync;
+            }, 'conflict'],
+            ['a preview scene is adopted', async () => {
+                const sync = await attachedEnhanced();
+                enhEditor.state = { ...enhEditor.state, inPreview: true };
+                return sync;
+            }, 'deferred_preview'],
+            ['the changed disk content cannot be imported', async () => {
+                const sync = await attachedEnhanced();
+                agentWrites(rootFile, 'format: tscene\n.: {name: Broken}\n');
+                enhEditor.reloadOverride = { ok: false, code: 'IMPORT_FAILED', message: 'broken' };
+                return sync;
+            }, 'stale_invalid'],
+            ['the reload leaves the loaded digest missing', async () => {
+                const sync = await attachedEnhanced();
+                enhEditor.state = { ...enhEditor.state, sourceDigest: undefined };
+                enhEditor.reloadOverride = { ok: true, code: 'OK', uuid: ROOT_UUID };
+                return sync;
+            }, 'reloaded'],
+            ['the root is a JSON scene', async () => {
+                const jsonRoot = join(dir, 'assets/Main.scene');
+                writeFileSync(jsonRoot, '[]', 'utf8');
+                const sync = await attachedEnhanced();
+                enhEditor.state = { ...enhEditor.state, path: jsonRoot, sourceDigest: undefined, dependencies: [] };
+                return sync;
+            }, 'unchanged'],
+            ['an edit is in progress', async () => {
+                const sync = await attachedEnhanced();
+                enhEditor.state = { ...enhEditor.state, busy: true };
+                return sync;
+            }, 'unchanged'],
+            ['the port predates revision tracking', () => attached(), 'unchanged'],
+            ['the sync is not attached', async () => createEnhanced(), 'unchanged'],
+            ['another canvas is bound', () => attachedEnhanced({ canvasUuid: SIBLING_UUID }), 'no_editor'],
+        ])('issues no token when %s', async (_case, setup, status) => {
+            const sync = await setup();
+            const res = await sync.reconcile({ token: true });
+            expect(res.status).toBe(status);
+            expect(res.token).toBeUndefined();
+        });
+
+        it('issues no token and reports the newer dirty state when an edit lands between the two samples', async () => {
+            const sync = await attachedEnhanced();
+            enhEditor.beforeQuery = n => {
+                if (n === 2) enhEditor.edit('format: tscene\n.: {name: Raced}\n');
+            };
+            const res = await sync.reconcile({ token: true });
+            expect(res).toMatchObject({ status: 'unchanged', dirty: true });
+            expect(res.token).toBeUndefined();
+        });
+
+        it('reconciles before executing runSynced without expectedToken', async () => {
+            const sync = await attachedEnhanced();
+            agentWrites(rootFile, 'format: tscene\n.: {name: DiskB}\n');
+            const trace: string[] = [];
+            const origQuery = enhEditor.querySyncState.bind(enhEditor);
+            const origReload = enhEditor.reloadFromDisk.bind(enhEditor);
+            enhEditor.querySyncState = async () => { trace.push('query'); return origQuery(); };
+            enhEditor.reloadFromDisk = async opts => { trace.push('reload'); return origReload(opts); };
+            const genBefore = enhEditor.state.generation;
+
+            const result = await sync.runSynced(ctx => {
+                trace.push('fn');
+                return ctx.canvas.generation;
+            }, { mode: 'read' });
+
+            expect(result.ok).toBe(true);
+            if (result.ok) {
+                expect(result.value).toBe(genBefore + 1);
+                expect(result.token).toBeDefined();
+            }
+            expect(trace.indexOf('query')).toBeLessThan(trace.indexOf('reload'));
+            expect(trace.indexOf('reload')).toBeLessThan(trace.indexOf('fn'));
+        });
+
+        it.each([
+            ['canvas edit', (ed: FakeEditor) => ed.edit('format: tscene\n.: {name: Edited}\n'), 'edit'],
+            ['root disk change', () => agentWrites(rootFile, 'format: tscene\n.: {name: DiskChanged}\n'), 'disk'],
+            ['dependency disk change', () => agentWrites(childFile, 'format: tprefab\n.: {name: DepChanged}\n'), 'disk'],
+            ['dependency member change', (ed: FakeEditor) => { ed.state = { ...ed.state, dependencies: ed.state.dependencies.slice(0, 1) }; }, 'members'],
+            ['enter preview', (ed: FakeEditor) => { ed.state = { ...ed.state, inPreview: true }; }, 'preview'],
+            ['editor closed', (ed: FakeEditor) => { ed.state = { ...ed.state, uuid: null, path: null }; }, 'closed'],
+            ['runtimeId change', (ed: FakeEditor) => { ed.state = { ...ed.state, runtimeId: 'rt-new' }; }, 'runtime'],
+        ] as const)('rejects stale token on %s without running fn, reload, or save', async (_label, mutate, expectedReason) => {
+            const sync = await attachedEnhanced();
+            const issued = await sync.reconcile({ token: true });
+            expect(issued.token).toBeDefined();
+            enhEditor.calls.length = 0;
+
+            mutate(enhEditor);
+            const fn = jest.fn();
+            const res = await sync.runSynced(fn, { mode: 'write', expectedToken: issued.token! });
+            expect(res).toMatchObject({ ok: false, ran: false, code: 'STALE_SNAPSHOT' });
+            if (!res.ok && res.code === 'STALE_SNAPSHOT') {
+                expect(res.changed).toContain(expectedReason);
+            }
+            expect(fn).not.toHaveBeenCalled();
+            expect(enhEditor.count('reloadFromDisk')).toBe(0);
+            expect(enhEditor.count('save')).toBe(0);
+        });
+
+        it('rejects disposed, fabricated, and foreign-instance tokens without running fn', async () => {
+            const syncA = await attachedEnhanced();
+            const syncB = await attachedEnhanced();
+            const tokenA = (await syncA.reconcile({ token: true })).token!;
+            const tokenB = (await syncB.reconcile({ token: true })).token!;
+            const fn = jest.fn();
+
+            // Foreign token
+            expect(await syncA.runSynced(fn, { mode: 'write', expectedToken: tokenB }))
+                .toEqual({ ok: false, ran: false, code: 'STALE_SNAPSHOT', changed: ['unknown-token'] });
+
+            // Fabricated token
+            expect(await syncA.runSynced(fn, { mode: 'write', expectedToken: 'st_fabricated' as SyncToken }))
+                .toEqual({ ok: false, ran: false, code: 'STALE_SNAPSHOT', changed: ['unknown-token'] });
+
+            // After dispose()
+            await syncA.dispose();
+            await syncA.attach();
+            expect(await syncA.runSynced(fn, { mode: 'write', expectedToken: tokenA }))
+                .toEqual({ ok: false, ran: false, code: 'STALE_SNAPSHOT', changed: ['unknown-token'] });
+
+            expect(fn).not.toHaveBeenCalled();
+            expect(enhEditor.count('reloadFromDisk')).toBe(0);
+            expect(enhEditor.count('save')).toBe(0);
+        });
+
+        it('does not apply an old token to a newer aligned version after save', async () => {
+            const sync = await attachedEnhanced();
+            const tokenA = (await sync.reconcile({ token: true })).token!;
+
+            enhEditor.edit('format: tscene\n.: {name: VersionB}\n');
+            expect(await sync.save('save')).toEqual({ status: 'unchanged' });
+            expect(await sync.reconcile()).toEqual({ status: 'unchanged' });
+
+            const fn = jest.fn();
+            const res = await sync.runSynced(fn, { mode: 'write', expectedToken: tokenA });
+            expect(res.ok).toBe(false);
+            expect(res.ran).toBe(false);
+            if (!res.ok) expect(res.code).toBe('STALE_SNAPSHOT');
+            expect(fn).not.toHaveBeenCalled();
+        });
+
+        it('consumes a token on write mode to prevent double submission', async () => {
+            const sync = await attachedEnhanced();
+            const token = (await sync.reconcile({ token: true })).token!;
+
+            const first = await sync.runSynced(() => 'once', { mode: 'write', expectedToken: token });
+            expect(first).toEqual({ ok: true, ran: true, value: 'once' });
+
+            const fn = jest.fn();
+            const second = await sync.runSynced(fn, { mode: 'write', expectedToken: token });
+            expect(second).toEqual({ ok: false, ran: false, code: 'STALE_SNAPSHOT', changed: ['consumed'] });
+            expect(fn).not.toHaveBeenCalled();
+        });
+
+        it('discards stale read results when canvas changes during callback', async () => {
+            const sync = await attachedEnhanced();
+            const fn = jest.fn(() => {
+                enhEditor.edit('format: tscene\n.: {name: MidRead}\n');
+                return 'stale-screenshot';
+            });
+            const res = await sync.runSynced(fn, { mode: 'read' });
+            expect(res).toMatchObject({ ok: false, ran: true, code: 'STALE_RESULT' });
+            expect('value' in res).toBe(false);
+            if (!res.ok && res.code === 'STALE_RESULT') {
+                expect(res.changed).toContain('edit');
+            }
+            expect(fn).toHaveBeenCalledTimes(1);
+        });
+
+        it('returns value and token on stable read without saving', async () => {
+            const sync = await attachedEnhanced();
+            const res = await sync.runSynced(() => 'clean-screenshot', { mode: 'read' });
+            expect(res).toMatchObject({ ok: true, ran: true, value: 'clean-screenshot', token: expect.any(String) });
+            expect(enhEditor.count('save')).toBe(0);
+        });
+
+        it('does not post-verify or retry write callbacks and keeps queue alive after failure', async () => {
+            const sync = await attachedEnhanced();
+            const writeOk = await sync.runSynced(() => {
+                enhEditor.edit('format: tscene\n.: {name: Written}\n');
+                return 'done';
+            }, { mode: 'write' });
+            expect(writeOk).toEqual({ ok: true, ran: true, value: 'done' });
+
+            let sideEffectCount = 0;
+            const boom = new Error('write failed midway');
+            const writeFail = await sync.runSynced(() => {
+                sideEffectCount++;
+                throw boom;
+            }, { mode: 'write' });
+            expect(writeFail).toEqual({ ok: false, ran: true, code: 'CALLBACK_FAILED', error: boom });
+            expect(sideEffectCount).toBe(1);
+            expect(await sync.reconcile()).toEqual({ status: 'unchanged' });
+        });
+
+        it('reports worker commit-point STALE_SNAPSHOT honestly with ran: true', async () => {
+            const sync = await attachedEnhanced();
+            const diskBefore = readFileSync(rootFile, 'utf8');
+            const res = await sync.runSynced(async ctx => {
+                enhEditor.edit('format: tscene\n.: {name: RacedBeforeCommit}\n');
+                await enhEditor.save(withExpectedCanvas({ urlOrUUID: ROOT_UUID, checkConflict: true }, ctx.canvas));
+            }, { mode: 'write' });
+
+            expect(res).toEqual({ ok: false, ran: true, code: 'STALE_SNAPSHOT', changed: ['commit-point'] });
+            expect(readFileSync(rootFile, 'utf8')).toBe(diskBefore);
+            expect(isStaleSnapshotError({ code: 'STALE_SNAPSHOT' })).toBe(true);
+            expect(isStaleSnapshotError({ errorCode: 'STALE_SNAPSHOT' })).toBe(true);
+            expect(isStaleSnapshotError(new Error('Stale canvas snapshot: detail'))).toBe(true);
+            expect(isStaleSnapshotError(new Error('other'))).toBe(false);
+        });
+
+        it('rejects both sync and post-await reentrant calls immediately without breaking the queue', async () => {
+            const sync = await attachedEnhanced();
+
+            // Sync reentrant call
+            const syncReentry = await sync.runSynced(() => sync.reconcile(), { mode: 'read' });
+            expect(syncReentry.ok).toBe(false);
+            expect(syncReentry.ran).toBe(true);
+            if (!syncReentry.ok && syncReentry.code === 'CALLBACK_FAILED') {
+                expect((syncReentry.error as { code?: string }).code).toBe('REENTRANT_SYNC');
+            } else {
+                throw new Error('Expected CALLBACK_FAILED');
+            }
+
+            // Post-await reentrant call
+            const asyncReentry = await sync.runSynced(async () => {
+                await Promise.resolve();
+                return await sync.reconcile();
+            }, { mode: 'read' });
+            expect(asyncReentry.ok).toBe(false);
+            expect(asyncReentry.ran).toBe(true);
+            if (!asyncReentry.ok && asyncReentry.code === 'CALLBACK_FAILED') {
+                expect((asyncReentry.error as { code?: string }).code).toBe('REENTRANT_SYNC');
+            } else {
+                throw new Error('Expected CALLBACK_FAILED');
+            }
+
+            // Subsequent public calls still work normally
+            expect(await sync.reconcile()).toEqual({ status: 'unchanged' });
+        });
+
+        it('queues concurrent external calls behind an active runSynced callback', async () => {
+            const sync = await attachedEnhanced();
+            const entered = deferred<void>();
+            const release = deferred<void>();
+            const order: string[] = [];
+
+            const running = sync.runSynced(async () => {
+                order.push('fn:start');
+                entered.resolve();
+                await release.promise;
+                order.push('fn:end');
+                return 'ok';
+            }, { mode: 'read' });
+
+            let queuedSettled = false;
+            let queuedPromise: Promise<SyncResult>;
+            try {
+                await entered.promise;
+                queuedPromise = sync.reconcile().then(r => {
+                    queuedSettled = true;
+                    order.push('reconcile:done');
+                    return r;
+                });
+                await Promise.resolve();
+                await Promise.resolve();
+                expect(queuedSettled).toBe(false);
+            } finally {
+                release.resolve();
+            }
+
+            await expect(running).resolves.toMatchObject({ ok: true, value: 'ok' });
+            await expect(queuedPromise!).resolves.toEqual({ status: 'unchanged' });
+            expect(order).toEqual(['fn:start', 'fn:end', 'reconcile:done']);
+        });
+
+        it('lets listeners call back into enhanced sync without deadlocking', async () => {
+            const sync = await attachedEnhanced();
+            let nested: Promise<SyncResult> | undefined;
+            sync.onDidChange(result => {
+                if (result.status === 'conflict') nested ??= sync.resolve(result.conflict!.id, 'take-disk');
+            });
+            enhEditor.edit('format: tscene\n.: {name: Canvas}\n');
+            agentWrites(rootFile, 'format: tscene\n.: {name: Agent}\n');
+            expect((await sync.handoff()).ok).toBe(false);
+            expect(await nested).toEqual({ status: 'reloaded' });
+        });
+
+        it('supports split long-running jobs: rejects commit if edited, preserves canvas when unchanged', async () => {
+            const sync = await attachedEnhanced();
+
+            // Edited between read and commit
+            const read1 = await sync.runSynced(ctx => ctx.canvas, { mode: 'read' });
+            expect(read1.ok).toBe(true);
+            if (!read1.ok) throw new Error('expected ok');
+            enhEditor.edit('format: tscene\n.: {name: DuringLongJob}\n');
+            const commit1Fn = jest.fn();
+            const commit1 = await sync.runSynced(commit1Fn, { mode: 'write', expectedToken: read1.token! });
+            expect(commit1).toMatchObject({ ok: false, ran: false, code: 'STALE_SNAPSHOT' });
+            expect(commit1Fn).not.toHaveBeenCalled();
+
+            // Unchanged between read and commit
+            const read2 = await sync.runSynced(ctx => ctx.canvas, { mode: 'read' });
+            expect(read2.ok).toBe(true);
+            if (!read2.ok) throw new Error('expected ok');
+            let commitCanvas: ExpectedCanvas | undefined;
+            const commit2 = await sync.runSynced(ctx => {
+                commitCanvas = ctx.canvas;
+                return 'applied';
+            }, { mode: 'write', expectedToken: read2.token! });
+            expect(commit2).toEqual({ ok: true, ran: true, value: 'applied' });
+            expect(commitCanvas).toEqual(read2.value);
+        });
+
+        it('reports dirty: true from save(close, { token: true }) when edited right after save', async () => {
+            const sync = await attachedEnhanced();
+            enhEditor.edit('format: tscene\n.: {name: Saved}\n');
+            enhEditor.afterSave = () => {
+                enhEditor.edit('format: tscene\n.: {name: EditedAfterSave}\n');
+            };
+            const res = await sync.save('close', { token: true });
+            expect(res.status).toBe('unchanged');
+            expect(res.dirty).toBe(true);
+        });
+
+        it('does not run a write callback when the canvas is edited while its token is checked', async () => {
+            const sync = await attachedEnhanced();
+            const token = (await sync.reconcile({ token: true })).token!;
+            // The check samples the state, reads the files, then samples again; the edit lands in between.
+            const secondSample = enhEditor.queryCount + 2;
+            enhEditor.beforeQuery = n => {
+                if (n === secondSample) enhEditor.edit('format: tscene\n.: {name: DuringCheck}\n');
+            };
+            const fn = jest.fn();
+            const res = await sync.runSynced(fn, { mode: 'write', expectedToken: token });
+            expect(res).toMatchObject({ ok: false, ran: false, code: 'STALE_SNAPSHOT' });
+            if (!res.ok && res.code === 'STALE_SNAPSHOT') expect(res.changed).toContain('edit');
+            expect(fn).not.toHaveBeenCalled();
+        });
+
+        it('refuses a token while the canvas reports an edit in progress', async () => {
+            const sync = await attachedEnhanced();
+            const token = (await sync.reconcile({ token: true })).token!;
+            enhEditor.state = { ...enhEditor.state, busy: true };
+            const fn = jest.fn();
+            expect(await sync.runSynced(fn, { mode: 'write', expectedToken: token }))
+                .toEqual({ ok: false, ran: false, code: 'STALE_SNAPSHOT', changed: ['edit'] });
+            expect(fn).not.toHaveBeenCalled();
+        });
+
+        it('copies runSynced options when the call is queued', async () => {
+            const sync = await attachedEnhanced();
+            const token = (await sync.reconcile({ token: true })).token!;
+            const options: { mode: 'read' | 'write'; expectedToken: SyncToken } = { mode: 'write', expectedToken: token };
+            const first = sync.runSynced(() => 'first', options);
+            options.mode = 'read';
+            expect(await first).toEqual({ ok: true, ran: true, value: 'first' });
+            expect(await sync.runSynced(jest.fn(), { mode: 'write', expectedToken: token }))
+                .toEqual({ ok: false, ran: false, code: 'STALE_SNAPSHOT', changed: ['consumed'] });
+        });
+
+        it('rejects an invalid mode without running the callback or consuming the token', async () => {
+            const sync = await attachedEnhanced();
+            const token = (await sync.reconcile({ token: true })).token!;
+            const fn = jest.fn();
+            await expect(sync.runSynced(fn, { mode: 'apply', expectedToken: token } as never)).rejects.toThrow(TypeError);
+            expect(fn).not.toHaveBeenCalled();
+            expect(await sync.runSynced(() => 'ok', { mode: 'write', expectedToken: token })).toEqual({ ok: true, ran: true, value: 'ok' });
+        });
+
+        it('rejects a call back into an instance whose callback is still running, even through another instance', async () => {
+            const syncA = await attachedEnhanced();
+            const syncB = createEnhanced();
+            await syncB.attach();
+            let inner: unknown;
+            const res = await syncA.runSynced(async () => {
+                const nested = await syncB.runSynced(async () => {
+                    inner = await syncA.reconcile().catch(error => error);
+                    return 'b';
+                }, { mode: 'read' });
+                return nested.ok ? nested.value : nested;
+            }, { mode: 'read' });
+            expect(inner).toMatchObject({ code: 'REENTRANT_SYNC' });
+            expect(res).toMatchObject({ ok: true, value: 'b' });
+            expect(await syncA.reconcile()).toEqual({ status: 'unchanged' });
+        });
+
+        const gainTracking = (state: LoadedState): LoadedState => ({ ...state, runtimeId: 'rt-new', editRevision: 7, busy: false });
+        const loseTracking = ({ runtimeId: _r, editRevision: _e, busy: _b, ...state }: LoadedState): LoadedState => state;
+        it.each([
+            ['gains', 'take-disk', gainTracking],
+            ['gains', 'keep-local', gainTracking],
+            ['loses', 'take-disk', loseTracking],
+            ['loses', 'keep-local', loseTracking],
+        ] as const)('voids a conflict when the worker %s revision tracking before %s', async (direction, choice, switchProtocol) => {
+            const port = direction === 'gains' ? editor : enhEditor;
+            const sync = createSceneSync({ editor: port, documents });
+            await sync.attach();
+            port.edit('format: tscene\n.: {name: Canvas}\n');
+            agentWrites(rootFile, 'format: tscene\n.: {name: Agent}\n');
+            const { conflict } = await sync.reconcile();
+            port.state = switchProtocol(port.state);
+            expect(await sync.resolve(conflict!.id, choice)).toMatchObject({ status: 'conflict', code: 'STALE_SNAPSHOT' });
+            expect(port.count('save')).toBe(0);
+            expect(port.count('reloadFromDisk')).toBe(0);
+        });
+
+        it('keeps its own copy of a conflict that a caller edits', async () => {
+            const { sync, conflict } = await enhancedConflicted();
+            expect(enhEvents.at(-1)!.conflict).toEqual(conflict);
+            enhEditor.edit('format: tscene\n.: {name: Canvas2}\n');
+            (conflict.runtime as { editRevision?: number }).editRevision = enhEditor.state.editRevision;
+            const res = await sync.resolve(conflict.id, 'take-disk');
+            expect(res).toMatchObject({ status: 'conflict', code: 'STALE_SNAPSHOT' });
+            expect(enhEditor.count('reloadFromDisk')).toBe(0);
+        });
+
+        it('reloads a JSON root once and without expectedCanvas when a text child changed', async () => {
+            const jsonRoot = join(dir, 'assets/Main.scene');
+            writeFileSync(jsonRoot, '[]', 'utf8');
+            const sync = await attachedEnhanced();
+            enhEditor.state = { ...enhEditor.state, path: jsonRoot, sourceDigest: undefined };
+            agentWrites(childFile, 'format: tprefab\n.: {name: Changed}\n');
+            expect((await sync.reconcile()).status).toBe('reloaded');
+            expect(enhEditor.count('reloadFromDisk')).toBe(1);
+            expect(enhEditor.last('reloadFromDisk')).toEqual({ expectedUuid: ROOT_UUID });
+        });
+
+        it('follows the disk instead of raising a conflict when take-disk is refused after the canvas became clean', async () => {
+            const { sync, conflict } = await enhancedConflicted();
+            enhEditor.duringReload = () => {
+                enhEditor.duringReload = undefined;
+                enhEditor.state = { ...enhEditor.state, dirty: false, editRevision: enhEditor.state.editRevision! + 1 };
+            };
+            const res = await sync.resolve(conflict.id, 'take-disk');
+            expect(res).toEqual({ status: 'reloaded', code: 'STALE_SNAPSHOT' });
+            expect(enhEditor.count('reloadFromDisk')).toBe(2);
+        });
+
+        it('settles instead of raising an empty conflict when keep-local is refused after the disk reverted', async () => {
+            const original = 'format: tscene\n.: {name: Main}\n';
+            const { sync, conflict } = await enhancedConflicted();
+            enhEditor.beforeSave = () => {
+                writeFileSync(rootFile, original, 'utf8');
+                enhEditor.edit('format: tscene\n.: {name: Canvas2}\n');
+            };
+            const res = await sync.resolve(conflict.id, 'keep-local');
+            expect(res).toEqual({ status: 'unchanged', code: 'STALE_SNAPSHOT' });
+            expect(readFileSync(rootFile, 'utf8')).toBe(original);
+        });
+
+        it('reports a legacy refusal on a clean canvas as failed rather than as a conflict', async () => {
+            const sync = await attached();
+            agentWrites(rootFile, 'format: tscene\n.: {name: Agent}\n');
+            editor.reloadOverride = { ok: false, code: 'DIRTY', message: 'canvas lock is still held' };
+            expect(await sync.reconcile()).toEqual({ status: 'failed', message: 'canvas lock is still held' });
+            expect(events).toEqual([]);
+        });
+
+        it('issues no close token when the canvas was replaced during the save', async () => {
+            const sync = await attachedEnhanced();
+            enhEditor.edit('format: tscene\n.: {name: Saved}\n');
+            enhEditor.afterSave = () => {
+                enhEditor.state = { ...enhEditor.state, generation: enhEditor.state.generation + 1 };
+            };
+            const res = await sync.save('close', { token: true });
+            expect(res).toEqual({ status: 'unchanged', dirty: false });
+        });
+
+        it('treats another open asset as no_editor when canvasUuid is bound', async () => {
+            const sync = await attachedEnhanced({ canvasUuid: ROOT_UUID });
+            enhEditor.state = { ...enhEditor.state, uuid: SIBLING_UUID, path: siblingFile, dirty: true };
+            agentWrites(siblingFile, 'format: tprefab\n.: {name: Changed}\n');
+
+            expect(await sync.reconcile()).toEqual({ status: 'no_editor' });
+            expect(await sync.save('save')).toEqual({ status: 'no_editor' });
+            expect(await sync.handoff()).toEqual({ ok: true });
+            const run = await sync.runSynced(jest.fn(), { mode: 'read' });
+            expect(run).toEqual({ ok: false, ran: false, code: 'NOT_SYNCED', sync: { status: 'no_editor' } });
+            expect(enhEditor.count('save')).toBe(0);
+            expect(enhEditor.count('reloadFromDisk')).toBe(0);
+        });
+    });
 });
 
 describe('scene sync stays a host-only module', () => {
@@ -852,7 +1625,7 @@ describe('scene sync stays a host-only module', () => {
                 (node.isTypeOnly ? typeOnly : runtime).push((node.moduleSpecifier as ts.StringLiteral).text);
             }
         });
-        expect(runtime).toEqual(['node:crypto', 'node:fs/promises', '../../core/tscene/errors']);
+        expect(runtime).toEqual(['node:async_hooks', 'node:crypto', 'node:fs/promises', '../../core/tscene/errors']);
         expect(typeOnly).toEqual(['../../core/scene/common/editor/type']);
         expect(source.text).not.toMatch(/\brequire\s*\(|\bimport\s*\(|vscode|electron/i);
 
