@@ -13,7 +13,6 @@
 - 📦 **Resource Management**: Import/export resources, batch processing
 - ⚡ **Build System**: Multi-platform build support
 - 🖥️ **Simulator Preview**: Build and launch the Cocos simulator from the CLI
-- 👀 **Browser Preview**: A preview server that runs the project in a browser
 
 ## 📋 Prerequisites
 
