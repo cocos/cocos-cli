@@ -123,6 +123,24 @@ describe('测试 db 的操作接口', function () {
         });
     });
 
+    it('clears removed texture redirects and restores them when switching image types', async () => {
+        const targetName = `${name}-switch-type.png`;
+        const targetUrl = `${TestGlobalEnv.testRootUrl}/${targetName}`;
+        const metaPath = join(databasePath, `${targetName}.meta`);
+        await assetManager.copyAsset('db://assets/default_btn_normal.png', targetUrl);
+
+        for (const type of ['raw', 'texture', 'normal map', 'sprite-frame', 'texture cube']) {
+            await assetManager.updateUserDataByPath(targetUrl, 'type', type);
+            const { userData, subMetas } = readJSONSync(metaPath);
+            expect(userData.type).toBe(type);
+            if (type === 'texture' || type === 'sprite-frame') {
+                expect(userData.redirect).toBe(subMetas['6c48a'].uuid);
+            } else {
+                expect(userData).not.toHaveProperty('redirect');
+            }
+        }
+    });
+
     describe('copy-asset', () => {
         it('copies a texture cube image without falling back to sprite-frame', async function () {
             const sourceUrl = 'db://internal/default_skybox/default_skybox.png';
