@@ -231,8 +231,16 @@ export async function recordInstall(install: CliInstall = cliInstall()): Promise
     if (JSON.stringify(existing) !== JSON.stringify(state)) await writeJson(file, state);
 }
 
-/** 这个进程里已经向下载源要过最新索引的，不再为同一个缺口反复访问（下载源连不上时尤其） */
-const refreshedIndexes = new Set<string>();
+/**
+ * 这个进程里刚向下载源要过最新索引的，短时间内不再为同一个缺口反复访问（下载源连不上时尤其）。
+ * 只在一段时间内有效：长时间运行的进程（MCP）要能看到下载源事后给这台机器补发的压缩包。
+ */
+const refreshedIndexes = new Map<string, number>();
+export const INDEX_REFRESH_INTERVAL_MS = 10_000;
+const refreshedRecently = (key: string) => {
+    const at = refreshedIndexes.get(key);
+    return at !== undefined && Date.now() - at < INDEX_REFRESH_INTERVAL_MS;
+};
 
 /**
  * 这个修订号的索引：本机有就用本机的，没有就从下载源读，并记到本机。
@@ -242,10 +250,10 @@ const refreshedIndexes = new Set<string>();
 async function loadIndex(install: CliInstall, refresh = false): Promise<CliIndex> {
     const key = indexCacheKey(install);
     const cached = cachedIndex(install);
-    if (cached && (!refresh || refreshedIndexes.has(key) || !install.registry)) return cached;
+    if (cached && (!refresh || refreshedRecently(key) || !install.registry)) return cached;
     const registry = requireRegistry(install, `download CLI ${install.cliVersion} components from`);
     const relative = `${install.cliVersion}/${revisionTag(install.revision!)}/index.json`;
-    if (cached) refreshedIndexes.add(key);
+    if (cached) refreshedIndexes.set(key, Date.now());
     try {
         const index = await client.readRegistryJson<CliIndex>(registry, relative);
         if (!isCliIndex(index, install)) {
@@ -254,11 +262,13 @@ async function loadIndex(install: CliInstall, refresh = false): Promise<CliIndex
         const scoped = indexFile({ ...install, registry });
         await writeJson(scoped, index);
         cachedIndexes.set(indexCacheKey({ ...install, registry }), index);
-        refreshedIndexes.add(indexCacheKey({ ...install, registry }));
+        refreshedIndexes.set(indexCacheKey({ ...install, registry }), Date.now());
         // 记下载源要在索引存好之后：recordInstall 只在这个下载源的索引已经在本机时才把记录换成它
         await recordInstall({ ...install, registry });
         return index;
     } catch (error) {
+        // 读不到的这一次也算要过了，间隔从读完算起：连不上的下载源每次都要等到超时
+        if (cached) refreshedIndexes.set(key, Date.now());
         // Keep a previously stored index when the active registry is unreachable (offline / gone path).
         const fallback = cached ?? indexForInstalledCheck(install);
         if (fallback) return fallback;
@@ -430,6 +440,22 @@ export function isPlatformInstalled(platform: string, install: CliInstall = cliI
     if (!index || !name || isInstalled(install, name)) return true;
     const config = componentOf(index.components, `platform-${platform}`);
     return !!config && isInstalled(install, config);
+}
+
+/** 发布脚本给 packages/platforms/<目录名> 里的平台插件起的组件名（workflow/pack-cli-components.js 的 planPlatformPlugins），两边要一致 */
+export const pluginComponentName = (directory: string) => `platform-${directory.toLowerCase().replace(/[^a-z0-9-]/g, '-')}`;
+
+/**
+ * packages/platforms/<目录名> 里的这个平台插件能不能用，只读本机。完整的 CLI 里都能用。
+ * 下载源提供的插件（提供这个平台的组件就是这个目录的组件）要装完整才算：目录在、安装记录不全，是某次解压到一半留下的。
+ * 其余的是本机另外放的插件，包括替换自带平台的那种，不归组件管，照常用。
+ */
+export function isPlatformPluginInstalled(directory: string, platform: string, install: CliInstall = cliInstall()): boolean {
+    if (!install.managed) return true;
+    const index = indexForInstalledCheck(install);
+    const name = index && Object.hasOwn(index.platforms, platform) ? index.platforms[platform] : undefined;
+    if (!name || name !== pluginComponentName(directory)) return true;
+    return isInstalled(install, name);
 }
 
 /** 用一个能力包之前调用：它所在的组件还没装就装上 */

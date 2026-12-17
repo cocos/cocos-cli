@@ -211,8 +211,10 @@ export async function createBuildStageTask(taskId: string, stageName: string, op
 async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: string, options: IBuildStageOptions, buildOptions?: IBuildTaskOption<any>) {
     options.dest = utils.Path.resolveToRaw(options.dest);
     // 阶段是平台插件注册的。按组件下载的 CLI 里这个平台的组件没装的话，下面查不到阶段，任务会被当成“平台没有这个阶段”跳过并报成功。
-    // 所以先把平台备好；本机确实没有这个平台时照旧往下走。
-    await pluginManager.ensurePlatform(options.platform);
+    // 所以先把平台备好。备不好（没注册，下载源也不提供）就报错：跳过只留给已经注册的平台上没有的阶段。
+    if (!(await pluginManager.ensurePlatform(options.platform))) {
+        throw new Error(`Unsupported platform ${options.platform} for the ${stageName} stage: it is not registered, and no CLI component provides it.`);
+    }
     const registered = pluginManager.getBuildStageWithHookTasks(options.platform, stageName);
     // A stage the platform does not have is skipped when the task runs, and reads nothing from the engine.
     if (registered) {

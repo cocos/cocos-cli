@@ -39,7 +39,7 @@ jest.mock('../worker/builder/stage-task-manager', () => ({
     BuildStageTask: class { constructor(public id: string, public config: unknown) {} },
 }));
 
-import { createBuildStageTask, createBuildTask, createBundleBuildTask } from '../index';
+import { createBuildStageTask, createBuildTask, createBundleBuildTask, queryDefaultBuildConfigByPlatform } from '../index';
 
 describe('createBuildTask prepares the target platform first', () => {
     beforeEach(() => {
@@ -74,6 +74,31 @@ describe('createBuildTask prepares the target platform first', () => {
         // 组件下载不了：报错，而不是当成平台没有这个阶段
         mockPluginManager.ensurePlatform.mockRejectedValue(new Error('Cannot download native-android'));
         await expect(createBuildStageTask('t2', 'make', { platform: 'web-mobile', dest: 'project-root/build/web-mobile' } as never)).rejects.toThrow('Cannot download native-android');
+    });
+
+    it('a stage task for a platform that is not registered and that no component provides is an error, not a skipped stage', async () => {
+        mockPluginManager.ensurePlatform.mockResolvedValue(false);
+        await expect(createBuildStageTask('t1', 'make', { platform: 'web-mobile', dest: 'project-root/build/web-mobile' } as never))
+            .rejects.toThrow('Unsupported platform web-mobile for the make stage: it is not registered, and no CLI component provides it.');
+        expect(mockPluginManager.getBuildStageWithHookTasks).not.toHaveBeenCalled();
+
+        // 已经注册的平台上没有的阶段照旧：创建出任务，运行时跳过
+        mockPluginManager.ensurePlatform.mockResolvedValue(true);
+        await expect(createBuildStageTask('t2', 'deploy', { platform: 'web-mobile', dest: 'project-root/build/web-mobile' } as never)).resolves.toBeDefined();
+        expect(mockPluginManager.getBuildStageWithHookTasks).toHaveBeenCalledWith('web-mobile', 'deploy');
+    });
+
+    // MCP 的 builder-query-default-build-config 在第一次构建、手动安装之前就可能来查
+    it('the default build configuration of a platform is read after its component is prepared', async () => {
+        await expect(queryDefaultBuildConfigByPlatform('android' as never)).resolves.toMatchObject({ platform: 'android' });
+        expect(mockPluginManager.ensurePlatform).toHaveBeenCalledWith('android');
+        expect(calls).toEqual(['ensurePlatform', 'getOptionsByPlatform']);
+
+        // 组件下载不了：报出来，不去读还没有注册的配置
+        calls.length = 0;
+        mockPluginManager.ensurePlatform.mockRejectedValue(new Error('Cannot download native-android'));
+        await expect(queryDefaultBuildConfigByPlatform('android' as never)).rejects.toThrow('Cannot download native-android');
+        expect(calls).toEqual([]);
     });
 
     it('a bundle-only build ensures the platform component before the engine parts of the platform', async () => {

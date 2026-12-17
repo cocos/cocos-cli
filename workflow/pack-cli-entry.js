@@ -21,7 +21,7 @@ async function packCliEntry(options) {
         return { cliVersion: planned.version, output, dryRun: true };
     }
     const revision = await cliRevision(planned);
-    if (!options.allowUnpublished) requirePublishedRevision(output, planned, revision);
+    if (!options.allowUnpublished) await requirePublishedRevision(output, planned, revision);
     const entry = await packEntry({
         planned, revision,
         registry: asRegistry(options.registry),

@@ -5,10 +5,12 @@
  */
 const mockEnsurePlatformComponents = jest.fn(async (_platform: string) => [] as string[]);
 const mockIsPlatformInstalled = jest.fn((_platform: string) => true);
+const mockIsPlatformPluginInstalled = jest.fn((_directory: string, _platform: string) => true);
 
 jest.mock('../../../entry/components', () => ({
     ensurePlatformComponents: mockEnsurePlatformComponents,
     isPlatformInstalled: mockIsPlatformInstalled,
+    isPlatformPluginInstalled: mockIsPlatformPluginInstalled,
 }));
 
 jest.mock('../../base/i18n', () => ({
@@ -192,6 +194,7 @@ describe('scanning the platform directories', () => {
         builtin = join(root, 'builtin');
         extra = join(root, 'packages', 'platforms');
         mockIsPlatformInstalled.mockReset().mockReturnValue(true);
+        mockIsPlatformPluginInstalled.mockReset().mockReturnValue(true);
         mockEnsurePlatformComponents.mockReset().mockResolvedValue([]);
         manager = new PluginManager();
         internals = manager as unknown as Internals;
@@ -251,5 +254,27 @@ describe('scanning the platform directories', () => {
         await expect(manager.ensurePlatform('android')).resolves.toBe(true);
         expect(mockEnsurePlatformComponents).toHaveBeenCalledWith('android');
         expect(internals.platformRegisterInfoPool.get('android')!.path).toBe(half);
+    });
+
+    it('a plugin directory the registry provides is not used without its install record; plugins of this machine and replacements of built-in platforms are', async () => {
+        const half = plugin(extra, 'WeChat', 'wechatgame', 'half extracted');
+        const local = plugin(extra, 'my-platform', 'my-platform', 'local plugin');
+        plugin(builtin, 'android', 'android', 'built-in');
+        const replacement = plugin(extra, 'android-custom', 'android', 'replacement');
+        // components.ts 里的规则：下载源提供的插件目录（WeChat）要有完整的安装记录，其余目录不归组件管
+        mockIsPlatformPluginInstalled.mockImplementation(directory => directory !== 'WeChat');
+        await internals.scanPlatforms();
+        expect(mockIsPlatformPluginInstalled.mock.calls).toEqual(expect.arrayContaining([['WeChat', 'wechatgame'], ['my-platform', 'my-platform'], ['android-custom', 'android']]));
+        // 自带平台的目录不按插件的规则问
+        expect(mockIsPlatformPluginInstalled.mock.calls.some(([directory]) => directory === 'android')).toBe(false);
+        expect(internals.platformRegisterInfoPool.has('wechatgame')).toBe(false);
+        expect(internals.platformRegisterInfoPool.get('my-platform')!.path).toBe(local);
+        expect(internals.platformRegisterInfoPool.get('android')!.path).toBe(replacement);
+
+        // 用到这个平台时装组件，装完再扫才认它
+        mockEnsurePlatformComponents.mockImplementation(async () => { mockIsPlatformPluginInstalled.mockReturnValue(true); return ['platform-wechat']; });
+        await expect(manager.ensurePlatform('wechatgame')).resolves.toBe(true);
+        expect(mockEnsurePlatformComponents).toHaveBeenCalledWith('wechatgame');
+        expect(internals.platformRegisterInfoPool.get('wechatgame')!.path).toBe(half);
     });
 });

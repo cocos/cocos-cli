@@ -524,13 +524,17 @@ async function packEntry({ planned, revision, registry, engineRegistry, name, ve
             await fsp.chmod(path.join(target, 'dist', 'entry', 'cli.js'), 0o755);
             await tar.create({ file: temporary, gzip: true, portable: true, mtime: ENTRY_MTIME, cwd: staging }, ['package']);
             const digest = async target => crypto.createHash('sha256').update(await fsp.readFile(target)).digest('hex');
-            const kept = fs.existsSync(file) && await digest(file) === await digest(temporary);
-            if (fs.existsSync(file) && !kept && !force) {
-                throw new Error(`${file} already exists with other contents. A package version that may have been handed out must not change: `
-                    + 'give this one another --package-version, or pass --force to replace the file.');
-            }
-            if (!kept) await fsp.rename(temporary, file);
-            return { file, bytes: (await fsp.stat(file)).size, files: entryFiles.length, ...(kept ? { kept: true } : {}) };
+            // 看那个位置有没有包、再把这个包放上去，要排着队做：两次同时打同名同版本、内容不同的包时，
+            // 各自看到的都是“还没有”，后放的会把先放的换掉，两边还都报成功。
+            return await withPublishLock(output, async () => {
+                const kept = fs.existsSync(file) && await digest(file) === await digest(temporary);
+                if (fs.existsSync(file) && !kept && !force) {
+                    throw new Error(`${file} already exists with other contents. A package version that may have been handed out must not change: `
+                        + 'give this one another --package-version, or pass --force to replace the file.');
+                }
+                if (!kept) await fsp.rename(temporary, file);
+                return { file, bytes: (await fsp.stat(file)).size, files: entryFiles.length, ...(kept ? { kept: true } : {}) };
+            });
         } finally {
             await fsp.rm(temporary, { force: true });
         }
@@ -543,10 +547,12 @@ async function packEntry({ planned, revision, registry, engineRegistry, name, ve
 const runtimeComponent = index => Object.keys(index?.components || {})
     .find(name => index.components[name].packs?.includes('kernel') && Object.keys(index.components[name].artifacts || {}).length);
 
-/** 索引里登记的压缩包在输出目录里，大小也对得上 */
-function isPublishedArchive(output, artifact) {
-    const stat = fs.statSync(path.join(output, artifact.file), { throwIfNoEntry: false });
-    return Boolean(stat?.isFile()) && (artifact.bytes === undefined || stat.size === artifact.bytes);
+/** 索引里登记的压缩包在输出目录里，大小和摘要都对得上。安装时两样都查：大小没变、内容变了的压缩包一样装不上 */
+async function isPublishedArchive(output, artifact) {
+    const file = path.join(output, artifact.file);
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile() || (artifact.bytes !== undefined && stat.size !== artifact.bytes)) return false;
+    return await fileHash({ source: file }) === artifact.sha256;
 }
 
 /** 输出目录里每个修订号的索引（<版本>/<修订号>/index.json） */
@@ -570,7 +576,7 @@ function revisionIndexes(output) {
  * 打入口之前这个修订号必须已经发布在同一个输出目录里，并且带着放运行时的那个组件；
  * 否则打出来的入口指向一个谁也下载不到的修订号（代码改过又没重新发布组件、两个命令的 --platforms 不一样……）。
  */
-function requirePublishedRevision(output, planned, revision) {
+async function requirePublishedRevision(output, planned, revision) {
     const tag = revision.replace(/^sha256:/, '').slice(0, 12);
     const indexFile = path.join(output, planned.version, tag, 'index.json');
     const index = fs.existsSync(indexFile) ? readJson(indexFile) : undefined;
@@ -580,10 +586,11 @@ function requirePublishedRevision(output, planned, revision) {
         // 只留着索引、压缩包被删掉的目录打出来的入口，装上之后下载不到运行时。
         const needed = new Set([runtime]);
         for (const name of needed) for (const dep of index.components[name]?.deps || []) needed.add(dep);
-        const absent = [...needed].flatMap(name => Object.values(index.components[name]?.artifacts || {}))
-            .filter(artifact => !isPublishedArchive(output, artifact)).map(artifact => artifact.file);
+        const artifacts = [...needed].flatMap(name => Object.values(index.components[name]?.artifacts || {}));
+        const intact = await mapLimit(artifacts, artifact => isPublishedArchive(output, artifact), 4);
+        const absent = artifacts.filter((_, position) => !intact[position]).map(artifact => artifact.file);
         if (!absent.length) return;
-        throw new Error(`${indexFile} lists the runtime of revision ${tag}, but ${absent.length > 1 ? `${absent.length} of its archives are` : 'its archive is'} not in ${output}, or not complete `
+        throw new Error(`${indexFile} lists the runtime of revision ${tag}, but ${absent.length > 1 ? `${absent.length} of its archives are` : 'its archive is'} not in ${output}, or not the bytes the index records `
             + `(${absent.slice(0, 3).join(', ')}${absent.length > 3 ? ', ...' : ''}). An install from this registry could not download the runtime. `
             + 'Publish the components again (npm run pack:cli-components) into the same directory, or pass --allow-unpublished when the archives are stored elsewhere.');
     }
@@ -705,8 +712,9 @@ async function packCliComponents(options) {
             Object.assign(entry, { title: component.title, deps: component.deps, packs: component.packs });
             const baseName = `${item.name}${item.artifact === 'any' ? '' : `-${item.artifact}`}`;
             const existing = entry.artifacts[item.artifact];
-            if (existing && !options.force && fs.existsSync(path.join(summary.output, existing.file))) {
-                // 修订号相同，内容就相同；已经发布的压缩包不重写，装过它的机器记着它的摘要
+            if (existing && !options.force && await isPublishedArchive(summary.output, existing)) {
+                // 修订号相同，内容就相同；已经发布的压缩包不重写，装过它的机器记着它的摘要。
+                // 只留和索引记的摘要对得上的：文件在、内容坏了的，下面重新打一份，索引改记新打的这份
                 Object.assign(item, { sha256: existing.sha256, bytes: existing.bytes, kept: true });
                 continue;
             }

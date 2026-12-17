@@ -955,6 +955,62 @@ test('a stored index without this machine\'s archive is refreshed from the regis
     assert.deepEqual(await ensureComponents(['extras'], install), ['extras']);
 });
 
+test('a process that keeps running sees archives published for this machine after it first asked', needsBuild, async t => {
+    const { resolveCliInstall, ensureComponents, INDEX_REFRESH_INTERVAL_MS } = manager();
+    const { entry, env, summary, output } = await installedEntry(t);
+    const install = resolveCliInstall(entry, env);
+    t.mock.method(console, 'error', () => undefined);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    // The registry has no archive of c for this machine yet: another machine published the revision.
+    const indexFile = path.join(output, '1.2.3', revisionTag(summary), 'index.json');
+    const published = read(indexFile);
+    const partial = JSON.parse(JSON.stringify(published));
+    partial.components.c.artifacts = {};
+    write(path.dirname(indexFile), 'index.json', partial);
+    const missing = new RegExp(`has no component c of CLI 1\\.2\\.3 for ${host}`);
+    await assert.rejects(ensureComponents(['c'], install), missing);
+
+    // This machine's publisher adds the archive. Asking again at once does not reach the registry again...
+    write(path.dirname(indexFile), 'index.json', published);
+    await assert.rejects(ensureComponents(['c'], install), missing);
+    t.mock.timers.tick(INDEX_REFRESH_INTERVAL_MS - 1);
+    await assert.rejects(ensureComponents(['c'], install), missing);
+    // ...and after the interval the same process does, without a restart.
+    t.mock.timers.tick(1);
+    assert.deepEqual(await ensureComponents(['c'], install), ['c']);
+    assert.ok(fs.existsSync(path.join(install.root, 'dist/c/index.js')));
+});
+
+test('a platform plugin directory the registry provides is used only with its install record; other plugin directories are this machine\'s own', needsBuild, async t => {
+    const { resolveCliInstall, ensureComponents, ensurePlatformComponents, isPlatformPluginInstalled, pluginComponentName } = manager();
+    const { root, output } = await fixture(t);
+    const plugins = path.join(root, 'plugins');
+    write(plugins, 'WeChat/package.json', { name: 'wx', contributes: { builder: { register: true, platform: 'wechatgame' } } });
+    write(plugins, 'WeChat/dist/hooks.js');
+    const summary = await packCliComponents({ source: root, output, platforms: plugins });
+    const entry = path.join(root, 'entry');
+    write(entry, 'cli-entry.json', { schemaVersion: 1, cliVersion: '1.2.3', revision: summary.revision });
+    const install = resolveCliInstall(entry, { COCOS_CLI_STORE: path.join(root, 'store'), COCOS_CLI_REGISTRY: output });
+    t.mock.method(console, 'error', () => undefined);
+    // The name the runtime derives from the directory is the one the publisher gave the component.
+    const index = read(path.join(output, '1.2.3', revisionTag(summary), 'index.json'));
+    assert.equal(index.platforms.wechatgame, pluginComponentName('WeChat'));
+    assert.equal(isPlatformPluginInstalled('WeChat', 'wechatgame', install), true, 'nothing is managed before the store has an index');
+
+    await ensureComponents(['base'], install);
+    // The package.json of the plugin, left by an extraction that stopped before its hooks: files, no install record.
+    write(install.root, 'packages/platforms/WeChat/package.json', { name: 'wx', contributes: { builder: { register: true, platform: 'wechatgame' } } });
+    assert.equal(isPlatformPluginInstalled('WeChat', 'wechatgame', install), false);
+    // Plugins of this machine: another directory for the same platform, a replacement of a built-in platform, a platform of its own.
+    assert.equal(isPlatformPluginInstalled('my-wechat', 'wechatgame', install), true);
+    assert.equal(isPlatformPluginInstalled('web', 'web', install), true);
+    assert.equal(isPlatformPluginInstalled('WeChat', 'a-platform-of-this-machine', install), true);
+
+    assert.deepEqual(await ensurePlatformComponents('wechatgame', install), ['a', 'build', 'platform-wechat']);
+    assert.ok(fs.existsSync(path.join(install.root, 'packages/platforms/WeChat/dist/hooks.js')));
+    assert.equal(isPlatformPluginInstalled('WeChat', 'wechatgame', install), true);
+});
+
 test('--all leaves out a component when something it depends on cannot be installed on this machine, and installs the rest', needsBuild, async t => {
     const { resolveCliInstall, availableComponents, ensureComponents } = manager();
     const { entry, env, summary, output } = await installedEntry(t);
@@ -1190,7 +1246,7 @@ test('the entry is packed only for a revision that is published, and a tarball t
     // The indexes alone are not a published revision: the archive of the runtime has to be in the directory, whole.
     const runtimeArchive = archiveOf(output, published, 'base');
     const runtimeBytes = fs.readFileSync(runtimeArchive);
-    const noRuntime = /lists the runtime of revision [0-9a-f]{12}, but its archive is not in \S+, or not complete \(1\.2\.3\/[0-9a-f]{12}\/base-[0-9a-f]{16}\.tgz\)[\s\S]*--allow-unpublished/;
+    const noRuntime = /lists the runtime of revision [0-9a-f]{12}, but its archive is not in \S+, or not the bytes the index records \(1\.2\.3\/[0-9a-f]{12}\/base-[0-9a-f]{16}\.tgz\)[\s\S]*--allow-unpublished/;
     fs.writeFileSync(runtimeArchive, runtimeBytes.subarray(0, 64));
     await assert.rejects(packCliEntry({ ...options, packageVersion: '1.2.5' }), noRuntime);
     fs.rmSync(runtimeArchive);
@@ -1201,6 +1257,31 @@ test('the entry is packed only for a revision that is published, and a tarball t
     assert.ok(fs.existsSync(path.join(output, 'npm', 'cocos-cli-1.2.5.tgz')));
     fs.writeFileSync(runtimeArchive, runtimeBytes);
     await packCliEntry({ ...options, packageVersion: '1.2.6' });
+    // The same size with one byte changed: an install checks the digest too, and would refuse the runtime.
+    const changed = Buffer.from(runtimeBytes);
+    changed[changed.length - 1] ^= 0xff;
+    fs.writeFileSync(runtimeArchive, changed);
+    await assert.rejects(packCliEntry({ ...options, packageVersion: '1.2.7' }), noRuntime);
+    assert.ok(!fs.existsSync(path.join(output, 'npm', 'cocos-cli-1.2.7.tgz')));
+    // Publishing again does not keep such an archive as published: it is packed again, and the index records what is there.
+    const repaired = await packCliComponents({ source: root, output });
+    assert.equal(repaired.components.find(component => component.name === 'base').kept, undefined);
+    assert.equal(repaired.components.find(component => component.name === 'a').kept, true);
+    const runtimeArtifact = read(path.join(output, '1.2.3', revisionTag(published), 'index.json')).components.base.artifacts.any;
+    assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(output, runtimeArtifact.file))).digest('hex'), runtimeArtifact.sha256);
+    await packCliEntry({ ...options, packageVersion: '1.2.7' });
+
+    // Two runs at the same time for one name and version with other contents: one writes the tarball, the other is refused.
+    const racing = await Promise.allSettled(['https://example.test/one', 'https://example.test/two']
+        .map(registry => packCliEntry({ ...options, registry, packageVersion: '1.2.8' })));
+    assert.deepEqual(racing.map(result => result.status).sort(), ['fulfilled', 'rejected']);
+    assert.match(racing.find(result => result.status === 'rejected').reason.message, /already exists with other contents/);
+    const winner = ['https://example.test/one', 'https://example.test/two'][racing.findIndex(result => result.status === 'fulfilled')];
+    const handedOut = path.join(root, 'handed-out');
+    await tar.extract({ file: path.join(output, 'npm', 'cocos-cli-1.2.8.tgz'), cwd: fs.mkdirSync(handedOut, { recursive: true }) || handedOut });
+    assert.equal(read(path.join(handedOut, 'package', 'cli-entry.json')).registry, winner);
+    assert.equal(fs.existsSync(path.join(output, '.publish.lock')), false);
+    assert.deepEqual(fs.readdirSync(path.join(output, 'npm')).filter(name => name.endsWith('.tmp')), []);
 
     // The CLI was rebuilt since the components were published: the entry says which revision the registry has.
     write(root, 'dist/a/index.js', "require('commander'); // rebuilt");

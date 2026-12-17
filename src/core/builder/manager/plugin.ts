@@ -18,7 +18,7 @@ import { createBuilderPlatformMetadataNodes, createBuilderRenderSchema } from '.
 import { configurationRegistry } from '../../configuration';
 import type { ICocosConfigurationPropertySchema } from '../../configuration/script/metadata';
 import { GlobalPaths } from '../../../global';
-import { ensurePlatformComponents, isPlatformInstalled } from '../../../entry/components';
+import { ensurePlatformComponents, isPlatformInstalled, isPlatformPluginInstalled } from '../../../entry/components';
 import { existsSync, readdirSync, realpathSync, statSync } from 'fs';
 import utils from '../../base/utils';
 import { copy, outputJSON, readJSON, readJSONSync } from 'fs-extra';
@@ -421,9 +421,10 @@ export class PluginManager extends EventEmitter {
                 continue;
             }
             for (const info of await scanPluginRoot(root)) {
-                // 按组件下载的 CLI：自带平台的目录在、组件却没有装完的记录，是上次解压到一半留下的，不能用。
+                // 按组件下载的 CLI：组件装出来的平台目录在、组件却没有装完的记录，是上次解压到一半留下的，不能用。
                 // 不记它，用到这个平台时会当作没装，重新装一遍。
-                if (builtin && !isPlatformInstalled(info.platform)) {
+                // 自带平台都是组件装的；packages/platforms 里只有下载源提供的插件是，本机另外放的插件照常用。
+                if (builtin ? !isPlatformInstalled(info.platform) : !isPlatformPluginInstalled(basename(info.path), info.platform)) {
                     continue;
                 }
                 // 和只扫一遍时一样，扫到的每个目录都登记翻译，按目录的先后：替换自带平台的插件可以沿用自带的文案
