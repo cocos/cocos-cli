@@ -16,7 +16,7 @@ PinK 项目已接入 Web 试玩时，由 Agent 根据本轮原需求和已实现
 
 以下流程适用于桌面可用键盘操作的 Web 预览。项目可复用已有的可重复运行测试。使用配套脚本时，需要本机 Node.js、可加载的 Playwright 和 Chromium 或 Google Chrome。配置中的 `browser.channel` 选择已安装的 Chrome；使用 Playwright 随附的 Chromium 时省略 `browser`。已有依赖可通过环境变量 `PLAYWRIGHT_MODULE` 指向其模块路径，`CHROME_BIN` 指向本机浏览器。
 
-只有使用独立键鼠射击门禁时，才需要在 CLI 的 Web 构建命令上加 `--playtest-proof`。CLI 在资产导入和引擎分包准备完成后登记源码、CLI、引擎和依赖。构建结束时复核输入并记录产物摘要。记录仅保存在本机 `.cocos-agent/playtests/`。浏览器加载的资源必须与这份构建记录一致。旧版记录、源码或本地及上层依赖变化、服务仍提供旧包时，需要重新构建。每次带此参数重建后都要重新试玩。独立门禁指定 `--engine-path` 时还会核对这次构建的实际引擎。普通 `cocos tools playtest` 会自动构建，无需这一步。
+只有使用独立键鼠射击门禁时，才需要在 CLI 的 Web 构建命令上加 `--playtest-proof`。使用 `--build-config` 时，CLI 会记录配置的绝对路径和解析前原始字节的 SHA-256，即使文件在项目外。资产导入和引擎分包准备完成后，CLI 登记源码、CLI、引擎和依赖。构建结束时复核输入并记录产物摘要。记录仅保存在本机 `.cocos-agent/playtests/`。浏览器加载的资源必须与这份构建记录一致。旧版记录、构建配置变更或丢失、源码或依赖变化、服务仍提供旧包时，需要重新构建。每次带此参数重建后都要重新试玩。独立门禁指定 `--engine-path` 时还会核对这次构建的实际引擎。普通 `cocos tools playtest` 会自动构建，无需这一步。
 
 ```sh
 # 如有项目专用构建配置，再加 --build-config <配置文件>

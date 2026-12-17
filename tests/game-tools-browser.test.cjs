@@ -49,24 +49,29 @@ async function fixture(t, intercept) {
             return error;
         }
     }
-    return {
-        serve, config, invoke, root, web: join(root, 'web'),
-        async replay(script, origin = url) {
-            fs.writeFileSync(join(root, 'plan.json'), JSON.stringify(config));
-            const finish = require(gate).beginBuild(root);
-            fs.writeFileSync(join(root, 'web/index.html'), `<canvas id="GameCanvas" tabindex="0"></canvas><script>
+    const page = (origin = url) => `<canvas id="GameCanvas" tabindex="0"></canvas><script>
                 window.sample = { x: 0, y: 0, ground: true, shot: 0 };
                 const ctx = document.querySelector('canvas').getContext('2d');
                 const gradient = ctx.createLinearGradient(0, 0, 300, 0);
                 gradient.addColorStop(0, 'red'); gradient.addColorStop(1, 'blue');
                 ctx.fillStyle = gradient; ctx.fillRect(0,0,300,150);
-            </script><script src="${origin}game.js"></script>`);
+            </script><script src="${origin}game.js"></script>`;
+    async function check() {
+        fs.writeFileSync(join(root, 'plan.json'), JSON.stringify(config));
+        const result = await invoke('run');
+        const dir = join(root, '.cocos-agent/playtests');
+        const { run } = JSON.parse(fs.readFileSync(join(dir, 'latest.json')));
+        assert(fs.existsSync(join(dir, run, 'report.json')), result.stdout + result.stderr);
+        return { result, report: JSON.parse(fs.readFileSync(join(dir, run, 'report.json'))) };
+    }
+    return {
+        serve, config, invoke, root, web: join(root, 'web'), page, check,
+        async replay(script, origin = url) {
+            const finish = require(gate).beginBuild(root);
+            fs.writeFileSync(join(root, 'web/index.html'), page(origin));
             fs.writeFileSync(join(root, origin === url ? 'web' : 'cdn', 'game.js'), script);
             finish(join(root, 'web'));
-            const result = await invoke('run');
-            const dir = join(root, '.cocos-agent/playtests');
-            const { run } = JSON.parse(fs.readFileSync(join(dir, 'latest.json')));
-            return { result, report: JSON.parse(fs.readFileSync(join(dir, run, 'report.json'))) };
+            return check();
         },
     };
 }
@@ -112,6 +117,61 @@ test('replaying the previous Web output after a source edit cannot issue a new P
     assert.equal(result.code, 1);
     assert.match(result.stdout, /UNVERIFIED.*--playtest-proof/);
     assert.equal((await invoke('status')).code, 1);
+});
+
+test('standalone proof expires when only the external build config selects a different start scene', browser, async t => {
+    const { root, page, check, invoke } = await fixture(t);
+    const repo = join(__dirname, '..');
+    const sdk = join(root, '../fixture SDK');
+    const engine = join(sdk, 'packages/engine');
+    const scripts = 'static/game-tools/cocos-game-development/scripts';
+    fs.mkdirSync(engine, { recursive: true });
+    fs.writeFileSync(join(engine, 'package.json'), '{"version":"4.0.0"}');
+    fs.writeFileSync(join(sdk, 'package.json'), '{"name":"cocos-cli","version":"1.0.0"}');
+    fs.copyFileSync(join(repo, 'engine-parts.json'), join(sdk, 'engine-parts.json'));
+    fs.cpSync(join(repo, scripts), join(sdk, scripts), { recursive: true });
+    fs.writeFileSync(join(root, 'assets/ready.js'), keyboard);
+    fs.writeFileSync(join(root, 'assets/broken.js'), keyboard.replace('sample.shot++;', 'return;'));
+
+    // Keep CLI parsing, build config loading and proof generation real. Only
+    // the launcher uses a small fixture builder that emits the selected scene.
+    const entry = join(sdk, 'cli.cjs');
+    fs.writeFileSync(entry, `
+        const fs = require('node:fs'), { join } = require('node:path');
+        const { GlobalPaths } = require(${JSON.stringify(join(repo, 'src/global.ts'))});
+        const Launcher = require(${JSON.stringify(join(repo, 'src/core/launcher.ts'))}).default;
+        Launcher.prototype.import = async () => { GlobalPaths.workspace = __dirname; };
+        Launcher.prototype.close = async () => {};
+        Launcher.prototype.build = async function (platform, { startScene }) {
+            const dest = join(this.projectPath, 'web');
+            fs.writeFileSync(join(dest, 'index.html'), ${JSON.stringify(page())});
+            fs.copyFileSync(join(this.projectPath, 'assets', startScene + '.js'), join(dest, 'game.js'));
+            return { code: 0, dest };
+        };
+        require(${JSON.stringify(join(repo, 'src/cli.ts'))});
+    `);
+    const config = '../external build.json';
+    const select = startScene => fs.writeFileSync(join(root, config), JSON.stringify({ startScene }));
+    async function build() {
+        const built = await run(process.execPath, ['--import', pathToFileURL(require.resolve('tsx')).href, entry, '--engine-path', engine,
+            'build', '--project', '.', '--platform', 'web-mobile', '--build-config', config, '--playtest-proof'], {
+            cwd: root, env: { ...process.env, TSX_TSCONFIG_PATH: join(repo, 'tsconfig.json') },
+        });
+        assert.match(built.stdout, /Build completed successfully/, built.stdout + built.stderr);
+        return check();
+    }
+    select('ready');
+    assert.equal((await build()).report.status, 'PASS');
+    assert.match((await invoke('status')).stdout, /^PASS /);
+    select('broken');
+    const status = await invoke('status');
+    const stale = await invoke('run');
+    const { report } = await build();
+    assert.equal(report.status, 'FAIL');
+    assert.deepEqual(report.checks.slice(1).map(check => check.status), ['PASS', 'PASS', 'FAIL']);
+    assert.deepEqual([status.code ?? 0, stale.code ?? 0], [1, 1], status.stdout + stale.stdout);
+    assert.match(status.stdout, /^NEEDS_PLAYTEST/);
+    assert.match(stale.stdout, /^UNVERIFIED/);
 });
 
 test('standalone proof expires when only a hoisted gameplay package changes', browser, async t => {

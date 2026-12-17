@@ -560,8 +560,8 @@ async function gateFixture(t) {
     const build = join(root, 'build/web');
     fs.mkdirSync(build, { recursive: true });
     const entry = '<script src="/game.js"></script>';
-    const rebuild = toolchain => {
-        const finishBuild = beginBuild(root, toolchain);
+    const rebuild = (toolchain, buildConfig) => {
+        const finishBuild = beginBuild(root, toolchain, buildConfig);
         fs.writeFileSync(join(build, 'index.html'), entry);
         fs.writeFileSync(join(build, 'game.js'), 'game()');
         finishBuild('project://build/web');
@@ -597,6 +597,7 @@ async function gateFixture(t) {
         if (config.fail) process.exit(1);
         if (config.edit) fs.writeFileSync(process.argv[3], JSON.stringify({ url: config.url }));
         if (config.editDependency) fs.writeFileSync('node_modules/rules.js', 'module.exports = false;');
+        if (config.editBuildConfig) fs.writeFileSync(config.editBuildConfig, '{"startScene":"B"}');
         if (config.rebuild) require('./playtest-gate.cjs').beginBuild(process.cwd())('project://build/web');
         if (config.overlap) {
             const newer = spawnSync(process.execPath, ['playtest-gate.cjs', 'run', '--config', 'fail.json']);
@@ -664,6 +665,39 @@ test('local and hoisted imports invalidate the proof, Stop baseline and old serv
     }
 });
 
+test('standalone proof tracks the exact supplied build config through build, replay and Stop', async t => {
+    const { workspace, root, build, pass, invoke, rebuild, url } = await gateFixture(t);
+    const file = join(workspace, 'external build.json');
+    const original = Buffer.from('\uFEFF{"startScene":"A"}\r\n');
+    const supplied = { path: file, sha256: createHash('sha256').update(original).digest('hex') };
+    fs.writeFileSync(file, original);
+    rebuild(null, supplied);
+    pass();
+    const baseline = deliveryFingerprint(root);
+    const mtime = fs.statSync(file).mtime;
+    fs.writeFileSync(file, original.toString().replace('"A"', '"B"'));
+    fs.utimesSync(file, mtime, mtime);
+    assert.match(status(root).error, /build-config/);
+    assert.notEqual(deliveryFingerprint(root), baseline);
+    assert.match(invoke('run', '--config', 'pass.json').stdout, /^UNVERIFIED.*build-config/);
+    // The CLI consumed A, but the file changed during import, before beginBuild.
+    assert.throws(() => beginBuild(root, null, supplied), /build-config/);
+    fs.writeFileSync(file, original);
+    const finish = beginBuild(root, null, supplied);
+    fs.appendFileSync(file, ' ');
+    assert.throws(() => finish(build), /build-config/);
+    fs.writeFileSync(file, original);
+    rebuild(null, supplied);
+    fs.writeFileSync(join(root, 'race.json'), JSON.stringify({ url, editBuildConfig: file }));
+    assert.match(invoke('run', '--config', 'race.json').stdout, /^UNVERIFIED.*build-config/);
+    assert(!status(root).report);
+    fs.writeFileSync(file, original);
+    pass();
+    fs.unlinkSync(file);
+    assert.match(status(root).error, /build-config/);
+    assert.match(invoke('run', '--config', 'pass.json').stdout, /^UNVERIFIED.*build-config/);
+});
+
 test('a proof is valid only for one completed build with stable dependencies', async t => {
     const { root, build, rebuild, pass, invoke, url } = await gateFixture(t);
     fs.mkdirSync(join(root, 'node_modules'));
@@ -683,8 +717,8 @@ test('a proof is valid only for one completed build with stable dependencies', a
         assert.match(result.stdout, /^UNVERIFIED/);
         assert(!status(root).report);
     }
-    fs.renameSync(join(root, '.cocos-agent/playtests/standalone-build-v2.json'),
-        join(root, '.cocos-agent/playtests/standalone-build-v1.json'));
+    fs.renameSync(join(root, '.cocos-agent/playtests/standalone-build-v3.json'),
+        join(root, '.cocos-agent/playtests/standalone-build-v2.json'));
     assert.match(invoke('run', '--config', 'pass.json').stdout, /^UNVERIFIED.*构建记录/);
 });
 

@@ -95,7 +95,7 @@ PinK 的开工 Hook 与独立 CLI 都复用 `cocos tools engine-update check` �
 | `scripts/cocos-mcp.cjs` | `cocos tools mcp` 连接已就绪的本地 MCP，查询、读取 schema 或按显式请求调用工具。 |
 | `scripts/project-files.cjs` | 为独立验收、内置试玩和构建副本提供共享清单和源码摘要。按项目扩展的 `asset-db.mount` 声明和开关解析资源目录，合并重叠路径，记录生效的挂载映射。 |
 | `scripts/playtest-inputs.cjs` | 统一核对项目、本地及上层 node_modules、工作区链接和 SDK 文件的变化。构建与回放使用实际 SDK，Hook 基线比较项目及依赖。无法核对时不得签发通过记录。 |
-| `src/commands/build.ts` | 独立 Web 门禁使用 `cocos build --playtest-proof`。完成导入和必要分包准备后，登记实际 CLI 与引擎目录。构建结束时复核输入并保存产物摘要。普通构建无需启用。 |
+| `src/commands/build.ts` | 独立 Web 门禁使用 `cocos build --playtest-proof`。解析 `--build-config` 时保留路径和同一份字节的 SHA-256。完成导入和必要分包准备后登记实际 CLI 与引擎目录，构建结束时复核输入并保存产物摘要。普通构建无需启用。 |
 | `scripts/playtest-gate.cjs` | `cocos tools playtest-gate` 核对最近一次试玩的配置、游戏指纹、预览构建、四项验收、无输入对照和独立截图。每次重建分配新 ID。旧版构建记录需要重新构建和验收。 |
 | `scripts/playtest-build.cjs` | 独立验收有时限地采集同源构建摘要，拒绝重定向、身份不明或响应未完成的资源。托管试玩检测外部网络输入，决定能否复用结果。 |
 | `scripts/playtest-control.cjs` | 两种试玩共用画布选择、画面统计、Profiler 排除和计时逻辑。输入前开始观察对照页，直到最后一次输入后的响应窗口结束。 |
@@ -197,7 +197,7 @@ PinK 的开工 Hook 与独立 CLI 都复用 `cocos tools engine-update check` �
 | --- | --- |
 | `tests/agent-install.test.ts` | 通过真实 CLI 源码入口验证安装、空 PATH 下的 Hook、保留定制、旧布局迁移、拆分 SDK、资产检查、模型异常及学习审批。 |
 | `tests/game-tools-hooks.test.cjs` | 验证重复读取、Claude 资产范围、Stop 重试、角色条件、批准的 JS 入口、回执复用、证据校验与回环服务。 |
-| `tests/game-tools-browser.test.cjs` | 用 Chrome 验证独立验收的输入重放、上层游戏依赖变更和重建、延时自动触发、跨域、无扩展名数据、重定向和响应超时。 |
+| `tests/game-tools-browser.test.cjs` | 用 Chrome 验证独立验收的输入重放、外部构建配置或上层游戏依赖变更和重建、延时自动触发、跨域、无扩展名数据、重定向和响应超时。 |
 | `tests/game-tools-sdk-packaging.test.cjs` | 检查 SDK 打包结果中的知识和工具文件，执行已打包的 CLI 工具入口，核对发行 ZIP 收集器对 macOS 和 Windows 的文件选择。 |
 | `tests/game-tools-agent-update.test.cjs` | 覆盖开工提醒去重、无 PATH 确认、本地定制、版本变化、共享运行时和试玩客户端冲突。 |
 | `scripts/test_engine_node.cjs` | 验证旧状态格式、Git 无关的本地引擎学习、能力探针、场景声明读取及 Worker/RHI 的按需路由。 |

@@ -112,7 +112,7 @@ function prepareRoot(project) {
 
 // Only the builder can associate the source it consumed with the bytes it
 // produced. Never mint this association when serving or testing an existing URL.
-const proofName = 'standalone-build-v2.json';
+const proofName = 'standalone-build-v3.json';
 const retry = '请用 cocos build --playtest-proof 构建当前游戏并预览对应产物';
 
 function toolchainRoots(toolchain) {
@@ -128,7 +128,24 @@ function toolchainRoots(toolchain) {
     return { sdk, engine };
 }
 
-function beginBuild(project, toolchain = null) {
+// --build-config is a separate input from the browser's --config. Keep the
+// original absolute lookup path so a replaced file or link is checked again.
+function proofInputs(project, roots, buildConfig, { observeOnly = false } = {}) {
+    const game = gameFingerprint(project, roots || undefined);
+    if (buildConfig === null) return game;
+    const { path, sha256 } = buildConfig ?? {};
+    if (typeof path !== 'string' || resolve(path) !== path || typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) {
+        throw new Error('缺少有效的 --build-config 记录，' + retry);
+    }
+    let current = null;
+    try {
+        if (fs.statSync(path).isFile()) current = fileHash(path).toString('hex');
+    } catch { /* Missing and unreadable configurations both invalidate a proof. */ }
+    if (!observeOnly && current !== sha256) throw new Error('--build-config 已改变或不可读，' + retry);
+    return hash(JSON.stringify([game, path, current])).toString('hex');
+}
+
+function beginBuild(project, toolchain = null, buildConfig = null) {
     project = fs.realpathSync.native(project);
     const target = join(prepareRoot(project), proofName);
     const prior = fs.lstatSync(target, { throwIfNoEntry: false });
@@ -136,7 +153,7 @@ function beginBuild(project, toolchain = null) {
     const id = randomUUID();
     writeRecord(target, { kind: proofName, id });
     const roots = toolchainRoots(toolchain);
-    const inputs = gameFingerprint(project, roots || undefined);
+    const inputs = proofInputs(project, roots, buildConfig);
     return dest => {
         if (!dest) throw new Error('构建没有返回 Web 产物目录');
         // The CLI reports a project:// URL, including ../ for external output.
@@ -153,9 +170,9 @@ function beginBuild(project, toolchain = null) {
         }
         visit(dest, '');
         if (!files['index.html']) throw new Error('构建缺少 Web 入口 index.html');
-        if (gameFingerprint(project, roots || undefined) !== inputs) throw new Error('构建期间游戏输入已改变，请确认导入完成后重新构建');
+        if (proofInputs(project, roots, buildConfig) !== inputs) throw new Error('构建期间游戏输入已改变，请确认导入完成后重新构建');
         if (readJSON(target).id !== id) throw new Error('已有更新的试玩构建');
-        const proof = { kind: proofName, id, inputs, toolchain: roots, files };
+        const proof = { kind: proofName, id, inputs, toolchain: roots, buildConfig, files };
         if (Buffer.byteLength(JSON.stringify(proof, null, 2)) >= 4_000_000) throw new Error('试玩构建记录超过 4 MB');
         writeRecord(target, proof);
     };
@@ -177,7 +194,7 @@ function verifyProof(project, root, { buildId, report, engine }) {
     if (engine && (!roots || fs.realpathSync.native(engine) !== fs.realpathSync.native(roots.engine))) {
         throw new Error('构建使用的引擎与 --engine-path 不一致，' + retry);
     }
-    const inputs = gameFingerprint(project, roots || undefined);
+    const inputs = proofInputs(project, roots, proof.buildConfig);
     if (proof.inputs !== inputs) throw new Error('源码、SDK 或依赖与构建记录不符，' + retry);
     if (readProof(root)?.id !== proof.id) throw new Error('核对期间构建记录已更新，请重试');
     if (!report) return proof.id;
@@ -194,7 +211,9 @@ function deliveryFingerprint(project) {
     const root = stateRoot(project);
     const latest = join(root, 'latest.json');
     const proof = readProof(root);
-    const inputs = gameFingerprint(project, proof?.inputs ? toolchainRoots(proof.toolchain) || undefined : undefined);
+    const inputs = proof?.inputs
+        ? proofInputs(project, toolchainRoots(proof.toolchain), proof.buildConfig, { observeOnly: true })
+        : gameFingerprint(project);
     const source = hash(JSON.stringify([proof?.id, inputs])).toString('hex');
     if (!fs.lstatSync(latest, { throwIfNoEntry: false })?.isFile()) return source;
     // Detect a new attempt or a config-only edit, without requiring previews for pure discussion.
