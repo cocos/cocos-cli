@@ -159,6 +159,27 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
     assert.equal(indexReads, 1);
     assert.ok(!stale.files.some(file => file.path.startsWith('packages/platforms/stale/') || file.path.includes('/node_modules/')));
 
+    const releaseId = '123456789';
+    const versionedLock = Buffer.from(JSON.stringify({ releaseId, platforms: { sud: { commit, sha256: record.sha256 } } }));
+    const versionedSha = digest(versionedLock);
+    const versionedFetch = async (url, options, receipt = record) => {
+        if (url.href === env.COCOS_NPM_URL + '/locks/latest.json') {
+            assert.equal(new Headers(options.headers).get('cache-control'), 'no-cache');
+            return new Response(JSON.stringify({ sha256: versionedSha }));
+        }
+        if (url.href === platformReleaseLockUrl(env.COCOS_NPM_URL, versionedSha).href) return new Response(versionedLock);
+        const directory = env.COCOS_NPM_URL + '/' + releaseId + '/sud/';
+        if (url.href === directory + 'release.json') return new Response(JSON.stringify(receipt));
+        assert.equal(url.href, directory + filename);
+        return new Response(await fs.readFile(archive));
+    };
+    const versioned = await preparePlatformNpmFiles({ ...request, fetcher: versionedFetch, releaseLockSha256: versionedSha });
+    assert.equal(versioned.metadata.platformReleaseLockSha256, versionedSha);
+    assert.ok(versioned.files.some(file => file.path === prefix + 'dist/config.ccc'));
+    await assert.rejects(preparePlatformNpmFiles({ ...request, releaseLockSha256: versionedSha,
+        fetcher: (url, options) => versionedFetch(url, options, { ...record, sha256: '0'.repeat(64) }),
+    }), /digest does not match the release lock/);
+
     const host = process.platform + '-' + process.arch;
     if (targets.includes(host)) {
         const sdkSource = join(root, 'cli-source');
@@ -181,12 +202,12 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
         });
         Object.assign(process.env, config);
         t.mock.method(globalThis, 'fetch', (url, options) => new URL(url).hostname === 'api.github.com'
-            ? mockSourceFetch(url, options) : mockFetch(url, options));
+            ? mockSourceFetch(url, options) : versionedFetch(url, options));
         const output = join(root, 'cli-sdk');
         await packSdk({ kind: 'cli', source: sdkSource, output });
         const manifest = JSON.parse(await fs.readFile(join(output, 'cli-sdk.json'), 'utf8'));
         assert.deepEqual(manifest.releaseExtension.protectedPlatforms, [{ name: 'sud', commit, target: host }]);
-        assert.equal(manifest.releaseExtension.platformReleaseLockSha256, releaseLockSha256);
+        assert.equal(manifest.releaseExtension.platformReleaseLockSha256, versionedSha);
         const entry = prefix + 'node_modules/example/index.js';
         assert.match(await fs.readFile(join(output, entry), 'utf8'), /runtime dependency/);
         assert.ok(manifest.files.some(file => file.path === entry));
