@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
+const { fileURLToPath, pathToFileURL } = require('node:url');
 const { promisify } = require('node:util');
 const { serveFiles } = require('../static/game-tools/cocos-game-development/scripts/serve-web.cjs');
 
@@ -15,9 +16,10 @@ const gate = require.resolve('../static/game-tools/cocos-game-development/script
 const browser = { skip: !process.env.PLAYWRIGHT_MODULE && 'Set PLAYWRIGHT_MODULE to run the browser checks' };
 
 async function fixture(t, intercept) {
-    const root = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'cocos-gate-browser-')));
-    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-    fs.mkdirSync(join(root, 'assets'));
+    const workspace = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'cocos-gate-browser-')));
+    t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+    const root = join(workspace, 'game');
+    fs.mkdirSync(join(root, 'assets'), { recursive: true });
     fs.writeFileSync(join(root, 'package.json'), '{}');
     async function serve(name) {
         const folder = join(root, name);
@@ -110,6 +112,39 @@ test('replaying the previous Web output after a source edit cannot issue a new P
     assert.equal(result.code, 1);
     assert.match(result.stdout, /UNVERIFIED.*--playtest-proof/);
     assert.equal((await invoke('status')).code, 1);
+});
+
+test('standalone proof expires when only a hoisted gameplay package changes', browser, async t => {
+    const { cjsResolve } = require('@cocos/creator-programming-mod-lo/lib/resolver/cjs-resolve');
+    const { root, replay, invoke } = await fixture(t);
+    const entry = join(root, 'assets/Game.js');
+    const rules = join(root, '../node_modules/game-rules');
+    const file = join(rules, 'index.js');
+    fs.mkdirSync(rules, { recursive: true });
+    fs.writeFileSync(join(rules, 'package.json'), '{"name":"game-rules","version":"1.0.0","main":"index.js"}');
+    fs.writeFileSync(entry, keyboard.replace('sample.jumped)', "sample.jumped && require('game-rules'))"));
+    // Resolve the package from the game's script on each build. No project-local install or link.
+    function rebuild() {
+        const resolved = fileURLToPath(cjsResolve('game-rules', pathToFileURL(entry)));
+        assert.equal(resolved, file);
+        const enabled = require(resolved);
+        delete require.cache[resolved];
+        return replay(fs.readFileSync(entry, 'utf8').replace("require('game-rules')", String(enabled)));
+    }
+
+    fs.writeFileSync(file, 'module.exports = true;');
+    assert.equal((await rebuild()).report.status, 'PASS');
+    assert.match((await invoke('status')).stdout, /^PASS /);
+    fs.writeFileSync(file, 'module.exports = false;');
+    assert.equal((await invoke('status')).code, 1);
+    const stale = await invoke('run');
+    assert.equal(stale.code, 1);
+    assert.match(stale.stdout, /^UNVERIFIED/);
+    const { report } = await rebuild();
+    assert.equal(report.status, 'FAIL');
+    assert.deepEqual(report.checks.slice(1).map(check => check.status), ['PASS', 'PASS', 'FAIL']);
+    fs.writeFileSync(file, 'module.exports = true;');
+    assert.match((await rebuild()).result.stdout, /^PASS /);
 });
 
 test('standalone gate rechecks an extensionless static gameplay file', browser, async t => {

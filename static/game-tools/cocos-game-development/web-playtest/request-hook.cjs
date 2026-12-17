@@ -7,6 +7,9 @@ const { emitHook, nodeToolCommand } = require('../hooks/hook-io.cjs');
 const { ROLE_RECEIPTS, commandTurn, requiresPlaytest, verdict } = require('../hooks/pink-command-preview.cjs');
 const { play } = require('../hooks/pink-project-preview.cjs');
 const { assertUnlinked, fileInfo, openState, sha, sourceFingerprint } = require('./web-source.cjs');
+const { inputFingerprint } = require('../scripts/playtest-inputs.cjs');
+const { playtestBinding, splitEngineSelection, statIfPresent } = require('../scripts/engine-selection.cjs');
+const { fileHash } = require('../scripts/project-files.cjs');
 
 const transcriptTail = 256 * 1024;
 const maxEventBytes = 1024 * 1024;
@@ -142,7 +145,20 @@ function event(db, root, document) {
     if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 1024 ||
         document.cwd && fs.realpathSync.native(document.cwd) !== root) throw new Error('请核对游戏工作区与本轮 Hook 会话。');
     const session = sha(sessionId);
-    const fingerprint = () => sourceFingerprint(root);
+    // The browser reports the bytes staged in its disposable project. A turn
+    // must also notice dependency-only repairs and changes to the SDK binding.
+    // No browser or SDK code needs to run just to record a prompt.
+    let source;
+    const fingerprint = () => {
+        source = sourceFingerprint(root);
+        const binding = playtestBinding(root);
+        const inputs = [inputFingerprint(root, source), binding];
+        if (binding.sdk && !binding.override.value && splitEngineSelection(binding.sdk)) {
+            const config = path.join(binding.sdk, 'config.local.json');
+            inputs.push(process.env.COCOS_ENGINE_STORE, statIfPresent(config)?.isFile() && fileHash(config).toString('hex'));
+        }
+        return sha(JSON.stringify(inputs));
+    };
     if (name === 'UserPromptSubmit') return submit(db, root, document, session, fingerprint);
     const row = db.prepare('SELECT * FROM web_turns WHERE session=?').get(session);
     if (!row) return stopped('尚无本会话的 UserPromptSubmit。');
@@ -167,12 +183,12 @@ function event(db, root, document) {
         const receipt = play(root, 480, { trigger: 'stop' });
         if (receipt.status === 'PASS') {
             if (receipt.plan_sha256 !== digest) return ['UNVERIFIED', '浏览器实际使用的方案与本轮关联的方案不同。'];
-            if (!ROLE_RECEIPTS && receipt.source !== fingerprint()) return ['UNVERIFIED', '浏览器实际使用的源码与当前游戏不同。'];
+            if (receipt.source !== source) return ['UNVERIFIED', '浏览器实际使用的源码与当前游戏不同。'];
         }
         return ROLE_RECEIPTS && receipt.plan_sha256 === digest ? receipt : verdict(receipt);
     };
     const result = commandTurn(db, name, request, fingerprint, run, 480,
-        { repairLimit: 3, receiptUsesFingerprint: ROLE_RECEIPTS });
+        { repairLimit: 3, receiptSource: () => source });
     const active = db.prepare('SELECT id,plan FROM web_turns WHERE session=?').get(session);
     if (!active || active.id !== request || active.plan !== digest) return stopped('本次试玩期间已提交新请求或更换验收方案。');
     if (result.systemMessage) {

@@ -185,6 +185,15 @@ function projectEngineConfig(project) {
     return projectConfigSection(project, 'engineSdk').value;
 }
 
+function engineOverrideFor(sdk, explicit, saved) {
+    if (explicit) return { value: explicit, source: 'argument' };
+    if (saved) return { value: saved, source: 'binding' };
+    if (process.env.COCOS_ENGINE_ROOT && splitEngineSelection(sdk)) {
+        return { value: process.env.COCOS_ENGINE_ROOT, source: 'environment' };
+    }
+    return { source: 'project' };
+}
+
 function selectedEngine(project, sdk, node, explicit) {
     const cli = realPath(sdk);
     if (!splitEngineSelection(cli)) {
@@ -210,14 +219,71 @@ try {
 }
 `;
     const args = ['-e', script, '--', cli, project];
-    if (explicit) args.push(realPath(path.resolve(project, explicit)));
+    const requested = explicit && realPath(path.resolve(project, explicit));
+    if (requested) args.push(requested);
     const result = spawnSync(executable, args, { input: JSON.stringify(projectEngineConfig(project)), encoding: 'utf8', timeout: 15_000 });
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error(result.stderr.trim().slice(0, 1500) || `无法确定 CLI 引擎：${cli}`);
-    return JSON.parse(result.stdout);
+    const selection = JSON.parse(result.stdout);
+    if (requested && realPath(selection.path) !== requested) {
+        throw new Error('SDK 返回的引擎目录与本次指定的引擎不一致。');
+    }
+    return selection;
+}
+
+// Read the binding without loading an SDK or requiring an installed browser.
+// Prompt and Stop hooks can compare these inputs even before the first build.
+function playtestBinding(project, { tools, engineOverride } = {}) {
+    const saved = tools ? null : readToolProfile(project);
+    const candidate = tools ? tools.sdk : selectCliSdk(project, { profile: saved })[0];
+    const sdk = candidate && realPath(candidate);
+    const paths = tools || selectToolPaths(saved);
+    const binding = tools ? tools.engine_override : sdk && sameSdk(saved, sdk) && saved.engine;
+    const override = sdk && engineOverrideFor(sdk, engineOverride, binding);
+    return { sdk, paths, override };
+}
+
+// Resolve on both sides of the host queue. The client needs no browser to
+// identify its engine. The host must always use its own trusted bindings.
+function resolvePlaytestEngine(project, options) {
+    const { sdk, paths, override } = playtestBinding(project, options);
+    if (!sdk || !statIfPresent(path.join(sdk, 'dist/cli.js'))?.isFile()) {
+        throw new Error('找不到本工程可构建 Web 的 SDK。用 cocos agent install --sdk <实际SDK> 登记，或设置 COCOS_AGENT_SDK。');
+    }
+    const node = resolveExecutable(paths.node);
+    if (!node) throw new Error('找不到已登记的 Node，请运行 cocos agent install --node <Node 路径>。');
+    const selection = selectedEngine(project, sdk, node, override.value);
+    const engine = realpathSync.native(selection.path);
+    const manifest = path.join(sdk, 'package.json');
+    const sdkVersion = statIfPresent(manifest)?.isFile() ? readJson(manifest).version : undefined;
+    const split = splitEngineSelection(sdk);
+    const expectsRecord = split && Boolean(statIfPresent(path.join(sdk, 'workflow/engine-diagnostics.js'))?.isFile());
+    // Include how the engine was selected. An explicit host cannot silently
+    // take over a project request even when the paths currently coincide.
+    const engineKey = createHash('sha256').update(JSON.stringify([
+        sdk, sdkVersion, split, expectsRecord, engine, selection.version, selection.revision, selection.source, override.source,
+    ])).digest('hex');
+    return { sdk, sdkVersion, cli: path.join(sdk, 'dist/cli.js'), node, paths, split, engine, selection, expectsRecord, engineKey };
+}
+
+function matchesPlaytestEngine(result, resolved) {
+    const { sdk, sdkVersion, engine, selection, expectsRecord, engineKey } = resolved;
+    const same = (name, expected) => typeof name === 'string' && path.isAbsolute(name) && realpathSync.native(name) === expected;
+    try {
+        if (result.engine_key !== engineKey || !same(result.sdk, sdk) || !same(result.engine, engine)) return false;
+        const record = result.sdk_initialization;
+        // Legacy SDKs write no initialization record. A malformed record is
+        // different from an absent one, regardless of the SDK version.
+        if (record === null) return !expectsRecord;
+        return same(record.cli.path, sdk) && same(record.engine.path, engine) &&
+            (!sdkVersion || sdkVersion === record.cli.version) &&
+            (!selection.version || selection.version === record.engine.version) &&
+            (selection.revision ?? null) === (record.engine.revision ?? null);
+    } catch { return false; }
 }
 
 module.exports = {
+    engineOverrideFor, matchesPlaytestEngine, playtestBinding, resolvePlaytestEngine,
     environmentCliSdk, findCli, missing, projectConfigSection, projectEngineConfig, readJson, readToolProfile, realPath, resolveExecutable,
     sameSdk, selectCliSdk, selectedEngine, selectToolPaths, splitEngineSelection, statIfPresent, toolProfile,
 };

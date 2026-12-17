@@ -95,4 +95,42 @@ function fileHash(file, chunk = Buffer.allocUnsafe(1024 * 1024)) {
     return hash.digest();
 }
 
-module.exports = { projectFiles, fileHash };
+function compareNames(left, right) {
+    const a = Array.from(process.platform === 'win32' ? left.toLowerCase() : left);
+    const b = Array.from(process.platform === 'win32' ? right.toLowerCase() : right);
+    for (let i = 0; i < Math.min(a.length, b.length); i++) {
+        const difference = a[i].codePointAt(0) - b[i].codePointAt(0);
+        if (difference) return difference;
+    }
+    return a.length - b.length;
+}
+
+// This digest describes the files copied to the shadow project. Dependencies
+// and SDK contents are checked separately and never added to the copy list.
+function sourceFingerprint(root, { followDirectories = false } = {}) {
+    const hash = createHash('sha256');
+    const chunk = Buffer.allocUnsafe(1024 * 1024);
+    const parents = new Set([fs.realpathSync.native(root)]);
+    function visit(file) {
+        const info = fs.lstatSync(file, { throwIfNoEntry: false });
+        if (!info) return;
+        const link = info.isSymbolicLink();
+        const followed = link ? fs.statSync(file) : info;
+        if (followed.isDirectory()) {
+            if (link && !followDirectories) throw new Error(`请在当前工程内配置实际构建目录，暂不支持目录链接：${path.relative(root, file)}`);
+            const real = followDirectories && fs.realpathSync.native(file);
+            if (real && parents.has(real)) throw new Error(`游戏目录链接循环：${path.relative(root, file)}`);
+            if (real) parents.add(real);
+            for (const name of fs.readdirSync(file).sort(compareNames)) {
+                if (name !== '.git') visit(path.join(file, name));
+            }
+            if (real) parents.delete(real);
+        } else if (followed.isFile() && path.basename(file) !== '.DS_Store') {
+            hash.update(`${path.relative(root, file)}\0`).update(fileHash(file, chunk));
+        }
+    }
+    for (const name of projectFiles(root, hash)) visit(path.join(root, name));
+    return hash.digest('hex');
+}
+
+module.exports = { projectFiles, fileHash, sourceFingerprint };

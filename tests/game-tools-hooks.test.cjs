@@ -16,7 +16,7 @@ const { commandTurn, requiresPlaytest } = require(`${tools}/hooks/pink-command-p
 const { handle: delivery } = require(`${tools}/hooks/pink-delivery-stop.cjs`);
 const { feedback, observedPass } = require(`${tools}/hooks/pink-preview-feedback.cjs`);
 const { play, PIN } = require(`${tools}/hooks/pink-project-preview.cjs`);
-const { gameFingerprint, status } = require(`${tools}/scripts/playtest-gate.cjs`);
+const { beginBuild, deliveryFingerprint, gameFingerprint, status } = require(`${tools}/scripts/playtest-gate.cjs`);
 const { trackBuild, trackLocalBuild } = require(`${tools}/scripts/playtest-build.cjs`);
 const { serveFiles } = require(`${tools}/scripts/serve-web.cjs`);
 
@@ -229,7 +229,7 @@ test('role guidance requires an independent second failure with the same plan an
             diagnostic: 'assets/Demo.effect:53:1 EFX2205' });
         const event = name => {
             const result = commandTurn(db, name, 'session', fingerprint, run, 2,
-                { verifyUnedited: true, repairLimit: 3, receiptUsesFingerprint: true });
+                { verifyUnedited: true, repairLimit: 3, receiptSource: fingerprint });
             db.exec('COMMIT');
             return result;
         };
@@ -263,8 +263,9 @@ test('managed, standalone and custom Stop require explicit playtests, edits and 
     fs.writeFileSync(join(root, 'package.json'), '{"pink":{"from":"pink"}}');
     require(`${tools}/web-playtest/install.cjs`).installClient(root);
     const script = join(root, 'tools/cocos-game-development/web-playtest/web-request.cjs');
+    const env = { ...process.env };
     const invoke = (event, ...args) => {
-        const job = spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: 'utf8',
+        const job = spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: 'utf8', env,
             input: JSON.stringify({ session_id: 'intent', cwd: root, ...event }) });
         assert.equal(job.status, 0, job.stderr);
         return JSON.parse(job.stdout);
@@ -308,6 +309,35 @@ test('managed, standalone and custom Stop require explicit playtests, edits and 
     for (const dir of [root, custom]) fs.writeFileSync(join(dir, 'assets/game.ts'), '// edit');
     assert.equal(invoke(stop).hookSpecificOutput?.decision, 'block');
     assert.equal(project(stop).continue, false);
+
+    // A package-only edit must not take the unchanged-source shortcut.
+    invoke(submit(question));
+    project(submit(question));
+    for (const dir of [root, custom]) {
+        fs.mkdirSync(join(dir, 'node_modules'));
+        fs.writeFileSync(join(dir, 'node_modules/fire.js'), 'module.exports = false');
+    }
+    assert.equal(invoke(stop).hookSpecificOutput?.decision, 'block');
+    assert.equal(project(stop).continue, false);
+
+    // Detect SDK selection changes without executing its resolver on prompt submission.
+    const sdk = fixture(t);
+    fs.mkdirSync(join(sdk, 'workflow'));
+    fs.writeFileSync(join(sdk, 'workflow/engine-path.js'), 'throw Error("unexpected SDK execution")');
+    env.COCOS_AGENT_SDK = sdk;
+    delete env.COCOS_ENGINE_ROOT;
+    invoke(submit(question));
+    assert.deepEqual(invoke(stop), {});
+    for (const change of [
+        () => fs.writeFileSync(join(sdk, 'config.local.json'), '{"enginePath":"B"}'),
+        () => fs.unlinkSync(join(sdk, 'config.local.json')),
+        () => { env.COCOS_ENGINE_STORE = join(sdk, 'store'); },
+        () => { env.COCOS_ENGINE_ROOT = join(sdk, 'C'); },
+    ]) {
+        invoke(submit(question));
+        change();
+        assert.equal(invoke(stop).hookSpecificOutput?.decision, 'block');
+    }
 
     // A bound plan must reach verification even when the prompt alone would not require a run.
     fs.mkdirSync(join(root, 'settings'));
@@ -519,16 +549,19 @@ test('playtest gate checks both pages for conflicting or unverified resources', 
 });
 
 async function gateFixture(t) {
-    const root = fixture(t);
+    const workspace = fixture(t);
+    const root = join(workspace, 'game');
+    fs.mkdirSync(join(root, 'assets'), { recursive: true });
+    fs.writeFileSync(join(root, 'package.json'), '{}');
     const gate = join(root, 'playtest-gate.cjs');
-    for (const file of ['playtest-gate.cjs', 'project-files.cjs', 'playtest-build.cjs']) {
+    for (const file of ['playtest-gate.cjs', 'project-files.cjs', 'playtest-inputs.cjs', 'playtest-build.cjs']) {
         fs.copyFileSync(require.resolve(`${tools}/scripts/${file}`), join(root, file));
     }
     const build = join(root, 'build/web');
     fs.mkdirSync(build, { recursive: true });
     const entry = '<script src="/game.js"></script>';
-    const rebuild = () => {
-        const finishBuild = require(`${tools}/scripts/playtest-gate.cjs`).beginBuild(root);
+    const rebuild = toolchain => {
+        const finishBuild = beginBuild(root, toolchain);
         fs.writeFileSync(join(build, 'index.html'), entry);
         fs.writeFileSync(join(build, 'game.js'), 'game()');
         finishBuild('project://build/web');
@@ -563,6 +596,8 @@ async function gateFixture(t) {
         if (status(process.cwd()).report) throw new Error('a pending attempt cannot pass');
         if (config.fail) process.exit(1);
         if (config.edit) fs.writeFileSync(process.argv[3], JSON.stringify({ url: config.url }));
+        if (config.editDependency) fs.writeFileSync('node_modules/rules.js', 'module.exports = false;');
+        if (config.rebuild) require('./playtest-gate.cjs').beginBuild(process.cwd())('project://build/web');
         if (config.overlap) {
             const newer = spawnSync(process.execPath, ['playtest-gate.cjs', 'run', '--config', 'fail.json']);
             if (newer.status !== 1) throw new Error('expected a failed nested attempt');
@@ -582,12 +617,11 @@ async function gateFixture(t) {
         assert.ok(current.report, current.error);
         return current.report;
     };
-    return { root, invoke, pass, url, build, rebuild };
+    return { root, workspace, invoke, pass, url, build, rebuild };
 }
 
 test('gate requires matching source and actual served bytes from a successful build', async t => {
     const { root, build, pass, invoke } = await gateFixture(t);
-    const { beginBuild } = require(`${tools}/scripts/playtest-gate.cjs`);
     pass();
     const finish = beginBuild(root);
     assert.match(status(root).error, /构建记录/);
@@ -604,6 +638,81 @@ test('gate requires matching source and actual served bytes from a successful bu
     assert.equal(mismatch.status, 1);
     assert.match(mismatch.stdout, /UNVERIFIED.*构建不一致/);
     assert(!status(root).report);
+});
+
+test('local and hoisted imports invalidate the proof, Stop baseline and old served output', async t => {
+    const { root, workspace, rebuild, invoke, pass } = await gateFixture(t);
+    for (const base of [workspace, root]) {
+        const pkg = join(base, 'node_modules', base === root ? 'input' : 'rules');
+        fs.mkdirSync(pkg, { recursive: true });
+        const file = join(pkg, 'index.js');
+        fs.writeFileSync(file, 'module.exports = 1;');
+        rebuild();
+        pass();
+        const before = deliveryFingerprint(root);
+        const event = { cwd: root, session_id: base, prompt: '更新依赖' };
+        assert.deepEqual(delivery({ ...event, hook_event_name: 'UserPromptSubmit' }, root), {});
+        const stamp = fs.statSync(file);
+        fs.writeFileSync(file, 'module.exports = 0;');
+        fs.utimesSync(file, stamp.atime, stamp.mtime);
+        assert.notEqual(deliveryFingerprint(root), before);
+        assert.match(status(root).error, /依赖/);
+        assert.equal(delivery({ ...event, hook_event_name: 'Stop' }, root).hookSpecificOutput?.decision, 'block');
+        const stale = invoke('run', '--config', 'pass.json');
+        assert.equal(stale.status, 1);
+        assert.match(stale.stdout, /^UNVERIFIED.*依赖/);
+    }
+});
+
+test('a proof is valid only for one completed build with stable dependencies', async t => {
+    const { root, build, rebuild, pass, invoke, url } = await gateFixture(t);
+    fs.mkdirSync(join(root, 'node_modules'));
+    const file = join(root, 'node_modules/rules.js');
+    const finish = beginBuild(root);
+    fs.writeFileSync(file, 'module.exports = true;');
+    assert.throws(() => finish(build), /输入已改变/);
+    rebuild();
+    pass();
+    rebuild();
+    assert.match(status(root).error, /构建记录已更新/);
+    for (const action of ['editDependency', 'rebuild']) {
+        rebuild();
+        fs.writeFileSync(join(root, 'race.json'), JSON.stringify({ url, [action]: true }));
+        const result = invoke('run', '--config', 'race.json');
+        assert.equal(result.status, 1);
+        assert.match(result.stdout, /^UNVERIFIED/);
+        assert(!status(root).report);
+    }
+    fs.renameSync(join(root, '.cocos-agent/playtests/standalone-build-v2.json'),
+        join(root, '.cocos-agent/playtests/standalone-build-v1.json'));
+    assert.match(invoke('run', '--config', 'pass.json').stdout, /^UNVERIFIED.*构建记录/);
+});
+
+test('standalone proof checks actual SDK roots, their workspace and unreadable dependency links', async t => {
+    const { root, workspace, rebuild, pass, invoke } = await gateFixture(t);
+    const sdk = join(workspace, 'external/sdk');
+    const engine = join(workspace, 'engine');
+    const dep = join(workspace, 'external/node_modules/helper');
+    for (const dir of [sdk, engine, dep]) {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(join(dir, 'package.json'), '{}');
+    }
+    for (const dir of [sdk, engine, dep]) {
+        rebuild({ sdk, engine });
+        pass();
+        assert.equal(invoke('status', '--engine-path', engine).status, 0);
+        assert.match(invoke('status', '--engine-path', sdk).stdout, /--engine-path/);
+        fs.writeFileSync(join(dir, 'index.js'), 'changed()');
+        assert.match(status(root).error, /SDK/);
+    }
+    rebuild({ sdk, engine });
+    assert.match(invoke('run', '--config', 'pass.json', '--engine-path', sdk).stdout, /^UNVERIFIED.*--engine-path/);
+    const target = join(workspace, 'removed');
+    fs.mkdirSync(target);
+    fs.symlinkSync(target, join(root, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+    fs.rmdirSync(target);
+    assert.throws(() => beginBuild(root), /无法核对/);
+    assert.match(invoke('run', '--config', 'pass.json').stdout, /^UNVERIFIED/);
 });
 
 test('playtest gate rejects older receipts with only same-origin URL digests', async t => {

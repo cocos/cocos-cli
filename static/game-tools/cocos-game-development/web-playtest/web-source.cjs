@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const { projectFiles, fileHash } = require('../scripts/project-files.cjs');
+const { sourceFingerprint } = require('../scripts/project-files.cjs');
 
 function fileInfo(file) {
     try { return fs.lstatSync(file); } catch (error) {
@@ -26,34 +26,6 @@ function assertUnlinked(root, relative) {
         if (fileInfo(target)?.isSymbolicLink()) throw new Error(`试玩状态路径不能使用链接：${relative}`);
     }
     return target;
-}
-
-function compareNames(left, right) {
-    const a = Array.from(process.platform === 'win32' ? left.toLowerCase() : left);
-    const b = Array.from(process.platform === 'win32' ? right.toLowerCase() : right);
-    for (let i = 0; i < Math.min(a.length, b.length); i++) {
-        const difference = a[i].codePointAt(0) - b[i].codePointAt(0);
-        if (difference) return difference;
-    }
-    return a.length - b.length;
-}
-
-function sourceFingerprint(root) {
-    const hash = createHash('sha256');
-    const chunk = Buffer.allocUnsafe(1024 * 1024);
-    function visit(file) {
-        const info = fileInfo(file);
-        if (!info) return;
-        const followed = info.isSymbolicLink() ? fs.statSync(file, { throwIfNoEntry: false }) : info;
-        if (followed?.isDirectory()) {
-            if (info.isSymbolicLink()) throw new Error(`请在当前工程内配置实际构建目录，暂不支持目录链接：${path.relative(root, file)}`);
-            for (const name of fs.readdirSync(file).sort(compareNames)) visit(path.join(file, name));
-        } else if (followed?.isFile() && path.basename(file) !== '.DS_Store') {
-            hash.update(`${path.relative(root, file)}\0`).update(fileHash(file, chunk));
-        }
-    }
-    for (const name of projectFiles(root, hash)) visit(path.join(root, name));
-    return hash.digest('hex');
 }
 
 function openState(file, applicationId, schema) {

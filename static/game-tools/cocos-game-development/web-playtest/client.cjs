@@ -7,11 +7,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { Worker } = require('node:worker_threads');
-const { selectedEngine, splitEngineSelection } = require('../scripts/engine-selection.cjs');
+const { matchesPlaytestEngine, resolvePlaytestEngine } = require('../scripts/engine-selection.cjs');
 const { projectFiles } = require('../scripts/project-files.cjs');
 const { serveFiles } = require('../scripts/serve-web.cjs');
 const { buildInputFingerprint } = require('./build-inputs.cjs');
-const { locateTools } = require('./portable-tools.cjs');
+const { locateBrowser } = require('./portable-tools.cjs');
 const { assertUnlinked, fileInfo, openState, sha, sourceFingerprint } = require('./web-source.cjs');
 
 const CODE = { PASS: 0, FAIL: 1, UNVERIFIED: 2 };
@@ -56,28 +56,19 @@ function sdkInitialization(project) {
     const file = path.join(project, 'temp/engine-sdk.json');
     try {
         const info = fileInfo(file);
-        if (!info?.isFile() || info.size > 16384) return null;
+        if (!info) return null;
+        if (!info.isFile() || info.size > 16384) return;
         const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-        if (data.schemaVersion !== 1 || data.status !== 'initialized') return null;
+        if (data.schemaVersion !== 1 || data.status !== 'initialized') return;
         const result = { initializedAt: data.initializedAt };
         for (const kind of ['cli', 'engine']) {
             const entry = data[kind];
-            if (!['path', 'version'].every(key => typeof entry?.[key] === 'string' && entry[key])) return null;
+            if (!['path', 'version'].every(key => typeof entry?.[key] === 'string' && entry[key])) return;
             result[kind] = Object.fromEntries(['path', 'version', 'revision', 'source']
                 .filter(key => key in entry).map(key => [key, entry[key]]));
         }
         return result;
-    } catch { return null; }
-}
-
-function initializedWith(record, sdk, engine) {
-    // Older SDKs do not emit initialization records. If present, verify both
-    // identities independently of the arguments passed to the build command.
-    if (!record) return true;
-    try {
-        return fs.realpathSync.native(record.cli.path) === fs.realpathSync.native(sdk)
-            && fs.realpathSync.native(record.engine.path) === fs.realpathSync.native(engine);
-    } catch { return false; }
+    } catch { /* Invalid evidence cannot stand in for an older SDK without a record. */ }
 }
 
 function plainLog(log) {
@@ -173,10 +164,11 @@ function cacheEntry(file) {
     return {};
 }
 
-function reusedReceipt(previous, identity, root, artifacts, source, planDigest) {
+function reusedReceipt(previous, identity, root, artifacts, source, planDigest, tools) {
     try {
         if (previous?.key !== identity) return undefined;
         const { result } = previous;
+        if (!matchesPlaytestEngine(result, tools)) return;
         const folder = path.dirname(path.resolve(root, result.evidence));
         const matchingFiles = Object.entries(previous.artifacts);
         if (path.dirname(folder) === artifacts && path.basename(folder).startsWith('run-') &&
@@ -229,19 +221,23 @@ function buildEnvironment(node, sdk) {
         if (['TMPDIR', 'TMP', 'TEMP'].includes(process.platform === 'win32' ? key.toUpperCase() : key)) delete env[key];
     }
     const pathVariable = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
-    env[pathVariable] = [path.dirname(node), path.join(sdk, 'node_modules/.bin'), env[pathVariable] ?? ''].join(path.delimiter);
+    // Both the CLI and Stop launch this Node. Normalize the environment passed
+    // to the build itself, preserving the first occurrence of every search path.
+    const search = [path.dirname(node), path.join(sdk, 'node_modules/.bin'), ...(env[pathVariable]?.split(path.delimiter) ?? [])];
+    env[pathVariable] = [...new Set(search)].join(path.delimiter);
+    if (process.platform !== 'win32') {
+        // The build starts a Node process directly, independent of the shell
+        // that dispatched the author command or the Stop event.
+        env._ = node;
+        delete env.SHLVL;
+    }
     return env;
 }
 
-function activeTools({ root, tools, engineOverride }) {
-    const bindings = tools ?? locateTools(root);
-    const { sdk, node } = bindings;
-    const cli = path.join(sdk, 'dist/cli.js');
-    if (!fileInfo(cli)?.isFile()) throw new Error('已绑定 SDK 缺少 dist/cli.js，请检查开发机 SDK。');
-    const split = splitEngineSelection(sdk);
-    const explicit = engineOverride || bindings.engine_override || (split ? process.env.COCOS_ENGINE_ROOT : undefined);
-    const selection = selectedEngine(root, sdk, node, explicit);
-    return { ...bindings, cli, split, engine: selection.path, key: sha(JSON.stringify([bindings, selection])) };
+function activeTools(context, resolved = resolvePlaytestEngine(context.root, context)) {
+    const { playwright, chrome } = context.tools ?? locateBrowser(context.root, resolved);
+    const key = sha(JSON.stringify([resolved.engineKey, resolved.node, playwright, chrome]));
+    return { ...resolved, playwright, chrome, key };
 }
 
 function sameBinding(context, tools) {
@@ -267,8 +263,17 @@ async function run(context, signal) {
     const planBytes = fs.readFileSync(planPath);
     const plan = JSON.parse(planBytes.toString('utf8'));
     const planDigest = sha(planBytes);
+    let resolved;
+    try { resolved = resolvePlaytestEngine(root, context); }
+    catch (error) {
+        if (context.requestEngineKey !== undefined) return { retryInForeground: true };
+        throw error;
+    }
+    if (context.requestEngineKey !== undefined && context.requestEngineKey !== resolved.engineKey) {
+        return { retryInForeground: true };
+    }
     const source = sourceFingerprint(root);
-    const tools = activeTools(context);
+    const tools = activeTools(context, resolved);
     const { sdk, node } = tools;
     assertUnlinked(root, path.relative(root, artifacts));
     fs.mkdirSync(artifacts, { recursive: true });
@@ -302,7 +307,7 @@ async function run(context, signal) {
             source, planDigest, sha(fs.readFileSync(clientFile)), tools.key, buildInputs.digest,
             Object.keys(env).sort().map(key => [key, env[key]]),
         ]));
-        const reused = identity && reusedReceipt(previous, identity, root, artifacts, source, planDigest);
+        const reused = identity && reusedReceipt(previous, identity, root, artifacts, source, planDigest, tools);
         if (reused) return sameBinding(context, tools) && sourceFingerprint(root) === source ? reused
             : receipt('UNVERIFIED', 'setup', '核对回执期间源码、SDK 或工具配置已变化，请重新试玩。');
         pruneRuns(artifacts);
@@ -341,23 +346,25 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
     const args = [cli, ...(split ? ['--engine-path', engine] : []), 'build', '--project', shadow,
         '--platform', 'web-mobile', '--build-config', config];
     const buildLog = path.relative(root, log);
-    const details = { source, plan_sha256: planDigest, sdk, engine, evidence: buildLog, build_evidence: buildLog, execution: 'FAILED' };
+    const details = { source, plan_sha256: planDigest, sdk, engine, engine_key: tools.engineKey,
+        evidence: buildLog, build_evidence: buildLog, execution: 'FAILED' };
     let build;
     try {
         const fd = fs.openSync(log, 'w');
         try { build = await capture(node, args, { cwd: sdk, timeout: 300000, env, log: fd, signal }); }
         finally { fs.closeSync(fd); }
     } catch (error) {
-        return receipt('UNVERIFIED', 'build', error.message.slice(0, 1000), { ...details, sdk_initialization: sdkInitialization(shadow) });
+        return receipt('UNVERIFIED', 'build', error.message.slice(0, 1000), { ...details, sdk_initialization: sdkInitialization(shadow) ?? null });
     }
-    Object.assign(details, { build_exit_code: build.code, sdk_initialization: sdkInitialization(shadow) });
+    const initialized = sdkInitialization(shadow);
+    Object.assign(details, { build_exit_code: build.code, sdk_initialization: initialized ?? null });
     if (build.code !== 0 || !fileInfo(path.join(dest, 'index.html'))?.isFile()) {
         const diagnostic = buildDiagnostic(fs.readFileSync(log, 'utf8'));
         const infrastructure = /EPERM|EACCES|operation not permitted|permission denied|Cannot find platform register info|module not found.*node_modules/i;
         return receipt(infrastructure.test(diagnostic) ? 'UNVERIFIED' : 'FAIL', 'build', diagnostic, details);
     }
-    if (!initializedWith(details.sdk_initialization, sdk, engine)) {
-        return receipt('UNVERIFIED', 'build', '构建实际初始化的 CLI 或引擎与本次选择不一致，请核对 SDK 和构建日志。', details);
+    if (initialized === undefined || !matchesPlaytestEngine(details, tools)) {
+        return receipt('UNVERIFIED', 'build', '无法确认构建实际初始化的 CLI 或引擎与本次选择一致，请核对 SDK 和构建日志。', details);
     }
     const required = plan.meshEffect?.asset;
     let effectUuid = '';
@@ -426,9 +433,9 @@ async function checkedRun(context, signal) {
 
 const now = () => Date.now() / 1000;
 const lease = db => db.prepare('SELECT owner,heartbeat FROM host WHERE id=1').get();
-// Keep engine paths out of the project-writable request queue. Only a host
-// started with this same explicit engine can handle the one-off override.
-const engineScope = engine => engine ? sha(engine) + ':' : '';
+// A default request has its own scope, never an empty prefix. Version the
+// lease so an older host cannot accept a request without checking the digest.
+const engineScope = engine => sha(JSON.stringify(['cocos-engine-host-v2', engine ?? null]));
 
 function hostDb(context) {
     const { root, artifacts } = context;
@@ -468,7 +475,7 @@ async function serve(context) {
     if (!sameClient()) throw new Error('请核对维护者登记的客户端后启动宿主');
     assertUnlinked(root, path.relative(root, artifacts));
     fs.mkdirSync(artifacts, { recursive: true });
-    const owner = engineScope(context.engineOverride) + randomUUID().replace(/-/g, '');
+    const owner = engineScope(context.engineOverride) + ':' + randomUUID();
     const db = hostDb(context);
     const controller = new AbortController();
     const terminate = () => controller.abort();
@@ -501,7 +508,9 @@ async function serve(context) {
                 continue;
             }
             const deadline = performance.now() + requestTimeoutMs - (now() - job.created) * 1000;
-            let result = sameClient() ? await checkedRun({ ...context, deadline }, controller.signal) : undefined;
+            // Only compare a digest. Never accept a path or arguments from the project-writable queue.
+            const requestEngineKey = job.id.split(':')[0];
+            let result = sameClient() ? await checkedRun({ ...context, deadline, requestEngineKey }, controller.signal) : undefined;
             if (!result || !sameClient()) result = receipt('UNVERIFIED', 'host', '已登记客户端发生变化，请维护者重启本工程试玩宿主。');
             respond.run(JSON.stringify({ ...result, transport: 'project-host' }), job.id, owner);
             prune.run(now() - 480);
@@ -525,17 +534,31 @@ async function requestOrRun(context) {
     try {
         const owner = lease(db);
         if (!owner || owner.heartbeat < now() - 12 ||
-            !owner.owner.startsWith(engineScope(context.engineOverride))) return checkedRun(context);
-        request = randomUUID().replace(/-/g, '');
+            owner.owner.split(':')[0] !== engineScope(context.engineOverride)) return checkedRun(context);
+        // Check the effective SDK as well as the option. The two processes can
+        // see different profiles, COCOS_ENGINE_ROOT values or CLI installations.
+        const selected = fileInfo(context.planPath) ? resolvePlaytestEngine(context.root, context) : undefined;
+        request = (selected?.engineKey ?? '') + ':' + randomUUID();
         db.prepare('INSERT INTO requests VALUES (?,?,?,NULL)').run(request, owner.owner, now());
         const response = db.prepare('SELECT result FROM requests WHERE id=?');
         const deadline = performance.now() + requestTimeoutMs;
         while (performance.now() < deadline) {
-            const result = response.get(request)?.result;
-            if (result) return JSON.parse(result);
             const current = lease(db);
             if (!current || current.owner !== owner.owner || current.heartbeat < now() - 12) {
                 return receipt('UNVERIFIED', 'host', '本工程的授权试玩宿主已断开');
+            }
+            const raw = response.get(request)?.result;
+            if (raw) {
+                const result = JSON.parse(raw);
+                if (selected && resolvePlaytestEngine(context.root, context).engineKey !== selected.engineKey) {
+                    return receipt('UNVERIFIED', 'host', '等待试玩期间 SDK 或引擎绑定发生变化，请验证最新版本。');
+                }
+                if (result.retryInForeground) return checkedRun({ ...context, deadline });
+                if ((result.status === 'PASS' || (result.status === 'FAIL' && result.build_exit_code === 0))
+                    && (!selected || !matchesPlaytestEngine(result, selected))) {
+                    return receipt('UNVERIFIED', 'host', '宿主回执与本次选择的 CLI 或引擎不一致，请检查项目绑定。');
+                }
+                return result;
             }
             await sleep(200);
         }

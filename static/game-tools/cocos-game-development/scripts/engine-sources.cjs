@@ -8,7 +8,7 @@ const {
 const path = require('node:path');
 const { deflateSync } = require('node:zlib');
 const {
-    missing, projectConfigSection, readJson, readToolProfile, realPath, resolveExecutable,
+    engineOverrideFor, missing, projectConfigSection, readJson, readToolProfile, realPath, resolveExecutable,
     sameSdk, selectCliSdk, selectedEngine, selectToolPaths, splitEngineSelection, statIfPresent,
 } = require('./engine-selection.cjs');
 const { sha256, sortedJson, utc } = require('./engine-format.cjs');
@@ -102,9 +102,9 @@ function discover(project, engine, cli, info, profile = readToolProfile(project)
         cli = realPath(cli);
         if (!isFile(path.join(cli, 'package.json'))) throw new Error(`找不到 CLI package.json: ${cli}`);
         if (!engine && splitEngineSelection(cli)) {
-            const explicit = sameSdk(profile, cli) ? profile.engine : undefined;
+            const override = engineOverrideFor(cli, undefined, sameSdk(profile, cli) && profile.engine);
             const { node } = selectToolPaths(profile);
-            engine = selectedEngine(project, cli, node, explicit || process.env.COCOS_ENGINE_ROOT).path;
+            engine = selectedEngine(project, cli, node, override.value).path;
         }
         const bundled = path.join(cli, 'packages/engine');
         if (!engine && profile.sdk && isFile(path.join(bundled, 'package.json'))) engine = bundled;

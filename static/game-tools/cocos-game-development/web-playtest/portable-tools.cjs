@@ -1,9 +1,7 @@
 'use strict';
 
 const { spawnSync } = require('node:child_process');
-const fs = require('node:fs');
-const path = require('node:path');
-const { readToolProfile, resolveExecutable, sameSdk, selectCliSdk, selectToolPaths } = require('../scripts/engine-selection.cjs');
+const { resolveExecutable } = require('../scripts/engine-selection.cjs');
 
 function resolvePlaywright(node, moduleName, roots) {
     const query = 'require.resolve(process.argv[1], { paths: process.argv.slice(2) })';
@@ -11,23 +9,12 @@ function resolvePlaywright(node, moduleName, roots) {
     return result.status === 0 ? result.stdout.trim() : undefined;
 }
 
-function locateTools(project) {
-    const saved = readToolProfile(project);
-    const [sdk] = selectCliSdk(project, { profile: saved });
-    if (!sdk || !fs.statSync(path.join(sdk, 'dist/cli.js'), { throwIfNoEntry: false })?.isFile()) {
-        throw new Error('找不到本工程可构建 Web 的 SDK。用 cocos agent install --sdk <实际SDK> 登记，或设置 COCOS_AGENT_SDK。');
-    }
-    const tools = selectToolPaths(saved);
-    const node = resolveExecutable(tools.node);
-    if (!node) throw new Error('找不到已登记的 Node，请运行 cocos agent install --node <Node 路径>。');
+function locateBrowser(project, { sdk, node, paths: tools }) {
     const playwright = resolvePlaywright(node, tools.playwright || 'playwright', [project, sdk]);
     if (!playwright) throw new Error('找不到 Playwright，请运行 cocos agent install --with-browser 或用 --playwright 指定已有模块。');
     const chrome = tools.chrome ? resolveExecutable(tools.chrome) : '';
     if (tools.chrome && !chrome) throw new Error('找不到已登记的 Chrome，请用 --chrome 指定浏览器。');
-    return {
-        sdk: fs.realpathSync.native(sdk), node, playwright, chrome,
-        ...(sameSdk(saved, sdk) && saved.engine && { engine_override: saved.engine }),
-    };
+    return { playwright, chrome };
 }
 
-module.exports = { locateTools, resolvePlaywright };
+module.exports = { locateBrowser, resolvePlaywright };

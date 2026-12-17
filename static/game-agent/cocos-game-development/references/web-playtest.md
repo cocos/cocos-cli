@@ -45,9 +45,9 @@
 
 以 `status` 判断是否通过。`execution: COMPLETED` 只说明已收到有效的浏览器报告。若试玩期间源码、方案、SDK 或项目依赖发生变化，验收返回 `UNVERIFIED`，需用最新版本重跑。读 `stage`、`build_exit_code`、`browser_exit_code` 和 `build_evidence` 定位问题。拆分 CLI 写出的实际 CLI 和 Engine 身份见 `sdk_initialization`，旧 SDK 或初始化前失败时该字段为空。
 
-可用 `cocos --engine-path <引擎目录> tools playtest` 为本次托管试玩选择引擎。旧版客户端需先升级。常驻宿主用相同参数启动时可接收该请求。显式路径和宿主不匹配时，CLI 直接在前台构建，不会改写宿主或项目绑定。若只有宿主能监听端口，请用同一引擎路径重启 `tools playtest --serve`。已有初始化记录与选定路径不符时保留待验。
+拆分 SDK 按本次 `--engine-path`、已登记的显式引擎、`COCOS_ENGINE_ROOT`、项目或 CLI 默认配置依次选择引擎。用 `cocos --engine-path <引擎目录> tools playtest` 可临时指定。普通请求和 Stop 不继承宿主单独指定的引擎。宿主与请求的选择来源或实际 SDK 不一致时转前台，原绑定保持不变。若只有宿主能监听端口，按请求的相同参数和环境重启 `tools playtest --serve`。升级前安装的托管客户端需执行 `cocos agent install --upgrade`，开发者自建入口请维护者核对。
 
-`reused: true` 表示复用已有报告和截图。复用前核对实际构建环境、SDK、项目和上层工作区的 node_modules、Node、Playwright 和浏览器。检测到外部网络请求、WebSocket 或 Service Worker 时，当次结果仍有效，`local_resources_only` 为 false，下次重新试玩。外部工作区依赖或浏览器身份不明时也会重跑。构建前后无法核实输入一致时保留 `UNVERIFIED`。使用 `--serve` 时，切换环境变量后需重启宿主。
+`reused: true` 表示复用已有报告和截图。复用前核对实际构建环境、SDK、项目和上层工作区的 node_modules、Node、Playwright 和浏览器。检测到外部网络请求、WebSocket 或 Service Worker 时，当次结果仍有效，`local_resources_only` 为 false，下次重新试玩。外部工作区依赖或浏览器身份不明时也会重跑。构建前后无法核实输入一致时保留 `UNVERIFIED`。切换 SDK 绑定后需核对回执中的实际版本。
 
 每个输入只写一种操作。先按空格再点击时用 `"inputs":[{"key":"Space"},{"click":[0.5,0.5]}]`。回执按执行顺序记录成功发出的输入。默认检查操作截图和响应窗口结束后去掉 Profiler 的最终画面，开场截图不能代替最终画面。只有纯色或只有 Profiler 面板时保留 `UNVERIFIED`，先检查相机可见层、裁剪和场景入口。需要验收颜色、局部变化或文字时仍要指定像素、HUD 目标或核对玩家截图。
 

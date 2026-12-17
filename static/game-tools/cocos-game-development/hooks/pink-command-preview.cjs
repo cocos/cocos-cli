@@ -87,7 +87,7 @@ function begin(db) {
 
 function commandTurn(db, event, key, fingerprint, run, timeout, options = {}) {
     const { repairLimit = 1, verifyUnedited = false, observedPass, newRequest = false,
-        receiptUsesFingerprint = false } = options;
+        receiptSource } = options;
     db.exec(`CREATE TABLE IF NOT EXISTS command_sessions (id TEXT PRIMARY KEY, baseline TEXT,
         phase TEXT, source TEXT, diagnostic TEXT, started REAL, repairs INTEGER NOT NULL DEFAULT 0,
         submitted REAL NOT NULL DEFAULT 0)`);
@@ -144,7 +144,7 @@ function commandTurn(db, event, key, fingerprint, run, timeout, options = {}) {
     db.exec('COMMIT');
     const receipt = run();
     let [status, diagnostic] = Array.isArray(receipt) ? receipt : verdict(receipt);
-    const sourceMatches = !receiptUsesFingerprint || receipt.source === current;
+    const sourceMatches = !receiptSource || receipt.source === receiptSource();
     if (current !== fingerprint()) [status, diagnostic] = ['UNVERIFIED', '试玩期间游戏源码发生变化，请验证最新版本。'];
     else if (status === 'PASS' && !sourceMatches) [status, diagnostic] = ['UNVERIFIED', '浏览器实际使用的源码与当前游戏不同。'];
     begin(db);

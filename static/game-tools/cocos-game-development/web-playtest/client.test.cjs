@@ -10,7 +10,7 @@ const { test } = require('node:test');
 const { effectImportError, pruneRuns, replayTimeout } = require('./client.cjs');
 const { installClient } = require('./install.cjs');
 const installer = require('../install.cjs');
-const { sha } = require('./web-source.cjs');
+const { openState, sha } = require('./web-source.cjs');
 
 function fixture(t, prefix = 'cocos-web-test-') {
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -26,8 +26,10 @@ function fixture(t, prefix = 'cocos-web-test-') {
     return { root, put };
 }
 
-const launch = (root, script, args = []) => spawn(process.execPath,
-    ['--disable-warning=ExperimentalWarning', script, ...args], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+const launch = (root, script, args = [], overrides) => spawn(process.execPath,
+    ['--disable-warning=ExperimentalWarning', script, ...args], {
+        cwd: root, env: { ...process.env, ...overrides }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
 
 async function collect(child) {
     let output = '';
@@ -120,6 +122,28 @@ test('resumes upgrading a verified legacy installer with no previous Web receipt
     installClient(root, null, { upgrade: true });
     assert.equal(fs.existsSync(path.join(root, old)), false);
     assert.equal(fs.readFileSync(path.join(root, pin), 'utf8').length, 65);
+});
+
+test('a pinned pre-routing client cannot take a normal request or be overwritten without a manifest', t => {
+    const { root, put } = fixture(t);
+    const previous = '// --playtest-engine was already supported\nthrow Error("old launcher ran");';
+    const entry = put('tools/cocos-game-development/web-playtest/bench-preview.cjs', previous);
+    put('tools/cocos-game-development/web-playtest/web-request.cjs', '');
+    put('.cocos-agent/preview-client.sha256', sha(previous));
+    const invoke = (file, ...args) => spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', file, ...args], {
+        cwd: root, encoding: 'utf8', env: { ...process.env, HOME: root, USERPROFILE: root,
+            LOCALAPPDATA: root, XDG_CONFIG_HOME: root, COCOS_AGENT_SDK: '', COCOS_CLI_ROOT: '', PATH: '' },
+    });
+    const preview = require.resolve('../hooks/pink-project-preview.cjs');
+    const request = invoke(preview);
+    assert.equal(request.status, 2, request.stderr);
+    assert.match(JSON.parse(request.stdout).diagnostic, /缺少安装清单/);
+    const upgrade = invoke(require.resolve('../setup.cjs'), '--upgrade');
+    assert.equal(upgrade.status, 1, upgrade.stderr);
+    assert.match(upgrade.stderr, /缺少安装清单/);
+    assert.equal(fs.readFileSync(entry, 'utf8'), previous);
+    put('.cocos-agent/web-install.json', '{}');
+    assert.match(JSON.parse(invoke(preview, '--serve').stdout).diagnostic, /--upgrade/);
 });
 
 test('serves a real project-host SQLite request and releases the lease on restart', { skip: process.platform === 'win32', timeout: 8000 }, async t => {
@@ -279,7 +303,7 @@ test('a verification deadline cannot produce a partial reusable SDK identity', t
     assert(!expired.reusable);
 });
 
-test('hoisted imports and a one-off engine override select the actual build, including with a host', { timeout: 30000 }, async t => {
+function splitFixture(t) {
     const { root: workspace, put } = fixture(t);
     const { root: sdk, put: sdkFile } = fixture(t);
     const root = path.join(workspace, 'games/demo');
@@ -293,10 +317,11 @@ test('hoisted imports and a one-off engine override select the actual build, inc
     put('games/demo/assets/Main.scene', '[]');
     put('games/demo/assets/Main.scene.meta', '{"uuid":"main"}');
     put('games/demo/assets/Rules.js', "module.exports = require('game-rules');");
-    put('games/demo/settings/cocos.config.json', JSON.stringify({ engineSdk: { path: engineA } }));
+    const config = put('games/demo/settings/cocos.config.json', JSON.stringify({ engineSdk: { path: engineA } }));
     put('games/demo/settings/game-agent-playtest.json', '{"scene":"assets/Main.scene"}');
     const rules = put('node_modules/game-rules/index.js', 'module.exports = true;');
     assert(!fs.existsSync(path.join(root, 'node_modules')));
+    sdkFile('package.json', '{"name":"cocos-cli","version":"1"}');
     sdkFile('dist/cli.js', `
         const fs = require('node:fs'), path = require('node:path');
         const flag = name => process.argv[process.argv.indexOf(name) + 1];
@@ -307,10 +332,17 @@ test('hoisted imports and a one-off engine override select the actual build, inc
         const enabled = require(path.join(flag('--project'), 'assets/Rules.js'));
         const temp = path.join(flag('--project'), 'temp');
         fs.mkdirSync(temp, { recursive: true });
-        fs.writeFileSync(path.join(temp, 'engine-sdk.json'), JSON.stringify({
+        const record = {
             schemaVersion: 1, status: 'initialized', cli: { path: process.cwd(), version: '1' },
-            engine: { path: fs.existsSync('wrong-engine') ? ${JSON.stringify(engineB)} : engine, version: '4.0' },
-        }));
+            engine: { path: engine, version: '4.0' },
+        };
+        const mode = process.env.FIXTURE_MODE;
+        if (mode === 'wrong-engine') record.engine.path = ${JSON.stringify(engineB)};
+        if (mode === 'wrong-cli') record.cli.version = '0';
+        if (mode === 'wrong-version') record.engine.version = '3.0';
+        if (mode === 'wrong-revision') record.engine.revision = 'unexpected';
+        if (mode === 'switch') fs.writeFileSync(${JSON.stringify(config)}, JSON.stringify({ engineSdk: { path: ${JSON.stringify(engineB)} } }));
+        if (mode !== 'missing') fs.writeFileSync(path.join(temp, 'engine-sdk.json'), mode === 'malformed' ? '{' : JSON.stringify(record));
         fs.mkdirSync(output, { recursive: true });
         fs.writeFileSync(path.join(output, 'index.html'), enabled ? path.basename(engine) : 'disabled');
     `);
@@ -325,10 +357,13 @@ test('hoisted imports and a one-off engine override select the actual build, inc
     `;
     const tools = { sdk, node: process.execPath, playwright: put('playwright.cjs', ''), chrome: process.execPath };
     const driver = put('games/demo/driver.cjs', `void require(${JSON.stringify(require.resolve('./client.cjs'))})
-        .main(process.argv.slice(2), { root: process.cwd(), clientFile: __filename, tools: ${JSON.stringify(tools)}, browser: ${JSON.stringify(browser)} });`);
+        .main(process.argv.slice(2), { root: process.cwd(), clientFile: __filename,
+            tools: { ...${JSON.stringify(tools)}, engine_override: process.env.FIXTURE_BINDING }, browser: ${JSON.stringify(browser)} });`);
+    put('games/demo/.cocos-agent/preview-client.sha256', sha(fs.readFileSync(driver)));
     const explicit = ['--playtest-engine', engineB];
-    async function run(expected, args = [], disabled = false) {
-        const { exitCode, output, errors } = await collect(launch(root, driver, args));
+    const client = (args = [], env = {}) => launch(root, driver, args, { COCOS_ENGINE_ROOT: '', ...env });
+    async function run(expected, { args, disabled = false, env } = {}) {
+        const { exitCode, output, errors } = await collect(client(args, env));
         const receipt = JSON.parse(output);
         assert.equal(exitCode, expected === engineA && !disabled ? 0 : 1, errors + output);
         assert.equal(fs.realpathSync.native(receipt.engine), expected);
@@ -337,31 +372,13 @@ test('hoisted imports and a one-off engine override select the actual build, inc
         assert.equal(receipt.diagnostic, disabled ? 'disabled' : path.basename(expected));
         return receipt;
     }
-    assert.equal((await run(engineA)).reused, false);
-    assert.equal((await run(engineA)).reused, true);
-    fs.writeFileSync(rules, 'module.exports = false;');
-    assert.equal((await run(engineA, [], true)).reused, false);
-    fs.writeFileSync(rules, 'module.exports = true;');
-    assert.equal((await run(engineA)).reused, false);
-    assert.equal((await run(engineB, explicit)).reused, false);
-    assert.equal((await run(engineA)).reused, false);
-    const mismatch = sdkFile('wrong-engine', '');
-    const rejected = await collect(launch(root, driver));
-    assert.equal(rejected.exitCode, 2, rejected.errors + rejected.output);
-    assert.match(JSON.parse(rejected.output).diagnostic, /实际初始化/);
-    fs.unlinkSync(mismatch);
-
-    put('games/demo/.cocos-agent/preview-client.sha256', sha(fs.readFileSync(driver)));
-    for (const args of [[], explicit]) {
-        const host = launch(root, driver, [...args, '--serve']);
+    async function withHost({ args = [], env }, check) {
+        const host = client([...args, '--serve'], env);
         const exit = once(host, 'close');
         try {
             const banner = await Promise.race([once(host.stdout, 'data'), exit]);
             assert.match(String(banner[0]), /Web 试玩宿主已就绪/);
-            const selected = await run(engineB, explicit);
-            assert.equal(selected.transport, args.length ? 'project-host' : undefined);
-            const next = await run(args.length ? engineB : engineA);
-            assert.equal(next.transport, 'project-host');
+            await check();
         } finally {
             host.kill('SIGTERM');
             await exit;
@@ -369,9 +386,123 @@ test('hoisted imports and a one-off engine override select the actual build, inc
         // Windows terminates the child without releasing its short-lived lease.
         if (process.platform === 'win32') fs.rmSync(path.join(root, 'temp/game-agent-web/host.sqlite3'));
     }
+    return { root, workspace, sdkFile, rules, engineA, engineB, explicit, client, run, withHost };
+}
+
+test('hoisted imports invalidate the actual build without a local dependency link', { timeout: 30000 }, async t => {
+    const { root, workspace, rules, engineA, run } = splitFixture(t);
+    assert.equal((await run(engineA)).reused, false);
+    assert.equal((await run(engineA)).reused, true);
+    fs.writeFileSync(rules, 'module.exports = false;');
+    assert.equal((await run(engineA, { disabled: true })).reused, false);
+    fs.writeFileSync(rules, 'module.exports = true;');
+    assert.equal((await run(engineA)).reused, false);
     fs.symlinkSync(root, path.join(workspace, 'node_modules/demo'), process.platform === 'win32' ? 'junction' : 'dir');
     assert.equal((await run(engineA)).reused, false);
     assert.equal((await run(engineA)).reused, false);
+});
+
+test('clients bypass active leases issued before engine identity negotiation', async t => {
+    const { root, run, engineA, engineB, explicit } = splitFixture(t);
+    const folder = path.join(root, 'temp/game-agent-web');
+    fs.mkdirSync(folder, { recursive: true });
+    const db = openState(path.join(folder, 'host.sqlite3'), 0x43574831, `
+        CREATE TABLE host (id INTEGER PRIMARY KEY, owner TEXT, heartbeat REAL);
+        CREATE TABLE requests (id TEXT PRIMARY KEY, owner TEXT, created REAL, result TEXT);
+        CREATE TRIGGER reject_legacy_request BEFORE INSERT ON requests BEGIN SELECT RAISE(ABORT, 'unexpected request'); END;`);
+    try {
+        const lease = db.prepare('INSERT OR REPLACE INTO host VALUES(1,?,?)');
+        lease.run('a'.repeat(32), Date.now() / 1000);
+        assert.equal((await run(engineA)).transport, undefined);
+        lease.run(sha(engineB) + ':' + 'b'.repeat(32), Date.now() / 1000);
+        assert.equal((await run(engineB, { args: explicit })).transport, undefined);
+    } finally { db.close(); }
+});
+
+test('a queued pass without the requested engine identity stays unverified', async t => {
+    const { root, withHost, client } = splitFixture(t);
+    await withHost({}, async () => {
+        const db = openState(path.join(root, 'temp/game-agent-web/host.sqlite3'), 0x43574831);
+        try {
+            db.exec(`CREATE TRIGGER incomplete_reply AFTER INSERT ON requests BEGIN
+                UPDATE requests SET result='{"status":"PASS","stage":"browser","exit_code":0}' WHERE id=NEW.id;
+            END;`);
+        } finally { db.close(); }
+        const response = await collect(client());
+        assert.equal(response.exitCode, 2, response.errors + response.output);
+        assert.match(JSON.parse(response.output).diagnostic, /宿主回执/);
+    });
+});
+
+test('direct and hosted playtests agree on CLI overrides, saved bindings, environment and project settings', { timeout: 45000 }, async t => {
+    const { engineA, engineB, explicit, run, withHost } = splitFixture(t);
+    const override = { args: explicit };
+    const environment = { env: { COCOS_ENGINE_ROOT: engineB } };
+    const bound = { env: { FIXTURE_BINDING: engineA, COCOS_ENGINE_ROOT: engineB } };
+    const forceA = { args: ['--playtest-engine', engineA] };
+    assert.equal((await run(engineA)).reused, false);
+    assert.equal((await run(engineB, override)).reused, false);
+    assert.equal((await run(engineA)).reused, false);
+    await run(engineB, environment);
+    await run(engineA, bound);
+    await run(engineB, { ...bound, ...override });
+    await withHost({}, async () => {
+        assert.equal((await run(engineA)).transport, 'project-host');
+        assert.equal((await run(engineB, override)).transport, undefined);
+        assert.equal((await run(engineA, forceA)).transport, undefined);
+        assert.equal((await run(engineB, environment)).transport, undefined);
+        assert.equal((await run(engineA)).transport, 'project-host');
+    });
+    await withHost(override, async () => {
+        assert.equal((await run(engineB, override)).transport, 'project-host');
+        assert.equal((await run(engineA)).transport, undefined);
+        assert.equal((await run(engineA, forceA)).transport, undefined);
+        assert.equal((await run(engineB, environment)).transport, undefined);
+    });
+    await withHost(environment, async () => {
+        assert.equal((await run(engineA)).transport, undefined);
+        assert.equal((await run(engineB, environment)).transport, 'project-host');
+    });
+    await withHost(bound, async () => {
+        assert.equal((await run(engineA, { env: { FIXTURE_BINDING: engineA } })).transport, 'project-host');
+    });
+});
+
+test('a split SDK resolver cannot silently discard an engine override', async t => {
+    const { client, sdkFile, engineA, engineB } = splitFixture(t);
+    sdkFile('workflow/engine-path.js', `exports.resolveEngineSelection = () => ({ path: ${JSON.stringify(engineA)} });`);
+    const result = await collect(client([], { COCOS_ENGINE_ROOT: engineB }));
+    assert.equal(result.exitCode, 2, result.errors + result.output);
+    assert.match(JSON.parse(result.output).diagnostic, /指定的引擎不一致/);
+});
+
+test('invalid initialization records and cached engine mismatches cannot authorize a pass', { timeout: 30000 }, async t => {
+    const { root, sdkFile, engineA, engineB, client, run, withHost } = splitFixture(t);
+    const file = path.join(root, 'temp/game-agent-web/latest.json');
+    assert.equal((await run(engineA)).reused, false);
+    for (const change of [
+        r => r.engine = engineB,
+        r => delete r.engine_key,
+        r => r.sdk_initialization.engine.version = 'stale',
+        r => r.sdk_initialization.engine.path = engineB,
+    ]) {
+        const cache = JSON.parse(fs.readFileSync(file, 'utf8'));
+        change(cache.result);
+        fs.writeFileSync(file, JSON.stringify(cache));
+        assert.equal((await run(engineA)).reused, false);
+    }
+    sdkFile('workflow/engine-diagnostics.js', '');
+    for (const mode of ['wrong-engine', 'wrong-cli', 'wrong-version', 'wrong-revision', 'malformed', 'missing']) {
+        const rejected = await collect(client([], { FIXTURE_MODE: mode }));
+        assert.equal(rejected.exitCode, 2, rejected.errors + rejected.output);
+        assert.match(JSON.parse(rejected.output).diagnostic, /实际初始化/);
+    }
+    await withHost({ env: { FIXTURE_MODE: 'switch' } }, async () => {
+        const changed = await collect(client());
+        assert.equal(changed.exitCode, 2, changed.errors + changed.output);
+        assert.match(JSON.parse(changed.output).diagnostic, /绑定发生变化/);
+        assert.equal((await run(engineB)).transport, 'project-host');
+    });
 });
 
 test('builds in a disposable copy and invalidates a receipt when evidence or build inputs change', { timeout: 30000 }, async t => {
@@ -465,6 +596,14 @@ test('builds in a disposable copy and invalidates a receipt when evidence or bui
     put('.cocos-agent/run-note', 'Recorded after the last run');
     put('temp/preview.log', 'Other diagnostic output');
     assert.equal(run().reused, true);
+    // The CLI prepends Node to PATH. A direct Stop hook sees the original
+    // search path and a different shell command, but launches the same builder.
+    const pathKey = Object.keys(process.env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
+    const cliEnv = { [pathKey]: [path.dirname(process.execPath), process.env[pathKey]].filter(Boolean).join(path.delimiter) };
+    if (process.platform !== 'win32') Object.assign(cliEnv, { _: '/usr/local/bin/cocos', SHLVL: '7' });
+    assert.equal(run(0, cliEnv).reused, true);
+    assert.equal(run(0, { [pathKey]: [sdk, process.env[pathKey]].join(path.delimiter) }).reused, false);
+    assert.equal(run().reused, false);
     const remote = { COCOS_TEST_REMOTE_RULES: 'external' };
     assert.equal(run(0, remote).local_resources_only, false);
     assert.equal(run(0, remote).reused, false);

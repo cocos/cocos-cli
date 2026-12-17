@@ -135,13 +135,22 @@ function clientPin(project) {
     return undefined;
 }
 
+function assertManagedProtocol(project, path) {
+    // Older managed launchers accepted host-only overrides for normal runs.
+    if (readFileSync(path).includes('cocos-engine-host-v2')) return;
+    const installed = ['web-install.json', 'web-install.pending.json'].some(file => fileInfo(join(project, '.cocos-agent', file))?.isFile());
+    throw new Error('已登记的 Web 客户端需要升级以核对宿主引擎。' + (installed
+        ? '请核对工程后使用 cocos agent install --upgrade。'
+        : '缺少安装清单，请维护者核对原客户端与登记来源后升级。'));
+}
+
 function approvedClient(project, engine) {
     const expected = clientPin(project);
     const path = projectClient(project);
     if (!expected || !fileInfo(path)?.isFile() || realpathSync(path) !== path) return undefined;
-    // Older pinned launchers silently ignore per-invocation engine selection.
-    if (engine && (path !== join(project, MANAGED_CLIENT) || !readFileSync(path).includes('--playtest-engine'))) {
-        throw new Error('--engine-path 需要支持引擎选择的托管 Web 客户端。请核对工程后使用 cocos agent install --upgrade。');
+    if (path === join(project, MANAGED_CLIENT)) assertManagedProtocol(project, path);
+    else if (engine) {
+        throw new Error('--engine-path 需要支持引擎选择的托管 Web 客户端。请核对工程的自定义试玩入口。');
     }
     return { path, expected, engine };
 }
@@ -219,4 +228,4 @@ function main(args) {
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { PIN, CLIENT, MANAGED_CLIENT, authoredClient, projectClient, clientPin, guidance, record, play, main };
+module.exports = { PIN, CLIENT, MANAGED_CLIENT, assertManagedProtocol, authoredClient, projectClient, clientPin, guidance, record, play, main };

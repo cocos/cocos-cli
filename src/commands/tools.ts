@@ -49,8 +49,10 @@ export class ToolsCommand extends BaseCommand {
                     if (name === 'engine-update' || name === 'capabilities') {
                         args = [...gameSdkArgs(), ...args];
                     }
-                    if (name === 'playtest-gate' && this.program.opts().config) {
-                        args = [...args, '--config', this.program.opts().config];
+                    if (name === 'playtest-gate') {
+                        const engine = getEnginePathOverride();
+                        if (this.program.opts().config) args.push('--config', this.program.opts().config);
+                        if (engine) args.push('--engine-path', engine);
                     }
                     runGameTool(`scripts/${script}`, args);
                 });

@@ -76,9 +76,10 @@
 | `scripts/check-script.cjs` | `cocos tools check-script` 用选定 SDK 的 Babel 和 Cocos TypeScript 预设做语法解析，保留文件、行列和诊断。项目 API 类型另查实际引擎声明。 |
 | `scripts/check-effect.cjs` | `cocos tools check-effect` 调用当前 SDK 的 Effect 编译器，列出实际生成的 technique、pass 和 shader。 |
 | `scripts/cocos-mcp.cjs` | `cocos tools mcp` 连接已就绪的本地 MCP，查询、读取 schema 或按显式请求调用工具。 |
-| `scripts/project-files.cjs` | 为独立验收、内置试玩和构建副本提供共享清单。按项目扩展的 `asset-db.mount` 声明和开关解析资源目录，合并重叠路径，记录生效的挂载映射。 |
-| `src/commands/build.ts` | 独立 Web 门禁使用 `cocos build --playtest-proof`。导入后记录游戏输入，构建完成后检查输入并保存产物摘要。普通构建无需启用。 |
-| `scripts/playtest-gate.cjs` | `cocos tools playtest-gate` 核对最近一次试玩的配置、游戏指纹、预览构建、四项验收、无输入对照和独立截图。旧记录缺少证据时需要重新验收。 |
+| `scripts/project-files.cjs` | 为独立验收、内置试玩和构建副本提供共享清单和源码摘要。按项目扩展的 `asset-db.mount` 声明和开关解析资源目录，合并重叠路径，记录生效的挂载映射。 |
+| `scripts/playtest-inputs.cjs` | 统一核对项目、本地及上层 node_modules、工作区链接和 SDK 文件的变化。构建与回放使用实际 SDK，Hook 基线比较项目及依赖。无法核对时不得签发通过记录。 |
+| `src/commands/build.ts` | 独立 Web 门禁使用 `cocos build --playtest-proof`。完成导入和必要分包准备后，登记实际 CLI 与引擎目录。构建结束时复核输入并保存产物摘要。普通构建无需启用。 |
+| `scripts/playtest-gate.cjs` | `cocos tools playtest-gate` 核对最近一次试玩的配置、游戏指纹、预览构建、四项验收、无输入对照和独立截图。每次重建分配新 ID。旧版构建记录需要重新构建和验收。 |
 | `scripts/playtest-build.cjs` | 独立验收有时限地采集同源构建摘要，拒绝重定向、身份不明或响应未完成的资源。托管试玩检测外部网络输入，决定能否复用结果。 |
 | `scripts/playtest-control.cjs` | 两种试玩共用画布选择、画面统计、Profiler 排除和计时逻辑。输入前开始观察对照页，直到最后一次输入后的响应窗口结束。 |
 | `scripts/playtest-web.cjs` | 用 Playwright 打开玩法预览，实际聚焦、按键、点击和读取运行状态，输出射击玩法的结构化验收报告。 |
@@ -107,11 +108,11 @@
 | `hooks/pink-shooter-hooks.json` | 四项玩家操作验收模式的开工和 Stop 模板。 |
 | `hooks/pre-commit` | 可选 Git 提交前入口，读取本机 Node 绑定并执行资产检查。 |
 | `web-playtest/install.cjs` | 生成可搬运、可校验的试玩客户端，安装 Web 计划和任务 Hook，保护项目自建脚本及已修改的文件。 |
-| `web-playtest/client.cjs` | 试玩运行主流程。解析方案、按 SDK 构建临时副本、启动本地 Web 服务、运行浏览器回放，保留失败阶段和证据。通过 SQLite 支持已登记宿主与当前项目请求。 |
-| `web-playtest/build-inputs.cjs` | 核对构建和回放所用的 SDK、项目依赖、上层 node_modules、外部工作区包和浏览器工具，判断回执能否复用。 |
-| `web-playtest/request-hook.cjs` | 处理 `UserPromptSubmit`、`Stop` 和 `bind`。按会话关联原始需求、方案和源码，保留模型中断时 PinK 的真实错误。 |
-| `web-playtest/web-source.cjs` | 计算游戏源文件指纹，检查状态库与旁路文件。在同一事务内登记归属并建表。首次写入中断留下的无归属空文件可重试，已有外部数据库保留。 |
-| `web-playtest/portable-tools.cjs` | 定位项目实际使用的 CLI、Engine、Node、Playwright 和 Chrome。让同一套项目工具可以在不同机器安装。 |
+| `web-playtest/client.cjs` | 试玩运行主流程。解析方案、按 SDK 构建临时副本、启动本地 Web 服务、运行浏览器回放，保留失败阶段和证据。经 SQLite 传递请求 ID 和选择摘要，宿主独立核对 CLI、引擎及选择来源。请求未指定的引擎不能被宿主的临时参数覆盖。 |
+| `web-playtest/build-inputs.cjs` | 向通用输入检查补充 Node、Playwright 和浏览器文件，判断回执能否复用。 |
+| `web-playtest/request-hook.cjs` | 处理 `UserPromptSubmit`、`Stop` 和 `bind`。按会话关联原始需求、方案和源码，将依赖与 SDK 绑定计入变更检测，保留模型中断时 PinK 的真实错误。 |
+| `web-playtest/web-source.cjs` | 复用项目源码摘要，检查状态库与旁路文件。在同一事务内登记归属并建表。首次写入中断留下的无归属空文件可重试，已有外部数据库保留。 |
+| `web-playtest/portable-tools.cjs` | 根据引擎选择模块提供的环境定位 Playwright 和 Chrome。让同一套项目工具可以在不同机器安装。 |
 | `web-playtest/replay.cjs` | 分批同步回放玩家和对照页的历史操作，记录输入、状态和截图。支持正向变化和 `unchanged` 状态保持验证。最终画面单独去除 Profiler 后检查。 |
 | `web-playtest/hud.cjs` | 在对照页验证 MeshRenderer 的可见像素，测量 Profiler 面板与已登记 HUD 的画面重叠。 |
 
@@ -179,10 +180,10 @@
 | --- | --- |
 | `tests/agent-install.test.ts` | 通过真实 CLI 源码入口验证安装、空 PATH 下的 Hook、保留定制、旧布局迁移、拆分 SDK、资产检查、模型异常及学习审批。 |
 | `tests/game-tools-hooks.test.cjs` | 验证重复读取、Claude 资产范围、Stop 重试、角色条件、批准的 JS 入口、回执复用、证据校验与回环服务。 |
-| `tests/game-tools-browser.test.cjs` | 用 Chrome 验证独立验收的输入重放、延时自动触发、跨域、无扩展名数据、重定向和响应超时。 |
+| `tests/game-tools-browser.test.cjs` | 用 Chrome 验证独立验收的输入重放、上层游戏依赖变更和重建、延时自动触发、跨域、无扩展名数据、重定向和响应超时。 |
 | `tests/game-tools-sdk-packaging.test.cjs` | 检查 SDK 打包结果中的知识和工具文件，执行已打包的 CLI 工具入口，核对发行 ZIP 收集器对 macOS 和 Windows 的文件选择。 |
 | `scripts/test_engine_node.cjs` | 验证旧状态格式、Git 无关的本地引擎学习、能力探针、场景声明读取及 Worker/RHI 的按需路由。 |
-| `web-playtest/client.test.cjs` | 验证已有客户端迁移、中断后的续跑、宿主租约、隔离构建及回执复用和失效。 |
+| `web-playtest/client.test.cjs` | 验证已有客户端迁移、中断后的续跑、宿主租约、双向引擎路由与环境变量冲突、隔离构建及回执复用和失效。 |
 | `web-playtest/mounts.test.cjs` | 验证扩展挂载、开关、路径去重、构建副本、两种指纹及越界处理。 |
 | `web-playtest/state.test.cjs` | 验证 Hook 和宿主初始化中断后的重试、写入回滚和已有数据库保护。 |
 | `web-playtest/browser-controls.test.cjs` | 在配置 Playwright 和现成浏览器时验证真实输入、未绑定输入、无输入对照和 Profiler HUD。 |

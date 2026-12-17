@@ -7,8 +7,9 @@ const fs = require('node:fs');
 const { basename, join, relative, resolve, sep } = require('node:path');
 const { parseArgs } = require('node:util');
 
-const { projectFiles, fileHash } = require('./project-files.cjs');
+const { sourceFingerprint, fileHash } = require('./project-files.cjs');
 const { verifyBuild } = require('./playtest-build.cjs');
+const { inputFingerprint } = require('./playtest-inputs.cjs');
 const actions = new Set(['visual', 'move', 'jump', 'fire']);
 const screenshots = ['fire', 'jump', 'move', 'ready'];
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -17,27 +18,8 @@ function hash(bytes) {
     return createHash('sha256').update(bytes).digest();
 }
 
-function gameFingerprint(project) {
-    const digest = createHash('sha256');
-    const chunk = Buffer.allocUnsafe(1024 * 1024);
-    function add(path, ancestors) {
-        const parts = relative(project, path).split(sep);
-        if (['.DS_Store', '.gitkeep'].includes(basename(path)) || parts.includes('.git')) return;
-        const identity = parts.join('/') + '\0';
-        const entry = fs.lstatSync(path, { throwIfNoEntry: false });
-        if (!entry) return;
-        if (entry.isSymbolicLink()) digest.update('L').update(identity).update(hash(fs.readlinkSync(path, { encoding: 'buffer' })));
-        const info = entry.isSymbolicLink() ? fs.statSync(path, { throwIfNoEntry: false }) : entry;
-        if (info?.isDirectory()) {
-            const real = fs.realpathSync(path);
-            if (ancestors.has(real)) return;
-            const next = new Set([...ancestors, real]);
-            const names = fs.readdirSync(path).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
-            for (const child of names) add(join(path, child), next);
-        } else if (info?.isFile()) digest.update('F').update(identity).update(fileHash(path, chunk));
-    }
-    for (const file of projectFiles(project, digest)) add(join(project, file), new Set([project]));
-    return digest.digest('hex');
+function gameFingerprint(project, toolchain) {
+    return inputFingerprint(project, sourceFingerprint(project, { followDirectories: true }), toolchain);
 }
 
 function readJSON(path) {
@@ -87,7 +69,7 @@ function configDigest(config) {
     return createHash('sha256').update(file).update('\0').update(fileHash(file)).digest('hex');
 }
 
-function checkedReport(project, root, expectedConfig) {
+function checkedReport(project, root, expectedConfig, engine) {
     const latest = join(root, 'latest.json');
     const { run, config } = readJSON(latest);
     if (typeof run !== 'string' || !run.startsWith('run-') || /[/\\]/.test(run)) throw new Error('验收记录无效');
@@ -105,10 +87,10 @@ function checkedReport(project, root, expectedConfig) {
     if (fs.realpathSync(report) !== report || !stored.evidence || Object.keys(actual).length !== Object.keys(stored.evidence).length
         || Object.entries(actual).some(([name, hash]) => stored.evidence[name] !== hash)) throw new Error('验收证据发生变化，请重新试玩');
     verifyBuild(readJSON(config).url, data);
-    if (stored.source !== gameFingerprint(project) || stored.configHash !== configDigest(config)) {
+    if (stored.configHash !== configDigest(config)) {
         throw new Error('验收以后游戏源码或配置发生变化，请重新试玩');
     }
-    verifySource(root, stored.source, data);
+    verifyProof(project, root, { buildId: stored.buildId, report: data, engine });
     if (readJSON(latest).run !== run) throw new Error('已开始新的试玩，请核对最新结果');
     return report;
 }
@@ -130,15 +112,31 @@ function prepareRoot(project) {
 
 // Only the builder can associate the source it consumed with the bytes it
 // produced. Never mint this association when serving or testing an existing URL.
-const proofName = 'standalone-build-v1.json';
-function beginBuild(project) {
+const proofName = 'standalone-build-v2.json';
+const retry = '请用 cocos build --playtest-proof 构建当前游戏并预览对应产物';
+
+function toolchainRoots(toolchain) {
+    if (toolchain === null) return null;
+    // A project record is data, never a source of executable code or scanner options.
+    const { sdk, engine } = toolchain;
+    for (const dir of [sdk, engine]) {
+        if (typeof dir !== 'string' || resolve(dir) !== dir ||
+            !fs.statSync(join(dir, 'package.json'), { throwIfNoEntry: false })?.isFile()) {
+            throw new Error('构建所用的 CLI 或引擎目录不可用，' + retry);
+        }
+    }
+    return { sdk, engine };
+}
+
+function beginBuild(project, toolchain = null) {
     project = fs.realpathSync.native(project);
     const target = join(prepareRoot(project), proofName);
     const prior = fs.lstatSync(target, { throwIfNoEntry: false });
     if (prior && (!prior.isFile() || readJSON(target)?.kind !== proofName)) throw new Error('试玩构建记录路径已被占用');
     const id = randomUUID();
     writeRecord(target, { kind: proofName, id });
-    const source = gameFingerprint(project);
+    const roots = toolchainRoots(toolchain);
+    const inputs = gameFingerprint(project, roots || undefined);
     return dest => {
         if (!dest) throw new Error('构建没有返回 Web 产物目录');
         // The CLI reports a project:// URL, including ../ for external output.
@@ -155,20 +153,34 @@ function beginBuild(project) {
         }
         visit(dest, '');
         if (!files['index.html']) throw new Error('构建缺少 Web 入口 index.html');
-        if (gameFingerprint(project) !== source) throw new Error('构建期间游戏输入已改变，请确认导入完成后重新构建');
+        if (gameFingerprint(project, roots || undefined) !== inputs) throw new Error('构建期间游戏输入已改变，请确认导入完成后重新构建');
         if (readJSON(target).id !== id) throw new Error('已有更新的试玩构建');
-        const proof = { kind: proofName, id, source, files };
+        const proof = { kind: proofName, id, inputs, toolchain: roots, files };
         if (Buffer.byteLength(JSON.stringify(proof, null, 2)) >= 4_000_000) throw new Error('试玩构建记录超过 4 MB');
         writeRecord(target, proof);
     };
 }
 
-function verifySource(root, source, report) {
+function readProof(root) {
     const target = join(root, proofName);
-    const proof = fs.lstatSync(target, { throwIfNoEntry: false })?.isFile() && readJSON(target);
-    const retry = '请用 cocos build --playtest-proof 构建当前游戏并预览对应产物';
-    if (proof?.kind !== proofName || proof.source !== source || !proof.files) throw new Error('缺少当前源码的构建记录，' + retry);
-    if (!report) return; // Preflight. Check the actual responses again after the browser finishes.
+    if (!fs.lstatSync(target, { throwIfNoEntry: false })?.isFile()) return null;
+    const proof = readJSON(target);
+    if (proof?.kind !== proofName || typeof proof.id !== 'string' || !proof.id) throw new Error('试玩构建记录无效，' + retry);
+    return proof;
+}
+
+function verifyProof(project, root, { buildId, report, engine }) {
+    const proof = readProof(root);
+    if (!proof?.inputs || !proof.files) throw new Error('缺少当前源码的构建记录，' + retry);
+    if (report && proof.id !== buildId) throw new Error('试玩构建记录已更新，请对最新产物重新试玩');
+    const roots = toolchainRoots(proof.toolchain);
+    if (engine && (!roots || fs.realpathSync.native(engine) !== fs.realpathSync.native(roots.engine))) {
+        throw new Error('构建使用的引擎与 --engine-path 不一致，' + retry);
+    }
+    const inputs = gameFingerprint(project, roots || undefined);
+    if (proof.inputs !== inputs) throw new Error('源码、SDK 或依赖与构建记录不符，' + retry);
+    if (readProof(root)?.id !== proof.id) throw new Error('核对期间构建记录已更新，请重试');
+    if (!report) return proof.id;
     const base = new URL('.', report.url).pathname;
     for (const [url, digest] of Object.entries(report.build.files)) {
         const pathname = new URL(url, report.url).pathname;
@@ -179,8 +191,11 @@ function verifySource(root, source, report) {
 }
 
 function deliveryFingerprint(project) {
-    const latest = join(stateRoot(project), 'latest.json');
-    const source = gameFingerprint(project);
+    const root = stateRoot(project);
+    const latest = join(root, 'latest.json');
+    const proof = readProof(root);
+    const inputs = gameFingerprint(project, proof?.inputs ? toolchainRoots(proof.toolchain) || undefined : undefined);
+    const source = hash(JSON.stringify([proof?.id, inputs])).toString('hex');
     if (!fs.lstatSync(latest, { throwIfNoEntry: false })?.isFile()) return source;
     // Detect a new attempt or a config-only edit, without requiring previews for pure discussion.
     const { run, config } = readJSON(latest);
@@ -188,12 +203,12 @@ function deliveryFingerprint(project) {
     return hash(JSON.stringify([source, run, current])).toString('hex');
 }
 
-function status(project, config) {
-    try { return { report: checkedReport(project, stateRoot(project), config) }; }
+function status(project, config, engine) {
+    try { return { report: checkedReport(project, stateRoot(project), config, engine) }; }
     catch (error) { return { error: error.message }; }
 }
 
-function run(project, config) {
+function run(project, config, engine) {
     const root = prepareRoot(project);
     const folder = fs.mkdtempSync(join(root, 'run-'));
     // Publish once, before validating inputs. An older run can only complete its own receipt.
@@ -201,8 +216,8 @@ function run(project, config) {
     writeRecord(latest, { run: basename(folder), config });
     const configHash = configDigest(config);
     const report = join(folder, 'report.json');
-    const source = gameFingerprint(project);
-    try { verifySource(root, source); }
+    let buildId;
+    try { buildId = verifyProof(project, root, { engine }); }
     catch (error) {
         console.log('UNVERIFIED ' + error.message);
         return 1;
@@ -221,15 +236,15 @@ function run(project, config) {
     }
     const { hashes, report: data } = evidence(report);
     verifyBuild(readJSON(config).url, data);
-    if (gameFingerprint(project) !== source || configDigest(config) !== configHash) {
+    if (configDigest(config) !== configHash) {
         throw new Error('试玩中发生了代码或配置变化，请重新构建、预览并试玩');
     }
-    try { verifySource(root, source, data); }
+    try { verifyProof(project, root, { buildId, report: data, engine }); }
     catch (error) {
         console.log('UNVERIFIED ' + error.message);
         return 1;
     }
-    writeRecord(join(folder, 'receipt.json'), { source, configHash, evidence: hashes });
+    writeRecord(join(folder, 'receipt.json'), { buildId, configHash, evidence: hashes });
     if (readJSON(latest).run !== basename(folder)) throw new Error('已开始新的试玩，请核对最新结果');
     console.log(`PASS ${report}`);
     return 0;
@@ -237,7 +252,8 @@ function run(project, config) {
 
 function main(args) {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-        project: { type: 'string' }, config: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+        project: { type: 'string' }, config: { type: 'string' }, 'engine-path': { type: 'string' },
+        help: { type: 'boolean', short: 'h' },
     } });
     if (values.help) {
         console.log('Usage: cocos tools playtest-gate [--project <game>] fingerprint|status|run [--config <config>]');
@@ -249,11 +265,11 @@ function main(args) {
     if (positionals.length !== 1) throw new Error('指定 fingerprint、status 或 run');
     if (positionals[0] === 'fingerprint') { console.log(gameFingerprint(project)); return 0; }
     if (positionals[0] === 'status') {
-        const result = status(project, values.config);
+        const result = status(project, values.config, values['engine-path']);
         console.log(result.report ? `PASS ${result.report}` : `NEEDS_PLAYTEST ${result.error}`);
         return result.report ? 0 : 1;
     }
-    if (positionals[0] === 'run') return run(project, values.config && resolve(values.config));
+    if (positionals[0] === 'run') return run(project, values.config && resolve(values.config), values['engine-path']);
     throw new Error('使用 run 时必须指定 --config');
 }
 

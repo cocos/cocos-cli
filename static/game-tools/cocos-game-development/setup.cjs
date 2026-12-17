@@ -187,20 +187,16 @@ function setup(project, values) {
     let explicitEngine;
     if (chosen.sdk) {
         chosen.sdkSource = origin;
-        if (values.engine) {
-            explicitEngine = fs.realpathSync.native(path.resolve(values.engine));
-            chosen.engine = explicitEngine;
-        } else if (engines.sameSdk(saved, chosen.sdk)) {
-            explicitEngine = saved.engine;
-        } else if (saved.engine) {
-            chosen.engine = null;
-        }
+        const binding = engines.sameSdk(saved, chosen.sdk) ? saved.engine : undefined;
+        if (values.engine) chosen.engine = fs.realpathSync.native(path.resolve(values.engine));
+        else if (saved.engine && !binding) chosen.engine = null;
+        explicitEngine = chosen.engine || binding;
         const { node } = engines.selectToolPaths({ ...saved, ...chosen });
-        const inferred = engines.splitEngineSelection(chosen.sdk) ? process.env.COCOS_ENGINE_ROOT : undefined;
-        engines.selectedEngine(project, chosen.sdk, node, explicitEngine || inferred);
+        const override = engines.engineOverrideFor(chosen.sdk, chosen.engine, binding);
+        engines.selectedEngine(project, chosen.sdk, node, override.value);
     }
 
-    const { authoredClient, projectClient } = require('./hooks/pink-project-preview.cjs');
+    const { assertManagedProtocol, authoredClient, projectClient } = require('./hooks/pink-project-preview.cjs');
     const authored = authoredClient(project);
     const oldAuthored = !authored ? base.checkedPath(project, 'bench-preview.py') : null;
     if (useProject && !authored) throw new Error('请提供自有 bench-preview.cjs、.js 或 .mjs；已有 Python 预览脚本保持原样。');
@@ -215,6 +211,7 @@ function setup(project, values) {
     if (standaloneWeb && fs.readFileSync(pin, 'utf8').trim() !== base.fileHash(projectClient(project))) {
         throw new Error('保留本地修改的 Web 客户端，请核对原登记与本地差异。');
     }
+    if (standaloneWeb) assertManagedProtocol(project, managedPath);
     if (!installedWeb && !standaloneWeb && !legacy && authored && pinned
         && fs.readFileSync(pin, 'utf8').trim() !== base.fileHash(authored) && (!upgrade || !useProject)) {
         throw new Error('自有试玩脚本与原登记不一致，请核对变更后使用 --upgrade --use-project-preview 重新登记。');

@@ -3,7 +3,7 @@ import { BaseCommand, CommandUtils } from './base';
 import { IBuildCommandOption, BuildExitCode } from '../core/builder/@types/protected';
 import { existsSync, readJSONSync } from 'fs-extra';
 import { gameToolPath } from './tools';
-import { GlobalConfig } from '../global';
+import { GlobalConfig, GlobalPaths } from '../global';
 
 // Keep the gate optional. Importing for the first time may create or upgrade
 // .meta files. Snapshot the inputs after that import, under the same ownership
@@ -14,7 +14,13 @@ async function buildForPlaytest(project: string, options: IBuildCommandOption & 
     try {
         GlobalConfig.mode = 'simple';
         await launcher.import();
-        const finish = require(gameToolPath('scripts/playtest-gate.cjs')).beginBuild(project);
+        // A first Web build can install engine parts. Complete that step before
+        // snapshotting the exact engine and CLI used by the launcher.
+        const { ensureEnginePlatform } = await import('../core/engine/parts');
+        await ensureEnginePlatform(options.platform);
+        const finish = require(gameToolPath('scripts/playtest-gate.cjs')).beginBuild(project, {
+            sdk: GlobalPaths.workspace, engine: GlobalPaths.enginePath,
+        });
         const result = await launcher.build(options.platform, options);
         if (result.code === BuildExitCode.BUILD_SUCCESS) finish(result.dest);
         return result;
