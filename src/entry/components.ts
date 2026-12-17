@@ -414,14 +414,21 @@ export function isPackInstalled(pack: string, install: CliInstall = cliInstall()
 }
 
 /**
- * 这个构建目标平台所在的组件装完整了没有，只读本机。完整的 CLI 里都算装了；
- * 下载源不提供的平台（本机另外放的平台插件）不归组件管，也算。
+ * 本机这个构建目标平台的目录能不能用，只读本机。完整的 CLI 里都能用；
+ * 下载源不提供的平台（本机另外放的平台插件）不归组件管，也算能用。
+ * 按组件下载时有两种情况能用：
+ * - 提供这个平台的组件装完整了；
+ * - 平台的配置单独放在能力包 platform-<平台> 里，而这个包所在的组件装完整了。预览只读平台的配置
+ *   （现在是 web-desktop，配置在 build-base 里），不需要执行构建的那个组件，这时目录里只有配置是正常的。
+ * 两个都不是，目录里的东西就是某次解压到一半留下的。
  */
 export function isPlatformInstalled(platform: string, install: CliInstall = cliInstall()): boolean {
     if (!install.managed) return true;
     const index = indexForInstalledCheck(install);
     const name = index && Object.hasOwn(index.platforms, platform) ? index.platforms[platform] : undefined;
-    return !name || isInstalled(install, name);
+    if (!index || !name || isInstalled(install, name)) return true;
+    const config = componentOf(index.components, `platform-${platform}`);
+    return !!config && isInstalled(install, config);
 }
 
 /** 用一个能力包之前调用：它所在的组件还没装就装上 */

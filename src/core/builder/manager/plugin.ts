@@ -281,6 +281,8 @@ export class PluginManager extends EventEmitter {
     private platformRegisterInfoPool: Map<string, IPlatformRegisterInfo> = new Map();
     /** 平台由宿主自己注册（init({ discovery: 'external' })）：不扫本机的平台目录，也不为没注册的平台下载组件 */
     private externalDiscovery = false;
+    /** 扫到过的平台目录。目录里的翻译和配置里的显示名每个目录只处理一次 */
+    private readonly scannedPlatformPaths = new Set<string>();
 
     public useExternalDiscovery(): void {
         this.externalDiscovery = true;
@@ -422,6 +424,12 @@ export class PluginManager extends EventEmitter {
                 if (builtin && !isPlatformInstalled(info.platform)) {
                     continue;
                 }
+                // 和只扫一遍时一样，扫到的每个目录都登记翻译，按目录的先后：替换自带平台的插件可以沿用自带的文案
+                if (!this.scannedPlatformPaths.has(info.path)) {
+                    this.scannedPlatformPaths.add(info.path);
+                    this._registerI18n(info);
+                    this.translateConfigDisplayFields(info.config);
+                }
                 found.set(info.platform, info);
             }
         }
@@ -429,8 +437,6 @@ export class PluginManager extends EventEmitter {
             if (this.platformConfig[platform] || this.platformRegisterInfoPool.get(platform)?.path === info.path) {
                 continue;
             }
-            this._registerI18n(info);
-            this.translateConfigDisplayFields(info.config);
             this.platformRegisterInfoPool.set(platform, info);
         }
     }

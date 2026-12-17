@@ -185,6 +185,7 @@ describe('scanning the platform directories', () => {
     });
 
     it('a plugin in packages/platforms replaces the built-in platform of the same name, also when it appears after the first scan', async () => {
+        const registerI18n = jest.spyOn(manager, '_registerI18n');
         const own = plugin(builtin, 'web-mobile', 'web-mobile', 'built-in');
         plugin(builtin, 'android', 'android', 'built-in android');
         await internals.scanPlatforms();
@@ -200,6 +201,8 @@ describe('scanning the platform directories', () => {
         const kept = internals.platformRegisterInfoPool.get('web-mobile');
         await internals.scanPlatforms();
         expect(internals.platformRegisterInfoPool.get('web-mobile')).toBe(kept);
+        // 每个目录的翻译只登记一次，自带的在前、替换它的在后：插件没写的文案沿用自带的
+        expect(registerI18n.mock.calls.map(([info]) => info.path)).toEqual([join(builtin, 'android'), own, replacement]);
     });
 
     it('a platform that is already registered keeps its registration when a later scan finds another directory for it', async () => {

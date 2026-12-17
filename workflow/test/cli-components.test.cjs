@@ -530,16 +530,15 @@ test('a damaged archive, an index of another revision and a missing registry are
 });
 
 /** A registry written by hand, whose runtime only reports the command line it was given. */
-async function handRegistry(root) {
+async function handRegistry(root, components = {
+    project: { deps: [], packs: ['entry', 'kernel', 'backend'], files: { 'dist/cli.js': "console.log('RUNTIME ' + process.argv.slice(2).join(' '));" } },
+    'build-web': { deps: ['project'], packs: ['builder-common'], files: { 'dist/build.js': '' } },
+    'native-android': { deps: ['build-web'], packs: ['builder-android'], files: { 'dist/android.js': '' } },
+    mcp: { deps: ['project'], packs: ['mcp'], files: { 'dist/mcp.js': '' } },
+}, platforms = { android: 'native-android', 'web-mobile': 'build-web' }) {
     const revision = `sha256:${'ab'.repeat(32)}`;
     const directory = path.join(root, 'registry', '0.2.0', 'abababababab');
-    const components = {
-        project: { deps: [], packs: ['entry', 'kernel', 'backend'], files: { 'dist/cli.js': "console.log('RUNTIME ' + process.argv.slice(2).join(' '));" } },
-        'build-web': { deps: ['project'], packs: ['builder-common'], files: { 'dist/build.js': '' } },
-        'native-android': { deps: ['build-web'], packs: ['builder-android'], files: { 'dist/android.js': '' } },
-        mcp: { deps: ['project'], packs: ['mcp'], files: { 'dist/mcp.js': '' } },
-    };
-    const index = { schemaVersion: 1, cliVersion: '0.2.0', revision, components: {}, platforms: { android: 'native-android', 'web-mobile': 'build-web' } };
+    const index = { schemaVersion: 1, cliVersion: '0.2.0', revision, components: {}, platforms };
     for (const [name, component] of Object.entries(components)) {
         const staging = path.join(root, 'staging', name);
         for (const [file, content] of Object.entries(component.files)) write(staging, file, content);
@@ -1142,6 +1141,52 @@ test('component list and install --all ask the registry again when the stored in
     t.after(() => fs.rmSync(`${output}-gone`, { recursive: true, force: true }));
     assert.deepEqual((await describeComponents(offline)).components.map(component => component.name), ['base', 'a', 'build', 'c']);
     assert.deepEqual((await availableComponents(offline)).sort(), ['a', 'base', 'build']);
+});
+
+test('a platform directory counts as usable when the component of the platform, or the one that holds its configuration, is installed', needsBuild, async t => {
+    const { resolveCliInstall, ensureComponents, isPlatformInstalled } = manager();
+    const root = temporary(t);
+    // Like the repository catalog: the configuration of web-desktop is a pack of its own in the component preview needs,
+    // the code that builds it is in another component.
+    const { revision, registry } = await handRegistry(root, {
+        project: { deps: [], packs: ['entry', 'kernel'], files: { 'dist/cli.js': '' } },
+        'build-base': { deps: ['project'], packs: ['build-core', 'platform-web-desktop'], files: { 'dist/platforms/web-desktop/package.json': '{}' } },
+        'build-web': { deps: ['build-base'], packs: ['builder-web-desktop'], files: { 'dist/platforms/web-desktop/hooks.js': '' } },
+        'native-android': { deps: ['build-web'], packs: ['builder-android'], files: { 'dist/platforms/android/package.json': '{}' } },
+    }, { 'web-desktop': 'build-web', android: 'native-android' });
+    const entry = path.join(root, 'entry');
+    write(entry, 'cli-entry.json', { schemaVersion: 1, cliVersion: '0.2.0', revision });
+    const install = resolveCliInstall(entry, { COCOS_CLI_STORE: path.join(root, 'store'), COCOS_CLI_REGISTRY: registry });
+    t.mock.method(console, 'error', () => undefined);
+
+    // Files of the component that holds the configuration, left by an extraction that stopped: no install record.
+    assert.deepEqual(await ensureComponents(['project'], install), ['project']);
+    write(install.root, 'dist/platforms/web-desktop/package.json', '{}');
+    assert.equal(isPlatformInstalled('web-desktop', install), false);
+    // What preview installs: the configuration of web-desktop is there, the builder of web-desktop is not.
+    assert.deepEqual(await ensureComponents(['build-base'], install), ['build-base']);
+    assert.equal(isPlatformInstalled('web-desktop', install), true, 'the configuration alone is a complete state');
+    assert.equal(isPlatformInstalled('android', install), false);
+    assert.equal(isPlatformInstalled('a-plugin-of-this-machine', install), true, 'platforms the registry does not provide are not managed');
+
+    // A directory left by an extraction that stopped: files, no install record.
+    write(install.root, 'dist/platforms/android/package.json', '{}');
+    assert.equal(isPlatformInstalled('android', install), false);
+    await ensureComponents(['native-android'], install);
+    assert.equal(isPlatformInstalled('android', install), true);
+});
+
+test('in the repository catalog every platform whose configuration is a pack of its own is a platform some component provides', () => {
+    const catalog = read(path.join(cli, 'src/entry/catalog.json'));
+    const packs = read(path.join(cli, 'src/core/packs/packs.json')).packs;
+    const configs = Object.keys(packs).filter(name => name.startsWith('platform-'));
+    assert.ok(configs.includes('platform-web-desktop'));
+    for (const pack of configs) {
+        const platform = pack.slice('platform-'.length);
+        assert.ok(catalog.platforms[platform], `${pack}: the installer looks for the configuration of a platform under this name`);
+        // The builder of the platform depends on its configuration, so a machine that can build it has both.
+        assert.ok(packs[`builder-${platform}`].deps.includes(pack), pack);
+    }
 });
 
 const lockOptions = (timeoutMs, more = {}) => ({ timeoutMs, waiting: 'waiting', timedOut: owner => `timed out${owner}`, ...more });
