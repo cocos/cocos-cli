@@ -134,6 +134,30 @@ describe('platform components of a CLI that downloads them on demand', () => {
         await expect(internals.ensurePlatformRegistered('missing-child')).rejects.toThrow('Support platform missing-child is not registered');
     });
 
+    it('requests for the same platform at the same time share one download and one registration', async () => {
+        mockEnsurePlatformComponents.mockImplementation(async platform => {
+            await new Promise(resolve => setTimeout(resolve, 20));
+            installed.add(platform);
+            return ['native-android'];
+        });
+        const registered: string[] = [];
+        jest.spyOn(internals, 'registerContribution').mockImplementation(async input => {
+            // 和真的注册一样：同一个平台注册第二遍是冲突
+            if (registered.includes(input.platform)) throw new Error(`Build registration conflict: platform=${input.platform}`);
+            await new Promise(resolve => setTimeout(resolve, 20));
+            registered.push(input.platform);
+            manager.platformConfig[input.platform] = { platformType: 'ANDROID' } as never;
+        });
+        await expect(Promise.all([manager.ensurePlatform('android'), manager.ensurePlatform('android'), manager.ensurePlatform('android')])).resolves.toEqual([true, true, true]);
+        expect(registered).toEqual(['android']);
+        expect(mockEnsurePlatformComponents).toHaveBeenCalledTimes(1);
+        // 失败不留下来：下一次请求重新来过
+        mockEnsurePlatformComponents.mockRejectedValueOnce(new Error('Cannot download'));
+        await expect(manager.ensurePlatform('ios')).rejects.toThrow('Cannot download');
+        mockEnsurePlatformComponents.mockImplementation(async platform => { installed.add(platform); return []; });
+        await expect(manager.ensurePlatform('ios')).resolves.toBe(true);
+    });
+
     it('a host that registers its platforms itself gets no download and no scan for a platform it did not register', async () => {
         installed.add('android'); // 本机目录里有，但宿主没有注册它
         manager.useExternalDiscovery();

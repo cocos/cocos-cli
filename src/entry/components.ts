@@ -251,11 +251,12 @@ async function loadIndex(install: CliInstall, refresh = false): Promise<CliIndex
         if (!isCliIndex(index, install)) {
             throw new Error(`CLI registry ${registry} has an invalid index for CLI ${install.cliVersion} (${install.revision}): ${relative}`);
         }
-        await recordInstall({ ...install, registry });
         const scoped = indexFile({ ...install, registry });
         await writeJson(scoped, index);
         cachedIndexes.set(indexCacheKey({ ...install, registry }), index);
         refreshedIndexes.add(indexCacheKey({ ...install, registry }));
+        // 记下载源要在索引存好之后：recordInstall 只在这个下载源的索引已经在本机时才把记录换成它
+        await recordInstall({ ...install, registry });
         return index;
     } catch (error) {
         // Keep a previously stored index when the active registry is unreachable (offline / gone path).

@@ -6688,6 +6688,8 @@ export declare class PluginManager extends EventEmitter_2 {
     packageRegisterInfo: Map<string, InternalPackageInfo>;
     private platformRegisterInfoPool;
     private externalDiscovery;
+    private readonly scannedPlatformPaths;
+    private readonly ensuringPlatforms;
     useExternalDiscovery(): void;
     protected platformRoots(): ReadonlyArray<{
         root: string;

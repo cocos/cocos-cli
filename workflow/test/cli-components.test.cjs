@@ -1014,6 +1014,24 @@ test('publishing some of the components keeps the others in the index, and the p
     await assert.rejects(packCliComponents({ source: root, output: full, profile: 'public', components: ['base'] }), /was published without --profile public, and this run is with it/);
     assert.ok(read(fullIndex).components.extras);
 
+    // The command line: naming the components does not change the profile, so one component can be published again
+    // into either registry with the same options as the full run, whichever of the two runs came first.
+    const script = path.join(__dirname, '..', 'pack-cli-components.js');
+    const command = (...args) => spawnSync(process.execPath, [script, '--source', root, '--publish-any', ...args], { encoding: 'utf8' });
+    const again = command('--output', pub, '--components', 'base');
+    assert.equal(again.status, 0, again.stderr);
+    assert.deepEqual(read(indexFile), before);
+    const fresh = path.join(output, 'fresh');
+    assert.equal(command('--output', fresh, '--components', 'base').status, 0);
+    const rest = command('--output', fresh, '--components', 'base,a,build');
+    assert.equal(rest.status, 0, rest.stderr);
+    assert.equal(read(path.join(fresh, '1.2.3', revisionTag(first), 'index.json')).profile, 'public');
+    const refused = command('--output', full, '--components', 'base');
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /was published without --profile public, and this run is with it[\s\S]*--profile pink for the full one/);
+    assert.equal(command('--output', full, '--profile', 'pink', '--components', 'base').status, 0);
+    assert.ok(read(fullIndex).components.extras);
+
     // A directory whose index.json is something else is not taken for a registry.
     const other = path.join(output, 'other');
     write(other, 'index.json', { name: 'something else' });
@@ -1031,7 +1049,7 @@ test('an index is not written when it would list an archive that is no longer in
     await assert.rejects(packCliComponents({
         source: root, output, components: ['base', 'a'], force: true,
         onProgress: () => fs.rmSync(lost, { force: true }),
-    }), /would list 1 archive that is not in the registry \(1\.2\.3\/[0-9a-f]{12}\/build-[\w-]+\.tgz\)[\s\S]*The index is left as it was/);
+    }), /would list 1 archive that is not in \S+ \(1\.2\.3\/[0-9a-f]{12}\/build-[\w-]+\.tgz\)\. The index is left as it was\.[\s\S]*copy all of \S+ here first/);
     assert.equal(fs.readFileSync(indexFile, 'utf8'), text);
     assert.equal(fs.existsSync(path.join(output, '.publish.lock')), false);
     // Publishing again puts the archive back, under the same name.
@@ -1052,10 +1070,15 @@ test('the entry is packed only for a revision that is published, and a tarball t
     assert.equal(first.entry.kept, undefined);
     const bytes = fs.readFileSync(first.entry.file);
 
-    // Packing the same thing again gives the same bytes and leaves the file alone.
+    // Packing the same thing again gives the same bytes and leaves the file alone, later and from a shell with another umask.
     await new Promise(resolve => setTimeout(resolve, 1100));
-    const again = await packCliEntry(options);
-    assert.equal(again.entry.kept, true);
+    const umask = process.umask(0o077);
+    try {
+        const again = await packCliEntry(options);
+        assert.equal(again.entry.kept, true);
+    } finally {
+        process.umask(umask);
+    }
     assert.deepEqual(fs.readFileSync(first.entry.file), bytes);
 
     // Other contents under the same name and version are refused; --force replaces, another package version sits beside it.
@@ -1090,6 +1113,19 @@ test('a run without COCOS_CLI_REGISTRY keeps the registry the components were in
     assert.equal(read(stateFile).registry, output, 'and stays recorded');
     // What is missing can still be downloaded.
     assert.deepEqual(await ensureComponents(['c'], later), ['c']);
+    // Components installed from another registry later (component install, which does not go through the entry's own record):
+    // that registry is the one recorded, so a run without the variable finds what was installed from it.
+    const second = `${output}-copy`;
+    fs.cpSync(output, second, { recursive: true });
+    t.after(() => fs.rmSync(second, { recursive: true, force: true }));
+    const switched = resolveCliInstall(entry, { ...env, COCOS_CLI_REGISTRY: second });
+    assert.deepEqual(await ensureComponents(['extras'], switched), ['extras']);
+    assert.equal(read(stateFile).registry, second);
+    assert.equal(resolveCliInstall(entry, { COCOS_CLI_STORE: env.COCOS_CLI_STORE }).registry, second);
+    await ensureComponents(['a'], first);
+    assert.equal(read(stateFile).registry, second, 'a run that downloads nothing does not change the record');
+    await recordInstall(first);
+    assert.equal(read(stateFile).registry, output);
     // What every run of the entry does before it hands over to the runtime: with no registry of its own it keeps the recorded one.
     await recordInstall({ ...later, registry: undefined });
     assert.equal(read(stateFile).registry, output);

@@ -283,6 +283,8 @@ export class PluginManager extends EventEmitter {
     private externalDiscovery = false;
     /** 扫到过的平台目录。目录里的翻译和配置里的显示名每个目录只处理一次 */
     private readonly scannedPlatformPaths = new Set<string>();
+    /** 正在备的平台。同一个平台同时来的几个请求等同一次，不各自去注册 */
+    private readonly ensuringPlatforms = new Map<string, Promise<boolean>>();
 
     public useExternalDiscovery(): void {
         this.externalDiscovery = true;
@@ -482,11 +484,19 @@ export class PluginManager extends EventEmitter {
         if (this.checkPlatform(platform)) {
             return true;
         }
-        if (!platform || !(await this.resolvePlatformInfo(platform))) {
-            return false;
+        // 同时来的请求（MCP 里并发的构建、阶段任务）共用一次：各做各的话，后一个会在前一个注册完之后再注册一遍，报注册冲突
+        let pending = this.ensuringPlatforms.get(platform);
+        if (!pending) {
+            pending = (async () => {
+                if (!platform || !(await this.resolvePlatformInfo(platform))) {
+                    return false;
+                }
+                await this.register(platform);
+                return this.checkPlatform(platform);
+            })().finally(() => this.ensuringPlatforms.delete(platform));
+            this.ensuringPlatforms.set(platform, pending);
         }
-        await this.register(platform);
-        return this.checkPlatform(platform);
+        return pending;
     }
 
     public async register(platform: string) {

@@ -482,7 +482,6 @@ async function packEntry({ planned, revision, registry, engineRegistry, name, ve
             await fsp.mkdir(path.dirname(destination), { recursive: true });
             await fsp.copyFile(file.source, destination);
         }
-        await fsp.chmod(path.join(target, 'dist', 'entry', 'cli.js'), 0o755);
         for (const document of name ? ['LICENSE'] : ['LICENSE', 'readme.md', 'README-zh.md']) {
             if (fs.existsSync(path.join(planned.root, document))) await fsp.copyFile(path.join(planned.root, document), path.join(target, document));
         }
@@ -504,6 +503,16 @@ async function packEntry({ planned, revision, registry, engineRegistry, name, ve
         // 先写到旁边再改名：正在下载这个包的人不会拿到写了一半的文件
         const temporary = `${file}.${crypto.randomUUID()}.tmp`;
         try {
+            // 权限写成固定的，不跟着这个 shell 的 umask 走：同样的内容在哪个 shell 里打都是同样的字节
+            const fixModes = async directory => {
+                await fsp.chmod(directory, 0o755);
+                for (const entry of await fsp.readdir(directory, { withFileTypes: true })) {
+                    const child = path.join(directory, entry.name);
+                    if (entry.isDirectory()) await fixModes(child); else await fsp.chmod(child, 0o644);
+                }
+            };
+            await fixModes(target);
+            await fsp.chmod(path.join(target, 'dist', 'entry', 'cli.js'), 0o755);
             await tar.create({ file: temporary, gzip: true, portable: true, mtime: ENTRY_MTIME, cwd: staging }, ['package']);
             const digest = async target => crypto.createHash('sha256').update(await fsp.readFile(target)).digest('hex');
             const kept = fs.existsSync(file) && await digest(file) === await digest(temporary);
@@ -601,7 +610,7 @@ async function packCliComponents(options) {
         // 所以不改索引，直接报错；已经在索引里的组件一律保留，只发布一部分组件（--components）不会把别的组件挤掉。
         if (existingIndex && (existingIndex.profile === 'public') !== publicProfile) {
             throw new Error(`${indexFile} was published ${existingIndex.profile === 'public' ? 'with' : 'without'} --profile public, and this run is ${publicProfile ? 'with' : 'without'} it. `
-                + 'The public registry and the full one are kept in separate directories; publish into the other one, or pass the same profile.');
+                + 'The public registry and the full one are kept in separate directories; publish into the other one, or pass the same profile (--profile pink for the full one; the command publishes with --profile public when none is given).');
         }
         const registryFile = path.join(summary.output, 'index.json');
         const existingRegistry = fs.existsSync(registryFile) ? readJson(registryFile) : null;
@@ -653,8 +662,9 @@ async function packCliComponents(options) {
         const gone = Object.values(index.components).flatMap(component => Object.values(component.artifacts))
             .map(artifact => artifact.file).filter(file => !fs.existsSync(path.join(summary.output, file)));
         if (gone.length) {
-            throw new Error(`${indexFile} would list ${gone.length} archive${gone.length > 1 ? 's' : ''} that ${gone.length > 1 ? 'are' : 'is'} not in the registry (${gone.slice(0, 3).join(', ')}${gone.length > 3 ? ', ...' : ''}). `
-                + `${directory} was removed or cleaned while or since they were published. The index is left as it was; publish again, with every component it should hold.`);
+            throw new Error(`${indexFile} would list ${gone.length} archive${gone.length > 1 ? 's' : ''} that ${gone.length > 1 ? 'are' : 'is'} not in ${summary.output} (${gone.slice(0, 3).join(', ')}${gone.length > 3 ? ', ...' : ''}). `
+                + 'The index is left as it was. Either the output directory holds the index of this revision without the archives published from other machines: '
+                + `copy all of ${directory} here first. Or ${directory} was cleaned while or since they were published: publish again, with every component it should hold.`);
         }
         await writeJson(indexFile, index);
         // 每个组件里有哪些第三方包，查归属用；运行时不读。和索引一样，没在这次发布里的组件保留原来的
@@ -691,7 +701,8 @@ async function main() {
             + 'Archives already published for the same revision are kept unless --force is given.');
         return;
     }
-    const profile = values.profile || (values.components ? undefined : 'public');
+    // --components 只换掉要发布哪些组件，档位照旧默认是公开的：输出目录默认就是公开的那个，索引里记的档位要和它一致
+    const profile = values.profile || 'public';
     if (profile && profile !== 'public' && profile !== 'pink') {
         throw new Error(`Unknown profile "${profile}"; use public or pink`);
     }
