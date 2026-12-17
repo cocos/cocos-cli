@@ -244,7 +244,7 @@ npm run test:cli-components
 ```
 
 - `--profile public`（默认）只发布公开组件到 `.publish/cli-registry`；`--profile pink` 发布全部组件到 `.publish/pink-cli-registry`。两套 registry 必须分目录：公开的索引里记着 `"profile": "public"`，用另一种 profile 往同一个修订号的索引里发布会直接报错，不改索引。输出目录里已有的 `index.json` 不是组件下载源的索引时也报错。
-- `--components a,b` 只发布点名的组件，清单必须包含所选组件依赖的组件（否则报错）。索引里已有的其它组件、它们的平台和 `packages.json` 里的记录都保留，所以只重发一个组件不会把别的组件从索引里挤掉。`--components` 不改变档位：不写 `--profile` 就是公开档，往全量下载源里补发要写 `--profile pink`。索引里只列组件已经在索引中的平台。
+- `--components a,b` 只发布点名的组件，清单必须包含所选组件依赖的组件（否则报错）。索引里已有的其它组件、它们的平台和 `packages.json` 里的记录都保留，所以只重发一个组件不会把别的组件从索引里挤掉。`--components` 不改变档位：不写 `--profile` 就是公开档。公开档只接受公开清单里的组件，点了清单之外的组件直接报错，什么都不写；别的组件用 `--profile pink` 发布到全量下载源。索引里只列组件已经在索引中的平台。
 - 写索引之前会核对索引里登记的每个压缩包都还在输出目录里。有不在的就报错，索引保持原样。两种情况会这样：输出目录里只有这个修订号的索引、没有别的机器发布的压缩包（先把这个修订号的整个目录同步过来）；或者这个修订号的目录在发布期间被清掉过（重新发布应有的全部组件）。
 - `any` 固定由 **macOS** 发布；Windows / Linux 只写本机 `artifacts[<系统>-<架构>]`，并保留索引里已有的 any。非 Mac 上要用 `--publish-any` 才能打 any（测试用）。请先 Mac 后 Win：本机修订号下还没有 any 时，非 Mac 的发布直接报错，不写任何文件。
 - 修订号按文件字节算，两台机器必须用同一个提交、同一份 lockfile，并且 checkout 不转换换行（Windows 上用 `git clone -c core.autocrlf=false`）。git 把换行转成 CRLF 的 checkout 会算出别的修订号，`pack:cli-components` 和 `pack:cli-entry` 发现后直接报错并列出文件。同一个 registry 目录同时只有一个发布在写（`.publish.lock`），其它的等它写完。

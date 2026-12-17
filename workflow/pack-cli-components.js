@@ -40,9 +40,18 @@ const hostKey = () => `${process.platform}-${process.arch}`;
 const megabytes = bytes => `${(bytes / 1048576).toFixed(1)} MB`;
 
 function resolveRequestedComponents(planned, options) {
-    if (options.components?.length) return options.components;
-    if (options.profile === 'public') return [...PUBLIC_COMPONENTS];
-    return Object.keys(planned.components);
+    if (options.profile !== 'public') return options.components?.length ? options.components : Object.keys(planned.components);
+    // 公开档只发布公开清单里的组件，点名（--components）也越不过这份清单：
+    // 否则不公开的组件会进到公开的下载源里，索引上还照旧记着 profile: public。
+    // publicComponents 给组件名和这个仓库不一样的源目录用（测试里的夹具），命令行上没有这个选项。
+    const allowed = options.publicComponents || PUBLIC_COMPONENTS;
+    if (!options.components?.length) return [...allowed];
+    const outside = options.components.filter(name => planned.components[name] && !allowed.includes(name));
+    if (outside.length) {
+        throw new Error(`Not in the public profile: ${outside.join(', ')}. The public registry holds only ${allowed.join(', ')}. `
+            + 'Publish other components with --profile pink, into the full registry. Nothing was written.');
+    }
+    return options.components;
 }
 
 /** 先写到旁边的临时文件再改名：读的人看到的要么是旧内容，要么是新内容，不会是写了一半的 */
@@ -694,7 +703,8 @@ async function main() {
             + 'Does not build the npm entry package; use workflow/pack-cli-entry.js (npm run pack:cli-entry) for that.\n'
             + '--profile public (default) publishes only game preview + MCP components to .publish/cli-registry.\n'
             + `--profile pink publishes every component to .publish/pink-cli-registry (${PUBLIC_COMPONENTS.join(', ')} plus native/simulator/sdk/extras).\n`
-            + '--components publishes only the named components; the others already in the index stay. Public and PinK registries use\n'
+            + '--components publishes only the named components; the others already in the index stay. With the public profile (the default)\n'
+            + '    only components of the public profile can be named; the others need --profile pink. Public and PinK registries use\n'
             + '    separate output directories: a run with one profile refuses an index written with the other.\n'
             + `Portable (any) archives are published from ${PORTABLE_PUBLISHER} only; other machines add host-specific archives. --publish-any overrides that.\n`
             + '--platforms is a directory of platform plugins; each becomes a component of its own. Default: packages/platforms of the CLI, if present.\n'

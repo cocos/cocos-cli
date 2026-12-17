@@ -19,6 +19,8 @@ const { generateCommandManifest, serialize, OUTPUT } = require('../generate-comm
 
 /** Tests pack any+host on every CI OS; production defaults to macOS-only for `any`. */
 const packCliComponents = (options) => packCliComponentsImpl({ publishAny: true, ...options });
+// The components of the fixture that stand for the public ones; its names are not those of this repository.
+const PUBLIC_FIXTURE = ['base', 'a', 'build'];
 
 const cli = path.join(__dirname, '..', '..');
 const built = fs.existsSync(path.join(cli, 'dist', 'commands', 'program.js')) && fs.existsSync(OUTPUT);
@@ -78,6 +80,13 @@ test('public profile dry-run selects only the public components of the built CLI
     const summary = await packCliComponents({ source: cli, output: temporary(t), profile: 'public', dryRun: true });
     assert.equal(summary.profile, 'public');
     assert.deepEqual(summary.components.map(item => item.name), PUBLIC_COMPONENTS);
+    // Naming components keeps the profile and stays inside it.
+    const one = await packCliComponents({ source: cli, output: temporary(t), profile: 'public', components: ['project'], dryRun: true });
+    assert.deepEqual([one.profile, one.components.map(item => item.name)], ['public', ['project']]);
+    for (const name of ['extras', 'sdk', 'simulator']) {
+        await assert.rejects(packCliComponents({ source: cli, output: temporary(t), profile: 'public', components: ['project', name], dryRun: true }),
+            new RegExp(`Not in the public profile: ${name}\\.`));
+    }
 });
 
 test('public profile writes a clean index without leftover components', needsBuild, async t => {
@@ -86,7 +95,7 @@ test('public profile writes a clean index without leftover components', needsBui
     const pub = path.join(output, 'public');
     await packCliComponents({ source: root, output: full });
     const summary = await packCliComponents({
-        source: root, output: pub, profile: 'public', components: ['base', 'a', 'build'],
+        source: root, output: pub, profile: 'public', publicComponents: PUBLIC_FIXTURE,
     });
     const tag = summary.revision.slice('sha256:'.length, 'sha256:'.length + 12);
     const index = read(path.join(pub, '1.2.3', tag, 'index.json'));
@@ -491,7 +500,7 @@ test('switching COCOS_CLI_REGISTRY does not reuse another registry index', needs
     const full = path.join(output, 'full');
     const pub = path.join(output, 'public');
     const summary = await packCliComponents({ source: root, output: full });
-    await packCliComponents({ source: root, output: pub, profile: 'public', components: ['base', 'a', 'build'] });
+    await packCliComponents({ source: root, output: pub, profile: 'public', publicComponents: PUBLIC_FIXTURE });
     const tag = summary.revision.slice('sha256:'.length, 'sha256:'.length + 12);
     assert.equal(read(path.join(pub, '1.2.3', tag, 'index.json')).revision, summary.revision);
     assert.ok(!read(path.join(pub, '1.2.3', tag, 'index.json')).components.extras);
@@ -993,13 +1002,13 @@ test('publishing some of the components keeps the others in the index, and the p
     const { root, output } = await fixture(t);
     const pub = path.join(output, 'public');
     const full = path.join(output, 'full');
-    const first = await packCliComponents({ source: root, output: pub, profile: 'public', components: ['base', 'a', 'build'] });
+    const first = await packCliComponents({ source: root, output: pub, profile: 'public', publicComponents: PUBLIC_FIXTURE });
     const indexFile = path.join(pub, '1.2.3', revisionTag(first), 'index.json');
     assert.equal(read(indexFile).profile, 'public');
     const before = read(indexFile);
 
     // Publishing one component again (a fix on one machine) leaves the rest of the public index alone.
-    const partial = await packCliComponents({ source: root, output: pub, profile: 'public', components: ['base'] });
+    const partial = await packCliComponents({ source: root, output: pub, profile: 'public', publicComponents: PUBLIC_FIXTURE, components: ['base'] });
     assert.equal(partial.revision, first.revision);
     assert.deepEqual(read(indexFile), before);
     assert.deepEqual(Object.keys(read(path.join(path.dirname(indexFile), 'packages.json'))).sort(), ['a', 'base', 'build']);
@@ -1011,26 +1020,35 @@ test('publishing some of the components keeps the others in the index, and the p
     const whole = await packCliComponents({ source: root, output: full });
     const fullIndex = path.join(full, '1.2.3', revisionTag(whole), 'index.json');
     assert.equal(read(fullIndex).profile, undefined);
-    await assert.rejects(packCliComponents({ source: root, output: full, profile: 'public', components: ['base'] }), /was published without --profile public, and this run is with it/);
+    await assert.rejects(packCliComponents({ source: root, output: full, profile: 'public', publicComponents: PUBLIC_FIXTURE, components: ['base'] }), /was published without --profile public, and this run is with it/);
     assert.ok(read(fullIndex).components.extras);
 
-    // The command line: naming the components does not change the profile, so one component can be published again
-    // into either registry with the same options as the full run, whichever of the two runs came first.
+    // Naming a component does not get it past the public list: a component of the full profile is not written into
+    // the public registry, which would go on calling itself public.
+    const published = () => fs.readdirSync(path.dirname(indexFile)).sort();
+    const files = published();
+    await assert.rejects(packCliComponents({ source: root, output: pub, profile: 'public', publicComponents: PUBLIC_FIXTURE, components: ['base', 'extras'] }),
+        /Not in the public profile: extras\. The public registry holds only base, a, build\. Publish other components with --profile pink/);
+    // The same from the command line, where the profile is public unless another is given, with or without --components.
     const script = path.join(__dirname, '..', 'pack-cli-components.js');
     const command = (...args) => spawnSync(process.execPath, [script, '--source', root, '--publish-any', ...args], { encoding: 'utf8' });
-    const again = command('--output', pub, '--components', 'base');
-    assert.equal(again.status, 0, again.stderr);
-    assert.deepEqual(read(indexFile), before);
+    for (const args of [['--components', 'extras'], ['--profile', 'public', '--components', 'extras'], ['--components', 'extras', '--dry-run']]) {
+        const refused = command('--output', pub, ...args);
+        assert.equal(refused.status, 1, args.join(' '));
+        assert.match(refused.stderr, /Not in the public profile: extras\. The public registry holds only project, assets,[\s\S]*--profile pink/);
+    }
+    assert.equal(fs.readFileSync(indexFile, 'utf8'), text);
+    assert.deepEqual(published(), files, 'no archive of the refused component');
     const fresh = path.join(output, 'fresh');
-    assert.equal(command('--output', fresh, '--components', 'base').status, 0);
-    const rest = command('--output', fresh, '--components', 'base,a,build');
-    assert.equal(rest.status, 0, rest.stderr);
-    assert.equal(read(path.join(fresh, '1.2.3', revisionTag(first), 'index.json')).profile, 'public');
-    const refused = command('--output', full, '--components', 'base');
-    assert.equal(refused.status, 1);
-    assert.match(refused.stderr, /was published without --profile public, and this run is with it[\s\S]*--profile pink for the full one/);
-    assert.equal(command('--output', full, '--profile', 'pink', '--components', 'base').status, 0);
+    assert.equal(command('--output', fresh, '--components', 'extras').status, 1);
+    assert.equal(fs.existsSync(fresh), false, 'nothing is created for a refused run');
+    // A name that is no component at all is reported as that.
+    assert.match(command('--output', pub, '--components', 'nonsense').stderr, /Unknown CLI component: nonsense/);
+    // The full registry takes it, with its own profile.
+    const pink = command('--output', full, '--profile', 'pink', '--components', 'base,extras');
+    assert.equal(pink.status, 0, pink.stderr);
     assert.ok(read(fullIndex).components.extras);
+    assert.equal(read(fullIndex).profile, undefined);
 
     // A directory whose index.json is something else is not taken for a registry.
     const other = path.join(output, 'other');
