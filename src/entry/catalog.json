@@ -42,7 +42,8 @@
                 "static/tools/LightFX/",
                 "static/tools/mali_darwin/",
                 "static/tools/mali_win32/",
-                "static/tools/unzip.exe"
+                "static/tools/unzip.exe",
+                "static/tools/unzip.exe/"
             ]
         },
         "build-base": {

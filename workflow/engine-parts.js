@@ -344,7 +344,10 @@ async function runLocked(lock, token, leftovers, action, { timeoutMs = 60 * 60 *
         const now = Date.now();
         for (const name of [...unreadableSince.keys()]) if (!entries.some(entry => entry.name === name)) unreadableSince.delete(name);
         const abandoned = entries.every(entry => {
-            if (entry.owner) return ownerIsGone(entry.owner);
+            // A file that reads as an owner now was not unreadable all along: the grace period is for a file that stays unreadable.
+            // Otherwise two chance failures far apart (another program had the file open for a moment) count as one long one,
+            // and the lock of a live owner is removed.
+            if (entry.owner) { unreadableSince.delete(entry.name); return ownerIsGone(entry.owner); }
             if (!unreadableSince.has(entry.name)) unreadableSince.set(entry.name, now);
             return now - unreadableSince.get(entry.name) > graceMs;
         });

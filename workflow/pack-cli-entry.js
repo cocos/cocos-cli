@@ -6,7 +6,7 @@
 
 const path = require('node:path');
 const { parseArgs } = require('node:util');
-const { planCliComponents, packEntry, cliRevision } = require('./pack-cli-components');
+const { planCliComponents, packEntry, cliRevision, requirePublishedRevision } = require('./pack-cli-components');
 
 const asRegistry = (value) => {
     if (!value) return undefined;
@@ -21,11 +21,12 @@ async function packCliEntry(options) {
         return { cliVersion: planned.version, output, dryRun: true };
     }
     const revision = await cliRevision(planned);
+    if (!options.allowUnpublished) requirePublishedRevision(output, planned, revision);
     const entry = await packEntry({
         planned, revision,
         registry: asRegistry(options.registry),
         engineRegistry: asRegistry(options.engineRegistry),
-        name: options.name, version: options.packageVersion, output,
+        name: options.name, version: options.packageVersion, output, force: options.force,
     });
     return { cliVersion: planned.version, revision, output, entry };
 }
@@ -34,12 +35,16 @@ async function main() {
     const { values } = parseArgs({ options: {
         source: { type: 'string' }, output: { type: 'string' }, registry: { type: 'string' },
         'engine-registry': { type: 'string' }, name: { type: 'string' }, 'package-version': { type: 'string' },
-        platforms: { type: 'string' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' },
+        platforms: { type: 'string' }, 'allow-unpublished': { type: 'boolean' }, force: { type: 'boolean' },
+        'dry-run': { type: 'boolean' }, help: { type: 'boolean' },
     } });
     if (values.help) {
         console.log('node workflow/pack-cli-entry.js [--source CLI] [--output DIRECTORY] [--registry URL] [--engine-registry URL]\n'
-            + '    [--name NAME] [--package-version VERSION] [--platforms DIRECTORY] [--dry-run]\n'
+            + '    [--name NAME] [--package-version VERSION] [--platforms DIRECTORY] [--allow-unpublished] [--force] [--dry-run]\n'
             + 'Builds only the npm command-entry tarball (npm/<name>-<version>.tgz) under the output directory.\n'
+            + 'The components of this revision must already be published in the output directory (npm run pack:cli-components):\n'
+            + '    the entry looks for exactly that revision. --allow-unpublished skips the check when they are published elsewhere.\n'
+            + 'A tarball of the same name with other contents is not replaced unless --force is given.\n'
             + 'Separate from pack:cli-components so existing dailybuild / release / pack:*-sdk flows stay unchanged.\n'
             + '--registry and --engine-registry are written into cli-entry.json as default download sources.\n'
             + '--name is both the npm package name and the CLI command name (default: package.json name / cocos).\n'
@@ -53,6 +58,7 @@ async function main() {
         registry: values.registry, engineRegistry: values['engine-registry'],
         name: values.name, packageVersion: values['package-version'],
         platforms: values.platforms, dryRun: values['dry-run'],
+        allowUnpublished: values['allow-unpublished'], force: values.force,
     });
     console.log(JSON.stringify(summary, null, 2));
 }

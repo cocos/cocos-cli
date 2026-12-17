@@ -11,6 +11,8 @@
  * - 每个文件必须恰好归一个组件，否则报错。
  *
  * 含有本机专用文件（原生模块、可执行文件、static/tools）的组件按 <系统>-<CPU 架构> 发布，其余是 any。
+ * 目录里写了 static/tools 下的路径的组件固定按机器发布，不看这台机器上装没装那些工具：
+ * 一个组件是 any 还是按机器发布，每台发布机器必须得出同一个结论。
  * any 固定由 macOS 发布；Windows / Linux 只补本机专用压缩包。同一个修订号下已有的压缩包保留不重写。
  */
 'use strict';
@@ -25,7 +27,8 @@ const { parseArgs } = require('node:util');
 const { planSdk, isExcludedName } = require('./pack-sdk');
 const { platformRuntimePath, platformRuntimeContent } = require('./release-files');
 const { writeArchive } = require('./pack-engine-parts');
-const { withDirectoryLock } = require('./engine-parts');
+const { withDirectoryLock, lockRecoveryHint } = require('./engine-parts');
+const { getToolsForPlatform } = require('./download-tools');
 const { PORTABLE_PUBLISHER, publishesPortable } = require('./publish-portable');
 
 const EXTRAS = 'extras';
@@ -61,8 +64,8 @@ async function writeJson(file, value) {
 function withPublishLock(output, action) {
     return withDirectoryLock(path.join(output, '.publish.lock'), action, {
         timeoutMs: 60 * 60 * 1000,
-        onWait: () => console.error('[cli components] waiting for another publisher to finish writing this registry'),
-        timeoutMessage: owner => `Timed out waiting for another publisher${owner ? ` (pid ${owner.pid})` : ''} to finish writing the registry in ${output}`,
+        onWait: owner => console.error(`[cli components] waiting for another publisher${owner ? ` (pid ${owner.pid} on ${owner.host})` : ''} to finish writing this registry`),
+        timeoutMessage: owner => `Timed out waiting for another publisher${owner ? ` (pid ${owner.pid} on ${owner.host})` : ''} to finish writing the registry in ${output}.${lockRecoveryHint(owner)}`,
     });
 }
 
@@ -144,11 +147,38 @@ function createFileResolver(catalog) {
     return file => rules.find(rule => rule.rule.endsWith('/') ? file.startsWith(rule.rule) : file === rule.rule)?.name;
 }
 
+const TOOLS_DIR = 'static/tools/';
+/** 组件在目录里点名的工具（static/tools/<名字>/ 或其中一个文件）。收下其余工具的兜底规则 static/tools/ 不算点名 */
+const toolRules = component => (component.files || []).filter(rule => rule.startsWith(TOOLS_DIR) && rule !== TOOLS_DIR);
+/** 目录里把 static/tools 下的东西（点名的，或者兜底的）划给了这个组件 */
+const holdsTools = component => (component.files || []).some(rule => rule.startsWith(TOOLS_DIR));
+const matchesRule = (rule, file) => rule.endsWith('/') ? file.startsWith(rule) : file === rule;
+
+/**
+ * 这台机器该有、目录里又点了名、却没有装的工具，按组件列出。
+ * 缺了工具照样能打出压缩包，修订号也一样（工具不算进修订号），装它的人拿到的就是不带工具的组件。
+ */
+function missingHostTools(catalog, files) {
+    const present = new Set(files.filter(file => file.path.startsWith(TOOLS_DIR)).map(file => file.path.split('/')[2]));
+    const missing = {};
+    for (const tool of getToolsForPlatform()) {
+        if (present.has(tool.dist)) continue;
+        const probe = `${TOOLS_DIR}${tool.dist}/${tool.requiredFile || ''}`;
+        const owner = Object.keys(catalog.components).find(name => toolRules(catalog.components[name]).some(rule => matchesRule(rule, probe)));
+        if (owner) (missing[owner] ??= []).push(tool.dist);
+    }
+    return missing;
+}
+
 const MAGIC = ['feedface', 'feedfacf', 'cefaedfe', 'cffaedfe', 'cafebabe', '7f454c46'];
-/** 原生模块、动态库、可执行文件：换一种机器就不能用 */
+/**
+ * 原生模块、动态库、可执行文件：换一种机器就不能用。
+ * 只看扩展名和文件开头的几个字节，不看可执行权限：Windows 上任何文件都不报这个权限，
+ * 而同一个文件在每台发布机器上必须得出同一个结论，否则各台机器算出的修订号不一样。
+ */
 function isHostBinary(file) {
     if (/\.(node|dylib|so|dll|exe)$/i.test(file.path) || /\.so\.\d/.test(file.path)) return true;
-    if (!file.source || !(file.mode & 0o111) || file.bytes < 4) return false;
+    if (!file.source || file.bytes < 4) return false;
     const header = Buffer.alloc(4);
     const descriptor = fs.openSync(file.source, 'r');
     try { fs.readSync(descriptor, header, 0, 4, 0); } finally { fs.closeSync(descriptor); }
@@ -367,13 +397,17 @@ async function planCliComponents({ source, platforms, dryRun = true }) {
         markHostGenerated(plugin.files, hostFiles);
     }
 
-    for (const component of Object.values(components)) {
+    for (const [name, component] of Object.entries(components)) {
         component.files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
         component.packages.sort();
-        component.artifact = component.files.some(file => hostFiles.has(file.path)) ? hostKey() : 'any';
+        const declaredHost = !component.plugin && holdsTools(catalog.components[name]);
+        component.artifact = declaredHost || component.files.some(file => hostFiles.has(file.path)) ? hostKey() : 'any';
         component.unpackedBytes = component.files.reduce((sum, file) => sum + file.bytes, 0);
     }
-    return { root, version: plan.version, components, platforms: platformMap, hostFiles, files, entryDependencies: plan.graph.nodes };
+    return {
+        root, version: plan.version, components, platforms: platformMap, hostFiles, files, entryDependencies: plan.graph.nodes,
+        missingTools: missingHostTools(catalog, files),
+    };
 }
 
 /**
@@ -422,12 +456,16 @@ async function cliRevision(planned) {
     return `sha256:${hash.digest('hex')}`;
 }
 
-/** npm 装的包：只有入口代码、命令清单、组件目录，依赖只有 commander 和 tar */
+/** 包里每个条目的时间都写成这一个（npm 打包用的也是它）：同样的内容打出来的是同样的字节，才比得出已有的那个包是不是同一份 */
+const ENTRY_MTIME = new Date('1985-10-26T08:15:00.000Z');
+
 /**
- * npm 装的那个包。name 换掉包名和命令名（不写就是 CLI 自己的包名和 cocos），这时不带 CLI 的介绍、仓库地址、宿主版本要求和说明文档；
+ * npm 装的那个包：只有入口代码、命令清单、组件目录，依赖只有 commander 和 tar。
+ * name 换掉包名和命令名（不写就是 CLI 自己的包名和 cocos），这时不带 CLI 的介绍、仓库地址、宿主版本要求和说明文档；
  * version 是这个包自己的版本号，不写就和 CLI 版本一样。
+ * 同名的包已经在而内容不同时不覆盖（force 才覆盖）：一个版本号的包发出去之后不能换内容。
  */
-async function packEntry({ planned, revision, registry, engineRegistry, name, version, output }) {
+async function packEntry({ planned, revision, registry, engineRegistry, name, version, output, force }) {
     const tar = require('tar');
     const manifest = readJson(path.join(planned.root, 'package.json'));
     const installed = dependency => {
@@ -463,11 +501,45 @@ async function packEntry({ planned, revision, registry, engineRegistry, name, ve
         });
         const file = path.join(output, 'npm', `${packageName.replace(/^@/, '').replace('/', '-')}-${packageVersion}.tgz`);
         await fsp.mkdir(path.dirname(file), { recursive: true });
-        await tar.create({ file, gzip: true, portable: true, cwd: staging }, ['package']);
-        return { file, bytes: (await fsp.stat(file)).size, files: entryFiles.length };
+        // 先写到旁边再改名：正在下载这个包的人不会拿到写了一半的文件
+        const temporary = `${file}.${crypto.randomUUID()}.tmp`;
+        try {
+            await tar.create({ file: temporary, gzip: true, portable: true, mtime: ENTRY_MTIME, cwd: staging }, ['package']);
+            const digest = async target => crypto.createHash('sha256').update(await fsp.readFile(target)).digest('hex');
+            const kept = fs.existsSync(file) && await digest(file) === await digest(temporary);
+            if (fs.existsSync(file) && !kept && !force) {
+                throw new Error(`${file} already exists with other contents. A package version that may have been handed out must not change: `
+                    + 'give this one another --package-version, or pass --force to replace the file.');
+            }
+            if (!kept) await fsp.rename(temporary, file);
+            return { file, bytes: (await fsp.stat(file)).size, files: entryFiles.length, ...(kept ? { kept: true } : {}) };
+        } finally {
+            await fsp.rm(temporary, { force: true });
+        }
     } finally {
         await fsp.rm(staging, { recursive: true, force: true });
     }
+}
+
+/**
+ * 入口里写着一个修订号，装上之后它只去下载源的这个修订号下找组件。
+ * 打入口之前这个修订号必须已经发布在同一个输出目录里，并且带着放运行时的那个组件；
+ * 否则打出来的入口指向一个谁也下载不到的修订号（代码改过又没重新发布组件、两个命令的 --platforms 不一样……）。
+ */
+function requirePublishedRevision(output, planned, revision) {
+    const tag = revision.replace(/^sha256:/, '').slice(0, 12);
+    const indexFile = path.join(output, planned.version, tag, 'index.json');
+    const index = fs.existsSync(indexFile) ? readJson(indexFile) : undefined;
+    const runtime = index?.revision === revision
+        && Object.values(index.components || {}).find(component => component.packs?.includes('kernel') && Object.keys(component.artifacts || {}).length);
+    if (runtime) return;
+    const registryFile = path.join(output, 'index.json');
+    const published = fs.existsSync(registryFile) ? readJson(registryFile).versions?.[planned.version]?.revision : undefined;
+    throw new Error(`${output} has no components of CLI ${planned.version} under revision ${tag}, which is what this entry would look for. `
+        + (published && published !== revision
+            ? `It has ${planned.version} under revision ${published.replace(/^sha256:/, '').slice(0, 12)}: the CLI was rebuilt or packed with other options since. `
+            : '')
+        + 'Publish the components first (npm run pack:cli-components) into the same directory, or pass --allow-unpublished when they are published elsewhere.');
 }
 
 async function packCliComponents(options) {
@@ -482,8 +554,9 @@ async function packCliComponents(options) {
         if (absent.length) throw new Error(`Component "${name}" depends on ${absent.map(dep => `"${dep}"`).join(', ')}, which ${absent.length > 1 ? 'are' : 'is'} not selected. Add ${absent.length > 1 ? 'them' : 'it'} to --components, or publish with a profile.`);
     }
     const selectedPlatforms = Object.fromEntries(Object.entries(planned.platforms).filter(([, name]) => selected.has(name)));
-    // 公开索引单独目录、单独写干净，避免和 PinK 全量 registry 混在一起留下多余组件
+    // 公开的下载源和 PinK 全量的下载源各用各的目录。索引里记着它是哪一种，另一种发布不往里写
     const publicProfile = options.profile === 'public';
+    const missingTools = requested.flatMap(name => (planned.missingTools[name] || []).map(tool => `${tool} (${name})`));
     const summary = {
         cliVersion: planned.version, output: path.resolve(options.output), profile: options.profile || null,
         components: requested.map(name => {
@@ -491,7 +564,11 @@ async function packCliComponents(options) {
             return { name, artifact: component.artifact, deps: component.deps, files: component.files.length, unpackedBytes: component.unpackedBytes, packages: component.packages.length };
         }),
     };
+    if (missingTools.length) summary.missingTools = missingTools;
     if (options.dryRun) return summary;
+    if (missingTools.length) {
+        throw new Error(`Tools of this machine are not installed: ${missingTools.join(', ')}. Their components would be published without them, under the same revision. Run: npm run download-tools`);
+    }
 
     summary.revision = await cliRevision(planned);
     const tag = summary.revision.replace(/^sha256:/, '').slice(0, 12);
@@ -520,22 +597,24 @@ async function packCliComponents(options) {
                         : 'If it has been published, this machine is not packing the same files: build both from the same commit and lockfile.'));
             }
         }
-        await fsp.mkdir(directory, { recursive: true });
-        let index;
-        if (publicProfile) {
-            // 公开索引始终只含公开组件，不和 PinK 全量条目混写；同 revision 已有压缩包元数据可复用
-            index = {
-                schemaVersion: 1, cliVersion: planned.version, revision: summary.revision,
-                components: Object.fromEntries(requested.filter(name => existingIndex?.components?.[name]).map(name => [name, existingIndex.components[name]])),
-                platforms: {},
-            };
-        } else {
-            index = existingIndex || { schemaVersion: 1, cliVersion: planned.version, revision: summary.revision, components: {}, platforms: {} };
+        // 公开的和全量的不混写：往全量的下载源里按公开的发布会让人以为其余组件该删，反过来会把不公开的组件放进公开的下载源。
+        // 所以不改索引，直接报错；已经在索引里的组件一律保留，只发布一部分组件（--components）不会把别的组件挤掉。
+        if (existingIndex && (existingIndex.profile === 'public') !== publicProfile) {
+            throw new Error(`${indexFile} was published ${existingIndex.profile === 'public' ? 'with' : 'without'} --profile public, and this run is ${publicProfile ? 'with' : 'without'} it. `
+                + 'The public registry and the full one are kept in separate directories; publish into the other one, or pass the same profile.');
         }
+        const registryFile = path.join(summary.output, 'index.json');
+        const existingRegistry = fs.existsSync(registryFile) ? readJson(registryFile) : null;
+        if (existingRegistry && (!existingRegistry.versions || typeof existingRegistry.versions !== 'object')) {
+            throw new Error(`${registryFile} is not the index of a CLI component registry. Publish into a directory of its own.`);
+        }
+        await fsp.mkdir(directory, { recursive: true });
+        const index = existingIndex || {
+            schemaVersion: 1, cliVersion: planned.version, revision: summary.revision, ...(publicProfile ? { profile: 'public' } : {}), components: {}, platforms: {},
+        };
         // 只列组件真的在索引里的平台：没发布的组件不能让它的平台被当成装得上
         const advertise = () => {
-            const candidates = { ...(publicProfile ? {} : index.platforms), ...selectedPlatforms };
-            index.platforms = Object.fromEntries(Object.entries(candidates).filter(([, name]) => index.components[name]));
+            index.platforms = Object.fromEntries(Object.entries({ ...index.platforms, ...selectedPlatforms }).filter(([, name]) => index.components[name]));
         };
         const publishAny = publishesPortable(options);
         for (const item of summary.components) {
@@ -569,14 +648,22 @@ async function packCliComponents(options) {
             const absent = component.deps.filter(dep => !index.components[dep]);
             if (absent.length) throw new Error(`${indexFile}: component "${name}" depends on ${absent.join(', ')}, which ${absent.length > 1 ? 'are' : 'is'} not in the index`);
         }
+        // 索引只登记还在的压缩包。这次运行期间这个修订号的目录被人删掉（清掉一次发错的发布）的话，
+        // 压缩包跟着没了；照写索引会得到一份指向不存在文件的索引，而且这次运行还报成功。
+        const gone = Object.values(index.components).flatMap(component => Object.values(component.artifacts))
+            .map(artifact => artifact.file).filter(file => !fs.existsSync(path.join(summary.output, file)));
+        if (gone.length) {
+            throw new Error(`${indexFile} would list ${gone.length} archive${gone.length > 1 ? 's' : ''} that ${gone.length > 1 ? 'are' : 'is'} not in the registry (${gone.slice(0, 3).join(', ')}${gone.length > 3 ? ', ...' : ''}). `
+                + `${directory} was removed or cleaned while or since they were published. The index is left as it was; publish again, with every component it should hold.`);
+        }
         await writeJson(indexFile, index);
-        // 每个组件里有哪些第三方包，查归属用；运行时不读
-        await writeJson(path.join(directory, 'packages.json'), Object.fromEntries(
-            Object.entries(planned.components).filter(([name]) => selected.has(name)).map(([name, component]) => [name, component.packages]),
-        ));
+        // 每个组件里有哪些第三方包，查归属用；运行时不读。和索引一样，没在这次发布里的组件保留原来的
+        const packagesFile = path.join(directory, 'packages.json');
+        const packages = fs.existsSync(packagesFile) ? readJson(packagesFile) : {};
+        for (const name of requested) packages[name] = planned.components[name].packages;
+        await writeJson(packagesFile, packages);
 
-        const registryFile = path.join(summary.output, 'index.json');
-        const registry = fs.existsSync(registryFile) ? readJson(registryFile) : { schemaVersion: 1, latest: planned.version, versions: {} };
+        const registry = existingRegistry || { schemaVersion: 1, latest: planned.version, versions: {} };
         registry.versions[planned.version] = { revision: summary.revision, index: `${relative}/index.json` };
         registry.latest = planned.version;
         await writeJson(registryFile, registry);
@@ -597,7 +684,8 @@ async function main() {
             + 'Does not build the npm entry package; use workflow/pack-cli-entry.js (npm run pack:cli-entry) for that.\n'
             + '--profile public (default) publishes only game preview + MCP components to .publish/cli-registry.\n'
             + `--profile pink publishes every component to .publish/pink-cli-registry (${PUBLIC_COMPONENTS.join(', ')} plus native/simulator/sdk/extras).\n`
-            + '--components overrides the profile list. Public and PinK registries must use separate output directories.\n'
+            + '--components publishes only the named components; the others already in the index stay. Public and PinK registries use\n'
+            + '    separate output directories: a run with one profile refuses an index written with the other.\n'
             + `Portable (any) archives are published from ${PORTABLE_PUBLISHER} only; other machines add host-specific archives. --publish-any overrides that.\n`
             + '--platforms is a directory of platform plugins; each becomes a component of its own. Default: packages/platforms of the CLI, if present.\n'
             + 'Archives already published for the same revision are kept unless --force is given.');
@@ -622,5 +710,5 @@ async function main() {
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
 module.exports = {
     packCliComponents, planCliComponents, resolveComponents, createPackResolver, PUBLIC_COMPONENTS,
-    cliRevision, packEntry, writeJson, readJson,
+    cliRevision, packEntry, requirePublishedRevision, writeJson, readJson,
 };

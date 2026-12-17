@@ -18,7 +18,7 @@ import { createBuilderPlatformMetadataNodes, createBuilderRenderSchema } from '.
 import { configurationRegistry } from '../../configuration';
 import type { ICocosConfigurationPropertySchema } from '../../configuration/script/metadata';
 import { GlobalPaths } from '../../../global';
-import { ensurePlatformComponents } from '../../../entry/components';
+import { ensurePlatformComponents, isPlatformInstalled } from '../../../entry/components';
 import { existsSync, readdirSync, realpathSync, statSync } from 'fs';
 import utils from '../../base/utils';
 import { copy, outputJSON, readJSON, readJSONSync } from 'fs-extra';
@@ -79,9 +79,13 @@ function materializeDisplayI18nKey(target: I18nDisplayRecord | undefined, key: D
     target[key] = translateDisplayValue(rawValue);
 }
 
+/**
+ * 放平台的目录。后面的优先：packages/platforms 里和自带平台同名的插件替换自带的那个。
+ * builtin：CLI 自带的平台；按组件下载的 CLI 里，这个目录下的平台是组件装出来的。
+ */
 const pluginRoots = [
-    join(__dirname, '../platforms'),
-    join(GlobalPaths.workspace, 'packages/platforms'),
+    { root: join(__dirname, '../platforms'), builtin: true },
+    { root: join(GlobalPaths.workspace, 'packages/platforms'), builtin: false },
 ];
 
 interface ExtensionBuilderHook {
@@ -275,6 +279,16 @@ export class PluginManager extends EventEmitter {
     public packageRegisterInfo: Map<string, InternalPackageInfo> = new Map();
 
     private platformRegisterInfoPool: Map<string, IPlatformRegisterInfo> = new Map();
+    /** 平台由宿主自己注册（init({ discovery: 'external' })）：不扫本机的平台目录，也不为没注册的平台下载组件 */
+    private externalDiscovery = false;
+
+    public useExternalDiscovery(): void {
+        this.externalDiscovery = true;
+    }
+
+    protected platformRoots(): ReadonlyArray<{ root: string; builtin: boolean }> {
+        return pluginRoots;
+    }
 
     constructor() {
         super();
@@ -392,21 +406,32 @@ export class PluginManager extends EventEmitter {
         this.registrationOwners.set(slot, extensionId);
     }
 
-    /** 扫一遍本机的平台目录，把还没见过的平台记下来 */
+    /**
+     * 扫一遍本机的平台目录，把平台记下来。可以反复扫：组件装好之后要重扫才看得到新的平台。
+     * 同名的平台，后面的目录替换前面的（和以前只扫一遍时一样）；已经注册的平台不动，不管是扫出来的还是宿主注册的。
+     */
     private async scanPlatforms() {
-        for (const root of pluginRoots) {
+        const found = new Map<string, IPlatformRegisterInfo>();
+        for (const { root, builtin } of this.platformRoots()) {
             if (!existsSync(root)) {
                 continue;
             }
-            const infos = await scanPluginRoot(root);
-            for (const info of infos) {
-                if (this.platformRegisterInfoPool.has(info.platform)) {
+            for (const info of await scanPluginRoot(root)) {
+                // 按组件下载的 CLI：自带平台的目录在、组件却没有装完的记录，是上次解压到一半留下的，不能用。
+                // 不记它，用到这个平台时会当作没装，重新装一遍。
+                if (builtin && !isPlatformInstalled(info.platform)) {
                     continue;
                 }
-                this._registerI18n(info);
-                this.translateConfigDisplayFields(info.config);
-                this.platformRegisterInfoPool.set(info.platform, info);
+                found.set(info.platform, info);
             }
+        }
+        for (const [platform, info] of found) {
+            if (this.platformConfig[platform] || this.platformRegisterInfoPool.get(platform)?.path === info.path) {
+                continue;
+            }
+            this._registerI18n(info);
+            this.translateConfigDisplayFields(info.config);
+            this.platformRegisterInfoPool.set(platform, info);
         }
     }
 
@@ -434,7 +459,7 @@ export class PluginManager extends EventEmitter {
      */
     private async resolvePlatformInfo(platform: string) {
         let info = this.platformRegisterInfoPool.get(platform);
-        if (info) {
+        if (info || this.externalDiscovery) {
             return info;
         }
         await ensurePlatformComponents(platform);

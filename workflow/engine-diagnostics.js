@@ -6,8 +6,8 @@ const { readPolicy, describePolicy, checkEngineCompatibility } = require('./engi
 const { readEngineParts, readManagedEngine, readInstalledPart, engineRegistry } = require('./engine-parts');
 
 /**
- * Where engine parts are downloaded from: the environment and local configuration first, then the default the CLI entry
- * was published with (cli-entry.json), then the address recorded when the engine was installed.
+ * Where the first engine is downloaded from: the environment and local configuration first, then the default the CLI entry
+ * was published with (cli-entry.json).
  */
 function resolveRegistry(root, defaultRegistry) {
     return engineRegistry(root) ?? defaultRegistry;
@@ -19,7 +19,9 @@ function describeParts(root, enginePath, defaultRegistry) {
     if (!managed) return undefined;
     const names = Object.keys(readEngineParts(root).parts);
     const installed = names.filter(name => readInstalledPart(enginePath, name));
-    return { registry: resolveRegistry(root, defaultRegistry) ?? managed.registry ?? null, installed, notInstalled: names.filter(name => !installed.includes(name)) };
+    // More parts of an installed engine come from where it was installed from, unless the environment or local configuration
+    // names a registry; the entry's default is only the last resort. Same order as the installer (src/core/engine/parts).
+    return { registry: engineRegistry(root) ?? managed.registry ?? defaultRegistry ?? null, installed, notInstalled: names.filter(name => !installed.includes(name)) };
 }
 
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));

@@ -233,7 +233,9 @@ async function runLocked<T>(lock: string, token: string, leftovers: string[], op
         const now = Date.now();
         for (const name of [...unreadableSince.keys()]) if (!entries.some(entry => entry.name === name)) unreadableSince.delete(name);
         const abandoned = entries.every(entry => {
-            if (entry.owner) return ownerIsGone(entry.owner);
+            // 读得出占用者，之前读不出的那一次就不算数了：宽限期只给一直读不出的文件，
+            // 不然隔了很久的两次偶然读不出（文件被别的程序占了一下）会被算成“读不出已经这么久”，把活着的占用者的锁删掉
+            if (entry.owner) { unreadableSince.delete(entry.name); return ownerIsGone(entry.owner); }
             if (!unreadableSince.has(entry.name)) unreadableSince.set(entry.name, now);
             return now - unreadableSince.get(entry.name)! > graceMs;
         });

@@ -115,10 +115,23 @@ function currentEnginePath(enginePath?: string): string {
     return enginePath ?? getEngineSelection()?.path ?? GlobalPaths.enginePath;
 }
 
-/** 引擎下载源：环境变量和本机配置里写的优先，没写就用装这份 CLI 时带的默认地址 */
-function configuredRegistry(): string | undefined {
+/** 装这份 CLI 时入口带的默认引擎下载源 */
+function entryRegistry(): string | undefined {
     const fallback = cliInstall().engineRegistry;
-    return shared.engineRegistry(GlobalPaths.workspace) ?? (fallback ? shared.normalizeRegistry(fallback) : undefined);
+    return fallback ? shared.normalizeRegistry(fallback) : undefined;
+}
+
+/** 还没有引擎时从哪里装：环境变量和本机配置里写的优先，没写就用入口带的默认地址 */
+function configuredRegistry(): string | undefined {
+    return shared.engineRegistry(GlobalPaths.workspace) ?? entryRegistry();
+}
+
+/**
+ * 给一个已经装了一部分的引擎补分包时从哪里下载：环境变量和本机配置里写的优先，其次是装它时记在 engine.json 里的地址，
+ * 最后才是入口带的默认地址。从镜像装的引擎，之后不带环境变量也接着从那个镜像补，不去问另一个下载源。
+ */
+function registryOf(managed: { registry?: string } | undefined): string | undefined {
+    return shared.engineRegistry(GlobalPaths.workspace) ?? managed?.registry ?? entryRegistry();
 }
 
 /** 同一个引擎目录一次只让一个进程装分包。占着锁的进程已经不在了就接手 */
@@ -219,7 +232,7 @@ export async function ensureEngineParts(names: readonly string[], options: Ensur
         const missing = shared.missingParts(parts, enginePath, names);
         if (!missing.length) return [];
         const managed = managedEngine(enginePath)!;
-        const registry = configuredRegistry() ?? managed.registry;
+        const registry = registryOf(managed);
         if (!registry) {
             throw new Error(`Engine ${managed.engineVersion} at ${enginePath} does not have the parts ${missing.join(', ')} yet, and no engine registry is configured to download them from. Set COCOS_ENGINE_REGISTRY, or engineRegistry in config.local.json.`);
         }
@@ -337,7 +350,7 @@ export function describeEngineParts(enginePath?: string): EnginePartsReport {
     return {
         enginePath: directory, managed: !!managed,
         engineVersion: managed?.engineVersion, revision: managed?.revision,
-        registry: configuredRegistry() ?? managed?.registry,
+        registry: registryOf(managed),
         parts: Object.keys(parts.parts).map(name => {
             // 记录是别的机器那一份的分包算没装
             const state = managed && shared.partIsInstalled(parts, directory, name) ? shared.readInstalledPart(directory, name) : undefined;

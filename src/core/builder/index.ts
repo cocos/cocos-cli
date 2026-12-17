@@ -32,6 +32,7 @@ export async function init(platform?: string[] | BuildInitializationOptions) {
     }
     if (platform && !Array.isArray(platform)) {
         // external: only init config + middleware, no filesystem discovery
+        pluginManager.useExternalDiscovery();
         await builderConfig.init();
         registerBuildMiddleware();
         return;
@@ -154,6 +155,8 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
 export async function createBundleBuildTask(bundleOptions: IBundleBuildOptions) {
     const { BundleManager } = await import('./worker/builder/asset-handler/bundle');
     const options = bundleOptions.buildTaskOptions;
+    // 和 createBuildTask 一样：按组件下载的 CLI 里这个平台的组件可能还没装、没注册
+    await pluginManager.ensurePlatform(options.platform);
     await ensureEnginePlatform(options.platform);
     return await BundleManager.create(options);
 }
@@ -207,6 +210,9 @@ export async function createBuildStageTask(taskId: string, stageName: string, op
 
 async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: string, options: IBuildStageOptions, buildOptions?: IBuildTaskOption<any>) {
     options.dest = utils.Path.resolveToRaw(options.dest);
+    // 阶段是平台插件注册的。按组件下载的 CLI 里这个平台的组件没装的话，下面查不到阶段，任务会被当成“平台没有这个阶段”跳过并报成功。
+    // 所以先把平台备好；本机确实没有这个平台时照旧往下走。
+    await pluginManager.ensurePlatform(options.platform);
     const registered = pluginManager.getBuildStageWithHookTasks(options.platform, stageName);
     // A stage the platform does not have is skipped when the task runs, and reads nothing from the engine.
     if (registered) {

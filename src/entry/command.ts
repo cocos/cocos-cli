@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { availableComponents, cliInstall, componentsFor, describeComponents, ensureComponents } from './components';
+import { availableComponents, cliInstall, componentsFor, describeComponents, ensureComponents, unprovidedPlatforms } from './components';
 import { megabytes } from './store';
 
 /**
@@ -50,6 +50,14 @@ export class ComponentCommand {
                     console.log(`CLI: ${install.cliVersion} (${install.root})`);
                     if (!install.managed) {
                         console.log('This CLI is a complete install; no components are downloaded into it.');
+                        return;
+                    }
+                    // 写错的、下载源没有的平台要说出来：和别的平台写在一起时不能当作没看见，否则准备离线机器的人到构建时才发现
+                    const { unknown, provided } = options.all ? { unknown: [], provided: [] } : await unprovidedPlatforms(options.platform ?? []);
+                    if (unknown.length) {
+                        console.error(`The registry has no CLI component for the target platform${unknown.length > 1 ? 's' : ''} ${unknown.join(', ')}. Nothing was installed. `
+                            + (provided.length ? `Platforms it provides: ${provided.join(', ')}.` : 'It provides no target platform.'));
+                        process.exitCode = 1;
                         return;
                     }
                     const requested = options.all

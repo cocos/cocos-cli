@@ -411,6 +411,23 @@ describe('adding parts to an engine', () => {
         }
     });
 
+    it('adds parts from the registry the engine was installed from, not from the default the CLI entry carries', async () => {
+        const engine = await managedEngine();
+        delete process.env.COCOS_ENGINE_REGISTRY;
+        // 入口带的默认下载源是另一个地方（这里是个不存在的目录）：从镜像装的引擎接着从镜像补
+        const elsewhere = join(base, 'entry-default-registry');
+        const install = jest.spyOn(components, 'cliInstall').mockReturnValue({ managed: true, root: base, cliVersion: '1.0.0', command: 'cocos', engineRegistry: elsewhere });
+        try {
+            expect(describeEngineParts(engine).registry).toBe(registry);
+            expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);
+            // 环境变量里写的仍然排在最前
+            process.env.COCOS_ENGINE_REGISTRY = elsewhere;
+            expect(describeEngineParts(engine).registry).toBe(elsewhere);
+        } finally {
+            install.mockRestore();
+        }
+    });
+
 });
 
 describe('failures leave the engine without the part', () => {

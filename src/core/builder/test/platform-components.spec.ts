@@ -4,9 +4,11 @@
  * 合并构建里单独打包的子平台，都要能把平台找到并注册。
  */
 const mockEnsurePlatformComponents = jest.fn(async (_platform: string) => [] as string[]);
+const mockIsPlatformInstalled = jest.fn((_platform: string) => true);
 
 jest.mock('../../../entry/components', () => ({
     ensurePlatformComponents: mockEnsurePlatformComponents,
+    isPlatformInstalled: mockIsPlatformInstalled,
 }));
 
 jest.mock('../../base/i18n', () => ({
@@ -42,10 +44,14 @@ jest.mock('../../../global', () => ({
     GlobalPaths: { workspace: '/tmp/test-workspace' },
 }));
 
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { PluginManager } from '../manager/plugin';
 
 type Internals = {
-    platformRegisterInfoPool: Map<string, unknown>;
+    platformRegisterInfoPool: Map<string, { path: string; config: { displayName?: string } }>;
+    platformRoots: () => Array<{ root: string; builtin: boolean }>;
     scanPlatforms: () => Promise<void>;
     registerContribution: (input: { platform: string }) => Promise<void>;
     ensurePlatformRegistered: (platform: string) => Promise<void>;
@@ -68,7 +74,7 @@ describe('platform components of a CLI that downloads them on demand', () => {
             scans++;
             for (const platform of installed) {
                 if (!internals.platformRegisterInfoPool.has(platform)) {
-                    internals.platformRegisterInfoPool.set(platform, { platform, pkgName: platform, path: `/plugins/${platform}`, config: {}, hooks: '' });
+                    internals.platformRegisterInfoPool.set(platform, { platform, pkgName: platform, path: `/plugins/${platform}`, config: {}, hooks: '' } as never);
                 }
             }
         });
@@ -126,5 +132,97 @@ describe('platform components of a CLI that downloads them on demand', () => {
 
     it('still reports a child platform that no component provides', async () => {
         await expect(internals.ensurePlatformRegistered('missing-child')).rejects.toThrow('Support platform missing-child is not registered');
+    });
+
+    it('a host that registers its platforms itself gets no download and no scan for a platform it did not register', async () => {
+        installed.add('android'); // 本机目录里有，但宿主没有注册它
+        manager.useExternalDiscovery();
+        await expect(manager.ensurePlatform('android')).resolves.toBe(false);
+        expect(mockEnsurePlatformComponents).not.toHaveBeenCalled();
+        expect(scans).toBe(0);
+        expect(manager.checkPlatform('android')).toBe(false);
+        // 宿主注册过的照常可用
+        manager.platformConfig.ios = { platformType: 'IOS' } as never;
+        await expect(manager.ensurePlatform('ios')).resolves.toBe(true);
+    });
+});
+
+describe('scanning the platform directories', () => {
+    let manager: PluginManager;
+    let internals: Internals;
+    let root: string;
+    let builtin: string;
+    let extra: string;
+
+    /** 一个平台插件目录：package.json 声明平台，config.js 是它的配置 */
+    const plugin = (directory: string, name: string, platform: string, displayName: string) => {
+        const target = join(directory, name);
+        mkdirSync(target, { recursive: true });
+        writeFileSync(join(target, 'package.json'), JSON.stringify({ name, contributes: { builder: { register: true, platform, config: './config.js' } } }));
+        writeFileSync(join(target, 'config.js'), `exports.default = { displayName: ${JSON.stringify(displayName)}, platformType: 'HTML5' };`);
+        return target;
+    };
+
+    beforeEach(() => {
+        root = realpathSync(mkdtempSync(join(tmpdir(), 'platform-roots-')));
+        builtin = join(root, 'builtin');
+        extra = join(root, 'packages', 'platforms');
+        mockIsPlatformInstalled.mockReset().mockReturnValue(true);
+        mockEnsurePlatformComponents.mockReset().mockResolvedValue([]);
+        manager = new PluginManager();
+        internals = manager as unknown as Internals;
+        jest.spyOn(internals, 'platformRoots').mockReturnValue([{ root: builtin, builtin: true }, { root: extra, builtin: false }]);
+        jest.spyOn(internals, 'registerContribution').mockImplementation(async input => {
+            manager.platformConfig[input.platform] = { platformType: 'HTML5' } as never;
+        });
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        jest.spyOn(console, 'debug').mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+        jest.restoreAllMocks();
+        rmSync(root, { recursive: true, force: true });
+    });
+
+    it('a plugin in packages/platforms replaces the built-in platform of the same name, also when it appears after the first scan', async () => {
+        const own = plugin(builtin, 'web-mobile', 'web-mobile', 'built-in');
+        plugin(builtin, 'android', 'android', 'built-in android');
+        await internals.scanPlatforms();
+        expect(internals.platformRegisterInfoPool.get('web-mobile')!.path).toBe(own);
+
+        const replacement = plugin(extra, 'my-web', 'web-mobile', 'replacement');
+        await internals.scanPlatforms();
+        expect(internals.platformRegisterInfoPool.get('web-mobile')!.path).toBe(replacement);
+        expect(internals.platformRegisterInfoPool.get('web-mobile')!.config.displayName).toBe('replacement');
+        expect(internals.platformRegisterInfoPool.get('android')!.config.displayName).toBe('built-in android');
+
+        // 再扫一遍不变，同一个目录的记录也不重建
+        const kept = internals.platformRegisterInfoPool.get('web-mobile');
+        await internals.scanPlatforms();
+        expect(internals.platformRegisterInfoPool.get('web-mobile')).toBe(kept);
+    });
+
+    it('a platform that is already registered keeps its registration when a later scan finds another directory for it', async () => {
+        const own = plugin(builtin, 'web-mobile', 'web-mobile', 'built-in');
+        await expect(manager.ensurePlatform('web-mobile')).resolves.toBe(true);
+        plugin(extra, 'my-web', 'web-mobile', 'replacement');
+        await internals.scanPlatforms();
+        expect(internals.platformRegisterInfoPool.get('web-mobile')!.path).toBe(own);
+    });
+
+    it('a built-in platform directory whose component has no complete install record is not used until the component is installed', async () => {
+        const half = plugin(builtin, 'android', 'android', 'half extracted');
+        const local = plugin(extra, 'my-platform', 'my-platform', 'local plugin');
+        mockIsPlatformInstalled.mockImplementation(platform => platform !== 'android');
+        await internals.scanPlatforms();
+        expect(internals.platformRegisterInfoPool.has('android')).toBe(false);
+        // 本机另外放的插件不归组件管，照常用
+        expect(internals.platformRegisterInfoPool.get('my-platform')!.path).toBe(local);
+
+        // 用到这个平台时装组件，装完再扫才认它
+        mockEnsurePlatformComponents.mockImplementation(async () => { mockIsPlatformInstalled.mockReturnValue(true); return ['native-android']; });
+        await expect(manager.ensurePlatform('android')).resolves.toBe(true);
+        expect(mockEnsurePlatformComponents).toHaveBeenCalledWith('android');
+        expect(internals.platformRegisterInfoPool.get('android')!.path).toBe(half);
     });
 });

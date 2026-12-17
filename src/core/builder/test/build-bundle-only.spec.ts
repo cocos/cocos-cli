@@ -9,7 +9,7 @@ jest.mock('../../engine/parts', () => ({ ensureEnginePlatform: mockEnsureEngineP
 jest.mock('fs-extra', () => ({}));
 
 jest.mock('../manager/plugin', () => ({
-    pluginManager: {},
+    pluginManager: { ensurePlatform: jest.fn(async () => true) },
 }));
 
 jest.mock('../share/builder-config', () => ({

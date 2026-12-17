@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
-/* global require, process, __dirname, console, setTimeout */
+/* global require, process, __dirname, console, setTimeout, Buffer */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -12,7 +12,7 @@ const { REQUIRED } = require('../pack-sdk');
 const { getToolsForPlatform, ToolDownloader } = require('../download-tools');
 const { installedDigest } = require('../tool-integrity');
 const {
-    packCliComponents: packCliComponentsImpl, resolveComponents, PUBLIC_COMPONENTS,
+    packCliComponents: packCliComponentsImpl, planCliComponents, cliRevision, resolveComponents, PUBLIC_COMPONENTS,
 } = require('../pack-cli-components');
 const { packCliEntry } = require('../pack-cli-entry');
 const { generateCommandManifest, serialize, OUTPUT } = require('../generate-command-manifest');
@@ -619,6 +619,12 @@ test('the entry shows help without downloading, and installs what a command need
     const unnamed = run(['component', 'install']);
     assert.equal(unnamed.status, 1);
     assert.match(unnamed.stderr, /See: other component list/);
+    // 预先安装时写了下载源没有的平台：说出来并失败，和别的平台写在一起也不当作没看见
+    const mistyped = run(['component', 'install', '-p', 'web-mobile', 'andriod']);
+    assert.equal(mistyped.status, 1);
+    assert.match(mistyped.stderr, /no CLI component for the target platform andriod\. Nothing was installed\. Platforms it provides: android, web-mobile\./);
+    assert.doesNotMatch(mistyped.stdout, /Installed|Nothing to install/);
+    assert.equal(run(['component', 'install', '-p', 'web-mobile', 'android']).status, 0);
 
     // 同一个修订号换了入口包：记录跟着入口走
     write(entry, 'cli-entry.json', { schemaVersion: 1, cliVersion: '0.2.0', revision, engineRegistry: 'https://example.test/moved', command: 'other' });
@@ -904,7 +910,7 @@ test('the engine registry a CLI entry carries is what diagnostics report and use
     assert.deepEqual(diagnose(root, { defaultRegistry }).warnings, message('https://example.test/env'));
     delete process.env.COCOS_ENGINE_REGISTRY;
 
-    // An engine assembled from downloads reports the entry's registry, not only the one recorded at install time.
+    // An engine assembled from downloads.
     const policy = read(path.join(cli, 'engine-compatibility.json'));
     const engine = path.join(root, 'engine');
     write(engine, 'package.json', { version: '4.0.0' });
@@ -913,7 +919,229 @@ test('the engine registry a CLI entry carries is what diagnostics report and use
     write(engine, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: '4.0.0', revision: 'sha256:parts', registry: 'https://example.test/recorded' });
     write(root, 'config.local.json', { enginePath: './engine' });
     assert.equal(diagnose(root).parts.registry, 'https://example.test/recorded');
+    // More parts of an installed engine come from where it was installed from; the entry's default is the last resort.
+    assert.equal(diagnose(root, { defaultRegistry }).parts.registry, 'https://example.test/recorded');
+    process.env.COCOS_ENGINE_REGISTRY = 'https://example.test/env';
+    assert.equal(diagnose(root, { defaultRegistry }).parts.registry, 'https://example.test/env');
+    delete process.env.COCOS_ENGINE_REGISTRY;
+    write(engine, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: '4.0.0', revision: 'sha256:parts' });
     assert.equal(diagnose(root, { defaultRegistry }).parts.registry, defaultRegistry);
+});
+
+/** What a dry run works out: the revision, and whether each component is published for every machine or per machine. */
+async function planned(root) {
+    const plan = await planCliComponents({ source: root, dryRun: true });
+    return { revision: await cliRevision(plan), artifacts: Object.fromEntries(Object.entries(plan.components).map(([name, component]) => [name, component.artifact])), plan };
+}
+
+test('whether a file is machine-specific does not depend on its execute bit, which Windows never reports', needsBuild, async t => {
+    const { root } = await fixture(t);
+    // An ELF file that a package ships without the execute bit, as every file looks on Windows.
+    const elf = extra => Buffer.from(`7f454c4602010100${extra}`, 'hex').toString('latin1');
+    const binary = path.join(root, 'node_modules/only-build/prebuilds/linux-x64/addon.bare');
+    write(root, 'node_modules/only-build/prebuilds/linux-x64/addon.bare', elf(''));
+    fs.chmodSync(binary, 0o644);
+    const plain = await planned(root);
+    assert.match(plain.revision, /^sha256:[0-9a-f]{64}$/);
+    assert.ok(plain.plan.hostFiles.has('node_modules/only-build/prebuilds/linux-x64/addon.bare'));
+    fs.chmodSync(binary, 0o755);
+    const executable = await planned(root);
+    assert.equal(executable.revision, plain.revision);
+    assert.deepEqual(executable.artifacts, plain.artifacts);
+    // It is left out of the portable revision either way: changing it does not move the revision.
+    write(root, 'node_modules/only-build/prebuilds/linux-x64/addon.bare', elf('01'));
+    fs.chmodSync(binary, 0o644);
+    assert.equal((await planned(root)).revision, plain.revision);
+});
+
+test('a component that names tools is published per machine whether or not the tools are there, and a real pack refuses to publish it without them', needsBuild, async t => {
+    const { root, output } = await fixture(t);
+    const artifactOfC = summary => summary.components.find(component => component.name === 'c').artifact;
+    const complete = await packCliComponents({ source: root, output, dryRun: true });
+    const { revision } = await planned(root);
+    assert.equal(artifactOfC(complete), host);
+    assert.equal(complete.missingTools, undefined);
+
+    // This machine never downloaded cmft.
+    fs.rmSync(path.join(root, 'static/tools/cmft'), { recursive: true });
+    const manifest = read(path.join(root, 'static/tools/manifest.json'));
+    delete manifest.cmft;
+    write(root, 'static/tools/manifest.json', manifest);
+    const without = await packCliComponents({ source: root, output, dryRun: true });
+    assert.equal((await planned(root)).revision, revision, 'tools are not part of the revision');
+    assert.equal(artifactOfC(without), host, 'still published per machine, not as an archive for every machine');
+    assert.deepEqual(without.missingTools, ['cmft (c)']);
+    await assert.rejects(packCliComponents({ source: root, output }), /Tools of this machine are not installed: cmft \(c\)\..*npm run download-tools/);
+    assert.ok(!fs.existsSync(output));
+    // Components that do not name the tool can still be published from this machine.
+    const others = await packCliComponents({ source: root, output, components: ['base', 'a', 'build'] });
+    assert.deepEqual(others.components.map(component => component.name).sort(), ['a', 'base', 'build']);
+    // The component that takes whatever tools no other component names is per machine too, with or without tools on this one.
+    fs.rmSync(path.join(root, 'static/tools/keystore'), { recursive: true });
+    delete manifest.keystore;
+    write(root, 'static/tools/manifest.json', manifest);
+    assert.equal((await planned(root)).artifacts.extras, host);
+});
+
+test('the repository catalog names a component for the unzip tool whether it is a file or a directory', () => {
+    const catalog = read(path.join(cli, 'src/entry/catalog.json'));
+    const owners = rule => Object.keys(catalog.components).filter(name => (catalog.components[name].files || []).includes(rule));
+    assert.deepEqual(owners('static/tools/unzip.exe'), ['assets']);
+    assert.deepEqual(owners('static/tools/unzip.exe/'), ['assets'], 'on Windows the tool is unpacked into a directory of that name');
+});
+
+test('publishing some of the components keeps the others in the index, and the public and the full registry refuse each other', needsBuild, async t => {
+    const { root, output } = await fixture(t);
+    const pub = path.join(output, 'public');
+    const full = path.join(output, 'full');
+    const first = await packCliComponents({ source: root, output: pub, profile: 'public', components: ['base', 'a', 'build'] });
+    const indexFile = path.join(pub, '1.2.3', revisionTag(first), 'index.json');
+    assert.equal(read(indexFile).profile, 'public');
+    const before = read(indexFile);
+
+    // Publishing one component again (a fix on one machine) leaves the rest of the public index alone.
+    const partial = await packCliComponents({ source: root, output: pub, profile: 'public', components: ['base'] });
+    assert.equal(partial.revision, first.revision);
+    assert.deepEqual(read(indexFile), before);
+    assert.deepEqual(Object.keys(read(path.join(path.dirname(indexFile), 'packages.json'))).sort(), ['a', 'base', 'build']);
+
+    // The other profile does not write into it, in either direction.
+    const text = fs.readFileSync(indexFile, 'utf8');
+    await assert.rejects(packCliComponents({ source: root, output: pub }), /was published with --profile public, and this run is without it/);
+    assert.equal(fs.readFileSync(indexFile, 'utf8'), text);
+    const whole = await packCliComponents({ source: root, output: full });
+    const fullIndex = path.join(full, '1.2.3', revisionTag(whole), 'index.json');
+    assert.equal(read(fullIndex).profile, undefined);
+    await assert.rejects(packCliComponents({ source: root, output: full, profile: 'public', components: ['base'] }), /was published without --profile public, and this run is with it/);
+    assert.ok(read(fullIndex).components.extras);
+
+    // A directory whose index.json is something else is not taken for a registry.
+    const other = path.join(output, 'other');
+    write(other, 'index.json', { name: 'something else' });
+    await assert.rejects(packCliComponents({ source: root, output: other }), /is not the index of a CLI component registry/);
+    assert.deepEqual(fs.readdirSync(other).filter(name => name !== '.publish.lock'), ['index.json']);
+});
+
+test('an index is not written when it would list an archive that is no longer in the registry', needsBuild, async t => {
+    const { root, output } = await fixture(t);
+    const first = await packCliComponents({ source: root, output });
+    const indexFile = path.join(output, '1.2.3', revisionTag(first), 'index.json');
+    const text = fs.readFileSync(indexFile, 'utf8');
+    const lost = archiveOf(output, first, 'build', host);
+    // Somebody cleans the revision directory while a publisher is at work on it.
+    await assert.rejects(packCliComponents({
+        source: root, output, components: ['base', 'a'], force: true,
+        onProgress: () => fs.rmSync(lost, { force: true }),
+    }), /would list 1 archive that is not in the registry \(1\.2\.3\/[0-9a-f]{12}\/build-[\w-]+\.tgz\)[\s\S]*The index is left as it was/);
+    assert.equal(fs.readFileSync(indexFile, 'utf8'), text);
+    assert.equal(fs.existsSync(path.join(output, '.publish.lock')), false);
+    // Publishing again puts the archive back, under the same name.
+    await packCliComponents({ source: root, output });
+    assert.ok(fs.existsSync(lost));
+    assert.equal(fs.readFileSync(indexFile, 'utf8'), text);
+});
+
+test('the entry is packed only for a revision that is published, and a tarball that was handed out is never replaced by other bytes', needsBuild, async t => {
+    const { root, output } = await fixture(t);
+    const options = { source: root, output, registry: 'https://example.test/cli' };
+    // Nothing published yet: the entry would look for a revision nobody can download.
+    await assert.rejects(packCliEntry(options), /has no components of CLI 1\.2\.3 under revision [0-9a-f]{12}[\s\S]*--allow-unpublished/);
+    assert.ok(!fs.existsSync(path.join(output, 'npm')));
+
+    const published = await packCliComponents({ source: root, output });
+    const first = await packCliEntry(options);
+    assert.equal(first.entry.kept, undefined);
+    const bytes = fs.readFileSync(first.entry.file);
+
+    // Packing the same thing again gives the same bytes and leaves the file alone.
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    const again = await packCliEntry(options);
+    assert.equal(again.entry.kept, true);
+    assert.deepEqual(fs.readFileSync(first.entry.file), bytes);
+
+    // Other contents under the same name and version are refused; --force replaces, another package version sits beside it.
+    await assert.rejects(packCliEntry({ ...options, registry: 'https://example.test/moved' }), /already exists with other contents[\s\S]*--package-version[\s\S]*--force/);
+    assert.deepEqual(fs.readFileSync(first.entry.file), bytes);
+    assert.deepEqual(fs.readdirSync(path.join(output, 'npm')), ['cocos-cli-1.2.3.tgz'], 'nothing is left beside it');
+    const forced = await packCliEntry({ ...options, registry: 'https://example.test/moved', force: true });
+    assert.equal(forced.entry.file, first.entry.file);
+    assert.notDeepEqual(fs.readFileSync(first.entry.file), bytes);
+
+    // The CLI was rebuilt since the components were published: the entry says which revision the registry has.
+    write(root, 'dist/a/index.js', "require('commander'); // rebuilt");
+    await assert.rejects(packCliEntry({ ...options, packageVersion: '1.2.4' }), new RegExp(`It has 1\\.2\\.3 under revision ${revisionTag(published)}`));
+    const elsewhere = await packCliEntry({ ...options, packageVersion: '1.2.4', allowUnpublished: true });
+    assert.notEqual(elsewhere.revision, published.revision);
+    assert.ok(fs.existsSync(path.join(output, 'npm', 'cocos-cli-1.2.4.tgz')));
+});
+
+test('a run without COCOS_CLI_REGISTRY keeps the registry the components were installed from', needsBuild, async t => {
+    const { resolveCliInstall, ensureComponents, isPackInstalled, recordInstall, STATE_DIR } = manager();
+    const { entry, env, output } = await installedEntry(t);
+    const first = resolveCliInstall(entry, env);
+    await ensureComponents(['a'], first);
+    const stateFile = path.join(first.root, STATE_DIR, 'cli.json');
+    assert.equal(read(stateFile).registry, output);
+
+    // The same entry, later, in a shell that does not set the variable.
+    const later = resolveCliInstall(entry, { COCOS_CLI_STORE: env.COCOS_CLI_STORE });
+    assert.equal(later.registry, output, 'the registry recorded in the store is used');
+    assert.equal(isPackInstalled('a', later), true);
+    assert.deepEqual(await ensureComponents(['a'], later), []);
+    assert.equal(read(stateFile).registry, output, 'and stays recorded');
+    // What is missing can still be downloaded.
+    assert.deepEqual(await ensureComponents(['c'], later), ['c']);
+    // What every run of the entry does before it hands over to the runtime: with no registry of its own it keeps the recorded one.
+    await recordInstall({ ...later, registry: undefined });
+    assert.equal(read(stateFile).registry, output);
+    assert.equal(resolveCliInstall(first.root, {}).registry, output, 'the runtime inside the store still knows where to download from');
+});
+
+test('an install record that is empty, cut short or of another component does not count as installed', needsBuild, async t => {
+    const { resolveCliInstall, ensureComponents, isPackInstalled, describeComponents, STATE_DIR } = manager();
+    const { entry, env } = await installedEntry(t);
+    const install = resolveCliInstall(entry, env);
+    await ensureComponents(['base'], install);
+    const receipt = path.join(install.root, STATE_DIR, 'components', 'a.json');
+    const installedNames = async () => (await describeComponents(install)).components.filter(component => component.installed).map(component => component.name);
+    for (const text of ['', '{"schemaVersion":1,"name":"a","arti', 'null', '{}', JSON.stringify({ schemaVersion: 1, name: 'base', host })]) {
+        fs.writeFileSync(receipt, text);
+        assert.equal(isPackInstalled('a', install), false, `record ${JSON.stringify(text)}`);
+        assert.deepEqual(await installedNames(), ['base'], `record ${JSON.stringify(text)}`);
+    }
+    // It is installed again when it is needed, and the record is whole afterwards.
+    assert.ok(!fs.existsSync(path.join(install.root, 'dist/a/index.js')));
+    assert.deepEqual(await ensureComponents(['a'], install), ['a']);
+    assert.ok(fs.existsSync(path.join(install.root, 'dist/a/index.js')));
+    assert.equal(read(receipt).name, 'a');
+    assert.deepEqual(await installedNames(), ['base', 'a']);
+});
+
+test('component list and install --all ask the registry again when the stored index has no archive for this machine', needsBuild, async t => {
+    const { resolveCliInstall, availableComponents, describeComponents } = manager();
+    const { entry, env, summary, output } = await installedEntry(t);
+    const install = resolveCliInstall(entry, env);
+    // The store was warmed before the registry had this machine's archives of c, and before it had extras at all.
+    const index = read(path.join(output, '1.2.3', revisionTag(summary), 'index.json'));
+    index.components.c.artifacts = {};
+    delete index.components.extras;
+    const registryTag = crypto.createHash('sha256').update(env.COCOS_CLI_REGISTRY).digest('hex').slice(0, 12);
+    write(install.root, `.cli-components/indexes/${registryTag}/index.json`, index);
+    write(install.root, '.cli-components/cli.json', { schemaVersion: 1, cliVersion: '1.2.3', revision: summary.revision, registry: env.COCOS_CLI_REGISTRY, command: 'cocos' });
+
+    const report = await describeComponents(install);
+    assert.deepEqual(report.components.map(component => component.name), ['base', 'a', 'build', 'c', 'extras']);
+    assert.ok(report.components.find(component => component.name === 'c').bytes > 0, 'c is published for this machine by now');
+    assert.deepEqual((await availableComponents(install)).sort(), ['a', 'base', 'build', 'c', 'extras']);
+
+    // A registry that cannot be reached leaves the stored index in use.
+    const offline = resolveCliInstall(entry, { ...env, COCOS_CLI_STORE: path.join(path.dirname(output), 'store-offline') });
+    write(offline.root, `.cli-components/indexes/${registryTag}/index.json`, index);
+    write(offline.root, '.cli-components/cli.json', { schemaVersion: 1, cliVersion: '1.2.3', revision: summary.revision, registry: env.COCOS_CLI_REGISTRY, command: 'cocos' });
+    fs.renameSync(output, `${output}-gone`);
+    t.after(() => fs.rmSync(`${output}-gone`, { recursive: true, force: true }));
+    assert.deepEqual((await describeComponents(offline)).components.map(component => component.name), ['base', 'a', 'build', 'c']);
+    assert.deepEqual((await availableComponents(offline)).sort(), ['a', 'base', 'build']);
 });
 
 const lockOptions = (timeoutMs, more = {}) => ({ timeoutMs, waiting: 'waiting', timedOut: owner => `timed out${owner}`, ...more });
@@ -1039,3 +1267,31 @@ test('a lock that records this very process but that it does not hold was left b
     assert.equal(await withDirectoryLock(lock, lockOptions(2000, { pollMs: 20 }), async () => 'entered'), 'entered');
     assert.deepEqual(fs.readdirSync(root), []);
 });
+
+for (const [port, take] of [
+    ['the CLI component installer', (lock, options, action) => require(path.join(cli, 'dist', 'entry', 'store.js')).withDirectoryLock(lock, lockOptions(options.timeoutMs, options), action)],
+    ['the engine installer and the publishers', (lock, options, action) => require('../engine-parts').withDirectoryLock(lock, action, options)],
+]) {
+    test(`two brief failures to read the owner of a lock, far apart, are not one long one (${port})`, needsBuild, async t => {
+        const fsp = require('node:fs/promises');
+        const root = temporary(t);
+        const lock = path.join(root, 'lock');
+        t.mock.method(console, 'error', () => undefined);
+        // Held by a process that is running on this machine.
+        write(root, 'lock/held.json', { pid: process.ppid || 1, host: os.hostname(), since: 1, token: 'held' });
+        const readFile = fsp.readFile;
+        const started = Date.now();
+        let failures = 0;
+        t.mock.method(fsp, 'readFile', async (file, ...rest) => {
+            // Once at the start and once again well after the grace period: another program had the file open for a moment.
+            if (String(file) === path.join(lock, 'held.json') && (failures === 0 || (failures === 1 && Date.now() - started > 500))) {
+                failures++;
+                throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+            }
+            return readFile(file, ...rest);
+        });
+        await assert.rejects(take(lock, { timeoutMs: 1500, graceMs: 200, pollMs: 20 }, async () => 'stolen'), /timed out|Timed out/);
+        assert.equal(failures, 2);
+        assert.deepEqual(fs.readdirSync(lock), ['held.json'], 'the lock of the live owner is still there');
+    });
+}

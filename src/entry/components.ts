@@ -8,7 +8,7 @@
  * 只有 npm 装的命令入口、以及由它装出来的目录才会下载组件；源码目录和整包 CLI SDK 当作完整的，不下载也不检查。
  */
 import { createHash } from 'crypto';
-import { existsSync, readFileSync } from 'fs';
+import { readFileSync } from 'fs';
 import { rm } from 'fs/promises';
 import { homedir } from 'os';
 import { join, resolve } from 'path';
@@ -46,6 +46,8 @@ export interface CliIndex {
     schemaVersion: 1;
     cliVersion: string;
     revision: string;
+    /** 只有公开发布的下载源有这一项。发布脚本用它把公开的和全量的下载源分开，安装时不读 */
+    profile?: 'public';
     components: Record<string, CliComponent>;
     /** 构建目标平台 → 提供它的组件 */
     platforms: Record<string, string>;
@@ -127,7 +129,13 @@ export function resolveCliInstall(packageRoot: string = PACKAGE_ROOT, env: NodeJ
         command: found.command || DEFAULT_COMMAND,
     });
     const marker = readJson<ManagedCli>(join(packageRoot, ENTRY_MARKER));
-    if (isManagedCli(marker)) return managed(marker, join(cliStoreRoot(env), `${marker.cliVersion}-${revisionTag(marker.revision)}-${hostKey()}`));
+    if (isManagedCli(marker)) {
+        const install = managed(marker, join(cliStoreRoot(env), `${marker.cliVersion}-${revisionTag(marker.revision)}-${hostKey()}`));
+        // 入口自己没带下载源、这次也没设环境变量：用装组件时记在组件目录里的那个。
+        // 靠环境变量装好之后不带环境变量再执行，装好的东西照样能用，要补装也知道去哪里下载。
+        install.registry ??= normalizeCliRegistry(readJson<ManagedCli>(join(install.root, STATE_DIR, 'cli.json'))?.registry);
+        return install;
+    }
     const state = readJson<ManagedCli>(join(packageRoot, STATE_DIR, 'cli.json'));
     if (isManagedCli(state)) return managed(state, packageRoot);
     return {
@@ -212,9 +220,10 @@ export async function recordInstall(install: CliInstall = cliInstall()): Promise
     const existing = readJson<ManagedCli>(file);
     // Keep the last registry we actually loaded an index for. An env override that was never
     // fetched (offline / already-installed path) must not erase it.
+    // 这次没有下载源时也留着原来记的那个：本机存的索引是按它存的，抹掉了就认不出已经装好的组件。
     const registry = install.registry && existing?.registry && install.registry !== existing.registry && !cachedIndex(install)
         ? existing.registry
-        : install.registry;
+        : install.registry ?? existing?.registry;
     const state: ManagedCli = {
         schemaVersion: 1, cliVersion: install.cliVersion, revision: install.revision!, registry,
         engineRegistry: install.engineRegistry ?? existing?.engineRegistry, command: install.command,
@@ -233,7 +242,7 @@ const refreshedIndexes = new Set<string>();
 async function loadIndex(install: CliInstall, refresh = false): Promise<CliIndex> {
     const key = indexCacheKey(install);
     const cached = cachedIndex(install);
-    if (cached && (!refresh || refreshedIndexes.has(key))) return cached;
+    if (cached && (!refresh || refreshedIndexes.has(key) || !install.registry)) return cached;
     const registry = requireRegistry(install, `download CLI ${install.cliVersion} components from`);
     const relative = `${install.cliVersion}/${revisionTag(install.revision!)}/index.json`;
     if (cached) refreshedIndexes.add(key);
@@ -261,11 +270,11 @@ function isInstalled(install: CliInstall, name: string): boolean {
     let names = installedNames.get(install.root);
     if (!names) installedNames.set(install.root, names = new Set());
     if (names.has(name)) return true;
-    const file = join(install.root, STATE_DIR, 'components', `${name}.json`);
-    if (!existsSync(file)) return false;
+    // 只认写完整的、这个组件自己的安装记录：空文件、写了一半的、别的组件的记录都不算，当作没装，下次用到时重装
+    const receipt = readJson<InstalledComponent>(join(install.root, STATE_DIR, 'components', `${name}.json`));
+    if (receipt?.schemaVersion !== 1 || receipt.name !== name) return false;
     // 别的机器（系统或 CPU 架构不同，比如 Rosetta 下的 x64 和原生 arm64）装的不算
-    const host = readJson<InstalledComponent>(file)?.host;
-    if (host !== undefined && host !== hostKey()) return false;
+    if (receipt.host !== undefined && receipt.host !== hostKey()) return false;
     names.add(name);
     return true;
 }
@@ -385,12 +394,34 @@ export async function componentsFor(packs: readonly string[], platforms: readonl
     return [...new Set(names)];
 }
 
+/**
+ * 这些构建目标平台里，下载源的哪些没有组件提供。provided 是它提供的全部平台。
+ * 给明确要预先安装平台的命令用：执行命令时遇到不认识的平台不报错（可能是本机另外放的平台插件），预先安装时不认识就是装不了。
+ */
+export async function unprovidedPlatforms(platforms: readonly string[], install: CliInstall = cliInstall()): Promise<{ unknown: string[]; provided: string[] }> {
+    if (!install.managed || !platforms.length) return { unknown: [], provided: [] };
+    let index = await loadIndex(install);
+    if (platforms.some(platform => !Object.hasOwn(index.platforms, platform))) index = await loadIndex(install, true);
+    return { unknown: platforms.filter(platform => !Object.hasOwn(index.platforms, platform)), provided: Object.keys(index.platforms).sort() };
+}
+
 /** 这个能力包的代码在不在本机。完整的 CLI 里都在 */
 export function isPackInstalled(pack: string, install: CliInstall = cliInstall()): boolean {
     if (!install.managed) return true;
     const index = indexForInstalledCheck(install);
     const name = index && componentOf(index.components, pack);
     return !!name && isInstalled(install, name);
+}
+
+/**
+ * 这个构建目标平台所在的组件装完整了没有，只读本机。完整的 CLI 里都算装了；
+ * 下载源不提供的平台（本机另外放的平台插件）不归组件管，也算。
+ */
+export function isPlatformInstalled(platform: string, install: CliInstall = cliInstall()): boolean {
+    if (!install.managed) return true;
+    const index = indexForInstalledCheck(install);
+    const name = index && Object.hasOwn(index.platforms, platform) ? index.platforms[platform] : undefined;
+    return !name || isInstalled(install, name);
 }
 
 /** 用一个能力包之前调用：它所在的组件还没装就装上 */
@@ -428,14 +459,17 @@ export interface ComponentsReport {
     }>;
 }
 
-/** 每个组件装没装。按组件下载、本机又还没有索引时会读一次下载源，不下载组件 */
+/**
+ * 每个组件装没装。按组件下载时会读一次下载源的索引（读不到就用本机存的那份），不下载组件：
+ * 同一个修订号的下载源可以事后给这台机器补发压缩包，只看本机存的索引会一直说“没有给这台机器发布”。
+ */
 export async function describeComponents(install: CliInstall = cliInstall()): Promise<ComponentsReport> {
     const report = { managed: install.managed, root: install.root, cliVersion: install.cliVersion, revision: install.revision, registry: install.registry };
     if (!install.managed) {
         const components: Record<string, { title: string }> = catalog.components;
         return { ...report, components: Object.keys(components).map(name => ({ name, title: components[name].title, installed: null })) };
     }
-    const index = await loadIndex(install);
+    const index = await loadIndex(install, true);
     return {
         ...report,
         components: Object.keys(index.components).map(name => {
@@ -456,6 +490,7 @@ export async function describeComponents(install: CliInstall = cliInstall()): Pr
  */
 export async function availableComponents(install: CliInstall = cliInstall()): Promise<string[]> {
     if (!install.managed) return [];
-    const index = await loadIndex(install);
+    // 和 describeComponents 一样先向下载源要一次索引：本机存的那份可能早于给这台机器补发的压缩包
+    const index = await loadIndex(install, true);
     return Object.keys(index.components).filter(name => installable(install, index, [name]));
 }
