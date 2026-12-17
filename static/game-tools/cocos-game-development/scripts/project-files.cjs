@@ -3,16 +3,18 @@
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { fileURLToPath, pathToFileURL } = require('node:url');
+const { projectConfigSection } = require('./engine-selection.cjs');
 
 // Keep the gate, managed replay and its disposable build copy on the same set of project inputs.
 const baseFiles = [
     'assets', 'settings', 'build-templates', 'package.json', 'tsconfig.json', 'profiles', 'extensions',
     'preview-template', 'project.json', 'cocos.config.json', 'package-lock.json', 'pnpm-lock.yaml',
-    'yarn.lock', 'node_modules/.package-lock.json',
+    'yarn.lock', 'node_modules/.package-lock.json', 'engine-mangle-config.json',
 ];
 
 function readConfig(file) {
-    try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
+    try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); }
     catch (error) {
         if (error instanceof SyntaxError || error.code === 'ENOENT') return null;
         throw error;
@@ -48,13 +50,79 @@ function checkContents(dir) {
     }
 }
 
+// The script compiler resolves imports and scopes against the map URL, not
+// the project root. Copy only explicitly referenced project files or prefixes.
+function configuredInputs(root, files, digest) {
+    const config = section => projectConfigSection(root, section, { local: true }).value;
+    const extra = new Set();
+    function include(file, prefix = false) {
+        const name = path.relative(root, file);
+        const first = name.split(path.sep)[0];
+        if (!name || !contains(root, file) || /^(?:temp|build|library|\.git|\.cocos-agent)$/i.test(first)) {
+            throw new Error(`无法隔离试玩输入，请将引用移入项目资源目录：${file}`);
+        }
+        const info = fs.statSync(file, { throwIfNoEntry: false });
+        if (!info || extra.has(name)) return;
+        if (!info.isFile() && !(prefix && info.isDirectory())) {
+            throw new Error(`试玩输入需指向普通文件或映射前缀目录：${name}`);
+        }
+        // Project dependencies have their own scanner and shadow link.
+        if (first === 'node_modules' || files.some(parent => contains(path.join(root, parent), file))) return;
+        if (info.isDirectory()) {
+            checkMount(root, file);
+            checkContents(file);
+        } else if (!contains(root, fs.realpathSync.native(file))) {
+            throw new Error(`试玩输入需指向项目内的普通文件：${name}`);
+        }
+        extra.add(name);
+    }
+
+    function input(value) {
+        if (typeof value !== 'string' || !value || value === 'project://') return;
+        if (value.startsWith('project://')) {
+            const file = path.join(root, value.slice('project://'.length).replaceAll('\\', '/'));
+            include(file);
+            return file;
+        }
+        // An absolute path is still absolute in the shadow. Never copy it.
+        if (!path.isAbsolute(value)) throw new Error(`请使用 project:// 或绝对路径指定试玩输入：${value}`);
+        const info = fs.statSync(value, { throwIfNoEntry: false });
+        if (!info) return;
+        if (!info.isFile()) throw new Error(`试玩输入需指向普通文件：${value}`);
+        digest?.update(`literal\0${value}\0`).update(fileHash(value));
+        return value;
+    }
+
+    const splash = config('engine')?.splashScreen;
+    for (const layer of [splash?.logo, splash?.background]) {
+        if (layer?.type === 'custom') input(layer.image);
+    }
+    const mapFile = input(config('script')?.importMap);
+    const map = mapFile && readConfig(mapFile);
+    if (map) {
+        const base = pathToFileURL(mapFile);
+        for (const group of [map.imports, ...Object.values(map.scopes ?? {})]) {
+            for (const [key, address] of Object.entries(group ?? {})) {
+                if (typeof address !== 'string') continue;
+                const url = new URL(address, base);
+                if (['db:', 'data:', 'virtual:'].includes(url.protocol)) continue;
+                if (url.protocol !== 'file:') throw new Error(`无法核对脚本映射，请改用项目内的本地文件：${address}`);
+                include(fileURLToPath(url), key.endsWith('/') && address.endsWith('/'));
+            }
+        }
+    }
+    for (const name of [...extra].sort((a, b) => a.length - b.length)) {
+        if (!files.some(parent => contains(path.join(root, parent), path.join(root, name)))) files.push(name);
+    }
+}
+
 function projectFiles(root, digest) {
+    root = fs.realpathSync.native(root);
     const extensions = path.join(root, 'extensions');
-    if (!fs.existsSync(extensions)) return baseFiles;
     const registered = new Set();
     const mounts = [];
     // Match project mount discovery in src/core/assets/asset-config.ts without loading extension code.
-    for (const dir of fs.readdirSync(extensions, { withFileTypes: true })) {
+    for (const dir of fs.existsSync(extensions) ? fs.readdirSync(extensions, { withFileTypes: true }) : []) {
         if (!dir.isDirectory()) continue;
         const extension = path.join(extensions, dir.name);
         const pkg = readConfig(path.join(extension, 'package.json'));
@@ -83,6 +151,7 @@ function projectFiles(root, digest) {
         checkContents(target);
         files.push(name);
     }
+    configuredInputs(root, files, digest);
     return files;
 }
 
@@ -110,12 +179,19 @@ function compareNames(left, right) {
 function sourceFingerprint(root, { followDirectories = false } = {}) {
     const hash = createHash('sha256');
     const chunk = Buffer.allocUnsafe(1024 * 1024);
-    const parents = new Set([fs.realpathSync.native(root)]);
+    const realRoot = fs.realpathSync.native(root);
+    const parents = new Set([realRoot]);
     function visit(file) {
         const info = fs.lstatSync(file, { throwIfNoEntry: false });
         if (!info) return;
         const link = info.isSymbolicLink();
         const followed = link ? fs.statSync(file) : info;
+        // A linked source can resolve a different ancestor's node_modules.
+        if (link && (followed.isDirectory() || /\.[cm]?[jt]sx?$/i.test(file))) {
+            const target = fs.realpathSync.native(file);
+            if (!contains(realRoot, target)) throw new Error(`请将试玩源码移入项目，无法核对外部链接的依赖：${path.relative(root, file)}`);
+            if (followDirectories) hash.update(`link\0${path.relative(realRoot, target)}\0`);
+        }
         if (followed.isDirectory()) {
             if (link && !followDirectories) throw new Error(`请在当前工程内配置实际构建目录，暂不支持目录链接：${path.relative(root, file)}`);
             const real = followDirectories && fs.realpathSync.native(file);

@@ -119,7 +119,7 @@ test('replaying the previous Web output after a source edit cannot issue a new P
     assert.equal((await invoke('status')).code, 1);
 });
 
-test('standalone proof expires when only the external build config selects a different start scene', browser, async t => {
+async function cliWebFixture(t) {
     const { root, page, check, invoke } = await fixture(t);
     const repo = join(__dirname, '..');
     const sdk = join(root, '../fixture SDK');
@@ -130,28 +130,31 @@ test('standalone proof expires when only the external build config selects a dif
     fs.writeFileSync(join(sdk, 'package.json'), '{"name":"cocos-cli","version":"1.0.0"}');
     fs.copyFileSync(join(repo, 'engine-parts.json'), join(sdk, 'engine-parts.json'));
     fs.cpSync(join(repo, scripts), join(sdk, scripts), { recursive: true });
-    fs.writeFileSync(join(root, 'assets/ready.js'), keyboard);
-    fs.writeFileSync(join(root, 'assets/broken.js'), keyboard.replace('sample.shot++;', 'return;'));
-
     // Keep CLI parsing, build config loading and proof generation real. Only
-    // the launcher uses a small fixture builder that emits the selected scene.
+    // the launcher uses a fixture builder that combines the engine and scene.
     const entry = join(sdk, 'cli.cjs');
     fs.writeFileSync(entry, `
         const fs = require('node:fs'), { join } = require('node:path');
         const { GlobalPaths } = require(${JSON.stringify(join(repo, 'src/global.ts'))});
         const Launcher = require(${JSON.stringify(join(repo, 'src/core/launcher.ts'))}).default;
-        Launcher.prototype.import = async () => { GlobalPaths.workspace = __dirname; };
+        Launcher.prototype.import = async () => {
+            GlobalPaths.workspace = __dirname;
+            require('node:assert/strict').equal(fs.realpathSync.native(GlobalPaths.enginePath),
+                fs.realpathSync.native(join(__dirname, 'packages/engine')));
+        };
         Launcher.prototype.close = async () => {};
-        Launcher.prototype.build = async function (platform, { startScene }) {
+        Launcher.prototype.build = async function (platform, { startScene, engineInfo }) {
             const dest = join(this.projectPath, 'web');
             fs.writeFileSync(join(dest, 'index.html'), ${JSON.stringify(page())});
-            fs.copyFileSync(join(this.projectPath, 'assets', startScene + '.js'), join(dest, 'game.js'));
+            const input = engineInfo ? fs.readFileSync(join(engineInfo.typescript.path, 'cocos/input.ts'), 'utf8') : '';
+            const scene = fs.readFileSync(join(this.projectPath, 'assets', startScene + '.js'), 'utf8');
+            fs.writeFileSync(join(dest, 'game.js'), input + scene);
             return { code: 0, dest };
         };
         require(${JSON.stringify(join(repo, 'src/cli.ts'))});
     `);
     const config = '../external build.json';
-    const select = startScene => fs.writeFileSync(join(root, config), JSON.stringify({ startScene }));
+    const configure = options => fs.writeFileSync(join(root, config), JSON.stringify(options));
     async function build() {
         const built = await run(process.execPath, ['--import', pathToFileURL(require.resolve('tsx')).href, entry, '--engine-path', engine,
             'build', '--project', '.', '--platform', 'web-mobile', '--build-config', config, '--playtest-proof'], {
@@ -160,10 +163,13 @@ test('standalone proof expires when only the external build config selects a dif
         assert.match(built.stdout, /Build completed successfully/, built.stdout + built.stderr);
         return check();
     }
-    select('ready');
+    return { root, configure, build, invoke };
+}
+
+async function assertProofExpiresAfter({ build, invoke }, change) {
     assert.equal((await build()).report.status, 'PASS');
     assert.match((await invoke('status')).stdout, /^PASS /);
-    select('broken');
+    change();
     const status = await invoke('status');
     const stale = await invoke('run');
     const { report } = await build();
@@ -172,6 +178,27 @@ test('standalone proof expires when only the external build config selects a dif
     assert.deepEqual([status.code ?? 0, stale.code ?? 0], [1, 1], status.stdout + stale.stdout);
     assert.match(status.stdout, /^NEEDS_PLAYTEST/);
     assert.match(stale.stdout, /^UNVERIFIED/);
+}
+
+test('standalone proof expires when only the external build config selects a different start scene', browser, async t => {
+    const game = await cliWebFixture(t);
+    fs.writeFileSync(join(game.root, 'assets/ready.js'), keyboard);
+    fs.writeFileSync(join(game.root, 'assets/broken.js'), keyboard.replace('sample.shot++;', 'return;'));
+    game.configure({ startScene: 'ready' });
+    await assertProofExpiresAfter(game, () => game.configure({ startScene: 'broken' }));
+});
+
+test('standalone proof expires when only the configured compilation engine changes', browser, async t => {
+    const game = await cliWebFixture(t);
+    // Engine B is outside both the project and the SDK used for import.
+    const engine = join(game.root, '../compile engine');
+    fs.mkdirSync(join(engine, 'cocos'), { recursive: true });
+    fs.writeFileSync(join(engine, 'package.json'), '{"version":"4.0.0"}');
+    const input = join(engine, 'cocos/input.ts');
+    fs.writeFileSync(input, 'function fire() { sample.shot++; }');
+    fs.writeFileSync(join(game.root, 'assets/play.js'), keyboard.replace('sample.shot++;', 'fire();'));
+    game.configure({ startScene: 'play', engineInfo: { typescript: { path: engine } } });
+    await assertProofExpiresAfter(game, () => fs.writeFileSync(input, 'function fire() {}'));
 });
 
 test('standalone proof expires when only a hoisted gameplay package changes', browser, async t => {

@@ -554,7 +554,7 @@ async function gateFixture(t) {
     fs.mkdirSync(join(root, 'assets'), { recursive: true });
     fs.writeFileSync(join(root, 'package.json'), '{}');
     const gate = join(root, 'playtest-gate.cjs');
-    for (const file of ['playtest-gate.cjs', 'project-files.cjs', 'playtest-inputs.cjs', 'playtest-build.cjs']) {
+    for (const file of ['playtest-gate.cjs', 'project-files.cjs', 'engine-selection.cjs', 'playtest-inputs.cjs', 'playtest-build.cjs']) {
         fs.copyFileSync(require.resolve(`${tools}/scripts/${file}`), join(root, file));
     }
     const build = join(root, 'build/web');
@@ -717,8 +717,8 @@ test('a proof is valid only for one completed build with stable dependencies', a
         assert.match(result.stdout, /^UNVERIFIED/);
         assert(!status(root).report);
     }
-    fs.renameSync(join(root, '.cocos-agent/playtests/standalone-build-v3.json'),
-        join(root, '.cocos-agent/playtests/standalone-build-v2.json'));
+    fs.renameSync(join(root, '.cocos-agent/playtests/standalone-build-v4.json'),
+        join(root, '.cocos-agent/playtests/standalone-build-v3.json'));
     assert.match(invoke('run', '--config', 'pass.json').stdout, /^UNVERIFIED.*构建记录/);
 });
 
@@ -732,14 +732,14 @@ test('standalone proof checks actual SDK roots, their workspace and unreadable d
         fs.writeFileSync(join(dir, 'package.json'), '{}');
     }
     for (const dir of [sdk, engine, dep]) {
-        rebuild({ sdk, engine });
+        rebuild({ sdk, engine, compileEngine: engine, splashFiles: [] });
         pass();
         assert.equal(invoke('status', '--engine-path', engine).status, 0);
         assert.match(invoke('status', '--engine-path', sdk).stdout, /--engine-path/);
         fs.writeFileSync(join(dir, 'index.js'), 'changed()');
         assert.match(status(root).error, /SDK/);
     }
-    rebuild({ sdk, engine });
+    rebuild({ sdk, engine, compileEngine: engine, splashFiles: [] });
     assert.match(invoke('run', '--config', 'pass.json', '--engine-path', sdk).stdout, /^UNVERIFIED.*--engine-path/);
     const target = join(workspace, 'removed');
     fs.mkdirSync(target);
@@ -747,6 +747,118 @@ test('standalone proof checks actual SDK roots, their workspace and unreadable d
     fs.rmdirSync(target);
     assert.throws(() => beginBuild(root), /无法核对/);
     assert.match(invoke('run', '--config', 'pass.json').stdout, /^UNVERIFIED/);
+});
+
+test('import, compilation, shared packages and external Web inputs all invalidate the same proof', async t => {
+    const { workspace, root, build, pass, invoke, rebuild, url } = await gateFixture(t);
+    const sdk = join(workspace, 'sdk');
+    const engine = join(sdk, 'engine A');
+    const compileEngine = join(workspace, 'compiler/engine B');
+    const extensions = join(workspace, 'builtins');
+    const helper = join(workspace, 'compiler/node_modules/helper');
+    for (const dir of [sdk, engine, compileEngine, extensions, helper]) {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(join(dir, 'package.json'), '{}');
+    }
+    const logo = join(workspace, 'custom logo.png');
+    const template = join(compileEngine, 'template.ejs');
+    const inputs = { sdk, engine, compileEngine, extensions, splashFiles: [logo] };
+    const files = [join(engine, 'import.js'), template, join(helper, 'index.js'), join(extensions, 'builder.js'), logo];
+    for (const file of files) fs.writeFileSync(file, 'original');
+    for (const file of files) {
+        rebuild(inputs);
+        pass();
+        const baseline = deliveryFingerprint(root);
+        const stamp = fs.statSync(file);
+        fs.writeFileSync(file, 'modified');
+        fs.utimesSync(file, stamp.atime, stamp.mtime);
+        assert.notEqual(deliveryFingerprint(root), baseline, file);
+        assert.match(status(root).error, /SDK/, file);
+        assert.match(invoke('run', '--config', 'pass.json').stdout, /^UNVERIFIED/, file);
+    }
+    const finish = beginBuild(root, inputs);
+    fs.appendFileSync(template, 'changed during build');
+    assert.throws(() => finish(build), /输入已改变/);
+    rebuild(inputs);
+    fs.writeFileSync(join(root, 'race.json'), JSON.stringify({ url, editBuildConfig: template }));
+    assert.match(invoke('run', '--config', 'race.json').stdout, /^UNVERIFIED.*SDK/);
+    assert(!status(root).report);
+    rebuild(inputs);
+    pass();
+    fs.unlinkSync(logo);
+    assert.match(status(root).error, /启动图/);
+});
+
+test('a cold compilation may create its cache, but later cache edits invalidate the proof', async t => {
+    const { workspace, root, build, pass } = await gateFixture(t);
+    const engine = join(workspace, 'engine');
+    const temp = join(engine, 'bin/temp');
+    const input = { sdk: engine, engine, compileEngine: engine, splashFiles: [] };
+    fs.mkdirSync(join(engine, 'bin'), { recursive: true });
+    fs.writeFileSync(join(engine, 'package.json'), '{}');
+    assert.throws(() => beginBuild(root, { sdk: engine, engine }), /引擎目录/);
+    const finish = beginBuild(root, input);
+    const key = 'a'.repeat(32);
+    fs.mkdirSync(join(temp, key), { recursive: true });
+    fs.mkdirSync(join(temp, key + '.meta'));
+    for (const name of ['engine-cache.json', key + '.watch-files.json', key + '.meta/meta.json', key + '/cc.js']) {
+        fs.writeFileSync(join(temp, name), '{}');
+    }
+    finish(build);
+    pass();
+    fs.appendFileSync(join(temp, key, 'cc.js'), 'changed()');
+    assert.match(status(root).error, /SDK/);
+    const other = beginBuild(root, input);
+    fs.writeFileSync(join(temp, 'logic.js'), 'not a compiler output');
+    assert.throws(() => other(build), /输入已改变/);
+});
+
+test('engine aliases are scanned once but both lookup paths remain live', async t => {
+    const { workspace, root, rebuild, pass } = await gateFixture(t);
+    const sdk = join(workspace, 'sdk');
+    const a = join(workspace, 'engine A');
+    const b = join(workspace, 'engine B');
+    const alias = join(workspace, 'current');
+    const link = target => fs.symlinkSync(target, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    for (const dir of [sdk, a, b]) {
+        fs.mkdirSync(dir);
+        fs.writeFileSync(join(dir, 'package.json'), '{}');
+    }
+    for (const key of ['engine', 'compileEngine']) {
+        link(a);
+        const inputs = { sdk, engine: a, compileEngine: a, splashFiles: [], [key]: alias };
+        const reads = t.mock.method(fs, 'readdirSync');
+        try {
+            gameFingerprint(root, inputs);
+            assert.equal(reads.mock.calls.filter(call => call.arguments[0] === a).length, 1);
+        } finally { reads.mock.restore(); }
+        rebuild(inputs);
+        pass();
+        fs.unlinkSync(alias);
+        link(b);
+        assert.match(status(root).error, /SDK/);
+        fs.unlinkSync(alias);
+    }
+});
+
+test('linked node_modules includes dependencies hoisted above its real directory', async t => {
+    const { workspace, root, rebuild, pass } = await gateFixture(t);
+    const modules = join(workspace, 'shared/workspace/node_modules');
+    const hoisted = join(workspace, 'shared/node_modules/rules');
+    fs.mkdirSync(modules, { recursive: true });
+    fs.mkdirSync(hoisted, { recursive: true });
+    fs.symlinkSync(modules, join(root, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+    const file = join(hoisted, 'index.js');
+    fs.writeFileSync(file, 'module.exports = true');
+    assert.equal(require.resolve('rules', { paths: [modules] }), file);
+    const { scanBuildInputs } = require(`${tools}/scripts/playtest-inputs.cjs`);
+    const before = scanBuildInputs(root);
+    assert.ok(before.reusable);
+    rebuild();
+    pass();
+    fs.writeFileSync(file, 'module.exports = false');
+    assert.notEqual(scanBuildInputs(root).digest, before.digest);
+    assert.match(status(root).error, /依赖/);
 });
 
 test('playtest gate rejects older receipts with only same-origin URL digests', async t => {

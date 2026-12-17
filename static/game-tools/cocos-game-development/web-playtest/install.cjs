@@ -31,7 +31,11 @@ function load(name) {
     if (modules.has(name)) return modules.get(name).exports;
     const module = { exports: {} };
     modules.set(name, module);
-    factories[name](load, module, module.exports, __filename, __dirname);
+    // Keep sibling imports in scripts/ inside the same pinned bundle.
+    const local = name.startsWith('../scripts/')
+        ? id => load(id.startsWith('./') ? '../scripts/' + id.slice(2) : id)
+        : load;
+    factories[name](local, module, module.exports, __filename, __dirname);
     return module.exports;
 }
 ${entry}\n`;

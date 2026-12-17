@@ -110,3 +110,64 @@ test('refuses a link on the way to a mount or inside its contents', t => {
     assert.throws(() => sourceFingerprint(root), /链接/);
     assert.throws(() => gameFingerprint(root), /链接/);
 });
+
+test('stages the configured import map, imports, scoped targets, splash images and mangle settings', t => {
+    const { root, shadow, put, hashes } = fixture(t);
+    put('cocos.config.json', { script: { importMap: 'project://maps/imports.json' } });
+    put('settings/cocos.config.json', { engine: { splashScreen: { logo: { type: 'custom', image: 'project://art/logo.png' } } } });
+    put('profiles/cocos.config.json', { engine: { splashScreen: { background: { type: 'custom', image: 'project://art/bg.png' } } } });
+    put('maps/imports.json', {
+        imports: { logic: '../scripts/logic.js', 'lib/': '../modules/lib/', ui: 'db://assets/ui.js' },
+        scopes: { '../assets/': { rules: '../scripts/rules.js' } },
+    });
+    const inputs = ['scripts/logic.js', 'scripts/rules.js', 'modules/lib/helper.js', 'art/logo.png', 'art/bg.png', 'engine-mangle-config.json'];
+    for (const name of inputs) put(name, 'A');
+    put('scripts/private.json', {});
+    const before = hashes();
+    copyProject(root, shadow);
+    for (const name of ['maps/imports.json', ...inputs]) assert.ok(fs.existsSync(path.join(shadow, name)), name);
+    assert.ok(!fs.existsSync(path.join(shadow, 'scripts/private.json')));
+    assert.deepEqual([sourceFingerprint(shadow), gameFingerprint(shadow)], before);
+    for (const name of inputs) {
+        put(name, 'B');
+        hashes().forEach((value, i) => assert.notEqual(value, before[i], name));
+        put(name, 'A');
+    }
+    fs.unlinkSync(path.join(root, 'maps/imports.json'));
+    hashes().forEach((value, i) => assert.notEqual(value, before[i]));
+});
+
+test('absolute configuration files are tracked in place and profile overrides win', t => {
+    const { root, shadow, put, hashes } = fixture(t);
+    const logo = path.join(root, '../art/logo.png');
+    const map = path.join(root, '../maps/map.json');
+    put('../maps/map.json', { imports: { rules: 'db://assets/rules.js' } });
+    put('../art/logo.png', 'A');
+    put('settings/cocos.config.json', { script: { importMap: 'project://old.json' } });
+    put('old.json', {});
+    put('profiles/cocos.config.json', { script: { importMap: map }, engine: { splashScreen: { logo: { type: 'custom', image: logo } } } });
+    const before = hashes();
+    copyProject(root, shadow);
+    for (const name of ['art', 'maps', 'old.json']) assert.ok(!fs.existsSync(path.join(shadow, name)));
+    assert.deepEqual([sourceFingerprint(shadow), gameFingerprint(shadow)], before);
+    put('old.json', { changed: true });
+    assert.deepEqual(hashes(), before);
+    put('../art/logo.png', 'B');
+    hashes().forEach((value, i) => assert.notEqual(value, before[i]));
+    put('../art/logo.png', 'A');
+    put('../maps/map.json', {});
+    hashes().forEach((value, i) => assert.notEqual(value, before[i]));
+});
+
+test('refuses unbounded or external mapped modules and linked source trees with unknown dependencies', t => {
+    const { root, put } = fixture(t);
+    put('settings/cocos.config.json', { script: { importMap: 'project://map.json' } });
+    put('../outside/logic.js', 'A');
+    for (const address of ['./', './temp/', '../outside/', 'https://example.invalid/scripts/']) {
+        put('map.json', { imports: { 'lib/': address } });
+        for (const read of [sourceFingerprint, gameFingerprint]) assert.throws(() => read(root), /隔离|映射/);
+    }
+    put('map.json', {});
+    fs.symlinkSync(path.join(root, '../outside'), path.join(root, 'assets'), process.platform === 'win32' ? 'junction' : 'dir');
+    for (const read of [sourceFingerprint, gameFingerprint]) assert.throws(() => read(root), /外部链接/);
+});

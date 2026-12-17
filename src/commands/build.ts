@@ -1,16 +1,53 @@
 import chalk from 'chalk';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync, realpathSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
 import { BaseCommand } from './base';
 import { IBuildCommandOption, BuildExitCode } from '../core/builder/@types/protected';
 import { existsSync, readJSONSync } from 'fs-extra';
 import { gameToolPath } from './tools';
-import { GlobalConfig, GlobalPaths } from '../global';
+import { getEnginePathOverride, GlobalConfig, GlobalPaths } from '../global';
+import { resolveBuiltinExtensionsRoot } from '../core/extension-roots';
+import { resolveToRaw } from '../core/base/utils/path';
 
 interface BuildConfigProof {
     path: string;
     sha256: string;
+}
+
+// Keep lookup paths, not just their current targets. The importer resolves
+// symlinks, while the Web compiler and templates honor engineInfo overrides.
+function webBuildInputs(project: string, options: IBuildCommandOption) {
+    const sdk = GlobalPaths.workspace;
+    const { locateEngine } = require('../../workflow/engine-path');
+    const { projectEngineSettings } = require('../../workflow/engine-diagnostics');
+    const engine: string = locateEngine(sdk, {
+        explicitPath: getEnginePathOverride(), projectRoot: project, projectConfig: projectEngineSettings(project),
+    }).path;
+    if (realpathSync.native(engine) !== realpathSync.native(GlobalPaths.enginePath)) {
+        throw new Error('Engine selection changed during import. Retry the playtest build.');
+    }
+
+    const entry = options.engineInfo ? options.engineInfo.typescript?.path : engine;
+    if (typeof entry !== 'string' || !entry.trim()) {
+        throw new Error('--playtest-proof requires a valid engineInfo.typescript.path');
+    }
+    const compileEngine = resolve(entry);
+    // The compiler worker uses the entry as its cwd and resolves the entry
+    // again there. Do not certify an ambiguous relative path.
+    if (!isAbsolute(entry)) {
+        const workerEntry = resolve(compileEngine, entry);
+        if (!existsSync(workerEntry) || realpathSync.native(compileEngine) !== realpathSync.native(workerEntry)) {
+            throw new Error('Use an absolute engineInfo.typescript.path for --playtest-proof');
+        }
+    }
+    const splashFiles: string[] = [];
+    if (options.splashScreen && (options.useSplashScreen !== false || options.preview)) {
+        for (const layer of [options.splashScreen.logo, options.splashScreen.background]) {
+            if (layer?.type === 'custom' && layer.image) splashFiles.push(resolve(resolveToRaw(layer.image)));
+        }
+    }
+    return { sdk, engine, compileEngine, extensions: resolveBuiltinExtensionsRoot(), splashFiles };
 }
 
 // Keep the gate optional. Importing for the first time may create or upgrade
@@ -30,9 +67,8 @@ async function buildForPlaytest(
         // snapshotting the exact engine and CLI used by the launcher.
         const { ensureEnginePlatform } = await import('../core/engine/parts');
         await ensureEnginePlatform(options.platform);
-        const finish = require(gameToolPath('scripts/playtest-gate.cjs')).beginBuild(project, {
-            sdk: GlobalPaths.workspace, engine: GlobalPaths.enginePath,
-        }, buildConfig);
+        const inputs = webBuildInputs(realpathSync.native(project), options);
+        const finish = require(gameToolPath('scripts/playtest-gate.cjs')).beginBuild(project, inputs, buildConfig);
         const result = await launcher.build(options.platform, options);
         if (result.code === BuildExitCode.BUILD_SUCCESS) finish(result.dest);
         return result;

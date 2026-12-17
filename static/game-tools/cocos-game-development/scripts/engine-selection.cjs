@@ -166,10 +166,12 @@ function mergeSection(previous, next) {
     return merged;
 }
 
-function projectConfigSection(project, section) {
+function projectConfigSection(project, section, { local = false } = {}) {
     let value = {};
     let mtimeMs;
-    for (const name of ['cocos.config.json', 'settings/cocos.config.json']) {
+    const sources = ['cocos.config.json', 'settings/cocos.config.json'];
+    if (local) sources.push('profiles/cocos.config.json');
+    for (const name of sources) {
         const file = path.join(project, name);
         const info = statIfPresent(file);
         if (!info) continue;

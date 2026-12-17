@@ -34,10 +34,13 @@ function dependencyRoots(project, artifacts, hash) {
     return { roots, collect };
 }
 
-function scanBuildInputs(project, { sdk, engine, artifacts, files, deadline: requestDeadline = Infinity } = {}) {
+function scanBuildInputs(project, {
+    sdk, engine, compileEngine = engine, extensions, artifacts, files, deadline: requestDeadline = Infinity,
+} = {}) {
     // SDK files and project dependencies can change while their manifests and lockfiles stay the same.
     // Scan metadata without rereading those files. ctime also changes when an editor restores mtime.
     const hash = createHash('sha256');
+    const generated = createHash('sha256');
     // Large source SDKs can have several hundred thousand entries. Use spare request
     // time on a busy machine without extending the overall playtest deadline.
     const deadline = Math.min(requestDeadline - 1000, performance.now() + 60000);
@@ -46,12 +49,17 @@ function scanBuildInputs(project, { sdk, engine, artifacts, files, deadline: req
     try {
         project = fs.realpathSync.native(project);
         if (artifacts) artifacts = fs.realpathSync.native(artifacts);
-        const engineRoot = engine && fs.realpathSync.native(engine);
-        const toolchain = sdk ? [fs.realpathSync.native(sdk), engineRoot] : [];
+        // Keep roles in the digest even when roots coincide. Resolve aliases
+        // again on every check, but traverse each physical tree only once.
+        const lookups = sdk ? [sdk, engine, compileEngine] : [];
+        if (extensions) lookups.push(extensions);
+        const toolchain = lookups.map(dir => fs.realpathSync.native(dir));
+        const [, engineRoot, compileRoot] = toolchain;
+        const cacheDir = compileRoot && path.join(compileRoot, 'bin', 'temp');
         const { roots: dependencies, collect } = dependencyRoots(project, artifacts, hash);
         collect(artifacts || project);
         collect(project);
-        for (const root of toolchain) collect(root);
+        for (const root of new Set([...lookups, ...toolchain])) collect(root);
         hash.update(JSON.stringify(toolchain));
         const sdkRoots = [...new Set(toolchain)].filter(root => ![...dependencies].some(modules => inside(modules, root)));
         // Asset DB rewrites these indexes even when their contents are identical.
@@ -70,6 +78,9 @@ function scanBuildInputs(project, { sdk, engine, artifacts, files, deadline: req
         }
         function addDependencies() {
             for (const root of dependencies) {
+                // A linked node_modules can resolve bare imports from its
+                // physical parents. Set iteration includes newly found roots.
+                collect(root);
                 if (!scopes.some(scope => covered(scope, root))) scopes.push({ root, dependencies: true });
             }
         }
@@ -82,15 +93,20 @@ function scanBuildInputs(project, { sdk, engine, artifacts, files, deadline: req
             if (!scopes.some(scope => covered(scope, target))) scopes.push({ root: target });
         }
 
-        function visit(file, name, scope) {
+        function visit(file, name, scope, output = false) {
             if (--remaining < 0 || (remaining % 128 === 0 && performance.now() > deadline)) return false;
             const info = fs.lstatSync(file, { bigint: true });
+            // The compiler writes these entries on a cold build. Keep them
+            // in the final proof and cache key, separate from source inputs.
+            const cache = file === cacheDir;
+            const stream = output || cache ? generated : hash;
             if (info.isDirectory()) {
-                hash.update(`directory\0${name}\0${info.mode}\0`);
+                stream.update(`directory\0${name}\0${info.mode}\0`);
                 for (const entry of fs.readdirSync(file).sort()) {
                     const relative = name ? name + path.sep + entry : entry;
+                    const compiled = output || (cache && /^(?:engine-cache\.json|[a-f0-9]{32}(?:\.meta|\.watch-files\.json)?)$/.test(entry));
                     if ((scope.dependencies || !ignored(entry)) && relative !== scope.skip &&
-                        !visit(file + path.sep + entry, relative, scope)) return false;
+                        !visit(file + path.sep + entry, relative, scope, compiled)) return false;
                 }
             } else if (info.isFile()) {
                 if (assetIndexes.has(file)) {
@@ -98,7 +114,7 @@ function scanBuildInputs(project, { sdk, engine, artifacts, files, deadline: req
                     const bytes = fs.readFileSync(file);
                     hash.update(`index\0${name}\0${info.mode}\0${bytes.length}\0`).update(bytes);
                 } else {
-                    hash.update(`file\0${name}\0${info.dev}\0${info.ino}\0${info.mode}\0${info.size}\0${info.mtimeNs}\0${info.ctimeNs}\0`);
+                    stream.update(`file\0${name}\0${info.dev}\0${info.ino}\0${info.mode}\0${info.size}\0${info.mtimeNs}\0${info.ctimeNs}\0`);
                 }
             } else if (info.isSymbolicLink()) {
                 const target = fs.realpathSync.native(file);
@@ -132,16 +148,22 @@ function scanBuildInputs(project, { sdk, engine, artifacts, files, deadline: req
             if (remaining < 0) return { diagnostic: 'SDK 和项目依赖超过 40 万个条目的核对上限，请使用精简的 SDK 目录。' };
             if (!complete) return undefined;
         }
-        return { digest: hash.digest('hex'), reusable };
+        const sourceDigest = hash.digest('hex');
+        return { sourceDigest, digest: generated.update(sourceDigest).digest('hex'), reusable };
     } catch { return undefined; }
 }
 
 // Share the same failure policy for proof creation, revalidation and Hook baselines.
 // A missing digest must never compare equal to a second missing digest.
-function inputFingerprint(project, source, options) {
+function inputSnapshot(project, source, options) {
     const result = scanBuildInputs(project, options);
     if (!result?.digest) throw new Error(result?.diagnostic || '无法核对 SDK 和项目依赖，请检查依赖链接与扫描范围。');
-    return createHash('sha256').update(source).update(result.digest).digest('hex');
+    const combine = value => createHash('sha256').update(source).update(value).digest('hex');
+    return { sourceDigest: combine(result.sourceDigest), digest: combine(result.digest) };
 }
 
-module.exports = { scanBuildInputs, inputFingerprint };
+function inputFingerprint(project, source, options) {
+    return inputSnapshot(project, source, options).digest;
+}
+
+module.exports = { scanBuildInputs, inputSnapshot, inputFingerprint };

@@ -33,7 +33,11 @@ function buildInputFingerprint({ sdk, engine, ...tools }, project, artifacts, de
     // An unidentified browser may still be used for a fresh run, never for reuse.
     let files;
     try { files = toolInputs(tools); } catch { /* No reusable tool identity. */ }
-    const result = scanBuildInputs(project, { sdk, engine, artifacts, files, deadline });
+    // The managed Web builder has no engineInfo override. Its Node process
+    // inherits the development extension path from the launch environment.
+    const extensions = Object.hasOwn(process.env, 'VSCODE_DEV') ? process.env.COCOS_CLI_DEV_BUILTIN_EXTENSIONS_ROOT : undefined;
+    if (extensions !== undefined && !path.isAbsolute(extensions)) return { diagnostic: '内置扩展目录需要绝对路径。' };
+    const result = scanBuildInputs(project, { sdk, engine, extensions, artifacts, files, deadline });
     if (result?.digest && (!files || !tools.chrome)) result.reusable = false;
     return result;
 }
