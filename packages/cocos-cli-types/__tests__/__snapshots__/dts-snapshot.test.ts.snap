@@ -6687,6 +6687,12 @@ export declare class PluginManager extends EventEmitter_2 {
     protected readonly pkgPriorities: Record<string, number>;
     packageRegisterInfo: Map<string, InternalPackageInfo>;
     private platformRegisterInfoPool;
+    private externalDiscovery;
+    useExternalDiscovery(): void;
+    protected platformRoots(): ReadonlyArray<{
+        root: string;
+        builtin: boolean;
+    }>;
     constructor();
     private readonly registrationOwners;
     private registrationQueue;
