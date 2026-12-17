@@ -539,6 +539,32 @@ async function packEntry({ planned, revision, registry, engineRegistry, name, ve
     }
 }
 
+/** 放运行时的组件：带 kernel 这个能力包、并且有压缩包的那个。入口装好之后先下载它，没有它什么命令都跑不了 */
+const runtimeComponent = index => Object.keys(index?.components || {})
+    .find(name => index.components[name].packs?.includes('kernel') && Object.keys(index.components[name].artifacts || {}).length);
+
+/** 索引里登记的压缩包在输出目录里，大小也对得上 */
+function isPublishedArchive(output, artifact) {
+    const stat = fs.statSync(path.join(output, artifact.file), { throwIfNoEntry: false });
+    return Boolean(stat?.isFile()) && (artifact.bytes === undefined || stat.size === artifact.bytes);
+}
+
+/** 输出目录里每个修订号的索引（<版本>/<修订号>/index.json） */
+function revisionIndexes(output) {
+    const found = [];
+    const directories = directory => fs.readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isDirectory() && !entry.name.startsWith('.'));
+    for (const version of directories(output)) {
+        for (const tag of directories(path.join(output, version.name))) {
+            const file = path.join(output, version.name, tag.name, 'index.json');
+            if (!fs.existsSync(file)) continue;
+            let index;
+            try { index = readJson(file); } catch { continue; }
+            if (index?.revision && index.components) found.push({ file, index });
+        }
+    }
+    return found;
+}
+
 /**
  * 入口里写着一个修订号，装上之后它只去下载源的这个修订号下找组件。
  * 打入口之前这个修订号必须已经发布在同一个输出目录里，并且带着放运行时的那个组件；
@@ -548,9 +574,19 @@ function requirePublishedRevision(output, planned, revision) {
     const tag = revision.replace(/^sha256:/, '').slice(0, 12);
     const indexFile = path.join(output, planned.version, tag, 'index.json');
     const index = fs.existsSync(indexFile) ? readJson(indexFile) : undefined;
-    const runtime = index?.revision === revision
-        && Object.values(index.components || {}).find(component => component.packs?.includes('kernel') && Object.keys(component.artifacts || {}).length);
-    if (runtime) return;
+    const runtime = index?.revision === revision && runtimeComponent(index);
+    if (runtime) {
+        // 索引登记了还不够：压缩包本身也得在这个目录里，而且是完整的。
+        // 只留着索引、压缩包被删掉的目录打出来的入口，装上之后下载不到运行时。
+        const needed = new Set([runtime]);
+        for (const name of needed) for (const dep of index.components[name]?.deps || []) needed.add(dep);
+        const absent = [...needed].flatMap(name => Object.values(index.components[name]?.artifacts || {}))
+            .filter(artifact => !isPublishedArchive(output, artifact)).map(artifact => artifact.file);
+        if (!absent.length) return;
+        throw new Error(`${indexFile} lists the runtime of revision ${tag}, but ${absent.length > 1 ? `${absent.length} of its archives are` : 'its archive is'} not in ${output}, or not complete `
+            + `(${absent.slice(0, 3).join(', ')}${absent.length > 3 ? ', ...' : ''}). An install from this registry could not download the runtime. `
+            + 'Publish the components again (npm run pack:cli-components) into the same directory, or pass --allow-unpublished when the archives are stored elsewhere.');
+    }
     const registryFile = path.join(output, 'index.json');
     const published = fs.existsSync(registryFile) ? readJson(registryFile).versions?.[planned.version]?.revision : undefined;
     throw new Error(`${output} has no components of CLI ${planned.version} under revision ${tag}, which is what this entry would look for. `
@@ -599,6 +635,25 @@ async function packCliComponents(options) {
         if (existingIndex && existingIndex.revision !== summary.revision) {
             throw new Error(`${indexFile} belongs to another revision: ${existingIndex.revision}`);
         }
+        const registryFile = path.join(summary.output, 'index.json');
+        const existingRegistry = fs.existsSync(registryFile) ? readJson(registryFile) : null;
+        if (existingRegistry && (!existingRegistry.versions || typeof existingRegistry.versions !== 'object')) {
+            throw new Error(`${registryFile} is not the index of a CLI component registry. Publish into a directory of its own.`);
+        }
+        // 公开的和全量的不混写，整个输出目录只能是其中一种：往全量的下载源里按公开的发布会让人以为其余组件该删，
+        // 反过来会把不公开的组件放进公开的下载源。档位记在根索引里；只看这个修订号的索引不够，
+        // 新的修订号还没有索引，另一种档位照样能写进来，还会把根索引指过去。
+        // 根索引里还没记的（更早的脚本写的），看目录里每个修订号的索引。有不一致的就什么都不写，直接报错。
+        const other = [
+            ...(existingRegistry?.profile ? [{ file: registryFile, isPublic: existingRegistry.profile === 'public', recorded: true }] : []),
+            ...revisionIndexes(summary.output).map(({ file, index }) => ({ file, isPublic: index.profile === 'public', recorded: index.profile !== undefined })),
+        ].find(found => found.isPublic !== publicProfile);
+        if (other) {
+            throw new Error(`${other.file} was published ${other.isPublic ? 'with' : 'without'} --profile public, and this run is ${publicProfile ? 'with' : 'without'} it. `
+                + 'The public registry and the full one are kept in separate directories; publish into the other one, or pass the same profile (--profile pink for the full one; the command publishes with --profile public when none is given). '
+                + (other.recorded ? '' : 'An index written before the profile was recorded counts as the full one: remove that revision, or publish into a new directory. ')
+                + 'Nothing was written.');
+        }
         // 这台机器不写 any 时，any 必须已经在同一个修订号下发布过。否则本机压缩包会落进一个入口不会去找的目录：
         // 要么 macOS 还没发布，要么两台机器打的不是同一份内容。什么都不写，直接说清楚。
         if (!publishesPortable(options)) {
@@ -606,8 +661,7 @@ async function packCliComponents(options) {
                 .filter(item => item.files && item.artifact === 'any' && !existingIndex?.components?.[item.name]?.artifacts?.any)
                 .map(item => item.name);
             if (missing.length) {
-                const registryFile = path.join(summary.output, 'index.json');
-                const published = fs.existsSync(registryFile) ? readJson(registryFile).versions?.[planned.version]?.revision : undefined;
+                const published = existingRegistry?.versions[planned.version]?.revision;
                 throw new Error(`Revision ${tag} of CLI ${planned.version} has no portable archive for ${missing.join(', ')} in ${summary.output}. `
                     + `Portable archives are published from ${PORTABLE_PUBLISHER}; publish there first. `
                     + (published && published !== summary.revision
@@ -615,16 +669,20 @@ async function packCliComponents(options) {
                         : 'If it has been published, this machine is not packing the same files: build both from the same commit and lockfile.'));
             }
         }
-        // 公开的和全量的不混写：往全量的下载源里按公开的发布会让人以为其余组件该删，反过来会把不公开的组件放进公开的下载源。
-        // 所以不改索引，直接报错；已经在索引里的组件一律保留，只发布一部分组件（--components）不会把别的组件挤掉。
-        if (existingIndex && (existingIndex.profile === 'public') !== publicProfile) {
-            throw new Error(`${indexFile} was published ${existingIndex.profile === 'public' ? 'with' : 'without'} --profile public, and this run is ${publicProfile ? 'with' : 'without'} it. `
-                + 'The public registry and the full one are kept in separate directories; publish into the other one, or pass the same profile (--profile pink for the full one; the command publishes with --profile public when none is given).');
-        }
-        const registryFile = path.join(summary.output, 'index.json');
-        const existingRegistry = fs.existsSync(registryFile) ? readJson(registryFile) : null;
-        if (existingRegistry && (!existingRegistry.versions || typeof existingRegistry.versions !== 'object')) {
-            throw new Error(`${registryFile} is not the index of a CLI component registry. Publish into a directory of its own.`);
+        // 一个修订号下必须有放运行时的组件，入口装好之后先下载的就是它。只发布一部分组件（--components）时，
+        // 这个修订号要么已经有它，要么这次带上它。否则（代码和已发布的不是同一份，算出了新的修订号）
+        // 会多出一个只有零散组件的修订号，根索引还被指过去，这个版本谁也装不了。什么都不写，直接报错。
+        const publishAny = publishesPortable(options);
+        const bringsRuntime = summary.components.some(item => item.files && planned.components[item.name].packs.includes('kernel')
+            && (item.artifact !== 'any' || publishAny));
+        if (!runtimeComponent(existingIndex) && !bringsRuntime) {
+            const published = existingRegistry?.versions[planned.version]?.revision;
+            throw new Error(`Revision ${tag} of CLI ${planned.version} has no runtime in ${summary.output}, and this run does not publish it. `
+                + (publishAny ? 'Publish the component that holds the runtime first, or together with these. ' : `It is published from ${PORTABLE_PUBLISHER}; publish there first. `)
+                + (published && published !== summary.revision
+                    ? `This registry has ${planned.version} under revision ${published.replace(/^sha256:/, '').slice(0, 12)}, so this machine is not packing the same files: build from the same commit and lockfile. `
+                    : '')
+                + 'Nothing was written.');
         }
         await fsp.mkdir(directory, { recursive: true });
         const index = existingIndex || {
@@ -634,7 +692,6 @@ async function packCliComponents(options) {
         const advertise = () => {
             index.platforms = Object.fromEntries(Object.entries({ ...index.platforms, ...selectedPlatforms }).filter(([, name]) => index.components[name]));
         };
-        const publishAny = publishesPortable(options);
         for (const item of summary.components) {
             const component = planned.components[item.name];
             // 没有文件的组件（这台机器没有的工具）不发布
@@ -682,9 +739,14 @@ async function packCliComponents(options) {
         for (const name of requested) packages[name] = planned.components[name].packages;
         await writeJson(packagesFile, packages);
 
-        const registry = existingRegistry || { schemaVersion: 1, latest: planned.version, versions: {} };
-        registry.versions[planned.version] = { revision: summary.revision, index: `${relative}/index.json` };
-        registry.latest = planned.version;
+        // 根索引记着这个版本现在是哪个修订号。它跟着发布运行时的那次运行走：只往一个修订号里补别的组件
+        // （别的机器补本机压缩包、单独重发一个组件）不改它，否则给旧的修订号补一个压缩包会把根索引指回旧的。
+        const registry = existingRegistry || { schemaVersion: 1, profile: null, latest: planned.version, versions: {} };
+        registry.profile = publicProfile ? 'public' : 'full';
+        if (bringsRuntime || !registry.versions[planned.version]) {
+            registry.versions[planned.version] = { revision: summary.revision, index: `${relative}/index.json` };
+            registry.latest = planned.version;
+        }
         await writeJson(registryFile, registry);
         return summary;
     });
@@ -705,7 +767,8 @@ async function main() {
             + `--profile pink publishes every component to .publish/pink-cli-registry (${PUBLIC_COMPONENTS.join(', ')} plus native/simulator/sdk/extras).\n`
             + '--components publishes only the named components; the others already in the index stay. With the public profile (the default)\n'
             + '    only components of the public profile can be named; the others need --profile pink. Public and PinK registries use\n'
-            + '    separate output directories: a run with one profile refuses an index written with the other.\n'
+            + '    separate output directories: a run with one profile refuses a directory that holds a release of the other.\n'
+            + 'A revision needs the component that holds the runtime: a run that starts a revision has to publish it.\n'
             + `Portable (any) archives are published from ${PORTABLE_PUBLISHER} only; other machines add host-specific archives. --publish-any overrides that.\n`
             + '--platforms is a directory of platform plugins; each becomes a component of its own. Default: packages/platforms of the CLI, if present.\n'
             + 'Archives already published for the same revision are kept unless --force is given.');

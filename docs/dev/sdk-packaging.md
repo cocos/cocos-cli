@@ -237,19 +237,20 @@ npm run test:cli-components
 ```
 
 ```text
-<下载源>/index.json                               有哪些 CLI 版本，各自的 revision
+<下载源>/index.json                               有哪些 CLI 版本，各自的 revision；这个下载源是公开的还是全量的（profile）
 <下载源>/<CLI 版本>/<revision 前 12 位>/index.json   每个组件的依赖、能力包、压缩包大小和 SHA-256
 <下载源>/<CLI 版本>/<revision 前 12 位>/<组件>[-<系统>-<架构>]-<内容哈希>.tgz
 <下载源>/npm/<包名>-<版本>.tgz                     只有命令入口的 npm 包（pack:cli-entry 单独产出）
 ```
 
-- `--profile public`（默认）只发布公开组件到 `.publish/cli-registry`；`--profile pink` 发布全部组件到 `.publish/pink-cli-registry`。两套 registry 必须分目录：公开的索引里记着 `"profile": "public"`，用另一种 profile 往同一个修订号的索引里发布会直接报错，不改索引。输出目录里已有的 `index.json` 不是组件下载源的索引时也报错。
+- `--profile public`（默认）只发布公开组件到 `.publish/cli-registry`；`--profile pink` 发布全部组件到 `.publish/pink-cli-registry`。两套 registry 必须分目录，一个输出目录整个只能是其中一种：根目录的 `index.json` 里记着 `"profile": "public"` 或 `"full"`，公开的修订号索引里也记着 `"profile": "public"`。用另一种 profile 往这个目录里发布会直接报错，什么都不写，新的修订号也一样（它还没有自己的索引，只查它的索引拦不住）。根索引里还没记 profile 的目录（更早的脚本写的）按里面各个修订号的索引判断；那时候写的索引没有 profile 字段，一律算全量，所以更早发布过的公开目录要么删掉旧的修订号目录，要么换一个新目录。输出目录里已有的 `index.json` 不是组件下载源的索引时也报错。
 - `--components a,b` 只发布点名的组件，清单必须包含所选组件依赖的组件（否则报错）。索引里已有的其它组件、它们的平台和 `packages.json` 里的记录都保留，所以只重发一个组件不会把别的组件从索引里挤掉。`--components` 不改变档位：不写 `--profile` 就是公开档。公开档只接受公开清单里的组件，点了清单之外的组件直接报错，什么都不写；别的组件用 `--profile pink` 发布到全量下载源。索引里只列组件已经在索引中的平台。
+- 一个修订号下必须有放运行时的组件（`project`）：这个修订号里还没有它、这次也不发布它的话，直接报错，什么都不写，根索引不动。只补本机压缩包的机器用和已发布的不是同一份的代码去补一个没有依赖的组件（比如 `extras`）时，就是这种情况：它算出的是一个新的修订号。根索引里这个版本指向哪个修订号，跟着发布运行时组件的那次运行走；只补别的组件的运行不改它。
 - 写索引之前会核对索引里登记的每个压缩包都还在输出目录里。有不在的就报错，索引保持原样。两种情况会这样：输出目录里只有这个修订号的索引、没有别的机器发布的压缩包（先把这个修订号的整个目录同步过来）；或者这个修订号的目录在发布期间被清掉过（重新发布应有的全部组件）。
 - `any` 固定由 **macOS** 发布；Windows / Linux 只写本机 `artifacts[<系统>-<架构>]`，并保留索引里已有的 any。非 Mac 上要用 `--publish-any` 才能打 any（测试用）。请先 Mac 后 Win：本机修订号下还没有 any 时，非 Mac 的发布直接报错，不写任何文件。
 - 修订号按文件字节算，两台机器必须用同一个提交、同一份 lockfile，并且 checkout 不转换换行（Windows 上用 `git clone -c core.autocrlf=false`）。git 把换行转成 CRLF 的 checkout 会算出别的修订号，`pack:cli-components` 和 `pack:cli-entry` 发现后直接报错并列出文件。同一个 registry 目录同时只有一个发布在写（`.publish.lock`），其它的等它写完。
 - 索引只在最后写一次：这次要发的压缩包全部写好、索引里每个组件依赖的组件都在之后，才整体替换。发布中途停下时，下载源上还是上一份索引，不会出现组件已经登记、它依赖的组件还没写进来的情况；重跑即可，已经在索引里的压缩包不重写。
-- npm 入口：`npm run pack:cli-entry`。`--registry`、`--engine-registry` 写进 `cli-entry.json`；`--name` 换包名和命令名（默认 `cocos`）；`--package-version` 可与 CLI 版本不同。入口里写着修订号，装上之后只到这个修订号下找组件，所以打入口之前同一个输出目录里必须已经发布了这个修订号（至少有放运行时的 `project` 组件），否则报错并说出下载源里现有的修订号；组件发布在别处时用 `--allow-unpublished` 跳过。同样的内容在同一台机器上再打一次得到同样的字节（时间和权限都写成固定的），文件不动；同名的包已经在而内容不同时报错，不覆盖（换一个 `--package-version`，或者 `--force`）。
+- npm 入口：`npm run pack:cli-entry`。`--registry`、`--engine-registry` 写进 `cli-entry.json`；`--name` 换包名和命令名（默认 `cocos`）；`--package-version` 可与 CLI 版本不同。入口里写着修订号，装上之后只到这个修订号下找组件，所以打入口之前同一个输出目录里必须已经发布了这个修订号：索引里有放运行时的 `project` 组件，它和它依赖的组件的压缩包也都在这个目录里、大小和索引里记的一致。否则报错（修订号对不上时说出下载源里现有的修订号）；组件发布在别处时用 `--allow-unpublished` 跳过。同样的内容在同一台机器上再打一次得到同样的字节（时间和权限都写成固定的），文件不动；同名的包已经在而内容不同时报错，不覆盖（换一个 `--package-version`，或者 `--force`）。
 - 每个文件必须恰好归一个组件，否则打包失败。`node_modules` 里的包归到引用它的组件，被多个组件引用时归到这些组件共同依赖的那个，宁可多算不漏。
 - 含有原生模块、可执行文件或 `static/tools` 的组件按 `<系统>-<架构>` 发布，其余的各种机器通用。是不是原生二进制只看扩展名和文件开头的字节，不看可执行权限（Windows 上任何文件都不报这个权限），所以各台机器算出的修订号一样。在 `catalog.json` 里写了 `static/tools` 下的路径的组件固定按机器发布，不看这台机器上有没有那些工具；点了名（`static/tools/<工具>`）而这台机器该有的工具没装时，`--dry-run` 在 `missingTools` 里列出，真正打包直接报错（先 `npm run download-tools`），不会发布一份不带工具的组件。同一个 revision 下已有的压缩包保留不重写，别的机器可以往同一个下载源里补自己的那一份；`--force` 强制重打。压缩包按内容命名（文件名末尾是 SHA-256 前 16 位），所以已发布的下载地址永远对应同一份内容：重打出不同内容就得到新的文件名，索引改指向它，旧文件原样保留；内容一样则文件名也一样。
 - 与机器无关的修订号不包含本机生成的文件：原生二进制、带原生模块的包里 node-gyp 的 `build/`（`config.gypi`、Makefile）、`prebuilds/`、`vendor/`（含 sharp 的 `platform.json`）、`static/tools`。平台插件的收集规则和 CLI SDK 一致：不收 `.npmrc`、`.env*`、`.git` 等，只收发布用的目录，指到插件目录之外的链接直接报错。

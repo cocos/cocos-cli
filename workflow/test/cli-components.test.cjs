@@ -215,7 +215,7 @@ test('packing gives every file to one component, and every installed package to 
     assert.equal(artifact.file, `1.2.3/${tag}/base-${artifact.sha256.slice(0, 16)}.tgz`);
     assert.equal(artifact.files, base.length);
     assert.equal(artifact.sha256, crypto.createHash('sha256').update(fs.readFileSync(baseArchive)).digest('hex'));
-    assert.deepEqual(read(path.join(output, 'index.json')), { schemaVersion: 1, latest: '1.2.3', versions: { '1.2.3': { revision: summary.revision, index: `1.2.3/${tag}/index.json` } } });
+    assert.deepEqual(read(path.join(output, 'index.json')), { schemaVersion: 1, profile: 'full', latest: '1.2.3', versions: { '1.2.3': { revision: summary.revision, index: `1.2.3/${tag}/index.json` } } });
 
     // npm 入口由 pack:cli-entry 单独打，不挂在组件打包上
     const entrySummary = await packCliEntry({ source: root, output, registry: 'https://example.test/cli' });
@@ -285,6 +285,86 @@ test('a host-only publisher refuses a revision whose portable archives were neve
     );
     assert.deepEqual(fs.readdirSync(path.join(output, '1.2.3')), before);
     assert.equal(read(path.join(output, 'index.json')).versions['1.2.3'].revision, published.revision);
+});
+
+test('a revision is not started without the runtime, whichever components the run names', needsBuild, async t => {
+    const { root, output } = await fixture(t);
+    const published = await packCliComponentsImpl({ source: root, output, publishAny: true, components: ['base', 'extras'] });
+    const registryFile = path.join(output, 'index.json');
+    // A machine that adds its own archive of a component without dependencies to the published revision: fine.
+    const added = await packCliComponentsImpl({ source: root, output, publishAny: false, components: ['extras'] });
+    assert.equal(added.revision, published.revision);
+    const text = fs.readFileSync(registryFile, 'utf8');
+
+    // The same from a checkout that is not the published one. No portable component is named, so nothing else notices:
+    // it would start a revision that holds extras alone and point the registry at it.
+    write(root, 'dist/a/index.js', "require('commander'); // built from something else");
+    await assert.rejects(packCliComponentsImpl({ source: root, output, publishAny: false, components: ['extras'] }),
+        new RegExp(`Revision [0-9a-f]{12} of CLI 1\\.2\\.3 has no runtime in [\\s\\S]*It is published from darwin; publish there first\\. `
+            + `This registry has 1\\.2\\.3 under revision ${revisionTag(published)}, so this machine is not packing the same files[\\s\\S]*Nothing was written`));
+    // The machine that publishes the portable archives is held to the same.
+    await assert.rejects(packCliComponentsImpl({ source: root, output, publishAny: true, components: ['extras'] }),
+        /has no runtime in [\s\S]*Publish the component that holds the runtime first, or together with these/);
+    assert.equal(fs.readFileSync(registryFile, 'utf8'), text);
+    assert.deepEqual(fs.readdirSync(path.join(output, '1.2.3')), [revisionTag(published)]);
+    assert.equal(fs.existsSync(path.join(output, '.publish.lock')), false);
+
+    // With the runtime the new revision starts, and the registry points at it.
+    const next = await packCliComponentsImpl({ source: root, output, publishAny: true, components: ['base', 'extras'] });
+    assert.notEqual(next.revision, published.revision);
+    assert.equal(read(registryFile).versions['1.2.3'].revision, next.revision);
+
+    // A machine that is still on the earlier checkout adds its archive there. The registry goes on pointing at the later one.
+    write(root, 'dist/a/index.js', "require('commander');");
+    const late = await packCliComponentsImpl({ source: root, output, publishAny: false, components: ['extras'], force: true });
+    assert.equal(late.revision, published.revision);
+    assert.equal(read(registryFile).versions['1.2.3'].revision, next.revision);
+    // Publishing the runtime of the earlier one again moves it back: that is a release of that revision.
+    await packCliComponentsImpl({ source: root, output, publishAny: true, components: ['base'] });
+    assert.equal(read(registryFile).versions['1.2.3'].revision, published.revision);
+});
+
+test('a registry is public or full as a whole: the other profile does not start a new revision in it', needsBuild, async t => {
+    const { root, output } = await fixture(t);
+    const pub = path.join(output, 'public');
+    const full = path.join(output, 'full');
+    const first = await packCliComponents({ source: root, output: pub, profile: 'public', publicComponents: PUBLIC_FIXTURE });
+    await packCliComponents({ source: root, output: full });
+    assert.equal(read(path.join(pub, 'index.json')).profile, 'public');
+    assert.equal(read(path.join(full, 'index.json')).profile, 'full');
+
+    // The CLI changes: a new revision, which has no index in either registry yet.
+    write(root, 'dist/a/index.js', "require('commander'); // changed");
+    const state = directory => [fs.readFileSync(path.join(directory, 'index.json'), 'utf8'), fs.readdirSync(path.join(directory, '1.2.3'))];
+    const before = { pub: state(pub), full: state(full) };
+    const publicOne = /public[\\/]index\.json was published with --profile public, and this run is without it[\s\S]*Nothing was written/;
+    await assert.rejects(packCliComponents({ source: root, output: pub }), publicOne);
+    await assert.rejects(packCliComponents({ source: root, output: pub, profile: 'pink', components: ['base', 'extras'] }), publicOne);
+    await assert.rejects(packCliComponents({ source: root, output: full, profile: 'public', publicComponents: PUBLIC_FIXTURE }),
+        /full[\\/]index\.json was published without --profile public, and this run is with it[\s\S]*Nothing was written/);
+    assert.deepEqual(state(pub), before.pub);
+    assert.deepEqual(state(full), before.full);
+
+    // A registry whose root index does not say (written before the profile was recorded there): its revisions say.
+    for (const directory of [pub, full]) {
+        const registry = read(path.join(directory, 'index.json'));
+        delete registry.profile;
+        write(directory, 'index.json', registry);
+    }
+    await assert.rejects(packCliComponents({ source: root, output: pub }),
+        new RegExp(`${revisionTag(first)}[\\\\/]index\\.json was published with --profile public, and this run is without it`));
+    await assert.rejects(packCliComponents({ source: root, output: full, profile: 'public', publicComponents: PUBLIC_FIXTURE }),
+        /index\.json was published without --profile public, and this run is with it[\s\S]*An index written before the profile was recorded counts as the full one/);
+    assert.deepEqual(fs.readdirSync(path.join(pub, '1.2.3')), before.pub[1]);
+    assert.deepEqual(fs.readdirSync(path.join(full, '1.2.3')), before.full[1]);
+
+    // The same profile starts the new revision, and the root index records the profile again.
+    const next = await packCliComponents({ source: root, output: pub, profile: 'public', publicComponents: PUBLIC_FIXTURE });
+    assert.notEqual(next.revision, first.revision);
+    assert.equal(read(path.join(pub, 'index.json')).profile, 'public');
+    assert.equal(fs.readdirSync(path.join(pub, '1.2.3')).length, 2);
+    await packCliComponents({ source: root, output: full });
+    assert.equal(read(path.join(full, 'index.json')).profile, 'full');
 });
 
 test('a checkout whose line endings git converted is refused instead of publishing under its own revision', needsBuild, async t => {
@@ -1106,6 +1186,21 @@ test('the entry is packed only for a revision that is published, and a tarball t
     const forced = await packCliEntry({ ...options, registry: 'https://example.test/moved', force: true });
     assert.equal(forced.entry.file, first.entry.file);
     assert.notDeepEqual(fs.readFileSync(first.entry.file), bytes);
+
+    // The indexes alone are not a published revision: the archive of the runtime has to be in the directory, whole.
+    const runtimeArchive = archiveOf(output, published, 'base');
+    const runtimeBytes = fs.readFileSync(runtimeArchive);
+    const noRuntime = /lists the runtime of revision [0-9a-f]{12}, but its archive is not in \S+, or not complete \(1\.2\.3\/[0-9a-f]{12}\/base-[0-9a-f]{16}\.tgz\)[\s\S]*--allow-unpublished/;
+    fs.writeFileSync(runtimeArchive, runtimeBytes.subarray(0, 64));
+    await assert.rejects(packCliEntry({ ...options, packageVersion: '1.2.5' }), noRuntime);
+    fs.rmSync(runtimeArchive);
+    await assert.rejects(packCliEntry({ ...options, packageVersion: '1.2.5' }), noRuntime);
+    assert.ok(!fs.existsSync(path.join(output, 'npm', 'cocos-cli-1.2.5.tgz')));
+    // A registry whose archives are stored elsewhere says so.
+    await packCliEntry({ ...options, packageVersion: '1.2.5', allowUnpublished: true });
+    assert.ok(fs.existsSync(path.join(output, 'npm', 'cocos-cli-1.2.5.tgz')));
+    fs.writeFileSync(runtimeArchive, runtimeBytes);
+    await packCliEntry({ ...options, packageVersion: '1.2.6' });
 
     // The CLI was rebuilt since the components were published: the entry says which revision the registry has.
     write(root, 'dist/a/index.js', "require('commander'); // rebuilt");
