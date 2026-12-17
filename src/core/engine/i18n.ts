@@ -38,7 +38,7 @@ function resolveMixedReference(i18n: I18n, value: string): string | null | undef
 }
 
 export function translateMixedDisplayText(i18n: I18n, value: string): string {
-    if (!value.startsWith(referencePrefix + enginePrefix)) return i18n.transI18nName(value);
+    if (!value.startsWith(referencePrefix)) return value;
     return resolveMixedReference(i18n, value) ?? value;
 }
 
@@ -94,8 +94,7 @@ export function localizePropertyDisplay(
     for (const field of automaticDisplayFields) {
         const text = dump[field];
         if (typeof text !== 'string' || !text.startsWith(referencePrefix)) continue;
-        const result = text.startsWith(referencePrefix + enginePrefix)
-            ? resolveMixedReference(i18n, text) : i18n.transI18nName(text);
+        const result = resolveMixedReference(i18n, text);
         if (result === null && field === 'tooltip') {
             delete dump.tooltip;
         } else {

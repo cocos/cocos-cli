@@ -2,7 +2,6 @@ import { readFileSync } from 'fs';
 import path from 'path';
 import lodash from 'lodash';
 import ts from 'typescript';
-import i18n from '../base/i18n';
 import type { ICocosConfigurationPropertySchema } from '../configuration/script/metadata';
 import { objectSchema, translateMetadataText } from '../configuration/script/metadata';
 import type { IEngineConfig } from './@types/config';
@@ -116,6 +115,7 @@ export function getEngineDynamicConfigDefaults(options: IEngineDynamicConfigOpti
 export function getEngineDynamicConfigMetadata(
     options: IEngineDynamicConfigOptions,
     translate: TranslateDisplayText,
+    language: string,
 ): IEngineDynamicMetadataSchemas {
     const config = readDynamicConfig(options.engineRoot);
     if (!config) {
@@ -131,7 +131,7 @@ export function getEngineDynamicConfigMetadata(
         includeModules: buildIncludeModulesSchema(getDefaultModules(features), features),
         flagProperties,
         flagsObject: buildFlagsObjectSchema(flagProperties),
-        macroProperties: buildMacroProperties(config.macros),
+        macroProperties: buildMacroProperties(config.macros, language),
     };
 }
 
@@ -271,9 +271,9 @@ function buildFlagsObjectSchema(
     });
 }
 
-function buildMacroProperties(macros: IMacroDescriptor[]): Record<string, ICocosConfigurationPropertySchema> {
+function buildMacroProperties(macros: IMacroDescriptor[], language: string): Record<string, ICocosConfigurationPropertySchema> {
     const properties: Record<string, ICocosConfigurationPropertySchema> = {};
-    const locale = i18n._lang ?? 'zh';
+    const english = language.split('-')[0].toLowerCase() === 'en';
 
     for (const macro of macros) {
         const { en, zh } = macro.descriptions;
@@ -281,7 +281,7 @@ function buildMacroProperties(macros: IMacroDescriptor[]): Record<string, ICocos
             type: inferPrimitiveSchemaType(macro.default),
             default: macro.default,
             title: macro.key,
-            description: locale === 'en' ? en ?? zh : zh ?? en,
+            description: english ? en ?? zh : zh ?? en,
         };
     }
 

@@ -54,7 +54,7 @@ describe('engine render-config localization', () => {
             const metadata = getEngineDynamicConfigMetadata({
                 engineRoot: TestGlobalEnv.engineRoot,
                 fallbackConfig: Engine.getConfig(true),
-            }, value => translateEngineDisplayText(i18n, value));
+            }, value => translateEngineDisplayText(i18n, value), i18n._lang);
             const items = metadata.includeModules.items;
             if (!items || Array.isArray(items)) throw new Error('Expected module options');
             expect(details.label).toBe(label);
@@ -62,6 +62,16 @@ describe('engine render-config localization', () => {
         } finally {
             i18n.registerLanguagePatch('en', 'ENGINE.features.core', { label: original });
         }
+    });
+
+    it('selects macro documentation using the supplied language independently of the host', async () => {
+        await i18n.setLanguage('zh');
+        const options = { engineRoot: TestGlobalEnv.engineRoot, fallbackConfig: Engine.getConfig(true) };
+        const macro = (language: string) => getEngineDynamicConfigMetadata(options, value => value, language)
+            .macroProperties.ENABLE_TILEDMAP_CULLING;
+        expect(macro('en-US').description).toContain('tiled map');
+        expect(macro('zh').description).toContain('瓦片地图');
+        expect(i18n._lang).toBe('zh');
     });
 
     it('only localizes display fields and preserves unresolved display references', () => {

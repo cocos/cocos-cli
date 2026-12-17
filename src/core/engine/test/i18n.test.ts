@@ -44,6 +44,23 @@ describe('Engine display metadata', () => {
         expect(attributes.tooltip).toBe(tooltip);
     });
 
+    it('preserves empty and missing extension labels and omits invalid tooltips', () => {
+        i18n.registerLanguagePatch('zh', 'extension', { empty: '', group: { label: '标签' } });
+        i18n.registerLanguagePatch('en', 'extension', { empty: 'Fallback' });
+        expect(translateMixedDisplayText(i18n, 'i18n:extension.empty')).toBe('');
+        expect(translateMixedDisplayText(i18n, 'i18n:extension.missing')).toBe('i18n:extension.missing');
+        const attributes = { displayName: 'i18n:extension.empty', tooltip: 'i18n:extension.group' };
+        const dump = { ...attributes, path: 'key', value: 'i18n:extension.group.label' };
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            localizePropertyDisplay(i18n, dump, attributes, {}, () => '');
+            expect(dump).toEqual({ displayName: '', path: 'key', value: 'i18n:extension.group.label' });
+            expect(warn).toHaveBeenCalledWith(expect.any(String), 'extension.group');
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
     it('interpolates a zero index without modifying frozen Engine parameters', () => {
         i18n.registerLanguagePatch('zh', 'ENGINE', { poses: 'Pose {elementIndex} / $t(ENGINE.label.font_size)' });
         const parameters = Object.freeze({ elementIndex: 0 });

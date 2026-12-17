@@ -14,13 +14,13 @@ jest.mock('../scene-process/service/dump/light-probe-metadata', () => ({ withLig
 jest.mock('../scene-process/service/dump/lightmap-metadata', () => ({ withLightmapTextureType: (attrs: object) => attrs }));
 jest.mock('../scene-process/service/prefab/utils', () => ({ prefabUtils: { getMountedRoot: () => undefined } }));
 jest.mock('../scene-process/service/core', () => ({ Service: {} }));
-jest.mock('../scene-process/i18n', () => ({
-    __esModule: true,
-    default: { transI18nName: (value: string) => value === 'i18n:scene.test' ? 'Scene label' : value },
+jest.mock('../scene-process/rpc', () => ({
+    Rpc: { getInstance: () => ({ request: async () => ({ lang: 'en', data: { en: { scene: { test: 'Scene label' } } } }) }) },
 }));
 jest.mock('cc', () => ({ MobilityMode: {}, js: { getClassName: () => '' } }));
 
 import { encodeNode, encodeObject, encodeScene } from '../scene-process/service/dump/encode';
+import { initLocalI18n } from '../scene-process/i18n';
 import type { Node } from 'cc';
 
 class ProbeInfo {
@@ -40,7 +40,8 @@ describe('node dump projection before encoding', () => {
     const globals = globalThis as typeof globalThis & { cc?: unknown; EditorExtends?: unknown };
     const previousCC = globals.cc;
     const previousEditor = globals.EditorExtends;
-    beforeAll(() => {
+    beforeAll(async () => {
+        await initLocalI18n();
         globals.cc = {
             Class: { attr: () => ({ default: null }) },
             js: { isChildClassOf: () => false, getClassName: () => '' },

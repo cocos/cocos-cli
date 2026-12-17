@@ -416,7 +416,7 @@ describe('configuration metadata', () => {
                     flags: { LOAD_SPINE_MANUALLY: false },
                     macroConfig: { ENABLE_TILEDMAP_CULLING: true },
                 },
-            }, value => translateEngineDisplayText(runtime.i18n, value));
+            }, value => translateEngineDisplayText(runtime.i18n, value), runtime.i18n._lang);
             const items = includeModules.items;
             if (!items || Array.isArray(items)) throw new Error('Expected module options');
             return items.enumDescriptions ?? [];

@@ -22,7 +22,7 @@ export function createEngineMetadataNodes(options: IEngineMetadataOptions): ICoc
             flags: options.defaultConfig.flags,
             macroConfig: options.defaultConfig.macroConfig,
         },
-    }, value => translateEngineDisplayText(i18n, value));
+    }, value => translateEngineDisplayText(i18n, value), i18n._lang);
     const moduleProjectDefaults = createDefaultEngineModuleProjectDefaults(options.engineRoot);
     const macroProperties = omitProperties(dynamicMetadata.macroProperties, [CUSTOM_PIPELINE_NAME_KEY]);
     const customPipelineNameDefault = options.defaultConfig.macroConfig?.[CUSTOM_PIPELINE_NAME_KEY];
