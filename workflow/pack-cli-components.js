@@ -537,7 +537,6 @@ async function packCliComponents(options) {
             const candidates = { ...(publicProfile ? {} : index.platforms), ...selectedPlatforms };
             index.platforms = Object.fromEntries(Object.entries(candidates).filter(([, name]) => index.components[name]));
         };
-        advertise();
         const publishAny = publishesPortable(options);
         for (const item of summary.components) {
             const component = planned.components[item.name];
@@ -562,9 +561,9 @@ async function packCliComponents(options) {
             const archive = await writeArchive(component.files, planned.root, directory, baseName);
             Object.assign(item, { sha256: archive.sha256, bytes: archive.bytes });
             entry.artifacts[item.artifact] = { file: `${relative}/${archive.file}`, sha256: archive.sha256, bytes: archive.bytes, files: item.files, unpackedBytes: item.unpackedBytes };
-            advertise();
-            await writeJson(indexFile, index); // 每写完一个就落盘，中途打断也留下可用的索引
         }
+        // 索引到这里才写，而且只写一次：压缩包先全部写好，依赖查过都在，再整体替换。
+        // 中途停下的话，下载源上还是上一份索引；不会出现组件已经登记、它依赖的组件还没写进来的索引。
         advertise();
         for (const [name, component] of Object.entries(index.components)) {
             const absent = component.deps.filter(dep => !index.components[dep]);

@@ -757,6 +757,36 @@ test('--components must include the dependencies of what it selects, and platfor
     assert.ok(more.components.filter(component => component.name !== 'build').every(component => component.kept));
 });
 
+test('a publish that stops midway leaves the index that was there, never one that lists a component without what it depends on', needsBuild, async t => {
+    const { resolveComponentOrder } = manager();
+    const { root, output } = await fixture(t);
+    const first = await packCliComponents({ source: root, output, components: ['base'] });
+    const indexFile = path.join(output, '1.2.3', revisionTag(first), 'index.json');
+    const before = fs.readFileSync(indexFile, 'utf8');
+
+    // build is written first and depends on a; the publisher stops before a is written.
+    const written = [];
+    await assert.rejects(packCliComponents({
+        source: root, output, components: ['build', 'a', 'base'],
+        onProgress: item => { if (item.name === 'a') throw new Error('publisher stopped'); written.push(item.name); },
+    }), /publisher stopped/);
+    assert.deepEqual(written, ['build']);
+    assert.equal(fs.readFileSync(indexFile, 'utf8'), before, 'the index is the one published before');
+    const live = read(indexFile);
+    assert.deepEqual(Object.keys(live.components), ['base']);
+    assert.deepEqual(live.platforms, {}, 'web is not advertised while build is not installable');
+    assert.doesNotThrow(() => resolveComponentOrder(live.components, Object.keys(live.components)));
+    assert.equal(fs.existsSync(path.join(output, '.publish.lock')), false);
+
+    // Running it again publishes all three.
+    const again = await packCliComponents({ source: root, output, components: ['build', 'a', 'base'] });
+    assert.equal(again.revision, first.revision);
+    const complete = read(indexFile);
+    assert.deepEqual(Object.keys(complete.components).sort(), ['a', 'base', 'build']);
+    assert.deepEqual(complete.platforms, { web: 'build' });
+    assert.doesNotThrow(() => resolveComponentOrder(complete.components, Object.keys(complete.components)));
+});
+
 test('--force never puts different bytes behind a published archive URL', needsBuild, async t => {
     const { root, output } = await fixture(t);
     const first = await packCliComponents({ source: root, output });
@@ -831,6 +861,31 @@ test('a stored index without this machine\'s archive is refreshed from the regis
     assert.deepEqual(await ensureComponents(['extras'], install), ['extras']);
 });
 
+test('--all leaves out a component when something it depends on cannot be installed on this machine, and installs the rest', needsBuild, async t => {
+    const { resolveCliInstall, availableComponents, ensureComponents } = manager();
+    const { entry, env, summary, output } = await installedEntry(t);
+    const install = resolveCliInstall(entry, env);
+    assert.deepEqual((await availableComponents(install)).sort(), ['a', 'base', 'build', 'c', 'extras']);
+
+    // The registry has `a` for another machine only. build and c have archives of their own for this one, but both need a.
+    const indexFile = path.join(output, '1.2.3', revisionTag(summary), 'index.json');
+    const index = read(indexFile);
+    index.components.a.artifacts = { 'plan9-mips': index.components.a.artifacts.any ?? index.components.a.artifacts[host] };
+    assert.ok(index.components.build.artifacts.any ?? index.components.build.artifacts[host]);
+    write(path.dirname(indexFile), 'index.json', index);
+    const fresh = resolveCliInstall(entry, { ...env, COCOS_CLI_STORE: path.join(path.dirname(output), 'store-2') });
+    const available = await availableComponents(fresh);
+    assert.deepEqual(available.sort(), ['base', 'extras']);
+    assert.deepEqual((await ensureComponents(available, fresh)).sort(), ['base', 'extras']);
+    await assert.rejects(ensureComponents(['build'], fresh), /has no component a of CLI 1\.2\.3 for/);
+
+    // A component whose dependency the index does not list at all is left out the same way.
+    delete index.components.a;
+    write(path.dirname(indexFile), 'index.json', index);
+    const third = resolveCliInstall(entry, { ...env, COCOS_CLI_STORE: path.join(path.dirname(output), 'store-3') });
+    assert.deepEqual((await availableComponents(third)).sort(), ['base', 'extras']);
+});
+
 test('the engine registry a CLI entry carries is what diagnostics report and use', t => {
     const { diagnose } = require('../engine-diagnostics');
     const root = temporary(t);
@@ -861,21 +916,21 @@ test('the engine registry a CLI entry carries is what diagnostics report and use
     assert.equal(diagnose(root, { defaultRegistry }).parts.registry, defaultRegistry);
 });
 
-test('a lock owner file that is incomplete is unreadable, and unreadable locks are only reclaimed once they are stale', needsBuild, async t => {
+const lockOptions = (timeoutMs, more = {}) => ({ timeoutMs, waiting: 'waiting', timedOut: owner => `timed out${owner}`, ...more });
+const deadPid = () => spawnSync(process.execPath, ['-e', '']).pid;
+
+test('a lock file that names no complete owner is unreadable, and is only taken over after the grace period', needsBuild, async t => {
     const { withDirectoryLock } = require(path.join(cli, 'dist', 'entry', 'store.js'));
     const root = temporary(t);
     const lock = path.join(root, 'lock');
-    const options = timeoutMs => ({ timeoutMs, waiting: 'waiting', timedOut: owner => `timed out${owner}` });
     t.mock.method(console, 'error', () => undefined);
     for (const text of ['{', '{}', '{"pid":"12"}', '{"pid":12}', '{"pid":-1,"host":"x"}', 'null']) {
-        write(root, 'lock/owner.json', text);
-        await assert.rejects(withDirectoryLock(lock, options(300), async () => 'stolen'), /timed out/, `incomplete owner ${text} is not an abandoned lock`);
-        assert.ok(fs.existsSync(path.join(lock, 'owner.json')));
+        write(root, 'lock/another.json', text);
+        await assert.rejects(withDirectoryLock(lock, lockOptions(300), async () => 'stolen'), /timed out/, `incomplete owner ${text} is not an abandoned lock`);
+        assert.deepEqual(fs.readdirSync(lock), ['another.json']);
     }
-    const old = new Date(Date.now() - 60_000);
-    fs.utimesSync(lock, old, old);
-    assert.equal(await withDirectoryLock(lock, options(300), async () => 'taken over'), 'taken over');
-    assert.ok(!fs.existsSync(lock));
+    assert.equal(await withDirectoryLock(lock, lockOptions(5000, { graceMs: 100, pollMs: 20 }), async () => 'taken over'), 'taken over');
+    assert.deepEqual(fs.readdirSync(root), [], 'the lock and what was prepared to take it are gone');
 });
 
 test('waiters that find a dead owner cannot both take the lock', needsBuild, async t => {
@@ -884,11 +939,11 @@ test('waiters that find a dead owner cannot both take the lock', needsBuild, asy
     const lock = path.join(root, 'lock');
     t.mock.method(console, 'error', () => undefined);
     for (let round = 0; round < 5; round++) {
-        write(root, 'lock/owner.json', { pid: spawnSync(process.execPath, ['-e', '']).pid, host: os.hostname(), since: Date.now() });
+        write(root, 'lock/abandoned.json', { pid: deadPid(), host: os.hostname(), since: Date.now() });
         let inside = 0;
         let maximum = 0;
         let entered = 0;
-        await Promise.all(Array.from({ length: 8 }, () => withDirectoryLock(lock, { timeoutMs: 20_000, waiting: 'waiting', timedOut: owner => `timed out${owner}` }, async () => {
+        await Promise.all(Array.from({ length: 8 }, () => withDirectoryLock(lock, lockOptions(20_000, { pollMs: 10 }), async () => {
             inside++; entered++;
             maximum = Math.max(maximum, inside);
             await new Promise(resolve => setTimeout(resolve, 20));
@@ -896,22 +951,91 @@ test('waiters that find a dead owner cannot both take the lock', needsBuild, asy
         })));
         assert.equal(maximum, 1, 'at most one holder at a time');
         assert.equal(entered, 8);
-        assert.ok(!fs.existsSync(lock) && !fs.existsSync(`${lock}.reclaim`));
+        assert.deepEqual(fs.readdirSync(root), []);
     }
 });
 
-test('the lock owner is written whole, and a holder never removes a lock that now belongs to someone else', needsBuild, async t => {
+test('the lock owner is written whole under a name of its own, and a holder releases nothing but that', needsBuild, async t => {
     const { withDirectoryLock } = require(path.join(cli, 'dist', 'entry', 'store.js'));
     const root = temporary(t);
     const lock = path.join(root, 'lock');
-    await withDirectoryLock(lock, { timeoutMs: 1000, waiting: 'waiting', timedOut: owner => `timed out${owner}` }, async () => {
-        const owner = read(path.join(lock, 'owner.json'));
+    await withDirectoryLock(lock, lockOptions(1000), async () => {
+        const names = fs.readdirSync(lock);
+        assert.equal(names.length, 1, 'one owner file and nothing else');
+        const owner = read(path.join(lock, names[0]));
         assert.equal(owner.pid, process.pid);
         assert.equal(owner.host, os.hostname());
-        assert.equal(typeof owner.token, 'string');
-        assert.deepEqual(fs.readdirSync(lock), ['owner.json'], 'no temporary files remain beside the owner');
-        // Pretend another process took the lock over after deciding this one was gone.
-        write(root, 'lock/owner.json', { pid: process.pid, host: os.hostname(), since: 1, token: 'someone-else' });
+        assert.equal(names[0], `${owner.token}.json`);
+        // The lock was taken over while this holder was stalled: its file is gone and the new holder's is there.
+        fs.rmSync(path.join(lock, names[0]));
+        write(root, 'lock/someone-else.json', { pid: process.pid, host: os.hostname(), since: 1, token: 'someone-else' });
     });
-    assert.equal(read(path.join(lock, 'owner.json')).token, 'someone-else');
+    assert.deepEqual(fs.readdirSync(lock), ['someone-else.json']);
+});
+
+test('a waiter stalled since it saw an abandoned lock cannot remove the lock taken after it', needsBuild, async t => {
+    const { withDirectoryLock, readLockOwners, dropLockOwners } = require(path.join(cli, 'dist', 'entry', 'store.js'));
+    const root = temporary(t);
+    const lock = path.join(root, 'lock');
+    t.mock.method(console, 'error', () => undefined);
+    write(root, 'lock/abandoned.json', { pid: deadPid(), host: os.hostname(), since: Date.now() });
+    // The first waiter saw the abandoned lock and decided to take it over, then stalled. For how long makes no difference.
+    const seen = (await readLockOwners(lock)).map(entry => entry.name);
+    assert.deepEqual(seen, ['abandoned.json']);
+
+    // A second waiter took it over and is at work.
+    let entered;
+    let finish;
+    const inside = new Promise(resolve => { entered = resolve; });
+    const holder = withDirectoryLock(lock, lockOptions(5000), () => { entered(); return new Promise(resolve => { finish = resolve; }); });
+    await inside;
+    const held = fs.readdirSync(lock);
+    assert.equal(held.length, 1);
+    assert.notEqual(held[0], 'abandoned.json');
+
+    // The first waiter resumes and removes what it saw: the name of the abandoned lock. The lock held now is untouched,
+    // and nobody else gets in while it is held.
+    await dropLockOwners(lock, seen);
+    assert.deepEqual(fs.readdirSync(lock), held);
+    await assert.rejects(withDirectoryLock(lock, lockOptions(300, { pollMs: 20 }), async () => 'entered'), /timed out/);
+    assert.deepEqual(fs.readdirSync(lock), held);
+
+    finish();
+    await holder;
+    assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test('a lock held from another machine, or by a process number in use on this one, is not taken over; the error names the file to delete', needsBuild, async t => {
+    const { withDirectoryLock } = require(path.join(cli, 'dist', 'entry', 'store.js'));
+    const root = temporary(t);
+    const lock = path.join(root, 'lock');
+    t.mock.method(console, 'error', () => undefined);
+    const file = path.join(lock, 'elsewhere.json');
+    write(root, 'lock/elsewhere.json', { pid: deadPid(), host: 'another-machine', since: 1, token: 'elsewhere' });
+    await assert.rejects(withDirectoryLock(lock, lockOptions(300, { pollMs: 20 }), async () => 'stolen'), error => {
+        assert.match(error.message, /^timed out \(pid \d+\)\. It was started on another-machine, which cannot be checked from this machine\./);
+        assert.ok(error.message.includes(`delete ${file} and try again`), error.message);
+        return true;
+    });
+    // A process number that is in use here (this test's parent, or init) may belong to another program by now.
+    write(root, 'lock/elsewhere.json', { pid: process.ppid || 1, host: os.hostname(), since: 1, token: 'elsewhere' });
+    await assert.rejects(withDirectoryLock(lock, lockOptions(300, { pollMs: 20 }), async () => 'stolen'), error => {
+        assert.ok(error.message.includes(`is running on this machine`) && error.message.includes(`delete ${file} and try again`), error.message);
+        return true;
+    });
+    assert.deepEqual(fs.readdirSync(lock), ['elsewhere.json']);
+    // Deleting the named file is all it takes.
+    fs.rmSync(file);
+    assert.equal(await withDirectoryLock(lock, lockOptions(2000, { pollMs: 20 }), async () => 'entered'), 'entered');
+    assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test('a lock that records this very process but that it does not hold was left by an earlier process with the same number', needsBuild, async t => {
+    const { withDirectoryLock } = require(path.join(cli, 'dist', 'entry', 'store.js'));
+    const { threadId } = require('node:worker_threads');
+    const root = temporary(t);
+    const lock = path.join(root, 'lock');
+    write(root, 'lock/earlier.json', { pid: process.pid, thread: threadId, host: os.hostname(), since: 1, token: 'earlier' });
+    assert.equal(await withDirectoryLock(lock, lockOptions(2000, { pollMs: 20 }), async () => 'entered'), 'entered');
+    assert.deepEqual(fs.readdirSync(root), []);
 });

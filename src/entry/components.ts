@@ -298,7 +298,7 @@ function artifactOf(index: CliIndex, name: string): { key: string; artifact: Reg
     return Object.hasOwn(artifacts, key) ? { key, artifact: artifacts[key] } : undefined;
 }
 
-/** 要装的组件都认识，而且下载源给这台机器提供 */
+/** 要装的组件和它们依赖的组件，索引都认识，而且还没装的那些下载源都给这台机器提供 */
 function installable(install: CliInstall, index: CliIndex, names: readonly string[]): boolean {
     try { return missing(install, index, names).every(name => artifactOf(index, name)); } catch { return false; }
 }
@@ -450,9 +450,12 @@ export async function describeComponents(install: CliInstall = cliInstall()): Pr
     };
 }
 
-/** 下载源给这台机器提供的所有组件 */
+/**
+ * 这台机器装得上的所有组件：它自己和它依赖的每一个组件，要么已经装好，要么下载源给这台机器提供了压缩包。
+ * 只看组件自己有没有压缩包不够：依赖的组件这台机器装不上的话，--all 会因为它整个失败，连装得上的也不装了。
+ */
 export async function availableComponents(install: CliInstall = cliInstall()): Promise<string[]> {
     if (!install.managed) return [];
     const index = await loadIndex(install);
-    return Object.keys(index.components).filter(name => index.components[name].artifacts[hostKey()] ?? index.components[name].artifacts.any);
+    return Object.keys(index.components).filter(name => installable(install, index, [name]));
 }

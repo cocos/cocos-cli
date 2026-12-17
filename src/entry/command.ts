@@ -56,7 +56,9 @@ export class ComponentCommand {
                         ? await availableComponents()
                         : [...new Set([...components, ...await componentsFor([], options.platform ?? [])])];
                     if (!requested.length) {
-                        console.error(`Name the components or target platforms to install, or pass --all. See: ${install.command} component list`);
+                        console.error(options.all
+                            ? `The registry publishes no CLI component that can be installed on this machine. See: ${install.command} component list`
+                            : `Name the components or target platforms to install, or pass --all. See: ${install.command} component list`);
                         process.exitCode = 1;
                         return;
                     }
