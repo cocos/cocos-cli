@@ -62,7 +62,7 @@ async function runCiTests(config, source, timeoutMs = 60 * 60 * 1000, options = 
             }
             report.sourceMode = 'copied';
             await fsp.mkdir(root);
-            const entries = ['src', 'tests', 'e2e', 'dist', 'static', 'workflow', 'packages', '@types', 'node_modules', '.github', '.vscodeignore', 'package.json', 'package-lock.json', 'tsconfig.json', 'jest.config.ts', 'engine-compatibility.json'];
+            const entries = ['src', 'tests', 'e2e', 'dist', 'static', 'workflow', 'packages', '@types', 'node_modules', '.github', '.vscodeignore', 'package.json', 'package-lock.json', 'tsconfig.json', 'jest.config.ts', 'engine-compatibility.json', 'engine-parts.json'];
             for (const entry of [...entries, ...['jest.parallel.config.ts', 'jest.serial.config.ts'].filter(file => fs.existsSync(path.join(source, file)))]) {
                 await fsp.cp(path.join(source, entry), path.join(root, entry), { recursive: true, dereference: true, filter: file => {
                     const rel = path.relative(source, file).replace(/\\/g, '/');

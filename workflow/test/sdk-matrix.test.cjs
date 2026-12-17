@@ -35,7 +35,7 @@ test('full CI gate keeps unit failure, still runs E2E, and binds copied tests to
     for (const entry of ['src', 'tests', 'e2e', 'dist', 'static', 'workflow', 'packages', '@types', 'node_modules', '.github']) fs.mkdirSync(path.join(source, entry), { recursive: true });
     write(path.join(source, '.vscodeignore'), 'packages/asset-db/test');
     write(path.join(source, 'package.json'), { version: '1.0.0' });
-    for (const file of ['package-lock.json', 'tsconfig.json', 'engine-compatibility.json']) write(path.join(source, file), {});
+    for (const file of ['package-lock.json', 'tsconfig.json', 'engine-compatibility.json', 'engine-parts.json']) write(path.join(source, file), {});
     write(path.join(source, 'jest.config.ts'), '');
     const sentry = "exports.config = { dsn: 'https://example.com/test' };";
     write(path.join(source, 'src/core/base/sentry.ts'), sentry);
