@@ -10,7 +10,7 @@ export class LoginCommand extends BaseCommand {
     register(): void {
         this.program
             .command('login')
-            .description('Sign in with the browser through a local OAuth callback (authorization code with PKCE). COCOS_AUTH_URL overrides the authorization service.')
+            .description('Sign in with the browser through a local OAuth callback (authorization code with PKCE). COCOS_AUTH_URL overrides the authorization service, COCOS_TOKEN_URL the address of its token endpoint when that is on another host.')
             .option('--timeout <seconds>', 'Seconds to wait for the browser callback', '180')
             .action(async (options: { timeout?: string }) => {
                 try {

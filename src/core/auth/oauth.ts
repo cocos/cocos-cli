@@ -34,6 +34,14 @@ export function resolveAuthUrl(env: NodeJS.ProcessEnv = process.env): string {
     return readServiceUrl(env.COCOS_AUTH_URL, OAUTH_ENDPOINTS.auth, 'COCOS_AUTH_URL');
 }
 
+/**
+ * The address the token endpoint sits under. It is the authorization address unless COCOS_TOKEN_URL names
+ * another one: a deployment may serve the sign-in page and the token endpoint from different hosts.
+ */
+export function resolveTokenUrl(env: NodeJS.ProcessEnv = process.env): string {
+    return readServiceUrl(env.COCOS_TOKEN_URL, resolveAuthUrl(env), 'COCOS_TOKEN_URL');
+}
+
 export interface TokenSession {
     access_token: string;
     /** Present when the authorization service grants this client refresh. */
@@ -232,7 +240,7 @@ export interface AuthCodeGrant {
 }
 
 export async function exchangeAuthCode(
-    authBase: string,
+    tokenBase: string,
     grant: AuthCodeGrant,
     fetchImpl: typeof fetch = fetch,
     timeoutMs: number = TOKEN_EXCHANGE_TIMEOUT_MS,
@@ -245,7 +253,7 @@ export async function exchangeAuthCode(
         client_id: OAUTH_CLIENT_ID,
         code_verifier: grant.codeVerifier,
     });
-    return requestToken(authBase, OAUTH_PATHS.token, {
+    return requestToken(tokenBase, OAUTH_PATHS.token, {
         method: 'POST',
         redirect: 'error',
         headers: {
@@ -265,8 +273,9 @@ export async function startLogin(options: {
     tokenTimeoutMs?: number;
 }): Promise<void> {
     const log = options.log ?? ((line: string) => console.log(line));
-    // Fail on a bad COCOS_AUTH_URL before opening a browser or accepting a callback.
+    // Fail on a bad COCOS_AUTH_URL or COCOS_TOKEN_URL before opening a browser or accepting a callback.
     const authBase = resolveAuthUrl();
+    const tokenBase = resolveTokenUrl();
     const state = randomBytes(32).toString('base64url');
     // The verifier stays in this process; only its hash goes through the browser.
     const pkce = createPkcePair();
@@ -298,7 +307,7 @@ export async function startLogin(options: {
             }),
         ]);
         const tokens = await exchangeAuthCode(
-            authBase,
+            tokenBase,
             { code, redirectUri: callback.redirectUri, codeVerifier: pkce.verifier },
             options.fetchImpl,
             options.tokenTimeoutMs ?? TOKEN_EXCHANGE_TIMEOUT_MS,
@@ -323,7 +332,7 @@ export function runLogout(sessionFile: string, log: (line: string) => void = con
 }
 
 async function requestToken(
-    authBase: string,
+    tokenBase: string,
     path: string,
     init: RequestInit,
     fetchImpl: typeof fetch,
@@ -334,7 +343,7 @@ async function requestToken(
     let response: Response;
     try {
         try {
-            response = await fetchImpl(`${trimSlash(authBase)}${path}`, {
+            response = await fetchImpl(`${trimSlash(tokenBase)}${path}`, {
                 ...init,
                 redirect: 'error',
                 signal: controller.signal,
@@ -425,11 +434,25 @@ async function readTokenBody(response: Response): Promise<TokenBody> {
 }
 
 /**
- * OAuth error codes are short lowercase identifiers (`invalid_grant`, `access_denied`). Anything else the
- * service or a redirect sends is free text that may carry credentials, and is not printed.
+ * The error codes of the authorization response (RFC 6749 §4.1.2.1) and of the token response (§5.2).
+ * Only these are printed, from this list. Anything else the service or a redirect sends is text this
+ * program does not know, which may carry credentials whatever its shape, and gets the generic message.
  */
+const OAUTH_ERROR_CODES: ReadonlySet<string> = new Set([
+    'access_denied',
+    'invalid_client',
+    'invalid_grant',
+    'invalid_request',
+    'invalid_scope',
+    'server_error',
+    'temporarily_unavailable',
+    'unauthorized_client',
+    'unsupported_grant_type',
+    'unsupported_response_type',
+]);
+
 function describeOAuthError(value: unknown): string {
-    return typeof value === 'string' && /^[a-z_]{1,40}$/.test(value) ? ` (${value})` : '';
+    return typeof value === 'string' && OAUTH_ERROR_CODES.has(value) ? ` (${value})` : '';
 }
 
 function isValidExpireAt(value: unknown): value is number {

@@ -14,6 +14,7 @@ import {
     openBrowser,
     readSession,
     resolveAuthUrl,
+    resolveTokenUrl,
     startLogin,
     windowsBrowserLaunch,
     writeSession,
@@ -78,6 +79,19 @@ describe('oauth login', () => {
         expect(() => resolveAuthUrl({ COCOS_AUTH_URL: 'http://evil.example/' } as NodeJS.ProcessEnv)).toThrow('https');
     });
 
+    it('takes the token endpoint from COCOS_TOKEN_URL when it is on another address', () => {
+        // Without it the token endpoint sits under the authorization address, path prefix included.
+        expect(resolveTokenUrl({} as NodeJS.ProcessEnv)).toBe(OAUTH_ENDPOINTS.auth);
+        expect(resolveTokenUrl({ COCOS_AUTH_URL: 'https://auth.example.test/oauth/' } as NodeJS.ProcessEnv)).toBe('https://auth.example.test/oauth');
+        const env = { COCOS_AUTH_URL: 'https://auth.example.test/oauth', COCOS_TOKEN_URL: 'https://api.example.test/open/oauth2/' } as NodeJS.ProcessEnv;
+        expect(resolveAuthUrl(env)).toBe('https://auth.example.test/oauth');
+        expect(resolveTokenUrl(env)).toBe('https://api.example.test/open/oauth2');
+        // The same rules as the authorization address: a URL, and https unless it is this machine.
+        expect(() => resolveTokenUrl({ COCOS_TOKEN_URL: 'not a url' } as NodeJS.ProcessEnv)).toThrow('COCOS_TOKEN_URL');
+        expect(() => resolveTokenUrl({ COCOS_TOKEN_URL: 'http://evil.example/' } as NodeJS.ProcessEnv)).toThrow('https');
+        expect(resolveTokenUrl({ COCOS_TOKEN_URL: 'http://127.0.0.1:8080' } as NodeJS.ProcessEnv)).toBe('http://127.0.0.1:8080');
+    });
+
     it('rejects a callback whose state does not match and does not claim sign-in success', async () => {
         const server = await createLoginCallbackServer('expected');
         try {
@@ -120,6 +134,16 @@ describe('oauth login', () => {
         } finally {
             await other.close();
         }
+
+        // A value with the shape of an error code that is not one of the OAuth error codes is not printed either.
+        const unknown = await createLoginCallbackServer('expected');
+        try {
+            const waiting = unknown.waitForCode().then(() => undefined, (error: Error) => error);
+            await fetch(`${unknown.redirectUri}?state=expected&error=secret_credential`);
+            expect((await waiting)?.message).toBe('Sign-in was not completed. Run cocos login again.');
+        } finally {
+            await unknown.close();
+        }
     });
 
     it('validates the service URL before opening the browser', async () => {
@@ -142,6 +166,54 @@ describe('oauth login', () => {
             } else {
                 process.env.COCOS_AUTH_URL = previous;
             }
+        }
+    });
+
+    it('signs in against a service whose token endpoint is on another host than its sign-in page', async () => {
+        const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-oauth-'));
+        const previous = { auth: process.env.COCOS_AUTH_URL, token: process.env.COCOS_TOKEN_URL };
+        process.env.COCOS_AUTH_URL = 'https://auth.example.test/oauth';
+        process.env.COCOS_TOKEN_URL = 'https://api.example.test/open/oauth2';
+        let authorize: URL | undefined;
+        const requested: string[] = [];
+        try {
+            await startLogin({
+                sessionFile: join(directory, 'auth.json'),
+                timeoutMs: 5000,
+                log: () => undefined,
+                fetchImpl: async (input) => {
+                    requested.push(String(input));
+                    // No refresh token: the service may grant this client an access token only.
+                    return tokenResponse({ access_token: 'secret-access-token', expires_in: 3600 });
+                },
+                open: (url) => {
+                    authorize = new URL(url);
+                    void fetch(`${authorize.searchParams.get('redirect_uri')}?state=${authorize.searchParams.get('state')}&code=the-code`);
+                },
+            });
+            expect(`${authorize?.origin}${authorize?.pathname}`).toBe('https://auth.example.test/oauth/authorize');
+            expect(requested).toEqual(['https://api.example.test/open/oauth2/token']);
+            expect(readSession(join(directory, 'auth.json'))?.refresh_token).toBeUndefined();
+
+            // A bad token address stops the login before the browser opens.
+            process.env.COCOS_TOKEN_URL = 'http://evil.example/';
+            await expect(startLogin({
+                sessionFile: join(directory, 'auth.json'),
+                timeoutMs: 1000,
+                log: () => undefined,
+                open: () => {
+                    throw new Error('browser must not open');
+                },
+            })).rejects.toThrow('COCOS_TOKEN_URL');
+        } finally {
+            for (const [name, value] of [['COCOS_AUTH_URL', previous.auth], ['COCOS_TOKEN_URL', previous.token]] as const) {
+                if (value === undefined) {
+                    delete process.env[name];
+                } else {
+                    process.env[name] = value;
+                }
+            }
+            rmSync(directory, { recursive: true, force: true });
         }
     });
 
@@ -299,6 +371,10 @@ describe('oauth login', () => {
         const withText = async () => new Response(JSON.stringify({ error: 'secret credential 1', error_description: 'secret-credential' }), { status: 400 });
         const opaque = await exchangeAuthCode('https://auth.example', grant, withText).then(() => undefined, (error: Error) => error);
         expect(opaque?.message).toBe('Token request failed: HTTP 400.');
+
+        const unknownCode = async () => new Response(JSON.stringify({ error: 'secret_credential' }), { status: 400 });
+        const unknown = await exchangeAuthCode('https://auth.example', grant, unknownCode).then(() => undefined, (error: Error) => error);
+        expect(unknown?.message).toBe('Token request failed: HTTP 400.');
 
         const notJson = async () => new Response('<html>secret-credential</html>', { status: 502 });
         const gateway = await exchangeAuthCode('https://auth.example', grant, notJson).then(() => undefined, (error: Error) => error);
