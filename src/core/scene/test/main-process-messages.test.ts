@@ -1,6 +1,7 @@
 import { EventEmitter } from 'events';
 
-const assetManager = new EventEmitter();
+const assetManager: any = new EventEmitter();
+assetManager.changeOriginOf = jest.fn(() => undefined);
 const scriptManager = new EventEmitter();
 const assetChanged = jest.fn();
 const assetDeleted = jest.fn();
@@ -39,6 +40,7 @@ describe('main-process Asset DB notifications', () => {
         scriptManager.removeAllListeners();
         assetChanged.mockReset().mockResolvedValue(undefined);
         assetDeleted.mockReset().mockResolvedValue(undefined);
+        assetManager.changeOriginOf.mockReset().mockReturnValue(undefined);
     });
 
     afterEach(() => {
@@ -119,5 +121,17 @@ describe('main-process Asset DB notifications', () => {
         expect(assetManager.listenerCount('asset-add')).toBe(0);
         expect(assetManager.listenerCount('asset-change')).toBe(0);
         expect(assetManager.listenerCount('asset-delete')).toBe(0);
+    });
+
+    it('suppresses AssetProxy.assetChanged for build-gate internal reimports', async () => {
+        await listenModuleMessages();
+        assetManager.changeOriginOf.mockImplementation((uuid: string) => (uuid === 'gate-uuid' ? 'build-gate' : undefined));
+
+        assetManager.emit('asset-change', asset('gate-uuid'));
+        assetManager.emit('asset-change', asset('normal-uuid'));
+        await flushNotifications();
+
+        expect(assetChanged).toHaveBeenCalledTimes(1);
+        expect(assetChanged).toHaveBeenCalledWith('normal-uuid');
     });
 });

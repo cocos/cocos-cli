@@ -58,6 +58,31 @@ describe('project-options', () => {
         });
     });
 
+    describe('patchOptionsToSettings', () => {
+        it('passes a missing start scene through and maps a text scene to its runtime URL', async () => {
+            const { Engine } = await import('../../engine');
+            const getInfo = jest.spyOn(Engine, 'getInfo').mockReturnValue({ version: '4.0.0' } as any);
+            const getConfig = jest.spyOn(Engine, 'getConfig').mockReturnValue({ splashScreen: { totalTime: 0 } } as any);
+            try {
+                const { patchOptionsToSettings } = await import('../worker/builder/tasks/setting-task/utils/project-options');
+                const settings = { launch: {}, engine: {}, screen: {}, assets: {}, rendering: {}, animation: {} } as any;
+                const options = { customLayers: [], includeModules: [] } as any;
+
+                await patchOptionsToSettings(options, settings);
+                expect(settings.launch.launchScene).toBeUndefined();
+
+                await patchOptionsToSettings({ ...options, startScene: 'db://assets/Main.tscene' }, settings);
+                expect(settings.launch.launchScene).toBe('db://assets/Main.scene');
+
+                await patchOptionsToSettings({ ...options, startScene: 'db://assets/Main.scene' }, settings);
+                expect(settings.launch.launchScene).toBe('db://assets/Main.scene');
+            } finally {
+                getInfo.mockRestore();
+                getConfig.mockRestore();
+            }
+        });
+    });
+
     describe('getPhysicsConfig', () => {
         it('does not mutate physics config input', async () => {
             const { getPhysicsConfig } = await import('../worker/builder/tasks/setting-task/utils/project-options');

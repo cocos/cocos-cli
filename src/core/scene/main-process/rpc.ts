@@ -1,3 +1,4 @@
+import type { IEditorService } from '../common';
 import type { ChildProcess } from 'child_process';
 import type { IPublicServiceManager } from '../scene-process';
 import { ProcessRPC } from '../process-rpc';
@@ -10,6 +11,7 @@ import {
 import { SceneHostLocalExecutor } from './scene-host-local-executor';
 import { SceneSessionCoordinator } from '../session/coordinator';
 
+type HostEditorMethods = Pick<IEditorService, 'querySyncState' | 'setImplicitSaveCheckConflict'>;
 type AnySceneMethod = (...args: any[]) => any;
 type SceneServiceMethod<
     K extends keyof IPublicServiceManager,
@@ -142,6 +144,14 @@ export class RpcProxy implements SceneRpcClient {
         this.commandProviderRegistration = null;
         this.sharedSession?.reset();
         this.disposeCommandProvider(provider);
+    }
+
+    /** Host-only state access, outside the command queue and its revision sequence. */
+    public requestHostEditor<M extends keyof HostEditorMethods>(
+        method: M, args: Parameters<HostEditorMethods[M]>,
+    ): Promise<Awaited<ReturnType<HostEditorMethods[M]>>> {
+        if (!this.commandProvider) return Promise.reject(new Error('[Node] No Scene command provider is installed'));
+        return this.commandProvider.request('Editor', method, args);
     }
 
     public request<K extends keyof IPublicServiceManager, M extends keyof IPublicServiceManager[K]>(

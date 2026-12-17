@@ -27,6 +27,9 @@
                 "src/core/engine/dynamic-metadata.ts",
                 "src/core/engine/module-config-defaults.ts",
                 "src/core/engine/features/render-config.json",
+                "src/core/tscene/errors.ts",
+                "src/core/tscene/format-registry.ts",
+                "src/core/tscene/unpacked-id.ts",
                 "src/core/project-manager.ts",
                 "src/core/launcher.ts",
                 "src/core/extension-roots.ts",
@@ -53,6 +56,21 @@
             "paths": ["src/core/engine/", "src/api/engine/", "src/lib/engine/"],
             "entry": "core/engine/pack"
         },
+        "metadata": {
+            "deps": ["engine"],
+            "paths": ["src/core/metadata/"]
+        },
+        "tscene": {
+            "deps": ["metadata"],
+            "paths": [
+                "src/core/tscene/",
+                "src/lib/tscene/",
+                "src/commands/scene.ts",
+                "src/commands/validate.ts"
+            ],
+            "entry": "core/tscene/pack",
+            "commands": ["commands/scene", "commands/validate"]
+        },
         "scripting": {
             "deps": ["engine"],
             "paths": ["src/core/scripting/", "src/lib/scripting/"],
@@ -63,7 +81,7 @@
             "paths": ["src/core/simulator/", "src/lib/simulator/"]
         },
         "asset-pipeline": {
-            "deps": ["scripting"],
+            "deps": ["tscene", "scripting"],
             "paths": [
                 "src/core/assets/",
                 "src/core/filesystem/",
@@ -201,7 +219,8 @@
                 "asset-pipeline",
                 "simulator",
                 "mcp",
-                "scene"
+                "scene",
+                "tscene"
             ],
             "paths": ["src/lib/index.ts"]
         }

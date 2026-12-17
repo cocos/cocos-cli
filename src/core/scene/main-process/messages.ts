@@ -64,6 +64,9 @@ export async function listenModuleMessages() {
         }
     };
     const onAssetChanged = (asset: IAsset) => {
+        if (assetManager.changeOriginOf?.(asset.uuid) === 'build-gate') {
+            return;
+        }
         if (isScriptAsset(asset)) {
             enqueueAssetNotification('script', generation, () => ScriptProxy.scriptChange());
         }

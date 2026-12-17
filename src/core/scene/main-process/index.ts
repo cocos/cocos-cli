@@ -19,8 +19,10 @@ import { referenceImageFiles } from './reference-image-files';
 import { referenceImageStore } from './reference-image-store';
 import { lightFXBakeHost } from './lightfx-bake-host';
 import { reflectionProbeBakeHost } from './reflection-probe-bake-host';
+import type { textAssetHost } from './text-asset-host';
 
 export interface IMainModule {
+    textAssetHost: typeof textAssetHost;
     'assetManager': typeof assetManager;
     'programming': typeof scriptManager;
     'sceneConfigInstance': typeof sceneConfigInstance;

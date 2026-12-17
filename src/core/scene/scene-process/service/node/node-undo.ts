@@ -1,6 +1,8 @@
 import { Component, Node, type Scene } from 'cc';
 import { NodeEventType, type IUndoRedoResult, type IUndoScope } from '../../../common';
 import { Service } from '../core';
+import { canvasRevision } from '../core/canvas-revision';
+import { isCurrentCanvasNode } from './canvas-node';
 import dumpUtil from '../dump';
 import nodeMgr from './index';
 import { CreateNodeCommand } from '../undo/commands/create-node-command';
@@ -88,33 +90,44 @@ export class NodeUndoHelper {
         options: { label: string; type: string; record?: boolean; scope?: IUndoScope },
         mutate: () => Promise<boolean>,
     ): Promise<boolean> {
-        if (
-            options.record === false ||
-            Service.Undo?.isApplying?.() ||
-            Service.Undo?.hasActiveRecording?.(node.uuid)
-        ) {
-            return mutate();
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        if (!isCurrentCanvasNode(node)) {
+            console.warn(`${options.label} skipped: node ${node.uuid} is no longer in the open canvas`);
+            return false;
         }
-
-        const before = this.captureNodeSnapshots([node]);
-        for (const scene of getLightProbeSnapshotScenes([node])) {
-            if (scene !== node) {
-                before.set(scene.uuid, this._captureNodeSnapshot(scene, true));
+        const endWrite = canvasRevision.beginWrite();
+        try {
+            if (
+                options.record === false ||
+                Service.Undo?.isApplying?.() ||
+                Service.Undo?.hasActiveRecording?.(node.uuid)
+            ) {
+                return await mutate();
             }
-        }
-        const result = await mutate();
-        if (!result) {
-            return result;
-        }
 
-        const latestNode = NodeMgr.getNode(node.uuid) as Node | null;
-        if (!latestNode?.isValid) {
-            return result;
-        }
+            const before = this.captureNodeSnapshots([node]);
+            for (const scene of getLightProbeSnapshotScenes([node])) {
+                if (scene !== node) {
+                    before.set(scene.uuid, this._captureNodeSnapshot(scene, true));
+                }
+            }
+            const result = await mutate();
+            if (!result) {
+                return result;
+            }
 
-        const after = this._recaptureNodeSnapshots(before);
-        this.pushNodeSnapshotCommand(options.type, options.label, before, after, options.scope);
-        return result;
+            const latestNode = NodeMgr.getNode(node.uuid) as Node | null;
+            if (!latestNode?.isValid) {
+                return result;
+            }
+
+            const after = this._recaptureNodeSnapshots(before);
+            this.pushNodeSnapshotCommand(options.type, options.label, before, after, options.scope);
+            return result;
+        } finally {
+            endWrite();
+        }
     }
 
     captureNodeSnapshots(nodes: Node[]): Map<string, INodeSnapshot> {

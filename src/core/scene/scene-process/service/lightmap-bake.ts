@@ -186,7 +186,7 @@ export class LightmapBakeService extends BaseService<ILightFXBakeEvents> impleme
         const sceneAssetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [session.uuid]);
         context.assertCurrent();
         const sceneUrl = sceneAssetInfo?.url;
-        if (!sceneUrl?.endsWith('.scene')) throw new Error('Lightmaps can only be baked in a saved scene asset.');
+        if (!sceneUrl || !/\.(?:scene|tscene)$/i.test(sceneUrl)) throw new Error('Lightmaps can only be baked in a saved scene asset.');
 
         const textureUuids = new Set<string>();
         let meshCount = 0;
@@ -346,7 +346,7 @@ export class LightmapBakeService extends BaseService<ILightFXBakeEvents> impleme
     private async querySceneUrl(): Promise<string> {
         const current = await Service.Editor.queryCurrent();
         const sceneUrl = ((current as any)?.__identifier__?.assetUrl ?? (current as any)?.assetUrl) as string | undefined;
-        if (!sceneUrl?.endsWith('.scene')) throw new Error('Lightmaps can only be baked in a saved scene asset.');
+        if (!sceneUrl || !/\.(?:scene|tscene)$/i.test(sceneUrl)) throw new Error('Lightmaps can only be baked in a saved scene asset.');
         return sceneUrl;
     }
 

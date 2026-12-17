@@ -1,5 +1,7 @@
+import { existsSync, statSync } from 'node:fs';
 import { AssetDB, VirtualAsset } from '@cocos/asset-db';
-import assetDBManager from './asset-db';
+import assetConfig from '../asset-config';
+import assetDBManager, { reconcileStaleTsceneAssets } from './asset-db';
 import { url2path, url2uuid } from '../utils';
 import EventEmitter from 'events';
 import { AssetManagerEvents, IAsset, IAssetInfo, IAssetDBInfo } from '../@types/private';
@@ -11,6 +13,21 @@ import animationGraphVariant from '../animation-graph-variant';
 import animationGraph from '../animation-graph-service';
 import * as serializedData from '../serialized-data';
 import * as materialService from '../material-service';
+import {
+    allocateFreshCopyAlias,
+    isEligibleAliasAsset,
+    writeMetaAlias,
+} from '../../tscene/alias';
+import { type ProjectFormatMode, resolveProjectFormatMode } from '../../tscene/format-registry';
+import {
+    dropLiveAliasIndex,
+    getUnresolvedAliasDependents,
+    invalidateMetaAliasCache,
+    isLiveAliasReserved,
+    readLiveAssetAlias,
+    syncLiveAliasIndex,
+} from '../asset-handler/utils/resolve-asset-references';
+import { invalidateCompiledPrefabCache, invalidateLiveMetadata, isTsceneSource } from '../asset-handler/assets/scene/tscene';
 import {
     extractImagePixelsFromFile,
     resolveImageSourceFile,
@@ -42,6 +59,15 @@ class AssetManager extends EventEmitter {
     queryAssetMeta = assetQuery.queryAssetMeta.bind(assetQuery);
     querySubAssetName = assetQuery.querySubAssetName.bind(assetQuery);
     queryAssetMtime = assetQuery.queryAssetMtime.bind(assetQuery);
+
+    queryProjectFormatMode(): ProjectFormatMode {
+        try {
+            const projectPath = assetConfig.data?.root;
+            return projectPath ? resolveProjectFormatMode(projectPath) : 'json';
+        } catch {
+            return 'json';
+        }
+    }
     // ---------- operation ---------
     importAsset = assetOperation.importAsset.bind(assetOperation);
     copyAsset = assetOperation.copyAsset.bind(assetOperation);
@@ -51,6 +77,7 @@ class AssetManager extends EventEmitter {
     refreshAsset = assetOperation.refreshAsset.bind(assetOperation);
     refreshAssetOnly = assetOperation.refreshAssetOnly.bind(assetOperation);
     reimportAsset = assetOperation.reimportAsset.bind(assetOperation);
+    changeOriginOf = assetOperation.changeOriginOf.bind(assetOperation);
     renameAsset = assetOperation.renameAsset.bind(assetOperation);
     removeAsset = assetOperation.removeAsset.bind(assetOperation);
     moveAsset = assetOperation.moveAsset.bind(assetOperation);
@@ -223,6 +250,7 @@ class AssetManager extends EventEmitter {
     }
 
     _onAssetDBRemoved(db: AssetDB) {
+        dropLiveAliasIndex(db);
         db.removeListener('unresponsive', onUnResponsive);
         // 移除启动阶段的进度追踪监听器
         db.removeListener('add', assetManager._onAssetAdd);
@@ -282,17 +310,109 @@ class AssetManager extends EventEmitter {
         this._emitProgress(asset, 'processing');
     };
 
+    private _isMetadataScriptAsset(asset: IAsset): boolean {
+        const importer = asset.meta?.importer;
+        return importer === 'typescript'
+            || importer === 'javascript'
+            || /\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/i.test(asset.source || '');
+    }
+
+    private _reconcileAfterAssetMutation(asset: IAsset): void {
+        if (asset.source) {
+            invalidateMetaAliasCache(`${asset.source}.meta`);
+        }
+        if (this._isMetadataScriptAsset(asset)) {
+            invalidateLiveMetadata();
+            void reconcileStaleTsceneAssets();
+            return;
+        }
+        if (asset.source && isTsceneSource(asset.source)) {
+            invalidateCompiledPrefabCache(asset.uuid);
+            return;
+        }
+        const alias = readLiveAssetAlias(asset).alias;
+        if (!alias) {
+            return;
+        }
+        const dependents = getUnresolvedAliasDependents(alias);
+        if (dependents.length === 0) {
+            return;
+        }
+        const assetsDb = assetDBManager.assetDBMap.assets;
+        if (!assetsDb) {
+            return;
+        }
+        for (const depSource of dependents) {
+            const depAsset = assetsDb.path2asset?.get(depSource) ?? assetQuery.queryAsset(depSource);
+            if (depAsset?.uuid) {
+                void assetsDb.reimport(depAsset.uuid).catch((error) => {
+                    console.warn(`[tscene] Failed to reimport alias dependent ${depAsset.url}:`, error);
+                });
+            }
+        }
+    }
+
+    private _ensureEagerAlias(asset: IAsset): void {
+        if (!asset || asset._parent || asset._assetDB?.options?.name !== 'assets') return;
+        if (typeof asset.url !== 'string' || !asset.url.startsWith('db://assets/')) return;
+        if (typeof asset.source !== 'string' || !asset.source) return;
+        if (typeof asset.isDirectory === 'function' && asset.isDirectory()) return;
+        let projectPath: string | undefined;
+        try {
+            projectPath = assetConfig.data?.root;
+        } catch {
+            return;
+        }
+        if (!projectPath || resolveProjectFormatMode(projectPath) !== 'text') return;
+        const importer = asset.meta?.importer || '';
+        if (!isEligibleAliasAsset({ database: 'assets', url: asset.url, importer })) return;
+        const metaFile = `${asset.source}.meta`;
+        if (!existsSync(metaFile)) return;
+        const existing = readLiveAssetAlias(asset);
+        if (existing.alias || existing.invalidAlias !== undefined) return;
+        const allocated = allocateFreshCopyAlias(
+            asset.url,
+            asset.uuid,
+            (cand) => isLiveAliasReserved(asset._assetDB, cand),
+        );
+        try {
+            writeMetaAlias(metaFile, allocated);
+            const db = asset._assetDB as any;
+            if (db?.metaManager?.read && db?.infoManager?.add) {
+                const metaStat = statSync(metaFile);
+                db.metaManager.read(metaFile);
+                db.infoManager.add(metaFile, metaStat.mtimeMs);
+            }
+            if (asset.meta) {
+                if (!asset.meta.userData || typeof asset.meta.userData !== 'object') {
+                    asset.meta.userData = {};
+                }
+                asset.meta.userData.alias = allocated;
+            }
+            invalidateMetaAliasCache(metaFile);
+            syncLiveAliasIndex(asset._assetDB, asset, 'change');
+        } catch (error) {
+            console.warn(`[tscene] Failed to assign eager alias for ${asset.url}:`, error);
+        }
+    }
+
     _onAssetAdded = async (asset: IAsset) => {
         if (assetDBManager.ready) {
+            this._ensureEagerAlias(asset);
+            syncLiveAliasIndex(asset._assetDB, asset, 'add');
+            this._reconcileAfterAssetMutation(asset);
             this.emit('asset-add', asset);
             this.emit('onAssetAdded', this._extractAssetChangeInfo(asset));
             console.log(`asset-add ${asset.url}`);
             return;
         }
+        syncLiveAliasIndex(asset._assetDB, asset, 'add');
         this._emitProgress(asset, 'success');
     };
     _onAssetChanged = async (asset: IAsset) => {
+        syncLiveAliasIndex(asset._assetDB, asset, 'change');
         if (assetDBManager.ready) {
+            this._reconcileAfterAssetMutation(asset);
             this.emit('asset-change', asset);
             this.emit('onAssetChanged', this._extractAssetChangeInfo(asset));
             console.log(`asset-change ${asset.url}`);
@@ -301,7 +421,9 @@ class AssetManager extends EventEmitter {
         this._emitProgress(asset, 'success');
     };
     _onAssetDeleted = async (asset: IAsset) => {
+        syncLiveAliasIndex(asset._assetDB, asset, 'delete');
         if (assetDBManager.ready) {
+            this._reconcileAfterAssetMutation(asset);
             const removedInfo = this._snapshotAssetChangeInfo(asset);
             await assetHandlerManager.destroyAsset(asset);
             this.emit('asset-delete', asset);
@@ -402,6 +524,7 @@ export interface TypedAssetManager extends EventEmitter {
     queryAssetMeta: typeof assetQuery.queryAssetMeta;
     querySubAssetName: typeof assetQuery.querySubAssetName;
     queryAssetMtime: typeof assetQuery.queryAssetMtime;
+    queryProjectFormatMode(): ProjectFormatMode;
 
     importAsset: typeof assetOperation.importAsset;
     copyAsset: typeof assetOperation.copyAsset;
@@ -411,6 +534,7 @@ export interface TypedAssetManager extends EventEmitter {
     refreshAsset: typeof assetOperation.refreshAsset;
     refreshAssetOnly: typeof assetOperation.refreshAssetOnly;
     reimportAsset: typeof assetOperation.reimportAsset;
+    changeOriginOf: typeof assetOperation.changeOriginOf;
     renameAsset: typeof assetOperation.renameAsset;
     removeAsset: typeof assetOperation.removeAsset;
     moveAsset: typeof assetOperation.moveAsset;

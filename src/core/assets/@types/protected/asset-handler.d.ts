@@ -222,6 +222,8 @@ export interface ImporterHook {
 }
 
 export interface CreateAssetOptions {
+    /** Require an exact source digest for text scene/prefab writes. */
+    expectedDigest?: string;
     // 资源创建的输出地址，支持绝对路径和 url
     target: string;
 

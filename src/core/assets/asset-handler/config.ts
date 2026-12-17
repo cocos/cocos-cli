@@ -95,14 +95,14 @@ export const assetHandlerInfos: AssetHandlerInfo[] = [
     },
     {
         name: 'scene',
-        extensions: ['.scene', '.fire'],
+        extensions: ['.scene', '.fire', '.tscene'],
         load: async () => {
             return (await import('./assets/scene')).default;
         }
     },
     {
         name: 'prefab',
-        extensions: ['.prefab'],
+        extensions: ['.prefab', '.tprefab'],
         load: async () => {
             return (await import('./assets/scene/prefab')).default;
         }

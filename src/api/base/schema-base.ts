@@ -1,4 +1,5 @@
 import z from 'zod';
+import { isSaveConflictError, SAVE_CONFLICT } from '../../core/tscene/errors';
 
 // ===== HTTP Status Code Constants Definition ===== // HTTP 状态码常量定义
 
@@ -94,6 +95,19 @@ export function getCommonErrorStatus(error: unknown): CommonStatus {
     return COMMON_STATUS.FAIL;
 }
 
+export function getCommonErrorCode(error: unknown): string | undefined {
+    if (isSaveConflictError(error)) {
+        return SAVE_CONFLICT;
+    }
+    if (typeof error === 'object' && error !== null && 'code' in error) {
+        const code = (error as { code?: unknown }).code;
+        if (typeof code === 'string' && code.length > 0) {
+            return code;
+        }
+    }
+    return undefined;
+}
+
 // ===== CommonResult Definition ===== // CommonResult 定义
 
 export function createCommonResult<T extends z.ZodTypeAny>(dataSchema: T) {
@@ -101,6 +115,7 @@ export function createCommonResult<T extends z.ZodTypeAny>(dataSchema: T) {
         code: HttpStatusCodeSchema.describe('200 indicates success, other values indicate failure'), // 200 表示成功，其他值表示失败
         data: z.union([dataSchema, z.undefined()]).describe('When successful, the data field returns the result'), // 当成功的时候，data 字段返回的是结果
         reason: z.union([z.string(), z.undefined()]).describe('When failed, the reason field provides error information'), // 当失败的时候 reason 的字段提示错误信息
+        errorCode: z.string().optional().describe('Optional structured error code (e.g. SAVE_CONFLICT)'),
     });
 }
 
@@ -109,6 +124,7 @@ export type CommonResultType<T> = {
     code: CommonStatus;
     data?: T;
     reason?: string; // When failed, the reason field provides error information // 当失败的时候，需要带上 reason 的字段提示错误信息
+    errorCode?: string;
 };
 
 /**

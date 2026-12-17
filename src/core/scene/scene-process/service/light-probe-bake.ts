@@ -193,7 +193,7 @@ export class LightProbeBakeService extends BaseService<ILightFXBakeEvents> imple
     private async querySceneUrl(): Promise<string> {
         const current = await Service.Editor.queryCurrent();
         const sceneUrl = ((current as any)?.__identifier__?.assetUrl ?? (current as any)?.assetUrl) as string | undefined;
-        if (!sceneUrl?.endsWith('.scene')) throw new Error('Light probes can only be baked in a saved scene asset.');
+        if (!sceneUrl || !/\.(?:scene|tscene)$/i.test(sceneUrl)) throw new Error('Light probes can only be baked in a saved scene asset.');
         return sceneUrl;
     }
 

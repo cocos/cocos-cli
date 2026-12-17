@@ -7,6 +7,8 @@ export interface ICreatePrefabFromNodeParams {
     dbURL: string;
     /** 是否强制覆盖现有资源 */
     overwrite?: boolean;
+    /** Digest confirmed by the caller when overwriting an unloaded text prefab. */
+    expectedDigest?: string;
 }
 
 // 应用修改参数

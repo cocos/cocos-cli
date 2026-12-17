@@ -28,7 +28,10 @@ export class SceneSessionClient {
             redirect: 'error',
         });
         const value = await response.json() as any;
-        if (!response.ok) throw new SceneSessionError(value.code ?? 'HTTP_ERROR', value.message ?? `HTTP ${response.status}`);
+        if (!response.ok) {
+            const errorCode = typeof value?.errorCode === 'string' && value.errorCode.length > 0 ? value.errorCode : undefined;
+            throw new SceneSessionError(value.code ?? 'HTTP_ERROR', value.message ?? `HTTP ${response.status}`, errorCode);
+        }
         return value as T;
     }
 }

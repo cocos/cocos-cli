@@ -50,6 +50,7 @@
     "tests/particle-service-api.test.ts",
     "tests/reflection-probe-bake-api.test.ts",
     "src/core/scene/test/backend-view.test.ts",
+    "src/core/scene/test/prefab-unpack-deterministic.test.ts",
     "src/core/scene/test/view-updates.test.ts",
     "src/core/scene/test/terrain-session-owner.test.ts",
     "tests/scene-runtime-resources.test.ts"
