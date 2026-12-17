@@ -9429,6 +9429,19 @@ export declare interface IPrefabStateInfo {
     isNested: boolean;
     assetUuid: string;
 }
+export declare interface IPreviewAsset {
+    key: string;
+    uuid?: string;
+    name: string;
+    type: string;
+}
+export declare interface IPreviewFrame {
+    time: number;
+    interval: number;
+    target: number;
+    draws?: number;
+    triangles?: number;
+}
 export declare interface IPreviewInstance {
     onMouseDown(event: any): void;
     onMouseMove(event: any): void;
@@ -9440,6 +9453,7 @@ export declare interface IPreviewInstance {
     hide(): void;
 }
 export declare interface IPreviewPlayService extends IServiceEvents {
+    getProfiler?(): IPreviewProfiler;
     start(serializedSceneJson: string, options?: IPreviewPlayStartOptions): Promise<void>;
     stop(): Promise<void>;
     pause(isPause: boolean): Promise<void>;
@@ -9452,6 +9466,33 @@ export declare interface IPreviewPlayService extends IServiceEvents {
 export declare interface IPreviewPlayStartOptions {
     paused?: boolean;
     sceneUrl?: string;
+}
+export declare interface IPreviewProfiler {
+    read(detail: 'frames' | 'counts' | 'assets'): IPreviewSample;
+    stopSampling(): void;
+    inspect(mode: PreviewInspectionMode, onExit: () => void): void;
+}
+export declare interface IPreviewSample {
+    scene: string;
+    revision: number;
+    time: number;
+    timeOrigin: number;
+    frames: IPreviewFrame[];
+    dropped: boolean;
+    loading: boolean;
+    sceneEvents?: {
+        time: number;
+        scene: string;
+        loading: boolean;
+    }[];
+    heapBytes?: number;
+    counts?: {
+        nodes: number;
+        components: number;
+        assets?: number;
+    };
+    assets?: IPreviewAsset[];
+    truncated?: boolean;
 }
 export declare interface IPreviewService extends IMotionPreviewService {
     open(uuid: string): Promise<IPreviewInstance | null>;
@@ -10448,6 +10489,7 @@ export declare enum PrefabState {
     PrefabInstance = 2,
     PrefabLostAsset = 3
 }
+export declare type PreviewInspectionMode = 'off' | 'outline' | 'mask' | 'pick';
 export declare type PreviewPlayState = 'stop' | 'play' | 'pause';
 export declare type ReferenceImageVisibilityReason = 'visible' | 'disabled' | 'no-editor' | 'not-2d' | 'unbound' | 'missing' | 'load-error';
 declare function register(name: string, module: IMiddlewareContribution): void;
@@ -14406,9 +14448,13 @@ import { IPasteParams } from './cli';
 import { IPluginScriptInfo } from './assets';
 import { IPrefab } from './cli';
 import { IPrefabStateInfo } from './cli';
+import { IPreviewAsset } from './cli';
+import { IPreviewFrame } from './cli';
 import { IPreviewInstance } from './cli';
 import { IPreviewPlayService } from './cli';
 import { IPreviewPlayStartOptions } from './cli';
+import { IPreviewProfiler } from './cli';
+import { IPreviewSample } from './cli';
 import { IPreviewService } from './cli';
 import { IPreviewSetPropertyOptions } from './cli';
 import { IPreviewSettingsResult } from './builder';
@@ -14519,6 +14565,7 @@ import { Polygon2DPointsSource } from './cli';
 import { Prefab } from 'cc';
 import { PrefabCanvasHandling } from './cli';
 import { PrefabState } from './cli';
+import { PreviewInspectionMode } from './cli';
 import { PreviewPlayState } from './cli';
 import { QueryAssetsOption } from './assets';
 import { QueryAssetType } from './assets';
@@ -15453,6 +15500,11 @@ export declare namespace CoreSceneCommonIndex {
         IPreviewEvents,
         PreviewPlayState,
         IPreviewPlayStartOptions,
+        IPreviewFrame,
+        IPreviewAsset,
+        IPreviewSample,
+        PreviewInspectionMode,
+        IPreviewProfiler,
         IPreviewPlayService,
         IPreviewPlayEvents,
         IPublicPreviewPlayService,
@@ -15814,6 +15866,11 @@ export declare namespace CoreSceneIndex {
         IPreviewEvents,
         PreviewPlayState,
         IPreviewPlayStartOptions,
+        IPreviewFrame,
+        IPreviewAsset,
+        IPreviewSample,
+        PreviewInspectionMode,
+        IPreviewProfiler,
         IPreviewPlayService,
         IPreviewPlayEvents,
         IPublicPreviewPlayService,
@@ -16812,7 +16869,7 @@ declare type IPublicParticleService = {
 };
 declare interface IPublicPrefabService extends Omit<IPrefabService, keyof IServiceEvents | 'removePrefabInfoFromNode' | 'filterChildOfPrefabAssetWhenRemoveNode'> {
 }
-declare type IPublicPreviewPlayService = Pick<IPreviewPlayService, 'start' | 'stop' | 'pause' | 'step' | 'isPause' | 'getState' | 'setFps' | 'showState'>;
+declare type IPublicPreviewPlayService = Pick<IPreviewPlayService, 'start' | 'stop' | 'pause' | 'step' | 'isPause' | 'getState' | 'setFps' | 'showState' | 'getProfiler'>;
 declare type IPublicPreviewService = Pick<IPreviewService, 'open' | 'generateThumbnail' | 'showMotion' | 'hideMotion' | 'setMotionModel' | 'setMotionTime' | 'playMotion' | 'pauseMotion' | 'stopMotion' | 'setMotionVariable' | 'isMotionActive' | 'setMotionParameter' | 'getMotionTimelineStats' | 'queryMotionImage' | 'onMotionMouseDown' | 'onMotionMouseMove' | 'onMotionMouseUp' | 'onMotionMouseWheel'>;
 declare type IPublicRedoService = IRedoService;
 declare type IPublicReferenceImageService = Pick<IReferenceImageService, 'getState' | 'addAndSelect' | 'remove' | 'select' | 'clearBinding' | 'setVisible' | 'refresh' | 'commitParameters'>;
@@ -18200,6 +18257,11 @@ export declare namespace SceneCommon {
         IPreviewEvents,
         PreviewPlayState,
         IPreviewPlayStartOptions,
+        IPreviewFrame,
+        IPreviewAsset,
+        IPreviewSample,
+        PreviewInspectionMode,
+        IPreviewProfiler,
         IPreviewPlayService,
         IPreviewPlayEvents,
         IPublicPreviewPlayService,
