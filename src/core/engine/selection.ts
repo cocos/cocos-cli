@@ -26,11 +26,24 @@ export function selectEnginePath(enginePath: string) {
     return checkSelection(resolveEngineSelection(GlobalPaths.workspace, { explicitPath: enginePath }));
 }
 
+export interface SelectProjectEngineOptions {
+    /**
+     * 只读工程里的引擎设置：不打开工程配置，因此不会迁移旧配置、不会建 settings/profile，
+     * 也不需要持有工程的占用锁。给只为了预先下载引擎的命令用。
+     */
+    readOnly?: boolean;
+}
+
 /** Prepare the project's settings and select the process engine before loading it. */
-export async function selectProjectEngine(projectPath?: string, enginePath?: string) {
+export async function selectProjectEngine(projectPath?: string, enginePath?: string, options: SelectProjectEngineOptions = {}) {
     const projectRoot = projectPath === undefined ? undefined : resolve(projectPath);
     let projectConfig: EngineSdkConfiguration | undefined;
-    if (projectRoot) {
+    if (projectRoot && options.readOnly) {
+        const { projectEngineSettings } = require('../../../workflow/engine-diagnostics') as {
+            projectEngineSettings(projectRoot: string): EngineSdkConfiguration | undefined;
+        };
+        projectConfig = projectEngineSettings(projectRoot);
+    } else if (projectRoot) {
         const { configurationManager, configurationRegistry } = await import('../configuration');
         await configurationManager.initialize(projectRoot);
         if (relative(resolve(projectRoot, 'settings/cocos.config.json'), await configurationManager.getConfigPath()) !== '') {
@@ -39,7 +52,9 @@ export async function selectProjectEngine(projectPath?: string, enginePath?: str
         const instance = configurationRegistry.getInstances().engineSdk ?? await configurationRegistry.register('engineSdk', { defaults: {} });
         projectConfig = instance.getAll('project');
     }
-    return checkSelection(resolveEngineSelection(GlobalPaths.workspace, {
-        explicitPath: enginePath ?? getEnginePathOverride(), projectRoot, projectConfig,
-    }));
+    const request = { explicitPath: enginePath ?? getEnginePathOverride(), projectRoot, projectConfig };
+    // 引擎目录里还没有引擎、又配置了下载源时，先装好基础分包
+    const { prepareEngine } = await import('./parts');
+    await prepareEngine(request);
+    return checkSelection(resolveEngineSelection(GlobalPaths.workspace, request));
 }

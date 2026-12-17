@@ -4,6 +4,7 @@ import { EventEmitter } from 'events';
 import { pathExists, stat, readJSON } from 'fs-extra';
 import { join, resolve } from 'path';
 import { GlobalPaths } from '../../global';
+import { ensureEngineParts, ensureEnginePlatform, hasInstalledEnginePart } from '../engine/parts';
 
 export interface ISimulatorManifest {
     platform: NodeJS.Platform;
@@ -92,7 +93,22 @@ class SimulatorBuilder extends EventEmitter {
     async isBuilt(enginePath?: string): Promise<boolean> { return !!await this.getExecutablePath(enginePath); }
     buildNative(enginePath?: string): Promise<void> { return this.enqueue('native', enginePath); }
     buildRuntime(enginePath?: string): Promise<void> { return this.enqueue('runtime', enginePath); }
+    /** Compiling here needs the native sources, the engine's own gulp, and the engine source for the runtime. */
+    private async hasLocalBuildInputs(enginePath = GlobalPaths.enginePath): Promise<boolean> {
+        const engine = resolve(enginePath);
+        const required = ['native/gulpfile.js', 'node_modules/gulp/package.json', 'cocos'];
+        return (await Promise.all(required.map(file => pathExists(join(engine, file))))).every(Boolean);
+    }
     async build(enginePath?: string): Promise<void> {
+        // An engine assembled from downloaded parts takes the prebuilt simulator when one is published for this machine.
+        try {
+            await ensureEngineParts(['simulator'], { enginePath, ifAvailable: true });
+        } catch (error) {
+            // The prebuilt part is optional: with the registry unreachable or not configured, compile when everything it takes is already here.
+            if (!await this.hasLocalBuildInputs(enginePath)) throw error;
+            console.warn(`[Simulator] Cannot look up a prebuilt simulator (${error instanceof Error ? error.message : error}); compiling it locally.`);
+        }
+        if (hasInstalledEnginePart('simulator', enginePath) && await this.isBuilt(enginePath)) return;
         await this.buildNative(enginePath);
         await this.buildRuntime(enginePath);
     }
@@ -114,6 +130,10 @@ class SimulatorBuilder extends EventEmitter {
     private async run(step: ISimulatorBuildState['step'], engine: string): Promise<void> {
         this.emit('build-state', { step, state: 'start' });
         try {
+            // Compiling the simulator is a native build for this machine; its runtime is compiled from the engine source.
+            const hostPlatform = ({ darwin: 'mac', win32: 'windows' } as Partial<Record<NodeJS.Platform, string>>)[process.platform];
+            if (step === 'runtime') await ensureEngineParts(['source'], { enginePath: engine });
+            else if (hostPlatform) await ensureEnginePlatform(hostPlatform, { enginePath: engine });
             const script = join(GlobalPaths.workspace, 'workflow', step === 'native' ? 'build-simulator.js' : 'build-simulator-runtime.js');
             await new Promise<void>((resolveBuild, reject) => {
                 const child = spawn(process.execPath, [script, `--enginePath=${engine}`], {

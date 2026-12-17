@@ -143,7 +143,65 @@ Engine 源码打包前先安装引擎依赖并准备 adapter。独立执行 `pac
 - workspace 链接物化为目录，使产物不依赖源码位置。指向 SDK 源码根之外的依赖链接或从外部目录解析到的依赖会被拒绝，应先在 SDK 源目录准备正确依赖。
 - 产物顶层 package.json 移除开发脚本、devDependencies 和 workspaces，标记 private；这是预安装目录快照，不是用于发布到 npm registry 的包，不应在产物中重新运行 npm install。
 
-`pack:cli-sdk` 生成独立 CLI 快照。可将配套 Engine SDK 放入 `<CLI SDK>/packages/engine`，或在 CLI 根目录的 `config.local.json` 中配置 `enginePath`。该本机配置不会打包，解压后的 CLI SDK 如需外部引擎地址，应在其根目录另建配置。`pack:engine-sdk` 默认使用配置路径，`--source` 可覆盖它。CLI 运行时还可以用项目的 `engineSdk.path` 或命令行 `--engine-path` 选引擎，详见[环境配置](environment-setup.md)。CLI SDK 包含 engine-compatibility.json 及其检查脚本，加载引擎时执行支持范围、必需文件和接口检查。自动安装及全版本矩阵仍属于后续工作。
+`pack:cli-sdk` 生成独立 CLI 快照。可将配套 Engine SDK 放入 `<CLI SDK>/packages/engine`，或在 CLI 根目录的 `config.local.json` 中配置 `enginePath`。该本机配置不会打包，解压后的 CLI SDK 如需外部引擎地址，应在其根目录另建配置。`pack:engine-sdk` 默认使用配置路径，`--source` 可覆盖它。CLI 运行时还可以用项目的 `engineSdk.path` 或命令行 `--engine-path` 选引擎，详见[环境配置](environment-setup.md)。CLI SDK 包含 engine-compatibility.json 及其检查脚本，加载引擎时执行支持范围、必需文件和接口检查。没有引擎、又配置了下载源时，CLI 按分包下载引擎，见下一节。全版本矩阵仍属于后续工作。
+
+## 引擎分包与按需下载
+
+整份 Engine SDK 约 3 GB，其中大部分是各原生平台的预编译库。`engine-parts.json` 把引擎目录切成分包，CLI 用到哪个才下载哪个：
+
+| 分包 | 内容 | 什么时候下载 |
+| --- | --- | --- |
+| `core` | 编辑器引擎（Node 用）、声明文件、功能配置、wasm | 打开工程 |
+| `browser-engine` | 编译好、给浏览器加载的引擎，包含全部引擎模块 | 启动预览或场景 |
+| `browser-engine-maps` | 上面这份引擎的 source map | 不会自动下载，`cocos engine install browser-engine-maps` |
+| `build-tools` | 引擎的 node_modules，随系统和 CPU 架构不同；包含本机编译模拟器要用的 gulp 等开发依赖 | 第一次构建 |
+| `source` | 引擎 TypeScript 源码、Web 模板 | 第一次构建，或编译引擎 |
+| `native-common` | 原生引擎源码、各原生平台共用的模板 | 构建任一原生平台 |
+| `native-apple` | iOS 和 macOS 共用的 Xcode 打包工具 | 构建 iOS 或 macOS（由 `native-ios`、`native-mac` 依赖） |
+| `native-<平台>` | 该平台的预编译库和模板 | 构建该平台 |
+| `simulator` | 编译好的模拟器，随系统和 CPU 架构不同 | 构建模拟器；下载源没有时照旧在本机编译 |
+
+分包解压到同一个引擎目录，还原成完整引擎的目录结构。一个分包按路径前缀认领文件，最长的前缀胜出；写了 `extensions` 的分包只认领它路径下以这些后缀结尾的文件，优先于认领同一个前缀的分包，`browser-engine-maps` 就是这样把 `.map` 从 `browser-engine` 里分出来的。构建平台对应哪些分包写在 `engine-parts.json` 的 `platforms` 里；没有列出的平台只要引擎源码。
+
+生成下载源：
+
+```sh
+npm run pack:engine-parts -- --dry-run
+npm run pack:engine-parts                                   # macOS：any + 本机 host → .publish/engine-registry
+npm run pack:engine-parts -- --parts build-tools,simulator  # Windows、另一台 Mac：只补本机 host（any 固定由 macOS 发布）
+npm run test:engine-parts
+```
+
+`any`（与机器无关的分包）固定由 **macOS** 写入同一份 `index.json`；Windows / Linux 只补 `artifacts[<系统>-<架构>]`。需要在非 Mac 上强行打 any 时用 `--publish-any`（测试用）。
+
+发布顺序和各台机器之间怎么对上：
+
+- **先发基础分包。** 引擎是从基础分包（`engine-parts.json` 的 `base`，现在是 `core`）装起来的，所以一个版本先要有它：下载源里还没有基础分包、这次也不发它的话，命令在写任何文件之前报错。一次发多个分包时基础分包排在最前面。版本只有在基础分包发布之后才写进根目录的 `index.json`、才能成为默认版本。实际流程就是先在 macOS 上发，再到 Windows 上补。
+- **只补本机分包的机器不重新算 revision。** 版本的 `index.json` 由发 `any` 的那台机器建立，里面的 `revision` 就是这个版本的 revision，`builtFrom` 记着它是从哪个引擎提交（`engineCommit`）、按哪份 `engine-parts.json`（`catalog`）切出来的。补本机分包的机器核对两件事：自己的 `engine-parts.json` 切法相同；自己的引擎在同一个提交上、没有本地修改（引擎是 Engine SDK 快照时读它的 `engine-sdk.json`）。对上了就直接用索引里的 revision，不比较文件内容——Windows 上 Git 默认把换行转成 CRLF，重新编译的产物也不保证逐字节相同，这些都不影响。提交不同会报错并写出两边的提交。这一条看的是这次运行发不发 `any`，不是看机器：另一台 Mac（比如另一种 CPU 的）用 `--parts build-tools,simulator` 只补本机分包时，同样按提交核对。
+- 任何一边没有可用的提交（引擎不是 git 仓库、有本地修改，或者 `any` 是从这样的引擎发的）时，退回到比较文件内容：内容相同才接受。这种情况下换行被转换过的检出对不上，报错里会说明原因。
+- **再次发 `any` 的机器也按 `builtFrom` 核对。** 切法和提交这两项对每一台往已有版本里加分包的机器都查，重发 `any` 的那台也一样：`engine-parts.json` 改过（哪怕只改了分包的依赖、文件一个没动）或者引擎换了提交，都会报错。它发的就是 `any` 的文件，所以在这之外仍然按文件内容核对 revision。要按新的切法或新的提交重发这个版本，先删掉下载源里这个版本的目录（或者换一个输出目录），再从基础分包发起。
+- **模拟器产物要有对得上的构建标记。** 模拟器的产物被 git 忽略，切换提交之后旧的还留在原地，检出是否干净说明不了它是哪次构建的。所以发布带模拟器产物的分包时读它的 `simulator-artifact.json`。标记是构建的最后一步写的，重新构建时先删旧的，所以没有标记就说明构建没有完成，不发布，不管版本有没有记提交。标记里的引擎版本、系统和架构必须是这个版本、这台机器；版本记了引擎提交的，标记里的提交也必须相同。对不上时报错里写着是哪一项，重新构建模拟器即可。`bin/simulator` 的标记管 `bin/simulator` 和 `bin/native-preview`；`native/simulator/Release` 的标记管整个 `native/simulator`，构建留在 `Release` 旁边的文件也随分包发布，所以同样要有这个标记。
+- **编译产物没有构建标记。** `bin` 下的引擎编译产物（声明文件、dev-cli、cc-min 等）也被 git 忽略，但不像模拟器那样带标记；分包命令只切分已经准备好的引擎，不重新编译。所以从源码检出发布时，命令无法证明这些产物是当前提交编译出来的：切换提交后请先重新编译再发布。`pack:engine-sdk` 是在同一次运行里重新编译来保证这一点的，分包命令没有这一步。
+- **发布途中不要删版本目录。** 压缩包是在锁外面写的，索引只在锁里面改。往索引里加一个压缩包之前会确认它还在；一次运行刚写完压缩包，版本目录就被删掉重发的话，这次运行报错、不改索引，重跑即可。删版本目录这一步本身不经过锁，请在没有别的机器正在往这个版本发布时再删。
+- **`node_modules` 没有构建标记。** `build-tools` 装的是引擎的 `node_modules`，同样被 git 忽略，但没有东西记录它是在哪个提交上安装的，发布时无法证明。能查的是装的版本是否满足引擎 `package.json` 的要求：不满足的列在输出的 `dependencyWarnings` 里并打印到 stderr，不拦截发布。切换提交后请先重新安装依赖再发 `build-tools`。
+
+```text
+<下载源>/index.json                      有哪些引擎版本，默认用哪个
+<下载源>/<引擎版本>/index.json            每个分包的压缩包、大小、文件数、SHA-256
+<下载源>/<引擎版本>/<分包>[-<系统>-<架构>]-<内容哈希>.tgz
+```
+
+引擎里有文件不属于任何分包时打包失败，需要先在 `engine-parts.json` 里给它指定分包。`revision` 是对不随机器变化的全部文件（路径、所属分包、内容）计算的 SHA-256，所以把文件挪到另一个分包会得到新的 revision；浏览器和编辑器引擎产物里写着构建机器绝对路径的 `sourceMappingURL` 打包时改成同目录的文件名，换目录构建、再补随机器不同的分包不会被当成另一个构建；同一个版本目录只收同一个 revision 的分包。压缩包按内容命名，索引在压缩包写完之后整体替换，中途中断不会让已发布的索引指向写坏的压缩包；几台机器可以同时往同一个输出目录补分包，索引的读取、合并、写入由输出目录里的 `.publish.lock` 串行。占着锁的进程在本机并且已经不在了，锁会被自动接手；锁里记的进程号正好是当前进程自己的、而当前进程并没有拿着这把锁时也接手（容器每次重启，里面第一个进程的进程号都一样）。有两种情况不会自动接手，等待 10 分钟后报错，报错里写着要删的文件：占着锁的是另一台机器上的进程（从这台机器上分不清它是退出了还是只是慢）；或者锁里记的进程号在本机有进程在用，但可能已经不是拿锁的那个（重启之后进程号会重用）。确认拿锁的进程已经不在之后，删掉 `.publish.lock/<标识>.json` 这一个文件再重跑。这个文件名只属于那一次持锁，删它不会碰到之后别人拿到的锁。压缩包里同一个 inode 的多个文件（硬链接）按各自独立的普通文件打包。把输出目录原样放到任意静态文件服务即可。
+
+使用下载源：设置环境变量 `COCOS_ENGINE_REGISTRY`，或在 CLI 根目录的 `config.local.json` 里写 `engineRegistry`，值是 http(s) 地址或本机目录。
+
+- 没有指定引擎目录、CLI 也没有自带 `packages/engine` 时，引擎装到 `~/.cocos/engines/<引擎版本>`（`COCOS_ENGINE_STORE` 可改）。版本取工程的 `engineSdk.version`，没有就取下载源的默认版本。目前按“一个 CLI 只用一个引擎版本”来使用：存放目录里已经有这个 CLI 支持的引擎时，没有指定版本的工程直接用已装的（有多个时取最新的一个），不再读下载源的默认版本。同一个存放目录里装了多个版本之后各个工程分别用哪个、下载源换了默认版本之后已装的引擎跟不跟，都不在目前的支持范围内。
+- 指定的引擎目录（`--engine-path`、工程 `engineSdk.path`、`config.local.json` 的 `enginePath`）不存在或为空时，引擎装在那个目录里。
+- 只有这样装出来的引擎目录会被补装分包。源码目录和整份 Engine SDK 当作完整引擎使用，CLI 不向里面下载，也不检查分包。
+- 分包在用到它的地方补装，不依赖从哪个入口进来：创建构建任务时装目标平台的分包，启动场景进程时装场景和预览要读的分包，编译引擎之前装 `source`。SDK 宿主直接调 `Scene.startupWorker`、`Engine.startEngineCompilation` 时和从命令行进来一样。
+- 下载按索引核对大小和 SHA-256，压缩包里只接受普通文件。同一个引擎目录同时只有一个进程在装，其它进程等它装完；另一个进程的第一次安装刚开始、目录里已经有了一部分文件时也一样，不会把装到一半的目录当成完整的引擎来用。重装一个分包之前先删掉引擎目录里属于它的旧文件（按 `engine-parts.json` 判断归属，不动别的分包的文件），上一份里有、这一份里没有的文件不会留下。下载源换成了同版本的另一个 revision 时报错，不混装。文件属于哪个分包、分包之间的依赖，CLI 一律按自己的 `engine-parts.json` 算，所以下载源里这个版本如果是按另一份 `engine-parts.json` 切的（索引的 `builtFrom.catalog` 和 CLI 自己的对不上），CLI 不从它安装，报错说明要用发布时的那版 CLI、或者用现在的 CLI 重新发布；`engine.json` 里也记着装进来的分包是按哪一份切的，换了一版切法不同的 CLI 之后，这个引擎目录同样不再使用，报错提示删掉重装。等另一个进程超过 60 分钟（`COCOS_ENGINE_LOCK_TIMEOUT_MS`）时报错并写出要删的锁文件，规则和上面发布用的锁相同。随机器不同的分包（`build-tools`、`simulator`）的记录里写着装的是哪一份；在 Rosetta 和原生 Node 之间切换、或者把引擎目录搬到另一种机器上之后，记录对不上就重新下载这台机器的那一份。`COCOS_ENGINE_REGISTRY` 和 `engineRegistry` 写成相对路径时，记进 `engine.json` 的是绝对路径。
+
+`cocos engine list` 查看已装的分包，`cocos engine install [分包...] [-p 平台...] [--all]` 提前下载，`cocos doctor` 也会列出分包。
 
 ## 清单与校验
 

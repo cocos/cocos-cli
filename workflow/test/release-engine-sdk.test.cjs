@@ -587,12 +587,12 @@ test('Electron release validates source, protects existing outputs and creates Z
         };
         require('./workflow/materialize-asset-db-workspace').materializeAssetDbWorkspace = async () => {};
         const releaseFiles = require('./workflow/release-files');
-        releaseFiles.collectReleaseFiles = async () => ({ files: ['package.json', 'engine-compatibility.json', 'packages/cc-module/package.json', 'packages/cc-module/cc.d.ts',
+        releaseFiles.collectReleaseFiles = async () => ({ files: ['package.json', 'engine-compatibility.json', 'engine-parts.json', 'packages/cc-module/package.json', 'packages/cc-module/cc.d.ts',
             'packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts', 'dist/cli.js', 'dist/core/engine/selection.js',
-            'workflow/engine-compatibility.js', 'workflow/engine-path.js'] });
+            'workflow/engine-compatibility.js', 'workflow/engine-path.js', 'workflow/engine-parts.js'] });
         releaseFiles.copyReleaseFile = async (src, dest, relative) => {
             const fs = require('node:fs');
-            if (relative === 'package.json' || relative === 'engine-compatibility.json' || relative.startsWith('workflow/')) fs.copyFileSync(src, dest);
+            if (relative === 'package.json' || relative === 'engine-compatibility.json' || relative === 'engine-parts.json' || relative.startsWith('workflow/')) fs.copyFileSync(src, dest);
             else if (relative.endsWith('selection.js')) fs.writeFileSync(dest, mode === 'broken-selection' ? 'module.exports = {}'
                 : "exports.selectEnginePath = explicitPath => require('../../../workflow/engine-path').resolveEngineSelection(process.cwd(), { explicitPath });");
             else fs.writeFileSync(dest, '{}');
