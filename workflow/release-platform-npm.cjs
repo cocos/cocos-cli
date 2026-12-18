@@ -19,11 +19,12 @@ class StalePlatformNpmError extends Error {}
  * releases it builds from another one. The check here has to follow the same rule as the workflow that writes
  * the release lock, or a release that is current would be refused as stale.
  *
- * sudv2 (the openpaas plugin): the packages released for OpenGame with a server-managed key are built from its
- * npm branch; every other release of it is built from the default branch. A package says which it is in
- * `cocosPlatformKey` of its package.json, where `channelCode` is the partner it was released for.
+ * sudv2 (the openpaas plugin): PinK keeps the default branch, and every other partner takes the npm branch. A
+ * package says which it is in `cocosPlatformKey` of its package.json, where `channelCode` is the partner it was
+ * released for. A package without that entry has no server-managed key, and is built from the default branch
+ * as before.
  */
-const platformReleaseBranches = { sudv2: { branch: 'npm', appliesTo: key => key?.channelCode === 'opengame' } };
+const platformReleaseBranches = { sudv2: { branch: 'npm', appliesTo: key => Boolean(key) && key.channelCode !== 'pink' } };
 
 function readSourceToken() {
     try {

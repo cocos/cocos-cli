@@ -244,9 +244,9 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
     await assert.rejects(preparePlatformNpmFiles(request), /digest or size mismatch/);
 });
 
-// The workflow that writes the release lock builds the openpaas plugin (repository cocos-pal-sudv2) from its npm
-// branch for OpenGame releases with a server-managed key, and from the default branch for every other release.
-test('sudv2 is held to the branch its release was built from: npm for OpenGame with a server-managed key, the default branch otherwise', async t => {
+// The workflow that writes the release lock builds the openpaas plugin (repository cocos-pal-sudv2) from its
+// default branch for PinK and for packages without a server-managed key, and from its npm branch for every other partner.
+test('sudv2 is held to the branch its release was built from: the default branch for PinK, npm for every other partner', async t => {
     const root = await fs.mkdtemp(join(tmpdir(), 'platform-npm-branch-'));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const onDefault = 'a'.repeat(40);
@@ -294,15 +294,17 @@ test('sudv2 is held to the branch its release was built from: npm for OpenGame w
     const keyOf = channelCode => ({ environment: 'dev', releaseId: 'r1', channelCode, platformCode: 'openpaas' });
     const staleLine = (commit, heads) => new RegExp('do not match the current HEAD of the branch they are released from[^]*\ncocos/cocos-pal-sudv2: CDN ' + commit + ', ' + heads + '$');
 
-    // An OpenGame release with a server-managed key: built from npm, and held to it.
-    asked = [];
-    await preparePlatformNpmFiles(await release(onNpm, keyOf('opengame')));
-    // Before the package is read either branch could be the one; once it is read, only its own is asked.
-    assert.deepEqual(asked, [defaultUrl, npmUrl, npmUrl]);
-    await assert.rejects(preparePlatformNpmFiles(await release(onDefault, keyOf('opengame'))), staleLine(onDefault, 'HEAD ' + onNpm + ' \\(branch npm\\)'));
+    // A release for a partner other than PinK: built from npm, and held to it.
+    for (const partner of ['opengame', 'cocos-cli']) {
+        asked = [];
+        await preparePlatformNpmFiles(await release(onNpm, keyOf(partner)));
+        // Before the package is read either branch could be the one; once it is read, only its own is asked.
+        assert.deepEqual(asked, [defaultUrl, npmUrl, npmUrl]);
+        await assert.rejects(preparePlatformNpmFiles(await release(onDefault, keyOf(partner))), staleLine(onDefault, 'HEAD ' + onNpm + ' \\(branch npm\\)'));
+    }
 
-    // Every other release of it is built from the default branch: another partner's, and a package without a server-managed key.
-    for (const key of [keyOf('cocos-cli'), undefined]) {
+    // PinK keeps the default branch, and so does a package without a server-managed key, which names no partner.
+    for (const key of [keyOf('pink'), undefined]) {
         asked = [];
         await preparePlatformNpmFiles(await release(onDefault, key));
         assert.deepEqual(asked, [defaultUrl, npmUrl, defaultUrl]);
