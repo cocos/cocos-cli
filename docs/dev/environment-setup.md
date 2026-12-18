@@ -111,11 +111,11 @@ npm run init
 
 未设置 `enginePath`、指向带 `engine-sdk.json` 的预编译引擎、或设置 `COCOS_SKIP_POSTINSTALL_PREPARE=true` 时，发布包的安装会跳过引擎编译。引擎依赖已准备好时，可用 `npm run compiler:engine -- --engine-path "D:/engines/custom-engine"` 单独重编。
 
-## CI 与旧发布入口
+## CI 与 SDK 打包
 
 共享 CI action 设置 `COCOS_SKIP_POSTINSTALL_PREPARE=true`，依次执行 `npm ci`、安装与打包脚本回归测试、`npm run update:repos`、`npm run install:engine`、`npm run setup:dev -- --force`，显式准备引擎。CI 使用独立、干净的源码目录；自定义引擎任务应改用自行准备的引擎和本机配置。这些脚本测试属于基础回归，全量受支持 Engine SDK 的兼容性验证见源码仓库中的 `docs/dev/sdk-tag-matrix.md`。
 
-旧 `npm run release` 仍是源码全量发布入口，显式执行引擎安装和构建，并在构建完成后扫描产物；它尚未切换到独立 SDK 发布，可能上传文件。只生成本地拆分产物请用 `pack:cli-sdk` / `pack:engine-sdk`。
+从源码打包 CLI SDK，运行 `npm run pack:cli-sdk`。打包引擎 SDK，运行 `npm run pack:engine-sdk`。
 
 默认安装继续支持原有 `FORCE_UPDATE`、交互确认、`MINIMAL_DOWNLOAD_TOOLS` 和 `COCOS_SKIP_POSTINSTALL_BUILD=true`（仅跳过 CLI 构建）。SDK 或兼容性任务使用 `COCOS_SKIP_POSTINSTALL_PREPARE=true` 跳过整套自动准备，再显式调用 setup；需要强制构建可使用 `setup:dev -- --force`。PowerShell 可先设置 `$env:COCOS_SKIP_POSTINSTALL_PREPARE="true"`，安装后用 `Remove-Item Env:COCOS_SKIP_POSTINSTALL_PREPARE` 清除。不要用 `--ignore-scripts` 替代该开关，否则会同时跳过依赖包的安装脚本。
 

@@ -54,7 +54,7 @@ async function prepareReleaseFiles({ root, files, target, dryRun = false }) {
             return validateResult(await preparePlatformNpmFiles({ files, dryRun }));
         } catch (error) {
             const repository = process.env.COCOS_PLATFORM_PROTECTION_REPO?.trim();
-            if (!(error instanceof StalePlatformNpmError) || target !== 'release' || dryRun || !repository) throw error;
+            if (!(error instanceof StalePlatformNpmError) || dryRun || !repository) throw error;
             console.warn(error.message);
             console.log('Publishing current platform npm packages from the configured protection repository');
             const { republishPlatformNpm } = require('./republish-platform-npm.cjs');
