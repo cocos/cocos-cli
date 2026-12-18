@@ -186,6 +186,40 @@ exports.createProgram = () => {
 
 const entries = async file => { const names = []; await tar.list({ file, onReadEntry: entry => names.push(entry.path.replace(/^\.\//, '')) }); return names.sort(); };
 
+test('a release produces one ZIP with the npm entry and the full component registry', async t => {
+    const { root } = await fixture(t);
+    const output = temporary(t);
+    const source = path.join(output, 'cocos-cli-test');
+    fs.renameSync(root, source);
+    const { packReleaseCliComponents } = require('../release-cli-components');
+    assert.equal(await packReleaseCliComponents({ nodejs: { releaseDir: source } }), undefined);
+    const zipFile = await packReleaseCliComponents({
+        nodejs: { releaseDir: source, zipFile: source + '.zip' },
+        electron: { releaseDir: path.join(output, 'not-the-source'), zipFile: 'electron.zip' },
+    });
+    assert.equal(zipFile, source + '-npm-components.zip');
+    assert.deepEqual(fs.readdirSync(output).sort(), [path.basename(source), path.basename(zipFile)].sort());
+
+    const zip = await require('jszip').loadAsync(fs.readFileSync(zipFile));
+    const registry = JSON.parse(await zip.file('index.json').async('string'));
+    const index = JSON.parse(await zip.file(registry.versions['1.2.3'].index).async('string'));
+    assert.equal(registry.profile, 'full');
+    assert.deepEqual(Object.keys(index.components).sort(), ['a', 'base', 'build', 'c', 'extras']);
+    assert.ok(index.components.base.artifacts.any);
+    assert.ok(index.components.c.artifacts[host]);
+    for (const { artifacts } of Object.values(index.components)) {
+        for (const artifact of Object.values(artifacts)) {
+            assert.equal(crypto.createHash('sha256').update(await zip.file(artifact.file).async('nodebuffer')).digest('hex'), artifact.sha256);
+        }
+    }
+    const entry = path.join(output, 'entry.tgz');
+    fs.writeFileSync(entry, await zip.file('npm/cocos-cli-1.2.3.tgz').async('nodebuffer'));
+    const installed = path.join(output, 'installed');
+    fs.mkdirSync(installed);
+    await tar.extract({ file: entry, cwd: installed });
+    assert.equal(read(path.join(installed, 'package/cli-entry.json')).revision, index.revision);
+});
+
 test('packing gives every file to one component, and every installed package to the component that refers to it', needsBuild, async t => {
     const { root, output } = await fixture(t);
     const summary = await packCliComponents({ source: root, output, registry: 'https://example.test/cli' });

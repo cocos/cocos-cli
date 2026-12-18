@@ -17,6 +17,7 @@ const { prepareBuiltReleases, validateManagementEnvironment, sendRequests } = re
 const { uploadReleaseArchives, validateFtpEnvironment } = require('./release-ftp');
 const { buildEngineSimulator, portableCcDeclarations } = require('./pack-sdk');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
+const { packReleaseCliComponents } = require('./release-cli-components');
 const { findNativeBinaries, signBinaryFile, selectNotarizationTargets } = require('./release-macos-sign.cjs');
 
 // Global context to share state between tasks
@@ -698,6 +699,11 @@ async function releaseTask() {
         await prepareEngineArchive();
         await scanProjectFiles();
         context.results = await buildReleaseTargets(outputs);
+        const componentsZip = await packReleaseCliComponents(context.results);
+        if (componentsZip) {
+            outputs.push(componentsZip);
+            console.log(`CLI npm components ZIP: ${componentsZip}`);
+        }
         if (context.engineArchive?.pendingPublish) {
             context.engineArchive.file = await publishEngineArchive(context.engineArchive, context.publishDir);
         }

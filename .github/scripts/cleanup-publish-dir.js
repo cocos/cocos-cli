@@ -21,7 +21,7 @@ function releaseGroups(publishDir) {
             const engine = JSON.parse(fs.readFileSync(path.join(dir, `engine-info-${host}.json`), 'utf8'));
             const files = [];
             if (/^sha256:[a-f0-9]{64}$/.test(cli.hash)) {
-                files.push(name + '.zip');
+                files.push(name + '.zip', name + '-npm-components.zip');
                 // Only claim the MD5 sidecar written by the release workflow.
                 const sidecar = name + '.txt';
                 if (entries.get(sidecar)?.isFile() && fs.statSync(path.join(publishDir, sidecar)).size === 32

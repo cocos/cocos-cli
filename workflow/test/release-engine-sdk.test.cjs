@@ -597,6 +597,15 @@ test('Electron release validates source, protects existing outputs and creates Z
                 : "exports.selectEnginePath = explicitPath => require('../../../workflow/engine-path').resolveEngineSelection(process.cwd(), { explicitPath });");
             else fs.writeFileSync(dest, '{}');
         };
+        let componentsZip;
+        require('./workflow/release-cli-components').packReleaseCliComponents = async releases => {
+            const { zipFile, releaseDir } = releases.nodejs ?? releases.electron;
+            const fs = require('node:fs');
+            if (!fs.existsSync(zipFile)) throw Error('CLI components must use an already built release');
+            componentsZip = releaseDir + '-npm-components.zip';
+            fs.writeFileSync(componentsZip, 'components fixture', { flag: 'wx' });
+            return componentsZip;
+        };
         global.fetch = async url => {
             if (!url.href?.startsWith('https://cdn.example.test/pink/engine-sdk/')) throw Error('Unexpected request');
             console.log('CDN miss');
@@ -605,7 +614,8 @@ test('Electron release validates source, protects existing outputs and creates Z
         require('./workflow/release-ftp').uploadReleaseArchives = async (archive, releases) => {
             if (mode === 'upload-fails') throw Error('FTP is unavailable');
             if (mode !== 'upload' || !require('fs').existsSync(archive.file)
-                || !require('fs').existsSync(releases[0].zipFile)) throw Error('Unexpected FTP upload');
+                || !require('fs').existsSync(releases[0].zipFile)
+                || !require('fs').existsSync(componentsZip)) throw Error('Unexpected FTP upload');
             console.log('Both ZIPs ready for FTP');
         };
         require('./workflow/upload-release-info').sendRequests = async requests => {
@@ -664,9 +674,10 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /CDN miss/);
-    const archives = fs.readdirSync(output).filter(name => name.endsWith('.zip'));
+    const archives = fs.readdirSync(output).filter(name => name.endsWith('.zip') && !name.endsWith('-npm-components.zip'));
     assert.equal(archives.length, 1);
     assert.match(archives[0], /^cocos-sdk-(win|mac)-\d{12}-/);
+    assert(fs.existsSync(path.join(output, path.basename(archives[0], '.zip') + '-npm-components.zip')));
     const zip = await require('jszip').loadAsync(fs.readFileSync(path.join(output, archives[0])));
     const entries = zip.file(/(^|\/)engine-sdk-selection\.json$/);
     assert.equal(entries.length, 1);
@@ -682,7 +693,7 @@ test('Electron release validates source, protects existing outputs and creates Z
     const nodeDir = path.join(work, 'nodejs');
     const node = run(nodeDir, 'nodejs');
     assert.equal(node.status, 0, node.stdout + node.stderr);
-    const nodeFile = fs.readdirSync(nodeDir).find(name => name.endsWith('.zip'));
+    const nodeFile = fs.readdirSync(nodeDir).find(name => name.endsWith('.zip') && !name.endsWith('-npm-components.zip'));
     const nodeZip = await require('jszip').loadAsync(fs.readFileSync(path.join(nodeDir, nodeFile)));
     for (const archive of [zip, nodeZip]) {
         assert.deepEqual(archive.file(/(^|\/)\.(?:npmrc$|env(?:\.|$))/i), []);
@@ -710,6 +721,7 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.equal(failedUpload.status, 1);
     assert.match(failedUpload.stderr, /FTP is unavailable/);
     assert(fs.existsSync(path.join(failedUploadDir, 'custom.zip')));
+    assert(fs.existsSync(path.join(failedUploadDir, 'custom-npm-components.zip')));
     assert(fs.readdirSync(failedUploadDir).some(name => /^cocos-engine-sdk-.*\.zip$/.test(name)));
     fs.writeFileSync(path.join(source, 'cocos/core/platform/macro.ts'), '// changed without bumping version');
     git('add', '.');
@@ -838,6 +850,7 @@ test('cleanup preserves unrelated outputs and an Engine ZIP shared with a newer 
             platform: 'win32', arch: 'x64', nodeAbi: '127', engineVersion: '4.0.0', sha256,
         }));
         fs.writeFileSync(output + '.zip', 'archive');
+        fs.writeFileSync(output + '-npm-components.zip', 'components');
         fs.writeFileSync(output + '.txt', 'a'.repeat(32));
         if (name === older) fs.utimesSync(info, 10000, 10000);
     }
@@ -849,7 +862,7 @@ test('cleanup preserves unrelated outputs and an Engine ZIP shared with a newer 
     cleanupOldPublishFiles(dir, 2);
     assert.deepEqual(fs.readdirSync(dir).sort(), before);
     cleanupOldPublishFiles(dir, 1);
-    assert.deepEqual(fs.readdirSync(dir).sort(), [engine, newer, newer + '.zip', newer + '.txt', other, 'unrelated.zip'].sort());
+    assert.deepEqual(fs.readdirSync(dir).sort(), [engine, newer, newer + '.zip', newer + '-npm-components.zip', newer + '.txt', other, 'unrelated.zip'].sort());
     cleanupOldPublishFiles(dir, 0);
     assert.deepEqual(fs.readdirSync(dir).sort(), [other, 'unrelated.zip'].sort());
 });
