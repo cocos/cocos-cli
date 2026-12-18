@@ -35,7 +35,8 @@ async function assertCurrentPlatformCommits(lock, token, fetchHead) {
         const repository = 'cocos/cocos-pal-' + name;
         const branch = Object.hasOwn(platformReleaseBranches, name) ? platformReleaseBranches[name] : undefined;
         const where = branch ? 'HEAD of branch ' + branch : 'default-branch HEAD';
-        const url = 'https://api.github.com/repos/' + repository + '/commits?per_page=1' + (branch ? '&sha=' + encodeURIComponent(branch) : '');
+        // The full name of the branch: a tag of the same name is not what the packages are released from.
+        const url = 'https://api.github.com/repos/' + repository + '/commits?per_page=1' + (branch ? '&sha=' + encodeURIComponent('refs/heads/' + branch) : '');
         const response = await fetchHead(url, {
             headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, 'Cache-Control': 'no-cache' },
             redirect: 'error',

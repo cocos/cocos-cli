@@ -260,7 +260,7 @@ test('a platform released from another branch than the default one is held to th
     };
     const heads = head => async url => {
         asked.push(url);
-        return new Response(JSON.stringify([{ sha: url.endsWith('&sha=npm') ? head : commit }]));
+        return new Response(JSON.stringify([{ sha: url.endsWith('&sha=refs%2Fheads%2Fnpm') ? head : commit }]));
     };
     await assert.rejects(preparePlatformNpmFiles({ ...request, sourceFetcher: heads(moved) }), error => {
         assert.match(error.message, /do not match the current HEAD of the branch they are released from/);
@@ -270,7 +270,7 @@ test('a platform released from another branch than the default one is held to th
     });
     assert.deepEqual(asked.sort(), [
         'https://api.github.com/repos/cocos/cocos-pal-sud/commits?per_page=1',
-        'https://api.github.com/repos/cocos/cocos-pal-sudv2/commits?per_page=1&sha=npm',
+        'https://api.github.com/repos/cocos/cocos-pal-sudv2/commits?per_page=1&sha=refs%2Fheads%2Fnpm',
     ]);
     await assert.rejects(preparePlatformNpmFiles({ ...request, sourceFetcher: async () => new Response(null, { status: 404 }) }),
         /Cannot verify the (HEAD of branch npm of cocos\/cocos-pal-sudv2|default-branch HEAD of cocos\/cocos-pal-sud) \(GitHub HTTP 404\)/);
