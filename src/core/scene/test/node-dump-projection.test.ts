@@ -14,10 +14,13 @@ jest.mock('../scene-process/service/dump/light-probe-metadata', () => ({ withLig
 jest.mock('../scene-process/service/dump/lightmap-metadata', () => ({ withLightmapTextureType: (attrs: object) => attrs }));
 jest.mock('../scene-process/service/prefab/utils', () => ({ prefabUtils: { getMountedRoot: () => undefined } }));
 jest.mock('../scene-process/service/core', () => ({ Service: {} }));
-jest.mock('../scene-process/i18n', () => ({ __esModule: true, default: { transI18nName: (value: string) => value } }));
+jest.mock('../scene-process/rpc', () => ({
+    Rpc: { getInstance: () => ({ request: async () => ({ lang: 'en', data: { en: { scene: { test: 'Scene label' } } } }) }) },
+}));
 jest.mock('cc', () => ({ MobilityMode: {}, js: { getClassName: () => '' } }));
 
-import { encodeNode, encodeScene } from '../scene-process/service/dump/encode';
+import { encodeNode, encodeObject, encodeScene } from '../scene-process/service/dump/encode';
+import { initLocalI18n } from '../scene-process/i18n';
 import type { Node } from 'cc';
 
 class ProbeInfo {
@@ -31,15 +34,18 @@ class Globals {
     ambient = 3;
 }
 
+const layerMask = [{ name: 'i18n:scene.test', value: 1 }];
+
 describe('node dump projection before encoding', () => {
     const globals = globalThis as typeof globalThis & { cc?: unknown; EditorExtends?: unknown };
     const previousCC = globals.cc;
     const previousEditor = globals.EditorExtends;
-    beforeAll(() => {
+    beforeAll(async () => {
+        await initLocalI18n();
         globals.cc = {
             Class: { attr: () => ({ default: null }) },
             js: { isChildClassOf: () => false, getClassName: () => '' },
-            Layers: { Enum: {} }, Object: { Flags: {} },
+            Layers: { Enum: { 'i18n:scene.test': 1 } }, Object: { Flags: {} },
             math: { Vec3: class { constructor(public x = 0, public y = 0, public z = 0) {} } },
         };
         globals.EditorExtends = { Node: { getNodePath: () => 'Probe' } };
@@ -64,6 +70,34 @@ describe('node dump projection before encoding', () => {
         expect(encodeScene({ name: 'Scene', uuid: 'scene', children: [], _globals: globals })._globals.lightProbeInfo.value)
             .toMatchObject({ _data: { value: 17 } });
     });
+
+    it('translates display metadata without changing property or caller data', () => {
+        const reference = 'i18n:scene.test';
+        const attributes = {
+            displayName: reference,
+            tooltip: '',
+            group: { id: reference, name: reference },
+            enumList: [{ name: reference, value: reference, label: reference }, reference],
+            default: reference,
+            userData: { resourceId: reference },
+        };
+        expect(encodeObject(reference, attributes)).toMatchObject({
+            displayName: 'Scene label',
+            tooltip: '',
+            group: { id: reference, name: 'Scene label' },
+            enumList: [{ name: reference, value: reference, label: 'Scene label' }, reference],
+            default: reference,
+            value: reference,
+            userData: { resourceId: reference },
+        });
+        expect(attributes.group.name).toBe(reference);
+        expect(attributes.enumList).toEqual([{ name: reference, value: reference, label: reference }, reference]);
+        expect(attributes.userData.resourceId).toBe(reference);
+    });
+    it('keeps bitmask identifiers even if they look like references', () => {
+        const mask = encodeObject(1, { type: 'BitMask', bitmaskList: layerMask }, {}, 'visibility');
+        expect(mask.bitmaskList).toEqual([{ name: 'i18n:scene.test', value: 1 }]);
+    });
     it('does not encode component properties or children for node-only reads', () => {
         const node = { uuid: 'probe', active: true, name: 'Probe', objFlags: 0, position: { x: 1 }, eulerAngles: {}, scale: {},
             mobility: 0, layer: 0, parent: null,
@@ -71,6 +105,7 @@ describe('node dump projection before encoding', () => {
             get children(): never { throw new Error('Children must not be read'); } } as unknown as Node;
         expect(encodeNode(node, { includeChildren: false, includeComponents: false })).toMatchObject({
             position: { value: { x: 1 } }, __comps__: [], children: [],
+            layer: { type: 'Enum', enumList: [{ name: 'i18n:scene.test', value: 1 }] },
         });
         expect(() => encodeNode(node, { includeChildren: false })).toThrow('Component must not be encoded');
     });

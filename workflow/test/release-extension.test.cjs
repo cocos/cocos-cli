@@ -1,0 +1,86 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const { execFileSync } = require('node:child_process');
+const { join } = require('node:path');
+const { tmpdir } = require('node:os');
+const { test } = require('node:test');
+const { prepareReleaseFiles } = require('../release-extension.cjs');
+
+async function fixture(t) {
+    const root = await fs.mkdtemp(join(tmpdir(), 'release-extension-fixture-'));
+    const keys = ['DIR', 'REPO', 'REVISION', 'REQUIRED'].map(key => 'COCOS_RELEASE_EXTENSION_' + key);
+    keys.push('COCOS_NPM_URL', 'DOWNLOAD_BASE_URL');
+    const saved = keys.map(key => process.env[key]);
+    t.after(async () => {
+        keys.forEach((key, index) => {
+            if (saved[index] === undefined) delete process.env[key];
+            else process.env[key] = saved[index];
+        });
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    for (const key of keys) delete process.env[key];
+    return { root, files: [{ path: 'dist/index.js' }], target: 'release' };
+}
+
+test('SDK downloads alone do not enable platform npm downloads', async t => {
+    const input = await fixture(t);
+    process.env.COCOS_RELEASE_EXTENSION_DIR = input.root;
+    process.env.DOWNLOAD_BASE_URL = 'https://sdk.example.test/';
+    t.mock.method(globalThis, 'fetch', async () => assert.fail('Unexpected platform npm download'));
+    assert.equal((await prepareReleaseFiles(input)).files, input.files);
+
+    process.env.COCOS_NPM_URL = '   ';
+    assert.equal((await prepareReleaseFiles(input)).files, input.files);
+});
+
+test('a missing entry is optional unless the build requires an extension', async t => {
+    const input = await fixture(t);
+    process.env.COCOS_RELEASE_EXTENSION_DIR = input.root;
+    assert.equal((await prepareReleaseFiles(input)).files, input.files);
+    process.env.COCOS_RELEASE_EXTENSION_REQUIRED = '1';
+    await assert.rejects(prepareReleaseFiles(input), /Required release extension entry not found/);
+});
+
+test('load errors and execution errors from an existing entry fail even in optional mode', async t => {
+    const input = await fixture(t);
+    process.env.COCOS_RELEASE_EXTENSION_DIR = input.root;
+    await fs.writeFile(join(input.root, 'release-extension.cjs'), 'require("./missing.cjs");');
+    await assert.rejects(prepareReleaseFiles(input), { code: 'MODULE_NOT_FOUND' });
+    await fs.writeFile(join(input.root, 'release-extension.cjs'), 'module.exports = async () => { throw new Error("extension failed"); };');
+    await assert.rejects(prepareReleaseFiles(input), /extension failed/);
+});
+
+test('a release extension cannot introduce duplicate or escaping file paths', async t => {
+    const input = await fixture(t);
+    process.env.COCOS_RELEASE_EXTENSION_DIR = input.root;
+    await fs.writeFile(join(input.root, 'release-extension.cjs'), `
+        module.exports = ({ files, dryRun }) => ({ files: [...files, { path: dryRun ? files[0].path : '../escape.js' }] });
+    `);
+    await assert.rejects(prepareReleaseFiles(input), /Invalid release extension file path/);
+    await assert.rejects(prepareReleaseFiles({ ...input, dryRun: true }), /Duplicate release extension file path/);
+});
+
+test('Git checkout runs the pinned entry and removes its temporary checkout', async t => {
+    const input = await fixture(t);
+    const entry = join(input.root, 'release-extension.cjs');
+    const git = (...args) => execFileSync('git', ['-C', input.root, '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+        '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    await fs.writeFile(entry, 'module.exports = ({ files }) => ({ files, metadata: { checkout: __dirname } });');
+    git('init', '-q');
+    git('add', 'release-extension.cjs');
+    git('commit', '-qm', 'Release extension fixture');
+    const revision = git('rev-parse', 'HEAD');
+    await fs.writeFile(entry, 'throw new Error("Wrong extension revision");');
+    git('commit', '-qam', 'Advance the branch');
+
+    process.env.COCOS_RELEASE_EXTENSION_REPO = input.root;
+    process.env.COCOS_RELEASE_EXTENSION_REVISION = 'main';
+    await assert.rejects(prepareReleaseFiles(input), /full Git commit SHA/);
+    process.env.COCOS_RELEASE_EXTENSION_REVISION = revision;
+    const { files, metadata } = await prepareReleaseFiles(input);
+    assert.equal(files, input.files);
+    assert.notEqual(metadata.checkout, input.root);
+    await assert.rejects(fs.stat(metadata.checkout), { code: 'ENOENT' });
+});

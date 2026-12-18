@@ -2,7 +2,6 @@ import chalk from 'chalk';
 import { BaseCommand, CommandUtils } from './base';
 import { IBuildCommandOption, BuildExitCode } from '../core/builder/@types/protected';
 import { existsSync, readJSONSync } from 'fs-extra';
-import { openImageAsset } from '../core/assets/asset-handler/assets/image/utils';
 
 /**
  * Build 命令类
@@ -107,3 +106,5 @@ export class BuildCommand extends BaseCommand {
             });
     }
 }
+
+export default BuildCommand;

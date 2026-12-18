@@ -11,13 +11,14 @@ import {
 import { description, param, result, title, tool } from '../decorator/decorator.js';
 import { COMMON_STATUS, CommonResultType } from '../base/schema-base';
 import { newConsole } from '../../core/base/console';
-import { FileEditorApi } from './file-editor';
+import type { FileEditorApi } from './file-editor';
 
 export class SystemApi {
-    public fileEditor: FileEditorApi;
-    
-    constructor() {
-        this.fileEditor = new FileEditorApi();
+    /** 文件编辑的工具在 asset-pipeline 包里，由创建方传进来 */
+    public fileEditor?: FileEditorApi;
+
+    constructor(fileEditor?: FileEditorApi) {
+        this.fileEditor = fileEditor;
     }
 
     /**

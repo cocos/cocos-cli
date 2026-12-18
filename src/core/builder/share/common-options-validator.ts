@@ -4,7 +4,7 @@
 
 import { basename, isAbsolute, join } from 'path';
 import { BundleCompressionTypes } from './bundle-utils';
-import { NATIVE_PLATFORM } from './platforms-options';
+import { pluginManager } from '../manager/plugin';
 import { IBuildSceneItem, IBuildTaskItemJSON, IBuildTaskOption } from '../@types';
 import { IInternalBuildSceneItem } from '../@types/options';
 import { BuildCheckResult, BundleCompressionType, IInternalBuildOptions, IInternalBundleBuildOptions } from '../@types/protected';
@@ -279,7 +279,7 @@ export async function checkBuildCommonOptionsByKey(key: string, value: any, opti
                 res = createInvalidCheckResult(' outputName can not be empty', await calcValidOutputName(options.buildPath, options.platform, options.platform));
             } else {
                 // HACK 原生平台不支持中文和特殊符号
-                if (NATIVE_PLATFORM.includes(options.platform) && checkIncludeChineseAndSymbol(value)) {
+                if (pluginManager.platformConfig[options.platform]?.type === 'native' && checkIncludeChineseAndSymbol(value)) {
                     res = createInvalidCheckResult('i18n:builder.error.buildPathContainsChineseAndSymbol');
                 }
             }
@@ -303,7 +303,7 @@ export async function checkBuildCommonOptionsByKey(key: string, value: any, opti
                     res = createInvalidCheckResult(`buildPath(${value}) is invalid!`, 'project://build');
                 }
                 // hack 原生平台不支持中文和特殊符号
-                if (NATIVE_PLATFORM.includes(options.platform) && checkIncludeChineseAndSymbol(value)) {
+                if (pluginManager.platformConfig[options.platform]?.type === 'native' && checkIncludeChineseAndSymbol(value)) {
                     res = Object.prototype.hasOwnProperty.call(res, 'fixedValue')
                         ? createInvalidCheckResult('i18n:builder.error.buildPathContainsChineseAndSymbol', res.fixedValue)
                         : createInvalidCheckResult('i18n:builder.error.buildPathContainsChineseAndSymbol');

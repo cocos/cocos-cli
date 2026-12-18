@@ -59,21 +59,6 @@ cocos build --project ./my-game --platform web-mobile
 cocos build --project ./my-game --platform web-mobile --debug
 ```
 
-## 🎨 Interactive Wizard
-
-Use the interactive wizard to easily complete various operations:
-
-```bash
-# Start wizard
-cocos wizard
-```
-
-The wizard will guide you through:
-
-- Project building
-- Starting MCP server
-- Viewing help information
-
 ## 🔌 MCP Server
 
 Start MCP server to support AI tool integration:

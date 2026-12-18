@@ -7,7 +7,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { prepare } = require('../sdk-platform-tools');
-const { ToolDownloader } = require('../download-tools');
+const { ToolDownloader, getToolsForPlatform } = require('../download-tools');
+const { installedDigest } = require('../tool-integrity');
 const prepareFull = (downloader, output) => prepare(downloader, output, false);
 function fixture(t) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cocos-tools-cache-'));
@@ -21,9 +22,93 @@ function downloader(root, fail = false) {
     value.manifest = value.loadManifestLocalFile();
     value.checkExtractTools = () => true;
     value.downloadFile = async (url, file) => { if (fail) throw Error('Test download failure'); fs.writeFileSync(file, url); };
-    value.extractFile = async (file, target) => fs.copyFileSync(file, path.join(target, 'tool.bin'));
+    value.extractFile = async (file, target, requiredFile) => {
+        const entry = path.join(target, requiredFile ?? 'tool.bin');
+        fs.mkdirSync(path.dirname(entry), { recursive: true });
+        fs.copyFileSync(file, entry);
+        return installedDigest(target);
+    };
     return value;
 }
+test('tool upgrade and CI repair reject linked roots before touching outside files', async t => {
+    for (const relative of ['static', 'static/tools', 'static/tools/cmake', '.temp']) {
+        const root = fixture(t);
+        const outside = fixture(t);
+        const d = new ToolDownloader({ projectRoot: root });
+        const tool = getToolsForPlatform('win32').find(item => item.dist === 'cmake');
+        const link = path.join(root, relative);
+        fs.mkdirSync(path.dirname(link), { recursive: true });
+        fs.symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+        const marker = path.join(outside, 'marker');
+        fs.writeFileSync(marker, 'keep');
+        d.downloadFile = async () => assert.fail('unexpected download');
+        const result = await d.processTool(tool, 0, 1);
+        assert.match(result.error, /Unsafe tool directory/);
+        await assert.rejects(d.run(), /Unsafe tool directory/);
+        if (relative === 'static' || relative === 'static/tools') {
+            await assert.rejects(prepareFull(d, null), /Unsafe tool directory/);
+        }
+        assert.deepEqual(fs.readdirSync(outside), ['marker']);
+        assert.equal(fs.readFileSync(marker, 'utf8'), 'keep');
+    }
+});
+
+test('local downloads repair modified contents and preserve the previous install if a refresh fails', async t => {
+    const root = fixture(t);
+    const d = downloader(root);
+    const tool = getToolsForPlatform().find(item => item.dist === 'keystore');
+    fs.mkdirSync(d.tempDir);
+    fs.mkdirSync(d.toolsDir);
+    const target = path.join(d.toolsDir, tool.dist, tool.requiredFile);
+    const run = () => d.processTool(tool, 0, 1);
+    assert.equal((await run()).skipped, false);
+    assert.equal((await run()).skipped, true);
+    fs.writeFileSync(target, 'x'.repeat(tool.url.length));
+    assert.equal((await run()).skipped, false);
+    assert.equal(fs.readFileSync(target, 'utf8'), tool.url);
+    assert.equal((await run()).skipped, true);
+    fs.writeFileSync(path.join(path.dirname(target), 'unexpected'), 'extra');
+    d.downloadFile = async () => { throw Error('offline'); };
+    assert.equal((await run()).success, false);
+    assert.equal(fs.readFileSync(target, 'utf8'), tool.url);
+});
+
+test('tool downloads handle relative redirects, empty responses and interrupted streams without partial files', async t => {
+    const root = fixture(t);
+    const server = require('node:http').createServer((req, res) => {
+        if (req.url === '/redirect') return res.writeHead(307, { location: './tool' }).end();
+        if (req.url === '/loop') return res.writeHead(302, { location: '/loop' }).end();
+        if (req.url === '/empty') return res.end();
+        if (req.url === '/broken') {
+            res.writeHead(200, { 'content-length': '50' });
+            res.write('partial');
+            return setImmediate(() => res.destroy());
+        }
+        res.end('complete');
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const base = 'http://127.0.0.1:' + server.address().port;
+    const file = path.join(root, 'tool.zip');
+    const value = new ToolDownloader();
+    const digest = require('node:crypto').createHash('sha256').update('complete').digest('hex');
+    await value.downloadFile(base + '/redirect', file, 1, digest);
+    await assert.rejects(value.downloadFile(base + '/tool', file, 1, '0'.repeat(64)), /SHA-256 mismatch/);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'complete');
+    assert.deepEqual(fs.readdirSync(root), ['tool.zip']);
+    for (const platform of ['darwin', 'win32']) {
+        for (const tool of getToolsForPlatform(platform)) {
+            assert.equal(new URL(tool.url).protocol, 'https:');
+            assert.match(tool.sha256, /^[0-9a-f]{64}$/);
+        }
+    }
+    for (const route of ['/empty', '/broken', '/loop']) {
+        await assert.rejects(value.downloadFile(base + route, file, 1));
+        assert.equal(fs.readFileSync(file, 'utf8'), 'complete');
+        assert.deepEqual(fs.readdirSync(root), ['tool.zip']);
+    }
+});
+
 test('cold tools cache downloads the full set; warm cache validates and reuses every tool', async t => {
     const root = fixture(t), output = path.join(root, 'output');
     const first = await prepareFull(downloader(root), output);
@@ -33,6 +118,23 @@ test('cold tools cache downloads the full set; warm cache validates and reuses e
     assert.equal(second.reused, first.downloaded); assert.equal(second.downloaded, 0);
     assert.equal(fs.readFileSync(output, 'utf8'), 'changed=true\nchanged=false\n');
 });
+test('a warm cache containing only a README is repaired and its new inventory is reused', async t => {
+    const root = fixture(t);
+    await prepareFull(downloader(root), null);
+    const tool = getToolsForPlatform().find(entry => entry.dist.startsWith('libwebp_'));
+    if (!tool) return;
+    const folder = path.join(root, 'tools', tool.dist);
+    fs.unlinkSync(path.join(folder, tool.requiredFile));
+    fs.writeFileSync(path.join(folder, 'README.txt'), 'stale');
+    const file = path.join(root, 'tools/.sdk-tool-integrity.json');
+    const cache = JSON.parse(fs.readFileSync(file));
+    cache.tools[tool.dist].files = await require('../sdk-platform-tools').inventory(folder);
+    fs.writeFileSync(file, JSON.stringify(cache));
+    assert.equal((await prepareFull(downloader(root), null)).downloaded, 1);
+    assert(fs.statSync(path.join(folder, tool.requiredFile)).size);
+    assert.equal((await prepareFull(downloader(root, true), null)).downloaded, 0);
+});
+
 test('missing, modified and outdated tool records are selectively repaired', async t => {
     const root = fixture(t);
     const first = await prepareFull(downloader(root), null);
@@ -53,6 +155,105 @@ test('partial download failure cannot create a successful cache manifest or save
     await assert.rejects(prepareFull(downloader(root, true), output));
     assert.equal(fs.existsSync(path.join(root, 'tools/.sdk-tool-integrity.json')), false);
     assert.equal(fs.existsSync(output), false);
+});
+
+test('release preparation refreshes a shared tool directory without a download record', async t => {
+    const previous = process.env.COCOS_RELEASE_TOOLS;
+    process.env.COCOS_RELEASE_TOOLS = 'true';
+    t.after(() => {
+        if (previous === undefined) delete process.env.COCOS_RELEASE_TOOLS;
+        else process.env.COCOS_RELEASE_TOOLS = previous;
+    });
+    const value = downloader(fixture(t));
+    const tool = getToolsForPlatform('darwin').find(({ dist }) => dist === 'cmake');
+    const target = path.join(value.toolsDir, tool.dist);
+    fs.mkdirSync(target, { recursive: true });
+    fs.mkdirSync(value.tempDir);
+    fs.writeFileSync(path.join(target, 'cmake.exe'), 'unrecorded Windows tool');
+    assert.deepEqual(await value.processTool(tool, 0, 1), { success: true, skipped: false });
+    assert.equal(value.manifest[tool.dist].url, tool.url);
+});
+
+test('Windows retries an empty extraction without reusing a stale tool directory', async t => {
+    const root = fixture(t);
+    const value = downloader(root);
+    const tool = { dist: 'PVRTexTool_win32', requiredFile: 'PVRTexToolCLI.exe', url: 'https://example.com/pvr.zip' };
+    const target = path.join(value.toolsDir, tool.dist);
+    fs.mkdirSync(target, { recursive: true });
+    fs.mkdirSync(value.tempDir);
+    value.manifest[tool.dist] = { url: tool.url };
+    value.platform = 'win32';
+    delete value.extractFile;
+    const commands = [];
+    value.execFile = (command, args, options) => {
+        commands.push(path.basename(command));
+        if (commands.length === 1) {
+            // The extractor exited successfully but only produced archive metadata.
+            const metadata = path.join(args.at(-1), '__MACOSX');
+            fs.mkdirSync(metadata);
+            fs.writeFileSync(path.join(metadata, '._PVRTexToolCLI.exe'), 'metadata');
+            return;
+        }
+        const staging = options.env.COCOS_TOOL_OUTPUT;
+        assert.deepEqual(fs.readdirSync(staging), []);
+        assert.match(args.at(-1), /-ErrorAction Stop/);
+        fs.writeFileSync(path.join(staging, tool.requiredFile), 'executable');
+    };
+    assert.deepEqual(await value.processTool(tool, 0, 1), { success: true, skipped: false });
+    assert.deepEqual(commands, ['tar.exe', 'powershell.exe']);
+    assert.deepEqual(fs.readdirSync(value.toolsDir), [tool.dist]);
+    assert.deepEqual(fs.readdirSync(target), [tool.requiredFile]);
+});
+
+test('invalid replacement archives preserve the installed tool and its download record', async t => {
+    const root = fixture(t);
+    const value = downloader(root);
+    const tool = { dist: 'PVRTexTool_win32', requiredFile: 'PVRTexToolCLI.exe', url: 'https://example.com/next.zip' };
+    const target = path.join(value.toolsDir, tool.dist);
+    fs.mkdirSync(target, { recursive: true });
+    fs.mkdirSync(value.tempDir);
+    fs.writeFileSync(path.join(target, tool.requiredFile), 'installed executable');
+    const previous = { url: 'https://example.com/previous.zip' };
+    value.manifest[tool.dist] = previous;
+    value.platform = 'win32';
+    delete value.extractFile;
+    value.execFile = () => {}; // Both extractors exit with success and create nothing.
+    const result = await value.processTool(tool, 0, 1);
+    assert.equal(result.success, false);
+    assert.match(result.error, /tar\.exe: Missing or empty PVRTexToolCLI\.exe.*Expand-Archive: Missing or empty PVRTexToolCLI\.exe/);
+    assert.equal(fs.readFileSync(path.join(target, tool.requiredFile), 'utf8'), 'installed executable');
+    assert.equal(value.manifest[tool.dist], previous);
+    assert.deepEqual(fs.readdirSync(value.toolsDir), [tool.dist]);
+});
+
+test('a replacement with an unreadable auxiliary file leaves the old tool and manifest intact', async t => {
+    const value = downloader(fixture(t));
+    const tool = { dist: 'example', requiredFile: 'tool.exe', url: 'https://example.com/next.zip' };
+    const target = path.join(value.toolsDir, tool.dist);
+    fs.mkdirSync(target, { recursive: true });
+    fs.mkdirSync(value.tempDir);
+    fs.writeFileSync(path.join(target, tool.requiredFile), 'previous executable');
+    const previous = { url: 'https://example.com/previous.zip', installedSha256: await installedDigest(target) };
+    value.manifest[tool.dist] = previous;
+    value.platform = 'win32';
+    delete value.extractFile;
+    value.execFile = (command, args, options) => {
+        const staging = options.env?.COCOS_TOOL_OUTPUT ?? args.at(-1);
+        fs.writeFileSync(path.join(staging, tool.requiredFile), 'replacement executable');
+        fs.writeFileSync(path.join(staging, 'helper.dat'), 'replacement helper');
+    };
+    const readFile = fs.promises.readFile;
+    t.mock.method(fs.promises, 'readFile', (file, ...args) => {
+        if (path.basename(file) === 'helper.dat') return Promise.reject(new Error('Test helper file is unreadable'));
+        return readFile(file, ...args);
+    });
+
+    const result = await value.processTool(tool, 0, 1);
+    assert.equal(result.success, false);
+    assert.match(result.error, /Test helper file is unreadable/);
+    assert.equal(await installedDigest(target), previous.installedSha256);
+    assert.equal(value.manifest[tool.dist], previous);
+    assert.deepEqual(fs.readdirSync(value.toolsDir), [tool.dist]);
 });
 test('tools cache is restored and validated before compilation and only saved after repair', () => {
     const yaml = require('js-yaml');

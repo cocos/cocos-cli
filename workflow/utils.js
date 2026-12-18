@@ -1,7 +1,7 @@
 /**
  * Note: Do not use non-native nodejs modules here
  */
-const { spawn, spawnSync } = require('child_process');
+const { execFileSync, spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -10,6 +10,24 @@ const path = require('path');
  */
 function hasDevelopmentEnvironment() {
     return fs.existsSync(path.join(__dirname, '../repo.json'));
+}
+
+function hasGitChanges(directory) {
+    return !!execFileSync('git', ['status', '--porcelain', '--untracked-files=normal'], {
+        cwd: directory, encoding: 'utf8',
+    }).trim();
+}
+
+function readGitCommit(directory) {
+    if (!fs.existsSync(path.join(directory, '.git'))) return undefined;
+    try {
+        const commit = execFileSync('git', ['rev-parse', '--verify', 'HEAD'], {
+            cwd: directory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim();
+        return /^[a-f0-9]{40}$/.test(commit) ? commit : undefined;
+    } catch {
+        return undefined;
+    }
 }
 
 /**
@@ -160,7 +178,8 @@ async function create7ZipArchive(sourceDir, outputPath, options = {}) {
 
     try {
         await runCommand(sevenBin.path7za, args, {
-            stdio: 'pipe',
+            shell: false,
+            stdio: ['ignore', 'ignore', 'inherit'],
             timeout: timeout,
             debug: true
         });
@@ -189,6 +208,7 @@ async function create7ZipArchive(sourceDir, outputPath, options = {}) {
  * @param {number} [options.compressionLevel=5] Compression level (0-9)
  * @param {string[]} [options.exclude] Glob patterns to exclude
  * @param {boolean} [options.preserveSymlinks=true] Preserve symbolic links
+ * @param {boolean} [options.includeRoot=true] Include the source directory in the archive
  * @returns {Promise<string>} The generated archive path
  */
 async function createMacZipArchive(sourceDir, outputPath, options = {}) {
@@ -199,7 +219,8 @@ async function createMacZipArchive(sourceDir, outputPath, options = {}) {
     const {
         compressionLevel = 5,
         exclude = ['*.DS_Store'],
-        preserveSymlinks = true
+        preserveSymlinks = true,
+        includeRoot = true
     } = options;
 
     const resolvedSourceDir = path.resolve(sourceDir);
@@ -223,7 +244,7 @@ async function createMacZipArchive(sourceDir, outputPath, options = {}) {
     }
 
     zipArgs.push(resolvedOutputPath);
-    zipArgs.push(sourceDirName);
+    zipArgs.push(includeRoot ? sourceDirName : '.');
 
     exclude.forEach(pattern => {
         zipArgs.push('-x', pattern);
@@ -234,7 +255,7 @@ async function createMacZipArchive(sourceDir, outputPath, options = {}) {
     console.log(`Output file: ${resolvedOutputPath}`);
 
     await runCommand('zip', zipArgs, {
-        cwd: parentDir,
+        cwd: includeRoot ? parentDir : resolvedSourceDir,
         shell: false,
         stdio: ['ignore', 'ignore', 'inherit'],
         debug: false
@@ -284,11 +305,26 @@ function formatBytes(bytes) {
 }
 
 
+const windowsTar = process.env.SystemRoot ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar.exe';
+
+// Publish a completed archive without replacing a concurrent release or following a symlink.
+async function publishArchive(staged, destination) {
+    try {
+        await fs.promises.link(staged, destination);
+    } catch (error) {
+        if (!['EXDEV', 'ENOSYS', 'ENOTSUP', 'EPERM'].includes(error.code)) throw error;
+        await fs.promises.copyFile(staged, destination, fs.constants.COPYFILE_EXCL);
+    }
+}
+
 module.exports = {
+    publishArchive,
+    windowsTar,
     runCommand,
     runTscCommand,
     logTitle,
     hasDevelopmentEnvironment,
+    readGitCommit, hasGitChanges,
     create7ZipArchive,
     createMacZipArchive,
     zipArchive,

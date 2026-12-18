@@ -267,7 +267,7 @@ AssetDB 不再独立 release，也不生成 tarball。它跟随 Cocos CLI 的 re
 4. `workflow/materialize-asset-db-workspace.js` 将 workspace 链接物化为 `node_modules/@cocos/asset-db` 下的一份物理运行包。
 5. 暂存区中的 `packages/asset-db` 被删除，避免重复打包。
 6. release 流程从暂存区执行 `require('@cocos/asset-db')` smoke test，并输出最终运行文件清单和字节数。
-7. CLI 后续继续完成 Node/Electron rebuild、测试、签名和压缩。
+7. 独立 Node.js 版本会执行原生依赖 rebuild，PinK 版本由宿主提供 sharp 和 gl。之后继续执行各自的测试、签名和压缩流程。
 
 最终交付结构应类似：
 

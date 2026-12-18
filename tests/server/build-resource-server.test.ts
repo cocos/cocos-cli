@@ -3,8 +3,10 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { createServer, get } from 'http';
 import { ServerService } from '../../src/server/server';
-jest.mock('../../src/server/socket', () => ({ socketService: { startup: jest.fn() } }));
-jest.mock('../../src/server/console-log', () => ({ consoleLogService: { startup: jest.fn(), injectMiddleware: (_req: unknown, _res: unknown, next: () => void) => next() } }));
+jest.mock('../../src/server/socket', () => ({ socketService: { startup: jest.fn(), closeTransports: jest.fn() } }));
+jest.mock('../../src/server/console-log', () => ({
+    consoleLogService: { startup: jest.fn(), disconnect: jest.fn(), injectMiddleware: (_req: unknown, _res: unknown, next: () => void) => next() },
+}));
 jest.mock('../../src/server/middleware', () => {
     const express = require('express');
     return { middlewareService: { router: express.Router(), staticRouter: express.Router() } };

@@ -7,6 +7,7 @@ import { i18nTranslate, openCode } from '../utils';
 import JavascriptHandler from './javascript';
 import { DefaultScriptFileNameCheckConfig, ScriptNameChecker, ScriptNameCheckerManager } from './utils/ts-utils';
 import { AssetHandler, ICreateMenuInfo } from '../../@types/protected';
+import { userTemplateMenu } from '../../create-menu';
 import assetConfig from '../../asset-config';
 import i18n from '../../../base/i18n';
 import { url2path } from '../../utils';
@@ -30,7 +31,7 @@ export const TypeScriptHandler: AssetHandler = {
         async generateMenuInfo() {
             const menu: ICreateMenuInfo[] = [
                 {
-                    label: 'i18n:ENGINE.assets.newTypeScript',
+                    label: 'i18n:assets.create_asset.typescript',
                     fullFileName: `${ScriptNameChecker.getDefaultClassName()}.ts`,
                     template: `db://internal/default_file_content/${TypeScriptHandler.name}/default`,
                     group: 'script',
@@ -65,11 +66,9 @@ export const TypeScriptHandler: AssetHandler = {
 
                     const baseName = basename(name, extname(name));
                     menu.push({
-                        label: baseName,
+                        ...userTemplateMenu(filePath),
                         fullFileName: (ScriptNameChecker.getValidClassName(baseName) || ScriptNameChecker.getDefaultClassName()) + '.ts',
-                        template: filePath,
                         fileNameCheckConfigs: [DefaultScriptFileNameCheckConfig],
-                        name: baseName,
                     });
                 });
             }

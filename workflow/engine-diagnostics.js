@@ -3,6 +3,26 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { resolveEngineSelection } = require('./engine-path');
 const { readPolicy, describePolicy, checkEngineCompatibility } = require('./engine-compatibility');
+const { readEngineParts, readManagedEngine, readInstalledPart, engineRegistry } = require('./engine-parts');
+
+/**
+ * Where the first engine is downloaded from: the environment and local configuration first, then the default the CLI entry
+ * was published with (cli-entry.json).
+ */
+function resolveRegistry(root, defaultRegistry) {
+    return engineRegistry(root) ?? defaultRegistry;
+}
+
+/** Which parts an engine assembled from downloads has. Undefined for an engine directory that is used as a whole. */
+function describeParts(root, enginePath, defaultRegistry) {
+    const managed = readManagedEngine(enginePath);
+    if (!managed) return undefined;
+    const names = Object.keys(readEngineParts(root).parts);
+    const installed = names.filter(name => readInstalledPart(enginePath, name));
+    // More parts of an installed engine come from where it was installed from, unless the environment or local configuration
+    // names a registry; the entry's default is only the last resort. Same order as the installer (src/core/engine/parts).
+    return { registry: engineRegistry(root) ?? managed.registry ?? defaultRegistry ?? null, installed, notInstalled: names.filter(name => !installed.includes(name)) };
+}
 
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
 function engineIdentity(selection) {
@@ -12,41 +32,53 @@ function cliIdentity(root) {
     return { version: readJson(path.join(root, 'package.json')).version, path: path.resolve(root) };
 }
 
-/** Read only: use the same settings-before-legacy precedence as ConfigurationManager.
- * Do not initialize that manager here: diagnostics must not migrate or save a project.
- */
-function projectSettings(projectRoot) {
-    if (!projectRoot) return {};
-    if (!fs.statSync(projectRoot).isDirectory()) throw new Error(`Not a project directory: ${projectRoot}`);
+function projectEngineSettings(projectRoot) {
+    if (!projectRoot) return undefined;
+    if (!fs.statSync(projectRoot, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new Error(`Not a project directory: ${projectRoot}`);
+    }
     const settings = path.join(projectRoot, 'settings/cocos.config.json');
     const legacy = path.join(projectRoot, 'cocos.config.json');
     const file = fs.existsSync(settings) ? settings : fs.existsSync(legacy) ? legacy : undefined;
-    if (!file) return {};
+    if (!file) return undefined;
     const config = readJson(file);
     if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error(`Expected configuration object in ${file}`);
-    return config.engineSdk === undefined ? {} : config.engineSdk;
+    return config.engineSdk;
 }
 
-function diagnose(root, { projectRoot, explicitPath } = {}) {
+/** defaultRegistry is the engine registry the CLI entry carries; callers that know it pass it so reports match what a download would use. */
+function diagnose(root, { projectRoot, explicitPath, defaultRegistry } = {}) {
     const report = {
         schemaVersion: 1, ok: false, cli: cliIdentity(root),
         environment: { node: process.version, platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules },
         project: projectRoot ? path.resolve(projectRoot) : null,
         engine: null, compatibility: null, runtimeInterfaces: 'not-tested',
-        lastInitialization: null, warnings: [], errors: [],
+        parts: null, partsError: null, lastInitialization: null, warnings: [], errors: [],
     };
     try {
         const policy = readPolicy(root);
         report.compatibility = { supported: describePolicy(policy), profile: 'web', passed: false };
-        const projectConfig = projectSettings(report.project);
-        const selection = resolveEngineSelection(root, { projectRoot: report.project, explicitPath, projectConfig });
+        const projectConfig = projectEngineSettings(report.project);
+        const selection = resolveEngineSelection(root, { explicitPath, projectRoot: report.project, projectConfig });
         report.engine = engineIdentity(selection);
-        const match = checkEngineCompatibility(selection, root, 'web');
+        // The engine built for the browser is a part of its own; a downloaded engine has it only once preview or scene was used.
+        // A failed inspection must not turn into "a complete engine": keep the error where callers can tell it from the engine's own.
+        try { report.parts = describeParts(root, selection.path, defaultRegistry) ?? null; }
+        catch (error) { report.parts = null; report.partsError = error.message; }
+        if (report.parts && !report.parts.installed.includes('browser-engine')) report.compatibility.profile = 'runtime';
+        const match = checkEngineCompatibility(selection, root, report.compatibility.profile);
         report.compatibility.passed = true;
+        if (report.partsError) throw new Error(`Cannot inspect the engine parts of ${selection.path}: ${report.partsError}`);
         if (match.experimental) report.warnings.push('Experimental successor engine; full compatibility is not guaranteed.');
         if (!selection.revision) report.warnings.push('Engine revision is unrecorded; the version alone does not identify source changes.');
         report.ok = true;
-    } catch (error) { report.errors.push(error.message); }
+    } catch (error) {
+        report.errors.push(error.message);
+        try {
+            const registry = !report.engine && resolveRegistry(root, defaultRegistry);
+            if (registry) report.warnings.push(`No engine is installed yet. It is downloaded from ${registry} when a project is first opened.`);
+        } catch { /* the registry setting is reported where it is used */ }
+    }
     if (report.project) {
         const file = path.join(report.project, 'temp/engine-sdk.json');
         try {
@@ -64,7 +96,7 @@ function diagnose(root, { projectRoot, explicitPath } = {}) {
     return report;
 }
 
-/** Called only after successful runtime initialization; never changes engineSdk pins. */
+/** Record the selected SDK after successful runtime initialization. */
 function recordInitialization(root, projectRoot, selection) {
     const record = {
         schemaVersion: 1, status: 'initialized', initializedAt: new Date().toISOString(),
@@ -82,4 +114,4 @@ function recordInitialization(root, projectRoot, selection) {
     return record;
 }
 
-module.exports = { diagnose, recordInitialization };
+module.exports = { diagnose, recordInitialization, projectEngineSettings };

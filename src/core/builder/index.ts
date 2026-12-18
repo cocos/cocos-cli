@@ -1,32 +1,49 @@
+import type { BuildInitializationOptions, BuildRegistration } from './registration';
 import { readJSONSync } from 'fs-extra';
 import i18n from '../base/i18n';
-import { BuildExitCode, BuildStageProgressCallback, IBuildCommandOption, IBuildResultData, IBuildStageOptions, IBuildTaskOption, IBundleBuildOptions, IPreviewSettingsResult, Platform } from './@types/private';
+import { BuildExitCode, BuildStageProgressCallback, IBuildCommandOption, IBuildResultData, IBuildStageOptions, IBuildTaskOption, IBundleBuildOptions, Platform } from './@types/private';
 import { pluginManager } from './manager/plugin';
-import { cloneConfigValue, formatMSTime } from './share/utils';
+import { formatMSTime } from './share/utils';
 import { newConsole } from '../base/console';
 import { basename, extname, isAbsolute, join } from 'path';
-import assetManager from '../assets/manager/asset';
-import { removeDbHeader } from './worker/builder/utils';
 import builderConfig from './share/builder-config';
 import { BuildConfiguration } from './@types/config-export';
 import utils from '../base/utils';
 import { middlewareService } from '../../server/middleware/core';
 import BuildMiddleware from './build.middleware';
 import { BuildGlobalInfo } from './share/global';
+import { initBuildCore } from './core';
+import { ensureEnginePlatform } from '../engine/parts';
 export { clearCache } from './cache';
 export type { BuildCacheScope, ClearCacheOptions, ClearCacheResult } from './cache';
+// 预览也要用的两个接口实现在 core 里，这里照原样导出
+export { getPreviewSettings, queryDefaultBuildConfigByPlatform } from './core';
 
-export async function init(platform?: string[]) {
-    await builderConfig.init();
-    await pluginManager.init();
+/** 提供 /build/<平台>/<输出名>/… 的访问路由，run 阶段用它打开构建产物 */
+export function registerBuildMiddleware() {
     middlewareService.register('Build', BuildMiddleware);
-    if (platform?.length) {
-        for (const platformName of platform) {
-            await pluginManager.register(platformName);
-        }
-    } else {
-        await pluginManager.registerAllPlatform();
+}
+
+export function init(platform?: string[]): Promise<void>;
+export function init(platform?: string[] | BuildInitializationOptions): Promise<void>;
+export async function init(platform?: string[] | BuildInitializationOptions) {
+    if (platform && !Array.isArray(platform) && platform.discovery !== 'external') {
+        throw new Error('Unsupported build discovery mode.');
     }
+    if (platform && !Array.isArray(platform)) {
+        // external: only init config + middleware, no filesystem discovery
+        pluginManager.useExternalDiscovery();
+        await builderConfig.init();
+        registerBuildMiddleware();
+        return;
+    }
+    await initBuildCore(platform);
+    registerBuildMiddleware();
+}
+
+/** Register one prepared platform or extension; no filesystem discovery is performed. */
+export async function register(input: BuildRegistration): Promise<void> {
+    await pluginManager.registerContribution(input);
 }
 
 function getBuilderLogRoot() {
@@ -59,6 +76,11 @@ function ensureBuildLogSink(options: { logDest?: string; taskName?: string; plat
 }
 
 export async function createBuildTask<P extends Platform>(platform: P, options?: IBuildCommandOption) {
+    // 不经过命令入口的调用（比如 MCP 的 builder-build）：按组件下载的 CLI 里这个平台的组件可能还没装、没注册
+    await pluginManager.ensurePlatform(platform);
+    // 构建这个平台要读的引擎分包还没装的话，先装上。
+    // 放在创建任务这一处：build() 和直接拿任务自己跑的调用方（SDK）走的是同一个检查
+    await ensureEnginePlatform(platform);
     if (!options) {
         options = await pluginManager.getOptionsByPlatform(platform);
     }
@@ -133,6 +155,9 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
 export async function createBundleBuildTask(bundleOptions: IBundleBuildOptions) {
     const { BundleManager } = await import('./worker/builder/asset-handler/bundle');
     const options = bundleOptions.buildTaskOptions;
+    // 和 createBuildTask 一样：按组件下载的 CLI 里这个平台的组件可能还没装、没注册
+    await pluginManager.ensurePlatform(options.platform);
+    await ensureEnginePlatform(options.platform);
     return await BundleManager.create(options);
 }
 
@@ -185,8 +210,18 @@ export async function createBuildStageTask(taskId: string, stageName: string, op
 
 async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: string, options: IBuildStageOptions, buildOptions?: IBuildTaskOption<any>) {
     options.dest = utils.Path.resolveToRaw(options.dest);
+    // 阶段是平台插件注册的。按组件下载的 CLI 里这个平台的组件没装的话，下面查不到阶段，任务会被当成“平台没有这个阶段”跳过并报成功。
+    // 所以先把平台备好。备不好（没注册，下载源也不提供）就报错：跳过只留给已经注册的平台上没有的阶段。
+    if (!(await pluginManager.ensurePlatform(options.platform))) {
+        throw new Error(`Unsupported platform ${options.platform} for the ${stageName} stage: it is not registered, and no CLI component provides it.`);
+    }
+    const registered = pluginManager.getBuildStageWithHookTasks(options.platform, stageName);
+    // A stage the platform does not have is skipped when the task runs, and reads nothing from the engine.
+    if (registered) {
+        await ensureStageEngineParts(stageName, options.platform, buildOptions);
+    }
     const { BuildStageTask } = await import('./worker/builder/stage-task-manager');
-    const stageConfig = pluginManager.getBuildStageWithHookTasks(options.platform, stageName) || {
+    const stageConfig = registered || {
         name: stageName,
         hook: stageName,
     };
@@ -231,6 +266,34 @@ function mergeBuildStageRuntimeOptions(buildOptions: IBuildTaskOption<any>, opti
     }
 }
 
+/**
+ * 保存下来的构建配置里记的引擎目录。原生平台的 make 读的是 cocosParams.enginePath，
+ * 旧的配置甚至没有 engineInfo（整个文件就是 cocosParams），这时候也要装对应引擎的分包。
+ */
+function savedBuildEnginePath(buildOptions: IBuildTaskOption<any>): string | undefined {
+    const saved = buildOptions as { cocosParams?: { enginePath?: unknown }; cMakeConfig?: unknown; enginePath?: unknown };
+    const candidates = [buildOptions.engineInfo?.typescript?.path, saved.cocosParams?.enginePath, saved.cMakeConfig ? saved.enginePath : undefined];
+    return candidates.find((value): value is string => typeof value === 'string' && !!value);
+}
+
+/** Stages that only serve or ship an existing build do not need engine parts installed first. */
+function stageNeedsEngineParts(stageName: string): boolean {
+    return stageName !== 'run' && stageName !== 'upload' && stageName !== 'publish';
+}
+
+/**
+ * Called where a stage task is created, so that executeBuildStageTask, each platform of a cascade, and callers that take
+ * the task from createBuildStageTask all pass the same check. make/run stages use the engine path saved in
+ * cocos.compile.config.json, which may differ from the current default selection: parts are installed for that engine.
+ * Web `run` / `upload` / `publish` only serve or ship an existing build; they must not pull build-tools/source just
+ * because the platform's build parts list includes them.
+ */
+async function ensureStageEngineParts(stageName: string, platform: string, buildOptions?: IBuildTaskOption<any>): Promise<void> {
+    if (!stageNeedsEngineParts(stageName)) return;
+    const savedEngine = buildOptions && savedBuildEnginePath(buildOptions);
+    await ensureEnginePlatform(platform, savedEngine ? { enginePath: savedEngine } : undefined);
+}
+
 export async function executeBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions, onProgress?: BuildStageProgressCallback): Promise<IBuildResultData> {
     if (!options.taskName) {
         options.taskName = stageName;
@@ -240,6 +303,8 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
     ensureBuildLogSink(options, options.taskName, options.logDest);
 
     try {
+        // The saved build options are read first: they name the engine the stage will use, and
+        // ensureStageEngineParts installs parts for that engine when the stage task is created.
         options.dest = utils.Path.resolveToRaw(options.dest);
         const buildOptions = readBuildTaskOptions(options.dest);
         if (!buildOptions) {
@@ -381,37 +446,6 @@ function readBuildTaskOptions(root: string): IBuildTaskOption<any> {
     return readJSONSync(configFile);
 }
 
-export async function getPreviewSettings<P extends Platform>(options?: IBuildTaskOption<P>): Promise<IPreviewSettingsResult> {
-    const temp = options || (await pluginManager.getOptionsByPlatform('web-desktop'));
-    const buildOptions = JSON.parse(JSON.stringify(temp));
-    buildOptions.preview = true;
-    // TODO 预览 settings 的排队之类的
-    const { BuildTask } = await import('./worker/builder/index');
-    const buildTask = new BuildTask(buildOptions.taskId || 'v', buildOptions as unknown as IBuildTaskOption<Platform>);
-    const previewSettingsStart = Date.now();
-
-    // 拿出 settings 信息
-    const settings = await buildTask.getPreviewSettings();
-
-    // 拼接脚本对应文件的 map
-    const script2library: { [index: string]: string } = {};
-    for (const uuid of buildTask.cache.scriptUuids) {
-        const asset = assetManager.queryAsset(uuid);
-        if (!asset) {
-            console.error('unknown script uuid: ' + uuid);
-            continue;
-        }
-        script2library[removeDbHeader(asset.url).replace(/.ts$/, '.js')] = asset.library + '.js';
-    }
-    console.log(`Get settings.js in preview: ${Date.now() - previewSettingsStart}ms`);
-    // 返回数据
-    return {
-        settings,
-        script2library,
-        bundleConfigs: buildTask.bundleManager.bundles.map((x) => x.config),
-    };
-}
-
 export function queryBuildConfig() {
     return builderConfig.getProject<BuildConfiguration>();
 }
@@ -455,8 +489,4 @@ export async function queryAssetsInBundle(uuid: string, bundleFilterConfig?: imp
 
 export function getRegisteredPlatforms() {
     return pluginManager.getRegisteredPlatforms();
-}
-
-export async function queryDefaultBuildConfigByPlatform(platform: Platform) {
-    return cloneConfigValue(await pluginManager.getOptionsByPlatform(platform));
 }

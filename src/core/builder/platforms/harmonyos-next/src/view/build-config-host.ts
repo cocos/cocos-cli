@@ -1,14 +1,10 @@
 import * as path from 'node:path';
+import * as pink from 'pink';
 
 type Bundle = Record<string, unknown>;
 
-interface PreBuildContext {
-    getConfig<T = unknown>(key: string): Promise<T | undefined>;
-}
-
 type PreBuildHookFn = (
     options: Record<string, unknown>,
-    ctx: PreBuildContext,
 ) => Promise<Record<string, unknown> | void>;
 
 interface HostContext {
@@ -72,46 +68,38 @@ function substitute(text: string, sub?: Record<string, unknown>): string {
     return text.replace(/%?\{(\w+)\}/g, (match, key: string) => (key in sub ? String(sub[key]) : match));
 }
 
-async function readHarmonyOSSDKPath(ctx: PreBuildContext): Promise<string | undefined> {
-    return ctx.getConfig<string>(SDK_CONFIG_KEY);
+async function readHarmonyOSSDKPath(): Promise<string | undefined> {
+    return pink.configuration.get<string>(SDK_CONFIG_KEY, 'global');
 }
 
-async function readHarmonyOSNDKPath(ctx: PreBuildContext): Promise<string | undefined> {
-    return ctx.getConfig<string>(NDK_CONFIG_KEY);
+async function readHarmonyOSNDKPath(): Promise<string | undefined> {
+    return pink.configuration.get<string>(NDK_CONFIG_KEY, 'global');
 }
 
-export function activate(context: HostContext): void {
-    context.registerMethod('getI18nBundle', () => loadBundle());
-    context.registerMethod('t', (key: string, sub?: Record<string, unknown>) => {
-        const text = lookup(loadBundle(), key);
-        return text === undefined ? key : substitute(text, sub);
-    });
+export async function preBuildHook(options: Record<string, unknown>) {
+    const pkg = (options.packages as { [PLATFORM]?: { sdkPath?: string; ndkPath?: string } } | undefined)?.[PLATFORM];
+    const patch: { sdkPath?: string; ndkPath?: string } = {};
 
-    context.registerPreBuildHook?.(async (options, ctx) => {
-        const pkg = (options.packages as { [PLATFORM]?: { sdkPath?: string; ndkPath?: string } } | undefined)?.[PLATFORM];
-        const patch: { sdkPath?: string; ndkPath?: string } = {};
-
-        if (!pkg?.sdkPath) {
-            const sdkPath = await readHarmonyOSSDKPath(ctx);
-            if (sdkPath) {
-                patch.sdkPath = sdkPath;
-            }
+    if (!pkg?.sdkPath) {
+        const sdkPath = await readHarmonyOSSDKPath();
+        if (sdkPath) {
+            patch.sdkPath = sdkPath;
         }
+    }
 
-        if (!pkg?.ndkPath) {
-            const ndkPath = await readHarmonyOSNDKPath(ctx);
-            if (ndkPath) {
-                patch.ndkPath = ndkPath;
-            }
+    if (!pkg?.ndkPath) {
+        const ndkPath = await readHarmonyOSNDKPath();
+        if (ndkPath) {
+            patch.ndkPath = ndkPath;
         }
+    }
 
-        if (Object.keys(patch).length) {
-            return {
-                packages: {
-                    [PLATFORM]: patch,
-                },
-            };
-        }
-        return;
-    });
+    if (Object.keys(patch).length) {
+        return {
+            packages: {
+                [PLATFORM]: patch,
+            },
+        };
+    }
+    return;
 }

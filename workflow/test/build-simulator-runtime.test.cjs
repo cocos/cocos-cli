@@ -37,15 +37,42 @@ test('simulator runtime command exits after writing artifacts even if a dependen
     `);
 
     const script = path.join(__dirname, '../build-simulator-runtime.js');
-    const result = spawnSync(process.execPath, [script, '--enginePath', engine, '--spineFeature=spine-3.8'], {
+    const run = (entry, skip = '0') => spawnSync(process.execPath, [entry, '--enginePath', engine, '--spineFeature=spine-3.8'], {
         encoding: 'utf8',
         timeout: 10000,
-        env: { ...process.env, SKIP_SIMULATOR_BUILD: '0', SKIP_SIMULATOR_RUNTIME_BUILD: '0' },
+        env: { ...process.env, SKIP_SIMULATOR_BUILD: skip, SKIP_SIMULATOR_RUNTIME_BUILD: '0' },
     });
+    const result = run(script);
 
     const manifest = JSON.parse(fs.readFileSync(path.join(engine, 'bin/simulator/simulator-artifact.json'), 'utf8'));
     assert.equal(manifest.kind, 'runtime');
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Simulator static assets prepared at:/);
+
+    write('node_modules/@cocos/module-system/index.js', `
+        exports.build = async ({ out }) => {
+            require('node:fs').writeFileSync(out, 'partial');
+            throw Error('runtime build failed');
+        };
+    `);
+    write('native/gulpfile.js', '');
+    write('native/simulator/Release/simulator-artifact.json', '{}');
+    write('node_modules/gulp/index.js', `
+        exports.series = () => callback => callback(Error('native build failed'));
+    `);
+    for (const [entry, directory, failure] of [
+        [script, 'bin/simulator', /runtime build failed/],
+        [path.join(__dirname, '../build-simulator.js'), 'native/simulator/Release', /native build failed/],
+    ]) {
+        const marker = path.join(engine, directory, 'simulator-artifact.json');
+        assert.equal(run(entry, '1').status, 0);
+        assert.ok(fs.existsSync(marker));
+        const failed = run(entry);
+        assert.ifError(failed.error);
+        assert.notEqual(failed.status, 0);
+        assert.match(failed.stderr, failure);
+        assert.equal(fs.existsSync(marker), false);
+    }
+    assert.equal(fs.readFileSync(path.join(engine, 'bin/simulator/system.bundle.js'), 'utf8'), 'partial');
 });

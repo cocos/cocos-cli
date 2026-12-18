@@ -1,31 +1,7 @@
 /* Validate cached platform tools before allowing the downloader to reuse them. */
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
-async function inventory(root) {
-    const files = [];
-    async function walk(directory) {
-        for (const name of (await fs.promises.readdir(directory)).sort()) {
-            const file = path.join(directory, name), stat = await fs.promises.lstat(file);
-            const relative = path.relative(root, file).split(path.sep).join('/');
-            if (stat.isSymbolicLink()) {
-                const target = await fs.promises.readlink(file);
-                const resolved = path.resolve(path.dirname(file), target);
-                if (path.isAbsolute(target) || !resolved.startsWith(path.resolve(root) + path.sep)) throw Error('Tool link escapes its directory: ' + relative);
-                files.push({ path: relative, link: target });
-            } else if (stat.isDirectory()) await walk(file);
-            else if (stat.isFile()) {
-                const hash = crypto.createHash('sha256');
-                for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
-                files.push({ path: relative, size: stat.size, mode: stat.mode & 0o777, sha256: hash.digest('hex') });
-            } else throw Error('Unsupported tool file: ' + relative);
-        }
-    }
-    if (!(await fs.promises.lstat(root)).isDirectory() || (await fs.promises.lstat(root)).isSymbolicLink()) throw Error('Tool must be a real directory');
-    await walk(root);
-    if (!files.some(file => file.sha256 && file.size > 0)) throw Error('Tool directory contains no nonempty files');
-    return files;
-}
+const { assertToolDirectory, inventory, writeManifest } = require('./tool-integrity');
 function inventoryDifference(expected, actual) {
     if (!Array.isArray(expected)) return 'missing inventory';
     const before = new Map(expected.map(file => [file.path, file]));
@@ -42,6 +18,7 @@ function inventoryDifference(expected, actual) {
 async function prepare(downloader, output = process.env.GITHUB_OUTPUT, minimal = process.env.MINIMAL_DOWNLOAD_TOOLS === 'true') {
     const started = Date.now();
     const root = path.resolve(downloader.toolsDir);
+    assertToolDirectory(downloader.projectRoot, root);
     // Test SDKs may omit optional platform packagers; cache modes must not mix.
     downloader.minimal = minimal;
     const mode = minimal ? 'minimal' : 'full';
@@ -53,7 +30,8 @@ async function prepare(downloader, output = process.env.GITHUB_OUTPUT, minimal =
     downloader.processTool = async (tool, index, total) => {
         const target = path.resolve(root, tool.dist);
         // Only a configured direct child of this workspace's tools directory can be replaced.
-        if (path.dirname(target) !== root || fs.lstatSync(root).isSymbolicLink()) throw Error('Invalid tool destination');
+        if (path.dirname(target) !== root) throw Error('Invalid tool destination');
+        assertToolDirectory(downloader.projectRoot, target);
         let valid = false, cachedFiles, reason;
         try {
             if (previous.schemaVersion !== 1 || previous.mode !== mode || previous.platform !== process.platform || previous.arch !== process.arch) reason = 'cache schema, mode or platform mismatch';
@@ -63,23 +41,25 @@ async function prepare(downloader, output = process.env.GITHUB_OUTPUT, minimal =
         } catch (error) { reason = error.message; }
         if (!valid) {
             console.log('[Platform tools] Rebuild ' + tool.dist + ': ' + reason);
-            if (fs.existsSync(target) || (() => { try { fs.lstatSync(target); return true; } catch { return false; } })()) {
-                if (fs.lstatSync(target).isSymbolicLink()) fs.unlinkSync(target);
-                else fs.rmSync(target, { recursive: true, force: true });
+            // Pinned downloaders replace only after verification. Older candidates need a cold directory.
+            if (!tool.sha256 && fs.existsSync(target)) {
+                assertToolDirectory(downloader.projectRoot, target);
+                fs.rmSync(target, { recursive: true, force: true });
             }
             delete downloader.manifest[tool.dist];
         }
         const result = await processTool(tool, index, total);
         if (!result.success) { counts.failed++; return result; }
-        records[tool.dist] = { url: tool.url, files: valid ? cachedFiles : await inventory(target) };
-        if (valid) counts.reused++; else counts.downloaded++;
+        // A newly required entry can invalidate a previously consistent cache inventory.
+        const reused = valid && result.skipped;
+        records[tool.dist] = { url: tool.url, files: reused ? cachedFiles : await inventory(target) };
+        if (reused) counts.reused++; else counts.downloaded++;
         return result;
     };
     await downloader.run();
     if (counts.failed || !Object.keys(records).length) throw Error('Incomplete platform tools; refusing to save cache');
-    const temporary = manifestFile + '.tmp';
-    fs.writeFileSync(temporary, JSON.stringify({ schemaVersion: 1, mode, platform: process.platform, arch: process.arch, tools: records }));
-    fs.renameSync(temporary, manifestFile);
+    assertToolDirectory(downloader.projectRoot, root);
+    writeManifest(manifestFile, JSON.stringify({ schemaVersion: 1, mode, platform: process.platform, arch: process.arch, tools: records }));
     const durationMs = Date.now() - started;
     console.log('[Platform tools] ' + JSON.stringify({ ...counts, durationMs }));
     if (output) fs.appendFileSync(output, `changed=${counts.downloaded > 0}\n`);

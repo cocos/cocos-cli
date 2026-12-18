@@ -6,6 +6,9 @@ const mockRequireFile = jest.fn();
 const mockRestoreLogSink = jest.fn();
 const mockStopRecord = jest.fn();
 const mockReadJSONSync = jest.fn();
+const mockEnsureEnginePlatform = jest.fn(async (_platform: string) => [] as string[]);
+
+jest.mock('../../engine/parts', () => ({ ensureEnginePlatform: mockEnsureEnginePlatform }));
 
 jest.mock('fs-extra', () => ({
     readJSONSync: mockReadJSONSync,
@@ -13,6 +16,7 @@ jest.mock('fs-extra', () => ({
 
 jest.mock('../manager/plugin', () => ({
     pluginManager: {
+        ensurePlatform: jest.fn(async () => true),
         getBuildStageWithHookTasks: mockGetBuildStageWithHookTasks,
         getHooksInfo: mockGetHooksInfo,
     },
@@ -142,6 +146,68 @@ describe('executeBuildStageTask', () => {
         }));
     });
 
+    it('installs the engine parts of the platform before stages that use them, and fails the stage when that fails', async () => {
+        const { executeBuildStageTask } = await import('../index');
+        const options = () => ({ dest: 'build/web-desktop', platform: 'web-desktop' });
+
+        // Web run / upload / publish only serve or ship the existing build — no engine parts first.
+        expect(await executeBuildStageTask('task-id', 'run', options(), jest.fn())).toMatchObject({ code: 0 });
+        expect(mockEnsureEnginePlatform).not.toHaveBeenCalled();
+        expect(hookModule.run).toHaveBeenCalled();
+
+        for (const stage of ['upload', 'publish'] as const) {
+            jest.clearAllMocks();
+            mockGetBuildStageWithHookTasks.mockReturnValue({
+                name: stage,
+                hook: stage,
+                root: 'platforms/web-desktop',
+            });
+            mockRequireFile.mockReturnValue({
+                throwError: true,
+                [stage]: jest.fn(async () => undefined),
+            });
+            expect(await executeBuildStageTask('task-id', stage, options(), jest.fn())).toMatchObject({ code: 0 });
+            expect(mockEnsureEnginePlatform).not.toHaveBeenCalled();
+        }
+
+        jest.clearAllMocks();
+        mockGetBuildStageWithHookTasks.mockReturnValue({
+            name: 'make',
+            hook: 'run',
+            root: 'platforms/web-desktop',
+        });
+        mockEnsureEnginePlatform.mockRejectedValueOnce(new Error('Engine registry has no part source'));
+        expect(await executeBuildStageTask('task-id', 'make', options(), jest.fn())).toEqual({ code: 34, reason: 'Engine registry has no part source' });
+        expect(hookModule.run).not.toHaveBeenCalled();
+        expect(mockRestoreLogSink).toHaveBeenCalled();
+    });
+
+    it('installs the parts of the engine the saved build configuration names, also for native make configurations', async () => {
+        const { executeBuildStageTask } = await import('../index');
+        const options = () => ({ dest: 'build/web-desktop', platform: 'web-desktop' });
+        const saved = (extra: object) => mockReadJSONSync.mockReturnValue({ platform: 'web-desktop', packages: { 'web-desktop': {} }, ...extra });
+        mockGetBuildStageWithHookTasks.mockReturnValue({
+            name: 'make',
+            hook: 'run',
+            root: 'platforms/web-desktop',
+        });
+
+        saved({ engineInfo: { typescript: { path: '/engines/from-engine-info' } }, cocosParams: { enginePath: '/engines/ignored' } });
+        await executeBuildStageTask('task-id', 'make', options(), jest.fn());
+        // 原生平台的 make 配置没有 engineInfo，引擎目录在 cocosParams 里
+        saved({ cocosParams: { enginePath: '/engines/native-make' } });
+        await executeBuildStageTask('task-id', 'make', options(), jest.fn());
+        // 更旧的配置整个文件就是 cocosParams
+        saved({ cMakeConfig: {}, enginePath: '/engines/legacy-params' });
+        await executeBuildStageTask('task-id', 'make', options(), jest.fn());
+
+        expect(mockEnsureEnginePlatform.mock.calls).toEqual([
+            ['web-desktop', { enginePath: '/engines/from-engine-info' }],
+            ['web-desktop', { enginePath: '/engines/native-make' }],
+            ['web-desktop', { enginePath: '/engines/legacy-params' }],
+        ]);
+    });
+
     it('returns the thrown hook error message as failed result reason', async () => {
         const { executeBuildStageTask } = await import('../index');
         hookModule.run.mockRejectedValueOnce(new Error('custom stage failed'));
@@ -155,6 +221,23 @@ describe('executeBuildStageTask', () => {
             code: 34,
             reason: 'custom stage failed',
         });
+    });
+
+    // MCP 的 builder-make：公开档位的下载源不提供 android，这次 make 要报失败，不是“跳过、成功”
+    it('fails the stage when the platform is not registered and no component provides it, instead of reporting a skipped stage as a success', async () => {
+        const { executeBuildStageTask } = await import('../index');
+        const { pluginManager } = jest.requireMock('../manager/plugin') as { pluginManager: { ensurePlatform: jest.Mock } };
+        pluginManager.ensurePlatform.mockResolvedValueOnce(false);
+        mockReadJSONSync.mockReturnValue({ platform: 'android', packages: { android: {} } });
+
+        const result = await executeBuildStageTask('task-id', 'make', { dest: 'build/android', platform: 'android' as never }, jest.fn());
+
+        expect(result).toEqual({
+            code: 34,
+            reason: 'Unsupported platform android for the make stage: it is not registered, and no CLI component provides it.',
+        });
+        expect(mockGetBuildStageWithHookTasks).not.toHaveBeenCalled();
+        expect(hookModule.run).not.toHaveBeenCalled();
     });
 
     it('restores log sinks when a stage hook fails', async () => {

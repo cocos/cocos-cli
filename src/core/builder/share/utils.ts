@@ -6,7 +6,7 @@ import { IBuildOptionBase, IBuildTaskOption, IDisplayOptions } from '../@types';
 import builderConfig from './builder-config';
 import { IBuilderConfigItem } from '../@types/protected';
 import { existsSync } from 'fs';
-import { getBuildUrlPath } from '../build.middleware';
+import { getBuildUrlPath } from '../../../server/build-resources';
 
 /** Resource root (not a page URL). The caller must register the output first. */
 export async function getServerUrl(dest: string): Promise<string> {

@@ -13,7 +13,6 @@
 - 📦 **Resource Management**: Import/export resources, batch processing
 - ⚡ **Build System**: Multi-platform build support
 - 🖥️ **Simulator Preview**: Build and launch the Cocos simulator from the CLI
-- 🎨 **Interactive Interface**: Wizard-guided operations
 
 ## 📋 Prerequisites
 
@@ -66,7 +65,7 @@ For native development, please refer to the [Native Development Setup Guide](htt
 
 See [Quick Start Guide](docs/en/quick-start.md) for detailed usage steps.
 
-Use `--engine-path "D:/engines/custom engine"` to override the runtime engine. Precedence: command line > `engineSdk.path` in the project's `settings/cocos.config.json` > the CLI's local `enginePath` > `packages/engine`. Optional project `engineSdk.version` / `revision` pin the exact SDK identity. See [environment setup](docs/dev/environment-setup.md).
+Use `--engine-path "D:/engines/custom engine"` to select the runtime engine. The CLI uses the command-line path first, then the project's `engineSdk.path`, `enginePath` in the CLI root's `config.local.json`, and `packages/engine`. Projects can check the selected engine with `engineSdk.version`. See [environment setup](docs/dev/environment-setup.md).
 
 ## 📚 Commands
 
@@ -77,17 +76,11 @@ cocos create --project ./my-project
 # Build project
 cocos build --project ./my-project --platform web-mobile
 
-# Import project
-cocos import --project ./my-project
-
-# Show project information
-cocos info --project ./my-project
-
 # Start MCP server
 cocos start-mcp-server --project ./my-project --port 9527
 
-# Interactive wizard
-cocos wizard
+# Check that the CLI and the engine are complete
+cocos doctor --project ./my-project
 
 # Display help
 cocos --help

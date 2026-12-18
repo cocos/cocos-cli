@@ -59,21 +59,6 @@ cocos build --project ./my-game --platform web-mobile
 cocos build --project ./my-game --platform web-mobile --debug
 ```
 
-## 🎨 交互式向导
-
-使用交互式向导可以更轻松地完成各种操作：
-
-```bash
-# 启动向导
-cocos wizard
-```
-
-向导将引导您完成：
-
-- 项目构建
-- 启动 MCP 服务器
-- 查看帮助信息
-
 ## 🔌 MCP 服务器
 
 启动 MCP 服务器以支持 AI 工具集成：
