@@ -8,6 +8,8 @@ const mockRequireFile = jest.fn();
 const mockReadJSONSync = jest.fn();
 const mockBuildTask = jest.fn();
 const mockBuildRun = jest.fn();
+/** Stands for the registry: what it gives a task that starts to run with a package that has a server-managed key. */
+const mockUsePlatformKey = jest.fn();
 
 jest.mock('../../engine/parts', () => ({ ensureEnginePlatform: jest.fn(async () => []) }));
 
@@ -16,6 +18,7 @@ jest.mock('fs-extra', () => ({ readJSONSync: mockReadJSONSync }));
 jest.mock('../manager/plugin', () => ({
     pluginManager: {
         ensurePlatform: jest.fn(async () => true),
+        usePlatformKey: mockUsePlatformKey,
         getOptionsByPlatform: jest.fn(async () => ({})),
         checkPlatform: jest.fn(() => true),
         checkOptions: jest.fn(async (options: object) => options),
@@ -99,6 +102,7 @@ describe('the access token of the openpaas platform', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         mockBuildRun.mockImplementation(() => true);
+        mockUsePlatformKey.mockImplementation(async () => undefined);
         directory = mkdtempSync(join(tmpdir(), 'platform-token-'));
         sessionFile = join(directory, 'auth.json');
         warn = jest.fn();
@@ -281,6 +285,82 @@ describe('the access token of the openpaas platform', () => {
         });
     });
 
+    describe('for the client cocos-cli, with a package whose key is managed by the server', () => {
+        /** A task of openpaas starts to run with such a package: the build was authorized with the sign-in. */
+        const startProtected = (packageOptions?: Record<string, unknown>, env: Record<string, string | undefined> = {}) =>
+            holdPlatformAccessToken('openpaas', packageOptions, { env: env as NodeJS.ProcessEnv, sessionFile, warn, protectedPackage: true });
+        const refusal = (where: string) => `This build of openpaas is authorized with the sign-in of this machine (client cocos-cli), and ${where} gives openpaas another token to work with: it would act as another account than the one the build is authorized for. Remove that token to build with the sign-in, or build as the client the token belongs to (COCOS_OAUTH_CLIENT_ID), which then uses it for both.`;
+
+        it('works with the sign-in the build was authorized with', () => {
+            signIn();
+            const env: Record<string, string | undefined> = {};
+            const end = startProtected({ appid: 'game' }, env);
+            expect(env.OPENPAAS_ACCESS_TOKEN).toBe(SIGN_IN);
+            end();
+            expect(env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
+        });
+
+        it('refuses another token given beside the sign-in, in the variable or as accessToken, and names where it is', () => {
+            signIn();
+            const env = { OPENPAAS_ACCESS_TOKEN: 'another-account' };
+            expect(() => startProtected({}, env)).toThrow(refusal('OPENPAAS_ACCESS_TOKEN'));
+            expect(env.OPENPAAS_ACCESS_TOKEN).toBe('another-account');
+            expect(() => startProtected({ accessToken: 'another-account' })).toThrow(refusal('the accessToken build option'));
+            // 选项先于变量：插件用的是选项里的那个
+            expect(() => startProtected({ accessToken: 'another-account' }, { OPENPAAS_ACCESS_TOKEN: SIGN_IN })).toThrow(refusal('the accessToken build option'));
+            // 给的不是字符串，插件也会把它当令牌用
+            expect(() => startProtected({ accessToken: ['another-account'] })).toThrow(refusal('the accessToken build option'));
+            for (const error of [refusal('OPENPAAS_ACCESS_TOKEN'), refusal('the accessToken build option')]) {
+                expect(error).not.toContain('another-account');
+            }
+        });
+
+        it('takes the same token given again as what it is: the sign-in', () => {
+            signIn();
+            const env = { OPENPAAS_ACCESS_TOKEN: ` ${SIGN_IN} ` };
+            startProtected({}, env)();
+            startProtected({ accessToken: SIGN_IN })();
+            expect(env.OPENPAAS_ACCESS_TOKEN).toBe(` ${SIGN_IN} `);
+        });
+
+        it('refuses a given token too once the sign-in is gone: nothing is left that the build was authorized with', () => {
+            expect(() => startProtected({}, { OPENPAAS_ACCESS_TOKEN: 'another-account' })).toThrow(refusal('OPENPAAS_ACCESS_TOKEN'));
+        });
+
+        it('a second task does not take the sign-in the first one holds for a given token, and its own given token is still refused', () => {
+            signIn();
+            const env: Record<string, string | undefined> = {};
+            const first = startProtected({}, env);
+            const second = startProtected({}, env);
+            expect(() => startProtected({ accessToken: 'another-account' }, env)).toThrow(refusal('the accessToken build option'));
+            second();
+            first();
+            expect(env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
+        });
+
+        it('leaves the token for an upload address of the project\'s own alone: it is for another service', () => {
+            signIn();
+            const env = { OPENPAAS_ACCESS_TOKEN: 'for-that-address' };
+            startProtected({ uploadBaseUrl: ADDRESS }, env)();
+            startProtected({ accessToken: 'for-that-address', uploadBaseUrl: [ADDRESS] })();
+            startProtected({}, { OPENPAAS_ACCESS_TOKEN: 'for-that-address', OPENPAAS_UPLOAD_BASE_URL: ADDRESS })();
+            expect(env.OPENPAAS_ACCESS_TOKEN).toBe('for-that-address');
+        });
+
+        it('a package without such a key takes any token as before', () => {
+            signIn();
+            expect(during('openpaas', {}, { OPENPAAS_ACCESS_TOKEN: 'another-account' })).toEqual({ found: 'another-account', left: 'another-account' });
+            expect(during('openpaas', { accessToken: 'another-account' })).toEqual({ found: undefined, left: undefined });
+        });
+
+        it('another client builds with the token its platform provides, for both', () => {
+            signIn();
+            const env = { COCOS_OAUTH_CLIENT_ID: 'partner', OPENPAAS_ACCESS_TOKEN: 'provided' };
+            startProtected({}, env)();
+            expect(env.OPENPAAS_ACCESS_TOKEN).toBe('provided');
+        });
+    });
+
     describe('for any other client', () => {
         it('nothing is done: its platform provides the variable, and a sign-in on the machine is not used', () => {
             signIn(undefined, 'partner');
@@ -362,6 +442,86 @@ describe('the access token of the openpaas platform', () => {
             jest.spyOn(console, 'warn').mockImplementation(() => undefined);
             await executeBuildStageTask('task', 'upload', { platform: 'openpaas', dest: join(directory, 'build') } as any);
             expect(seen).toEqual([SIGN_IN, undefined]);
+        });
+
+        it('a task holds the key of its package for as long as it runs, and gives it back when it has ended or failed', async () => {
+            const { build, createBuildTask, createBuildStageTask, executeBuildStageTask } = await import('../index');
+            const seen: Array<string | undefined> = [];
+            uploadStage(seen);
+            signIn();
+            let held = 0;
+            const heldDuring: number[] = [];
+            mockUsePlatformKey.mockImplementation(async () => {
+                held++;
+                return () => { held--; };
+            });
+            mockBuildRun.mockImplementation(() => { heldDuring.push(held); return true; });
+
+            await build('openpaas' as any, { packages: { openpaas: {} } } as any);
+            expect(mockUsePlatformKey).toHaveBeenLastCalledWith('openpaas');
+            const task = await createBuildTask('openpaas' as any, { packages: { openpaas: {} } } as any);
+            expect(held).toBe(0);
+            await task.run();
+            mockBuildRun.mockImplementation(() => { heldDuring.push(held); throw new Error('the build broke'); });
+            await build('openpaas' as any, { packages: { openpaas: {} } } as any);
+            expect(heldDuring).toEqual([1, 1, 1]);
+            expect(held).toBe(0);
+
+            mockRequireFile.mockReturnValue({ throwError: true, upload: jest.fn(async () => { heldDuring.push(held); }) });
+            await executeBuildStageTask('task', 'upload', { platform: 'openpaas', dest: join(directory, 'build') } as any);
+            await (await createBuildStageTask('task', 'upload', { platform: 'openpaas', dest: join(directory, 'build') } as any)).run();
+            expect(heldDuring).toEqual([1, 1, 1, 1, 1]);
+            expect(held).toBe(0);
+            expect(process.env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
+        });
+
+        it('a stage started on its own is authorized before it takes hold of the key', async () => {
+            const { executeBuildStageTask } = await import('../index');
+            const { pluginManager } = jest.requireMock('../manager/plugin') as { pluginManager: { ensurePlatform: jest.Mock } };
+            uploadStage([]);
+            signIn();
+            const order: string[] = [];
+            pluginManager.ensurePlatform.mockImplementation(async () => { order.push('authorized'); return true; });
+            mockUsePlatformKey.mockImplementation(async () => { order.push('held'); return () => { order.push('given back'); }; });
+            try {
+                await executeBuildStageTask('task', 'upload', { platform: 'openpaas', dest: join(directory, 'build') } as any);
+            } finally {
+                pluginManager.ensurePlatform.mockImplementation(async () => true);
+            }
+            // 任务里再用到这个平台（创建阶段任务）是在拿住之后：那一次不再向服务端领
+            expect(order).toEqual(['authorized', 'held', 'authorized', 'given back']);
+        });
+
+        it('a task whose key the service has refused since it was created does not run', async () => {
+            const { build, executeBuildStageTask } = await import('../index');
+            const seen: Array<string | undefined> = [];
+            uploadStage(seen);
+            signIn();
+            mockUsePlatformKey.mockRejectedValue(new Error('Building openpaas is not allowed for this sign-in (HTTP 403)'));
+            expect(await build('openpaas' as any, { packages: { openpaas: {} } } as any)).toMatchObject({ reason: expect.stringContaining('HTTP 403') });
+            expect(await executeBuildStageTask('task', 'upload', { platform: 'openpaas', dest: join(directory, 'build') } as any)).toMatchObject({ reason: expect.stringContaining('HTTP 403') });
+            expect(mockBuildRun).not.toHaveBeenCalled();
+            expect(seen).toEqual([]);
+            expect(process.env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
+        });
+
+        it('a build of a package with a server-managed key is refused another token than the sign-in, and gives the key back', async () => {
+            const { build } = await import('../index');
+            signIn();
+            const release = jest.fn();
+            mockUsePlatformKey.mockResolvedValue(release);
+            process.env.OPENPAAS_ACCESS_TOKEN = 'another-account';
+            const result = await build('openpaas' as any, { packages: { openpaas: {} } } as any);
+            expect(result).toMatchObject({ reason: expect.stringContaining('gives openpaas another token to work with') });
+            expect(JSON.stringify(result)).not.toContain('another-account');
+            expect(mockBuildRun).not.toHaveBeenCalled();
+            expect(release).toHaveBeenCalledTimes(1);
+            expect(process.env.OPENPAAS_ACCESS_TOKEN).toBe('another-account');
+
+            // 没有服务端密钥的包（mock 回到 undefined）：照旧用给的令牌
+            mockUsePlatformKey.mockResolvedValue(undefined);
+            await build('openpaas' as any, { packages: { openpaas: {} } } as any);
+            expect(mockBuildRun.mock.calls).toEqual([['another-account']]);
         });
 
         it('a stage task taken from createBuildStageTask holds it while it runs', async () => {

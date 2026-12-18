@@ -5,6 +5,7 @@
 const calls: string[] = [];
 const mockPluginManager = {
     ensurePlatform: jest.fn(async (_platform: string) => { calls.push('ensurePlatform'); return true; }),
+    usePlatformKey: jest.fn(async (_platform: string) => undefined),
     checkPlatform: jest.fn((_platform: string) => { calls.push('checkPlatform'); return true; }),
     getOptionsByPlatform: jest.fn(async (platform: string) => { calls.push('getOptionsByPlatform'); return { platform, taskName: platform, skipCheck: true }; }),
     checkOptions: jest.fn(),
@@ -30,13 +31,13 @@ jest.mock('../../base/utils', () => ({
 }));
 jest.mock('../../assets/manager/asset', () => ({ __esModule: true, default: { queryAsset: jest.fn() } }));
 jest.mock('../worker/builder', () => ({
-    BuildTask: class { constructor(public id: string, public options: unknown) {} },
+    BuildTask: class { constructor(public id: string, public options: unknown) {} async run() {} },
 }));
 jest.mock('../worker/builder/asset-handler/bundle', () => ({
     BundleManager: { create: jest.fn(async (options: unknown) => { calls.push('BundleManager.create'); return { options }; }) },
 }));
 jest.mock('../worker/builder/stage-task-manager', () => ({
-    BuildStageTask: class { constructor(public id: string, public config: unknown) {} },
+    BuildStageTask: class { constructor(public id: string, public config: unknown) {} async run() {} },
 }));
 
 import { createBuildStageTask, createBuildTask, createBundleBuildTask, queryDefaultBuildConfigByPlatform } from '../index';

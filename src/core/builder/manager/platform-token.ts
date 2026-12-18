@@ -19,6 +19,12 @@ import { OAUTH_CLIENT_ID, resolveClientId } from '../../auth/oauth';
  * The variable belongs to the whole process, and tasks can run side by side (a server that builds on request).
  * So it is counted who holds the sign-in: it stays while a task that was given it runs, whatever else starts,
  * and a task with an upload address of its own never runs at the same time as one that holds the sign-in.
+ *
+ * A package with a server-managed key is built under the authorization of that same sign-in (platform-key.ts).
+ * Its platform then works with that sign-in and no other: a token given beside it, in the variable or in the
+ * `accessToken` option, would have the platform act as another account than the one the build was authorized
+ * for, and the task is refused. The token for an upload address of the project's own is the one exception: it
+ * is for another service, and the sign-in never goes there.
  */
 const TOKEN_PLATFORM = 'openpaas';
 const UPLOAD_ADDRESS_ENV = 'OPENPAAS_UPLOAD_BASE_URL';
@@ -27,6 +33,8 @@ export interface PlatformTokenOptions {
     env?: NodeJS.ProcessEnv;
     sessionFile?: string;
     warn?: (message: string) => void;
+    /** The package of the platform has a server-managed key: the build was authorized with the token of the client. */
+    protectedPackage?: boolean;
 }
 
 interface Handed {
@@ -41,6 +49,12 @@ interface Handed {
 const handedByEnv = new WeakMap<NodeJS.ProcessEnv, Handed>();
 
 const nothingToRelease = () => undefined;
+
+/** Whether OPENPAAS_ACCESS_TOKEN holds a token that someone else set, and not the sign-in this process put there for a running task. */
+export function isPlatformAccessTokenGiven(env: NodeJS.ProcessEnv = process.env): boolean {
+    const handed = handedByEnv.get(env);
+    return Boolean(env[ACCESS_TOKEN_ENV]) && !(handed && handed.holders > 0 && env[ACCESS_TOKEN_ENV] === handed.token);
+}
 
 /**
  * Called where a task of `platform` starts to run, with the options of that platform (`packages[platform]`).
@@ -68,12 +82,19 @@ export function holdPlatformAccessToken(platform: string, packageOptions: Record
 
     // Set by someone else, or given with the build: used as given. Read the way the plugin reads it, by
     // truthiness, so that nothing it takes as a token or as an address passes as "not set" here.
-    const ownInVariable = handed.holders > 0 && env[ACCESS_TOKEN_ENV] === handed.token;
-    if ((env[ACCESS_TOKEN_ENV] && !ownInVariable) || packageOptions?.accessToken) {
+    const ownAddress = Boolean(packageOptions?.uploadBaseUrl || env[UPLOAD_ADDRESS_ENV]);
+    const inVariable = isPlatformAccessTokenGiven(env);
+    if (inVariable || packageOptions?.accessToken) {
+        // What the plugin will take as its token: the option before the variable, as a string, trimmed.
+        const given = String(packageOptions?.accessToken || env[ACCESS_TOKEN_ENV]).trim();
+        if (options.protectedPackage && !ownAddress && given !== resolveBuildToken({ env, sessionFile: options.sessionFile }).accessToken) {
+            const where = packageOptions?.accessToken ? 'the accessToken build option' : ACCESS_TOKEN_ENV;
+            throw new Error(`This build of ${platform} is authorized with the sign-in of this machine (client ${OAUTH_CLIENT_ID}), and ${where} gives ${platform} another token to work with: it would act as another account than the one the build is authorized for. Remove that token to build with the sign-in, or build as the client the token belongs to (COCOS_OAUTH_CLIENT_ID), which then uses it for both.`);
+        }
         return nothingToRelease;
     }
 
-    if (packageOptions?.uploadBaseUrl || env[UPLOAD_ADDRESS_ENV]) {
+    if (ownAddress) {
         if (handed.holders > 0) {
             throw new Error(`A task of ${platform} with an upload address of its own (uploadBaseUrl, ${UPLOAD_ADDRESS_ENV}) cannot run while another task of ${platform} works with the sign-in of this machine: the sign-in would be sent to that address. Run it after the other task has ended.`);
         }
@@ -121,24 +142,4 @@ function once(release: () => void): () => void {
             release();
         }
     };
-}
-
-/**
- * Makes `task` hold the access token of its platform for as long as it runs: from the start of `run` until it
- * has ended, also when it fails. For callers that create a task and run it themselves.
- */
-export function withPlatformAccessToken<T extends { run(): Promise<unknown> }>(task: T, platform: string, packageOptions: Record<string, unknown> | undefined): T {
-    if (platform !== TOKEN_PLATFORM) {
-        return task;
-    }
-    const run = task.run.bind(task);
-    task.run = (async () => {
-        const release = holdPlatformAccessToken(platform, packageOptions);
-        try {
-            return await run();
-        } finally {
-            release();
-        }
-    }) as T['run'];
-    return task;
 }

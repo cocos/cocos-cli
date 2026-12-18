@@ -19,7 +19,7 @@ import { configurationRegistry } from '../../configuration';
 import type { ICocosConfigurationPropertySchema } from '../../configuration/script/metadata';
 import { GlobalPaths } from '../../../global';
 import { ensurePlatformComponents, isPlatformInstalled, isPlatformPluginInstalled } from '../../../entry/components';
-import { isPlatformKeyOpen, openPlatformKey, readPlatformKeyIdentity, type PlatformKeyIdentity } from './platform-key';
+import { isPlatformKeyOpen, openPlatformKey, usePlatformKey, readPlatformKeyIdentity, type PlatformKeyIdentity } from './platform-key';
 import { existsSync, readdirSync, realpathSync, statSync } from 'fs';
 import utils from '../../base/utils';
 import { copy, outputJSON, readJSON, readJSONSync } from 'fs-extra';
@@ -513,16 +513,32 @@ export class PluginManager extends EventEmitter {
         await this.scanPlatforms();
     }
 
+    /** 已经注册、而且包是领了密钥才加载的平台：它的包目录和密钥身份 */
+    private keyedPlatform(platform: string) {
+        const root = this.platformRegisterInfoPool.get(platform)?.path;
+        return root ? this.keyedPlatforms.get(root) : undefined;
+    }
+
     /**
-     * 已经注册的平台再次用到时：它的包是领了密钥才加载的，就确认登录身份还是领密钥时的那个。
-     * 换了登录身份要重新领（加载器的约定），没有登录了就不能再用这个平台。身份没变时不访问服务端。
+     * 已经注册的平台再次用到时：它的包是领了密钥才加载的，就再向服务端领一次。
+     * 领密钥就是这一次构建的鉴权，服务端对同一个令牌的决定会变（停用、吊销），之前领到过不算数。
+     * 只有这个平台有任务正在跑、令牌也没变时不再领：那是任务已经得到的授权，重新领会把它手里的密钥收走。
      */
     private async recheckPlatformKey(platform: string) {
-        const root = this.platformRegisterInfoPool.get(platform)?.path;
-        const item = root ? this.keyedPlatforms.get(root) : undefined;
-        if (root && item) {
-            await openPlatformKey(root, platform, item.identity);
+        const item = this.keyedPlatform(platform);
+        if (item) {
+            await openPlatformKey(item.root, platform, item.identity);
         }
+    }
+
+    /**
+     * 这个平台的任务开始跑的地方调用（在 ensurePlatform 之后）：任务跑完之前，密钥留在它手里。
+     * 返回任务结束时要调用的函数；平台的包不需要密钥时返回 undefined。
+     * 从创建任务到开始跑之间，服务端拒绝了这个包的密钥的话，这里抛出那次拒绝的原因。
+     */
+    public async usePlatformKey(platform: string): Promise<(() => void) | undefined> {
+        const item = this.keyedPlatform(platform);
+        return item && usePlatformKey(item.root, platform);
     }
 
     async init() {

@@ -49,7 +49,7 @@ import { join } from 'path';
 import * as oauth from '../../auth/oauth';
 import { PluginManager } from '../manager/plugin';
 import {
-    closePlatformKeys, isPlatformKeyOpen, openPlatformKey, PlatformKeyError, readPlatformKeyIdentity,
+    closePlatformKeys, isPlatformKeyOpen, openPlatformKey, PlatformKeyError, readPlatformKeyIdentity, usePlatformKey,
     type PlatformKeyIdentity,
 } from '../manager/platform-key';
 
@@ -109,7 +109,7 @@ describe('platform packages released with a server-managed key', () => {
             cocosPlatformKey: identity,
         }));
         writeFileSync(join(target, 'loader', 'loader.cjs'), `
-            const root = require('node:path').resolve(__dirname, '..');
+            const root = require('node:fs').realpathSync.native(require('node:path').resolve(__dirname, '..'));
             const state = (globalThis.__loaders ??= {})[root] ??= { requests: [], open: false, closed: 0, configLoads: 0 };
             const { cocosPlatformKey } = require('../package.json');
             function load(id) {
@@ -141,7 +141,9 @@ describe('platform packages released with a server-managed key', () => {
     const loaderOf = (directory: string): LoaderState => shared.__loaders?.[directory] ?? { requests: [], open: false, closed: 0, configLoads: 0 };
 
     beforeEach(() => {
-        root = realpathSync(mkdtempSync(join(tmpdir(), 'platform-key-')));
+        // The canonical name of the directory, as the module loader of the test runner resolves it too: on Windows the
+        // temporary directory is reached through a short name (RUNNER~1), and the loader fixture below names itself by its directory.
+        root = realpathSync.native(mkdtempSync(join(tmpdir(), 'platform-key-')));
         builtin = join(root, 'builtin');
         extra = join(root, 'packages', 'platforms');
         mkdirSync(builtin, { recursive: true });
@@ -188,16 +190,75 @@ describe('platform packages released with a server-managed key', () => {
             directory = protectedPlugin(extra, 'sudv2', 'openpaas');
         });
 
-        it('hands the access token of the sign-in and the environment of the package to the loader, once', async () => {
+        it('hands the access token of the sign-in and the environment of the package to the loader', async () => {
             signIn(TOKEN);
             await open();
             expect(loaderOf(directory).requests).toEqual([{ accessToken: TOKEN, environment: 'dev' }]);
             expect(isPlatformKeyOpen(directory)).toBe(true);
-            // 同一个登录身份不再领第二次：加载器每次初始化都会先丢掉手里的密钥
+        });
+
+        it('asks again for every later use: a key fetched once does not authorize the next build', async () => {
+            signIn(TOKEN);
             await open();
-            await Promise.all([open(), open()]);
+            await open();
+            expect(loaderOf(directory).requests).toEqual([{ accessToken: TOKEN, environment: 'dev' }, { accessToken: TOKEN, environment: 'dev' }]);
+            expect(isPlatformKeyOpen(directory)).toBe(true);
+        });
+
+        it('refuses a later use when the service has changed its decision for the same token, and takes the key back', async () => {
+            signIn(TOKEN);
+            await open();
+            // 同一个令牌，服务端之后停用了这把密钥
+            service.mockReturnValue('Key request failed (HTTP 403)');
+            const error = await failure();
+            expect(error.failure).toBe('not-allowed');
+            expect(loaderOf(directory).requests).toHaveLength(2);
+            expect(loaderOf(directory).open).toBe(false);
+            expect(isPlatformKeyOpen(directory)).toBe(false);
+            // 这之后才开始跑的任务拿不到密钥，报的是服务端拒绝的原因
+            await expect(usePlatformKey(directory, 'openpaas')).rejects.toBe(error);
+            // 服务端重新放行后恢复
+            service.mockReturnValue(undefined);
+            await open();
+            (await usePlatformKey(directory, 'openpaas'))();
+        });
+
+        it('does not ask while a task runs with the key, and asks again once the last one has ended', async () => {
+            signIn(TOKEN);
+            await open();
+            const first = await usePlatformKey(directory, 'openpaas');
+            const second = await usePlatformKey(directory, 'openpaas');
+            // 任务跑着的时候，哪怕服务端已经改了主意也不去问：重新领会先丢掉任务手里的密钥
+            service.mockReturnValue('Key request failed (HTTP 403)');
+            await open();
+            first();
+            first();
+            await open();
             expect(loaderOf(directory).requests).toHaveLength(1);
             expect(loaderOf(directory).closed).toBe(0);
+            second();
+            expect((await failure()).failure).toBe('not-allowed');
+            expect(loaderOf(directory).requests).toHaveLength(2);
+        });
+
+        it('a task that starts while the key is being asked for waits for the answer', async () => {
+            signIn(TOKEN);
+            await open();
+            let answer!: (reported: string | undefined) => void;
+            service.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+            const asking = open();
+            const starting = usePlatformKey(directory, 'openpaas');
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            answer(undefined);
+            await asking;
+            (await starting)();
+
+            const refusing = open();
+            const refusedStart = usePlatformKey(directory, 'openpaas');
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            answer('Key request failed (HTTP 401)');
+            await expect(refusing).rejects.toMatchObject({ failure: 'sign-in-rejected' });
+            await expect(refusedStart).rejects.toMatchObject({ failure: 'sign-in-rejected' });
         });
 
         it('fails without asking the service when there is no sign-in, and does not sign in on its own', async () => {
@@ -264,7 +325,7 @@ describe('platform packages released with a server-managed key', () => {
                 // 没有本机登录也一样
                 signIn(undefined);
                 await open();
-                expect(loaderOf(directory).requests).toHaveLength(1);
+                expect(loaderOf(directory).requests).toEqual([{ accessToken: TOKEN, environment: 'dev' }, { accessToken: TOKEN, environment: 'dev' }]);
             });
 
             it('fails without asking the service when the variable is not set, also with a sign-in of that client on the machine', async () => {
@@ -326,11 +387,19 @@ describe('platform packages released with a server-managed key', () => {
             expect((await failure()).failure).toBe('sign-in-required');
             expect(loaderOf(directory).open).toBe(true);
             expect(loaderOf(directory).closed).toBe(0);
-            // 之后的每一次使用照样被拒绝；重新登录后不用再领
+            // 之后的每一次使用照样被拒绝，都不访问服务端；正在跑的任务照样拿得住密钥
             expect((await failure()).failure).toBe('sign-in-required');
-            signIn(TOKEN);
-            await open();
+            (await usePlatformKey(directory, 'openpaas'))();
             expect(loaderOf(directory).requests).toHaveLength(1);
+        });
+
+        it('says that OPENPAAS_ACCESS_TOKEN is not read for the client cocos-cli when it is set and there is no sign-in', async () => {
+            process.env.OPENPAAS_ACCESS_TOKEN = TOKEN;
+            const error = await failure();
+            expect(error.failure).toBe('sign-in-required');
+            expect(error.message).toBe('Building openpaas needs a sign-in. Run cocos auth, then build again. OPENPAAS_ACCESS_TOKEN is set, and is read only for another client than cocos-cli (COCOS_OAUTH_CLIENT_ID).');
+            expect(error.message).not.toContain(TOKEN);
+            expect(service).not.toHaveBeenCalled();
         });
 
         it('does not keep a key the service refused to the next sign-in', async () => {
@@ -356,6 +425,11 @@ describe('platform packages released with a server-managed key', () => {
             service.mockImplementation(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); return undefined; });
             await Promise.all([open(), open(), open()]);
             expect(loaderOf(directory).requests).toHaveLength(1);
+            // 一起被拒绝的也只问一次，各自拿到同一个原因
+            service.mockImplementation(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); return 'Key request failed (HTTP 403)'; });
+            const answers = await Promise.all([failure(), failure()]);
+            expect(answers[0]).toBe(answers[1]);
+            expect(loaderOf(directory).requests).toHaveLength(2);
         });
 
         it('refuses a package whose loader cannot fetch a key', async () => {
@@ -417,9 +491,6 @@ describe('platform packages released with a server-managed key', () => {
             expect(internals.lockedPlatforms.has('openpaas')).toBe(false);
             // 钩子在构建时按路径加载：这时密钥已经在加载器里
             expect(typeof require(join(directory, 'loader', 'hooks.cjs')).onBeforeBuild).toBe('function');
-            // 之后的构建不再领
-            await expect(manager.ensurePlatform('openpaas')).resolves.toBe(true);
-            expect(loaderOf(directory).requests).toHaveLength(1);
         });
 
         it.each([
@@ -477,13 +548,40 @@ describe('platform packages released with a server-managed key', () => {
             expect(internals.platformRegisterInfoPool.get('openpaas')!.path).toBe(replacement);
         });
 
-        it('a registered platform is checked against the sign-in again on later builds, without a request while it is unchanged', async () => {
+        it('every later build of a registered platform is authorized again, and is refused once the service refuses the same sign-in', async () => {
+            signIn(TOKEN);
+            const directory = protectedPlugin(extra, 'sudv2', 'openpaas');
+            await manager.init();
+            // 第一次构建：领到密钥，任务跑着的时候它里面再用到这个平台不再领
+            await manager.ensurePlatform('openpaas');
+            const release = await manager.usePlatformKey('openpaas');
+            await manager.ensurePlatform('openpaas');
+            expect(loaderOf(directory).requests).toHaveLength(1);
+            release!();
+            release!();
+
+            // 第二次构建：登录没变，照样再领一次
+            await manager.ensurePlatform('openpaas');
+            expect(loaderOf(directory).requests).toHaveLength(2);
+
+            // 第三次构建：服务端对同一个令牌改了决定，构建失败，之后开始跑的任务也拿不到密钥
+            service.mockReturnValue('Key request failed (HTTP 403)');
+            await expect(manager.ensurePlatform('openpaas')).rejects.toMatchObject({ failure: 'not-allowed' });
+            expect(loaderOf(directory).requests).toHaveLength(3);
+            expect(loaderOf(directory).open).toBe(false);
+            await expect(manager.usePlatformKey('openpaas')).rejects.toMatchObject({ failure: 'not-allowed' });
+
+            // 服务端重新放行后恢复，不用重启
+            service.mockReturnValue(undefined);
+            await expect(manager.ensurePlatform('openpaas')).resolves.toBe(true);
+            (await manager.usePlatformKey('openpaas'))!();
+        });
+
+        it('a registered platform is asked for again after another sign-in, and refused without one', async () => {
             signIn(TOKEN);
             const directory = protectedPlugin(extra, 'sudv2', 'openpaas');
             await manager.init();
             await manager.ensurePlatform('openpaas');
-            await manager.ensurePlatform('openpaas');
-            expect(loaderOf(directory).requests).toHaveLength(1);
 
             // 换了登录身份：重新领，服务端这次不放行，构建失败
             signIn(OTHER_TOKEN);
@@ -510,6 +608,9 @@ describe('platform packages released with a server-managed key', () => {
             await manager.init();
             await expect(manager.ensurePlatform('web-mobile')).resolves.toBe(true);
             await expect(manager.ensurePlatform('web-mobile')).resolves.toBe(true);
+            // 不需要密钥的平台，任务开始跑时也没有要拿住的东西
+            await expect(manager.usePlatformKey('web-mobile')).resolves.toBeUndefined();
+            await expect(manager.usePlatformKey('no-such-platform')).resolves.toBeUndefined();
             expect(read).not.toHaveBeenCalled();
             expect(service).not.toHaveBeenCalled();
         });

@@ -6688,6 +6688,8 @@ export declare class PluginManager extends EventEmitter_2 {
     protected readonly pkgPriorities: Record<string, number>;
     packageRegisterInfo: Map<string, InternalPackageInfo>;
     private platformRegisterInfoPool;
+    private lockedPlatforms;
+    private keyedPlatforms;
     private externalDiscovery;
     private readonly scannedPlatformPaths;
     private readonly ensuringPlatforms;
@@ -6702,6 +6704,10 @@ export declare class PluginManager extends EventEmitter_2 {
     registerContribution(input: BuildRegistration): Promise<void>;
     private applyRegistration;
     private scanPlatforms;
+    private unlockPlatform;
+    private keyedPlatform;
+    private recheckPlatformKey;
+    usePlatformKey(platform: string): Promise<(() => void) | undefined>;
     init(): Promise<void>;
     registerAllPlatform(): Promise<void>;
     private resolvePlatformInfo;
