@@ -349,10 +349,10 @@ async function planPlatformPlugins(directory) {
 /**
  * 平台发布锁里的加密平台包：每个一个组件。下载、校验、只留这台机器的原生加载器，都由 release-platform-npm.cjs 做，
  * 和完整的 CLI 发布拿到的是同一份文件。包里的文件照原样收，不过发布目录的那套筛选：loader 目录就是用来打开这个包的。
- * 包声明了运行时依赖时，在临时目录里装好再收进来（installDependencies 为假时不装，只为算修订号、只看不打的调用方用）。
- * 文件都读进内存，临时目录在返回前删掉。
+ * 文件都读进内存。包声明了运行时依赖的只记下来（pendingDependencies），这里不装：
+ * 要等定下来发布哪些组件之后，只给要发布的那几个装（installPlatformComponentDependencies）。
  */
-async function planProtectedPlatforms({ installDependencies, release }) {
+async function planProtectedPlatforms({ release }) {
     const { preparePlatformNpmFiles } = require('./release-platform-npm.cjs');
     const { files, metadata } = await preparePlatformNpmFiles({ ...release, files: [] }).catch(error => {
         // 发布记录里没有这台机器时，下载那一步报的是“记录无效”。记录本身可能没问题，只是这台机器没有加载器：说清楚
@@ -371,34 +371,6 @@ async function planProtectedPlatforms({ installDependencies, release }) {
         byDirectory.get(directory).push(file);
     }
     const needDependencies = metadata.installPlatformDependencies || [];
-    const installed = new Map();
-    if (installDependencies && needDependencies.length) {
-        const stage = await fsp.mkdtemp(path.join(os.tmpdir(), 'cli-platform-dependencies-'));
-        try {
-            for (const prefix of needDependencies) {
-                const manifest = files.find(file => file.path === `${prefix}package.json`);
-                await fsp.mkdir(path.join(stage, prefix), { recursive: true });
-                await fsp.writeFile(path.join(stage, prefix, 'package.json'), manifest.content);
-            }
-            await installPlatformDependencies(stage, needDependencies);
-            for (const prefix of needDependencies) {
-                const directory = prefix.split('/')[2];
-                // node_modules 下直接放着的隐藏文件是 npm 自己的记录（.package-lock.json 里有这台机器用的下载地址），不发布
-                const found = (await collectPluginFiles(path.join(stage, prefix), directory, '/node_modules'))
-                    .filter(file => !/\/node_modules\/\.[^/]*$/.test(file.path));
-                // 只声明了可选依赖、而这台机器一个也用不上时，装完什么都没有是正常的
-                const required = Object.keys(JSON.parse(files.find(file => file.path === `${prefix}package.json`).content.toString('utf8')).dependencies || {});
-                if (!found.length && required.length) throw new Error(`Installing the dependencies of platform package ${directory} produced no files`);
-                // 临时目录马上就删，内容留在内存里
-                installed.set(directory, await mapLimit(found, async file => {
-                    const content = file.content ?? await fsp.readFile(file.source);
-                    return { path: file.path, content, bytes: content.length, mode: file.mode };
-                }));
-            }
-        } finally {
-            await fsp.rm(stage, { recursive: true, force: true });
-        }
-    }
     const plugins = [];
     for (const [directory, own] of [...byDirectory].sort((a, b) => a[0] < b[0] ? -1 : 1)) {
         const manifest = own.find(file => file.path === `${PLATFORMS_DIR}/${directory}/package.json`);
@@ -406,13 +378,55 @@ async function planProtectedPlatforms({ installDependencies, release }) {
         const platform = packaged.contributes?.builder?.platform;
         if (typeof platform !== 'string' || !platform) throw new Error(`Platform package ${directory} of the platform release names no build platform`);
         const serverKey = Boolean(packaged.cocosPlatformKey) && typeof packaged.cocosPlatformKey === 'object';
-        const pending = needDependencies.includes(`${PLATFORMS_DIR}/${directory}/`) && !installed.has(directory);
+        const pending = needDependencies.includes(`${PLATFORMS_DIR}/${directory}/`);
         plugins.push({
             component: pluginComponent(directory), platform, title: `${platform} target (protected platform package ${directory})`,
-            files: [...own, ...(installed.get(directory) || [])], protected: true, ...(serverKey ? { serverKey: true } : {}), ...(pending ? { pendingDependencies: true } : {}),
+            files: own, protected: true, ...(serverKey ? { serverKey: true } : {}), ...(pending ? { pendingDependencies: directory } : {}),
         });
     }
     return { plugins, lockSha256: metadata.platformReleaseLockSha256 };
+}
+
+/**
+ * 给要发布的加密平台包装运行时依赖（names 是要发布的组件）：在临时目录里装好，收进组件的文件里，临时目录随后删掉。
+ * 只装点到的组件：没被选中的平台包的依赖装不上（源里没有、这台机器不支持），不该拦住别的组件发布。
+ * 装进来的文件和包里别的文件一样按这台机器发布，不进修订号（见 cliRevision）。
+ */
+async function installPlatformComponentDependencies(planned, names) {
+    const pending = names.filter(name => planned.components[name]?.pendingDependencies);
+    if (!pending.length) return;
+    const stage = await fsp.mkdtemp(path.join(os.tmpdir(), 'cli-platform-dependencies-'));
+    try {
+        for (const name of pending) {
+            const component = planned.components[name];
+            const directory = component.pendingDependencies;
+            const prefix = `${PLATFORMS_DIR}/${directory}/`;
+            const manifest = component.files.find(file => file.path === `${prefix}package.json`);
+            await fsp.mkdir(path.join(stage, prefix), { recursive: true });
+            await fsp.writeFile(path.join(stage, prefix, 'package.json'), manifest.content);
+            await installPlatformDependencies(stage, [prefix]).catch(error => {
+                throw new Error(`Installing the dependencies of platform package ${directory} (component ${name}) failed: ${error.message}. `
+                    + 'The output of npm is above. Nothing was written.', { cause: error });
+            });
+            // node_modules 下直接放着的隐藏文件是 npm 自己的记录（.package-lock.json 里有这台机器用的下载地址），不发布
+            const found = (await collectPluginFiles(path.join(stage, prefix), directory, '/node_modules'))
+                .filter(file => !/\/node_modules\/\.[^/]*$/.test(file.path));
+            // 只声明了可选依赖、而这台机器一个也用不上时，装完什么都没有是正常的
+            const required = Object.keys(JSON.parse(manifest.content.toString('utf8')).dependencies || {});
+            if (!found.length && required.length) throw new Error(`Installing the dependencies of platform package ${directory} produced no files`);
+            // 临时目录马上就删，内容留在内存里
+            const installed = await mapLimit(found, async file => {
+                const content = file.content ?? await fsp.readFile(file.source);
+                return { path: file.path, content, bytes: content.length, mode: file.mode };
+            });
+            for (const file of installed) planned.hostFiles.add(file.path);
+            component.files = [...component.files, ...installed].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+            component.unpackedBytes = component.files.reduce((sum, file) => sum + file.bytes, 0);
+            delete component.pendingDependencies;
+        }
+    } finally {
+        await fsp.rm(stage, { recursive: true, force: true });
+    }
 }
 
 /** 文件所在的第三方包的目录（最里面一层 node_modules/<包名>）。不在任何包里时没有 */
@@ -446,9 +460,9 @@ function markHostGenerated(files, hostFiles) {
 /**
  * dryRun：只看不改。真正打包（不是 dry-run）时和 CLI SDK 一样核对、必要时重新取一遍本机已装的工具。
  * 设了 COCOS_NPM_URL 时平台插件来自平台发布锁（见 planProtectedPlatforms）；platformRelease 是传给下载那一步的参数（测试用）。
- * platformDependencies 为 false 时不装加密平台包的运行时依赖：只算修订号的调用方（打入口）用不着它们。
+ * 这里不装加密平台包的运行时依赖：修订号用不着它们，要发布的那几个在选定组件之后才装（installPlatformComponentDependencies）。
  */
-async function planCliComponents({ source, platforms, dryRun = true, platformDependencies = !dryRun, platformRelease }) {
+async function planCliComponents({ source, platforms, dryRun = true, platformRelease }) {
     const fromRelease = usesPlatformReleaseLock();
     if (fromRelease && platforms) {
         throw new Error('COCOS_NPM_URL is set, so platform plugins come from the platform release it names; --platforms would pack a directory as it is. Use one of the two.');
@@ -504,7 +518,7 @@ async function planCliComponents({ source, platforms, dryRun = true, platformDep
     const platformMap = { ...catalog.platforms };
 
     const directory = fromRelease ? undefined : platforms ?? (fs.existsSync(path.join(root, PLATFORMS_DIR)) ? path.join(root, PLATFORMS_DIR) : undefined);
-    const release = fromRelease ? await planProtectedPlatforms({ installDependencies: platformDependencies, release: platformRelease }) : undefined;
+    const release = fromRelease ? await planProtectedPlatforms({ release: platformRelease }) : undefined;
     for (const plugin of release ? release.plugins : directory ? await planPlatformPlugins(directory) : []) {
         if (components[plugin.component]) throw new Error(`Platform plugin component name is taken: ${plugin.component}`);
         if (platformMap[plugin.platform]) throw new Error(`Platform "${plugin.platform}" is provided by both ${platformMap[plugin.platform]} and ${plugin.component}`);
@@ -512,7 +526,7 @@ async function planCliComponents({ source, platforms, dryRun = true, platformDep
         components[plugin.component] = {
             title: plugin.title, deps: [graph.owner['builder-common']], packs: [], files: plugin.files, packages: [], plugin: true,
             ...(plugin.protected ? { protected: true } : {}), ...(plugin.serverKey ? { serverKey: true } : {}),
-            ...(plugin.pendingDependencies ? { pendingDependencies: true } : {}),
+            ...(plugin.pendingDependencies ? { pendingDependencies: plugin.pendingDependencies } : {}),
         };
         platformMap[plugin.platform] = plugin.component;
         if (plugin.protected) {
@@ -754,6 +768,13 @@ async function packCliComponents(options) {
     // 公开的下载源和 PinK 全量的下载源各用各的目录。索引里记着它是哪一种，另一种发布不往里写
     const publicProfile = options.profile === 'public';
     const missingTools = requested.flatMap(name => (planned.missingTools[name] || []).map(tool => `${tool} (${name})`));
+    if (!options.dryRun) {
+        if (missingTools.length) {
+            throw new Error(`Tools of this machine are not installed: ${missingTools.join(', ')}. Their components would be published without them, under the same revision. Run: npm run download-tools`);
+        }
+        // 组件选定之后才装依赖，而且只装要发布的平台包的：别的平台包的依赖装不上，不拦这一次发布
+        await installPlatformComponentDependencies(planned, requested);
+    }
     const summary = {
         cliVersion: planned.version, output: path.resolve(options.output), profile: options.profile || null,
         components: requested.map(name => {
@@ -767,9 +788,6 @@ async function packCliComponents(options) {
     if (planned.platformRelease) summary.platformReleaseLockSha256 = planned.platformRelease.lockSha256;
     if (missingTools.length) summary.missingTools = missingTools;
     if (options.dryRun) return summary;
-    if (missingTools.length) {
-        throw new Error(`Tools of this machine are not installed: ${missingTools.join(', ')}. Their components would be published without them, under the same revision. Run: npm run download-tools`);
-    }
 
     summary.revision = await cliRevision(planned);
     const tag = summary.revision.replace(/^sha256:/, '').slice(0, 12);

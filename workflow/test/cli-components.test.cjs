@@ -1759,6 +1759,7 @@ async function platformRelease(t, root, { releaseId = 'r1', hooks = 'encrypted h
     const stage = fs.mkdtempSync(path.join(root, 'platform-release-'));
     const dependencyArchive = path.join(stage, 'example-1.0.0.tgz');
     // dependency: 'optional' declares it as an optional dependency for a system no test runs on, so installing leaves nothing behind.
+    // dependency: 'unavailable' names an archive that is not there, so installing fails.
     write(stage, 'example/package.json', { name: 'example', version: '1.0.0', ...(dependency === 'optional' ? { os: ['aix'] } : {}) });
     write(stage, 'example/index.js', 'module.exports = "runtime dependency";');
     await tar.c({ file: dependencyArchive, cwd: path.join(stage, 'example'), prefix: 'package/', gzip: true }, ['package.json', 'index.js']);
@@ -1766,7 +1767,7 @@ async function platformRelease(t, root, { releaseId = 'r1', hooks = 'encrypted h
         'package.json': JSON.stringify({
             name: 'openpaas', version: '1.0.0', cocosPlatformTargets: targets,
             ...(key ? { cocosPlatformKey: { environment: 'dev', releaseId, channelCode: 'cocos-cli', platformCode: 'openpaas' } } : {}),
-            ...(dependency ? { [dependency === 'optional' ? 'optionalDependencies' : 'dependencies']: { example: `file:${dependencyArchive.replaceAll('\\', '/')}` } } : {}),
+            ...(dependency ? { [dependency === 'optional' ? 'optionalDependencies' : 'dependencies']: { example: `file:${(dependency === 'unavailable' ? path.join(stage, 'not-there.tgz') : dependencyArchive).replaceAll('\\', '/')}` } } : {}),
             contributes: { builder: { register: true, platform: 'openpaas', config: './loader/config.cjs', hooks: './loader/hooks.cjs' } },
         }),
         'loader/config.cjs': 'config', 'loader/hooks.cjs': 'hooks', 'loader/loader.cjs': 'loader',
@@ -1911,4 +1912,45 @@ test('a machine the platform release has no loader for is told so, and optional 
     const packed = await entries(archiveOf(output, summary, 'platform-sudv2', host));
     assert.ok(packed.includes('packages/platforms/sudv2/loader/loader.cjs'));
     assert.deepEqual(packed.filter(file => file.includes('/node_modules/')), []);
+});
+
+test('dependencies are installed only for the platform packages that are published', { ...needsBuild, ...protectedHost }, async t => {
+    const { root, output } = await fixture(t);
+    const release = await platformRelease(t, root, { dependency: 'unavailable' });
+    const options = { source: root, output, profile: 'public', publicComponents: PUBLIC_FIXTURE, platformRelease: release.request };
+
+    // The platform is not part of this publication: its dependency, which cannot be installed, is not asked for.
+    const summary = await packCliComponents(options);
+    assert.deepEqual(summary.components.map(item => item.name), PUBLIC_FIXTURE);
+    const index = read(path.join(output, '1.2.3', revisionTag(summary), 'index.json'));
+    assert.deepEqual(Object.keys(index.components).sort(), ['a', 'base', 'build']);
+    // Nor when components are named and it is not among them.
+    await packCliComponents({ ...options, output: path.join(root, 'named'), profile: undefined, components: PUBLIC_FIXTURE });
+
+    // Once it is to be published, the failure is its own, and nothing of this publication is written.
+    const withPlatform = path.join(root, 'with-platform');
+    await assert.rejects(packCliComponents({ ...options, output: withPlatform, publicPlatforms: ['openpaas'] }),
+        error => /^Installing the dependencies of platform package sudv2 \(component platform-sudv2\) failed: .+ Nothing was written\.$/.test(error.message));
+    assert.ok(!fs.existsSync(path.join(withPlatform, 'index.json')), 'no index is written');
+    // A dry run installs nothing, and says so.
+    const dry = await packCliComponents({ ...options, output: withPlatform, publicPlatforms: ['openpaas'], dryRun: true });
+    assert.equal(dry.components.at(-1).dependencies, 'installed when packing, not counted here');
+});
+
+test('the index counts the installed dependencies of a published platform package', { ...needsBuild, ...protectedHost }, async t => {
+    const { root, output } = await fixture(t);
+    const release = await platformRelease(t, root);
+    const summary = await packCliComponents({ source: root, output, profile: 'public', publicComponents: PUBLIC_FIXTURE, publicPlatforms: ['openpaas'], platformRelease: release.request });
+    const packed = await entries(archiveOf(output, summary, 'platform-sudv2', host));
+    assert.ok(packed.includes('packages/platforms/sudv2/node_modules/example/index.js'));
+    const item = summary.components.find(component => component.name === 'platform-sudv2');
+    assert.equal(item.files, packed.length);
+    assert.equal(item.dependencies, undefined);
+    const artifact = read(path.join(output, '1.2.3', revisionTag(summary), 'index.json')).components['platform-sudv2'].artifacts[host];
+    assert.equal(artifact.files, packed.length);
+    // The size as well: more than the package alone, which is what a dry run counts.
+    const alone = (await packCliComponents({ source: root, output, profile: 'public', publicComponents: PUBLIC_FIXTURE, publicPlatforms: ['openpaas'], platformRelease: release.request, dryRun: true }))
+        .components.find(component => component.name === 'platform-sudv2');
+    assert.ok(item.unpackedBytes > alone.unpackedBytes, `${item.unpackedBytes} > ${alone.unpackedBytes}`);
+    assert.equal(artifact.unpackedBytes, item.unpackedBytes);
 });

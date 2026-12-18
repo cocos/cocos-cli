@@ -16,10 +16,8 @@ const asRegistry = (value) => {
 async function packCliEntry(options) {
     const source = options.source || path.join(__dirname, '..');
     const output = path.resolve(options.output || path.join(source, '.publish', 'cli-registry'));
-    // 入口只要修订号；加密平台包的运行时依赖不进修订号，这里不装
-    const planned = await planCliComponents({
-        source, platforms: options.platforms, dryRun: Boolean(options.dryRun), platformDependencies: false, platformRelease: options.platformRelease,
-    });
+    // 入口只要修订号；加密平台包的运行时依赖不进修订号，计划这一步也不装它们
+    const planned = await planCliComponents({ source, platforms: options.platforms, dryRun: Boolean(options.dryRun), platformRelease: options.platformRelease });
     if (options.dryRun) {
         return { cliVersion: planned.version, output, dryRun: true };
     }
