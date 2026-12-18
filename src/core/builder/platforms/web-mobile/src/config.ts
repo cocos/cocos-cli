@@ -57,6 +57,10 @@ const config: IPlatformBuildPluginConfig = {
             hidden: false,
             default: '',
         },
+        // 与 Editor 一致：显示内置服务器开关，地址由公共构建流程生成。
+        useBuiltinServer: {
+            hidden: false,
+        },
         polyfills: {
             default: {
                 asyncFunctions: true,
