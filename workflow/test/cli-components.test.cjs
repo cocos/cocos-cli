@@ -1742,3 +1742,147 @@ for (const [port, take] of [
         assert.deepEqual(fs.readdirSync(lock), ['held.json'], 'the lock of the live owner is still there');
     });
 }
+
+const protectedHost = /^(?:win32|darwin)-(?:x64|arm64)$/.test(host) ? {} : { skip: 'protected platform packages are built for Windows and macOS' };
+
+/**
+ * A platform release as the download directory of COCOS_NPM_URL holds it: the index, the release lock, and for every platform
+ * its release record and npm archive. The archive is laid out like a protected platform package; its contents stand for encrypted ones.
+ */
+async function platformRelease(t, root, { releaseId = 'r1', hooks = 'encrypted hooks', dependency = true } = {}) {
+    const base = 'https://cdn.example.test/platforms';
+    const commit = 'c'.repeat(40);
+    const targets = [...new Set([host, 'darwin-arm64', 'win32-x64'])].sort();
+    const stage = fs.mkdtempSync(path.join(root, 'platform-release-'));
+    const dependencyArchive = path.join(stage, 'example-1.0.0.tgz');
+    write(stage, 'example/package.json', { name: 'example', version: '1.0.0' });
+    write(stage, 'example/index.js', 'module.exports = "runtime dependency";');
+    await tar.c({ file: dependencyArchive, cwd: path.join(stage, 'example'), prefix: 'package/', gzip: true }, ['package.json', 'index.js']);
+    const payload = {
+        'package.json': JSON.stringify({
+            name: 'openpaas', version: '1.0.0', cocosPlatformTargets: targets,
+            cocosPlatformKey: { environment: 'dev', releaseId, channelCode: 'cocos-cli', platformCode: 'openpaas' },
+            ...(dependency ? { dependencies: { example: `file:${dependencyArchive.replaceAll('\\', '/')}` } } : {}),
+            contributes: { builder: { register: true, platform: 'openpaas', config: './loader/config.cjs', hooks: './loader/hooks.cjs' } },
+        }),
+        'loader/config.cjs': 'config', 'loader/hooks.cjs': 'hooks', 'loader/loader.cjs': 'loader',
+        'loader/modules.json': JSON.stringify(['dist/config.js', 'dist/hooks.js']),
+        'dist/config.ccc': 'encrypted config', 'dist/hooks.ccc': hooks,
+        ...Object.fromEntries(targets.map(target => [`loader/${target}/platform-loader.node`, `loader of ${target}`])),
+    };
+    for (const [name, content] of Object.entries(payload)) write(stage, `package/${name}`, content);
+    const filename = 'openpaas-1.0.0.tgz';
+    const archive = path.join(stage, filename);
+    await tar.c({ file: archive, cwd: path.join(stage, 'package'), prefix: 'package/', gzip: true }, Object.keys(payload));
+    const sha256 = crypto.createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
+    const record = { platform: 'sudv2', commit, filename, artifactName: filename, targets, sha256, bytes: fs.statSync(archive).size };
+    const lock = Buffer.from(JSON.stringify({ releaseId, platforms: { sudv2: { commit, sha256 } } }));
+    const lockSha256 = crypto.createHash('sha256').update(lock).digest('hex');
+    const requests = [];
+    const { Response } = globalThis;
+    const fetcher = async url => {
+        requests.push(url.href.slice(base.length));
+        if (url.href === `${base}/locks/latest.json`) return new Response(JSON.stringify({ sha256: lockSha256 }));
+        if (url.href === `${base}/locks/${lockSha256}.json`) return new Response(lock);
+        if (url.href === `${base}/${releaseId}/sudv2/release.json`) return new Response(JSON.stringify(record));
+        if (url.href === `${base}/${releaseId}/sudv2/${filename}`) return new Response(fs.readFileSync(archive));
+        return new Response('not found', { status: 404 });
+    };
+    const sourceFetcher = async () => new Response(JSON.stringify([{ sha: commit }]));
+    // Named once per test; the test leaves the variable as it found it.
+    if (process.env.COCOS_NPM_URL !== base) {
+        const previous = process.env.COCOS_NPM_URL;
+        process.env.COCOS_NPM_URL = base;
+        t.after(() => { if (previous === undefined) delete process.env.COCOS_NPM_URL; else process.env.COCOS_NPM_URL = previous; });
+    }
+    return { lockSha256, requests, dependencyArchive, request: { fetcher, sourceFetcher, sourceToken: 'fixture-source-read-token', releaseLockSha256: '' } };
+}
+
+test('with COCOS_NPM_URL the protected platform packages of the platform release become components of this machine', { ...needsBuild, ...protectedHost }, async t => {
+    const { root, output } = await fixture(t);
+    // A plugin directory of the checkout is not what gets published once the release is named.
+    write(root, 'packages/platforms/sudv2/package.json', { name: 'openpaas', contributes: { builder: { register: true, platform: 'openpaas' } } });
+    write(root, 'packages/platforms/sudv2/dist/hooks.js', 'exports.plain = "source of the plugin";');
+    const release = await platformRelease(t, root);
+    const options = { source: root, output, profile: 'public', publicComponents: PUBLIC_FIXTURE, platformRelease: release.request };
+
+    // The public profile holds a platform only when it is named.
+    const dry = await packCliComponents({ ...options, dryRun: true });
+    assert.deepEqual(dry.components.map(item => item.name), PUBLIC_FIXTURE);
+    const named = await packCliComponents({ ...options, publicPlatforms: ['openpaas'], dryRun: true });
+    assert.deepEqual(named.components.map(item => item.name), [...PUBLIC_FIXTURE, 'platform-sudv2']);
+    assert.equal(named.components.at(-1).dependencies, 'installed when packing, not counted here');
+    assert.ok(!fs.existsSync(output), 'a dry run writes nothing');
+
+    const summary = await packCliComponents({ ...options, publicPlatforms: ['openpaas'] });
+    assert.equal(summary.platformReleaseLockSha256, release.lockSha256);
+    const index = read(path.join(output, '1.2.3', revisionTag(summary), 'index.json'));
+    assert.equal(index.profile, 'public');
+    assert.deepEqual(Object.keys(index.components).sort(), ['a', 'base', 'build', 'platform-sudv2']);
+    assert.deepEqual(index.platforms, { web: 'build', openpaas: 'platform-sudv2' });
+    assert.deepEqual(index.components['platform-sudv2'].deps, ['build']);
+    // Cut for this machine: one archive, of this machine, with the loader that opens the package and the dependencies it declares.
+    assert.deepEqual(Object.keys(index.components['platform-sudv2'].artifacts), [host]);
+    const archive = archiveOf(output, summary, 'platform-sudv2', host);
+    assert.deepEqual(await entries(archive), [
+        'dist/config.ccc', 'dist/hooks.ccc', 'loader/config.cjs', 'loader/hooks.cjs', 'loader/loader.cjs', 'loader/modules.json',
+        `loader/${host}/platform-loader.node`, 'node_modules/example/index.js', 'node_modules/example/package.json', 'package.json',
+    ].map(file => `packages/platforms/sudv2/${file}`).sort());
+    const unpacked = path.join(root, 'unpacked');
+    fs.mkdirSync(unpacked);
+    await tar.x({ file: archive, cwd: unpacked });
+    const manifest = read(path.join(unpacked, 'packages/platforms/sudv2/package.json'));
+    assert.deepEqual([manifest.cocosPlatformTargets, manifest.cocosPlatformKey.releaseId], [[host], 'r1']);
+    assert.equal(fs.readFileSync(path.join(unpacked, 'packages/platforms/sudv2/dist/hooks.ccc'), 'utf8'), 'encrypted hooks');
+
+    // The revision is the same on every machine publishing this platform release, whichever loader each one keeps...
+    const other = host === 'darwin-arm64' ? 'win32-x64' : 'darwin-arm64';
+    const elsewhere = await planCliComponents({ source: root, dryRun: true, platformRelease: { ...release.request, target: other } });
+    assert.ok(elsewhere.components['platform-sudv2'].files.some(file => file.path.endsWith(`loader/${other}/platform-loader.node`)));
+    assert.equal(await cliRevision(elsewhere), summary.revision);
+    // ...and the entry is packed for it without installing the dependencies of the platform packages.
+    fs.rmSync(release.dependencyArchive);
+    const entry = await packCliEntry({ source: root, output, platformRelease: release.request });
+    assert.equal(entry.revision, summary.revision);
+
+    // Another platform release (the same sources encrypted again) is another revision: its packages are not taken for the ones already published.
+    const next = await platformRelease(t, root, { releaseId: 'r2', hooks: 'encrypted again', dependency: false });
+    const republished = await packCliComponents({ ...options, publicPlatforms: ['openpaas'], platformRelease: next.request });
+    assert.notEqual(republished.revision, summary.revision);
+    await tar.x({ file: archiveOf(output, republished, 'platform-sudv2', host), cwd: unpacked });
+    assert.equal(fs.readFileSync(path.join(unpacked, 'packages/platforms/sudv2/dist/hooks.ccc'), 'utf8'), 'encrypted again');
+
+    // Installed like any other component, where the build looks for platform plugins.
+    const { resolveCliInstall, ensurePlatformComponents, isPlatformPluginInstalled } = manager();
+    const installedFrom = path.join(root, 'entry');
+    write(installedFrom, 'cli-entry.json', { schemaVersion: 1, cliVersion: '1.2.3', revision: republished.revision });
+    const install = resolveCliInstall(installedFrom, { COCOS_CLI_STORE: path.join(root, 'store'), COCOS_CLI_REGISTRY: output });
+    t.mock.method(console, 'error', () => undefined);
+    assert.deepEqual(await ensurePlatformComponents('openpaas', install), ['base', 'a', 'build', 'platform-sudv2']);
+    assert.ok(fs.existsSync(path.join(install.root, `packages/platforms/sudv2/loader/${host}/platform-loader.node`)));
+    assert.equal(isPlatformPluginInstalled('sudv2', 'openpaas', install), true);
+});
+
+test('the public profile takes a platform only as a protected platform package, and the two plugin sources do not mix', needsBuild, async t => {
+    const { root, output } = await fixture(t);
+    const plugins = path.join(root, 'plugins');
+    write(plugins, 'WeChat/package.json', { name: 'wx', contributes: { builder: { register: true, platform: 'wechatgame' } } });
+    write(plugins, 'WeChat/dist/hooks.js', 'exports.plain = "source of the plugin";');
+    const options = { source: root, output, profile: 'public', publicComponents: PUBLIC_FIXTURE };
+    // A plugin packed from a directory carries its source; a built-in platform lives in a component that is not public.
+    await assert.rejects(packCliComponents({ ...options, platforms: plugins, publicPlatforms: ['wechatgame'] }),
+        /Platform "wechatgame" cannot be added to the public profile: its component platform-wechat is not a protected platform package\. Set COCOS_NPM_URL/);
+    await assert.rejects(packCliComponents({ ...options, publicPlatforms: ['web'] }), /its component build is not a protected platform package/);
+    await assert.rejects(packCliComponents({ ...options, publicPlatforms: ['nowhere'] }), /Platform "nowhere" cannot be added to the public profile: no component provides it/);
+    await assert.rejects(packCliComponents({ source: root, output, publicPlatforms: ['wechatgame'], platforms: plugins }), /adds platforms to the public profile/);
+    assert.ok(!fs.existsSync(output), 'nothing was written');
+    if (protectedHost.skip) return;
+
+    const release = await platformRelease(t, root, { dependency: false });
+    await assert.rejects(packCliComponents({ ...options, platforms: plugins, platformRelease: release.request }), /COCOS_NPM_URL is set.*Use one of the two/);
+    await assert.rejects(packCliEntry({ source: root, output, platforms: plugins, platformRelease: release.request }), /COCOS_NPM_URL is set/);
+    assert.deepEqual(release.requests, [], 'refused before asking the download directory');
+    await assert.rejects(packCliComponents({ ...options, publicPlatforms: ['wechatgame'], platformRelease: release.request }),
+        /no component provides it\. The platform release of COCOS_NPM_URL provides: openpaas\./);
+    assert.ok(!fs.existsSync(output), 'nothing was written');
+});

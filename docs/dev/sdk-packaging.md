@@ -220,7 +220,7 @@ CLI 自己也可以按需下载：npm 只装一个命令入口，里面是命令
 | `mcp` | `mcp` | `start-mcp-server` |
 | `native-common`、`native-<平台>` | `builder-native-common`、`builder-<平台>` | 构建对应的原生平台 |
 | `native-cmake` | 无，只有 `static/tools/cmake/` | 构建 mac、ios、windows |
-| `platform-<名字>` | 无，是 `packages/platforms` 下的一个平台插件 | 构建这个平台 |
+| `platform-<名字>` | 无，是一个平台插件：`packages/platforms` 下的目录，或者平台发布里的一个加密平台包 | 构建这个平台 |
 | `extras` | 无，是没有任何组件引用的依赖和工具 | 不会自动下载 |
 
 预览服务只需要 `project`、`assets`、`build-base`、`preview` 四个组件，不需要执行构建的 `build-web` 和场景编辑的 `scene`。公开 npm 入口默认提供的组件是游戏预览 + MCP：`project`、`assets`、`build-base`、`preview`、`mcp`、`scene`、`build-web`（`assets` 只覆盖游戏资源导入与加载，不含独立资源查看器）。PinK 宿主继续打全量组件，输出到另一目录。
@@ -233,6 +233,9 @@ npm run pack:cli-components                                  # macOS：公开版
 npm run pack:cli-components:pink                             # PinK 全量 → .publish/pink-cli-registry
 # Windows dailybuild：同一输出目录上只补本机 host（any 已由 macOS 写入）
 npm run pack:cli-entry -- --registry <组件下载源> --engine-registry <引擎下载源>
+# 带加密平台包的下载源（每个合作方、每个环境各一个）：
+COCOS_NPM_URL=<平台包下载目录> npm run pack:cli-components -- --public-platforms openpaas --output <目录>
+COCOS_NPM_URL=<平台包下载目录> npm run pack:cli-entry -- --output <目录> --registry <组件下载源> --name <包名>
 npm run test:cli-components
 ```
 
@@ -255,6 +258,10 @@ npm run test:cli-components
 - 含有原生模块、可执行文件或 `static/tools` 的组件按 `<系统>-<架构>` 发布，其余的各种机器通用。是不是原生二进制只看扩展名和文件开头的字节，不看可执行权限（Windows 上任何文件都不报这个权限），所以各台机器算出的修订号一样。在 `catalog.json` 里写了 `static/tools` 下的路径的组件固定按机器发布，不看这台机器上有没有那些工具；点了名（`static/tools/<工具>`）而这台机器该有的工具没装时，`--dry-run` 在 `missingTools` 里列出，真正打包直接报错（先 `npm run download-tools`），不会发布一份不带工具的组件。同一个 revision 下已有的压缩包保留不重写，别的机器可以往同一个下载源里补自己的那一份；`--force` 强制重打。保留之前核对文件的大小和 SHA-256，和索引里记的对不上（文件被改坏了）就重新打一份，索引改记新打的这份。压缩包按内容命名（文件名末尾是 SHA-256 前 16 位），所以已发布的下载地址永远对应同一份内容：重打出不同内容就得到新的文件名，索引改指向它，旧文件原样保留；内容一样则文件名也一样。
 - 与机器无关的修订号不包含本机生成的文件：原生二进制、带原生模块的包里 node-gyp 的 `build/`（`config.gypi`、Makefile）、`prebuilds/`、`vendor/`（含 sharp 的 `platform.json`）、`static/tools`。平台插件的收集规则和 CLI SDK 一致：不收 `.npmrc`、`.env*`、`.git` 等，只收发布用的目录，指到插件目录之外的链接直接报错。
 - 真正打包（非 `--dry-run`）时，已装的工具按 SDK 的完整性检查核对字节。
+- 平台插件有两个来源，只用一个。没设 `COCOS_NPM_URL` 时是 `--platforms` 指的目录（不给就是 CLI 自己的 `packages/platforms`），按目录里的原样打。设了 `COCOS_NPM_URL` 时是那个下载目录里的平台发布：和 `npm run release` 用同一套下载和校验（见上面“从 CDN 使用已发布的平台插件”），发布锁里的每个加密平台包成为一个 `platform-<目录名>` 组件；这时再给 `--platforms` 直接报错。
+- 加密平台包的组件按机器发布：只带这台机器的原生加载器，`package.json` 里写着这台机器的 `os` / `cpu`，包声明的运行时依赖在打包时装好一起放进去（`--dry-run` 和 `pack:cli-entry` 不装）。Windows x64 和 macOS arm64 各在自己的机器上发布一次；其它机器没有加载器，设着 `COCOS_NPM_URL` 发布会报错。
+- 设了 `COCOS_NPM_URL` 时修订号跟着平台发布走：加密平台包的文件不进修订号，进的是发布锁的 SHA-256（`pack:cli-components` 的输出里有 `platformReleaseLockSha256`）。同一次平台发布在每台机器上算出同一个修订号；平台包重新发布之后是新的修订号，要重新发布组件和入口。几台机器先后发布时用 `COCOS_PLATFORM_RELEASE_LOCK_SHA256` 固定同一次平台发布，否则中间有新的平台发布，后发布的机器会算出另一个修订号而报错。不带平台组件的公开下载源在发布时不要设 `COCOS_NPM_URL`。
+- 公开档默认不含平台插件。`--public-platforms openpaas` 把这些构建平台的组件加进公开档，只接受加密平台包：目录里原样打的插件带着没加密的代码，会直接报错。加密平台包按合作方和环境分别加密，所以一个下载源只放一个合作方、一个环境的包，入口包和它配套发放；构建时用的访问令牌要属于这个合作方，否则领不到钥匙。
 - 把输出目录原样放到任意静态文件服务即可，入口包用 `npm publish <下载源>/npm/<包名>-<版本>.tgz` 发布。首次公开发布时应用干净安装对公开 index 跑 `component install --all`，确认只有上述公开组件且 preview / MCP 可用。
 
 使用：

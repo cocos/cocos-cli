@@ -16,7 +16,10 @@ const asRegistry = (value) => {
 async function packCliEntry(options) {
     const source = options.source || path.join(__dirname, '..');
     const output = path.resolve(options.output || path.join(source, '.publish', 'cli-registry'));
-    const planned = await planCliComponents({ source, platforms: options.platforms, dryRun: Boolean(options.dryRun) });
+    // 入口只要修订号；加密平台包的运行时依赖不进修订号，这里不装
+    const planned = await planCliComponents({
+        source, platforms: options.platforms, dryRun: Boolean(options.dryRun), platformDependencies: false, platformRelease: options.platformRelease,
+    });
     if (options.dryRun) {
         return { cliVersion: planned.version, output, dryRun: true };
     }
@@ -49,6 +52,7 @@ async function main() {
             + 'Separate from pack:cli-components so existing dailybuild / release / pack:*-sdk flows stay unchanged.\n'
             + '--registry and --engine-registry are written into cli-entry.json as default download sources.\n'
             + '--name is both the npm package name and the CLI command name (default: package.json name / cocos).\n'
+            + 'With COCOS_NPM_URL set the revision follows the platform release, as in pack:cli-components: pack the entry against the same one.\n'
             + '--package-version overrides the npm package version when it should differ from the CLI version.');
         return;
     }
