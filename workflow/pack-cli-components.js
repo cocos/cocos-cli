@@ -42,6 +42,8 @@ const PLATFORMS_DIR = 'packages/platforms';
 const PUBLIC_COMPONENTS = ['project', 'assets', 'build-base', 'preview', 'mcp', 'scene', 'build-web'];
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const hostKey = () => `${process.platform}-${process.arch}`;
+/** 每个加密平台包都带着原生加载器的机器（发布记录必须有这两个，见 release-platform-npm.cjs） */
+const PROTECTED_PLATFORM_HOSTS = ['win32-x64', 'darwin-arm64'];
 const megabytes = bytes => `${(bytes / 1048576).toFixed(1)} MB`;
 
 /**
@@ -52,17 +54,21 @@ function publicPlatformComponents(planned, options) {
     const platforms = options.publicPlatforms || [];
     if (!platforms.length) return [];
     if (options.profile !== 'public') {
-        throw new Error('--public-platforms adds platforms to the public profile; with another profile every platform is published already.');
+        throw new Error('--public-platforms adds platforms to the public profile; it has no use with another profile.');
     }
-    const available = Object.keys(planned.platforms).filter(platform => planned.components[planned.platforms[platform]].protected).sort();
+    // 公开的下载源谁都能下：只放密钥由服务端保管的包（package.json 里有 cocosPlatformKey），领不到密钥的人打不开它
+    const accepted = name => planned.components[name].protected && planned.components[name].serverKey;
+    const available = Object.keys(planned.platforms).filter(platform => accepted(planned.platforms[platform])).sort();
     return platforms.map(platform => {
         const name = Object.hasOwn(planned.platforms, platform) ? planned.platforms[platform] : undefined;
-        if (name && planned.components[name].protected) return name;
+        if (name && accepted(name)) return name;
         throw new Error(`Platform "${platform}" cannot be added to the public profile: `
-            + (name ? `its component ${name} is not a protected platform package. ` : 'no component provides it. ')
+            + (!name ? 'no component provides it. '
+                : planned.components[name].protected ? `the package of its component ${name} names no server-managed key (cocosPlatformKey). `
+                    : `its component ${name} is not a protected platform package. `)
             + (planned.platformRelease
                 ? `The platform release of COCOS_NPM_URL provides: ${available.join(', ') || 'none'}. `
-                : 'Set COCOS_NPM_URL to the download directory of the protected platform packages. ')
+                : 'Protected platform packages come from the platform release that COCOS_NPM_URL names. ')
             + 'Nothing was written.');
     });
 }
@@ -348,7 +354,15 @@ async function planPlatformPlugins(directory) {
  */
 async function planProtectedPlatforms({ installDependencies, release }) {
     const { preparePlatformNpmFiles } = require('./release-platform-npm.cjs');
-    const { files, metadata } = await preparePlatformNpmFiles({ ...release, files: [] });
+    const { files, metadata } = await preparePlatformNpmFiles({ ...release, files: [] }).catch(error => {
+        // 发布记录里没有这台机器时，下载那一步报的是“记录无效”。记录本身可能没问题，只是这台机器没有加载器：说清楚
+        const target = release?.target ?? hostKey();
+        if (!PROTECTED_PLATFORM_HOSTS.includes(target) && /^Invalid platform npm release record/.test(error?.message)) {
+            throw new Error(`${error.message}. Protected platform packages carry a native loader for ${PROTECTED_PLATFORM_HOSTS.join(' and ')}; `
+                + `a release without one for this machine (${target}) is refused like this. Pack on one of those machines, or without COCOS_NPM_URL.`, { cause: error });
+        }
+        throw error;
+    });
     const byDirectory = new Map();
     for (const file of files) {
         const [, , directory] = file.path.split('/');
@@ -372,7 +386,9 @@ async function planProtectedPlatforms({ installDependencies, release }) {
                 // node_modules 下直接放着的隐藏文件是 npm 自己的记录（.package-lock.json 里有这台机器用的下载地址），不发布
                 const found = (await collectPluginFiles(path.join(stage, prefix), directory, '/node_modules'))
                     .filter(file => !/\/node_modules\/\.[^/]*$/.test(file.path));
-                if (!found.length) throw new Error(`Installing the dependencies of platform package ${directory} produced no files`);
+                // 只声明了可选依赖、而这台机器一个也用不上时，装完什么都没有是正常的
+                const required = Object.keys(JSON.parse(files.find(file => file.path === `${prefix}package.json`).content.toString('utf8')).dependencies || {});
+                if (!found.length && required.length) throw new Error(`Installing the dependencies of platform package ${directory} produced no files`);
                 // 临时目录马上就删，内容留在内存里
                 installed.set(directory, await mapLimit(found, async file => {
                     const content = file.content ?? await fsp.readFile(file.source);
@@ -386,12 +402,14 @@ async function planProtectedPlatforms({ installDependencies, release }) {
     const plugins = [];
     for (const [directory, own] of [...byDirectory].sort((a, b) => a[0] < b[0] ? -1 : 1)) {
         const manifest = own.find(file => file.path === `${PLATFORMS_DIR}/${directory}/package.json`);
-        const platform = manifest && JSON.parse(manifest.content.toString('utf8')).contributes?.builder?.platform;
+        const packaged = manifest ? JSON.parse(manifest.content.toString('utf8')) : {};
+        const platform = packaged.contributes?.builder?.platform;
         if (typeof platform !== 'string' || !platform) throw new Error(`Platform package ${directory} of the platform release names no build platform`);
+        const serverKey = Boolean(packaged.cocosPlatformKey) && typeof packaged.cocosPlatformKey === 'object';
         const pending = needDependencies.includes(`${PLATFORMS_DIR}/${directory}/`) && !installed.has(directory);
         plugins.push({
             component: pluginComponent(directory), platform, title: `${platform} target (protected platform package ${directory})`,
-            files: [...own, ...(installed.get(directory) || [])], protected: true, ...(pending ? { pendingDependencies: true } : {}),
+            files: [...own, ...(installed.get(directory) || [])], protected: true, ...(serverKey ? { serverKey: true } : {}), ...(pending ? { pendingDependencies: true } : {}),
         });
     }
     return { plugins, lockSha256: metadata.platformReleaseLockSha256 };
@@ -493,7 +511,8 @@ async function planCliComponents({ source, platforms, dryRun = true, platformDep
         // 插件挂在构建流程上
         components[plugin.component] = {
             title: plugin.title, deps: [graph.owner['builder-common']], packs: [], files: plugin.files, packages: [], plugin: true,
-            ...(plugin.protected ? { protected: true } : {}), ...(plugin.pendingDependencies ? { pendingDependencies: true } : {}),
+            ...(plugin.protected ? { protected: true } : {}), ...(plugin.serverKey ? { serverKey: true } : {}),
+            ...(plugin.pendingDependencies ? { pendingDependencies: true } : {}),
         };
         platformMap[plugin.platform] = plugin.component;
         if (plugin.protected) {

@@ -27,6 +27,9 @@ const built = fs.existsSync(path.join(cli, 'dist', 'commands', 'program.js')) &&
 const needsBuild = built ? {} : { skip: 'the CLI is not built' };
 const manager = () => require(path.join(cli, 'dist', 'entry', 'components.js'));
 const host = `${process.platform}-${process.arch}`;
+// The tests that pack from a platform release name their own; the one this machine may be set up for is not to be asked.
+delete process.env.COCOS_NPM_URL;
+delete process.env.COCOS_PLATFORM_RELEASE_LOCK_SHA256;
 const cmftFile = () => getToolsForPlatform().find(tool => tool.dist === 'cmft').requiredFile;
 
 function write(root, file, value = file) {
@@ -1749,20 +1752,21 @@ const protectedHost = /^(?:win32|darwin)-(?:x64|arm64)$/.test(host) ? {} : { ski
  * A platform release as the download directory of COCOS_NPM_URL holds it: the index, the release lock, and for every platform
  * its release record and npm archive. The archive is laid out like a protected platform package; its contents stand for encrypted ones.
  */
-async function platformRelease(t, root, { releaseId = 'r1', hooks = 'encrypted hooks', dependency = true } = {}) {
+async function platformRelease(t, root, { releaseId = 'r1', hooks = 'encrypted hooks', dependency = true, key = true } = {}) {
     const base = 'https://cdn.example.test/platforms';
     const commit = 'c'.repeat(40);
     const targets = [...new Set([host, 'darwin-arm64', 'win32-x64'])].sort();
     const stage = fs.mkdtempSync(path.join(root, 'platform-release-'));
     const dependencyArchive = path.join(stage, 'example-1.0.0.tgz');
-    write(stage, 'example/package.json', { name: 'example', version: '1.0.0' });
+    // dependency: 'optional' declares it as an optional dependency for a system no test runs on, so installing leaves nothing behind.
+    write(stage, 'example/package.json', { name: 'example', version: '1.0.0', ...(dependency === 'optional' ? { os: ['aix'] } : {}) });
     write(stage, 'example/index.js', 'module.exports = "runtime dependency";');
     await tar.c({ file: dependencyArchive, cwd: path.join(stage, 'example'), prefix: 'package/', gzip: true }, ['package.json', 'index.js']);
     const payload = {
         'package.json': JSON.stringify({
             name: 'openpaas', version: '1.0.0', cocosPlatformTargets: targets,
-            cocosPlatformKey: { environment: 'dev', releaseId, channelCode: 'cocos-cli', platformCode: 'openpaas' },
-            ...(dependency ? { dependencies: { example: `file:${dependencyArchive.replaceAll('\\', '/')}` } } : {}),
+            ...(key ? { cocosPlatformKey: { environment: 'dev', releaseId, channelCode: 'cocos-cli', platformCode: 'openpaas' } } : {}),
+            ...(dependency ? { [dependency === 'optional' ? 'optionalDependencies' : 'dependencies']: { example: `file:${dependencyArchive.replaceAll('\\', '/')}` } } : {}),
             contributes: { builder: { register: true, platform: 'openpaas', config: './loader/config.cjs', hooks: './loader/hooks.cjs' } },
         }),
         'loader/config.cjs': 'config', 'loader/hooks.cjs': 'hooks', 'loader/loader.cjs': 'loader',
@@ -1871,7 +1875,7 @@ test('the public profile takes a platform only as a protected platform package, 
     const options = { source: root, output, profile: 'public', publicComponents: PUBLIC_FIXTURE };
     // A plugin packed from a directory carries its source; a built-in platform lives in a component that is not public.
     await assert.rejects(packCliComponents({ ...options, platforms: plugins, publicPlatforms: ['wechatgame'] }),
-        /Platform "wechatgame" cannot be added to the public profile: its component platform-wechat is not a protected platform package\. Set COCOS_NPM_URL/);
+        /Platform "wechatgame" cannot be added to the public profile: its component platform-wechat is not a protected platform package\. Protected platform packages come from the platform release that COCOS_NPM_URL names\./);
     await assert.rejects(packCliComponents({ ...options, publicPlatforms: ['web'] }), /its component build is not a protected platform package/);
     await assert.rejects(packCliComponents({ ...options, publicPlatforms: ['nowhere'] }), /Platform "nowhere" cannot be added to the public profile: no component provides it/);
     await assert.rejects(packCliComponents({ source: root, output, publicPlatforms: ['wechatgame'], platforms: plugins }), /adds platforms to the public profile/);
@@ -1884,5 +1888,27 @@ test('the public profile takes a platform only as a protected platform package, 
     assert.deepEqual(release.requests, [], 'refused before asking the download directory');
     await assert.rejects(packCliComponents({ ...options, publicPlatforms: ['wechatgame'], platformRelease: release.request }),
         /no component provides it\. The platform release of COCOS_NPM_URL provides: openpaas\./);
+    // A package of the release whose key is not held by the server can be opened by whoever downloads it: not for a public source.
+    const unkeyed = await platformRelease(t, root, { releaseId: 'r3', dependency: false, key: false });
+    await assert.rejects(packCliComponents({ ...options, publicPlatforms: ['openpaas'], platformRelease: unkeyed.request }),
+        /Platform "openpaas" cannot be added to the public profile: the package of its component platform-sudv2 names no server-managed key \(cocosPlatformKey\)\. The platform release of COCOS_NPM_URL provides: none\./);
     assert.ok(!fs.existsSync(output), 'nothing was written');
+});
+
+test('a machine the platform release has no loader for is told so, and optional dependencies that do not apply are not an error', { ...needsBuild, ...protectedHost }, async t => {
+    const { root, output } = await fixture(t);
+    const release = await platformRelease(t, root, { dependency: 'optional' });
+    // The record of the release lists the machines it was built for; the download step calls a record without this machine invalid.
+    await assert.rejects(planCliComponents({ source: root, dryRun: true, platformRelease: { ...release.request, target: 'linux-x64' } }),
+        /Invalid platform npm release record for sudv2@c{40}\. Protected platform packages carry a native loader for win32-x64 and darwin-arm64; a release without one for this machine \(linux-x64\) is refused like this/);
+    // A record that is refused on a machine it should list is left as it is.
+    const broken = { ...release.request, fetcher: async url => (url.href.endsWith('/release.json') ? new (globalThis.Response)('{}') : release.request.fetcher(url)) };
+    await assert.rejects(planCliComponents({ source: root, dryRun: true, platformRelease: { ...broken, target: 'darwin-arm64' } }),
+        error => /^Invalid platform npm release record for sudv2@c{40}$/.test(error.message));
+
+    // The only dependency is optional and for another system: nothing is installed, and the component is the package alone.
+    const summary = await packCliComponents({ source: root, output, profile: 'public', publicComponents: PUBLIC_FIXTURE, publicPlatforms: ['openpaas'], platformRelease: release.request });
+    const packed = await entries(archiveOf(output, summary, 'platform-sudv2', host));
+    assert.ok(packed.includes('packages/platforms/sudv2/loader/loader.cjs'));
+    assert.deepEqual(packed.filter(file => file.includes('/node_modules/')), []);
 });
