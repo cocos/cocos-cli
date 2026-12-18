@@ -244,34 +244,98 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
     await assert.rejects(preparePlatformNpmFiles(request), /digest or size mismatch/);
 });
 
-test('a platform released from another branch than the default one is held to the HEAD of that branch', async () => {
-    // The npm line of the openpaas plugin (repository cocos-pal-sudv2) lives on its npm branch.
+// The workflow that writes the release lock builds the openpaas plugin (repository cocos-pal-sudv2) from its npm
+// branch for OpenGame releases with a server-managed key, and from the default branch for every other release.
+test('sudv2 is held to the branch its release was built from: npm for OpenGame with a server-managed key, the default branch otherwise', async t => {
+    const root = await fs.mkdtemp(join(tmpdir(), 'platform-npm-branch-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const onDefault = 'a'.repeat(40);
+    const onNpm = 'b'.repeat(40);
+    const neither = 'c'.repeat(40);
+    const defaultUrl = 'https://api.github.com/repos/cocos/cocos-pal-sudv2/commits?per_page=1';
+    const npmUrl = defaultUrl + '&sha=refs%2Fheads%2Fnpm';
+    let asked = [];
+    const sourceFetcher = async url => {
+        asked.push(url);
+        assert.ok(url === defaultUrl || url === npmUrl, url);
+        return new Response(JSON.stringify([{ sha: url === npmUrl ? onNpm : onDefault }]));
+    };
+    /** A release of sudv2 built from `commit`, whose package names `key` as its key (or none). */
+    let count = 0;
+    async function release(commit, key) {
+        const unpacked = join(root, 'package-' + count++);
+        const payload = {
+            'package.json': JSON.stringify({ name: 'openpaas', version: '1.0.0', cocosPlatformTargets: targets, ...(key ? { cocosPlatformKey: key } : {}),
+                contributes: { builder: { register: true, platform: 'openpaas', config: './loader/config.cjs', hooks: './loader/hooks.cjs' } } }),
+            'loader/config.cjs': 'config', 'loader/hooks.cjs': 'hooks', 'loader/loader.cjs': 'loader',
+            'loader/modules.json': JSON.stringify(['dist/config.js', 'dist/hooks.js']),
+            'loader/darwin-arm64/platform-loader.node': 'mac loader', 'loader/win32-x64/platform-loader.node': 'windows loader',
+            'dist/config.ccc': 'encrypted config', 'dist/hooks.ccc': 'encrypted hooks',
+        };
+        for (const [name, content] of Object.entries(payload)) {
+            await fs.mkdir(dirname(join(unpacked, name)), { recursive: true });
+            await fs.writeFile(join(unpacked, name), content);
+        }
+        const filename = 'openpaas-1.0.0.tgz';
+        const archive = join(unpacked, filename);
+        await tar.c({ file: archive, cwd: unpacked, prefix: 'package/', gzip: true }, Object.keys(payload));
+        const record = { platform: 'sudv2', commit, filename, targets, sha256: await sha256File(archive), bytes: (await fs.stat(archive)).size };
+        const lockContent = Buffer.from(JSON.stringify({ sudv2: commit }));
+        const releaseLockSha256 = digest(lockContent);
+        return {
+            files: [], downloadBase: env.COCOS_NPM_URL, target: 'darwin-arm64', releaseLockSha256, sourceToken: 'fixture-source-read-token', sourceFetcher,
+            fetcher: async url => {
+                if (url.href === platformReleaseLockUrl(env.COCOS_NPM_URL, releaseLockSha256).href) return new Response(lockContent);
+                if (url.pathname.endsWith('/release.json')) return new Response(JSON.stringify(record));
+                return new Response(await fs.readFile(archive));
+            },
+        };
+    }
+    const keyOf = channelCode => ({ environment: 'dev', releaseId: 'r1', channelCode, platformCode: 'openpaas' });
+    const staleLine = (commit, heads) => new RegExp('do not match the current HEAD of the branch they are released from[^]*\ncocos/cocos-pal-sudv2: CDN ' + commit + ', ' + heads + '$');
+
+    // An OpenGame release with a server-managed key: built from npm, and held to it.
+    asked = [];
+    await preparePlatformNpmFiles(await release(onNpm, keyOf('opengame')));
+    // Before the package is read either branch could be the one; once it is read, only its own is asked.
+    assert.deepEqual(asked, [defaultUrl, npmUrl, npmUrl]);
+    await assert.rejects(preparePlatformNpmFiles(await release(onDefault, keyOf('opengame'))), staleLine(onDefault, 'HEAD ' + onNpm + ' \\(branch npm\\)'));
+
+    // Every other release of it is built from the default branch: another partner's, and a package without a server-managed key.
+    for (const key of [keyOf('cocos-cli'), undefined]) {
+        asked = [];
+        await preparePlatformNpmFiles(await release(onDefault, key));
+        assert.deepEqual(asked, [defaultUrl, npmUrl, defaultUrl]);
+        await assert.rejects(preparePlatformNpmFiles(await release(onNpm, key)), staleLine(onNpm, 'HEAD ' + onDefault + ' \\(default branch\\)'));
+    }
+
+    // A release built from neither is refused before anything is downloaded, and both branches are named.
+    const behind = await release(neither, keyOf('opengame'));
+    await assert.rejects(preparePlatformNpmFiles({ ...behind, fetcher: async url => {
+        assert.ok(url.pathname.includes('/locks/'), 'nothing but the lock is downloaded');
+        return behind.fetcher(url);
+    } }), staleLine(neither, 'HEAD ' + onDefault + ' \\(default branch\\) and HEAD ' + onNpm + ' \\(branch npm\\)'));
+    // A dry run does not download the package, so it cannot tell the two apart and takes either.
+    await preparePlatformNpmFiles({ ...await release(onDefault, keyOf('opengame')), dryRun: true });
+    await preparePlatformNpmFiles({ ...await release(onNpm, undefined), dryRun: true });
+
+    await assert.rejects(preparePlatformNpmFiles({ ...await release(onNpm, keyOf('opengame')), sourceFetcher: async url => (url === npmUrl
+        ? new Response(null, { status: 404 }) : sourceFetcher(url)) }), /Cannot verify the HEAD of branch npm of cocos\/cocos-pal-sudv2 \(GitHub HTTP 404\)/);
+});
+
+test('a platform without a branch rule is asked for its default branch only, and reported as before', async () => {
     const commit = 'a'.repeat(40);
     const moved = 'b'.repeat(40);
-    const lockContent = Buffer.from(JSON.stringify({ sudv2: commit, sud: commit }));
+    const lockContent = Buffer.from(JSON.stringify({ sud: commit }));
     const releaseLockSha256 = digest(lockContent);
     const asked = [];
-    const request = {
+    await assert.rejects(preparePlatformNpmFiles({
         files: [], downloadBase: env.COCOS_NPM_URL, target: 'darwin-arm64', releaseLockSha256, sourceToken: 'fixture-source-read-token',
-        fetcher: async url => {
-            assert.equal(url.href, platformReleaseLockUrl(env.COCOS_NPM_URL, releaseLockSha256).href);
-            return new Response(lockContent);
+        fetcher: async () => new Response(lockContent),
+        sourceFetcher: async url => {
+            asked.push(url);
+            return new Response(JSON.stringify([{ sha: moved }]));
         },
-    };
-    const heads = head => async url => {
-        asked.push(url);
-        return new Response(JSON.stringify([{ sha: url.endsWith('&sha=refs%2Fheads%2Fnpm') ? head : commit }]));
-    };
-    await assert.rejects(preparePlatformNpmFiles({ ...request, sourceFetcher: heads(moved) }), error => {
-        assert.match(error.message, /do not match the current HEAD of the branch they are released from/);
-        // Only the platform whose branch moved on is reported, with the branch it is held to.
-        assert.ok(error.message.endsWith('\ncocos/cocos-pal-sudv2: CDN ' + commit + ', HEAD ' + moved + ' (branch npm)'));
-        return true;
-    });
-    assert.deepEqual(asked.sort(), [
-        'https://api.github.com/repos/cocos/cocos-pal-sud/commits?per_page=1',
-        'https://api.github.com/repos/cocos/cocos-pal-sudv2/commits?per_page=1&sha=refs%2Fheads%2Fnpm',
-    ]);
-    await assert.rejects(preparePlatformNpmFiles({ ...request, sourceFetcher: async () => new Response(null, { status: 404 }) }),
-        /Cannot verify the (HEAD of branch npm of cocos\/cocos-pal-sudv2|default-branch HEAD of cocos\/cocos-pal-sud) \(GitHub HTTP 404\)/);
+    }), error => error.message.endsWith('\ncocos/cocos-pal-sud: CDN ' + commit + ', HEAD ' + moved));
+    assert.deepEqual(asked, ['https://api.github.com/repos/cocos/cocos-pal-sud/commits?per_page=1']);
 });

@@ -15,10 +15,15 @@ const probePaths = new Set([...probeIds].map(id => id.slice(0, -3) + '.ccc'));
 class StalePlatformNpmError extends Error {}
 
 /**
- * A platform repository whose npm packages are released from another branch than its default one.
- * The packages on the CDN have to be built from the HEAD of that branch.
+ * Platforms the release workflow does not always build from the default branch of their repository, and the
+ * releases it builds from another one. The check here has to follow the same rule as the workflow that writes
+ * the release lock, or a release that is current would be refused as stale.
+ *
+ * sudv2 (the openpaas plugin): the packages released for OpenGame with a server-managed key are built from its
+ * npm branch; every other release of it is built from the default branch. A package says which it is in
+ * `cocosPlatformKey` of its package.json, where `channelCode` is the partner it was released for.
  */
-const platformReleaseBranches = { sudv2: 'npm' };
+const platformReleaseBranches = { sudv2: { branch: 'npm', appliesTo: key => key?.channelCode === 'opengame' } };
 
 function readSourceToken() {
     try {
@@ -30,28 +35,43 @@ function readSourceToken() {
     }
 }
 
-async function assertCurrentPlatformCommits(lock, token, fetchHead) {
+async function readPlatformHead(repository, branch, token, fetchHead) {
+    const where = branch ? 'HEAD of branch ' + branch : 'default-branch HEAD';
+    // The full name of the branch: a tag of the same name is not what the packages are released from.
+    const url = 'https://api.github.com/repos/' + repository + '/commits?per_page=1' + (branch ? '&sha=' + encodeURIComponent('refs/heads/' + branch) : '');
+    const response = await fetchHead(url, {
+        headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, 'Cache-Control': 'no-cache' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(20000),
+    }).catch(error => { throw new Error('Cannot verify the ' + where + ' of ' + repository + ': ' + error.message); });
+    if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error('Cannot verify the ' + where + ' of ' + repository + ' (GitHub HTTP ' + response.status + ')');
+    }
+    const commits = await response.json();
+    const head = commits[0]?.sha;
+    if (typeof head !== 'string' || !/^[a-f0-9]{40}$/.test(head)) {
+        throw new Error('GitHub did not report a valid ' + where + ' for ' + repository);
+    }
+    return head;
+}
+
+/**
+ * `keys` is what each downloaded package names as its key (`cocosPlatformKey`), by platform. Without it the
+ * packages have not been read yet, and a platform that is built from one of two branches passes with the HEAD of
+ * either; the call after the download holds it to the branch its package belongs to.
+ */
+async function assertCurrentPlatformCommits(lock, token, fetchHead, keys) {
     const comparisons = await Promise.all(Object.entries(lock).map(async ([name, published]) => {
         const repository = 'cocos/cocos-pal-' + name;
-        const branch = Object.hasOwn(platformReleaseBranches, name) ? platformReleaseBranches[name] : undefined;
-        const where = branch ? 'HEAD of branch ' + branch : 'default-branch HEAD';
-        // The full name of the branch: a tag of the same name is not what the packages are released from.
-        const url = 'https://api.github.com/repos/' + repository + '/commits?per_page=1' + (branch ? '&sha=' + encodeURIComponent('refs/heads/' + branch) : '');
-        const response = await fetchHead(url, {
-            headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, 'Cache-Control': 'no-cache' },
-            redirect: 'error',
-            signal: AbortSignal.timeout(20000),
-        }).catch(error => { throw new Error('Cannot verify the ' + where + ' of ' + repository + ': ' + error.message); });
-        if (!response.ok) {
-            await response.body?.cancel();
-            throw new Error('Cannot verify the ' + where + ' of ' + repository + ' (GitHub HTTP ' + response.status + ')');
-        }
-        const commits = await response.json();
-        const head = commits[0]?.sha;
-        if (typeof head !== 'string' || !/^[a-f0-9]{40}$/.test(head)) {
-            throw new Error('GitHub did not report a valid ' + where + ' for ' + repository);
-        }
-        if (published !== head) return `${repository}: CDN ${published}, HEAD ${head}` + (branch ? ` (branch ${branch})` : '');
+        const rule = Object.hasOwn(platformReleaseBranches, name) ? platformReleaseBranches[name] : undefined;
+        const branches = !rule ? [undefined]
+            : !keys ? [undefined, rule.branch]
+                : [rule.appliesTo(Object.hasOwn(keys, name) ? keys[name] : undefined) ? rule.branch : undefined];
+        const heads = await Promise.all(branches.map(branch => readPlatformHead(repository, branch, token, fetchHead)));
+        if (heads.includes(published)) return;
+        return `${repository}: CDN ${published}, ` + branches.map((branch, index) =>
+            `HEAD ${heads[index]}` + (branch ? ` (branch ${branch})` : rule ? ' (default branch)' : '')).join(' and ');
     }));
     const stale = comparisons.filter(Boolean);
     if (stale.length) {
@@ -186,7 +206,7 @@ async function readPlatformNpm(archive, workspace, plugin, record, target) {
         const content = Object.hasOwn(overrides, path) ? overrides[path] : await fs.readFile(join(output, path));
         inputs.push({ path, mode, content, bytes: content.length });
     }
-    return { inputs, hasDependencies: [packaged.dependencies, packaged.optionalDependencies, packaged.peerDependencies]
+    return { inputs, key: packaged.cocosPlatformKey, hasDependencies: [packaged.dependencies, packaged.optionalDependencies, packaged.peerDependencies]
         .some(dependencies => dependencies && Object.keys(dependencies).length) };
 }
 
@@ -205,6 +225,7 @@ async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.e
     if (dryRun) return { files, metadata };
 
     const result = files.filter(file => !file.path.startsWith('packages/platforms/'));
+    const keys = {};
     for (const [platform, commit] of Object.entries(lock)) {
         const prefix = 'packages/platforms/' + platform + '/';
         const url = platformNpmRoot(downloadBase, platform, commit, releaseId).href;
@@ -225,7 +246,8 @@ async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.e
             if ((await fs.stat(archive)).size !== record.bytes || await sha256File(archive) !== record.sha256) {
                 throw new Error('Platform npm archive digest or size mismatch: ' + name);
             }
-            const { inputs, hasDependencies } = await readPlatformNpm(archive, workspace, { platform }, record, target);
+            const { inputs, hasDependencies, key } = await readPlatformNpm(archive, workspace, { platform }, record, target);
+            keys[platform] = key;
             if (hasDependencies) metadata.installPlatformDependencies.push(prefix);
             for (const file of inputs) {
                 result.push({ ...file, path: prefix + file.path });
@@ -234,7 +256,7 @@ async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.e
             await fs.rm(workspace, { recursive: true, force: true });
         }
     }
-    await assertCurrentPlatformCommits(lock, token, sourceFetcher);
+    await assertCurrentPlatformCommits(lock, token, sourceFetcher, keys);
     return { files: result, metadata };
 }
 

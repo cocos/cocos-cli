@@ -40,7 +40,7 @@ Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作�
 
 ### 从 CDN 使用已发布的平台插件
 
-在打包机上将 `COCOS_NPM_URL` 设为平台 npm 包的完整下载目录 URL，即可启用 CDN 平台包流程。CLI 从该目录的 `locks/latest.json` 读取最近一次完整发布的锁文件 SHA-256，也可用 `COCOS_PLATFORM_RELEASE_LOCK_SHA256` 显式指定。两种方式都会通过 GitHub API 校验锁中的每个 commit 是否等于对应 `cocos-pal-*` 仓库发布分支的当前 HEAD：一般是默认分支，`sudv2`（openpaas）是 `npm` 分支，发布这些平台包的一侧也要从同一个分支取提交。无法读取仓库时，CLI 会终止打包。
+在打包机上将 `COCOS_NPM_URL` 设为平台 npm 包的完整下载目录 URL，即可启用 CDN 平台包流程。CLI 从该目录的 `locks/latest.json` 读取最近一次完整发布的锁文件 SHA-256，也可用 `COCOS_PLATFORM_RELEASE_LOCK_SHA256` 显式指定。两种方式都会通过 GitHub API 校验锁中的每个 commit 是否等于对应 `cocos-pal-*` 仓库发布分支的当前 HEAD。发布分支和写发布锁的一侧用同一条规则：一般是默认分支；`sudv2`（openpaas）给 OpenGame 发布的、密钥由服务端保管的包（`package.json` 的 `cocosPlatformKey.channelCode` 是 `opengame`）是 `npm` 分支。包下载之前分不出是哪一种，这时两个分支的 HEAD 都算对；下载之后按包里写的那一种核对。无法读取仓库时，CLI 会终止打包。
 
 在打包机配置可读取各平台仓库的 `COCOS_SOURCE_READ_TOKEN`，或使用已登录且有相同读取权限的 GitHub CLI。使用 GitHub Actions 时，将 `COCOS_NPM_URL` 配置为 CLI 仓库的 Actions Secret。自托管打包机已有符合权限的 GitHub CLI 登录时，`COCOS_SOURCE_READ_TOKEN` 可留空。要启用自动跟随 CDN 索引，清除之前固定的 `COCOS_PLATFORM_RELEASE_LOCK_SHA256` 值。
 
