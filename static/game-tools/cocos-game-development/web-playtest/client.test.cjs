@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { effectImportError, pruneRuns, replayTimeout } = require('./client.cjs');
+const { effectImportError, prepareWebBuild, pruneRuns, replayTimeout } = require('./client.cjs');
 const { installClient } = require('./install.cjs');
 const installer = require('../install.cjs');
 const { openState, sha } = require('./web-source.cjs');
@@ -360,6 +360,15 @@ function splitFixture(t) {
             engine: { path: engine, version: '4.0' },
         };
         const mode = process.env.FIXTURE_MODE;
+        const state = path.join(engine, '.engine-parts/engine.json');
+        if (fs.existsSync(state)) {
+            record.engine.revision = JSON.parse(fs.readFileSync(state, 'utf8')).revision;
+            // Model a builder that installs missing Web parts on first use.
+            for (const part of ['source', 'build-tools']) {
+                const file = path.join(engine, part);
+                if (!fs.existsSync(file)) fs.writeFileSync(file, 'late');
+            }
+        }
         if (mode === 'wrong-engine') record.engine.path = ${JSON.stringify(engineB)};
         if (mode === 'wrong-cli') record.cli.version = '0';
         if (mode === 'wrong-version') record.engine.version = '3.0';
@@ -434,6 +443,111 @@ test('a managed SDK prepares Web before fingerprinting and never reuses a receip
     assert.match(result.diagnostic, /Web unavailable/);
     assert.equal(result.reused, false);
 });
+
+test('a full CLI prepares the selected managed engine before the first hosted Web snapshot', async t => {
+    const { sdkFile, engineA, engineB, run, client, withHost } = splitFixture(t);
+    fs.mkdirSync(path.join(engineA, '.engine-parts'));
+    fs.writeFileSync(path.join(engineA, '.engine-parts/engine.json'),
+        JSON.stringify({ schemaVersion: 1, engineVersion: '4.0', revision: 'r1' }));
+    const manager = 'dist/core/engine/parts/index.js';
+    sdkFile(manager, `
+        const fs = require('node:fs'), path = require('node:path');
+        exports.ensureEnginePlatform = async (platform, { enginePath }) => {
+            if (platform !== 'web-mobile' || enginePath !== ${JSON.stringify(engineA)}) throw new Error('wrong engine');
+            console.log('Installing Web parts');
+            for (const part of ['source', 'build-tools']) {
+                const file = path.join(enginePath, part);
+                if (!fs.existsSync(file)) fs.writeFileSync(file, 'ready');
+            }
+        };`);
+    await withHost({}, async () => {
+        const first = await run(engineA);
+        assert.equal(first.transport, 'project-host');
+        assert.equal(first.reused, false);
+        for (const part of ['source', 'build-tools']) {
+            assert.equal(fs.readFileSync(path.join(engineA, part), 'utf8'), 'ready');
+            assert(!fs.existsSync(path.join(engineB, part)));
+        }
+        assert.equal((await run(engineA)).reused, true);
+        sdkFile(manager, "exports.ensureEnginePlatform = async () => { throw new Error('Web parts unavailable'); };");
+        const result = JSON.parse((await collect(client())).output);
+        assert.equal(result.status, 'UNVERIFIED');
+        assert.equal(result.stage, 'setup');
+        assert.match(result.diagnostic, /Web parts unavailable/);
+    });
+});
+
+function slowInstaller(put) {
+    const marker = put('.cli-components/cli.json', '{}');
+    const pid = path.join(path.dirname(marker), 'install.pid');
+    put('dist/entry/components.js', `
+        exports.ensurePlatformComponents = () => new Promise(resolve => {
+            process.on('SIGTERM', () => {});
+            require('node:fs').writeFileSync(${JSON.stringify(pid)}, String(process.pid));
+            setTimeout(resolve, 10000);
+        });`);
+    return pid;
+}
+
+async function waitForInstaller(pid) {
+    const until = performance.now() + 5000;
+    while (performance.now() < until) {
+        const child = fs.existsSync(pid) && Number(fs.readFileSync(pid, 'utf8'));
+        if (child > 0) return child;
+        await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.fail('installer never started');
+}
+
+test('a forcibly terminated host does not orphan a Web download', { timeout: 15000 }, async t => {
+    const { sdkFile, client } = splitFixture(t);
+    const pid = slowInstaller(sdkFile);
+    const host = client(['--serve']);
+    const exit = once(host, 'close');
+    let request, closed;
+    try {
+        const banner = await Promise.race([once(host.stdout, 'data'), exit]);
+        assert.match(String(banner[0]), /Web 试玩宿主已就绪/);
+        request = client();
+        closed = collect(request);
+        const installer = await waitForInstaller(pid);
+        host.kill('SIGKILL');
+        await exit;
+        const until = performance.now() + 4000;
+        while (performance.now() < until) {
+            try { process.kill(installer, 0); }
+            catch (error) { assert.equal(error.code, 'ESRCH'); return; }
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        assert.fail('installer outlived its host');
+    } finally {
+        request?.kill();
+        host.kill();
+        await Promise.all([exit, closed]);
+    }
+});
+
+for (const reason of ['deadline', 'abort']) {
+    test(`Web component setup stops the installer on ${reason}`, { timeout: 15000 }, async t => {
+        const { root: sdk, put } = fixture(t);
+        const engine = path.join(sdk, 'engine');
+        const pid = slowInstaller(put);
+        const controller = new AbortController();
+        const tools = { sdk, engine, node: process.execPath };
+        const deadline = performance.now() + (reason === 'abort' ? 8000 : 2000);
+        const stopped = assert.rejects(prepareWebBuild(tools, { deadline, signal: controller.signal }),
+            reason === 'abort' ? { name: 'AbortError' } : /超时|超过/);
+        if (reason === 'abort') {
+            await waitForInstaller(pid);
+            controller.abort();
+        }
+        await stopped;
+        const child = Number(fs.readFileSync(pid, 'utf8'));
+        assert.throws(() => process.kill(child, 0), { code: 'ESRCH' });
+        await assert.rejects(prepareWebBuild(tools, { deadline: performance.now() - 1 }), /超时|超过/);
+        assert.equal(Number(fs.readFileSync(pid, 'utf8')), child);
+    });
+}
 
 test('effect compilation asks the selected managed SDK for the asset pipeline', async t => {
     const { root, put } = fixture(t);

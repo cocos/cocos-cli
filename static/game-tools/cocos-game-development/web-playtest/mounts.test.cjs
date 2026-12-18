@@ -8,6 +8,7 @@ const { test } = require('node:test');
 const { fileURLToPath, pathToFileURL } = require('node:url');
 const { ModLo } = require('@cocos/creator-programming-mod-lo/lib/mod-lo');
 const { projectConfigSection } = require('../scripts/engine-selection.cjs');
+const { projectSnapshot } = require('../scripts/project-files.cjs');
 const { gameFingerprint } = require('../scripts/playtest-gate.cjs');
 const { copyProject } = require('./client.cjs');
 const { sourceFingerprint } = require('./web-source.cjs');
@@ -178,9 +179,16 @@ for (const kind of ['relative control', 'absolute map', 'profile override', 'abs
         const originals = [config, map].map(name => fs.readFileSync(path.join(root, name)));
         const before = hashes();
         assertMappedRule(root, specifier);
-        copyProject(root, shadow);
+        const snapshot = projectSnapshot(root);
+        copyProject(root, shadow, snapshot.files, snapshot.rewrites);
+        if (path.isAbsolute(importMap)) {
+            const staged = fs.readFileSync(path.join(shadow, config), 'utf8');
+            assert.equal(snapshot.rewrites.get(path.normalize(config)), staged);
+            assert.equal(JSON.parse(staged).script.importMap, 'project://' + map);
+        }
         assert.deepEqual([config, map].map(name => fs.readFileSync(path.join(root, name))), originals);
         assert.equal(sourceFingerprint(shadow, { project: root }), before[0]);
+        assert.equal(gameFingerprint(shadow), before[1]);
         assertMappedRule(shadow, specifier);
         write('map files/fire.mjs', 'export function fire() { return false; }');
         hashes().forEach((value, i) => assert.notEqual(value, before[i]));

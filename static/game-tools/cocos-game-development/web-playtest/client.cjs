@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { Worker } = require('node:worker_threads');
-const { matchesPlaytestEngine, resolvePlaytestEngine, sdkComponents } = require('../scripts/engine-selection.cjs');
+const { matchesPlaytestEngine, resolvePlaytestEngine, sdkComponentManagerPath } = require('../scripts/engine-selection.cjs');
 const { projectPlan, projectSnapshot } = require('../scripts/project-files.cjs');
 const { serveFiles } = require('../scripts/serve-web.cjs');
 const { buildInputFingerprint } = require('./build-inputs.cjs');
@@ -29,10 +29,14 @@ function receipt(status, stage, diagnostic = '', details = {}) {
     };
 }
 
-function capture(command, args, { timeout, signal, log, ...options } = {}) {
+function capture(command, args, { timeout, deadline = Infinity, signal, log, watchParent, ...options } = {}) {
     return new Promise((resolve, reject) => {
-        const child = spawn(command, args, { ...options, signal, windowsHide: true,
-            stdio: log === undefined ? ['ignore', 'pipe', 'pipe'] : ['ignore', log, log] });
+        signal?.throwIfAborted();
+        timeout = Math.min(timeout, Math.floor(deadline - performance.now()));
+        if (timeout <= 0) throw new Error('试玩请求超时');
+        const stdio = log === undefined ? ['ignore', 'pipe', 'pipe'] : ['ignore', log, log];
+        if (watchParent) stdio.push('ipc');
+        const child = spawn(command, args, { ...options, signal, windowsHide: true, stdio });
         let output = '';
         let errors = '';
         let timeoutError;
@@ -51,6 +55,29 @@ function capture(command, args, { timeout, signal, log, ...options } = {}) {
             else resolve({ code: code ?? -1, terminatedBy, stdout: output, stderr: errors });
         });
     });
+}
+
+// A full CLI may use a downloaded engine and vice versa. Run both installers
+// in the selected Node process, so downloads and lock waits can be terminated
+// together, and SDK progress output cannot corrupt the JSON receipt.
+async function prepareWebBuild({ sdk, engine, node }, { deadline, signal, env }) {
+    const components = sdkComponentManagerPath(sdk);
+    const parts = fs.statSync(path.join(engine, '.engine-parts/engine.json'), { throwIfNoEntry: false })?.isFile()
+        && path.join(sdk, 'dist/core/engine/parts');
+    if (!components && !parts) return;
+    const script = `
+// A forcibly stopped host (including Windows termination) cannot abort its controller.
+process.once('disconnect', () => process.exit(1));
+process.channel.unref();
+const [components, parts, platform, enginePath] = process.argv.slice(1);
+(async () => {
+    if (components) await require(components).ensurePlatformComponents(platform);
+    if (parts) await require(parts).ensureEnginePlatform(platform, { enginePath });
+})().catch(error => { console.error(error.message || String(error)); process.exitCode = 1; });
+`;
+    const result = await capture(node, ['-e', script, '--', components || '', parts || '', buildPlatform, engine],
+        { cwd: sdk, env, deadline, signal, killSignal: 'SIGKILL', watchParent: true, timeout: requestTimeoutMs });
+    if (result.code !== 0) throw new Error(result.stderr.trim().slice(-950) || '无法准备 Web 构建组件');
 }
 
 function sdkInitialization(project) {
@@ -280,7 +307,6 @@ async function run(context, signal) {
     if (context.requestEngineKey !== undefined && context.requestEngineKey !== resolved.engineKey) {
         return { retryInForeground: true };
     }
-    const { source, files, rewrites } = projectSnapshot(root);
     const tools = activeTools(context, resolved);
     const { sdk, node } = tools;
     assertUnlinked(root, path.relative(root, artifacts));
@@ -291,12 +317,15 @@ async function run(context, signal) {
         fs.writeFileSync(runner, context.browser);
         const localPlan = path.join(tmp, 'plan.json');
         fs.writeFileSync(localPlan, planBytes);
-        const validation = await capture(node, [runner, localPlan], { timeout: 15000, signal });
+        const validation = await capture(node, [runner, localPlan], { timeout: 15000, deadline, signal });
         if (validation.code !== 0) {
             return receipt('UNVERIFIED', 'plan', `请核对 ${path.relative(root, planPath)} 和 ${GUIDE}。${validation.stderr.trim().slice(0, 500)}`);
         }
         const minimumMs = Number(validation.stdout) || 0;
         if (!replayTimeout(minimumMs, deadline - performance.now())) return receipt('UNVERIFIED', 'plan', splitPlan);
+        const env = buildEnvironment(node, sdk);
+        await prepareWebBuild(tools, { deadline, signal, env });
+        const { source, files, rewrites } = projectSnapshot(root);
         const scenes = [];
         for (const name of new Set([plan.scene, ...(plan.extraScenes ?? [])])) {
             const scene = path.join(root, name);
@@ -306,14 +335,10 @@ async function run(context, signal) {
             }
             scenes.push({ url: `db://${name}`, uuid: JSON.parse(fs.readFileSync(meta, 'utf8')).uuid });
         }
-        // A first build may install the builder and its dependencies. Include
-        // them in the input fingerprint even on the first attempt.
-        await sdkComponents(sdk)?.ensurePlatformComponents(buildPlatform);
         const last = path.join(artifacts, 'latest.json');
         const { writable, previous } = cacheEntry(last);
         const buildInputs = buildInputFingerprint(tools, root, artifacts, deadline);
         if (buildInputs?.diagnostic) return receipt('UNVERIFIED', 'setup', buildInputs.diagnostic, {source, plan_sha256: planDigest});
-        const env = buildEnvironment(node, sdk);
         const identity = writable && buildInputs?.reusable && sha(JSON.stringify([
             source, planDigest, sha(fs.readFileSync(clientFile)), tools.key, buildInputs.digest,
             Object.keys(env).sort().map(key => [key, env[key]]),
@@ -362,7 +387,7 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
     let build;
     try {
         const fd = fs.openSync(log, 'w');
-        try { build = await capture(node, args, { cwd: sdk, timeout: 300000, env, log: fd, signal }); }
+        try { build = await capture(node, args, { cwd: sdk, timeout: 300000, deadline, env, log: fd, signal }); }
         finally { fs.closeSync(fd); }
     } catch (error) {
         return receipt('UNVERIFIED', 'build', error.message.slice(0, 1000), { ...details, sdk_initialization: sdkInitialization(shadow) ?? null });
@@ -599,4 +624,4 @@ async function main(args, options) {
     process.exitCode = result.exit_code;
 }
 
-module.exports = { main, buildDiagnostic, copyProject, effectImportError, pruneRuns, receipt, replayTimeout };
+module.exports = { main, buildDiagnostic, copyProject, effectImportError, prepareWebBuild, pruneRuns, receipt, replayTimeout };

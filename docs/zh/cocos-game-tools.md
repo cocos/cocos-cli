@@ -126,7 +126,7 @@ PinK 的开工 Hook 与独立 CLI 都复用 `cocos tools engine-update check` �
 | `hooks/pink-shooter-hooks.json` | 四项玩家操作验收模式的开工和 Stop 模板。 |
 | `hooks/pre-commit` | 可选 Git 提交前入口，读取本机 Node 绑定并执行资产检查。 |
 | `web-playtest/install.cjs` | 生成可搬运、可校验的试玩客户端，安装 Web 计划和任务 Hook，保护项目自建脚本及已修改的文件。 |
-| `web-playtest/client.cjs` | 试玩运行主流程。解析方案、按 SDK 构建临时副本、启动本地 Web 服务、运行浏览器回放，保留失败阶段和证据。经 SQLite 传递请求 ID 和选择摘要，宿主独立核对 CLI、引擎及选择来源。请求未指定的引擎不能被宿主的临时参数覆盖。 |
+| `web-playtest/client.cjs` | 解析方案后，使用选定的 Node、CLI 和引擎按需准备 Web 组件与引擎分包，再计算指纹。准备过程计入请求时限，超时或宿主退出会终止安装进程。随后构建临时副本、启动本地 Web 服务、运行浏览器回放，保留失败阶段和证据。经 SQLite 传递请求 ID 和选择摘要，宿主独立核对 CLI、引擎及选择来源。请求未指定的引擎不能被宿主的临时参数覆盖。 |
 | `web-playtest/build-inputs.cjs` | 向通用输入检查补充 Node、Playwright 和浏览器文件，判断回执能否复用。 |
 | `web-playtest/request-hook.cjs` | 处理 `UserPromptSubmit`、`Stop` 和 `bind`。按会话关联原始需求、方案和源码，将依赖与 SDK 绑定计入变更检测，保留模型中断时 PinK 的真实错误。 |
 | `web-playtest/web-source.cjs` | 复用项目源码摘要，检查状态库与旁路文件。在同一事务内登记归属并建表。首次写入中断留下的无归属空文件可重试，已有外部数据库保留。 |

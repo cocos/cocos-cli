@@ -37,9 +37,9 @@ function readJson(name) {
 // These tools call the selected runtime directly, bypassing the npm entry.
 // Only a downloaded runtime owns a component store. Full and legacy SDKs
 // must keep working without a component manager.
-function sdkComponents(sdk) {
+function sdkComponentManagerPath(sdk) {
     if (!statIfPresent(path.join(sdk, '.cli-components/cli.json'))?.isFile()) return undefined;
-    return require(path.resolve(sdk, 'dist/entry/components.js'));
+    return path.resolve(sdk, 'dist/entry/components.js');
 }
 
 function resolveExecutable(command) {
@@ -186,7 +186,9 @@ function projectConfigSection(project, section, { local = false, onSection } = {
         const config = readJson(file);
         if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error(`项目配置需要 JSON 对象：${file}`);
         if (Object.hasOwn(config, section)) {
-            onSection?.(name, config);
+            // Staging and hashing both index rewrites by the native relative
+            // path. The source list above uses "/" even on Windows.
+            onSection?.(path.relative(project, file), config);
             value = mergeSection(value, config[section]);
         }
         mtimeMs = Math.max(mtimeMs ?? 0, info.mtimeMs);
@@ -298,5 +300,5 @@ function matchesPlaytestEngine(result, resolved) {
 module.exports = {
     engineOverrideFor, matchesPlaytestEngine, playtestBinding, resolvePlaytestEngine,
     environmentCliSdk, findCli, missing, projectConfigSection, projectEngineConfig, readJson, readToolProfile, realPath, resolveExecutable,
-    sameSdk, sdkComponents, selectCliSdk, selectedEngine, selectToolPaths, splitEngineSelection, statIfPresent, toolProfile,
+    sameSdk, sdkComponentManagerPath, selectCliSdk, selectedEngine, selectToolPaths, splitEngineSelection, statIfPresent, toolProfile,
 };
