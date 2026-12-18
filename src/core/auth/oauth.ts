@@ -4,6 +4,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync,
 import { createServer, type Server } from 'http';
 import { homedir } from 'os';
 import { dirname, join } from 'path';
+import { discoverMetadata, METADATA_TIMEOUT_MS } from './metadata';
+import { readConfiguredUrl, readServiceUrl, trimSlash } from './service-url';
 
 type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
 
@@ -18,9 +20,13 @@ type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions)
  * 待确认 / TO CONFIRM: the default service address and the endpoint paths below come from the examples of
  * the service's protocol. No production deployment answers under them yet. Until one does, `cocos auth`
  * needs COCOS_AUTH_URL, and COCOS_TOKEN_URL where the token endpoint is on another host.
+ *
+ * A service that publishes its metadata (RFC 8414) is taken at its word instead of the paths below: its
+ * endpoints and its issuer, which the callback is then checked against (RFC 9207).
  */
 export const OAUTH_CLIENT_ID = 'cocos-cli';
 
+/** Where the endpoints are when the service publishes no metadata. */
 export const OAUTH_PATHS = {
     authorize: '/authorize',
     token: '/token',
@@ -33,8 +39,18 @@ export const OAUTH_ENDPOINTS = {
     auth: 'https://auth.sud.tech',
 };
 
+/**
+ * The issuer identifier of the service: the authorization address as it is configured. What the service
+ * says about who it is, in its metadata (RFC 8414 §3.3) and on the callback (RFC 9207 §2.4), is compared
+ * with this string as written.
+ */
+export function resolveIssuer(env: NodeJS.ProcessEnv = process.env): string {
+    return readConfiguredUrl(env.COCOS_AUTH_URL, OAUTH_ENDPOINTS.auth, 'COCOS_AUTH_URL');
+}
+
+/** The address the configured paths sit under: the issuer without the slash it may end in. */
 export function resolveAuthUrl(env: NodeJS.ProcessEnv = process.env): string {
-    return readServiceUrl(env.COCOS_AUTH_URL, OAUTH_ENDPOINTS.auth, 'COCOS_AUTH_URL');
+    return trimSlash(resolveIssuer(env));
 }
 
 /**
@@ -43,6 +59,43 @@ export function resolveAuthUrl(env: NodeJS.ProcessEnv = process.env): string {
  */
 export function resolveTokenUrl(env: NodeJS.ProcessEnv = process.env): string {
     return readServiceUrl(env.COCOS_TOKEN_URL, resolveAuthUrl(env), 'COCOS_TOKEN_URL');
+}
+
+/** What one sign-in talks to. */
+export interface AuthEndpoints {
+    authorizationEndpoint: string;
+    tokenEndpoint: string;
+    /** The callback has to come from this issuer: a response that names another one is refused. */
+    issuer: string;
+    /** The service's metadata says every authorization response names its issuer, so one that does not is refused. */
+    issuerRequired: boolean;
+}
+
+/**
+ * The endpoints of the service the environment names: from its metadata when it publishes one, otherwise
+ * the configured paths. COCOS_TOKEN_URL, when set, decides the token endpoint either way.
+ */
+export async function resolveEndpoints(
+    env: NodeJS.ProcessEnv = process.env,
+    fetchImpl: typeof fetch = fetch,
+    timeoutMs: number = METADATA_TIMEOUT_MS,
+): Promise<AuthEndpoints> {
+    // Both addresses are checked before anything is asked of the network.
+    const issuer = resolveIssuer(env);
+    const tokenBase = resolveTokenUrl(env);
+    const tokenEndpoint = `${tokenBase}${OAUTH_PATHS.token}`;
+    const metadata = await discoverMetadata(issuer, fetchImpl, timeoutMs);
+    if (!metadata) {
+        // No metadata, or none that could be read this time. The service is still the one configured,
+        // so a callback that names another issuer is refused; one that names none is how such a service answers.
+        return { authorizationEndpoint: `${trimSlash(issuer)}${OAUTH_PATHS.authorize}`, tokenEndpoint, issuer, issuerRequired: false };
+    }
+    return {
+        authorizationEndpoint: metadata.authorizationEndpoint,
+        tokenEndpoint: env.COCOS_TOKEN_URL?.trim() ? tokenEndpoint : metadata.tokenEndpoint,
+        issuer: metadata.issuer,
+        issuerRequired: metadata.issOnAuthorizationResponse,
+    };
 }
 
 export interface TokenSession {
@@ -73,8 +126,8 @@ export function defaultSessionFile(): string {
     return join(homedir(), '.cocos-cli', 'auth.json');
 }
 
-export function buildAuthorizeUrl(authBase: string, redirectUri: string, state: string, challenge: string): string {
-    const url = new URL(`${trimSlash(authBase)}${OAUTH_PATHS.authorize}`);
+export function buildAuthorizeUrl(authorizationEndpoint: string, redirectUri: string, state: string, challenge: string): string {
+    const url = new URL(authorizationEndpoint);
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('client_id', OAUTH_CLIENT_ID);
     url.searchParams.set('redirect_uri', redirectUri);
@@ -162,7 +215,16 @@ interface LoginServer {
     close(): Promise<void>;
 }
 
-export async function createLoginCallbackServer(expectedState: string): Promise<LoginServer> {
+/** The parameters of an authorization response that sign-in reads (RFC 6749 §4.1.2, RFC 9207 §2). */
+const RESPONSE_PARAMETERS = ['state', 'code', 'error', 'iss'];
+
+export interface ExpectedIssuer {
+    value: string;
+    /** Refuse a response that names no issuer at all. */
+    required: boolean;
+}
+
+export async function createLoginCallbackServer(expectedState: string, expectedIssuer?: ExpectedIssuer): Promise<LoginServer> {
     const pending = createDeferred<string>();
     // A refused sign-in rejects before anyone may be waiting; the caller still sees it from waitForCode().
     void pending.promise.catch(() => undefined);
@@ -181,6 +243,32 @@ export async function createLoginCallbackServer(expectedState: string): Promise<
             response.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
             response.end('<p>Login callback was rejected. Return to the CLI and try again.</p>');
             return;
+        }
+        // The state matched, so this is the answer to this sign-in and nothing later can replace it.
+        // A refusal below ends the sign-in before any code is exchanged.
+        const refuse = (message: string) => {
+            response.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+            response.end('<p>Login callback was rejected. Return to the CLI and try again.</p>');
+            if (!settled) {
+                settled = true;
+                pending.reject(new Error(`${message} Run cocos auth again.`));
+            }
+        };
+        // RFC 6749 §3.1: a parameter may not appear more than once. Reading the first of two values
+        // would let a response through that also says something else.
+        if (RESPONSE_PARAMETERS.some((name) => url.searchParams.getAll(name).length > 1)) {
+            refuse('The sign-in response repeats a parameter.');
+            return;
+        }
+        if (expectedIssuer) {
+            // RFC 9207 §2.4: the response, a code or an error, has to come from the service that was asked.
+            const issuer = url.searchParams.get('iss');
+            if (issuer === null ? expectedIssuer.required : issuer !== expectedIssuer.value) {
+                refuse(issuer === null
+                    ? 'The sign-in response does not name the service that sent it.'
+                    : 'The sign-in response came from another service than the one asked.');
+                return;
+            }
         }
         if (error) {
             // RFC 6749 §4.1.2.1: the service reports a refused or failed authorization on the same redirect.
@@ -235,7 +323,7 @@ export interface AuthCodeGrant {
 }
 
 export async function exchangeAuthCode(
-    tokenBase: string,
+    tokenEndpoint: string,
     grant: AuthCodeGrant,
     fetchImpl: typeof fetch = fetch,
     timeoutMs: number = TOKEN_EXCHANGE_TIMEOUT_MS,
@@ -248,7 +336,7 @@ export async function exchangeAuthCode(
         client_id: OAUTH_CLIENT_ID,
         code_verifier: grant.codeVerifier,
     });
-    return requestToken(tokenBase, OAUTH_PATHS.token, {
+    return requestToken(tokenEndpoint, {
         method: 'POST',
         redirect: 'error',
         headers: {
@@ -266,18 +354,18 @@ export async function startLogin(options: {
     fetchImpl?: typeof fetch;
     log?: (line: string) => void;
     tokenTimeoutMs?: number;
+    metadataTimeoutMs?: number;
 }): Promise<void> {
     const log = options.log ?? ((line: string) => console.log(line));
     // Fail on a bad COCOS_AUTH_URL or COCOS_TOKEN_URL before opening a browser or accepting a callback.
-    const authBase = resolveAuthUrl();
-    const tokenBase = resolveTokenUrl();
+    const endpoints = await resolveEndpoints(process.env, options.fetchImpl, options.metadataTimeoutMs);
     const state = randomBytes(32).toString('base64url');
     // The verifier stays in this process; only its hash goes through the browser.
     const pkce = createPkcePair();
-    const callback = await createLoginCallbackServer(state);
+    const callback = await createLoginCallbackServer(state, { value: endpoints.issuer, required: endpoints.issuerRequired });
     const codePromise = callback.waitForCode();
     void codePromise.catch(() => undefined);
-    const authorizeUrl = buildAuthorizeUrl(authBase, callback.redirectUri, state, pkce.challenge);
+    const authorizeUrl = buildAuthorizeUrl(endpoints.authorizationEndpoint, callback.redirectUri, state, pkce.challenge);
     log('Opening the browser to sign in.');
     log(authorizeUrl);
     const reportBrowserError = (error: unknown) => {
@@ -302,7 +390,7 @@ export async function startLogin(options: {
             }),
         ]);
         const tokens = await exchangeAuthCode(
-            tokenBase,
+            endpoints.tokenEndpoint,
             { code, redirectUri: callback.redirectUri, codeVerifier: pkce.verifier },
             options.fetchImpl,
             options.tokenTimeoutMs ?? TOKEN_EXCHANGE_TIMEOUT_MS,
@@ -319,8 +407,7 @@ export async function startLogin(options: {
 }
 
 async function requestToken(
-    tokenBase: string,
-    path: string,
+    tokenEndpoint: string,
     init: RequestInit,
     fetchImpl: typeof fetch,
     timeoutMs: number = TOKEN_EXCHANGE_TIMEOUT_MS,
@@ -330,7 +417,7 @@ async function requestToken(
     let response: Response;
     try {
         try {
-            response = await fetchImpl(`${trimSlash(tokenBase)}${path}`, {
+            response = await fetchImpl(tokenEndpoint, {
                 ...init,
                 redirect: 'error',
                 signal: controller.signal,
@@ -459,35 +546,6 @@ function isTokenSession(value: Partial<TokenSession>): value is TokenSession {
         && value.access_token.length > 0
         && (value.refresh_token === undefined || (typeof value.refresh_token === 'string' && value.refresh_token.length > 0))
         && isValidExpireAt(value.expire_at);
-}
-
-function readServiceUrl(value: string | undefined, fallback: string, name: string): string {
-    const trimmed = value?.trim();
-    if (!trimmed) {
-        return fallback;
-    }
-    let url: URL;
-    try {
-        url = new URL(trimmed);
-    } catch {
-        throw new Error(`${name} is not a valid URL.`);
-    }
-    if (url.protocol === 'https:') {
-        return trimmed.replace(/\/$/, '');
-    }
-    if (url.protocol === 'http:' && isLoopbackHost(url.hostname)) {
-        return trimmed.replace(/\/$/, '');
-    }
-    throw new Error(`${name} must use https (http is only allowed for loopback).`);
-}
-
-function isLoopbackHost(hostname: string): boolean {
-    const host = hostname.toLowerCase();
-    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
-}
-
-function trimSlash(value: string): string {
-    return value.replace(/\/$/, '');
 }
 
 function safeEqual(left: string, right: string): boolean {
