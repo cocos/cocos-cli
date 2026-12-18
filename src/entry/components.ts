@@ -8,7 +8,7 @@
  * 只有 npm 装的命令入口、以及由它装出来的目录才会下载组件；源码目录和整包 CLI SDK 当作完整的，不下载也不检查。
  */
 import { createHash } from 'crypto';
-import { readFileSync } from 'fs';
+import { existsSync, readdirSync, readFileSync } from 'fs';
 import { rm } from 'fs/promises';
 import { homedir } from 'os';
 import { join, resolve } from 'path';
@@ -276,6 +276,38 @@ async function loadIndex(install: CliInstall, refresh = false): Promise<CliIndex
     }
 }
 
+/**
+ * 开始解压一个组件之前留在本机的记号，装完才删。记着这个组件提供哪些构建目标平台。
+ * 有记号而没有完整的安装记录，就是解压到一半。这件事不能靠当前下载源的索引来判断：
+ * 公开的和全量的下载源发布同一个修订号，装进同一个目录；全量源的组件解压到一半之后换成公开源，
+ * 公开源的索引里没有这个组件，它留下的目录会被当成本机自己放的。
+ */
+interface PendingComponent {
+    schemaVersion: 1;
+    name: string;
+    platforms: string[];
+}
+const pendingDirectory = (install: CliInstall) => join(install.root, STATE_DIR, 'installing');
+const pendingFile = (install: CliInstall, name: string) => join(pendingDirectory(install), `${name}.json`);
+
+/** 这个组件开始解压过、没有装完 */
+function isInterrupted(install: CliInstall, name: string): boolean {
+    return existsSync(pendingFile(install, name)) && !isInstalled(install, name);
+}
+
+/** 提供这个平台的组件开始解压过、没有装完 */
+function isPlatformInterrupted(install: CliInstall, platform: string): boolean {
+    let entries: string[];
+    try { entries = readdirSync(pendingDirectory(install)); } catch { return false; }
+    return entries.some(entry => {
+        if (!entry.endsWith('.json')) return false;
+        const name = entry.slice(0, -'.json'.length);
+        const pending = readJson<PendingComponent>(join(pendingDirectory(install), entry));
+        // 记号本身读不出来（写到一半）时不知道它提供哪些平台，只能按组件名问的那一处（平台插件）认它
+        return Array.isArray(pending?.platforms) && pending.platforms.includes(platform) && !isInstalled(install, name);
+    });
+}
+
 const installedNames = new Map<string, Set<string>>();
 function isInstalled(install: CliInstall, name: string): boolean {
     let names = installedNames.get(install.root);
@@ -333,13 +365,19 @@ async function installComponent(install: CliInstall, index: CliIndex, name: stri
     await installArchive({
         client, registry, artifact, target: install.root, temporary: join(stateDir, 'tmp'), label: `CLI component ${name}`,
         onProgress: percent => console.error(`[CLI] Downloading component ${name}: ${percent}%`),
-        beforeExtract: () => rm(join(stateDir, 'components', `${name}.json`), { force: true }),
+        beforeExtract: async () => {
+            // 先留记号再动文件：从这里到写完安装记录之间停下，这个组件的目录都算解压到一半，换了下载源也一样
+            const pending: PendingComponent = { schemaVersion: 1, name, platforms: Object.keys(index.platforms).filter(platform => index.platforms[platform] === name) };
+            await writeJson(pendingFile(install, name), pending);
+            await rm(join(stateDir, 'components', `${name}.json`), { force: true });
+        },
     });
     const state: InstalledComponent = {
         schemaVersion: 1, name, artifact: key, host: hostKey(), sha256: artifact.sha256, bytes: artifact.bytes,
         files: artifact.files, unpackedBytes: artifact.unpackedBytes, installedAt: new Date().toISOString(),
     };
     await writeJson(join(stateDir, 'components', `${name}.json`), state);
+    await rm(pendingFile(install, name), { force: true });
     console.error(`[CLI] Installed component ${name} (${artifact.files} files, ${megabytes(artifact.unpackedBytes)})`);
 }
 
@@ -371,8 +409,21 @@ export async function ensureComponents(names: readonly string[], install: CliIns
             const installed: string[] = [];
             // 等锁的时候别的进程可能已经装了一部分
             installedNames.delete(install.root);
-            for (const name of missing(install, index, names)) {
-                await installComponent(install, index, name, registry);
+            for (let name = missing(install, index, names)[0]; name; name = missing(install, index, names)[0]) {
+                try {
+                    await installComponent(install, index, name, registry);
+                } catch (error) {
+                    // 本机存的索引可能过时了：同一个修订号重新发布过这个组件（坏掉的压缩包重打了一份，地址是新的），
+                    // 旧地址上的文件已经不在，或者内容和索引对不上。向下载源再要一次索引，它给这个组件登记的是另一份压缩包时装那一份；
+                    // 还是同一份就是真的装不上，报原来的错。
+                    const tried = artifactOf(index, name)?.artifact;
+                    const fresh = await loadIndex(install, true).catch(() => index);
+                    const current = artifactOf(fresh, name)?.artifact;
+                    if (!tried || !current || (current.file === tried.file && current.sha256 === tried.sha256)) throw error;
+                    console.error(`[CLI] The registry lists another archive of component ${name} now (${(error as Error)?.message ?? error}). Installing that one.`);
+                    index = fresh;
+                    continue;
+                }
                 installed.push(name);
             }
             return installed;
@@ -437,8 +488,9 @@ export function isPlatformInstalled(platform: string, install: CliInstall = cliI
     if (!install.managed) return true;
     const index = indexForInstalledCheck(install);
     const name = index && Object.hasOwn(index.platforms, platform) ? index.platforms[platform] : undefined;
-    if (!index || !name || isInstalled(install, name)) return true;
-    const config = componentOf(index.components, `platform-${platform}`);
+    // 当前的索引不提供这个平台时，还要看是不是别的下载源的组件解压到一半留下的
+    if (name ? isInstalled(install, name) : !isPlatformInterrupted(install, platform)) return true;
+    const config = index && componentOf(index.components, `platform-${platform}`);
     return !!config && isInstalled(install, config);
 }
 
@@ -452,9 +504,12 @@ export const pluginComponentName = (directory: string) => `platform-${directory.
  */
 export function isPlatformPluginInstalled(directory: string, platform: string, install: CliInstall = cliInstall()): boolean {
     if (!install.managed) return true;
+    const own = pluginComponentName(directory);
+    // 这个目录的组件开始解压过、没有装完：不看当前的索引里有没有它，换了下载源它也还是解压到一半的
+    if (isInterrupted(install, own)) return false;
     const index = indexForInstalledCheck(install);
     const name = index && Object.hasOwn(index.platforms, platform) ? index.platforms[platform] : undefined;
-    if (!name || name !== pluginComponentName(directory)) return true;
+    if (!name || name !== own) return true;
     return isInstalled(install, name);
 }
 

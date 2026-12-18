@@ -1011,6 +1011,102 @@ test('a platform plugin directory the registry provides is used only with its in
     assert.equal(isPlatformPluginInstalled('WeChat', 'wechatgame', install), true);
 });
 
+test('a plugin whose extraction stopped is not taken for a plugin of this machine after the store switches to a registry without it', needsBuild, async t => {
+    const { resolveCliInstall, ensurePlatformComponents, describeComponents, isPlatformPluginInstalled, INDEX_REFRESH_INTERVAL_MS } = manager();
+    const { root, output } = await fixture(t);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const plugins = path.join(root, 'plugins');
+    write(plugins, 'WeChat/package.json', { name: 'wx', contributes: { builder: { register: true, platform: 'wechatgame' } } });
+    write(plugins, 'WeChat/dist/hooks.js');
+    // The full and the public registry publish the same revision, and installs from either go into the same directory.
+    const full = path.join(output, 'full');
+    const pub = path.join(output, 'public');
+    const summary = await packCliComponents({ source: root, output: full, platforms: plugins });
+    assert.equal((await packCliComponents({ source: root, output: pub, platforms: plugins, profile: 'public', publicComponents: PUBLIC_FIXTURE })).revision, summary.revision);
+    const indexOf = registry => path.join(registry, '1.2.3', revisionTag(summary), 'index.json');
+    assert.equal(read(indexOf(full)).platforms.wechatgame, 'platform-wechat');
+    assert.equal(read(indexOf(pub)).platforms.wechatgame, undefined);
+    const entry = path.join(root, 'entry');
+    write(entry, 'cli-entry.json', { schemaVersion: 1, cliVersion: '1.2.3', revision: summary.revision });
+    const fromFull = resolveCliInstall(entry, { COCOS_CLI_STORE: path.join(root, 'store'), COCOS_CLI_REGISTRY: full });
+    const fromPublic = resolveCliInstall(entry, { COCOS_CLI_STORE: path.join(root, 'store'), COCOS_CLI_REGISTRY: pub });
+    assert.equal(fromFull.root, fromPublic.root);
+    t.mock.method(console, 'error', () => undefined);
+
+    // The extraction of the plugin does not finish: the index lists one file more than the archive holds.
+    const index = read(indexOf(full));
+    const artifact = Object.values(index.components['platform-wechat'].artifacts)[0];
+    artifact.files++;
+    write(path.dirname(indexOf(full)), 'index.json', index);
+    await assert.rejects(ensurePlatformComponents('wechatgame', fromFull), /unpacked \d+ files; its index entry lists/);
+    fs.rmSync(path.join(fromFull.root, 'packages/platforms/WeChat/dist/hooks.js'));
+    assert.ok(fs.existsSync(path.join(fromFull.root, 'packages/platforms/WeChat/package.json')));
+    assert.equal(isPlatformPluginInstalled('WeChat', 'wechatgame', fromFull), false);
+
+    // The same directory under the public registry, whose index knows neither the platform nor the component.
+    await describeComponents(fromPublic);
+    assert.equal(isPlatformPluginInstalled('WeChat', 'wechatgame', fromPublic), false, 'still a directory left by an extraction that stopped');
+    assert.equal(isPlatformPluginInstalled('my-wechat', 'wechatgame', fromPublic), true, 'plugins of this machine are used as before');
+    assert.equal(isPlatformPluginInstalled('web', 'web', fromPublic), true);
+
+    // Installed to the end from the registry that provides it, the directory is used under either registry.
+    artifact.files--;
+    write(path.dirname(indexOf(full)), 'index.json', index);
+    t.mock.timers.tick(INDEX_REFRESH_INTERVAL_MS);
+    await describeComponents(fromFull);
+    assert.deepEqual(await ensurePlatformComponents('wechatgame', fromFull), ['platform-wechat']);
+    assert.equal(isPlatformPluginInstalled('WeChat', 'wechatgame', fromFull), true);
+    await describeComponents(fromPublic);
+    assert.equal(isPlatformPluginInstalled('WeChat', 'wechatgame', fromPublic), true);
+    assert.deepEqual(fs.readdirSync(path.join(fromFull.root, '.cli-components', 'installing')), [], 'no mark is left for a component that is installed');
+});
+
+test('an install whose stored index names an archive that was published again under another name asks the registry and installs that one', needsBuild, async t => {
+    const { resolveCliInstall, ensureComponents, INDEX_REFRESH_INTERVAL_MS } = manager();
+    const { root, output, entry, env, summary } = await installedEntry(t);
+    const install = resolveCliInstall(entry, env);
+    t.mock.method(console, 'error', () => undefined);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const indexFile = path.join(output, '1.2.3', revisionTag(summary), 'index.json');
+    const artifactOf = name => read(indexFile).components[name].artifacts[host];
+    // Publishes a component again from the same source; the files have other timestamps, so the archive has other bytes and another name.
+    const republish = async (name, file) => {
+        const before = artifactOf(name);
+        const later = new Date(Date.now() + 60_000);
+        fs.utimesSync(path.join(root, file), later, later);
+        assert.equal((await packCliComponents({ source: root, output })).revision, summary.revision);
+        assert.notEqual(artifactOf(name).file, before.file);
+        return before;
+    };
+    const damage = artifact => {
+        const bytes = fs.readFileSync(path.join(output, artifact.file));
+        bytes[bytes.length - 1] ^= 0xff;
+        fs.writeFileSync(path.join(output, artifact.file), bytes);
+    };
+    // The store has the index as it was first published; the installs below are by later runs.
+    assert.deepEqual(await ensureComponents(['base'], install), ['base']);
+    t.mock.timers.tick(INDEX_REFRESH_INTERVAL_MS);
+
+    // The archive of c is damaged in the registry, keeping its size, and c is published again: the old address still serves the damaged bytes.
+    damage(artifactOf('c'));
+    const damaged = await republish('c', 'dist/c/index.js');
+    assert.ok(fs.existsSync(path.join(output, damaged.file)));
+    assert.deepEqual(await ensureComponents(['c'], install), ['a', 'c']);
+    assert.equal(read(path.join(install.root, '.cli-components/components/c.json')).sha256, artifactOf('c').sha256);
+
+    // The archive of build is gone from the registry and build is published again. The store's index is from before that.
+    t.mock.timers.tick(INDEX_REFRESH_INTERVAL_MS);
+    const gone = artifactOf('build');
+    fs.rmSync(path.join(output, gone.file));
+    await republish('build', 'dist/build/index.js');
+    assert.deepEqual(await ensureComponents(['build'], install), ['build']);
+
+    // An archive that is damaged and is still the one the registry lists cannot be installed, and says why.
+    t.mock.timers.tick(INDEX_REFRESH_INTERVAL_MS);
+    damage(artifactOf('extras'));
+    await assert.rejects(ensureComponents(['extras'], install), /sha256|SHA-256|digest|checksum/i);
+});
+
 test('--all leaves out a component when something it depends on cannot be installed on this machine, and installs the rest', needsBuild, async t => {
     const { resolveCliInstall, availableComponents, ensureComponents } = manager();
     const { entry, env, summary, output } = await installedEntry(t);
@@ -1374,7 +1470,7 @@ test('component list and install --all ask the registry again when the stored in
 });
 
 test('a platform directory counts as usable when the component of the platform, or the one that holds its configuration, is installed', needsBuild, async t => {
-    const { resolveCliInstall, ensureComponents, isPlatformInstalled } = manager();
+    const { resolveCliInstall, ensureComponents, describeComponents, isPlatformInstalled } = manager();
     const root = temporary(t);
     // Like the repository catalog: the configuration of web-desktop is a pack of its own in the component preview needs,
     // the code that builds it is in another component.
@@ -1383,7 +1479,13 @@ test('a platform directory counts as usable when the component of the platform, 
         'build-base': { deps: ['project'], packs: ['build-core', 'platform-web-desktop'], files: { 'dist/platforms/web-desktop/package.json': '{}' } },
         'build-web': { deps: ['build-base'], packs: ['builder-web-desktop'], files: { 'dist/platforms/web-desktop/hooks.js': '' } },
         'native-android': { deps: ['build-web'], packs: ['builder-android'], files: { 'dist/platforms/android/package.json': '{}' } },
-    }, { 'web-desktop': 'build-web', android: 'native-android' });
+        'native-ohos': { deps: ['build-web'], packs: ['builder-ohos'], files: { 'dist/platforms/ohos/package.json': '{}', 'dist/platforms/ohos/hooks.js': '' } },
+    }, { 'web-desktop': 'build-web', android: 'native-android', ohos: 'native-ohos' });
+    // The extraction of native-ohos will not finish: its index entry lists one file more than the archive holds.
+    const indexFile = path.join(registry, '0.2.0', 'abababababab', 'index.json');
+    const index = read(indexFile);
+    index.components['native-ohos'].artifacts.any.files++;
+    write(path.dirname(indexFile), 'index.json', index);
     const entry = path.join(root, 'entry');
     write(entry, 'cli-entry.json', { schemaVersion: 1, cliVersion: '0.2.0', revision });
     const install = resolveCliInstall(entry, { COCOS_CLI_STORE: path.join(root, 'store'), COCOS_CLI_REGISTRY: registry });
@@ -1404,6 +1506,19 @@ test('a platform directory counts as usable when the component of the platform, 
     assert.equal(isPlatformInstalled('android', install), false);
     await ensureComponents(['native-android'], install);
     assert.equal(isPlatformInstalled('android', install), true);
+
+    // An extraction that stopped, seen after the store switched to a registry of the same revision that does not provide the platform
+    // (the public registry next to the full one): the directory is still not usable, it is not a plugin of this machine.
+    await assert.rejects(ensureComponents(['native-ohos'], install), /unpacked 2 files; its index entry lists 3/);
+    assert.ok(fs.existsSync(path.join(install.root, 'dist/platforms/ohos/package.json')));
+    assert.equal(isPlatformInstalled('ohos', install), false);
+    const smaller = await handRegistry(path.join(root, 'public'), { project: { deps: [], packs: ['entry', 'kernel'], files: { 'dist/cli.js': '' } } }, {});
+    const fromSmaller = resolveCliInstall(entry, { COCOS_CLI_STORE: path.join(root, 'store'), COCOS_CLI_REGISTRY: smaller.registry });
+    assert.equal(fromSmaller.root, install.root);
+    await describeComponents(fromSmaller);
+    assert.equal(isPlatformInstalled('ohos', fromSmaller), false);
+    assert.equal(isPlatformInstalled('a-plugin-of-this-machine', fromSmaller), true);
+    assert.equal(isPlatformInstalled('android', fromSmaller), true, 'what was installed to the end is usable under either registry');
 });
 
 test('in the repository catalog every platform whose configuration is a pack of its own is a platform some component provides', () => {
