@@ -22,12 +22,12 @@ function repositoryIdentity(url) {
     return github ? github[1].replace(/\.git$/i, '').toLowerCase() : url;
 }
 
-async function checkoutMain(parent, directory, repository) {
+async function checkoutBranch(parent, directory, repository, branch) {
     const entry = await fs.lstat(directory).catch(error => {
         if (error.code !== 'ENOENT') throw error;
     });
     if (!entry) {
-        git(parent, ['clone', '--single-branch', '--branch', 'main', '--', repository, directory]);
+        git(parent, ['clone', '--single-branch', '--branch', branch, '--', repository, directory]);
         return;
     }
     if (!entry.isDirectory() || !await fs.lstat(join(directory, '.git')).catch(error => {
@@ -43,21 +43,22 @@ async function checkoutMain(parent, directory, repository) {
     if (git(directory, ['status', '--porcelain', '--untracked-files=normal'])) {
         throw new Error('The platform protection checkout has local changes: ' + directory);
     }
-    git(directory, ['fetch', '--no-tags', '--', repository, 'refs/heads/main']);
+    const ref = 'refs/heads/' + branch;
+    git(directory, ['fetch', '--no-tags', '--', repository, ref]);
     const commit = git(directory, ['rev-parse', '--verify', 'FETCH_HEAD']);
-    if (git(directory, ['branch', '--list', 'main'])) {
-        if (git(directory, ['rev-list', '--count', commit + '..refs/heads/main']) !== '0') {
-            throw new Error('Local platform protection main has commits outside the configured remote main: ' + directory);
+    if (git(directory, ['branch', '--list', branch])) {
+        if (git(directory, ['rev-list', '--count', commit + '..' + ref]) !== '0') {
+            throw new Error('Local platform protection ' + branch + ' has commits outside the configured remote ' + branch + ': ' + directory);
         }
-        git(directory, ['switch', 'main']);
+        git(directory, ['switch', branch]);
         git(directory, ['merge', '--ff-only', commit]);
     } else {
-        git(directory, ['switch', '--create', 'main', commit]);
+        git(directory, ['switch', '--create', branch, commit]);
     }
-    if (git(directory, ['rev-parse', 'HEAD']) !== commit) throw new Error('Platform protection checkout does not match remote main');
+    if (git(directory, ['rev-parse', 'HEAD']) !== commit) throw new Error('Platform protection checkout does not match remote ' + branch);
 }
 
-async function runPublisher(directory) {
+async function runPublisher(directory, args) {
     const manifest = JSON.parse(await fs.readFile(join(directory, 'package.json'), 'utf8'));
     if (manifest.name !== 'cocos-platform-protection' || !manifest.scripts?.release) {
         throw new Error('The configured checkout does not provide the cocos-platform-protection release script');
@@ -69,7 +70,7 @@ async function runPublisher(directory) {
 
     const env = { ...process.env };
     delete env.GITHUB_STEP_SUMMARY;
-    const child = spawn(executable, [...prefix, 'run', 'release'], {
+    const child = spawn(executable, [...prefix, 'run', 'release', ...args], {
         cwd: directory, env, stdio: ['inherit', 'pipe', 'inherit'], windowsHide: true,
     });
     let lockSha256;
@@ -91,9 +92,11 @@ async function runPublisher(directory) {
     return lockSha256;
 }
 
-async function republishPlatformNpm(root, repository) {
+async function republishPlatformNpm(root, repository, { npmReleaseId } = {}) {
     const parent = dirname(await fs.realpath(root));
-    const directory = join(parent, 'cocos-platform-protection');
+    const branch = npmReleaseId ? 'remote-key-management' : 'main';
+    const directory = join(parent, npmReleaseId ? 'cocos-platform-protection-npm' : 'cocos-platform-protection');
+    const args = npmReleaseId ? ['--', '--ref', branch, '--partner', 'opengame', '--env', 'dev', '--release-id', npmReleaseId] : [];
     const lock = join(parent, '.cocos-platform-protection-release.lock');
     try {
         await fs.mkdir(lock);
@@ -102,8 +105,8 @@ async function republishPlatformNpm(root, repository) {
         throw new Error('A platform protection release already holds ' + lock);
     }
     try {
-        await checkoutMain(parent, directory, repository);
-        return await runPublisher(directory);
+        await checkoutBranch(parent, directory, repository, branch);
+        return await runPublisher(directory, args);
     } finally {
         await fs.rmdir(lock);
     }

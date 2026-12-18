@@ -19,6 +19,27 @@ const env = { ORG_UPLOAD_URL: 'ftp.example.test', ORG_FTP_USER: 'user', ORG_FTP_
     COCOS_NPM_URL: 'https://cdn.example.test/platform-fixtures' };
 const digest = contents => createHash('sha256').update(contents).digest('hex');
 
+test('the CLI npm platform release verifies its exact lock and queries the sudv2 npm branch', async () => {
+    const npmReleaseId = 'cli-123-2';
+    const sha = 'a'.repeat(40);
+    const lock = Buffer.from(JSON.stringify({ releaseId: npmReleaseId, platforms: { sudv2: { commit: sha, sha256: 'b'.repeat(64) } } }));
+    const lockSha256 = digest(lock);
+    const request = {
+        files: [], dryRun: true, downloadBase: env.COCOS_NPM_URL, npmReleaseId, releaseLockSha256: lockSha256, sourceToken: 'fixture',
+        fetcher: async url => {
+            assert.equal(url.href, platformReleaseLockUrl(env.COCOS_NPM_URL, lockSha256).href);
+            return new Response(lock);
+        },
+        sourceFetcher: async url => {
+            assert.equal(url, 'https://api.github.com/repos/cocos/cocos-pal-sudv2/commits?per_page=1&sha=npm');
+            return Response.json([{ sha }]);
+        },
+    };
+    assert.equal((await preparePlatformNpmFiles(request)).metadata.platformReleaseLockSha256, lockSha256);
+    await assert.rejects(preparePlatformNpmFiles({ ...request, npmReleaseId: 'cli-123-1' }), /Expected a release lock containing only sudv2/);
+    await assert.rejects(preparePlatformNpmFiles({ ...request, releaseLockSha256: '' }), /requires its published lock/);
+});
+
 test('the FTP origin reuses the verified archive for the same platform commit after re-encryption', async t => {
     const root = await fs.mkdtemp(join(tmpdir(), 'platform-npm-cdn-'));
     t.after(() => fs.rm(root, { recursive: true, force: true }));

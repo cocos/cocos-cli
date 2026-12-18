@@ -220,6 +220,61 @@ test('a release produces one ZIP with the npm entry and the full component regis
     assert.equal(read(path.join(installed, 'package/cli-entry.json')).revision, index.revision);
 });
 
+test('the npm release puts only the freshly published sudv2 plugin in the component ZIP', {
+    skip: process.platform === 'darwin' ? 'this fixture does not have a Developer ID certificate' : false,
+}, async t => {
+    const { root } = await fixture(t);
+    write(root, 'packages/platforms/WeChat/package.json', { name: 'wx', contributes: { builder: { register: true, platform: 'wechatgame' } } });
+    const { packReleaseCliComponents } = require('../release-cli-components');
+    const protection = require('../republish-platform-npm.cjs');
+    const platformNpm = require('../release-platform-npm.cjs');
+    const env = { GITHUB_RUN_ID: '9001', GITHUB_RUN_ATTEMPT: '3', COCOS_PLATFORM_PROTECTION_REPO: 'fixture',
+        DOWNLOAD_BASE_URL: 'https://cdn.example.test/' };
+    for (const [name, value] of Object.entries(env)) {
+        const previous = process.env[name];
+        t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+        process.env[name] = value;
+    }
+    const releaseLockSha256 = 'c'.repeat(64);
+    const publish = t.mock.method(protection, 'republishPlatformNpm', async (cwd, repo, { npmReleaseId }) => {
+        assert.equal(cwd, root);
+        assert.equal(repo, 'fixture');
+        assert.equal(npmReleaseId, 'cli-9001-3');
+        return releaseLockSha256;
+    });
+    const loaderPath = 'packages/platforms/sudv2/loader/' + host + '/platform-loader.node';
+    const load = t.mock.method(platformNpm, 'preparePlatformNpmFiles', async options => {
+        assert.equal(options.npmReleaseId, 'cli-9001-3');
+        assert.equal(options.releaseLockSha256, releaseLockSha256);
+        assert.equal(options.downloadBase, 'https://cdn.example.test/npm/v1/opengame/dev/');
+        return { metadata: { installPlatformDependencies: [] }, files: [
+            { path: 'packages/platforms/sudv2/package.json', mode: 0o644, content: JSON.stringify({
+                name: 'sudv2', contributes: { builder: { register: true, platform: 'openpaas' } },
+            }) },
+            { path: 'packages/platforms/sudv2/loader/loader.cjs', mode: 0o644, content: 'module.exports = () => {};' },
+            { path: loaderPath, mode: 0o755, content: Buffer.from('published loader') },
+        ] };
+    });
+    const zipFile = await packReleaseCliComponents({ nodejs: { releaseDir: root, zipFile: root + '.zip' } }, { npmPlatforms: true, root });
+    t.after(() => fs.rmSync(zipFile, { force: true }));
+    assert.equal(publish.mock.callCount(), 1);
+    assert.equal(load.mock.callCount(), 1);
+    const zip = await require('jszip').loadAsync(fs.readFileSync(zipFile));
+    const registry = JSON.parse(await zip.file('index.json').async('string'));
+    const index = JSON.parse(await zip.file(registry.versions['1.2.3'].index).async('string'));
+    assert.equal(index.platforms.openpaas, 'platform-sudv2');
+    assert.equal(index.platforms.wechatgame, undefined);
+    const artifact = index.components['platform-sudv2'].artifacts[host];
+    const plugin = path.join(temporary(t), 'plugin.tgz');
+    const bytes = await zip.file(artifact.file).async('nodebuffer');
+    assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), artifact.sha256);
+    fs.writeFileSync(plugin, bytes);
+    const files = await entries(plugin);
+    assert.ok(files.includes(loaderPath));
+    assert.ok(files.includes('packages/platforms/sudv2/loader/loader.cjs'));
+    assert.ok(fs.existsSync(path.join(root, 'packages/platforms/WeChat/package.json')));
+});
+
 test('packing gives every file to one component, and every installed package to the component that refers to it', needsBuild, async t => {
     const { root, output } = await fixture(t);
     const summary = await packCliComponents({ source: root, output, registry: 'https://example.test/cli' });

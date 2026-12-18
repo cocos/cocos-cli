@@ -9,6 +9,7 @@ const { test } = require('node:test');
 const platformNpm = require('../release-platform-npm.cjs');
 const { prepareReleaseFiles } = require('../release-extension.cjs');
 const { republishPlatformNpm } = require('../republish-platform-npm.cjs');
+const { cliNpmReleaseId } = require('../release-cli-components');
 
 const firstLock = 'a'.repeat(64);
 const secondLock = 'b'.repeat(64);
@@ -92,4 +93,24 @@ test('CLI release republishes only a stale batch and retries by the published SH
     assert.equal((await prepareReleaseFiles(input)).metadata.releaseLockSha256, firstLock);
     assert.equal(prepare.mock.callCount(), 6);
     assert.equal(prepare.mock.calls.at(-1).arguments[0].releaseLockSha256, firstLock);
+});
+
+test('the npm publisher receives a release ID unique to the CI attempt and uses the remote key branch', async t => {
+    const { cli, repo, sibling } = await fixture(t);
+    const run = { GITHUB_RUN_ID: '12345678901234567', GITHUB_RUN_ATTEMPT: '1' };
+    const first = cliNpmReleaseId(run);
+    assert.equal(first, 'cli-12345678901234567-1');
+    const npmReleaseId = cliNpmReleaseId({ ...run, GITHUB_RUN_ATTEMPT: '2' });
+    assert.equal(npmReleaseId, 'cli-12345678901234567-2');
+    assert.throws(() => cliNpmReleaseId({ GITHUB_ACTIONS: 'true', GITHUB_RUN_ID: '123' }), /GITHUB_RUN_ATTEMPT/);
+    assert.match(cliNpmReleaseId({}), /^cli-local-[a-f0-9-]+$/);
+    git(repo, 'switch', '-c', 'remote-key-management');
+    const expected = ['--ref', 'remote-key-management', '--partner', 'opengame', '--env', 'dev', '--release-id', npmReleaseId];
+    await fs.writeFile(join(repo, 'publisher.cjs'), 'require("node:assert/strict").deepEqual(process.argv.slice(2), ' +
+        JSON.stringify(expected) + ');\nconsole.log("COCOS_PLATFORM_RELEASE_LOCK_SHA256=' + secondLock + '");\n');
+    git(repo, 'commit', '-qam', 'Remote key publisher');
+    assert.equal(await republishPlatformNpm(cli, repo, { npmReleaseId }), secondLock);
+    assert.equal(git(sibling + '-npm', 'branch', '--show-current'), 'remote-key-management');
+    assert.equal(await republishPlatformNpm(cli, repo), firstLock);
+    assert.equal(git(sibling, 'branch', '--show-current'), 'main');
 });

@@ -24,29 +24,30 @@ function readSourceToken() {
     }
 }
 
-async function assertCurrentPlatformCommits(lock, token, fetchHead) {
+async function assertCurrentPlatformCommits(lock, token, fetchHead, npmReleaseId) {
+    const branch = npmReleaseId ? 'npm branch' : 'default-branch';
     const comparisons = await Promise.all(Object.entries(lock).map(async ([name, published]) => {
         const repository = 'cocos/cocos-pal-' + name;
-        const url = 'https://api.github.com/repos/' + repository + '/commits?per_page=1';
+        const url = 'https://api.github.com/repos/' + repository + '/commits?per_page=1' + (npmReleaseId ? '&sha=npm' : '');
         const response = await fetchHead(url, {
             headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, 'Cache-Control': 'no-cache' },
             redirect: 'error',
             signal: AbortSignal.timeout(20000),
-        }).catch(error => { throw new Error('Cannot verify the default-branch HEAD of ' + repository + ': ' + error.message); });
+        }).catch(error => { throw new Error('Cannot verify the ' + branch + ' HEAD of ' + repository + ': ' + error.message); });
         if (!response.ok) {
             await response.body?.cancel();
-            throw new Error('Cannot verify the default-branch HEAD of ' + repository + ' (GitHub HTTP ' + response.status + ')');
+            throw new Error('Cannot verify the ' + branch + ' HEAD of ' + repository + ' (GitHub HTTP ' + response.status + ')');
         }
         const commits = await response.json();
         const head = commits[0]?.sha;
         if (typeof head !== 'string' || !/^[a-f0-9]{40}$/.test(head)) {
-            throw new Error('GitHub did not report a valid default-branch HEAD for ' + repository);
+            throw new Error('GitHub did not report a valid ' + branch + ' HEAD for ' + repository);
         }
         if (published !== head) return `${repository}: CDN ${published}, HEAD ${head}`;
     }));
     const stale = comparisons.filter(Boolean);
     if (stale.length) {
-        throw new StalePlatformNpmError('Platform npm packages do not match the current default-branch HEAD. Publish updated packages.\n' + stale.join('\n'));
+        throw new StalePlatformNpmError('Platform npm packages do not match the current ' + branch + ' HEAD. Publish updated packages.\n' + stale.join('\n'));
     }
 }
 
@@ -183,12 +184,16 @@ async function readPlatformNpm(archive, workspace, plugin, record, target) {
 
 async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.env.COCOS_NPM_URL,
     target = process.platform + '-' + process.arch, fetcher = fetch,
-    releaseLockSha256 = process.env.COCOS_PLATFORM_RELEASE_LOCK_SHA256,
+    releaseLockSha256 = process.env.COCOS_PLATFORM_RELEASE_LOCK_SHA256, npmReleaseId,
     sourceToken = process.env.COCOS_SOURCE_READ_TOKEN, sourceFetcher = fetch }) {
     if (!downloadBase?.trim()) throw new Error('Set COCOS_NPM_URL to the platform npm download directory');
+    if (npmReleaseId && !releaseLockSha256) throw new Error('The npm platform release requires its published lock SHA-256');
     const { platforms: lock, releaseId, archiveDigests, sha256 } = await downloadPlatformReleaseLock(downloadBase, releaseLockSha256, fetcher);
+    if (npmReleaseId && (releaseId !== npmReleaseId || Object.keys(lock).length !== 1 || !Object.hasOwn(lock, 'sudv2'))) {
+        throw new Error('Expected a release lock containing only sudv2 for ' + npmReleaseId);
+    }
     const token = sourceToken || readSourceToken();
-    await assertCurrentPlatformCommits(lock, token, sourceFetcher);
+    await assertCurrentPlatformCommits(lock, token, sourceFetcher, npmReleaseId);
     console.log('Platform release lock SHA-256: ' + sha256);
     const metadata = { platformReleaseLockSha256: sha256,
         protectedPlatforms: Object.entries(lock).map(([name, commit]) => ({ name, commit, target })),
@@ -225,7 +230,7 @@ async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.e
             await fs.rm(workspace, { recursive: true, force: true });
         }
     }
-    await assertCurrentPlatformCommits(lock, token, sourceFetcher);
+    await assertCurrentPlatformCommits(lock, token, sourceFetcher, npmReleaseId);
     return { files: result, metadata };
 }
 

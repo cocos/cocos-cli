@@ -11,7 +11,7 @@ const toolsDir = 'static/tools';
 const toolManifestPath = `${toolsDir}/manifest.json`;
 const platformsDir = 'packages/platforms';
 const platformRuntimeDirs = ['dist', 'static', 'i18n', 'tools', 'webgame'];
-const platformPatterns = [...platformRuntimeDirs.map(dir => `${dir}/**`), 'node_modules/**', 'package.json', 'README*', 'LICENSE*', 'NOTICE*']
+const platformPatterns = [...platformRuntimeDirs.map(dir => `${dir}/**`), 'loader/**', 'node_modules/**', 'package.json', 'README*', 'LICENSE*', 'NOTICE*']
     .map(pattern => `${platformsDir}/*/${pattern}`);
 const sourceMapDirective = /^[\t ]*\/\/[#@][\t ]*sourceMappingURL[\t ]*=[^\r\n]*$|\/\*[#@][\t ]*sourceMappingURL[\t ]*=[^*\r\n]*\*\/[\t ]*$/gm;
 
@@ -23,6 +23,9 @@ function platformRuntimePath(file, { includeDependencies = false } = {}) {
     const [, , , area, ...children] = file.split('/');
     if (!area) return true;
     if (area === 'node_modules') return includeDependencies;
+    if (area === 'loader') {
+        return /^(?:config\.cjs|hooks\.cjs|extension-host\.cjs|loader\.cjs|modules\.json|(?:darwin|win32)-(?:arm64|x64)\/platform-loader\.node)$/.test(children.join('/'));
+    }
     if (!platformRuntimeDirs.includes(area)) {
         return children.length === 0 && /^(?:package\.json$|README|LICENSE|NOTICE)/i.test(area);
     }

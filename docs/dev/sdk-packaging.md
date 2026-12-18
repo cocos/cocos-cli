@@ -58,6 +58,8 @@ Actions 发布前会保留最近 6 个已完成的 CLI 发布目录。每个目�
 
 启用 ZIP 打包时，发布目录还会生成一份 `<发布目录名>-npm-components.zip`。同时打包 Node.js 和 Electron 时，分包制品使用 Node.js 发布目录，整个流程只生成一份分包 ZIP。ZIP 包含 `npm/` 下的入口 `.tgz`、当前构建机器可用的 PinK 全量组件 `.tgz` 和配套索引。解压后，可将 `COCOS_CLI_REGISTRY` 指向解压目录，或将整个目录部署到静态文件服务。分包 ZIP 保存在本地发布目录。
 
+`npm run release` 和发布工作流在生成分包 ZIP 时，默认触发一次独立的 protection 发布。CI 用 `cli-<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>` 作为 release ID，并按 protection 返回的锁 SHA 下载使用 `npm` 分支的 `sudv2`。macOS 使用 `CODESIGN_IDENTITY` 或 `APPLE_DEVELOPER_ID` 在生成分包 `.tgz` 前签名。CLI SDK 继续使用 `main` 发布的全量平台包。需要用 SDK 的平台包生成分包 ZIP 时，可传 `--no-npm-platforms`，或关闭发布工作流的 `npm-platforms` 选项。
+
 命令行指定 `--upload` 或 Actions 勾选 FTP 上传时会自动创建 ZIP。CLI 默认文件名中的时间精确到秒（YYMMDDHHmmss）。FTP 上已有同名 ZIP 时，SHA-256 一致则复用，内容不同则停止上传并保留旧文件。
 
 使用 `--publish-name` 自定义产物名称时，请只指定 `--nodejs` 或 `--electron` 其中一个目标。已有同名输出目录、ZIP 或校验文件时，请换一个名称或发布位置。Actions 仅清理默认命名且可通过发布元数据识别的旧产物。

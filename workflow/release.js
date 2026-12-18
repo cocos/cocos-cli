@@ -50,6 +50,8 @@ function parseArgs(cb) {
         .option('--nodejs', 'Create Node.js release package')
         .option('--electron', 'Create Electron release package')
         .option('--zip', 'Create ZIP archive')
+        .option('--npm-platforms', 'Build and sign the sudv2 npm platform release for the CLI components ZIP (default)')
+        .option('--no-npm-platforms', 'Use the SDK platform packages in the CLI components ZIP')
         .option('--upload', 'Create ZIP archives and upload to FTP server')
         .option('--publish-dir <dir>', 'Specify release directory (defaults to .publish)')
         .option('--publish-name <name>', 'Custom name for the release artifact')
@@ -699,7 +701,9 @@ async function releaseTask() {
         await prepareEngineArchive();
         await scanProjectFiles();
         context.results = await buildReleaseTargets(outputs);
-        const componentsZip = await packReleaseCliComponents(context.results);
+        const componentsZip = await packReleaseCliComponents(context.results, {
+            npmPlatforms: context.args.npmPlatforms !== false, root: context.rootDir,
+        });
         if (componentsZip) {
             outputs.push(componentsZip);
             console.log(`CLI npm components ZIP: ${componentsZip}`);
@@ -726,10 +730,10 @@ async function releaseTask() {
 }
 gulp.task('release', gulp.series(parseArgs, releaseTask));
 
-async function release({ publishDir, configs, engineSdk, engineSdkReceipt, engineCommit, dependenciesInstalled }) {
+async function release({ publishDir, configs, engineSdk, engineSdkReceipt, engineCommit, dependenciesInstalled, npmPlatforms }) {
     context.publishDir = path.resolve(context.rootDir, publishDir);
     context.configs = configs.map(config => ({ notarize: true, ...config }));
-    context.args = { engineSdk, engineSdkReceipt, engineCommit, dependenciesInstalled };
+    context.args = { engineSdk, engineSdkReceipt, engineCommit, dependenciesInstalled, npmPlatforms };
     await releaseTask();
     return context.results;
 }

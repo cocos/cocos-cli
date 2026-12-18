@@ -598,7 +598,8 @@ test('Electron release validates source, protects existing outputs and creates Z
             else fs.writeFileSync(dest, '{}');
         };
         let componentsZip;
-        require('./workflow/release-cli-components').packReleaseCliComponents = async releases => {
+        require('./workflow/release-cli-components').packReleaseCliComponents = async (releases, options) => {
+            require('node:assert/strict').equal(options.npmPlatforms, mode !== 'sdk-platforms');
             const { zipFile, releaseDir } = releases.nodejs ?? releases.electron;
             const fs = require('node:fs');
             if (!fs.existsSync(zipFile)) throw Error('CLI components must use an already built release');
@@ -635,6 +636,7 @@ test('Electron release validates source, protects existing outputs and creates Z
         } else {
             process.argv = ['node', 'release', '--publish-dir', publishDir, '--publish-name', 'custom',
                 '--electron', ['upload', 'upload-fails', 'invalid-env'].includes(mode) ? '--upload' : '--zip'];
+            if (mode === 'sdk-platforms') process.argv.push('--no-npm-platforms');
             gulp.series('release')(failed);
         }
     `, source, output, mode], { cwd: root, encoding: 'utf8', timeout: 60000, env: { ...process.env,
@@ -712,6 +714,8 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.notEqual(collision.status, 0);
     assert.match(collision.stdout + collision.stderr, /EEXIST|already exists/);
     assert.equal(fs.readFileSync(important, 'utf8'), 'preserve');
+    const sdkPlatforms = run(path.join(work, 'sdk platforms'), 'sdk-platforms');
+    assert.equal(sdkPlatforms.status, 0, sdkPlatforms.stdout + sdkPlatforms.stderr);
     const upload = run(path.join(work, 'upload with spaces'), 'upload');
     assert.equal(upload.status, 0, upload.stdout + upload.stderr);
     assert.match(upload.stdout, /Both ZIPs ready for FTP[\s\S]*Validated metadata ready/);
