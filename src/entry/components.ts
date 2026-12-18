@@ -409,18 +409,22 @@ export async function ensureComponents(names: readonly string[], install: CliIns
             const installed: string[] = [];
             // 等锁的时候别的进程可能已经装了一部分
             installedNames.delete(install.root);
+            // 每个组件在一次安装里只换一次压缩包：下载源来回换登记的那一份时，不能占着锁一直装下去
+            const replaced = new Set<string>();
             for (let name = missing(install, index, names)[0]; name; name = missing(install, index, names)[0]) {
                 try {
                     await installComponent(install, index, name, registry);
                 } catch (error) {
                     // 本机存的索引可能过时了：同一个修订号重新发布过这个组件（坏掉的压缩包重打了一份，地址是新的），
                     // 旧地址上的文件已经不在，或者内容和索引对不上。向下载源再要一次索引，它给这个组件登记的是另一份压缩包时装那一份；
-                    // 还是同一份就是真的装不上，报原来的错。
+                    // 还是同一份就是真的装不上，报原来的错。换过一次的那一份也装不上，同样报错，不再问下载源。
+                    if (replaced.has(name)) throw error;
                     const tried = artifactOf(index, name)?.artifact;
                     const fresh = await loadIndex(install, true).catch(() => index);
                     const current = artifactOf(fresh, name)?.artifact;
                     if (!tried || !current || (current.file === tried.file && current.sha256 === tried.sha256)) throw error;
                     console.error(`[CLI] The registry lists another archive of component ${name} now (${(error as Error)?.message ?? error}). Installing that one.`);
+                    replaced.add(name);
                     index = fresh;
                     continue;
                 }

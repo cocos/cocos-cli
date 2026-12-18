@@ -277,4 +277,29 @@ describe('scanning the platform directories', () => {
         expect(mockEnsurePlatformComponents).toHaveBeenCalledWith('wechatgame');
         expect(internals.platformRegisterInfoPool.get('wechatgame')!.path).toBe(half);
     });
+
+    it('does not load the configuration of a directory that is not usable, so the one the install writes later in the same process is the one registered', async () => {
+        // 解压到一半：清单在，配置文件是空的（合法的 JS，没有导出）
+        const halfPlugin = plugin(extra, 'WeChat', 'wechatgame', 'half extracted');
+        const halfBuiltin = plugin(builtin, 'android', 'android', 'half extracted');
+        for (const directory of [halfPlugin, halfBuiltin]) writeFileSync(join(directory, 'config.js'), '');
+        mockIsPlatformPluginInstalled.mockImplementation(directory => directory !== 'WeChat');
+        mockIsPlatformInstalled.mockImplementation(platform => platform !== 'android');
+        await internals.scanPlatforms();
+        expect(internals.platformRegisterInfoPool.size).toBe(0);
+        expect(mockIsPlatformPluginInstalled).toHaveBeenCalledWith('WeChat', 'wechatgame');
+        expect(mockIsPlatformInstalled).toHaveBeenCalledWith('android');
+
+        // 同一个进程把组件装完：配置文件写全了，安装记录也有了
+        mockEnsurePlatformComponents.mockImplementation(async platform => {
+            const [directory, name] = platform === 'android' ? [builtin, 'android'] : [extra, 'WeChat'];
+            plugin(directory, name, platform, 'complete');
+            if (platform === 'android') mockIsPlatformInstalled.mockReturnValue(true); else mockIsPlatformPluginInstalled.mockReturnValue(true);
+            return [platform];
+        });
+        for (const platform of ['wechatgame', 'android']) {
+            await expect(manager.ensurePlatform(platform)).resolves.toBe(true);
+            expect(internals.platformRegisterInfoPool.get(platform)!.config.displayName).toBe('complete');
+        }
+    });
 });

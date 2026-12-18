@@ -194,12 +194,16 @@ function scanExtensionBuilderHooks(root: string): ExtensionBuilderHook[] {
     return result;
 }
 
-function getRegisterInfo(root: string, dirName: string) : IPlatformRegisterInfo | null {
+/**
+ * 读一个平台目录声明的平台。usable 说这个目录现在能不能用（按组件下载的 CLI 里，解压到一半的目录不能用）：
+ * 不能用就不加载它的配置。Node 会把加载过的模块记住，解压到一半时加载到的空配置，等同一个进程把组件装完了也还是那份空的。
+ */
+function getRegisterInfo(root: string, dirName: string, usable: (directory: string, platform: string) => boolean) : IPlatformRegisterInfo | null {
     const packageJSONPath = join(root, 'package.json');
     if (existsSync(packageJSONPath)) {
         const packageJSON = require(packageJSONPath);
         const builder: IPackageRegisterInfo = packageJSON.contributes.builder;
-        if (!builder.register) {
+        if (!builder.register || !usable(dirName, builder.platform)) {
             return null;
         }
         return {
@@ -214,6 +218,9 @@ function getRegisterInfo(root: string, dirName: string) : IPlatformRegisterInfo 
 
     if (utils.Path.contains(GlobalPaths.workspace, root)) {
         if (PLATFORMS.includes(dirName)) {
+            if (!usable(dirName, basename(root))) {
+                return null;
+            }
             return {
                 platform: basename(root),
                 path: root,
@@ -229,12 +236,12 @@ function getRegisterInfo(root: string, dirName: string) : IPlatformRegisterInfo 
     throw new Error(`Can not find package.json in root: ${root}`);
 }
 
-async function scanPluginRoot(root: string): Promise<IPlatformRegisterInfo[]>{
+async function scanPluginRoot(root: string, usable: (directory: string, platform: string) => boolean): Promise<IPlatformRegisterInfo[]>{
     const dirNames = readdirSync(root);
     const res: IPlatformRegisterInfo[] = [];
     for (const dirName of dirNames) {
         try {
-            const registerInfo = await getRegisterInfo(join(root, dirName), dirName);
+            const registerInfo = await getRegisterInfo(join(root, dirName), dirName, usable);
             // eslint-disable-next-line @typescript-eslint/no-unused-expressions
             registerInfo && res.push(registerInfo);
         } catch (error) {
@@ -420,13 +427,11 @@ export class PluginManager extends EventEmitter {
             if (!existsSync(root)) {
                 continue;
             }
-            for (const info of await scanPluginRoot(root)) {
-                // 按组件下载的 CLI：组件装出来的平台目录在、组件却没有装完的记录，是上次解压到一半留下的，不能用。
-                // 不记它，用到这个平台时会当作没装，重新装一遍。
-                // 自带平台都是组件装的；packages/platforms 里只有下载源提供的插件是，本机另外放的插件照常用。
-                if (builtin ? !isPlatformInstalled(info.platform) : !isPlatformPluginInstalled(basename(info.path), info.platform)) {
-                    continue;
-                }
+            // 按组件下载的 CLI：组件装出来的平台目录在、组件却没有装完的记录，是上次解压到一半留下的，不能用。
+            // 不记它，也不加载它的配置，用到这个平台时会当作没装，重新装一遍。
+            // 自带平台都是组件装的；packages/platforms 里只有下载源提供的插件是，本机另外放的插件照常用。
+            const usable = (directory: string, platform: string) => builtin ? isPlatformInstalled(platform) : isPlatformPluginInstalled(directory, platform);
+            for (const info of await scanPluginRoot(root, usable)) {
                 // 和只扫一遍时一样，扫到的每个目录都登记翻译，按目录的先后：替换自带平台的插件可以沿用自带的文案
                 if (!this.scannedPlatformPaths.has(info.path)) {
                     this.scannedPlatformPaths.add(info.path);

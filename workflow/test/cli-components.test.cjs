@@ -1107,6 +1107,63 @@ test('an install whose stored index names an archive that was published again un
     await assert.rejects(ensureComponents(['extras'], install), /sha256|SHA-256|digest|checksum/i);
 });
 
+test('an install replaces the archive of a component once: a registry that lists yet another unusable archive gets the error, and the lock is released', needsBuild, async t => {
+    const { resolveCliInstall, ensureComponents, INDEX_REFRESH_INTERVAL_MS } = manager();
+    const { root, output, entry, env, summary } = await installedEntry(t);
+    const install = resolveCliInstall(entry, env);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const indexFile = path.join(output, '1.2.3', revisionTag(summary), 'index.json');
+    const artifactOf = name => read(indexFile).components[name].artifacts[host];
+    const damage = artifact => {
+        const bytes = fs.readFileSync(path.join(output, artifact.file));
+        bytes[bytes.length - 1] ^= 0xff;
+        fs.writeFileSync(path.join(output, artifact.file), bytes);
+    };
+    /** Makes the registry list the same unusable bytes of c under another name, as a publisher that keeps publishing broken archives would. */
+    const listAnother = () => {
+        const index = read(indexFile);
+        const artifact = index.components.c.artifacts[host];
+        const file = artifact.file.replace(/-[0-9a-f]+\.tgz$/, `-${String(Date.now()).padStart(16, '0').slice(-16)}.tgz`);
+        assert.notEqual(file, artifact.file);
+        fs.copyFileSync(path.join(output, artifact.file), path.join(output, file));
+        artifact.file = file;
+        write(path.dirname(indexFile), 'index.json', index);
+    };
+    const messages = [];
+    let changes = 0;
+    t.mock.method(console, 'error', message => {
+        messages.push(String(message));
+        // While a replacement is being installed, the registry changes what it lists again, and the time between two refreshes of the index passes.
+        if (/lists another archive of component c/.test(String(message)) && changes++ < 3) {
+            t.mock.timers.tick(INDEX_REFRESH_INTERVAL_MS);
+            listAnother();
+            t.mock.timers.tick(INDEX_REFRESH_INTERVAL_MS);
+        }
+    });
+    // The store has the index as it was first published.
+    assert.deepEqual(await ensureComponents(['base'], install), ['base']);
+    t.mock.timers.tick(INDEX_REFRESH_INTERVAL_MS);
+
+    // The archive the store knows is damaged, and so is the one published in its place.
+    damage(artifactOf('c'));
+    const first = artifactOf('c');
+    const later = new Date(Date.now() + 60_000);
+    fs.utimesSync(path.join(root, 'dist/c/index.js'), later, later);
+    assert.equal((await packCliComponents({ source: root, output })).revision, summary.revision);
+    const second = artifactOf('c');
+    assert.notEqual(second.file, first.file);
+    damage(second);
+
+    await assert.rejects(ensureComponents(['c'], install), /sha256|SHA-256|digest|checksum/i);
+    assert.notEqual(artifactOf('c').file, second.file, 'the registry lists a third archive by then');
+    assert.equal(messages.filter(message => /lists another archive of component c/.test(message)).length, 1);
+    assert.equal(messages.filter(message => /Downloading component c \(/.test(message)).length, 2, 'the archive the store knew, and one replacement');
+
+    // The lock is free again: another component installs.
+    t.mock.timers.tick(INDEX_REFRESH_INTERVAL_MS);
+    assert.deepEqual(await ensureComponents(['extras'], install), ['extras']);
+});
+
 test('--all leaves out a component when something it depends on cannot be installed on this machine, and installs the rest', needsBuild, async t => {
     const { resolveCliInstall, availableComponents, ensureComponents } = manager();
     const { entry, env, summary, output } = await installedEntry(t);
