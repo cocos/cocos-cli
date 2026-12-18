@@ -222,7 +222,8 @@ async function uploadPlatformNpmArchives(packages, { lockContent, env = process.
     try {
         validateFtpEnvironment(env, 'COCOS_NPM_URL');
         const downloadBase = env.COCOS_NPM_URL;
-        const locked = new Map(Object.entries(parsePlatformReleaseLock(lockContent)));
+        const { platforms, releaseId, archiveDigests } = parsePlatformReleaseLock(lockContent);
+        const locked = new Map(Object.entries(platforms));
         const lockSha256 = createHash('sha256').update(lockContent).digest('hex');
         const lockUrl = platformReleaseLockUrl(downloadBase, lockSha256);
         const connect = () => client.access({
@@ -230,11 +231,15 @@ async function uploadPlatformNpmArchives(packages, { lockContent, env = process.
             user: env.ORG_FTP_USER, password: env.ORG_FTP_PASS, secure: env.FTP_SECURE === 'true',
         });
         const plans = packages.map(({ record, file }) => {
-            const url = platformNpmRoot(downloadBase, record.platform, record.commit);
+            const url = platformNpmRoot(downloadBase, record.platform, record.commit, releaseId);
             validatePlatformNpmRecord(record, { ...record, targets: ['win32-x64', 'darwin-arm64'] });
-            if (locked.get(record.platform) !== record.commit) throw new Error('npm package does not match the platform release lock: ' + record.platform);
+            if (locked.get(record.platform) !== record.commit ||
+                (releaseId !== undefined && archiveDigests[record.platform] !== record.sha256)) {
+                throw new Error('npm package does not match the platform release lock: ' + record.platform);
+            }
             locked.delete(record.platform);
-            return { record, file, url };
+            const published = releaseId === undefined ? record : { ...record, artifactName: record.filename };
+            return { record: published, file, url };
         });
         if (locked.size) throw new Error('Missing npm packages for the platform release lock: ' + [...locked.keys()].join(', '));
         await connect();
@@ -253,7 +258,10 @@ async function uploadPlatformNpmArchives(packages, { lockContent, env = process.
                 const entries = await client.list();
                 if (entries.some(entry => entry.name === receiptName)) {
                     const published = validatePlatformNpmRecord(await readPlatformNpmRecord(client), record);
-                    const name = platformNpmFilename(published);
+                    if (releaseId !== undefined && published.sha256 !== record.sha256) {
+                        throw new Error('Platform npm release record digest does not match the release lock: ' + record.platform);
+                    }
+                    const name = published.artifactName ?? platformNpmFilename(published);
                     if (entries.some(entry => entry.name === name)) {
                         if (await remoteSha256(client, name) !== published.sha256) {
                             throw new Error('Platform npm archive SHA-256 mismatch: ' + name);
@@ -262,7 +270,7 @@ async function uploadPlatformNpmArchives(packages, { lockContent, env = process.
                         return;
                     }
                 }
-                const name = platformNpmFilename(record);
+                const name = record.artifactName ?? platformNpmFilename(record);
                 if (entries.some(entry => entry.name === name)) {
                     if (await remoteSha256(client, name) !== record.sha256) {
                         throw new Error('Platform npm archive SHA-256 mismatch: ' + name);

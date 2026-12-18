@@ -76,7 +76,7 @@ async function downloadPlatformReleaseLock(downloadBase, sha256, fetcher) {
         if ((await fs.stat(file)).size > maxLockBytes || await sha256File(file) !== sha256) {
             throw new Error('Platform release lock size or SHA-256 mismatch: ' + sha256);
         }
-        return { lock: parsePlatformReleaseLock(await fs.readFile(file)), sha256 };
+        return { ...parsePlatformReleaseLock(await fs.readFile(file)), sha256 };
     } finally {
         await fs.rm(workspace, { recursive: true, force: true });
     }
@@ -186,7 +186,7 @@ async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.e
     releaseLockSha256 = process.env.COCOS_PLATFORM_RELEASE_LOCK_SHA256,
     sourceToken = process.env.COCOS_SOURCE_READ_TOKEN, sourceFetcher = fetch }) {
     if (!downloadBase?.trim()) throw new Error('Set COCOS_NPM_URL to the platform npm download directory');
-    const { lock, sha256 } = await downloadPlatformReleaseLock(downloadBase, releaseLockSha256, fetcher);
+    const { platforms: lock, releaseId, archiveDigests, sha256 } = await downloadPlatformReleaseLock(downloadBase, releaseLockSha256, fetcher);
     const token = sourceToken || readSourceToken();
     await assertCurrentPlatformCommits(lock, token, sourceFetcher);
     console.log('Platform release lock SHA-256: ' + sha256);
@@ -198,7 +198,7 @@ async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.e
     const result = files.filter(file => !file.path.startsWith('packages/platforms/'));
     for (const [platform, commit] of Object.entries(lock)) {
         const prefix = 'packages/platforms/' + platform + '/';
-        const url = platformNpmRoot(downloadBase, platform, commit).href;
+        const url = platformNpmRoot(downloadBase, platform, commit, releaseId).href;
         const workspace = await fs.mkdtemp(join(tmpdir(), 'cocos-platform-npm-'));
         try {
             const recordFile = join(workspace, receiptName);
@@ -207,6 +207,9 @@ async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.e
             const record = validatePlatformNpmRecord(JSON.parse(await fs.readFile(recordFile, 'utf8')), {
                 platform, commit, targets: [target, 'win32-x64', 'darwin-arm64'],
             });
+            if (releaseId !== undefined && record.sha256 !== archiveDigests[platform]) {
+                throw new Error('Platform npm release record digest does not match the release lock: ' + platform);
+            }
             const name = record.artifactName ?? platformNpmFilename(record);
             const archive = join(workspace, name);
             await downloadFromMirror(url, name, archive, fetcher);
