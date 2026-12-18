@@ -506,6 +506,7 @@ export declare interface AnimationMaskChange {
     recursive?: boolean;
 }
 export declare interface AnimationMaskDump {
+    rootEnabled?: boolean;
     version: 1;
     assetUuid: string;
     joints: AnimationMaskJoint[];
@@ -12104,6 +12105,7 @@ export declare interface AnimationMaskChange {
     recursive?: boolean;
 }
 export declare interface AnimationMaskDump {
+    rootEnabled?: boolean;
     version: 1;
     assetUuid: string;
     joints: AnimationMaskJoint[];

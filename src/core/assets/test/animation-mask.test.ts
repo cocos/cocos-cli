@@ -101,6 +101,33 @@ describe('AnimationMask serialization', () => {
         expect(parseAnimationMaskSource(reopened.serialize([])).joints).toEqual([]);
     });
 
+    test.each([true, false])('reports an explicit root state of %s without an editable root', (enabled) => {
+        const mask = parseAnimationMaskSource([{ ...root, _jointMasks: [{ __id__: 1 }] }, { ...joint, path: '', enabled }]);
+        expect(jointMasksToDump('mask', mask.joints)).toStrictEqual({ version: 1, assetUuid: 'mask', joints: [], rootEnabled: enabled });
+        expect(jointMasksToDump('mask', [joint])).not.toHaveProperty('rootEnabled');
+    });
+
+    test('edits only the enabled flag and preserves source paths, omitted fields and unknown metadata', () => {
+        const child = { __type__: 'cc.JointMask', path: ' Root//Leg ', extra: 7 };
+        const untouched = { path: 'Other', metadata: { x: 1 } };
+        const source = [{ ...root, _jointMasks: [{ ...untouched }, { __id__: 1 }] }, { ...child }];
+        const mask = parseAnimationMaskSource(source);
+        expect(mask.serialize(mask.joints)).toStrictEqual([{ ...root, _jointMasks: [untouched, { __id__: 1 }] }, child]);
+        expect(mask.serialize(applyJointChanges(mask.joints, [{ path: 'Root/Leg', enabled: false }]))).toStrictEqual([
+            { ...root, _jointMasks: [untouched, { __id__: 1 }] }, { ...child, enabled: false },
+        ]);
+        expect(parseAnimationMaskSource({ ...root }).serialize([])).toStrictEqual(root);
+    });
+
+    test.each([{ ...joint, enabled: 0 }, { ...joint, __type__: 'cc.Node' }, { __id__: 1, path: 'Other' }])(
+        'rejects ambiguous joint data before modifying any source fields: %j', (entry) => {
+            const source = [{ ...root, _jointMasks: [entry] }, joint];
+            const original = JSON.stringify(source);
+            expect(() => parseAnimationMaskSource(source)).toThrow();
+            expect(JSON.stringify(source)).toBe(original);
+        },
+    );
+
     test('keeps an empty root path through inline saves and hides it from the editable tree', () => {
         const rootJoint = { ...joint, path: '' };
         const mask = parseAnimationMaskSource({ ...root, _jointMasks: [{ ...rootJoint }] });

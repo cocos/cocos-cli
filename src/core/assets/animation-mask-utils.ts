@@ -77,6 +77,9 @@ export function parseAnimationMaskSource(source: unknown) {
         assertRecord(entry, 'Invalid AnimationMask joint');
         let joint = entry;
         if ('__id__' in entry) {
+            if (Object.keys(entry).length !== 1) {
+                throw new Error('Ambiguous AnimationMask joint reference');
+            }
             const id = entry.__id__;
             const target = table && typeof id === 'number' && Number.isInteger(id) && id > 0 ? table[id] : undefined;
             assertRecord(target, 'Invalid AnimationMask joint reference');
@@ -84,6 +87,12 @@ export function parseAnimationMaskSource(source: unknown) {
                 throw new Error('Invalid AnimationMask joint reference type');
             }
             joint = target;
+        }
+        if (joint.__type__ !== undefined && joint.__type__ !== JOINT_MASK_TYPE) {
+            throw new Error('Invalid AnimationMask joint type');
+        }
+        if (joint.enabled !== undefined && typeof joint.enabled !== 'boolean') {
+            throw new Error('Invalid AnimationMask joint enabled value');
         }
         if (typeof joint.path !== 'string' || (joint.path !== '' && !normalizeJointPath(joint.path))) {
             throw new Error('Invalid AnimationMask joint path');
@@ -94,11 +103,15 @@ export function parseAnimationMaskSource(source: unknown) {
 
     const serialize = (next: SerializedJointMask[]) => {
         const previous = root._jointMasks;
+        if (previous === undefined && next.length === 0) {
+            return source;
+        }
         root._jointMasks = next.map((mask) => {
             const original = originals.get(mask.path);
             if (original) {
-                if (mask.path !== '') {
-                    Object.assign(original.joint, mask);
+                // Normalized paths identify joints only. Preserve source spelling and omitted defaults.
+                if (mask.path !== '' && mask.enabled !== (original.joint.enabled ?? true)) {
+                    original.joint.enabled = mask.enabled;
                 }
                 return original.entry;
             }
@@ -131,9 +144,11 @@ function trimClearedJoints(table: unknown[], previous: unknown[]): void {
 
 export function jointMasksToDump(assetUuid: string, jointMasks: SerializedJointMask[]): AnimationMaskDump {
     const nodeMap = new Map<string, AnimationMaskJoint>();
+    let rootEnabled: boolean | undefined;
     for (const mask of jointMasks) {
         // The engine accepts the root itself, but the editable tree only exposes descendants.
         if (mask.path === '') {
+            rootEnabled = mask.enabled;
             continue;
         }
         nodeMap.set(mask.path, {
@@ -159,6 +174,7 @@ export function jointMasksToDump(assetUuid: string, jointMasks: SerializedJointM
         version: 1,
         assetUuid,
         joints: roots,
+        ...(rootEnabled === undefined ? {} : { rootEnabled }),
     };
 }
 
