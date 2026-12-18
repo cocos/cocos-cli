@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath, pathToFileURL } = require('node:url');
 const { projectConfigSection } = require('./engine-selection.cjs');
+const { collectModules } = require('./playtest-modules.cjs');
 
 // Keep the gate, managed replay and its disposable build copy on the same set of project inputs.
 const baseFiles = [
@@ -50,9 +51,8 @@ function checkContents(dir) {
     }
 }
 
-// The script compiler resolves imports and scopes against the map URL, not
-// the project root. Copy only explicitly referenced project files or prefixes.
-function configuredInputs(root, files, digest) {
+// Both the shadow and the proof use the same local module closure.
+function configuredInputs(root, files, digest, databases, project) {
     const config = section => projectConfigSection(root, section, { local: true }).value;
     const extra = new Set();
     function include(file, prefix = false) {
@@ -62,12 +62,14 @@ function configuredInputs(root, files, digest) {
             throw new Error(`无法隔离试玩输入，请将引用移入项目资源目录：${file}`);
         }
         const info = fs.statSync(file, { throwIfNoEntry: false });
-        if (!info || extra.has(name)) return;
+        if (!info) return false;
+        if (extra.has(name)) return true;
         if (!info.isFile() && !(prefix && info.isDirectory())) {
             throw new Error(`试玩输入需指向普通文件或映射前缀目录：${name}`);
         }
         // Project dependencies have their own scanner and shadow link.
-        if (first === 'node_modules' || files.some(parent => contains(path.join(root, parent), file))) return;
+        if (first === 'node_modules') return false;
+        if (files.some(parent => contains(path.join(root, parent), file))) return true;
         if (info.isDirectory()) {
             checkMount(root, file);
             checkContents(file);
@@ -75,6 +77,7 @@ function configuredInputs(root, files, digest) {
             throw new Error(`试玩输入需指向项目内的普通文件：${name}`);
         }
         extra.add(name);
+        return true;
     }
 
     function input(value) {
@@ -97,8 +100,10 @@ function configuredInputs(root, files, digest) {
     for (const layer of [splash?.logo, splash?.background]) {
         if (layer?.type === 'custom') input(layer.image);
     }
-    const mapFile = input(config('script')?.importMap);
+    const script = config('script');
+    const mapFile = input(script?.importMap);
     const map = mapFile && readConfig(mapFile);
+    const entries = new Set();
     if (map) {
         const base = pathToFileURL(mapFile);
         for (const group of [map.imports, ...Object.values(map.scopes ?? {})]) {
@@ -107,19 +112,26 @@ function configuredInputs(root, files, digest) {
                 const url = new URL(address, base);
                 if (['db:', 'data:', 'virtual:'].includes(url.protocol)) continue;
                 if (url.protocol !== 'file:') throw new Error(`无法核对脚本映射，请改用项目内的本地文件：${address}`);
-                include(fileURLToPath(url), key.endsWith('/') && address.endsWith('/'));
+                const file = path.resolve(fileURLToPath(url));
+                if (include(file, key.endsWith('/') && address.endsWith('/'))) entries.add(file);
             }
         }
+    }
+    try {
+        collectModules({ root, project, databases, script, map, mapFile, entries, include, readConfig });
+    } catch (error) {
+        error.code = 'PLAYTEST_MODULE_INPUT';
+        throw error;
     }
     for (const name of [...extra].sort((a, b) => a.length - b.length)) {
         if (!files.some(parent => contains(path.join(root, parent), path.join(root, name)))) files.push(name);
     }
 }
 
-function projectFiles(root, digest) {
+function projectFiles(root, digest, project = root) {
     root = fs.realpathSync.native(root);
     const extensions = path.join(root, 'extensions');
-    const registered = new Set();
+    const databases = new Map([['assets', path.join(root, 'assets')]]);
     const mounts = [];
     // Match project mount discovery in src/core/assets/asset-config.ts without loading extension code.
     for (const dir of fs.existsSync(extensions) ? fs.readdirSync(extensions, { withFileTypes: true }) : []) {
@@ -129,7 +141,7 @@ function projectFiles(root, digest) {
         const mount = pkg?.contributions?.['asset-db']?.mount;
         if (pkg?.name === 'localization-editor' || !mount?.path || typeof mount.path !== 'string') continue;
         const database = mount.name || (typeof pkg.name === 'string' && pkg.name) || dir.name;
-        if (registered.has(database)) continue;
+        if (databases.has(database)) continue;
         const target = path.join(extension, mount.path);
         if (!fs.existsSync(target)) continue;
         if (mount.enable) {
@@ -139,7 +151,7 @@ function projectFiles(root, digest) {
             if (readConfig(file)?.[mount.enable] !== true) continue;
         }
         const name = checkMount(root, target);
-        registered.add(database);
+        databases.set(database, target);
         // Record the effective database mapping even for an empty directory.
         digest?.update('mount\0' + JSON.stringify([database, name]) + '\0');
         mounts.push(name);
@@ -151,7 +163,7 @@ function projectFiles(root, digest) {
         checkContents(target);
         files.push(name);
     }
-    configuredInputs(root, files, digest);
+    configuredInputs(root, files, digest, databases, project);
     return files;
 }
 
@@ -176,7 +188,7 @@ function compareNames(left, right) {
 
 // This digest describes the files copied to the shadow project. Dependencies
 // and SDK contents are checked separately and never added to the copy list.
-function sourceFingerprint(root, { followDirectories = false } = {}) {
+function projectSnapshot(root, { followDirectories = false, project = root } = {}) {
     const hash = createHash('sha256');
     const chunk = Buffer.allocUnsafe(1024 * 1024);
     const realRoot = fs.realpathSync.native(root);
@@ -205,8 +217,13 @@ function sourceFingerprint(root, { followDirectories = false } = {}) {
             hash.update(`${path.relative(root, file)}\0`).update(fileHash(file, chunk));
         }
     }
-    for (const name of projectFiles(root, hash)) visit(path.join(root, name));
-    return hash.digest('hex');
+    const files = projectFiles(root, hash, project);
+    for (const name of files) visit(path.join(root, name));
+    return { files, source: hash.digest('hex') };
 }
 
-module.exports = { projectFiles, fileHash, sourceFingerprint };
+function sourceFingerprint(root, options) {
+    return projectSnapshot(root, options).source;
+}
+
+module.exports = { projectFiles, projectSnapshot, fileHash, sourceFingerprint };

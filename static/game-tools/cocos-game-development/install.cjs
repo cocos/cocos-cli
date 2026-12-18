@@ -6,7 +6,7 @@ const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { isUtf8 } = require('node:buffer');
 const { parseArgs } = require('node:util');
-const { releaseFiles, toolFile } = require('./scripts/agent-release.cjs');
+const { registerDistribution, releaseFiles, toolFile } = require('./scripts/agent-release.cjs');
 const { ensureStateIgnore } = require('./scripts/engine-state.cjs');
 
 const PACKAGE = 'cocos-game-development';
@@ -629,6 +629,7 @@ function main(argv) {
     if ((pinkDocs && (created || !upgrade)) || (upgrade && lstat(startup))) pinkStartupHook(project, pinkDocs, upgrade);
     if (values['pink-playtest']) pinkPlaytest(project, pinkDocs, upgrade, true);
     finishMigration(project, pinkDocs, upgrade);
+    registerDistribution({ HERE, fileHash, jsonBytes, writeFile }, project);
 }
 
 if (require.main === module) {

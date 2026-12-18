@@ -159,6 +159,23 @@ test('staged asset checks cover CLI importers and Spine atlas companions without
     assert.equal(check().status, 1);
 });
 
+test('a broken module can be submitted for repair but never counts as an unchanged delivery', t => {
+    const root = fixture(t);
+    const file = join(root, 'assets/game.ts');
+    const submit = { session_id: 'repair', hook_event_name: 'UserPromptSubmit', prompt: '修复模块引用' };
+    const stop = { ...submit, hook_event_name: 'Stop' };
+    fs.writeFileSync(file, 'export const load = (name: string) => import(name);');
+    for (const options of [{}, { projectPreview: true }]) {
+        assert.deepEqual(delivery(submit, root, options), {});
+        const rejected = delivery(stop, root, options);
+        assert.equal(rejected.continue, false);
+        assert.match(rejected.stopReason, /UNVERIFIED.*game\.ts.*动态模块/);
+    }
+    fs.writeFileSync(file, 'export const load = () => import("./rules.mjs");');
+    fs.writeFileSync(join(root, 'assets/rules.mjs'), 'export const ready = true;');
+    assert.equal(delivery(stop, root).hookSpecificOutput?.decision, 'block');
+});
+
 test('delivery only resumes once for a failure without new evidence', t => {
     const root = fixture(t);
     const event = { cwd: alternateCwd(root), session_id: 'session' };
@@ -554,7 +571,7 @@ async function gateFixture(t) {
     fs.mkdirSync(join(root, 'assets'), { recursive: true });
     fs.writeFileSync(join(root, 'package.json'), '{}');
     const gate = join(root, 'playtest-gate.cjs');
-    for (const file of ['playtest-gate.cjs', 'project-files.cjs', 'engine-selection.cjs', 'playtest-inputs.cjs', 'playtest-build.cjs']) {
+    for (const file of ['playtest-gate.cjs', 'project-files.cjs', 'engine-selection.cjs', 'playtest-inputs.cjs', 'playtest-modules.cjs', 'playtest-build.cjs']) {
         fs.copyFileSync(require.resolve(`${tools}/scripts/${file}`), join(root, file));
     }
     const build = join(root, 'build/web');

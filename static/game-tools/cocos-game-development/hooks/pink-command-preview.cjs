@@ -85,13 +85,23 @@ function begin(db) {
     if (!db.isTransaction) db.exec('BEGIN IMMEDIATE');
 }
 
+// A request may be asking to fix a broken import. An empty baseline can
+// never match a valid fingerprint. Stop and receipt checks remain strict.
+function submissionBaseline(read) {
+    try { return read(); }
+    catch (error) {
+        if (error.code !== 'PLAYTEST_MODULE_INPUT') throw error;
+        return '';
+    }
+}
+
 function commandTurn(db, event, key, fingerprint, run, timeout, options = {}) {
     const { repairLimit = 1, verifyUnedited = false, observedPass, newRequest = false,
         receiptSource } = options;
     db.exec(`CREATE TABLE IF NOT EXISTS command_sessions (id TEXT PRIMARY KEY, baseline TEXT,
         phase TEXT, source TEXT, diagnostic TEXT, started REAL, repairs INTEGER NOT NULL DEFAULT 0,
         submitted REAL NOT NULL DEFAULT 0)`);
-    const current = fingerprint();
+    const current = event === 'UserPromptSubmit' ? submissionBaseline(fingerprint) : fingerprint();
     const now = Date.now() / 1000;
     begin(db);
     const columns = new Set(db.prepare('PRAGMA table_info(command_sessions)').all().map(row => row.name));
@@ -177,4 +187,4 @@ function commandTurn(db, event, key, fingerprint, run, timeout, options = {}) {
     return { hookSpecificOutput: { hookEventName: 'Stop', decision: 'block', reason: reason + '\n修复后结束本轮，Hook 会对新版本再试玩一次。' } };
 }
 
-module.exports = { EXIT, ROLE_RECEIPTS, compact, executeReceipt, verdict, commandTurn, requiresPlaytest, unverified };
+module.exports = { EXIT, ROLE_RECEIPTS, compact, executeReceipt, verdict, commandTurn, requiresPlaytest, submissionBaseline, unverified };

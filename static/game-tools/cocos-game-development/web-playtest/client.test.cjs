@@ -40,6 +40,29 @@ async function collect(child) {
     return { exitCode, output, errors };
 }
 
+test('direct installers register the CLI compiler for local dependencies outside assets', t => {
+    const { root: sdk, put: sdkFile } = fixture(t);
+    sdkFile('dist/cli.js', '');
+    sdkFile('packages/engine/package.json', '{}');
+    const playwright = sdkFile('playwright.cjs', '');
+    for (const [entry, args] of [
+        ['../install.cjs', []], ['./install.cjs', ['--sdk', sdk, '--playwright', playwright]],
+    ]) {
+        const { root, put } = fixture(t);
+        put('assets/game.ts', "export * from '../rules.mjs';");
+        put('rules.mjs', 'export const start = true;');
+        const home = fixture(t).root;
+        const env = { ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home };
+        const run = args => spawnSync(process.execPath, args, { cwd: root, env, encoding: 'utf8' });
+        const installed = run([path.resolve(__dirname, entry), root, ...args]);
+        assert.equal(installed.status, 0, installed.stderr);
+        const files = run(['-e', 'const { projectFiles } = require("./tools/cocos-game-development/scripts/project-files.cjs");'
+            + 'console.log(JSON.stringify(projectFiles(process.cwd())))']);
+        assert.equal(files.status, 0, files.stderr);
+        assert.ok(JSON.parse(files.stdout).includes('rules.mjs'));
+    }
+});
+
 test('binds the current plan in a shell without cocos or Node on PATH', t => {
     const { root, put } = fixture(t, "cocos web's test-");
     installClient(root);

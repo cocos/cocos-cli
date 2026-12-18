@@ -6,7 +6,7 @@ const { join } = require('node:path');
 const { parseArgs } = require('node:util');
 const { DatabaseSync } = require('node:sqlite');
 const { readHook, emitHook, statePath, transaction } = require('./hook-io.cjs');
-const { commandTurn, executeReceipt, requiresPlaytest, verdict } = require('./pink-command-preview.cjs');
+const { commandTurn, executeReceipt, requiresPlaytest, submissionBaseline, verdict } = require('./pink-command-preview.cjs');
 
 const VERIFY = '尚缺当前版本和配置的有效试玩验收。请运行真实游戏，验证本次玩家操作与画面，保存报告，直到 cocos tools playtest-gate status 返回 PASS。';
 const UNVERIFIED = '试玩仍未验收，本轮已中止。请查看运行问题或证据报告，再继续此任务。';
@@ -84,7 +84,8 @@ function handle(document, project, options = {}) {
                 const row = lookup.get(key);
                 if (event === 'UserPromptSubmit') {
                     // A request to verify the game must recheck the served build even without a source edit.
-                    const baseline = gameplayRequest ? '' : !newRequest && row && row.phase !== 'checked' ? row.baseline : verify(root, 'delivery');
+                    const baseline = gameplayRequest ? '' : !newRequest && row && row.phase !== 'checked'
+                        ? row.baseline : submissionBaseline(() => verify(root, 'delivery'));
                     // A fresh rowid distinguishes two requests even when their baselines are identical.
                     db.prepare("INSERT OR REPLACE INTO sessions VALUES (?,?, 'pending')").run(key, baseline);
                     return {};
@@ -111,7 +112,9 @@ function handle(document, project, options = {}) {
                 return { hookSpecificOutput: { hookEventName: 'Stop', decision: 'block', reason: VERIFY } };
             });
         } finally { db.close(); }
-    } catch { return fail(event, UNAVAILABLE); }
+    } catch (error) {
+        return fail(event, error.code === 'PLAYTEST_MODULE_INPUT' ? '试玩 UNVERIFIED。' + error.message : UNAVAILABLE);
+    }
 }
 
 function main(argv) {

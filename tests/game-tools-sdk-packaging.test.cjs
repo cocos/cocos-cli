@@ -12,7 +12,8 @@ const bundle = 'static/game-tools/cocos-game-development';
 const knowledge = 'static/game-agent/cocos-game-development';
 const required = [`${bundle}/setup.cjs`, `${bundle}/scripts/engine-update.cjs`, `${bundle}/scripts/engine-state.cjs`,
     `${bundle}/scripts/project-files.cjs`, `${bundle}/scripts/playtest-build.cjs`, `${bundle}/scripts/playtest-control.cjs`,
-    `${bundle}/scripts/playtest-inputs.cjs`, `${bundle}/scripts/agent-update.cjs`, `${bundle}/scripts/agent-release.cjs`,
+    `${bundle}/scripts/playtest-inputs.cjs`, `${bundle}/scripts/playtest-modules.cjs`,
+    `${bundle}/scripts/agent-update.cjs`, `${bundle}/scripts/agent-release.cjs`,
     `${bundle}/web-playtest/client.cjs`, `${bundle}/web-playtest/build-inputs.cjs`, `${knowledge}/SKILL.md`];
 const releaseCollector = path.join(__dirname, '../workflow/release-files.js');
 const foreignDownload = 'static/tools/fixture-foreign-tool/binary';

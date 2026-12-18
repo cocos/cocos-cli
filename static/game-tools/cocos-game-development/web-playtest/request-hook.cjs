@@ -4,7 +4,7 @@ const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { emitHook, nodeToolCommand } = require('../hooks/hook-io.cjs');
-const { ROLE_RECEIPTS, commandTurn, requiresPlaytest, verdict } = require('../hooks/pink-command-preview.cjs');
+const { ROLE_RECEIPTS, commandTurn, requiresPlaytest, submissionBaseline, verdict } = require('../hooks/pink-command-preview.cjs');
 const { play } = require('../hooks/pink-project-preview.cjs');
 const { assertUnlinked, fileInfo, openState, sha, sourceFingerprint } = require('./web-source.cjs');
 const { inputFingerprint } = require('../scripts/playtest-inputs.cjs');
@@ -129,7 +129,7 @@ function submit(db, root, document, session, fingerprint) {
     if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('缺少本轮用户原文，请检查 UserPromptSubmit 事件。');
     const request = randomUUID().replace(/-/g, '');
     const verifyUnedited = requiresPlaytest(prompt);
-    const current = fingerprint();
+    const current = submissionBaseline(fingerprint);
     commandTurn(db, 'UserPromptSubmit', request, () => current, null, 480, { verifyUnedited });
     const old = db.prepare('SELECT id FROM web_turns WHERE session=?').get(session);
     if (old) db.prepare('DELETE FROM command_sessions WHERE id=?').run(old.id);
@@ -147,7 +147,7 @@ function event(db, root, document) {
     const session = sha(sessionId);
     // The browser reports the bytes staged in its disposable project. A turn
     // must also notice dependency-only repairs and changes to the SDK binding.
-    // No browser or SDK code needs to run just to record a prompt.
+    // Resolve script dependencies without starting a browser or loading game code.
     let source;
     const fingerprint = () => {
         source = sourceFingerprint(root);

@@ -8,7 +8,7 @@ const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { Worker } = require('node:worker_threads');
 const { matchesPlaytestEngine, resolvePlaytestEngine } = require('../scripts/engine-selection.cjs');
-const { projectFiles } = require('../scripts/project-files.cjs');
+const { projectFiles, projectSnapshot } = require('../scripts/project-files.cjs');
 const { serveFiles } = require('../scripts/serve-web.cjs');
 const { buildInputFingerprint } = require('./build-inputs.cjs');
 const { locateBrowser } = require('./portable-tools.cjs');
@@ -115,9 +115,9 @@ function effectImportError(log, requested, runtime) {
     return '';
 }
 
-function copyProject(root, shadow) {
+function copyProject(root, shadow, files = projectFiles(root)) {
     fs.mkdirSync(shadow);
-    for (const name of projectFiles(root)) {
+    for (const name of files) {
         if (name === 'node_modules/.package-lock.json') continue;
         const source = path.join(root, name);
         if (fs.statSync(source, { throwIfNoEntry: false })) fs.cpSync(source, path.join(shadow, name), { recursive: true, dereference: true });
@@ -272,7 +272,7 @@ async function run(context, signal) {
     if (context.requestEngineKey !== undefined && context.requestEngineKey !== resolved.engineKey) {
         return { retryInForeground: true };
     }
-    const source = sourceFingerprint(root);
+    const { source, files } = projectSnapshot(root);
     const tools = activeTools(context, resolved);
     const { sdk, node } = tools;
     assertUnlinked(root, path.relative(root, artifacts));
@@ -319,8 +319,8 @@ async function run(context, signal) {
             return receipt('UNVERIFIED', 'setup', `当前环境无法启动回环预览：${error.message}。请维护者在此受信任项目的本地终端启动 cocos tools playtest --serve，再从 PinK 试玩。`);
         }
         try {
-            copyProject(root, shadow);
-            if (sourceFingerprint(shadow) !== source || !fs.readFileSync(path.join(shadow, 'settings/game-agent-playtest.json')).equals(planBytes)) {
+            copyProject(root, shadow, files);
+            if (sourceFingerprint(shadow, { project: root }) !== source || !fs.readFileSync(path.join(shadow, 'settings/game-agent-playtest.json')).equals(planBytes)) {
                 return receipt('UNVERIFIED', 'build', '试玩副本与本次源码或方案不同，请验证当前版本。');
             }
             return await buildAndReplay({ context, tools, tmp, source, plan, planDigest, scenes, dest, shadow, localPlan,

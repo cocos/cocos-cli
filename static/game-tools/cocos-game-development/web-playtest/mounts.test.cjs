@@ -14,17 +14,18 @@ function fixture(t) {
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const root = path.join(dir, 'game');
     const shadow = path.join(dir, 'copy');
-    const put = (file, value) => {
+    const write = (file, text) => {
         const target = path.join(root, file);
         fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.writeFileSync(target, JSON.stringify(value));
+        fs.writeFileSync(target, text);
     };
+    const put = (file, value) => write(file, JSON.stringify(value));
     const mount = (name, target, options = {}) => put(`extensions/${name}/package.json`, {
         name, contributions: { 'asset-db': { mount: { path: target, ...options } } },
     });
     const hashes = () => [sourceFingerprint(root), gameFingerprint(root)];
     put('package.json', { name: 'game' });
-    return { root, shadow, put, mount, hashes };
+    return { root, shadow, write, put, mount, hashes };
 }
 
 test('stages project mounts in place and invalidates both fingerprints when a mounted asset changes', t => {
@@ -136,6 +137,78 @@ test('stages the configured import map, imports, scoped targets, splash images a
     fs.unlinkSync(path.join(root, 'maps/imports.json'));
     hashes().forEach((value, i) => assert.notEqual(value, before[i]));
 });
+
+test('a prefix mapping follows re-exports, cycles and literal imports outside the mapped directory', t => {
+    const { root, shadow, write, put, hashes } = fixture(t);
+    put('settings/cocos.config.json', { script: { importMap: 'project://map.json' } });
+    put('map.json', { imports: { 'rules/': './local-rules/' } });
+    write('assets/play.mjs', "import { load } from 'rules/main.mjs'; load();");
+    write('local-rules/main.mjs', "export * from '../shared/load.mjs';");
+    write('shared/load.mjs', "import '../local-rules/main.mjs'; export const load = () => import('../actions/fire.mjs');");
+    write('actions/fire.mjs', 'export const shots = 1;');
+    write('actions/private.mjs', 'export const secret = 0;');
+    const before = hashes();
+    copyProject(root, shadow);
+    for (const name of ['local-rules/main.mjs', 'shared/load.mjs', 'actions/fire.mjs']) {
+        assert.equal(fs.readFileSync(path.join(shadow, name), 'utf8'), fs.readFileSync(path.join(root, name), 'utf8'));
+    }
+    assert.deepEqual([sourceFingerprint(shadow), gameFingerprint(shadow)], before);
+    assert.ok(!fs.existsSync(path.join(shadow, 'actions/private.mjs')));
+    write('actions/private.mjs', 'export const secret = 1;');
+    assert.deepEqual(hashes(), before);
+    write('actions/fire.mjs', 'export const shots = 0;');
+    hashes().forEach((value, i) => assert.notEqual(value, before[i]));
+});
+
+test('asset scripts reach local CommonJS dependencies without an import map and skip type-only imports', t => {
+    const { root, shadow, write, hashes } = fixture(t);
+    write('assets/main.ts', [
+        "import type { Score } from '../private/types';",
+        "import { run } from './entry';",
+        'export const score: Score = run();',
+    ].join('\n'));
+    write('assets/entry.ts', "import rules from '../rules/main.cjs'; export const run = () => rules();");
+    write('rules/main.cjs', "module.exports = require('./score');");
+    write('rules/score.js', 'module.exports = () => 1;');
+    write('rules/unused.js', 'module.exports = 0;');
+    const before = hashes();
+    copyProject(root, shadow);
+    assert.ok(fs.existsSync(path.join(shadow, 'rules/main.cjs')));
+    assert.ok(fs.existsSync(path.join(shadow, 'rules/score.js')));
+    assert.ok(!fs.existsSync(path.join(shadow, 'rules/unused.js')));
+    assert.deepEqual([sourceFingerprint(shadow), gameFingerprint(shadow)], before);
+    write('rules/score.js', 'module.exports = () => 2;');
+    hashes().forEach((value, i) => assert.notEqual(value, before[i]));
+});
+
+test('ModLo resolves local package self-exports from a mounted script', t => {
+    const { root, shadow, write, put, mount, hashes } = fixture(t);
+    mount('extension', '../../levels');
+    put('package.json', { name: '@demo/game', exports: { './fire': { cc: './rules/fire.mjs' } } });
+    write('levels/play.ts', "import { fire } from '@demo/game/fire'; fire();");
+    write('rules/fire.mjs', 'export function fire() {}');
+    const before = hashes();
+    copyProject(root, shadow);
+    assert.ok(fs.existsSync(path.join(shadow, 'rules/fire.mjs')));
+    assert.deepEqual([sourceFingerprint(shadow), gameFingerprint(shadow)], before);
+    write('rules/fire.mjs', 'export function fire() { return 1; }');
+    hashes().forEach((value, i) => assert.notEqual(value, before[i]));
+});
+
+for (const [kind, code] of [
+    ['missing re-export', "export * from './missing.mjs';"],
+    ['non-literal import', 'export const load = name => import(name);'],
+]) {
+    test(`staging and both fingerprints reject a transitive ${kind}`, t => {
+        const { root, shadow, write, hashes } = fixture(t);
+        write('assets/play.mjs', "import '../rules/main.mjs';");
+        write('rules/main.mjs', 'export const ready = true;');
+        assert.doesNotThrow(hashes);
+        write('rules/main.mjs', code);
+        for (const read of [sourceFingerprint, gameFingerprint]) assert.throws(() => read(root));
+        assert.throws(() => copyProject(root, shadow));
+    });
+}
 
 test('absolute configuration files are tracked in place and profile overrides win', t => {
     const { root, shadow, put, hashes } = fixture(t);

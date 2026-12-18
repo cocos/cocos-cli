@@ -412,6 +412,12 @@ describe('cocos agent install', () => {
         const startupContext = JSON.parse(startup.stdout).hookSpecificOutput.additionalContext;
         expect(startupContext).toContain('项目已执行 Cocos 开工检查');
         expect(startupContext).toContain('工程试玩入口 cocos tools playtest');
+        const script = join(game, 'assets/controls.ts');
+        writeFileSync(script, "export * from '../missing.mjs';");
+        expect(hook(submit).hookSpecificOutput.additionalContext).toContain('有可玩内容后');
+        expect(hook({ hook_event_name: 'Stop' }).stopReason).toMatch(/UNVERIFIED.*controls\.ts.*missing\.mjs/);
+        writeFileSync(script, "export * from '../controls.mjs';");
+        writeFileSync(join(game, 'controls.mjs'), 'export const jump = true;');
         const start = hook(submit);
         expect(start.hookSpecificOutput.additionalContext).toContain('有可玩内容后');
         const requestId = start.hookSpecificOutput.additionalContext.match(/cocos tools playtest bind ([a-f0-9]{32})/)?.[1];
@@ -517,9 +523,14 @@ const linkType = process.platform === 'win32' ? execFileSync('powershell.exe', [
 }).trim() : null;
 // Resolve the shadow project and its dependencies before the preview client removes it.
 console.log(JSON.stringify({ args, builder: 'project SDK B', shadowProject: realpathSync.native(project),
-    shadowDependencies: realpathSync.native(dependencies), linkType }));
+    shadowDependencies: realpathSync.native(dependencies), linkType,
+    rule: require('node:fs').readFileSync(join(project, 'rules/door.mjs'), 'utf8') }));
 process.exitCode = 1;
 `);
+        mkdirSync(join(game, 'rules'));
+        writeFileSync(join(game, 'assets/door.ts'), "export * from '../rules/main.mjs';");
+        writeFileSync(join(game, 'rules/main.mjs'), "export * from './door.mjs';");
+        writeFileSync(join(game, 'rules/door.mjs'), 'export const open = true;');
         writeFileSync(join(game, 'assets/Main.scene'), '[]');
         writeFileSync(join(game, 'assets/Main.scene.meta'), '{"uuid":"a988ceee-d9be-11f1-a3ac-1f3225e85d57"}');
         writeFileSync(join(game, 'settings/game-agent-playtest.json'), JSON.stringify({
@@ -552,7 +563,8 @@ process.exitCode = 1;
         const preview = runNode(`${webTools}/bench-preview.cjs`);
         const receipt = JSON.parse(preview.stdout);
         expect(receipt.stage).toBe('build');
-        const { args, shadowProject, shadowDependencies, linkType } = JSON.parse(readFileSync(join(game, receipt.evidence), 'utf8'));
+        const { args, shadowProject, shadowDependencies, linkType, rule } = JSON.parse(readFileSync(join(game, receipt.evidence), 'utf8'));
+        expect(rule).toBe('export const open = true;');
         expect(args.slice(0, 4)).toEqual(['--engine-path', expect.any(String), 'build', '--project']);
         expectSamePath(args[1], engine);
         expect(isAbsolute(args[4])).toBe(true);

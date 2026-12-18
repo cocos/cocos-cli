@@ -201,6 +201,52 @@ test('standalone proof expires when only the configured compilation engine chang
     await assertProofExpiresAfter(game, () => fs.writeFileSync(input, 'function fire() {}'));
 });
 
+test('a mapped module re-export is staged and its sibling edit expires the standalone proof', browser, async t => {
+    const { ModLo } = require('@cocos/creator-programming-mod-lo/lib/mod-lo');
+    const { rollup } = require('rollup');
+    const { copyProject } = require('../static/game-tools/cocos-game-development/web-playtest/client.cjs');
+    const { root, replay, invoke } = await fixture(t);
+    fs.mkdirSync(join(root, 'settings'));
+    fs.mkdirSync(join(root, 'local-rules'));
+    fs.writeFileSync(join(root, 'settings/cocos.config.json'), JSON.stringify({ script: { importMap: 'project://map.json' } }));
+    fs.writeFileSync(join(root, 'map.json'), JSON.stringify({ imports: { 'game-rules': './local-rules/rules.mjs' } }));
+    fs.writeFileSync(join(root, 'assets/play.mjs'), "import { fire } from 'game-rules';\n" + keyboard.replace('sample.shot++;', 'fire();'));
+    fs.writeFileSync(join(root, 'local-rules/rules.mjs'), "export { fire } from './fire.mjs';");
+    const sibling = 'local-rules/fire.mjs';
+    fs.writeFileSync(join(root, sibling), 'export function fire() { sample.shot++; }');
+
+    // Resolve each edge in a fresh managed copy, then verify the served bytes
+    // against the original project through the standalone gate.
+    let attempt = 0;
+    async function build() {
+        const shadow = join(root, '..', 'shadow-' + ++attempt);
+        copyProject(root, shadow);
+        const map = join(shadow, 'map.json');
+        const modLo = new ModLo({ _compressUUID: uuid => uuid, preserveSymlinks: false });
+        modLo.setImportMap(JSON.parse(fs.readFileSync(map, 'utf8')), pathToFileURL(map));
+        modLo.setAssetPrefixes([pathToFileURL(join(shadow, 'assets') + '/').href]);
+        const bundle = await rollup({
+            input: join(shadow, 'assets/play.mjs'),
+            plugins: [{
+                name: 'cocos-project-modules',
+                resolveId(id, importer) {
+                    if (!importer) return id;
+                    const resolved = modLo.resolve(id, pathToFileURL(importer), 'esm');
+                    assert.equal(resolved.isExternal, false, id);
+                    return fileURLToPath(resolved.url);
+                },
+            }],
+        });
+        try {
+            assert.ok(bundle.watchFiles.includes(join(shadow, sibling)));
+            const { output } = await bundle.generate({ format: 'iife' });
+            return replay(output[0].code);
+        } finally { await bundle.close(); }
+    }
+
+    await assertProofExpiresAfter({ build, invoke }, () => fs.writeFileSync(join(root, sibling), 'export function fire() {}'));
+});
+
 test('standalone proof expires when only a hoisted gameplay package changes', browser, async t => {
     const { cjsResolve } = require('@cocos/creator-programming-mod-lo/lib/resolver/cjs-resolve');
     const { root, replay, invoke } = await fixture(t);

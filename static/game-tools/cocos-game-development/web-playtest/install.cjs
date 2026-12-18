@@ -5,6 +5,7 @@ const path = require('node:path');
 const { parseArgs } = require('node:util');
 const installer = require('../install.cjs');
 const { checkPreviewScripts } = require('../legacy-web.cjs');
+const { registerDistribution } = require('../scripts/agent-release.cjs');
 const { resolveExecutable, selectedEngine } = require('../scripts/engine-selection.cjs');
 const { resolvePlaywright } = require('./portable-tools.cjs');
 
@@ -46,7 +47,7 @@ function clientSource(tools) {
     const browser = bundle(['../scripts/playtest-control.cjs', '../scripts/playtest-build.cjs', './hud.cjs', './replay.cjs'],
         "load('./replay.cjs');");
     const sources = ['../scripts/engine-selection.cjs', '../scripts/serve-web.cjs', '../scripts/project-files.cjs',
-        '../scripts/playtest-inputs.cjs',
+        '../scripts/playtest-inputs.cjs', '../scripts/playtest-modules.cjs',
         './web-source.cjs', './build-inputs.cjs', './portable-tools.cjs', './client.cjs'];
     return Buffer.from(bundle(sources, `void load('./client.cjs').main(process.argv.slice(2), {
     root: require('node:path').resolve(__dirname, '../../..'), clientFile: __filename,
@@ -181,6 +182,7 @@ function main(argv) {
     const chrome = values.chrome ? resolveExecutable(values.chrome) : '';
     if (values.chrome && !chrome) throw new Error('找不到所选 Chrome 可执行文件');
     installClient(project, { sdk, node, playwright, chrome, ...(engine && { engine_override: engine }) }, { upgrade: values.upgrade });
+    registerDistribution(installer, project);
 }
 
 module.exports = { clientSource, installClient, nextFiles, webInstall, webPending };
