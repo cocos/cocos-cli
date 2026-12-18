@@ -1,3 +1,4 @@
+import '../lib/runtime-module-cache';
 import type { EngineApi } from '../api/engine/engine';
 import type { ProjectApi } from '../api/project/project';
 import type { AssetsApi } from '../api/assets/assets';

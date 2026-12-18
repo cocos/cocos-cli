@@ -640,9 +640,9 @@ declare class AssetDBManager extends EventEmitter {
     private state;
     assetDBInfo: Record<string, IAssetDBInfo_2>;
     private waitingTaskQueue;
-    private waitingRefreshAsset;
-    private pendingAutoRefreshResolves;
-    private autoRefreshTimer?;
+    private waringRefreshAsset;
+    private autoRefreshAssetLazyPending;
+    private waringRefreshAssetPendingMap;
     private get assetBusy();
     private reimportCheck;
     private assetBusyTask;
