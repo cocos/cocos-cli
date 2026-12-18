@@ -145,6 +145,29 @@ describe('测试 db 的操作接口', function () {
             }
         });
 
+        it('preserves nine-slice borders when reimporting a legacy center-cropped frame', async () => {
+            const filename = `${name}-nine-slice.png`;
+            await assetManager.copyAsset('db://assets/default_btn_normal.png', `${TestGlobalEnv.testRootUrl}/${filename}`);
+            const path = join(databasePath, `${filename}.meta`);
+            const frame = readJSONSync(path).subMetas.f9941;
+            await assetManager.updateUserData(frame.uuid, {
+                ...frame.userData,
+                trimType: 'none',
+                cropToBorderCenter: true,
+                borderLeft: 2, borderTop: 3, borderRight: 4, borderBottom: 5,
+            });
+
+            const saved = readJSONSync(path).subMetas.f9941;
+            const { rawWidth: width, rawHeight: height } = saved.userData;
+            const info = assetManager.queryAssetInfo(frame.uuid)!;
+            expect(readJSONSync(info.library['.json']).content).toMatchObject({
+                rect: { x: 0, y: 0, width, height },
+                originalSize: { width, height },
+                capInsets: [2, 3, 4, 5],
+            });
+            expect(saved.userData).not.toHaveProperty('cropToBorderCenter');
+        });
+
         it('copies a sprite-frame image with new UUIDs and preserved metadata', async function () {
             const sourceUrl = 'db://assets/default_btn_normal.png';
             const targetName = `${name}-copy-sprite-frame.png`;
