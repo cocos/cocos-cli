@@ -21,7 +21,7 @@ export const PrefabHandler: AssetHandler = {
         generateMenuInfo() {
             return [
                 {
-                    label: 'i18n:ENGINE.assets.newPrefab',
+                    label: 'i18n:assets.create_asset.prefab',
                     fullFileName: 'Node.prefab',
                     template: `db://internal/default_file_content/${PrefabHandler.name}/default.prefab`,
                     group: 'scene',

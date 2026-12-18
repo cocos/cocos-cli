@@ -13,7 +13,7 @@ const AnimationMaskHandler: AssetHandler = {
         generateMenuInfo() {
             return [
                 {
-                    label: 'i18n:ENGINE.assets.newAnimationMask',
+                    label: 'i18n:assets.create_asset.animation_mask',
                     fullFileName: 'Animation Mask.animask',
                     template: `db://internal/default_file_content/${AnimationMaskHandler.name}/default.animask`,
                     group: 'animation',

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createRequire } = require('node:module');
+const { sdkComponents } = require('./engine-selection.cjs');
 
 const usage = 'node check-effect.cjs <cocos-cli-root> <engine-root> <file.effect> [project-chunks-dir]';
 
@@ -35,6 +36,7 @@ function resolveCompiler(cliRequire) {
 
 async function compileEffect(cli, engine, file, projectChunks) {
     const source = fs.readFileSync(file, 'utf8');
+    await sdkComponents(cli)?.ensurePack('asset-pipeline');
     const cliRequire = createRequire(path.join(cli, 'package.json'));
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cocos-check-effect-'));
     try {

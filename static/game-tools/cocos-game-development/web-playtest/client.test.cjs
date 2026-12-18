@@ -412,6 +412,38 @@ function splitFixture(t) {
     return { root, workspace, sdkFile, rules, engineA, engineB, explicit, client, run, withHost };
 }
 
+test('a managed SDK prepares Web before fingerprinting and never reuses a receipt on setup failure', async t => {
+    const { sdkFile, engineA, run, client } = splitFixture(t);
+    sdkFile('.cli-components/cli.json', '{}');
+    const manager = sdkFile('dist/entry/components.js', `
+        exports.ensurePlatformComponents = async platform => {
+            if (platform !== 'web-mobile') throw new Error('unexpected platform');
+            const fs = require('node:fs'), ready = require('node:path').join(__dirname, '../web-ready');
+            if (!fs.existsSync(ready)) fs.writeFileSync(ready, platform);
+        };
+    `);
+    const ready = path.resolve(path.dirname(manager), '../web-ready');
+    const first = await run(engineA);
+    assert.equal(fs.readFileSync(ready, 'utf8'), 'web-mobile');
+    assert.equal(first.reused, false);
+    assert.equal((await run(engineA)).reused, true);
+    sdkFile('dist/entry/components.js', "exports.ensurePlatformComponents = async () => { throw new Error('Web unavailable'); };");
+    const result = JSON.parse((await collect(client())).output);
+    assert.equal(result.status, 'UNVERIFIED');
+    assert.equal(result.stage, 'setup');
+    assert.match(result.diagnostic, /Web unavailable/);
+    assert.equal(result.reused, false);
+});
+
+test('effect compilation asks the selected managed SDK for the asset pipeline', async t => {
+    const { root, put } = fixture(t);
+    const { compileEffect } = require('../scripts/check-effect.cjs');
+    const file = put('assets/test.effect', '');
+    put('.cli-components/cli.json', '{}');
+    put('dist/entry/components.js', 'exports.ensurePack = async pack => { throw new Error("Missing " + pack); };');
+    await assert.rejects(compileEffect(root, root, file), /Missing asset-pipeline/);
+});
+
 test('hoisted imports invalidate the actual build without a local dependency link', { timeout: 30000 }, async t => {
     const { root, workspace, rules, engineA, run } = splitFixture(t);
     assert.equal((await run(engineA)).reused, false);

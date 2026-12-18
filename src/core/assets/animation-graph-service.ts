@@ -33,7 +33,7 @@ import type {
     SetAnimationGraphInspectorPropertyRequest,
 } from './@types/public';
 import type { IProperty } from '../base/property';
-import { deserialize as deserializeAssetSource, i18nTranslate } from './asset-handler/utils';
+import { deserialize as deserializeAssetSource } from './asset-handler/utils';
 import assetOperation from './manager/operation';
 import assetQuery from './manager/query';
 import {
@@ -47,6 +47,8 @@ import {
     queryPropertyObjectOperationCapabilities,
 } from './serialized-data';
 import { serialize as editorSerialize } from '../engine/editor-extends';
+import { translateEngineKey } from '../engine/i18n';
+import i18n from '../base/i18n';
 
 type AnimationGraphChangeListener = (event: AnimationGraphChangedEvent) => void;
 
@@ -907,10 +909,11 @@ class AnimationGraphAssetService {
             ...editingMetadata,
             nodes: nodes.map((node) => {
                 const id = this._nodeId(document, node);
+                const type = getClassName(node);
                 const view: import('./@types/public').AnimationGraphPoseNodeView = {
                     id,
-                    type: getClassName(node),
-                    title: getNodeTitle(node),
+                    type,
+                    title: getNodeTitle(node, type, api),
                     outputTypes: api.poseGraphOp.getOutputKeys(node).map((key: number) => api.poseGraphOp.getOutputType(node, key)),
                     inputs: api.poseGraphOp.getInputKeys(node).map((key: unknown) => {
                         const metadata = api.poseGraphOp.getInputMetadata(node, key) || {};
@@ -2415,125 +2418,81 @@ function isVec2Like(value: unknown): value is { x: number; y: number } {
         && typeof (value as { y?: unknown }).y === 'number';
 }
 
-function getNodeTitle(node: any): string {
-    const title = node.getTitle?.();
+function getPoseMotionTitleName(motion: any, api: any): string | undefined {
+    if (!(motion instanceof api.ClipMotion)) return 'Unnamed Animation Blend';
+    if (motion.clip?.name) return motion.clip.name;
+
+    // Dragged and deserialized clips can be UUID-only references.
+    const uuid = getAssetUuid(motion.clip);
+    const asset = uuid && assetQuery.queryAsset(uuid);
+    if (!asset) return undefined;
+    return 'basename' in asset ? asset.basename : asset._name.replace(/\.animation$/, '');
+}
+
+// With EDITOR=false the Engine omits its getTitle methods. Supply the same
+// literal or [key, parameters] here so both paths use the selected catalog.
+function getBuiltInPoseNodeTitle(node: any, type: string, api: any): string | [string, Record<string, string>] | undefined {
+    let params: Record<string, string>;
+    switch (type) {
+        case 'cc.animation.PoseNodeStateMachine':
+            return node.name || undefined;
+        case 'cc.animation.PoseNodeUseStashedPose':
+            params = { stashName: node.stashName };
+            break;
+        case 'cc.animation.PoseNodePlayMotion':
+        case 'cc.animation.PoseNodeSampleMotion': {
+            const motionName = getPoseMotionTitleName(node.motion, api);
+            if (!motionName) return undefined;
+            params = { motionName };
+            break;
+        }
+        case 'cc.animation.PoseNodeApplyTransform':
+            params = { nodeName: node.node };
+            break;
+        case 'cc.animation.PoseNodeCopyTransform':
+            params = { sourceNodeName: node.sourceNodeName, targetNodeName: node.targetNodeName };
+            break;
+        case 'cc.animation.PoseNodeSetAuxiliaryCurve':
+            params = { curveName: node.curveName };
+            break;
+        case 'cc.animation.PoseNodeTwoBoneIKSolver':
+            params = { endEffectorBoneName: node.endEffectorBoneName };
+            break;
+        default: {
+            type = 'cc.animation.PVNodeGetVariableBase';
+            const variableBase = getCC().js.getClassByName(type);
+            if (!variableBase || !(node instanceof variableBase)) return undefined;
+            params = { variableName: node.variableName };
+        }
+    }
+    if (Object.values(params).some(value => typeof value !== 'string' || !value)) return undefined;
+    return [`classes.${type}.title`, params];
+}
+
+function getNodeTitle(node: any, type: string, api: any): string {
+    let title: unknown;
+    try {
+        title = typeof node.getTitle === 'function' ? node.getTitle() : getBuiltInPoseNodeTitle(node, type, api);
+    } catch (error) {
+        console.warn('Failed to read animation node title:', error);
+    }
     if (typeof title === 'string') {
         return title;
     }
     if (Array.isArray(title) && typeof title[0] === 'string') {
-        return translatePoseNodeTitle(title[0], title[1]);
+        const translated = translateEngineKey(i18n, title[0], title[1]);
+        if (translated !== undefined) return translated;
     }
-    const className = getClassName(node);
-    // The CLI runs the engine with EDITOR=false, so editor-only getTitle
-    // implementations are not installed. Keep the built-in behavior aligned
-    // with the old pose-expr-graph editor before falling back to displayName.
-    const builtInTitle = getBuiltInPoseNodeTitle(node, className);
-    if (builtInTitle !== undefined) {
-        return builtInTitle;
-    }
-    if (className) {
-        const displayNameKey = `ENGINE.classes.${className}.displayName`;
-        const displayName = i18nTranslate(displayNameKey as any);
-        if (displayName !== displayNameKey) {
-            return displayName;
-        }
-    }
-    return className || node.constructor?.name || 'Unknown';
-}
 
-function getBuiltInPoseNodeTitle(node: any, className: string): string | undefined {
-    if (className.startsWith('cc.animation.PVNodeGetVariable')) {
-        const variableName = nonEmptyString(node.variableName);
-        return variableName === undefined
-            ? undefined
-            : translatePoseNodeTitle(
-                'ENGINE.classes.cc.animation.PVNodeGetVariableBase.title',
-                { variableName },
-            );
+    // Concrete nodes can share an Engine-defined display name on a base class.
+    const js = getCC().js;
+    for (let ctor = node.constructor; typeof ctor === 'function' && ctor !== Function.prototype; ctor = Object.getPrototypeOf(ctor)) {
+        const name = js.getClassName(ctor);
+        if (!name) continue;
+        const label = translateEngineKey(i18n, `classes.${name}.displayName`);
+        if (label) return label;
     }
-    switch (className) {
-        case 'cc.animation.PoseNodeStateMachine':
-            return nonEmptyString(node.name);
-        case 'cc.animation.PoseNodeUseStashedPose': {
-            const stashName = nonEmptyString(node.stashName);
-            return stashName === undefined
-                ? undefined
-                : translatePoseNodeTitle(
-                    'ENGINE.classes.cc.animation.PoseNodeUseStashedPose.title',
-                    { stashName },
-                );
-        }
-        case 'cc.animation.PoseNodePlayMotion':
-            return getMotionPoseNodeTitle(node.motion, 'PoseNodePlayMotion', 'Play');
-        case 'cc.animation.PoseNodeSampleMotion':
-            return getMotionPoseNodeTitle(node.motion, 'PoseNodeSampleMotion', 'Sample');
-        case 'cc.animation.PoseNodeApplyTransform': {
-            const nodeName = nonEmptyString(node.node);
-            return nodeName === undefined
-                ? undefined
-                : translatePoseNodeTitle(
-                    'ENGINE.classes.cc.animation.PoseNodeApplyTransform.title',
-                    { nodeName },
-                );
-        }
-        case 'cc.animation.PoseNodeCopyTransform': {
-            const sourceNodeName = nonEmptyString(node.sourceNodeName);
-            const targetNodeName = nonEmptyString(node.targetNodeName);
-            return sourceNodeName === undefined || targetNodeName === undefined
-                ? undefined
-                : translatePoseNodeTitle(
-                    'ENGINE.classes.cc.animation.PoseNodeCopyTransform.title',
-                    { sourceNodeName, targetNodeName },
-                );
-        }
-        case 'cc.animation.PoseNodeSetAuxiliaryCurve': {
-            const curveName = nonEmptyString(node.curveName);
-            return curveName === undefined
-                ? undefined
-                : translatePoseNodeTitle(
-                    'ENGINE.classes.cc.animation.PoseNodeSetAuxiliaryCurve.title',
-                    { curveName },
-                );
-        }
-        case 'cc.animation.PoseNodeTwoBoneIKSolver': {
-            const endEffectorBoneName = nonEmptyString(node.endEffectorBoneName);
-            return endEffectorBoneName === undefined
-                ? undefined
-                : translatePoseNodeTitle(
-                    'ENGINE.classes.cc.animation.PoseNodeTwoBoneIKSolver.title',
-                    { endEffectorBoneName },
-                );
-        }
-        default:
-            return undefined;
-    }
-}
-
-function getMotionPoseNodeTitle(motion: any, className: string, fallbackPrefix: string): string | undefined {
-    const motionName = getPoseMotionTitleName(motion);
-    return motionName === undefined
-        ? undefined
-        : translatePoseNodeTitle(
-            `ENGINE.classes.cc.animation.${className}.title`,
-            { motionName },
-            `${fallbackPrefix} ${motionName}`,
-        );
-}
-
-function getPoseMotionTitleName(motion: any): string | undefined {
-    if (getClassName(motion) === 'cc.animation.ClipMotion') {
-        return nonEmptyString(motion?.clip?.name);
-    }
-    return 'Unnamed Animation Blend';
-}
-
-function translatePoseNodeTitle(key: string, params?: Record<string, string>, fallback?: string): string {
-    const translated = i18nTranslate(key as any, params);
-    return translated === key ? fallback ?? key : translated;
-}
-
-function nonEmptyString(value: unknown): string | undefined {
-    return typeof value === 'string' && value.length > 0 ? value : undefined;
+    return type;
 }
 
 function getPoseInputDisplayName(key: unknown, metadata: any): string {

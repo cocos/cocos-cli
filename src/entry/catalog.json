@@ -1,0 +1,209 @@
+{
+    "$comment": "CLI \u7ec4\u4ef6\u76ee\u5f55\uff1anpm \u53ea\u88c5\u547d\u4ee4\u5165\u53e3\uff0c\u5176\u4f59\u6309\u7ec4\u4ef6\u4e0b\u8f7d\u3002packs \u662f\u7ec4\u6210\u7ec4\u4ef6\u7684\u80fd\u529b\u5305\uff08\u89c1 src/core/packs/packs.json\uff09\uff0c\u7ec4\u4ef6\u4e4b\u95f4\u7684\u4f9d\u8d56\u7531\u80fd\u529b\u5305\u7684\u4f9d\u8d56\u63a8\u51fa\uff0cdeps \u53ea\u5199\u63a8\u4e0d\u51fa\u6765\u7684\uff1bfiles \u662f dist \u4e4b\u5916\u5f52\u8fd9\u4e2a\u7ec4\u4ef6\u7684\u6587\u4ef6\uff0c\u76ee\u5f55\u4ee5 / \u7ed3\u5c3e\uff0c\u6700\u957f\u7684\u524d\u7f00\u80dc\u51fa\uff1b\u7b2c\u4e09\u65b9\u4f9d\u8d56\u5728\u6253\u5305\u65f6\u6309\u8c01\u5f15\u7528\u5b83\u6765\u5f52\u7ec4\u4ef6\u3002platforms \u662f\u6784\u5efa\u76ee\u6807\u5e73\u53f0\u5230\u7ec4\u4ef6\u7684\u5bf9\u5e94\u3002",
+    "schemaVersion": 1,
+    "components": {
+        "project": {
+            "title": "Create and open projects, engine selection and download",
+            "packs": [
+                "entry",
+                "kernel",
+                "backend"
+            ],
+            "files": [
+                "package.json",
+                "engine-compatibility.json",
+                "engine-parts.json",
+                "config.local.example.json",
+                "LICENSE",
+                "readme.md",
+                "README-zh.md",
+                "docs/",
+                "workflow/",
+                "packages/cocos-cli-types/",
+                "dist/cocos.config.schema.json",
+                "static/i18n/",
+                "static/game-agent/",
+                "static/game-tools/",
+                "static/assets/",
+                "static/logo/",
+                "static/image.png"
+            ]
+        },
+        "assets": {
+            "title": "Engine loading, script compilation and asset import",
+            "packs": [
+                "engine",
+                "scripting",
+                "asset-pipeline"
+            ],
+            "files": [
+                "packages/cc-module/",
+                "packages/engine-compiler/",
+                "static/scripting/",
+                "static/tools/cmft/",
+                "static/tools/LightFX/",
+                "static/tools/mali_darwin/",
+                "static/tools/mali_win32/",
+                "static/tools/unzip.exe",
+                "static/tools/unzip.exe/"
+            ]
+        },
+        "build-base": {
+            "title": "Build configuration and platform registry shared by preview and builds",
+            "packs": [
+                "build-core",
+                "platform-web-desktop"
+            ],
+            "files": [
+                "static/build-templates/"
+            ]
+        },
+        "preview": {
+            "title": "Browser preview",
+            "packs": [
+                "preview"
+            ],
+            "files": []
+        },
+        "scene": {
+            "title": "Scene editing",
+            "packs": [
+                "scene"
+            ],
+            "files": [
+                "dist/scene-runtime/",
+                "static/tools/lightmap-tools/"
+            ]
+        },
+        "build-web": {
+            "title": "Build pipeline and the web-desktop and web-mobile targets",
+            "packs": [
+                "builder-common",
+                "builder-web-common",
+                "builder-web-desktop",
+                "builder-web-mobile"
+            ],
+            "files": [
+                "static/tools/astc-encoder/",
+                "static/tools/PVRTexTool_darwin/",
+                "static/tools/PVRTexTool_win32/",
+                "static/tools/libwebp_darwin/",
+                "static/tools/libwebp_win32/"
+            ]
+        },
+        "mcp": {
+            "title": "MCP server",
+            "packs": [
+                "mcp"
+            ],
+            "deps": [
+                "scene",
+                "build-web"
+            ]
+        },
+        "simulator": {
+            "title": "Native simulator",
+            "packs": [
+                "simulator"
+            ]
+        },
+        "sdk": {
+            "title": "Programmatic API for hosts that embed the CLI",
+            "packs": [
+                "sdk"
+            ]
+        },
+        "native-common": {
+            "title": "Shared by all native targets",
+            "packs": [
+                "builder-native-common"
+            ],
+            "files": [
+                "static/tools/keystore/"
+            ]
+        },
+        "native-cmake": {
+            "title": "Bundled CMake for the mac, ios and windows targets",
+            "packs": [],
+            "files": [
+                "static/tools/cmake/"
+            ]
+        },
+        "native-android": {
+            "title": "Android target",
+            "packs": [
+                "builder-android"
+            ]
+        },
+        "native-google-play": {
+            "title": "Google Play target",
+            "packs": [
+                "builder-google-play"
+            ]
+        },
+        "native-huawei-agc": {
+            "title": "Huawei AppGallery Connect target",
+            "packs": [
+                "builder-huawei-agc"
+            ]
+        },
+        "native-harmonyos-next": {
+            "title": "HarmonyOS NEXT target",
+            "packs": [
+                "builder-harmonyos-next"
+            ]
+        },
+        "native-ohos": {
+            "title": "OpenHarmony target",
+            "packs": [
+                "builder-ohos"
+            ]
+        },
+        "native-ios": {
+            "title": "iOS target",
+            "packs": [
+                "builder-ios"
+            ],
+            "deps": [
+                "native-cmake"
+            ]
+        },
+        "native-mac": {
+            "title": "macOS target",
+            "packs": [
+                "builder-mac"
+            ],
+            "deps": [
+                "native-cmake"
+            ]
+        },
+        "native-windows": {
+            "title": "Windows target",
+            "packs": [
+                "builder-windows"
+            ],
+            "deps": [
+                "native-cmake"
+            ]
+        },
+        "extras": {
+            "title": "Installed dependencies and tools that no other component refers to",
+            "packs": [],
+            "files": [
+                "static/tools/"
+            ]
+        }
+    },
+    "platforms": {
+        "web-desktop": "build-web",
+        "web-mobile": "build-web",
+        "android": "native-android",
+        "google-play": "native-google-play",
+        "huawei-agc": "native-huawei-agc",
+        "harmonyos-next": "native-harmonyos-next",
+        "ohos": "native-ohos",
+        "ios": "native-ios",
+        "mac": "native-mac",
+        "windows": "native-windows"
+    }
+}

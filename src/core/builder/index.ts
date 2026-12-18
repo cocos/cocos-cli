@@ -32,6 +32,7 @@ export async function init(platform?: string[] | BuildInitializationOptions) {
     }
     if (platform && !Array.isArray(platform)) {
         // external: only init config + middleware, no filesystem discovery
+        pluginManager.useExternalDiscovery();
         await builderConfig.init();
         registerBuildMiddleware();
         return;
@@ -75,6 +76,8 @@ function ensureBuildLogSink(options: { logDest?: string; taskName?: string; plat
 }
 
 export async function createBuildTask<P extends Platform>(platform: P, options?: IBuildCommandOption) {
+    // 不经过命令入口的调用（比如 MCP 的 builder-build）：按组件下载的 CLI 里这个平台的组件可能还没装、没注册
+    await pluginManager.ensurePlatform(platform);
     // 构建这个平台要读的引擎分包还没装的话，先装上。
     // 放在创建任务这一处：build() 和直接拿任务自己跑的调用方（SDK）走的是同一个检查
     await ensureEnginePlatform(platform);
@@ -152,6 +155,8 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
 export async function createBundleBuildTask(bundleOptions: IBundleBuildOptions) {
     const { BundleManager } = await import('./worker/builder/asset-handler/bundle');
     const options = bundleOptions.buildTaskOptions;
+    // 和 createBuildTask 一样：按组件下载的 CLI 里这个平台的组件可能还没装、没注册
+    await pluginManager.ensurePlatform(options.platform);
     await ensureEnginePlatform(options.platform);
     return await BundleManager.create(options);
 }
@@ -205,6 +210,11 @@ export async function createBuildStageTask(taskId: string, stageName: string, op
 
 async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: string, options: IBuildStageOptions, buildOptions?: IBuildTaskOption<any>) {
     options.dest = utils.Path.resolveToRaw(options.dest);
+    // 阶段是平台插件注册的。按组件下载的 CLI 里这个平台的组件没装的话，下面查不到阶段，任务会被当成“平台没有这个阶段”跳过并报成功。
+    // 所以先把平台备好。备不好（没注册，下载源也不提供）就报错：跳过只留给已经注册的平台上没有的阶段。
+    if (!(await pluginManager.ensurePlatform(options.platform))) {
+        throw new Error(`Unsupported platform ${options.platform} for the ${stageName} stage: it is not registered, and no CLI component provides it.`);
+    }
     const registered = pluginManager.getBuildStageWithHookTasks(options.platform, stageName);
     // A stage the platform does not have is skipped when the task runs, and reads nothing from the engine.
     if (registered) {

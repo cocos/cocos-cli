@@ -10,9 +10,7 @@ jest.mock('../../assets', () => ({
     },
 }));
 jest.mock('../../engine/dynamic-metadata', () => ({
-    getEngineDynamicConfigContribution: jest.fn(() => ({
-        defaults: { includeModules: [], flags: {}, macroConfig: {} },
-    })),
+    getEngineDynamicConfigDefaults: jest.fn(() => ({ includeModules: [], flags: {}, macroConfig: {} })),
     getEngineRenderConfig: jest.fn(() => ({})),
 }));
 jest.mock('../../engine/metadata', () => ({
@@ -21,8 +19,9 @@ jest.mock('../../engine/metadata', () => ({
 
 import i18n from '../i18n';
 import * as path from 'path';
+import { TestGlobalEnv } from '../../../tests/global-env';
 
-const ENGINE_PATH = path.resolve(__dirname, '../../../../packages/engine');
+const ENGINE_PATH = TestGlobalEnv.engineRoot;
 
 /**
  * 将嵌套对象扁平化为 dot 分隔的 key-value 对
@@ -123,7 +122,7 @@ describe('i18n 功能测试', () => {
 
 /**
  * 以下测试通过调用 EngineManager._loadEngineI18n 加载
- * packages/engine/editor/i18n 路径下的实际 .js 文件，
+ * 所选 Engine 的 editor/i18n 下的实际 .js 文件，
  * 验证所有引擎编辑器多语言 key 均已正确注册
  */
 describe('engine editor i18n - _loadEngineI18n 加载测试', () => {

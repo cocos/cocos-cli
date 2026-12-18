@@ -1,7 +1,18 @@
 'use strict';
 
-import type { i18n as I18Next } from 'i18next';
+import type { i18n as I18Next, InterpolationOptions, TOptions } from 'i18next';
 import type { I18nKeys } from '../../i18n/types/generated';
+
+// Engine and CLI catalogs both use single braces, including in Scene RPC bundles.
+export const interpolation: InterpolationOptions = {
+    escapeValue: false,
+    formatSeparator: ',',
+    unescapeSuffix: '',
+    unescapePrefix: '',
+    prefix: '{',
+    suffix: '}',
+    format: value => value,
+};
 
 /**
  * 通用 I18n 封装：接受一个 i18next 实例，提供翻译/资源管理 API。
@@ -114,5 +125,85 @@ export class I18n {
         }
 
         this._instance.addResources(language, 'translation', entries);
+    }
+}
+
+export type TranslationParameters = Readonly<Record<string, string | number>>;
+
+/**
+ * Look up a display reference without formatting missing keys or diagnostics.
+ * An empty string is valid. undefined means absent, null an invalid reference.
+ */
+export function lookupTranslation(
+    i18n: I18n,
+    key: string,
+    parameters?: TranslationParameters,
+    languages: readonly string[] = i18n.instance.languages ?? [i18n._lang, 'en'],
+): string | null | undefined {
+    const runtime = i18n.instance;
+    if (!key || !runtime.isInitialized) return undefined;
+    const { interpolator, languageUtils } = runtime.services;
+    // Limit work on cyclic or repeatedly branching templates from custom catalogs.
+    let remaining = 128;
+
+    function template(name: string, parents: string[], options: TOptions = {}): string | null | undefined {
+        if (!name || --remaining < 0) return null;
+        const { lng, lngs, fallbackLng, count, ordinal, context } = options;
+        if (lng !== undefined && typeof lng !== 'string') return null;
+        if (lngs !== undefined && (!Array.isArray(lngs) || !lngs.every(code => typeof code === 'string'))) return null;
+        const candidates: readonly string[] = lngs ?? (lng || fallbackLng !== undefined
+            ? languageUtils.toResolveHierarchy(lng || i18n._lang, fallbackLng) : languages);
+        let invalid = false;
+        for (const lang of candidates) {
+            // Let i18next select variants, but read the resource itself to distinguish
+            // missing keys and objects from valid strings (including the key itself).
+            const actual = count === undefined && context === undefined ? name : runtime.t(name, {
+                lngs: [lang], count, ordinal, context, skipInterpolation: true, returnDetails: true,
+            }).exactUsedKey;
+            const raw: unknown = runtime.getResource(lang, 'translation', actual);
+            if (raw === undefined) continue;
+            invalid = true;
+            if (typeof raw !== 'string') continue;
+            const id = lang + ':' + actual;
+            if (parents.includes(id)) return null;
+            if (!raw.includes('$t(') && !raw.includes('{')) return raw;
+
+            // Only catalog options participate in nesting. Project values are data,
+            // even when named "lng" or containing another interpolation token.
+            const values = { ...parameters, ...(options.replace ?? options) };
+            const format = (text: string) => text.replace(/\{[^{}]+\}/g, token =>
+                interpolator.interpolate(token, values, lang, {}));
+            if (!raw.includes('$t(')) return format(raw);
+
+            // nest() applies JS replacement rules and scans the result again.
+            // Keep child text out of both passes, then format only the parent's parts.
+            let slot = '\0';
+            while (raw.includes(slot)) slot += ':';
+            const children: (string | null | undefined)[] = [];
+            try {
+                interpolator.resetRegExp();
+                const pattern = interpolator.nest(raw, (child: string, scope: TOptions) => {
+                    children.push(template(child, [...parents, id], scope));
+                    interpolator.resetRegExp();
+                    return slot;
+                }, options as InterpolationOptions); // nest forwards translation options despite its narrower declaration.
+                if (pattern.includes('$t(') || children.some(child => child == null)) continue;
+                return pattern.split(slot).map((part, index) => format(part) + (children[index] ?? '')).join('');
+            } catch {
+                // A malformed nesting option can throw. Try the next language.
+                continue;
+            }
+        }
+        if (invalid) return null;
+        return typeof options.defaultValue === 'string' ? options.defaultValue : undefined;
+    }
+
+    try {
+        const text = template(key, []);
+        if (text === null) console.warn('[i18n] Invalid translation entry or nested reference', key);
+        return text;
+    } catch (error) {
+        console.warn('[i18n] Cannot resolve display text', key, error);
+        return null;
     }
 }

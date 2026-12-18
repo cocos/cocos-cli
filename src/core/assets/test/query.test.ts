@@ -8,6 +8,7 @@ import { globalSetup } from '../../test/global-setup';
 import { TestGlobalEnv } from '../../../tests/global-env';
 import assetOperation from '../manager/operation';
 import { ICreateMenuInfo } from '../@types/protected';
+import i18n from '../../base/i18n';
 
 const { join, extname } = require('path');
 const { existsSync, remove } = require('fs-extra');
@@ -50,6 +51,35 @@ describe('测试 db 的查询接口', function () {
         it('正常查询到资源创建列表', () => {
             expect(Array.isArray(result)).toBe(true);
             expect(result.length > 0).toBe(true);
+        });
+
+        it.each([
+            ['en', 'Folder', 'Material', '2D Scene'],
+            ['zh', '文件夹', '材质', '2D 场景'],
+        ])('uses CLI labels without changing creation data in %s', async (language, folder, material, scene) => {
+            const previousLanguage = i18n._lang;
+            await i18n.setLanguage(language);
+            const original = {
+                newFolder: i18n.transI18nName('i18n:ENGINE.assets.newFolder'),
+                newMaterial: i18n.transI18nName('i18n:ENGINE.assets.newMaterial'),
+                newScene: { '2d': i18n.transI18nName('i18n:ENGINE.assets.newScene.2d') },
+            };
+            try {
+                i18n.registerLanguagePatch(language, 'ENGINE.assets', {
+                    newFolder: 'Engine folder', newMaterial: 'Engine material', newScene: { '2d': 'Engine scene' },
+                });
+                const menu = await assetManager.getCreateMap();
+                expect(menu.find((entry) => entry.handler === 'directory')).toEqual({
+                    handler: 'directory', label: folder, fullFileName: 'folder', name: 'default',
+                });
+                expect(menu.find(entry => entry.handler === 'material' && entry.name === 'default')?.label).toBe(material);
+                expect(menu.find(entry => entry.handler === 'scene' && entry.name === '2d')?.label).toBe(scene);
+                const creationData = ({ label: _label, ...data }: ICreateMenuInfo) => data;
+                expect(menu.map(creationData)).toEqual(result.map(creationData));
+            } finally {
+                i18n.registerLanguagePatch(language, 'ENGINE.assets', original);
+                await i18n.setLanguage(previousLanguage);
+            }
         });
 
         it('所有数据都包含必要信息', () => {

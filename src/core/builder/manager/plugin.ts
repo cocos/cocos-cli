@@ -18,6 +18,7 @@ import { createBuilderPlatformMetadataNodes, createBuilderRenderSchema } from '.
 import { configurationRegistry } from '../../configuration';
 import type { ICocosConfigurationPropertySchema } from '../../configuration/script/metadata';
 import { GlobalPaths } from '../../../global';
+import { ensurePlatformComponents, isPlatformInstalled, isPlatformPluginInstalled } from '../../../entry/components';
 import { existsSync, readdirSync, realpathSync, statSync } from 'fs';
 import utils from '../../base/utils';
 import { copy, outputJSON, readJSON, readJSONSync } from 'fs-extra';
@@ -78,9 +79,13 @@ function materializeDisplayI18nKey(target: I18nDisplayRecord | undefined, key: D
     target[key] = translateDisplayValue(rawValue);
 }
 
+/**
+ * 放平台的目录。后面的优先：packages/platforms 里和自带平台同名的插件替换自带的那个。
+ * builtin：CLI 自带的平台；按组件下载的 CLI 里，这个目录下的平台是组件装出来的。
+ */
 const pluginRoots = [
-    join(__dirname, '../platforms'),
-    join(GlobalPaths.workspace, 'packages/platforms'),
+    { root: join(__dirname, '../platforms'), builtin: true },
+    { root: join(GlobalPaths.workspace, 'packages/platforms'), builtin: false },
 ];
 
 interface ExtensionBuilderHook {
@@ -189,12 +194,16 @@ function scanExtensionBuilderHooks(root: string): ExtensionBuilderHook[] {
     return result;
 }
 
-function getRegisterInfo(root: string, dirName: string) : IPlatformRegisterInfo | null {
+/**
+ * 读一个平台目录声明的平台。usable 说这个目录现在能不能用（按组件下载的 CLI 里，解压到一半的目录不能用）：
+ * 不能用就不加载它的配置。Node 会把加载过的模块记住，解压到一半时加载到的空配置，等同一个进程把组件装完了也还是那份空的。
+ */
+function getRegisterInfo(root: string, dirName: string, usable: (directory: string, platform: string) => boolean) : IPlatformRegisterInfo | null {
     const packageJSONPath = join(root, 'package.json');
     if (existsSync(packageJSONPath)) {
         const packageJSON = require(packageJSONPath);
         const builder: IPackageRegisterInfo = packageJSON.contributes.builder;
-        if (!builder.register) {
+        if (!builder.register || !usable(dirName, builder.platform)) {
             return null;
         }
         return {
@@ -209,6 +218,9 @@ function getRegisterInfo(root: string, dirName: string) : IPlatformRegisterInfo 
 
     if (utils.Path.contains(GlobalPaths.workspace, root)) {
         if (PLATFORMS.includes(dirName)) {
+            if (!usable(dirName, basename(root))) {
+                return null;
+            }
             return {
                 platform: basename(root),
                 path: root,
@@ -224,12 +236,12 @@ function getRegisterInfo(root: string, dirName: string) : IPlatformRegisterInfo 
     throw new Error(`Can not find package.json in root: ${root}`);
 }
 
-async function scanPluginRoot(root: string): Promise<IPlatformRegisterInfo[]>{
+async function scanPluginRoot(root: string, usable: (directory: string, platform: string) => boolean): Promise<IPlatformRegisterInfo[]>{
     const dirNames = readdirSync(root);
     const res: IPlatformRegisterInfo[] = [];
     for (const dirName of dirNames) {
         try {
-            const registerInfo = await getRegisterInfo(join(root, dirName), dirName);
+            const registerInfo = await getRegisterInfo(join(root, dirName), dirName, usable);
             // eslint-disable-next-line @typescript-eslint/no-unused-expressions
             registerInfo && res.push(registerInfo);
         } catch (error) {
@@ -274,6 +286,20 @@ export class PluginManager extends EventEmitter {
     public packageRegisterInfo: Map<string, InternalPackageInfo> = new Map();
 
     private platformRegisterInfoPool: Map<string, IPlatformRegisterInfo> = new Map();
+    /** 平台由宿主自己注册（init({ discovery: 'external' })）：不扫本机的平台目录，也不为没注册的平台下载组件 */
+    private externalDiscovery = false;
+    /** 扫到过的平台目录。目录里的翻译和配置里的显示名每个目录只处理一次 */
+    private readonly scannedPlatformPaths = new Set<string>();
+    /** 正在备的平台。同一个平台同时来的几个请求等同一次，不各自去注册 */
+    private readonly ensuringPlatforms = new Map<string, Promise<boolean>>();
+
+    public useExternalDiscovery(): void {
+        this.externalDiscovery = true;
+    }
+
+    protected platformRoots(): ReadonlyArray<{ root: string; builtin: boolean }> {
+        return pluginRoots;
+    }
 
     constructor() {
         super();
@@ -391,18 +417,40 @@ export class PluginManager extends EventEmitter {
         this.registrationOwners.set(slot, extensionId);
     }
 
-    async init() {
-        for (const root of pluginRoots) {
+    /**
+     * 扫一遍本机的平台目录，把平台记下来。可以反复扫：组件装好之后要重扫才看得到新的平台。
+     * 同名的平台，后面的目录替换前面的（和以前只扫一遍时一样）；已经注册的平台不动，不管是扫出来的还是宿主注册的。
+     */
+    private async scanPlatforms() {
+        const found = new Map<string, IPlatformRegisterInfo>();
+        for (const { root, builtin } of this.platformRoots()) {
             if (!existsSync(root)) {
                 continue;
             }
-            const infos = await scanPluginRoot(root);
-            for (const info of infos) {
-                this._registerI18n(info);
-                this.translateConfigDisplayFields(info.config);
-                this.platformRegisterInfoPool.set(info.platform, info);
+            // 按组件下载的 CLI：组件装出来的平台目录在、组件却没有装完的记录，是上次解压到一半留下的，不能用。
+            // 不记它，也不加载它的配置，用到这个平台时会当作没装，重新装一遍。
+            // 自带平台都是组件装的；packages/platforms 里只有下载源提供的插件是，本机另外放的插件照常用。
+            const usable = (directory: string, platform: string) => builtin ? isPlatformInstalled(platform) : isPlatformPluginInstalled(directory, platform);
+            for (const info of await scanPluginRoot(root, usable)) {
+                // 和只扫一遍时一样，扫到的每个目录都登记翻译，按目录的先后：替换自带平台的插件可以沿用自带的文案
+                if (!this.scannedPlatformPaths.has(info.path)) {
+                    this.scannedPlatformPaths.add(info.path);
+                    this._registerI18n(info);
+                    this.translateConfigDisplayFields(info.config);
+                }
+                found.set(info.platform, info);
             }
         }
+        for (const [platform, info] of found) {
+            if (this.platformConfig[platform] || this.platformRegisterInfoPool.get(platform)?.path === info.path) {
+                continue;
+            }
+            this.platformRegisterInfoPool.set(platform, info);
+        }
+    }
+
+    async init() {
+        await this.scanPlatforms();
         const builtinExtensionsRoot = resolveBuiltinExtensionsRoot();
         this.extensionBuilderHooks = builtinExtensionsRoot ? this.scanBuiltinExtensionBuilderHooks(builtinExtensionsRoot) : [];
         this.translateConfigItemsDisplayFields(builderConfig.commonOptionConfigs);
@@ -419,12 +467,50 @@ export class PluginManager extends EventEmitter {
         }
     }
 
+    /**
+     * 找到平台插件的注册信息。本机还没有时，按组件下载的 CLI 会先把这个平台的组件装上再重新扫一遍。
+     * 即使这个进程没有新装任何东西也要重扫：等锁的时候，可能是别的进程把组件装好了。
+     */
+    private async resolvePlatformInfo(platform: string) {
+        let info = this.platformRegisterInfoPool.get(platform);
+        if (info || this.externalDiscovery) {
+            return info;
+        }
+        await ensurePlatformComponents(platform);
+        await this.scanPlatforms();
+        info = this.platformRegisterInfoPool.get(platform);
+        return info;
+    }
+
+    /**
+     * 保证平台已经注册：没注册就先找（必要时下载平台的组件）再注册。
+     * 本机找不到这个平台时返回 false，由调用方报“不支持的平台”。
+     */
+    public async ensurePlatform(platform: string): Promise<boolean> {
+        if (this.checkPlatform(platform)) {
+            return true;
+        }
+        // 同时来的请求（MCP 里并发的构建、阶段任务）共用一次：各做各的话，后一个会在前一个注册完之后再注册一遍，报注册冲突
+        let pending = this.ensuringPlatforms.get(platform);
+        if (!pending) {
+            pending = (async () => {
+                if (!platform || !(await this.resolvePlatformInfo(platform))) {
+                    return false;
+                }
+                await this.register(platform);
+                return this.checkPlatform(platform);
+            })().finally(() => this.ensuringPlatforms.delete(platform));
+            this.ensuringPlatforms.set(platform, pending);
+        }
+        return pending;
+    }
+
     public async register(platform: string) {
         if (this.platformConfig[platform]) {
             console.debug(`platform ${platform} has register already!`);
             return;
         }
-        const info = this.platformRegisterInfoPool.get(platform);
+        const info = await this.resolvePlatformInfo(platform);
         if (!info) {
             throw new Error(`Can not find platform register info for ${platform}`);
         }
@@ -842,13 +928,10 @@ export class PluginManager extends EventEmitter {
     }
 
     private async ensurePlatformRegistered(platform: string) {
-        if (this.checkPlatform(platform)) {
-            return;
-        }
-        if (!this.platformRegisterInfoPool.has(platform)) {
+        // 合并构建里被点名的子平台如果是单独打包的目标，它的组件也要装、要注册
+        if (!(await this.ensurePlatform(platform))) {
             throw new Error(`Support platform ${platform} is not registered`);
         }
-        await this.register(platform);
     }
 
     /**

@@ -34,6 +34,14 @@ function readJson(name) {
     return JSON.parse(readFileSync(name, 'utf8').replace(/^\uFEFF/, ''));
 }
 
+// These tools call the selected runtime directly, bypassing the npm entry.
+// Only a downloaded runtime owns a component store. Full and legacy SDKs
+// must keep working without a component manager.
+function sdkComponents(sdk) {
+    if (!statIfPresent(path.join(sdk, '.cli-components/cli.json'))?.isFile()) return undefined;
+    return require(path.resolve(sdk, 'dist/entry/components.js'));
+}
+
 function resolveExecutable(command) {
     const direct = path.isAbsolute(command) || /[/\\]/.test(command);
     const roots = direct ? [''] : (process.env.PATH || '').split(path.delimiter).filter(Boolean);
@@ -290,5 +298,5 @@ function matchesPlaytestEngine(result, resolved) {
 module.exports = {
     engineOverrideFor, matchesPlaytestEngine, playtestBinding, resolvePlaytestEngine,
     environmentCliSdk, findCli, missing, projectConfigSection, projectEngineConfig, readJson, readToolProfile, realPath, resolveExecutable,
-    sameSdk, selectCliSdk, selectedEngine, selectToolPaths, splitEngineSelection, statIfPresent, toolProfile,
+    sameSdk, sdkComponents, selectCliSdk, selectedEngine, selectToolPaths, splitEngineSelection, statIfPresent, toolProfile,
 };

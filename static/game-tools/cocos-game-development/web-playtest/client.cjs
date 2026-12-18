@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { Worker } = require('node:worker_threads');
-const { matchesPlaytestEngine, resolvePlaytestEngine } = require('../scripts/engine-selection.cjs');
+const { matchesPlaytestEngine, resolvePlaytestEngine, sdkComponents } = require('../scripts/engine-selection.cjs');
 const { projectPlan, projectSnapshot } = require('../scripts/project-files.cjs');
 const { serveFiles } = require('../scripts/serve-web.cjs');
 const { buildInputFingerprint } = require('./build-inputs.cjs');
@@ -16,6 +16,7 @@ const { assertUnlinked, fileInfo, openState, sha, sourceFingerprint } = require(
 
 const CODE = { PASS: 0, FAIL: 1, UNVERIFIED: 2 };
 const GUIDE = '.cocos-agent/web-playtest.md';
+const buildPlatform = 'web-mobile';
 const requestTimeoutMs = 450000;
 const splitPlan = '剩余试玩时间不足以完成所有对照观察。请拆分验收方案后重试。';
 const runMarker = 'cocos-web-playtest-v1';
@@ -305,6 +306,9 @@ async function run(context, signal) {
             }
             scenes.push({ url: `db://${name}`, uuid: JSON.parse(fs.readFileSync(meta, 'utf8')).uuid });
         }
+        // A first build may install the builder and its dependencies. Include
+        // them in the input fingerprint even on the first attempt.
+        await sdkComponents(sdk)?.ensurePlatformComponents(buildPlatform);
         const last = path.join(artifacts, 'latest.json');
         const { writable, previous } = cacheEntry(last);
         const buildInputs = buildInputFingerprint(tools, root, artifacts, deadline);
@@ -351,7 +355,7 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
     const log = path.join(out, 'build.log');
     Object.assign(env, { TMPDIR: tmp, TMP: tmp, TEMP: tmp });
     const args = [cli, ...(split ? ['--engine-path', engine] : []), 'build', '--project', shadow,
-        '--platform', 'web-mobile', '--build-config', config];
+        '--platform', buildPlatform, '--build-config', config];
     const buildLog = path.relative(root, log);
     const details = { source, plan_sha256: planDigest, sdk, engine, engine_key: tools.engineKey,
         evidence: buildLog, build_evidence: buildLog, execution: 'FAILED' };

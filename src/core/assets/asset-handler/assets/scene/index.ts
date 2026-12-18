@@ -23,7 +23,7 @@ export const SceneHandler: AssetHandler = {
             return ['3d', '2d', 'quality'].map((name) => {
                 return {
                     group: 'scene',
-                    label: `i18n:ENGINE.assets.newScene.${name}`,
+                    label: `i18n:assets.create_asset.scene.${name}`,
                     name,
                     fullFileName: name === '3d' ? 'scene.scene' : `scene-${name}.scene`,
                     template: `${templateDir}/${name}.scene`,
