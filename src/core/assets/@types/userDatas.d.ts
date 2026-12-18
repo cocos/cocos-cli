@@ -19,6 +19,8 @@ export interface SpriteFrameBaseAssetUserData {
     height: number;
     rawWidth: number;
     rawHeight: number;
+    /** @deprecated Retained for compatibility. The importer removes this flag and preserves nine-slice borders. */
+    cropToBorderCenter?: boolean;
     borderTop: number;
     borderBottom: number;
     borderLeft: number;
