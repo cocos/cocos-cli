@@ -106,7 +106,7 @@ describe('packs of a CLI that downloads its components', () => {
     afterAll(() => jest.dontMock('../../../entry/components'));
 
     it('lists only the contributions of packs that are on this machine, without installing anything', () => {
-        expect(packs.loadPackContributions('commands').map(item => item.pack)).toEqual(['entry', 'kernel', 'backend', 'backend']);
+        expect(packs.loadPackContributions('commands').map(item => item.pack)).toEqual(['entry', 'kernel', 'kernel', 'backend', 'backend']);
         expect(packs.loadPackContributions('mcp')).toEqual([]);
         expect(packs.isPackInstalled('scene')).toBe(false);
         expect(ensurePack).not.toHaveBeenCalled();
