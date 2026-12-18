@@ -9,6 +9,12 @@ const { runCommand } = require('./utils');
 const privateFiles = ['**/.npmrc', '**/.env', '**/.env.*', 'workflow/test/**', 'workflow/*.test.cjs'];
 const toolsDir = 'static/tools';
 const toolManifestPath = `${toolsDir}/manifest.json`;
+const legacySceneRuntimeFiles = [
+    'static/web/editor-extends.bundle.js',
+    'static/web/polyfills.bundle.js',
+    'static/web/scene-bundle.js',
+    'static/web/scene-bundle.js.map',
+];
 const platformsDir = 'packages/platforms';
 const platformRuntimeDirs = ['dist', 'static', 'i18n', 'tools', 'webgame'];
 const platformPatterns = [...platformRuntimeDirs.map(dir => `${dir}/**`), 'loader/**', 'node_modules/**', 'package.json', 'README*', 'LICENSE*', 'NOTICE*']
@@ -46,7 +52,8 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform,
     }
     const toolPatterns = tools.flatMap(({ dist }) => [`${toolsDir}/${dist}`, `${toolsDir}/${dist}/**`]);
     const options = { cwd: rootDir, dot: true, onlyFiles: true, followSymbolicLinks: false, expandDirectories: false, ignore };
-    const projectIgnore = [...ignore, `${toolsDir}/**`, `${platformsDir}/**`, 'packages/engine/**', '.temp/**', 'temp/engine-sdk/**', 'config.local.json'];
+    const projectIgnore = [...ignore, `${toolsDir}/**`, `${platformsDir}/**`, 'packages/engine/**', '.temp/**', 'temp/engine-sdk/**',
+        'config.local.json', ...legacySceneRuntimeFiles];
     const [projectFiles, toolEntries, platformFiles] = await Promise.all([
         globby(['**/*'], { ...options, ignore: projectIgnore }),
         globby([...toolPatterns, toolManifestPath], { ...options, onlyFiles: false, objectMode: true }),
@@ -166,4 +173,5 @@ async function installPlatformDependencies(root, platforms) {
     }
 }
 
-module.exports = { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent, collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath };
+module.exports = { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent, collectReleaseFiles, copyReleaseFile,
+    removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath, legacySceneRuntimeFiles };

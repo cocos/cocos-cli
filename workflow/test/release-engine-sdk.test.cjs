@@ -498,6 +498,10 @@ test('Publish delegates SDK reuse and compilation to release without Actions art
     assert.equal(steps.some(step => step.id === 'engine-sdk'), false);
     assert.equal(steps.find(step => step.id === 'release').with['engine-sdk'], undefined);
     assert.equal(steps.find(step => step.uses === './.github/actions/setup-env').with['prepare-engine-source'], 'false');
+    const releaseAction = yaml.load(fs.readFileSync(path.join(root, '.github/actions/release/action.yml'), 'utf8'));
+    assert.equal(releaseAction.inputs['npm-platforms'].default, 'false');
+    assert.equal(workflow.on.workflow_dispatch.inputs['npm-platforms'].default, true);
+    assert.equal(attempt.on.workflow_call.inputs['npm-platforms'].default, true);
 });
 
 test('Publish setup builds Asset DB before engine selection tests when Engine preparation is skipped', () => {
@@ -547,7 +551,7 @@ test('Electron release validates source, protects existing outputs and creates Z
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '-m', 'test');
     await stampSimulator(source);
     // Run the real Gulp pipeline and ZIP writer, substituting only network and build prerequisites.
-    const run = (output, mode = 'zip') => spawnSync(process.execPath, ['-e', `
+    const run = (output, mode = 'zip', githubActions = 'false') => spawnSync(process.execPath, ['-e', `
         const [source, publishDir, mode] = process.argv.slice(1);
         require('./workflow/engine-path').resolveEnginePath = () => source;
         require('./workflow/utils').runCommand = async (cmd, args, options) => {
@@ -614,10 +618,13 @@ test('Electron release validates source, protects existing outputs and creates Z
         };
         require('./workflow/release-ftp').uploadReleaseArchives = async (archive, releases) => {
             if (mode === 'upload-fails') throw Error('FTP is unavailable');
+            const uploadedComponents = releases.find(release => release.type === 'npm-components');
+            const { sha256 } = await require('./workflow/release-info').hashReleaseZip(componentsZip);
             if (mode !== 'upload' || !require('fs').existsSync(archive.file)
                 || !require('fs').existsSync(releases[0].zipFile)
-                || !require('fs').existsSync(componentsZip)) throw Error('Unexpected FTP upload');
-            console.log('Both ZIPs ready for FTP');
+                || uploadedComponents?.zipFile !== componentsZip
+                || uploadedComponents?.zipSha256 !== sha256) throw Error('Unexpected FTP upload');
+            console.log('SDK and npm ZIPs ready for FTP');
         };
         require('./workflow/upload-release-info').sendRequests = async requests => {
             if (mode !== 'upload' || requests.length !== 3) throw Error('Unexpected registration');
@@ -643,13 +650,14 @@ test('Electron release validates source, protects existing outputs and creates Z
         ORG_UPLOAD_URL: 'ftp.invalid', ORG_FTP_PORT: '21', ORG_FTP_USER: 'test', ORG_FTP_PASS: 'test',
         SUD_AUTH_CLIENT_SECRET: 'test', MANAGEMENT_URL_DEV: 'https://dev.invalid', MANAGEMENT_URL_FAT: 'https://fat.invalid',
         MANAGEMENT_URL_RELEASE: mode === 'invalid-env' ? 'invalid' : 'https://release.invalid',
+        GITHUB_ACTIONS: githubActions,
         COCOS_STRICT_TOOL_DOWNLOADS: 'false', MINIMAL_DOWNLOAD_TOOLS: 'true',
         SKIP_SIMULATOR_BUILD: '1', DOWNLOAD_BASE_URL: 'https://cdn.example.test/', CODESIGN_IDENTITY: '', APPLE_DEVELOPER_ID: '',
     } });
     const invalidEnv = run(path.join(work, 'invalid-env'), 'invalid-env');
     assert.notEqual(invalidEnv.status, 0);
     assert.match(invalidEnv.stderr, /Invalid URL in MANAGEMENT_URL_RELEASE/);
-    assert.doesNotMatch(invalidEnv.stdout, /CDN miss|Both ZIPs ready|Validated metadata/);
+    assert.doesNotMatch(invalidEnv.stdout, /CDN miss|ZIPs ready for FTP|Validated metadata/);
     const brokenDir = path.join(work, 'broken-tools');
     const broken = run(brokenDir, 'broken-tools');
     assert.ifError(broken.error);
@@ -680,6 +688,7 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.equal(archives.length, 1);
     assert.match(archives[0], /^cocos-sdk-(win|mac)-\d{12}-/);
     assert(fs.existsSync(path.join(output, path.basename(archives[0], '.zip') + '-npm-components.zip')));
+    assert(!fs.existsSync(path.join(output, path.basename(archives[0], '.zip') + '-npm-components.json')));
     const zip = await require('jszip').loadAsync(fs.readFileSync(path.join(output, archives[0])));
     const entries = zip.file(/(^|\/)engine-sdk-selection\.json$/);
     assert.equal(entries.length, 1);
@@ -716,9 +725,22 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.equal(fs.readFileSync(important, 'utf8'), 'preserve');
     const sdkPlatforms = run(path.join(work, 'sdk platforms'), 'sdk-platforms');
     assert.equal(sdkPlatforms.status, 0, sdkPlatforms.stdout + sdkPlatforms.stderr);
-    const upload = run(path.join(work, 'upload with spaces'), 'upload');
+    const uploadedDir = path.join(work, 'upload with spaces');
+    const upload = run(uploadedDir, 'upload');
     assert.equal(upload.status, 0, upload.stdout + upload.stderr);
-    assert.match(upload.stdout, /Both ZIPs ready for FTP[\s\S]*Validated metadata ready/);
+    assert.match(upload.stdout, /SDK and npm ZIPs ready for FTP[\s\S]*Validated metadata ready/);
+    const zipFilename = 'custom-npm-components.zip';
+    const zipUrl = 'https://cdn.example.test/npm/component/' + zipFilename;
+    const { sha256: zipSha256 } = await hashReleaseZip(path.join(uploadedDir, zipFilename));
+    const infoName = 'custom-npm-components.json';
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(uploadedDir, infoName), 'utf8')), { zipFilename, zipUrl, zipSha256 });
+    assert.ok(upload.stdout.includes(zipUrl));
+    const actionsDir = path.join(work, 'actions upload');
+    const actions = run(actionsDir, 'upload', 'true');
+    assert.equal(actions.status, 0, actions.stdout + actions.stderr);
+    assert.match(actions.stdout, /Uploaded npm components ZIP/);
+    assert.ok(!(actions.stdout + actions.stderr).includes(zipUrl));
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(actionsDir, infoName), 'utf8')), { zipFilename, zipUrl, zipSha256 });
     const failedUploadDir = path.join(work, 'failed upload');
     const failedUpload = run(failedUploadDir, 'upload-fails');
     assert.ifError(failedUpload.error);
@@ -726,6 +748,7 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.match(failedUpload.stderr, /FTP is unavailable/);
     assert(fs.existsSync(path.join(failedUploadDir, 'custom.zip')));
     assert(fs.existsSync(path.join(failedUploadDir, 'custom-npm-components.zip')));
+    assert(!fs.existsSync(path.join(failedUploadDir, infoName)));
     assert(fs.readdirSync(failedUploadDir).some(name => /^cocos-engine-sdk-.*\.zip$/.test(name)));
     fs.writeFileSync(path.join(source, 'cocos/core/platform/macro.ts'), '// changed without bumping version');
     git('add', '.');
@@ -855,6 +878,7 @@ test('cleanup preserves unrelated outputs and an Engine ZIP shared with a newer 
         }));
         fs.writeFileSync(output + '.zip', 'archive');
         fs.writeFileSync(output + '-npm-components.zip', 'components');
+        fs.writeFileSync(output + '-npm-components.json', '{}');
         fs.writeFileSync(output + '.txt', 'a'.repeat(32));
         if (name === older) fs.utimesSync(info, 10000, 10000);
     }
@@ -866,7 +890,9 @@ test('cleanup preserves unrelated outputs and an Engine ZIP shared with a newer 
     cleanupOldPublishFiles(dir, 2);
     assert.deepEqual(fs.readdirSync(dir).sort(), before);
     cleanupOldPublishFiles(dir, 1);
-    assert.deepEqual(fs.readdirSync(dir).sort(), [engine, newer, newer + '.zip', newer + '-npm-components.zip', newer + '.txt', other, 'unrelated.zip'].sort());
+    assert.deepEqual(fs.readdirSync(dir).sort(), [
+        engine, newer, newer + '.zip', newer + '-npm-components.zip', newer + '-npm-components.json', newer + '.txt', other, 'unrelated.zip',
+    ].sort());
     cleanupOldPublishFiles(dir, 0);
     assert.deepEqual(fs.readdirSync(dir).sort(), [other, 'unrelated.zip'].sort());
 });

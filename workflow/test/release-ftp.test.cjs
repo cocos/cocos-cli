@@ -22,7 +22,7 @@ test('rejects invalid FTP ports and unsafe decoded paths before connecting', asy
     }
 });
 
-test('publishes the original Engine ZIP once and both CLI ZIPs to their download directories', async () => {
+test('publishes the Engine, CLI and npm components ZIPs to their download directories', async () => {
     const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/releases/', ORG_UPLOAD_URL: 'ftp.example.test',
         ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };
     const uploaded = [];
@@ -39,8 +39,11 @@ test('publishes the original Engine ZIP once and both CLI ZIPs to their download
                 return { message: '213 ' + (pending.source.endsWith('original.zip') ? 'c' : 'd').repeat(64) };
             }
             if (locks.length % 2 === 0) {
-                const target = directory.endsWith('/CocosSDK/') ? 'node.zip'
-                    : directory.endsWith('/cli-sdk/') ? 'electron.zip' : locks.length ? 'original.zip' : engineRecordName(receipt);
+                const target = {
+                    '/releases/CocosSDK/': 'node.zip',
+                    '/releases/pink/cli-sdk/': 'electron.zip',
+                    '/releases/npm/component/': 'components.zip',
+                }[directory] ?? (locks.length ? 'original.zip' : engineRecordName(receipt));
                 assert.equal(command, 'MKD .lock-' + target);
             } else {
                 assert(command.startsWith('MKD ' + locks.at(-1) + '/owner-'));
@@ -66,24 +69,29 @@ test('publishes the original Engine ZIP once and both CLI ZIPs to their download
         async remove(temp) { assert.equal(temp, pending.temp); pending = undefined; },
         close() { closed = true; },
     };
-    const cli = [{ type: 'nodejs', zipFile: 'out/node.zip', zipSha256: 'd'.repeat(64) }, { type: 'electron', zipFile: 'out/electron.zip', zipSha256: 'd'.repeat(64) }];
+    const cli = [
+        { type: 'nodejs', zipFile: 'out/node.zip', zipSha256: 'd'.repeat(64) },
+        { type: 'electron', zipFile: 'out/electron.zip', zipSha256: 'd'.repeat(64) },
+        { type: 'npm-components', zipFile: 'out/components.zip', zipSha256: 'd'.repeat(64) },
+    ];
     await uploadReleaseArchives({ file: 'download/original.zip', receipt }, cli, env, client);
     assert.deepEqual(uploaded, [
         ['download/original.zip', '/releases/pink/engine-sdk/original.zip'],
         ['record', '/releases/pink/engine-sdk/' + engineRecordName(receipt)],
         ['out/node.zip', '/releases/CocosSDK/node.zip'],
         ['out/electron.zip', '/releases/pink/cli-sdk/electron.zip'],
+        ['out/components.zip', '/releases/npm/component/components.zip'],
     ]);
     assert.equal(closed, true);
     uploaded.length = 0;
     await uploadReleaseArchives({ reused: true }, cli, env, client);
-    assert.deepEqual(uploaded.map(([source]) => source), ['out/node.zip', 'out/electron.zip']);
+    assert.deepEqual(uploaded.map(([source]) => source), ['out/node.zip', 'out/electron.zip', 'out/components.zip']);
     client.rename = async () => { throw new Error('FTP denied rename'); };
     closed = false;
     await assert.rejects(uploadReleaseArchives({ file: 'download/original.zip', receipt }, cli, env, client), /denied rename/);
     assert.equal(pending, undefined);
     assert.deepEqual(locks, []);
-    assert.equal(uploaded.length, 2);
+    assert.equal(uploaded.length, 3);
     assert.equal(closed, true);
 });
 

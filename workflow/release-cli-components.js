@@ -29,7 +29,7 @@ async function stageNpmPlatforms(root, staging) {
     if (process.platform === 'darwin' && !identity) throw new Error('Set CODESIGN_IDENTITY or APPLE_DEVELOPER_ID to sign the macOS npm platform loader');
 
     const npmReleaseId = cliNpmReleaseId();
-    const releaseLockSha256 = await platformProtection.republishPlatformNpm(root, repository, { npmReleaseId });
+    const releaseLockSha256 = await platformProtection.republishPlatformNpm(root, repository, { npmReleaseId, downloadBase });
     const prepared = await platformNpm.preparePlatformNpmFiles({ files: [], downloadBase, releaseLockSha256, npmReleaseId });
     for (const file of prepared.files) {
         const destination = path.join(staging, file.path);

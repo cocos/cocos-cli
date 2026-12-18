@@ -106,10 +106,21 @@ test('the npm publisher receives a release ID unique to the CI attempt and uses 
     assert.match(cliNpmReleaseId({}), /^cli-local-[a-f0-9-]+$/);
     git(repo, 'switch', '-c', 'remote-key-management');
     const expected = ['--ref', 'remote-key-management', '--partner', 'opengame', '--env', 'dev', '--release-id', npmReleaseId];
+    const downloadBase = 'https://cdn.example.test/npm/v1/opengame/dev/';
+    const packageUrl = downloadBase + npmReleaseId + '/sudv2/sudv2.tgz';
     await fs.writeFile(join(repo, 'publisher.cjs'), 'require("node:assert/strict").deepEqual(process.argv.slice(2), ' +
-        JSON.stringify(expected) + ');\nconsole.log("COCOS_PLATFORM_RELEASE_LOCK_SHA256=' + secondLock + '");\n');
+        JSON.stringify(expected) + ');\n' +
+        'console.log("Package URL: ' + packageUrl + '");\nconsole.error("Package URL: ' + packageUrl + '");\n' +
+        'console.log("COCOS_PLATFORM_RELEASE_LOCK_SHA256=' + secondLock + '");\n');
     git(repo, 'commit', '-qam', 'Remote key publisher');
-    assert.equal(await republishPlatformNpm(cli, repo, { npmReleaseId }), secondLock);
+    const stdout = t.mock.method(console, 'log', () => {});
+    const stderr = t.mock.method(console, 'error', () => {});
+    assert.equal(await republishPlatformNpm(cli, repo, { npmReleaseId, downloadBase }), secondLock);
+    for (const stream of [stdout, stderr]) {
+        const lines = stream.mock.calls.map(call => call.arguments.join(' '));
+        assert.ok(lines.includes('Package URL: [platform CDN]'));
+        assert.ok(lines.every(line => !line.includes(packageUrl)));
+    }
     assert.equal(git(sibling + '-npm', 'branch', '--show-current'), 'remote-key-management');
     assert.equal(await republishPlatformNpm(cli, repo), firstLock);
     assert.equal(git(sibling, 'branch', '--show-current'), 'main');

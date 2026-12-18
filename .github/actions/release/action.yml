@@ -36,8 +36,8 @@ inputs:
     description: Full Engine source commit selected for the precompiled SDK
     required: false
   npm-platforms:
-    description: 'Build sudv2 from the npm branch for the CLI components ZIP'
-    default: 'true'
+    description: 'Build platform packages for the CLI components ZIP'
+    default: 'false'
   dependencies-installed:
     description: CLI dependencies have already been installed by setup-env
     default: 'false'

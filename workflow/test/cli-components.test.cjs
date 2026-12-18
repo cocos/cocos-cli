@@ -191,6 +191,8 @@ test('a release produces one ZIP with the npm entry and the full component regis
     const output = temporary(t);
     const source = path.join(output, 'cocos-cli-test');
     fs.renameSync(root, source);
+    write(source, 'static/web/editor-extends.bundle.js', 'left over from a previous build');
+    write(source, 'static/web/scene-bundle.js', 'left over from a previous build');
     const { packReleaseCliComponents } = require('../release-cli-components');
     assert.equal(await packReleaseCliComponents({ nodejs: { releaseDir: source } }), undefined);
     const zipFile = await packReleaseCliComponents({
@@ -235,16 +237,17 @@ test('the npm release puts only the freshly published sudv2 plugin in the compon
         t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
         process.env[name] = value;
     }
-    const releaseLockSha256 = 'c'.repeat(64);
+    let releaseLockSha256 = 'c'.repeat(64);
+    let expectedReleaseId = 'cli-9001-3';
     const publish = t.mock.method(protection, 'republishPlatformNpm', async (cwd, repo, { npmReleaseId }) => {
         assert.equal(cwd, root);
         assert.equal(repo, 'fixture');
-        assert.equal(npmReleaseId, 'cli-9001-3');
+        assert.equal(npmReleaseId, expectedReleaseId);
         return releaseLockSha256;
     });
     const loaderPath = 'packages/platforms/sudv2/loader/' + host + '/platform-loader.node';
     const load = t.mock.method(platformNpm, 'preparePlatformNpmFiles', async options => {
-        assert.equal(options.npmReleaseId, 'cli-9001-3');
+        assert.equal(options.npmReleaseId, expectedReleaseId);
         assert.equal(options.releaseLockSha256, releaseLockSha256);
         assert.equal(options.downloadBase, 'https://cdn.example.test/npm/v1/opengame/dev/');
         return { metadata: { installPlatformDependencies: [] }, files: [
@@ -255,7 +258,8 @@ test('the npm release puts only the freshly published sudv2 plugin in the compon
             { path: loaderPath, mode: 0o755, content: Buffer.from('published loader') },
         ] };
     });
-    const zipFile = await packReleaseCliComponents({ nodejs: { releaseDir: root, zipFile: root + '.zip' } }, { npmPlatforms: true, root });
+    const pack = () => packReleaseCliComponents({ nodejs: { releaseDir: root, zipFile: root + '.zip' } }, { npmPlatforms: true, root });
+    const zipFile = await pack();
     t.after(() => fs.rmSync(zipFile, { force: true }));
     assert.equal(publish.mock.callCount(), 1);
     assert.equal(load.mock.callCount(), 1);
@@ -273,6 +277,14 @@ test('the npm release puts only the freshly published sudv2 plugin in the compon
     assert.ok(files.includes(loaderPath));
     assert.ok(files.includes('packages/platforms/sudv2/loader/loader.cjs'));
     assert.ok(fs.existsSync(path.join(root, 'packages/platforms/WeChat/package.json')));
+
+    fs.unlinkSync(zipFile);
+    process.env.GITHUB_RUN_ATTEMPT = '4';
+    expectedReleaseId = 'cli-9001-4';
+    releaseLockSha256 = 'd'.repeat(64);
+    assert.equal(await pack(), zipFile);
+    assert.equal(publish.mock.callCount(), 2);
+    assert.equal(load.mock.callCount(), 2);
 });
 
 test('packing gives every file to one component, and every installed package to the component that refers to it', needsBuild, async t => {

@@ -58,7 +58,7 @@ async function checkoutBranch(parent, directory, repository, branch) {
     if (git(directory, ['rev-parse', 'HEAD']) !== commit) throw new Error('Platform protection checkout does not match remote ' + branch);
 }
 
-async function runPublisher(directory, args) {
+async function runPublisher(directory, args, downloadBase) {
     const manifest = JSON.parse(await fs.readFile(join(directory, 'package.json'), 'utf8'));
     if (manifest.name !== 'cocos-platform-protection' || !manifest.scripts?.release) {
         throw new Error('The configured checkout does not provide the cocos-platform-protection release script');
@@ -71,16 +71,19 @@ async function runPublisher(directory, args) {
     const env = { ...process.env };
     delete env.GITHUB_STEP_SUMMARY;
     const child = spawn(executable, [...prefix, 'run', 'release', ...args], {
-        cwd: directory, env, stdio: ['inherit', 'pipe', 'inherit'], windowsHide: true,
+        cwd: directory, env, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true,
     });
     let lockSha256;
-    const downloadBase = process.env.COCOS_NPM_URL?.trim();
+    const redact = line => downloadBase
+        ? line.replace(/(?:https?|ftps):\/\/[^\s]+/g, url => url.startsWith(downloadBase) ? '[platform CDN]' : url)
+        : line;
     const lines = createInterface({ input: child.stdout });
     lines.on('line', line => {
-        console.log(downloadBase ? line.replaceAll(downloadBase, '[platform CDN]') : line);
+        console.log(redact(line));
         const match = /^COCOS_PLATFORM_RELEASE_LOCK_SHA256=([a-f0-9]{64})$/.exec(line);
         if (match) lockSha256 = match[1];
     });
+    createInterface({ input: child.stderr }).on('line', line => console.error(redact(line)));
     await new Promise((resolve, reject) => {
         child.once('error', reject);
         child.once('close', (code, signal) => {
@@ -92,10 +95,11 @@ async function runPublisher(directory, args) {
     return lockSha256;
 }
 
-async function republishPlatformNpm(root, repository, { npmReleaseId } = {}) {
+async function republishPlatformNpm(root, repository, { npmReleaseId, downloadBase = process.env.COCOS_NPM_URL?.trim() } = {}) {
     const parent = dirname(await fs.realpath(root));
     const branch = npmReleaseId ? 'remote-key-management' : 'main';
     const directory = join(parent, npmReleaseId ? 'cocos-platform-protection-npm' : 'cocos-platform-protection');
+    // An explicit release ID makes the publisher dispatch a new build instead of reusing a CDN release.
     const args = npmReleaseId ? ['--', '--ref', branch, '--partner', 'opengame', '--env', 'dev', '--release-id', npmReleaseId] : [];
     const lock = join(parent, '.cocos-platform-protection-release.lock');
     try {
@@ -106,7 +110,7 @@ async function republishPlatformNpm(root, repository, { npmReleaseId } = {}) {
     }
     try {
         await checkoutBranch(parent, directory, repository, branch);
-        return await runPublisher(directory, args);
+        return await runPublisher(directory, args, downloadBase);
     } finally {
         await fs.rmdir(lock);
     }

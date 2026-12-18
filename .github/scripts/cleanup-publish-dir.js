@@ -21,7 +21,7 @@ function releaseGroups(publishDir) {
             const engine = JSON.parse(fs.readFileSync(path.join(dir, `engine-info-${host}.json`), 'utf8'));
             const files = [];
             if (/^sha256:[a-f0-9]{64}$/.test(cli.hash)) {
-                files.push(name + '.zip', name + '-npm-components.zip');
+                files.push(name + '.zip', name + '-npm-components.zip', name + '-npm-components.json');
                 // Only claim the MD5 sidecar written by the release workflow.
                 const sidecar = name + '.txt';
                 if (entries.get(sidecar)?.isFile() && fs.statSync(path.join(publishDir, sidecar)).size === 32
@@ -58,7 +58,7 @@ function cleanupOldPublishFiles(publishDir, keepCount = 6) {
             const file = path.join(publishDir, name);
             const stat = fs.lstatSync(file);
             if (stat.isDirectory() && !name.endsWith('.zip')) fs.rmSync(file, { recursive: true });
-            else if (stat.isFile() && (name.endsWith('.zip') || name.endsWith('.txt'))) fs.unlinkSync(file);
+            else if (stat.isFile() && /(?:\.zip|\.txt|-npm-components\.json)$/.test(name)) fs.unlinkSync(file);
             else continue;
             console.log('已清理旧发布产物 ' + name);
         }

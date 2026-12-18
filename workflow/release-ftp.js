@@ -197,7 +197,7 @@ async function uploadReleaseArchives(archive, cliReleases, env = process.env, cl
                 console.log(`Reusing existing ${kind} ZIP (SHA-256 verified): ${name}`);
                 continue;
             }
-            console.log(`Uploaded ${kind} SDK: ${sdkArchiveUrl(env.DOWNLOAD_BASE_URL, kind, name)}`);
+            if (kind !== 'npm-components') console.log(`Uploaded ${kind} SDK: ${sdkArchiveUrl(env.DOWNLOAD_BASE_URL, kind, name)}`);
         }
     } finally {
         client.close();

@@ -30,7 +30,7 @@ on:
         default: true
         type: boolean
       npm-platforms:
-        description: 'Build sudv2 from the npm branch for the CLI components ZIP'
+        description: 'Build platform packages for the CLI components ZIP'
         default: true
         type: boolean
       upload-ftp:

@@ -50,7 +50,7 @@ function parseArgs(cb) {
         .option('--nodejs', 'Create Node.js release package')
         .option('--electron', 'Create Electron release package')
         .option('--zip', 'Create ZIP archive')
-        .option('--npm-platforms', 'Build and sign the sudv2 npm platform release for the CLI components ZIP (default)')
+        .option('--npm-platforms', 'Build platform packages for the CLI components ZIP (default)')
         .option('--no-npm-platforms', 'Use the SDK platform packages in the CLI components ZIP')
         .option('--upload', 'Create ZIP archives and upload to FTP server')
         .option('--publish-dir <dir>', 'Specify release directory (defaults to .publish)')
@@ -669,7 +669,16 @@ async function uploadArchives() {
     }));
     // Validate and freeze the registration payloads before the first remote write.
     context.requests = prepareBuiltReleases(targets, context.engineArchive.receipt);
-    await uploadReleaseArchives(context.engineArchive, releases);
+    const components = context.results.npmComponents;
+    await uploadReleaseArchives(context.engineArchive, components ? [...releases, components] : releases);
+    if (components) {
+        const zipFilename = path.basename(components.zipFile);
+        const zipUrl = sdkArchiveUrl(process.env.DOWNLOAD_BASE_URL, components.type, zipFilename);
+        const infoFile = path.join(context.publishDir, zipFilename.replace(/\.zip$/, '.json'));
+        await fs.writeJson(infoFile, { zipFilename, zipUrl, zipSha256: components.zipSha256 },
+            { spaces: 2, mode: 0o600, flag: 'wx' });
+        console.log(process.env.GITHUB_ACTIONS === 'true' ? 'Uploaded npm components ZIP' : `Uploaded npm components ZIP: ${zipUrl}`);
+    }
     for (const target of targets) context.results[target.type] = target;
 }
 
@@ -706,6 +715,8 @@ async function releaseTask() {
         });
         if (componentsZip) {
             outputs.push(componentsZip);
+            const { sha256 } = await hashReleaseZip(componentsZip);
+            context.results.npmComponents = { type: 'npm-components', zipFile: componentsZip, zipSha256: sha256 };
             console.log(`CLI npm components ZIP: ${componentsZip}`);
         }
         if (context.engineArchive?.pendingPublish) {

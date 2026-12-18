@@ -13,7 +13,8 @@ const { readGitCommit, hasGitChanges, runCommand } = require('./utils');
 const { platformArtifacts } = require('./build-simulator');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
 
-const { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent, installPlatformDependencies } = require('./release-files');
+const { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent,
+    installPlatformDependencies, legacySceneRuntimeFiles } = require('./release-files');
 const { ToolDownloader, getToolsForPlatform } = require('./download-tools');
 const hostToolDirs = new Set(getToolsForPlatform().map(tool => tool.dist));
 const CLI_TYPES = ['packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts'];
@@ -112,7 +113,7 @@ function excluded(relative, kind, dependency, packageName) {
         }
         return false;
     }
-    if (kind === 'cli' && parts.includes('__MACOSX')) return true;
+    if (kind === 'cli' && (parts.includes('__MACOSX') || legacySceneRuntimeFiles.includes(relative))) return true;
     if (kind === 'cli' && isPlatformPath(relative) && !platformRuntimePath(relative)) return true;
     if (kind === 'cli' && relative.startsWith('static/tools/') && parts[2] !== 'manifest.json' && !hostToolDirs.has(parts[2])) return true;
     if (kind === 'cli' && (parts.includes('test') || parts.includes('tests') || parts.includes('__tests__'))) return true;
