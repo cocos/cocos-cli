@@ -19,6 +19,7 @@ import { configurationRegistry } from '../../configuration';
 import type { ICocosConfigurationPropertySchema } from '../../configuration/script/metadata';
 import { GlobalPaths } from '../../../global';
 import { ensurePlatformComponents, isPlatformInstalled, isPlatformPluginInstalled } from '../../../entry/components';
+import { isPlatformKeyOpen, openPlatformKey, readPlatformKeyIdentity, type PlatformKeyIdentity } from './platform-key';
 import { existsSync, readdirSync, realpathSync, statSync } from 'fs';
 import utils from '../../base/utils';
 import { copy, outputJSON, readJSON, readJSONSync } from 'fs-extra';
@@ -198,12 +199,21 @@ function scanExtensionBuilderHooks(root: string): ExtensionBuilderHook[] {
  * 读一个平台目录声明的平台。usable 说这个目录现在能不能用（按组件下载的 CLI 里，解压到一半的目录不能用）：
  * 不能用就不加载它的配置。Node 会把加载过的模块记住，解压到一半时加载到的空配置，等同一个进程把组件装完了也还是那份空的。
  */
-function getRegisterInfo(root: string, dirName: string, usable: (directory: string, platform: string) => boolean) : IPlatformRegisterInfo | null {
+function getRegisterInfo(
+    root: string, dirName: string, usable: (directory: string, platform: string) => boolean, locked: Map<string, LockedPlatform>,
+) : IPlatformRegisterInfo | null {
     const packageJSONPath = join(root, 'package.json');
     if (existsSync(packageJSONPath)) {
         const packageJSON = require(packageJSONPath);
         const builder: IPackageRegisterInfo = packageJSON.contributes.builder;
         if (!builder.register || !usable(dirName, builder.platform)) {
+            return null;
+        }
+        // 用服务端密钥加密发布的平台包：配置和钩子要先拿登录身份领到密钥才能加载（见 platform-key.ts）。
+        // 还没领到的只记下来，不加载配置，也不在扫目录时去领：用到这个平台时才领。
+        const identity = readPlatformKeyIdentity(packageJSON, builder.platform);
+        if (identity && !isPlatformKeyOpen(root)) {
+            locked.set(builder.platform, { root, identity });
             return null;
         }
         return {
@@ -236,12 +246,20 @@ function getRegisterInfo(root: string, dirName: string, usable: (directory: stri
     throw new Error(`Can not find package.json in root: ${root}`);
 }
 
-async function scanPluginRoot(root: string, usable: (directory: string, platform: string) => boolean): Promise<IPlatformRegisterInfo[]>{
+/** 一个还没领到密钥的平台包：平台在本机，但配置和钩子现在加载不了 */
+interface LockedPlatform {
+    root: string;
+    identity: PlatformKeyIdentity;
+}
+
+async function scanPluginRoot(
+    root: string, usable: (directory: string, platform: string) => boolean, locked: Map<string, LockedPlatform>,
+): Promise<IPlatformRegisterInfo[]>{
     const dirNames = readdirSync(root);
     const res: IPlatformRegisterInfo[] = [];
     for (const dirName of dirNames) {
         try {
-            const registerInfo = await getRegisterInfo(join(root, dirName), dirName, usable);
+            const registerInfo = await getRegisterInfo(join(root, dirName), dirName, usable, locked);
             // eslint-disable-next-line @typescript-eslint/no-unused-expressions
             registerInfo && res.push(registerInfo);
         } catch (error) {
@@ -286,6 +304,10 @@ export class PluginManager extends EventEmitter {
     public packageRegisterInfo: Map<string, InternalPackageInfo> = new Map();
 
     private platformRegisterInfoPool: Map<string, IPlatformRegisterInfo> = new Map();
+    /** 在本机、但还没领到密钥的平台（用服务端密钥加密发布的平台包）。用到时领，领不到就报领不到的原因 */
+    private lockedPlatforms: Map<string, LockedPlatform> = new Map();
+    /** 领过密钥的平台包，按目录记：登录身份换了之后，下一次用到这个平台要重新领 */
+    private keyedPlatforms: Map<string, LockedPlatform> = new Map();
     /** 平台由宿主自己注册（init({ discovery: 'external' })）：不扫本机的平台目录，也不为没注册的平台下载组件 */
     private externalDiscovery = false;
     /** 扫到过的平台目录。目录里的翻译和配置里的显示名每个目录只处理一次 */
@@ -423,6 +445,7 @@ export class PluginManager extends EventEmitter {
      */
     private async scanPlatforms() {
         const found = new Map<string, IPlatformRegisterInfo>();
+        const locked = new Map<string, LockedPlatform>();
         for (const { root, builtin } of this.platformRoots()) {
             if (!existsSync(root)) {
                 continue;
@@ -431,7 +454,15 @@ export class PluginManager extends EventEmitter {
             // 不记它，也不加载它的配置，用到这个平台时会当作没装，重新装一遍。
             // 自带平台都是组件装的；packages/platforms 里只有下载源提供的插件是，本机另外放的插件照常用。
             const usable = (directory: string, platform: string) => builtin ? isPlatformInstalled(platform) : isPlatformPluginInstalled(directory, platform);
-            for (const info of await scanPluginRoot(root, usable)) {
+            const lockedHere = new Map<string, LockedPlatform>();
+            const infos = await scanPluginRoot(root, usable, lockedHere);
+            // 同名的平台，后面的目录替换前面的；后面那个还没领到密钥时也一样，不拿前面的顶替它
+            for (const [platform, item] of lockedHere) {
+                found.delete(platform);
+                locked.set(platform, item);
+            }
+            for (const info of infos) {
+                locked.delete(info.platform);
                 // 和只扫一遍时一样，扫到的每个目录都登记翻译，按目录的先后：替换自带平台的插件可以沿用自带的文案
                 if (!this.scannedPlatformPaths.has(info.path)) {
                     this.scannedPlatformPaths.add(info.path);
@@ -446,6 +477,38 @@ export class PluginManager extends EventEmitter {
                 continue;
             }
             this.platformRegisterInfoPool.set(platform, info);
+        }
+        this.lockedPlatforms = new Map();
+        for (const [platform, item] of locked) {
+            if (this.platformConfig[platform]) {
+                continue;
+            }
+            // 之前扫到的同名平台（被它替换的那个）不再算数
+            this.platformRegisterInfoPool.delete(platform);
+            this.lockedPlatforms.set(platform, item);
+        }
+    }
+
+    /** 用到一个还没领到密钥的平台：领密钥，再扫一遍把它的配置读进来。领不到时抛出原因（PlatformKeyError） */
+    private async unlockPlatform(platform: string) {
+        const item = this.lockedPlatforms.get(platform);
+        if (!item) {
+            return;
+        }
+        await openPlatformKey(item.root, platform, item.identity);
+        this.keyedPlatforms.set(item.root, item);
+        await this.scanPlatforms();
+    }
+
+    /**
+     * 已经注册的平台再次用到时：它的包是领了密钥才加载的，就确认登录身份还是领密钥时的那个。
+     * 换了登录身份要重新领（加载器的约定），没有登录了就不能再用这个平台。身份没变时不访问服务端。
+     */
+    private async recheckPlatformKey(platform: string) {
+        const root = this.platformRegisterInfoPool.get(platform)?.path;
+        const item = root ? this.keyedPlatforms.get(root) : undefined;
+        if (root && item) {
+            await openPlatformKey(root, platform, item.identity);
         }
     }
 
@@ -478,6 +541,7 @@ export class PluginManager extends EventEmitter {
         }
         await ensurePlatformComponents(platform);
         await this.scanPlatforms();
+        await this.unlockPlatform(platform);
         info = this.platformRegisterInfoPool.get(platform);
         return info;
     }
@@ -488,6 +552,7 @@ export class PluginManager extends EventEmitter {
      */
     public async ensurePlatform(platform: string): Promise<boolean> {
         if (this.checkPlatform(platform)) {
+            await this.recheckPlatformKey(platform);
             return true;
         }
         // 同时来的请求（MCP 里并发的构建、阶段任务）共用一次：各做各的话，后一个会在前一个注册完之后再注册一遍，报注册冲突

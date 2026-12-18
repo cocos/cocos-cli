@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
 import { createServer } from 'http';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -14,9 +14,11 @@ import {
     openBrowser,
     readSession,
     resolveAuthUrl,
+    resolveClientId,
     resolveEndpoints,
     resolveIssuer,
     resolveTokenUrl,
+    sessionClientId,
     startLogin,
     windowsBrowserLaunch,
     writeSession,
@@ -228,6 +230,77 @@ describe('oauth login', () => {
         }
     });
 
+    it('signs in as cocos-cli unless COCOS_OAUTH_CLIENT_ID names another client', () => {
+        expect(resolveClientId({})).toBe(OAUTH_CLIENT_ID);
+        expect(resolveClientId({ COCOS_OAUTH_CLIENT_ID: '   ' })).toBe(OAUTH_CLIENT_ID);
+        expect(resolveClientId({ COCOS_OAUTH_CLIENT_ID: ' trae-connector ' })).toBe('trae-connector');
+        for (const value of ['two words', 'tab\tbed', 'caf\u00e9', 'line\nbreak']) {
+            expect(() => resolveClientId({ COCOS_OAUTH_CLIENT_ID: value })).toThrow('COCOS_OAUTH_CLIENT_ID is not a valid client id.');
+        }
+        // A session written before clients could be chosen belongs to the default client.
+        expect(sessionClientId({ access_token: 'a', expire_at: unexpired() })).toBe(OAUTH_CLIENT_ID);
+        expect(sessionClientId({ access_token: 'a', expire_at: unexpired(), client_id: 'trae-connector' })).toBe('trae-connector');
+    });
+
+    it('sends the named client in the authorization request and the token request, and stores it with the session', async () => {
+        const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-oauth-'));
+        const sessionFile = join(directory, 'auth.json');
+        const previous = process.env.COCOS_OAUTH_CLIENT_ID;
+        process.env.COCOS_OAUTH_CLIENT_ID = 'trae-connector';
+        let authorize: URL | undefined;
+        let tokenForm: URLSearchParams | undefined;
+        try {
+            await startLogin({
+                sessionFile,
+                timeoutMs: 5000,
+                log: () => undefined,
+                fetchImpl: async (_input, init) => {
+                    tokenForm = new URLSearchParams(String(init?.body));
+                    return tokenResponse({ access_token: 'secret-access-token', expires_in: 3600 });
+                },
+                open: (url) => {
+                    authorize = new URL(url);
+                    void fetch(`${authorize.searchParams.get('redirect_uri')}?state=${authorize.searchParams.get('state')}&code=the-code`);
+                },
+            });
+            expect(authorize?.searchParams.getAll('client_id')).toEqual(['trae-connector']);
+            expect(tokenForm?.getAll('client_id')).toEqual(['trae-connector']);
+            expect(readSession(sessionFile)?.client_id).toBe('trae-connector');
+
+            // A client id that cannot be one stops the login before the browser opens, and keeps the session.
+            process.env.COCOS_OAUTH_CLIENT_ID = 'two words';
+            await expect(startLogin({
+                sessionFile,
+                timeoutMs: 1000,
+                log: () => undefined,
+                open: () => {
+                    throw new Error('browser must not open');
+                },
+            })).rejects.toThrow('COCOS_OAUTH_CLIENT_ID');
+            expect(readSession(sessionFile)?.client_id).toBe('trae-connector');
+        } finally {
+            if (previous === undefined) {
+                delete process.env.COCOS_OAUTH_CLIENT_ID;
+            } else {
+                process.env.COCOS_OAUTH_CLIENT_ID = previous;
+            }
+            rmSync(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('does not read a session whose client is not a name', () => {
+        const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-oauth-'));
+        const sessionFile = join(directory, 'auth.json');
+        try {
+            for (const client of ['', 7, null]) {
+                writeFileSync(sessionFile, JSON.stringify({ access_token: 'a', expire_at: unexpired(), client_id: client }));
+                expect(readSession(sessionFile)).toBeUndefined();
+            }
+        } finally {
+            rmSync(directory, { recursive: true, force: true });
+        }
+    });
+
     it('exchanges the code with the verifier of this attempt and stores the session without printing the token', async () => {
         const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-oauth-'));
         const sessionFile = join(directory, 'auth.json');
@@ -277,6 +350,7 @@ describe('oauth login', () => {
             });
             const saved = JSON.parse(readFileSync(sessionFile, 'utf8')) as TokenSession;
             expect(saved.access_token).toBe(secret);
+            expect(saved.client_id).toBe('cocos-cli');
             expect(saved.refresh_token).toBe('secret-refresh-token');
             expect(saved.expire_at).toBeGreaterThanOrEqual(started + 3600 * 1000);
             expect(saved.expire_at).toBeLessThanOrEqual(Date.now() + 3600 * 1000);
@@ -774,6 +848,7 @@ describe('oauth login with a service that publishes metadata', () => {
                 access_token: 'secret-access-token',
                 refresh_token: 'secret-refresh-token',
                 expire_at: expect.any(Number),
+                client_id: 'cocos-cli',
             });
             expect(lines.slice(-2, -1)).toEqual(['Signed in.']);
             expect(lines.join('\n')).not.toContain('secret-');
