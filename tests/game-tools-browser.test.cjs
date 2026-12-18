@@ -5,7 +5,7 @@ const { execFile } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
 const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { join, relative, sep } = require('node:path');
 const { test } = require('node:test');
 const { fileURLToPath, pathToFileURL } = require('node:url');
 const { promisify } = require('node:util');
@@ -95,6 +95,35 @@ test('standalone gate replays previous keys on the control and checks every inpu
     assert.equal(report.checks[2].control.before.x, 5);
     assert.equal(report.checks[3].control.before.jumped, true);
     assert.match((await invoke('status')).stdout, /^PASS /);
+});
+
+test('a change to script MIME or document policy invalidates a pass with identical bytes', browser, async t => {
+    let mode = 'original';
+    const game = await fixture(t, (req, res) => {
+        const script = req.url === '/game.js';
+        if (!script && req.url !== '/') return false;
+        const headers = {
+            'Content-Type': script ? (mode === 'mime' ? 'text/plain' : 'text/javascript') : 'text/html',
+            'X-Content-Type-Options': 'nosniff',
+        };
+        if (!script && mode === 'policy') headers['Content-Security-Policy'] = "script-src 'unsafe-inline'";
+        res.writeHead(200, headers).end(fs.readFileSync(join(game.web, script ? 'game.js' : 'index.html')));
+        return true;
+    });
+    const first = await game.replay(keyboard);
+    assert.equal(first.report.status, 'PASS');
+    assert.match((await game.invoke('status')).stdout, /^PASS /);
+    for (mode of ['mime', 'policy']) {
+        const status = await game.invoke('status');
+        assert.equal(status.code, 1, mode);
+        assert.match(status.stdout, /^NEEDS_PLAYTEST.*响应头/);
+    }
+    // Nothing on disk changed. Both responses actually stop Chrome from running game.js.
+    for (mode of ['mime', 'policy']) {
+        const { report } = await game.check();
+        assert.equal(report.status, 'FAIL', mode);
+        assert.deepEqual(report.checks.slice(1).map(check => check.status), ['FAIL', 'FAIL', 'FAIL']);
+    }
 });
 
 test('a delayed KeyD timer cannot pass a missing KeyJ handler', browser, async t => {
@@ -201,32 +230,37 @@ test('standalone proof expires when only the configured compilation engine chang
     await assertProofExpiresAfter(game, () => fs.writeFileSync(input, 'function fire() {}'));
 });
 
-test('a mapped module re-export is staged and its sibling edit expires the standalone proof', browser, async t => {
+test('a mapped module re-export loads the same code in both trees and a sibling edit expires the proof', browser, async t => {
     const { ModLo } = require('@cocos/creator-programming-mod-lo/lib/mod-lo');
     const { rollup } = require('rollup');
     const { copyProject } = require('../static/game-tools/cocos-game-development/web-playtest/client.cjs');
     const { root, replay, invoke } = await fixture(t);
     fs.mkdirSync(join(root, 'settings'));
     fs.mkdirSync(join(root, 'local-rules'));
-    fs.writeFileSync(join(root, 'settings/cocos.config.json'), JSON.stringify({ script: { importMap: 'project://map.json' } }));
-    fs.writeFileSync(join(root, 'map.json'), JSON.stringify({ imports: { 'game-rules': './local-rules/rules.mjs' } }));
+    const importMap = join(root, 'map.json');
+    fs.writeFileSync(join(root, 'settings/cocos.config.json'), JSON.stringify({ script: { importMap } }));
+    fs.writeFileSync(importMap, JSON.stringify({
+        imports: { 'game-rules': './fallback.mjs' },
+        scopes: { [pathToFileURL(join(root, 'assets') + sep).href]: {
+            'game-rules': pathToFileURL(join(root, 'local-rules/rules.mjs')).href,
+        } },
+    }));
+    fs.writeFileSync(join(root, 'fallback.mjs'), 'export function fire() {}');
     fs.writeFileSync(join(root, 'assets/play.mjs'), "import { fire } from 'game-rules';\n" + keyboard.replace('sample.shot++;', 'fire();'));
     fs.writeFileSync(join(root, 'local-rules/rules.mjs'), "export { fire } from './fire.mjs';");
     const sibling = 'local-rules/fire.mjs';
     fs.writeFileSync(join(root, sibling), 'export function fire() { sample.shot++; }');
 
-    // Resolve each edge in a fresh managed copy, then verify the served bytes
-    // against the original project through the standalone gate.
-    let attempt = 0;
-    async function build() {
-        const shadow = join(root, '..', 'shadow-' + ++attempt);
-        copyProject(root, shadow);
-        const map = join(shadow, 'map.json');
+    // Use the effective map in each tree independently of the snapshot code.
+    async function compile(project) {
+        const { script } = JSON.parse(fs.readFileSync(join(project, 'settings/cocos.config.json'), 'utf8'));
+        const map = script.importMap.startsWith('project://')
+            ? join(project, script.importMap.slice('project://'.length)) : script.importMap;
         const modLo = new ModLo({ _compressUUID: uuid => uuid, preserveSymlinks: false });
         modLo.setImportMap(JSON.parse(fs.readFileSync(map, 'utf8')), pathToFileURL(map));
-        modLo.setAssetPrefixes([pathToFileURL(join(shadow, 'assets') + '/').href]);
+        modLo.setAssetPrefixes([pathToFileURL(join(project, 'assets') + sep).href]);
         const bundle = await rollup({
-            input: join(shadow, 'assets/play.mjs'),
+            input: join(project, 'assets/play.mjs'),
             plugins: [{
                 name: 'cocos-project-modules',
                 resolveId(id, importer) {
@@ -238,10 +272,20 @@ test('a mapped module re-export is staged and its sibling edit expires the stand
             }],
         });
         try {
-            assert.ok(bundle.watchFiles.includes(join(shadow, sibling)));
+            assert.ok(bundle.watchFiles.includes(join(project, sibling)));
             const { output } = await bundle.generate({ format: 'iife' });
-            return replay(output[0].code);
+            return { modules: bundle.watchFiles.map(file => relative(project, file)).sort(), code: output[0].code };
         } finally { await bundle.close(); }
+    }
+
+    let attempt = 0;
+    async function build() {
+        const shadow = join(root, '..', 'shadow-' + ++attempt);
+        copyProject(root, shadow);
+        const original = await compile(root);
+        const staged = await compile(shadow);
+        assert.deepEqual(staged, original);
+        return replay(staged.code);
     }
 
     await assertProofExpiresAfter({ build, invoke }, () => fs.writeFileSync(join(root, sibling), 'export function fire() {}'));

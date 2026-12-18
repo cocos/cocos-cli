@@ -505,7 +505,11 @@ describe('cocos agent install', () => {
         mkdirSync(join(game, 'settings'));
         const settings = join(game, 'settings/cocos.config.json');
         const setEngine = (path: string) => writeFileSync(settings, JSON.stringify({ engineSdk: { path: relative(game, path) } }));
-        writeFileSync(join(game, 'cocos.config.json'), JSON.stringify({ engineSdk: { path: relative(game, engine) } }));
+        const importMap = join(realpathSync.native(game), 'map.json');
+        writeFileSync(importMap, JSON.stringify({ imports: { 'door-rules': './rules/main.mjs' } }));
+        writeFileSync(join(game, 'cocos.config.json'), JSON.stringify({
+            engineSdk: { path: relative(game, engine) }, script: { importMap },
+        }));
         writeFileSync(settings, JSON.stringify({ engineSdk: { version: '4.0.0-beta.3' } }));
 
         const playwright = join(dir, 'playwright.cjs');
@@ -522,13 +526,16 @@ const linkType = process.platform === 'win32' ? execFileSync('powershell.exe', [
     encoding: 'utf8', env: { ...process.env, COCOS_TEST_DEPENDENCIES: dependencies },
 }).trim() : null;
 // Resolve the shadow project and its dependencies before the preview client removes it.
+const { script } = require(join(project, 'cocos.config.json'));
+require('node:assert/strict').equal(script.importMap, 'project://map.json');
+require('node:assert/strict').equal(require(join(project, 'map.json')).imports['door-rules'], './rules/main.mjs');
 console.log(JSON.stringify({ args, builder: 'project SDK B', shadowProject: realpathSync.native(project),
     shadowDependencies: realpathSync.native(dependencies), linkType,
     rule: require('node:fs').readFileSync(join(project, 'rules/door.mjs'), 'utf8') }));
 process.exitCode = 1;
 `);
         mkdirSync(join(game, 'rules'));
-        writeFileSync(join(game, 'assets/door.ts'), "export * from '../rules/main.mjs';");
+        writeFileSync(join(game, 'assets/door.ts'), "export * from 'door-rules';");
         writeFileSync(join(game, 'rules/main.mjs'), "export * from './door.mjs';");
         writeFileSync(join(game, 'rules/door.mjs'), 'export const open = true;');
         writeFileSync(join(game, 'assets/Main.scene'), '[]');
@@ -565,6 +572,7 @@ process.exitCode = 1;
         expect(receipt.stage).toBe('build');
         const { args, shadowProject, shadowDependencies, linkType, rule } = JSON.parse(readFileSync(join(game, receipt.evidence), 'utf8'));
         expect(rule).toBe('export const open = true;');
+        expect(JSON.parse(readFileSync(join(game, 'cocos.config.json'), 'utf8')).script.importMap).toBe(importMap);
         expect(args.slice(0, 4)).toEqual(['--engine-path', expect.any(String), 'build', '--project']);
         expectSamePath(args[1], engine);
         expect(isAbsolute(args[4])).toBe(true);

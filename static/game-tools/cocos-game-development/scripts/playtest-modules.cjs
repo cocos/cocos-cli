@@ -67,22 +67,23 @@ function resolver({ load, modLo }, databases, script, map, mapFile) {
         exportsConditions: script?.exportsConditions, logger: { debug: noop, info: noop, warn: noop, error: noop },
     });
     // Match the database prefixes and map base used by the Web script builder.
-    const imports = {};
-    for (const [name, dir] of databases) imports['db://' + name + '/'] = pathToFileURL(dir + path.sep).href;
-    instance.setAssetPrefixes(Object.values(imports));
+    const assets = {};
+    for (const [name, dir] of databases) assets['db://' + name + '/'] = pathToFileURL(dir + path.sep).href;
+    instance.setAssetPrefixes(Object.values(assets));
+    const imports = { 'cc/env': 'virtual:/cc/env', 'cc/userland/macro': 'virtual:/cc/userland/macro', ...assets };
     instance.setImportMap({ ...map, imports: { ...imports, ...map?.imports } }, mapFile ? pathToFileURL(mapFile) : new URL('foo:/bar'));
     return (specifier, file, type) => {
         const result = instance.resolve(specifier, pathToFileURL(file), type);
         if (result.isExternal) return;
         const url = isCjsInteropUrl(result.url) ? getCjsInteropTarget(result.url) : result.url;
-        if (url.protocol === 'file:') return fileURLToPath(url);
-        if (!['db:', 'virtual:', 'data:'].includes(url.protocol)) throw new Error('无法核对外部模块 ' + specifier);
+        if (!['file:', 'db:', 'virtual:', 'data:', 'node:'].includes(url.protocol)) throw new Error('无法核对外部模块 ' + specifier);
+        return url;
     };
 }
 
 // Scan authored entry points once. A Set also acts as a work queue for
 // re-exports, cycles and dependencies outside the standard project folders.
-function collectModules({ root, project, databases, script, map, mapFile, entries, include, readConfig }) {
+function collectModules({ root, project, databases, script, map, mapFile, entries, include, digest }) {
     const queue = new Set();
     const seen = new Set();
     function seed(file, info = fs.lstatSync(file, { throwIfNoEntry: false })) {
@@ -109,22 +110,16 @@ function collectModules({ root, project, databases, script, map, mapFile, entrie
     for (const dir of databases.values()) seed(dir);
     for (const file of entries) seed(file);
 
-    const mappings = [map?.imports, ...Object.values(map?.scopes ?? {})].flatMap(group => Object.keys(group ?? {}));
+    const edges = new Set();
+    const manifests = new Set([root]);
     let parser, resolve;
-    // The nearest package.json controls .js module type and package
-    // self-references. Only ModLo interprets exports and their conditions.
-    const scopes = new Map();
-    function packageScope(dir) {
-        if (scopes.has(dir)) return scopes.get(dir);
-        const manifest = path.join(dir, 'package.json');
-        const pkg = include(manifest) ? readConfig(manifest) : null;
-        const name = pkg ? (pkg.exports && pkg.name) : dir !== root && packageScope(path.dirname(dir));
-        scopes.set(dir, name);
-        return name;
-    }
     for (const file of queue) {
         try {
-            const self = packageScope(path.dirname(file));
+            // ModLo uses the nearest package.json for .js type and self-exports.
+            for (let dir = path.dirname(file); !manifests.has(dir); dir = path.dirname(dir)) {
+                manifests.add(dir);
+                if (include(path.join(dir, 'package.json'))) break;
+            }
             if (file.endsWith('.json')) continue;
             const source = fs.readFileSync(file, 'utf8');
             // No syntax matching here. Only skip parsing if no dependency
@@ -132,20 +127,31 @@ function collectModules({ root, project, databases, script, map, mapFile, entrie
             if (!/\b(?:import|from|require)\b|\\u/.test(source)) continue;
             parser ??= compiler(project);
             for (const [id, type] of dependencies(file, source, parser)) {
-                // SDK externals and bare packages are tracked by the toolchain
-                // and node_modules scanner. Mapped bare names use ModLo.
-                const mapped = type === 'esm' && ((self && (self === id || id.startsWith(self + '/')))
-                    || mappings.some(key => id === key || (key.endsWith('/') && id.startsWith(key))));
-                if (!mapped && !/^(?:\.{1,2}(?:[\\/]|$)|[\\/]|[a-z]+:)/i.test(id)) continue;
-                if (/^(?:db|virtual|node|data):/.test(id) && !mapped) continue;
+                // Let ModLo resolve the actual target in each tree. Two trees
+                // can have the same files but select different scoped aliases.
+                if (id === 'cc') continue; // External in the Web builder.
                 resolve ??= resolver(parser, databases, script, map, mapFile);
-                const target = resolve(id, file, type);
-                if (target && include(target)) queue.add(target);
+                const url = resolve(id, file, type);
+                let selected = url?.href;
+                if (url?.protocol === 'file:') {
+                    const target = fileURLToPath(url);
+                    const bare = !/^(?:\.{1,2}(?:[\\/]|$)|[\\/]|[a-z][a-z\d+.-]*:)/i.test(id);
+                    if (include(target, { bare })) {
+                        queue.add(target);
+                        selected = ['local', path.relative(root, target), url.search, url.hash];
+                    } else {
+                        // The dependency scanner hashes packages separately. A
+                        // shadow link must still select the same physical module.
+                        selected = ['package', fs.realpathSync.native(target), url.search, url.hash];
+                    }
+                }
+                if (digest) edges.add(JSON.stringify([path.relative(root, file), type, id, selected]));
             }
         } catch (error) {
             throw new Error('无法核对脚本依赖 ' + path.relative(root, file) + '：' + error.message.slice(0, 360));
         }
     }
+    for (const edge of [...edges].sort()) digest.update('module\0' + edge + '\0');
 }
 
 module.exports = { collectModules };

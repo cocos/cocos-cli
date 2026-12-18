@@ -4,7 +4,7 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath, pathToFileURL } = require('node:url');
-const { projectConfigSection } = require('./engine-selection.cjs');
+const { projectConfigSection, realPath } = require('./engine-selection.cjs');
 const { collectModules } = require('./playtest-modules.cjs');
 
 // Keep the gate, managed replay and its disposable build copy on the same set of project inputs.
@@ -51,13 +51,47 @@ function checkContents(dir) {
     }
 }
 
+// A file: key can silently stop matching after a copy, even when every
+// possible target was copied. Preserve URL escaping, prefixes and suffixes.
+function portableMap(root, file, map) {
+    const rootURL = pathToFileURL(root + path.sep).href;
+    const base = pathToFileURL(file);
+    const up = path.relative(path.dirname(file), root).split(path.sep).join('/') || '.';
+    let changed = false;
+    function rebase(value) {
+        if (typeof value !== 'string' || !/^(?:file:|\/)/i.test(value)) return value;
+        const url = new URL(value, base);
+        if (!url.href.startsWith(rootURL)) return value;
+        if (!contains(root, file)) throw new Error('含项目内绝对引用的脚本映射表需放在项目内');
+        changed = true;
+        return up + '/' + url.href.slice(rootURL.length);
+    }
+    function entries(group, transform) {
+        const result = Object.create(null);
+        for (const [key, value] of Object.entries(group)) {
+            const name = rebase(key);
+            if (Object.hasOwn(result, name)) throw new Error('试玩副本中的脚本映射键冲突：' + name);
+            result[name] = transform(value);
+        }
+        return result;
+    }
+    const imports = group => entries(group, rebase);
+    const copy = { ...map };
+    if (map.imports) copy.imports = imports(map.imports);
+    if (map.scopes) copy.scopes = entries(map.scopes, imports);
+    return changed ? copy : undefined;
+}
+
 // Both the shadow and the proof use the same local module closure.
-function configuredInputs(root, files, digest, databases, project) {
+function configuredInputs(root, files, digest, databases, project, rewrites) {
     const config = section => projectConfigSection(root, section, { local: true }).value;
     const extra = new Set();
-    function include(file, prefix = false) {
+    function include(file, { prefix = false, bare = false } = {}) {
         const name = path.relative(root, file);
         const first = name.split(path.sep)[0];
+        // A bare package can be hoisted above either tree. Map targets and
+        // relative imports must still pass the ordinary isolation checks.
+        if (bare && !contains(root, file)) return false;
         if (!name || !contains(root, file) || /^(?:temp|build|library|\.git|\.cocos-agent)$/i.test(first)) {
             throw new Error(`无法隔离试玩输入，请将引用移入项目资源目录：${file}`);
         }
@@ -100,11 +134,39 @@ function configuredInputs(root, files, digest, databases, project) {
     for (const layer of [splash?.logo, splash?.background]) {
         if (layer?.type === 'custom') input(layer.image);
     }
-    const script = config('script');
-    const mapFile = input(script?.importMap);
+    let owner;
+    const { value: script } = projectConfigSection(root, 'script', {
+        local: true,
+        onSection(name, data) {
+            if (Object.hasOwn(data.script ?? {}, 'importMap')) owner = { name, data };
+        },
+    });
+    const location = script?.importMap;
+    const absolute = typeof location === 'string' && path.isAbsolute(location);
+    // Canonicalize a project root alias for staging only. ModLo matches
+    // scopes against the configured URL, including its original spelling.
+    let local;
+    if (absolute) {
+        local = contains(root, location) ? path.resolve(location)
+            : path.join(realPath(path.dirname(location)), path.basename(location));
+    }
+    let mapFile;
+    if (local && contains(root, local)) {
+        const name = path.relative(root, local);
+        if (!include(local)) throw new Error('无法在试玩副本中隔离脚本映射表：' + name);
+        mapFile = local;
+        // Only change the effective setting, in the copy. Never edit the original.
+        const data = owner.data;
+        const importMap = 'project://' + name.split(path.sep).join('/');
+        rewrites.set(owner.name, JSON.stringify({ ...data, script: { ...data.script, importMap } }));
+    } else {
+        mapFile = input(location);
+    }
     const map = mapFile && readConfig(mapFile);
     const entries = new Set();
     if (map) {
+        const portable = portableMap(root, mapFile, map);
+        if (portable) rewrites.set(path.relative(root, mapFile), JSON.stringify(portable));
         const base = pathToFileURL(mapFile);
         for (const group of [map.imports, ...Object.values(map.scopes ?? {})]) {
             for (const [key, address] of Object.entries(group ?? {})) {
@@ -113,22 +175,22 @@ function configuredInputs(root, files, digest, databases, project) {
                 if (['db:', 'data:', 'virtual:'].includes(url.protocol)) continue;
                 if (url.protocol !== 'file:') throw new Error(`无法核对脚本映射，请改用项目内的本地文件：${address}`);
                 const file = path.resolve(fileURLToPath(url));
-                if (include(file, key.endsWith('/') && address.endsWith('/'))) entries.add(file);
+                if (include(file, { prefix: key.endsWith('/') && address.endsWith('/') })) entries.add(file);
             }
         }
     }
     try {
-        collectModules({ root, project, databases, script, map, mapFile, entries, include, readConfig });
+        collectModules({ root, project, databases, script, map, mapFile: absolute ? location : mapFile, entries, include, digest });
     } catch (error) {
         error.code = 'PLAYTEST_MODULE_INPUT';
         throw error;
     }
-    for (const name of [...extra].sort((a, b) => a.length - b.length)) {
+    for (const name of [...extra].sort((a, b) => a.length - b.length || compareNames(a, b))) {
         if (!files.some(parent => contains(path.join(root, parent), path.join(root, name)))) files.push(name);
     }
 }
 
-function projectFiles(root, digest, project = root) {
+function projectPlan(root, digest, project = root) {
     root = fs.realpathSync.native(root);
     const extensions = path.join(root, 'extensions');
     const databases = new Map([['assets', path.join(root, 'assets')]]);
@@ -163,8 +225,13 @@ function projectFiles(root, digest, project = root) {
         checkContents(target);
         files.push(name);
     }
-    configuredInputs(root, files, digest, databases, project);
-    return files;
+    const rewrites = new Map();
+    configuredInputs(root, files, digest, databases, project, rewrites);
+    return { files, rewrites };
+}
+
+function projectFiles(root, digest, project) {
+    return projectPlan(root, digest, project).files;
 }
 
 function fileHash(file, chunk = Buffer.allocUnsafe(1024 * 1024)) {
@@ -214,16 +281,20 @@ function projectSnapshot(root, { followDirectories = false, project = root } = {
             }
             if (real) parents.delete(real);
         } else if (followed.isFile() && path.basename(file) !== '.DS_Store') {
-            hash.update(`${path.relative(root, file)}\0`).update(fileHash(file, chunk));
+            const name = path.relative(root, file);
+            // Hash the exact staged bytes, but resolve imports against this
+            // tree's own unmodified configuration before comparing the graphs.
+            const bytes = rewrites.get(name);
+            hash.update(`${name}\0`).update(bytes === undefined ? fileHash(file, chunk) : createHash('sha256').update(bytes).digest());
         }
     }
-    const files = projectFiles(root, hash, project);
+    const { files, rewrites } = projectPlan(root, hash, project);
     for (const name of files) visit(path.join(root, name));
-    return { files, source: hash.digest('hex') };
+    return { files, rewrites, source: hash.digest('hex') };
 }
 
 function sourceFingerprint(root, options) {
     return projectSnapshot(root, options).source;
 }
 
-module.exports = { projectFiles, projectSnapshot, fileHash, sourceFingerprint };
+module.exports = { projectFiles, projectPlan, projectSnapshot, fileHash, sourceFingerprint };

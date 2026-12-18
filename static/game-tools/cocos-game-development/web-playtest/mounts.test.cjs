@@ -5,12 +5,15 @@ const fs = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const { fileURLToPath, pathToFileURL } = require('node:url');
+const { ModLo } = require('@cocos/creator-programming-mod-lo/lib/mod-lo');
+const { projectConfigSection } = require('../scripts/engine-selection.cjs');
 const { gameFingerprint } = require('../scripts/playtest-gate.cjs');
 const { copyProject } = require('./client.cjs');
 const { sourceFingerprint } = require('./web-source.cjs');
 
 function fixture(t) {
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'cocos-project-mounts-'));
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(tmpdir(), 'cocos-project-mounts-')));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const root = path.join(dir, 'game');
     const shadow = path.join(dir, 'copy');
@@ -136,6 +139,122 @@ test('stages the configured import map, imports, scoped targets, splash images a
     }
     fs.unlinkSync(path.join(root, 'maps/imports.json'));
     hashes().forEach((value, i) => assert.notEqual(value, before[i]));
+});
+
+// A stale scope or import key can silently select a fallback with the same set of files.
+function assertMappedRule(project, specifier, target = 'map files/rules.mjs') {
+    const { importMap } = projectConfigSection(project, 'script', { local: true }).value;
+    const file = importMap.startsWith('project://') ? path.join(project, importMap.slice('project://'.length)) : importMap;
+    const modLo = new ModLo({ _compressUUID: uuid => uuid, preserveSymlinks: false });
+    modLo.setAssetPrefixes([pathToFileURL(path.join(project, 'assets') + path.sep).href]);
+    modLo.setImportMap(JSON.parse(fs.readFileSync(file, 'utf8')), pathToFileURL(file));
+    const entry = pathToFileURL(path.join(project, 'assets/play.mjs'));
+    const resolved = modLo.resolve(specifier, entry, 'esm');
+    const expected = fs.realpathSync.native(path.join(project, target));
+    assert.equal(fs.realpathSync.native(fileURLToPath(resolved.url)), expected);
+}
+
+for (const kind of ['relative control', 'absolute map', 'profile override', 'absolute target', 'absolute key', 'absolute scope']) {
+    test(`staged ModLo preserves the resolved file (${kind})`, t => {
+        const { root, shadow, write, put, hashes } = fixture(t);
+        const url = name => pathToFileURL(path.join(root, name)).href;
+        const map = 'map files/map.json';
+        const profile = kind === 'profile override';
+        const config = profile ? 'profiles/cocos.config.json' : 'settings/cocos.config.json';
+        const importMap = profile || kind === 'absolute map' ? path.join(root, map) : 'project://' + map;
+        if (profile) put('settings/cocos.config.json', { script: { importMap: 'project://unused.json' } });
+        put(config, { script: { importMap } });
+        const key = kind === 'absolute key' ? url('assets/rules.mjs') : 'game-rules';
+        const target = kind === 'absolute target' ? url('map files/rules.mjs') : './rules.mjs';
+        const specifier = kind === 'absolute key' ? './rules.mjs' : 'game-rules';
+        put(map, kind === 'absolute scope' ? {
+            imports: { 'game-rules': '../assets/rules.mjs' },
+            scopes: { [url('assets/')]: { 'game-rules': target } },
+        } : { imports: { [key]: target } });
+        write('assets/play.mjs', `import { fire } from '${specifier}'; fire();`);
+        write('assets/rules.mjs', 'export function fire() {}');
+        write('map files/rules.mjs', "export { fire } from './fire.mjs';");
+        write('map files/fire.mjs', 'export function fire() { return true; }');
+        const originals = [config, map].map(name => fs.readFileSync(path.join(root, name)));
+        const before = hashes();
+        assertMappedRule(root, specifier);
+        copyProject(root, shadow);
+        assert.deepEqual([config, map].map(name => fs.readFileSync(path.join(root, name))), originals);
+        assert.equal(sourceFingerprint(shadow, { project: root }), before[0]);
+        assertMappedRule(shadow, specifier);
+        write('map files/fire.mjs', 'export function fire() { return false; }');
+        hashes().forEach((value, i) => assert.notEqual(value, before[i]));
+        assert.equal(sourceFingerprint(shadow, { project: root }), before[0]);
+    });
+}
+
+test('a nested absolute map preserves scoped prefixes, URL escaping and engine imports', t => {
+    const { root, shadow, write, put, hashes } = fixture(t);
+    const url = name => pathToFileURL(path.join(root, name)).href;
+    const map = 'settings/maps/map.json';
+    const target = 'map files/#1%/rules.mjs';
+    put('cocos.config.json', { script: { importMap: path.join(root, map), preserveSymlinks: false } });
+    put('settings/cocos.config.json', { script: { exportsConditions: ['cc'] } });
+    put(map, { scopes: { [url('assets/')]: { 'rules/': url('map files/#1%/') } } });
+    write('assets/play.mjs', "import 'cc'; import 'cc/env'; import 'rules/rules.mjs';");
+    write(target, 'export const fire = true;');
+    const before = hashes();
+    copyProject(root, shadow);
+    for (const project of [root, shadow]) assertMappedRule(project, 'rules/rules.mjs', target);
+    assert.deepEqual([sourceFingerprint(shadow), gameFingerprint(shadow)], before);
+    assert.equal(projectConfigSection(shadow, 'script', { local: true }).value.preserveSymlinks, false);
+});
+
+test('identical file sets cannot hide a scope that selects a different module in the copy', t => {
+    const { root, shadow, write, put } = fixture(t);
+    put('settings/cocos.config.json', { script: { importMap: 'project://map.json' } });
+    // Both targets are present and byte-identical across trees. Only the
+    // importer's scope changes when game/ becomes copy/.
+    put('map.json', {
+        imports: { rules: './map files/rules.mjs' },
+        scopes: { '../copy/assets/': { rules: './fallback.mjs' } },
+    });
+    write('assets/play.mjs', "import 'rules';");
+    write('map files/rules.mjs', 'export const fire = true;');
+    write('fallback.mjs', 'export const fire = false;');
+    copyProject(root, shadow);
+    assertMappedRule(root, 'rules');
+    assertMappedRule(shadow, 'rules', 'fallback.mjs');
+    for (const name of ['map.json', 'assets/play.mjs', 'map files/rules.mjs', 'fallback.mjs']) {
+        assert.deepEqual(fs.readFileSync(path.join(shadow, name)), fs.readFileSync(path.join(root, name)));
+    }
+    assert.notEqual(sourceFingerprint(root), sourceFingerprint(shadow, { project: root }));
+});
+
+test('a symlink alias of an import map directory must not change scopes silently', t => {
+    const { root, shadow, write, put } = fixture(t);
+    const alias = path.join(root, '../alias');
+    fs.symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    put('profiles/cocos.config.json', { script: { importMap: path.join(alias, 'map files/map.json') } });
+    put('map files/map.json', {
+        imports: { rules: './fallback.mjs' },
+        scopes: { '../assets/': { rules: './rules.mjs' } },
+    });
+    write('assets/play.mjs', "import 'rules';");
+    write('map files/rules.mjs', 'export const fire = true;');
+    write('map files/fallback.mjs', 'export const fire = false;');
+    copyProject(root, shadow);
+    assertMappedRule(root, 'rules', 'map files/fallback.mjs');
+    assertMappedRule(shadow, 'rules');
+    assert.notEqual(sourceFingerprint(root), sourceFingerprint(shadow, { project: root }));
+});
+
+test('a different hoisted package selected by the shadow changes its module fingerprint', t => {
+    const { root, shadow, write, put } = fixture(t);
+    write('assets/play.mjs', "import 'rules';");
+    put('../node_modules/rules/package.json', { name: 'rules', main: './index.mjs' });
+    write('../node_modules/rules/index.mjs', 'export const fire = true;');
+    copyProject(root, shadow);
+    const before = sourceFingerprint(root);
+    assert.equal(sourceFingerprint(shadow), before);
+    put('../copy/node_modules/rules/package.json', { name: 'rules', main: './index.mjs' });
+    write('../copy/node_modules/rules/index.mjs', 'export const fire = false;');
+    assert.notEqual(sourceFingerprint(shadow), before);
 });
 
 test('a prefix mapping follows re-exports, cycles and literal imports outside the mapped directory', t => {

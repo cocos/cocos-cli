@@ -166,7 +166,7 @@ function mergeSection(previous, next) {
     return merged;
 }
 
-function projectConfigSection(project, section, { local = false } = {}) {
+function projectConfigSection(project, section, { local = false, onSection } = {}) {
     let value = {};
     let mtimeMs;
     const sources = ['cocos.config.json', 'settings/cocos.config.json'];
@@ -177,7 +177,10 @@ function projectConfigSection(project, section, { local = false } = {}) {
         if (!info) continue;
         const config = readJson(file);
         if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error(`项目配置需要 JSON 对象：${file}`);
-        if (Object.hasOwn(config, section)) value = mergeSection(value, config[section]);
+        if (Object.hasOwn(config, section)) {
+            onSection?.(name, config);
+            value = mergeSection(value, config[section]);
+        }
         mtimeMs = Math.max(mtimeMs ?? 0, info.mtimeMs);
     }
     return { value, mtimeMs };

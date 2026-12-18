@@ -481,9 +481,10 @@ for (const extension of ['cjs', 'js', 'mjs']) {
     });
 }
 
-function resource(page, url, type, content, mime = '') {
+function resource(page, url, type, content, { status = 200, ...headers } = {}) {
     page.emit('response', {
-        url: () => url, ok: () => true, headers: () => ({ 'content-type': mime }),
+        url: () => url, ok: () => true, status: () => status,
+        headers: () => headers, allHeaders: async () => headers,
         request: () => ({ method: () => 'GET', resourceType: () => type }),
         body: async () => {
             assert.notEqual(content, undefined, 'Only same-origin static resources should be read');
@@ -516,7 +517,7 @@ test('playtest gate withholds a pass for cross-origin gameplay resources', async
     ]) {
         const page = new EventEmitter();
         const finish = trackBuild(page, 'https://game.test/');
-        resource(page, 'https://cdn.test/' + file, type, undefined, mime);
+        resource(page, 'https://cdn.test/' + file, type, undefined, { 'content-type': mime });
         await assert.rejects(finish(), /跨域/);
     }
 });
@@ -530,7 +531,7 @@ test('playtest gate ignores generated resources but cannot certify unknown exter
     await finish();
     for (const type of ['fetch', 'xhr']) {
         const external = trackBuild(page, url);
-        resource(page, 'https://cdn.test/game-rules', type, undefined, 'application/json');
+        resource(page, 'https://cdn.test/game-rules', type, undefined, { 'content-type': 'application/json' });
         await assert.rejects(external(), /跨域/);
     }
 });
@@ -539,13 +540,74 @@ test('a same-origin fetch without verifiable static identity is never read back 
     const page = new EventEmitter();
     for (const mime of ['application/octet-stream', 'application/json']) {
         const finish = trackBuild(page, 'https://game.test/');
-        resource(page, 'https://game.test/game-rules', 'fetch', undefined, mime);
+        resource(page, 'https://game.test/game-rules', 'fetch', undefined, { 'content-type': mime });
         await assert.rejects(finish(), /静态构建资源/);
     }
     const finish = trackBuild(page, 'https://game.test/');
     page.emit('request', { method: () => 'GET', url: () => 'https://game.test/never-sent.js' });
     await assert.rejects(finish(), /尚未收到完整响应/);
     assert.equal(page.listenerCount('request'), 0);
+});
+
+test('playtest captures execution metadata separately from bytes and ignores transport noise', async () => {
+    const url = 'https://game.test/game.js';
+    const capture = headers => {
+        const page = new EventEmitter();
+        const finish = trackBuild(page, url);
+        resource(page, url, 'script', 'same', headers);
+        return finish();
+    };
+    const original = { 'content-type': 'text/javascript', 'x-content-type-options': 'nosniff' };
+    const first = await capture(original);
+    for (const change of [
+        { status: 201 }, { 'content-type': 'text/plain' }, { 'content-type': 'text/javascript; charset=utf-8' },
+        { 'x-content-type-options': undefined }, { 'content-disposition': 'attachment' },
+        { 'content-security-policy': "script-src 'none'" }, { 'cross-origin-embedder-policy': 'require-corp' },
+        { 'cross-origin-opener-policy': 'same-origin' }, { 'cross-origin-resource-policy': 'same-origin' },
+    ]) {
+        const next = await capture({ ...original, ...change });
+        assert.deepEqual(next.files, first.files);
+        assert.notDeepEqual(next.responses, first.responses, JSON.stringify(change));
+    }
+    const compressed = await capture({ ...original, vary: 'Accept-Encoding', 'content-encoding': 'gzip',
+        date: new Date().toUTCString(), 'set-cookie': 'secret', 'x-request-id': 'id' });
+    assert.deepEqual(compressed, first);
+    assert.doesNotMatch(JSON.stringify(compressed), /secret|nosniff|javascript/);
+    for (const vary of ['*', 'User-Agent', 'Accept-Encoding, Cookie']) {
+        await assert.rejects(capture({ ...original, vary }), /Vary/);
+    }
+});
+
+test('playtest rechecks combined policies and negotiated compression with actual HTTP responses', async t => {
+    const policy = ["script-src 'self'", "object-src 'none'"];
+    const headers = { 'content-security-policy': policy, 'content-encoding': 'gzip', vary: 'Accept-Encoding' };
+    const server = require('node:http').createServer((request, response) => {
+        response.writeHead(200, headers);
+        response.end(headers['content-encoding'] === 'gzip' ? require('node:zlib').gzipSync('same') : 'same');
+    });
+    server.listen(0, '127.0.0.1');
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    await once(server, 'listening');
+    const entry = 'http://127.0.0.1:' + server.address().port + '/';
+    const page = new EventEmitter();
+    const finish = trackBuild(page, entry);
+    resource(page, entry, 'document', 'same', { 'content-security-policy': policy.join(', ') });
+    const build = await finish();
+    async function check() {
+        const child = spawn(process.execPath, [require.resolve(`${tools}/scripts/playtest-build.cjs`)]);
+        const closed = once(child, 'close');
+        child.stdin.end(JSON.stringify({ entry, files: build.files, responses: build.responses }));
+        return (await closed)[0];
+    }
+    assert.equal(await check(), 0);
+    headers['content-security-policy'] = policy[0];
+    assert.notEqual(await check(), 0);
+    headers['content-security-policy'] = policy;
+    headers.vary = 'User-Agent';
+    assert.notEqual(await check(), 0);
+    headers.vary = 'Accept-Encoding';
+    headers['content-encoding'] = 'zstd';
+    assert.notEqual(await check(), 0);
 });
 
 test('playtest gate checks both pages for conflicting or unverified resources', async () => {
@@ -559,6 +621,9 @@ test('playtest gate checks both pages for conflicting or unverified resources', 
     const changed = start();
     resource(control, url + 'game.js', 'script', 'new');
     await assert.rejects(changed(), /构建发生变化/);
+    const headerChange = start();
+    resource(control, url + 'game.js', 'script', 'old', { 'x-content-type-options': 'nosniff' });
+    await assert.rejects(headerChange(), /构建发生变化/);
     const external = start();
     resource(control, 'https://cdn.test/input.js', 'script');
     await assert.rejects(external(), /跨域/);
@@ -591,8 +656,8 @@ async function gateFixture(t) {
     const url = new URL(String(banner).trim()).href;
     const page = new EventEmitter();
     const finish = trackBuild(page, url);
-    resource(page, url, 'document', entry);
-    resource(page, url + 'game.js', 'script', 'game()');
+    resource(page, url, 'document', entry, { 'content-type': 'text/html; charset=utf-8', 'x-cocos-static': '1' });
+    resource(page, url + 'game.js', 'script', 'game()', { 'content-type': 'text/javascript; charset=utf-8', 'x-cocos-static': '1' });
     const run = join(root, 'fixture-report');
     fs.mkdirSync(run, { recursive: true });
     const names = ['ready', 'move', 'jump', 'fire'];
@@ -878,18 +943,23 @@ test('linked node_modules includes dependencies hoisted above its real directory
     assert.match(status(root).error, /依赖/);
 });
 
-test('playtest gate rejects older receipts with only same-origin URL digests', async t => {
+test('playtest gate rejects legacy, incomplete and mismatched response fingerprints', async t => {
     const { root, pass } = await gateFixture(t);
     const report = pass();
     const data = JSON.parse(fs.readFileSync(report));
     const receipt = join(dirname(report), 'receipt.json');
     const stored = JSON.parse(fs.readFileSync(receipt));
-    // Reproduce a consistent legacy pair so the integrity check itself still passes.
-    delete data.build.version;
-    fs.writeFileSync(report, JSON.stringify(data));
-    stored.evidence['report.json'] = createHash('sha256').update(fs.readFileSync(report)).digest('hex');
-    fs.writeFileSync(receipt, JSON.stringify(stored));
-    assert.match(status(root).error, /构建.*重新试玩/);
+    // Keep the receipt and report consistent to exercise the actual response check.
+    for (const change of [
+        { version: undefined }, { version: 3, responses: undefined }, { responses: undefined },
+        { responses: { '/': data.build.responses['/'] } },
+        { responses: { ...data.build.responses, '/game.js': '0'.repeat(64) } },
+    ]) {
+        fs.writeFileSync(report, JSON.stringify({ ...data, build: { ...data.build, ...change } }));
+        stored.evidence['report.json'] = createHash('sha256').update(fs.readFileSync(report)).digest('hex');
+        fs.writeFileSync(receipt, JSON.stringify(stored));
+        assert.match(status(root).error, /构建.*重新试玩/);
+    }
 });
 
 test('playtest gate requires a negative control for each action', async t => {

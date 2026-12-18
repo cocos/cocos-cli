@@ -93,12 +93,12 @@ PinK 的开工 Hook 与独立 CLI 都复用 `cocos tools engine-update check` �
 | `scripts/check-script.cjs` | `cocos tools check-script` 用选定 SDK 的 Babel 和 Cocos TypeScript 预设做语法解析，保留文件、行列和诊断。项目 API 类型另查实际引擎声明。 |
 | `scripts/check-effect.cjs` | `cocos tools check-effect` 调用当前 SDK 的 Effect 编译器，列出实际生成的 technique、pass 和 shader。 |
 | `scripts/cocos-mcp.cjs` | `cocos tools mcp` 连接已就绪的本地 MCP，查询、读取 schema 或按显式请求调用工具。 |
-| `scripts/project-files.cjs` | 为独立验收、内置试玩和构建副本提供共享清单和源码摘要。按 `asset-db.mount` 声明和开关解析资源目录，合并重叠路径。同步核对 `engine-mangle-config.json`、自定义启动图、`script.importMap` 及其本地映射目标。 |
-| `scripts/playtest-modules.cjs` | 从资源、挂载目录和映射入口递归收集本地脚本依赖。用 CLI 自带的 Babel 提取导入、再导出和静态路径的动态导入及 `require`，由 Cocos ModLo 解析实际文件。间接依赖也会进入副本和验收摘要。 |
+| `scripts/project-files.cjs` | 为独立验收、内置试玩和构建副本提供共享清单和源码摘要。按 `asset-db.mount` 声明和开关解析资源目录，合并重叠路径。同步核对 `engine-mangle-config.json`、自定义启动图和脚本映射。仅在副本内重定位工程内的绝对 `script.importMap`、映射键、目标和作用域。 |
+| `scripts/playtest-modules.cjs` | 从资源、挂载目录和映射入口递归收集依赖。用 CLI 自带的 Babel 提取导入、再导出、静态路径的动态导入及 `require`，由 Cocos ModLo 解析。逐项核对导入方、导入方式、模块名和实际选中的文件。若原工程与副本选择了不同模块，在构建前停止验收。 |
 | `scripts/playtest-inputs.cjs` | 核对 CLI、导入引擎、编译引擎、内置扩展和依赖。每次重新解析链接，跟踪实际目录上层的 `node_modules`，相同目录只扫描一次。独立构建期间允许编译器写入缓存，完成后将缓存一起纳入指纹。 |
 | `src/commands/build.ts` | 独立 Web 门禁使用 `cocos build --playtest-proof`。解析 `--build-config` 时保留路径和同一份字节的 SHA-256。完成导入和必要分包准备后登记导入引擎和 `engineInfo.typescript.path` 使用的编译引擎，构建结束时复核输入并保存产物摘要。普通构建无需启用。 |
 | `scripts/playtest-gate.cjs` | `cocos tools playtest-gate` 核对最近一次试玩的配置、游戏指纹、预览构建、四项验收、无输入对照和独立截图。每次重建分配新 ID。旧版构建记录需要重新构建和验收。 |
-| `scripts/playtest-build.cjs` | 独立验收有时限地采集同源构建摘要，拒绝重定向、身份不明或响应未完成的资源。托管试玩检测外部网络输入，决定能否复用结果。 |
+| `scripts/playtest-build.cjs` | 独立验收分别复核同源静态资源的正文和响应摘要。状态码、MIME、CSP 等执行条件变化会让旧回执失效。拒绝重定向、无法复核的请求变体和不完整响应。托管试玩检测外部网络输入，决定能否复用结果。 |
 | `scripts/playtest-control.cjs` | 两种试玩共用画布选择、画面统计、Profiler 排除和计时逻辑。输入前开始观察对照页，直到最后一次输入后的响应窗口结束。 |
 | `scripts/playtest-web.cjs` | 用 Playwright 打开玩法预览，实际聚焦、按键、点击和读取运行状态，输出射击玩法的结构化验收报告。 |
 | `scripts/serve-web.cjs` | `cocos tools serve-web` 在本地回环地址提供已有 Web 构建。项目自动试玩也复用同一文件服务。 |
