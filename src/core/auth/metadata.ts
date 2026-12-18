@@ -6,7 +6,6 @@ export interface ServiceMetadata {
     issuer: string;
     authorizationEndpoint: string;
     tokenEndpoint: string;
-    revocationEndpoint?: string;
     /** The service says it puts `iss` on every authorization response (RFC 9207 §3). */
     issOnAuthorizationResponse: boolean;
 }
@@ -51,7 +50,7 @@ export async function discoverMetadata(
 
 /** The checks a metadata document has to pass before anything in it is used. */
 export function readMetadata(document: Record<string, unknown>, authBase: string): ServiceMetadata | undefined {
-    const { issuer, authorization_endpoint: authorization, token_endpoint: token, revocation_endpoint: revocation } = document;
+    const { issuer, authorization_endpoint: authorization, token_endpoint: token } = document;
     // RFC 8414 §3.3: metadata that names another issuer than the one it was asked for must not be used.
     if (typeof issuer !== 'string' || trimSlash(issuer) !== trimSlash(authBase)) {
         return undefined;
@@ -59,14 +58,13 @@ export function readMetadata(document: Record<string, unknown>, authBase: string
     // A service on the network may not send the code, the verifier or a token to plain http, loopback included.
     const allowLoopback = isLoopbackUrl(authBase);
     const usable = (value: unknown): value is string => typeof value === 'string' && isServiceUrl(value, allowLoopback);
-    if (!usable(authorization) || !usable(token) || (revocation !== undefined && !usable(revocation))) {
+    if (!usable(authorization) || !usable(token)) {
         return undefined;
     }
     return {
         issuer,
         authorizationEndpoint: authorization,
         tokenEndpoint: token,
-        ...(revocation ? { revocationEndpoint: revocation } : {}),
         issOnAuthorizationResponse: document.authorization_response_iss_parameter_supported === true,
     };
 }

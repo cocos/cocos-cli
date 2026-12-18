@@ -33,13 +33,11 @@ describe('authorization service metadata', () => {
             issOnAuthorizationResponse: false,
         });
         expect(readMetadata(document(ISSUER, {
-            revocation_endpoint: 'https://api.example.test/revoke',
             authorization_response_iss_parameter_supported: true,
         }), `${ISSUER}/`)).toEqual({
             issuer: ISSUER,
             authorizationEndpoint: `${ISSUER}/oauth2/auth`,
             tokenEndpoint: `${ISSUER}/oauth2/token`,
-            revocationEndpoint: 'https://api.example.test/revoke',
             issOnAuthorizationResponse: true,
         });
         // Only `true` counts as the service's word.
@@ -56,8 +54,6 @@ describe('authorization service metadata', () => {
         expect(readMetadata(document(ISSUER, { token_endpoint: 'http://auth.example.test/token' }), ISSUER)).toBeUndefined();
         expect(readMetadata(document(ISSUER, { authorization_endpoint: 'not a url' }), ISSUER)).toBeUndefined();
         expect(readMetadata(document(ISSUER, { token_endpoint: undefined }), ISSUER)).toBeUndefined();
-        expect(readMetadata(document(ISSUER, { revocation_endpoint: 'http://auth.example.test/revoke' }), ISSUER)).toBeUndefined();
-        expect(readMetadata(document(ISSUER, { revocation_endpoint: 7 }), ISSUER)).toBeUndefined();
         // A service on the network may not point at plain http on this machine; a local service may.
         expect(readMetadata(document(ISSUER, { token_endpoint: 'http://127.0.0.1:8080/token' }), ISSUER)).toBeUndefined();
         const local = 'http://127.0.0.1:8080';

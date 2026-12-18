@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'fs';
 import { createServer } from 'http';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -16,8 +16,6 @@ import {
     resolveAuthUrl,
     resolveEndpoints,
     resolveTokenUrl,
-    revokeToken,
-    runLogout,
     startLogin,
     windowsBrowserLaunch,
     writeSession,
@@ -500,7 +498,6 @@ describe('oauth login with a service that publishes metadata', () => {
         const published: typeof fetch = async (input) => {
             asked.push(String(input));
             return metadataResponse('https://auth.example.test', {
-                revocation_endpoint: 'https://auth.example.test/oauth2/revoke',
                 authorization_response_iss_parameter_supported: true,
             });
         };
@@ -509,7 +506,6 @@ describe('oauth login with a service that publishes metadata', () => {
             tokenEndpoint: 'https://auth.example.test/oauth2/token',
             issuer: 'https://auth.example.test',
             issuerRequired: true,
-            revocationEndpoint: 'https://auth.example.test/oauth2/revoke',
         });
         expect(asked).toEqual(['https://auth.example.test/.well-known/oauth-authorization-server']);
 
@@ -595,12 +591,12 @@ describe('oauth login with a service that publishes metadata', () => {
         }
     });
 
-    it('signs in to and out of a local service through its metadata', async () => {
+    it('signs in to a local service through its metadata', async () => {
         const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-oauth-service-'));
         const sessionFile = join(directory, 'auth.json');
         const requests: { method: string; path: string; body: URLSearchParams }[] = [];
         let base = '';
-        // A small authorization service: metadata, a token endpoint and a revocation endpoint, none under the default paths.
+        // A small authorization service: metadata and a token endpoint, neither under the default paths.
         const service = createServer((request, response) => {
             const chunks: Buffer[] = [];
             request.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -616,13 +612,10 @@ describe('oauth login with a service that publishes metadata', () => {
                         issuer: base,
                         authorization_endpoint: `${base}/oauth2/auth`,
                         token_endpoint: `${base}/oauth2/token`,
-                        revocation_endpoint: `${base}/oauth2/revoke`,
                         authorization_response_iss_parameter_supported: true,
                     });
                 } else if (path === '/oauth2/token') {
                     json(200, { token_type: 'Bearer', access_token: 'secret-access-token', refresh_token: 'secret-refresh-token', expires_in: 3600 });
-                } else if (path === '/oauth2/revoke') {
-                    json(200, {});
                 } else {
                     json(404, { error: 'not_found' });
                 }
@@ -660,21 +653,8 @@ describe('oauth login with a service that publishes metadata', () => {
                 access_token: 'secret-access-token',
                 refresh_token: 'secret-refresh-token',
                 expire_at: expect.any(Number),
-                revocation_endpoint: `${base}/oauth2/revoke`,
             });
-
-            // Signing out goes back to the service that issued the session, whatever the environment says by then.
-            process.env.COCOS_AUTH_URL = 'https://elsewhere.example.test';
-            await runLogout(sessionFile, (line) => lines.push(line));
-            const revoke = requests.find((request) => request.path === '/oauth2/revoke');
-            expect(revoke?.method).toBe('POST');
-            expect(Object.fromEntries(revoke!.body)).toEqual({
-                token: 'secret-refresh-token',
-                token_type_hint: 'refresh_token',
-                client_id: 'cocos-cli',
-            });
-            expect(existsSync(sessionFile)).toBe(false);
-            expect(lines.slice(-1)).toEqual(['Signed out.']);
+            expect(lines.slice(-2, -1)).toEqual(['Signed in.']);
             expect(lines.join('\n')).not.toContain('secret-');
         } finally {
             for (const [name, value] of [['COCOS_AUTH_URL', previous.auth], ['COCOS_TOKEN_URL', previous.token]] as const) {
@@ -687,175 +667,5 @@ describe('oauth login with a service that publishes metadata', () => {
             await new Promise<void>((resolve) => service.close(() => resolve()));
             rmSync(directory, { recursive: true, force: true });
         }
-    });
-
-    it('signs out on this machine whatever the service answers, and without a request when there is nothing to revoke', async () => {
-        const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-oauth-logout-'));
-        const sessionFile = join(directory, 'auth.json');
-        const endpoint = 'https://auth.example.test/oauth2/revoke';
-        const signOut = async (session: TokenSession | string | undefined, fetchImpl: typeof fetch) => {
-            if (typeof session === 'string') {
-                writeFileSync(sessionFile, session);
-            } else if (session) {
-                writeSession(sessionFile, session);
-            }
-            const lines: string[] = [];
-            await runLogout(sessionFile, (line) => lines.push(line), fetchImpl);
-            expect(existsSync(sessionFile)).toBe(false);
-            return lines;
-        };
-        const never: typeof fetch = async () => {
-            throw new Error('no request is expected');
-        };
-        const notConfirmed = ['The service did not confirm that the login is revoked. It is removed from this machine.', 'Signed out.'];
-        try {
-            // The service refuses, is not there, or points elsewhere: the login is gone from this machine all the same.
-            const full: TokenSession = { access_token: 'a', refresh_token: 'secret-refresh-token', expire_at: unexpired(), revocation_endpoint: endpoint };
-            const refused: typeof fetch = async () => new Response(JSON.stringify({ error: 'server_error', error_description: 'secret-credential' }), { status: 500 });
-            expect(await signOut(full, refused)).toEqual(notConfirmed);
-            const down: typeof fetch = async () => {
-                throw new TypeError('connect ECONNREFUSED secret-credential');
-            };
-            expect(await signOut(full, down)).toEqual(notConfirmed);
-            const redirected: typeof fetch = async (_input, init) => {
-                expect(init?.redirect).toBe('error');
-                throw new TypeError('unexpected redirect');
-            };
-            expect(await signOut(full, redirected)).toEqual(notConfirmed);
-
-            // Nothing to revoke: no refresh token, or a service that never said where to revoke.
-            expect(await signOut({ access_token: 'a', expire_at: unexpired(), revocation_endpoint: endpoint }, never)).toEqual(['Signed out.']);
-            expect(await signOut({ access_token: 'a', refresh_token: 'r', expire_at: unexpired() }, never)).toEqual(['Signed out.']);
-            // A session file that names an address sign-in would refuse is not a session; the token is not sent there.
-            const tampered = JSON.stringify({ access_token: 'a', refresh_token: 'r', expire_at: unexpired(), revocation_endpoint: 'http://evil.example/revoke' });
-            expect(await signOut(tampered, never)).toEqual(['Signed out.']);
-            expect(await signOut(undefined, never)).toEqual(['Not signed in.']);
-        } finally {
-            rmSync(directory, { recursive: true, force: true });
-        }
-    });
-
-    it('a sign-out that completes while an approved sign-in waits for its token response ends that sign-in', async () => {
-        const endpoint = 'https://auth.example.test/oauth2/revoke';
-        const never: typeof fetch = async () => {
-            throw new Error('no request is expected');
-        };
-        for (const earlier of [undefined, { access_token: 'earlier', expire_at: unexpired() }] as (TokenSession | undefined)[]) {
-            const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-oauth-race-'));
-            const sessionFile = join(directory, 'auth.json');
-            if (earlier) {
-                writeSession(sessionFile, earlier);
-            }
-            const lines: string[] = [];
-            const signOut: string[] = [];
-            try {
-                const login = startLogin({
-                    sessionFile,
-                    timeoutMs: 5000,
-                    log: (line) => lines.push(line),
-                    // The token request has arrived at the service: the sign-out runs to its end, then the service answers.
-                    fetchImpl: withoutMetadata(async () => {
-                        await runLogout(sessionFile, (line) => signOut.push(line), never);
-                        return tokenResponse({ access_token: 'from-the-earlier-sign-in', refresh_token: 'r', expires_in: 3600 });
-                    }),
-                    open: (url) => {
-                        const authorize = new URL(url);
-                        void fetch(`${authorize.searchParams.get('redirect_uri')}?state=${authorize.searchParams.get('state')}&code=the-code`);
-                    },
-                });
-                await expect(login).rejects.toThrow('Signed out while this sign-in was in progress. Run cocos auth again.');
-                expect(signOut).toEqual([earlier ? 'Signed out.' : 'Not signed in.']);
-                expect(lines).not.toContain('Signed in.');
-                expect(existsSync(sessionFile)).toBe(false);
-                expect(readSession(sessionFile)).toBeUndefined();
-
-                // The next sign-in is one from after the sign-out, and stays until the next sign-out.
-                const session: TokenSession = { access_token: 'next', refresh_token: 'next-refresh', expire_at: unexpired(), revocation_endpoint: endpoint };
-                writeSession(sessionFile, session);
-                expect(readSession(sessionFile)).toEqual(session);
-                let revoked = '';
-                await runLogout(sessionFile, () => undefined, async (_input, init) => {
-                    revoked = new URLSearchParams(String(init?.body)).get('token') || '';
-                    return new Response('{}', { status: 200 });
-                });
-                expect(revoked).toBe('next-refresh');
-                expect(readSession(sessionFile)).toBeUndefined();
-            } finally {
-                rmSync(directory, { recursive: true, force: true });
-            }
-        }
-    });
-
-    it('a sign-out between the last check of a sign-in and its write leaves no session either', async () => {
-        const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-oauth-race-'));
-        const sessionFile = join(directory, 'auth.json');
-        const fs = require('fs') as typeof import('fs');
-        const rename = fs.renameSync.bind(fs);
-        const renaming = jest.spyOn(fs, 'renameSync');
-        try {
-            // Another process signs out after this sign-in has checked and before its session file is in place.
-            renaming.mockImplementation((from, to) => {
-                if (to === sessionFile) {
-                    writeFileSync(`${sessionFile}.signed-out`, 'the-sign-out-of-another-process');
-                }
-                rename(from, to);
-            });
-            const lines: string[] = [];
-            await expect(startLogin({
-                sessionFile,
-                timeoutMs: 5000,
-                log: (line) => lines.push(line),
-                fetchImpl: withoutMetadata(async () => tokenResponse({ access_token: 'from-the-earlier-sign-in', expires_in: 3600 })),
-                open: (url) => {
-                    const authorize = new URL(url);
-                    void fetch(`${authorize.searchParams.get('redirect_uri')}?state=${authorize.searchParams.get('state')}&code=the-code`);
-                },
-            })).rejects.toThrow('Signed out while this sign-in was in progress. Run cocos auth again.');
-            expect(lines).not.toContain('Signed in.');
-            expect(existsSync(sessionFile)).toBe(false);
-            expect(readSession(sessionFile)).toBeUndefined();
-        } finally {
-            renaming.mockRestore();
-            rmSync(directory, { recursive: true, force: true });
-        }
-    });
-
-    it('does not take a file left by a sign-in from before the last sign-out for a session, and signing out revokes and removes it', async () => {
-        const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-oauth-race-'));
-        const sessionFile = join(directory, 'auth.json');
-        const endpoint = 'https://auth.example.test/oauth2/revoke';
-        const left = { access_token: 'left', refresh_token: 'left-refresh', expire_at: unexpired(), revocation_endpoint: endpoint };
-        try {
-            // No sign-out mark on this machine, and a file that names one; then a mark, and files that name another or none.
-            writeFileSync(sessionFile, JSON.stringify({ ...left, signed_out: 'earlier' }));
-            expect(readSession(sessionFile)).toBeUndefined();
-            writeFileSync(`${sessionFile}.signed-out`, 'current');
-            expect(readSession(sessionFile)).toBeUndefined();
-            writeFileSync(sessionFile, JSON.stringify(left));
-            expect(readSession(sessionFile)).toBeUndefined();
-            writeFileSync(sessionFile, JSON.stringify({ ...left, signed_out: 'current' }));
-            expect(readSession(sessionFile)).toEqual(left);
-
-            writeFileSync(sessionFile, JSON.stringify({ ...left, signed_out: 'earlier' }));
-            const revoked: string[] = [];
-            const lines: string[] = [];
-            await runLogout(sessionFile, (line) => lines.push(line), async (input, init) => {
-                revoked.push(`${String(input)} ${new URLSearchParams(String(init?.body)).get('token')}`);
-                return new Response('{}', { status: 200 });
-            });
-            expect(revoked).toEqual([`${endpoint} left-refresh`]);
-            expect(lines).toEqual(['Signed out.']);
-            expect(existsSync(sessionFile)).toBe(false);
-            expect(readFileSync(`${sessionFile}.signed-out`, 'utf8')).not.toBe('current');
-        } finally {
-            rmSync(directory, { recursive: true, force: true });
-        }
-    });
-
-    it('does not wait on a revocation endpoint that does not answer', async () => {
-        const stalled = async (_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
-        });
-        expect(await revokeToken('https://auth.example.test/oauth2/revoke', 'r', stalled as typeof fetch, 20)).toBe(false);
     });
 });
