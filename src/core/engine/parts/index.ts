@@ -4,12 +4,13 @@
  * 分包怎么切写在 engine-parts.json 里。装好之后引擎目录的结构和完整引擎一样，读引擎文件的代码不用改。
  * 只有由这里装出来的引擎目录才会被补装；其它引擎目录（源码目录、整包 Engine SDK）当作完整的，不下载也不检查。
  */
-import { randomUUID } from 'crypto';
 import { existsSync } from 'fs';
-import { lstat, mkdir, readdir, rename, rm, rmdir, writeFile } from 'fs/promises';
-import { basename, join } from 'path';
+import { lstat, readdir, rm, rmdir } from 'fs/promises';
+import { join } from 'path';
 import { getEngineSelection, GlobalPaths } from '../../../global';
-import { downloadRegistryFile, readEngineIndex, readRegistryIndex, type EngineArtifact, type EngineRegistryIndex } from './registry';
+import { cliInstall } from '../../../entry/components';
+import { installArchive, megabytes, queued, writeJson } from '../../../entry/store';
+import { downloadRegistryFile, readEngineIndex, readRegistryIndex, readRegistryJson, registryFile, type EngineArtifact, type EngineRegistryIndex } from './registry';
 
 export interface EnginePartsCatalog {
     base: string[];
@@ -114,21 +115,23 @@ function currentEnginePath(enginePath?: string): string {
     return enginePath ?? getEngineSelection()?.path ?? GlobalPaths.enginePath;
 }
 
-const megabytes = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MB`;
+/** 装这份 CLI 时入口带的默认引擎下载源 */
+function entryRegistry(): string | undefined {
+    const fallback = cliInstall().engineRegistry;
+    return fallback ? shared.normalizeRegistry(fallback) : undefined;
+}
 
-async function writeJson(file: string, value: unknown): Promise<void> {
-    const parent = join(file, '..');
-    await mkdir(parent, { recursive: true });
-    // Unique staging dir removed after rename: no lasting `tmp` sibling, no `engine.json.*.tmp` beside the target.
-    const staging = join(parent, `.write-${randomUUID()}`);
-    await mkdir(staging);
-    const temporary = join(staging, basename(file));
-    try {
-        await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`);
-        await rename(temporary, file);
-    } finally {
-        await rm(staging, { recursive: true, force: true }).catch(() => undefined);
-    }
+/** 还没有引擎时从哪里装：环境变量和本机配置里写的优先，没写就用入口带的默认地址 */
+function configuredRegistry(): string | undefined {
+    return shared.engineRegistry(GlobalPaths.workspace) ?? entryRegistry();
+}
+
+/**
+ * 给一个已经装了一部分的引擎补分包时从哪里下载：环境变量和本机配置里写的优先，其次是装它时记在 engine.json 里的地址，
+ * 最后才是入口带的默认地址。从镜像装的引擎，之后不带环境变量也接着从那个镜像补，不去问另一个下载源。
+ */
+function registryOf(managed: { registry?: string } | undefined): string | undefined {
+    return shared.engineRegistry(GlobalPaths.workspace) ?? managed?.registry ?? entryRegistry();
 }
 
 /** 同一个引擎目录一次只让一个进程装分包。占着锁的进程已经不在了就接手 */
@@ -168,53 +171,24 @@ async function removePartFiles(enginePath: string, name: string): Promise<void> 
 
 async function installPart(enginePath: string, name: string, key: string, artifact: EngineArtifact, registry: string): Promise<void> {
     const stateDir = join(enginePath, shared.STATE_DIR);
-    const archive = join(stateDir, 'tmp', `${name}-${randomUUID()}.tgz`);
     console.log(`[Engine] Downloading part ${name} (${megabytes(artifact.bytes)}) from ${registry}`);
-    let reported = Date.now();
-    try {
-        await downloadRegistryFile(registry, artifact.file, archive, artifact, received => {
-            if (Date.now() - reported < 5000) return;
-            reported = Date.now();
-            console.log(`[Engine] Downloading part ${name}: ${Math.floor(received / artifact.bytes * 100)}%`);
-        });
+    await installArchive({
+        client: { registryFile, readRegistryJson, downloadRegistryFile }, registry, artifact,
+        target: enginePath, temporary: join(stateDir, 'tmp'), label: `Engine part ${name}`,
+        onProgress: percent => console.log(`[Engine] Downloading part ${name}: ${percent}%`),
         // 先去掉旧记录：解压中途失败时，不能留着一份说“已装好”的记录
-        await rm(join(stateDir, 'parts', `${name}.json`), { force: true });
-        // 再去掉旧文件：这一份压缩包里没有的文件，不能因为上一份装过就留在引擎目录里
-        await removePartFiles(enginePath, name);
-        const tar = await import('tar');
-        let files = 0;
-        const rejected: string[] = [];
-        await tar.extract({
-            file: archive, cwd: enginePath, strict: true,
-            // 分包里只有普通文件。链接之类的条目一律不解，并且算安装失败
-            filter: (path, entry) => {
-                const type = (entry as { type?: string }).type;
-                if (type === 'File') { files++; return true; }
-                if (type === 'Directory') return true;
-                rejected.push(`${path} (${type})`);
-                return false;
-            },
-        });
-        if (rejected.length) throw new Error(`Engine part ${name} contains entries that are not plain files: ${rejected.slice(0, 5).join(', ')}`);
-        if (files !== artifact.files) throw new Error(`Engine part ${name} unpacked ${files} files; its index entry lists ${artifact.files}`);
-        const state: InstalledEnginePart = {
-            schemaVersion: 1, name, artifact: key, sha256: artifact.sha256, bytes: artifact.bytes,
-            files: artifact.files, unpackedBytes: artifact.unpackedBytes, installedAt: new Date().toISOString(),
-        };
-        await writeJson(join(stateDir, 'parts', `${name}.json`), state);
-        console.log(`[Engine] Installed part ${name} (${artifact.files} files, ${megabytes(artifact.unpackedBytes)})`);
-    } finally {
-        await rm(archive, { force: true });
-    }
-}
-
-const queues = new Map<string, Promise<unknown>>();
-/** 同一个进程里对同一个引擎目录的安装排队做 */
-function queued<T>(enginePath: string, action: () => Promise<T>): Promise<T> {
-    const task = (queues.get(enginePath) ?? Promise.resolve()).catch(() => undefined).then(action);
-    queues.set(enginePath, task);
-    void task.catch(() => undefined).then(() => { if (queues.get(enginePath) === task) queues.delete(enginePath); });
-    return task;
+        beforeExtract: async () => {
+            await rm(join(stateDir, 'parts', `${name}.json`), { force: true });
+            // 再去掉旧文件：这一份压缩包里没有的文件，不能因为上一份装过就留在引擎目录里
+            await removePartFiles(enginePath, name);
+        },
+    });
+    const state: InstalledEnginePart = {
+        schemaVersion: 1, name, artifact: key, sha256: artifact.sha256, bytes: artifact.bytes,
+        files: artifact.files, unpackedBytes: artifact.unpackedBytes, installedAt: new Date().toISOString(),
+    };
+    await writeJson(join(stateDir, 'parts', `${name}.json`), state);
+    console.log(`[Engine] Installed part ${name} (${artifact.files} files, ${megabytes(artifact.unpackedBytes)})`);
 }
 
 /** Caller already holds withEngineLock for enginePath. */
@@ -258,7 +232,7 @@ export async function ensureEngineParts(names: readonly string[], options: Ensur
         const missing = shared.missingParts(parts, enginePath, names);
         if (!missing.length) return [];
         const managed = managedEngine(enginePath)!;
-        const registry = shared.engineRegistry(GlobalPaths.workspace) ?? managed.registry;
+        const registry = registryOf(managed);
         if (!registry) {
             throw new Error(`Engine ${managed.engineVersion} at ${enginePath} does not have the parts ${missing.join(', ')} yet, and no engine registry is configured to download them from. Set COCOS_ENGINE_REGISTRY, or engineRegistry in config.local.json.`);
         }
@@ -345,7 +319,7 @@ export async function prepareEngine(request: EngineRequest = {}): Promise<void> 
         await joinInstall();
         return;
     }
-    const registry = shared.engineRegistry(root);
+    const registry = configuredRegistry();
     if (!registry) return; // 没有下载源：交给选引擎那一步报“引擎不存在”
     if (located.configured && !await isReadyForFirstInstall(located.path)) {
         await joinInstall();
@@ -376,7 +350,7 @@ export function describeEngineParts(enginePath?: string): EnginePartsReport {
     return {
         enginePath: directory, managed: !!managed,
         engineVersion: managed?.engineVersion, revision: managed?.revision,
-        registry: shared.engineRegistry(GlobalPaths.workspace) ?? managed?.registry,
+        registry: registryOf(managed),
         parts: Object.keys(parts.parts).map(name => {
             // 记录是别的机器那一份的分包算没装
             const state = managed && shared.partIsInstalled(parts, directory, name) ? shared.readInstalledPart(directory, name) : undefined;

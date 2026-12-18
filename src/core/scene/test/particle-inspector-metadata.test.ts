@@ -90,6 +90,29 @@ describe('particle Inspector metadata', () => {
         expect(shape.emitFrom.visible).toBe(shapeType !== 1);
     });
 
+    it.each(['Base', '底部'])('keeps the original choices when a custom name displays as %s', displayedBase => {
+        const { dump, shape } = particle3D();
+        const original = [{ ...emitLocations[0], name: 'i18n:ENGINE.particle.emitBase' }, ...emitLocations.slice(1)];
+        shape.emitFrom.enumList = [{ ...original[0], displayName: displayedBase }, ...original.slice(1)];
+
+        applyParticleInspectorMetadata(dump);
+
+        expect(shape.emitFrom.enumList.map(option => option.value)).toEqual([0, 1, 2, 3]);
+        expect(shape.emitFrom.enumList[0].displayName).toBe(displayedBase);
+        expect(shape.emitFrom.value).toBe(3);
+    });
+
+    it('matches original names when localized enum options share a value', () => {
+        const { dump, shape } = particle3D();
+        const original = [{ ...emitLocations[0], name: 'Alias' }, ...emitLocations];
+        shape.shapeType.enumList = shapeTypes.map(option => option.name === 'Cone' ? { ...option, displayName: '圆锥' } : option);
+        shape.emitFrom.enumList = original.map(option => option.name === 'Base' ? { ...option, displayName: '底部' } : option);
+
+        applyParticleInspectorMetadata(dump);
+
+        expect(shape.emitFrom.enumList).toEqual([{ ...emitLocations[0], displayName: '底部' }, ...emitLocations.slice(2)]);
+    });
+
     it('does not mutate enum definitions shared by multiple instances', () => {
         const original = structuredClone(emitLocations);
         for (const shapeType of [0, 2, 3, 4, 1, 0]) {

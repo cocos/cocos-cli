@@ -1,5 +1,6 @@
 import { BaseCommand } from './base';
 import { GlobalPaths } from '../global';
+import { cliInstall } from '../entry/components';
 
 export class DoctorCommand extends BaseCommand {
     register(): void {
@@ -10,7 +11,7 @@ export class DoctorCommand extends BaseCommand {
             .action((options: { project?: string; json?: boolean }) => {
                 const { diagnose } = require('../../workflow/engine-diagnostics');
                 const report = diagnose(GlobalPaths.workspace, {
-                    projectRoot: options.project, explicitPath: this.program.opts().enginePath,
+                    projectRoot: options.project, explicitPath: this.program.opts().enginePath, defaultRegistry: cliInstall().engineRegistry,
                 });
                 if (options.json) {
                     console.log(JSON.stringify(report, null, 2));

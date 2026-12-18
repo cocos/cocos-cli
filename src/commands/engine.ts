@@ -2,6 +2,7 @@ import chalk from 'chalk';
 import { resolve } from 'path';
 import { BaseCommand } from './base';
 import { GlobalPaths } from '../global';
+import { cliInstall } from '../entry/components';
 
 /**
  * 查看、预先下载引擎分包。
@@ -18,7 +19,9 @@ export class EngineCommand extends BaseCommand {
             .option('--json', 'Print one JSON report for automation')
             .action((options: { project?: string; json?: boolean }) => {
                 const { diagnose } = require('../../workflow/engine-diagnostics');
-                const report = diagnose(GlobalPaths.workspace, { projectRoot: options.project, explicitPath: this.program.opts().enginePath });
+                const report = diagnose(GlobalPaths.workspace, {
+                    projectRoot: options.project, explicitPath: this.program.opts().enginePath, defaultRegistry: cliInstall().engineRegistry,
+                });
                 // 引擎在、但没能读出分包的状态：这是错误，不能当成“完整的引擎”
                 const failed = !report.engine || !!report.partsError;
                 if (options.json) {

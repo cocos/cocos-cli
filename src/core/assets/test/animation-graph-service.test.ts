@@ -33,6 +33,7 @@ import animationGraph from '../animation-graph-service';
 import type { IProperty } from '../../scene/@types/public';
 import type { IAssetInfo } from '../@types/public';
 import scriptManager from '../../scripting';
+import i18n from '../../base/i18n';
 
 describe('animation graph asset service', () => {
     const name = `animation-graph-service-${Date.now()}`;
@@ -782,6 +783,7 @@ describe('animation graph asset service', () => {
             expected: snapshot,
         });
         const nestedStash = snapshot.graph.layers[0].stashPoseGraphs.find((stash) => stash.name === 'Nested')!.poseGraph;
+        expect(nestedStash.nodes.find(node => node.id === stateMachineNode.id)?.title).toBe('Nested Machine');
         const nestedStateMachine = nestedStash.nodes.find((node) => node.id === stateMachineNode.id)!.stateMachine!;
         expect(nestedStateMachine.states.some((state) => state.name === 'Nested Pose' && !!state.poseGraph)).toBe(true);
         const nestedPoseState = nestedStateMachine.states.find((state) => state.name === 'Nested Pose')!;
@@ -1202,6 +1204,7 @@ describe('animation graph asset service', () => {
         const original = snapshot.graph.layers[0].stateMachine.states[stateIndex].poseGraph!;
         const useStashNode = original.nodes.find((node) => node.type.includes('PoseNodeUseStashedPose'))!;
         expect(useStashNode.editorData).toEqual({ centerX: 160, centerY: 24 });
+        expect(useStashNode.title).toBe('Use Stash Locomotion');
         expect(useStashNode.enterInfo).toEqual({ type: 'stash', stashName: 'Locomotion' });
         expect(original.nodes).toHaveLength(2);
         const document = (animationGraph as unknown as {
@@ -1209,6 +1212,27 @@ describe('animation graph asset service', () => {
         })._documents.get(asset.uuid)!;
         expect(document.nodesById.has(blendNode.id)).toBe(false);
         expect(document.nodesById.has(transformNode.id)).toBe(false);
+
+        const instance = document.nodesById.get(useStashNode.id) as { getTitle?: () => [string, Record<string, string>] };
+        i18n.registerLanguagePatch('en', 'ENGINE.animationTitleTest', {
+            onLayer: '{clip} ({layer}) $t(ENGINE.animationTitleTest.suffix)',
+            suffix: 'Animation',
+        });
+        const titleParameters = Object.freeze({ clip: 'Locomotion', layer: 'Upper $& Body' });
+        instance.getTitle = () => ['animationTitleTest.onLayer', titleParameters];
+        try {
+            const withTitle = await assetManager.queryAnimationGraph(asset.uuid);
+            const node = withTitle.graph.layers[0].stateMachine.states[stateIndex].poseGraph!.nodes
+                .find((entry) => entry.id === useStashNode.id);
+            expect(node).toEqual({ ...useStashNode, title: 'Locomotion (Upper $& Body) Animation' });
+            expect(titleParameters).toEqual({ clip: 'Locomotion', layer: 'Upper $& Body' });
+            instance.getTitle = () => ['animationTitleTest.missing', {}];
+            const missing = await assetManager.queryAnimationGraph(asset.uuid);
+            expect(missing.graph.layers[0].stateMachine.states[stateIndex].poseGraph!.nodes
+                .find(entry => entry.id === useStashNode.id)?.title).toBe('Use Stashed Pose');
+        } finally {
+            delete instance.getTitle;
+        }
 
         await expect(assetManager.executeAnimationGraphCommand(asset.uuid, {
             command: {
@@ -1234,6 +1258,51 @@ describe('animation graph asset service', () => {
                 expect.objectContaining({ editorData: { centerX: -80, centerY: 24 } }),
                 expect.objectContaining({ editorData: { centerX: 40, centerY: 24 } }),
             ]));
+    });
+
+    it('keeps built-in pose titles distinct and user names literal after reload', async () => {
+        const asset = await assetManager.createAsset({
+            target: join(TestGlobalEnv.testRoot, `${name}-pose-titles.animgraph`),
+            content: getDefaultGraphContent(),
+            overwrite: true,
+        });
+        let snapshot = await assetManager.queryAnimationGraph(asset.uuid);
+        for (const name of ['Root', 'Walk', 'Run $&']) {
+            snapshot = await assetManager.executeAnimationGraphCommand(asset.uuid, {
+                command: { type: 'add-stash', layerIndex: 0, name }, expected: snapshot,
+            });
+        }
+        snapshot = await assetManager.executeAnimationGraphCommand(asset.uuid, {
+            command: { type: 'add-variable', name: 'speed', variableType: 0 }, expected: snapshot,
+        });
+        const poseGraph = snapshot.graph.layers[0].stashPoseGraphs.find(stash => stash.name === 'Root')!.poseGraph;
+        const nodes = [
+            ['PoseNodeUseStashedPose', 'Walk', '使用暂存 Walk'],
+            ['PoseNodeUseStashedPose', 'Run $&', '使用暂存 Run $&'],
+            ['PVNodeGetVariableBase', { type: 0, name: 'speed' }, '变量 speed'],
+            ['PoseNodeSampleMotion', { type: 'animation-blend-1d' }, '采样 Unnamed Animation Blend'],
+            ['PoseNodeApplyTransform', { node: 'Spine' }, '变换 Spine'],
+            ['PoseNodeCopyTransform', { sourceNodeName: 'A', targetNodeName: 'B' }, '拷贝 A 的变换至 B'],
+            ['PoseNodeSetAuxiliaryCurve', { curveName: 'Weight' }, '设置辅助曲线 Weight'],
+            ['PoseNodeTwoBoneIKSolver', { endEffectorBoneName: 'Foot' }, '解算双骨骼 IK：Foot'],
+        ] as const;
+        for (const [type, createArg] of nodes) {
+            snapshot = await assetManager.executeAnimationGraphCommand(asset.uuid, {
+                command: { type: 'add-pose-node', poseGraph: poseGraph.context, nodeType: 'cc.animation.' + type, createArg },
+                expected: snapshot,
+            });
+        }
+        const saved = await assetManager.saveAnimationGraph(asset.uuid, snapshot);
+        const language = i18n._lang;
+        try {
+            await i18n.setLanguage('zh');
+            const reloaded = await assetManager.reloadAnimationGraph(asset.uuid, { expected: saved });
+            const root = reloaded.graph.layers[0].stashPoseGraphs.find(stash => stash.name === 'Root')!.poseGraph;
+            expect(root.nodes.map(node => node.title)).toEqual(expect.arrayContaining(nodes.map(([, , title]) => title)));
+            expect(root.nodes.find(node => node.title === '使用暂存 Run $&')?.enterInfo).toEqual({ type: 'stash', stashName: 'Run $&' });
+        } finally {
+            await i18n.setLanguage(language);
+        }
     });
 
     it('auto names stashes for empty and whitespace-only names and keeps references after reload', async () => {
@@ -1498,7 +1567,12 @@ describe('animation graph asset service', () => {
         expect(poseGraph.nodes).toHaveLength(nodeCount + 1);
         const createdNode = poseGraph.nodes.find((node) => node.motion?.clipUuid === clip.uuid);
         expect(createdNode).toBeDefined();
+        expect(createdNode!.title).toContain(`${name}-asset-drag`);
         expect(createdNode!.editorData).toEqual({ centerX: 200, centerY: 40 });
+        const saved = await assetManager.saveAnimationGraph(asset.uuid, snapshot);
+        snapshot = await assetManager.reloadAnimationGraph(asset.uuid, { expected: saved });
+        expect(snapshot.graph.layers[0].stateMachine.states[stateIndex].poseGraph!.nodes
+            .find(node => node.motion?.clipUuid === clip.uuid)?.title).toBe(createdNode!.title);
 
         await expect(assetManager.executeAnimationGraphCommand(asset.uuid, {
             command: {

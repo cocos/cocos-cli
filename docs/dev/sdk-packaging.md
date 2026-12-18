@@ -193,7 +193,7 @@ npm run test:engine-parts
 
 引擎里有文件不属于任何分包时打包失败，需要先在 `engine-parts.json` 里给它指定分包。`revision` 是对不随机器变化的全部文件（路径、所属分包、内容）计算的 SHA-256，所以把文件挪到另一个分包会得到新的 revision；浏览器和编辑器引擎产物里写着构建机器绝对路径的 `sourceMappingURL` 打包时改成同目录的文件名，换目录构建、再补随机器不同的分包不会被当成另一个构建；同一个版本目录只收同一个 revision 的分包。压缩包按内容命名，索引在压缩包写完之后整体替换，中途中断不会让已发布的索引指向写坏的压缩包；几台机器可以同时往同一个输出目录补分包，索引的读取、合并、写入由输出目录里的 `.publish.lock` 串行。占着锁的进程在本机并且已经不在了，锁会被自动接手；锁里记的进程号正好是当前进程自己的、而当前进程并没有拿着这把锁时也接手（容器每次重启，里面第一个进程的进程号都一样）。有两种情况不会自动接手，等待 10 分钟后报错，报错里写着要删的文件：占着锁的是另一台机器上的进程（从这台机器上分不清它是退出了还是只是慢）；或者锁里记的进程号在本机有进程在用，但可能已经不是拿锁的那个（重启之后进程号会重用）。确认拿锁的进程已经不在之后，删掉 `.publish.lock/<标识>.json` 这一个文件再重跑。这个文件名只属于那一次持锁，删它不会碰到之后别人拿到的锁。压缩包里同一个 inode 的多个文件（硬链接）按各自独立的普通文件打包。把输出目录原样放到任意静态文件服务即可。
 
-使用下载源：设置环境变量 `COCOS_ENGINE_REGISTRY`，或在 CLI 根目录的 `config.local.json` 里写 `engineRegistry`，值是 http(s) 地址或本机目录。
+使用下载源：设置环境变量 `COCOS_ENGINE_REGISTRY`，或在 CLI 根目录的 `config.local.json` 里写 `engineRegistry`，值是 http(s) 地址或本机目录。两处都没写时，按组件下载的 CLI 用入口包 `cli-entry.json` 里带的引擎下载源。给一个已经装好的引擎补分包时顺序是：环境变量和 `config.local.json` → 装这个引擎时记在 `engine.json` 里的地址 → 入口包带的地址。从镜像装的引擎，之后不设环境变量也接着从那个镜像补。
 
 - 没有指定引擎目录、CLI 也没有自带 `packages/engine` 时，引擎装到 `~/.cocos/engines/<引擎版本>`（`COCOS_ENGINE_STORE` 可改）。版本取工程的 `engineSdk.version`，没有就取下载源的默认版本。目前按“一个 CLI 只用一个引擎版本”来使用：存放目录里已经有这个 CLI 支持的引擎时，没有指定版本的工程直接用已装的（有多个时取最新的一个），不再读下载源的默认版本。同一个存放目录里装了多个版本之后各个工程分别用哪个、下载源换了默认版本之后已装的引擎跟不跟，都不在目前的支持范围内。
 - 指定的引擎目录（`--engine-path`、工程 `engineSdk.path`、`config.local.json` 的 `enginePath`）不存在或为空时，引擎装在那个目录里。
@@ -202,6 +202,70 @@ npm run test:engine-parts
 - 下载按索引核对大小和 SHA-256，压缩包里只接受普通文件。同一个引擎目录同时只有一个进程在装，其它进程等它装完；另一个进程的第一次安装刚开始、目录里已经有了一部分文件时也一样，不会把装到一半的目录当成完整的引擎来用。重装一个分包之前先删掉引擎目录里属于它的旧文件（按 `engine-parts.json` 判断归属，不动别的分包的文件），上一份里有、这一份里没有的文件不会留下。下载源换成了同版本的另一个 revision 时报错，不混装。文件属于哪个分包、分包之间的依赖，CLI 一律按自己的 `engine-parts.json` 算，所以下载源里这个版本如果是按另一份 `engine-parts.json` 切的（索引的 `builtFrom.catalog` 和 CLI 自己的对不上），CLI 不从它安装，报错说明要用发布时的那版 CLI、或者用现在的 CLI 重新发布；`engine.json` 里也记着装进来的分包是按哪一份切的，换了一版切法不同的 CLI 之后，这个引擎目录同样不再使用，报错提示删掉重装。等另一个进程超过 60 分钟（`COCOS_ENGINE_LOCK_TIMEOUT_MS`）时报错并写出要删的锁文件，规则和上面发布用的锁相同。随机器不同的分包（`build-tools`、`simulator`）的记录里写着装的是哪一份；在 Rosetta 和原生 Node 之间切换、或者把引擎目录搬到另一种机器上之后，记录对不上就重新下载这台机器的那一份。`COCOS_ENGINE_REGISTRY` 和 `engineRegistry` 写成相对路径时，记进 `engine.json` 的是绝对路径。
 
 `cocos engine list` 查看已装的分包，`cocos engine install [分包...] [-p 平台...] [--all]` 提前下载，`cocos doctor` 也会列出分包。
+
+## CLI 组件与按需下载
+
+CLI 自己也可以按需下载：npm 只装一个命令入口，里面是命令清单和组件管理，装完连依赖约 4 MB；其余代码和它们用到的第三方依赖分成组件，第一次执行某个命令时下载它需要的组件。
+
+代码先按引用关系分成能力包，写在 `src/core/packs/packs.json` 里，每个包写明自己的源码路径、依赖哪些包、提供哪些命令。下载的单位是组件，写在 `src/entry/catalog.json` 里，一个组件包含一个或几个能力包，外加按路径前缀指定的其它文件。主要的组件：
+
+| 组件 | 能力包 | 什么时候下载 |
+| --- | --- | --- |
+| `project` | `entry`、`kernel`、`backend` | `create`、`doctor`、`engine`，以及下面所有命令 |
+| `assets` | `engine`、`scripting`、`asset-pipeline` | 要打开工程、导入资源的命令 |
+| `build-base` | `build-core`、`platform-web-desktop` | 预览或构建。预览和构建共用的部分在这里 |
+| `preview` | `preview` | 预览运行时（预览服务命令在单独的 PR） |
+| `scene` | `scene` | `start-mcp-server` |
+| `build-web` | `builder-common`、`builder-web-*` | `build`、`make`、`run`、`upload`、`publish`；`start-mcp-server` |
+| `mcp` | `mcp` | `start-mcp-server` |
+| `native-common`、`native-<平台>` | `builder-native-common`、`builder-<平台>` | 构建对应的原生平台 |
+| `native-cmake` | 无，只有 `static/tools/cmake/` | 构建 mac、ios、windows |
+| `platform-<名字>` | 无，是 `packages/platforms` 下的一个平台插件 | 构建这个平台 |
+| `extras` | 无，是没有任何组件引用的依赖和工具 | 不会自动下载 |
+
+预览服务只需要 `project`、`assets`、`build-base`、`preview` 四个组件，不需要执行构建的 `build-web` 和场景编辑的 `scene`。公开 npm 入口默认提供的组件是游戏预览 + MCP：`project`、`assets`、`build-base`、`preview`、`mcp`、`scene`、`build-web`（`assets` 只覆盖游戏资源导入与加载，不含独立资源查看器）。PinK 宿主继续打全量组件，输出到另一目录。
+
+生成下载源（需要一份已编译、依赖已安装的 CLI）。**npm 入口包是另一条命令**，不绑在组件打包里，也不进旧的 `release` / `pack:*-sdk` dailybuild：
+
+```sh
+npm run pack:cli-components -- --dry-run
+npm run pack:cli-components                                  # macOS：公开版 any + host → .publish/cli-registry
+npm run pack:cli-components:pink                             # PinK 全量 → .publish/pink-cli-registry
+# Windows dailybuild：同一输出目录上只补本机 host（any 已由 macOS 写入）
+npm run pack:cli-entry -- --registry <组件下载源> --engine-registry <引擎下载源>
+npm run test:cli-components
+```
+
+```text
+<下载源>/index.json                               有哪些 CLI 版本，各自的 revision；这个下载源是公开的还是全量的（profile）
+<下载源>/<CLI 版本>/<revision 前 12 位>/index.json   每个组件的依赖、能力包、压缩包大小和 SHA-256
+<下载源>/<CLI 版本>/<revision 前 12 位>/<组件>[-<系统>-<架构>]-<内容哈希>.tgz
+<下载源>/npm/<包名>-<版本>.tgz                     只有命令入口的 npm 包（pack:cli-entry 单独产出）
+```
+
+- `--profile public`（默认）只发布公开组件到 `.publish/cli-registry`；`--profile pink` 发布全部组件到 `.publish/pink-cli-registry`。两套 registry 必须分目录，一个输出目录整个只能是其中一种：根目录的 `index.json` 里记着 `"profile": "public"` 或 `"full"`，公开的修订号索引里也记着 `"profile": "public"`。用另一种 profile 往这个目录里发布会直接报错，什么都不写，新的修订号也一样（它还没有自己的索引，只查它的索引拦不住）。根索引里还没记 profile 的目录（更早的脚本写的）按里面各个修订号的索引判断；那时候写的索引没有 profile 字段，一律算全量，所以更早发布过的公开目录要么删掉旧的修订号目录，要么换一个新目录。输出目录里已有的 `index.json` 不是组件下载源的索引时也报错。
+- `--components a,b` 只发布点名的组件，清单必须包含所选组件依赖的组件（否则报错）。索引里已有的其它组件、它们的平台和 `packages.json` 里的记录都保留，所以只重发一个组件不会把别的组件从索引里挤掉。`--components` 不改变档位：不写 `--profile` 就是公开档。公开档只接受公开清单里的组件，点了清单之外的组件直接报错，什么都不写；别的组件用 `--profile pink` 发布到全量下载源。索引里只列组件已经在索引中的平台。
+- 一个修订号下必须有放运行时的组件（`project`）：这个修订号里还没有它、这次也不发布它的话，直接报错，什么都不写，根索引不动。只补本机压缩包的机器用和已发布的不是同一份的代码去补一个没有依赖的组件（比如 `extras`）时，就是这种情况：它算出的是一个新的修订号。根索引里这个版本指向哪个修订号，跟着发布运行时组件的那次运行走；只补别的组件的运行不改它。
+- 写索引之前会核对索引里登记的每个压缩包都还在输出目录里。有不在的就报错，索引保持原样。两种情况会这样：输出目录里只有这个修订号的索引、没有别的机器发布的压缩包（先把这个修订号的整个目录同步过来）；或者这个修订号的目录在发布期间被清掉过（重新发布应有的全部组件）。
+- `any` 固定由 **macOS** 发布；Windows / Linux 只写本机 `artifacts[<系统>-<架构>]`，并保留索引里已有的 any。非 Mac 上要用 `--publish-any` 才能打 any（测试用）。请先 Mac 后 Win：本机修订号下还没有 any 时，非 Mac 的发布直接报错，不写任何文件。
+- 修订号按文件字节算，两台机器必须用同一个提交、同一份 lockfile，并且 checkout 不转换换行（Windows 上用 `git clone -c core.autocrlf=false`）。git 把换行转成 CRLF 的 checkout 会算出别的修订号，`pack:cli-components` 和 `pack:cli-entry` 发现后直接报错并列出文件。同一个 registry 目录同时只有一个发布在写（`.publish.lock`），其它的等它写完。
+- 索引只在最后写一次：这次要发的压缩包全部写好、索引里每个组件依赖的组件都在之后，才整体替换。发布中途停下时，下载源上还是上一份索引，不会出现组件已经登记、它依赖的组件还没写进来的情况；重跑即可，已经在索引里的压缩包不重写。
+- npm 入口：`npm run pack:cli-entry`。`--registry`、`--engine-registry` 写进 `cli-entry.json`；`--name` 换包名和命令名（默认 `cocos`）；`--package-version` 可与 CLI 版本不同。入口里写着修订号，装上之后只到这个修订号下找组件，所以打入口之前同一个输出目录里必须已经发布了这个修订号：索引里有放运行时的 `project` 组件，它和它依赖的组件的压缩包也都在这个目录里、大小和 SHA-256 都和索引里记的一致（安装时两样都查）。否则报错（修订号对不上时说出下载源里现有的修订号）；组件发布在别处时用 `--allow-unpublished` 跳过。同样的内容在同一台机器上再打一次得到同样的字节（时间和权限都写成固定的），文件不动；同名的包已经在而内容不同时报错，不覆盖（换一个 `--package-version`，或者 `--force`）；查那个位置和把包放上去在 `.publish.lock` 里做，两次同时打同名同版本、内容不同的包时只有一个写得进去，另一个报错。
+- 每个文件必须恰好归一个组件，否则打包失败。`node_modules` 里的包归到引用它的组件，被多个组件引用时归到这些组件共同依赖的那个，宁可多算不漏。
+- 含有原生模块、可执行文件或 `static/tools` 的组件按 `<系统>-<架构>` 发布，其余的各种机器通用。是不是原生二进制只看扩展名和文件开头的字节，不看可执行权限（Windows 上任何文件都不报这个权限），所以各台机器算出的修订号一样。在 `catalog.json` 里写了 `static/tools` 下的路径的组件固定按机器发布，不看这台机器上有没有那些工具；点了名（`static/tools/<工具>`）而这台机器该有的工具没装时，`--dry-run` 在 `missingTools` 里列出，真正打包直接报错（先 `npm run download-tools`），不会发布一份不带工具的组件。同一个 revision 下已有的压缩包保留不重写，别的机器可以往同一个下载源里补自己的那一份；`--force` 强制重打。保留之前核对文件的大小和 SHA-256，和索引里记的对不上（文件被改坏了）就重新打一份，索引改记新打的这份。压缩包按内容命名（文件名末尾是 SHA-256 前 16 位），所以已发布的下载地址永远对应同一份内容：重打出不同内容就得到新的文件名，索引改指向它，旧文件原样保留；内容一样则文件名也一样。
+- 与机器无关的修订号不包含本机生成的文件：原生二进制、带原生模块的包里 node-gyp 的 `build/`（`config.gypi`、Makefile）、`prebuilds/`、`vendor/`（含 sharp 的 `platform.json`）、`static/tools`。平台插件的收集规则和 CLI SDK 一致：不收 `.npmrc`、`.env*`、`.git` 等，只收发布用的目录，指到插件目录之外的链接直接报错。
+- 真正打包（非 `--dry-run`）时，已装的工具按 SDK 的完整性检查核对字节。
+- 把输出目录原样放到任意静态文件服务即可，入口包用 `npm publish <下载源>/npm/<包名>-<版本>.tgz` 发布。首次公开发布时应用干净安装对公开 index 跑 `component install --all`，确认只有上述公开组件且 preview / MCP 可用。
+
+使用：
+
+- 组件装在 `~/.cocos/cli/<CLI 版本>-<revision 前 12 位>-<系统>-<架构>`（`COCOS_CLI_STORE` 可改根目录），不同 revision、不同机器架构（比如 Rosetta 下的 x64 和原生 arm64）互不影响。所有组件解压进同一个目录，结构和一份完整的 CLI 一样。
+- 下载源取环境变量 `COCOS_CLI_REGISTRY`，没有设置时取入口包 `cli-entry.json` 里的地址，再没有就取上次装组件时记在组件目录 `.cli-components/cli.json` 里的地址，值是 http(s) 地址或本机目录。所以靠环境变量装过一次之后，不设环境变量也能接着用、接着补装。
+- 下载按索引核对大小和 SHA-256。同一个目录同时只有一个进程在装，其它进程等它装完。锁的规则和引擎分包的锁相同：占着锁的进程在本机并且已经不在了，自动接手；别的机器上的进程留下的锁、进程号在本机被别的进程占用的锁不自动接手，等待超过 60 分钟（`COCOS_CLI_LOCK_TIMEOUT_MS`）报错，报错里写着要删的文件，确认那个进程已经不在之后删掉它再重试。本机存着的索引里没有这台机器的压缩包（别的机器先装过）或不认识要装的组件时，会向下载源重新读一次索引；同一个进程 10 秒内不为同一个缺口重复读，过了之后会再读，所以一直开着的进程（MCP）不用重启也看得到下载源事后补发的压缩包。安装记录（`.cli-components/components/<组件>.json`）是空的、写了一半的或者是别的组件的，都当作没装，用到时重装。`packages/platforms` 里下载源提供的平台插件（目录名对应的组件就是提供这个平台的组件）也一样，没有完整的安装记录不使用；其余目录是本机自己放的插件，不看安装记录。开始解压一个组件之前在 `.cli-components/installing/<组件>.json` 留一个记号，装完才删：公开的和全量的下载源装进同一个目录，全量源的组件解压到一半之后换成公开源，它留下的平台目录仍然算解压到一半的，不会被当成本机自己放的插件。解压到一半的平台目录连配置文件也不加载，同一个进程随后把组件装完，用的是装完之后的配置。
+- 装一个组件失败时（压缩包在下载源上已经不在，或者大小、SHA-256 和本机存的索引对不上），向下载源重读一次索引；下载源给这个组件登记的是另一份压缩包（同一个修订号重新发布过）就装那一份，还是同一份就报原来的错。每个组件在一次安装里只换一次：换来的那一份也装不上就报错并放开锁，不再问下载源。
+- 只有 npm 装的命令入口、以及由它装出来的目录会下载组件。源码目录和整包 CLI SDK 当作完整的 CLI，不下载也不检查。
+
+`cocos component list` 查看已装的组件，`cocos component install [组件...] [-p 平台...] [--all]` 提前下载。`component list` 和 `component install --all` 每次都向下载源读一次索引（读不到就用本机存的），所以下载源事后给这台机器补发的压缩包看得到；点名安装组件或平台时，本机存的索引里没有要装的东西才重读。`--all` 只装这台机器装得上的组件：组件自己、或者它依赖的某个组件没有这台机器能用的压缩包时，这个组件跳过，其余的照装。`-p` 里有下载源不提供的平台时报错退出，什么都不装，并列出它提供的平台。
 
 ## 清单与校验
 

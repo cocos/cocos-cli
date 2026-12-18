@@ -53,6 +53,17 @@ export async function getPreviewSettings<P extends Platform>(options?: IBuildTas
     };
 }
 
+/**
+ * 一个平台的默认构建配置（MCP 的 builder-query-default-build-config、SDK）。
+ * 平台的配置是平台插件注册的：按组件下载的 CLI 里这个平台的组件可能还没装、没注册，所以先把平台备好，
+ * 不然第一次构建或手动安装之前查到的是“没有这个平台的配置”。本机确实没有这个平台时照旧往下走，由读配置的那一步报。
+ */
 export async function queryDefaultBuildConfigByPlatform(platform: Platform) {
+    await pluginManager.ensurePlatform(platform);
+    return queryRegisteredBuildConfigByPlatform(platform);
+}
+
+/** 已经在本机的平台的默认构建配置，只读本机。预览用它读 web-desktop 的配置，不为此下载构建用的组件 */
+export async function queryRegisteredBuildConfigByPlatform(platform: Platform) {
     return cloneConfigValue(await pluginManager.getOptionsByPlatform(platform));
 }

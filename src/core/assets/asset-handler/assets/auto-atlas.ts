@@ -153,7 +153,7 @@ const AutoAtlasHandler: AssetHandler = {
         generateMenuInfo() {
             return [
                 {
-                    label: 'i18n:ENGINE.assets.newPac',
+                    label: 'i18n:assets.create_asset.auto_atlas',
                     fullFileName: 'auto-atlas.pac',
                     template: `db://internal/default_file_content/${AutoAtlasHandler.name}/default.pac`,
                     name: 'default',

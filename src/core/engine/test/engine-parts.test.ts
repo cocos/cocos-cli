@@ -50,6 +50,8 @@ const { hostKey, readLockOwners, dropLockOwners, withDirectoryLock } = require('
     dropLockOwners(lock: string, names: string[]): Promise<void>;
     withDirectoryLock<T>(lock: string, action: () => Promise<T>, options?: { timeoutMs?: number; pollMs?: number; graceMs?: number }): Promise<T>;
 };
+// require 拿到的是模块自己的导出对象，替换它上面的函数才对被测代码生效
+const components = require('../../../entry/components') as typeof import('../../../entry/components');
 
 const VERSION = '4.0.0';
 const environment = ['COCOS_ENGINE_REGISTRY', 'COCOS_ENGINE_STORE', 'COCOS_ENGINE_LOCK_TIMEOUT_MS', 'COCOS_ENGINE_LOCK_GRACE_MS', 'ENGINE_PARTS_TEST_ROOT'] as const;
@@ -395,6 +397,37 @@ describe('adding parts to an engine', () => {
         delete process.env.COCOS_ENGINE_REGISTRY;
         expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);
     });
+
+    it('uses the engine registry the CLI was installed with when none is configured', async () => {
+        const engine = await managedEngine();
+        write(engine, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: VERSION, revision });
+        delete process.env.COCOS_ENGINE_REGISTRY;
+        const install = jest.spyOn(components, 'cliInstall').mockReturnValue({ managed: true, root: base, cliVersion: '1.0.0', command: 'cocos', engineRegistry: registry });
+        try {
+            expect(describeEngineParts(engine).registry).toBe(registry);
+            expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);
+        } finally {
+            install.mockRestore();
+        }
+    });
+
+    it('adds parts from the registry the engine was installed from, not from the default the CLI entry carries', async () => {
+        const engine = await managedEngine();
+        delete process.env.COCOS_ENGINE_REGISTRY;
+        // 入口带的默认下载源是另一个地方（这里是个不存在的目录）：从镜像装的引擎接着从镜像补
+        const elsewhere = join(base, 'entry-default-registry');
+        const install = jest.spyOn(components, 'cliInstall').mockReturnValue({ managed: true, root: base, cliVersion: '1.0.0', command: 'cocos', engineRegistry: elsewhere });
+        try {
+            expect(describeEngineParts(engine).registry).toBe(registry);
+            expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);
+            // 环境变量里写的仍然排在最前
+            process.env.COCOS_ENGINE_REGISTRY = elsewhere;
+            expect(describeEngineParts(engine).registry).toBe(elsewhere);
+        } finally {
+            install.mockRestore();
+        }
+    });
+
 });
 
 describe('failures leave the engine without the part', () => {
@@ -594,6 +627,40 @@ describe('two processes installing into one engine directory', () => {
             await expect(withDirectoryLock(lock, async () => 'entered', { pollMs: 5 })).rejects.toThrow('EIO');
         } finally {
             listing.mockRestore();
+        }
+    });
+
+    it('keeps taking over when the owner file of an abandoned lock cannot be deleted because another waiter is deleting it, as Windows answers for a moment', async () => {
+        const lock = join(fresh('owner-leaving'), 'lock');
+        const abandoned = join(lock, 'abandoned.json');
+        const dead = spawnSync(process.execPath, ['-e', '']).pid;
+        write(lock, 'abandoned.json', { pid: dead, host: hostname(), since: Date.now() });
+        const fsp = require('node:fs/promises') as typeof import('fs/promises');
+        const rm = fsp.rm.bind(fsp) as (...args: unknown[]) => Promise<unknown>;
+        const refuse = (code: string) => Object.assign(new Error(`${code}: operation not permitted, lstat '${abandoned}'`), { code });
+        let refusals = 2;
+        const removing = jest.spyOn(fsp, 'rm') as unknown as jest.SpyInstance<Promise<unknown>, unknown[]>;
+        removing.mockImplementation(async (...args) => {
+            if (args[0] === abandoned && refusals-- > 0) throw refuse('EPERM');
+            return rm(...args);
+        });
+        try {
+            expect(await withDirectoryLock(lock, async () => 'entered', { pollMs: 5 })).toBe('entered');
+            expect(refusals).toBeLessThanOrEqual(0);
+            expect(existsSync(lock)).toBe(false);
+
+            // 一直删不掉、或者换成别的错误，就不是“别人正在删”，照原样报出来
+            for (const code of ['EPERM', 'EIO']) {
+                write(lock, 'abandoned.json', { pid: dead, host: hostname(), since: Date.now() });
+                removing.mockImplementation(async (...args) => {
+                    if (args[0] === abandoned) throw refuse(code);
+                    return rm(...args);
+                });
+                await expect(withDirectoryLock(lock, async () => 'entered', { pollMs: 5 })).rejects.toThrow(`${code}: operation not permitted, lstat`);
+                expect(readdirSync(lock)).toEqual(['abandoned.json']);
+            }
+        } finally {
+            removing.mockRestore();
         }
     });
 
