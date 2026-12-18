@@ -30,6 +30,13 @@ export async function queryNodeAnimationData(node: Node, preferredClipUuid?: str
     } else {
         clips = (await visitAnimationClipsInController(animComp))
             .filter((clip): clip is AnimationClip => Boolean(clip?.name));
+        const component = node.getComponent(Animation);
+        if (component) {
+            clips.push(...component.clips.filter((clip): clip is AnimationClip => Boolean(clip?.name)));
+            if (component.defaultClip?.name) {
+                clips.push(component.defaultClip);
+            }
+        }
         defaultClip = clips[0] || null;
     }
 

@@ -68,9 +68,31 @@ jest.mock('cc', () => ({
     },
 };
 
-const { rebindAnimationComponentClip } = require('../scene-process/service/animation/clip-library');
+jest.mock('cc/editor/new-gen-anim', () => ({
+    visitAnimationClipsInController: (controller: { graphClips: FakeAnimationClip[] }) => controller.graphClips,
+}), { virtual: true });
+
+const { queryNodeAnimationData, resolveAnimationClip, rebindAnimationComponentClip } = require('../scene-process/service/animation/clip-library');
 
 describe('animation clip library', () => {
+    it('keeps skeletal clips outside the graph selectable when both components share a node', async () => {
+        const { SkeletalAnimation, animation } = require('cc');
+        const skeletal = new SkeletalAnimation();
+        const controller = new animation.AnimationController();
+        const clips = Array.from({ length: 18 }, (_, i) => new FakeAnimationClip('model@' + i, 'Clip' + i, []));
+        skeletal.clips = clips;
+        skeletal.defaultClip = clips[17];
+        controller.graphClips = clips.slice(0, 13);
+        const node = {
+            getComponent: (ctor: unknown) => ctor === FakeAnimation ? skeletal : controller,
+        };
+
+        const data = await queryNodeAnimationData(node);
+        expect(data.clips).toEqual(clips);
+        expect(data.defaultClip).toBe(clips[0]);
+        expect(resolveAnimationClip(data, 'model@17')).toBe(clips[17]);
+    });
+
     it('rebindAnimationComponentClip drops stale unnamed clips before assigning Animation.clips', () => {
         const anim = new FakeAnimation();
         const stale = new FakeAnimationClip('stale-clip', '', null, null);
