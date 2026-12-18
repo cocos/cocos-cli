@@ -287,24 +287,23 @@ describe('platform packages released with a server-managed key', () => {
                 expect((await failure()).message).toMatch(/not allowed for this access token in OPENPAAS_ACCESS_TOKEN \(HTTP 403\).*partner of client trae-connector/);
             });
 
-            it('asks again when the platform provides another token, and drops the key when it provides none or the client changes', async () => {
+            it('asks again when the platform provides another token, and refuses when it provides none or the client changes', async () => {
                 process.env.OPENPAAS_ACCESS_TOKEN = TOKEN;
                 await open();
                 process.env.OPENPAAS_ACCESS_TOKEN = OTHER_TOKEN;
                 await open();
                 expect(loaderOf(directory).requests.map((request) => request.accessToken)).toEqual([TOKEN, OTHER_TOKEN]);
-                // 换回默认的 client：环境变量里的令牌不算数，手里的密钥也丢掉
+                // 换回默认的 client：环境变量里的令牌不算数，这次用不了
                 delete process.env.COCOS_OAUTH_CLIENT_ID;
                 expect((await failure()).failure).toBe('sign-in-required');
-                expect(loaderOf(directory).open).toBe(false);
-                expect(isPlatformKeyOpen(directory)).toBe(false);
                 process.env.COCOS_OAUTH_CLIENT_ID = 'trae-connector';
                 delete process.env.OPENPAAS_ACCESS_TOKEN;
                 expect((await failure()).failure).toBe('token-required');
+                expect(loaderOf(directory).requests).toHaveLength(2);
             });
         });
 
-        it('asks again after another sign-in, and drops the key when the sign-in is gone', async () => {
+        it('asks again after another sign-in, and refuses when the sign-in is gone', async () => {
             signIn(TOKEN);
             await open();
             signIn(OTHER_TOKEN);
@@ -314,9 +313,24 @@ describe('platform packages released with a server-managed key', () => {
 
             signIn(undefined);
             expect((await failure()).failure).toBe('sign-in-required');
-            expect(loaderOf(directory).open).toBe(false);
-            expect(isPlatformKeyOpen(directory)).toBe(false);
             expect(loaderOf(directory).requests).toHaveLength(2);
+        });
+
+        it('a refused use leaves the key to a build that is already running with it', async () => {
+            signIn(TOKEN);
+            await open();
+            // 构建进行中登录过期或没了：新的使用被拒绝，正在跑的构建之后还要加载钩子，密钥不能从它手里收走
+            oauth.writeSession(sessionFile, { access_token: TOKEN, expire_at: Date.now() - 1 });
+            expect((await failure()).failure).toBe('sign-in-required');
+            signIn(undefined);
+            expect((await failure()).failure).toBe('sign-in-required');
+            expect(loaderOf(directory).open).toBe(true);
+            expect(loaderOf(directory).closed).toBe(0);
+            // 之后的每一次使用照样被拒绝；重新登录后不用再领
+            expect((await failure()).failure).toBe('sign-in-required');
+            signIn(TOKEN);
+            await open();
+            expect(loaderOf(directory).requests).toHaveLength(1);
         });
 
         it('does not keep a key the service refused to the next sign-in', async () => {
@@ -506,9 +520,22 @@ describe('platform packages released with a server-managed key', () => {
             const directory = protectedPlugin(extra, 'sudv2', 'openpaas', { releaseId: 'r1' });
             await manager.init();
             expect(errors.mock.calls.flat().some((value) => value instanceof PlatformKeyError && /names its key incompletely/.test(value.message))).toBe(true);
-            await expect(manager.ensurePlatform('openpaas')).resolves.toBe(false);
+            // 用到这个平台时报的是这个包的问题，不是“没有这个平台”
+            const failed = await manager.ensurePlatform('openpaas').catch((error: unknown) => error);
+            expect(failed).toBeInstanceOf(PlatformKeyError);
+            expect(failed).toMatchObject({ failure: 'unsupported', platform: 'openpaas' });
             expect(loaderOf(directory).configLoads).toBe(0);
             expect(service).not.toHaveBeenCalled();
+        });
+
+        it('a package that names its key incompletely is not replaced by the built-in platform of the same name', async () => {
+            jest.spyOn(console, 'error').mockImplementation(() => undefined);
+            signIn(TOKEN);
+            plainPlugin(builtin, 'openpaas', 'openpaas', 'built-in');
+            protectedPlugin(extra, 'sudv2', 'openpaas', { releaseId: 'r1' });
+            await manager.init();
+            await expect(manager.ensurePlatform('openpaas')).rejects.toMatchObject({ failure: 'unsupported' });
+            expect(manager.checkPlatform('openpaas')).toBe(false);
         });
     });
 });

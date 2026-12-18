@@ -3,7 +3,7 @@ import { readJSONSync } from 'fs-extra';
 import i18n from '../base/i18n';
 import { BuildExitCode, BuildStageProgressCallback, IBuildCommandOption, IBuildResultData, IBuildStageOptions, IBuildTaskOption, IBundleBuildOptions, Platform } from './@types/private';
 import { pluginManager } from './manager/plugin';
-import { providePlatformAccessToken } from './manager/platform-token';
+import { holdPlatformAccessToken, withPlatformAccessToken } from './manager/platform-token';
 import { formatMSTime } from './share/utils';
 import { newConsole } from '../base/console';
 import { basename, extname, isAbsolute, join } from 'path';
@@ -107,11 +107,11 @@ export async function createBuildTask<P extends Platform>(platform: P, options?:
     }
 
     realOptions.logDest = options.logDest;
-    // 这个平台的插件要用的访问令牌（见 platform-token.ts）。放在创建任务这一处，理由同上面的引擎分包
-    providePlatformAccessToken(platform, realOptions.packages?.[platform]);
 
     const { BuildTask } = await import('./worker/builder');
-    return new BuildTask(options.taskId, realOptions);
+    // 这个平台的插件要用的访问令牌（见 platform-token.ts）：任务运行期间拿着，结束时收回。
+    // 包在创建任务这一处，理由同上面的引擎分包：build() 和自己拿任务去跑的调用方走的是同一条路
+    return withPlatformAccessToken(new BuildTask(options.taskId, realOptions), platform, realOptions.packages?.[platform]);
 }
 
 export async function build<P extends Platform>(platform: P, options?: IBuildCommandOption): Promise<IBuildResultData> {
@@ -209,8 +209,8 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
 
 export async function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions) {
     const buildOptions = readBuildOptionsForBuildStage(options);
-    providePlatformAccessToken(options.platform, buildOptions.packages?.[options.platform]);
-    return createBuildStageTaskWithBuildOptions(taskId, stageName, options, buildOptions);
+    const task = await createBuildStageTaskWithBuildOptions(taskId, stageName, options, buildOptions);
+    return withPlatformAccessToken(task, options.platform, buildOptions.packages?.[options.platform]);
 }
 
 async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: string, options: IBuildStageOptions, buildOptions?: IBuildTaskOption<any>) {
@@ -306,6 +306,7 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
 
     const restoreLogSink = newConsole.createLogSinkRestorer();
     ensureBuildLogSink(options, options.taskName, options.logDest);
+    let releaseAccessToken: (() => void) | undefined;
 
     try {
         // The saved build options are read first: they name the engine the stage will use, and
@@ -316,8 +317,8 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
             throw new Error('Build options is not exist!');
         }
         mergeBuildStageRuntimeOptions(buildOptions, options);
-        // Before the stage of this platform, and of the child platforms it cascades to, is created.
-        providePlatformAccessToken(options.platform, buildOptions.packages?.[options.platform]);
+        // Held while the stage of this platform, and of the child platforms it cascades to, runs.
+        releaseAccessToken = holdPlatformAccessToken(options.platform, buildOptions.packages?.[options.platform]);
         let result: IBuildResultData;
         if (shouldCascadeBuildStage(options, buildOptions)) {
             result = await executeBuildStageTaskCascade(taskId, stageName, options, buildOptions, onProgress, restoreLogSink);
@@ -332,6 +333,7 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
         console.error(error);
         return { code: BuildExitCode.BUILD_FAILED, reason: error?.message || String(error) };
     } finally {
+        releaseAccessToken?.();
         restoreLogSink();
     }
 }

@@ -7,14 +7,18 @@ import { OAUTH_CLIENT_ID, resolveClientId } from '../../auth/oauth';
  * The platform plugin does not know where a sign-in is kept. It takes its token from the `accessToken` build
  * option, then from OPENPAAS_ACCESS_TOKEN. A platform that runs this program under its own client sets that
  * variable itself, and nothing is done here. For the client cocos-cli nobody sets it, so this program puts the
- * sign-in stored on this machine there before a task of the platform starts.
+ * sign-in stored on this machine there while a task of the platform runs, and takes it back when the task ends.
  *
  * It goes into the variable and not into the build options: the options are written to
  * cocos.compile.config.json in the build directory and to the build log.
  *
  * The stored sign-in is for the addresses the platform has built in. Where the project or the environment
  * names another upload address, the sign-in is not handed over, and the token for that address has to be given
- * as `accessToken` or in the variable.
+ * in the variable.
+ *
+ * The variable belongs to the whole process, and tasks can run side by side (a server that builds on request).
+ * So it is counted who holds the sign-in: it stays while a task that was given it runs, whatever else starts,
+ * and a task with an upload address of its own never runs at the same time as one that holds the sign-in.
  */
 const TOKEN_PLATFORM = 'openpaas';
 const UPLOAD_ADDRESS_ENV = 'OPENPAAS_UPLOAD_BASE_URL';
@@ -25,44 +29,116 @@ export interface PlatformTokenOptions {
     warn?: (message: string) => void;
 }
 
-/** What this process put into the variable, to take it back before the next task. */
-let provided: string | undefined;
+interface Handed {
+    /** What this process put into the variable. */
+    token?: string;
+    /** Running tasks that were given the sign-in. */
+    holders: number;
+    /** Running tasks with an upload address of their own, which must not find the sign-in in the variable. */
+    withheld: number;
+}
+
+const handedByEnv = new WeakMap<NodeJS.ProcessEnv, Handed>();
+
+const nothingToRelease = () => undefined;
 
 /**
- * Called once where a build or a stage of `platform` is started from outside, with the options of that platform
- * (`packages[platform]`). The tasks it starts in turn, its child platforms and its next stages, run with what
- * was decided here.
+ * Called where a task of `platform` starts to run, with the options of that platform (`packages[platform]`).
+ * Returns what to call when the task has ended, however it ended. The tasks it starts in turn, its child
+ * platforms and its next stages, run with what was decided here.
+ *
+ * Throws for a task with an upload address of its own while another task holds the sign-in: the plugin of this
+ * task would find the sign-in in the variable and send it to that address.
  */
-export function providePlatformAccessToken(platform: string, packageOptions: Record<string, unknown> | undefined, options: PlatformTokenOptions = {}): void {
+export function holdPlatformAccessToken(platform: string, packageOptions: Record<string, unknown> | undefined, options: PlatformTokenOptions = {}): () => void {
     const env = options.env ?? process.env;
-    // The sign-in may have changed since the last task, and another platform has no use for it.
-    if (provided !== undefined && env[ACCESS_TOKEN_ENV] === provided) {
-        delete env[ACCESS_TOKEN_ENV];
-    }
-    provided = undefined;
-
     if (platform !== TOKEN_PLATFORM || resolveClientId(env) !== OAUTH_CLIENT_ID) {
-        return;
+        return nothingToRelease;
     }
-    const given = (value: unknown) => typeof value === 'string' && value.trim() !== '';
-    if (given(env[ACCESS_TOKEN_ENV]) || given(packageOptions?.accessToken)) {
-        return;
-    }
-    const token = resolveBuildToken({ env, sessionFile: options.sessionFile });
-    if (token.accessToken === undefined) {
-        // No sign-in to hand over. The platform reports the missing token where it needs one.
-        return;
-    }
-    if (given(packageOptions?.uploadBaseUrl) || given(env[UPLOAD_ADDRESS_ENV])) {
-        const message = `The sign-in of this machine is not handed to ${platform}: its upload address is set by the project or the environment (uploadBaseUrl, ${UPLOAD_ADDRESS_ENV}), and the sign-in is only for the built-in addresses. Give the token for that address as accessToken or in ${ACCESS_TOKEN_ENV}.`;
+    const handed = handedByEnv.get(env) ?? { holders: 0, withheld: 0 };
+    handedByEnv.set(env, handed);
+    const warn = (message: string) => {
         // console.warn is called on console: the CLI's console reads its own state there.
         if (options.warn) {
             options.warn(message);
         } else {
             console.warn(message);
         }
-        return;
+    };
+
+    // Set by someone else, or given with the build: used as given. Read the way the plugin reads it, by
+    // truthiness, so that nothing it takes as a token or as an address passes as "not set" here.
+    const ownInVariable = handed.holders > 0 && env[ACCESS_TOKEN_ENV] === handed.token;
+    if ((env[ACCESS_TOKEN_ENV] && !ownInVariable) || packageOptions?.accessToken) {
+        return nothingToRelease;
     }
-    env[ACCESS_TOKEN_ENV] = token.accessToken;
-    provided = token.accessToken;
+
+    if (packageOptions?.uploadBaseUrl || env[UPLOAD_ADDRESS_ENV]) {
+        if (handed.holders > 0) {
+            throw new Error(`A task of ${platform} with an upload address of its own (uploadBaseUrl, ${UPLOAD_ADDRESS_ENV}) cannot run while another task of ${platform} works with the sign-in of this machine: the sign-in would be sent to that address. Run it after the other task has ended.`);
+        }
+        if (resolveBuildToken({ env, sessionFile: options.sessionFile }).accessToken !== undefined) {
+            warn(`The sign-in of this machine is not handed to ${platform}: its upload address is set by the project or the environment (uploadBaseUrl, ${UPLOAD_ADDRESS_ENV}), and the sign-in is only for the built-in addresses. Give the token for that address in ${ACCESS_TOKEN_ENV}.`);
+        }
+        handed.withheld++;
+        return once(() => {
+            handed.withheld--;
+        });
+    }
+
+    const token = resolveBuildToken({ env, sessionFile: options.sessionFile });
+    if (token.accessToken === undefined) {
+        // No sign-in to hand over. The platform reports the missing token where it needs one.
+        return nothingToRelease;
+    }
+    if (handed.withheld > 0) {
+        warn(`The sign-in of this machine is not handed to ${platform} now: another task of ${platform} with an upload address of its own is running, and the sign-in must not reach that address. Run this task after the other one has ended.`);
+        return nothingToRelease;
+    }
+    if (handed.holders === 0) {
+        env[ACCESS_TOKEN_ENV] = token.accessToken;
+        handed.token = token.accessToken;
+    }
+    handed.holders++;
+    return once(() => {
+        handed.holders--;
+        if (handed.holders > 0) {
+            return;
+        }
+        // Changed from outside in the meantime: not what was put here, left alone.
+        if (env[ACCESS_TOKEN_ENV] === handed.token) {
+            delete env[ACCESS_TOKEN_ENV];
+        }
+        handed.token = undefined;
+    });
+}
+
+function once(release: () => void): () => void {
+    let released = false;
+    return () => {
+        if (!released) {
+            released = true;
+            release();
+        }
+    };
+}
+
+/**
+ * Makes `task` hold the access token of its platform for as long as it runs: from the start of `run` until it
+ * has ended, also when it fails. For callers that create a task and run it themselves.
+ */
+export function withPlatformAccessToken<T extends { run(): Promise<unknown> }>(task: T, platform: string, packageOptions: Record<string, unknown> | undefined): T {
+    if (platform !== TOKEN_PLATFORM) {
+        return task;
+    }
+    const run = task.run.bind(task);
+    task.run = (async () => {
+        const release = holdPlatformAccessToken(platform, packageOptions);
+        try {
+            return await run();
+        } finally {
+            release();
+        }
+    }) as T['run'];
+    return task;
 }

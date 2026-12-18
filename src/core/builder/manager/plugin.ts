@@ -211,7 +211,14 @@ function getRegisterInfo(
         }
         // 用服务端密钥加密发布的平台包：配置和钩子要先拿登录身份领到密钥才能加载（见 platform-key.ts）。
         // 还没领到的只记下来，不加载配置，也不在扫目录时去领：用到这个平台时才领。
-        const identity = readPlatformKeyIdentity(packageJSON, builder.platform);
+        let identity: PlatformKeyIdentity | undefined;
+        try {
+            identity = readPlatformKeyIdentity(packageJSON, builder.platform);
+        } catch (error) {
+            // 密钥写得不全的包：加载不了，但它在这儿。记下原因，用到这个平台时报出来，不当成没有这个包（否则同名的自带平台会悄悄顶上）
+            locked.set(builder.platform, { root, broken: error });
+            throw error;
+        }
         if (identity && !isPlatformKeyOpen(root)) {
             locked.set(builder.platform, { root, identity });
             return null;
@@ -246,11 +253,14 @@ function getRegisterInfo(
     throw new Error(`Can not find package.json in root: ${root}`);
 }
 
-/** 一个还没领到密钥的平台包：平台在本机，但配置和钩子现在加载不了 */
-interface LockedPlatform {
+/** 一个领了密钥才能加载的平台包 */
+interface KeyedPlatform {
     root: string;
     identity: PlatformKeyIdentity;
 }
+
+/** 一个现在加载不了的平台包：平台在本机，但还没领到密钥，或者包里的密钥写得不全（broken 是原因） */
+type LockedPlatform = KeyedPlatform | { root: string; identity?: undefined; broken: unknown };
 
 async function scanPluginRoot(
     root: string, usable: (directory: string, platform: string) => boolean, locked: Map<string, LockedPlatform>,
@@ -307,7 +317,7 @@ export class PluginManager extends EventEmitter {
     /** 在本机、但还没领到密钥的平台（用服务端密钥加密发布的平台包）。用到时领，领不到就报领不到的原因 */
     private lockedPlatforms: Map<string, LockedPlatform> = new Map();
     /** 领过密钥的平台包，按目录记：登录身份换了之后，下一次用到这个平台要重新领 */
-    private keyedPlatforms: Map<string, LockedPlatform> = new Map();
+    private keyedPlatforms: Map<string, KeyedPlatform> = new Map();
     /** 平台由宿主自己注册（init({ discovery: 'external' })）：不扫本机的平台目录，也不为没注册的平台下载组件 */
     private externalDiscovery = false;
     /** 扫到过的平台目录。目录里的翻译和配置里的显示名每个目录只处理一次 */
@@ -494,6 +504,9 @@ export class PluginManager extends EventEmitter {
         const item = this.lockedPlatforms.get(platform);
         if (!item) {
             return;
+        }
+        if (!item.identity) {
+            throw item.broken;
         }
         await openPlatformKey(item.root, platform, item.identity);
         this.keyedPlatforms.set(item.root, item);

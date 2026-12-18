@@ -7,6 +7,7 @@ const mockGetHooksInfo = jest.fn();
 const mockRequireFile = jest.fn();
 const mockReadJSONSync = jest.fn();
 const mockBuildTask = jest.fn();
+const mockBuildRun = jest.fn();
 
 jest.mock('../../engine/parts', () => ({ ensureEnginePlatform: jest.fn(async () => []) }));
 
@@ -62,16 +63,19 @@ jest.mock('../../assets/manager/asset', () => ({ __esModule: true, default: { qu
 
 jest.mock('../worker/builder', () => ({
     BuildTask: jest.fn().mockImplementation((id: string, options: object) => {
-        // What the platform's hooks will find when the task runs.
-        mockBuildTask(JSON.parse(JSON.stringify(options)), process.env.OPENPAAS_ACCESS_TOKEN);
-        return { id, options, on: jest.fn(), run: jest.fn(async () => true), error: undefined, buildExitRes: { code: 0, dest: 'build/openpaas', custom: {} } };
+        // What gets saved and logged...
+        mockBuildTask(JSON.parse(JSON.stringify(options)));
+        // ...and what the platform's hooks find while the task runs.
+        const run = jest.fn(async () => mockBuildRun(process.env.OPENPAAS_ACCESS_TOKEN));
+        return { id, options, on: jest.fn(), run, error: undefined, buildExitRes: { code: 0, dest: 'build/openpaas', custom: {} } };
     }),
 }));
 
 import * as oauth from '../../auth/oauth';
-import { providePlatformAccessToken } from '../manager/platform-token';
+import { holdPlatformAccessToken } from '../manager/platform-token';
 
 const SIGN_IN = 'stored-sign-in-token';
+const ADDRESS = 'https://uploads.example.test';
 
 describe('the access token of the openpaas platform', () => {
     let directory: string;
@@ -81,13 +85,20 @@ describe('the access token of the openpaas platform', () => {
 
     const signIn = (expireAt = Date.now() + 3600_000, clientId?: string) =>
         oauth.writeSession(sessionFile, { access_token: SIGN_IN, expire_at: expireAt, ...(clientId ? { client_id: clientId } : {}) });
-    const provide = (platform: string, packageOptions?: Record<string, unknown>, env: Record<string, string | undefined> = {}) => {
-        providePlatformAccessToken(platform, packageOptions, { env: env as NodeJS.ProcessEnv, sessionFile, warn });
-        return env;
+    /** A task of `platform` starts to run in `env`. Returns what ends it. */
+    const start = (platform: string, packageOptions?: Record<string, unknown>, env: Record<string, string | undefined> = {}) =>
+        holdPlatformAccessToken(platform, packageOptions, { env: env as NodeJS.ProcessEnv, sessionFile, warn });
+    /** What a task of `platform` finds in the variable while it runs, and what is left when it has ended. */
+    const during = (platform: string, packageOptions?: Record<string, unknown>, env: Record<string, string | undefined> = {}) => {
+        const end = start(platform, packageOptions, env);
+        const found = env.OPENPAAS_ACCESS_TOKEN;
+        end();
+        return { found, left: env.OPENPAAS_ACCESS_TOKEN };
     };
 
     beforeEach(() => {
         jest.clearAllMocks();
+        mockBuildRun.mockImplementation(() => true);
         directory = mkdtempSync(join(tmpdir(), 'platform-token-'));
         sessionFile = join(directory, 'auth.json');
         warn = jest.fn();
@@ -100,8 +111,6 @@ describe('the access token of the openpaas platform', () => {
     });
 
     afterEach(() => {
-        // Whatever a test left in the variable of this process is taken back like between two tasks.
-        providePlatformAccessToken('none', undefined);
         jest.restoreAllMocks();
         const restore = (name: string, value: string | undefined) => {
             if (value === undefined) delete process.env[name];
@@ -114,98 +123,225 @@ describe('the access token of the openpaas platform', () => {
     });
 
     describe('for the client cocos-cli', () => {
-        it('is the sign-in of this machine, put into OPENPAAS_ACCESS_TOKEN and not into the options', () => {
+        it('is the sign-in of this machine, in OPENPAAS_ACCESS_TOKEN while the task runs and not in the options', () => {
             signIn();
             const packageOptions = { appid: 'game' };
-            expect(provide('openpaas', packageOptions)).toEqual({ OPENPAAS_ACCESS_TOKEN: SIGN_IN });
+            expect(during('openpaas', packageOptions)).toEqual({ found: SIGN_IN, left: undefined });
             expect(packageOptions).toEqual({ appid: 'game' });
             expect(warn).not.toHaveBeenCalled();
         });
 
         it('leaves a token alone that was given as accessToken or in the variable', () => {
             signIn();
-            expect(provide('openpaas', { accessToken: 'explicit' })).toEqual({});
-            expect(provide('openpaas', {}, { OPENPAAS_ACCESS_TOKEN: 'from-outside' })).toEqual({ OPENPAAS_ACCESS_TOKEN: 'from-outside' });
+            expect(during('openpaas', { accessToken: 'explicit' })).toEqual({ found: undefined, left: undefined });
+            expect(during('openpaas', {}, { OPENPAAS_ACCESS_TOKEN: 'from-outside' })).toEqual({ found: 'from-outside', left: 'from-outside' });
         });
 
         it('hands nothing over without a sign-in, with an expired one, or with one made as another client', () => {
-            expect(provide('openpaas', {})).toEqual({});
+            expect(during('openpaas', {}).found).toBeUndefined();
             signIn(Date.now() - 1);
-            expect(provide('openpaas', {})).toEqual({});
+            expect(during('openpaas', {}).found).toBeUndefined();
             signIn(undefined, 'partner');
-            expect(provide('openpaas', {})).toEqual({});
+            expect(during('openpaas', {}).found).toBeUndefined();
             expect(warn).not.toHaveBeenCalled();
         });
 
         it.each([
-            ['the project (uploadBaseUrl)', { uploadBaseUrl: 'https://uploads.example.test' }, {}],
-            ['the environment (OPENPAAS_UPLOAD_BASE_URL)', {}, { OPENPAAS_UPLOAD_BASE_URL: 'https://uploads.example.test' }],
+            ['the project (uploadBaseUrl)', { uploadBaseUrl: ADDRESS }, {}],
+            ['the environment (OPENPAAS_UPLOAD_BASE_URL)', {}, { OPENPAAS_UPLOAD_BASE_URL: ADDRESS }],
         ])('does not hand the sign-in to an upload address set by %s, and says so', (_label, packageOptions, env) => {
             signIn();
-            expect(provide('openpaas', packageOptions, { ...env }).OPENPAAS_ACCESS_TOKEN).toBeUndefined();
+            expect(during('openpaas', packageOptions, { ...env }).found).toBeUndefined();
             expect(warn).toHaveBeenCalledTimes(1);
-            expect(warn.mock.calls[0][0]).toMatch(/sign-in of this machine is not handed to openpaas.*uploadBaseUrl, OPENPAAS_UPLOAD_BASE_URL.*accessToken or in OPENPAAS_ACCESS_TOKEN/);
+            expect(warn.mock.calls[0][0]).toMatch(/sign-in of this machine is not handed to openpaas.*uploadBaseUrl, OPENPAAS_UPLOAD_BASE_URL.*in OPENPAAS_ACCESS_TOKEN/);
+            // 不建议写进构建选项：构建选项会存进构建目录
+            expect(warn.mock.calls[0][0]).not.toContain('accessToken');
             expect(warn.mock.calls[0][0]).not.toContain(SIGN_IN);
             // 明确给了令牌的，自定义地址照常用，也不提示
             warn.mockClear();
-            expect(provide('openpaas', { ...packageOptions, accessToken: 'explicit' }, { ...env }).OPENPAAS_ACCESS_TOKEN).toBeUndefined();
+            expect(during('openpaas', { ...packageOptions, accessToken: 'explicit' }, { ...env }).found).toBeUndefined();
+            expect(during('openpaas', packageOptions, { ...env, OPENPAAS_ACCESS_TOKEN: 'from-outside' }).found).toBe('from-outside');
+            expect(warn).not.toHaveBeenCalled();
+        });
+
+        // The plugin reads both with `String(value || …)`: an array of one address is that address to it.
+        it.each([
+            ['an array', [ADDRESS]],
+            ['an object', { toString: () => ADDRESS }],
+            ['a number', 1],
+            ['only blanks', '  '],
+        ])('an upload address written as %s is still an address of the project', (_label, uploadBaseUrl) => {
+            signIn();
+            expect(during('openpaas', { uploadBaseUrl }).found).toBeUndefined();
+            expect(warn).toHaveBeenCalledTimes(1);
+        });
+
+        it('a token of the project that is not a string is still a token of the project', () => {
+            signIn();
+            expect(during('openpaas', { accessToken: ['explicit'] }).found).toBeUndefined();
             expect(warn).not.toHaveBeenCalled();
         });
 
         it('is for openpaas only', () => {
             signIn();
-            expect(provide('web-mobile', {})).toEqual({});
-            expect(provide('android', undefined)).toEqual({});
+            expect(during('web-mobile', {}).found).toBeUndefined();
+            expect(during('android', undefined).found).toBeUndefined();
         });
 
-        it('is taken back before the next task: another platform does not get it, and a sign-in that is gone is not kept', () => {
+        it('is taken back when the task ends, once, and a value put there from outside meanwhile is left alone', () => {
             signIn();
-            const env = provide('openpaas', {});
+            const env: Record<string, string | undefined> = {};
+            const end = start('openpaas', {}, env);
             expect(env.OPENPAAS_ACCESS_TOKEN).toBe(SIGN_IN);
-            expect(provide('android', undefined, env)).toEqual({});
+            end();
+            expect(env).toEqual({});
 
-            provide('openpaas', {}, env);
+            // 结束两次：第二次什么也不做，不会把别的任务拿着的收走
+            const other = start('openpaas', {}, env);
+            end();
             expect(env.OPENPAAS_ACCESS_TOKEN).toBe(SIGN_IN);
-            rmSync(sessionFile);
-            expect(provide('openpaas', {}, env)).toEqual({});
+            other();
+            expect(env).toEqual({});
 
             // 中途由外面换成别的值：不是这里放的，不动
-            signIn();
-            provide('openpaas', {}, env);
+            const last = start('openpaas', {}, env);
             env.OPENPAAS_ACCESS_TOKEN = 'from-outside';
-            expect(provide('android', undefined, env)).toEqual({ OPENPAAS_ACCESS_TOKEN: 'from-outside' });
+            last();
+            expect(env).toEqual({ OPENPAAS_ACCESS_TOKEN: 'from-outside' });
+        });
+
+        it('a sign-in that is gone is not handed to the next task', () => {
+            signIn();
+            const env: Record<string, string | undefined> = {};
+            expect(during('openpaas', {}, env).found).toBe(SIGN_IN);
+            rmSync(sessionFile);
+            expect(during('openpaas', {}, env)).toEqual({ found: undefined, left: undefined });
+        });
+
+        describe('with tasks running side by side', () => {
+            it('a task of another platform that starts and ends meanwhile does not take it from a running task', () => {
+                signIn();
+                const env: Record<string, string | undefined> = {};
+                const end = start('openpaas', {}, env);
+                expect(during('android', undefined, env)).toEqual({ found: SIGN_IN, left: SIGN_IN });
+                expect(during('web-mobile', {}, env).left).toBe(SIGN_IN);
+                end();
+                expect(env).toEqual({});
+            });
+
+            it('stays until the last of the tasks that were given it has ended', () => {
+                signIn();
+                const env: Record<string, string | undefined> = {};
+                const first = start('openpaas', {}, env);
+                const second = start('openpaas', { appid: 'other' }, env);
+                first();
+                expect(env.OPENPAAS_ACCESS_TOKEN).toBe(SIGN_IN);
+                second();
+                expect(env).toEqual({});
+            });
+
+            it('a task with a token of its own runs beside one that holds the sign-in', () => {
+                signIn();
+                const env: Record<string, string | undefined> = {};
+                const end = start('openpaas', {}, env);
+                start('openpaas', { accessToken: 'explicit', uploadBaseUrl: ADDRESS }, env)();
+                expect(env.OPENPAAS_ACCESS_TOKEN).toBe(SIGN_IN);
+                end();
+                expect(env).toEqual({});
+            });
+
+            it('a task with an upload address of its own does not start while another holds the sign-in', () => {
+                signIn();
+                const env: Record<string, string | undefined> = {};
+                const end = start('openpaas', {}, env);
+                const refused = () => start('openpaas', { uploadBaseUrl: ADDRESS }, env);
+                expect(refused).toThrow(/upload address of its own.*cannot run while another task of openpaas works with the sign-in/);
+                try {
+                    refused();
+                } catch (error) {
+                    expect(String(error)).not.toContain(SIGN_IN);
+                }
+                // 拿着登录的那个任务不受影响；它结束之后，带自己地址的任务可以跑，而且拿不到登录
+                expect(env.OPENPAAS_ACCESS_TOKEN).toBe(SIGN_IN);
+                end();
+                expect(during('openpaas', { uploadBaseUrl: ADDRESS }, env)).toEqual({ found: undefined, left: undefined });
+            });
+
+            it('is not put into the variable while a task with an upload address of its own runs', () => {
+                signIn();
+                const env: Record<string, string | undefined> = {};
+                const custom = start('openpaas', { uploadBaseUrl: ADDRESS }, env);
+                warn.mockClear();
+                expect(during('openpaas', {}, env)).toEqual({ found: undefined, left: undefined });
+                expect(warn).toHaveBeenCalledTimes(1);
+                expect(warn.mock.calls[0][0]).toMatch(/not handed to openpaas now: another task of openpaas with an upload address of its own is running/);
+                custom();
+                expect(during('openpaas', {}, env).found).toBe(SIGN_IN);
+            });
         });
     });
 
     describe('for any other client', () => {
         it('nothing is done: its platform provides the variable, and a sign-in on the machine is not used', () => {
             signIn(undefined, 'partner');
-            expect(provide('openpaas', {}, { COCOS_OAUTH_CLIENT_ID: 'partner' })).toEqual({ COCOS_OAUTH_CLIENT_ID: 'partner' });
-            expect(provide('openpaas', {}, { COCOS_OAUTH_CLIENT_ID: 'partner', OPENPAAS_ACCESS_TOKEN: 'provided' }).OPENPAAS_ACCESS_TOKEN).toBe('provided');
+            expect(during('openpaas', {}, { COCOS_OAUTH_CLIENT_ID: 'partner' })).toEqual({ found: undefined, left: undefined });
+            expect(during('openpaas', {}, { COCOS_OAUTH_CLIENT_ID: 'partner', OPENPAAS_ACCESS_TOKEN: 'provided' })).toEqual({ found: 'provided', left: 'provided' });
             expect(warn).not.toHaveBeenCalled();
         });
     });
 
     describe('where tasks are started', () => {
+        const uploadStage = (seen: Array<string | undefined>, packageOptions: Record<string, unknown> = { appid: 'game' }) => {
+            mockGetBuildStageWithHookTasks.mockReturnValue({ name: 'upload', hook: 'upload', displayName: 'Upload', parallelism: 'all' });
+            mockGetHooksInfo.mockReturnValue({ pkgNameOrder: ['openpaas'], infos: { openpaas: { path: 'openpaas/hooks', internal: false } } });
+            mockRequireFile.mockReturnValue({ throwError: true, upload: jest.fn(async () => { seen.push(process.env.OPENPAAS_ACCESS_TOKEN); }) });
+            mockReadJSONSync.mockReturnValue({ platform: 'openpaas', packages: { openpaas: packageOptions } });
+        };
+
         it('a build of openpaas runs with the sign-in in the variable; the options that get saved and logged do not hold it', async () => {
+            const { build } = await import('../index');
+            signIn();
+            expect(await build('openpaas' as any, { packages: { openpaas: { appid: 'game' } } } as any)).toMatchObject({ code: 0 });
+            expect(mockBuildRun.mock.calls).toEqual([[SIGN_IN]]);
+            expect(JSON.stringify(mockBuildTask.mock.calls[0][0])).not.toContain(SIGN_IN);
+            // 构建结束：收回
+            expect(process.env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
+
+            // 接着构建别的平台：没有
+            await build('android' as any, {} as any);
+            expect(mockBuildRun.mock.calls[1]).toEqual([undefined]);
+        });
+
+        it('a build that fails gives it back too', async () => {
+            const { build } = await import('../index');
+            signIn();
+            mockBuildRun.mockImplementation(() => { throw new Error('the build broke'); });
+            expect(await build('openpaas' as any, { packages: { openpaas: {} } } as any)).toMatchObject({ reason: 'the build broke' });
+            expect(mockBuildRun.mock.calls).toEqual([[SIGN_IN]]);
+            expect(process.env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
+        });
+
+        it('a task taken from createBuildTask holds it from the start of its run to the end, not before', async () => {
             const { createBuildTask } = await import('../index');
             signIn();
-            await createBuildTask('openpaas' as any, { packages: { openpaas: { appid: 'game' } } } as any);
-            const [options, token] = mockBuildTask.mock.calls[0];
-            expect(token).toBe(SIGN_IN);
-            expect(JSON.stringify(options)).not.toContain(SIGN_IN);
-
-            // 接着构建别的平台：拿回去
-            await createBuildTask('android' as any, {} as any);
-            expect(mockBuildTask.mock.calls[1][1]).toBeUndefined();
+            const task = await createBuildTask('openpaas' as any, { packages: { openpaas: { appid: 'game' } } } as any);
+            expect(process.env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
+            // 它跑的时候另一个平台的任务被创建并跑完：不影响它
+            mockBuildRun.mockImplementationOnce(async () => {
+                const other = await createBuildTask('android' as any, {} as any);
+                await other.run();
+                return process.env.OPENPAAS_ACCESS_TOKEN === SIGN_IN;
+            });
+            expect(await task.run()).toBe(true);
+            expect(process.env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
         });
 
         it('a build whose project names its own upload address runs without it', async () => {
-            const { createBuildTask } = await import('../index');
+            const { build } = await import('../index');
             const consoleWarn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
             signIn();
-            await createBuildTask('openpaas' as any, { packages: { openpaas: { uploadBaseUrl: 'https://uploads.example.test' } } } as any);
-            expect(mockBuildTask.mock.calls[0][1]).toBeUndefined();
+            await build('openpaas' as any, { packages: { openpaas: { uploadBaseUrl: [ADDRESS] } } } as any);
+            expect(mockBuildRun.mock.calls).toEqual([[undefined]]);
             expect(consoleWarn).toHaveBeenCalledTimes(1);
             // The CLI's console keeps state on itself: the warning has to be called on it, not as a bare function.
             expect(consoleWarn.mock.instances[0]).toBe(console);
@@ -214,20 +350,31 @@ describe('the access token of the openpaas platform', () => {
         it('a stage started on its own, such as cocos upload, runs with the sign-in in the variable too', async () => {
             const { executeBuildStageTask } = await import('../index');
             const seen: Array<string | undefined> = [];
-            mockGetBuildStageWithHookTasks.mockReturnValue({ name: 'upload', hook: 'upload', displayName: 'Upload', parallelism: 'all' });
-            mockGetHooksInfo.mockReturnValue({ pkgNameOrder: ['openpaas'], infos: { openpaas: { path: 'openpaas/hooks', internal: false } } });
-            mockRequireFile.mockReturnValue({ throwError: true, upload: jest.fn(async () => { seen.push(process.env.OPENPAAS_ACCESS_TOKEN); }) });
-            mockReadJSONSync.mockReturnValue({ platform: 'openpaas', packages: { openpaas: { appid: 'game' } } });
+            uploadStage(seen);
             signIn();
 
             expect(await executeBuildStageTask('task', 'upload', { platform: 'openpaas', dest: join(directory, 'build') } as any)).toMatchObject({ code: 0 });
             expect(seen).toEqual([SIGN_IN]);
+            expect(process.env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
 
             // 保存下来的构建配置里写了自己的上传地址：不给
-            mockReadJSONSync.mockReturnValue({ platform: 'openpaas', packages: { openpaas: { uploadBaseUrl: 'https://uploads.example.test' } } });
+            uploadStage(seen, { uploadBaseUrl: ADDRESS });
             jest.spyOn(console, 'warn').mockImplementation(() => undefined);
             await executeBuildStageTask('task', 'upload', { platform: 'openpaas', dest: join(directory, 'build') } as any);
             expect(seen).toEqual([SIGN_IN, undefined]);
+        });
+
+        it('a stage task taken from createBuildStageTask holds it while it runs', async () => {
+            const { createBuildStageTask } = await import('../index');
+            const seen: Array<string | undefined> = [];
+            uploadStage(seen);
+            signIn();
+
+            const task = await createBuildStageTask('task', 'upload', { platform: 'openpaas', dest: join(directory, 'build') } as any);
+            expect(process.env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
+            await task.run();
+            expect(seen).toEqual([SIGN_IN]);
+            expect(process.env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
         });
     });
 });

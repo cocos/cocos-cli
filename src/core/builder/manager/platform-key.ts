@@ -99,7 +99,8 @@ export function isPlatformKeyOpen(root: string): boolean {
 /**
  * Makes the package loadable: fetches its key with the token of the build.
  * Does nothing when the key is already held and the token is still the one it was fetched with. After another
- * sign-in, or another token from the platform, it asks again, as the loader requires; once there is no token it drops the key.
+ * sign-in, or another token from the platform, it asks again, as the loader requires; once there is no token it
+ * refuses, and leaves a key that is held to the builds that are already running with it.
  */
 export async function openPlatformKey(root: string, platform: string, identity: PlatformKeyIdentity, options: PlatformKeyOptions = {}): Promise<void> {
     // Wait for a request already on its way, then look again: it may have been made with another sign-in.
@@ -114,18 +115,11 @@ export async function openPlatformKey(root: string, platform: string, identity: 
 async function openNow(root: string, platform: string, identity: PlatformKeyIdentity, options: PlatformKeyOptions): Promise<void> {
     const env = options.env ?? process.env;
     const held = open.get(root);
-    const drop = () => {
-        open.delete(root);
-        try {
-            held?.loader.close();
-        } catch {
-            // The key is forgotten here either way.
-        }
-    };
 
     const token = resolveBuildToken({ env, sessionFile: options.sessionFile });
     if (token.accessToken === undefined) {
-        drop();
+        // This use of the platform is refused. A key that is held stays where it is: a build that started while
+        // the token was good may still be loading its hooks with it, and every later use is refused here again.
         throw new PlatformKeyError(platform, token.source === 'environment' ? 'token-required' : 'sign-in-required',
             describeMissingBuildToken(token, `Building ${platform}`));
     }
