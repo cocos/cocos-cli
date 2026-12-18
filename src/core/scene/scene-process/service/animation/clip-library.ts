@@ -118,7 +118,23 @@ export async function visitAnimationClipsInController(controller: animation.Anim
     return Array.from(mod.visitAnimationClipsInController(controller) as Iterable<AnimationClip>);
 }
 
-export function rebindAnimationComponentClip(animComp: Animation, clip: AnimationClip): void {
+export function rebindNodeAnimationClip(node: Node, clip: AnimationClip): void {
+    const component = node.getComponent(Animation);
+    if (!component) {
+        return;
+    }
+    const mixed = queryAnimationComponent(node) !== component;
+    if (mixed) {
+        // Controller-only clips must not become new bindings on the sibling Animation.
+        const uuid = clipUuid(clip);
+        if (!uuid || (clipUuid(component.defaultClip) !== uuid && !component.clips.some(item => clipUuid(item) === uuid))) {
+            return;
+        }
+    }
+    rebindAnimationComponentClip(component, clip, !mixed);
+}
+
+export function rebindAnimationComponentClip(animComp: Animation, clip: AnimationClip, fillEmptyDefault = true): void {
     const uuid = clipUuid(clip);
     const currentDefaultUuid = animComp.defaultClip ? clipUuid(animComp.defaultClip) : '';
     let found = false;
@@ -143,7 +159,7 @@ export function rebindAnimationComponentClip(animComp: Animation, clip: Animatio
         clips.push(clip);
     }
     animComp.clips = uniqAnimationClips(clips);
-    if (!currentDefaultUuid || currentDefaultUuid === uuid) {
+    if ((fillEmptyDefault && !currentDefaultUuid) || currentDefaultUuid === uuid) {
         animComp.defaultClip = clip;
     }
 }
