@@ -101,6 +101,35 @@ describe('AnimationMask serialization', () => {
         expect(parseAnimationMaskSource(reopened.serialize([])).joints).toEqual([]);
     });
 
+    test('keeps an empty root path through inline saves and hides it from the editable tree', () => {
+        const rootJoint = { ...joint, path: '' };
+        const mask = parseAnimationMaskSource({ ...root, _jointMasks: [{ ...rootJoint }] });
+        expect(jointMasksToDump('mask', mask.joints).joints).toEqual([]);
+        expect(mask.serialize(mask.joints)).toEqual({ ...root, _jointMasks: [rootJoint] });
+        expect(mask.serialize([])).toEqual({ ...root, _jointMasks: [] });
+    });
+
+    test('preserves root references on edits and does not grow tables across clear/import cycles', () => {
+        const rootJoint = { ...joint, path: '' };
+        const source = [{ ...root, _jointMasks: [{ ...joint }, { __id__: 1 }] }, { ...rootJoint }];
+        const mask = parseAnimationMaskSource(source);
+        expect(mask.serialize(applyJointChanges(mask.joints, [{ path: 'Root', enabled: true }]))).toEqual([
+            { ...root, _jointMasks: [{ ...joint, enabled: true }, { __id__: 1 }] }, rootJoint,
+        ]);
+        for (let i = 0; i < 3; ++i) {
+            expect(parseAnimationMaskSource(source).serialize([])).toEqual([{ ...root, _jointMasks: [] }]);
+            expect(parseAnimationMaskSource(source).serialize([{ ...joint }])).toEqual([
+                { ...root, _jointMasks: [{ __id__: 1 }] }, joint,
+            ]);
+        }
+    });
+
+    test('clearing leaves shared joints and unrelated table indices intact', () => {
+        const other = { nested: [{ __id__: 2 }] };
+        const source = [{ ...root, _jointMasks: [{ __id__: 2 }, { __id__: 3 }] }, other, { ...joint }, { ...joint, path: 'Leg' }];
+        expect(parseAnimationMaskSource(source).serialize([])).toEqual([{ ...root, _jointMasks: [] }, other, joint]);
+    });
+
     test('retains inline object shape', () => {
         const source = { ...root, _jointMasks: [{ ...joint }] };
         const mask = parseAnimationMaskSource(source);

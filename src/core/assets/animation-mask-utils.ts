@@ -43,7 +43,7 @@ export function normalizeJointMasks(value: unknown): SerializedJointMask[] {
     for (const item of value) {
         assertRecord(item, 'AnimationMask joint mask item must be an object');
         const path = normalizeJointPath(String(item.path ?? ''));
-        if (!path) {
+        if (!path && item.path !== '') {
             continue;
         }
         if (seen.has(path)) {
@@ -85,7 +85,7 @@ export function parseAnimationMaskSource(source: unknown) {
             }
             joint = target;
         }
-        if (typeof joint.path !== 'string' || !normalizeJointPath(joint.path)) {
+        if (typeof joint.path !== 'string' || (joint.path !== '' && !normalizeJointPath(joint.path))) {
             throw new Error('Invalid AnimationMask joint path');
         }
         originals.set(normalizeJointPath(joint.path), { entry, joint });
@@ -93,22 +93,49 @@ export function parseAnimationMaskSource(source: unknown) {
     }));
 
     const serialize = (next: SerializedJointMask[]) => {
+        const previous = root._jointMasks;
         root._jointMasks = next.map((mask) => {
             const original = originals.get(mask.path);
             if (original) {
-                Object.assign(original.joint, mask);
+                if (mask.path !== '') {
+                    Object.assign(original.joint, mask);
+                }
                 return original.entry;
             }
             return table ? { __id__: table.push(mask) - 1 } : mask;
         });
+        if (table && next.length === 0 && Array.isArray(previous)) {
+            trimClearedJoints(table, previous);
+        }
         return source;
     };
     return { joints, serialize };
 }
 
+// Only discard a contiguous suffix of cleared joints. Other objects may still reference them.
+function trimClearedJoints(table: unknown[], previous: unknown[]): void {
+    const removable = new Set(previous.filter(isNodeRef).map((entry) => entry.__id__));
+    function retainReferences(value: unknown): void {
+        if (isNodeRef(value)) {
+            removable.delete(value.__id__);
+        }
+        if (value && typeof value === 'object') {
+            Object.values(value).forEach(retainReferences);
+        }
+    }
+    table.forEach(retainReferences);
+    while (removable.has(table.length - 1)) {
+        table.pop();
+    }
+}
+
 export function jointMasksToDump(assetUuid: string, jointMasks: SerializedJointMask[]): AnimationMaskDump {
     const nodeMap = new Map<string, AnimationMaskJoint>();
     for (const mask of jointMasks) {
+        // The engine accepts the root itself, but the editable tree only exposes descendants.
+        if (mask.path === '') {
+            continue;
+        }
         nodeMap.set(mask.path, {
             path: mask.path,
             enabled: mask.enabled,
