@@ -65,8 +65,10 @@ export interface DirectoryLockOptions {
 
 /** 目录改名被已有的锁挡住时的错误码：POSIX 是 ENOTEMPTY、EEXIST，Windows 是 EPERM、EACCES、EBUSY */
 const LOCK_TAKEN = new Set(['ENOTEMPTY', 'EEXIST', 'EPERM', 'EACCES', 'EBUSY']);
-/** Windows 上列一个正在被删的目录时的错误码：片刻之后目录就没了 */
+/** Windows 上列一个正在被删的目录、删一个别人正在删的文件时的错误码：片刻之后它就没了 */
 const LOCK_LEAVING = new Set(['EPERM', 'EACCES', 'EBUSY']);
+/** 占用者文件一直删不掉超过这么久，就当作真的出错 */
+const OWNER_FILE_LEAVING_MS = 2000;
 /** 没有锁、却一直拿不到（Windows 上目录刚被删的那一会儿）超过这么久，就当作真的出错 */
 const REFUSED_WITHOUT_LOCK_MS = 10_000;
 
@@ -163,9 +165,24 @@ async function removeEmptyLock(lock: string): Promise<void> {
     }
 }
 
+/**
+ * 删掉锁里的一个占用者文件。几个等待者同时接手一把没人用的锁时，Windows 上先删的那一个还没删完
+ * （别的等待者正开着这个文件读），其余的对它做什么都报 EPERM、EACCES、EBUSY，片刻之后文件就没了。
+ * fs.rm 的 maxRetries 管不到它开头的那次 lstat，所以在这里重试；过了 OWNER_FILE_LEAVING_MS 还是这样，照原样报出来。
+ */
+async function removeOwnerFile(file: string): Promise<void> {
+    const deadline = Date.now() + OWNER_FILE_LEAVING_MS;
+    for (;;) {
+        try { await rm(file, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 }); return; } catch (error) {
+            if (!LOCK_LEAVING.has((error as NodeJS.ErrnoException).code ?? '') || Date.now() > deadline) throw error;
+            await sleep(20);
+        }
+    }
+}
+
 /** 只结束点了名的这些占用者：删掉它们的文件，目录因此空了就把目录也删掉 */
 export async function dropLockOwners(lock: string, names: readonly string[]): Promise<void> {
-    for (const name of names) await rm(join(lock, name), { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
+    for (const name of names) await removeOwnerFile(join(lock, name));
     await removeEmptyLock(lock);
 }
 

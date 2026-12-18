@@ -630,6 +630,40 @@ describe('two processes installing into one engine directory', () => {
         }
     });
 
+    it('keeps taking over when the owner file of an abandoned lock cannot be deleted because another waiter is deleting it, as Windows answers for a moment', async () => {
+        const lock = join(fresh('owner-leaving'), 'lock');
+        const abandoned = join(lock, 'abandoned.json');
+        const dead = spawnSync(process.execPath, ['-e', '']).pid;
+        write(lock, 'abandoned.json', { pid: dead, host: hostname(), since: Date.now() });
+        const fsp = require('node:fs/promises') as typeof import('fs/promises');
+        const rm = fsp.rm.bind(fsp) as (...args: unknown[]) => Promise<unknown>;
+        const refuse = (code: string) => Object.assign(new Error(`${code}: operation not permitted, lstat '${abandoned}'`), { code });
+        let refusals = 2;
+        const removing = jest.spyOn(fsp, 'rm') as unknown as jest.SpyInstance<Promise<unknown>, unknown[]>;
+        removing.mockImplementation(async (...args) => {
+            if (args[0] === abandoned && refusals-- > 0) throw refuse('EPERM');
+            return rm(...args);
+        });
+        try {
+            expect(await withDirectoryLock(lock, async () => 'entered', { pollMs: 5 })).toBe('entered');
+            expect(refusals).toBeLessThanOrEqual(0);
+            expect(existsSync(lock)).toBe(false);
+
+            // 一直删不掉、或者换成别的错误，就不是“别人正在删”，照原样报出来
+            for (const code of ['EPERM', 'EIO']) {
+                write(lock, 'abandoned.json', { pid: dead, host: hostname(), since: Date.now() });
+                removing.mockImplementation(async (...args) => {
+                    if (args[0] === abandoned) throw refuse(code);
+                    return rm(...args);
+                });
+                await expect(withDirectoryLock(lock, async () => 'entered', { pollMs: 5 })).rejects.toThrow(`${code}: operation not permitted, lstat`);
+                expect(readdirSync(lock)).toEqual(['abandoned.json']);
+            }
+        } finally {
+            removing.mockRestore();
+        }
+    });
+
     it('lets one process in at a time, also while processes die holding the lock', async () => {
         const directory = fresh('contended');
         mkdirSync(directory, { recursive: true });

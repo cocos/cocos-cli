@@ -200,8 +200,10 @@ function isAlive(pid) {
 
 /** What refuses a rename over an existing lock: ENOTEMPTY and EEXIST on POSIX, EPERM, EACCES and EBUSY on Windows. */
 const LOCK_TAKEN = new Set(['ENOTEMPTY', 'EEXIST', 'EPERM', 'EACCES', 'EBUSY']);
-/** What Windows answers when a directory that is being deleted is listed: it is gone a moment later. */
+/** What Windows answers when a directory that is being deleted is listed, or a file somebody else is deleting is deleted: it is gone a moment later. */
 const LOCK_LEAVING = new Set(['EPERM', 'EACCES', 'EBUSY']);
+/** How long an owner file may refuse to be deleted before that is an error. */
+const OWNER_FILE_LEAVING_MS = 2000;
 /** How long the lock may stay out of reach while none is there (Windows, around the deletion of a directory) before it is an error. */
 const REFUSED_WITHOUT_LOCK_MS = 10_000;
 
@@ -274,9 +276,25 @@ async function removeEmptyLock(lock) {
     }
 }
 
+/**
+ * Delete one owner file of a lock. When several waiters take over an abandoned lock at once, on Windows the file stays for
+ * a moment after the first of them deleted it (other waiters still have it open to read it), and until it is gone every
+ * operation on it fails with EPERM, EACCES or EBUSY. The maxRetries of fs.rm do not cover the lstat it starts with, so the
+ * retry is here. A file that still answers like that after OWNER_FILE_LEAVING_MS is reported as the error it is.
+ */
+async function removeOwnerFile(file) {
+    const deadline = Date.now() + OWNER_FILE_LEAVING_MS;
+    for (;;) {
+        try { await fsp.rm(file, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 }); return; } catch (error) {
+            if (!LOCK_LEAVING.has(error.code) || Date.now() > deadline) throw error;
+            await sleep(20);
+        }
+    }
+}
+
 /** End the hold of exactly the owners named: delete their files, then the directory if that left it empty. */
 async function dropLockOwners(lock, names) {
-    for (const name of names) await fsp.rm(path.join(lock, name), { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
+    for (const name of names) await removeOwnerFile(path.join(lock, name));
     await removeEmptyLock(lock);
 }
 
