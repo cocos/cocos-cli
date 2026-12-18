@@ -3,6 +3,7 @@ import { readJSONSync } from 'fs-extra';
 import i18n from '../base/i18n';
 import { BuildExitCode, BuildStageProgressCallback, IBuildCommandOption, IBuildResultData, IBuildStageOptions, IBuildTaskOption, IBundleBuildOptions, Platform } from './@types/private';
 import { pluginManager } from './manager/plugin';
+import { providePlatformAccessToken } from './manager/platform-token';
 import { formatMSTime } from './share/utils';
 import { newConsole } from '../base/console';
 import { basename, extname, isAbsolute, join } from 'path';
@@ -106,6 +107,8 @@ export async function createBuildTask<P extends Platform>(platform: P, options?:
     }
 
     realOptions.logDest = options.logDest;
+    // 这个平台的插件要用的访问令牌（见 platform-token.ts）。放在创建任务这一处，理由同上面的引擎分包
+    providePlatformAccessToken(platform, realOptions.packages?.[platform]);
 
     const { BuildTask } = await import('./worker/builder');
     return new BuildTask(options.taskId, realOptions);
@@ -205,7 +208,9 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
 }
 
 export async function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions) {
-    return createBuildStageTaskWithBuildOptions(taskId, stageName, options, readBuildOptionsForBuildStage(options));
+    const buildOptions = readBuildOptionsForBuildStage(options);
+    providePlatformAccessToken(options.platform, buildOptions.packages?.[options.platform]);
+    return createBuildStageTaskWithBuildOptions(taskId, stageName, options, buildOptions);
 }
 
 async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: string, options: IBuildStageOptions, buildOptions?: IBuildTaskOption<any>) {
@@ -311,6 +316,8 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
             throw new Error('Build options is not exist!');
         }
         mergeBuildStageRuntimeOptions(buildOptions, options);
+        // Before the stage of this platform, and of the child platforms it cascades to, is created.
+        providePlatformAccessToken(options.platform, buildOptions.packages?.[options.platform]);
         let result: IBuildResultData;
         if (shouldCascadeBuildStage(options, buildOptions)) {
             result = await executeBuildStageTaskCascade(taskId, stageName, options, buildOptions, onProgress, restoreLogSink);
