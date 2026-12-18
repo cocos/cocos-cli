@@ -1,6 +1,7 @@
 import i18n from 'i18next';
 import fs from 'fs';
 import path from 'path';
+import { interpolation } from '../core/base/i18n-class';
 
 // 加载指定语言下的所有 JSON 文件并合并为扁平结构
 function loadLanguageResources(language: string): Record<string, any> {
@@ -65,17 +66,7 @@ i18n.init({
     debug: process.env.NODE_ENV === 'development',
 
     // 插值配置 - 支持 {key} 格式（兼容旧版本）
-    interpolation: {
-        format: function (value, _format, _lng) {
-            return value;
-        },
-        escapeValue: false, // React 已经做了转义
-        formatSeparator: ',',
-        unescapeSuffix: '',
-        unescapePrefix: '',
-        prefix: '{',
-        suffix: '}'
-    }
+    interpolation,
 
 }, (err) => {
     if (err) {

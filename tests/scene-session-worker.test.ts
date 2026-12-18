@@ -1,9 +1,21 @@
 import { fork, type ChildProcess } from 'node:child_process';
 import { resolve } from 'node:path';
+import type { IComponent } from '../src/core/scene/common/component';
 import type { SceneSessionDescriptor, SceneSessionSnapshot, SceneSessionCommand } from '../src/core/scene/session/protocol';
+import { getLanguage, setLanguage } from '../src/lib/i18n/i18n';
 
 const integration = process.env.COCOS_TEST_SHARED_SCENE === '1' ? describe : describe.skip;
 integration('shared scene with real Worker and separate editor process', () => {
+    let previousLanguage: string;
+    beforeAll(async () => {
+        previousLanguage = await getLanguage();
+        await setLanguage('zh');
+    });
+
+    afterAll(async () => {
+        await setLanguage(previousLanguage);
+    });
+
     it('shares live edits, remote gesture undo/redo, save and reconnect snapshots', async () => {
         const { globalSetup } = await import('../src/core/test/global-setup');
         await globalSetup();
@@ -33,6 +45,10 @@ integration('shared scene with real Worker and separate editor process', () => {
         try {
             await EditorProxy.open({ urlOrUUID: scene.assetUuid });
             const node = await NodeProxy.createByType({ path: 'SharedNode', nodeType: NodeType.EMPTY });
+            const renderer = await Rpc.getInstance().request('Component', 'add', [
+                { nodePath: node!.path, component: 'cc.MeshRenderer' },
+            ]) as IComponent;
+            expect(renderer.value.mesh.displayName).toBe('网格');
             await EditorProxy.save({});
             spawn();
             const before: SceneSessionSnapshot = await request(server.descriptor);

@@ -34,7 +34,7 @@ const DirectoryHandler: AssetHandler = {
         generateMenuInfo() {
             return [
                 {
-                    label: 'i18n:ENGINE.assets.newFolder',
+                    label: 'i18n:assets.create_asset.folder',
                     fullFileName: 'folder',
                     name: 'default',
                 },

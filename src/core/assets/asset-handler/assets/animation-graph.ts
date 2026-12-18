@@ -18,14 +18,14 @@ const AnimationGraphHandler: AssetHandler = {
         generateMenuInfo() {
             return [
                 {
-                    label: 'i18n:ENGINE.assets.newAnimationGraph',
+                    label: 'i18n:assets.create_asset.animation_graph',
                     fullFileName: 'Animation Graph.animgraph',
                     template: `db://internal/default_file_content/${AnimationGraphHandler.name}/default.animgraph`,
                     group: 'animation',
                     name: 'default',
                 },
                 {
-                    label: 'i18n:ENGINE.assets.newAnimationGraphTS',
+                    label: 'i18n:assets.create_asset.animation_graph_script',
                     fullFileName: 'AnimationGraphComponent.ts',
                     template: `db://internal/default_file_content/${AnimationGraphHandler.name}/ts-animation-graph`,
                     handler: 'typescript',

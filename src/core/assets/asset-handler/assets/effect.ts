@@ -77,14 +77,14 @@ export const EffectHandler: AssetHandler = {
         generateMenuInfo() {
             return [
                 {
-                    label: 'i18n:ENGINE.assets.newEffect',
+                    label: 'i18n:assets.create_asset.effect',
                     fullFileName: 'effect.effect',
                     template: `db://internal/default_file_content/${EffectHandler.name}/default.effect`,
                     group: 'effect',
                     name: 'default',
                 },
                 {
-                    label: 'i18n:ENGINE.assets.newSurfaceEffect',
+                    label: 'i18n:assets.create_asset.surface_effect',
                     fullFileName: 'surface-effect.effect',
                     template: `db://internal/default_file_content/${EffectHandler.name}/effect-surface.effect`,
                     group: 'effect',

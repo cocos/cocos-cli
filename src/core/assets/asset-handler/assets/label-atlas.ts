@@ -27,7 +27,7 @@ export const LabelAtlasHandler: AssetHandler = {
         generateMenuInfo() {
             return [
                 {
-                    label: 'i18n:ENGINE.assets.newLabelAtlas',
+                    label: 'i18n:assets.create_asset.label_atlas',
                     fullFileName: 'label-atlas.labelatlas',
                     template: `db://internal/default_file_content/${LabelAtlasHandler.name}/default.labelatlas`,
                     name: 'default',
