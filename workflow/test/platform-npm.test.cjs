@@ -236,10 +236,42 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
         if (checked) return staleHead();
         checked = true;
         return mockSourceFetch(url, options);
-    } }), /Platform npm packages do not match the current default-branch HEAD/);
+    } }), /Platform npm packages do not match the current HEAD of the branch they are released from/);
     record.artifactName = '../other.tgz';
     await assert.rejects(preparePlatformNpmFiles({ ...request, releaseLockSha256 }), /Invalid platform npm release record/);
     record.artifactName = record.filename;
     record.sha256 = '0'.repeat(64);
     await assert.rejects(preparePlatformNpmFiles(request), /digest or size mismatch/);
+});
+
+test('a platform released from another branch than the default one is held to the HEAD of that branch', async () => {
+    // The npm line of the openpaas plugin (repository cocos-pal-sudv2) lives on its npm branch.
+    const commit = 'a'.repeat(40);
+    const moved = 'b'.repeat(40);
+    const lockContent = Buffer.from(JSON.stringify({ sudv2: commit, sud: commit }));
+    const releaseLockSha256 = digest(lockContent);
+    const asked = [];
+    const request = {
+        files: [], downloadBase: env.COCOS_NPM_URL, target: 'darwin-arm64', releaseLockSha256, sourceToken: 'fixture-source-read-token',
+        fetcher: async url => {
+            assert.equal(url.href, platformReleaseLockUrl(env.COCOS_NPM_URL, releaseLockSha256).href);
+            return new Response(lockContent);
+        },
+    };
+    const heads = head => async url => {
+        asked.push(url);
+        return new Response(JSON.stringify([{ sha: url.endsWith('&sha=npm') ? head : commit }]));
+    };
+    await assert.rejects(preparePlatformNpmFiles({ ...request, sourceFetcher: heads(moved) }), error => {
+        assert.match(error.message, /do not match the current HEAD of the branch they are released from/);
+        // Only the platform whose branch moved on is reported, with the branch it is held to.
+        assert.ok(error.message.endsWith('\ncocos/cocos-pal-sudv2: CDN ' + commit + ', HEAD ' + moved + ' (branch npm)'));
+        return true;
+    });
+    assert.deepEqual(asked.sort(), [
+        'https://api.github.com/repos/cocos/cocos-pal-sud/commits?per_page=1',
+        'https://api.github.com/repos/cocos/cocos-pal-sudv2/commits?per_page=1&sha=npm',
+    ]);
+    await assert.rejects(preparePlatformNpmFiles({ ...request, sourceFetcher: async () => new Response(null, { status: 404 }) }),
+        /Cannot verify the (HEAD of branch npm of cocos\/cocos-pal-sudv2|default-branch HEAD of cocos\/cocos-pal-sud) \(GitHub HTTP 404\)/);
 });

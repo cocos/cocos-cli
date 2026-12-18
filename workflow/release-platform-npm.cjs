@@ -14,6 +14,12 @@ const probePaths = new Set([...probeIds].map(id => id.slice(0, -3) + '.ccc'));
 
 class StalePlatformNpmError extends Error {}
 
+/**
+ * A platform repository whose npm packages are released from another branch than its default one.
+ * The packages on the CDN have to be built from the HEAD of that branch.
+ */
+const platformReleaseBranches = { sudv2: 'npm' };
+
 function readSourceToken() {
     try {
         return execFileSync('gh', ['auth', 'token', '--hostname', 'github.com'], {
@@ -27,26 +33,28 @@ function readSourceToken() {
 async function assertCurrentPlatformCommits(lock, token, fetchHead) {
     const comparisons = await Promise.all(Object.entries(lock).map(async ([name, published]) => {
         const repository = 'cocos/cocos-pal-' + name;
-        const url = 'https://api.github.com/repos/' + repository + '/commits?per_page=1';
+        const branch = Object.hasOwn(platformReleaseBranches, name) ? platformReleaseBranches[name] : undefined;
+        const where = branch ? 'HEAD of branch ' + branch : 'default-branch HEAD';
+        const url = 'https://api.github.com/repos/' + repository + '/commits?per_page=1' + (branch ? '&sha=' + encodeURIComponent(branch) : '');
         const response = await fetchHead(url, {
             headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, 'Cache-Control': 'no-cache' },
             redirect: 'error',
             signal: AbortSignal.timeout(20000),
-        }).catch(error => { throw new Error('Cannot verify the default-branch HEAD of ' + repository + ': ' + error.message); });
+        }).catch(error => { throw new Error('Cannot verify the ' + where + ' of ' + repository + ': ' + error.message); });
         if (!response.ok) {
             await response.body?.cancel();
-            throw new Error('Cannot verify the default-branch HEAD of ' + repository + ' (GitHub HTTP ' + response.status + ')');
+            throw new Error('Cannot verify the ' + where + ' of ' + repository + ' (GitHub HTTP ' + response.status + ')');
         }
         const commits = await response.json();
         const head = commits[0]?.sha;
         if (typeof head !== 'string' || !/^[a-f0-9]{40}$/.test(head)) {
-            throw new Error('GitHub did not report a valid default-branch HEAD for ' + repository);
+            throw new Error('GitHub did not report a valid ' + where + ' for ' + repository);
         }
-        if (published !== head) return `${repository}: CDN ${published}, HEAD ${head}`;
+        if (published !== head) return `${repository}: CDN ${published}, HEAD ${head}` + (branch ? ` (branch ${branch})` : '');
     }));
     const stale = comparisons.filter(Boolean);
     if (stale.length) {
-        throw new StalePlatformNpmError('Platform npm packages do not match the current default-branch HEAD. Publish updated packages.\n' + stale.join('\n'));
+        throw new StalePlatformNpmError('Platform npm packages do not match the current HEAD of the branch they are released from. Publish updated packages.\n' + stale.join('\n'));
     }
 }
 
