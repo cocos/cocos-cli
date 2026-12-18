@@ -77,6 +77,7 @@ describe('platform packages released with a server-managed key', () => {
     let sessionFile: string;
     let service: jest.Mock<ReturnType<KeyService>, Parameters<KeyService>>;
     const savedClient = process.env.COCOS_OAUTH_CLIENT_ID;
+    const savedToken = process.env.OPENPAAS_ACCESS_TOKEN;
 
     const signIn = (token: string | undefined, clientId?: string) => {
         if (token === undefined) {
@@ -146,6 +147,7 @@ describe('platform packages released with a server-managed key', () => {
         mkdirSync(builtin, { recursive: true });
         sessionFile = join(root, 'home', 'auth.json');
         delete process.env.COCOS_OAUTH_CLIENT_ID;
+        delete process.env.OPENPAAS_ACCESS_TOKEN;
         shared.__loaders = {};
         service = jest.fn<ReturnType<KeyService>, Parameters<KeyService>>(() => undefined);
         shared.__keyService = service;
@@ -164,6 +166,11 @@ describe('platform packages released with a server-managed key', () => {
             delete process.env.COCOS_OAUTH_CLIENT_ID;
         } else {
             process.env.COCOS_OAUTH_CLIENT_ID = savedClient;
+        }
+        if (savedToken === undefined) {
+            delete process.env.OPENPAAS_ACCESS_TOKEN;
+        } else {
+            process.env.OPENPAAS_ACCESS_TOKEN = savedToken;
         }
         rmSync(root, { recursive: true, force: true });
     });
@@ -228,35 +235,73 @@ describe('platform packages released with a server-managed key', () => {
             expect(isPlatformKeyOpen(directory)).toBe(true);
         });
 
-        it('treats a named client the same as the default one when the token is refused: an error, no sign-in', async () => {
-            const startLogin = jest.spyOn(oauth, 'startLogin');
-            service.mockReturnValue('Key request failed (HTTP 401)');
-            signIn(TOKEN);
-            const byDefault = await failure();
-            process.env.COCOS_OAUTH_CLIENT_ID = 'trae-connector';
-            signIn(TOKEN, 'trae-connector');
-            const named = await failure();
-            expect(named.failure).toBe(byDefault.failure);
-            expect(named.message).toBe(byDefault.message);
-            expect(startLogin).not.toHaveBeenCalled();
-        });
-
-        it('does not use a sign-in made as another client than the one named now', async () => {
-            signIn(TOKEN); // 没写 client 的旧登录就是默认的 cocos-cli
-            process.env.COCOS_OAUTH_CLIENT_ID = 'trae-connector';
+        it('a sign-in that has expired is not sent to the service', async () => {
+            oauth.writeSession(sessionFile, { access_token: TOKEN, expire_at: Date.now() - 1 });
             const error = await failure();
             expect(error.failure).toBe('sign-in-required');
-            expect(error.message).toBe('Building openpaas needs a sign-in as client trae-connector; the stored one was made as cocos-cli. Run cocos auth, then build again.');
+            expect(error.message).toBe('Building openpaas needs a sign-in, and the stored one has expired. Run cocos auth, then build again.');
             expect(service).not.toHaveBeenCalled();
+        });
 
+        it('does not use a sign-in made as another client than cocos-cli', async () => {
             signIn(TOKEN, 'trae-connector');
-            await open();
-            expect(loaderOf(directory).requests).toEqual([{ accessToken: TOKEN, environment: 'dev' }]);
-            // 换回默认的 client：这份登录不再算数，手里的密钥也丢掉
-            delete process.env.COCOS_OAUTH_CLIENT_ID;
-            expect((await failure()).failure).toBe('sign-in-required');
-            expect(loaderOf(directory).closed).toBe(1);
-            expect(isPlatformKeyOpen(directory)).toBe(false);
+            const error = await failure();
+            expect(error.failure).toBe('sign-in-required');
+            expect(error.message).toBe('Building openpaas needs a sign-in as client cocos-cli; the stored one was made as trae-connector. Run cocos auth, then build again.');
+            expect(service).not.toHaveBeenCalled();
+        });
+
+        describe('as another client than cocos-cli, a platform that runs the CLI for its users', () => {
+            beforeEach(() => {
+                process.env.COCOS_OAUTH_CLIENT_ID = 'trae-connector';
+            });
+
+            it('asks with the token the platform provides in OPENPAAS_ACCESS_TOKEN, and does not look at a sign-in on the machine', async () => {
+                signIn(OTHER_TOKEN, 'trae-connector');
+                process.env.OPENPAAS_ACCESS_TOKEN = ` ${TOKEN} `;
+                await open();
+                expect(loaderOf(directory).requests).toEqual([{ accessToken: TOKEN, environment: 'dev' }]);
+                // 没有本机登录也一样
+                signIn(undefined);
+                await open();
+                expect(loaderOf(directory).requests).toHaveLength(1);
+            });
+
+            it('fails without asking the service when the variable is not set, also with a sign-in of that client on the machine', async () => {
+                const startLogin = jest.spyOn(oauth, 'startLogin');
+                signIn(TOKEN, 'trae-connector');
+                const error = await failure();
+                expect(error.failure).toBe('token-required');
+                expect(error.message).toBe('Building openpaas as client trae-connector needs the access token its platform provides in OPENPAAS_ACCESS_TOKEN, and the variable is not set.');
+                expect(service).not.toHaveBeenCalled();
+                expect(startLogin).not.toHaveBeenCalled();
+            });
+
+            it('a refused token is the platform\'s to renew: the error names the variable and not cocos auth', async () => {
+                process.env.OPENPAAS_ACCESS_TOKEN = TOKEN;
+                service.mockReturnValue('Key request failed (HTTP 401)');
+                const refused = await failure();
+                expect(refused.failure).toBe('sign-in-rejected');
+                expect(refused.message).toBe('The access token in OPENPAAS_ACCESS_TOKEN is not accepted for building openpaas (HTTP 401): it has expired, or it does not come from the dev service this package belongs to. Provide a current one in OPENPAAS_ACCESS_TOKEN, then build again.');
+                service.mockReturnValue('Key request failed (HTTP 403)');
+                expect((await failure()).message).toMatch(/not allowed for this access token in OPENPAAS_ACCESS_TOKEN \(HTTP 403\).*partner of client trae-connector/);
+            });
+
+            it('asks again when the platform provides another token, and drops the key when it provides none or the client changes', async () => {
+                process.env.OPENPAAS_ACCESS_TOKEN = TOKEN;
+                await open();
+                process.env.OPENPAAS_ACCESS_TOKEN = OTHER_TOKEN;
+                await open();
+                expect(loaderOf(directory).requests.map((request) => request.accessToken)).toEqual([TOKEN, OTHER_TOKEN]);
+                // 换回默认的 client：环境变量里的令牌不算数，手里的密钥也丢掉
+                delete process.env.COCOS_OAUTH_CLIENT_ID;
+                expect((await failure()).failure).toBe('sign-in-required');
+                expect(loaderOf(directory).open).toBe(false);
+                expect(isPlatformKeyOpen(directory)).toBe(false);
+                process.env.COCOS_OAUTH_CLIENT_ID = 'trae-connector';
+                delete process.env.OPENPAAS_ACCESS_TOKEN;
+                expect((await failure()).failure).toBe('token-required');
+            });
         });
 
         it('asks again after another sign-in, and drops the key when the sign-in is gone', async () => {
