@@ -3,6 +3,7 @@ import {
     extractPrefabJointPaths,
     jointMasksToDump,
     normalizeJointMasks,
+    parseAnimationMaskSource,
 } from '../animation-mask-utils';
 
 describe('animation mask helpers', () => {
@@ -76,5 +77,37 @@ describe('animation mask helpers', () => {
             { __type__: 'cc.JointMask', path: 'Root/Child', enabled: false },
             { __type__: 'cc.JointMask', path: 'Other', enabled: true },
         ]);
+    });
+});
+
+describe('AnimationMask serialization', () => {
+    const joint = { __type__: 'cc.JointMask', path: 'Root', enabled: false, custom: 42 };
+    const root = { __type__: 'cc.animation.AnimationMask', _name: 'test' };
+
+    test('edits references in place, preserving table indices and appending imported joints', () => {
+        const source = [{ ...root, _jointMasks: [{ __id__: 2 }] }, { other: true }, { ...joint }];
+        const mask = parseAnimationMaskSource(source);
+        const changed = applyJointChanges(mask.joints, [{ path: 'Root', enabled: true }]);
+        const added = { ...joint, path: 'Root/Child' };
+        const saved = mask.serialize([...changed, added]);
+        expect(saved).toEqual([
+            { ...root, _jointMasks: [{ __id__: 2 }, { __id__: 3 }] },
+            { other: true },
+            { ...joint, enabled: true },
+            added,
+        ]);
+        const reopened = parseAnimationMaskSource(saved);
+        expect(reopened.joints).toHaveLength(2);
+        expect(parseAnimationMaskSource(reopened.serialize([])).joints).toEqual([]);
+    });
+
+    test('retains inline object shape', () => {
+        const source = { ...root, _jointMasks: [{ ...joint }] };
+        const mask = parseAnimationMaskSource(source);
+        expect(mask.serialize(mask.joints)).toEqual({ ...root, _jointMasks: [joint] });
+    });
+
+    test.each([0, -1, 1.5, 2, '1'])('rejects invalid reference %s', (id) => {
+        expect(() => parseAnimationMaskSource([{ ...root, _jointMasks: [{ __id__: id }] }, joint])).toThrow('reference');
     });
 });

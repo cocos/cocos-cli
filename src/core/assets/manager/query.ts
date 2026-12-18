@@ -1,3 +1,4 @@
+import { ANIMATION_MASK_ASSET_TYPE, ANIMATION_MASK_TYPE } from '../animation-mask-utils';
 import { queryUUID, queryAsset, VirtualAsset, AssetDB, queryUrl, Asset, forEach, queryPath } from '@cocos/asset-db';
 import { isAbsolute, basename, extname } from 'path';
 import { QueryAssetType, IAsset } from '../@types/protected';
@@ -922,17 +923,13 @@ const FilterHandlerInfos: FilterHandlerInfo[] = [{
     handler: (ccTypes: string[], asset: IAsset) => {
         return ccTypes.includes(assetQuery.queryAssetProperty(asset, 'type'));
     },
-    resolve: (value: string | string[]) => {
-        if (typeof value === 'string') {
-            if (typeof value === 'string') {
-                return [value.trim()];
-            } else if (Array.isArray(value)) {
-                return value;
-            } else {
-                return undefined;
-            }
+    resolve: (value?: string | string[]) => {
+        const types = typeof value === 'string' ? [value.trim()] : value;
+        // 动画图反射使用引擎类名，AssetDB 仍以旧类型登记遮罩。
+        if (types?.includes(ANIMATION_MASK_TYPE) && !types.includes(ANIMATION_MASK_ASSET_TYPE)) {
+            return [...types, ANIMATION_MASK_ASSET_TYPE];
         }
-        return value;
+        return types;
     },
 }, {
     name: 'pattern',

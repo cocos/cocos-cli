@@ -5,25 +5,15 @@ import assetManager from './manager/asset';
 import type { IAsset } from './@types/protected';
 import type { AnimationMaskChange, AnimationMaskDump } from './@types/public';
 import {
+    ANIMATION_MASK_ASSET_TYPE,
     ANIMATION_MASK_TYPE,
     JOINT_MASK_TYPE,
     PREFAB_TYPE,
-    assertRecord,
     applyJointChanges,
     extractPrefabJointPaths,
     jointMasksToDump,
-    normalizeJointMasks,
-    type SerializedJointMask,
+    parseAnimationMaskSource,
 } from './animation-mask-utils';
-
-const ANIMATION_MASK_SERIALIZED_TYPE = 'cc.animation.AnimationMask';
-const ANIMATION_MASK_ASSET_TYPE = 'cc.AnimationMask';
-
-interface SerializedAnimationMask {
-    __type__?: string;
-    _jointMasks?: SerializedJointMask[];
-    [key: string]: unknown;
-}
 
 function ensureAnimationMaskAsset(asset: IAsset | null, id: string): IAsset {
     if (!asset) {
@@ -78,20 +68,15 @@ function resolveSkeletonSourceAsset(id: string): IAsset {
     return asset;
 }
 
-async function readAnimationMaskSource(asset: IAsset): Promise<SerializedAnimationMask> {
+async function readAnimationMaskSource(asset: IAsset) {
     const source = (asset as Asset).source;
     if (!source) {
         return ensureReadonly(asset.uuid);
     }
-    const data = await readJSON(source);
-    assertRecord(data, `Invalid AnimationMask JSON: ${source}`);
-    if (data.__type__ !== ANIMATION_MASK_SERIALIZED_TYPE) {
-        throw new Error(`Invalid AnimationMask type: ${String(data.__type__)}`);
-    }
-    return data as SerializedAnimationMask;
+    return parseAnimationMaskSource(await readJSON(source));
 }
 
-async function writeAnimationMaskSource(asset: IAsset, data: SerializedAnimationMask): Promise<void> {
+async function writeAnimationMaskSource(asset: IAsset, data: unknown): Promise<void> {
     const source = (asset as Asset).source;
     if (!source) {
         return ensureReadonly(asset.uuid);
@@ -114,14 +99,14 @@ async function readPrefabJSON(asset: IAsset): Promise<unknown[]> {
 export async function queryAnimationMask(uuid: string): Promise<AnimationMaskDump> {
     const asset = ensureAnimationMaskAsset(assetManager.queryAsset(uuid), uuid);
     const data = await readAnimationMaskSource(asset);
-    return jointMasksToDump(asset.uuid, normalizeJointMasks(data._jointMasks));
+    return jointMasksToDump(asset.uuid, data.joints);
 }
 
 export async function importAnimationMaskSkeleton(uuid: string, skeletonSourceUuid: string): Promise<AnimationMaskDump> {
     const maskAsset = ensureAnimationMaskAsset(assetManager.queryAsset(uuid), uuid);
     const sourceAsset = resolveSkeletonSourceAsset(skeletonSourceUuid);
     const maskData = await readAnimationMaskSource(maskAsset);
-    const currentMasks = normalizeJointMasks(maskData._jointMasks);
+    const currentMasks = maskData.joints;
     const currentPathSet = new Set(currentMasks.map((joint) => joint.path));
     const importedPaths = extractPrefabJointPaths(await readPrefabJSON(sourceAsset));
 
@@ -132,33 +117,27 @@ export async function importAnimationMaskSkeleton(uuid: string, skeletonSourceUu
         }
     }
 
-    maskData._jointMasks = currentMasks;
-    await writeAnimationMaskSource(maskAsset, maskData);
+    await writeAnimationMaskSource(maskAsset, maskData.serialize(currentMasks));
     return jointMasksToDump(maskAsset.uuid, currentMasks);
 }
 
 export async function clearAnimationMaskNodes(uuid: string): Promise<AnimationMaskDump> {
     const asset = ensureAnimationMaskAsset(assetManager.queryAsset(uuid), uuid);
     const data = await readAnimationMaskSource(asset);
-    data._jointMasks = [];
-    await writeAnimationMaskSource(asset, data);
+    await writeAnimationMaskSource(asset, data.serialize([]));
     return jointMasksToDump(asset.uuid, []);
 }
 
 export async function changeAnimationMaskDump(uuid: string, changes: AnimationMaskChange[]): Promise<AnimationMaskDump> {
     const asset = ensureAnimationMaskAsset(assetManager.queryAsset(uuid), uuid);
     const data = await readAnimationMaskSource(asset);
-    const nextMasks = applyJointChanges(normalizeJointMasks(data._jointMasks), changes);
-    data._jointMasks = nextMasks;
-    await writeAnimationMaskSource(asset, data);
+    const nextMasks = applyJointChanges(data.joints, changes);
+    await writeAnimationMaskSource(asset, data.serialize(nextMasks));
     return jointMasksToDump(asset.uuid, nextMasks);
 }
 
 export async function saveAnimationMask(uuid: string): Promise<void> {
     const asset = ensureAnimationMaskAsset(assetManager.queryAsset(uuid), uuid);
     const data = await readAnimationMaskSource(asset);
-    await writeAnimationMaskSource(asset, {
-        ...data,
-        _jointMasks: normalizeJointMasks(data._jointMasks),
-    });
+    await writeAnimationMaskSource(asset, data.serialize(data.joints));
 }

@@ -1,6 +1,7 @@
 import type { AnimationMaskChange, AnimationMaskDump, AnimationMaskJoint } from './@types/public';
 
 export const ANIMATION_MASK_TYPE = 'cc.animation.AnimationMask';
+export const ANIMATION_MASK_ASSET_TYPE = 'cc.AnimationMask';
 export const JOINT_MASK_TYPE = 'cc.JointMask';
 export const PREFAB_TYPE = 'cc.Prefab';
 export const NODE_TYPE = 'cc.Node';
@@ -56,6 +57,53 @@ export function normalizeJointMasks(value: unknown): SerializedJointMask[] {
         });
     }
     return result;
+}
+
+export function parseAnimationMaskSource(source: unknown) {
+    const table: unknown[] | undefined = Array.isArray(source) ? source : undefined;
+    const root = table ? table[0] : source;
+    assertRecord(root, 'Invalid AnimationMask JSON');
+    if (root.__type__ !== ANIMATION_MASK_TYPE) {
+        throw new Error(`Invalid AnimationMask type: ${String(root.__type__)}`);
+    }
+    const entries = root._jointMasks === undefined ? [] : root._jointMasks;
+    if (!Array.isArray(entries)) {
+        throw new Error('AnimationMask _jointMasks must be an array');
+    }
+
+    // Creator object tables may mix inline joints and references. Keep indices stable on edit.
+    const originals = new Map<string, { entry: unknown; joint: Record<string, unknown> }>();
+    const joints = normalizeJointMasks(entries.map((entry: unknown) => {
+        assertRecord(entry, 'Invalid AnimationMask joint');
+        let joint = entry;
+        if ('__id__' in entry) {
+            const id = entry.__id__;
+            const target = table && typeof id === 'number' && Number.isInteger(id) && id > 0 ? table[id] : undefined;
+            assertRecord(target, 'Invalid AnimationMask joint reference');
+            if (target.__type__ !== JOINT_MASK_TYPE) {
+                throw new Error('Invalid AnimationMask joint reference type');
+            }
+            joint = target;
+        }
+        if (typeof joint.path !== 'string' || !normalizeJointPath(joint.path)) {
+            throw new Error('Invalid AnimationMask joint path');
+        }
+        originals.set(normalizeJointPath(joint.path), { entry, joint });
+        return joint;
+    }));
+
+    const serialize = (next: SerializedJointMask[]) => {
+        root._jointMasks = next.map((mask) => {
+            const original = originals.get(mask.path);
+            if (original) {
+                Object.assign(original.joint, mask);
+                return original.entry;
+            }
+            return table ? { __id__: table.push(mask) - 1 } : mask;
+        });
+        return source;
+    };
+    return { joints, serialize };
 }
 
 export function jointMasksToDump(assetUuid: string, jointMasks: SerializedJointMask[]): AnimationMaskDump {
