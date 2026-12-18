@@ -94,6 +94,12 @@ export const GltfMaterialHandler: AssetHandler = {
             const { userData } = asset.parent.meta;
             const previous = userData.materials;
             const material = typeof content === 'string' ? JSON.parse(content) : content;
+            // Accept legacy untyped objects and Creator object tables with a material root.
+            const root = Array.isArray(material) ? material[0] : material;
+            if (!root || typeof root !== 'object' || Array.isArray(root)
+                || (root.__type__ !== undefined && root.__type__ !== 'cc.Material')) {
+                throw new Error(`Invalid material content for ${materialUuid}`);
+            }
             // The parent already references this virtual material in subMetas.
             userData.materials = {
                 ...(previous && typeof previous === 'object' ? previous : {}),

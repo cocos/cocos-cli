@@ -390,6 +390,20 @@ class AssetOperation extends EventEmitter {
             throw new Error(`${i18n.t('assets.save_asset.fail.uuid')}`);
         }
 
+        if (asset.meta.importer === 'gltf-material' && asset.parent) {
+            // Sibling materials share a parent meta. A preceding reimport may replace the child.
+            const parentUuid = asset.parent.uuid;
+            const uuid = asset.uuid;
+            return this._runAnimationGraphExternalWrites([asset.parent, asset], async () => {
+                const current = assetQuery.queryAsset(uuid);
+                if (!current || current.uuid !== uuid || current.parent?.uuid !== parentUuid
+                    || current.meta.importer !== 'gltf-material' || !current.source) {
+                    throw new Error(i18n.t('assets.save_asset.fail.asset', { asset: uuid }));
+                }
+                this._checkReadonly(current);
+                return this._saveAssetContent(current, content);
+            });
+        }
         return this._runAnimationGraphExternalWrite(asset, () => this._saveAssetContent(asset, content));
     }
 
