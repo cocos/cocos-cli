@@ -447,10 +447,11 @@ async function notarizationNativeBinaries (extensionDir, binaryFiles) {
 async function setCliExecutablePermissions(extensionDir) {
     if (process.platform === 'win32') return;
 
-    const cliJsPath = path.join(extensionDir, 'dist', 'cli.js');
-    if (await fs.pathExists(cliJsPath)) {
+    // dist/entry/cli.js is what the `cocos` command of package.json points at; dist/cli.js is the full CLI it loads.
+    for (const cliJsPath of [path.join(extensionDir, 'dist', 'entry', 'cli.js'), path.join(extensionDir, 'dist', 'cli.js')]) {
+        if (!await fs.pathExists(cliJsPath)) continue;
         try {
-            console.log('Setting CLI executable permissions...');
+            console.log(`Setting CLI executable permissions: ${path.relative(extensionDir, cliJsPath)}`);
             await fs.chmod(cliJsPath, (await fs.stat(cliJsPath)).mode | 0o111);
         } catch (error) {
             console.warn(`Failed to set CLI permissions: ${error.message}`);

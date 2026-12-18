@@ -115,9 +115,9 @@ async function generatePreviewSettings(startScene: string, sceneEditor: boolean)
     let result: IPreviewSettingsResult;
     try {
         // 只引用构建器里和预览共用的那一层，不引用产出文件的 builder/index
-        const { getPreviewSettings, queryDefaultBuildConfigByPlatform } = await import('../../../builder/core');
+        const { getPreviewSettings, queryRegisteredBuildConfigByPlatform } = await import('../../../builder/core');
         const { fillIncludeModulesFromProjectConfig } = await import('../../../builder/share/common-options-validator');
-        const tmp = await queryDefaultBuildConfigByPlatform('web-desktop');
+        const tmp = await queryRegisteredBuildConfigByPlatform('web-desktop');
         const options = JSON.parse(JSON.stringify(tmp));
         // 预览必须 debug=true，否则内置 bundle 加载即崩（Cannot read properties of undefined (reading 'cc.EffectAsset')）。
         // 原因：预览的 getPreviewSettings 只跑 data/setting task，不跑 bundle 构建，bundle 配置永远不经过

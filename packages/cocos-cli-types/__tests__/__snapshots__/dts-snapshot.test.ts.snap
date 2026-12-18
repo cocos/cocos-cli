@@ -6687,13 +6687,24 @@ export declare class PluginManager extends EventEmitter_2 {
     protected readonly pkgPriorities: Record<string, number>;
     packageRegisterInfo: Map<string, InternalPackageInfo>;
     private platformRegisterInfoPool;
+    private externalDiscovery;
+    private readonly scannedPlatformPaths;
+    private readonly ensuringPlatforms;
+    useExternalDiscovery(): void;
+    protected platformRoots(): ReadonlyArray<{
+        root: string;
+        builtin: boolean;
+    }>;
     constructor();
     private readonly registrationOwners;
     private registrationQueue;
     registerContribution(input: BuildRegistration): Promise<void>;
     private applyRegistration;
+    private scanPlatforms;
     init(): Promise<void>;
     registerAllPlatform(): Promise<void>;
+    private resolvePlatformInfo;
+    ensurePlatform(platform: string): Promise<boolean>;
     register(platform: string): Promise<void>;
     private registerExtensionBuilderHooks;
     private scanBuiltinExtensionBuilderHooks;

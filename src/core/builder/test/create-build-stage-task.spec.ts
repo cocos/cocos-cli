@@ -16,6 +16,7 @@ jest.mock('fs-extra', () => ({
 
 jest.mock('../manager/plugin', () => ({
     pluginManager: {
+        ensurePlatform: jest.fn(async () => true),
         getBuildStageWithHookTasks: mockGetBuildStageWithHookTasks,
         getHooksInfo: mockGetHooksInfo,
     },

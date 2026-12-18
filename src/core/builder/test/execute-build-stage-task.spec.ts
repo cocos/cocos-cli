@@ -16,6 +16,7 @@ jest.mock('fs-extra', () => ({
 
 jest.mock('../manager/plugin', () => ({
     pluginManager: {
+        ensurePlatform: jest.fn(async () => true),
         getBuildStageWithHookTasks: mockGetBuildStageWithHookTasks,
         getHooksInfo: mockGetHooksInfo,
     },
@@ -220,6 +221,23 @@ describe('executeBuildStageTask', () => {
             code: 34,
             reason: 'custom stage failed',
         });
+    });
+
+    // MCP 的 builder-make：公开档位的下载源不提供 android，这次 make 要报失败，不是“跳过、成功”
+    it('fails the stage when the platform is not registered and no component provides it, instead of reporting a skipped stage as a success', async () => {
+        const { executeBuildStageTask } = await import('../index');
+        const { pluginManager } = jest.requireMock('../manager/plugin') as { pluginManager: { ensurePlatform: jest.Mock } };
+        pluginManager.ensurePlatform.mockResolvedValueOnce(false);
+        mockReadJSONSync.mockReturnValue({ platform: 'android', packages: { android: {} } });
+
+        const result = await executeBuildStageTask('task-id', 'make', { dest: 'build/android', platform: 'android' as never }, jest.fn());
+
+        expect(result).toEqual({
+            code: 34,
+            reason: 'Unsupported platform android for the make stage: it is not registered, and no CLI component provides it.',
+        });
+        expect(mockGetBuildStageWithHookTasks).not.toHaveBeenCalled();
+        expect(hookModule.run).not.toHaveBeenCalled();
     });
 
     it('restores log sinks when a stage hook fails', async () => {
