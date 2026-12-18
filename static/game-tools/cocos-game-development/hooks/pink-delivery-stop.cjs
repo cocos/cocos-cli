@@ -60,11 +60,12 @@ function handle(document, project, options = {}) {
             if (!valid) return missingProject(db, scope, projectPreview || command);
             return transaction(db, () => {
                 if (projectPreview) {
-                    const { play } = require('./pink-project-preview.cjs');
+                    const { play, matchesCompilerCache } = require('./pink-project-preview.cjs');
                     const { observedPass } = require('./pink-preview-feedback.cjs');
                     const result = commandTurn(db, event, scope, () => verify(root, 'fingerprint'),
                         () => play(root, timeout, { trigger: 'stop' }), timeout, {
                             repairLimit: 3, verifyUnedited: gameplayRequest, newRequest,
+                            matchesCompilerCache: (receipt, before, after) => matchesCompilerCache(root, receipt, before, after),
                             observedPass: (current, submitted) => observedPass(root, session, current, submitted),
                         });
                     if (event === 'UserPromptSubmit' && !Object.keys(result).length && gameplayRequest) {

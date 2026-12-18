@@ -326,13 +326,14 @@ test('a verification deadline cannot produce a partial reusable SDK identity', t
     assert(!expired.reusable);
 });
 
-function splitFixture(t) {
+function splitFixture(t, { nested = false } = {}) {
     const { root: workspace, put } = fixture(t);
     const { root: sdk, put: sdkFile } = fixture(t);
     const root = path.join(workspace, 'games/demo');
-    const engineA = path.join(workspace, 'engine A');
+    const firstEngine = nested ? 'node_modules/engine A' : 'engine A';
+    const engineA = path.join(workspace, firstEngine);
     const engineB = path.join(workspace, 'engine B');
-    for (const dir of ['engine A', 'engine B']) put(dir + '/package.json', '{"version":"4.0"}');
+    for (const dir of [firstEngine, 'engine B']) put(dir + '/package.json', '{"version":"4.0"}');
     for (const file of ['workflow/engine-path.js', 'workflow/engine-parts.js']) {
         sdkFile(file, fs.readFileSync(path.resolve(__dirname, '../../../..', file)));
     }
@@ -345,7 +346,7 @@ function splitFixture(t) {
     const rules = put('node_modules/game-rules/index.js', 'module.exports = true;');
     assert(!fs.existsSync(path.join(root, 'node_modules')));
     sdkFile('package.json', '{"name":"cocos-cli","version":"1"}');
-    sdkFile('dist/cli.js', `
+    const cli = sdkFile('dist/cli.js', `
         const fs = require('node:fs'), path = require('node:path');
         const flag = name => process.argv[process.argv.indexOf(name) + 1];
         const config = JSON.parse(fs.readFileSync(flag('--build-config'), 'utf8'));
@@ -381,6 +382,9 @@ function splitFixture(t) {
     const browser = `
         if (process.argv[3]) (async () => {
             const body = await (await fetch(process.argv[3])).text();
+            if (process.env.FIXTURE_EDIT_DURING_REPLAY) {
+                require('node:fs').appendFileSync(process.env.FIXTURE_EDIT_DURING_REPLAY, 'changed');
+            }
             const status = body === 'engine A' ? 'PASS' : 'FAIL';
             const data = { status, diagnostic: body, localResourcesOnly: true, screenshots: [] };
             require('node:fs').writeFileSync(require('node:path').join(process.argv[4], 'browser.json'), JSON.stringify(data));
@@ -418,8 +422,137 @@ function splitFixture(t) {
         // Windows terminates the child without releasing its short-lived lease.
         if (process.platform === 'win32') fs.rmSync(path.join(root, 'temp/game-agent-web/host.sqlite3'));
     }
-    return { root, workspace, sdkFile, rules, engineA, engineB, explicit, client, run, withHost };
+    return { root, workspace, sdkFile, cli, driver, rules, engineA, engineB, explicit, client, run, withHost };
 }
+
+test('a cold Web build passes immediately and reuses only the post-build compiler cache', async t => {
+    const { cli, engineA, run, withHost } = splitFixture(t);
+    const cache = path.join(engineA, 'bin/temp');
+    const key = 'a'.repeat(32);
+    // Rewrite the outputs on every real build, including a rebuild after eviction.
+    fs.appendFileSync(cli, `
+        const cache = path.join(engine, 'bin/temp'), key = '${key}';
+        fs.mkdirSync(path.join(cache, key), { recursive: true });
+        fs.mkdirSync(path.join(cache, key + '.meta'), { recursive: true });
+        for (const name of ['engine-cache.json', key + '.watch-files.json', key + '.meta/meta.json', key + '/cc.js']) {
+            fs.writeFileSync(path.join(cache, name), '{}');
+        }
+    `);
+    fs.mkdirSync(path.dirname(cache));
+    assert(!fs.existsSync(cache));
+    const first = await run(engineA);
+    assert.equal(first.status, 'PASS');
+    assert.equal(first.execution, 'COMPLETED');
+    assert.equal(first.reused, false);
+    assert.equal((await run(engineA)).reused, true);
+    fs.appendFileSync(path.join(cache, key, 'cc.js'), 'changed()');
+    assert.equal((await run(engineA)).reused, false);
+    assert.equal((await run(engineA)).reused, true);
+
+    fs.rmSync(path.dirname(cache), { recursive: true });
+    await withHost({}, async () => {
+        const cold = await run(engineA);
+        assert.equal(cold.transport, 'project-host');
+        assert.equal(cold.reused, false);
+        assert.equal((await run(engineA)).reused, true);
+    });
+});
+
+test('author, feedback and Stop accept a verified cold build under workspace node_modules', t => {
+    const { MANAGED_CLIENT, matchesCompilerCache, play, PIN } = require('../hooks/pink-project-preview.cjs');
+    const { feedback, observedPass } = require('../hooks/pink-preview-feedback.cjs');
+    const { gameFingerprint } = require('../scripts/playtest-gate.cjs');
+    const { root, cli, driver, engineA, rules } = splitFixture(t, { nested: true });
+    const managed = path.join(root, MANAGED_CLIENT);
+    fs.mkdirSync(path.dirname(managed), { recursive: true });
+    fs.writeFileSync(managed, '// cocos-engine-host-v2\n' + fs.readFileSync(driver, 'utf8'));
+    fs.writeFileSync(path.join(root, PIN), sha(fs.readFileSync(managed)));
+    const index = path.join(engineA, 'editor/library/.internal-info.json');
+    fs.mkdirSync(path.dirname(index), { recursive: true });
+    fs.writeFileSync(index, '{}');
+    fs.appendFileSync(cli, `
+        const cache = path.join(engine, 'bin/temp');
+        fs.mkdirSync(cache, { recursive: true });
+        const cacheRecord = path.join(cache, 'engine-cache.json');
+        if (!fs.existsSync(cacheRecord)) fs.writeFileSync(cacheRecord, '{}');
+        fs.writeFileSync(path.join(engine, 'editor/library/.internal-info.json'), '{}');
+    `);
+    const event = { session_id: 'cold', tool_use_id: '1', tool_name: 'run_in_terminal', cwd: root,
+        tool_input: { command: 'cocos tools playtest' } };
+    const before = gameFingerprint(root);
+    feedback({ ...event, hook_event_name: 'PreToolUse' }, root);
+    const first = play(root);
+    assert.equal(first.status, 'PASS', first.diagnostic);
+    assert.equal(first.reused, false);
+    const after = gameFingerprint(root);
+    assert.deepEqual(first.compiler_cache, { before, after });
+    assert.equal(matchesCompilerCache(root, { ...first, reused: true }, before, after), false);
+    assert.equal(matchesCompilerCache(root, first, after, before), false);
+    const post = { ...event, hook_event_name: 'PostToolUse', tool_response: JSON.stringify(first) };
+    assert.match(feedback(post, root).hookSpecificOutput.additionalContext, /直接用本回执汇报/);
+    assert.equal(observedPass(root, 'cold', gameFingerprint(root), 1), first.source.slice(0, 16));
+    const warm = play(root);
+    assert.equal(warm.reused, true);
+    assert.equal(warm.compiler_cache, undefined);
+    fs.appendFileSync(rules, '\n// changed');
+    assert.equal(observedPass(root, 'cold', gameFingerprint(root), 1), '');
+    assert.equal(matchesCompilerCache(root, first, before, gameFingerprint(root)), false);
+    // A real rebuild can rewrite an unchanged asset index on a compiler cache hit.
+    fs.utimesSync(index, 1, 1);
+    const quiet = { ...event, tool_use_id: '2' };
+    feedback({ ...quiet, hook_event_name: 'PreToolUse' }, root);
+    const rebuilt = play(root);
+    assert.equal(rebuilt.status, 'PASS', rebuilt.diagnostic);
+    assert.equal(rebuilt.reused, false);
+    const completed = feedback({ ...quiet, hook_event_name: 'PostToolUse', tool_response: '' }, root);
+    assert.match(completed.hookSpecificOutput.additionalContext, /直接用本回执汇报/);
+
+    fs.rmSync(path.join(engineA, 'bin'), { recursive: true });
+    const prompt = 'Please playtest the game';
+    fs.writeFileSync(path.join(root, 'settings/game-agent-playtest.json'),
+        JSON.stringify({ scene: 'assets/Main.scene', steps: [{ requirement: prompt }] }));
+    const hook = (hook_event_name, ...args) => {
+        const job = spawnSync(process.execPath, [require.resolve('./request-hook.cjs'), ...args], { cwd: root,
+            encoding: 'utf8', input: JSON.stringify({ session_id: 'stop', cwd: root, hook_event_name, prompt }) });
+        assert.equal(job.status, 0, job.stderr);
+        return JSON.parse(job.stdout || '{}');
+    };
+    const hint = hook('UserPromptSubmit').hookSpecificOutput.additionalContext;
+    const request = /cocos tools playtest bind ([a-f0-9]{32})/.exec(hint)[1];
+    hook('', 'bind', request, prompt);
+    const stopped = hook('Stop');
+    assert.match(stopped.systemMessage ?? '', /PASS/, JSON.stringify(stopped));
+    assert.deepEqual(hook('Stop'), {});
+
+    fs.writeFileSync(rules, 'module.exports = false;');
+    fs.rmSync(path.join(engineA, 'bin'), { recursive: true });
+    assert.match(hook('Stop').hookSpecificOutput.reason, /FAIL.*disabled/s);
+    assert.match(hook('Stop').stopReason, /当前版本仍未通过试玩/);
+});
+
+test('Web rejects non-cache writes during compilation and cache edits during replay', async t => {
+    const { cli, engineA, root, client, run } = splitFixture(t);
+    const cache = path.join(engineA, 'bin/temp');
+    fs.mkdirSync(cache, { recursive: true });
+    fs.appendFileSync(cli, `
+        if (mode === 'write-source') fs.writeFileSync(path.join(engine, 'bin/temp/logic.js'), 'changed()');
+    `);
+    await run(engineA);
+    const latest = path.join(root, 'temp/game-agent-web/latest.json');
+    const saved = fs.readFileSync(latest, 'utf8');
+    for (const env of [{ FIXTURE_MODE: 'write-source' }, { FIXTURE_EDIT_DURING_REPLAY: path.join(cache, 'engine-cache.json') }]) {
+        const { exitCode, output, errors } = await collect(client([], env));
+        assert.equal(exitCode, 2, errors + output);
+        const receipt = JSON.parse(output);
+        assert.equal(receipt.status, 'UNVERIFIED');
+        assert.equal(receipt.stage, env.FIXTURE_MODE ? 'build' : 'browser');
+        assert.equal(receipt.build_exit_code, 0);
+        assert.equal(receipt.browser_exit_code, 0);
+        assert.equal(receipt.reused, false);
+        assert.match(receipt.diagnostic, /SDK.*依赖/);
+        assert.equal(fs.readFileSync(latest, 'utf8'), saved);
+    }
+});
 
 test('a managed SDK prepares Web before fingerprinting and never reuses a receipt on setup failure', async t => {
     const { sdkFile, engineA, run, client } = splitFixture(t);

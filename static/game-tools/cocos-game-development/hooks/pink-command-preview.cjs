@@ -155,15 +155,19 @@ function commandTurn(db, event, key, fingerprint, run, timeout, options = {}) {
     const receipt = run();
     let [status, diagnostic] = Array.isArray(receipt) ? receipt : verdict(receipt);
     const sourceMatches = !receiptSource || receipt.source === receiptSource();
-    if (current !== fingerprint()) [status, diagnostic] = ['UNVERIFIED', '试玩期间游戏源码发生变化，请验证最新版本。'];
-    else if (status === 'PASS' && !sourceMatches) [status, diagnostic] = ['UNVERIFIED', '浏览器实际使用的源码与当前游戏不同。'];
+    const after = fingerprint();
+    if (current !== after && !options.matchesCompilerCache?.(receipt, current, after)) {
+        [status, diagnostic] = ['UNVERIFIED', '试玩期间游戏源码发生变化，请验证最新版本。'];
+    } else if (status === 'PASS' && !sourceMatches) {
+        [status, diagnostic] = ['UNVERIFIED', '浏览器实际使用的源码与当前游戏不同。'];
+    }
     begin(db);
     const superseded = db.prepare(`UPDATE command_sessions SET phase='pending',source='',diagnostic='',started=0,repairs=0
         WHERE id=? AND started=? AND submitted<>?`).run(key, now, row.submitted).changes;
     if (superseded) return stopped('试玩期间已提交新请求，请验证新请求。');
     if (status === 'PASS') {
         db.prepare("UPDATE command_sessions SET baseline=?,phase='checked',diagnostic='' WHERE id=? AND started=?")
-            .run(current, key, now);
+            .run(after, key, now);
         return { systemMessage: '项目试玩 PASS。' + (diagnostic ? `回执源码 ${diagnostic}。` : '') };
     }
     const retry = status === 'FAIL' && row.repairs < repairLimit;
@@ -179,9 +183,10 @@ function commandTurn(db, event, key, fingerprint, run, timeout, options = {}) {
                 + ' 提出一项修复建议，再由主会话修改和复验。若本轮已请过角色或宿主不支持，沿首错参考继续。详见 references/role-intervention.md。';
         }
     }
-    db.prepare(`UPDATE command_sessions SET phase=?,diagnostic=?,repairs=?,role_observation=?,role_offered=?
-        WHERE id=? AND started=?`).run(retry ? 'retry' : 'halted', diagnostic, row.repairs + Number(retry), observation,
-        Number(Boolean(row.role_offered || roleHint)), key, now);
+    // A cold compiler cache is not a repair. Retry only after a subsequent edit.
+    db.prepare(`UPDATE command_sessions SET phase=?,source=?,diagnostic=?,repairs=?,role_observation=?,role_offered=?
+        WHERE id=? AND started=?`).run(retry ? 'retry' : 'halted', retry ? after : current, diagnostic,
+        row.repairs + Number(retry), observation, Number(Boolean(row.role_offered || roleHint)), key, now);
     const reason = `试玩 ${status}\n${diagnostic}` + (roleHint ? '\n' + roleHint : '');
     if (!retry) return stopped(reason);
     return { hookSpecificOutput: { hookEventName: 'Stop', decision: 'block', reason: reason + '\n修复后结束本轮，Hook 会对新版本再试玩一次。' } };

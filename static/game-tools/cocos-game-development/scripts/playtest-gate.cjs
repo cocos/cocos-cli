@@ -9,7 +9,7 @@ const { parseArgs } = require('node:util');
 
 const { sourceFingerprint, fileHash } = require('./project-files.cjs');
 const { verifyBuild } = require('./playtest-build.cjs');
-const { inputFingerprint, inputSnapshot } = require('./playtest-inputs.cjs');
+const { inputFingerprint, inputSnapshot, sameBuildSources } = require('./playtest-inputs.cjs');
 const actions = new Set(['visual', 'move', 'jump', 'fire']);
 const screenshots = ['fire', 'jump', 'move', 'ready'];
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -185,7 +185,7 @@ function beginBuild(project, toolchain = null, buildConfig = null) {
         visit(dest, '');
         if (!files['index.html']) throw new Error('构建缺少 Web 入口 index.html');
         const after = proofInputs(project, roots, buildConfig);
-        if (before.sourceDigest !== after.sourceDigest) throw new Error('构建期间游戏输入已改变，请确认导入完成后重新构建');
+        if (!sameBuildSources(before, after)) throw new Error('构建期间游戏输入已改变，请确认导入完成后重新构建');
         if (readJSON(target).id !== id) throw new Error('已有更新的试玩构建');
         const proof = { kind: proofName, id, inputs: after.digest, toolchain: roots, buildConfig, files };
         if (Buffer.byteLength(JSON.stringify(proof, null, 2)) >= 4_000_000) throw new Error('试玩构建记录超过 4 MB');

@@ -43,7 +43,7 @@
 
 在工程根运行 `cocos tools playtest`。回执含启动阶段、源码和方案摘要、首个错误及证据路径。失败时按回执的知识路径读对应章节，核对实际 SDK，修改游戏后重试。交付真实操作、观测值与截图，明确当前方案未覆盖的行为。方案缺失、空白、未观察到预期变化、浏览器异常或所需输入未通过时保留待验。
 
-以 `status` 判断是否通过。`execution: COMPLETED` 只说明已收到有效的浏览器报告。若试玩期间源码、方案、SDK 或项目依赖发生变化，验收返回 `UNVERIFIED`，需用最新版本重跑。读 `stage`、`build_exit_code`、`browser_exit_code` 和 `build_evidence` 定位问题。拆分 CLI 写出的实际 CLI 和 Engine 身份见 `sdk_initialization`，旧 SDK 或初始化前失败时该字段为空。
+以 `status` 判断是否通过。`execution: COMPLETED` 只说明已收到有效的浏览器报告。首次构建允许编译器生成缓存。回放期间缓存变化，或试玩期间源码、方案、SDK 输入或项目依赖发生变化，验收返回 `UNVERIFIED`，需用最新版本重跑。读 `stage`、`build_exit_code`、`browser_exit_code` 和 `build_evidence` 定位问题。拆分 CLI 写出的实际 CLI 和 Engine 身份见 `sdk_initialization`，旧 SDK 或初始化前失败时该字段为空。
 
 拆分 SDK 按本次 `--engine-path`、已登记的显式引擎、`COCOS_ENGINE_ROOT`、项目或 CLI 默认配置依次选择引擎。用 `cocos --engine-path <引擎目录> tools playtest` 可临时指定。普通请求和 Stop 不继承宿主单独指定的引擎。宿主与请求的选择来源或实际 SDK 不一致时转前台，原绑定保持不变。若只有宿主能监听端口，按请求的相同参数和环境重启 `tools playtest --serve`。升级前安装的托管客户端需执行 `cocos agent install --upgrade`，开发者自建入口请维护者核对。
 

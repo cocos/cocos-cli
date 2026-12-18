@@ -9,6 +9,7 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const { Worker } = require('node:worker_threads');
 const { matchesPlaytestEngine, resolvePlaytestEngine, sdkComponentManagerPath } = require('../scripts/engine-selection.cjs');
 const { projectPlan, projectSnapshot } = require('../scripts/project-files.cjs');
+const { inputFingerprint, sameBuildSources } = require('../scripts/playtest-inputs.cjs');
 const { serveFiles } = require('../scripts/serve-web.cjs');
 const { buildInputFingerprint } = require('./build-inputs.cjs');
 const { locateBrowser } = require('./portable-tools.cjs');
@@ -212,7 +213,13 @@ function reusedReceipt(previous, identity, root, artifacts, source, planDigest, 
                 const file = path.join(folder, name);
                 return name === path.basename(name) && retainedNames.test(name) && fileInfo(file)?.isFile() &&
                     sha(fs.readFileSync(file)) === digest;
-            })) return { ...result, reused: true };
+            })) {
+            // Only the original call created these files. Reusing the evidence
+            // must never explain another change to project dependencies.
+            const reused = { ...result, reused: true };
+            delete reused.compiler_cache;
+            return reused;
+        }
     } catch { /* A missing or changed artifact invalidates the reuse. */ }
     return undefined;
 }
@@ -337,13 +344,17 @@ async function run(context, signal) {
         }
         const last = path.join(artifacts, 'latest.json');
         const { writable, previous } = cacheEntry(last);
-        const buildInputs = buildInputFingerprint(tools, root, artifacts, deadline);
-        if (buildInputs?.diagnostic) return receipt('UNVERIFIED', 'setup', buildInputs.diagnostic, {source, plan_sha256: planDigest});
-        const identity = writable && buildInputs?.reusable && sha(JSON.stringify([
-            source, planDigest, sha(fs.readFileSync(clientFile)), tools.key, buildInputs.digest,
-            Object.keys(env).sort().map(key => [key, env[key]]),
+        const snapshot = () => buildInputFingerprint(tools, root, artifacts, deadline);
+        const before = snapshot();
+        if (before?.diagnostic) return receipt('UNVERIFIED', 'setup', before.diagnostic, { source, plan_sha256: planDigest });
+        // Capture the stable context once, without the per-run scratch paths.
+        // A cold build can change the digest between lookup and publication.
+        const contextKey = writable && before?.reusable && sha(JSON.stringify([
+            source, planDigest, sha(fs.readFileSync(clientFile)), tools.key, Object.keys(env).sort().map(key => [key, env[key]]),
         ]));
-        const reused = identity && reusedReceipt(previous, identity, root, artifacts, source, planDigest, tools);
+        const receiptKey = inputs => contextKey && inputs?.reusable && sha(contextKey + inputs.digest);
+        const lookup = receiptKey(before);
+        const reused = lookup && reusedReceipt(previous, lookup, root, artifacts, source, planDigest, tools);
         if (reused) return sameBinding(context, tools) && sourceFingerprint(root) === source ? reused
             : receipt('UNVERIFIED', 'setup', '核对回执期间源码、SDK 或工具配置已变化，请重新试玩。');
         pruneRuns(artifacts);
@@ -360,7 +371,7 @@ async function run(context, signal) {
                 return receipt('UNVERIFIED', 'build', '试玩副本与本次源码、模块解析结果或方案不同，请核对脚本映射和依赖后重新试玩。');
             }
             return await buildAndReplay({ context, tools, tmp, source, plan, planDigest, scenes, dest, shadow, localPlan,
-                runner, url, last, buildInputs, identity, env, signal, deadline, minimumMs });
+                runner, url, last, snapshot, before, receiptKey, env, signal, deadline, minimumMs });
         } finally {
             server.closeAllConnections();
             await new Promise(resolve => server.close(resolve));
@@ -369,7 +380,7 @@ async function run(context, signal) {
 }
 
 async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, scenes, dest, shadow, localPlan,
-    runner, url, last, buildInputs, identity, env, signal, deadline, minimumMs }) {
+    runner, url, last, snapshot, before, receiptKey, env, signal, deadline, minimumMs }) {
     const { root, artifacts } = context;
     const { node, cli, sdk, engine, split, playwright, chrome } = tools;
     const out = fs.mkdtempSync(path.join(artifacts, 'run-'));
@@ -378,12 +389,16 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
     fs.writeFileSync(config, JSON.stringify({ buildPath: path.dirname(dest), outputName: 'web', debug: true,
         scenes, startScene: scenes[0].uuid }));
     const log = path.join(out, 'build.log');
-    Object.assign(env, { TMPDIR: tmp, TMP: tmp, TEMP: tmp });
+    env = { ...env, TMPDIR: tmp, TMP: tmp, TEMP: tmp };
     const args = [cli, ...(split ? ['--engine-path', engine] : []), 'build', '--project', shadow,
         '--platform', buildPlatform, '--build-config', config];
     const buildLog = path.relative(root, log);
     const details = { source, plan_sha256: planDigest, sdk, engine, engine_key: tools.engineKey,
         evidence: buildLog, build_evidence: buildLog, execution: 'FAILED' };
+    // When the compiler is itself a game dependency, the outer hooks see
+    // its cache too. Bind their exact project-only fingerprints to this run.
+    const projectInputs = () => inputFingerprint(root, source, { deadline });
+    const priorProject = before?.nestedCompiler && projectInputs();
     let build;
     try {
         const fd = fs.openSync(log, 'w');
@@ -413,6 +428,11 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
         effectUuid = JSON.parse(fs.readFileSync(meta, 'utf8')).uuid;
         if (!effectUuid) return receipt('FAIL', 'build', `目标 Effect 没有导入 UUID：${required}`, details);
     }
+    // Freeze the compiler outputs before replay. Keep the actual browser
+    // diagnostics even when a changed input later disqualifies this attempt.
+    const built = before && snapshot();
+    const sourcesMatch = sameBuildSources(before, built);
+    const updatedProject = priorProject && sourcesMatch && projectInputs();
     const timeout = replayTimeout(minimumMs, deadline - performance.now());
     if (!timeout) return receipt('UNVERIFIED', 'plan', splitPlan, details);
     let replay;
@@ -432,22 +452,34 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
         const diagnostic = effectImportError(fs.readFileSync(log, 'utf8'), required, report.status === 'PASS' ? '' : report.diagnostic);
         if (diagnostic) result = receipt('FAIL', 'build', diagnostic, { ...details, browser_diagnostic: report.diagnostic.slice(0, 800) });
     }
-    if (!buildInputs && result.status === 'PASS') {
+    if (!before && result.status === 'PASS') {
         return receipt('UNVERIFIED', 'browser', '无法核对 SDK 和项目依赖，请检查外部链接及扫描范围后重新试玩。', details);
     }
-    if (buildInputs) {
-        const current = buildInputFingerprint(tools, root, artifacts, deadline);
-        if (buildInputs.digest !== current?.digest) {
+    let identity;
+    if (before) {
+        if (!sourcesMatch) {
+            const diagnostic = built?.diagnostic ?? (built ? '构建期间 SDK 或项目依赖发生变化，请验证最新版本。'
+                : '构建后无法复核 SDK 或项目依赖，请检查外部链接及扫描范围。');
+            return receipt('UNVERIFIED', 'build', diagnostic, details);
+        }
+        const current = snapshot();
+        if (built.digest !== current?.digest) {
             const diagnostic = current?.diagnostic ?? (current ? '试玩期间 SDK 或项目依赖发生变化，请验证最新版本。'
                 : '试玩后无法复核 SDK 或项目依赖，请检查外部链接及扫描范围。');
             return receipt('UNVERIFIED', 'browser', diagnostic, details);
         }
+        if (current.reusable) identity = receiptKey(built);
     }
     if (!sameBinding(context, tools)) {
         return receipt('UNVERIFIED', 'browser', '试玩期间 SDK 或工具配置已变化或无法复核，请重新试玩。', details);
     }
     if (source !== sourceFingerprint(root)) {
         return receipt('UNVERIFIED', 'browser', '试玩期间游戏源码或验收方案变化，请验证最新版本。', details);
+    }
+    // Include the change in fresh evidence so feedback can still check it
+    // when the terminal supplies no stdout.
+    if (updatedProject && updatedProject !== priorProject) {
+        result.compiler_cache = { before: priorProject, after: updatedProject };
     }
     if (identity) {
         const names = ['browser.json', 'build.log', ...report.screenshots];

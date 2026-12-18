@@ -34,6 +34,13 @@ function dependencyRoots(project, artifacts, hash) {
     return { roots, collect };
 }
 
+// Match the layout written by the Web engine compiler, not arbitrary siblings
+// in bin/temp or a file masquerading as a cache directory.
+function compilerOutput(entry, info) {
+    if (info.isDirectory()) return /^[a-f0-9]{32}(?:\.meta)?$/.test(entry);
+    return info.isFile() && /^(?:engine-cache\.json|[a-f0-9]{32}\.watch-files\.json)$/.test(entry);
+}
+
 function scanBuildInputs(project, {
     sdk, engine, compileEngine = engine, extensions, artifacts, files, deadline: requestDeadline = Infinity,
 } = {}) {
@@ -55,10 +62,13 @@ function scanBuildInputs(project, {
         if (extensions) lookups.push(extensions);
         const toolchain = lookups.map(dir => fs.realpathSync.native(dir));
         const [, engineRoot, compileRoot] = toolchain;
-        const cacheDir = compileRoot && path.join(compileRoot, 'bin', 'temp');
+        const binDir = compileRoot && path.join(compileRoot, 'bin');
+        const cacheDir = binDir && path.join(binDir, 'temp');
         const { roots: dependencies, collect } = dependencyRoots(project, artifacts, hash);
         collect(artifacts || project);
         collect(project);
+        // The outer project hooks see this engine as an ordinary dependency.
+        let nestedCompiler = compileRoot && [...dependencies].some(root => inside(root, compileRoot));
         for (const root of new Set([...lookups, ...toolchain])) collect(root);
         hash.update(JSON.stringify(toolchain));
         const sdkRoots = [...new Set(toolchain)].filter(root => ![...dependencies].some(modules => inside(modules, root)));
@@ -93,20 +103,20 @@ function scanBuildInputs(project, {
             if (!scopes.some(scope => covered(scope, target))) scopes.push({ root: target });
         }
 
-        function visit(file, name, scope, output = false) {
+        function visit(file, name, scope, output = false, cacheEntry) {
             if (--remaining < 0 || (remaining % 128 === 0 && performance.now() > deadline)) return false;
             const info = fs.lstatSync(file, { bigint: true });
-            // The compiler writes these entries on a cold build. Keep them
-            // in the final proof and cache key, separate from source inputs.
-            const cache = file === cacheDir;
-            const stream = output || cache ? generated : hash;
+            // A cold SDK can lack both parent directories. Only their own
+            // directory records and the compiler's outputs may change at build time.
+            const cache = file === cacheDir && info.isDirectory();
+            const compiled = output || (cacheEntry && compilerOutput(cacheEntry, info));
+            const stream = compiled || cache || (file === binDir && info.isDirectory()) ? generated : hash;
             if (info.isDirectory()) {
                 stream.update(`directory\0${name}\0${info.mode}\0`);
                 for (const entry of fs.readdirSync(file).sort()) {
                     const relative = name ? name + path.sep + entry : entry;
-                    const compiled = output || (cache && /^(?:engine-cache\.json|[a-f0-9]{32}(?:\.meta|\.watch-files\.json)?)$/.test(entry));
                     if ((scope.dependencies || !ignored(entry)) && relative !== scope.skip &&
-                        !visit(file + path.sep + entry, relative, scope, compiled)) return false;
+                        !visit(file + path.sep + entry, relative, scope, compiled, cache && entry)) return false;
                 }
             } else if (info.isFile()) {
                 if (assetIndexes.has(file)) {
@@ -118,6 +128,7 @@ function scanBuildInputs(project, {
                 }
             } else if (info.isSymbolicLink()) {
                 const target = fs.realpathSync.native(file);
+                if (compileRoot && scope.dependencies && inside(target, compileRoot)) nestedCompiler = true;
                 if (target === project && !inside(project, file) && [...dependencies].some(modules => inside(modules, file))) {
                     // npm workspaces can link the game back from a parent install.
                     // Its playable inputs have their own digest. Never scan back into temp.
@@ -149,8 +160,14 @@ function scanBuildInputs(project, {
             if (!complete) return undefined;
         }
         const sourceDigest = hash.digest('hex');
-        return { sourceDigest, digest: generated.update(sourceDigest).digest('hex'), reusable };
+        return { sourceDigest, digest: generated.update(sourceDigest).digest('hex'), reusable, nestedCompiler };
     } catch { return undefined; }
+}
+
+// Only the compilation step can change generated files. All later checks
+// (including replay and receipt reuse) must use the full post-build digest.
+function sameBuildSources(before, after) {
+    return Boolean(before?.digest && after?.digest && before.sourceDigest && before.sourceDigest === after.sourceDigest);
 }
 
 // Share the same failure policy for proof creation, revalidation and Hook baselines.
@@ -166,4 +183,4 @@ function inputFingerprint(project, source, options) {
     return inputSnapshot(project, source, options).digest;
 }
 
-module.exports = { scanBuildInputs, inputSnapshot, inputFingerprint };
+module.exports = { scanBuildInputs, sameBuildSources, inputSnapshot, inputFingerprint };

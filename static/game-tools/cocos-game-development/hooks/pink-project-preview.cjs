@@ -168,6 +168,7 @@ function projectReceipt(project, timeout, engine) {
         if (!client) return unverified('请核对工程已登记的试玩客户端和摘要。');
         const { argv, env } = pinnedCommand(client);
         const receipt = executeReceipt(project, argv, timeout, env);
+        if (client.path !== join(project, MANAGED_CLIENT)) delete receipt.compiler_cache;
         if (engine && receipt.status === 'PASS' && (!receipt.engine || realpathSync.native(receipt.engine) !== engine)) {
             return unverified('浏览器回执与本次 --engine-path 指定的引擎不一致。');
         }
@@ -184,13 +185,27 @@ function projectReceipt(project, timeout, engine) {
     } catch (error) { return unverified(compact(error.message)); }
 }
 
+// A pinned managed client can account for the exact change to a compiler
+// cache inside node_modules. Never relax the check for a custom client.
+function matchesCompilerCache(project, receipt, before, after, key = value => value) {
+    const change = receipt?.compiler_cache;
+    return Boolean(change && receipt.reused === false && receipt.execution === 'COMPLETED' && receipt.build_exit_code === 0 &&
+        ['PASS', 'FAIL'].includes(receipt.status) && projectClient(project) === join(project, MANAGED_CLIENT) &&
+        key(change.before) === before && key(change.after) === after);
+}
+
 function play(project, timeout = 480, { trigger = 'author', engine } = {}) {
     let receipt;
     try {
         const { gameFingerprint } = require('../scripts/playtest-gate.cjs');
         const before = trigger === 'stop' ? null : gameFingerprint(project);
         receipt = projectReceipt(project, timeout, engine);
-        if (before && before !== gameFingerprint(project)) receipt = unverified('试玩期间游戏源码发生变化，请验证最新版本。');
+        if (before) {
+            const after = gameFingerprint(project);
+            if (before !== after && !matchesCompilerCache(project, receipt, before, after)) {
+                receipt = unverified('试玩期间游戏源码发生变化，请验证最新版本。');
+            }
+        }
     } catch (error) { receipt = unverified(compact(error.message)); }
     try { record(project, trigger, receipt); } catch { /* Optional local history is independent of the host receipt. */ }
     return receipt;
@@ -228,4 +243,5 @@ function main(args) {
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { PIN, CLIENT, MANAGED_CLIENT, assertManagedProtocol, authoredClient, projectClient, clientPin, guidance, record, play, main };
+module.exports = { PIN, CLIENT, MANAGED_CLIENT, assertManagedProtocol, authoredClient, projectClient, clientPin,
+    matchesCompilerCache, guidance, record, play, main };

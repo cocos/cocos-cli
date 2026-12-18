@@ -441,6 +441,20 @@ test('Stop only accepts the latest started preview, including after a feedback d
     assert.equal(observed(), '');
 });
 
+test('a custom client cannot claim that a project edit is a compiler cache change', t => {
+    const root = fixture(t);
+    pin(root, 'bench-preview.cjs', `
+        const { gameFingerprint } = require(${JSON.stringify(require.resolve(`${tools}/scripts/playtest-gate.cjs`))});
+        const before = gameFingerprint(process.cwd());
+        require('node:fs').writeFileSync('assets/changed.js', 'changed()');
+        console.log(JSON.stringify({ status: 'PASS', exit_code: 0, stage: 'browser', source: 'a'.repeat(64),
+            execution: 'COMPLETED', build_exit_code: 0, reused: false, compiler_cache: { before, after: gameFingerprint(process.cwd()) } }));
+    `);
+    const receipt = play(root);
+    assert.equal(receipt.status, 'UNVERIFIED');
+    assert.match(receipt.diagnostic, /游戏源码发生变化/);
+});
+
 test('empty terminal output can only reuse a durable receipt from an unambiguous call', t => {
     const root = fixture(t);
     pin(root, 'bench-preview.cjs', 'process.exitCode = 2;');
@@ -876,7 +890,7 @@ test('a cold compilation may create its cache, but later cache edits invalidate 
     const engine = join(workspace, 'engine');
     const temp = join(engine, 'bin/temp');
     const input = { sdk: engine, engine, compileEngine: engine, splashFiles: [] };
-    fs.mkdirSync(join(engine, 'bin'), { recursive: true });
+    fs.mkdirSync(engine);
     fs.writeFileSync(join(engine, 'package.json'), '{}');
     assert.throws(() => beginBuild(root, { sdk: engine, engine }), /引擎目录/);
     const finish = beginBuild(root, input);
@@ -890,8 +904,13 @@ test('a cold compilation may create its cache, but later cache edits invalidate 
     pass();
     fs.appendFileSync(join(temp, key, 'cc.js'), 'changed()');
     assert.match(status(root).error, /SDK/);
+    for (const name of ['logic.js', 'b'.repeat(32), 'c'.repeat(32) + '.meta', '../logic.js']) {
+        const other = beginBuild(root, input);
+        fs.writeFileSync(join(temp, name), 'not a compiler output');
+        assert.throws(() => other(build), /输入已改变/, name);
+    }
     const other = beginBuild(root, input);
-    fs.writeFileSync(join(temp, 'logic.js'), 'not a compiler output');
+    fs.mkdirSync(join(temp, 'd'.repeat(32) + '.watch-files.json'));
     assert.throws(() => other(build), /输入已改变/);
 });
 

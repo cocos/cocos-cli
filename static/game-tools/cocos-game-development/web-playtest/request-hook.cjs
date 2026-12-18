@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { emitHook, nodeToolCommand } = require('../hooks/hook-io.cjs');
 const { ROLE_RECEIPTS, commandTurn, requiresPlaytest, submissionBaseline, verdict } = require('../hooks/pink-command-preview.cjs');
-const { play } = require('../hooks/pink-project-preview.cjs');
+const { play, matchesCompilerCache } = require('../hooks/pink-project-preview.cjs');
 const { assertUnlinked, fileInfo, openState, sha, sourceFingerprint } = require('./web-source.cjs');
 const { inputFingerprint } = require('../scripts/playtest-inputs.cjs');
 const { playtestBinding, splitEngineSelection, statIfPresent } = require('../scripts/engine-selection.cjs');
@@ -149,15 +149,18 @@ function event(db, root, document) {
     // must also notice dependency-only repairs and changes to the SDK binding.
     // Resolve script dependencies without starting a browser or loading game code.
     let source;
+    let turnKey;
     const fingerprint = () => {
         source = sourceFingerprint(root);
         const binding = playtestBinding(root);
-        const inputs = [inputFingerprint(root, source), binding];
+        const inputs = [binding];
         if (binding.sdk && !binding.override.value && splitEngineSelection(binding.sdk)) {
             const config = path.join(binding.sdk, 'config.local.json');
             inputs.push(process.env.COCOS_ENGINE_STORE, statIfPresent(config)?.isFile() && fileHash(config).toString('hex'));
         }
-        return sha(JSON.stringify(inputs));
+        // Both sides of a cache transition must match this same SDK binding.
+        turnKey = game => sha(JSON.stringify([game, ...inputs]));
+        return turnKey(inputFingerprint(root, source));
     };
     if (name === 'UserPromptSubmit') return submit(db, root, document, session, fingerprint);
     const row = db.prepare('SELECT * FROM web_turns WHERE session=?').get(session);
@@ -188,7 +191,8 @@ function event(db, root, document) {
         return ROLE_RECEIPTS && receipt.plan_sha256 === digest ? receipt : verdict(receipt);
     };
     const result = commandTurn(db, name, request, fingerprint, run, 480,
-        { repairLimit: 3, receiptSource: () => source });
+        { repairLimit: 3, receiptSource: () => source,
+            matchesCompilerCache: (receipt, before, after) => matchesCompilerCache(root, receipt, before, after, turnKey) });
     const active = db.prepare('SELECT id,plan FROM web_turns WHERE session=?').get(session);
     if (!active || active.id !== request || active.plan !== digest) return stopped('本次试玩期间已提交新请求或更换验收方案。');
     if (result.systemMessage) {

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const { basename, join, resolve } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { readHook, emitHook, nodeToolCommand, statePath, transaction } = require('./hook-io.cjs');
-const { clientPin, projectClient, guidance, record } = require('./pink-project-preview.cjs');
+const { clientPin, projectClient, matchesCompilerCache, guidance, record } = require('./pink-project-preview.cjs');
 const { gameFingerprint } = require('../scripts/playtest-gate.cjs');
 
 const ANSI = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
@@ -198,11 +198,13 @@ function feedback(event, root) {
             }
             const { diagnostic, source } = receipt;
             const sha = typeof source === 'string' && /^[a-f0-9]{64}$/.test(source);
-            const current = sha && gameFingerprint(root) === started.fingerprint;
+            const after = sha && gameFingerprint(root);
+            const current = sha && (after === started.fingerprint || matchesCompilerCache(root, receipt, started.fingerprint, after));
             const passed = current && receipt.status === 'PASS' && receipt.exit_code === 0 && receipt.stage === 'browser';
             const failed = current && receipt.status === 'FAIL' && receipt.exit_code === 1;
-            db.prepare('UPDATE calls SET status=?,source=?,finished=? WHERE rowid=?')
-                .run(passed ? 'PASS' : failed ? 'FAIL' : 'UNVERIFIED', sha ? source : null, now, started.rowid);
+            db.prepare('UPDATE calls SET status=?,source=?,finished=?,fingerprint=? WHERE rowid=?')
+                .run(passed ? 'PASS' : failed ? 'FAIL' : 'UNVERIFIED', sha ? source : null, now,
+                    current ? after : started.fingerprint, started.rowid);
             if (passed) {
                 return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: DELIVER } };
             }
