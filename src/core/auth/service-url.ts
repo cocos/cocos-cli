@@ -17,6 +17,11 @@ export function isServiceUrl(value: string, allowLoopback = true): boolean {
 
 /** An address given by the user (an environment variable called `name`), or `fallback` when none is given. */
 export function readServiceUrl(value: string | undefined, fallback: string, name: string): string {
+    return trimSlash(readConfiguredUrl(value, fallback, name));
+}
+
+/** The same address as it was written: checked, and not changed beyond the spaces around it. */
+export function readConfiguredUrl(value: string | undefined, fallback: string, name: string): string {
     const trimmed = value?.trim();
     if (!trimmed) {
         return fallback;
@@ -29,7 +34,7 @@ export function readServiceUrl(value: string | undefined, fallback: string, name
     if (!isServiceUrl(trimmed)) {
         throw new Error(`${name} must use https (http is only allowed for loopback).`);
     }
-    return trimSlash(trimmed);
+    return trimmed;
 }
 
 export function isLoopbackUrl(value: string): boolean {

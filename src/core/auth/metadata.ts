@@ -16,11 +16,11 @@ export const METADATA_TIMEOUT_MS = 5_000;
 const WELL_KNOWN = '/.well-known/oauth-authorization-server';
 
 /**
- * RFC 8414 §3.1 puts the well-known part between the host and the path of the issuer.
- * Some deployments append it to the issuer instead, so that form is asked second.
+ * RFC 8414 §3.1 puts the well-known part between the host and the path of the issuer, without the
+ * slash the issuer may end in. Some deployments append it to the issuer instead, so that form is asked second.
  */
-export function metadataUrls(authBase: string): string[] {
-    const base = new URL(authBase);
+export function metadataUrls(issuer: string): string[] {
+    const base = new URL(issuer);
     const path = trimSlash(base.pathname);
     const urls = [`${base.origin}${WELL_KNOWN}${path}`];
     if (path) {
@@ -30,17 +30,17 @@ export function metadataUrls(authBase: string): string[] {
 }
 
 /**
- * The metadata of the service at `authBase`, or undefined when it publishes none that can be used.
- * Never throws: a service without metadata is signed in to through the configured paths.
+ * The metadata of the service whose issuer identifier is `issuer`, or undefined when it publishes none
+ * that can be used. Never throws: a service without metadata is signed in to through the configured paths.
  */
 export async function discoverMetadata(
-    authBase: string,
+    issuer: string,
     fetchImpl: typeof fetch = fetch,
     timeoutMs: number = METADATA_TIMEOUT_MS,
 ): Promise<ServiceMetadata | undefined> {
-    for (const url of metadataUrls(authBase)) {
+    for (const url of metadataUrls(issuer)) {
         const document = await fetchDocument(url, fetchImpl, timeoutMs);
-        const metadata = document && readMetadata(document, authBase);
+        const metadata = document && readMetadata(document, issuer);
         if (metadata) {
             return metadata;
         }
@@ -49,14 +49,15 @@ export async function discoverMetadata(
 }
 
 /** The checks a metadata document has to pass before anything in it is used. */
-export function readMetadata(document: Record<string, unknown>, authBase: string): ServiceMetadata | undefined {
+export function readMetadata(document: Record<string, unknown>, expectedIssuer: string): ServiceMetadata | undefined {
     const { issuer, authorization_endpoint: authorization, token_endpoint: token } = document;
     // RFC 8414 §3.3: metadata that names another issuer than the one it was asked for must not be used.
-    if (typeof issuer !== 'string' || trimSlash(issuer) !== trimSlash(authBase)) {
+    // The two are identifiers and are compared as written: one that ends in a slash is not the one that does not.
+    if (typeof issuer !== 'string' || issuer !== expectedIssuer) {
         return undefined;
     }
     // A service on the network may not send the code, the verifier or a token to plain http, loopback included.
-    const allowLoopback = isLoopbackUrl(authBase);
+    const allowLoopback = isLoopbackUrl(expectedIssuer);
     const usable = (value: unknown): value is string => typeof value === 'string' && isServiceUrl(value, allowLoopback);
     if (!usable(authorization) || !usable(token)) {
         return undefined;

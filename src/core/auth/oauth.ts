@@ -5,7 +5,7 @@ import { createServer, type Server } from 'http';
 import { homedir } from 'os';
 import { dirname, join } from 'path';
 import { discoverMetadata, METADATA_TIMEOUT_MS } from './metadata';
-import { readServiceUrl } from './service-url';
+import { readConfiguredUrl, readServiceUrl, trimSlash } from './service-url';
 
 type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
 
@@ -39,8 +39,18 @@ export const OAUTH_ENDPOINTS = {
     auth: 'https://auth.sud.tech',
 };
 
+/**
+ * The issuer identifier of the service: the authorization address as it is configured. What the service
+ * says about who it is, in its metadata (RFC 8414 §3.3) and on the callback (RFC 9207 §2.4), is compared
+ * with this string as written.
+ */
+export function resolveIssuer(env: NodeJS.ProcessEnv = process.env): string {
+    return readConfiguredUrl(env.COCOS_AUTH_URL, OAUTH_ENDPOINTS.auth, 'COCOS_AUTH_URL');
+}
+
+/** The address the configured paths sit under: the issuer without the slash it may end in. */
 export function resolveAuthUrl(env: NodeJS.ProcessEnv = process.env): string {
-    return readServiceUrl(env.COCOS_AUTH_URL, OAUTH_ENDPOINTS.auth, 'COCOS_AUTH_URL');
+    return trimSlash(resolveIssuer(env));
 }
 
 /**
@@ -55,9 +65,9 @@ export function resolveTokenUrl(env: NodeJS.ProcessEnv = process.env): string {
 export interface AuthEndpoints {
     authorizationEndpoint: string;
     tokenEndpoint: string;
-    /** Known from the service's metadata only. The callback has to come from this issuer. */
-    issuer?: string;
-    /** The service says every authorization response names its issuer, so one that does not is refused. */
+    /** The callback has to come from this issuer: a response that names another one is refused. */
+    issuer: string;
+    /** The service's metadata says every authorization response names its issuer, so one that does not is refused. */
     issuerRequired: boolean;
 }
 
@@ -71,12 +81,14 @@ export async function resolveEndpoints(
     timeoutMs: number = METADATA_TIMEOUT_MS,
 ): Promise<AuthEndpoints> {
     // Both addresses are checked before anything is asked of the network.
-    const authBase = resolveAuthUrl(env);
+    const issuer = resolveIssuer(env);
     const tokenBase = resolveTokenUrl(env);
     const tokenEndpoint = `${tokenBase}${OAUTH_PATHS.token}`;
-    const metadata = await discoverMetadata(authBase, fetchImpl, timeoutMs);
+    const metadata = await discoverMetadata(issuer, fetchImpl, timeoutMs);
     if (!metadata) {
-        return { authorizationEndpoint: `${authBase}${OAUTH_PATHS.authorize}`, tokenEndpoint, issuerRequired: false };
+        // No metadata, or none that could be read this time. The service is still the one configured,
+        // so a callback that names another issuer is refused; one that names none is how such a service answers.
+        return { authorizationEndpoint: `${trimSlash(issuer)}${OAUTH_PATHS.authorize}`, tokenEndpoint, issuer, issuerRequired: false };
     }
     return {
         authorizationEndpoint: metadata.authorizationEndpoint,
@@ -203,6 +215,9 @@ interface LoginServer {
     close(): Promise<void>;
 }
 
+/** The parameters of an authorization response that sign-in reads (RFC 6749 §4.1.2, RFC 9207 §2). */
+const RESPONSE_PARAMETERS = ['state', 'code', 'error', 'iss'];
+
 export interface ExpectedIssuer {
     value: string;
     /** Refuse a response that names no issuer at all. */
@@ -229,19 +244,29 @@ export async function createLoginCallbackServer(expectedState: string, expectedI
             response.end('<p>Login callback was rejected. Return to the CLI and try again.</p>');
             return;
         }
+        // The state matched, so this is the answer to this sign-in and nothing later can replace it.
+        // A refusal below ends the sign-in before any code is exchanged.
+        const refuse = (message: string) => {
+            response.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+            response.end('<p>Login callback was rejected. Return to the CLI and try again.</p>');
+            if (!settled) {
+                settled = true;
+                pending.reject(new Error(`${message} Run cocos auth again.`));
+            }
+        };
+        // RFC 6749 §3.1: a parameter may not appear more than once. Reading the first of two values
+        // would let a response through that also says something else.
+        if (RESPONSE_PARAMETERS.some((name) => url.searchParams.getAll(name).length > 1)) {
+            refuse('The sign-in response repeats a parameter.');
+            return;
+        }
         if (expectedIssuer) {
             // RFC 9207 §2.4: the response, a code or an error, has to come from the service that was asked.
-            // The state matched, so this is the answer to this sign-in and nothing later can replace it.
             const issuer = url.searchParams.get('iss');
             if (issuer === null ? expectedIssuer.required : issuer !== expectedIssuer.value) {
-                response.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
-                response.end('<p>Login callback was rejected. Return to the CLI and try again.</p>');
-                if (!settled) {
-                    settled = true;
-                    pending.reject(new Error(issuer === null
-                        ? 'The sign-in response does not name the service that sent it. Run cocos auth again.'
-                        : 'The sign-in response came from another service than the one asked. Run cocos auth again.'));
-                }
+                refuse(issuer === null
+                    ? 'The sign-in response does not name the service that sent it.'
+                    : 'The sign-in response came from another service than the one asked.');
                 return;
             }
         }
@@ -337,10 +362,7 @@ export async function startLogin(options: {
     const state = randomBytes(32).toString('base64url');
     // The verifier stays in this process; only its hash goes through the browser.
     const pkce = createPkcePair();
-    const callback = await createLoginCallbackServer(
-        state,
-        endpoints.issuer ? { value: endpoints.issuer, required: endpoints.issuerRequired } : undefined,
-    );
+    const callback = await createLoginCallbackServer(state, { value: endpoints.issuer, required: endpoints.issuerRequired });
     const codePromise = callback.waitForCode();
     void codePromise.catch(() => undefined);
     const authorizeUrl = buildAuthorizeUrl(endpoints.authorizationEndpoint, callback.redirectUri, state, pkce.challenge);

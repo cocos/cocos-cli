@@ -34,7 +34,7 @@ describe('authorization service metadata', () => {
         });
         expect(readMetadata(document(ISSUER, {
             authorization_response_iss_parameter_supported: true,
-        }), `${ISSUER}/`)).toEqual({
+        }), ISSUER)).toEqual({
             issuer: ISSUER,
             authorizationEndpoint: `${ISSUER}/oauth2/auth`,
             tokenEndpoint: `${ISSUER}/oauth2/token`,
@@ -47,6 +47,11 @@ describe('authorization service metadata', () => {
     it('does not use metadata that names another issuer', () => {
         expect(readMetadata(document('https://other.example.test'), ISSUER)).toBeUndefined();
         expect(readMetadata(document(ISSUER), `${ISSUER}/oauth`)).toBeUndefined();
+        // Issuers are identifiers and are compared as written (RFC 8414 §3.3): a slash at the end makes another one.
+        expect(readMetadata(document(ISSUER), `${ISSUER}/`)).toBeUndefined();
+        expect(readMetadata(document(`${ISSUER}/`), ISSUER)).toBeUndefined();
+        expect(readMetadata(document(`${ISSUER}/`), `${ISSUER}/`)?.issuer).toBe(`${ISSUER}/`);
+        expect(readMetadata(document('https://AUTH.example.test'), ISSUER)).toBeUndefined();
         expect(readMetadata({ ...document(ISSUER), issuer: undefined }, ISSUER)).toBeUndefined();
     });
 
@@ -93,5 +98,17 @@ describe('authorization service metadata', () => {
         for (const [name, fetchImpl] of Object.entries(cases)) {
             expect([name, await discoverMetadata(ISSUER, fetchImpl, 20)]).toEqual([name, undefined]);
         }
+    });
+
+    it('asks for the metadata of an issuer that ends in a slash at the address without it, and holds the document to the issuer as written', async () => {
+        const asked: string[] = [];
+        const serving = (issuer: string): typeof fetch => async (input) => {
+            asked.push(String(input));
+            return json(document(issuer));
+        };
+        expect((await discoverMetadata(`${ISSUER}/`, serving(`${ISSUER}/`)))?.issuer).toBe(`${ISSUER}/`);
+        expect(await discoverMetadata(`${ISSUER}/`, serving(ISSUER))).toBeUndefined();
+        expect(await discoverMetadata(ISSUER, serving(`${ISSUER}/`))).toBeUndefined();
+        expect(new Set(asked)).toEqual(new Set([`${ISSUER}/.well-known/oauth-authorization-server`]));
     });
 });

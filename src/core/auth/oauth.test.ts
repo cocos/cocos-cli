@@ -15,6 +15,7 @@ import {
     readSession,
     resolveAuthUrl,
     resolveEndpoints,
+    resolveIssuer,
     resolveTokenUrl,
     startLogin,
     windowsBrowserLaunch,
@@ -79,6 +80,10 @@ describe('oauth login', () => {
 
     it('uses COCOS_AUTH_URL when it is set', () => {
         expect(resolveAuthUrl({ COCOS_AUTH_URL: 'https://auth.example.test/' } as NodeJS.ProcessEnv)).toBe('https://auth.example.test');
+        // The issuer is the address as it is written; only the paths under it leave the slash out.
+        expect(resolveIssuer({ COCOS_AUTH_URL: ' https://auth.example.test/ ' } as NodeJS.ProcessEnv)).toBe('https://auth.example.test/');
+        expect(resolveIssuer({} as NodeJS.ProcessEnv)).toBe(OAUTH_ENDPOINTS.auth);
+        expect(() => resolveIssuer({ COCOS_AUTH_URL: 'http://evil.example/' } as NodeJS.ProcessEnv)).toThrow('https');
         expect(resolveAuthUrl({} as NodeJS.ProcessEnv)).toBe(OAUTH_ENDPOINTS.auth);
         expect(() => resolveAuthUrl({ COCOS_AUTH_URL: 'not a url' } as NodeJS.ProcessEnv)).toThrow('COCOS_AUTH_URL');
         expect(resolveAuthUrl({ COCOS_AUTH_URL: 'http://127.0.0.1:8080/' } as NodeJS.ProcessEnv)).toBe('http://127.0.0.1:8080');
@@ -520,15 +525,40 @@ describe('oauth login with a service that publishes metadata', () => {
         const none = withoutMetadata(async () => {
             throw new Error('only metadata is asked for here');
         });
+        // Without metadata the issuer is still the service that is configured; it just need not name itself.
         expect(await resolveEndpoints(env, none)).toEqual({
             authorizationEndpoint: 'https://auth.example.test/authorize',
             tokenEndpoint: 'https://auth.example.test/token',
+            issuer: 'https://auth.example.test',
             issuerRequired: false,
         });
         expect(await resolveEndpoints(withToken, none)).toEqual({
             authorizationEndpoint: 'https://auth.example.test/authorize',
             tokenEndpoint: 'https://api.example.test/open/oauth2/token',
+            issuer: 'https://auth.example.test',
             issuerRequired: false,
+        });
+
+        // An address written with a slash at the end is another issuer than the one without it (RFC 8414 §3.3):
+        // metadata for the one is not used for the other, and the configured paths do not double the slash.
+        const slash = { COCOS_AUTH_URL: 'https://auth.example.test/' } as NodeJS.ProcessEnv;
+        expect(await resolveEndpoints(slash, published)).toEqual({
+            authorizationEndpoint: 'https://auth.example.test/authorize',
+            tokenEndpoint: 'https://auth.example.test/token',
+            issuer: 'https://auth.example.test/',
+            issuerRequired: false,
+        });
+        const publishedWithSlash: typeof fetch = async () => metadataResponse('https://auth.example.test/', {
+            authorization_endpoint: 'https://auth.example.test/oauth2/auth',
+            token_endpoint: 'https://auth.example.test/oauth2/token',
+        });
+        expect(await resolveEndpoints(slash, publishedWithSlash)).toMatchObject({
+            authorizationEndpoint: 'https://auth.example.test/oauth2/auth',
+            issuer: 'https://auth.example.test/',
+        });
+        expect(await resolveEndpoints(env, publishedWithSlash)).toMatchObject({
+            authorizationEndpoint: 'https://auth.example.test/authorize',
+            issuer: 'https://auth.example.test',
         });
     });
 
@@ -574,8 +604,99 @@ describe('oauth login with a service that publishes metadata', () => {
         // A service that has not said it always sends `iss` may leave it out.
         expect((await answer('code=the-code', { value: issuer, required: false })).result).toBe('code:the-code');
         expect((await answer(`code=the-code&iss=${encodeURIComponent(issuer)}`, { value: issuer, required: true })).result).toBe('code:the-code');
-        // Without metadata no issuer is known, and nothing is checked.
+        // A caller that expects no issuer checks none.
         expect((await answer(`code=the-code&iss=${other}`, undefined)).result).toBe('code:the-code');
+        // The issuer is compared as written: a slash at the end makes another one.
+        expect((await answer(`code=the-code&iss=${encodeURIComponent(`${issuer}/`)}`, { value: issuer, required: false })).result)
+            .toBe('The sign-in response came from another service than the one asked. Run cocos auth again.');
+    });
+
+    it('refuses a response that repeats a parameter, whichever value comes first', async () => {
+        const issuer = 'https://auth.example.test';
+        const good = encodeURIComponent(issuer);
+        const other = encodeURIComponent('https://secret-credential.example');
+        const repeated = 'The sign-in response repeats a parameter. Run cocos auth again.';
+        for (const query of [
+            `code=the-code&iss=${good}&iss=${other}`,
+            `code=the-code&iss=${other}&iss=${good}`,
+            `code=the-code&iss=${good}&iss=${good}`,
+            `code=the-code&code=another&iss=${good}`,
+            `error=access_denied&error=server_error&iss=${good}`,
+            `code=the-code&iss=${good}&state=another`,
+        ]) {
+            for (const expected of [{ value: issuer, required: true }, { value: issuer, required: false }, undefined]) {
+                const server = await createLoginCallbackServer('expected', expected);
+                try {
+                    const waiting = server.waitForCode().then((code) => `code:${code}`, (error: Error) => error.message);
+                    const response = await fetch(`${server.redirectUri}?state=expected&${query}`);
+                    expect([query, response.status, await waiting]).toEqual([query, 400, repeated]);
+                    expect(await response.text()).not.toContain('secret-credential');
+                } finally {
+                    await server.close();
+                }
+            }
+        }
+    });
+
+    it('holds the callback to the configured service when that service publishes no metadata, before any token request', async () => {
+        const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-oauth-'));
+        const sessionFile = join(directory, 'auth.json');
+        const previous = { auth: process.env.COCOS_AUTH_URL, token: process.env.COCOS_TOKEN_URL };
+        process.env.COCOS_AUTH_URL = 'https://auth.example.test/oauth';
+        delete process.env.COCOS_TOKEN_URL;
+        const signIn = async (iss: string | undefined, metadata: Response | 'unreachable') => {
+            const tokenRequests: string[] = [];
+            const lines: string[] = [];
+            const result = await startLogin({
+                sessionFile,
+                timeoutMs: 5000,
+                log: (line) => lines.push(line),
+                fetchImpl: async (input) => {
+                    if (String(input).includes('/.well-known/')) {
+                        if (metadata === 'unreachable') {
+                            throw new TypeError('fetch failed');
+                        }
+                        return metadata.clone();
+                    }
+                    tokenRequests.push(String(input));
+                    return tokenResponse({ access_token: 'secret-access-token', expires_in: 3600 });
+                },
+                open: (url) => {
+                    const authorize = new URL(url);
+                    const back = new URL(authorize.searchParams.get('redirect_uri')!);
+                    back.searchParams.set('state', authorize.searchParams.get('state')!);
+                    back.searchParams.set('code', 'the-code');
+                    if (iss !== undefined) {
+                        back.searchParams.set('iss', iss);
+                    }
+                    void fetch(back);
+                },
+            }).then(() => 'signed in', (error: Error) => error.message);
+            return { result, tokenRequests, session: readSession(sessionFile), printed: lines.includes('Signed in.') };
+        };
+        const another = 'The sign-in response came from another service than the one asked. Run cocos auth again.';
+        try {
+            for (const metadata of [new Response('not found', { status: 404 }), 'unreachable'] as const) {
+                // Another issuer, also one that differs by the slash at the end: refused, and the code is not sent anywhere.
+                for (const iss of ['https://other.example.test', 'https://auth.example.test/oauth/', 'https://auth.example.test']) {
+                    expect(await signIn(iss, metadata)).toEqual({ result: another, tokenRequests: [], session: undefined, printed: false });
+                }
+                // A service without metadata may leave `iss` out, and may send its own.
+                expect(await signIn(undefined, metadata)).toMatchObject({ result: 'signed in', tokenRequests: ['https://auth.example.test/oauth/token'] });
+                rmSync(sessionFile);
+                expect(await signIn('https://auth.example.test/oauth', metadata)).toMatchObject({ result: 'signed in', printed: true });
+                rmSync(sessionFile);
+            }
+        } finally {
+            for (const [name, value] of [['COCOS_AUTH_URL', previous.auth], ['COCOS_TOKEN_URL', previous.token]] as const) {
+                if (value === undefined) {
+                    delete process.env[name];
+                } else {
+                    process.env[name] = value;
+                }
+            }
+            rmSync(directory, { recursive: true, force: true });
+        }
     });
 
     it('keeps waiting when a request with the wrong state also names the wrong issuer', async () => {
