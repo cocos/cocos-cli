@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
 import { createServer, type Server } from 'http';
 import { homedir } from 'os';
 import { dirname, join } from 'path';
@@ -16,7 +16,7 @@ type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions)
  * an authorization request without a challenge and of a token request whose verifier is missing or wrong.
  *
  * 待确认 / TO CONFIRM: the default service address and the endpoint paths below come from the examples of
- * the service's protocol. No production deployment answers under them yet. Until one does, `cocos login`
+ * the service's protocol. No production deployment answers under them yet. Until one does, `cocos auth`
  * needs COCOS_AUTH_URL, and COCOS_TOKEN_URL where the token endpoint is on another host.
  */
 export const OAUTH_CLIENT_ID = 'cocos-cli';
@@ -119,14 +119,6 @@ export function writeSession(file: string, session: TokenSession): void {
     }
 }
 
-export function clearSession(file: string): boolean {
-    if (!existsSync(file)) {
-        return false;
-    }
-    rmSync(file);
-    return true;
-}
-
 /**
  * Same shell-free Windows opener as Web preview (`rundll32` + FileProtocolHandler).
  * Avoids `cmd /c start`, which treats `&` in the authorize query as a command separator.
@@ -196,7 +188,7 @@ export async function createLoginCallbackServer(expectedState: string): Promise<
             response.end('<p>Sign-in was not completed. Return to the terminal.</p>');
             if (!settled) {
                 settled = true;
-                pending.reject(new Error(`Sign-in was not completed${describeOAuthError(error)}. Run cocos login again.`));
+                pending.reject(new Error(`Sign-in was not completed${describeOAuthError(error)}. Run cocos auth again.`));
             }
             return;
         }
@@ -306,7 +298,7 @@ export async function startLogin(options: {
         const code = await Promise.race([
             codePromise,
             new Promise<string>((_, reject) => {
-                timer = setTimeout(() => reject(new Error('Login timed out. Run cocos login again.')), options.timeoutMs);
+                timer = setTimeout(() => reject(new Error('Login timed out. Run cocos auth again.')), options.timeoutMs);
             }),
         ]);
         const tokens = await exchangeAuthCode(
@@ -324,14 +316,6 @@ export async function startLogin(options: {
         }
         await callback.close();
     }
-}
-
-export function runLogout(sessionFile: string, log: (line: string) => void = console.log): void {
-    if (clearSession(sessionFile)) {
-        log('Signed out.');
-        return;
-    }
-    log('Not signed in.');
 }
 
 async function requestToken(

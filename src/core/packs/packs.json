@@ -18,7 +18,7 @@
             ],
             "commands": [
                 "commands/doctor",
-                "commands/login"
+                "commands/auth"
             ]
         },
         "backend": {

@@ -1,11 +1,10 @@
 import { EventEmitter } from 'events';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
     OAUTH_CLIENT_ID,
     buildAuthorizeUrl,
-    clearSession,
     codeChallenge,
     createLoginCallbackServer,
     createPkcePair,
@@ -121,7 +120,7 @@ describe('oauth login', () => {
             const waiting = server.waitForCode().then(() => undefined, (error: Error) => error);
             const denied = await fetch(`${server.redirectUri}?state=expected&error=access_denied&error_description=secret-credential`);
             expect(await denied.text()).not.toContain('secret-credential');
-            expect((await waiting)?.message).toBe('Sign-in was not completed (access_denied). Run cocos login again.');
+            expect((await waiting)?.message).toBe('Sign-in was not completed (access_denied). Run cocos auth again.');
         } finally {
             await server.close();
         }
@@ -130,7 +129,7 @@ describe('oauth login', () => {
         try {
             const waiting = other.waitForCode().then(() => undefined, (error: Error) => error);
             await fetch(`${other.redirectUri}?state=expected&error=${encodeURIComponent('secret credential 1')}`);
-            expect((await waiting)?.message).toBe('Sign-in was not completed. Run cocos login again.');
+            expect((await waiting)?.message).toBe('Sign-in was not completed. Run cocos auth again.');
         } finally {
             await other.close();
         }
@@ -140,7 +139,7 @@ describe('oauth login', () => {
         try {
             const waiting = unknown.waitForCode().then(() => undefined, (error: Error) => error);
             await fetch(`${unknown.redirectUri}?state=expected&error=secret_credential`);
-            expect((await waiting)?.message).toBe('Sign-in was not completed. Run cocos login again.');
+            expect((await waiting)?.message).toBe('Sign-in was not completed. Run cocos auth again.');
         } finally {
             await unknown.close();
         }
@@ -280,7 +279,7 @@ describe('oauth login', () => {
         }
     });
 
-    it('writes and clears a session file', () => {
+    it('writes a session file over the previous one', () => {
         const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-session-'));
         const sessionFile = join(directory, 'nested', 'auth.json');
         const session: TokenSession = {
@@ -297,9 +296,7 @@ describe('oauth login', () => {
             writeSession(sessionFile, previous);
             writeSession(sessionFile, session);
             expect(readSession(sessionFile)).toEqual(session);
-            expect(clearSession(sessionFile)).toBe(true);
-            expect(readSession(sessionFile)).toBeUndefined();
-            expect(clearSession(sessionFile)).toBe(false);
+            expect(readdirSync(join(directory, 'nested'))).toEqual(['auth.json']);
         } finally {
             rmSync(directory, { recursive: true, force: true });
         }
