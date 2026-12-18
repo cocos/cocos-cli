@@ -123,18 +123,57 @@ export function rebindNodeAnimationClip(node: Node, clip: AnimationClip): void {
     if (!component) {
         return;
     }
-    const mixed = queryAnimationComponent(node) !== component;
-    if (mixed) {
-        // Controller-only clips must not become new bindings on the sibling Animation.
-        const uuid = clipUuid(clip);
-        if (!uuid || (clipUuid(component.defaultClip) !== uuid && !component.clips.some(item => clipUuid(item) === uuid))) {
-            return;
+    if (queryAnimationComponent(node) === component) {
+        rebindAnimationComponentClip(component, clip);
+        return;
+    }
+
+    // Assigning Animation.clips stops every state and may clear an unrelated default.
+    const uuid = clipUuid(clip);
+    const slots = component.clips;
+    const isDefault = clipUuid(component.defaultClip) === uuid;
+    if (!uuid || (!isDefault && !slots.some(item => clipUuid(item) === uuid))) {
+        return;
+    }
+    ensureAnimationClipRuntimeArrays(clip);
+    const previousNames = new Set<string>();
+    slots.forEach((item, index) => {
+        if (item && clipUuid(item) === uuid) {
+            previousNames.add(item.name);
+            slots[index] = clip;
+        }
+    });
+    if (isDefault && component.defaultClip !== clip) {
+        if (component.defaultClip) {
+            previousNames.add(component.defaultClip.name);
+        }
+        // A default-only clip would otherwise be appended and create a state over a namesake.
+        const defaultOnly = !slots.includes(clip);
+        if (defaultOnly) {
+            slots.push(clip);
+        }
+        try {
+            component.defaultClip = clip;
+        } finally {
+            if (defaultOnly) {
+                slots.pop();
+            }
         }
     }
-    rebindAnimationComponentClip(component, clip, !mixed);
+    for (const name of previousNames) {
+        if (name && name !== clip.name && clipUuid(component.getState(name)?.clip) === uuid) {
+            component.removeState(name);
+        }
+    }
+    if (clip.name) {
+        const state = component.getState(clip.name);
+        if (!state || clipUuid(state.clip) === uuid) {
+            component.createState(clip);
+        }
+    }
 }
 
-export function rebindAnimationComponentClip(animComp: Animation, clip: AnimationClip, fillEmptyDefault = true): void {
+export function rebindAnimationComponentClip(animComp: Animation, clip: AnimationClip): void {
     const uuid = clipUuid(clip);
     const currentDefaultUuid = animComp.defaultClip ? clipUuid(animComp.defaultClip) : '';
     let found = false;
@@ -159,7 +198,7 @@ export function rebindAnimationComponentClip(animComp: Animation, clip: Animatio
         clips.push(clip);
     }
     animComp.clips = uniqAnimationClips(clips);
-    if ((fillEmptyDefault && !currentDefaultUuid) || currentDefaultUuid === uuid) {
+    if (!currentDefaultUuid || currentDefaultUuid === uuid) {
         animComp.defaultClip = clip;
     }
 }

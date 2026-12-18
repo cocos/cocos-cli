@@ -12,6 +12,9 @@ class FakeAnimationClip {
 class FakeAnimation {
     private _clips: FakeAnimationClip[] = [];
     defaultClip: FakeAnimationClip | null = null;
+    getState = jest.fn();
+    createState = jest.fn();
+    removeState = jest.fn();
 
     get clips() {
         return this._clips;
@@ -120,6 +123,29 @@ describe('animation clip library', () => {
         skeletal.clips = [];
         rebindNodeAnimationClip(node, updated);
         expect(skeletal.defaultClip).toBe(updated);
+        expect(skeletal.clips).toEqual([]);
+    });
+
+    it('refreshes only matching mixed-node slots without resetting other playback or the default', () => {
+        const { SkeletalAnimation, animation } = require('cc');
+        const skeletal = new SkeletalAnimation();
+        const controller = new animation.AnimationController();
+        const node = { getComponent: (ctor: unknown) => ctor === animation.AnimationController ? controller : skeletal };
+        const old = new FakeAnimationClip('model@clip', 'Old', []);
+        const updated = new FakeAnimationClip('model@clip', 'New', []);
+        const unnamed = new FakeAnimationClip('model@other', '', null);
+        const unrelated = new FakeAnimationClip('', 'New', []);
+        const slots = [null, old, unnamed, unrelated, old, unnamed];
+        skeletal.setRawClips(slots);
+        skeletal.defaultClip = unnamed;
+        skeletal.getState.mockImplementation((name: string) => ({ clip: name === 'Old' ? old : unrelated }));
+        rebindNodeAnimationClip(node, updated);
+        expect(skeletal.clips).toBe(slots);
+        expect(slots).toEqual([null, updated, unnamed, unrelated, updated, unnamed]);
+        expect(skeletal.defaultClip).toBe(unnamed);
+        expect(unnamed._tracks).toBeNull();
+        expect(skeletal.removeState).toHaveBeenCalledWith('Old');
+        expect(skeletal.createState).not.toHaveBeenCalled();
     });
 
     it('rebindAnimationComponentClip drops stale unnamed clips before assigning Animation.clips', () => {
