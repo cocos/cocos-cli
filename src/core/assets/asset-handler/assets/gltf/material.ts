@@ -88,7 +88,7 @@ export const GltfMaterialHandler: AssetHandler = {
             }
 
             if (!asset.parent) {
-                return false;
+                throw new Error(`Missing parent for material ${materialUuid}`);
             }
 
             const { userData } = asset.parent.meta;

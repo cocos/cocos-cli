@@ -37,3 +37,17 @@ it('propagates a failed write and restores the last saved override', async () =>
     await expect(save(asset, '{"value":3}')).rejects.toThrow('write failed');
     expect(parent.meta.userData.materials).toEqual({ 'model@a': { value: 1 }, 'model@b': { value: 2 } });
 });
+
+it('rejects an orphan material before attempting persistence', async () => {
+    const { asset, persist } = fixture();
+    Object.assign(asset, { parent: undefined });
+    await expect(save(asset, '{}')).rejects.toThrow('Missing parent');
+    expect(persist).not.toHaveBeenCalled();
+});
+
+it('rolls back an override when the parent refuses to write', async () => {
+    const { asset, parent, persist } = fixture();
+    persist.mockResolvedValueOnce(false);
+    await expect(save(asset, '{}')).rejects.toThrow('Failed to save');
+    expect(parent.meta.userData.materials).toEqual({ 'model@b': { value: 2 } });
+});
