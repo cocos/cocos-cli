@@ -6595,6 +6595,11 @@ export declare interface PlatformConfigItem {
     supportTextureCompress: boolean;
     customBuildStages?: IBuildStageItem[];
 }
+export declare interface PlatformKeyHold {
+    signIn: string;
+    run<T>(task: () => Promise<T>): Promise<T>;
+    release(): void;
+}
 export declare interface PlatformPackageOptionMap {
     'web-desktop': webDesktopOptions;
     'web-mobile': webMobileOptions;
@@ -6707,7 +6712,7 @@ export declare class PluginManager extends EventEmitter_2 {
     private unlockPlatform;
     private keyedPlatform;
     private recheckPlatformKey;
-    usePlatformKey(platform: string): Promise<(() => void) | undefined>;
+    usePlatformKey(platform: string): Promise<PlatformKeyHold | undefined>;
     init(): Promise<void>;
     registerAllPlatform(): Promise<void>;
     private resolvePlatformInfo;

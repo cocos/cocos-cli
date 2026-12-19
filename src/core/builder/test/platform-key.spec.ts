@@ -180,6 +180,9 @@ describe('platform packages released with a server-managed key', () => {
     describe('fetching the key of one package', () => {
         let directory: string;
         const open = () => openPlatformKey(directory, 'openpaas', IDENTITY);
+        /** 一个任务开始跑 */
+        const use = () => usePlatformKey(directory, 'openpaas', IDENTITY);
+        const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
         const failure = async (action: () => Promise<void> = open): Promise<PlatformKeyError> => {
             const error = await action().then(() => undefined, (caught: unknown) => caught);
             expect(error).toBeInstanceOf(PlatformKeyError);
@@ -215,30 +218,108 @@ describe('platform packages released with a server-managed key', () => {
             expect(loaderOf(directory).requests).toHaveLength(2);
             expect(loaderOf(directory).open).toBe(false);
             expect(isPlatformKeyOpen(directory)).toBe(false);
-            // 这之后才开始跑的任务拿不到密钥，报的是服务端拒绝的原因
-            await expect(usePlatformKey(directory, 'openpaas')).rejects.toBe(error);
+            // 这之后才开始跑的任务自己去领，服务端照样不给，报的是服务端拒绝的原因
+            await expect(use()).rejects.toMatchObject({ failure: 'not-allowed' });
+            expect(loaderOf(directory).requests).toHaveLength(3);
             // 服务端重新放行后恢复
             service.mockReturnValue(undefined);
             await open();
-            (await usePlatformKey(directory, 'openpaas'))();
+            (await use()).release();
+            expect(loaderOf(directory).requests).toHaveLength(4);
         });
 
-        it('does not ask while a task runs with the key, and asks again once the last one has ended', async () => {
+        it('does not ask while a task runs with the key, and asks again once it has ended', async () => {
             signIn(TOKEN);
             await open();
-            const first = await usePlatformKey(directory, 'openpaas');
-            const second = await usePlatformKey(directory, 'openpaas');
+            // 任务用创建时领到的那一次授权开始跑，不再领一次
+            const task = await use();
+            expect(loaderOf(directory).requests).toHaveLength(1);
             // 任务跑着的时候，哪怕服务端已经改了主意也不去问：重新领会先丢掉任务手里的密钥
             service.mockReturnValue('Key request failed (HTTP 403)');
+            await task.run(async () => {
+                // 任务自己再用到这个平台、再起的任务（子平台、后续阶段），都算在它的授权里
+                await open();
+                const child = await use();
+                expect(child.signIn).toBe(task.signIn);
+                await child.run(open);
+                child.release();
+                await open();
+            });
+            // 别处用同一个令牌来读这个平台：用任务手里的密钥
             await open();
-            first();
-            first();
-            await open();
+            task.release();
+            task.release();
             expect(loaderOf(directory).requests).toHaveLength(1);
             expect(loaderOf(directory).closed).toBe(0);
-            second();
             expect((await failure()).failure).toBe('not-allowed');
             expect(loaderOf(directory).requests).toHaveLength(2);
+        });
+
+        it('every task runs with an authorization of its own: one that starts while another runs waits for it, and asks then', async () => {
+            signIn(TOKEN);
+            await open();
+            const first = await use();
+            // 第二个任务在第一个跑着的时候创建（令牌相同，不领），然后开始跑
+            await open();
+            let second: Awaited<ReturnType<typeof use>> | undefined;
+            const starting = use().then((hold) => { second = hold; });
+            await tick();
+            expect(second).toBeUndefined();
+            expect(loaderOf(directory).requests).toHaveLength(1);
+            expect(loaderOf(directory).closed).toBe(0);
+            first.release();
+            // 第一个跑完：第二个向服务端领自己的那一次，不沿用第一个的
+            await starting;
+            expect(loaderOf(directory).requests).toEqual([{ accessToken: TOKEN, environment: 'dev' }, { accessToken: TOKEN, environment: 'dev' }]);
+            second!.release();
+
+            // 等的时候服务端改了主意：轮到它时领不到，不跑
+            await open();
+            const running = await use();
+            const refusedStart = use();
+            service.mockReturnValue('Key request failed (HTTP 403)');
+            await tick();
+            running.release();
+            await expect(refusedStart).rejects.toMatchObject({ failure: 'not-allowed' });
+        });
+
+        it('a use with another sign-in waits for the running task, which keeps its key; the next task runs with the new one', async () => {
+            signIn(TOKEN);
+            await open();
+            const first = await use();
+            // 任务跑着的时候换了授权
+            signIn(OTHER_TOKEN);
+            let opened = false;
+            const other = open().then(() => { opened = true; });
+            const starting = use();
+            await tick();
+            expect(opened).toBe(false);
+            // 正在跑的任务照旧用它自己的那一次授权：它手里的密钥没被收走，它里面再用到这个平台也不去领
+            await first.run(async () => {
+                await tick();
+                await open();
+                (await use()).release();
+            });
+            expect(loaderOf(directory).requests).toEqual([{ accessToken: TOKEN, environment: 'dev' }]);
+            expect(loaderOf(directory).closed).toBe(0);
+            expect(loaderOf(directory).open).toBe(true);
+
+            first.release();
+            await other;
+            const second = await starting;
+            // 新的授权只领了一次：创建时领的那一次，任务开始跑时用的就是它
+            expect(loaderOf(directory).requests.map((request) => request.accessToken)).toEqual([TOKEN, OTHER_TOKEN]);
+            expect(second.signIn).not.toBe(first.signIn);
+            second.release();
+        });
+
+        it('a task that starts with another token than it was created with asks with the token it has now', async () => {
+            signIn(TOKEN);
+            await open();
+            signIn(OTHER_TOKEN);
+            const task = await use();
+            expect(loaderOf(directory).requests.map((request) => request.accessToken)).toEqual([TOKEN, OTHER_TOKEN]);
+            task.release();
         });
 
         it('a task that starts while the key is being asked for waits for the answer', async () => {
@@ -247,18 +328,23 @@ describe('platform packages released with a server-managed key', () => {
             let answer!: (reported: string | undefined) => void;
             service.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
             const asking = open();
-            const starting = usePlatformKey(directory, 'openpaas');
-            await new Promise((resolve) => setTimeout(resolve, 5));
+            const starting = use();
+            await tick();
             answer(undefined);
             await asking;
-            (await starting)();
+            (await starting).release();
+            expect(loaderOf(directory).requests).toHaveLength(2);
 
+            // 那一次被拒绝：任务自己再领，也被拒绝
             const refusing = open();
-            const refusedStart = usePlatformKey(directory, 'openpaas');
-            await new Promise((resolve) => setTimeout(resolve, 5));
+            const refusedStart = use();
+            await tick();
             answer('Key request failed (HTTP 401)');
             await expect(refusing).rejects.toMatchObject({ failure: 'sign-in-rejected' });
+            await tick();
+            answer('Key request failed (HTTP 401)');
             await expect(refusedStart).rejects.toMatchObject({ failure: 'sign-in-rejected' });
+            expect(loaderOf(directory).requests).toHaveLength(4);
         });
 
         it('fails without asking the service when there is no sign-in, and does not sign in on its own', async () => {
@@ -380,6 +466,7 @@ describe('platform packages released with a server-managed key', () => {
         it('a refused use leaves the key to a build that is already running with it', async () => {
             signIn(TOKEN);
             await open();
+            const task = await use();
             // 构建进行中登录过期或没了：新的使用被拒绝，正在跑的构建之后还要加载钩子，密钥不能从它手里收走
             oauth.writeSession(sessionFile, { access_token: TOKEN, expire_at: Date.now() - 1 });
             expect((await failure()).failure).toBe('sign-in-required');
@@ -387,9 +474,15 @@ describe('platform packages released with a server-managed key', () => {
             expect((await failure()).failure).toBe('sign-in-required');
             expect(loaderOf(directory).open).toBe(true);
             expect(loaderOf(directory).closed).toBe(0);
-            // 之后的每一次使用照样被拒绝，都不访问服务端；正在跑的任务照样拿得住密钥
+            // 正在跑的任务自己再用到这个平台、再起任务，照样用它已经得到的授权
+            await task.run(async () => {
+                await open();
+                (await use()).release();
+            });
+            task.release();
+            // 之后的每一次使用、之后才开始跑的任务照样被拒绝，都不访问服务端
             expect((await failure()).failure).toBe('sign-in-required');
-            (await usePlatformKey(directory, 'openpaas'))();
+            expect((await failure(async () => { await use(); })).failure).toBe('sign-in-required');
             expect(loaderOf(directory).requests).toHaveLength(1);
         });
 
@@ -554,27 +647,29 @@ describe('platform packages released with a server-managed key', () => {
             await manager.init();
             // 第一次构建：领到密钥，任务跑着的时候它里面再用到这个平台不再领
             await manager.ensurePlatform('openpaas');
-            const release = await manager.usePlatformKey('openpaas');
+            const task = await manager.usePlatformKey('openpaas');
+            await task!.run(() => manager.ensurePlatform('openpaas'));
             await manager.ensurePlatform('openpaas');
             expect(loaderOf(directory).requests).toHaveLength(1);
-            release!();
-            release!();
+            task!.release();
+            task!.release();
 
             // 第二次构建：登录没变，照样再领一次
             await manager.ensurePlatform('openpaas');
             expect(loaderOf(directory).requests).toHaveLength(2);
 
-            // 第三次构建：服务端对同一个令牌改了决定，构建失败，之后开始跑的任务也拿不到密钥
+            // 第三次构建：服务端对同一个令牌改了决定，构建失败，之后开始跑的任务自己去领也拿不到密钥
             service.mockReturnValue('Key request failed (HTTP 403)');
             await expect(manager.ensurePlatform('openpaas')).rejects.toMatchObject({ failure: 'not-allowed' });
             expect(loaderOf(directory).requests).toHaveLength(3);
             expect(loaderOf(directory).open).toBe(false);
             await expect(manager.usePlatformKey('openpaas')).rejects.toMatchObject({ failure: 'not-allowed' });
+            expect(loaderOf(directory).requests).toHaveLength(4);
 
             // 服务端重新放行后恢复，不用重启
             service.mockReturnValue(undefined);
             await expect(manager.ensurePlatform('openpaas')).resolves.toBe(true);
-            (await manager.usePlatformKey('openpaas'))!();
+            (await manager.usePlatformKey('openpaas'))!.release();
         });
 
         it('a registered platform is asked for again after another sign-in, and refused without one', async () => {

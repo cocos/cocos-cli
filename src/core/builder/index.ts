@@ -76,21 +76,33 @@ function ensureBuildLogSink(options: { logDest?: string; taskName?: string; plat
     return options.logDest;
 }
 
+/** 一个平台的任务跑的时候拿住的东西 */
+interface PlatformHold {
+    /** 在里面跑任务：任务自己再起的子平台、后续阶段都算在这一次授权里，不再向服务端领密钥 */
+    run<T>(task: () => Promise<T>): Promise<T>;
+    /** 任务结束时（不论成败）放手 */
+    release(): void;
+}
+
 /**
- * 一个平台的任务开始跑时拿住的两样东西，返回任务结束时放手的函数：
+ * 一个平台的任务开始跑时拿住两样东西：
  * 加密发布的平台包的密钥（任务跑完之前留在它手里，这期间不再向服务端领），和 openpaas 平台干活用的令牌。
- * 任务里再起的子平台、后续阶段都算在这一次里。
+ * 两样出自同一次授权：密钥是用哪个令牌领的，平台干活用的就是哪个令牌。
+ * 这个平台有别的任务正在跑时，在这里等它跑完。
  */
-async function holdPlatform(platform: string, packageOptions: Record<string, unknown> | undefined): Promise<() => void> {
-    const releaseKey = await pluginManager.usePlatformKey(platform);
+async function holdPlatform(platform: string, packageOptions: Record<string, unknown> | undefined): Promise<PlatformHold> {
+    const key = await pluginManager.usePlatformKey(platform);
     try {
-        const releaseAccessToken = holdPlatformAccessToken(platform, packageOptions, { protectedPackage: Boolean(releaseKey) });
-        return () => {
-            releaseAccessToken();
-            releaseKey?.();
+        const releaseAccessToken = holdPlatformAccessToken(platform, packageOptions, { authorized: key?.signIn });
+        return {
+            run: (task) => key ? key.run(task) : task(),
+            release: () => {
+                releaseAccessToken();
+                key?.release();
+            },
         };
     } catch (error) {
-        releaseKey?.();
+        key?.release();
         throw error;
     }
 }
@@ -99,11 +111,11 @@ async function holdPlatform(platform: string, packageOptions: Record<string, unk
 function heldWhileRunning<T extends { run(): Promise<unknown> }>(task: T, platform: string, packageOptions: Record<string, unknown> | undefined): T {
     const run = task.run.bind(task);
     task.run = (async () => {
-        const release = await holdPlatform(platform, packageOptions);
+        const hold = await holdPlatform(platform, packageOptions);
         try {
-            return await run();
+            return await hold.run(run);
         } finally {
-            release();
+            hold.release();
         }
     }) as T['run'];
     return task;
@@ -343,7 +355,7 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
 
     const restoreLogSink = newConsole.createLogSinkRestorer();
     ensureBuildLogSink(options, options.taskName, options.logDest);
-    let releasePlatform: (() => void) | undefined;
+    let hold: PlatformHold | undefined;
 
     try {
         // The saved build options are read first: they name the engine the stage will use, and
@@ -358,13 +370,10 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
         // for a package with a server-managed key.
         await ensureStagePlatform(options.platform, stageName);
         // Held while the stage of this platform, and of the child platforms it cascades to, runs.
-        releasePlatform = await holdPlatform(options.platform, buildOptions.packages?.[options.platform]);
-        let result: IBuildResultData;
-        if (shouldCascadeBuildStage(options, buildOptions)) {
-            result = await executeBuildStageTaskCascade(taskId, stageName, options, buildOptions, onProgress, restoreLogSink);
-        } else {
-            result = await executeSingleBuildStageTask(taskId, stageName, options, buildOptions, onProgress, restoreLogSink);
-        }
+        hold = await holdPlatform(options.platform, buildOptions.packages?.[options.platform]);
+        const result = await hold.run(() => shouldCascadeBuildStage(options, buildOptions)
+            ? executeBuildStageTaskCascade(taskId, stageName, options, buildOptions, onProgress, restoreLogSink)
+            : executeSingleBuildStageTask(taskId, stageName, options, buildOptions, onProgress, restoreLogSink));
         if (result.code !== BuildExitCode.BUILD_SUCCESS) {
             restoreLogSink();
         }
@@ -373,7 +382,7 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
         console.error(error);
         return { code: BuildExitCode.BUILD_FAILED, reason: error?.message || String(error) };
     } finally {
-        releasePlatform?.();
+        hold?.release();
         restoreLogSink();
     }
 }

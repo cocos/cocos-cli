@@ -1,6 +1,6 @@
-import { createHash } from 'crypto';
+import { AsyncLocalStorage } from 'async_hooks';
 import { join } from 'path';
-import { ACCESS_TOKEN_ENV, describeMissingBuildToken, resolveBuildToken, type BuildToken } from '../../auth/build-token';
+import { ACCESS_TOKEN_ENV, buildTokenDigest, describeMissingBuildToken, resolveBuildToken, type BuildToken } from '../../auth/build-token';
 import { isPlatformAccessTokenGiven } from './platform-token';
 
 /**
@@ -19,6 +19,11 @@ import { isPlatformAccessTokenGiven } from './platform-token';
  * the platform does not load, and what is built for it fails with one of the errors below. Every build asks
  * again, and a key the service no longer releases ends with the tasks that were running with it. Nothing here
  * signs in on its own. The caller, a person or an agent, reads the error and decides.
+ *
+ * A package holds one key at a time: its loader drops the key it holds when it asks again. So one task runs
+ * with a package at a time, together with what it starts itself (child platforms, later stages). Each task runs
+ * with an authorization of its own, made with the token it then works with; a task that starts while another
+ * one runs waits for it to end, and asks then.
  */
 export interface PlatformKeyIdentity {
     releaseId: string;
@@ -84,18 +89,34 @@ export function readPlatformKeyIdentity(manifest: { cocosPlatformKey?: unknown }
 
 interface OpenPackage {
     loader: PlatformLoader;
-    /** Which token the key was fetched with: a digest, not the token. */
+    /** Which token the key was fetched with: a digest, not the token (buildTokenDigest). */
     signIn: string;
+    /** A task has started to run with this authorization. The next task asks for one of its own. */
+    taken: boolean;
 }
 
 /** Packages whose key is in the loader's memory, by package directory. */
 const open = new Map<string, OpenPackage>();
 /** One request per package at a time: the loader drops the key it holds when another initialization starts. */
 const pending = new Map<string, { signIn: string; request: Promise<void> }>();
-/** How many tasks are running with the key of a package. */
+/** How many tasks are running with the key of a package: one task, and the tasks it started itself. */
 const running = new Map<string, number>();
-/** Why the service last refused the key of a package, until it releases it again. */
-const refused = new Map<string, PlatformKeyError>();
+/** Who waits for the tasks that run with a package to end. */
+const waiting = new Map<string, Array<() => void>>();
+/** The task that is running with a package, named by a value only it and what it starts know. */
+const holder = new Map<string, symbol>();
+/** The packages the task that is running here holds, each with the name it holds it under. Everything the task starts is inside. */
+const holding = new AsyncLocalStorage<ReadonlyMap<string, symbol>>();
+
+/** What a task holds while it runs with a package (usePlatformKey). */
+export interface PlatformKeyHold {
+    /** The authorization the task runs with: the digest of its token (buildTokenDigest). */
+    signIn: string;
+    /** Runs the task. What it starts for this package inside belongs to its authorization, and does not ask again. */
+    run<T>(task: () => Promise<T>): Promise<T>;
+    /** Called when the task has ended, however it ended. */
+    release(): void;
+}
 
 /** Whether the configuration and hooks of this package can be loaded now. */
 export function isPlatformKeyOpen(root: string): boolean {
@@ -107,24 +128,22 @@ export function isPlatformKeyOpen(root: string): boolean {
  * build. Every use asks, also when the key is already held: what the service decides for a token can change,
  * and a key fetched once must not authorize every later build of a long-running program.
  *
- * Two cases do not ask. Requests made at the same time with the same token share one request and its answer.
- * And while a task runs with the key (usePlatformKey), a use with the same token belongs to what that task was
- * authorized for, and asking would take the key from under it: the loader drops the key it holds before it asks.
+ * Three cases do not ask. Requests made at the same time with the same token share one request and its answer.
+ * A use made by the task that runs with the key, or by what it started, belongs to the authorization of that
+ * task, whatever the token is by now. And a use from elsewhere with the token of the running task is answered
+ * by the key that task holds: asking would take the key from under it. Such a use reads the platform; a task
+ * that then starts to run asks for itself (usePlatformKey).
  *
- * Without a token it refuses, and leaves a key that is held to the tasks that are running with it.
+ * A use from elsewhere with another token waits until the running task has ended, and asks then.
+ *
+ * Without a token it refuses, and leaves a key that is held to the task that is running with it.
  */
 export async function openPlatformKey(root: string, platform: string, identity: PlatformKeyIdentity, options: PlatformKeyOptions = {}): Promise<void> {
-    const env = options.env ?? process.env;
-    for (;;) {
-        const token = resolveBuildToken({ env, sessionFile: options.sessionFile });
-        if (token.accessToken === undefined) {
-            // A token given in the variable is not what the client cocos-cli builds with. Say so to the one who set it.
-            const ignored = token.source === 'sign-in' && isPlatformAccessTokenGiven(env)
-                ? ` ${ACCESS_TOKEN_ENV} is set, and is read only for another client than ${token.clientId} (COCOS_OAUTH_CLIENT_ID).` : '';
-            throw new PlatformKeyError(platform, token.source === 'environment' ? 'token-required' : 'sign-in-required',
-                describeMissingBuildToken(token, `Building ${platform}`) + ignored);
-        }
-        const signIn = createHash('sha256').update(token.clientId).update('\n').update(token.accessToken).digest('hex');
+    if (isHeldHere(root)) {
+        return;
+    }
+    for (let told = false; ;) {
+        const { token, signIn } = readToken(platform, options);
         const asking = pending.get(root);
         if (asking) {
             if (asking.signIn === signIn) {
@@ -134,13 +153,79 @@ export async function openPlatformKey(root: string, platform: string, identity: 
             await asking.request.catch(() => undefined);
             continue;
         }
-        if (open.get(root)?.signIn === signIn && running.get(root)) {
-            return;
+        if (running.get(root)) {
+            if (open.get(root)?.signIn === signIn) {
+                return;
+            }
+            told = tellWaiting(platform, told);
+            await ended(root);
+            continue;
         }
-        const request = fetchPlatformKey(root, platform, identity, token, signIn, options.load).finally(() => pending.delete(root));
-        pending.set(root, { signIn, request });
-        return request;
+        return ask(root, platform, identity, token, signIn, options.load);
     }
+}
+
+/**
+ * Called where a task starts to run with the package. Returns what the task holds until it has ended.
+ *
+ * The task runs with an authorization of its own, made with the token it has now: the one it was created with
+ * (openPlatformKey) when no task has run with it since and the token is the same, otherwise one it asks for
+ * here. While another task runs with the package it waits: the key that task holds must stay with it, and the
+ * service is asked for this task when that one has ended.
+ *
+ * A task started by the task that runs with the key shares its authorization.
+ *
+ * Throws what the service answered when it refuses the key to this task.
+ */
+export async function usePlatformKey(root: string, platform: string, identity: PlatformKeyIdentity, options: PlatformKeyOptions = {}): Promise<PlatformKeyHold> {
+    if (isHeldHere(root)) {
+        return hold(root, open.get(root)!.signIn, holder.get(root)!);
+    }
+    for (let told = false; ;) {
+        const { token, signIn } = readToken(platform, options);
+        const asking = pending.get(root);
+        if (asking) {
+            await asking.request.catch(() => undefined);
+            continue;
+        }
+        if (running.get(root)) {
+            told = tellWaiting(platform, told);
+            await ended(root);
+            continue;
+        }
+        const held = open.get(root);
+        if (held && held.signIn === signIn && !held.taken) {
+            held.taken = true;
+            return hold(root, signIn, Symbol(platform));
+        }
+        await ask(root, platform, identity, token, signIn, options.load);
+    }
+}
+
+/** Whether this is running inside the task that holds the key of the package. */
+function isHeldHere(root: string): boolean {
+    const name = holding.getStore()?.get(root);
+    return name !== undefined && holder.get(root) === name && open.has(root);
+}
+
+/** The token of the build as it is now, and its digest. Throws when there is none. */
+function readToken(platform: string, options: PlatformKeyOptions): { token: BuildToken; signIn: string } {
+    const env = options.env ?? process.env;
+    const token = resolveBuildToken({ env, sessionFile: options.sessionFile });
+    if (token.accessToken === undefined) {
+        // A token given in the variable is not what the client cocos-cli builds with. Say so to the one who set it.
+        const ignored = token.source === 'sign-in' && isPlatformAccessTokenGiven(env)
+            ? ` ${ACCESS_TOKEN_ENV} is set, and is read only for another client than ${token.clientId} (COCOS_OAUTH_CLIENT_ID).` : '';
+        throw new PlatformKeyError(platform, token.source === 'environment' ? 'token-required' : 'sign-in-required',
+            describeMissingBuildToken(token, `Building ${platform}`) + ignored);
+    }
+    return { token, signIn: buildTokenDigest(token.clientId, token.accessToken) };
+}
+
+function ask(root: string, platform: string, identity: PlatformKeyIdentity, token: BuildToken, signIn: string, load?: (file: string) => unknown): Promise<void> {
+    const request = fetchPlatformKey(root, platform, identity, token, signIn, load).finally(() => pending.delete(root));
+    pending.set(root, { signIn, request });
+    return request;
 }
 
 async function fetchPlatformKey(root: string, platform: string, identity: PlatformKeyIdentity, token: BuildToken, signIn: string, load?: (file: string) => unknown): Promise<void> {
@@ -151,36 +236,57 @@ async function fetchPlatformKey(root: string, platform: string, identity: Platfo
         open.delete(root);
         await loader.initialize({ accessToken: token.accessToken, environment: identity.environment });
     } catch (error) {
-        const failure = describeFailure(platform, identity, token, error);
-        refused.set(root, failure);
-        throw failure;
+        throw describeFailure(platform, identity, token, error);
     }
-    refused.delete(root);
-    open.set(root, { loader, signIn });
+    open.set(root, { loader, signIn, taken: false });
 }
 
-/**
- * Called where a task starts to run with the package, after the use that authorized it (openPlatformKey).
- * Returns what to call when the task has ended, however it ended. Until then the key stays with the task.
- *
- * Throws when the key is no longer held: between the authorization of this task and its start, the service
- * refused the key to another use, and what it refused then it refuses to this task too.
- */
-export async function usePlatformKey(root: string, platform: string): Promise<() => void> {
-    for (let asking = pending.get(root); asking; asking = pending.get(root)) {
-        await asking.request.catch(() => undefined);
-    }
-    if (!open.has(root)) {
-        throw refused.get(root) ?? new PlatformKeyError(platform, 'unavailable', `The key of ${platform} is not held any more. Build again.`);
-    }
+function hold(root: string, signIn: string, name: symbol): PlatformKeyHold {
     running.set(root, (running.get(root) ?? 0) + 1);
-    let ended = false;
-    return () => {
-        if (!ended) {
-            ended = true;
-            running.set(root, running.get(root)! - 1);
-        }
+    holder.set(root, name);
+    let released = false;
+    return {
+        signIn,
+        run: (task) => holding.run(new Map(holding.getStore()).set(root, name), task),
+        release() {
+            if (released) {
+                return;
+            }
+            released = true;
+            const left = (running.get(root) ?? 1) - 1;
+            if (left > 0) {
+                running.set(root, left);
+                return;
+            }
+            running.delete(root);
+            if (holder.get(root) === name) {
+                holder.delete(root);
+            }
+            wake(root);
+        },
     };
+}
+
+/** Resolves when no task runs with the package any more. */
+function ended(root: string): Promise<void> {
+    return new Promise((resolve) => {
+        const queue = waiting.get(root) ?? [];
+        waiting.set(root, queue);
+        queue.push(resolve);
+    });
+}
+
+function wake(root: string): void {
+    const queue = waiting.get(root);
+    waiting.delete(root);
+    queue?.forEach((resolve) => resolve());
+}
+
+function tellWaiting(platform: string, told: boolean): true {
+    if (!told) {
+        console.log(`Building ${platform} waits for the task that is running with this platform to end: its package holds one key at a time.`);
+    }
+    return true;
 }
 
 function loadPlatformLoader(root: string, load: (file: string) => unknown = require): PlatformLoader {
@@ -229,7 +335,10 @@ function describeFailure(platform: string, identity: PlatformKeyIdentity, token:
 /** Drops every key this process holds. */
 export function closePlatformKeys(): void {
     running.clear();
-    refused.clear();
+    holder.clear();
+    for (const root of [...waiting.keys()]) {
+        wake(root);
+    }
     for (const [root, { loader }] of open) {
         open.delete(root);
         try {

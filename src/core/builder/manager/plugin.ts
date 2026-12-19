@@ -19,7 +19,7 @@ import { configurationRegistry } from '../../configuration';
 import type { ICocosConfigurationPropertySchema } from '../../configuration/script/metadata';
 import { GlobalPaths } from '../../../global';
 import { ensurePlatformComponents, isPlatformInstalled, isPlatformPluginInstalled } from '../../../entry/components';
-import { isPlatformKeyOpen, openPlatformKey, usePlatformKey, readPlatformKeyIdentity, type PlatformKeyIdentity } from './platform-key';
+import { isPlatformKeyOpen, openPlatformKey, usePlatformKey, readPlatformKeyIdentity, type PlatformKeyHold, type PlatformKeyIdentity } from './platform-key';
 import { existsSync, readdirSync, realpathSync, statSync } from 'fs';
 import utils from '../../base/utils';
 import { copy, outputJSON, readJSON, readJSONSync } from 'fs-extra';
@@ -522,7 +522,8 @@ export class PluginManager extends EventEmitter {
     /**
      * 已经注册的平台再次用到时：它的包是领了密钥才加载的，就再向服务端领一次。
      * 领密钥就是这一次构建的鉴权，服务端对同一个令牌的决定会变（停用、吊销），之前领到过不算数。
-     * 只有这个平台有任务正在跑、令牌也没变时不再领：那是任务已经得到的授权，重新领会把它手里的密钥收走。
+     * 这个平台有任务正在跑时不去领，重新领会把它手里的密钥收走：任务自己和它起的子平台、后续阶段用的是任务已经得到的授权；
+     * 别处用同一个令牌来读这个平台的，用任务手里的密钥；令牌不一样的，等任务跑完再领。
      */
     private async recheckPlatformKey(platform: string) {
         const item = this.keyedPlatform(platform);
@@ -533,12 +534,13 @@ export class PluginManager extends EventEmitter {
 
     /**
      * 这个平台的任务开始跑的地方调用（在 ensurePlatform 之后）：任务跑完之前，密钥留在它手里。
-     * 返回任务结束时要调用的函数；平台的包不需要密钥时返回 undefined。
-     * 从创建任务到开始跑之间，服务端拒绝了这个包的密钥的话，这里抛出那次拒绝的原因。
+     * 返回任务拿住的东西（见 PlatformKeyHold）；平台的包不需要密钥时返回 undefined。
+     * 每个任务用自己的那一次授权跑：创建时领到的那一次还没被别的任务用过、令牌也没变，就用它，否则在这里再领一次。
+     * 这个平台有别的任务正在跑时，等它跑完再领。服务端不给这个任务密钥时，这里抛出原因。
      */
-    public async usePlatformKey(platform: string): Promise<(() => void) | undefined> {
+    public async usePlatformKey(platform: string): Promise<PlatformKeyHold | undefined> {
         const item = this.keyedPlatform(platform);
-        return item && usePlatformKey(item.root, platform);
+        return item && usePlatformKey(item.root, platform, item.identity);
     }
 
     async init() {

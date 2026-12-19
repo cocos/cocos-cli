@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { OAUTH_CLIENT_ID, defaultSessionFile, readSession, resolveClientId, sessionClientId } from './oauth';
 
 /**
@@ -52,6 +53,11 @@ export function resolveBuildToken(options: BuildTokenOptions = {}): BuildToken |
         return { clientId, source: 'sign-in', missing: 'expired' };
     }
     return { clientId, source: 'sign-in', accessToken: session.access_token };
+}
+
+/** Names a token of a client without keeping it: what is compared to tell whether two uses act with the same token. */
+export function buildTokenDigest(clientId: string, accessToken: string): string {
+    return createHash('sha256').update(clientId).update('\n').update(accessToken).digest('hex');
 }
 
 /** One sentence for the person or the agent who has to act, where `doing` is what needed the token: "Building openpaas". */
