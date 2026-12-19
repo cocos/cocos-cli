@@ -109,7 +109,8 @@ export async function queryPlatformConfig(): Promise<PlatformConfigItem[]> {
 
 export async function getPlatformBuildSchema(platform: Platform | string): Promise<PlatformBuildSchema> {
     const builder = await import('../../core/builder');
-    return builder.getPlatformBuildSchema(platform);
+    // Prepares the platform first: an encrypted platform package has no configuration to read before its key is fetched.
+    return builder.queryPlatformBuildSchema(platform);
 }
 
 export async function refreshDisplayI18nFields(): Promise<void> {
