@@ -83,6 +83,7 @@
     },
     "author": "COCOS",
     "files": [
+        "README-zh.md",
         "engine-compatibility.json",
         "engine-parts.json",
         "bin",

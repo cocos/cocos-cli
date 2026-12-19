@@ -132,6 +132,19 @@ jobs:
         id: unit-tests
         run: npm run test:quiet
 
+      # The Node contract suite can run without a browser on developer machines.
+      # Exercise both real replay paths on CI with the runner's installed Chrome.
+      - name: Verify Cocos Web playtests in Chrome
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          CHROME_PATH: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+        run: |
+          test -x "$CHROME_PATH"
+          npm install --prefix "$RUNNER_TEMP/cocos-browser" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright@1.62.1
+          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/cocos-browser/node_modules/playwright"
+          node --test --test-concurrency=1 tests/game-tools-browser.test.cjs static/game-tools/cocos-game-development/web-playtest/browser-controls.test.cjs
+
       - name: Save Jest cache
         if: steps.jest-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4

@@ -88,6 +88,45 @@ cocos --help
 
 详细命令说明请查看 [Commands 文档](docs/zh/commands.md)。
 
+## Cocos 游戏开发 Agent
+
+使用按需下载引擎分包的 CLI 且尚未安装引擎时，先在游戏根目录运行 `cocos engine install --project .`。准备 Web 试玩时可加 `--platform web-mobile`，一次装好构建需要的分包。运行 `cocos engine list --project .` 可查看本地分包状态，不会触发下载。
+
+在已有游戏的仓库根目录执行以下命令，沿用 Cocos CLI 的 Node.js 22.17.0 或以上。Playwright 和 Chromium 只在 Web 自动试玩需要时准备。
+
+```bash
+cocos agent install
+```
+
+新电脑需要同时准备试玩浏览器时，使用 `cocos agent install --with-browser`。此选项复用现有 Playwright 和 Chrome。缺少组件时，使用现有 Node.js 和 npm 按需准备 Playwright 及 Chromium。
+
+安装器将项目 Skill、规则、Hook 指引和按需读取的引擎知识作为 Markdown 放在 `docs/game-agent/cocos-game-development/`。已有 `.agents/skills/cocos-game-development/` 安装的项目沿用原布局。CLI 在 `static/game-tools/cocos-game-development/` 分发可执行工具，并单独安装到工程的 `tools/cocos-game-development/`。PinK 从 `.github/hooks/` 读取生成的 Hook 配置。
+
+可以从其他目录用 `--project <路径>` 指定游戏。接入后在受信任的 PinK 工作区中描述游戏，也可从游戏根直接调用工具：
+
+```bash
+cocos tools engine-update check
+cocos tools capabilities Node.addComponent --project . --kind api --exact
+cocos tools check-assets
+cocos tools playtest --serve
+```
+
+安装、SDK 检查和内置试玩使用同一选取顺序。安装命令传入 `--sdk <CLI 安装目录>` 时优先选用并登记该路径。之后优先使用项目显式登记的 CLI，其次使用 `COCOS_AGENT_SDK` 或 `COCOS_CLI_ROOT`，最后自动定位。分离的 Engine SDK 可用 `--engine-path <引擎目录>` 指定，也可由实际 CLI 根据项目的 `engineSdk.path` 或 `config.local.json` 定位。旧版随 CLI 提供的 `packages/engine` 也可以使用。
+
+用 `cocos --engine-path <引擎目录> tools playtest` 可以只为本次试玩选择引擎，保留项目原有绑定。普通请求会保留工程的引擎选择。宿主的 SDK、引擎或覆盖参数不匹配时，CLI 会在前台执行。托管试玩会自动构建，只有[独立键鼠射击门禁](static/game-agent/cocos-game-development/references/delivery-playtest.md)需要在 Web 构建时加 `--playtest-proof`，以核对预览文件、源码、SDK 和依赖。如指定 `--build-config`，即使文件在项目外，修改或删除它也会使记录失效。如 `engineInfo.typescript.path` 指向另一套引擎，导入和编译使用的两个引擎都会核对。升级后首次使用独立门禁需要重新构建。
+
+开工时，Agent 会检查本机 CLI 自带的开发工具和 Markdown。没有变化时不增加提示。同一份更新只提醒一次。开发者明确同意后，Agent 执行回执中的 `cocos agent update --confirm <id>`，只写入发生变化的分发文件，保留本地修改和删除。关键运行时有冲突时，整批更新会在写入前停止。
+
+旧版 Node 工程首次接入、暂缓后想重新查看，或切换 CLI 安装目录时，可让 Agent 运行 `cocos agent update`。此检查不下载 CLI，也不改变构建 SDK。手动迁移旧布局仍可用 `cocos agent install --upgrade`。
+
+安装器会启用项目 Hook，并保留已有的显式设置。试玩宿主需要 Node、Playwright 和 Chromium。运行 `cocos tools --help` 查看可用工具，运行 `cocos agent install --help` 查看安装选项。
+
+共享运行时依赖与本地定制冲突时，升级会在写入前停止并列出冲突路径。显式升级可以恢复经原清单核实的换行转换，执行前仍严格校验客户端的原始字节。
+
+开工 Hook 检查游戏实际使用的引擎和 CLI。版本有变化时，Agent 询问按本地版本学习、先同步指定 Git 上游再学习，还是暂缓。学习只复核受影响的主题，经验证的用法继续写入项目原有学习库。见[引擎增量学习流程](static/game-agent/cocos-game-development/references/updates.md)。
+
+各入口、执行文件、Markdown 专题和回归测试见[实现与逐文件说明](docs/zh/cocos-game-tools.md)。
+
 ## 🖥️ 模拟器预览
 
 模拟器构建不在 `npm run build` 内 —— `npm run release` 会自动构建，也可以单独构建：

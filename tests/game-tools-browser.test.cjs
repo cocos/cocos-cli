@@ -1,0 +1,413 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
+const { once } = require('node:events');
+const fs = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join, relative, sep } = require('node:path');
+const { test } = require('node:test');
+const { fileURLToPath, pathToFileURL } = require('node:url');
+const { promisify } = require('node:util');
+const { serveFiles } = require('../static/game-tools/cocos-game-development/scripts/serve-web.cjs');
+
+const run = promisify(execFile);
+const gate = require.resolve('../static/game-tools/cocos-game-development/scripts/playtest-gate.cjs');
+const browser = { skip: !process.env.PLAYWRIGHT_MODULE && 'Set PLAYWRIGHT_MODULE to run the browser checks' };
+
+async function fixture(t, intercept) {
+    const workspace = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'cocos-gate-browser-')));
+    t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+    const root = join(workspace, 'game');
+    fs.mkdirSync(join(root, 'assets'), { recursive: true });
+    fs.writeFileSync(join(root, 'package.json'), '{}');
+    async function serve(name) {
+        const folder = join(root, name);
+        fs.mkdirSync(folder);
+        const server = serveFiles(folder);
+        if (intercept && name === 'web') {
+            const [file] = server.listeners('request');
+            server.removeListener('request', file);
+            server.on('request', (req, res) => {
+                if (!intercept(req, res)) file(req, res);
+            });
+        }
+        server.listen(0, '127.0.0.1');
+        await once(server, 'listening');
+        t.after(() => { server.closeAllConnections(); server.close(); });
+        return 'http://127.0.0.1:' + server.address().port + '/';
+    }
+    const url = await serve('web');
+    const config = { url, probe: { hook: 'sample' }, idleMs: 60, startDelayMs: 0,
+        move: { holdMs: 70, settleMs: 150 }, jump: { holdMs: 70, settleMs: 400 }, fire: { holdMs: 80 } };
+    async function invoke(action) {
+        const env = { ...process.env, CHROME_BIN: process.env.CHROME_PATH || process.env.CHROME_BIN || '' };
+        try {
+            return await run(process.execPath, [gate, action, '--config', 'plan.json'], { cwd: root, env, timeout: 35000 });
+        } catch (error) {
+            if (error.code !== 1) throw error;
+            return error;
+        }
+    }
+    const page = (origin = url) => `<canvas id="GameCanvas" tabindex="0"></canvas><script>
+                window.sample = { x: 0, y: 0, ground: true, shot: 0 };
+                const ctx = document.querySelector('canvas').getContext('2d');
+                const gradient = ctx.createLinearGradient(0, 0, 300, 0);
+                gradient.addColorStop(0, 'red'); gradient.addColorStop(1, 'blue');
+                ctx.fillStyle = gradient; ctx.fillRect(0,0,300,150);
+            </script><script src="${origin}game.js"></script>`;
+    async function check() {
+        fs.writeFileSync(join(root, 'plan.json'), JSON.stringify(config));
+        const result = await invoke('run');
+        const dir = join(root, '.cocos-agent/playtests');
+        const { run } = JSON.parse(fs.readFileSync(join(dir, 'latest.json')));
+        assert(fs.existsSync(join(dir, run, 'report.json')), result.stdout + result.stderr);
+        return { result, report: JSON.parse(fs.readFileSync(join(dir, run, 'report.json'))) };
+    }
+    return {
+        serve, config, invoke, root, web: join(root, 'web'), page, check,
+        async replay(script, origin = url) {
+            const finish = require(gate).beginBuild(root);
+            fs.writeFileSync(join(root, 'web/index.html'), page(origin));
+            fs.writeFileSync(join(root, origin === url ? 'web' : 'cdn', 'game.js'), script);
+            finish(join(root, 'web'));
+            return check();
+        },
+    };
+}
+
+// Each action depends on the previous input, including in the replica before its next observation.
+const keyboard = `
+    onkeydown = e => {
+        if (e.code === 'KeyD') sample.x += 5;
+        if (e.code === 'Space' && sample.x === 5) {
+            sample.ground = false; sample.y = 25;
+            setTimeout(() => { sample.ground = true; sample.y = 0; sample.jumped = true; }, 200);
+        }
+        if (e.code === 'KeyJ' && sample.jumped) sample.shot++;
+    };`;
+
+test('standalone gate replays previous keys on the control and checks every input', browser, async t => {
+    const { replay, invoke } = await fixture(t);
+    const { result, report } = await replay(keyboard);
+    assert.equal(result.code ?? 0, 0, result.stderr);
+    assert.deepEqual(report.checks.slice(1).map(check => check.control.matched), [false, false, false]);
+    assert.equal(report.checks[2].control.before.x, 5);
+    assert.equal(report.checks[3].control.before.jumped, true);
+    assert.match((await invoke('status')).stdout, /^PASS /);
+});
+
+test('a change to script MIME or document policy invalidates a pass with identical bytes', browser, async t => {
+    let mode = 'original';
+    const game = await fixture(t, (req, res) => {
+        const script = req.url === '/game.js';
+        if (!script && req.url !== '/') return false;
+        const headers = {
+            'Content-Type': script ? (mode === 'mime' ? 'text/plain' : 'text/javascript') : 'text/html',
+            'X-Content-Type-Options': 'nosniff',
+        };
+        if (!script && mode === 'policy') headers['Content-Security-Policy'] = "script-src 'unsafe-inline'";
+        res.writeHead(200, headers).end(fs.readFileSync(join(game.web, script ? 'game.js' : 'index.html')));
+        return true;
+    });
+    const first = await game.replay(keyboard);
+    assert.equal(first.report.status, 'PASS');
+    assert.match((await game.invoke('status')).stdout, /^PASS /);
+    for (mode of ['mime', 'policy']) {
+        const status = await game.invoke('status');
+        assert.equal(status.code, 1, mode);
+        assert.match(status.stdout, /^NEEDS_PLAYTEST.*响应头/);
+    }
+    // Nothing on disk changed. Both responses actually stop Chrome from running game.js.
+    for (mode of ['mime', 'policy']) {
+        const { report } = await game.check();
+        assert.equal(report.status, 'FAIL', mode);
+        assert.deepEqual(report.checks.slice(1).map(check => check.status), ['FAIL', 'FAIL', 'FAIL']);
+    }
+});
+
+test('a delayed KeyD timer cannot pass a missing KeyJ handler', browser, async t => {
+    const { config, replay, invoke } = await fixture(t);
+    config.fire.settleMs = 1800;
+    const { report } = await replay(keyboard.replace('sample.x += 5;', '{ sample.x += 5; setTimeout(() => sample.shot++, 2100); }')
+        .replace("if (e.code === 'KeyJ' && sample.jumped) sample.shot++;", ''));
+    assert.equal(report.status, 'UNVERIFIED');
+    assert.equal(report.checks[3].control.matched, true);
+    assert.equal((await invoke('status')).code, 1);
+});
+
+test('replaying the previous Web output after a source edit cannot issue a new PASS', browser, async t => {
+    const { root, replay, invoke } = await fixture(t);
+    const file = join(root, 'assets/Game.js');
+    fs.writeFileSync(file, keyboard);
+    assert.equal((await replay(keyboard)).report.status, 'PASS');
+    fs.writeFileSync(file, 'onkeydown = null;');
+    const result = await invoke('run');
+    assert.equal(result.code, 1);
+    assert.match(result.stdout, /UNVERIFIED.*--playtest-proof/);
+    assert.equal((await invoke('status')).code, 1);
+});
+
+async function cliWebFixture(t) {
+    const { root, page, check, invoke } = await fixture(t);
+    const repo = join(__dirname, '..');
+    const sdk = join(root, '../fixture SDK');
+    const engine = join(sdk, 'packages/engine');
+    const scripts = 'static/game-tools/cocos-game-development/scripts';
+    fs.mkdirSync(engine, { recursive: true });
+    fs.writeFileSync(join(engine, 'package.json'), '{"version":"4.0.0"}');
+    fs.writeFileSync(join(sdk, 'package.json'), '{"name":"cocos-cli","version":"1.0.0"}');
+    fs.copyFileSync(join(repo, 'engine-parts.json'), join(sdk, 'engine-parts.json'));
+    fs.cpSync(join(repo, scripts), join(sdk, scripts), { recursive: true });
+    // Keep CLI parsing, build config loading and proof generation real. Only
+    // the launcher uses a fixture builder that combines the engine and scene.
+    const entry = join(sdk, 'cli.cjs');
+    fs.writeFileSync(entry, `
+        const fs = require('node:fs'), { join } = require('node:path');
+        const { GlobalPaths } = require(${JSON.stringify(join(repo, 'src/global.ts'))});
+        const Launcher = require(${JSON.stringify(join(repo, 'src/core/launcher.ts'))}).default;
+        Launcher.prototype.import = async () => {
+            GlobalPaths.workspace = __dirname;
+            require('node:assert/strict').equal(fs.realpathSync.native(GlobalPaths.enginePath),
+                fs.realpathSync.native(join(__dirname, 'packages/engine')));
+        };
+        Launcher.prototype.close = async () => {};
+        Launcher.prototype.build = async function (platform, { startScene, engineInfo }) {
+            const dest = join(this.projectPath, 'web');
+            fs.writeFileSync(join(dest, 'index.html'), ${JSON.stringify(page())});
+            const input = engineInfo ? fs.readFileSync(join(engineInfo.typescript.path, 'cocos/input.ts'), 'utf8') : '';
+            const scene = fs.readFileSync(join(this.projectPath, 'assets', startScene + '.js'), 'utf8');
+            fs.writeFileSync(join(dest, 'game.js'), input + scene);
+            return { code: 0, dest };
+        };
+        require(${JSON.stringify(join(repo, 'src/cli.ts'))});
+    `);
+    const config = '../external build.json';
+    const configure = options => fs.writeFileSync(join(root, config), JSON.stringify(options));
+    async function build() {
+        const built = await run(process.execPath, ['--import', pathToFileURL(require.resolve('tsx')).href, entry, '--engine-path', engine,
+            'build', '--project', '.', '--platform', 'web-mobile', '--build-config', config, '--playtest-proof'], {
+            cwd: root, env: { ...process.env, TSX_TSCONFIG_PATH: join(repo, 'tsconfig.json') },
+        });
+        assert.match(built.stdout, /Build completed successfully/, built.stdout + built.stderr);
+        return check();
+    }
+    return { root, configure, build, invoke };
+}
+
+async function assertProofExpiresAfter({ build, invoke }, change) {
+    assert.equal((await build()).report.status, 'PASS');
+    assert.match((await invoke('status')).stdout, /^PASS /);
+    change();
+    const status = await invoke('status');
+    const stale = await invoke('run');
+    const { report } = await build();
+    assert.equal(report.status, 'FAIL');
+    assert.deepEqual(report.checks.slice(1).map(check => check.status), ['PASS', 'PASS', 'FAIL']);
+    assert.deepEqual([status.code ?? 0, stale.code ?? 0], [1, 1], status.stdout + stale.stdout);
+    assert.match(status.stdout, /^NEEDS_PLAYTEST/);
+    assert.match(stale.stdout, /^UNVERIFIED/);
+}
+
+test('standalone proof expires when only the external build config selects a different start scene', browser, async t => {
+    const game = await cliWebFixture(t);
+    fs.writeFileSync(join(game.root, 'assets/ready.js'), keyboard);
+    fs.writeFileSync(join(game.root, 'assets/broken.js'), keyboard.replace('sample.shot++;', 'return;'));
+    game.configure({ startScene: 'ready' });
+    await assertProofExpiresAfter(game, () => game.configure({ startScene: 'broken' }));
+});
+
+test('standalone proof expires when only the configured compilation engine changes', browser, async t => {
+    const game = await cliWebFixture(t);
+    // Engine B is outside both the project and the SDK used for import.
+    const engine = join(game.root, '../compile engine');
+    fs.mkdirSync(join(engine, 'cocos'), { recursive: true });
+    fs.writeFileSync(join(engine, 'package.json'), '{"version":"4.0.0"}');
+    const input = join(engine, 'cocos/input.ts');
+    fs.writeFileSync(input, 'function fire() { sample.shot++; }');
+    fs.writeFileSync(join(game.root, 'assets/play.js'), keyboard.replace('sample.shot++;', 'fire();'));
+    game.configure({ startScene: 'play', engineInfo: { typescript: { path: engine } } });
+    await assertProofExpiresAfter(game, () => fs.writeFileSync(input, 'function fire() {}'));
+});
+
+test('a mapped module re-export loads the same code in both trees and a sibling edit expires the proof', browser, async t => {
+    const { ModLo } = require('@cocos/creator-programming-mod-lo/lib/mod-lo');
+    const { rollup } = require('rollup');
+    const { copyProject } = require('../static/game-tools/cocos-game-development/web-playtest/client.cjs');
+    const { root, replay, invoke } = await fixture(t);
+    fs.mkdirSync(join(root, 'settings'));
+    fs.mkdirSync(join(root, 'local-rules'));
+    const importMap = join(root, 'map.json');
+    fs.writeFileSync(join(root, 'settings/cocos.config.json'), JSON.stringify({ script: { importMap } }));
+    fs.writeFileSync(importMap, JSON.stringify({
+        imports: { 'game-rules': './fallback.mjs' },
+        scopes: { [pathToFileURL(join(root, 'assets') + sep).href]: {
+            'game-rules': pathToFileURL(join(root, 'local-rules/rules.mjs')).href,
+        } },
+    }));
+    fs.writeFileSync(join(root, 'fallback.mjs'), 'export function fire() {}');
+    fs.writeFileSync(join(root, 'assets/play.mjs'), "import { fire } from 'game-rules';\n" + keyboard.replace('sample.shot++;', 'fire();'));
+    fs.writeFileSync(join(root, 'local-rules/rules.mjs'), "export { fire } from './fire.mjs';");
+    const sibling = 'local-rules/fire.mjs';
+    fs.writeFileSync(join(root, sibling), 'export function fire() { sample.shot++; }');
+
+    // Use the effective map in each tree independently of the snapshot code.
+    async function compile(project) {
+        const { script } = JSON.parse(fs.readFileSync(join(project, 'settings/cocos.config.json'), 'utf8'));
+        const map = script.importMap.startsWith('project://')
+            ? join(project, script.importMap.slice('project://'.length)) : script.importMap;
+        const modLo = new ModLo({ _compressUUID: uuid => uuid, preserveSymlinks: false });
+        modLo.setImportMap(JSON.parse(fs.readFileSync(map, 'utf8')), pathToFileURL(map));
+        modLo.setAssetPrefixes([pathToFileURL(join(project, 'assets') + sep).href]);
+        const bundle = await rollup({
+            input: join(project, 'assets/play.mjs'),
+            plugins: [{
+                name: 'cocos-project-modules',
+                resolveId(id, importer) {
+                    if (!importer) return id;
+                    const resolved = modLo.resolve(id, pathToFileURL(importer), 'esm');
+                    assert.equal(resolved.isExternal, false, id);
+                    return fileURLToPath(resolved.url);
+                },
+            }],
+        });
+        try {
+            assert.ok(bundle.watchFiles.includes(join(project, sibling)));
+            const { output } = await bundle.generate({ format: 'iife' });
+            return { modules: bundle.watchFiles.map(file => relative(project, file)).sort(), code: output[0].code };
+        } finally { await bundle.close(); }
+    }
+
+    let attempt = 0;
+    async function build() {
+        const shadow = join(root, '..', 'shadow-' + ++attempt);
+        copyProject(root, shadow);
+        const original = await compile(root);
+        const staged = await compile(shadow);
+        assert.deepEqual(staged, original);
+        return replay(staged.code);
+    }
+
+    await assertProofExpiresAfter({ build, invoke }, () => fs.writeFileSync(join(root, sibling), 'export function fire() {}'));
+});
+
+test('standalone proof expires when only a hoisted gameplay package changes', browser, async t => {
+    const { cjsResolve } = require('@cocos/creator-programming-mod-lo/lib/resolver/cjs-resolve');
+    const { root, replay, invoke } = await fixture(t);
+    const entry = join(root, 'assets/Game.js');
+    const rules = join(root, '../node_modules/game-rules');
+    const file = join(rules, 'index.js');
+    fs.mkdirSync(rules, { recursive: true });
+    fs.writeFileSync(join(rules, 'package.json'), '{"name":"game-rules","version":"1.0.0","main":"index.js"}');
+    fs.writeFileSync(entry, keyboard.replace('sample.jumped)', "sample.jumped && require('game-rules'))"));
+    // Resolve the package from the game's script on each build. No project-local install or link.
+    function rebuild() {
+        const resolved = fileURLToPath(cjsResolve('game-rules', pathToFileURL(entry)));
+        assert.equal(resolved, file);
+        const enabled = require(resolved);
+        delete require.cache[resolved];
+        return replay(fs.readFileSync(entry, 'utf8').replace("require('game-rules')", String(enabled)));
+    }
+
+    fs.writeFileSync(file, 'module.exports = true;');
+    assert.equal((await rebuild()).report.status, 'PASS');
+    assert.match((await invoke('status')).stdout, /^PASS /);
+    fs.writeFileSync(file, 'module.exports = false;');
+    assert.equal((await invoke('status')).code, 1);
+    const stale = await invoke('run');
+    assert.equal(stale.code, 1);
+    assert.match(stale.stdout, /^UNVERIFIED/);
+    const { report } = await rebuild();
+    assert.equal(report.status, 'FAIL');
+    assert.deepEqual(report.checks.slice(1).map(check => check.status), ['PASS', 'PASS', 'FAIL']);
+    fs.writeFileSync(file, 'module.exports = true;');
+    assert.match((await rebuild()).result.stdout, /^PASS /);
+});
+
+test('standalone gate rechecks an extensionless static gameplay file', browser, async t => {
+    const { web, replay, invoke } = await fixture(t);
+    const file = join(web, 'game-rules');
+    fs.writeFileSync(file, 'enabled');
+    const script = `fetch('/game-rules').then(r => r.text()).then(value => {
+        if (value === 'enabled') { ${keyboard} }
+    });`;
+    const { result, report } = await replay(script);
+    assert.equal(result.code ?? 0, 0, result.stderr);
+    assert.match(report.build.files['/game-rules'], /^[a-f0-9]{64}$/);
+    assert.match((await invoke('status')).stdout, /^PASS /);
+    fs.writeFileSync(file, 'disabled');
+    assert.match((await invoke('status')).stdout, /NEEDS_PLAYTEST.*构建内容已改变/);
+    const changed = await replay(script);
+    assert.deepEqual(changed.report.checks.slice(1).map(check => check.status), ['FAIL', 'FAIL', 'FAIL']);
+});
+
+test('an extensionless JSON file served by a second origin never authorizes reuse', browser, async t => {
+    let enabled = true;
+    const cdn = require('node:http').createServer((_request, response) => {
+        response.writeHead(200, {'Content-Type':'application/json', 'Access-Control-Allow-Origin':'*'});
+        response.end(JSON.stringify({enabled}));
+    });
+    t.after(() => { cdn.closeAllConnections(); cdn.close(); });
+    cdn.listen(0, '127.0.0.1');
+    await once(cdn, 'listening');
+    const { replay, invoke } = await fixture(t);
+    const script = `fetch("http://127.0.0.1:${cdn.address().port}/rules").then(r => r.json()).then(data => {
+        if (data.enabled) { ${keyboard} }
+    });`;
+    const { report, result } = await replay(script);
+    assert.equal(report.status, 'UNVERIFIED');
+    assert.match(result.stderr, /跨域/);
+    enabled = false;
+    assert.equal((await invoke('status')).code, 1);
+    assert.equal((await replay(script)).report.status, 'FAIL');
+});
+
+test('a redirect cannot silently move script execution away from the captured URL', browser, async t => {
+    const { web, replay, invoke } = await fixture(t, (req, res) => {
+        if (req.url === '/game.js') return res.writeHead(302, { Location: '/v1.js' }).end();
+    });
+    fs.writeFileSync(join(web, 'v1.js'), keyboard);
+    const { result, report } = await replay('');
+    assert.equal(report.status, 'UNVERIFIED');
+    assert.match(result.stderr, /重定向/);
+    assert.equal((await invoke('status')).code, 1);
+});
+
+test('a body that never finishes has a capture deadline even if gameplay passed', browser, async t => {
+    const { replay, invoke } = await fixture(t, (req, res) => {
+        if (req.url === '/texture.png') {
+            res.writeHead(200, { 'Content-Type': 'image/png' });
+            res.write('partial');
+            return true;
+        }
+    });
+    const { result, report } = await replay(keyboard + "fetch('/texture.png').then(r => r.arrayBuffer());");
+    assert.equal(result.code, 1);
+    assert.equal(report.status, 'UNVERIFIED');
+    assert(report.checks.every(check => check.status === 'PASS'));
+    assert.match(result.stderr, /采集超时/);
+    assert.equal((await invoke('status')).code, 1);
+});
+
+test('standalone gate rejects a timer-only change late in the settling window', browser, async t => {
+    const { config, replay, invoke } = await fixture(t);
+    config.move.settleMs = 1100;
+    const { result, report } = await replay(`
+        document.querySelector('canvas').onclick = () => setTimeout(() => sample.x += 5, 800);
+    `);
+    assert.equal(result.code, 1);
+    assert.equal(report.status, 'UNVERIFIED');
+    assert.equal(report.checks[1].control.matched, true);
+    assert.equal(report.checks[1].status, 'UNVERIFIED');
+    assert.equal((await invoke('status')).code, 1);
+});
+
+test('standalone gate withholds a receipt when a separate origin supplies the gameplay script', browser, async t => {
+    const { serve, replay, invoke } = await fixture(t);
+    const { result, report } = await replay(keyboard, await serve('cdn'));
+    assert.equal(result.code, 1);
+    assert.equal(report.status, 'UNVERIFIED');
+    assert.deepEqual(report.checks.map(check => check.status), ['PASS', 'PASS', 'PASS', 'PASS']);
+    assert.match(result.stderr, /跨域/);
+    assert.equal((await invoke('status')).code, 1);
+});
