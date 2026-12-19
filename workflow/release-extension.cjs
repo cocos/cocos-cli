@@ -49,6 +49,8 @@ function usesPlatformReleaseLock() {
 
 async function prepareReleaseFiles(options) {
     const prepared = await selectReleaseFiles(options);
+    const host = process.platform + '-' + process.arch;
+    const loaders = new Set(prepared.files.map(file => file.path).filter(path => path.endsWith('/platform-loader.node')));
     // Local checkouts and release extensions can also supply plugins. Validate the final SDK inputs.
     for (const file of prepared.files) {
         const match = /^packages\/platforms\/([^/]+)\/package\.json$/i.exec(file.path);
@@ -59,6 +61,14 @@ async function prepareReleaseFiles(options) {
         if (Object.hasOwn(manifest, 'cocosPlatformKey')) {
             throw new Error('Cannot use a server-managed platform package in the SDK: ' + match[1]);
         }
+        const targets = manifest.cocosPlatformTargets;
+        // Single-target plugins can use the protected loader without declaring a target list.
+        if (targets === undefined && manifest.contributes?.builder?.config !== './loader/config.cjs') continue;
+        if (targets !== undefined && (!Array.isArray(targets) || !targets.includes(host))) {
+            throw new Error(`Platform plugin ${match[1]} does not support ${host}`);
+        }
+        const loader = `packages/platforms/${match[1]}/loader/${host}/platform-loader.node`;
+        if (!loaders.has(loader)) throw new Error('Missing platform loader: ' + loader);
     }
     return prepared;
 }

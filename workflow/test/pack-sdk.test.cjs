@@ -111,7 +111,7 @@ test('local SDK packaging walks the loader directory and keeps only the target O
     const host = process.platform + '-' + process.arch;
     const otherArch = process.arch === 'x64' ? 'arm64' : 'x64';
     const targets = [host, process.platform + '-' + otherArch, (process.platform === 'darwin' ? 'win32' : 'darwin') + '-' + process.arch];
-    write(options.source, 'packages/platforms/example/package.json', { name: 'example' });
+    write(options.source, 'packages/platforms/example/package.json', { name: 'example', cocosPlatformTargets: targets });
     for (const target of targets) write(options.source, prefix + target + '/platform-loader.node', target);
     for (const name of ['config.cjs', 'loader.cjs', 'modules.json', 'private.js']) write(options.source, prefix + name, 'data');
     const expected = ['config.cjs', 'loader.cjs', 'modules.json', host + '/platform-loader.node'].sort();
@@ -121,6 +121,32 @@ test('local SDK packaging walks the loader directory and keeps only the target O
     await packSdk(options);
     const manifest = JSON.parse(fs.readFileSync(path.join(options.output, 'cli-sdk.json')));
     assert.deepEqual(loaders(manifest.files.map(file => file.path)), expected);
+});
+
+test('both SDK entry points reject local plugins without a usable host loader', async t => {
+    const { collectReleaseFiles } = require('../release-files');
+    const { prepareReleaseFiles } = require('../release-extension.cjs');
+    const options = fixture(t);
+    const prefix = 'packages/platforms/example/';
+    const host = process.platform + '-' + process.arch;
+    const foreign = (process.platform === 'darwin' ? 'win32' : 'darwin') + '-' + process.arch;
+    const plugin = { name: 'example', contributes: { builder: { config: './loader/config.cjs' } } };
+    for (const file of ['config.cjs', 'loader.cjs', 'modules.json', foreign + '/platform-loader.node']) {
+        write(options.source, prefix + 'loader/' + file, 'data');
+    }
+    async function check(targets, error) {
+        write(options.source, prefix + 'package.json', { ...plugin, cocosPlatformTargets: targets });
+        const { files } = await collectReleaseFiles(options.source, []);
+        await assert.rejects(prepareReleaseFiles({
+            root: options.source, target: 'release', files: files.map(path => ({ path })),
+        }), error);
+        await assert.rejects(packSdk(options), error);
+        assert.ok(!fs.existsSync(options.output));
+    }
+    await check(undefined, /Missing platform loader: packages\/platforms\/example/);
+    await check([host, foreign], /Missing platform loader: packages\/platforms\/example/);
+    write(options.source, prefix + 'loader/' + host + '/platform-loader.node', host);
+    await check([foreign], /Platform plugin example does not support/);
 });
 
 test('CLI snapshot resolves both cc declaration proxies without the original engine checkout', async t => {
