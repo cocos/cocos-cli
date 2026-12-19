@@ -1125,6 +1125,18 @@ test('only a release without business options defaults to uploading both targets
     }
 });
 
+test('explicit part and component requests cannot silently succeed without a ZIP target', () => {
+    for (const option of ['--engine-parts', '--npm-platforms']) {
+        const result = spawnSync(process.execPath, [path.join(root, 'node_modules/gulp/bin/gulp.js'), 'release',
+            '--gulpfile', 'workflow/release.js', '--electron', option, '--engine-commit', 'invalid'],
+        { cwd: root, encoding: 'utf8', timeout: 30000 });
+        assert.ifError(result.error);
+        assert.notEqual(result.status, 0);
+        assert.match(result.stdout + result.stderr, new RegExp(option + ' requires a ZIP target'));
+        assert.doesNotMatch(result.stdout, /Project Version:|Using publish directory/);
+    }
+});
+
 test('custom publish names require a single release target before any build starts', () => {
     for (const flags of [[], ['--nodejs', '--electron', '--zip']]) {
         const result = spawnSync(process.execPath, [path.join(root, 'node_modules/gulp/bin/gulp.js'), 'release',

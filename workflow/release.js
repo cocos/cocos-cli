@@ -725,6 +725,10 @@ async function releaseTask() {
     for (const config of context.configs) {
         if (config.upload) config.zip = true;
     }
+    if (!context.configs.some(config => config.zip) && (context.args.engineParts || context.args.npmPlatforms)) {
+        const option = context.args.engineParts ? '--engine-parts' : '--npm-platforms';
+        throw new Error(`${option} requires a ZIP target. Pass --zip or enable create-zip in Actions.`);
+    }
     const outputs = [];
     let buildsComplete = false;
     let failure;
