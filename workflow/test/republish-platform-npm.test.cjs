@@ -80,6 +80,26 @@ test('clones protection into a sibling, then advances its main without overwriti
     assert.equal(git(sibling, 'rev-parse', 'HEAD'), local);
 });
 
+test('platform publication recovers after an interrupted process and leaves live and legacy publishers alone', async t => {
+    const { cli, repo, sibling } = await fixture(t);
+    const lock = join(dirname(cli), '.cocos-platform-protection-release.lock');
+    const { withDirectoryLock } = require('../engine-parts');
+    await fs.mkdir(lock);
+    await assert.rejects(republishPlatformNpm(cli, repo), /legacy platform release/);
+    await fs.rmdir(lock);
+    await withDirectoryLock(lock, async () => {
+        await assert.rejects(republishPlatformNpm(cli, repo), /Timed out waiting for the lock/);
+        await assert.rejects(fs.stat(sibling), { code: 'ENOENT' });
+    });
+    execFileSync(process.execPath, ['-e', `
+        require(process.argv[1]).withDirectoryLock(process.argv[2], () => process.exit(0));
+    `, require.resolve('../engine-parts'), lock]);
+    assert.equal((await fs.readdir(lock)).length, 1);
+    git(repo, 'switch', '-c', 'remote-key-management');
+    assert.equal(await republishPlatformNpm(cli, repo, { npmReleaseId: 'cli-1-2' }), firstLock);
+    await assert.rejects(fs.stat(lock), { code: 'ENOENT' });
+});
+
 test('CLI release and SDK packing republish stale platform packages and retry by the published SHA', async t => {
     const { cli, repo, sibling } = await fixture(t);
     const env = { COCOS_NPM_URL: 'https://packages.example.test/internal/', COCOS_PLATFORM_PROTECTION_REPO: repo };
