@@ -1,6 +1,6 @@
 # 独立 CLI / Engine SDK 本地打包
 
-本入口将 CLI 和 Engine 分别打成可离线使用的目录快照。`pack:cli-sdk` 复制已构建的 CLI；`pack:engine-sdk` 先在所选引擎源码目录准备编译产物，再生成快照。两个命令都要求事先安装好依赖，不更新 Git 仓库或上传产物。CLI 发布也可以复用预编译的 Engine SDK。
+本入口将 CLI 和 Engine 分别打成可离线使用的目录快照。`pack:cli-sdk` 复制已构建的 CLI；`pack:engine-sdk` 先在所选引擎源码目录准备编译产物，再生成快照。两个命令都要求事先安装好依赖。配置了[平台插件自动补发](#从-cdn-使用已发布的平台插件)时，`pack:cli-sdk` 可能更新 protection 仓库并发布平台 npm 包。CLI 发布也可以复用预编译的 Engine SDK。
 
 ## 使用预编译 Engine SDK 发布 CLI
 
@@ -44,7 +44,7 @@ Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作�
 
 在打包机配置可读取各平台仓库的 `COCOS_SOURCE_READ_TOKEN`，或使用已登录且有相同读取权限的 GitHub CLI。使用 GitHub Actions 时，将 `COCOS_NPM_URL` 配置为 CLI 仓库的 Actions Secret。自托管打包机已有符合权限的 GitHub CLI 登录时，`COCOS_SOURCE_READ_TOKEN` 可留空。要启用自动跟随 CDN 索引，清除之前固定的 `COCOS_PLATFORM_RELEASE_LOCK_SHA256` 值。
 
-如需在平台包落后时自动补发，在打包机设置 `COCOS_PLATFORM_PROTECTION_REPO` 为可信的 protection 仓库 Git 地址。使用 GitHub Actions 时可配成 CLI 仓库的 Actions Secret。`npm run release` 会在 cocos-cli 的同级目录克隆或更新 `cocos-platform-protection` 的 `main`，执行该仓库的 `npm run release`，再按新发布的 SHA-256 下载并校验一次。已有检出中的本地修改和未发布的 `main` 提交需先处理。打包机需要该仓库的 Git 读取权限、能触发其 Actions 的 GitHub CLI 登录，以及该仓库发布所需的 CDN 和 FTP 环境变量。FTP 上传目录需与 `COCOS_NPM_URL` 对应。未配置自动补发时，发现平台包落后会停止打包。`npm run pack:cli-sdk` 只消费已发布的包。
+如需在平台包落后时自动补发，在打包机设置 `COCOS_PLATFORM_PROTECTION_REPO` 为可信的 protection 仓库 Git 地址。使用 GitHub Actions 时可配成 CLI 仓库的 Actions Secret。`npm run release` 和 `npm run pack:cli-sdk` 都会在 cocos-cli 的同级目录克隆或更新 `cocos-platform-protection` 的 `main`，执行该仓库的 `npm run release`，再按新发布的锁文件 SHA-256 下载并校验一次。已有检出中的本地修改和未发布的 `main` 提交需先处理。打包机需要该仓库的 Git 读取权限、能触发其 Actions 的 GitHub CLI 登录，以及该仓库发布所需的 CDN 和 FTP 环境变量。FTP 上传目录需与 `COCOS_NPM_URL` 对应。未配置自动补发或使用 `--dry-run` 时，发现平台包落后会停止打包。
 
 `npm run release` 和 `npm run pack:cli-sdk` 都会按照发布锁下载各平台的 npm `.tgz`，校验 commit、大小与 SHA-256，并仅保留目标系统的原生加载器。下载的插件在打包阶段安装运行时依赖，已构建的 CLI 可以直接使用这些产物，无需检出 `cocos-platform-protection` 或平台插件仓库。
 

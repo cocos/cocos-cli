@@ -4,9 +4,10 @@ const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const platformNpm = require('../release-platform-npm.cjs');
+const { packSdk, REQUIRED } = require('../pack-sdk');
 const { prepareReleaseFiles } = require('../release-extension.cjs');
 const { republishPlatformNpm } = require('../republish-platform-npm.cjs');
 const { cliNpmReleaseId } = require('../release-cli-components');
@@ -62,7 +63,7 @@ test('clones protection into a sibling, then advances its main without overwriti
     assert.equal(git(sibling, 'rev-parse', 'HEAD'), local);
 });
 
-test('CLI release republishes only a stale batch and retries by the published SHA', async t => {
+test('CLI release and SDK packing republish stale platform packages and retry by the published SHA', async t => {
     const { cli, repo, sibling } = await fixture(t);
     const env = { COCOS_NPM_URL: 'https://packages.example.test/internal/', COCOS_PLATFORM_PROTECTION_REPO: repo };
     const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
@@ -78,7 +79,7 @@ test('CLI release republishes only a stale batch and retries by the published SH
     const input = { root: cli, files, target: 'release' };
     const stale = new platformNpm.StalePlatformNpmError('Stale platform package');
     let failure;
-    const prepare = t.mock.method(platformNpm, 'preparePlatformNpmFiles', async ({ releaseLockSha256 }) => {
+    const prepare = t.mock.method(platformNpm, 'preparePlatformNpmFiles', async ({ files, releaseLockSha256 }) => {
         if (failure && !releaseLockSha256) throw failure;
         return { files, metadata: { releaseLockSha256 } };
     });
@@ -86,13 +87,25 @@ test('CLI release republishes only a stale batch and retries by the published SH
     failure = new Error('GitHub read access failed');
     await assert.rejects(prepareReleaseFiles(input), error => error === failure);
     failure = stale;
-    await assert.rejects(prepareReleaseFiles({ ...input, target: 'cli-sdk' }), error => error === stale);
     await assert.rejects(prepareReleaseFiles({ ...input, dryRun: true }), error => error === stale);
+
+    await fs.writeFile(join(cli, 'package.json'), JSON.stringify({ name: 'test-cli', version: '1.0.0' }));
+    for (const relative of REQUIRED.cli) {
+        const file = join(cli, relative);
+        await fs.mkdir(dirname(file), { recursive: true });
+        await fs.writeFile(file, 'prepared');
+    }
+    const sdk = { kind: 'cli', source: cli, output: join(cli, 'sdk-output') };
+    await assert.rejects(packSdk({ ...sdk, dryRun: true }), error => error === stale);
     await assert.rejects(fs.stat(sibling), { code: 'ENOENT' });
 
+    const releaseCallStart = prepare.mock.callCount();
     assert.equal((await prepareReleaseFiles(input)).metadata.releaseLockSha256, firstLock);
-    assert.equal(prepare.mock.callCount(), 6);
-    assert.equal(prepare.mock.calls.at(-1).arguments[0].releaseLockSha256, firstLock);
+    assert.deepEqual(prepare.mock.calls.slice(releaseCallStart).map(call => call.arguments[0].releaseLockSha256), [undefined, firstLock]);
+
+    const sdkCallStart = prepare.mock.callCount();
+    assert.equal((await packSdk(sdk)).releaseExtension.releaseLockSha256, firstLock);
+    assert.deepEqual(prepare.mock.calls.slice(sdkCallStart).map(call => call.arguments[0].releaseLockSha256), [undefined, firstLock]);
 });
 
 test('the npm publisher receives a release ID unique to the CI attempt and uses the remote key branch', async t => {
