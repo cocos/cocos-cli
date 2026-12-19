@@ -50,7 +50,7 @@ function usesPlatformReleaseLock() {
 async function prepareReleaseFiles(options) {
     const prepared = await selectReleaseFiles(options);
     const host = process.platform + '-' + process.arch;
-    const loaders = new Set(prepared.files.map(file => file.path).filter(path => path.endsWith('/platform-loader.node')));
+    const loaders = new Set(prepared.files.map(file => file.path).filter(path => path.startsWith('packages/platforms/') && path.includes('/loader/')));
     // Local checkouts and release extensions can also supply plugins. Validate the final SDK inputs.
     for (const file of prepared.files) {
         const match = /^packages\/platforms\/([^/]+)\/package\.json$/i.exec(file.path);
@@ -63,12 +63,19 @@ async function prepareReleaseFiles(options) {
         }
         const targets = manifest.cocosPlatformTargets;
         // Single-target plugins can use the protected loader without declaring a target list.
-        if (targets === undefined && manifest.contributes?.builder?.config !== './loader/config.cjs') continue;
+        const { builder, pinkBuilder } = manifest.contributes ?? {};
+        if (targets === undefined && builder?.config !== './loader/config.cjs') continue;
         if (targets !== undefined && (!Array.isArray(targets) || !targets.includes(host))) {
             throw new Error(`Platform plugin ${match[1]} does not support ${host}`);
         }
-        const loader = `packages/platforms/${match[1]}/loader/${host}/platform-loader.node`;
-        if (!loaders.has(loader)) throw new Error('Missing platform loader: ' + loader);
+        const required = [host + '/platform-loader.node', 'loader.cjs', 'modules.json'];
+        if (builder?.config === './loader/config.cjs') required.push('config.cjs');
+        if (builder?.hooks === './loader/hooks.cjs') required.push('hooks.cjs');
+        if (pinkBuilder?.customExtensionHost === './loader/extension-host.cjs') required.push('extension-host.cjs');
+        for (const name of required) {
+            const loader = `packages/platforms/${match[1]}/loader/${name}`;
+            if (!loaders.has(loader)) throw new Error('Missing platform loader: ' + loader);
+        }
     }
     return prepared;
 }

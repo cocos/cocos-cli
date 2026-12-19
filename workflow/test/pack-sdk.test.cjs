@@ -180,6 +180,17 @@ test('both SDK entry points reject local plugins without a usable host loader', 
     await check([host, foreign], /Missing platform loader: packages\/platforms\/example/);
     write(options.source, prefix + 'loader/' + host + '/platform-loader.node', host);
     await check([foreign], /Platform plugin example does not support/);
+    plugin.contributes.builder.hooks = './loader/hooks.cjs';
+    await check([host], /Missing platform loader: .*\/hooks\.cjs/);
+    write(options.source, prefix + 'loader/hooks.cjs', 'data');
+    plugin.contributes.pinkBuilder = { customExtensionHost: './loader/extension-host.cjs' };
+    await check([host], /Missing platform loader: .*\/extension-host\.cjs/);
+    write(options.source, prefix + 'loader/extension-host.cjs', 'data');
+    for (const name of ['config.cjs', 'loader.cjs', 'modules.json']) {
+        fs.unlinkSync(path.join(options.source, prefix, 'loader', name));
+        await check(undefined, { message: 'Missing platform loader: ' + prefix + 'loader/' + name });
+        write(options.source, prefix + 'loader/' + name, 'data');
+    }
 });
 
 test('CLI snapshot resolves both cc declaration proxies without the original engine checkout', async t => {
