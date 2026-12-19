@@ -35,6 +35,26 @@ test('SDK downloads alone do not enable platform npm downloads', async t => {
     assert.equal((await prepareReleaseFiles(input)).files, input.files);
 });
 
+test('SDK inputs reject server-managed plugins from local files and release extensions', async t => {
+    const input = await fixture(t);
+    process.env.COCOS_RELEASE_EXTENSION_DIR = input.root;
+    const path = 'packages/platforms/sudv2/package.json';
+    const protectedManifest = JSON.stringify({ name: 'sudv2', cocosPlatformKey: {} });
+    const source = join(input.root, 'protected.json');
+    await fs.writeFile(source, protectedManifest);
+    await fs.mkdir(join(input.root, 'packages/platforms/sudv2'), { recursive: true });
+    await fs.writeFile(join(input.root, path), protectedManifest);
+    input.files = [{ path }];
+    await assert.rejects(prepareReleaseFiles(input), /server-managed.*sudv2/);
+    await fs.writeFile(join(input.root, path), '{"name":"sudv2"}');
+    assert.equal((await prepareReleaseFiles(input)).files, input.files);
+    await assert.rejects(prepareReleaseFiles({ ...input, target: 'cli-sdk', files: [{ path, source }] }), /server-managed.*sudv2/);
+    await fs.writeFile(join(input.root, 'release-extension.cjs'), `
+        module.exports = ({ files }) => ({ files: [{ ...files[0], content: Buffer.from('${protectedManifest}') }] });
+    `);
+    await assert.rejects(prepareReleaseFiles(input), /server-managed.*sudv2/);
+});
+
 test('a missing entry is optional unless the build requires an extension', async t => {
     const input = await fixture(t);
     process.env.COCOS_RELEASE_EXTENSION_DIR = input.root;

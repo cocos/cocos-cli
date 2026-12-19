@@ -4,14 +4,33 @@ const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const platformNpm = require('../release-platform-npm.cjs');
+const { packSdk, REQUIRED } = require('../pack-sdk');
 const { prepareReleaseFiles } = require('../release-extension.cjs');
 const { republishPlatformNpm } = require('../republish-platform-npm.cjs');
+const { cliNpmReleaseId, resolveNpmComponentsSource } = require('../release-cli-components');
 
 const firstLock = 'a'.repeat(64);
 const secondLock = 'b'.repeat(64);
+
+test('npm components use only a separate CDN or protection build and require a Mac signer before upload', () => {
+    const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/', COCOS_PLATFORM_PROTECTION_REPO: 'fixture' };
+    assert.equal(resolveNpmComponentsSource({}, env, 'darwin'), undefined);
+    assert.equal(resolveNpmComponentsSource({ npmPlatforms: false, upload: true }, env, 'darwin'), undefined);
+    assert.deepEqual(resolveNpmComponentsSource({}, {
+        ...env, COCOS_NPM_COMPONENTS_PLATFORM_URL: 'https://cdn.example.test/existing/',
+    }, 'darwin'), { repository: undefined, downloadBase: 'https://cdn.example.test/existing/', identity: undefined, notarize: true, upload: false });
+    assert.throws(() => resolveNpmComponentsSource({ upload: true }, env, 'darwin'), /before publishing the macOS npm components ZIP/);
+    const signed = { ...env, CODESIGN_IDENTITY: 'fixture' };
+    assert.throws(() => resolveNpmComponentsSource({ upload: true }, signed, 'darwin'), /requires notarization/);
+    const configured = { ...signed, APPLE_ID: 'test', APPLE_PASSWORD: 'test', APPLE_TEAM_ID: 'test' };
+    assert.throws(() => resolveNpmComponentsSource({ upload: true, notarize: false }, configured, 'darwin'), /requires notarization/);
+    assert.deepEqual(resolveNpmComponentsSource({ upload: true }, configured, 'darwin'), {
+        repository: 'fixture', downloadBase: 'https://cdn.example.test/npm/v1/opengame/dev/', identity: 'fixture', notarize: true, upload: true,
+    });
+});
 
 function git(cwd, ...args) {
     return execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args],
@@ -61,7 +80,45 @@ test('clones protection into a sibling, then advances its main without overwriti
     assert.equal(git(sibling, 'rev-parse', 'HEAD'), local);
 });
 
-test('CLI release republishes only a stale batch and retries by the published SHA', async t => {
+test('platform publication recovers after an interrupted process and leaves live and legacy publishers alone', async t => {
+    const { cli, repo, sibling } = await fixture(t);
+    const lock = join(dirname(cli), '.cocos-platform-protection-release.lock');
+    const { withDirectoryLock } = require('../engine-parts');
+    await fs.mkdir(lock);
+    await assert.rejects(republishPlatformNpm(cli, repo), /legacy platform release/);
+    await fs.rmdir(lock);
+    await withDirectoryLock(lock, async () => {
+        await assert.rejects(republishPlatformNpm(cli, repo), /Timed out waiting for the lock/);
+        await assert.rejects(fs.stat(sibling), { code: 'ENOENT' });
+    });
+    execFileSync(process.execPath, ['-e', `
+        require(process.argv[1]).withDirectoryLock(process.argv[2], () => process.exit(0));
+    `, require.resolve('../engine-parts'), lock]);
+    assert.equal((await fs.readdir(lock)).length, 1);
+    git(repo, 'switch', '-c', 'remote-key-management');
+    assert.equal(await republishPlatformNpm(cli, repo, { npmReleaseId: 'cli-1-2' }), firstLock);
+    await assert.rejects(fs.stat(lock), { code: 'ENOENT' });
+});
+
+test('a legacy publisher can acquire the lock while the new publisher is starting', async t => {
+    const { cli, repo, sibling } = await fixture(t);
+    const lock = join(dirname(cli), '.cocos-platform-protection-release.lock');
+    const mkdir = fs.mkdir;
+    let raced = false;
+    t.mock.method(fs, 'mkdir', async (path, options) => {
+        if (!raced && (path === lock || path.startsWith(lock + '.'))) {
+            raced = true;
+            await mkdir(lock);
+        }
+        return mkdir(path, options);
+    });
+    await assert.rejects(republishPlatformNpm(cli, repo), /legacy platform release/);
+    assert.equal(raced, true);
+    assert.deepEqual(await fs.readdir(lock), []);
+    await assert.rejects(fs.stat(sibling), { code: 'ENOENT' });
+});
+
+test('CLI release and SDK packing republish stale platform packages and retry by the published SHA', async t => {
     const { cli, repo, sibling } = await fixture(t);
     const env = { COCOS_NPM_URL: 'https://packages.example.test/internal/', COCOS_PLATFORM_PROTECTION_REPO: repo };
     const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
@@ -77,7 +134,7 @@ test('CLI release republishes only a stale batch and retries by the published SH
     const input = { root: cli, files, target: 'release' };
     const stale = new platformNpm.StalePlatformNpmError('Stale platform package');
     let failure;
-    const prepare = t.mock.method(platformNpm, 'preparePlatformNpmFiles', async ({ releaseLockSha256 }) => {
+    const prepare = t.mock.method(platformNpm, 'preparePlatformNpmFiles', async ({ files, releaseLockSha256 }) => {
         if (failure && !releaseLockSha256) throw failure;
         return { files, metadata: { releaseLockSha256 } };
     });
@@ -85,11 +142,55 @@ test('CLI release republishes only a stale batch and retries by the published SH
     failure = new Error('GitHub read access failed');
     await assert.rejects(prepareReleaseFiles(input), error => error === failure);
     failure = stale;
-    await assert.rejects(prepareReleaseFiles({ ...input, target: 'cli-sdk' }), error => error === stale);
     await assert.rejects(prepareReleaseFiles({ ...input, dryRun: true }), error => error === stale);
+    await assert.rejects(prepareReleaseFiles({ ...input, publishPlatformNpm: false }), error => error === stale);
+
+    await fs.writeFile(join(cli, 'package.json'), JSON.stringify({ name: 'test-cli', version: '1.0.0' }));
+    for (const relative of REQUIRED.cli) {
+        const file = join(cli, relative);
+        await fs.mkdir(dirname(file), { recursive: true });
+        await fs.writeFile(file, 'prepared');
+    }
+    const sdk = { kind: 'cli', source: cli, output: join(cli, 'sdk-output') };
+    await assert.rejects(packSdk({ ...sdk, dryRun: true }), error => error === stale);
     await assert.rejects(fs.stat(sibling), { code: 'ENOENT' });
 
+    const releaseCallStart = prepare.mock.callCount();
     assert.equal((await prepareReleaseFiles(input)).metadata.releaseLockSha256, firstLock);
-    assert.equal(prepare.mock.callCount(), 6);
-    assert.equal(prepare.mock.calls.at(-1).arguments[0].releaseLockSha256, firstLock);
+    assert.deepEqual(prepare.mock.calls.slice(releaseCallStart).map(call => call.arguments[0].releaseLockSha256), [undefined, firstLock]);
+
+    const sdkCallStart = prepare.mock.callCount();
+    assert.equal((await packSdk(sdk)).releaseExtension.releaseLockSha256, firstLock);
+    assert.deepEqual(prepare.mock.calls.slice(sdkCallStart).map(call => call.arguments[0].releaseLockSha256), [undefined, firstLock]);
+});
+
+test('the npm publisher receives a release ID unique to the CI attempt and uses the remote key branch', async t => {
+    const { cli, repo, sibling } = await fixture(t);
+    const run = { GITHUB_RUN_ID: '12345678901234567', GITHUB_RUN_ATTEMPT: '1' };
+    const first = cliNpmReleaseId(run);
+    assert.equal(first, 'cli-12345678901234567-1');
+    const npmReleaseId = cliNpmReleaseId({ ...run, GITHUB_RUN_ATTEMPT: '2' });
+    assert.equal(npmReleaseId, 'cli-12345678901234567-2');
+    assert.throws(() => cliNpmReleaseId({ GITHUB_ACTIONS: 'true', GITHUB_RUN_ID: '123' }), /GITHUB_RUN_ATTEMPT/);
+    assert.match(cliNpmReleaseId({}), /^cli-local-[a-f0-9-]+$/);
+    git(repo, 'switch', '-c', 'remote-key-management');
+    const expected = ['--ref', 'remote-key-management', '--partner', 'opengame', '--env', 'dev', '--release-id', npmReleaseId];
+    const downloadBase = 'https://cdn.example.test/npm/v1/opengame/dev/';
+    const packageUrl = downloadBase + npmReleaseId + '/sudv2/sudv2.tgz';
+    await fs.writeFile(join(repo, 'publisher.cjs'), 'require("node:assert/strict").deepEqual(process.argv.slice(2), ' +
+        JSON.stringify(expected) + ');\n' +
+        'console.log("Package URL: ' + packageUrl + '");\nconsole.error("Package URL: ' + packageUrl + '");\n' +
+        'console.log("COCOS_PLATFORM_RELEASE_LOCK_SHA256=' + secondLock + '");\n');
+    git(repo, 'commit', '-qam', 'Remote key publisher');
+    const stdout = t.mock.method(console, 'log', () => {});
+    const stderr = t.mock.method(console, 'error', () => {});
+    assert.equal(await republishPlatformNpm(cli, repo, { npmReleaseId, downloadBase }), secondLock);
+    for (const stream of [stdout, stderr]) {
+        const lines = stream.mock.calls.map(call => call.arguments.join(' '));
+        assert.ok(lines.includes('Package URL: [platform CDN]'));
+        assert.ok(lines.every(line => !line.includes(packageUrl)));
+    }
+    assert.equal(git(sibling + '-npm', 'branch', '--show-current'), 'remote-key-management');
+    assert.equal(await republishPlatformNpm(cli, repo), firstLock);
+    assert.equal(git(sibling, 'branch', '--show-current'), 'main');
 });

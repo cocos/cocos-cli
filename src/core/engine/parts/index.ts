@@ -23,7 +23,8 @@ export interface EnginePartsCatalog {
 export interface ManagedEngine {
     schemaVersion: 1;
     engineVersion: string;
-    revision: string;
+    revision?: string;
+    standalone?: true;
     registry?: string;
     /** 装进来的压缩包是按哪一份 engine-parts.json 切的 */
     catalog?: string;
@@ -169,7 +170,7 @@ async function removePartFiles(enginePath: string, name: string): Promise<void> 
     }
 }
 
-async function installPart(enginePath: string, name: string, key: string, artifact: EngineArtifact, registry: string): Promise<void> {
+async function installPart(enginePath: string, name: string, key: string, artifact: EngineArtifact, registry: string, obsolete: Set<string>): Promise<void> {
     const stateDir = join(enginePath, shared.STATE_DIR);
     console.log(`[Engine] Downloading part ${name} (${megabytes(artifact.bytes)}) from ${registry}`);
     await installArchive({
@@ -178,9 +179,13 @@ async function installPart(enginePath: string, name: string, key: string, artifa
         onProgress: percent => console.log(`[Engine] Downloading part ${name}: ${percent}%`),
         // 先去掉旧记录：解压中途失败时，不能留着一份说“已装好”的记录
         beforeExtract: async () => {
-            await rm(join(stateDir, 'parts', `${name}.json`), { force: true });
-            // 再去掉旧文件：这一份压缩包里没有的文件，不能因为上一份装过就留在引擎目录里
-            await removePartFiles(enginePath, name);
+            // Wait for a verified download before invalidating parts from the previous host.
+            obsolete.add(name);
+            for (const part of obsolete) {
+                await rm(join(stateDir, 'parts', `${part}.json`), { force: true });
+                await removePartFiles(enginePath, part);
+            }
+            obsolete.clear();
         },
     });
     const state: InstalledEnginePart = {
@@ -202,6 +207,22 @@ async function installMissingPartsLocked(
     const parts = enginePartsCatalog();
     const installed: string[] = [];
     const skipped = new Set<string>();
+    const obsolete = new Set<string>();
+    // A standalone ZIP has no revision. Check the archives already installed before mixing in more parts.
+    if (index.standalone) {
+        for (const name of Object.keys(parts.parts)) {
+            const local = shared.readInstalledPart(enginePath, name);
+            if (!local) continue;
+            if (parts.parts[name].host && local.artifact !== shared.artifactKey(parts, name)) {
+                // Switching back must not revive a simulator built against a different source ZIP.
+                obsolete.add(name);
+                continue;
+            }
+            if (index.parts[name]?.artifacts?.[local.artifact]?.sha256 !== local.sha256) {
+                throw new Error(`Installed engine part ${name} differs from ${registry}. Install this ZIP into a fresh engine directory.`);
+            }
+        }
+    }
     for (const name of shared.missingParts(parts, enginePath, names)) {
         const key = shared.artifactKey(parts, name);
         const artifact = index.parts[name]?.artifacts?.[key];
@@ -213,7 +234,7 @@ async function installMissingPartsLocked(
         if (previous && previous.artifact !== key) {
             console.log(`[Engine] Part ${name} in ${enginePath} was installed for ${previous.artifact}; installing it again for ${key}`);
         }
-        await installPart(enginePath, name, key, artifact, registry);
+        await installPart(enginePath, name, key, artifact, registry, obsolete);
         installed.push(name);
     }
     return installed;
@@ -272,7 +293,7 @@ async function isReadyForFirstInstall(directory: string): Promise<boolean> {
     return entries.length === 1 && entries[0] === shared.STATE_DIR && !shared.readManagedEngine(directory);
 }
 
-/** 在一个空目录里开始装某个版本的引擎：记下版本和修订号，再装基础分包 */
+/** 在一个空目录里开始装某个版本的引擎，记下来源后再装基础分包 */
 export async function installEngine(target: string, version: string, registry: string, root?: EngineRegistryIndex): Promise<void> {
     // engine.json 里记的下载源要在别的工作目录下也指向同一处
     registry = shared.normalizeRegistry(registry);
@@ -291,7 +312,8 @@ export async function installEngine(target: string, version: string, registry: s
             if (!await isReadyForFirstInstall(target)) {
                 throw new Error(`Cannot install engine ${version} into ${target}: the directory is not empty and was not created by cocos-cli`);
             }
-            const state: ManagedEngine = { schemaVersion: 1, engineVersion: version, revision: index.revision, registry, catalog: index.builtFrom?.catalog };
+            const state: ManagedEngine = { schemaVersion: 1, engineVersion: version, registry, catalog: index.builtFrom?.catalog,
+                ...(index.standalone ? { standalone: true } : { revision: index.revision }) };
             await writeJson(join(target, shared.STATE_DIR, 'engine.json'), state);
         }
         await installMissingPartsLocked(target, enginePartsCatalog().base, {}, index, registry);

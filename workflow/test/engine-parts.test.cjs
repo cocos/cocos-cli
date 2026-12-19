@@ -60,6 +60,18 @@ function fixture(t, version = '4.0.0') {
     return { root, engine, output: path.join(root, 'registry') };
 }
 
+test('standalone parts cannot advertise a native simulator without its runtime', {
+    skip: !['win32', 'darwin'].includes(process.platform),
+}, async t => {
+    const { engine, output } = fixture(t);
+    require('./engine-output-fixture.cjs')(engine, '4.0.0');
+    fs.rmSync(path.join(engine, 'bin/simulator'), { recursive: true });
+    fs.rmSync(path.join(engine, 'bin/native-preview'), { recursive: true });
+    await assert.rejects(packEnginePartsImpl({ root: cli, source: engine, output, publishAny: true, standalone: true }),
+        /Missing Engine SDK build artifact: bin\/native-preview\/base\.js/);
+    assert.ok(!fs.existsSync(output));
+});
+
 test('the repository catalog is valid and names a part for every built-in build platform', () => {
     const parts = readEngineParts(cli);
     const packs = JSON.parse(fs.readFileSync(path.join(cli, 'src/core/packs/packs.json'), 'utf8')).packs;
@@ -162,6 +174,26 @@ test('non-mac publishers skip any parts and keep mac-published any in the index'
     const after = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
     assert.deepEqual(after.parts.core.artifacts.any, before.parts.core.artifacts.any);
     assert.ok(after.parts.tools.artifacts[host]);
+});
+
+test('standalone engine archives ignore file timestamps but still distinguish changed content', async t => {
+    const { root, engine } = fixture(t);
+    const core = async name => {
+        const result = await packEngineParts({ root, source: engine, output: path.join(root, name), standalone: true, parts: ['core'] });
+        const part = result.parts.find(part => part.name === 'core');
+        const times = new Set();
+        await tar.list({ file: path.join(result.output, result.engineVersion, part.file),
+            onReadEntry: entry => times.add(entry.mtime.getTime()) });
+        assert.equal(times.size, 1, 'source files and the generated manifest share one timestamp');
+        return part.sha256;
+    };
+    const file = path.join(engine, 'cc.config.json');
+    write(engine, 'cc.config.json', '{}');
+    const original = await core('first');
+    fs.utimesSync(file, 1000000000, 1000000000);
+    assert.equal(await core('repacked'), original);
+    write(engine, 'cc.config.json', '{"changed":true}');
+    assert.notEqual(await core('changed'), original);
 });
 
 test('packing writes one archive per part with files, an index with sizes and hashes, and a registry index', async t => {

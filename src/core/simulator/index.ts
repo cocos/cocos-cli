@@ -81,6 +81,10 @@ class SimulatorBuilder extends EventEmitter {
                 || built.arch !== process.arch || built.engineVersion !== manifest.engineVersion) {
                 throw new Error(`Simulator ${kind} artifact is incompatible with this engine/platform. Rebuild the simulator: ${file}`);
             }
+            // Standalone archives normalize file timestamps for reproducible downloads.
+            if (kind === 'native' && manifest.builtAt && typeof built.builtAt === 'string' && Number.isFinite(Date.parse(built.builtAt))) {
+                manifest.builtAt = built.builtAt;
+            }
         }
         return manifest;
     }

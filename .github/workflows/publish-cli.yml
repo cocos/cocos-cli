@@ -18,6 +18,10 @@ on:
         required: true
         default: true
         type: boolean
+      npm-platforms:
+        description: 'Publish platform packages even when ZIP uploads are disabled'
+        default: false
+        type: boolean
       upload-ftp:
         description: '上传 CLI 和独立 Engine SDK ZIP 到 FTP 服务器'
         required: true
@@ -86,6 +90,7 @@ jobs:
           nodejs: ${{ inputs.nodejs == true && 'true' || 'false' }}
           electron: ${{ inputs.electron == true && 'true' || 'false' }}
           create-zip: ${{ inputs.create-zip == true && 'true' || 'false' }}
+          npm-platforms: ${{ inputs.npm-platforms == true && 'true' || 'false' }}
           upload: ${{ inputs.upload-ftp == true && 'true' || 'false' }}
           report-server-url: ${{ steps.setup-config.outputs.REPORT_SERVER_URL }}
           dependencies-installed: 'true'
