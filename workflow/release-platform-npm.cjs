@@ -138,6 +138,9 @@ async function readPlatformNpm(archive, workspace, plugin, record, target, keyId
         filter: name => selectedNames.has(name.slice('package/'.length)) });
 
     const packaged = JSON.parse(await fs.readFile(join(output, 'package.json'), 'utf8'));
+    if (!keyIdentity && (record.keyIdentity || packaged.cocosPlatformKey)) {
+        throw new Error('Cannot use a server-managed platform package in the SDK: ' + platform);
+    }
     if (keyIdentity && (!matchesKeyIdentity(packaged.cocosPlatformKey, keyIdentity)
         || packaged.contributes?.builder?.platform !== keyIdentity.platformCode)) {
         throw new Error('Platform archive is missing its server-managed key identity: ' + platform);

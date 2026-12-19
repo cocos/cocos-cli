@@ -1,11 +1,11 @@
 const fs = require('fs-extra');
 const path = require('path');
 const os = require('node:os');
-const { execFileSync, spawnSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const { convertPathToPattern } = require('globby');
 const { Command } = require('commander');
 const gulp = require('gulp');
-const { runCommand, runTscCommand, create7ZipArchive, zipArchive, publishArchive } = require('./utils');
+const { runCommand, runTscCommand, zipArchive, publishArchive } = require('./utils');
 const { materializeAssetDbWorkspace } = require('./materialize-asset-db-workspace');
 const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath } = require('./release-files');
 const { sourceIdentity, downloadEngineSdk, inspectReleaseEngine, verifyEnginePayload, validateReleaseEngine, prepareReleaseEngineArchive,
@@ -18,7 +18,7 @@ const { uploadReleaseArchives, validateFtpEnvironment } = require('./release-ftp
 const { buildEngineSimulator, portableCcDeclarations } = require('./pack-sdk');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
 const { packReleaseCliComponents, resolveNpmComponentsSource } = require('./release-cli-components');
-const { findNativeBinaries, signBinaryFile, selectNotarizationTargets } = require('./release-macos-sign.cjs');
+const { findNativeBinaries, signBinaryFile, notarizeNativeBinaries } = require('./release-macos-sign.cjs');
 
 // Global context to share state between tasks
 const context = {
@@ -409,59 +409,7 @@ async function signAndNotarizeNativeBinaries(extensionDir, config) {
 
     // Notarization
     if (config.notarize) {
-        await notarizationNativeBinaries(extensionDir, binaryFiles);
-    }
-}
-
-/**
- * Notarization
- */
-async function notarizationNativeBinaries (extensionDir, binaryFiles) {
-    const shouldNotarize = true;
-    const appleId = process.env.APPLE_ID;
-    const appPassword = process.env.APPLE_PASSWORD;
-    const teamId = process.env.APPLE_TEAM_ID;
-
-    if (shouldNotarize && appleId && appPassword && teamId) {
-        console.log('Starting notarization for native binaries...');
-        const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'cocos-notarize-'));
-        const tempZipPath = path.join(workspace, 'binaries.zip');
-        const tempDir = path.join(workspace, 'files');
-
-        try {
-            await fs.ensureDir(tempDir);
-            const notarizationTargets = selectNotarizationTargets(binaryFiles);
-            for (const binaryFile of notarizationTargets) {
-                const relativePath = path.relative(extensionDir, binaryFile);
-                const targetPath = path.join(tempDir, relativePath);
-                await fs.ensureDir(path.dirname(targetPath));
-                await fs.copy(binaryFile, targetPath, { dereference: false });
-            }
-
-            await create7ZipArchive(tempDir, tempZipPath, {
-                compressionLevel: 9,
-                format: 'zip',
-                exclude: ['*.DS_Store'],
-                preserveSymlinks: true
-            });
-
-            console.log('Submitting notarization request...');
-            // Never include the password-bearing command line in an exception or CI log.
-            const result = spawnSync('xcrun', ['notarytool', 'submit', tempZipPath, '--apple-id', appleId,
-                '--password', appPassword, '--team-id', teamId, '--wait', '--output-format', 'json'],
-            { stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', timeout: 6000000 });
-            if (result.status !== 0) throw new Error('notarytool failed: ' + (result.error?.code ?? result.signal ?? result.status));
-
-            const status = JSON.parse(result.stdout).status;
-            if (status !== 'Accepted') throw new Error('notarytool status: ' + status);
-            console.log('Native binary notarization completed');
-        } catch (error) {
-            throw new Error('Notarization failed: ' + error.message, { cause: error });
-        } finally {
-            await fs.remove(workspace);
-        }
-    } else {
-        console.log('Skipping notarization (not configured)');
+        await notarizeNativeBinaries(extensionDir, binaryFiles);
     }
 }
 
@@ -729,7 +677,8 @@ async function releaseTask() {
     try {
         await getProjectVersion();
         const platformSource = context.configs.some(config => config.zip)
-            ? resolveNpmComponentsSource({ npmPlatforms: context.args.npmPlatforms, upload }) : undefined;
+            ? resolveNpmComponentsSource({ npmPlatforms: context.args.npmPlatforms, upload,
+                notarize: context.configs.some(config => config.zip && config.notarize) }) : undefined;
         if (platformSource) checkComponentsOutputs(upload);
         else if (context.configs.some(config => config.zip)) console.log('Skipping npm components ZIP; no separate platform package source was selected');
         await selectPreparedEngine();

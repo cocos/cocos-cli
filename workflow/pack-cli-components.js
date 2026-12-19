@@ -267,14 +267,21 @@ const within = (parent, child) => {
  * 插件自己的文件只收发布用的那几类（dist、static、i18n、tools、webgame、package.json、说明文档），
  * 并且去掉脚本里的 sourceMappingURL。指到插件目录之外的链接不跟，直接报错。
  */
-async function planPlatformPlugins(directory) {
+async function planPlatformPlugins(directory, platformLockSha256) {
     const plugins = [];
     for (const entry of (await fsp.readdir(directory)).sort()) {
         const root = path.join(directory, entry);
         const manifestFile = path.join(root, 'package.json');
         if (!fs.existsSync(manifestFile)) continue;
-        const platform = readJson(manifestFile).contributes?.builder?.platform;
+        const manifest = readJson(manifestFile);
+        const platform = manifest.contributes?.builder?.platform;
         if (typeof platform !== 'string' || !platform) continue;
+        // Only the release pipeline supplies a verified lock and a separate staging directory.
+        const protectedPlugin = manifest.cocosPlatformTargets || manifest.cocosPlatformKey ||
+            platform === 'openpaas' || entry.toLowerCase() === 'sudv2' || fs.existsSync(path.join(root, 'loader', 'loader.cjs'));
+        if (protectedPlugin && (!platformLockSha256 || !manifest.cocosPlatformKey)) {
+            throw new Error(`Cannot pack protected platform ${entry} from a local directory. Use npm run release:npm.`);
+        }
         const component = `platform-${entry.toLowerCase().replace(/[^a-z0-9-]/g, '-')}`;
         const realRoot = await fsp.realpath(root);
         const files = [];
@@ -332,7 +339,7 @@ function markHostGenerated(files, hostFiles) {
 }
 
 /** dryRun：只看不改。真正打包（不是 dry-run）时和 CLI SDK 一样核对、必要时重新取一遍本机已装的工具 */
-async function planCliComponents({ source, platforms, dryRun = true, preparedRelease = false }) {
+async function planCliComponents({ source, platforms, dryRun = true, preparedRelease = false, platformLockSha256 }) {
     const plan = await planSdk({ kind: 'cli', source, dryRun, preparedRelease });
     const root = plan.root;
     // 入口靠命令清单认命令；清单和实际的命令对不上，装出来的入口就会认错命令
@@ -383,8 +390,8 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
     for (const [destination, component] of owners) components[component].packages.push(destination);
     const platformMap = { ...catalog.platforms };
 
-    const directory = platforms ?? (fs.existsSync(path.join(root, PLATFORMS_DIR)) ? path.join(root, PLATFORMS_DIR) : undefined);
-    for (const plugin of directory ? await planPlatformPlugins(directory) : []) {
+    // An SDK's own plugins must never become npm components by default.
+    for (const plugin of platforms ? await planPlatformPlugins(platforms, platformLockSha256) : []) {
         if (components[plugin.component]) throw new Error(`Platform plugin component name is taken: ${plugin.component}`);
         if (platformMap[plugin.platform]) throw new Error(`Platform "${plugin.platform}" is provided by both ${platformMap[plugin.platform]} and ${plugin.component}`);
         // 插件挂在构建流程上
@@ -608,7 +615,7 @@ async function requirePublishedRevision(output, planned, revision) {
 async function packCliComponents(options) {
     const source = options.source || path.join(__dirname, '..');
     const planned = await planCliComponents({ source, platforms: options.platforms, dryRun: Boolean(options.dryRun),
-        preparedRelease: options.preparedRelease });
+        preparedRelease: options.preparedRelease, platformLockSha256: options.platformLockSha256 });
     const requested = resolveRequestedComponents(planned, options);
     for (const name of requested) if (!planned.components[name]) throw new Error(`Unknown CLI component: ${name}`);
     const selected = new Set(requested);
@@ -781,7 +788,7 @@ async function main() {
             + '    separate output directories: a run with one profile refuses a directory that holds a release of the other.\n'
             + 'A revision needs the component that holds the runtime: a run that starts a revision has to publish it.\n'
             + `Portable (any) archives are published from ${PORTABLE_PUBLISHER} only; other machines add host-specific archives. --publish-any overrides that.\n`
-            + '--platforms is a directory of platform plugins; each becomes a component of its own. Default: packages/platforms of the CLI, if present.\n'
+            + '--platforms adds local third-party plugins. Use npm run release:npm for protected platforms.\n'
             + 'Archives already published for the same revision are kept unless --force is given.');
         return;
     }

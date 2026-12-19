@@ -1,13 +1,13 @@
 'use strict';
 
-const { spawnSync } = require('node:child_process');
+const childProcess = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { packCliComponents } = require('./pack-cli-components');
 const { packCliEntry } = require('./pack-cli-entry');
 const { installPlatformDependencies } = require('./release-files');
-const { findNativeBinaries, signBinaryFile } = require('./release-macos-sign.cjs');
+const macSign = require('./release-macos-sign.cjs');
 const platformNpm = require('./release-platform-npm.cjs');
 const platformProtection = require('./republish-platform-npm.cjs');
 const { downloadRoot } = require('./sdk-archive-url');
@@ -21,7 +21,7 @@ function cliNpmReleaseId(env = process.env) {
     return 'cli-' + runId + '-' + attempt;
 }
 
-function resolveNpmComponentsSource({ npmPlatforms, upload }, env = process.env, platform = process.platform) {
+function resolveNpmComponentsSource({ npmPlatforms, upload = false, notarize = true }, env = process.env, platform = process.platform) {
     if (npmPlatforms === false) return;
     const rebuild = npmPlatforms === true || upload;
     const cdn = env.COCOS_NPM_COMPONENTS_PLATFORM_URL?.trim();
@@ -32,14 +32,17 @@ function resolveNpmComponentsSource({ npmPlatforms, upload }, env = process.env,
     const downloadBase = rebuild
         ? new URL('npm/v1/opengame/dev/', downloadRoot(env.DOWNLOAD_BASE_URL)).href
         : downloadRoot(cdn, 'COCOS_NPM_COMPONENTS_PLATFORM_URL').href;
-    const identity = platform === 'darwin' ? env.CODESIGN_IDENTITY || env.APPLE_DEVELOPER_ID : undefined;
+    const identity = platform === 'darwin' ? env.CODESIGN_IDENTITY?.trim() || env.APPLE_DEVELOPER_ID?.trim() : undefined;
     if (platform === 'darwin' && upload && !identity) {
         throw new Error('Set CODESIGN_IDENTITY or APPLE_DEVELOPER_ID before publishing the macOS npm components ZIP');
     }
-    return { repository, downloadBase, identity };
+    if (platform === 'darwin' && upload && (!notarize || !macSign.hasNotarizationCredentials(env))) {
+        throw new Error('Publishing macOS npm components requires notarization. Set APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID and enable notarization.');
+    }
+    return { repository, downloadBase, identity, notarize, upload };
 }
 
-async function stageNpmPlatforms(root, staging, { repository, downloadBase, identity }) {
+async function stageNpmPlatforms(root, staging, { repository, downloadBase, identity, notarize, upload }) {
     const npmReleaseId = repository ? cliNpmReleaseId() : undefined;
     const releaseLockSha256 = repository
         ? await platformProtection.republishPlatformNpm(root, repository, { npmReleaseId, downloadBase })
@@ -58,16 +61,17 @@ async function stageNpmPlatforms(root, staging, { repository, downloadBase, iden
     if (identity) {
         const plugin = path.join(platforms, 'sudv2');
         const loader = path.join(plugin, 'loader', 'darwin-' + process.arch, 'platform-loader.node');
-        const binaries = (await findNativeBinaries(plugin)).filter(file => path.extname(file) === '.node');
+        const binaries = (await macSign.findNativeBinaries(plugin)).filter(file => path.extname(file) === '.node');
         if (!binaries.includes(loader)) throw new Error('No Mach-O loader found in the macOS sudv2 npm package');
         for (const file of binaries) {
-            await signBinaryFile(file, identity, { rootDir: plugin });
-            const verification = spawnSync('codesign', ['--verify', '--strict', file]);
-            const details = spawnSync('codesign', ['--display', '--verbose=4', file], { encoding: 'utf8' });
+            await macSign.signBinaryFile(file, identity, { rootDir: plugin });
+            const verification = childProcess.spawnSync('codesign', ['--verify', '--strict', file]);
+            const details = childProcess.spawnSync('codesign', ['--display', '--verbose=4', file], { encoding: 'utf8' });
             if (verification.status !== 0 || details.status !== 0 || !/^Authority=Developer ID Application:/m.test(details.stderr)) {
                 throw new Error('Expected a valid Developer ID Application signature on ' + path.relative(plugin, file));
             }
         }
+        if (notarize) await macSign.notarizeNativeBinaries(plugin, binaries, { required: upload });
     } else if (process.platform === 'darwin') {
         console.log('No signing identity configured; skipping signing for the local npm components ZIP');
     }

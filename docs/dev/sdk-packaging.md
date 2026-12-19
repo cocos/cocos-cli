@@ -58,6 +58,8 @@ Actions 发布前会保留最近 6 个已完成的 CLI 发布目录。每个目�
 
 `npm run release` 使用独立的分包来源生成 `*-npm-components.zip`，包含 npm 入口、当前平台可用的组件包和索引。解压后，`COCOS_CLI_REGISTRY` 可以指向解压目录。启用上传时，下载地址和 SHA-256 记录在打包机发布目录下的同名 JSON 中。
 
+独立的组件打包命令不会自动收录 SDK 目录下的平台插件。需要包含受保护的平台插件时，使用 `npm run release:npm`。macOS 正式上传前，分包内的原生插件需要完成签名和 Apple 公证，公证通过后才会生成对应的 `.tgz`。
+
 命令行指定 `--upload` 或 Actions 勾选 FTP 上传时会自动创建 ZIP。CLI 默认文件名中的时间精确到秒（YYMMDDHHmmss）。FTP 上已有同名 ZIP 时，SHA-256 一致则复用，内容不同则停止上传并保留旧文件。
 
 使用 `--publish-name` 自定义产物名称时，请只指定 `--nodejs` 或 `--electron` 其中一个目标。已有同名输出目录、ZIP 或校验文件时，请换一个名称或发布位置。Actions 仅清理默认命名且可通过发布元数据识别的旧产物。

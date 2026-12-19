@@ -21,10 +21,14 @@ test('npm components use only a separate CDN or protection build and require a M
     assert.equal(resolveNpmComponentsSource({ npmPlatforms: false, upload: true }, env, 'darwin'), undefined);
     assert.deepEqual(resolveNpmComponentsSource({}, {
         ...env, COCOS_NPM_COMPONENTS_PLATFORM_URL: 'https://cdn.example.test/existing/',
-    }, 'darwin'), { repository: undefined, downloadBase: 'https://cdn.example.test/existing/', identity: undefined });
+    }, 'darwin'), { repository: undefined, downloadBase: 'https://cdn.example.test/existing/', identity: undefined, notarize: true, upload: false });
     assert.throws(() => resolveNpmComponentsSource({ upload: true }, env, 'darwin'), /before publishing the macOS npm components ZIP/);
-    assert.deepEqual(resolveNpmComponentsSource({ upload: true }, { ...env, CODESIGN_IDENTITY: 'fixture' }, 'darwin'), {
-        repository: 'fixture', downloadBase: 'https://cdn.example.test/npm/v1/opengame/dev/', identity: 'fixture',
+    const signed = { ...env, CODESIGN_IDENTITY: 'fixture' };
+    assert.throws(() => resolveNpmComponentsSource({ upload: true }, signed, 'darwin'), /requires notarization/);
+    const configured = { ...signed, APPLE_ID: 'test', APPLE_PASSWORD: 'test', APPLE_TEAM_ID: 'test' };
+    assert.throws(() => resolveNpmComponentsSource({ upload: true, notarize: false }, configured, 'darwin'), /requires notarization/);
+    assert.deepEqual(resolveNpmComponentsSource({ upload: true }, configured, 'darwin'), {
+        repository: 'fixture', downloadBase: 'https://cdn.example.test/npm/v1/opengame/dev/', identity: 'fixture', notarize: true, upload: true,
     });
 });
 

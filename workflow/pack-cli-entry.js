@@ -17,7 +17,7 @@ async function packCliEntry(options) {
     const source = options.source || path.join(__dirname, '..');
     const output = path.resolve(options.output || path.join(source, '.publish', 'cli-registry'));
     const planned = await planCliComponents({ source, platforms: options.platforms, dryRun: Boolean(options.dryRun),
-        preparedRelease: options.preparedRelease });
+        preparedRelease: options.preparedRelease, platformLockSha256: options.platformLockSha256 });
     if (options.dryRun) {
         return { cliVersion: planned.version, output, dryRun: true };
     }
