@@ -272,7 +272,7 @@ async function planPlatformPlugins(directory, platformLockSha256) {
     for (const entry of (await fsp.readdir(directory)).sort()) {
         const root = path.join(directory, entry);
         const manifestFile = path.join(root, 'package.json');
-        if (!fs.existsSync(manifestFile)) continue;
+        if (!platformLockSha256 && !fs.existsSync(manifestFile)) continue;
         const manifest = readJson(manifestFile);
         const platform = manifest.contributes?.builder?.platform;
         if (typeof platform !== 'string' || !platform) continue;
@@ -288,7 +288,10 @@ async function planPlatformPlugins(directory, platformLockSha256) {
         const walk = async (source, relative, ancestors) => {
             const name = path.basename(source);
             if (name === '.bin' || isExcludedName(name)) return;
-            const real = await fsp.realpath(source).catch(() => undefined);
+            const real = await fsp.realpath(source).catch(error => {
+                // Local plugins may contain dangling links. Every staged release file is required.
+                if (platformLockSha256 || error.code !== 'ENOENT') throw error;
+            });
             if (!real) return; // 断掉的链接
             if (!within(realRoot, real)) throw new Error(`Platform plugin link escapes its directory: ${source} -> ${real}`);
             if (isExcludedName(path.basename(real))) return; // 换个名字指向私有文件的链接

@@ -207,6 +207,21 @@ test('standalone components and entry never import SDK loaders, including via --
     await assert.rejects(packCliComponents({ ...options, platforms: plugins }), /Cannot pack protected platform/);
 });
 
+test('a locked platform loader cannot silently disappear from a release component', async t => {
+    const { root } = await fixture(t);
+    const platforms = temporary(t);
+    const loader = 'sudv2/loader/' + host + '/platform-loader.node';
+    write(platforms, 'sudv2/package.json', { name: 'sudv2', cocosPlatformKey: platformKey,
+        contributes: { builder: { register: true, platform: 'openpaas' } } });
+    write(platforms, loader, 'loader');
+    const resolve = fs.promises.realpath;
+    t.mock.method(fs.promises, 'realpath', async (file, ...args) => {
+        if (file === path.join(platforms, loader)) throw Object.assign(new Error('loader is busy'), { code: 'EBUSY' });
+        return resolve(file, ...args);
+    });
+    await assert.rejects(planCliComponents({ source: root, platforms, platformLockSha256: 'a'.repeat(64) }), { code: 'EBUSY' });
+});
+
 test('republishing into an older registry isolates SDK plugins from the entry and installed store', async t => {
     const { root, output } = await fixture(t);
     const options = { source: root, output, profile: 'pink', force: true };

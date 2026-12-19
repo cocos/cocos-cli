@@ -46,7 +46,7 @@ function findPackage(name, from) {
 }
 
 /** Preserve npm's installed layout; materialize workspace links within the SDK. */
-function dependencies(root, manifest, bundledPackages = []) {
+function dependencies(root, manifest, bundledPackages = [], manifests = new Map()) {
     root = fs.realpathSync.native(root);
     const nodes = new Map();
     const mappings = [{ source: root, destination: '' }];
@@ -56,7 +56,7 @@ function dependencies(root, manifest, bundledPackages = []) {
         const source = fs.realpathSync.native(installed);
         if (!inside(root, source)) throw new Error(`Bundled package link escapes SDK source: ${installed} -> ${source}`);
         if (source !== installed) mappings.push({ source, destination });
-        queue.push({ source, destination, manifest: readJson(path.join(source, 'package.json')) });
+        queue.push({ source, destination, manifest: manifests.get(destination) ?? readJson(path.join(source, 'package.json')) });
     }
     const warnings = [];
     const skippedOptional = [];
@@ -423,8 +423,8 @@ async function addPlatformDependencies(stage, platforms, files, graph) {
     await collectPlatformDependencies(stage, platforms, files, graph);
 }
 
-async function collectPlatformDependencies(root, platforms, files, graph) {
-    const installed = dependencies(root, {}, platforms);
+async function collectPlatformDependencies(root, platforms, files, graph, manifests) {
+    const installed = dependencies(root, {}, platforms, manifests);
     // A local plugin may resolve a hoisted dependency already packaged by the CLI.
     const existing = new Set(graph.nodes.map(node => node.destination));
     const additions = installed.nodes.filter(node => !existing.has(node.destination));
@@ -492,9 +492,9 @@ async function packSdkSnapshot(options, dependencyStage) {
     if (dependencyStage && extensionMetadata?.installPlatformDependencies?.length) {
         await addPlatformDependencies(dependencyStage, extensionMetadata.installPlatformDependencies, files, plan.graph);
     } else if (kind === 'cli' && !usesPlatformReleaseLock()) {
-        const platforms = files.filter(file => /^packages\/platforms\/[^/]+\/package\.json$/.test(file.path)
-            && fs.existsSync(path.join(root, file.path))).map(file => path.posix.dirname(file.path));
-        if (platforms.length) await collectPlatformDependencies(root, platforms, files, plan.graph);
+        // Resolve from the local installation, using the manifest the extension actually ships.
+        const platforms = [...prepared.platformManifests.keys()].filter(dir => fs.existsSync(path.join(root, dir, 'package.json')));
+        if (platforms.length) await collectPlatformDependencies(root, platforms, files, plan.graph, prepared.platformManifests);
     }
     if (kind === 'cli') files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     if (kind === 'cli') assertCliPathLengths(files);

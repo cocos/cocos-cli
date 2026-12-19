@@ -56,6 +56,7 @@ async function prepareReleaseFiles(options) {
     const prepared = await selectReleaseFiles(options);
     const host = process.platform + '-' + process.arch;
     const platformFiles = new Map();
+    const platformManifests = new Map();
     for (const file of prepared.files) {
         if (file.path.startsWith('packages/platforms/')) platformFiles.set(file.path, file);
     }
@@ -70,6 +71,7 @@ async function prepareReleaseFiles(options) {
         if (!match) continue;
         const prefix = file.path.slice(0, -'package.json'.length);
         const manifest = await readJson(file);
+        platformManifests.set(prefix.slice(0, -1), manifest);
         if (Object.hasOwn(manifest, 'cocosPlatformKey')) {
             throw new Error('Cannot use a server-managed platform package in the SDK: ' + match[1]);
         }
@@ -94,7 +96,7 @@ async function prepareReleaseFiles(options) {
         const ids = await readJson(platformFiles.get(prefix + 'loader/modules.json'));
         assertEncryptedModules(ids, platformFiles, match[1], prefix);
     }
-    return prepared;
+    return { ...prepared, platformManifests };
 }
 
 async function selectReleaseFiles({ root, files, target, dryRun = false, publishPlatformNpm = true }) {
