@@ -146,7 +146,9 @@ test('local SDK packaging walks the loader directory and keeps only the target O
     const targets = [host, process.platform + '-' + otherArch, (process.platform === 'darwin' ? 'win32' : 'darwin') + '-' + process.arch];
     write(options.source, 'packages/platforms/example/package.json', { name: 'example', cocosPlatformTargets: targets });
     for (const target of targets) write(options.source, prefix + target + '/platform-loader.node', target);
-    for (const name of ['config.cjs', 'loader.cjs', 'modules.json', 'private.js']) write(options.source, prefix + name, 'data');
+    for (const name of ['config.cjs', 'loader.cjs', 'private.js']) write(options.source, prefix + name, 'data');
+    write(options.source, prefix + 'modules.json', ['dist/config.js']);
+    write(options.source, 'packages/platforms/example/dist/config.ccc', 'encrypted');
     const expected = ['config.cjs', 'loader.cjs', 'modules.json', host + '/platform-loader.node'].sort();
     const loaders = files => files.filter(name => name.startsWith(prefix)).map(name => name.slice(prefix.length)).sort();
     const release = await require('../release-files').collectReleaseFiles(options.source, []);
@@ -185,12 +187,25 @@ test('both SDK entry points reject local plugins without a usable host loader', 
     write(options.source, prefix + 'loader/hooks.cjs', 'data');
     plugin.contributes.pinkBuilder = { customExtensionHost: './loader/extension-host.cjs' };
     await check([host], /Missing platform loader: .*\/extension-host\.cjs/);
+    plugin.contributes.pinkBuilder.customExtensionHost = 'loader/extension-host.cjs';
+    await check([host], /Missing platform loader: .*\/extension-host\.cjs/);
     write(options.source, prefix + 'loader/extension-host.cjs', 'data');
+    plugin.contributes.pinkBuilder.customView = './dist/view/build-config.js';
+    await check([host], /Missing platform entry: .*\/dist\/view\/build-config\.js/);
+    write(options.source, prefix + 'dist/view/build-config.js', 'data');
+    plugin.contributes.builder.config = 'loader/config.cjs';
     for (const name of ['config.cjs', 'loader.cjs', 'modules.json']) {
         fs.unlinkSync(path.join(options.source, prefix, 'loader', name));
         await check(undefined, { message: 'Missing platform loader: ' + prefix + 'loader/' + name });
         write(options.source, prefix + 'loader/' + name, 'data');
     }
+    write(options.source, prefix + 'loader/modules.json', ['dist/config.js', 'dist/hooks.cjs']);
+    await check(undefined, /missing encrypted modules.*dist\/config.ccc/);
+    write(options.source, prefix + 'dist/config.ccc', 'encrypted');
+    await check(undefined, /missing encrypted modules.*dist\/hooks.cjs.ccc/);
+    write(options.source, prefix + 'dist/hooks.cjs.ccc', 'encrypted');
+    await packSdk(options);
+    assert.ok(fs.existsSync(path.join(options.output, prefix, 'dist/view/build-config.js')));
 });
 
 test('CLI snapshot resolves both cc declaration proxies without the original engine checkout', async t => {

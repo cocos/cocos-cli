@@ -4,6 +4,7 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
+const { assertEncryptedModules } = require('./platform-npm-record.cjs');
 
 const cliRoot = resolve(__dirname, '..');
 
@@ -47,35 +48,51 @@ function usesPlatformReleaseLock() {
     return Boolean(process.env.COCOS_NPM_URL?.trim());
 }
 
+function platformEntryPath(entry) {
+    return typeof entry === 'string' ? entry.replaceAll('\\', '/').replace(/^\.\//, '') : undefined;
+}
+
 async function prepareReleaseFiles(options) {
     const prepared = await selectReleaseFiles(options);
     const host = process.platform + '-' + process.arch;
-    const loaders = new Set(prepared.files.map(file => file.path).filter(path => path.startsWith('packages/platforms/') && path.includes('/loader/')));
-    // Local checkouts and release extensions can also supply plugins. Validate the final SDK inputs.
+    const platformFiles = new Map();
     for (const file of prepared.files) {
-        const match = /^packages\/platforms\/([^/]+)\/package\.json$/i.exec(file.path);
-        if (!match) continue;
+        if (file.path.startsWith('packages/platforms/')) platformFiles.set(file.path, file);
+    }
+    async function readJson(file) {
         const source = options.target === 'cli-sdk' && file.source ? file.source : join(options.root, file.path);
         const bytes = file.content ?? await fs.readFile(source);
-        const manifest = JSON.parse(Buffer.from(bytes).toString('utf8').replace(/^\uFEFF/, ''));
+        return JSON.parse(Buffer.from(bytes).toString('utf8').replace(/^\uFEFF/, ''));
+    }
+    // Local checkouts and release extensions can also supply plugins. Validate the final SDK inputs.
+    for (const file of platformFiles.values()) {
+        const match = /^packages\/platforms\/([^/]+)\/package\.json$/i.exec(file.path);
+        if (!match) continue;
+        const prefix = file.path.slice(0, -'package.json'.length);
+        const manifest = await readJson(file);
         if (Object.hasOwn(manifest, 'cocosPlatformKey')) {
             throw new Error('Cannot use a server-managed platform package in the SDK: ' + match[1]);
         }
         const targets = manifest.cocosPlatformTargets;
         // Single-target plugins can use the protected loader without declaring a target list.
         const { builder, pinkBuilder } = manifest.contributes ?? {};
-        if (targets === undefined && builder?.config !== './loader/config.cjs') continue;
+        if (targets === undefined && platformEntryPath(builder?.config) !== 'loader/config.cjs') continue;
         if (targets !== undefined && (!Array.isArray(targets) || !targets.includes(host))) {
             throw new Error(`Platform plugin ${match[1]} does not support ${host}`);
         }
-        const required = [host + '/platform-loader.node', 'loader.cjs', 'modules.json'];
-        if (builder?.config === './loader/config.cjs') required.push('config.cjs');
-        if (builder?.hooks === './loader/hooks.cjs') required.push('hooks.cjs');
-        if (pinkBuilder?.customExtensionHost === './loader/extension-host.cjs') required.push('extension-host.cjs');
-        for (const name of required) {
-            const loader = `packages/platforms/${match[1]}/loader/${name}`;
-            if (!loaders.has(loader)) throw new Error('Missing platform loader: ' + loader);
+        const required = [`loader/${host}/platform-loader.node`, 'loader/loader.cjs', 'loader/modules.json',
+            builder?.config, builder?.hooks, pinkBuilder?.customExtensionHost, pinkBuilder?.customView];
+        for (const entry of required) {
+            const relative = platformEntryPath(entry);
+            if (!relative) continue;
+            const path = prefix + relative;
+            if (!platformFiles.has(path)) {
+                const kind = relative.startsWith('loader/') ? 'loader' : 'entry';
+                throw new Error(`Missing platform ${kind}: ${path}`);
+            }
         }
+        const ids = await readJson(platformFiles.get(prefix + 'loader/modules.json'));
+        assertEncryptedModules(ids, platformFiles, match[1], prefix);
     }
     return prepared;
 }

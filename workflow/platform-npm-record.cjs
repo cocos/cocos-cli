@@ -75,6 +75,18 @@ function validatePlatformNpmRecord(record, { platform, commit, targets }) {
     return record;
 }
 
+function assertEncryptedModules(ids, paths, platform, prefix = '') {
+    const message = 'Platform archive is missing encrypted modules: ' + platform;
+    if (!Array.isArray(ids) || !ids.length) throw new Error(message);
+    for (const id of ids) {
+        if (typeof id !== 'string' || !/^dist\/.+\.(?:js|cjs)$/.test(id) || paths.has(prefix + id)) {
+            throw new Error(message);
+        }
+        const encrypted = id.endsWith('.cjs') ? id + '.ccc' : id.slice(0, -3) + '.ccc';
+        if (!paths.has(prefix + encrypted)) throw new Error(message + ' / ' + encrypted);
+    }
+}
+
 function platformNpmFilename(record) {
     return record.filename.slice(0, -4) + '-' + record.sha256 + '.tgz';
 }
@@ -86,4 +98,4 @@ async function sha256File(file) {
 }
 
 module.exports = { receiptName, platformNpmRoot, platformReleaseLockDirectory, platformReleaseLockUrl, parsePlatformReleaseLock, maxLockBytes,
-    validatePlatformNpmRecord, platformNpmFilename, sha256File };
+    validatePlatformNpmRecord, assertEncryptedModules, platformNpmFilename, sha256File };

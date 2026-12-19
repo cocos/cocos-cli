@@ -7,7 +7,7 @@ const { join, posix } = require('node:path');
 const tar = require('tar');
 const { downloadFromMirror } = require('./release-engine-sdk');
 const { receiptName, platformNpmRoot, platformReleaseLockDirectory, platformReleaseLockUrl, parsePlatformReleaseLock, maxLockBytes,
-    validatePlatformNpmRecord, platformNpmFilename, sha256File } = require('./platform-npm-record.cjs');
+    validatePlatformNpmRecord, assertEncryptedModules, platformNpmFilename, sha256File } = require('./platform-npm-record.cjs');
 
 const probeIds = new Set(['dist/cocos-protection-probe.js', 'dist/_verify.js']);
 const probePaths = new Set([...probeIds].map(id => id.slice(0, -3) + '.ccc'));
@@ -161,10 +161,7 @@ async function readPlatformNpm(archive, workspace, plugin, record, target, keyId
         throw new Error('Platform archive manifest does not match release: ' + platform);
     }
     const ids = JSON.parse(await fs.readFile(join(output, moduleList), 'utf8'));
-    if (!Array.isArray(ids) || !ids.length || !ids.every(id => typeof id === 'string' && /^dist\/.+\.(?:js|cjs)$/.test(id) &&
-        !paths.has(id) && paths.has(id.endsWith('.cjs') ? id + '.ccc' : id.slice(0, -3) + '.ccc'))) {
-        throw new Error('Platform archive is missing encrypted modules: ' + platform);
-    }
+    assertEncryptedModules(ids, paths, platform);
     const runtimeIds = ids.filter(id => !probeIds.has(id));
     if (!runtimeIds.length) throw new Error('Platform archive is missing runtime modules: ' + platform);
     const browserView = packaged.contributes.pinkBuilder?.customView?.replace(/^\.\//, '');
