@@ -699,6 +699,16 @@ test('Electron release validates source, protects existing outputs and creates Z
         };
         let componentsZip;
         const componentRelease = require('./workflow/release-cli-components');
+        if (mode === 'parts-cleanup-fails') {
+            const fs = require('node:fs/promises');
+            const rm = fs.rm;
+            fs.rm = async (file, options) => {
+                if (require('node:path').basename(file).startsWith('.engine-parts-')) {
+                    throw Object.assign(Error('Engine staging directory busy'), { code: 'EBUSY' });
+                }
+                return rm(file, options);
+            };
+        }
         const packParts = componentRelease.packReleaseEngineParts;
         componentRelease.packReleaseEngineParts = async options => {
             const assert = require('node:assert/strict');
@@ -717,13 +727,14 @@ test('Electron release validates source, protects existing outputs and creates Z
             require('node:assert/strict').equal(npmPlatforms ?? upload, rebuild);
             return rebuild || mode === 'zip' ? { downloadBase: 'https://cdn.example.test/' } : undefined;
         };
-        componentRelease.packReleaseCliComponents = async (sourceRelease, { platformSource }) => {
+        componentRelease.packReleaseCliComponents = async (sourceRelease, { platformSource, outputs }) => {
             if (!platformSource) return;
             const { zipFile, releaseDir } = sourceRelease;
             const fs = require('node:fs');
             if (!fs.existsSync(zipFile)) throw Error('CLI components must use an already built release');
             componentsZip = releaseDir + '-npm-components.zip';
             fs.writeFileSync(componentsZip, 'components fixture', { flag: 'wx' });
+            outputs.push(componentsZip);
             return { releaseDir, zipFile: componentsZip };
         };
         global.fetch = async url => {
@@ -994,9 +1005,14 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.notEqual(collision.status, 0);
     assert.match(collision.stdout + collision.stderr, /EEXIST|already exists/);
     assert.equal(fs.readFileSync(important, 'utf8'), 'preserve');
-    const sdkPlatforms = run(path.join(work, 'sdk platforms'), 'sdk-platforms');
+    const retryDir = path.join(work, 'retry after staging cleanup failure');
+    const busy = run(retryDir, 'parts-cleanup-fails');
+    assert.notEqual(busy.status, 0);
+    assert.match(busy.stdout + busy.stderr, /Engine staging directory busy/);
+    assert.ok(!fs.existsSync(path.join(retryDir, 'custom-npm-parts.zip')));
+    const sdkPlatforms = run(retryDir, 'sdk-platforms');
     assert.equal(sdkPlatforms.status, 0, sdkPlatforms.stdout + sdkPlatforms.stderr);
-    assert.ok(fs.existsSync(path.join(work, 'sdk platforms', 'custom-npm-parts.zip')));
+    assert.ok(fs.existsSync(path.join(retryDir, 'custom-npm-parts.zip')));
     const explicit = run(path.join(work, 'explicit npm platforms'), 'npm-platforms');
     assert.equal(explicit.status, 0, explicit.stdout + explicit.stderr);
     for (const extension of ['components.zip', 'components.json', 'parts.zip', 'parts.json']) {

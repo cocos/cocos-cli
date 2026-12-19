@@ -44,7 +44,7 @@ Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作�
 
 在打包机配置可读取各平台仓库的 `COCOS_SOURCE_READ_TOKEN`，或使用已登录且有相同读取权限的 GitHub CLI。使用 GitHub Actions 时，将 `COCOS_NPM_URL` 配置为 CLI 仓库的 Actions Secret。自托管打包机已有符合权限的 GitHub CLI 登录时，`COCOS_SOURCE_READ_TOKEN` 可留空。要启用自动跟随 CDN 索引，清除之前固定的 `COCOS_PLATFORM_RELEASE_LOCK_SHA256` 值。
 
-如需在平台包落后时自动补发，在打包机设置 `COCOS_PLATFORM_PROTECTION_REPO` 为可信的 protection 仓库 Git 地址。使用 GitHub Actions 时可配成 CLI 仓库的 Actions Secret。`npm run release` 和 `npm run pack:cli-sdk` 都会在 cocos-cli 的同级目录克隆或更新 `cocos-platform-protection` 的 `main`，执行该仓库的 `npm run release`，再按新发布的锁文件 SHA-256 下载并校验一次。已有检出中的本地修改和未发布的 `main` 提交需先处理。打包机需要该仓库的 Git 读取权限、能触发其 Actions 的 GitHub CLI 登录，以及该仓库发布所需的 CDN 和 FTP 环境变量。FTP 上传目录需与 `COCOS_NPM_URL` 对应。未配置自动补发或使用 `--dry-run` 时，发现平台包落后会停止打包。
+在打包机上配置 `COCOS_PLATFORM_PROTECTION_REPO` 后，启用上传的 `npm run release` 和非预演模式的 `npm run pack:cli-sdk` 可以自动补发过期的 SDK 平台包。仅生成本地 ZIP 时，若 SDK 平台包过期，打包会停止。
 
 `npm run release` 和 `npm run pack:cli-sdk` 都会按照发布锁下载各平台的 npm `.tgz`，校验 commit、大小与 SHA-256，并仅保留目标系统的原生加载器。下载的插件在打包阶段安装运行时依赖，已构建的 CLI 可以直接使用这些产物，无需检出 `cocos-platform-protection` 或平台插件仓库。
 
@@ -58,7 +58,7 @@ Actions 发布前会保留最近 6 个已完成的 CLI 发布目录。每个目�
 
 引擎分包优先使用已验证的 Engine SDK。旧 SDK 缺少模拟器构建依赖时，流程会尝试从同一提交的源码目录补齐。指定 `--engine-sdk` 仅在本地打包时，如果分包需要重新编译引擎，流程会提示并跳过分包，继续生成普通 ZIP。上传或显式指定 `--engine-parts` 时，必要时会从源码重建。可用 `--no-engine-parts` 跳过分包。
 
-指定 `--engine-parts` 或 `--npm-platforms` 时，需同时指定 `--zip` 或 `--upload`。使用本地分包时，将每个 ZIP 解压到单独的空目录，将对应环境变量指向包含 `index.json` 的解压目录。
+指定 `--engine-parts` 或 `--npm-platforms` 时，需同时指定 `--zip` 或 `--upload`。上传时默认生成 CLI 组件 ZIP，可用 `--no-npm-platforms` 跳过。即使不上传 CLI ZIP，`--npm-platforms` 和 `npm run release:npm` 也会触发平台包发布，需要相应的发布权限。使用本地分包时，将每个 ZIP 解压到单独的空目录，将对应环境变量指向包含 `index.json` 的解压目录。
 
 | 分包 | 文件名 | 环境变量 |
 | --- | --- | --- |
@@ -99,7 +99,7 @@ Engine 和 CLI 的 ZIP 上传到临时文件后，脚本会核对 SHA-256。FTP 
 | `cocos-sdk-*.zip` | PinK 使用的 Electron CLI，运行时选择配套的 Engine SDK | `pink/cli-sdk/` |
 | `cocos-engine-sdk-*.zip` | 独立 Engine SDK | `pink/engine-sdk/` |
 
-只有成功上传或校验复用 ZIP 后，发布流程才会向管理服务登记对应的元数据。仅生成 ZIP 时只写本地文件。PinK 管理服务的 CLI 版本记录使用 Electron 包的下载地址。
+只有成功上传或校验复用 ZIP 后，发布流程才会向管理服务登记对应的元数据。仅生成本地 ZIP 时不会登记 CLI 或引擎版本。PinK 管理服务的 CLI 版本记录使用 Electron 包的下载地址。
 
 `npm run release` 在 `.publish/<发布目录>/` 保存发布元数据。Windows 生成 `cli-info-win.json` 和 `engine-info-win.json`，macOS 生成 `cli-info-mac.json` 和 `engine-info-mac.json`。每个发布目标各有一份，文件在 ZIP 生成后写入发布目录，供上传脚本读取。
 
@@ -234,7 +234,7 @@ CLI 自己也可以按需下载：npm 只装一个命令入口，里面是命令
 
 预览服务只需要 `project`、`assets`、`build-base`、`preview` 四个组件，不需要执行构建的 `build-web` 和场景编辑的 `scene`。公开 npm 入口默认提供的组件是游戏预览 + MCP：`project`、`assets`、`build-base`、`preview`、`mcp`、`scene`、`build-web`（`assets` 只覆盖游戏资源导入与加载，不含独立资源查看器）。PinK 宿主继续打全量组件，输出到另一目录。
 
-生成下载源（需要一份已编译、依赖已安装的 CLI）。**npm 入口包是另一条命令**，不绑在组件打包里，也不进旧的 `release` / `pack:*-sdk` dailybuild：
+`npm run release` 生成的 CLI 组件 ZIP 已包含 npm 入口包。手动生成下载源时，先编译 CLI 并安装依赖，再分别打包组件和入口。
 
 ```sh
 npm run pack:cli-components -- --dry-run
@@ -249,7 +249,7 @@ npm run test:cli-components
 <下载源>/index.json                               有哪些 CLI 版本，各自的 revision；这个下载源是公开的还是全量的（profile）
 <下载源>/<CLI 版本>/<revision 前 12 位>/index.json   每个组件的依赖、能力包、压缩包大小和 SHA-256
 <下载源>/<CLI 版本>/<revision 前 12 位>/<组件>[-<系统>-<架构>]-<内容哈希>.tgz
-<下载源>/npm/<包名>-<版本>.tgz                     只有命令入口的 npm 包（pack:cli-entry 单独产出）
+<下载源>/npm/<包名>-<版本>.tgz                     只有命令入口的 npm 包
 ```
 
 - `--profile public`（默认）只发布公开组件到 `.publish/cli-registry`；`--profile pink` 发布全部组件到 `.publish/pink-cli-registry`。两套 registry 必须分目录，一个输出目录整个只能是其中一种：根目录的 `index.json` 里记着 `"profile": "public"` 或 `"full"`，公开的修订号索引里也记着 `"profile": "public"`。用另一种 profile 往这个目录里发布会直接报错，什么都不写，新的修订号也一样（它还没有自己的索引，只查它的索引拦不住）。根索引里还没记 profile 的目录（更早的脚本写的）按里面各个修订号的索引判断；那时候写的索引没有 profile 字段，一律算全量，所以更早发布过的公开目录要么删掉旧的修订号目录，要么换一个新目录。输出目录里已有的 `index.json` 不是组件下载源的索引时也报错。

@@ -51,7 +51,7 @@ function parseArgs(cb) {
         .option('--nodejs', 'Create Node.js release package')
         .option('--electron', 'Create Electron release package')
         .option('--zip', 'Create ZIP archive')
-        .option('--npm-platforms', 'Build platform packages for the CLI components ZIP when only packaging')
+        .option('--npm-platforms', 'Publish platform packages for the CLI components ZIP even without --upload')
         .option('--no-npm-platforms', 'Skip the CLI components ZIP')
         .option('--engine-parts', 'Require the engine parts ZIP even for a local SDK build')
         .option('--no-engine-parts', 'Skip the engine parts ZIP')
@@ -203,8 +203,7 @@ function checkNpmOutput(zipFile, upload) {
     if (upload) checkReleaseOutput(zipFile.replace(/\.zip$/, '.json'));
 }
 
-async function recordNpmArchive(type, { releaseDir, zipFile }, outputs) {
-    outputs.push(zipFile);
+async function recordNpmArchive(type, { releaseDir, zipFile }) {
     const { sha256: zipSha256 } = await hashReleaseZip(zipFile);
     await fs.writeJson(path.join(releaseDir, type + '.json'), {
         zipFilename: path.basename(zipFile), zipSha256,
@@ -767,14 +766,14 @@ async function releaseTask() {
         await scanProjectFiles(upload);
         context.results = await buildReleaseTargets(outputs);
         if (context.sdkParts || context.partsSource) {
-            const parts = await packReleaseEngineParts({ root: context.rootDir, source: context.partsSource, sdkParts: context.sdkParts, releaseDir });
-            context.results.npmParts = await recordNpmArchive('npm-parts', parts, outputs);
+            const parts = await packReleaseEngineParts({ root: context.rootDir, source: context.partsSource, sdkParts: context.sdkParts, releaseDir, outputs });
+            context.results.npmParts = await recordNpmArchive('npm-parts', parts);
         }
         const components = await packReleaseCliComponents(zipTarget && context.results[zipTarget.type], {
-            platformSource, root: context.rootDir,
+            platformSource, root: context.rootDir, outputs,
         });
         if (components) {
-            context.results.npmComponents = await recordNpmArchive('npm-components', components, outputs);
+            context.results.npmComponents = await recordNpmArchive('npm-components', components);
         }
         if (context.engineArchive?.pendingPublish) {
             context.engineArchive.file = await publishEngineArchive(context.engineArchive, context.publishDir);

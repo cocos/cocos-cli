@@ -270,10 +270,12 @@ test('a release produces one ZIP with the npm entry and the full component regis
     });
     assert.equal(await packReleaseCliComponents({ releaseDir: source }), undefined);
     assert.equal(await packReleaseCliComponents({ releaseDir: source, zipFile: source + '.zip' }), undefined);
+    const outputs = [];
     const { zipFile } = await packReleaseCliComponents({
         releaseDir: source, zipFile: source + '.zip',
-    }, { platformSource: { downloadBase: 'https://cdn.example.test/' } });
+    }, { platformSource: { downloadBase: 'https://cdn.example.test/' }, outputs });
     assert.equal(zipFile, source + '-npm-components.zip');
+    assert.deepEqual(outputs, [zipFile]);
     assert.deepEqual(fs.readdirSync(output).sort(), [path.basename(source), path.basename(zipFile)].sort());
 
     const zip = await require('jszip').loadAsync(fs.readFileSync(zipFile));

@@ -97,7 +97,7 @@ async function signPlatformBinaries(plugin, binaries, identity) {
     }
 }
 
-async function packReleaseCliComponents(source, { platformSource, root } = {}) {
+async function packReleaseCliComponents(source, { platformSource, root, outputs } = {}) {
     if (!source?.zipFile || !platformSource) return;
 
     const output = path.dirname(source.releaseDir);
@@ -118,13 +118,15 @@ async function packReleaseCliComponents(source, { platformSource, root } = {}) {
         // The component .tgz files are already compressed.
         await zipArchive(registry, stagedZip, { includeRoot: false, compressionLevel: 0 });
         await publishArchive(stagedZip, archive);
+        // Register ownership before staging cleanup can fail.
+        outputs?.push(archive);
     } finally {
-        await fs.rm(staging, { recursive: true, force: true });
+        await fs.rm(staging, { recursive: true, force: true, maxRetries: 3 });
     }
     return { releaseDir: source.releaseDir, zipFile: archive };
 }
 
-async function packReleaseEngineParts({ root, source, sdkParts, releaseDir }) {
+async function packReleaseEngineParts({ root, source, sdkParts, releaseDir, outputs }) {
     const output = path.dirname(releaseDir);
     const staging = await fs.mkdtemp(path.join(output, '.engine-parts-'));
     try {
@@ -135,9 +137,10 @@ async function packReleaseEngineParts({ root, source, sdkParts, releaseDir }) {
         const zipFile = path.join(output, filename);
         const staged = await zipArchive(registry, path.join(staging, filename), { includeRoot: false, compressionLevel: 0 });
         await publishArchive(staged, zipFile);
+        outputs?.push(zipFile);
         return { releaseDir, zipFile };
     } finally {
-        await fs.rm(staging, { recursive: true, force: true });
+        await fs.rm(staging, { recursive: true, force: true, maxRetries: 3 });
     }
 }
 

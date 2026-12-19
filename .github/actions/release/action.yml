@@ -36,7 +36,7 @@ inputs:
     description: Full Engine source commit selected for the precompiled SDK
     required: false
   npm-platforms:
-    description: 'Build platform packages for the CLI components ZIP'
+    description: 'Publish platform packages even when ZIP uploads are disabled'
     default: 'false'
   dependencies-installed:
     description: CLI dependencies have already been installed by setup-env
