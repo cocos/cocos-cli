@@ -7,7 +7,7 @@ const { join, posix } = require('node:path');
 const tar = require('tar');
 const { downloadFromMirror } = require('./release-engine-sdk');
 const { receiptName, platformNpmRoot, platformReleaseLockDirectory, platformReleaseLockUrl, parsePlatformReleaseLock, maxLockBytes,
-    validatePlatformNpmRecord, assertEncryptedModules, platformNpmFilename, sha256File, npmComponentsDefaults } = require('./platform-npm-record.cjs');
+    validatePlatformNpmRecord, assertEncryptedModules, platformNpmFilename, sha256File, npmComponentsDefaults, npmComponentsChannel } = require('./platform-npm-record.cjs');
 
 const probeIds = new Set(['dist/cocos-protection-probe.js', 'dist/_verify.js']);
 const probePaths = new Set([...probeIds].map(id => id.slice(0, -3) + '.ccc'));
@@ -201,12 +201,9 @@ async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.e
     if (!downloadBase?.trim()) throw new Error('Set COCOS_NPM_URL to the platform npm download directory');
     if (npmReleaseId && !releaseLockSha256) throw new Error('The npm platform release requires its published lock SHA-256');
     const { platforms: lock, releaseId, archiveDigests, sha256 } = await downloadPlatformReleaseLock(downloadBase, releaseLockSha256, fetcher);
-    if (npmComponents && (!releaseId || (npmReleaseId && releaseId !== npmReleaseId)
-        || Object.keys(lock).length !== 1 || !Object.hasOwn(lock, 'sudv2'))) {
-        throw new Error('Expected a versioned release lock containing only sudv2' + (npmReleaseId ? ' for ' + npmReleaseId : ''));
+    if (npmComponents && (!releaseId || (npmReleaseId && releaseId !== npmReleaseId))) {
+        throw new Error('Expected a versioned platform release lock' + (npmReleaseId ? ' for ' + npmReleaseId : ''));
     }
-    // The package of an npm components release is the one encrypted for this partner, in this environment.
-    const keyIdentity = npmComponents ? { environment, channelCode: partner, platformCode: 'openpaas', releaseId } : undefined;
     const token = npmComponents ? undefined : sourceToken || readSourceToken();
     if (!npmComponents) await assertCurrentPlatformCommits(lock, token, sourceFetcher);
     console.log('Platform release lock SHA-256: ' + sha256);
@@ -230,8 +227,15 @@ async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.e
             if (releaseId !== undefined && record.sha256 !== archiveDigests[platform]) {
                 throw new Error('Platform npm release record digest does not match the release lock: ' + platform);
             }
-            if (keyIdentity && !matchesKeyIdentity(record.keyIdentity, keyIdentity)) {
-                throw new Error('Platform release record is missing its server-managed key identity: ' + platform);
+            let keyIdentity;
+            if (npmComponents) {
+                // The builder's platform code can differ from the repository name.
+                const platformCode = record.keyIdentity?.platformCode;
+                keyIdentity = { environment, channelCode: npmComponentsChannel(partner), platformCode, releaseId };
+                if (typeof platformCode !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(platformCode)
+                    || !matchesKeyIdentity(record.keyIdentity, keyIdentity)) {
+                    throw new Error('Platform release record is missing its server-managed key identity: ' + platform);
+                }
             }
             const name = record.artifactName ?? platformNpmFilename(record);
             const archive = join(workspace, name);
