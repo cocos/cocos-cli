@@ -78,7 +78,7 @@ function sourceIdentity(source, publishing) {
     return { ...host(), version: JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8')).version, commitId };
 }
 
-function verifyPinnedExternal(root, source) {
+function verifyPinnedExternal(root, source, expectedCommit) {
     const target = path.join(source, 'native/external');
     const config = path.join(source, 'native/external-config.json');
     const { from } = JSON.parse(fs.readFileSync(config, 'utf8').replace(/^\uFEFF/, ''));
@@ -88,11 +88,19 @@ function verifyPinnedExternal(root, source) {
     const updater = new UpdateRepo({ rootDir: root });
     const reason = updater.checkUpdate({ target, repo: `https://github.com/${from.owner}/${from.name}.git` });
     if (reason) throw new Error('Cannot verify pinned Engine native/external. ' + reason);
-    const refs = updater.git(['for-each-ref', '--points-at=HEAD', '--format=%(refname)', 'refs/tags', 'refs/cocos/repo-tags'], target)
-        .split(/\r?\n/);
-    if (!refs.includes('refs/tags/' + from.checkout) && !refs.includes('refs/cocos/repo-tags/' + from.checkout)) {
+    // update:repos keeps local tags intact when an upstream tag moves.
+    const tracked = 'refs/cocos/repo-tags/' + from.checkout;
+    const local = 'refs/tags/' + from.checkout;
+    const refs = updater.git(['for-each-ref', '--format=%(refname)', tracked, local], target).split(/\r?\n/);
+    const selected = refs.includes(tracked) ? tracked : local;
+    const head = updater.git(['rev-parse', '--verify', 'HEAD'], target);
+    if (!refs.includes(selected) || updater.git(['rev-parse', '--verify', selected + '^{commit}'], target) !== head) {
         throw new Error(`Engine npm parts require native/external at ${from.checkout}: ${target}`);
     }
+    if (expectedCommit && head !== expectedCommit) {
+        throw new Error(`Engine native/external changed during release: expected ${expectedCommit}, found ${head}`);
+    }
+    return head;
 }
 
 async function prepareReleaseSource({ root, source, pinnedCommit, publishing, run = runCommand }) {

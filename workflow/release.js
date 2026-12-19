@@ -285,6 +285,7 @@ async function buildSimulatorArtifacts() {
 async function updateRepos(packParts) {
     context.partsSource = undefined;
     context.sdkParts = undefined;
+    context.externalCommit = undefined;
     const root = context.rootDir;
     const publishing = context.configs.some(config => config.zip && config.upload);
     if (!context.engine) {
@@ -670,7 +671,7 @@ async function uploadArchives() {
     const releases = context.configs.filter(config => config.zip && config.upload).map(config => context.results[config.type]);
     if (!releases.length) return;
     if (context.source && (context.partsSource || context.sdkParts || !context.engineArchive.reused)) {
-        if (context.partsSource) verifyPinnedExternal(context.rootDir, context.partsSource);
+        if (context.partsSource) verifyPinnedExternal(context.rootDir, context.partsSource, context.externalCommit);
         const source = sourceIdentity(resolveEnginePath(context.rootDir), true);
         if (source.commitId !== context.source.commitId || source.version !== context.source.version
             || context.engineArchive.receipt.commitId !== source.commitId || context.engineArchive.receipt.version !== source.version) {
@@ -750,7 +751,7 @@ async function releaseTask() {
         await updateRepos(packParts);
         // Only source-built parts consume native/external. Its checkout is ignored by the engine's Git status.
         if (context.partsSource && (context.engine || upload || fs.existsSync(path.join(context.partsSource, 'native/external/.git')))) {
-            verifyPinnedExternal(context.rootDir, context.partsSource);
+            context.externalCommit = verifyPinnedExternal(context.rootDir, context.partsSource);
         }
         if (context.sdkParts || context.partsSource) {
             const engineVersion = context.engine?.receipt.version ?? context.source?.version ?? (await fs.readJson(path.join(context.partsSource, 'package.json'))).version;

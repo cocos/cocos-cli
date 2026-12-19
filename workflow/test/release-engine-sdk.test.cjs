@@ -51,6 +51,18 @@ test('pinned engine parts verify the selected source and native dependency witho
     const options = { root, source, pinnedCommit, publishing: true, run: async (...args) => calls.push(args) };
     await assert.rejects(prepareReleaseSource({ ...options, pinnedCommit: 'f'.repeat(40) }), /clean source checkout/);
     assert.throws(() => verifyPinnedExternal(root, source), /native\/external at v4\.0\.0-9/);
+    // A clone may only have a local tag. After a fetch the updater preserves this tag
+    // even if the upstream tag has moved to another commit.
+    git(external, 'tag', '--no-sign', '-a', 'v4.0.0-9', '-m', 'original');
+    assert.equal(verifyPinnedExternal(root, source), externalCommit);
+    git(external, 'commit', '--allow-empty', '-qm', 'moved tag');
+    const moved = git(external, 'rev-parse', 'HEAD');
+    git(external, 'tag', '--no-sign', '-a', 'upstream', '-m', 'new target');
+    git(external, 'update-ref', 'refs/cocos/repo-tags/v4.0.0-9', 'refs/tags/upstream');
+    assert.equal(verifyPinnedExternal(root, source), moved);
+    assert.throws(() => verifyPinnedExternal(root, source, externalCommit), /native\/external changed during release/);
+    git(external, 'checkout', '--detach', externalCommit);
+    assert.throws(() => verifyPinnedExternal(root, source), /native\/external at v4\.0\.0-9/);
     git(external, 'update-ref', 'refs/cocos/repo-tags/v4.0.0-9', externalCommit);
     verifyPinnedExternal(root, source);
     assert.equal((await prepareReleaseSource(options)).commitId, pinnedCommit);
