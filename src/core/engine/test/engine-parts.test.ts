@@ -439,7 +439,7 @@ describe('adding parts to an engine', () => {
         const engine = await managedEngine();
         write(engine, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: VERSION, revision });
         delete process.env.COCOS_ENGINE_REGISTRY;
-        const install = jest.spyOn(components, 'cliInstall').mockReturnValue({ managed: true, root: base, cliVersion: '1.0.0', command: 'cocos', engineRegistry: registry });
+        const install = jest.spyOn(components, 'cliInstall').mockReturnValue({ managed: true, root: base, cliVersion: '1.0.0', command: 'cocos', partner: 'cocos-cli', engineRegistry: registry });
         try {
             expect(describeEngineParts(engine).registry).toBe(registry);
             expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);
@@ -453,7 +453,7 @@ describe('adding parts to an engine', () => {
         delete process.env.COCOS_ENGINE_REGISTRY;
         // 入口带的默认下载源是另一个地方（这里是个不存在的目录）：从镜像装的引擎接着从镜像补
         const elsewhere = join(base, 'entry-default-registry');
-        const install = jest.spyOn(components, 'cliInstall').mockReturnValue({ managed: true, root: base, cliVersion: '1.0.0', command: 'cocos', engineRegistry: elsewhere });
+        const install = jest.spyOn(components, 'cliInstall').mockReturnValue({ managed: true, root: base, cliVersion: '1.0.0', command: 'cocos', partner: 'cocos-cli', engineRegistry: elsewhere });
         try {
             expect(describeEngineParts(engine).registry).toBe(registry);
             expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);

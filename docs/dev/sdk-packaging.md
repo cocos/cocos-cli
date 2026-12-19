@@ -65,6 +65,19 @@ Actions 发布前会保留最近 6 个已完成的 CLI 发布目录。每个目�
 | CLI 组件 | `*-npm-components.zip` | `COCOS_CLI_REGISTRY` |
 | 引擎 | `*-npm-parts.zip` | `COCOS_ENGINE_REGISTRY` |
 
+CLI 组件 ZIP 里的加密平台包是给合作方加密的，一个包只有它的合作方打得开。要带哪些合作方的包由打包机的环境变量决定，都不设时只带默认合作方在 `dev` 环境的包。GitHub Actions 发布时，这两个值取仓库变量（Settings → Variables）里的同名变量。
+
+| 环境变量 | 含义 |
+| --- | --- |
+| `COCOS_NPM_COMPONENTS_PARTNERS` | 合作方的名字，多个用逗号隔开。每个合作方各发布、各校验一次平台包 |
+| `COCOS_NPM_COMPONENTS_ENVIRONMENT` | 这些包为哪个环境加密，默认 `dev`。一个组件 ZIP 只放一个环境的包 |
+| `COCOS_NPM_COMPONENTS_PLATFORM_URL` | 不重新发布、直接用已发布的平台包时的下载目录。带多个合作方时在地址里合作方名字的位置写 `{partner}` |
+
+- 每个合作方的包在组件 ZIP 里是单独的一个组件 `platform-<目录名>-<合作方>`，登记在索引的 `partners.<合作方>` 下，不在所有 client 共用的 `components` 里。CLI 和入口包只有一份，不按合作方分。
+- 修订号包含所有合作方的平台发布锁：任何一个合作方的包重新发布，都要重新出组件 ZIP 和入口包，得到新的修订号。已经装好的 CLI 不会被换掉，装新的入口包才用到新的平台包。
+- 包里 `cocosPlatformKey.channelCode` 写着它是给谁加密的，必须和放它的目录一致；没写、名字不是字母、数字和 `.` `_` `-`、两个合作方的名字得出同一个组件名时，打包报错。一个构建平台在一个修订号里要么所有 client 共用，要么按合作方各有一个包。
+- 平台发布那一侧要给这个合作方出一份只含该平台的发布锁，否则校验不过，打包停止。
+
 命令行指定 `--upload` 或 Actions 勾选 FTP 上传时会自动创建 ZIP。CLI 默认文件名中的时间精确到秒（YYMMDDHHmmss）。FTP 上已有同名 ZIP 时，SHA-256 一致则复用，内容不同则停止上传并保留旧文件。
 
 使用 `--publish-name` 自定义产物名称时，请只指定 `--nodejs` 或 `--electron` 其中一个目标。已有同名输出目录、ZIP 或校验文件时，请换一个名称或发布位置。Actions 仅清理默认命名且可通过发布元数据识别的旧产物。
@@ -230,6 +243,7 @@ CLI 自己也可以按需下载：npm 只装一个命令入口，里面是命令
 | `native-common`、`native-<平台>` | `builder-native-common`、`builder-<平台>` | 构建对应的原生平台 |
 | `native-cmake` | 无，只有 `static/tools/cmake/` | 构建 mac、ios、windows |
 | `platform-<名字>` | 无，是 `packages/platforms` 下的一个平台插件 | 构建这个平台 |
+| `platform-<名字>-<合作方>` | 无，是给一个合作方加密的平台包，只在 `npm run release:npm` 出的组件 ZIP 里 | 这个合作方构建这个平台 |
 | `extras` | 无，是没有任何组件引用的依赖和工具 | 不会自动下载 |
 
 预览服务只需要 `project`、`assets`、`build-base`、`preview` 四个组件，不需要执行构建的 `build-web` 和场景编辑的 `scene`。公开 npm 入口默认提供的组件是游戏预览 + MCP：`project`、`assets`、`build-base`、`preview`、`mcp`、`scene`、`build-web`（`assets` 只覆盖游戏资源导入与加载，不含独立资源查看器）。PinK 宿主继续打全量组件，输出到另一目录。
@@ -269,6 +283,7 @@ npm run test:cli-components
 使用：
 
 - 组件装在 `~/.cocos/cli/<CLI 版本>-<revision 前 12 位>-<系统>-<架构>`（`COCOS_CLI_STORE` 可改根目录），不同 revision、不同机器架构（比如 Rosetta 下的 x64 和原生 arm64）互不影响。所有组件解压进同一个目录，结构和一份完整的 CLI 一样。
+- 合作方就是 client 的名字，取环境变量 `COCOS_OAUTH_CLIENT_ID`，没设就是 `cocos-cli`。CLI 看到的组件是所有 client 共用的加上自己这个合作方的：构建一个平台时装的是给自己加密的那个包，别的合作方的包装不到，`component list`、`component install --all` 里也没有。下载源里这个平台只有别的合作方的包时，构建和 `component install -p` 都直接说明“只给别的 client 发布了”，并写出当前的 client 和这个环境变量，不会装别人的包。每个合作方的包有自己的组件名（`platform-<目录名>-<合作方>`）和自己的平台目录（`packages/platforms/<目录名>@<合作方>`），同一台机器上几个 client 的包并排放着：一个 client 装自己的包不会动别的 client 的目录，别的 client 正在跑的构建不受影响，来回换 client 也不用重装。安装记录里记着这个包是给哪个合作方装的，别的合作方的目录不当作可用的平台。
 - 下载源取环境变量 `COCOS_CLI_REGISTRY`，没有设置时取入口包 `cli-entry.json` 里的地址，再没有就取上次装组件时记在组件目录 `.cli-components/cli.json` 里的地址，值是 http(s) 地址或本机目录。所以靠环境变量装过一次之后，不设环境变量也能接着用、接着补装。
 - 下载按索引核对大小和 SHA-256。同一个目录同时只有一个进程在装，其它进程等它装完。锁的规则和引擎分包的锁相同：占着锁的进程在本机并且已经不在了，自动接手；别的机器上的进程留下的锁、进程号在本机被别的进程占用的锁不自动接手，等待超过 60 分钟（`COCOS_CLI_LOCK_TIMEOUT_MS`）报错，报错里写着要删的文件，确认那个进程已经不在之后删掉它再重试。本机存着的索引里没有这台机器的压缩包（别的机器先装过）或不认识要装的组件时，会向下载源重新读一次索引；同一个进程 10 秒内不为同一个缺口重复读，过了之后会再读，所以一直开着的进程（MCP）不用重启也看得到下载源事后补发的压缩包。安装记录（`.cli-components/components/<组件>.json`）是空的、写了一半的或者是别的组件的，都当作没装，用到时重装。`packages/platforms` 里下载源提供的平台插件（目录名对应的组件就是提供这个平台的组件）也一样，没有完整的安装记录不使用；其余目录是本机自己放的插件，不看安装记录。开始解压一个组件之前在 `.cli-components/installing/<组件>.json` 留一个记号，装完才删：公开的和全量的下载源装进同一个目录，全量源的组件解压到一半之后换成公开源，它留下的平台目录仍然算解压到一半的，不会被当成本机自己放的插件。解压到一半的平台目录连配置文件也不加载，同一个进程随后把组件装完，用的是装完之后的配置。
 - 装一个组件失败时（压缩包在下载源上已经不在，或者大小、SHA-256 和本机存的索引对不上），向下载源重读一次索引；下载源给这个组件登记的是另一份压缩包（同一个修订号重新发布过）就装那一份，还是同一份就报原来的错。每个组件在一次安装里只换一次：换来的那一份也装不上就报错并放开锁，不再问下载源。

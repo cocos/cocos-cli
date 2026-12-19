@@ -61,7 +61,7 @@ test('a CDN npm platform package must carry the matching server-managed key iden
         await fs.mkdir(dirname(file), { recursive: true });
         await fs.writeFile(file, content);
     }
-    async function unpack(archiveIdentity, receiptIdentity, npmComponents = true) {
+    async function unpack(archiveIdentity, receiptIdentity, npmComponents = true, release = {}) {
         await fs.writeFile(join(root, 'package.json'), JSON.stringify({ ...manifest, cocosPlatformKey: archiveIdentity }));
         await tar.c({ file: archive, cwd: root, prefix: 'package/', gzip: true }, ['package.json', ...Object.keys(payload)]);
         const zip = await fs.readFile(archive);
@@ -71,7 +71,7 @@ test('a CDN npm platform package must carry the matching server-managed key iden
         const lockSha256 = digest(lock);
         const base = env.COCOS_NPM_URL;
         return preparePlatformNpmFiles({
-            files: [{ path: 'packages/platforms/embedded/package.json' }], downloadBase: base, npmComponents,
+            files: [{ path: 'packages/platforms/embedded/package.json' }], downloadBase: base, npmComponents, ...release,
             target: 'win32-x64', releaseLockSha256: '', sourceToken: 'fixture',
             sourceFetcher: () => npmComponents ? assert.fail('Use the published CDN lock') : Promise.resolve(Response.json([{ sha: commit }])),
             fetcher: async url => {
@@ -90,6 +90,12 @@ test('a CDN npm platform package must carry the matching server-managed key iden
     await assert.rejects(unpack(keyIdentity, keyIdentity, false), /server-managed platform package in the SDK/);
     await assert.rejects(unpack(keyIdentity, undefined, false), /server-managed platform package in the SDK/);
     await assert.rejects(unpack(keyIdentity, { ...keyIdentity, environment: 'prod' }), /record is missing its server-managed key identity/);
+    // The package of another partner or environment is taken only by a release that names them.
+    const other = { ...keyIdentity, channelCode: 'partner-b', environment: 'fat' };
+    await assert.rejects(unpack(other, other), /record is missing its server-managed key identity/);
+    await assert.rejects(unpack(other, other, true, { partner: 'partner-b' }), /record is missing its server-managed key identity/);
+    await assert.rejects(unpack(keyIdentity, other, true, { partner: 'partner-b', environment: 'fat' }), /archive is missing its server-managed key identity/);
+    assert.ok((await unpack(other, other, true, { partner: 'partner-b', environment: 'fat' })).files.length);
     manifest.contributes.pinkBuilder = { customExtensionHost: './loader/extension-host.cjs' };
     await assert.rejects(unpack(keyIdentity, keyIdentity), /missing.*extension-host\.cjs/i);
     payload['loader/extension-host.cjs'] = 'host';
