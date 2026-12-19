@@ -87,6 +87,14 @@ function assertEncryptedModules(ids, paths, platform, prefix = '') {
     }
 }
 
+/**
+ * The platform package of an npm components release is encrypted for one partner, in one environment.
+ * These are used when a release names neither (COCOS_NPM_COMPONENTS_PARTNERS, COCOS_NPM_COMPONENTS_ENVIRONMENT).
+ */
+const npmComponentsDefaults = Object.freeze({ partner: 'opengame', environment: 'dev' });
+/** A partner is a key of the component index, a part of a directory name and of a download path. */
+const partnerName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
 function platformNpmFilename(record) {
     return record.filename.slice(0, -4) + '-' + record.sha256 + '.tgz';
 }
@@ -98,4 +106,4 @@ async function sha256File(file) {
 }
 
 module.exports = { receiptName, platformNpmRoot, platformReleaseLockDirectory, platformReleaseLockUrl, parsePlatformReleaseLock, maxLockBytes,
-    validatePlatformNpmRecord, assertEncryptedModules, platformNpmFilename, sha256File };
+    validatePlatformNpmRecord, assertEncryptedModules, platformNpmFilename, sha256File, npmComponentsDefaults, partnerName };

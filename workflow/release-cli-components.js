@@ -1,7 +1,7 @@
 'use strict';
 
 const childProcess = require('node:child_process');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { packCliComponents } = require('./pack-cli-components');
@@ -10,6 +10,7 @@ const { packEngineParts } = require('./pack-engine-parts');
 const { installPlatformDependencies } = require('./release-files');
 const macSign = require('./release-macos-sign.cjs');
 const platformNpm = require('./release-platform-npm.cjs');
+const { npmComponentsDefaults, partnerName } = require('./platform-npm-record.cjs');
 const platformProtection = require('./republish-platform-npm.cjs');
 const { downloadRoot, enginePartsFilename } = require('./sdk-archive-url');
 const { publishArchive, zipArchive } = require('./utils');
@@ -22,6 +23,21 @@ function cliNpmReleaseId(env = process.env) {
     return 'cli-' + runId + '-' + attempt;
 }
 
+/**
+ * Whose platform package the components release carries, and for which environment it is encrypted.
+ * A package is encrypted for one partner; a release can carry the packages of several, and an installed CLI takes
+ * the one of its client. COCOS_NPM_COMPONENTS_PARTNERS is a comma-separated list, COCOS_NPM_COMPONENTS_ENVIRONMENT one name.
+ */
+function npmComponentsPartners(env = process.env) {
+    const named = (env.COCOS_NPM_COMPONENTS_PARTNERS ?? '').split(',').map(name => name.trim()).filter(Boolean);
+    const partners = named.length ? [...new Set(named)] : [npmComponentsDefaults.partner];
+    const environment = env.COCOS_NPM_COMPONENTS_ENVIRONMENT?.trim() || npmComponentsDefaults.environment;
+    for (const [variable, name] of [...partners.map(partner => ['COCOS_NPM_COMPONENTS_PARTNERS', partner]), ['COCOS_NPM_COMPONENTS_ENVIRONMENT', environment]]) {
+        if (!partnerName.test(name)) throw new Error(`Invalid name in ${variable}: ${name}. Use letters, digits and . _ -`);
+    }
+    return { partners, environment };
+}
+
 function resolveNpmComponentsSource({ npmPlatforms, upload = false, notarize = true }, env = process.env, platform = process.platform) {
     if (npmPlatforms === false) return;
     const rebuild = npmPlatforms === true || upload;
@@ -30,9 +46,16 @@ function resolveNpmComponentsSource({ npmPlatforms, upload = false, notarize = t
     const repository = rebuild ? env.COCOS_PLATFORM_PROTECTION_REPO?.trim() : undefined;
     if (rebuild && !repository) throw new Error('Set COCOS_PLATFORM_PROTECTION_REPO for the npm platform release');
     if (rebuild && !env.DOWNLOAD_BASE_URL?.trim()) throw new Error('Set DOWNLOAD_BASE_URL for the npm platform release');
-    const downloadBase = rebuild
-        ? new URL('npm/v1/opengame/dev/', downloadRoot(env.DOWNLOAD_BASE_URL)).href
-        : downloadRoot(cdn, 'COCOS_NPM_COMPONENTS_PLATFORM_URL').href;
+    const { partners, environment } = npmComponentsPartners(env);
+    if (!rebuild && partners.length > 1 && !cdn.includes('{partner}')) {
+        throw new Error('COCOS_NPM_COMPONENTS_PLATFORM_URL names the download directory of one partner, and COCOS_NPM_COMPONENTS_PARTNERS names '
+            + `${partners.length}. Write {partner} in the address where the name of the partner goes.`);
+    }
+    // Every partner has a download directory of its own.
+    const downloadBaseOf = partner => rebuild
+        ? new URL(`npm/v1/${partner}/${environment}/`, downloadRoot(env.DOWNLOAD_BASE_URL)).href
+        : downloadRoot(cdn.replaceAll('{partner}', partner), 'COCOS_NPM_COMPONENTS_PLATFORM_URL').href;
+    const sources = partners.map(partner => ({ partner, downloadBase: downloadBaseOf(partner) }));
     const identity = platform === 'darwin' ? env.CODESIGN_IDENTITY?.trim() || env.APPLE_DEVELOPER_ID?.trim() : undefined;
     if (platform === 'darwin' && upload && !identity) {
         throw new Error('Set CODESIGN_IDENTITY or APPLE_DEVELOPER_ID before publishing the macOS npm components ZIP');
@@ -40,43 +63,53 @@ function resolveNpmComponentsSource({ npmPlatforms, upload = false, notarize = t
     if (platform === 'darwin' && upload && (!notarize || !macSign.hasNotarizationCredentials(env))) {
         throw new Error('Publishing macOS npm components requires notarization. Set APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID and enable notarization.');
     }
-    return { repository, downloadBase, identity, notarize, upload };
+    return { repository, environment, partners: sources, identity, notarize, upload };
 }
 
-async function stageNpmPlatforms(root, staging, { repository, downloadBase, identity, notarize, upload }) {
+/**
+ * Stages the platform package of every partner, each in a directory of its own (packages/platforms/<directory>@<partner>):
+ * the packages of several clients are installed side by side on a machine, and one does not replace another.
+ */
+async function stageNpmPlatforms(root, staging, { repository, downloadBase, partners, environment, identity, notarize, upload }) {
     const npmReleaseId = repository ? cliNpmReleaseId() : undefined;
-    const releaseLockSha256 = repository
-        ? await platformProtection.republishPlatformNpm(root, repository, { npmReleaseId, downloadBase })
-        : '';
-    const prepared = await platformNpm.preparePlatformNpmFiles({
-        files: [], downloadBase, releaseLockSha256, npmReleaseId, npmComponents: true,
-    });
-
-    for (const file of prepared.files) {
-        const destination = path.join(staging, file.path);
-        await fs.mkdir(path.dirname(destination), { recursive: true });
-        await fs.writeFile(destination, file.content, { mode: file.mode, flag: 'wx' });
-    }
-    await installPlatformDependencies(staging, prepared.metadata.installPlatformDependencies);
     const platforms = path.join(staging, 'packages', 'platforms');
-    if (process.platform === 'darwin' || identity) {
-        const plugin = path.join(platforms, 'sudv2');
-        const loader = path.join(plugin, 'loader', process.platform + '-' + process.arch, 'platform-loader.node');
-        const binaries = await macSign.findNativeBinaries(plugin);
-        if (identity && !binaries.includes(loader)) throw new Error('No Mach-O loader found in the macOS sudv2 npm package');
-        // npm archives produced on Windows lose executable bits, even on signed tools.
-        for (const file of binaries) {
-            const stat = await fs.lstat(file);
-            if (stat.isFile()) await fs.chmod(file, (stat.mode & 0o777) | 0o111);
+    const locks = [];
+    for (const source of partners ?? [{ partner: npmComponentsDefaults.partner, downloadBase }]) {
+        const { partner } = source;
+        const release = { npmReleaseId, downloadBase: source.downloadBase, partner, environment };
+        const releaseLockSha256 = repository ? await platformProtection.republishPlatformNpm(root, repository, release) : '';
+        const prepared = await platformNpm.preparePlatformNpmFiles({ files: [], releaseLockSha256, npmComponents: true, ...release });
+        const staged = file => file.replace(/^(packages\/platforms\/[^/]+)/, '$1@' + partner);
+
+        for (const file of prepared.files) {
+            const destination = path.join(staging, staged(file.path));
+            await fs.mkdir(path.dirname(destination), { recursive: true });
+            await fs.writeFile(destination, file.content, { mode: file.mode, flag: 'wx' });
         }
-        if (identity) {
-            await signPlatformBinaries(plugin, binaries, identity);
-            if (notarize) await macSign.notarizeNativeBinaries(plugin, binaries, { required: upload });
-        } else {
-            console.log('No signing identity configured; skipping signing for the local npm components ZIP');
+        await installPlatformDependencies(staging, prepared.metadata.installPlatformDependencies.map(staged));
+        if (process.platform === 'darwin' || identity) {
+            const plugin = path.join(platforms, 'sudv2@' + partner);
+            const loader = path.join(plugin, 'loader', process.platform + '-' + process.arch, 'platform-loader.node');
+            const binaries = await macSign.findNativeBinaries(plugin);
+            if (identity && !binaries.includes(loader)) throw new Error('No Mach-O loader found in the macOS sudv2 npm package of ' + partner);
+            // npm archives produced on Windows lose executable bits, even on signed tools.
+            for (const file of binaries) {
+                const stat = await fs.lstat(file);
+                if (stat.isFile()) await fs.chmod(file, (stat.mode & 0o777) | 0o111);
+            }
+            if (identity) {
+                await signPlatformBinaries(plugin, binaries, identity);
+                if (notarize) await macSign.notarizeNativeBinaries(plugin, binaries, { required: upload });
+            } else {
+                console.log('No signing identity configured; skipping signing for the local npm components ZIP');
+            }
         }
+        locks.push([partner, prepared.metadata.platformReleaseLockSha256]);
     }
-    return { platforms, platformLockSha256: prepared.metadata.platformReleaseLockSha256 };
+    // The revision covers the platform release of every partner: a new release of any of them is a new revision.
+    const platformLockSha256 = locks.length === 1 ? locks[0][1]
+        : createHash('sha256').update(locks.map(lock => lock.join('=')).sort().join('\n')).digest('hex');
+    return { platforms, platformLockSha256 };
 }
 
 function hasDeveloperSignature(file) {
@@ -144,4 +177,4 @@ async function packReleaseEngineParts({ root, source, sdkParts, releaseDir, outp
     }
 }
 
-module.exports = { cliNpmReleaseId, resolveNpmComponentsSource, packReleaseCliComponents, packReleaseEngineParts };
+module.exports = { cliNpmReleaseId, npmComponentsPartners, resolveNpmComponentsSource, packReleaseCliComponents, packReleaseEngineParts };

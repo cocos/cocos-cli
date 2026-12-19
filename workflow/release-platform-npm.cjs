@@ -7,7 +7,7 @@ const { join, posix } = require('node:path');
 const tar = require('tar');
 const { downloadFromMirror } = require('./release-engine-sdk');
 const { receiptName, platformNpmRoot, platformReleaseLockDirectory, platformReleaseLockUrl, parsePlatformReleaseLock, maxLockBytes,
-    validatePlatformNpmRecord, assertEncryptedModules, platformNpmFilename, sha256File } = require('./platform-npm-record.cjs');
+    validatePlatformNpmRecord, assertEncryptedModules, platformNpmFilename, sha256File, npmComponentsDefaults } = require('./platform-npm-record.cjs');
 
 const probeIds = new Set(['dist/cocos-protection-probe.js', 'dist/_verify.js']);
 const probePaths = new Set([...probeIds].map(id => id.slice(0, -3) + '.ccc'));
@@ -196,6 +196,7 @@ async function readPlatformNpm(archive, workspace, plugin, record, target, keyId
 async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.env.COCOS_NPM_URL,
     target = process.platform + '-' + process.arch, fetcher = fetch,
     releaseLockSha256 = process.env.COCOS_PLATFORM_RELEASE_LOCK_SHA256, npmReleaseId, npmComponents = Boolean(npmReleaseId),
+    partner = npmComponentsDefaults.partner, environment = npmComponentsDefaults.environment,
     sourceToken = process.env.COCOS_SOURCE_READ_TOKEN, sourceFetcher = fetch }) {
     if (!downloadBase?.trim()) throw new Error('Set COCOS_NPM_URL to the platform npm download directory');
     if (npmReleaseId && !releaseLockSha256) throw new Error('The npm platform release requires its published lock SHA-256');
@@ -204,7 +205,8 @@ async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.e
         || Object.keys(lock).length !== 1 || !Object.hasOwn(lock, 'sudv2'))) {
         throw new Error('Expected a versioned release lock containing only sudv2' + (npmReleaseId ? ' for ' + npmReleaseId : ''));
     }
-    const keyIdentity = npmComponents ? { environment: 'dev', channelCode: 'opengame', platformCode: 'openpaas', releaseId } : undefined;
+    // The package of an npm components release is the one encrypted for this partner, in this environment.
+    const keyIdentity = npmComponents ? { environment, channelCode: partner, platformCode: 'openpaas', releaseId } : undefined;
     const token = npmComponents ? undefined : sourceToken || readSourceToken();
     if (!npmComponents) await assertCurrentPlatformCommits(lock, token, sourceFetcher);
     console.log('Platform release lock SHA-256: ' + sha256);

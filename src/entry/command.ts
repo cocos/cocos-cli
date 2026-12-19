@@ -33,11 +33,7 @@ export class ComponentCommand {
                     const width = Math.max(...report.components.map(item => item.name.length));
                     for (const item of report.components) {
                         const size = item.bytes === undefined ? 'not published for this machine' : megabytes(item.bytes);
-                        const state = item.outdated ? 'outdated     ' : item.installed ? 'installed    ' : 'not installed';
-                        console.log(`  ${state}  ${item.name.padEnd(width)}  ${size.padStart(9)}  ${item.title}`);
-                    }
-                    if (report.components.some(item => item.outdated)) {
-                        console.log(`Outdated: the registry has a newer release of that platform package. Run: ${cliInstall().command} component install <component>`);
+                        console.log(`  ${item.installed ? 'installed    ' : 'not installed'}  ${item.name.padEnd(width)}  ${size.padStart(9)}  ${item.title}`);
                     }
                 } catch (error) {
                     console.error('Failed to list CLI components:', error instanceof Error ? error.message : error);
@@ -46,7 +42,7 @@ export class ComponentCommand {
             });
 
         component.command('install [components...]')
-            .description('Download CLI components ahead of use, together with the components they need; brings installed platform packages up to the registry\'s current release')
+            .description('Download CLI components ahead of use, together with the components they need')
             .option('-p, --platform <platform...>', 'Install what building these target platforms needs')
             .option('--all', 'Install every component published for this machine')
             .action(async (components: string[], options: { platform?: string[]; all?: boolean }) => {
@@ -77,8 +73,7 @@ export class ComponentCommand {
                         process.exitCode = 1;
                         return;
                     }
-                    // 明确要求安装时，装着的加密平台包也换成下载源现在登记的那一份
-                    const installed = await ensureComponents(requested, install, { update: true });
+                    const installed = await ensureComponents(requested);
                     console.log(installed.length
                         ? `Installed CLI components: ${installed.join(', ')}`
                         : `Nothing to install: ${options.all ? 'every CLI component published for this machine is' : `${requested.join(', ')} and the components they need are`} already in place.`);

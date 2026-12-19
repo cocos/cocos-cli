@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const { dirname, join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { withDirectoryLock } = require('./engine-parts');
+const { npmComponentsDefaults } = require('./platform-npm-record.cjs');
 const { runCommand } = require('./utils');
 
 function git(directory, args) {
@@ -96,12 +97,13 @@ async function runPublisher(directory, args, downloadBase) {
     return lockSha256;
 }
 
-async function republishPlatformNpm(root, repository, { npmReleaseId, downloadBase = process.env.COCOS_NPM_URL?.trim() } = {}) {
+async function republishPlatformNpm(root, repository, { npmReleaseId, downloadBase = process.env.COCOS_NPM_URL?.trim(),
+    partner = npmComponentsDefaults.partner, environment = npmComponentsDefaults.environment } = {}) {
     const parent = dirname(await fs.realpath(root));
     const branch = npmReleaseId ? 'remote-key-management' : 'main';
     const directory = join(parent, npmReleaseId ? 'cocos-platform-protection-npm' : 'cocos-platform-protection');
     // An explicit release ID makes the publisher dispatch a new build instead of reusing a CDN release.
-    const args = npmReleaseId ? ['--', '--ref', branch, '--partner', 'opengame', '--env', 'dev', '--release-id', npmReleaseId] : [];
+    const args = npmReleaseId ? ['--', '--ref', branch, '--partner', partner, '--env', environment, '--release-id', npmReleaseId] : [];
     const lock = join(parent, '.cocos-platform-protection-release.lock');
     return withDirectoryLock(lock, async () => {
         await checkoutBranch(parent, directory, repository, branch);

@@ -14,6 +14,11 @@
  * 目录里写了 static/tools 下的路径的组件固定按机器发布，不看这台机器上装没装那些工具：
  * 一个组件是 any 还是按机器发布，每台发布机器必须得出同一个结论。
  * any 固定由 macOS 发布；Windows / Linux 只补本机专用压缩包。同一个修订号下已有的压缩包保留不重写。
+ *
+ * 密钥由服务端保管的加密平台包是给一个合作方加密的（cocosPlatformKey.channelCode），只由发布流程（release-cli-components.js）交进来。
+ * 它登记在索引的 partners.<合作方> 下，不在所有 client 共用的 components 里；一个修订号里可以有多个合作方的包，
+ * 装的时候 CLI 按 client 取自己那个合作方的。每个合作方的包有自己的目录（packages/platforms/<目录名>@<合作方>）和自己的组件名：
+ * 同一台机器上几个 client 的包并排放着，装一个不会动另一个。
  */
 'use strict';
 
@@ -27,6 +32,7 @@ const { parseArgs } = require('node:util');
 const { planSdk, isExcludedName } = require('./pack-sdk');
 const { platformRuntimePath, platformRuntimeContent } = require('./release-files');
 const { writeArchive } = require('./pack-engine-parts');
+const { partnerName } = require('./platform-npm-record.cjs');
 const { withDirectoryLock, lockRecoveryHint } = require('./engine-parts');
 const { getToolsForPlatform } = require('./download-tools');
 const { PORTABLE_PUBLISHER, publishesPortable } = require('./publish-portable');
@@ -278,9 +284,17 @@ async function planPlatformPlugins(directory, platformLockSha256) {
         if (typeof platform !== 'string' || !platform) continue;
         // Only the release pipeline supplies a verified lock and a separate staging directory.
         const protectedPlugin = manifest.cocosPlatformTargets || manifest.cocosPlatformKey ||
-            platform === 'openpaas' || entry.toLowerCase() === 'sudv2' || fs.existsSync(path.join(root, 'loader', 'loader.cjs'));
+            platform === 'openpaas' || entry.toLowerCase().split('@')[0] === 'sudv2' || fs.existsSync(path.join(root, 'loader', 'loader.cjs'));
         if (protectedPlugin && (!platformLockSha256 || !manifest.cocosPlatformKey)) {
             throw new Error(`Cannot pack protected platform ${entry} from a local directory. Use npm run release:npm.`);
+        }
+        // 密钥由服务端保管的包是给一个合作方加密的：组件按合作方登记，目录名带着合作方，几个合作方的包在本机互不覆盖
+        const partner = protectedPlugin ? manifest.cocosPlatformKey.channelCode : undefined;
+        if (protectedPlugin && (typeof partner !== 'string' || !partnerName.test(partner))) {
+            throw new Error(`Protected platform ${entry} does not name the partner its key belongs to (cocosPlatformKey.channelCode)`);
+        }
+        if (partner && !entry.endsWith(`@${partner}`)) {
+            throw new Error(`Protected platform ${entry} is encrypted for the partner ${partner}. Stage it in a directory of that partner: <directory>@${partner}`);
         }
         const component = `platform-${entry.toLowerCase().replace(/[^a-z0-9-]/g, '-')}`;
         const realRoot = await fsp.realpath(root);
@@ -308,7 +322,7 @@ async function planPlatformPlugins(directory, platformLockSha256) {
             }
         };
         await walk(root, '', new Set());
-        plugins.push({ component, platform, title: `${platform} target (platform plugin ${entry})`, files });
+        plugins.push({ component, platform, ...(partner ? { partner } : {}), title: `${platform} target (platform plugin ${entry})`, files });
     }
     return plugins;
 }
@@ -392,14 +406,23 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
     for (const file of files) components[assigned.get(file.path)].files.push(file);
     for (const [destination, component] of owners) components[component].packages.push(destination);
     const platformMap = { ...catalog.platforms };
+    /** 合作方 → 只给它的平台 → 组件 */
+    const partnerPlatforms = {};
 
     // An SDK's own plugins must never become npm components by default.
     for (const plugin of platforms ? await planPlatformPlugins(platforms, platformLockSha256) : []) {
         if (components[plugin.component]) throw new Error(`Platform plugin component name is taken: ${plugin.component}`);
-        if (platformMap[plugin.platform]) throw new Error(`Platform "${plugin.platform}" is provided by both ${platformMap[plugin.platform]} and ${plugin.component}`);
+        // 一个平台要么所有 client 共用，要么按合作方各有一个包；一个合作方只有一个
+        const provided = plugin.partner ? partnerPlatforms[plugin.partner] ??= {} : platformMap;
+        const taken = platformMap[plugin.platform] ?? provided[plugin.platform]
+            ?? (plugin.partner ? undefined : Object.values(partnerPlatforms).map(own => own[plugin.platform]).find(Boolean));
+        if (taken) throw new Error(`Platform "${plugin.platform}" is provided by both ${taken} and ${plugin.component}`);
         // 插件挂在构建流程上
-        components[plugin.component] = { title: plugin.title, deps: [graph.owner['builder-common']], packs: [], files: plugin.files, packages: [], plugin: true };
-        platformMap[plugin.platform] = plugin.component;
+        components[plugin.component] = {
+            title: plugin.title, deps: [graph.owner['builder-common']], packs: [], files: plugin.files, packages: [], plugin: true,
+            ...(plugin.partner ? { partner: plugin.partner } : {}),
+        };
+        provided[plugin.platform] = plugin.component;
         // Same as top-level deps: whole os/cpu-restricted packages are host-specific, not just binaries.
         const restrictedRoots = new Set();
         for (const file of plugin.files) {
@@ -424,7 +447,7 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
         component.unpackedBytes = component.files.reduce((sum, file) => sum + file.bytes, 0);
     }
     return {
-        root, version: plan.version, components, platforms: platformMap, hostFiles, files, entryDependencies: plan.graph.nodes,
+        root, version: plan.version, components, platforms: platformMap, partners: partnerPlatforms, hostFiles, files, entryDependencies: plan.graph.nodes,
         missingTools: missingHostTools(catalog, files),
     };
 }
@@ -586,14 +609,20 @@ function revisionIndexes(output) {
 
 function checkIndexedPlugins(index, planned) {
     // A partial publish may keep plugins from the same plan, never from a different source.
-    for (const name of Object.keys(index.components)) {
-        if (name.startsWith('platform-') && !Object.hasOwn(planned.components, name)) {
-            throw new Error(`Unexpected platform component ${name} in the existing index. Publish into a clean registry.`);
+    // What every client shares is in the index itself, what is for one partner under partners.<partner>.
+    for (const [partner, holder] of [[undefined, index], ...Object.entries(index.partners || {})]) {
+        const of = partner === undefined ? '' : ` of the partner ${partner}`;
+        for (const name of Object.keys(holder.components || {})) {
+            const component = Object.hasOwn(planned.components, name) ? planned.components[name] : undefined;
+            if ((partner !== undefined || name.startsWith('platform-')) && (!component || component.partner !== partner)) {
+                throw new Error(`Unexpected platform component ${name}${of} in the existing index. Publish into a clean registry.`);
+            }
         }
-    }
-    for (const [platform, name] of Object.entries(index.platforms || {})) {
-        if (planned.platforms[platform] !== name) {
-            throw new Error(`Unexpected platform mapping for ${platform} in the existing index. Publish into a clean registry.`);
+        const platforms = partner === undefined ? planned.platforms : planned.partners?.[partner] || {};
+        for (const [platform, name] of Object.entries(holder.platforms || {})) {
+            if (platforms[platform] !== name) {
+                throw new Error(`Unexpected platform mapping for ${platform}${of} in the existing index. Publish into a clean registry.`);
+            }
         }
     }
 }
@@ -644,6 +673,8 @@ async function packCliComponents(options) {
         if (absent.length) throw new Error(`Component "${name}" depends on ${absent.map(dep => `"${dep}"`).join(', ')}, which ${absent.length > 1 ? 'are' : 'is'} not selected. Add ${absent.length > 1 ? 'them' : 'it'} to --components, or publish with a profile.`);
     }
     const selectedPlatforms = Object.fromEntries(Object.entries(planned.platforms).filter(([, name]) => selected.has(name)));
+    const selectedPartnerPlatforms = Object.fromEntries(Object.entries(planned.partners)
+        .map(([partner, platforms]) => [partner, Object.fromEntries(Object.entries(platforms).filter(([, name]) => selected.has(name)))]));
     // 公开的下载源和 PinK 全量的下载源各用各的目录。索引里记着它是哪一种，另一种发布不往里写
     const publicProfile = options.profile === 'public';
     const missingTools = requested.flatMap(name => (planned.missingTools[name] || []).map(tool => `${tool} (${name})`));
@@ -651,7 +682,10 @@ async function packCliComponents(options) {
         cliVersion: planned.version, output: path.resolve(options.output), profile: options.profile || null,
         components: requested.map(name => {
             const component = planned.components[name];
-            return { name, artifact: component.artifact, deps: component.deps, files: component.files.length, unpackedBytes: component.unpackedBytes, packages: component.packages.length };
+            return {
+                name, ...(component.partner ? { partner: component.partner } : {}), artifact: component.artifact, deps: component.deps,
+                files: component.files.length, unpackedBytes: component.unpackedBytes, packages: component.packages.length,
+            };
         }),
     };
     if (missingTools.length) summary.missingTools = missingTools;
@@ -695,7 +729,8 @@ async function packCliComponents(options) {
         // 要么 macOS 还没发布，要么两台机器打的不是同一份内容。什么都不写，直接说清楚。
         if (!publishesPortable(options)) {
             const missing = summary.components
-                .filter(item => item.files && item.artifact === 'any' && !existingIndex?.components?.[item.name]?.artifacts?.any)
+                .filter(item => item.files && item.artifact === 'any' && !(item.partner
+                    ? existingIndex?.partners?.[item.partner] : existingIndex)?.components?.[item.name]?.artifacts?.any)
                 .map(item => item.name);
             if (missing.length) {
                 const published = existingRegistry?.versions[planned.version]?.revision;
@@ -725,9 +760,18 @@ async function packCliComponents(options) {
         const index = existingIndex || {
             schemaVersion: 1, cliVersion: planned.version, revision: summary.revision, ...(publicProfile ? { profile: 'public' } : {}), components: {}, platforms: {},
         };
+        /** 这个组件登记在哪：共用的在 components 下，给一个合作方加密的平台包在 partners.<合作方>.components 下 */
+        const holderOf = name => {
+            const partner = planned.components[name].partner;
+            if (!partner) return index;
+            index.partners ??= {};
+            return index.partners[partner] ??= { components: {}, platforms: {} };
+        };
         // 只列组件真的在索引里的平台：没发布的组件不能让它的平台被当成装得上
         const advertise = () => {
-            index.platforms = Object.fromEntries(Object.entries({ ...index.platforms, ...selectedPlatforms }).filter(([, name]) => index.components[name]));
+            const listed = (holder, own) => Object.fromEntries(Object.entries({ ...holder.platforms, ...own }).filter(([, name]) => holder.components[name]));
+            index.platforms = listed(index, selectedPlatforms);
+            for (const [partner, own] of Object.entries(index.partners || {})) own.platforms = listed(own, selectedPartnerPlatforms[partner]);
         };
         for (const item of summary.components) {
             const component = planned.components[item.name];
@@ -738,7 +782,7 @@ async function packCliComponents(options) {
                 item.skipped = `portable archives are published from ${PORTABLE_PUBLISHER} only`;
                 continue;
             }
-            const entry = index.components[item.name] ??= { title: component.title, deps: component.deps, packs: component.packs, artifacts: {} };
+            const entry = holderOf(item.name).components[item.name] ??= { title: component.title, deps: component.deps, packs: component.packs, artifacts: {} };
             Object.assign(entry, { title: component.title, deps: component.deps, packs: component.packs });
             const baseName = `${item.name}${item.artifact === 'any' ? '' : `-${item.artifact}`}`;
             const existing = entry.artifacts[item.artifact];
@@ -757,13 +801,15 @@ async function packCliComponents(options) {
         // 索引到这里才写，而且只写一次：压缩包先全部写好，依赖查过都在，再整体替换。
         // 中途停下的话，下载源上还是上一份索引；不会出现组件已经登记、它依赖的组件还没写进来的索引。
         advertise();
-        for (const [name, component] of Object.entries(index.components)) {
+        // 合作方的平台包依赖的是共用的组件
+        const listedComponents = [...Object.entries(index.components), ...Object.values(index.partners || {}).flatMap(own => Object.entries(own.components))];
+        for (const [name, component] of listedComponents) {
             const absent = component.deps.filter(dep => !index.components[dep]);
             if (absent.length) throw new Error(`${indexFile}: component "${name}" depends on ${absent.join(', ')}, which ${absent.length > 1 ? 'are' : 'is'} not in the index`);
         }
         // 索引只登记还在的压缩包。这次运行期间这个修订号的目录被人删掉（清掉一次发错的发布）的话，
         // 压缩包跟着没了；照写索引会得到一份指向不存在文件的索引，而且这次运行还报成功。
-        const gone = Object.values(index.components).flatMap(component => Object.values(component.artifacts))
+        const gone = listedComponents.flatMap(([, component]) => Object.values(component.artifacts))
             .map(artifact => artifact.file).filter(file => !fs.existsSync(path.join(summary.output, file)));
         if (gone.length) {
             throw new Error(`${indexFile} would list ${gone.length} archive${gone.length > 1 ? 's' : ''} that ${gone.length > 1 ? 'are' : 'is'} not in ${summary.output} (${gone.slice(0, 3).join(', ')}${gone.length > 3 ? ', ...' : ''}). `
