@@ -207,26 +207,35 @@ function hashedArchiveName(engine, sha256) {
     return `cocos-engine-sdk-${engine.version}-${engine.platform}-${engine.arch}-node${engine.nodeAbi}-${sha256}.zip`;
 }
 
-async function downloadEngineSdk({ root, identity, downloadBase = process.env.DOWNLOAD_BASE_URL, tempDir = os.tmpdir(), fetcher = fetch }) {
+async function downloadEngineSdk({ root, identity, downloadBase = process.env.DOWNLOAD_BASE_URL, tempDir = os.tmpdir(), fetcher = fetch,
+    fallbackOnInvalid = false }) {
     if (!downloadBase || !identity) return undefined;
     const base = sdkArchiveRoot(downloadBase, 'engine').href;
     const record = engineRecordName(identity);
     const workspace = await fs.promises.mkdtemp(path.join(tempDir, 'cocos-release-engine-'));
     let keep = false;
+    let validating = false;
     try {
         const metadata = path.join(workspace, record);
         await downloadFromMirror(base, record, metadata, fetcher);
+        validating = true;
         const receipt = JSON.parse(await fs.promises.readFile(metadata, 'utf8'));
         if (!receipt || receipt.version !== identity.version || !sameHost(identity, receipt) || receipt.commitId !== identity.commitId
             || !digestPattern.test(receipt.revision) || !digestPattern.test(receipt.zipSha256)
             || !/^[\w.+-]+\.zip$/i.test(receipt.artifactName)) throw new Error('Invalid Engine SDK CDN record: ' + record);
         const file = path.join(workspace, receipt.artifactName);
+        validating = false;
         await downloadFromMirror(base, receipt.artifactName, file, fetcher);
+        validating = true;
         const archive = await verifyArchive(root, workspace, file, receipt, { allowLegacyProvenance: true });
         archive.receipt.downloadSource = 'cdn';
         keep = true;
         return archive;
     } catch (error) {
+        if (validating && fallbackOnInvalid) {
+            console.warn('Engine SDK CDN validation failed, building from source: ' + error.message);
+            return undefined;
+        }
         if (!(error instanceof EngineArtifactUnavailable)) throw error;
         console.log('Engine SDK not found on CDN, building from source: ' + record);
         return undefined;

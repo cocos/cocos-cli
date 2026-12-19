@@ -114,7 +114,7 @@ function excluded(relative, kind, dependency, packageName) {
         return false;
     }
     if (kind === 'cli' && (parts.includes('__MACOSX') || legacySceneRuntimeFiles.includes(relative))) return true;
-    if (kind === 'cli' && isPlatformPath(relative) && !platformRuntimePath(relative)) return true;
+    if (kind === 'cli' && isPlatformPath(relative) && !platformRuntimePath(relative, { includeDirectories: true })) return true;
     if (kind === 'cli' && relative.startsWith('static/tools/') && parts[2] !== 'manifest.json' && !hostToolDirs.has(parts[2])) return true;
     if (kind === 'cli' && (parts.includes('test') || parts.includes('tests') || parts.includes('__tests__'))) return true;
     if (kind === 'cli' && relative.startsWith('packages/') && parts.includes('src')) return true;
@@ -200,6 +200,38 @@ function withExtraDependencies(root, manifest, names) {
     const extra = names.filter(name => !Object.hasOwn(manifest.dependencies || {}, name) && fs.existsSync(path.join(root, 'node_modules', name, 'package.json')));
     if (!extra.length) return manifest;
     return { ...manifest, optionalDependencies: { ...manifest.optionalDependencies, ...Object.fromEntries(extra.map(name => [name, '*'])) } };
+}
+
+// The native simulator gulpfile needs these even though some are development dependencies.
+const SIMULATOR_BUILD_DEPENDENCIES = ['gulp', 'del', 'which', 'fs-extra'];
+
+function missingSimulatorDependencies(plan) {
+    if (!fs.existsSync(path.join(plan.root, 'native/gulpfile.js'))) return [];
+    return SIMULATOR_BUILD_DEPENDENCIES.filter(name => !plan.files.some(file => file.path === `node_modules/${name}/package.json`));
+}
+
+// Older SDKs include the simulator but omit its build tools. Add only missing packages to the
+// parts plan. Never install into the SDK or replace a package that shipped with it.
+async function supplementSimulatorDependencies(plan, source) {
+    const root = fs.realpathSync.native(source);
+    const pkg = readJson(path.join(root, 'package.json'));
+    const missing = missingSimulatorDependencies(plan);
+    const specs = Object.fromEntries(missing.map(name => [name, pkg.devDependencies?.[name] ?? pkg.dependencies?.[name] ?? '*']));
+    const graph = dependencies(root, { name: pkg.name, dependencies: specs });
+    if (graph.warnings.length) throw new Error(graph.warnings.join('\n'));
+    const existing = new Map(plan.graph.nodes.map(node => [node.destination, node.manifest]));
+    const additions = graph.nodes.filter(node => {
+        const installed = existing.get(node.destination);
+        if (!installed) return true;
+        if (installed.name !== node.manifest.name || installed.version !== node.manifest.version) {
+            throw new Error('Simulator dependency differs from the Engine SDK: ' + node.destination);
+        }
+        return false;
+    });
+    const files = await mapLimit(additions, node => scanUnit({ ...node, root, dependency: true }, 'engine'));
+    plan.files = plan.files.concat(files.flat()).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+    plan.graph.nodes.push(...additions);
+    console.log('Added simulator build dependencies from the matching source checkout: ' + missing.join(', '));
 }
 
 async function planSdk({ kind, source, dryRun = true, extraDependencies = [], preparedRelease = false }) {
@@ -428,7 +460,13 @@ async function packSdkSnapshot(options, dependencyStage) {
             platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules }, kind);
         await verifySdkFiles(root, previous);
     }
-    const plan = await planSdk({ kind, source: root, dryRun: Boolean(dryRun) });
+    const extraDependencies = kind === 'engine' && fs.existsSync(path.join(root, 'native/gulpfile.js'))
+        ? SIMULATOR_BUILD_DEPENDENCIES : [];
+    const plan = await planSdk({ kind, source: root, dryRun: Boolean(dryRun), extraDependencies });
+    if (kind === 'engine' && options.build && !dryRun) {
+        const missing = missingSimulatorDependencies(plan);
+        if (missing.length) throw new Error('Missing simulator build dependencies: ' + missing.join(', ') + '. Run npm run install:engine.');
+    }
     if (initialCommit && !dirtyAtStart && !previous) {
         // Git ignores simulator outputs. A clean checkout alone cannot prove their provenance.
         for (const [directory, artifactKind] of simulatorDirectories) {
@@ -518,4 +556,5 @@ async function main() {
     }), null, 2));
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { isPrivateConfigName, isExcludedName, portableCcDeclarations, MAX_CLI_RELATIVE_PATH_LENGTH, assertCliPathLengths, packSdk, planSdk, dependencies, REQUIRED, buildEngineSimulator, validateEngineOutputs, simulatorDirectories };
+module.exports = { isPrivateConfigName, isExcludedName, portableCcDeclarations, MAX_CLI_RELATIVE_PATH_LENGTH, assertCliPathLengths, packSdk, planSdk, dependencies, REQUIRED,
+    buildEngineSimulator, validateEngineOutputs, simulatorDirectories, SIMULATOR_BUILD_DEPENDENCIES, missingSimulatorDependencies, supplementSimulatorDependencies };

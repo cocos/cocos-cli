@@ -25,12 +25,15 @@ function isPlatformPath(file) {
     return file === platformsDir || file.startsWith(`${platformsDir}/`);
 }
 
-function platformRuntimePath(file, { includeDependencies = false } = {}) {
+function platformRuntimePath(file, { includeDependencies = false, includeDirectories = false, target = process.platform + '-' + process.arch } = {}) {
     const [, , , area, ...children] = file.split('/');
     if (!area) return true;
     if (area === 'node_modules') return includeDependencies;
     if (area === 'loader') {
-        return /^(?:config\.cjs|hooks\.cjs|extension-host\.cjs|loader\.cjs|modules\.json|(?:darwin|win32)-(?:arm64|x64)\/platform-loader\.node)$/.test(children.join('/'));
+        const relative = children.join('/');
+        if (includeDirectories && (!relative || relative === target)) return true;
+        return relative === target + '/platform-loader.node'
+            || /^(?:config\.cjs|hooks\.cjs|extension-host\.cjs|loader\.cjs|modules\.json)$/.test(relative);
     }
     if (!platformRuntimeDirs.includes(area)) {
         return children.length === 0 && /^(?:package\.json$|README|LICENSE|NOTICE)/i.test(area);
@@ -80,7 +83,7 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform,
     }
     // The receipt and its sibling ZIP can live inside the CLI checkout, outside the extracted SDK.
     const inputs = receiptPath ? [path.resolve(receiptPath), path.resolve(path.dirname(receiptPath), artifactName)] : [];
-    const platformRuntimeFiles = platformFiles.filter(file => platformRuntimePath(file, { includeDependencies: true }));
+    const platformRuntimeFiles = platformFiles.filter(file => platformRuntimePath(file, { includeDependencies: true, target: platform + '-' + process.arch }));
     const files = [...projectFiles, ...toolFiles, ...platformRuntimeFiles].filter(file =>
         !inputs.some(input => path.relative(input, path.join(rootDir, file)) === ''));
     const sourceManifest = toolFiles.includes(toolManifestPath)

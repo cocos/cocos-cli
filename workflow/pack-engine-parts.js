@@ -24,9 +24,7 @@ const { PORTABLE_PUBLISHER, publishesPortable } = require('./publish-portable');
 const { resolveEnginePath } = require('./engine-path');
 const { readGitCommit, hasGitChanges } = require('./utils');
 
-// What native/gulpfile.js requires. The simulator is compiled with them when no prebuilt part is published, so build-tools carries them
-// although the engine lists them as development dependencies.
-const SIMULATOR_BUILD_DEPENDENCIES = ['gulp', 'del', 'which', 'fs-extra'];
+const { SIMULATOR_BUILD_DEPENDENCIES, missingSimulatorDependencies, supplementSimulatorDependencies, planSdk } = require('./pack-sdk');
 
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 /** Replace the file in one step: a reader sees the old content or the new, never half of it. */
@@ -114,9 +112,12 @@ async function portableSourceMaps(files) {
 }
 
 /** Every file of the engine, grouped by the part that owns it. A file no part claims is an error, not a default. */
-async function planEngineParts({ root, source }) {
+async function planEngineParts({ root, source, dependencySource }) {
     const catalog = readEngineParts(root);
-    const plan = await require('./pack-sdk').planSdk({ kind: 'engine', source, extraDependencies: SIMULATOR_BUILD_DEPENDENCIES });
+    const plan = await planSdk({ kind: 'engine', source, extraDependencies: SIMULATOR_BUILD_DEPENDENCIES });
+    if (dependencySource && missingSimulatorDependencies(plan).length) {
+        await supplementSimulatorDependencies(plan, await dependencySource());
+    }
     await portableSourceMaps(plan.files);
     const groups = new Map(Object.keys(catalog.parts).map(name => [name, []]));
     const unassigned = [];
@@ -290,14 +291,23 @@ function assertEnginePartsSource(source) {
     }
 }
 
+// Only release snapshots that have passed SDK verification may take this path.
+async function planVerifiedSdkParts({ root, snapshot, receipt, dependencySource }) {
+    const commit = engineCommit(snapshot);
+    if (!commit || commit !== receipt.commitId) throw new Error('Engine SDK has no matching source commit');
+    const planned = await planEngineParts({ root, source: snapshot, dependencySource });
+    checkSimulatorOutput(snapshot, planned.plan.files, { commit, version: receipt.version });
+    return planned;
+}
+
 async function packEngineParts(options) {
     const root = options.root || path.join(__dirname, '..');
     const standalone = options.standalone === true;
-    if (standalone) assertEnginePartsSource(options.source);
-    const planned = await planEngineParts({ root, source: options.source });
+    if (standalone && !options.sdkParts) assertEnginePartsSource(options.source);
+    const planned = options.sdkParts ?? await planEngineParts({ root, source: options.source });
     const { catalog, plan, groups } = planned;
-    if (standalone && fs.existsSync(path.join(plan.root, 'native/gulpfile.js'))) {
-        const missing = SIMULATOR_BUILD_DEPENDENCIES.filter(name => !plan.files.some(file => file.path === `node_modules/${name}/package.json`));
+    if (standalone) {
+        const missing = missingSimulatorDependencies(plan);
         if (missing.length) throw new Error(`Missing simulator build dependencies: ${missing.join(', ')}. Run npm run install:engine.`);
     }
     const requested = options.parts?.length ? options.parts : Object.keys(catalog.parts);
@@ -435,4 +445,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { assertEnginePartsSource, packEngineParts, planEngineParts, writeArchive };
+module.exports = { assertEnginePartsSource, planVerifiedSdkParts, packEngineParts, planEngineParts, writeArchive };

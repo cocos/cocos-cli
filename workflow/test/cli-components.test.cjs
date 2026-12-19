@@ -306,7 +306,7 @@ test('macOS components preserve signed tools, restore executable bits and notari
     const { root } = await fixture(t);
     const { packReleaseCliComponents } = require('../release-cli-components');
     const macSign = require('../release-macos-sign.cjs');
-    const loader = 'loader/darwin-' + process.arch + '/platform-loader.node';
+    const loader = 'loader/' + host + '/platform-loader.node';
     const prefix = 'packages/platforms/sudv2/';
     const macho = Buffer.alloc(32);
     macho.writeUInt32BE(0xcffaedfe);

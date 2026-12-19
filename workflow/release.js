@@ -16,7 +16,7 @@ const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
 const { prepareBuiltReleases, validateManagementEnvironment, sendRequests } = require('./upload-release-info');
 const { uploadReleaseArchives, validateFtpEnvironment } = require('./release-ftp');
 const { buildEngineSimulator, portableCcDeclarations, validateEngineOutputs } = require('./pack-sdk');
-const { assertEnginePartsSource } = require('./pack-engine-parts');
+const { assertEnginePartsSource, planVerifiedSdkParts } = require('./pack-engine-parts');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
 const { packReleaseCliComponents, packReleaseEngineParts, resolveNpmComponentsSource } = require('./release-cli-components');
 const { findNativeBinaries, signBinaryFile, notarizeNativeBinaries } = require('./release-macos-sign.cjs');
@@ -53,6 +53,8 @@ function parseArgs(cb) {
         .option('--zip', 'Create ZIP archive')
         .option('--npm-platforms', 'Build platform packages for the CLI components ZIP when only packaging')
         .option('--no-npm-platforms', 'Skip the CLI components ZIP')
+        .option('--engine-parts', 'Require the engine parts ZIP even for a local SDK build')
+        .option('--no-engine-parts', 'Skip the engine parts ZIP')
         .option('--upload', 'Create ZIP archives and upload to FTP server')
         .option('--publish-dir <dir>', 'Specify release directory (defaults to .publish)')
         .option('--publish-name <name>', 'Custom name for the release artifact')
@@ -283,28 +285,46 @@ async function buildSimulatorArtifacts() {
  */
 async function updateRepos(packParts) {
     context.partsSource = undefined;
-    if (context.engine && !packParts) return;
-    const source = resolveEnginePath(context.rootDir);
-    if (packParts) assertEnginePartsSource(source);
+    context.sdkParts = undefined;
+    const root = context.rootDir;
     const publishing = context.configs.some(config => config.zip && config.upload);
-    // An SDK selected by tag pins an existing checkout too. Keep bootstrapping missing sources as before.
-    const pinnedCommit = context.args.engineCommit ?? (fs.existsSync(source) ? context.engine?.receipt.commitId : undefined);
-    context.source = await prepareReleaseSource({ root: context.rootDir, source, pinnedCommit, publishing });
-    if (packParts) {
-        context.partsSource = source;
-        if (context.engine) {
-            const { version, commitId } = context.engine.receipt;
-            if (context.source?.commitId !== commitId || context.source?.version !== version) {
-                throw new Error(`Engine npm parts require a clean source checkout of ${version} at ${commitId}: ${source}`);
-            }
+    if (!context.engine) {
+        const source = resolveEnginePath(root);
+        if (packParts) assertEnginePartsSource(source);
+        context.source = await prepareReleaseSource({ root, source, publishing });
+        const archive = await downloadEngineSdk({ root, identity: context.source, fallbackOnInvalid: true });
+        if (!archive) {
+            if (packParts) context.partsSource = source;
             return;
         }
-    }
-    const archive = await downloadEngineSdk({ root: context.rootDir, identity: context.source });
-    if (archive) {
         console.log('Using verified CDN Engine SDK: ' + archive.receipt.artifactName);
         context.engineArchive = { ...archive, reused: true };
         context.engine = { path: source, snapshot: archive.snapshot, receipt: archive.receipt };
+    }
+    if (!packParts) return;
+
+    const { snapshot, receipt } = context.engine;
+    const matchingSource = async () => {
+        const source = resolveEnginePath(root);
+        assertEnginePartsSource(source);
+        context.source ??= await prepareReleaseSource({ root, source, pinnedCommit: receipt.commitId, publishing });
+        if (context.source?.commitId !== receipt.commitId || context.source?.version !== receipt.version) {
+            throw new Error(`Engine npm parts require a clean source checkout of ${receipt.version} at ${receipt.commitId}: ${source}`);
+        }
+        return source;
+    };
+    try {
+        context.sdkParts = await planVerifiedSdkParts({ root, snapshot, receipt, dependencySource: matchingSource });
+        console.log('Using verified Engine SDK for engine npm parts');
+    } catch (error) {
+        console.warn('Cannot reuse Engine SDK for engine npm parts: ' + error.message);
+        try {
+            context.partsSource = await matchingSource();
+            console.log('Building engine npm parts from source');
+        } catch (sourceError) {
+            if (publishing || context.args.engineParts || !context.args.engineSdk) throw sourceError;
+            console.warn('Skipping engine npm parts for this local SDK build: ' + sourceError.message);
+        }
     }
 }
 
@@ -318,7 +338,7 @@ async function installDeps() {
     // A developer's minimal test setup must not produce a partial release.
     const env = { ...process.env, COCOS_RELEASE_TOOLS: 'true', COCOS_STRICT_TOOL_DOWNLOADS: 'true', MINIMAL_DOWNLOAD_TOOLS: 'false' };
     if (context.engine) {
-        // The SDK supplies the CLI build only. The parts need the full checkout and its dev dependencies.
+        // Recompile the engine only when the verified snapshot cannot supply the parts.
         if (context.partsSource) {
             await runCommand('npm', ['run', 'install:engine'], { cwd: context.rootDir });
             await runCommand(process.execPath, ['--max-old-space-size=8192', path.join(__dirname, 'compiler-engine.js'),
@@ -649,7 +669,7 @@ async function buildReleaseTargets(outputs) {
 async function uploadArchives() {
     const releases = context.configs.filter(config => config.zip && config.upload).map(config => context.results[config.type]);
     if (!releases.length) return;
-    if (context.source && (context.partsSource || !context.engineArchive.reused)) {
+    if (context.source && (context.partsSource || context.sdkParts || !context.engineArchive.reused)) {
         const source = sourceIdentity(resolveEnginePath(context.rootDir), true);
         if (source.commitId !== context.source.commitId || source.version !== context.source.version
             || context.engineArchive.receipt.commitId !== source.commitId || context.engineArchive.receipt.version !== source.version) {
@@ -718,12 +738,13 @@ async function releaseTask() {
             ? resolveNpmComponentsSource({ npmPlatforms: context.args.npmPlatforms, upload, notarize: zipTarget.notarize }) : undefined;
         if (platformSource) checkNpmOutput(releaseDir + '-npm-components.zip', upload);
         else if (zipTarget) console.log('Skipping npm components ZIP; no separate platform package source was selected');
-        if (releaseDir && context.args.publishName) checkNpmOutput(releaseDir + '-npm-parts.zip', upload);
+        const packParts = Boolean(releaseDir) && context.args.engineParts !== false;
+        if (packParts && context.args.publishName) checkNpmOutput(releaseDir + '-npm-parts.zip', upload);
         await selectPreparedEngine();
         await clean();
-        await updateRepos(Boolean(releaseDir));
-        if (releaseDir) {
-            const engineVersion = context.source?.version ?? (await fs.readJson(path.join(context.partsSource, 'package.json'))).version;
+        await updateRepos(packParts);
+        if (context.sdkParts || context.partsSource) {
+            const engineVersion = context.engine?.receipt.version ?? context.source?.version ?? (await fs.readJson(path.join(context.partsSource, 'package.json'))).version;
             checkNpmOutput(path.join(context.publishDir, enginePartsFilename(path.basename(releaseDir), engineVersion)), upload);
         }
         await installDeps();
@@ -735,8 +756,8 @@ async function releaseTask() {
         await prepareEngineArchive();
         await scanProjectFiles(upload);
         context.results = await buildReleaseTargets(outputs);
-        if (releaseDir) {
-            const parts = await packReleaseEngineParts({ root: context.rootDir, source: context.partsSource, releaseDir });
+        if (context.sdkParts || context.partsSource) {
+            const parts = await packReleaseEngineParts({ root: context.rootDir, source: context.partsSource, sdkParts: context.sdkParts, releaseDir });
             context.results.npmParts = await recordNpmArchive('npm-parts', parts, outputs);
         }
         const components = await packReleaseCliComponents(zipTarget && context.results[zipTarget.type], {
@@ -767,10 +788,10 @@ async function releaseTask() {
 }
 gulp.task('release', gulp.series(parseArgs, releaseTask));
 
-async function release({ publishDir, configs, engineSdk, engineSdkReceipt, engineCommit, dependenciesInstalled, npmPlatforms }) {
+async function release({ publishDir, configs, engineSdk, engineSdkReceipt, engineCommit, dependenciesInstalled, npmPlatforms, engineParts }) {
     context.publishDir = path.resolve(context.rootDir, publishDir);
     context.configs = configs.map(config => ({ notarize: true, ...config }));
-    context.args = { engineSdk, engineSdkReceipt, engineCommit, dependenciesInstalled, npmPlatforms };
+    context.args = { engineSdk, engineSdkReceipt, engineCommit, dependenciesInstalled, npmPlatforms, engineParts };
     await releaseTask();
     return context.results;
 }

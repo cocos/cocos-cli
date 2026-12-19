@@ -61,7 +61,7 @@ async function stageNpmPlatforms(root, staging, { repository, downloadBase, iden
     const platforms = path.join(staging, 'packages', 'platforms');
     if (process.platform === 'darwin' || identity) {
         const plugin = path.join(platforms, 'sudv2');
-        const loader = path.join(plugin, 'loader', 'darwin-' + process.arch, 'platform-loader.node');
+        const loader = path.join(plugin, 'loader', process.platform + '-' + process.arch, 'platform-loader.node');
         const binaries = await macSign.findNativeBinaries(plugin);
         if (identity && !binaries.includes(loader)) throw new Error('No Mach-O loader found in the macOS sudv2 npm package');
         // npm archives produced on Windows lose executable bits, even on signed tools.
@@ -124,13 +124,13 @@ async function packReleaseCliComponents(source, { platformSource, root } = {}) {
     return { releaseDir: source.releaseDir, zipFile: archive };
 }
 
-async function packReleaseEngineParts({ root, source, releaseDir }) {
+async function packReleaseEngineParts({ root, source, sdkParts, releaseDir }) {
     const output = path.dirname(releaseDir);
     const staging = await fs.mkdtemp(path.join(output, '.engine-parts-'));
     try {
         const registry = path.join(staging, 'registry');
         // Each ZIP starts with an empty registry and must be installable on its own.
-        const { engineVersion } = await packEngineParts({ root, source, output: registry, publishAny: true, standalone: true });
+        const { engineVersion } = await packEngineParts({ root, source, sdkParts, output: registry, publishAny: true, standalone: true });
         const filename = enginePartsFilename(path.basename(releaseDir), engineVersion);
         const zipFile = path.join(output, filename);
         const staged = await zipArchive(registry, path.join(staging, filename), { includeRoot: false, compressionLevel: 0 });

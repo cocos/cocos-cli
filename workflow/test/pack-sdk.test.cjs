@@ -105,6 +105,24 @@ test('CLI snapshot keeps platform runtime assets while omitting adapter sources,
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.output, 'static/tools/manifest.json'))), { keystore });
 });
 
+test('local SDK packaging walks the loader directory and keeps only the target OS and architecture', async t => {
+    const options = fixture(t);
+    const prefix = 'packages/platforms/example/loader/';
+    const host = process.platform + '-' + process.arch;
+    const otherArch = process.arch === 'x64' ? 'arm64' : 'x64';
+    const targets = [host, process.platform + '-' + otherArch, (process.platform === 'darwin' ? 'win32' : 'darwin') + '-' + process.arch];
+    write(options.source, 'packages/platforms/example/package.json', { name: 'example' });
+    for (const target of targets) write(options.source, prefix + target + '/platform-loader.node', target);
+    for (const name of ['config.cjs', 'loader.cjs', 'modules.json', 'private.js']) write(options.source, prefix + name, 'data');
+    const expected = ['config.cjs', 'loader.cjs', 'modules.json', host + '/platform-loader.node'].sort();
+    const loaders = files => files.filter(name => name.startsWith(prefix)).map(name => name.slice(prefix.length)).sort();
+    const release = await require('../release-files').collectReleaseFiles(options.source, []);
+    assert.deepEqual(loaders(release.files), expected);
+    await packSdk(options);
+    const manifest = JSON.parse(fs.readFileSync(path.join(options.output, 'cli-sdk.json')));
+    assert.deepEqual(loaders(manifest.files.map(file => file.path)), expected);
+});
+
 test('CLI snapshot resolves both cc declaration proxies without the original engine checkout', async t => {
     const options = fixture(t);
     const { source, output } = options;
