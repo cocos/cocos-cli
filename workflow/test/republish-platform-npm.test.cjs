@@ -21,7 +21,7 @@ test('npm components use only a separate CDN or protection build and require a M
     assert.equal(resolveNpmComponentsSource({ npmPlatforms: false, upload: true }, env, 'darwin'), undefined);
     assert.deepEqual(resolveNpmComponentsSource({}, {
         ...env, COCOS_NPM_COMPONENTS_PLATFORM_URL: 'https://cdn.example.test/existing/',
-    }, 'darwin'), { repository: undefined, environment: 'dev', partners: [{ partner: 'opengame', downloadBase: 'https://cdn.example.test/existing/' }],
+    }, 'darwin'), { repository: undefined, environment: 'fat', partners: [{ partner: 'npm', downloadBase: 'https://cdn.example.test/existing/' }],
         identity: undefined, notarize: true, upload: false });
     assert.throws(() => resolveNpmComponentsSource({ upload: true }, env, 'darwin'), /before publishing the macOS npm components ZIP/);
     const signed = { ...env, CODESIGN_IDENTITY: 'fixture' };
@@ -29,14 +29,15 @@ test('npm components use only a separate CDN or protection build and require a M
     const configured = { ...signed, APPLE_ID: 'test', APPLE_PASSWORD: 'test', APPLE_TEAM_ID: 'test' };
     assert.throws(() => resolveNpmComponentsSource({ upload: true, notarize: false }, configured, 'darwin'), /requires notarization/);
     assert.deepEqual(resolveNpmComponentsSource({ upload: true }, configured, 'darwin'), {
-        repository: 'fixture', environment: 'dev', partners: [{ partner: 'opengame', downloadBase: 'https://cdn.example.test/npm/v1/opengame/dev/' }],
+        repository: 'fixture', environment: 'fat', partners: [{ partner: 'npm', downloadBase: 'https://cdn.example.test/npm/v1/npm/fat/' }],
         identity: 'fixture', notarize: true, upload: true,
     });
 });
 
 test('the partners and the environment of the npm components release are named by the release environment', () => {
     const env = { COCOS_PLATFORM_PROTECTION_REPO: 'fixture', DOWNLOAD_BASE_URL: 'https://cdn.example.test/root' };
-    assert.deepEqual(npmComponentsPartners({}), { partners: ['opengame'], environment: 'dev' });
+    assert.deepEqual(npmComponentsPartners({}), { partners: ['npm'], environment: 'fat' });
+    assert.throws(() => npmComponentsPartners({ COCOS_NPM_COMPONENTS_PARTNERS: 'npm,cocos-cli' }), /one partner per login channel/);
     const named = { ...env, COCOS_NPM_COMPONENTS_PARTNERS: ' partner-a, partner-b ,partner-a,', COCOS_NPM_COMPONENTS_ENVIRONMENT: ' fat ' };
     assert.deepEqual(npmComponentsPartners(named), { partners: ['partner-a', 'partner-b'], environment: 'fat' });
     // The Actions release takes both from repository variables; a variable that is not set arrives empty and gives the defaults.
@@ -198,7 +199,7 @@ test('CLI release and SDK packing republish stale platform packages and retry by
     assert.deepEqual(prepare.mock.calls.slice(sdkCallStart).map(call => call.arguments[0].releaseLockSha256), [undefined, firstLock]);
 });
 
-test('the npm publisher receives a release ID unique to the CI attempt and uses the remote key branch', async t => {
+test('npm uses the remote key branch and a unique release ID while SDK releases use cocos-cli on main', async t => {
     const { cli, repo, sibling } = await fixture(t);
     const run = { GITHUB_RUN_ID: '12345678901234567', GITHUB_RUN_ATTEMPT: '1' };
     const first = cliNpmReleaseId(run);
@@ -207,9 +208,12 @@ test('the npm publisher receives a release ID unique to the CI attempt and uses 
     assert.equal(npmReleaseId, 'cli-12345678901234567-2');
     assert.throws(() => cliNpmReleaseId({ GITHUB_ACTIONS: 'true', GITHUB_RUN_ID: '123' }), /GITHUB_RUN_ATTEMPT/);
     assert.match(cliNpmReleaseId({}), /^cli-local-[a-f0-9-]+$/);
+    await fs.appendFile(join(repo, 'publisher.cjs'),
+        'require("node:assert/strict").deepEqual(process.argv.slice(2), ["--partner", "cocos-cli"]);\n');
+    git(repo, 'commit', '-qam', 'Check SDK publisher arguments');
     git(repo, 'switch', '-c', 'remote-key-management');
-    const expected = ['--ref', 'remote-key-management', '--partner', 'opengame', '--env', 'dev', '--release-id', npmReleaseId];
-    const downloadBase = 'https://cdn.example.test/npm/v1/opengame/dev/';
+    const expected = ['--ref', 'remote-key-management', '--partner', 'npm', '--env', 'fat', '--release-id', npmReleaseId];
+    const downloadBase = 'https://cdn.example.test/npm/v1/npm/fat/';
     const packageUrl = downloadBase + npmReleaseId + '/sudv2/sudv2.tgz';
     await fs.writeFile(join(repo, 'publisher.cjs'), 'require("node:assert/strict").deepEqual(process.argv.slice(2), ' +
         JSON.stringify(expected) + ');\n' +
@@ -229,9 +233,9 @@ test('the npm publisher receives a release ID unique to the CI attempt and uses 
     assert.equal(git(sibling, 'branch', '--show-current'), 'main');
 
     // Another partner and environment are passed on to the publisher as they are named.
-    const other = ['--ref', 'remote-key-management', '--partner', 'partner-b', '--env', 'fat', '--release-id', npmReleaseId];
+    const other = ['--ref', 'remote-key-management', '--partner', 'partner-b', '--env', 'prod', '--release-id', npmReleaseId];
     await fs.writeFile(join(repo, 'publisher.cjs'), 'require("node:assert/strict").deepEqual(process.argv.slice(2), ' +
         JSON.stringify(other) + ');\nconsole.log("COCOS_PLATFORM_RELEASE_LOCK_SHA256=' + secondLock + '");\n');
     git(repo, 'commit', '-qam', 'Publisher for another partner');
-    assert.equal(await republishPlatformNpm(cli, repo, { npmReleaseId, downloadBase, partner: 'partner-b', environment: 'fat' }), secondLock);
+    assert.equal(await republishPlatformNpm(cli, repo, { npmReleaseId, downloadBase, partner: 'partner-b', environment: 'prod' }), secondLock);
 });

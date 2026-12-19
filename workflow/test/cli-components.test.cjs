@@ -186,7 +186,7 @@ exports.createProgram = () => {
 
 const entries = async file => { const names = []; await tar.list({ file, onReadEntry: entry => names.push(entry.path.replace(/^\.\//, '')) }); return names.sort(); };
 
-const platformKey = { environment: 'dev', platformCode: 'openpaas', channelCode: 'opengame', releaseId: 'test' };
+const platformKey = { environment: 'fat', platformCode: 'openpaas', channelCode: 'cocos-cli', releaseId: 'test' };
 // A package with a server-managed key is listed for the partner it is encrypted for, in a directory and a component of that partner.
 const keyPartner = platformKey.channelCode;
 const partnerComponent = 'platform-sudv2-' + keyPartner;
@@ -344,9 +344,17 @@ test('macOS components preserve signed tools, restore executable bits and notari
     const library = Buffer.from(macho);
     library.writeUInt32LE(6, 12);
     const chmod = t.mock.method(fs.promises, 'chmod');
+    const wechat = 'packages/platforms/wechat/';
+    let wechatLoader = Buffer.from('not Mach-O');
     t.mock.method(require('../release-platform-npm.cjs'), 'preparePlatformNpmFiles', async () => ({
-        metadata: { installPlatformDependencies: [], platformReleaseLockSha256: 'e'.repeat(64) },
+        metadata: { installPlatformDependencies: [], platformReleaseLockSha256: 'e'.repeat(64),
+            protectedPlatforms: [{ name: 'sudv2' }, { name: 'wechat' }] },
         files: [
+            { path: wechat + 'package.json', mode: 0o644, content: JSON.stringify({
+                name: 'wechat', cocosPlatformKey: { ...platformKey, platformCode: 'wechatgame' },
+                contributes: { builder: { register: true, platform: 'wechatgame' } },
+            }) },
+            { path: wechat + loader, mode: 0o644, content: wechatLoader },
             { path: prefix + 'package.json', mode: 0o644, content: JSON.stringify({
                 name: 'sudv2', cocosPlatformKey: platformKey, contributes: { builder: { register: true, platform: 'openpaas' } },
             }) },
@@ -386,6 +394,9 @@ test('macOS components preserve signed tools, restore executable bits and notari
     });
     const pack = () => packReleaseCliComponents({ releaseDir: root, zipFile: root + '.zip' },
         { platformSource: { identity: 'fixture', notarize: true, upload: true } });
+    await assert.rejects(pack(), /No Mach-O loader found in the macOS npm package wechat@cocos-cli/);
+    assert.equal(submissions.length, 0);
+    wechatLoader = macho;
     await assert.rejects(pack(), /notarytool status: Invalid/);
     assert.ok(!fs.existsSync(archive));
     status = 'Accepted';
@@ -403,13 +414,18 @@ test('macOS components preserve signed tools, restore executable bits and notari
     fs.writeFileSync(plugin, await zip.file(file).async('nodebuffer'));
     await tar.extract({ file: plugin, cwd: dest });
     for (const [name, expected] of [[loader, signed], [tool, vendor], [unsignedTool, signedTool], [dylib, signedLibrary]]) {
-        assert.deepEqual(await submission.file(name).async('nodebuffer'), expected);
+        assert.deepEqual(await submission.file('sudv2@' + keyPartner + '/' + name).async('nodebuffer'), expected);
         assert.deepEqual(fs.readFileSync(path.join(dest, partnerPrefix + name)), expected);
     }
+    const wechatFile = index.partners[keyPartner].components['platform-wechat-' + keyPartner].artifacts[host].file;
+    fs.writeFileSync(plugin, await zip.file(wechatFile).async('nodebuffer'));
+    await tar.extract({ file: plugin, cwd: dest });
+    assert.deepEqual(await submission.file('wechat@' + keyPartner + '/' + loader).async('nodebuffer'), signed);
+    assert.deepEqual(fs.readFileSync(path.join(dest, 'packages/platforms/wechat@' + keyPartner, loader)), signed);
     if (process.platform !== 'win32') assert.ok(fs.statSync(path.join(dest, partnerPrefix + tool)).mode & 0o111);
 });
 
-test('the npm release puts only the freshly published sudv2 plugin in the component ZIP', {
+test('the npm release packs every freshly published platform instead of reusing SDK plugins', {
     skip: process.platform === 'darwin' ? 'this fixture does not have a Developer ID certificate' : false,
 }, async t => {
     const { root } = await fixture(t);
@@ -434,10 +450,11 @@ test('the npm release puts only the freshly published sudv2 plugin in the compon
     });
     const loaderPath = 'packages/platforms/sudv2/loader/' + host + '/platform-loader.node';
     const configPath = 'packages/platforms/sudv2/dist/config.ccc';
+    const wechatPath = 'packages/platforms/wechat/dist/config.ccc';
     const load = t.mock.method(platformNpm, 'preparePlatformNpmFiles', async options => {
         assert.equal(options.npmReleaseId, expectedReleaseId);
         assert.equal(options.releaseLockSha256, releaseLockSha256);
-        assert.equal(options.downloadBase, 'https://cdn.example.test/npm/v1/opengame/dev/');
+        assert.equal(options.downloadBase, 'https://cdn.example.test/npm/v1/npm/fat/');
         assert.equal(options.npmComponents, true);
         return { metadata: { installPlatformDependencies: [], platformReleaseLockSha256: releaseLockSha256 }, files: [
             { path: 'packages/platforms/sudv2/package.json', mode: 0o644, content: JSON.stringify({
@@ -447,6 +464,12 @@ test('the npm release puts only the freshly published sudv2 plugin in the compon
             { path: 'packages/platforms/sudv2/loader/loader.cjs', mode: 0o644, content: 'module.exports = () => {};' },
             { path: loaderPath, mode: 0o755, content: Buffer.from('published loader') },
             { path: configPath, mode: 0o644, content: Buffer.from(expectedReleaseId) },
+            { path: 'packages/platforms/wechat/package.json', mode: 0o644, content: JSON.stringify({
+                name: 'wechat', cocosPlatformKey: { ...platformKey, platformCode: 'wechatgame', releaseId: expectedReleaseId },
+                contributes: { builder: { register: true, platform: 'wechatgame' } },
+            }) },
+            { path: 'packages/platforms/wechat/loader/' + host + '/platform-loader.node', mode: 0o755, content: Buffer.from('wechat loader') },
+            { path: wechatPath, mode: 0o644, content: Buffer.from('wechat-' + expectedReleaseId) },
         ] };
     });
     const platformSource = resolveNpmComponentsSource({ npmPlatforms: true });
@@ -461,6 +484,7 @@ test('the npm release puts only the freshly published sudv2 plugin in the compon
     assert.equal(index.platforms.openpaas, undefined);
     assert.equal(index.partners[keyPartner].platforms.openpaas, partnerComponent);
     assert.equal(index.platforms.wechatgame, undefined);
+    assert.equal(index.partners[keyPartner].platforms.wechatgame, 'platform-wechat-' + keyPartner);
     const artifact = index.partners[keyPartner].components[partnerComponent].artifacts[host];
     const plugin = path.join(temporary(t), 'plugin.tgz');
     const bytes = await zip.file(artifact.file).async('nodebuffer');
@@ -482,10 +506,11 @@ test('the npm release puts only the freshly published sudv2 plugin in the compon
         const entryRoot = temporary(t);
         await tar.extract({ file: path.join(registryDir, 'npm/cocos-cli-1.2.3.tgz'), cwd: entryRoot, strip: 1 });
         const { resolveCliInstall, ensurePlatformComponents } = manager();
-        // The package is installed by the client it is encrypted for.
-        const install = resolveCliInstall(entryRoot, { COCOS_CLI_REGISTRY: registryDir, COCOS_CLI_STORE: store, COCOS_OAUTH_CLIENT_ID: keyPartner });
+        const install = resolveCliInstall(entryRoot, { COCOS_CLI_REGISTRY: registryDir, COCOS_CLI_STORE: store });
         await ensurePlatformComponents('openpaas', install);
         assert.equal(fs.readFileSync(path.join(install.root, inPartnerDirectory(configPath)), 'utf8'), expectedReleaseId);
+        await ensurePlatformComponents('wechatgame', install);
+        assert.equal(fs.readFileSync(path.join(install.root, wechatPath.replace('wechat/', 'wechat@' + keyPartner + '/')), 'utf8'), 'wechat-' + expectedReleaseId);
         return install;
     };
     const first = built ? await installFromZip(zip) : undefined;

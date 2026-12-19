@@ -22,7 +22,10 @@ const digest = contents => createHash('sha256').update(contents).digest('hex');
 test('the CLI npm platform release verifies its exact lock and accepts a published build if the branch moves', async () => {
     const npmReleaseId = 'cli-123-2';
     const sha = 'a'.repeat(40);
-    const lock = Buffer.from(JSON.stringify({ releaseId: npmReleaseId, platforms: { sudv2: { commit: sha, sha256: 'b'.repeat(64) } } }));
+    const lock = Buffer.from(JSON.stringify({ releaseId: npmReleaseId, platforms: {
+        sudv2: { commit: sha, sha256: 'b'.repeat(64) },
+        wechat: { commit: 'c'.repeat(40), sha256: 'd'.repeat(64) },
+    } }));
     const lockSha256 = digest(lock);
     const request = {
         files: [], dryRun: true, downloadBase: env.COCOS_NPM_URL, npmReleaseId, npmComponents: true, releaseLockSha256: lockSha256,
@@ -32,8 +35,10 @@ test('the CLI npm platform release verifies its exact lock and accepts a publish
         },
         sourceFetcher: async () => assert.fail('A pinned npm platform release must not consult the current branch HEAD'),
     };
-    assert.equal((await preparePlatformNpmFiles(request)).metadata.platformReleaseLockSha256, lockSha256);
-    await assert.rejects(preparePlatformNpmFiles({ ...request, npmReleaseId: 'cli-123-1' }), /Expected a versioned release lock containing only sudv2/);
+    const { metadata } = await preparePlatformNpmFiles(request);
+    assert.equal(metadata.platformReleaseLockSha256, lockSha256);
+    assert.deepEqual(metadata.protectedPlatforms.map(item => item.name), ['sudv2', 'wechat']);
+    await assert.rejects(preparePlatformNpmFiles({ ...request, npmReleaseId: 'cli-123-1' }), /Expected a versioned platform release lock/);
     await assert.rejects(preparePlatformNpmFiles({ ...request, releaseLockSha256: '' }), /requires its published lock/);
 });
 
@@ -43,7 +48,7 @@ test('a CDN npm platform package must carry the matching server-managed key iden
     const releaseId = 'cli-123-2';
     const platform = 'sudv2';
     const commit = 'a'.repeat(40);
-    const keyIdentity = { releaseId, channelCode: 'opengame', platformCode: 'openpaas', environment: 'dev' };
+    const keyIdentity = { releaseId, channelCode: 'cocos-cli', platformCode: 'openpaas', environment: 'fat' };
     const manifest = { name: platform, version: '1.0.0', cocosPlatformTargets: targets,
         contributes: { builder: { register: true, platform: 'openpaas', config: './loader/config.cjs' } } };
     const payload = {
@@ -89,13 +94,20 @@ test('a CDN npm platform package must carry the matching server-managed key iden
     await assert.rejects(unpack(undefined, keyIdentity), /archive is missing its server-managed key identity/);
     await assert.rejects(unpack(keyIdentity, keyIdentity, false), /server-managed platform package in the SDK/);
     await assert.rejects(unpack(keyIdentity, undefined, false), /server-managed platform package in the SDK/);
+    await assert.rejects(unpack(keyIdentity, { ...keyIdentity, environment: 'dev' }), /record is missing its server-managed key identity/);
     await assert.rejects(unpack(keyIdentity, { ...keyIdentity, environment: 'prod' }), /record is missing its server-managed key identity/);
+    await assert.rejects(unpack(keyIdentity, { ...keyIdentity, channelCode: 'pink' }), /record is missing its server-managed key identity/);
+    await assert.rejects(unpack(keyIdentity, { ...keyIdentity, platformCode: 'wechatgame' }), /archive is missing its server-managed key identity/);
+    const wrongPlatform = { ...keyIdentity, platformCode: 'wechatgame' };
+    await assert.rejects(unpack(wrongPlatform, wrongPlatform), /archive is missing its server-managed key identity/);
+    const noCode = { ...keyIdentity, platformCode: undefined };
+    await assert.rejects(unpack(noCode, noCode), /record is missing its server-managed key identity/);
     // The package of another partner or environment is taken only by a release that names them.
-    const other = { ...keyIdentity, channelCode: 'partner-b', environment: 'fat' };
+    const other = { ...keyIdentity, channelCode: 'partner-b', environment: 'prod' };
     await assert.rejects(unpack(other, other), /record is missing its server-managed key identity/);
     await assert.rejects(unpack(other, other, true, { partner: 'partner-b' }), /record is missing its server-managed key identity/);
-    await assert.rejects(unpack(keyIdentity, other, true, { partner: 'partner-b', environment: 'fat' }), /archive is missing its server-managed key identity/);
-    assert.ok((await unpack(other, other, true, { partner: 'partner-b', environment: 'fat' })).files.length);
+    await assert.rejects(unpack(keyIdentity, other, true, { partner: 'partner-b', environment: 'prod' }), /archive is missing its server-managed key identity/);
+    assert.ok((await unpack(other, other, true, { partner: 'partner-b', environment: 'prod' })).files.length);
     manifest.contributes.pinkBuilder = { customExtensionHost: './loader/extension-host.cjs' };
     await assert.rejects(unpack(keyIdentity, keyIdentity), /missing.*extension-host\.cjs/i);
     payload['loader/extension-host.cjs'] = 'host';
