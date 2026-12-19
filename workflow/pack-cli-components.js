@@ -22,6 +22,8 @@
  * 加密的平台包不属于 CLI 的修订号：CLI 只发布一份，平台包是发布“进”这个修订号的，平台重新发布之后换成新的。
  * 密钥由服务端保管的包是给一个合作方加密的（cocosPlatformKey.channelCode），登记在索引的 partners.<合作方> 下，
  * 一个下载源里可以有多个合作方的包；装的时候 CLI 按 client 取自己那个合作方的。每次运行发布一个合作方的包。
+ * 每个合作方的包有自己的目录（packages/platforms/<目录名>@<合作方>）和自己的组件名：同一台机器上几个 client 的包并排放着，
+ * 装一个不会动另一个正在用的。
  */
 'use strict';
 
@@ -390,9 +392,15 @@ async function planProtectedPlatforms({ release }) {
             throw new Error(`Platform package ${directory} of the platform release does not name the partner its key belongs to (cocosPlatformKey.channelCode)`);
         }
         const pending = needDependencies.includes(`${PLATFORMS_DIR}/${directory}/`);
+        // 给一个合作方的包放在它自己的目录里（发布锁里的目录名只有小写字母、数字和连字符，@ 不会和别的目录重名）：
+        // 别的合作方的包装在旁边，谁也不用为了装自己的去动对方的目录
+        const target = serverKey ? `${directory}@${partner}` : directory;
+        const from = `${PLATFORMS_DIR}/${directory}/`;
+        const files = serverKey ? own.map(file => ({ ...file, path: `${PLATFORMS_DIR}/${target}/${file.path.slice(from.length)}` })) : own;
         plugins.push({
-            component: pluginComponent(directory), platform, title: `${platform} target (protected platform package ${directory})`,
-            files: own, protected: true, directory, ...(serverKey ? { serverKey: true, partner } : {}), ...(pending ? { pendingDependencies: directory } : {}),
+            component: pluginComponent(target), platform,
+            title: `${platform} target (protected platform package ${directory}${serverKey ? ` for ${partner}` : ''})`,
+            files, protected: true, directory: target, ...(serverKey ? { serverKey: true, partner } : {}), ...(pending ? { pendingDependencies: target } : {}),
         });
     }
     return { plugins, lockSha256: metadata.platformReleaseLockSha256 };
@@ -863,20 +871,25 @@ async function packCliComponents(options) {
                     : '')
                 + 'Nothing was written.');
         }
-        // 一个组件名、一个构建平台，要么是所有 client 共用的，要么是按合作方登记的，不能两边都有：
-        // 装的时候某个合作方看到的是共用的加上它自己的，两边重名就不知道该装哪个。什么都不写，直接报错。
-        const shared = new Set(requested.filter(name => !planned.components[name].partner));
-        const partnerOwned = new Set(requested.filter(name => planned.components[name].partner));
+        // 一个组件名在整个索引里只属于一处：所有 client 共用的，或者某一个合作方的。组件名也是本机安装记录和平台目录的名字，
+        // 两处重名（合作方的名字只差大小写或标点时会这样）就会装进同一个目录。
+        // 一个构建平台要么所有 client 共用，要么按合作方登记：某个合作方看到的是共用的加上它自己的，两边都有就不知道该用哪个。
+        // 什么都不写，直接报错。
         const partnerEntries = Object.entries(existingIndex?.partners || {});
         const clash = [
-            ...[...partnerOwned].filter(name => existingIndex?.components?.[name]).map(name => `component ${name} is already published for every client`),
-            ...[...shared].flatMap(name => partnerEntries.filter(([, own]) => own.components?.[name]).map(([partner]) => `component ${name} is already published for the partner ${partner}`)),
-            ...Object.entries(selectedPlatforms).flatMap(([platform, name]) => partnerOwned.has(name)
+            ...requested.flatMap(name => {
+                const partner = planned.components[name].partner;
+                return [
+                    ...(partner && existingIndex?.components?.[name] ? [`component ${name} is already published for every client`] : []),
+                    ...partnerEntries.filter(([other, own]) => other !== partner && own.components?.[name]).map(([other]) => `component ${name} is already published for the partner ${other}`),
+                ];
+            }),
+            ...Object.entries(selectedPlatforms).flatMap(([platform, name]) => planned.components[name].partner
                 ? (existingIndex?.platforms?.[platform] ? [`platform ${platform} is already provided for every client by ${existingIndex.platforms[platform]}`] : [])
                 : partnerEntries.filter(([, own]) => own.platforms?.[platform]).map(([partner]) => `platform ${platform} is already provided for the partner ${partner}`)),
         ];
         if (clash.length) {
-            throw new Error(`${indexFile}: ${clash.join('; ')}. A component or a platform is either shared by every client or published per partner, not both. `
+            throw new Error(`${indexFile}: ${clash.join('; ')}. A component belongs to every client or to one partner, and a platform is either shared by every client or published per partner. `
                 + 'Publish into a new directory, or remove that revision first. Nothing was written.');
         }
         await fsp.mkdir(directory, { recursive: true });
@@ -907,7 +920,7 @@ async function packCliComponents(options) {
                 continue;
             }
             const entry = holderOf(item.name).components[item.name] ??= { title: component.title, deps: component.deps, packs: component.packs, artifacts: {} };
-            // directory：加密的平台包整个占着 packages/platforms 下的这个目录，装的时候先清掉里面原来的包
+            // directory：加密的平台包整个占着 packages/platforms 下的这个目录，重装（平台重新发布之后更新）时先清掉里面原来的包
             Object.assign(entry, { title: component.title, deps: component.deps, packs: component.packs, ...(component.directory ? { directory: component.directory } : {}) });
             const baseName = `${item.name}${item.artifact === 'any' ? '' : `-${item.artifact}`}`;
             const existing = entry.artifacts[item.artifact];
@@ -988,7 +1001,8 @@ async function main() {
             + 'With COCOS_NPM_URL set, platform plugins are the protected platform packages of the platform release in that directory instead\n'
             + '    (the same download and checks as npm run release); --platforms is refused. Their components are published per machine.\n'
             + '    They are not part of the revision: the CLI is published once, and a new platform release replaces its packages under the same revision.\n'
-            + '    A package with a server-managed key is listed for the partner it is encrypted for; run once per partner into the same directory.\n'
+            + '    A package with a server-managed key is listed for the partner it is encrypted for, in a directory of its own\n'
+            + '    (packages/platforms/<directory>@<partner>); run once per partner into the same output directory.\n'
             + '--public-platforms adds the components of these build platforms (for example openpaas) to the public profile. Protected platform packages only.\n'
             + 'Archives already published for the same revision are kept unless --force is given.');
         return;

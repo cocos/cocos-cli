@@ -9,6 +9,8 @@
  *
  * 加密的平台包是给一个合作方加密的，别的合作方领不到它的钥匙。同一份 CLI（同一个修订号）给所有合作方用：
  * 下载源的索引里这些包按合作方分开登记（partners），CLI 按自己的 client 取自己那个合作方的。
+ * 每个合作方的包有自己的组件名和自己的平台目录（packages/platforms/<目录名>@<合作方>），几个 client 的包在本机并排放着：
+ * 一个 client 装自己的包，不动别的 client 的进程正在用的目录。
  */
 import { createHash } from 'crypto';
 import { existsSync, readdirSync, readFileSync } from 'fs';
@@ -42,7 +44,7 @@ export interface CliComponent {
     packs: string[];
     /** 键是 any，或者 <系统>-<CPU 架构> */
     artifacts: Record<string, CliArtifact>;
-    /** 加密的平台包：整个占着 packages/platforms 下的这个目录，装之前先清掉里面原来的包 */
+    /** 加密的平台包：整个占着 packages/platforms 下的这个目录，重装（更新成新一次平台发布的包）之前先清掉里面原来的包 */
     directory?: string;
 }
 
@@ -204,17 +206,24 @@ function isComponents(components: unknown): components is Record<string, CliComp
 }
 
 /**
- * 合作方那一部分：名字合法，而且和所有 client 共用的组件、平台不重名。
- * 重名的话合出来的索引里一个名字有两份内容，不知道该装哪份；这样的索引不用。
+ * 合作方那一部分：名字合法；一个组件名在整个索引里只出现一次（所有 client 共用的，或者某一个合作方的）；
+ * 平台不和所有 client 共用的重名。组件名也是本机安装记录和平台目录的名字，重名的两个组件会装进同一个地方；
+ * 平台重名的话合出来的索引里不知道该用哪个。这样的索引不用。
  */
 function isPartners(partners: unknown, index: CliIndex): boolean {
     if (partners === undefined) return true;
+    const names = new Set(Object.keys(index.components));
     return isObject(partners) && Object.keys(partners).every(partner => {
         const own = partners[partner] as Partial<CliPartnerComponents> | undefined;
         return isPartnerName(partner) && isComponents(own?.components) && isObject(own.platforms)
-            && Object.keys(own.components).every(name => !Object.hasOwn(index.components, name))
+            && Object.keys(own.components).every(name => !names.has(name) && !!names.add(name))
             && Object.keys(own.platforms).every(platform => !Object.hasOwn(index.platforms, platform));
     });
+}
+
+/** 这个组件在索引里是给别的合作方的 */
+function belongsToAnotherPartner(index: CliIndex, name: string, install: CliInstall): boolean {
+    return Object.keys(index.partners ?? {}).some(partner => partner !== install.partner && Object.hasOwn(index.partners![partner].components, name));
 }
 
 function isCliIndex(index: CliIndex | undefined, install: CliInstall): index is CliIndex {
@@ -410,8 +419,7 @@ function isInstalled(install: CliInstall, name: string): boolean {
     if (receipt.host !== undefined && receipt.host !== hostKey()) return false;
     // 给别的合作方装的不算：那是给它加密的平台包，这个 client 领不到它的钥匙
     if (receipt.partner !== undefined && receipt.partner !== install.partner) return false;
-    // 合作方的平台包每次都读安装记录，不记在这个进程里：同一个目录，别的 client 的进程随时可能换上它自己的那一份
-    if (receipt.partner === undefined) names.add(name);
+    names.add(name);
     return true;
 }
 
@@ -473,9 +481,9 @@ async function installComponent(install: CliInstall, index: CliIndex, name: stri
     const stateDir = join(install.root, STATE_DIR);
     const component = index.components[name];
     const partner = Object.hasOwn(partnerComponents(index, install.partner).components, name) ? install.partner : undefined;
-    // 加密的平台包整个占着一个平台目录。里面原来的包（别的合作方的、上一次平台发布的）文件不一样，先清掉再解压。
-    // 只认和组件名对得上的目录名：索引不能让一个组件去删别的目录
-    const directory = typeof component.directory === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(component.directory)
+    // 加密的平台包整个占着一个平台目录，这个目录只属于这个组件（每个合作方的包有自己的目录）。
+    // 重装时里面是上一次平台发布的包，文件不一样，先清掉再解压。只认和组件名对得上的目录名：索引不能让一个组件去删别的目录
+    const directory = typeof component.directory === 'string' && /^[A-Za-z0-9][A-Za-z0-9._@-]*$/.test(component.directory)
         && pluginComponentName(component.directory) === name ? component.directory : undefined;
     installedNames.get(installedKey(install))?.delete(name);
     // 进度写到标准错误，不混进命令自己的输出
@@ -646,9 +654,10 @@ export function isPlatformPluginInstalled(directory: string, platform: string, i
     const own = pluginComponentName(directory);
     // 这个目录的组件开始解压过、没有装完：不看当前的索引里有没有它，换了下载源它也还是解压到一半的
     if (isInterrupted(install, own)) return false;
-    // 目录里是给别的合作方加密的包：这个 client 领不到它的钥匙，不能用。下载源有自己这个合作方的，用到时换上
+    // 目录里是给别的合作方加密的包：这个 client 领不到它的钥匙，不能用。自己这个合作方的包在另一个目录里，用到时装上
     if (isInstalledForAnotherPartner(install, own)) return false;
     const index = indexForInstalledCheck(install);
+    if (index && belongsToAnotherPartner(index, own, install)) return false;
     const name = index && Object.hasOwn(index.platforms, platform) ? index.platforms[platform] : undefined;
     if (!name || name !== own) return true;
     return isInstalled(install, name);

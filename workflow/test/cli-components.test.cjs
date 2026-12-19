@@ -1839,7 +1839,7 @@ test('with COCOS_NPM_URL the protected platform packages of the platform release
     const dry = await packCliComponents({ ...options, dryRun: true });
     assert.deepEqual(dry.components.map(item => item.name), PUBLIC_FIXTURE);
     const named = await packCliComponents({ ...options, publicPlatforms: ['openpaas'], dryRun: true });
-    assert.deepEqual(named.components.map(item => item.name), [...PUBLIC_FIXTURE, 'platform-sudv2']);
+    assert.deepEqual(named.components.map(item => item.name), [...PUBLIC_FIXTURE, 'platform-sudv2-cocos-cli']);
     assert.equal(named.components.at(-1).dependencies, 'installed when packing, not counted here');
     assert.ok(!fs.existsSync(output), 'a dry run writes nothing');
 
@@ -1854,28 +1854,28 @@ test('with COCOS_NPM_URL the protected platform packages of the platform release
     assert.deepEqual(index.platforms, { web: 'build' });
     assert.deepEqual(Object.keys(index.partners), ['cocos-cli']);
     const listed = index.partners['cocos-cli'];
-    assert.deepEqual(listed.platforms, { openpaas: 'platform-sudv2' });
-    assert.deepEqual([listed.components['platform-sudv2'].deps, listed.components['platform-sudv2'].directory], [['build'], 'sudv2']);
+    assert.deepEqual(listed.platforms, { openpaas: 'platform-sudv2-cocos-cli' });
+    assert.deepEqual([listed.components['platform-sudv2-cocos-cli'].deps, listed.components['platform-sudv2-cocos-cli'].directory], [['build'], 'sudv2@cocos-cli']);
     // Cut for this machine: one archive, of this machine, with the loader that opens the package and the dependencies it declares.
-    assert.deepEqual(Object.keys(listed.components['platform-sudv2'].artifacts), [host]);
-    assert.equal(listed.components['platform-sudv2'].artifacts[host].release, release.lockSha256, 'the archive records the platform release it comes from');
+    assert.deepEqual(Object.keys(listed.components['platform-sudv2-cocos-cli'].artifacts), [host]);
+    assert.equal(listed.components['platform-sudv2-cocos-cli'].artifacts[host].release, release.lockSha256, 'the archive records the platform release it comes from');
     assert.deepEqual(Object.values(index.components.build.artifacts).map(artifact => artifact.release), [undefined]);
-    const archive = archiveOf(output, summary, 'platform-sudv2', host, 'cocos-cli');
+    const archive = archiveOf(output, summary, 'platform-sudv2-cocos-cli', host, 'cocos-cli');
     assert.deepEqual(await entries(archive), [
         'dist/config.ccc', 'dist/hooks.ccc', 'loader/config.cjs', 'loader/hooks.cjs', 'loader/loader.cjs', 'loader/modules.json',
         `loader/${host}/platform-loader.node`, 'node_modules/example/index.js', 'node_modules/example/package.json', 'package.json',
-    ].map(file => `packages/platforms/sudv2/${file}`).sort());
+    ].map(file => `packages/platforms/sudv2@cocos-cli/${file}`).sort());
     const unpacked = path.join(root, 'unpacked');
     fs.mkdirSync(unpacked);
     await tar.x({ file: archive, cwd: unpacked });
-    const manifest = read(path.join(unpacked, 'packages/platforms/sudv2/package.json'));
+    const manifest = read(path.join(unpacked, 'packages/platforms/sudv2@cocos-cli/package.json'));
     assert.deepEqual([manifest.cocosPlatformTargets, manifest.cocosPlatformKey.releaseId], [[host], 'r1']);
-    assert.equal(fs.readFileSync(path.join(unpacked, 'packages/platforms/sudv2/dist/hooks.ccc'), 'utf8'), 'encrypted hooks');
+    assert.equal(fs.readFileSync(path.join(unpacked, 'packages/platforms/sudv2@cocos-cli/dist/hooks.ccc'), 'utf8'), 'encrypted hooks');
 
     // The platform packages are not part of the revision: it is the same whichever loader a machine keeps...
     const other = host === 'darwin-arm64' ? 'win32-x64' : 'darwin-arm64';
     const elsewhere = await planCliComponents({ source: root, dryRun: true, platformRelease: { ...release.request, target: other } });
-    assert.ok(elsewhere.components['platform-sudv2'].files.some(file => file.path.endsWith(`loader/${other}/platform-loader.node`)));
+    assert.ok(elsewhere.components['platform-sudv2-cocos-cli'].files.some(file => file.path.endsWith(`loader/${other}/platform-loader.node`)));
     assert.equal(await cliRevision(elsewhere), summary.revision);
     // ...and the entry is packed without downloading the platform release at all.
     fs.rmSync(release.dependencyArchive);
@@ -1891,13 +1891,13 @@ test('with COCOS_NPM_URL the protected platform packages of the platform release
     write(installedFrom, 'cli-entry.json', { schemaVersion: 1, cliVersion: '1.2.3', revision: summary.revision });
     const install = resolveCliInstall(installedFrom, { COCOS_CLI_STORE: path.join(root, 'store'), COCOS_CLI_REGISTRY: output });
     t.mock.method(console, 'error', () => undefined);
-    assert.deepEqual(await ensurePlatformComponents('openpaas', install), ['base', 'a', 'build', 'platform-sudv2']);
-    assert.ok(fs.existsSync(path.join(install.root, `packages/platforms/sudv2/loader/${host}/platform-loader.node`)));
-    assert.equal(isPlatformPluginInstalled('sudv2', 'openpaas', install), true);
-    assert.equal(read(path.join(install.root, STATE_DIR, 'components', 'platform-sudv2.json')).partner, 'cocos-cli');
+    assert.deepEqual(await ensurePlatformComponents('openpaas', install), ['base', 'a', 'build', 'platform-sudv2-cocos-cli']);
+    assert.ok(fs.existsSync(path.join(install.root, `packages/platforms/sudv2@cocos-cli/loader/${host}/platform-loader.node`)));
+    assert.equal(isPlatformPluginInstalled('sudv2@cocos-cli', 'openpaas', install), true);
+    assert.equal(read(path.join(install.root, STATE_DIR, 'components', 'platform-sudv2-cocos-cli.json')).partner, 'cocos-cli');
     assert.equal(read(path.join(install.root, STATE_DIR, 'components', 'build.json')).partner, undefined);
-    const installedHooks = () => fs.readFileSync(path.join(install.root, 'packages/platforms/sudv2/dist/hooks.ccc'), 'utf8');
-    const state = async () => (await describeComponents(install)).components.find(component => component.name === 'platform-sudv2');
+    const installedHooks = () => fs.readFileSync(path.join(install.root, 'packages/platforms/sudv2@cocos-cli/dist/hooks.ccc'), 'utf8');
+    const state = async () => (await describeComponents(install)).components.find(component => component.name === 'platform-sudv2-cocos-cli');
     assert.deepEqual([(await state()).installed, (await state()).partner, (await state()).outdated], [true, 'cocos-cli', undefined]);
 
     // Another platform release (the same sources encrypted again) is published into the same revision:
@@ -1905,13 +1905,13 @@ test('with COCOS_NPM_URL the protected platform packages of the platform release
     const next = await platformRelease(t, root, { releaseId: 'r2', hooks: 'encrypted again', dependency: false });
     const republished = await packCliComponents({ ...options, publicPlatforms: ['openpaas'], platformRelease: next.request });
     assert.equal(republished.revision, summary.revision);
-    assert.deepEqual(republished.components.map(item => [item.name, Boolean(item.kept)]), [['base', true], ['a', true], ['build', true], ['platform-sudv2', false]]);
-    const relisted = read(indexFile).partners['cocos-cli'].components['platform-sudv2'].artifacts[host];
+    assert.deepEqual(republished.components.map(item => [item.name, Boolean(item.kept)]), [['base', true], ['a', true], ['build', true], ['platform-sudv2-cocos-cli', false]]);
+    const relisted = read(indexFile).partners['cocos-cli'].components['platform-sudv2-cocos-cli'].artifacts[host];
     assert.equal(relisted.release, next.lockSha256);
-    assert.notEqual(relisted.file, listed.components['platform-sudv2'].artifacts[host].file);
+    assert.notEqual(relisted.file, listed.components['platform-sudv2-cocos-cli'].artifacts[host].file);
     assert.ok(fs.existsSync(archive), 'the archive of the earlier release is still where installs that hold the earlier index look for it');
-    await tar.x({ file: archiveOf(output, republished, 'platform-sudv2', host, 'cocos-cli'), cwd: unpacked });
-    assert.equal(fs.readFileSync(path.join(unpacked, 'packages/platforms/sudv2/dist/hooks.ccc'), 'utf8'), 'encrypted again');
+    await tar.x({ file: archiveOf(output, republished, 'platform-sudv2-cocos-cli', host, 'cocos-cli'), cwd: unpacked });
+    assert.equal(fs.readFileSync(path.join(unpacked, 'packages/platforms/sudv2@cocos-cli/dist/hooks.ccc'), 'utf8'), 'encrypted again');
     // Publishing the same release again keeps what is published.
     const again = await packCliComponents({ ...options, publicPlatforms: ['openpaas'], platformRelease: next.request });
     assert.equal(again.components.at(-1).kept, true);
@@ -1921,16 +1921,16 @@ test('with COCOS_NPM_URL the protected platform packages of the platform release
     assert.deepEqual(await ensurePlatformComponents('openpaas', install), []);
     assert.equal(installedHooks(), 'encrypted hooks');
     assert.equal((await state()).outdated, true);
-    assert.ok(fs.existsSync(path.join(install.root, 'packages/platforms/sudv2/node_modules/example/index.js')));
-    assert.deepEqual(await ensureComponents(['platform-sudv2'], install, { update: true }), ['platform-sudv2']);
+    assert.ok(fs.existsSync(path.join(install.root, 'packages/platforms/sudv2@cocos-cli/node_modules/example/index.js')));
+    assert.deepEqual(await ensureComponents(['platform-sudv2-cocos-cli'], install, { update: true }), ['platform-sudv2-cocos-cli']);
     assert.equal(installedHooks(), 'encrypted again');
-    assert.ok(!fs.existsSync(path.join(install.root, 'packages/platforms/sudv2/node_modules')), 'nothing of the earlier package is left in the directory');
-    assert.equal(isPlatformPluginInstalled('sudv2', 'openpaas', install), true);
+    assert.ok(!fs.existsSync(path.join(install.root, 'packages/platforms/sudv2@cocos-cli/node_modules')), 'nothing of the earlier package is left in the directory');
+    assert.equal(isPlatformPluginInstalled('sudv2@cocos-cli', 'openpaas', install), true);
     assert.equal((await state()).outdated, undefined);
-    assert.deepEqual(await ensureComponents(['platform-sudv2', 'build'], install, { update: true }), [], 'up to date: nothing is installed again');
+    assert.deepEqual(await ensureComponents(['platform-sudv2-cocos-cli', 'build'], install, { update: true }), [], 'up to date: nothing is installed again');
 });
 
-test('one revision holds the platform packages of every partner, and a CLI installs those of its client', { ...needsBuild, ...protectedHost }, async t => {
+test('one revision holds the platform packages of every partner, and a CLI installs those of its client next to the others', { ...needsBuild, ...protectedHost }, async t => {
     const { root, output } = await fixture(t);
     const options = { source: root, output, profile: 'public', publicComponents: PUBLIC_FIXTURE, publicPlatforms: ['openpaas'] };
     // Each partner's packages are published from its own download directory, into the same registry.
@@ -1939,16 +1939,27 @@ test('one revision holds the platform packages of every partner, and a CLI insta
     const theirs = await platformRelease(t, root, { partner: 'partner-b', hooks: 'for partner-b', dependency: false });
     const second = await packCliComponents({ ...options, platformRelease: theirs.request });
     assert.equal(second.revision, first.revision, 'one CLI revision, whichever partner is published');
-    assert.deepEqual(second.components.map(item => [item.name, Boolean(item.kept)]), [['base', true], ['a', true], ['build', true], ['platform-sudv2', false]]);
+    assert.deepEqual(second.components.map(item => [item.name, Boolean(item.kept)]), [['base', true], ['a', true], ['build', true], ['platform-sudv2-partner-b', false]]);
     const indexFile = path.join(output, '1.2.3', revisionTag(first), 'index.json');
     const index = read(indexFile);
     assert.deepEqual(Object.keys(index.partners).sort(), ['cocos-cli', 'partner-b']);
     assert.deepEqual(Object.keys(index.components).sort(), ['a', 'base', 'build']);
-    for (const partner of ['cocos-cli', 'partner-b']) assert.deepEqual(index.partners[partner].platforms, { openpaas: 'platform-sudv2' });
-    assert.notEqual(archiveOf(output, first, 'platform-sudv2', host, 'cocos-cli'), archiveOf(output, first, 'platform-sudv2', host, 'partner-b'));
+    // A component and a directory of its own for each partner: nothing of one is where the other's is.
+    for (const partner of ['cocos-cli', 'partner-b']) {
+        assert.deepEqual(index.partners[partner].platforms, { openpaas: `platform-sudv2-${partner}` });
+        assert.equal(index.partners[partner].components[`platform-sudv2-${partner}`].directory, `sudv2@${partner}`);
+        const packed = await entries(archiveOf(output, first, `platform-sudv2-${partner}`, host, partner));
+        assert.ok(packed.length && packed.every(file => file.startsWith(`packages/platforms/sudv2@${partner}/`)), packed.join(', '));
+    }
     // One entry for all of them.
     ours.use();
     assert.equal((await packCliEntry({ source: root, output })).revision, first.revision);
+
+    // Two partners whose names give the same component and directory name on a machine cannot share a registry.
+    const alike = await platformRelease(t, root, { partner: 'Partner-B', dependency: false });
+    await assert.rejects(packCliComponents({ ...options, platformRelease: alike.request }),
+        /component platform-sudv2-partner-b is already published for the partner partner-b\. A component belongs to every client or to one partner.* Nothing was written\./);
+    assert.deepEqual(read(indexFile), index);
 
     const {
         resolveCliInstall, ensurePlatformComponents, ensureComponents, componentsFor, unprovidedPlatforms, availableComponents,
@@ -1960,72 +1971,88 @@ test('one revision holds the platform packages of every partner, and a CLI insta
     const as = client => resolveCliInstall(entry, client ? { ...env, COCOS_OAUTH_CLIENT_ID: client } : env);
     const [cli, other, nobody] = [as(), as('partner-b'), as('nobody')];
     assert.equal(cli.root, other.root, 'the same install, whoever the client is');
-    const hooks = () => fs.readFileSync(path.join(cli.root, 'packages/platforms/sudv2/dist/hooks.ccc'), 'utf8');
-    const receipt = () => read(path.join(cli.root, STATE_DIR, 'components', 'platform-sudv2.json'));
+    const hooks = partner => fs.readFileSync(path.join(cli.root, `packages/platforms/sudv2@${partner}/dist/hooks.ccc`), 'utf8');
+    const receipt = partner => read(path.join(cli.root, STATE_DIR, 'components', `platform-sudv2-${partner}.json`));
     t.mock.method(console, 'error', () => undefined);
 
     // Without a client of its own the CLI is the client cocos-cli.
-    assert.deepEqual(await ensurePlatformComponents('openpaas', cli), ['base', 'a', 'build', 'platform-sudv2']);
-    assert.deepEqual([hooks(), receipt().partner], ['for cocos-cli', 'cocos-cli']);
-    assert.equal(isPlatformPluginInstalled('sudv2', 'openpaas', cli), true);
+    assert.deepEqual(await ensurePlatformComponents('openpaas', cli), ['base', 'a', 'build', 'platform-sudv2-cocos-cli']);
+    assert.deepEqual([hooks('cocos-cli'), receipt('cocos-cli').partner], ['for cocos-cli', 'cocos-cli']);
+    assert.equal(isPlatformPluginInstalled('sudv2@cocos-cli', 'openpaas', cli), true);
 
-    // Another client cannot open that package: to it the directory is not a usable platform, and its own package replaces it.
-    write(cli.root, 'packages/platforms/sudv2/left-behind.txt', 'of the package of cocos-cli');
-    assert.equal(isPlatformPluginInstalled('sudv2', 'openpaas', other), false);
-    assert.deepEqual(await componentsFor([], ['openpaas'], other), ['platform-sudv2']);
-    assert.deepEqual(await ensurePlatformComponents('openpaas', other), ['platform-sudv2']);
-    assert.deepEqual([hooks(), receipt().partner], ['for partner-b', 'partner-b']);
-    assert.ok(!fs.existsSync(path.join(cli.root, 'packages/platforms/sudv2/left-behind.txt')), 'the directory holds the package of one partner only');
-    assert.equal(isPlatformPluginInstalled('sudv2', 'openpaas', other), true);
-    // And back: what was installed for one client is never taken for the other's, in the same process either.
-    assert.equal(isPlatformPluginInstalled('sudv2', 'openpaas', cli), false);
-    assert.deepEqual(await ensurePlatformComponents('openpaas', cli), ['platform-sudv2']);
-    assert.deepEqual([hooks(), receipt().partner], ['for cocos-cli', 'cocos-cli']);
+    // Another client cannot open that package: to it that directory is not a usable platform. Its own package is installed
+    // next to it, and the one a build of the first client may be reading is left exactly as it is.
+    write(cli.root, 'packages/platforms/sudv2@cocos-cli/in-use.txt', 'a build of cocos-cli is reading this directory');
+    const before = fs.statSync(path.join(cli.root, 'packages/platforms/sudv2@cocos-cli/dist/hooks.ccc')).mtimeMs;
+    assert.equal(isPlatformPluginInstalled('sudv2@cocos-cli', 'openpaas', other), false);
+    assert.deepEqual(await componentsFor([], ['openpaas'], other), ['platform-sudv2-partner-b']);
+    assert.deepEqual(await ensurePlatformComponents('openpaas', other), ['platform-sudv2-partner-b']);
+    assert.deepEqual([hooks('partner-b'), receipt('partner-b').partner], ['for partner-b', 'partner-b']);
+    assert.equal(isPlatformPluginInstalled('sudv2@partner-b', 'openpaas', other), true);
+    assert.ok(fs.existsSync(path.join(cli.root, 'packages/platforms/sudv2@cocos-cli/in-use.txt')), 'the directory of the other partner is not touched');
+    assert.equal(fs.statSync(path.join(cli.root, 'packages/platforms/sudv2@cocos-cli/dist/hooks.ccc')).mtimeMs, before);
+    assert.deepEqual([hooks('cocos-cli'), receipt('cocos-cli').partner], ['for cocos-cli', 'cocos-cli']);
+    // Both stay installed, each for its client: nothing is installed again when the client changes back and forth.
+    assert.equal(isPlatformPluginInstalled('sudv2@cocos-cli', 'openpaas', cli), true);
+    assert.equal(isPlatformPluginInstalled('sudv2@partner-b', 'openpaas', cli), false);
+    assert.deepEqual(await ensurePlatformComponents('openpaas', cli), []);
+    assert.deepEqual(await ensurePlatformComponents('openpaas', other), []);
+    // Also for a client that has not looked at the registry yet: what the install record says is enough.
+    fs.rmSync(path.join(cli.root, STATE_DIR, 'indexes'), { recursive: true });
+    const fresh = resolveCliInstall(entry, { COCOS_CLI_STORE: env.COCOS_CLI_STORE, COCOS_CLI_REGISTRY: path.join(root, 'gone'), COCOS_OAUTH_CLIENT_ID: 'partner-b' });
+    assert.equal(isPlatformPluginInstalled('sudv2@cocos-cli', 'openpaas', { ...fresh, root: fresh.root }), false);
 
     // A client the registry has no package for: it is told so, not given another partner's package.
-    assert.equal(isPlatformPluginInstalled('sudv2', 'openpaas', nobody), false);
+    assert.equal(isPlatformPluginInstalled('sudv2@cocos-cli', 'openpaas', nobody), false);
+    assert.equal(isPlatformPluginInstalled('sudv2@partner-b', 'openpaas', nobody), false);
     assert.deepEqual(await componentsFor([], ['openpaas'], nobody), []);
     await assert.rejects(ensurePlatformComponents('openpaas', nobody),
         error => error.message === 'The build platform openpaas is published in this registry for other clients only. This CLI runs as the client "nobody"; the client is named by COCOS_OAUTH_CLIENT_ID.');
     assert.deepEqual(await unprovidedPlatforms(['openpaas', 'web', 'nowhere'], nobody), { unknown: ['openpaas', 'nowhere'], provided: ['web'], otherClients: ['openpaas'] });
     assert.deepEqual(await unprovidedPlatforms(['openpaas'], other), { unknown: [], provided: ['openpaas', 'web'], otherClients: [] });
-    await assert.rejects(ensureComponents(['platform-sudv2'], nobody), /Unknown CLI component "platform-sudv2"/);
+    await assert.rejects(ensureComponents(['platform-sudv2-partner-b'], nobody), /Unknown CLI component "platform-sudv2-partner-b"/);
+    await assert.rejects(ensureComponents(['platform-sudv2-partner-b'], cli), /Unknown CLI component "platform-sudv2-partner-b"/);
     assert.deepEqual((await describeComponents(nobody)).components.map(component => component.name), ['base', 'a', 'build']);
     assert.deepEqual((await availableComponents(nobody)).sort(), ['a', 'base', 'build']);
-    assert.deepEqual((await availableComponents(other)).sort(), ['a', 'base', 'build', 'platform-sudv2']);
-    assert.equal(hooks(), 'for cocos-cli', 'nothing was installed for it');
+    assert.deepEqual((await availableComponents(other)).sort(), ['a', 'base', 'build', 'platform-sudv2-partner-b']);
     // A platform no partner has is still left to the build to refuse: it may be a plugin placed on the machine.
     assert.deepEqual(await ensurePlatformComponents('nowhere', nobody), []);
 
-    // An index that lists one name both for every client and for a partner is not used.
-    const broken = path.join(root, 'broken');
-    fs.cpSync(output, broken, { recursive: true });
-    const ambiguous = read(indexFile);
-    ambiguous.partners['partner-b'].components.build = ambiguous.components.build;
-    write(broken, path.relative(output, indexFile), ambiguous);
-    await assert.rejects(ensureComponents(['base'], resolveCliInstall(entry, { COCOS_CLI_STORE: path.join(root, 'store-2'), COCOS_CLI_REGISTRY: broken })), /has an invalid index/);
+    // An index that lists one component name twice, for every client and for a partner or for two partners, is not used.
+    for (const [name, change] of [
+        ['shared-and-partner', ambiguous => { ambiguous.partners['partner-b'].components.build = ambiguous.components.build; }],
+        ['two-partners', ambiguous => { ambiguous.partners['partner-b'].components['platform-sudv2-cocos-cli'] = ambiguous.partners['cocos-cli'].components['platform-sudv2-cocos-cli']; }],
+    ]) {
+        const broken = path.join(root, name);
+        fs.cpSync(output, broken, { recursive: true });
+        const ambiguous = read(indexFile);
+        change(ambiguous);
+        write(broken, path.relative(output, indexFile), ambiguous);
+        await assert.rejects(ensureComponents(['base'], resolveCliInstall(entry, { COCOS_CLI_STORE: path.join(root, `store-${name}`), COCOS_CLI_REGISTRY: broken })), /has an invalid index/, name);
+    }
 });
 
-test('a platform package is published either for every client or for its partner', { ...needsBuild, ...protectedHost }, async t => {
+test('a platform is published either for every client or per partner', { ...needsBuild, ...protectedHost }, async t => {
     const { root, output } = await fixture(t);
-    // A package whose key is not held by a server is opened by any client: it is a component like the others.
+    // A package whose key is not held by a server is opened by any client: it is a component like the others, in the directory of the release.
     const shared = await platformRelease(t, root, { dependency: false, key: false });
     const summary = await packCliComponents({ source: root, output, platformRelease: shared.request });
     const indexFile = path.join(output, '1.2.3', revisionTag(summary), 'index.json');
     const index = read(indexFile);
     assert.equal(index.partners, undefined);
     assert.equal(index.platforms.openpaas, 'platform-sudv2');
-    assert.equal(index.components['platform-sudv2'].artifacts[host].release, shared.lockSha256);
-    // The same platform for one partner, in the same revision, would give that partner two packages under one name.
+    assert.deepEqual([index.components['platform-sudv2'].directory, index.components['platform-sudv2'].artifacts[host].release], ['sudv2', shared.lockSha256]);
+    assert.ok((await entries(archiveOf(output, summary, 'platform-sudv2', host))).every(file => file.startsWith('packages/platforms/sudv2/')));
+    // The same platform for one partner, in the same revision, would give that partner two packages for it.
     const keyed = await platformRelease(t, root, { releaseId: 'r2', dependency: false });
     await assert.rejects(packCliComponents({ source: root, output, platformRelease: keyed.request }),
-        /component platform-sudv2 is already published for every client; platform openpaas is already provided for every client by platform-sudv2\. A component or a platform is either shared by every client or published per partner, not both\..* Nothing was written\./);
+        /platform openpaas is already provided for every client by platform-sudv2\. A component belongs to every client or to one partner, and a platform is either shared by every client or published per partner\..* Nothing was written\./);
     assert.deepEqual(read(indexFile), index);
     // And the other way round.
     const perPartner = path.join(root, 'per-partner');
     await packCliComponents({ source: root, output: perPartner, platformRelease: keyed.request });
     await assert.rejects(packCliComponents({ source: root, output: perPartner, platformRelease: shared.request }),
-        /component platform-sudv2 is already published for the partner cocos-cli; platform openpaas is already provided for the partner cocos-cli\./);
+        /platform openpaas is already provided for the partner cocos-cli\./);
     // A package that names a server-managed key without the partner it belongs to is refused.
     const unnamed = await platformRelease(t, root, { releaseId: 'r3', dependency: false, partner: 'not/a-name' });
     await assert.rejects(planCliComponents({ source: root, dryRun: true, platformRelease: unnamed.request }),
@@ -2073,8 +2100,8 @@ test('a machine the platform release has no loader for is told so, and optional 
 
     // The only dependency is optional and for another system: nothing is installed, and the component is the package alone.
     const summary = await packCliComponents({ source: root, output, profile: 'public', publicComponents: PUBLIC_FIXTURE, publicPlatforms: ['openpaas'], platformRelease: release.request });
-    const packed = await entries(archiveOf(output, summary, 'platform-sudv2', host, 'cocos-cli'));
-    assert.ok(packed.includes('packages/platforms/sudv2/loader/loader.cjs'));
+    const packed = await entries(archiveOf(output, summary, 'platform-sudv2-cocos-cli', host, 'cocos-cli'));
+    assert.ok(packed.includes('packages/platforms/sudv2@cocos-cli/loader/loader.cjs'));
     assert.deepEqual(packed.filter(file => file.includes('/node_modules/')), []);
 });
 
@@ -2094,7 +2121,7 @@ test('dependencies are installed only for the platform packages that are publish
     // Once it is to be published, the failure is its own, and nothing of this publication is written.
     const withPlatform = path.join(root, 'with-platform');
     await assert.rejects(packCliComponents({ ...options, output: withPlatform, publicPlatforms: ['openpaas'] }),
-        error => /^Installing the dependencies of platform package sudv2 \(component platform-sudv2\) failed: .+ Nothing was written\.$/.test(error.message));
+        error => /^Installing the dependencies of platform package sudv2@cocos-cli \(component platform-sudv2-cocos-cli\) failed: .+ Nothing was written\.$/.test(error.message));
     assert.ok(!fs.existsSync(path.join(withPlatform, 'index.json')), 'no index is written');
     // A dry run installs nothing, and says so.
     const dry = await packCliComponents({ ...options, output: withPlatform, publicPlatforms: ['openpaas'], dryRun: true });
@@ -2105,16 +2132,16 @@ test('the index counts the installed dependencies of a published platform packag
     const { root, output } = await fixture(t);
     const release = await platformRelease(t, root);
     const summary = await packCliComponents({ source: root, output, profile: 'public', publicComponents: PUBLIC_FIXTURE, publicPlatforms: ['openpaas'], platformRelease: release.request });
-    const packed = await entries(archiveOf(output, summary, 'platform-sudv2', host, 'cocos-cli'));
-    assert.ok(packed.includes('packages/platforms/sudv2/node_modules/example/index.js'));
-    const item = summary.components.find(component => component.name === 'platform-sudv2');
+    const packed = await entries(archiveOf(output, summary, 'platform-sudv2-cocos-cli', host, 'cocos-cli'));
+    assert.ok(packed.includes('packages/platforms/sudv2@cocos-cli/node_modules/example/index.js'));
+    const item = summary.components.find(component => component.name === 'platform-sudv2-cocos-cli');
     assert.equal(item.files, packed.length);
     assert.equal(item.dependencies, undefined);
-    const artifact = read(path.join(output, '1.2.3', revisionTag(summary), 'index.json')).partners['cocos-cli'].components['platform-sudv2'].artifacts[host];
+    const artifact = read(path.join(output, '1.2.3', revisionTag(summary), 'index.json')).partners['cocos-cli'].components['platform-sudv2-cocos-cli'].artifacts[host];
     assert.equal(artifact.files, packed.length);
     // The size as well: more than the package alone, which is what a dry run counts.
     const alone = (await packCliComponents({ source: root, output, profile: 'public', publicComponents: PUBLIC_FIXTURE, publicPlatforms: ['openpaas'], platformRelease: release.request, dryRun: true }))
-        .components.find(component => component.name === 'platform-sudv2');
+        .components.find(component => component.name === 'platform-sudv2-cocos-cli');
     assert.ok(item.unpackedBytes > alone.unpackedBytes, `${item.unpackedBytes} > ${alone.unpackedBytes}`);
     assert.equal(artifact.unpackedBytes, item.unpackedBytes);
 });
