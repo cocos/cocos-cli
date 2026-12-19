@@ -46,6 +46,8 @@ jest.mock('../../base/console', () => ({
         trackMemoryEnd: jest.fn(),
         trackTimeStart: jest.fn(),
         trackTimeEnd: jest.fn(() => 1),
+        stage: jest.fn(),
+        taskComplete: jest.fn(),
         pluginTask: jest.fn(),
         debug: jest.fn(),
         success: jest.fn(),
@@ -72,6 +74,16 @@ jest.mock('../worker/builder', () => ({
         const run = jest.fn(async () => mockBuildRun(process.env.OPENPAAS_ACCESS_TOKEN));
         return { id, options, on: jest.fn(), run, error: undefined, buildExitRes: { code: 0, dest: 'build/openpaas', custom: {} } };
     }),
+}));
+
+jest.mock('../worker/builder/asset-handler/bundle', () => ({
+    BundleManager: {
+        // A standalone bundle build: it runs the hooks of the platform too.
+        create: jest.fn(async (options: object) => {
+            const run = jest.fn(async () => mockBuildRun(process.env.OPENPAAS_ACCESS_TOKEN));
+            return { options, on: jest.fn(), run, error: undefined, buildExitRes: { code: 0, dest: 'build/openpaas', custom: {} } };
+        }),
+    },
 }));
 
 import { buildTokenDigest } from '../../auth/build-token';
@@ -615,6 +627,52 @@ describe('the access token of the openpaas platform', () => {
             expect(await executeBuildStageTask('task', 'upload', { platform: 'openpaas', dest: join(directory, 'build') } as any)).toMatchObject({ reason: expect.stringContaining('changed while its task was starting') });
             expect(ran).toHaveLength(2);
             expect(release).toHaveBeenCalledTimes(2);
+            expect(process.env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
+        });
+
+        it('a standalone bundle build holds the key and the token like a full build, run at once or taken as a task', async () => {
+            const { buildBundleOnly, createBundleBuildTask } = await import('../index');
+            signIn();
+            let held = 0;
+            let inside = false;
+            const release = jest.fn(() => { held--; });
+            mockUsePlatformKey.mockImplementation(async () => {
+                held++;
+                return {
+                    signIn: authorizedWith(SIGN_IN), release,
+                    run: async <T>(task: () => Promise<T>) => {
+                        inside = true;
+                        try {
+                            return await task();
+                        } finally {
+                            inside = false;
+                        }
+                    },
+                };
+            });
+            const during: Array<{ held: number; inside: boolean; token: string | undefined }> = [];
+            mockBuildRun.mockImplementation((token: string | undefined) => { during.push({ held, inside, token }); return true; });
+            const bundleOptions = () => ({ buildTaskOptions: { platform: 'openpaas', packages: { openpaas: { appid: 'game' } } } }) as any;
+
+            expect(await buildBundleOnly(bundleOptions())).toMatchObject({ code: 0 });
+            // 交给调用方自己跑的任务：创建时不拿，跑的时候拿
+            const task = await createBundleBuildTask(bundleOptions());
+            expect(held).toBe(0);
+            expect(process.env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
+            await task.run();
+            expect(during).toEqual([{ held: 1, inside: true, token: SIGN_IN }, { held: 1, inside: true, token: SIGN_IN }]);
+            expect(mockUsePlatformKey).toHaveBeenLastCalledWith('openpaas');
+
+            // 跑坏了也放手
+            mockBuildRun.mockImplementation(() => { throw new Error('the bundle build broke'); });
+            expect(await buildBundleOnly(bundleOptions())).toMatchObject({ reason: expect.stringContaining('the bundle build broke') });
+            // 服务端不给这个任务密钥：不跑
+            mockBuildRun.mockClear();
+            mockUsePlatformKey.mockRejectedValue(new Error('Building openpaas is not allowed for this sign-in (HTTP 403)'));
+            expect(await buildBundleOnly(bundleOptions())).toMatchObject({ reason: expect.stringContaining('HTTP 403') });
+            expect(mockBuildRun).not.toHaveBeenCalled();
+            expect(held).toBe(0);
+            expect(release).toHaveBeenCalledTimes(3);
             expect(process.env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
         });
 

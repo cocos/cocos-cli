@@ -34,7 +34,7 @@ jest.mock('../worker/builder', () => ({
     BuildTask: class { constructor(public id: string, public options: unknown) {} async run() {} },
 }));
 jest.mock('../worker/builder/asset-handler/bundle', () => ({
-    BundleManager: { create: jest.fn(async (options: unknown) => { calls.push('BundleManager.create'); return { options }; }) },
+    BundleManager: { create: jest.fn(async (options: unknown) => { calls.push('BundleManager.create'); return { options, async run() {} }; }) },
 }));
 jest.mock('../worker/builder/stage-task-manager', () => ({
     BuildStageTask: class { constructor(public id: string, public config: unknown) {} async run() {} },

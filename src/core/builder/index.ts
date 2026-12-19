@@ -206,7 +206,9 @@ export async function createBundleBuildTask(bundleOptions: IBundleBuildOptions) 
     // 和 createBuildTask 一样：按组件下载的 CLI 里这个平台的组件可能还没装、没注册
     await pluginManager.ensurePlatform(options.platform);
     await ensureEnginePlatform(options.platform);
-    return await BundleManager.create(options);
+    // 单独构建 Bundle 也跑平台的钩子：和完整构建一样，从 run 开始到结束拿住平台的密钥和令牌。
+    // 包在创建任务这一处：buildBundleOnly() 和自己拿任务去跑的调用方（SDK）走的是同一条路
+    return heldWhileRunning(await BundleManager.create(options), options.platform, options.packages?.[options.platform]);
 }
 
 export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promise<IBuildResultData> {
