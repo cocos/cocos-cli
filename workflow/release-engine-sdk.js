@@ -12,7 +12,8 @@ const { resolveEngineSelection } = require('./engine-path');
 const { describeArtifact, validateManifest, verifySdkFiles, materialize } = require('./sdk-matrix');
 const { packSdk, validateEngineOutputs, isPrivateConfigName } = require('./pack-sdk');
 const { hashReleaseZip } = require('./release-info');
-const { zipArchive, publishArchive, windowsTar, readGitCommit, hasGitChanges } = require('./utils');
+const { zipArchive, publishArchive, windowsTar, readGitCommit, hasGitChanges, runCommand } = require('./utils');
+const UpdateRepo = require('./update-repo');
 
 const sourcePolicy = require('./engine-source-policy.json');
 const { selectRefs } = require('./sdk-engine-sources');
@@ -75,6 +76,37 @@ function sourceIdentity(source, publishing) {
         return undefined;
     }
     return { ...host(), version: JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8')).version, commitId };
+}
+
+function verifyPinnedExternal(root, source) {
+    const target = path.join(source, 'native/external');
+    const config = path.join(source, 'native/external-config.json');
+    const { from } = JSON.parse(fs.readFileSync(config, 'utf8').replace(/^\uFEFF/, ''));
+    if (from?.type !== 'github' || !from.owner || !from.name || !from.checkout) {
+        throw new Error('Missing native external repository or tag in ' + config);
+    }
+    const updater = new UpdateRepo({ rootDir: root });
+    const reason = updater.checkUpdate({ target, repo: `https://github.com/${from.owner}/${from.name}.git` });
+    if (reason) throw new Error('Cannot verify pinned Engine native/external. ' + reason);
+    const refs = updater.git(['for-each-ref', '--points-at=HEAD', '--format=%(refname)', 'refs/tags', 'refs/cocos/repo-tags'], target)
+        .split(/\r?\n/);
+    if (!refs.includes('refs/tags/' + from.checkout) && !refs.includes('refs/cocos/repo-tags/' + from.checkout)) {
+        throw new Error(`Engine npm parts require native/external at ${from.checkout}: ${target}`);
+    }
+}
+
+async function prepareReleaseSource({ root, source, pinnedCommit, publishing, run = runCommand }) {
+    const managed = path.relative(source, path.join(root, 'packages/engine')) === '';
+    // Updating to repo.json's default ref would replace an explicitly selected Engine checkout.
+    if (managed && !pinnedCommit) {
+        await run('npm', ['run', 'update:repos', '--', '--verify-engine-external'], { cwd: root });
+    }
+    const identity = sourceIdentity(source, publishing);
+    if (pinnedCommit && identity?.commitId !== pinnedCommit) {
+        throw new Error(`Engine npm parts require a clean source checkout at ${pinnedCommit}: ${source}`);
+    }
+    if (managed && pinnedCommit) verifyPinnedExternal(root, source);
+    return identity;
 }
 
 async function downloadFromMirror(root, name, destination, fetcher) {
@@ -309,4 +341,4 @@ async function publishEngineArchive(archive, publishDir) {
 }
 
 module.exports = { expectedEngineCommit, commitMismatch, releaseArtifactName, inspectReleaseEngine, verifyEnginePayload, validateReleaseEngine, downloadEngineSdk,
-    sourceIdentity, engineRecordName, prepareReleaseEngineArchive, publishEngineArchive, stageReleaseEngine, downloadFromMirror };
+    sourceIdentity, prepareReleaseSource, engineRecordName, prepareReleaseEngineArchive, publishEngineArchive, stageReleaseEngine, downloadFromMirror };

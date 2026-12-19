@@ -8,7 +8,7 @@ const gulp = require('gulp');
 const { runCommand, runTscCommand, zipArchive, publishArchive } = require('./utils');
 const { materializeAssetDbWorkspace } = require('./materialize-asset-db-workspace');
 const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath } = require('./release-files');
-const { sourceIdentity, downloadEngineSdk, inspectReleaseEngine, verifyEnginePayload, validateReleaseEngine, prepareReleaseEngineArchive,
+const { sourceIdentity, prepareReleaseSource, downloadEngineSdk, inspectReleaseEngine, verifyEnginePayload, validateReleaseEngine, prepareReleaseEngineArchive,
     publishEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
 const { sdkArchiveUrl, enginePartsFilename } = require('./sdk-archive-url');
 const { resolveEnginePath } = require('./engine-path');
@@ -286,11 +286,8 @@ async function updateRepos(packParts) {
     if (context.engine && !packParts) return;
     const source = resolveEnginePath(context.rootDir);
     if (packParts) assertEnginePartsSource(source);
-    if (path.relative(source, path.join(context.rootDir, 'packages/engine')) === '') {
-        await runCommand('npm', ['run', 'update:repos', '--', '--verify-engine-external'], { cwd: context.rootDir });
-    }
     const publishing = context.configs.some(config => config.zip && config.upload);
-    context.source = sourceIdentity(source, publishing);
+    context.source = await prepareReleaseSource({ root: context.rootDir, source, pinnedCommit: context.args.engineCommit, publishing });
     if (packParts) {
         context.partsSource = source;
         if (context.engine) {
@@ -711,12 +708,12 @@ async function releaseTask() {
     let failure;
     try {
         await getProjectVersion();
-        const zipTarget = context.configs.find(config => config.zip && config.type === 'nodejs')
-            ?? context.configs.find(config => config.zip && config.type === 'electron');
+        // Keep local-only ZIPs out of every stage of an uploaded component release.
+        const eligible = context.configs.filter(config => config.zip && (!upload || config.upload));
+        const zipTarget = eligible.find(config => config.type === 'nodejs') ?? eligible.find(config => config.type === 'electron');
         const releaseDir = zipTarget && releaseDirectory(zipTarget.type);
         const platformSource = zipTarget
-            ? resolveNpmComponentsSource({ npmPlatforms: context.args.npmPlatforms, upload,
-                notarize: context.configs.some(config => config.zip && config.notarize) }) : undefined;
+            ? resolveNpmComponentsSource({ npmPlatforms: context.args.npmPlatforms, upload, notarize: zipTarget.notarize }) : undefined;
         if (platformSource) checkNpmOutput(releaseDir + '-npm-components.zip', upload);
         else if (zipTarget) console.log('Skipping npm components ZIP; no separate platform package source was selected');
         if (releaseDir && context.args.publishName) checkNpmOutput(releaseDir + '-npm-parts.zip', upload);
@@ -740,7 +737,7 @@ async function releaseTask() {
             const parts = await packReleaseEngineParts({ root: context.rootDir, source: context.partsSource, releaseDir });
             context.results.npmParts = await recordNpmArchive('npm-parts', parts, outputs);
         }
-        const components = await packReleaseCliComponents(context.results, {
+        const components = await packReleaseCliComponents(zipTarget && context.results[zipTarget.type], {
             platformSource, root: context.rootDir,
         });
         if (components) {

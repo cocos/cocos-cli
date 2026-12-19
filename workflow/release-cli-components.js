@@ -59,28 +59,45 @@ async function stageNpmPlatforms(root, staging, { repository, downloadBase, iden
     }
     await installPlatformDependencies(staging, prepared.metadata.installPlatformDependencies);
     const platforms = path.join(staging, 'packages', 'platforms');
-    if (identity) {
+    if (process.platform === 'darwin' || identity) {
         const plugin = path.join(platforms, 'sudv2');
         const loader = path.join(plugin, 'loader', 'darwin-' + process.arch, 'platform-loader.node');
-        const binaries = (await macSign.findNativeBinaries(plugin)).filter(file => path.extname(file) === '.node');
-        if (!binaries.includes(loader)) throw new Error('No Mach-O loader found in the macOS sudv2 npm package');
+        const binaries = await macSign.findNativeBinaries(plugin);
+        if (identity && !binaries.includes(loader)) throw new Error('No Mach-O loader found in the macOS sudv2 npm package');
+        // npm archives produced on Windows lose executable bits, even on signed tools.
         for (const file of binaries) {
-            await macSign.signBinaryFile(file, identity, { rootDir: plugin });
-            const verification = childProcess.spawnSync('codesign', ['--verify', '--strict', file]);
-            const details = childProcess.spawnSync('codesign', ['--display', '--verbose=4', file], { encoding: 'utf8' });
-            if (verification.status !== 0 || details.status !== 0 || !/^Authority=Developer ID Application:/m.test(details.stderr)) {
-                throw new Error('Expected a valid Developer ID Application signature on ' + path.relative(plugin, file));
-            }
+            const stat = await fs.lstat(file);
+            if (stat.isFile()) await fs.chmod(file, (stat.mode & 0o777) | 0o111);
         }
-        if (notarize) await macSign.notarizeNativeBinaries(plugin, binaries, { required: upload });
-    } else if (process.platform === 'darwin') {
-        console.log('No signing identity configured; skipping signing for the local npm components ZIP');
+        if (identity) {
+            await signPlatformBinaries(plugin, binaries, identity);
+            if (notarize) await macSign.notarizeNativeBinaries(plugin, binaries, { required: upload });
+        } else {
+            console.log('No signing identity configured; skipping signing for the local npm components ZIP');
+        }
     }
     return { platforms, platformLockSha256: prepared.metadata.platformReleaseLockSha256 };
 }
 
-async function packReleaseCliComponents(releases, { platformSource, root } = {}) {
-    const source = releases.nodejs?.zipFile ? releases.nodejs : releases.electron;
+function hasDeveloperSignature(file) {
+    const verification = childProcess.spawnSync('codesign', ['--verify', '--strict', file]);
+    if (verification.status !== 0) return false;
+    const details = childProcess.spawnSync('codesign', ['--display', '--verbose=4', file], { encoding: 'utf8' });
+    return details.status === 0 && /^Authority=Developer ID Application:/m.test(details.stderr);
+}
+
+async function signPlatformBinaries(plugin, binaries, identity) {
+    for (const file of binaries) {
+        // Keep a vendor's valid signature on bundled tools. Always sign the Node loaders here.
+        if (path.extname(file) !== '.node' && hasDeveloperSignature(file)) continue;
+        await macSign.signBinaryFile(file, identity, { rootDir: plugin });
+        if (!hasDeveloperSignature(file)) {
+            throw new Error('Expected a valid Developer ID Application signature on ' + path.relative(plugin, file));
+        }
+    }
+}
+
+async function packReleaseCliComponents(source, { platformSource, root } = {}) {
     if (!source?.zipFile || !platformSource) return;
 
     const output = path.dirname(source.releaseDir);

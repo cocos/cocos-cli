@@ -47,7 +47,23 @@ function usesPlatformReleaseLock() {
     return Boolean(process.env.COCOS_NPM_URL?.trim());
 }
 
-async function prepareReleaseFiles({ root, files, target, dryRun = false, publishPlatformNpm = true }) {
+async function prepareReleaseFiles(options) {
+    const prepared = await selectReleaseFiles(options);
+    // Local checkouts and release extensions can also supply plugins. Validate the final SDK inputs.
+    for (const file of prepared.files) {
+        const match = /^packages\/platforms\/([^/]+)\/package\.json$/i.exec(file.path);
+        if (!match) continue;
+        const source = options.target === 'cli-sdk' && file.source ? file.source : join(options.root, file.path);
+        const bytes = file.content ?? await fs.readFile(source);
+        const manifest = JSON.parse(Buffer.from(bytes).toString('utf8').replace(/^\uFEFF/, ''));
+        if (Object.hasOwn(manifest, 'cocosPlatformKey')) {
+            throw new Error('Cannot use a server-managed platform package in the SDK: ' + match[1]);
+        }
+    }
+    return prepared;
+}
+
+async function selectReleaseFiles({ root, files, target, dryRun = false, publishPlatformNpm = true }) {
     if (usesPlatformReleaseLock()) {
         const { preparePlatformNpmFiles, StalePlatformNpmError } = require('./release-platform-npm.cjs');
         try {

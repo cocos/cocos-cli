@@ -268,11 +268,10 @@ test('a release produces one ZIP with the npm entry and the full component regis
             }) },
         ] };
     });
-    assert.equal(await packReleaseCliComponents({ nodejs: { releaseDir: source } }), undefined);
-    assert.equal(await packReleaseCliComponents({ nodejs: { releaseDir: source, zipFile: source + '.zip' } }), undefined);
+    assert.equal(await packReleaseCliComponents({ releaseDir: source }), undefined);
+    assert.equal(await packReleaseCliComponents({ releaseDir: source, zipFile: source + '.zip' }), undefined);
     const { zipFile } = await packReleaseCliComponents({
-        nodejs: { releaseDir: source, zipFile: source + '.zip' },
-        electron: { releaseDir: path.join(output, 'not-the-source'), zipFile: 'electron.zip' },
+        releaseDir: source, zipFile: source + '.zip',
     }, { platformSource: { downloadBase: 'https://cdn.example.test/' } });
     assert.equal(zipFile, source + '-npm-components.zip');
     assert.deepEqual(fs.readdirSync(output).sort(), [path.basename(source), path.basename(zipFile)].sort());
@@ -303,7 +302,7 @@ test('a release produces one ZIP with the npm entry and the full component regis
     assert.equal(fs.readFileSync(path.join(source, toolPath), 'utf8'), signedBytes);
 });
 
-test('macOS components require an accepted submission and package the signed loader bytes', async t => {
+test('macOS components preserve signed tools, restore executable bits and notarize all native files before packing', async t => {
     const { root } = await fixture(t);
     const { packReleaseCliComponents } = require('../release-cli-components');
     const macSign = require('../release-macos-sign.cjs');
@@ -312,6 +311,15 @@ test('macOS components require an accepted submission and package the signed loa
     const macho = Buffer.alloc(32);
     macho.writeUInt32BE(0xcffaedfe);
     macho.writeUInt32LE(8, 12);
+    const tool = 'tools/sud-package-sign-tool';
+    const unsignedTool = 'tools/convert';
+    const dylib = 'tools/libhelper.dylib';
+    const vendor = Buffer.from(macho);
+    vendor.writeUInt32LE(2, 12);
+    const executable = Buffer.concat([vendor, Buffer.from('convert')]);
+    const library = Buffer.from(macho);
+    library.writeUInt32LE(6, 12);
+    const chmod = t.mock.method(fs.promises, 'chmod');
     t.mock.method(require('../release-platform-npm.cjs'), 'preparePlatformNpmFiles', async () => ({
         metadata: { installPlatformDependencies: [], platformReleaseLockSha256: 'e'.repeat(64) },
         files: [
@@ -319,6 +327,9 @@ test('macOS components require an accepted submission and package the signed loa
                 name: 'sudv2', cocosPlatformKey: platformKey, contributes: { builder: { register: true, platform: 'openpaas' } },
             }) },
             { path: prefix + loader, mode: 0o755, content: macho },
+            { path: prefix + tool, mode: 0o644, content: vendor },
+            { path: prefix + unsignedTool, mode: 0o644, content: executable },
+            { path: prefix + dylib, mode: 0o644, content: library },
         ],
     }));
     for (const key of ['APPLE_ID', 'APPLE_PASSWORD', 'APPLE_TEAM_ID']) {
@@ -329,13 +340,19 @@ test('macOS components require an accepted submission and package the signed loa
     const archive = root + '-npm-components.zip';
     t.after(() => fs.rmSync(archive, { force: true }));
     const signed = Buffer.concat([macho, Buffer.from('signed')]);
-    t.mock.method(macSign, 'signBinaryFile', async file => fs.writeFileSync(file, signed));
+    const signedLibrary = Buffer.concat([library, Buffer.from('signed')]);
+    const signedTool = Buffer.concat([executable, Buffer.from('signed')]);
+    t.mock.method(macSign, 'signBinaryFile', async file => fs.appendFileSync(file, 'signed'));
     let status = 'Invalid';
     const submissions = [];
     const child = require('node:child_process');
     const spawn = child.spawnSync;
     t.mock.method(child, 'spawnSync', (cmd, args, options) => {
-        if (cmd === 'codesign') return { status: 0, stderr: 'Authority=Developer ID Application: Test' };
+        if (cmd === 'codesign') {
+            const bytes = fs.readFileSync(args.at(-1));
+            const valid = [vendor, signed, signedLibrary, signedTool].some(expected => expected.equals(bytes));
+            return { status: valid ? 0 : 1, stderr: 'Authority=Developer ID Application: Test' };
+        }
         if (cmd !== 'xcrun') return spawn(cmd, args, options);
         assert.deepEqual(args.slice(0, 2), ['notarytool', 'submit']);
         assert.ok(args.includes('--wait'));
@@ -343,7 +360,7 @@ test('macOS components require an accepted submission and package the signed loa
         assert.ok(!fs.existsSync(archive));
         return { status: 0, stdout: JSON.stringify({ status }) };
     });
-    const pack = () => packReleaseCliComponents({ nodejs: { releaseDir: root, zipFile: root + '.zip' } },
+    const pack = () => packReleaseCliComponents({ releaseDir: root, zipFile: root + '.zip' },
         { platformSource: { identity: 'fixture', notarize: true, upload: true } });
     await assert.rejects(pack(), /notarytool status: Invalid/);
     assert.ok(!fs.existsSync(archive));
@@ -351,7 +368,8 @@ test('macOS components require an accepted submission and package the signed loa
     await pack();
     assert.equal(submissions.length, 2);
     const submission = await require('jszip').loadAsync(submissions[1]);
-    assert.deepEqual(await submission.file(loader).async('nodebuffer'), signed);
+    assert.ok(chmod.mock.calls.some(({ arguments: [file, mode] }) =>
+        file.endsWith('sud-package-sign-tool') && (mode & 0o111) === 0o111));
     const zip = await require('jszip').loadAsync(fs.readFileSync(archive));
     const registry = JSON.parse(await zip.file('index.json').async('string'));
     const index = JSON.parse(await zip.file(registry.versions['1.2.3'].index).async('string'));
@@ -360,7 +378,11 @@ test('macOS components require an accepted submission and package the signed loa
     const plugin = path.join(dest, 'plugin.tgz');
     fs.writeFileSync(plugin, await zip.file(file).async('nodebuffer'));
     await tar.extract({ file: plugin, cwd: dest });
-    assert.deepEqual(fs.readFileSync(path.join(dest, prefix + loader)), signed);
+    for (const [name, expected] of [[loader, signed], [tool, vendor], [unsignedTool, signedTool], [dylib, signedLibrary]]) {
+        assert.deepEqual(await submission.file(name).async('nodebuffer'), expected);
+        assert.deepEqual(fs.readFileSync(path.join(dest, prefix + name)), expected);
+    }
+    if (process.platform !== 'win32') assert.ok(fs.statSync(path.join(dest, prefix + tool)).mode & 0o111);
 });
 
 test('the npm release puts only the freshly published sudv2 plugin in the component ZIP', {
@@ -404,7 +426,7 @@ test('the npm release puts only the freshly published sudv2 plugin in the compon
         ] };
     });
     const platformSource = resolveNpmComponentsSource({ npmPlatforms: true });
-    const pack = () => packReleaseCliComponents({ nodejs: { releaseDir: root, zipFile: root + '.zip' } }, { platformSource, root });
+    const pack = () => packReleaseCliComponents({ releaseDir: root, zipFile: root + '.zip' }, { platformSource, root });
     const { zipFile } = await pack();
     t.after(() => fs.rmSync(zipFile, { force: true }));
     assert.equal(publish.mock.callCount(), 1);

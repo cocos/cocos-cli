@@ -12,7 +12,7 @@ const { packSdk, REQUIRED, buildEngineSimulator } = require('../pack-sdk');
 const { zipArchive } = require('../utils');
 const { hashReleaseZip, writeReleaseInfo } = require('../release-info');
 const { validateReleaseEngine, expectedEngineCommit, downloadEngineSdk, sourceIdentity, engineRecordName,
-    prepareReleaseEngineArchive, releaseArtifactName } = require('../release-engine-sdk');
+    prepareReleaseEngineArchive, prepareReleaseSource, releaseArtifactName } = require('../release-engine-sdk');
 
 const root = path.resolve(__dirname, '../..');
 const policy = readPolicy(root);
@@ -24,6 +24,44 @@ async function stampSimulator(engine) {
     await writeArtifactManifest(path.join(engine, 'bin/simulator'), engine, 'runtime', commit);
     await writeArtifactManifest(path.join(engine, 'native/simulator/Release'), engine, 'native', commit);
 }
+
+test('pinned engine parts verify the selected source and native dependency without updating either checkout', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pinned-engine-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const source = path.join(root, 'packages/engine');
+    const external = path.join(source, 'native/external');
+    const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+        '-c', 'commit.gpgsign=false', ...args], { cwd, stdio: 'pipe', encoding: 'utf8' }).trim();
+    fs.mkdirSync(external, { recursive: true });
+    fs.writeFileSync(path.join(source, '.gitignore'), 'native/external/\n');
+    fs.writeFileSync(path.join(source, 'package.json'), '{"version":"4.0.0-beta.3"}');
+    fs.writeFileSync(path.join(source, 'native/external-config.json'), JSON.stringify({
+        from: { type: 'github', owner: 'cocos', name: 'cocos-engine-external', checkout: 'v4.0.0-9' },
+    }));
+    fs.writeFileSync(path.join(external, 'fixture'), 'test');
+    for (const dir of [source, external]) {
+        git(dir, 'init', '-q');
+        git(dir, 'add', '.');
+        git(dir, 'commit', '-qm', 'fixture');
+    }
+    git(external, 'remote', 'add', 'origin', 'git@github.com:cocos/cocos-engine-external.git');
+    const pinnedCommit = git(source, 'rev-parse', 'HEAD');
+    const externalCommit = git(external, 'rev-parse', 'HEAD');
+    const calls = [];
+    const options = { root, source, pinnedCommit, publishing: true, run: async (...args) => calls.push(args) };
+    await assert.rejects(prepareReleaseSource({ ...options, pinnedCommit: 'f'.repeat(40) }), /clean source checkout/);
+    await assert.rejects(prepareReleaseSource(options), /native\/external at v4\.0\.0-9/);
+    git(external, 'update-ref', 'refs/cocos/repo-tags/v4.0.0-9', externalCommit);
+    assert.equal((await prepareReleaseSource(options)).commitId, pinnedCommit);
+    fs.writeFileSync(path.join(external, 'fixture'), 'edited');
+    await assert.rejects(prepareReleaseSource(options), /Local changes/);
+    assert.equal(fs.readFileSync(path.join(external, 'fixture'), 'utf8'), 'edited');
+    assert.equal(git(external, 'rev-parse', 'HEAD'), externalCommit);
+    assert.equal(git(source, 'rev-parse', 'HEAD'), pinnedCommit);
+    assert.deepEqual(calls, []);
+    await prepareReleaseSource({ ...options, pinnedCommit: undefined });
+    assert.deepEqual(calls, [['npm', ['run', 'update:repos', '--', '--verify-engine-external'], { cwd: root }]]);
+});
 
 test('both simulator builds receive the selected custom engine path as a single argument', async t => {
     const cli = fs.mkdtempSync(path.join(os.tmpdir(), 'simulator-release-'));
@@ -621,14 +659,15 @@ test('Electron release validates source, protects existing outputs and creates Z
             if (sdk) require('node:assert/strict').deepEqual(sourceSteps, ['install', 'compile', 'min', 'setup-cli']);
             return packParts(options);
         };
-        componentRelease.resolveNpmComponentsSource = ({ npmPlatforms, upload }) => {
-            const rebuild = ['upload', 'upload-fails', 'npm-platforms', 'component-collision', 'partial-build', 'both'].includes(mode);
+        componentRelease.resolveNpmComponentsSource = ({ npmPlatforms, upload, notarize }) => {
+            const rebuild = ['upload', 'upload-fails', 'npm-platforms', 'component-collision', 'partial-build', 'both', 'mixed'].includes(mode);
+            if (mode === 'mixed') require('node:assert/strict').equal(notarize, false);
             require('node:assert/strict').equal(npmPlatforms ?? upload, rebuild);
             return rebuild || mode === 'zip' ? { downloadBase: 'https://cdn.example.test/' } : undefined;
         };
-        componentRelease.packReleaseCliComponents = async (releases, { platformSource }) => {
+        componentRelease.packReleaseCliComponents = async (sourceRelease, { platformSource }) => {
             if (!platformSource) return;
-            const { zipFile, releaseDir } = releases.nodejs ?? releases.electron;
+            const { zipFile, releaseDir } = sourceRelease;
             const fs = require('node:fs');
             if (!fs.existsSync(zipFile)) throw Error('CLI components must use an already built release');
             componentsZip = releaseDir + '-npm-components.zip';
@@ -642,29 +681,35 @@ test('Electron release validates source, protects existing outputs and creates Z
         };
         require('./workflow/release-ftp').uploadReleaseArchives = async (archive, releases) => {
             if (mode === 'upload-fails') throw Error('FTP is unavailable');
+            const fs = require('node:fs'), path = require('node:path');
             const uploadedComponents = releases.find(release => release.type === 'npm-components');
             const uploadedParts = releases.find(release => release.type === 'npm-parts');
-            const partsZip = mode === 'both' ? uploadedParts.zipFile : require('node:path').join(publishDir, 'custom-npm-parts.zip');
+            const selected = releases.find(release => release.type === (mode === 'both' ? 'nodejs' : 'electron'));
+            const receipt = JSON.parse(fs.readFileSync(path.join(selected.releaseDir, 'npm-parts.json'), 'utf8'));
+            const partsZip = path.join(publishDir, receipt.zipFilename);
+            if (mode === 'mixed' && releases.some(release => release.type === 'nodejs')) throw Error('Local ZIP uploaded');
+            if (componentsZip !== selected.releaseDir + '-npm-components.zip') throw Error('Wrong component source');
             const partsHash = await require('./workflow/release-info').hashReleaseZip(partsZip);
             const { sha256 } = await require('./workflow/release-info').hashReleaseZip(componentsZip);
-            if (!['upload', 'both'].includes(mode) || !require('fs').existsSync(archive.file)
-                || !require('fs').existsSync(releases[0].zipFile)
+            if (!['upload', 'both', 'mixed'].includes(mode) || !fs.existsSync(archive.file)
+                || !fs.existsSync(selected.zipFile) || receipt.zipSha256 !== partsHash.sha256
                 || uploadedParts?.zipFile !== partsZip || uploadedParts?.zipSha256 !== partsHash.sha256
                 || uploadedComponents?.zipFile !== componentsZip
                 || uploadedComponents?.zipSha256 !== sha256) throw Error('Unexpected FTP upload');
             console.log('SDK and npm ZIPs ready for FTP');
         };
         require('./workflow/upload-release-info').sendRequests = async requests => {
-            if (mode === 'both') {
+            if (mode === 'both' || mode === 'mixed') {
                 if (requests.some(request => JSON.stringify(request).includes('npm/component/'))) throw Error('Unexpected npm registration');
             } else if (mode !== 'upload' || requests.length !== 3) throw Error('Unexpected registration');
             console.log('Validated metadata ready');
         };
         const gulp = require('./workflow/release');
         const failed = error => { if (error) { console.error(error); process.exitCode = 1; } };
-        if (mode === 'partial-build' || mode === 'both') {
+        if (['partial-build', 'both', 'mixed'].includes(mode)) {
             gulp.release({ publishDir, dependenciesInstalled: true,
-                configs: ['nodejs', 'electron'].map(type => ({ type, zip: true, upload: true, notarize: false }))
+                configs: ['nodejs', 'electron'].map(type => ({ type, zip: true,
+                    upload: mode !== 'mixed' || type === 'electron', notarize: mode === 'mixed' && type === 'nodejs' }))
             }).catch(failed);
         } else if (mode === 'zip' || mode === 'nodejs') {
             gulp.release({ publishDir, dependenciesInstalled: true,
@@ -716,6 +761,9 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.equal(fs.readdirSync(bothDir).filter(name => name.endsWith('-npm-parts.zip')).length, 1);
     assert.equal(fs.readdirSync(bothDir).filter(name => name.endsWith('-npm-parts.json')).length, 1);
     assert.match(both.stdout, /SDK and npm ZIPs ready for FTP[\s\S]*Validated metadata ready/);
+    const mixed = run(path.join(work, 'mixed'), 'mixed');
+    assert.equal(mixed.status, 0, mixed.stdout + mixed.stderr);
+    assert.match(mixed.stdout, /SDK and npm ZIPs ready for FTP[\s\S]*Validated metadata ready/);
     const output = path.join(work, 'valid release');
     const result = run(output);
     assert.ifError(result.error);
