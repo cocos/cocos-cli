@@ -207,6 +207,42 @@ test('standalone components and entry never import SDK loaders, including via --
     await assert.rejects(packCliComponents({ ...options, platforms: plugins }), /Cannot pack protected platform/);
 });
 
+test('republishing into an older registry isolates SDK plugins from the entry and installed store', async t => {
+    const { root, output } = await fixture(t);
+    const options = { source: root, output, profile: 'pink', force: true };
+    const plan = await planCliComponents({ source: root });
+    // Before the isolation change the revision covered portable files alone.
+    const portable = plan.files.filter(file => !plan.hostFiles.has(file.path))
+        .map(file => [file.path, crypto.createHash('sha256').update(file.content || fs.readFileSync(file.source)).digest('hex')])
+        .sort(([a], [b]) => a < b ? -1 : 1);
+    const old = crypto.createHash('sha256').update(JSON.stringify(portable)).digest('hex');
+    const oldIndex = '1.2.3/' + old.slice(0, 12) + '/index.json';
+    const legacy = { revision: 'sha256:' + old, components: { 'platform-sudv2': { deps: [], artifacts: {} } },
+        platforms: { openpaas: 'platform-sudv2' } };
+    write(output, oldIndex, legacy);
+    write(output, 'index.json', { profile: 'full', versions: { '1.2.3': { revision: legacy.revision, index: oldIndex } } });
+    const result = await packCliComponents(options);
+    const entry = await packCliEntry(options);
+    const active = read(path.join(output, 'index.json')).versions['1.2.3'];
+    assert.notEqual(active.index, oldIndex);
+    assert.equal(active.revision, result.revision);
+    assert.equal(entry.revision, result.revision);
+    const index = read(path.join(output, active.index));
+    assert.equal(index.components['platform-sudv2'], undefined);
+    assert.equal(index.platforms.openpaas, undefined);
+    assert.deepEqual(read(path.join(output, oldIndex)), legacy);
+
+    Object.assign(index.components, legacy.components);
+    Object.assign(index.platforms, legacy.platforms);
+    write(output, active.index, index);
+    await assert.rejects(packCliComponents(options), /Unexpected platform component platform-sudv2/);
+    await assert.rejects(packCliEntry(options), /Unexpected platform component platform-sudv2/);
+    delete index.components['platform-sudv2'];
+    index.platforms.openpaas = 'build';
+    write(output, active.index, index);
+    await assert.rejects(packCliComponents(options), /Unexpected platform mapping for openpaas/);
+});
+
 test('a release produces one ZIP with the npm entry and the full component registry', async t => {
     const { root } = await fixture(t);
     const output = temporary(t);

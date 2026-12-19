@@ -469,8 +469,9 @@ async function cliRevision(planned, platformLockSha256) {
     const hashes = await mapLimit(portable, fileHash);
     const hash = crypto.createHash('sha256');
     hash.update(JSON.stringify(portable.map((file, index) => [file.path, hashes[index]]).sort((a, b) => a[0] < b[0] ? -1 : 1)));
-    // The platform archive is host-specific, but all hosts can use the same verified release lock.
-    if (platformLockSha256) hash.update('\nplatform-lock:').update(platformLockSha256);
+    // Older unmarked revisions could include host-only SDK loaders. Give standalone
+    // builds their own revision so neither the registry nor an installed store is reused.
+    hash.update('\nplatform-lock:').update(platformLockSha256 || 'none');
     return `sha256:${hash.digest('hex')}`;
 }
 
@@ -580,6 +581,20 @@ function revisionIndexes(output) {
     return found;
 }
 
+function checkIndexedPlugins(index, planned) {
+    // A partial publish may keep plugins from the same plan, never from a different source.
+    for (const name of Object.keys(index.components)) {
+        if (name.startsWith('platform-') && !Object.hasOwn(planned.components, name)) {
+            throw new Error(`Unexpected platform component ${name} in the existing index. Publish into a clean registry.`);
+        }
+    }
+    for (const [platform, name] of Object.entries(index.platforms || {})) {
+        if (planned.platforms[platform] !== name) {
+            throw new Error(`Unexpected platform mapping for ${platform} in the existing index. Publish into a clean registry.`);
+        }
+    }
+}
+
 /**
  * 入口里写着一个修订号，装上之后它只去下载源的这个修订号下找组件。
  * 打入口之前这个修订号必须已经发布在同一个输出目录里，并且带着放运行时的那个组件；
@@ -591,6 +606,7 @@ async function requirePublishedRevision(output, planned, revision) {
     const index = fs.existsSync(indexFile) ? readJson(indexFile) : undefined;
     const runtime = index?.revision === revision && runtimeComponent(index);
     if (runtime) {
+        checkIndexedPlugins(index, planned);
         // 索引登记了还不够：压缩包本身也得在这个目录里，而且是完整的。
         // 只留着索引、压缩包被删掉的目录打出来的入口，装上之后下载不到运行时。
         const needed = new Set([runtime]);
@@ -652,6 +668,7 @@ async function packCliComponents(options) {
         if (existingIndex && existingIndex.revision !== summary.revision) {
             throw new Error(`${indexFile} belongs to another revision: ${existingIndex.revision}`);
         }
+        if (existingIndex) checkIndexedPlugins(existingIndex, planned);
         const registryFile = path.join(summary.output, 'index.json');
         const existingRegistry = fs.existsSync(registryFile) ? readJson(registryFile) : null;
         if (existingRegistry && (!existingRegistry.versions || typeof existingRegistry.versions !== 'object')) {
