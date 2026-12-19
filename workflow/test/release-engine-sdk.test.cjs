@@ -574,7 +574,7 @@ test('Electron release validates source, protects existing outputs and creates Z
 }, async t => {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'electron-zip-'));
     t.after(() => fs.rmSync(work, { recursive: true, force: true }));
-    const source = path.join(work, 'engine');
+    const source = path.join(work, 'packages/engine');
     const version = '4.0.0-beta.3';
     for (const file of [...REQUIRED.engine, ...policy.requiredFiles.source]) {
         fs.mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
@@ -584,9 +584,19 @@ test('Electron release validates source, protects existing outputs and creates Z
     require('./engine-output-fixture.cjs')(source, version);
     const git = (...args) => execFileSync('git', args, { cwd: source, stdio: 'pipe' });
     git('init');
-    fs.writeFileSync(path.join(source, '.gitignore'), 'native/simulator/Release/\nbin/simulator/\n');
+    fs.writeFileSync(path.join(source, '.gitignore'), 'native/simulator/Release/\nbin/simulator/\nnative/external/\n');
+    fs.writeFileSync(path.join(source, 'native/external-config.json'), JSON.stringify({
+        from: { type: 'github', owner: 'cocos', name: 'cocos-engine-external', checkout: 'v4.0.0-10' },
+    }));
+    const external = (...args) => git('-C', 'native/external', ...args);
+    external('init');
+    external('remote', 'add', 'origin', 'https://github.com/cocos/cocos-engine-external.git');
+    external('add', '.');
+    external('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '-m', 'external');
+    external('tag', '--no-sign', 'v4.0.0-10');
     git('add', '.');
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '-m', 'test');
+    git('tag', '--no-sign', version);
     await stampSimulator(source);
     // Run the real Gulp pipeline and ZIP writer, substituting only network and build prerequisites.
     const run = (output, mode = 'zip', githubActions = 'false', sdk = '') => spawnSync(process.execPath, ['-e', `
@@ -594,10 +604,16 @@ test('Electron release validates source, protects existing outputs and creates Z
         require('./workflow/engine-path').resolveEnginePath = () => source;
         const sourceSteps = [];
         require('./workflow/utils').runCommand = async (cmd, args, options) => {
+            if (mode === 'prepared' && args.includes('update:repos')) throw Error('Unexpected checkout of the default Engine tag');
             if (args.includes('install:engine')) sourceSteps.push('install');
             if (args.some(arg => arg.endsWith('compiler-engine.js')) && args.includes('--force') && args.includes(source)) sourceSteps.push('compile');
             if (args.includes('build:min') && options.cwd === source) sourceSteps.push('min');
-            if (args.includes('--skip-engine') && args.includes(sdk)) sourceSteps.push('setup-cli');
+            if (args.includes('--skip-engine')) {
+                const input = args[args.indexOf('--engine-path') + 1];
+                if (input === sdk || (mode === 'prepared' && require('node:fs').existsSync(require('node:path').join(input, 'engine-sdk.json')))) {
+                    sourceSteps.push('setup-cli');
+                }
+            }
             if (args.includes('setup:dev')) {
                 if (options.env.COCOS_STRICT_TOOL_DOWNLOADS !== 'true' || options.env.MINIMAL_DOWNLOAD_TOOLS !== 'false') {
                     throw Error('Release must prepare the full tool set in strict mode');
@@ -636,9 +652,17 @@ test('Electron release validates source, protects existing outputs and creates Z
         const releaseFiles = require('./workflow/release-files');
         if (sdk) {
             const engineSdk = require('./workflow/release-engine-sdk');
-            engineSdk.downloadEngineSdk = async ({ root }) => ({
-                snapshot: sdk, receipt: await engineSdk.validateReleaseEngine(root, sdk),
-            });
+            if (mode === 'prepared') {
+                // Resolve the SDK tag locally and use the fixture's packages/engine as the managed checkout.
+                const { expectedEngineCommit, prepareReleaseSource } = engineSdk;
+                engineSdk.expectedEngineCommit = (root, version, pin) => expectedEngineCommit(root, version, pin, source);
+                engineSdk.prepareReleaseSource = options => prepareReleaseSource({ ...options, root: require('node:path').resolve(source, '../..') });
+                engineSdk.downloadEngineSdk = async () => { throw Error('Unexpected CDN request for a selected SDK'); };
+            } else {
+                engineSdk.downloadEngineSdk = async ({ root }) => ({
+                    snapshot: sdk, receipt: await engineSdk.validateReleaseEngine(root, sdk),
+                });
+            }
             releaseFiles.withTemporaryCcDeclaration = async (_, build) => build();
         }
         releaseFiles.collectReleaseFiles = async () => ({ files: ['package.json', 'engine-compatibility.json', 'engine-parts.json', 'packages/cc-module/package.json', 'packages/cc-module/cc.d.ts',
@@ -711,6 +735,9 @@ test('Electron release validates source, protects existing outputs and creates Z
                 configs: ['nodejs', 'electron'].map(type => ({ type, zip: true,
                     upload: mode !== 'mixed' || type === 'electron', notarize: mode === 'mixed' && type === 'nodejs' }))
             }).catch(failed);
+        } else if (mode === 'prepared') {
+            process.argv = ['node', 'release', '--publish-dir', publishDir, '--nodejs', '--zip', '--engine-sdk', sdk];
+            gulp.series('release')(failed);
         } else if (mode === 'zip' || mode === 'nodejs') {
             gulp.release({ publishDir, dependenciesInstalled: true,
                 configs: [{ type: mode === 'nodejs' ? 'nodejs' : 'electron', zip: true, upload: false, notarize: false }],
@@ -818,11 +845,18 @@ test('Electron release validates source, protects existing outputs and creates Z
     const nodeFile = fs.readdirSync(nodeDir).find(name => name.startsWith('cocos-cli-') && name.endsWith('.zip'));
     await checkParts(nodeDir, path.basename(nodeFile, '.zip'));
     const reusedDir = path.join(work, 'reused-sdk');
-    const reused = run(reusedDir, 'zip', 'false', path.join(nodeDir, path.basename(nodeFile, '.zip'), 'packages/engine'));
+    const sdk = path.join(nodeDir, path.basename(nodeFile, '.zip'), 'packages/engine');
+    const reused = run(reusedDir, 'zip', 'false', sdk);
     assert.equal(reused.status, 0, reused.stdout + reused.stderr);
     assert.match(reused.stdout, /Using verified CDN Engine SDK/);
     const reusedFile = fs.readdirSync(reusedDir).find(name => name.startsWith('cocos-sdk-') && name.endsWith('.zip') && !name.endsWith('-npm-components.zip'));
     await checkParts(reusedDir, path.basename(reusedFile, '.zip'));
+    const preparedDir = path.join(work, 'prepared-sdk');
+    const prepared = run(preparedDir, 'prepared', 'false', sdk);
+    assert.equal(prepared.status, 0, prepared.stdout + prepared.stderr);
+    assert.match(prepared.stdout, /Using prepared Engine SDK/);
+    const preparedFile = fs.readdirSync(preparedDir).find(name => name.startsWith('cocos-cli-') && name.endsWith('.zip'));
+    await checkParts(preparedDir, path.basename(preparedFile, '.zip'));
     const nodeZip = await require('jszip').loadAsync(fs.readFileSync(path.join(nodeDir, nodeFile)));
     for (const archive of [zip, nodeZip]) {
         assert.deepEqual(archive.file(/(^|\/)\.(?:npmrc$|env(?:\.|$))/i), []);
@@ -898,6 +932,11 @@ test('Electron release validates source, protects existing outputs and creates Z
     fs.writeFileSync(path.join(source, 'cocos/core/platform/macro.ts'), '// changed without bumping version');
     git('add', '.');
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '-m', 'engine fix');
+    const changedHead = git('rev-parse', 'HEAD').toString().trim();
+    const mismatch = run(path.join(work, 'prepared-mismatch'), 'prepared', 'false', sdk);
+    assert.notEqual(mismatch.status, 0);
+    assert.match(mismatch.stderr, new RegExp('clean source checkout at ' + selection.commitId));
+    assert.equal(git('rev-parse', 'HEAD').toString().trim(), changedHead);
     const staleDir = path.join(work, 'stale');
     const stale = run(staleDir, 'upload');
     assert.notEqual(stale.status, 0);

@@ -287,7 +287,9 @@ async function updateRepos(packParts) {
     const source = resolveEnginePath(context.rootDir);
     if (packParts) assertEnginePartsSource(source);
     const publishing = context.configs.some(config => config.zip && config.upload);
-    context.source = await prepareReleaseSource({ root: context.rootDir, source, pinnedCommit: context.args.engineCommit, publishing });
+    // An SDK selected by tag pins an existing checkout too. Keep bootstrapping missing sources as before.
+    const pinnedCommit = context.args.engineCommit ?? (fs.existsSync(source) ? context.engine?.receipt.commitId : undefined);
+    context.source = await prepareReleaseSource({ root: context.rootDir, source, pinnedCommit, publishing });
     if (packParts) {
         context.partsSource = source;
         if (context.engine) {
