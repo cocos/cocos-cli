@@ -420,10 +420,17 @@ async function addPlatformDependencies(stage, platforms, files, graph) {
         await fsp.writeFile(path.join(stage, platform, 'package.json'), manifests.get(platform + 'package.json'));
     }
     await installPlatformDependencies(stage, platforms);
-    const installed = dependencies(stage, {}, platforms);
-    const scans = await mapLimit(installed.nodes, unit => scanUnit({ ...unit, dependency: true, root: stage }, 'cli'));
+    await collectPlatformDependencies(stage, platforms, files, graph);
+}
+
+async function collectPlatformDependencies(root, platforms, files, graph) {
+    const installed = dependencies(root, {}, platforms);
+    // A local plugin may resolve a hoisted dependency already packaged by the CLI.
+    const existing = new Set(graph.nodes.map(node => node.destination));
+    const additions = installed.nodes.filter(node => !existing.has(node.destination));
+    const scans = await mapLimit(additions, unit => scanUnit({ ...unit, dependency: true, root }, 'cli'));
     files.push(...scans.flat());
-    graph.nodes.push(...installed.nodes);
+    graph.nodes.push(...additions);
     graph.warnings = [...new Set([...graph.warnings, ...installed.warnings])].sort();
     graph.skippedOptional = [...new Set([...graph.skippedOptional, ...installed.skippedOptional])].sort();
 }
@@ -484,8 +491,12 @@ async function packSdkSnapshot(options, dependencyStage) {
     const { files, metadata: extensionMetadata } = prepared;
     if (dependencyStage && extensionMetadata?.installPlatformDependencies?.length) {
         await addPlatformDependencies(dependencyStage, extensionMetadata.installPlatformDependencies, files, plan.graph);
+    } else if (kind === 'cli' && !usesPlatformReleaseLock()) {
+        const platforms = files.filter(file => /^packages\/platforms\/[^/]+\/package\.json$/.test(file.path)
+            && fs.existsSync(path.join(root, file.path))).map(file => path.posix.dirname(file.path));
+        if (platforms.length) await collectPlatformDependencies(root, platforms, files, plan.graph);
     }
-    if (files !== plan.files) files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+    if (kind === 'cli') files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     if (kind === 'cli') assertCliPathLengths(files);
     const summary = { kind: plan.kind, version: plan.version, output, files: files.length, bytes: files.reduce((sum, entry) => sum + entry.bytes, 0), dependencies: plan.graph.nodes.length, dependencyWarnings: plan.graph.warnings,
         ...(extensionMetadata ? { releaseExtension: extensionMetadata } : {}) };

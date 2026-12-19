@@ -105,6 +105,27 @@ test('CLI snapshot keeps platform runtime assets while omitting adapter sources,
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.output, 'static/tools/manifest.json'))), { keystore });
 });
 
+test('local SDK plugins keep their runtime dependency tree without duplicating hoisted packages', async t => {
+    const options = fixture(t);
+    const prefix = 'packages/platforms/example/';
+    const shared = { shared: '1.0.0' };
+    write(options.source, 'package.json', { name: 'cli', version: '4.0.0', dependencies: shared });
+    write(options.source, prefix + 'package.json', {
+        name: 'example', dependencies: { runtime: '1.0.0', ...shared }, devDependencies: { unused: '*' },
+    });
+    write(options.source, prefix + 'dist/hooks.js', "module.exports = require('runtime') + require('shared');");
+    for (const [name, code] of Object.entries({ runtime: "require('nested')", nested: '3', shared: '7', unused: '1' })) {
+        const dir = (name === 'shared' ? '' : prefix) + 'node_modules/' + name + '/';
+        write(options.source, dir + 'package.json', { name, version: '1.0.0', dependencies: name === 'runtime' ? { nested: '*' } : {} });
+        write(options.source, dir + 'index.js', 'module.exports = ' + code);
+    }
+    await packSdk(options);
+    assert.equal(require(path.join(options.output, prefix, 'dist/hooks.js')), 10);
+    assert.ok(!fs.existsSync(path.join(options.output, prefix, 'node_modules/unused')));
+    const manifest = JSON.parse(fs.readFileSync(path.join(options.output, 'cli-sdk.json')));
+    assert.equal(manifest.files.filter(file => file.path === 'node_modules/shared/index.js').length, 1);
+});
+
 test('local SDK packaging walks the loader directory and keeps only the target OS and architecture', async t => {
     const options = fixture(t);
     const prefix = 'packages/platforms/example/loader/';
