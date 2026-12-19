@@ -211,20 +211,23 @@ describe('scanning the platform directories', () => {
         rmSync(root, { recursive: true, force: true });
     });
 
-    it('awaits the protected loader before reading the platform config and reuses the session on later scans', async () => {
+    it('reuses a protected session only until the token changes, fails or is cleared', async () => {
+        jest.mocked(internals.registerContribution).mockRestore();
         const target = plugin(extra, 'sudv2', 'openpaas', 'SUDv2');
         const loader = join(target, 'loader');
         const loaded = join(loader, 'loaded');
         mkdirSync(loader);
         writeFileSync(join(target, 'package.json'), JSON.stringify({
             name: 'sudv2', cocosPlatformKey: { environment: 'dev', platformCode: 'openpaas', channelCode: 'opengame', releaseId: 'fixture' },
-            contributes: { builder: { register: true, platform: 'openpaas', config: './loader/config.cjs' } },
+            contributes: { builder: { register: true, platform: 'openpaas', config: './loader/config.cjs', hooks: './loader/hooks.cjs' } },
         }));
         writeFileSync(join(loader, 'loader.cjs'), `
+            const log = value => require('fs').appendFileSync(${JSON.stringify(loaded)}, value);
+            exports.close = () => log('x');
             exports.initialize = async ({ environment, accessToken }) => {
                 await Promise.resolve();
-                if (environment !== 'dev' || accessToken !== 'fixture-token') throw new Error('wrong loader options');
-                require('fs').appendFileSync(${JSON.stringify(loaded)}, '1');
+                if (environment !== 'dev' || accessToken === 'invalid') throw new Error('rejected ' + accessToken);
+                log(accessToken === 'fixture-token' ? '1' : '2');
             };
         `);
         writeFileSync(join(loader, 'config.cjs'), `
@@ -243,9 +246,27 @@ describe('scanning the platform directories', () => {
             await internals.scanPlatforms();
             expect(internals.platformRegisterInfoPool.get('openpaas')?.config.displayName).toBe('SUDv2');
             expect(readFileSync(loaded, 'utf8')).toBe('1');
+            await expect(manager.ensurePlatform('openpaas')).resolves.toBe(true);
+            expect(manager.getHooksInfo('openpaas').pkgNameOrder).toEqual(['openpaas']);
+            process.env.COCOS_PLATFORM_ACCESS_TOKEN = 'other-token';
+            await expect(Promise.all([manager.ensurePlatform('openpaas'), manager.ensurePlatform('openpaas')])).resolves.toEqual([true, true]);
+            expect(readFileSync(loaded, 'utf8')).toBe('1x2');
+            delete process.env.COCOS_PLATFORM_ACCESS_TOKEN;
+            await expect(manager.ensurePlatform('openpaas')).resolves.toBe(false);
+            expect(manager.checkPlatform('openpaas')).toBe(false);
+            expect(manager.getHooksInfo('openpaas').pkgNameOrder).toEqual([]);
+            expect(internals.platformRegisterInfoPool.has('openpaas')).toBe(false);
+            expect(readFileSync(loaded, 'utf8')).toBe('1x2x');
+            process.env.COCOS_PLATFORM_ACCESS_TOKEN = 'invalid';
+            await expect(manager.ensurePlatform('openpaas')).resolves.toBe(false);
+            expect(String(errors.mock.calls.flat())).not.toContain('rejected invalid');
+            process.env.COCOS_PLATFORM_ACCESS_TOKEN = 'fixture-token';
+            await expect(manager.ensurePlatform('openpaas')).resolves.toBe(true);
+            expect(readFileSync(loaded, 'utf8')).toBe('1x2xx1');
         } finally {
-            if (previous === undefined) delete process.env.COCOS_PLATFORM_ACCESS_TOKEN;
-            else process.env.COCOS_PLATFORM_ACCESS_TOKEN = previous;
+            delete process.env.COCOS_PLATFORM_ACCESS_TOKEN;
+            manager.checkPlatform('openpaas');
+            if (previous !== undefined) process.env.COCOS_PLATFORM_ACCESS_TOKEN = previous;
         }
     });
 

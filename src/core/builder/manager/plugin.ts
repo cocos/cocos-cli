@@ -1,5 +1,6 @@
 import type { BuildRegistration } from '../registration';
 import EventEmitter from 'events';
+import { createHash } from 'node:crypto';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'path';
 import { checkBuildCommonOptionsByKey, checkBundleCompressionSetting } from '../share/common-options-validator';
 import { PLATFORMS } from '../share/platforms-options';
@@ -194,35 +195,69 @@ function scanExtensionBuilderHooks(root: string): ExtensionBuilderHook[] {
     return result;
 }
 
-const platformLoaderSessions = new Map<string, Promise<void>>();
+interface PlatformLoaderSession {
+    root: string;
+    tokenDigest: string;
+    ready: Promise<void>;
+    close(): void;
+}
 
-async function initializePlatformLoader(root: string, platform: string, key: { environment?: string; platformCode?: string }): Promise<void> {
+const platformLoaderSessions = new Map<string, PlatformLoaderSession>();
+
+function tokenDigest(token: string) {
+    return createHash('sha256').update(token).digest('hex');
+}
+
+function currentPlatformSession(root: string) {
+    const session = platformLoaderSessions.get(root);
+    if (!session) return;
+    const token = process.env.COCOS_PLATFORM_ACCESS_TOKEN?.trim();
+    if (token && session.tokenDigest === tokenDigest(token)) return session;
+    platformLoaderSessions.delete(root);
+    session.close();
+}
+
+async function initializePlatformLoader(root: string, platform: string, key: { environment?: string; platformCode?: string }) {
     const environment = key.environment;
     if (key.platformCode !== platform || !environment || !['dev', 'fat', 'prod'].includes(environment)) {
         throw new Error(`Invalid server-managed key identity for platform ${platform}`);
     }
-    const loaderPath = join(root, 'loader', 'loader.cjs');
-    let session = platformLoaderSessions.get(loaderPath);
+    let session = currentPlatformSession(root);
     if (!session) {
         const accessToken = process.env.COCOS_PLATFORM_ACCESS_TOKEN?.trim();
         if (!accessToken) throw new Error(`Set COCOS_PLATFORM_ACCESS_TOKEN before loading protected platform ${platform}`);
-        session = Promise.resolve().then(async () => {
-            const loader: { initialize(options: { environment: string; accessToken: string }): Promise<void> } = require(loaderPath);
-            await loader.initialize({ environment, accessToken });
-        }).catch(() => {
-            platformLoaderSessions.delete(loaderPath);
-            throw new Error(`Could not initialize the server-managed key loader for platform ${platform}`);
-        });
-        platformLoaderSessions.set(loaderPath, session);
+        const loader: {
+            initialize(options: { environment: string; accessToken: string }): Promise<void>;
+            close(): void;
+        } = require(join(root, 'loader', 'loader.cjs'));
+        const initialize = async () => loader.initialize({ environment, accessToken });
+        session = {
+            root, tokenDigest: tokenDigest(accessToken), close: () => loader.close(),
+            ready: initialize(),
+        };
+        platformLoaderSessions.set(root, session);
     }
-    await session;
+    try {
+        await session.ready;
+    } catch {
+        // A late rejection from an earlier login must not discard the new session.
+        if (platformLoaderSessions.get(root) === session) {
+            platformLoaderSessions.delete(root);
+            session.close();
+        }
+        throw new Error(`Could not initialize the server-managed key loader for platform ${platform}`);
+    }
+    if (currentPlatformSession(root) !== session) throw new Error(`Platform session changed while loading ${platform}`);
+    return session;
 }
+
+type DiscoveredPlatform = IPlatformRegisterInfo & { session?: PlatformLoaderSession };
 
 /**
  * 读一个平台目录声明的平台。usable 说这个目录现在能不能用（按组件下载的 CLI 里，解压到一半的目录不能用）：
  * 不能用就不加载它的配置。Node 会把加载过的模块记住，解压到一半时加载到的空配置，等同一个进程把组件装完了也还是那份空的。
  */
-async function getRegisterInfo(root: string, dirName: string, usable: (directory: string, platform: string) => boolean): Promise<IPlatformRegisterInfo | null> {
+async function getRegisterInfo(root: string, dirName: string, usable: (directory: string, platform: string) => boolean): Promise<DiscoveredPlatform | null> {
     const packageJSONPath = join(root, 'package.json');
     if (existsSync(packageJSONPath)) {
         const packageJSON = require(packageJSONPath);
@@ -230,10 +265,10 @@ async function getRegisterInfo(root: string, dirName: string, usable: (directory
         if (!builder.register || !usable(dirName, builder.platform)) {
             return null;
         }
-        if (packageJSON.cocosPlatformKey) {
-            await initializePlatformLoader(root, builder.platform, packageJSON.cocosPlatformKey);
-        }
+        const session = packageJSON.cocosPlatformKey
+            ? await initializePlatformLoader(root, builder.platform, packageJSON.cocosPlatformKey) : undefined;
         return {
+            session,
             platform: builder.platform,
             hooks: builder.hooks ? join(root, builder.hooks) : undefined,
             config: require(join(root, builder.config)).default,
@@ -263,9 +298,9 @@ async function getRegisterInfo(root: string, dirName: string, usable: (directory
     throw new Error(`Can not find package.json in root: ${root}`);
 }
 
-async function scanPluginRoot(root: string, usable: (directory: string, platform: string) => boolean): Promise<IPlatformRegisterInfo[]>{
+async function scanPluginRoot(root: string, usable: (directory: string, platform: string) => boolean): Promise<DiscoveredPlatform[]>{
     const dirNames = readdirSync(root);
-    const res: IPlatformRegisterInfo[] = [];
+    const res: DiscoveredPlatform[] = [];
     for (const dirName of dirNames) {
         try {
             const registerInfo = await getRegisterInfo(join(root, dirName), dirName, usable);
@@ -313,6 +348,8 @@ export class PluginManager extends EventEmitter {
     public packageRegisterInfo: Map<string, InternalPackageInfo> = new Map();
 
     private platformRegisterInfoPool: Map<string, IPlatformRegisterInfo> = new Map();
+    private readonly platformSessions = new Map<string, PlatformLoaderSession>();
+    private sessionGeneration = 0;
     /** 平台由宿主自己注册（init({ discovery: 'external' })）：不扫本机的平台目录，也不为没注册的平台下载组件 */
     private externalDiscovery = false;
     /** 扫到过的平台目录。目录里的翻译和配置里的显示名每个目录只处理一次 */
@@ -344,13 +381,16 @@ export class PluginManager extends EventEmitter {
 
     /** Serialize registrations so concurrent callers cannot claim the same slot. */
     public registerContribution(input: BuildRegistration): Promise<void> {
+        this.discardExpiredPlatforms();
         const prepared = lodash.cloneDeep(input);
-        const operation = this.registrationQueue.then(() => this.applyRegistration(prepared));
+        const generation = this.sessionGeneration;
+        const operation = this.registrationQueue.then(() => this.applyRegistration(prepared, generation));
         this.registrationQueue = operation.catch(() => undefined);
         return operation;
     }
 
-    private async applyRegistration(input: BuildRegistration): Promise<void> {
+    private async applyRegistration(input: BuildRegistration, generation: number): Promise<void> {
+        this.assertSessionGeneration(generation);
         if (input.kind !== 'platform' && input.kind !== 'plugin') { throw new Error('Unsupported build registration kind.'); }
         const { platform, extensionId, root } = input;
         if (!platform || !extensionId || !root || ['__proto__', 'prototype', 'constructor'].includes(platform)
@@ -421,6 +461,8 @@ export class PluginManager extends EventEmitter {
         // The configuration registry publishes defaults and metadata together. No separate
         // setProject writes may survive a failed registration.
         await configurationRegistry.register('builder', { defaults, nodes });
+        // Never restore a draft containing registrations discarded during the await.
+        this.assertSessionGeneration(generation);
         for (const field of fields) { Object.assign(this, { [field]: draft[field] }); }
         if (info.type === 'register') {
             this.platformRegisterInfoPool.set(platform, info);
@@ -444,12 +486,42 @@ export class PluginManager extends EventEmitter {
         this.registrationOwners.set(slot, extensionId);
     }
 
+    private assertSessionGeneration(generation: number) {
+        this.discardExpiredPlatforms();
+        if (generation !== this.sessionGeneration) throw new Error('Platform session changed during registration');
+    }
+
+    // Closing the loader drops its module cache. The builder also holds exports and
+    // registration slots, which must be released before the next login can register.
+    private discardExpiredPlatforms() {
+        for (const [platform, session] of this.platformSessions) {
+            if (currentPlatformSession(session.root) === session) continue;
+            this.sessionGeneration++;
+            this.platformSessions.delete(platform);
+            this.platformRegisterInfoPool.delete(platform);
+            this.scannedPlatformPaths.delete(session.root);
+            const label = this.platformConfig[platform]?.createTemplateLabel;
+            if (label && this.buildTemplateConfigMap[label]?.pkgName === platform) delete this.buildTemplateConfigMap[label];
+            for (const pkgName of Object.keys(this.configMap[platform] ?? {})) {
+                this.registrationOwners.delete(JSON.stringify([platform, pkgName]));
+                validatorManager.removeRules(platform + pkgName);
+                if (this.customBuildStagesMap[pkgName]) delete this.customBuildStagesMap[pkgName][platform];
+            }
+            this.platformAssetHandlers.delete(platform);
+            for (const map of [this.platformConfig, this.bundleConfigs, this.commonOptionConfig, this.pkgOptionConfigs,
+                this.configMap, this.builderPathsMap, this.extensionBuilderHookSlots, this.customBuildStages, this.platformPkgPriorities]) {
+                delete map[platform];
+            }
+        }
+    }
+
     /**
      * 扫一遍本机的平台目录，把平台记下来。可以反复扫：组件装好之后要重扫才看得到新的平台。
      * 同名的平台，后面的目录替换前面的（和以前只扫一遍时一样）；已经注册的平台不动，不管是扫出来的还是宿主注册的。
      */
     private async scanPlatforms() {
-        const found = new Map<string, IPlatformRegisterInfo>();
+        this.discardExpiredPlatforms();
+        const found = new Map<string, DiscoveredPlatform>();
         for (const { root, builtin } of this.platformRoots()) {
             if (!existsSync(root)) {
                 continue;
@@ -469,8 +541,14 @@ export class PluginManager extends EventEmitter {
             }
         }
         for (const [platform, info] of found) {
+            if (info.session && currentPlatformSession(info.path) !== info.session) continue;
             if (this.platformConfig[platform] || this.platformRegisterInfoPool.get(platform)?.path === info.path) {
                 continue;
+            }
+            if (info.session) {
+                this.platformSessions.set(platform, info.session);
+            } else {
+                this.platformSessions.delete(platform);
             }
             this.platformRegisterInfoPool.set(platform, info);
         }
@@ -533,11 +611,14 @@ export class PluginManager extends EventEmitter {
     }
 
     public async register(platform: string) {
+        this.discardExpiredPlatforms();
         if (this.platformConfig[platform]) {
             console.debug(`platform ${platform} has register already!`);
             return;
         }
+        const generation = this.sessionGeneration;
         const info = await this.resolvePlatformInfo(platform);
+        this.assertSessionGeneration(generation);
         if (!info) {
             throw new Error(`Can not find platform register info for ${platform}`);
         }
@@ -576,6 +657,7 @@ export class PluginManager extends EventEmitter {
     }
 
     public checkPlatform(platform: string) {
+        this.discardExpiredPlatforms();
         try {
             return !!platform && !!this.platformConfig[platform].platformType;
         } catch (error) {
@@ -1327,6 +1409,7 @@ export class PluginManager extends EventEmitter {
     }
 
     public getPlatformBuildSchema(platform: Platform | string): PlatformBuildSchema {
+        this.discardExpiredPlatforms();
         if (!this.platformConfig[platform]) {
             throw new Error(`Can not find platform config for ${platform}`);
         }
@@ -1340,6 +1423,7 @@ export class PluginManager extends EventEmitter {
     }
 
     public queryPlatformConfig(): PlatformConfigItem[] {
+        this.discardExpiredPlatforms();
         // HACK(临时): fb-instant-games / google-play 暂不对外,在平台查询的总出口处过滤掉。
         //   PinK 构建面板(走 pluginManager.queryPlatformConfig)、core/lib 接口等所有消费方都经此方法,
         //   统一隐藏。待平台就绪后移除此过滤。
@@ -1370,6 +1454,7 @@ export class PluginManager extends EventEmitter {
     }
 
     public getRegisteredPlatforms(): string[] {
+        this.discardExpiredPlatforms();
         return Object.keys(this.platformConfig);
     }
 
@@ -1507,6 +1592,7 @@ export class PluginManager extends EventEmitter {
      * @param platform
      */
     public getHooksInfo(platform: Platform | string): IBuildHooksInfo {
+        this.discardExpiredPlatforms();
         // 为了保障插件的先后注册顺序，采用了数组的方式传递
         const result: IBuildHooksInfo = {
             pkgNameOrder: [],
