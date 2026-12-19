@@ -214,6 +214,15 @@ function hashedArchiveName(engine, sha256) {
     return `cocos-engine-sdk-${engine.version}-${engine.platform}-${engine.arch}-node${engine.nodeAbi}-${sha256}.zip`;
 }
 
+// Keep local I/O separate from parsing and digest checks, which can invalidate an archive.
+async function readSdkFile(file, read) {
+    try {
+        return await read(file);
+    } catch (error) {
+        throw new SdkFileReadError(path.basename(file), error);
+    }
+}
+
 async function removeFailedWorkspace(workspace, error) {
     try {
         await fs.promises.rm(workspace, { recursive: true, force: true });
@@ -235,7 +244,7 @@ async function downloadEngineSdk({ root, identity, downloadBase = process.env.DO
         const metadata = path.join(workspace, record);
         await downloadFromMirror(base, record, metadata, fetcher);
         phase = 'validation';
-        const receipt = JSON.parse(await fs.promises.readFile(metadata, 'utf8'));
+        const receipt = JSON.parse(await readSdkFile(metadata, fs.promises.readFile));
         if (!receipt || receipt.version !== identity.version || !sameHost(identity, receipt) || receipt.commitId !== identity.commitId
             || !digestPattern.test(receipt.revision) || !digestPattern.test(receipt.zipSha256)
             || !/^[\w.+-]+\.zip$/i.test(receipt.artifactName)) throw new Error('Invalid Engine SDK CDN record: ' + record);
@@ -248,8 +257,9 @@ async function downloadEngineSdk({ root, identity, downloadBase = process.env.DO
         return archive;
     } catch (error) {
         await removeFailedWorkspace(workspace, error);
-        // A local read failure says nothing about the published SDK. Keep the original diagnostic.
-        if (error instanceof SdkFileReadError) throw error;
+        // Local I/O failures (e.g. ENOSPC creating the extraction directory) cannot be
+        // repaired by rebuilding. A missing entry in an extracted archive can be.
+        if (error instanceof SdkFileReadError || (error.code !== 'ENOENT' && Object.hasOwn(os.constants.errno, error.code))) throw error;
         if (!(error instanceof EngineArtifactUnavailable) && !(phase === 'validation' && fallbackOnInvalid)) throw error;
         if (phase !== 'record') console.warn('Cannot reuse Engine SDK from CDN: ' + error.message);
         // A cached 404 for either the record or the ZIP can hide an existing release.
@@ -260,7 +270,7 @@ async function downloadEngineSdk({ root, identity, downloadBase = process.env.DO
 }
 
 async function verifyArchive(root, workspace, file, receipt, { allowLegacyProvenance = false, verifyPreparedPayload } = {}) {
-    const { sha256 } = await hashReleaseZip(file);
+    const { sha256 } = await readSdkFile(file, hashReleaseZip);
     if (`sha256:${sha256}` !== receipt.zipSha256) throw new Error(`Engine SDK ZIP SHA-256 mismatch: ${file}`);
     // The extracted SDK and receipt can match even when the ZIP contains a different build.
     // Read only the identity metadata before extracting the SDK payload.

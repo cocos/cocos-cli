@@ -7,7 +7,9 @@ const { enginePartsFilename } = require('../../workflow/sdk-archive-url');
 function readRecord(file) {
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     if (!stat?.isFile() || stat.size > 64 * 1024) return;
-    try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return undefined; }
+    // A busy receipt must keep its release directory intact for the next cleanup.
+    const contents = fs.readFileSync(file, 'utf8');
+    try { return JSON.parse(contents); } catch { return undefined; }
 }
 
 function npmArchiveFiles(publishDir, name, type, zipFilename) {

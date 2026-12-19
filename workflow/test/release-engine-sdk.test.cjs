@@ -298,19 +298,40 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     // Local read failures must not be masked by an origin conflict during the rebuild check.
     const read = fs.createReadStream;
     const busy = Object.assign(new Error('resource busy or locked'), { code: 'EBUSY' });
-    const stream = t.mock.method(fs, 'createReadStream', (file, ...options) => {
-        if (path.basename(file) === 'cc.d.ts') return require('node:stream').Readable.from([Promise.reject(busy)]);
-        return read(file, ...options);
-    });
-    const verifyBusy = async () => {
+    const verifyBusy = async (name = 'cc.d.ts') => {
         await assert.rejects(downloadEngineSdk({ ...args, fallbackOnInvalid: true, beforeRebuild }), error => {
             assert.equal(error.cause, busy);
             assert.equal(error.code, 'EBUSY');
-            assert.match(error.message, /Cannot read SDK file .*cc\.d\.ts.*EBUSY.*resource busy or locked/);
+            assert.match(error.message, /Cannot read SDK file .*EBUSY.*resource busy or locked/);
+            assert.ok(error.message.includes(name));
             return true;
         });
         assert.deepEqual(checks, [identity, identity]);
     };
+    const readFile = fs.promises.readFile;
+    const recordRead = t.mock.method(fs.promises, 'readFile', async (file, ...options) => {
+        if (path.basename(file) === key) throw busy;
+        return readFile(file, ...options);
+    });
+    try { await verifyBusy(key); } finally { recordRead.mock.restore(); }
+    const zipRead = t.mock.method(require('fs-extra'), 'createReadStream', () => { throw busy; });
+    try { await verifyBusy(released.name); } finally { zipRead.mock.restore(); }
+    const full = Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    const mkdir = fs.promises.mkdir;
+    const createSnapshot = t.mock.method(fs.promises, 'mkdir', async (dir, ...options) => {
+        if (path.basename(dir) === 'engine') throw full;
+        return mkdir(dir, ...options);
+    });
+    try {
+        await assert.rejects(downloadEngineSdk({ ...args, fallbackOnInvalid: true, beforeRebuild }), error => error === full);
+        assert.deepEqual(checks, [identity, identity]);
+    } finally {
+        createSnapshot.mock.restore();
+    }
+    const stream = t.mock.method(fs, 'createReadStream', (file, ...options) => {
+        if (path.basename(file) === 'cc.d.ts') return require('node:stream').Readable.from([Promise.reject(busy)]);
+        return read(file, ...options);
+    });
     try {
         await verifyBusy();
         const remove = t.mock.method(fs.promises, 'rm', async () => { throw new Error('archive still locked'); });
@@ -1306,11 +1327,12 @@ test('cleanup can retry after a locked npm receipt or ZIP is released', t => {
     fs.writeFileSync(path.join(release, 'npm-components.json'), record);
     fs.writeFileSync(zip, 'components');
     fs.writeFileSync(receipt, record);
-    const unlink = fs.unlinkSync;
-    for (const locked of [receipt, zip]) {
-        const mock = t.mock.method(fs, 'unlinkSync', file => {
+    const recordPath = path.join(release, 'npm-components.json');
+    for (const [method, locked] of [['readFileSync', recordPath], ['readFileSync', receipt], ['unlinkSync', receipt], ['unlinkSync', zip]]) {
+        const original = fs[method];
+        const mock = t.mock.method(fs, method, (file, ...args) => {
             if (file === locked) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
-            unlink(file);
+            return original(file, ...args);
         });
         cleanupOldPublishFiles(dir, 0);
         mock.mock.restore();
