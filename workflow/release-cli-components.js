@@ -7,7 +7,7 @@ const path = require('node:path');
 const { packCliComponents } = require('./pack-cli-components');
 const { packCliEntry } = require('./pack-cli-entry');
 const { packEngineParts } = require('./pack-engine-parts');
-const { installPlatformDependencies } = require('./release-files');
+const releaseFiles = require('./release-files');
 const macSign = require('./release-macos-sign.cjs');
 const platformNpm = require('./release-platform-npm.cjs');
 const { npmComponentsDefaults, partnerName } = require('./platform-npm-record.cjs');
@@ -86,7 +86,7 @@ async function stageNpmPlatforms(root, staging, { repository, downloadBase, part
             await fs.mkdir(path.dirname(destination), { recursive: true });
             await fs.writeFile(destination, file.content, { mode: file.mode, flag: 'wx' });
         }
-        await installPlatformDependencies(staging, prepared.metadata.installPlatformDependencies.map(staged));
+        await releaseFiles.installPlatformDependencies(staging, prepared.metadata.installPlatformDependencies.map(staged));
         if (process.platform === 'darwin' || identity) {
             const plugin = path.join(platforms, 'sudv2@' + partner);
             const loader = path.join(plugin, 'loader', process.platform + '-' + process.arch, 'platform-loader.node');

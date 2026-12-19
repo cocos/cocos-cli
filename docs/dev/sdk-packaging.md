@@ -65,7 +65,7 @@ Actions 发布前会保留最近 6 个已完成的 CLI 发布目录。每个目�
 | CLI 组件 | `*-npm-components.zip` | `COCOS_CLI_REGISTRY` |
 | 引擎 | `*-npm-parts.zip` | `COCOS_ENGINE_REGISTRY` |
 
-CLI 组件 ZIP 里的加密平台包是给合作方加密的，一个包只有它的合作方打得开。要带哪些合作方的包由打包机的环境变量决定，都不设时和原来一样，只带默认合作方在 `dev` 环境的包。
+CLI 组件 ZIP 里的加密平台包是给合作方加密的，一个包只有它的合作方打得开。要带哪些合作方的包由打包机的环境变量决定，都不设时只带默认合作方在 `dev` 环境的包。GitHub Actions 发布时，这两个值取仓库变量（Settings → Variables）里的同名变量。
 
 | 环境变量 | 含义 |
 | --- | --- |

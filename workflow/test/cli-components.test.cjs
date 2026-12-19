@@ -2274,13 +2274,22 @@ test('a release that names several partners carries the package of each, and its
     t.mock.method(require('../release-platform-npm.cjs'), 'preparePlatformNpmFiles', async options => {
         asked.push([options.partner, options.environment, options.downloadBase, options.npmComponents]);
         const file = (name, content) => ({ path: 'packages/platforms/sudv2/' + name, mode: 0o644, content });
-        return { metadata: { installPlatformDependencies: [], platformReleaseLockSha256: locks[options.partner] }, files: [
+        // The package declares runtime dependencies: they are installed where the package of this partner is staged.
+        return { metadata: { installPlatformDependencies: ['packages/platforms/sudv2/'], platformReleaseLockSha256: locks[options.partner] }, files: [
             file('package.json', JSON.stringify({
                 name: 'sudv2', cocosPlatformKey: { ...platformKey, channelCode: options.partner, environment: options.environment },
                 contributes: { builder: { register: true, platform: 'openpaas' } },
             })),
             file('dist/config.ccc', 'for ' + options.partner),
         ] };
+    });
+    const installed = [];
+    t.mock.method(require('../release-files'), 'installPlatformDependencies', async (staging, directories) => {
+        for (const directory of directories) {
+            const manifest = read(path.join(staging, directory, 'package.json'));
+            installed.push([directory, manifest.cocosPlatformKey.channelCode]);
+            write(staging, directory + 'node_modules/dependency/index.js', 'installed for ' + manifest.cocosPlatformKey.channelCode);
+        }
     });
     const platformSource = { environment: 'fat', partners: Object.keys(locks).map(partner => ({ partner, downloadBase: `https://cdn.example.test/${partner}/` })) };
     const pack = async () => {
@@ -2300,8 +2309,11 @@ test('a release that names several partners carries the package of each, and its
         assert.deepEqual(index.partners[partner].platforms, { openpaas: `platform-sudv2-${partner}` });
         const archive = path.join(temporary(t), 'plugin.tgz');
         fs.writeFileSync(archive, await zip.file(Object.values(index.partners[partner].components[`platform-sudv2-${partner}`].artifacts)[0].file).async('nodebuffer'));
-        assert.deepEqual(await entries(archive), ['dist/config.ccc', 'package.json'].map(file => `packages/platforms/sudv2@${partner}/${file}`));
+        assert.deepEqual(await entries(archive), ['dist/config.ccc', 'node_modules/dependency/index.js', 'package.json']
+            .map(file => `packages/platforms/sudv2@${partner}/${file}`));
     }
+    // Each package had its dependencies installed once, in its own directory, and they are in its archive.
+    assert.deepEqual(installed, Object.keys(locks).map(partner => [`packages/platforms/sudv2@${partner}/`, partner]));
     // The entry in the ZIP is the one of this revision.
     const entry = path.join(output, 'entry.tgz');
     fs.writeFileSync(entry, await zip.file('npm/cocos-cli-1.2.3.tgz').async('nodebuffer'));

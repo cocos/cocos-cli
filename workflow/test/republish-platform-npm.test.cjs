@@ -39,6 +39,12 @@ test('the partners and the environment of the npm components release are named b
     assert.deepEqual(npmComponentsPartners({}), { partners: ['opengame'], environment: 'dev' });
     const named = { ...env, COCOS_NPM_COMPONENTS_PARTNERS: ' partner-a, partner-b ,partner-a,', COCOS_NPM_COMPONENTS_ENVIRONMENT: ' fat ' };
     assert.deepEqual(npmComponentsPartners(named), { partners: ['partner-a', 'partner-b'], environment: 'fat' });
+    // The Actions release takes both from repository variables; a variable that is not set arrives empty and gives the defaults.
+    const workflow = require('js-yaml').load(require('node:fs').readFileSync(join(__dirname, '../../.github/workflows/publish-cli.yml'), 'utf8'));
+    const passed = workflow.jobs.publish.steps.find(step => step.id === 'release').env;
+    assert.equal(passed.COCOS_NPM_COMPONENTS_PARTNERS, '${{ vars.COCOS_NPM_COMPONENTS_PARTNERS }}');
+    assert.equal(passed.COCOS_NPM_COMPONENTS_ENVIRONMENT, '${{ vars.COCOS_NPM_COMPONENTS_ENVIRONMENT }}');
+    assert.deepEqual(npmComponentsPartners({ COCOS_NPM_COMPONENTS_PARTNERS: '', COCOS_NPM_COMPONENTS_ENVIRONMENT: '' }), npmComponentsPartners({}));
     // A release that publishes: every partner has a download directory of its own, for the environment.
     const published = resolveNpmComponentsSource({ npmPlatforms: true }, named, 'linux');
     assert.deepEqual([published.environment, published.partners], ['fat', [
