@@ -2487,6 +2487,7 @@ import { IBuildStageItem as IBuildStageItem_2 } from './builder';
 import { IBuildStageOptions as IBuildStageOptions_2 } from './builder';
 import { IBuildStagesInfo as IBuildStagesInfo_2 } from './builder';
 import { IBuildStageTask as IBuildStageTask_2 } from './builder';
+import { IBuildStageTaskCreationOptions as IBuildStageTaskCreationOptions_2 } from './builder';
 import { IBuildSystemJsOption as IBuildSystemJsOption_2 } from './builder';
 import { IBuildTask as IBuildTask_2 } from './builder';
 import { IBuildTaskItemJSON as IBuildTaskItemJSON_2 } from './builder';
@@ -3726,6 +3727,7 @@ export declare namespace CoreBuilderTypesProtected {
         IStageTaskItemJSON_2 as IStageTaskItemJSON,
         IBundleTaskItemJSON_2 as IBundleTaskItemJSON,
         IBuildStageOptions_2 as IBuildStageOptions,
+        IBuildStageTaskCreationOptions_2 as IBuildStageTaskCreationOptions,
         BuildStageProgressCallback_2 as BuildStageProgressCallback,
         BuildExitCode_2 as BuildExitCode,
         IBuildResultSuccess_2 as IBuildResultSuccess,
@@ -3908,7 +3910,9 @@ export declare namespace CoreBuilderTypesProtected {
     }
 }
 export declare function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions): Promise<BuildStageTask>;
+export declare function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions): Promise<BuildStageTask>;
 declare function createBuildStageTask_2(taskId: string, stageName: string, options: IBuildStageOptions_2): Promise<BuildStageTask_2>;
+declare function createBuildStageTask_2(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions_2): Promise<BuildStageTask_2>;
 export declare function createBuildTask<P extends Platform>(platform: P, options?: IBuildCommandOption): Promise<BuildTask>;
 declare function createBuildTask_2<P extends Platform_2>(platform: P, options?: IBuildCommandOption_2): Promise<BuildTask_2>;
 export declare function createBuildTemplate(nameOrPlatform: string): Promise<void>;
@@ -4768,6 +4772,9 @@ export declare interface IBuildStageTask {
     buildTaskOptions?: IBuildOptionBase;
     run(): Promise<boolean>;
     saveOptions(): Promise<void>;
+}
+export declare interface IBuildStageTaskCreationOptions extends IBuildStageOptions {
+    loadSavedOptions?: boolean;
 }
 export declare interface IBuildSystemJsOption {
     dest: string;
