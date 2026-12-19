@@ -24,7 +24,7 @@ const { PORTABLE_PUBLISHER, publishesPortable } = require('./publish-portable');
 const { resolveEnginePath } = require('./engine-path');
 const { readGitCommit, hasGitChanges } = require('./utils');
 
-const { SIMULATOR_BUILD_DEPENDENCIES, missingSimulatorDependencies, supplementSimulatorDependencies, planSdk } = require('./pack-sdk');
+const { SIMULATOR_BUILD_DEPENDENCIES, missingSimulatorDependencies, supplementSimulatorDependencies, planSdk, validateEngineOutputs } = require('./pack-sdk');
 
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 /** Replace the file in one step: a reader sees the old content or the new, never half of it. */
@@ -347,6 +347,11 @@ async function packEngineParts(options) {
                 : `Publish ${lacking.length > 1 ? 'them' : 'it'} first, or in the same run.`));
     }
     const commit = engineCommit(plan.root);
+    // Skipping the simulator build may leave only the executable or only the runtime.
+    // An absent part is optional, but a published standalone part must be usable as installed.
+    if (standalone && summary.parts.some(part => part.name === 'simulator' && willPublish(part))) {
+        validateEngineOutputs(plan.root, plan.version, false, { files: plan.files, commitId: commit });
+    }
     // A release ZIP is self-contained and never merges into the multi-publisher registry.
     if (!standalone) summary.revision = existing ? await publishedRevision(planned, existing, directory, { commit, portable }) : await engineRevision(planned);
     const identity = standalone ? { standalone: true } : { revision: summary.revision };

@@ -60,6 +60,18 @@ function fixture(t, version = '4.0.0') {
     return { root, engine, output: path.join(root, 'registry') };
 }
 
+test('standalone parts cannot advertise a native simulator without its runtime', {
+    skip: !['win32', 'darwin'].includes(process.platform),
+}, async t => {
+    const { engine, output } = fixture(t);
+    require('./engine-output-fixture.cjs')(engine, '4.0.0');
+    fs.rmSync(path.join(engine, 'bin/simulator'), { recursive: true });
+    fs.rmSync(path.join(engine, 'bin/native-preview'), { recursive: true });
+    await assert.rejects(packEnginePartsImpl({ root: cli, source: engine, output, publishAny: true, standalone: true }),
+        /Missing Engine SDK build artifact: bin\/native-preview\/base\.js/);
+    assert.ok(!fs.existsSync(output));
+});
+
 test('the repository catalog is valid and names a part for every built-in build platform', () => {
     const parts = readEngineParts(cli);
     const packs = JSON.parse(fs.readFileSync(path.join(cli, 'src/core/packs/packs.json'), 'utf8')).packs;
