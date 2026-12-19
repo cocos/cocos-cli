@@ -30,6 +30,13 @@ export async function queryNodeAnimationData(node: Node, preferredClipUuid?: str
     } else {
         clips = (await visitAnimationClipsInController(animComp))
             .filter((clip): clip is AnimationClip => Boolean(clip?.name));
+        const component = node.getComponent(Animation);
+        if (component) {
+            clips.push(...component.clips.filter((clip): clip is AnimationClip => Boolean(clip?.name)));
+            if (component.defaultClip?.name) {
+                clips.push(component.defaultClip);
+            }
+        }
         defaultClip = clips[0] || null;
     }
 
@@ -109,6 +116,61 @@ export async function visitAnimationClipsInController(controller: animation.Anim
         throw new Error('visitAnimationClipsInController is not available.');
     }
     return Array.from(mod.visitAnimationClipsInController(controller) as Iterable<AnimationClip>);
+}
+
+export function rebindNodeAnimationClip(node: Node, clip: AnimationClip): void {
+    const component = node.getComponent(Animation);
+    if (!component) {
+        return;
+    }
+    if (queryAnimationComponent(node) === component) {
+        rebindAnimationComponentClip(component, clip);
+        return;
+    }
+
+    // Assigning Animation.clips stops every state and may clear an unrelated default.
+    const uuid = clipUuid(clip);
+    const slots = component.clips;
+    const isDefault = clipUuid(component.defaultClip) === uuid;
+    if (!uuid || (!isDefault && !slots.some(item => clipUuid(item) === uuid))) {
+        return;
+    }
+    ensureAnimationClipRuntimeArrays(clip);
+    const previousNames = new Set<string>();
+    slots.forEach((item, index) => {
+        if (item && clipUuid(item) === uuid) {
+            previousNames.add(item.name);
+            slots[index] = clip;
+        }
+    });
+    if (isDefault && component.defaultClip !== clip) {
+        if (component.defaultClip) {
+            previousNames.add(component.defaultClip.name);
+        }
+        // A default-only clip would otherwise be appended and create a state over a namesake.
+        const defaultOnly = !slots.includes(clip);
+        if (defaultOnly) {
+            slots.push(clip);
+        }
+        try {
+            component.defaultClip = clip;
+        } finally {
+            if (defaultOnly) {
+                slots.pop();
+            }
+        }
+    }
+    for (const name of previousNames) {
+        if (name && name !== clip.name && clipUuid(component.getState(name)?.clip) === uuid) {
+            component.removeState(name);
+        }
+    }
+    if (clip.name) {
+        const state = component.getState(clip.name);
+        if (!state || clipUuid(state.clip) === uuid) {
+            component.createState(clip);
+        }
+    }
 }
 
 export function rebindAnimationComponentClip(animComp: Animation, clip: AnimationClip): void {

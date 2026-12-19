@@ -12,6 +12,9 @@ class FakeAnimationClip {
 class FakeAnimation {
     private _clips: FakeAnimationClip[] = [];
     defaultClip: FakeAnimationClip | null = null;
+    getState = jest.fn();
+    createState = jest.fn();
+    removeState = jest.fn();
 
     get clips() {
         return this._clips;
@@ -68,9 +71,83 @@ jest.mock('cc', () => ({
     },
 };
 
-const { rebindAnimationComponentClip } = require('../scene-process/service/animation/clip-library');
+jest.mock('cc/editor/new-gen-anim', () => ({
+    visitAnimationClipsInController: (controller: { graphClips: FakeAnimationClip[] }) => controller.graphClips,
+}), { virtual: true });
+
+const { isUsingBakedAnimation } = require('../scene-process/service/animation/scene-node');
+const { rebindNodeAnimationClip, queryNodeAnimationData, resolveAnimationClip, rebindAnimationComponentClip } = require('../scene-process/service/animation/clip-library');
 
 describe('animation clip library', () => {
+    it('keeps skeletal clips outside the graph selectable when both components share a node', async () => {
+        const { SkeletalAnimation, animation } = require('cc');
+        const skeletal = new SkeletalAnimation();
+        const controller = new animation.AnimationController();
+        const clips = Array.from({ length: 18 }, (_, i) => new FakeAnimationClip('model@' + i, 'Clip' + i, []));
+        skeletal.clips = clips;
+        skeletal.defaultClip = clips[17];
+        controller.graphClips = clips.slice(0, 13);
+        const node = {
+            getComponent: (ctor: unknown) => ctor === FakeAnimation ? skeletal : controller,
+        };
+
+        const data = await queryNodeAnimationData(node);
+        expect(data.clips).toEqual(clips);
+        expect(data.defaultClip).toBe(clips[0]);
+        expect(resolveAnimationClip(data, 'model@17')).toBe(clips[17]);
+    });
+
+    it('refreshes only bound component clips and reports baked state alongside a controller', async () => {
+        const { SkeletalAnimation, animation } = require('cc');
+        const skeletal = new SkeletalAnimation();
+        const controller = new animation.AnimationController();
+        const graph = new FakeAnimationClip('graph', 'Graph', []);
+        const old = new FakeAnimationClip('model@clip', 'Old', []);
+        const updated = new FakeAnimationClip('model@clip', 'Updated', []);
+        skeletal.clips = [old];
+        skeletal.useBakedAnimation = true;
+        controller.graphClips = [graph];
+        const node = {
+            getComponent: (ctor: unknown) => ctor === animation.AnimationController ? controller : skeletal,
+        };
+
+        expect(isUsingBakedAnimation(node)).toBe(true);
+        skeletal.useBakedAnimation = false;
+        expect(isUsingBakedAnimation(node)).toBe(false);
+        rebindNodeAnimationClip(node, graph);
+        expect(skeletal.clips).toEqual([old]);
+        rebindNodeAnimationClip(node, updated);
+        expect(skeletal.defaultClip).toBeNull();
+        expect(resolveAnimationClip(await queryNodeAnimationData(node), updated._uuid)).toBe(updated);
+        skeletal.defaultClip = old;
+        skeletal.clips = [];
+        rebindNodeAnimationClip(node, updated);
+        expect(skeletal.defaultClip).toBe(updated);
+        expect(skeletal.clips).toEqual([]);
+    });
+
+    it('refreshes only matching mixed-node slots without resetting other playback or the default', () => {
+        const { SkeletalAnimation, animation } = require('cc');
+        const skeletal = new SkeletalAnimation();
+        const controller = new animation.AnimationController();
+        const node = { getComponent: (ctor: unknown) => ctor === animation.AnimationController ? controller : skeletal };
+        const old = new FakeAnimationClip('model@clip', 'Old', []);
+        const updated = new FakeAnimationClip('model@clip', 'New', []);
+        const unnamed = new FakeAnimationClip('model@other', '', null);
+        const unrelated = new FakeAnimationClip('', 'New', []);
+        const slots = [null, old, unnamed, unrelated, old, unnamed];
+        skeletal.setRawClips(slots);
+        skeletal.defaultClip = unnamed;
+        skeletal.getState.mockImplementation((name: string) => ({ clip: name === 'Old' ? old : unrelated }));
+        rebindNodeAnimationClip(node, updated);
+        expect(skeletal.clips).toBe(slots);
+        expect(slots).toEqual([null, updated, unnamed, unrelated, updated, unnamed]);
+        expect(skeletal.defaultClip).toBe(unnamed);
+        expect(unnamed._tracks).toBeNull();
+        expect(skeletal.removeState).toHaveBeenCalledWith('Old');
+        expect(skeletal.createState).not.toHaveBeenCalled();
+    });
+
     it('rebindAnimationComponentClip drops stale unnamed clips before assigning Animation.clips', () => {
         const anim = new FakeAnimation();
         const stale = new FakeAnimationClip('stale-clip', '', null, null);
