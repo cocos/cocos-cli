@@ -14,7 +14,7 @@ npm run release -- --nodejs --zip --engine-sdk D:/sdk/cocos-engine-sdk
 
 `native/external` 随 Engine 提交中的 `native/external-config.json` 一起更新。默认源码发布会在同步 external 前校验 CLI 的 `repo.json` 是否与该声明指定同一仓库和 tag。发布使用的 external tag 不应移动。
 
-自动查找的 SDK 缺失或校验失败时，发布流程会从源码编译引擎，需要准备下文列出的原生构建工具。网络异常或显式指定的 SDK 校验失败会中止发布。默认源码目录 `packages/engine` 会先执行 `update:repos`。该目录有未提交修改时，即使只打包也会停止。若要验证本地修改，可在 `config.local.json` 中将 `enginePath` 指向另一个自定义源码目录。自定义源码有未提交修改或缺少 Git 提交时，允许只打包，不复用 CDN，也不能上传该引擎。
+自动查找的 SDK 缺失或校验失败时，发布流程会尝试从源码编译引擎，需要准备下文列出的原生构建工具。启用上传时，若重建会覆盖已有发布记录，流程会提前停止。网络异常或显式指定的 SDK 校验失败也会中止发布。默认源码目录 `packages/engine` 会先执行 `update:repos`。该目录有未提交修改时，即使只打包也会停止。若要验证本地修改，可在 `config.local.json` 中将 `enginePath` 指向另一个自定义源码目录。自定义源码有未提交修改或缺少 Git 提交时，允许只打包，不复用 CDN，也不能上传该引擎。
 
 本地使用 `--engine-sdk` 和 `--engine-sdk-receipt` 时，相对路径从执行命令的目录解析。发布流程先检查本地 SDK 的兼容性，再核对清单中的引擎 commit。指定下载记录时，还会校验原始 ZIP 的摘要和清单中的引擎身份，通过后才逐文件校验本地 SDK 并完整解压 ZIP。构建、测试和打包使用该 ZIP 的独立副本。目录中仍有 `.sdk-incomplete` 时，即使清单已经写入，也不能使用或重新打包该 SDK。`cc-min` 和当前平台的模拟器等必要产物必须同时存在于清单和实际目录中。
 

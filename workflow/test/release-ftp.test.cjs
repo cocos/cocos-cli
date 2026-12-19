@@ -4,7 +4,7 @@ const os = require('node:os');
 const { createHash } = require('node:crypto');
 const path = require('node:path');
 const { test } = require('node:test');
-const { uploadReleaseArchives } = require('../release-ftp');
+const { uploadReleaseArchives, checkEngineRebuild } = require('../release-ftp');
 const { engineRecordName } = require('../release-engine-sdk');
 const receipt = { version: '4.0.0-beta.3', platform: 'win32', arch: 'x64', nodeAbi: '127', commitId: 'a'.repeat(40),
     revision: 'sha256:' + 'b'.repeat(64), zipSha256: 'sha256:' + 'c'.repeat(64) };
@@ -20,6 +20,34 @@ test('rejects invalid FTP ports and unsafe decoded paths before connecting', asy
         await assert.rejects(uploadReleaseArchives({ reused: true }, [],
             { ...env, DOWNLOAD_BASE_URL: env.DOWNLOAD_BASE_URL + suffix }, client), /DOWNLOAD_BASE_URL/);
     }
+});
+
+test('a rebuild after CDN validation failure checks the FTP record without writing to the origin', async () => {
+    const env = { ORG_UPLOAD_URL: 'ftp.example.test', ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture',
+        DOWNLOAD_BASE_URL: 'https://cdn.example.test/releases/' };
+    const key = engineRecordName(receipt);
+    const current = { ...receipt, artifactName: 'old.zip' };
+    const entries = [];
+    let closed = 0;
+    const client = {
+        async access() {},
+        async cd(dir) { assert.equal(dir, '/releases/pink/engine-sdk/'); },
+        async list() { return entries; },
+        async downloadTo(stream, name) {
+            assert.equal(name, key);
+            stream.end(JSON.stringify(current));
+        },
+        close() { closed++; },
+    };
+    await checkEngineRebuild(receipt, env, client);
+    entries.push({ name: key });
+    await checkEngineRebuild(receipt, env, client);
+    entries.push({ name: 'old.zip' });
+    await assert.rejects(checkEngineRebuild(receipt, env, client), /Conflicting Engine SDK record/);
+    current.commitId = 'f'.repeat(40);
+    entries.pop();
+    await assert.rejects(checkEngineRebuild(receipt, env, client), /Conflicting Engine SDK record/);
+    assert.equal(closed, 4);
 });
 
 test('publishes the Engine, CLI and npm components ZIPs to their download directories', async () => {

@@ -275,9 +275,13 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
         return objects.get(url.href)?.() ?? new Response(null, { status: 404 });
     };
     const args = { root, identity, downloadBase, tempDir: work, fetcher };
-    assert.equal(await downloadEngineSdk(args), undefined);
+    const checks = [];
+    const beforeRebuild = async value => checks.push(value);
+    assert.equal(await downloadEngineSdk({ ...args, beforeRebuild }), undefined);
+    assert.deepEqual(checks, []);
     objects.set(base + key, () => Response.json(receipt));
-    assert.equal(await downloadEngineSdk(args), undefined);
+    assert.equal(await downloadEngineSdk({ ...args, beforeRebuild }), undefined);
+    assert.deepEqual(checks, [identity]);
     objects.set(base + released.name, () => new Response(payload));
     const manifestFile = path.join(sdk, 'engine-sdk.json');
     const originalManifest = fs.readFileSync(manifestFile);
@@ -708,7 +712,7 @@ test('Electron release validates source, protects existing outputs and creates Z
             return packParts(options);
         };
         componentRelease.resolveNpmComponentsSource = ({ npmPlatforms, upload, notarize }) => {
-            const rebuild = ['upload', 'upload-fails', 'npm-platforms', 'component-collision', 'partial-build', 'both', 'mixed'].includes(mode);
+            const rebuild = ['upload', 'upload-fails', 'conflicting-sdk', 'npm-platforms', 'component-collision', 'partial-build', 'both', 'mixed'].includes(mode);
             if (mode === 'mixed') require('node:assert/strict').equal(notarize, false);
             require('node:assert/strict').equal(npmPlatforms ?? upload, rebuild);
             return rebuild || mode === 'zip' ? { downloadBase: 'https://cdn.example.test/' } : undefined;
@@ -724,9 +728,11 @@ test('Electron release validates source, protects existing outputs and creates Z
         };
         global.fetch = async url => {
             if (!url.href?.startsWith('https://cdn.example.test/pink/engine-sdk/')) throw Error('Unexpected request');
+            if (mode === 'conflicting-sdk') return Response.json({ commitId: 'f'.repeat(40) });
             console.log('CDN miss');
             return new Response(null, { status: 404 });
         };
+        require('./workflow/release-ftp').checkEngineRebuild = async () => { throw Error('Conflicting Engine SDK record at origin'); };
         require('./workflow/release-ftp').uploadReleaseArchives = async (archive, releases) => {
             if (mode === 'upload-fails') throw Error('FTP is unavailable');
             const fs = require('node:fs'), path = require('node:path');
@@ -771,7 +777,7 @@ test('Electron release validates source, protects existing outputs and creates Z
             }).catch(failed);
         } else {
             process.argv = ['node', 'release', '--publish-dir', publishDir, '--publish-name', 'custom',
-                '--electron', ['upload', 'upload-fails', 'invalid-env', 'component-collision'].includes(mode) ? '--upload' : '--zip'];
+                '--electron', ['upload', 'upload-fails', 'invalid-env', 'component-collision', 'conflicting-sdk'].includes(mode) ? '--upload' : '--zip'];
             if (mode === 'sdk-platforms') process.argv.push('--no-npm-platforms');
             if (mode === 'npm-platforms') process.argv.push('--npm-platforms');
             gulp.series('release')(failed);
@@ -788,6 +794,10 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.notEqual(invalidEnv.status, 0);
     assert.match(invalidEnv.stderr, /Invalid URL in MANAGEMENT_URL_RELEASE/);
     assert.doesNotMatch(invalidEnv.stdout, /CDN miss|ZIPs ready for FTP|Validated metadata/);
+    const conflict = run(path.join(work, 'conflicting-sdk'), 'conflicting-sdk');
+    assert.notEqual(conflict.status, 0);
+    assert.match(conflict.stderr, /Conflicting Engine SDK record at origin/);
+    assert.doesNotMatch(conflict.stdout, /Scanning project files|ZIP file:|ZIPs ready for FTP/);
     const brokenDir = path.join(work, 'broken-tools');
     const broken = run(brokenDir, 'broken-tools');
     assert.ifError(broken.error);
@@ -943,6 +953,9 @@ test('Electron release validates source, protects existing outputs and creates Z
     checkOfflineZip('offline-no-stamp', old);
     external('tag', '-d', 'v4.0.0-10');
     external('tag', '--no-sign', 'v4.0.0-9');
+    const local = run(path.join(work, 'wrong-external-local'));
+    assert.notEqual(local.status, 0);
+    assert.match(local.stderr, /native\/external at v4\.0\.0-10/);
     for (const mode of ['prepared-legacy', 'zip']) {
         const stale = run(path.join(work, 'wrong-external-' + mode), mode, 'false', old);
         assert.notEqual(stale.status, 0);

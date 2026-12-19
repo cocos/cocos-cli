@@ -14,7 +14,7 @@ const { sdkArchiveUrl, enginePartsFilename } = require('./sdk-archive-url');
 const { resolveEnginePath } = require('./engine-path');
 const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
 const { prepareBuiltReleases, validateManagementEnvironment, sendRequests } = require('./upload-release-info');
-const { uploadReleaseArchives, validateFtpEnvironment } = require('./release-ftp');
+const { uploadReleaseArchives, validateFtpEnvironment, checkEngineRebuild } = require('./release-ftp');
 const { buildEngineSimulator, portableCcDeclarations, validateEngineOutputs } = require('./pack-sdk');
 const { assertEnginePartsSource, planVerifiedSdkParts } = require('./pack-engine-parts');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
@@ -292,7 +292,8 @@ async function updateRepos(packParts) {
         const source = resolveEnginePath(root);
         if (packParts) assertEnginePartsSource(source);
         context.source = await prepareReleaseSource({ root, source, publishing });
-        const archive = await downloadEngineSdk({ root, identity: context.source, fallbackOnInvalid: true });
+        const archive = await downloadEngineSdk({ root, identity: context.source, fallbackOnInvalid: true,
+            beforeRebuild: publishing ? checkEngineRebuild : undefined });
         if (!archive) {
             if (packParts) context.partsSource = source;
             return;
@@ -749,7 +750,9 @@ async function releaseTask() {
         await clean();
         await updateRepos(packParts);
         // Only source-built parts consume native/external. Its checkout is ignored by the engine's Git status.
-        if (context.partsSource && (context.engine || upload)) verifyPinnedExternal(context.rootDir, context.partsSource);
+        if (context.partsSource && (context.engine || upload || fs.existsSync(path.join(context.partsSource, 'native/external/.git')))) {
+            verifyPinnedExternal(context.rootDir, context.partsSource);
+        }
         if (context.sdkParts || context.partsSource) {
             const engineVersion = context.engine?.receipt.version ?? context.source?.version ?? (await fs.readJson(path.join(context.partsSource, 'package.json'))).version;
             checkNpmOutput(path.join(context.publishDir, enginePartsFilename(path.basename(releaseDir), engineVersion)), upload);

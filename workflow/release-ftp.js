@@ -118,7 +118,8 @@ async function uploadZip(session, file, name, sha256) {
     });
 }
 
-async function hasMatchingRecord(client, key, record) {
+// Before rebuilding there is no candidate record yet. Only a missing or dangling record can be replaced.
+async function checkEngineRecord(client, key, record) {
     const entries = await client.list();
     if (!entries.some(entry => entry.name === key)) return false;
     const chunks = [];
@@ -132,7 +133,7 @@ async function hasMatchingRecord(client, key, record) {
         },
     }), key);
     const current = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    if (Object.entries(record).every(([field, value]) => current?.[field] === value)) return true;
+    if (record && Object.entries(record).every(([field, value]) => current?.[field] === value)) return true;
     // A CDN miss alone is not proof of deletion. Only repair a dangling record at the FTP origin.
     if (current && engineRecordName(current) === key && /^[\w.+-]+\.zip$/i.test(current.artifactName)
         && !entries.some(entry => entry.name === current.artifactName)) return false;
@@ -147,7 +148,7 @@ async function publishEngine(session, archive, name) {
     const key = engineRecordName(record);
     // Different ZIP digests can correspond to a single source commit. Lock the record first.
     return withUploadLock(session, key, async () => {
-        const matches = await hasMatchingRecord(client, key, record);
+        const matches = await checkEngineRecord(client, key, record);
         const uploaded = await uploadZip(session, archive.file, name, zipSha256.slice(7));
         if (!matches) await uploadFile(session, Readable.from([JSON.stringify(record)]), key);
         return uploaded;
@@ -164,13 +165,28 @@ function validateFtpEnvironment(env = process.env, baseVariable = 'DOWNLOAD_BASE
     downloadRoot(base, baseVariable);
 }
 
+function connectFtp(client, env) {
+    return client.access({
+        host: env.ORG_UPLOAD_URL, port: Number(env.ORG_FTP_PORT || 21),
+        user: env.ORG_FTP_USER, password: env.ORG_FTP_PASS, secure: env.FTP_SECURE === 'true',
+    });
+}
+
+async function checkEngineRebuild(identity, env = process.env, client = new Client()) {
+    try {
+        validateFtpEnvironment(env);
+        await connectFtp(client, env);
+        await client.cd(decodeURIComponent(sdkArchiveRoot(env.DOWNLOAD_BASE_URL, 'engine').pathname));
+        await checkEngineRecord(client, engineRecordName(identity));
+    } finally {
+        client.close();
+    }
+}
+
 async function uploadReleaseArchives(archive, cliReleases, env = process.env, client = new Client()) {
     try {
         validateFtpEnvironment(env);
-        const connect = () => client.access({
-            host: env.ORG_UPLOAD_URL, port: Number(env.ORG_FTP_PORT || 21),
-            user: env.ORG_FTP_USER, password: env.ORG_FTP_PASS, secure: env.FTP_SECURE === 'true',
-        });
+        const connect = () => connectFtp(client, env);
         if (!archive.reused && !/^sha256:[a-f0-9]{64}$/.test(archive.receipt.zipSha256)) throw new Error('Missing Engine ZIP SHA-256');
         for (const release of cliReleases) {
             sdkArchiveUrl(env.DOWNLOAD_BASE_URL, release.type, path.basename(release.zipFile));
@@ -228,10 +244,7 @@ async function uploadPlatformNpmArchives(packages, { lockContent, env = process.
         const locked = new Map(Object.entries(platforms));
         const lockSha256 = createHash('sha256').update(lockContent).digest('hex');
         const lockUrl = platformReleaseLockUrl(downloadBase, lockSha256);
-        const connect = () => client.access({
-            host: env.ORG_UPLOAD_URL, port: Number(env.ORG_FTP_PORT || 21),
-            user: env.ORG_FTP_USER, password: env.ORG_FTP_PASS, secure: env.FTP_SECURE === 'true',
-        });
+        const connect = () => connectFtp(client, env);
         const plans = packages.map(({ record, file }) => {
             const url = platformNpmRoot(downloadBase, record.platform, record.commit, releaseId);
             validatePlatformNpmRecord(record, { ...record, targets: ['win32-x64', 'darwin-arm64'] });
@@ -299,4 +312,4 @@ async function uploadPlatformNpmArchives(packages, { lockContent, env = process.
     }
 }
 
-module.exports = { uploadReleaseArchives, uploadPlatformNpmArchives, validateFtpEnvironment };
+module.exports = { uploadReleaseArchives, uploadPlatformNpmArchives, validateFtpEnvironment, checkEngineRebuild };

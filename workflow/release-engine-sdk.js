@@ -207,36 +207,37 @@ function hashedArchiveName(engine, sha256) {
 }
 
 async function downloadEngineSdk({ root, identity, downloadBase = process.env.DOWNLOAD_BASE_URL, tempDir = os.tmpdir(), fetcher = fetch,
-    fallbackOnInvalid = false }) {
+    fallbackOnInvalid = false, beforeRebuild }) {
     if (!downloadBase || !identity) return undefined;
     const base = sdkArchiveRoot(downloadBase, 'engine').href;
     const record = engineRecordName(identity);
     const workspace = await fs.promises.mkdtemp(path.join(tempDir, 'cocos-release-engine-'));
     let keep = false;
-    let validating = false;
+    let phase = 'record';
     try {
         const metadata = path.join(workspace, record);
         await downloadFromMirror(base, record, metadata, fetcher);
-        validating = true;
+        phase = 'validation';
         const receipt = JSON.parse(await fs.promises.readFile(metadata, 'utf8'));
         if (!receipt || receipt.version !== identity.version || !sameHost(identity, receipt) || receipt.commitId !== identity.commitId
             || !digestPattern.test(receipt.revision) || !digestPattern.test(receipt.zipSha256)
             || !/^[\w.+-]+\.zip$/i.test(receipt.artifactName)) throw new Error('Invalid Engine SDK CDN record: ' + record);
         const file = path.join(workspace, receipt.artifactName);
-        validating = false;
+        phase = 'archive';
         await downloadFromMirror(base, receipt.artifactName, file, fetcher);
-        validating = true;
+        phase = 'validation';
         const archive = await verifyArchive(root, workspace, file, receipt, { allowLegacyProvenance: true });
         archive.receipt.downloadSource = 'cdn';
         keep = true;
         return archive;
     } catch (error) {
-        if (validating && fallbackOnInvalid) {
-            console.warn('Engine SDK CDN validation failed, building from source: ' + error.message);
-            return undefined;
+        if (!(error instanceof EngineArtifactUnavailable) && !(phase === 'validation' && fallbackOnInvalid)) throw error;
+        // An existing CDN record may still point to an immutable release at the origin.
+        if (phase !== 'record') {
+            console.warn('Cannot reuse Engine SDK from CDN: ' + error.message);
+            await beforeRebuild?.(identity);
         }
-        if (!(error instanceof EngineArtifactUnavailable)) throw error;
-        console.log('Engine SDK not found on CDN, building from source: ' + record);
+        console.log('Building Engine SDK from source: ' + record);
         return undefined;
     } finally {
         if (!keep) await fs.promises.rm(workspace, { recursive: true, force: true });
