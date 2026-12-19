@@ -169,6 +169,22 @@ beforeEach(() => {
 afterEach(() => { log.mockRestore(); });
 
 describe('starting an engine from parts', () => {
+    it('invalidates a previous host simulator when adding standalone parts on a different host', async () => {
+        const output = fresh('standalone');
+        const source = fakeEngine(fresh('checkout'), VERSION);
+        await packEngineParts({ root, source, output, standalone: true });
+        const engine = await managedEngine([], output);
+        const marker = '.engine-parts/parts/simulator.json';
+        write(engine, marker, { name: 'simulator', artifact: 'other-host', sha256: 'a'.repeat(64) });
+        write(engine, 'bin/simulator/old.js');
+        await ensureEngineParts(['simulator'], { enginePath: engine, ifAvailable: true });
+        expect(existsSync(join(engine, marker))).toBe(true);
+        expect(existsSync(join(engine, 'bin/simulator/old.js'))).toBe(true);
+        await ensureEngineParts(['source'], { enginePath: engine });
+        expect(installed(engine)).toEqual(['build-tools', 'core', 'source']);
+        expect(existsSync(join(engine, 'bin/simulator/old.js'))).toBe(false);
+    });
+
     it('installs a standalone release without a revision and checks installed archives before adding parts', async () => {
         const output = fresh('standalone');
         const source = fakeEngine(fresh('checkout'), VERSION);

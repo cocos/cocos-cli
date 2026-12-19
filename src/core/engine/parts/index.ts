@@ -170,7 +170,7 @@ async function removePartFiles(enginePath: string, name: string): Promise<void> 
     }
 }
 
-async function installPart(enginePath: string, name: string, key: string, artifact: EngineArtifact, registry: string): Promise<void> {
+async function installPart(enginePath: string, name: string, key: string, artifact: EngineArtifact, registry: string, obsolete: Set<string>): Promise<void> {
     const stateDir = join(enginePath, shared.STATE_DIR);
     console.log(`[Engine] Downloading part ${name} (${megabytes(artifact.bytes)}) from ${registry}`);
     await installArchive({
@@ -179,9 +179,13 @@ async function installPart(enginePath: string, name: string, key: string, artifa
         onProgress: percent => console.log(`[Engine] Downloading part ${name}: ${percent}%`),
         // 先去掉旧记录：解压中途失败时，不能留着一份说“已装好”的记录
         beforeExtract: async () => {
-            await rm(join(stateDir, 'parts', `${name}.json`), { force: true });
-            // 再去掉旧文件：这一份压缩包里没有的文件，不能因为上一份装过就留在引擎目录里
-            await removePartFiles(enginePath, name);
+            // Wait for a verified download before invalidating parts from the previous host.
+            obsolete.add(name);
+            for (const part of obsolete) {
+                await rm(join(stateDir, 'parts', `${part}.json`), { force: true });
+                await removePartFiles(enginePath, part);
+            }
+            obsolete.clear();
         },
     });
     const state: InstalledEnginePart = {
@@ -203,11 +207,17 @@ async function installMissingPartsLocked(
     const parts = enginePartsCatalog();
     const installed: string[] = [];
     const skipped = new Set<string>();
+    const obsolete = new Set<string>();
     // A standalone ZIP has no revision. Check the archives already installed before mixing in more parts.
     if (index.standalone) {
         for (const name of Object.keys(parts.parts)) {
-            if (!shared.partIsInstalled(parts, enginePath, name)) continue;
-            const local = shared.readInstalledPart(enginePath, name)!;
+            const local = shared.readInstalledPart(enginePath, name);
+            if (!local) continue;
+            if (parts.parts[name].host && local.artifact !== shared.artifactKey(parts, name)) {
+                // Switching back must not revive a simulator built against a different source ZIP.
+                obsolete.add(name);
+                continue;
+            }
             if (index.parts[name]?.artifacts?.[local.artifact]?.sha256 !== local.sha256) {
                 throw new Error(`Installed engine part ${name} differs from ${registry}. Install this ZIP into a fresh engine directory.`);
             }
@@ -224,7 +234,7 @@ async function installMissingPartsLocked(
         if (previous && previous.artifact !== key) {
             console.log(`[Engine] Part ${name} in ${enginePath} was installed for ${previous.artifact}; installing it again for ${key}`);
         }
-        await installPart(enginePath, name, key, artifact, registry);
+        await installPart(enginePath, name, key, artifact, registry, obsolete);
         installed.push(name);
     }
     return installed;
