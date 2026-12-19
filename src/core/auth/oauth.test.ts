@@ -242,14 +242,37 @@ describe('oauth login', () => {
         expect(sessionClientId({ access_token: 'a', expire_at: unexpired(), client_id: 'trae-connector' })).toBe('trae-connector');
     });
 
-    it('sends the named client in the authorization request and the token request, and stores it with the session', async () => {
+    it('signs in as cocos-cli only: with another client named it refuses before the browser opens and keeps the stored sign-in', async () => {
         const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-oauth-'));
         const sessionFile = join(directory, 'auth.json');
         const previous = process.env.COCOS_OAUTH_CLIENT_ID;
-        process.env.COCOS_OAUTH_CLIENT_ID = 'trae-connector';
-        let authorize: URL | undefined;
-        let tokenForm: URLSearchParams | undefined;
+        const stored = { access_token: 'stored-access-token', expire_at: unexpired(), client_id: 'cocos-cli' };
+        writeFileSync(sessionFile, JSON.stringify(stored));
+        const refused = (timeoutMs: number) => startLogin({
+            sessionFile,
+            timeoutMs,
+            log: () => undefined,
+            fetchImpl: async () => {
+                throw new Error('nothing must be requested');
+            },
+            open: () => {
+                throw new Error('browser must not open');
+            },
+        });
         try {
+            process.env.COCOS_OAUTH_CLIENT_ID = 'trae-connector';
+            await expect(refused(5000)).rejects.toThrow('cocos auth signs in as the client cocos-cli, and COCOS_OAUTH_CLIENT_ID names trae-connector.');
+            expect(JSON.parse(readFileSync(sessionFile, 'utf8'))).toEqual(stored);
+
+            // A client id that cannot be one stops the login the same way.
+            process.env.COCOS_OAUTH_CLIENT_ID = 'two words';
+            await expect(refused(1000)).rejects.toThrow('COCOS_OAUTH_CLIENT_ID is not a valid client id.');
+            expect(JSON.parse(readFileSync(sessionFile, 'utf8'))).toEqual(stored);
+
+            // Naming the client of this program is the same as naming none.
+            process.env.COCOS_OAUTH_CLIENT_ID = 'cocos-cli';
+            let authorize: URL | undefined;
+            let tokenForm: URLSearchParams | undefined;
             await startLogin({
                 sessionFile,
                 timeoutMs: 5000,
@@ -263,21 +286,9 @@ describe('oauth login', () => {
                     void fetch(`${authorize.searchParams.get('redirect_uri')}?state=${authorize.searchParams.get('state')}&code=the-code`);
                 },
             });
-            expect(authorize?.searchParams.getAll('client_id')).toEqual(['trae-connector']);
-            expect(tokenForm?.getAll('client_id')).toEqual(['trae-connector']);
-            expect(readSession(sessionFile)?.client_id).toBe('trae-connector');
-
-            // A client id that cannot be one stops the login before the browser opens, and keeps the session.
-            process.env.COCOS_OAUTH_CLIENT_ID = 'two words';
-            await expect(startLogin({
-                sessionFile,
-                timeoutMs: 1000,
-                log: () => undefined,
-                open: () => {
-                    throw new Error('browser must not open');
-                },
-            })).rejects.toThrow('COCOS_OAUTH_CLIENT_ID');
-            expect(readSession(sessionFile)?.client_id).toBe('trae-connector');
+            expect(authorize?.searchParams.getAll('client_id')).toEqual(['cocos-cli']);
+            expect(tokenForm?.getAll('client_id')).toEqual(['cocos-cli']);
+            expect(readSession(sessionFile)).toMatchObject({ access_token: 'secret-access-token', client_id: 'cocos-cli' });
         } finally {
             if (previous === undefined) {
                 delete process.env.COCOS_OAUTH_CLIENT_ID;

@@ -27,8 +27,12 @@ type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions)
 export const OAUTH_CLIENT_ID = 'cocos-cli';
 
 /**
- * The client this program signs in as. COCOS_OAUTH_CLIENT_ID names another registered client, which is how
- * a partner's integration signs in under its own identity; without it the client is the one above.
+ * The client this program runs as. COCOS_OAUTH_CLIENT_ID names another registered client, which is how a
+ * partner's platform runs this program under its own identity; without it the client is the one above.
+ *
+ * Only the client above signs in here (startLogin). Another client takes the token its platform provides
+ * (build-token.ts), so a sign-in made as that client would be read by nothing, and it would replace the one
+ * stored for the client above.
  */
 export function resolveClientId(env: NodeJS.ProcessEnv = process.env): string {
     const value = env.COCOS_OAUTH_CLIENT_ID?.trim();
@@ -120,7 +124,7 @@ export interface TokenSession {
     refresh_token?: string;
     /** Unix milliseconds, computed from the token response's `expires_in` when it arrives. */
     expire_at: number;
-    /** The client the sign-in was made as. A session written before clients could be chosen has none: it is OAUTH_CLIENT_ID. */
+    /** The client the sign-in was made as: OAUTH_CLIENT_ID, which a session written before this was recorded does not name. */
     client_id?: string;
 }
 
@@ -386,6 +390,9 @@ export async function startLogin(options: {
     const log = options.log ?? ((line: string) => console.log(line));
     // Fail on a bad COCOS_AUTH_URL, COCOS_TOKEN_URL or COCOS_OAUTH_CLIENT_ID before opening a browser or accepting a callback.
     const clientId = resolveClientId();
+    if (clientId !== OAUTH_CLIENT_ID) {
+        throw new Error(`cocos auth signs in as the client ${OAUTH_CLIENT_ID}, and COCOS_OAUTH_CLIENT_ID names ${clientId}. Another client does not sign in here: its platform provides the access token of its builds. Nothing was signed in, and the stored sign-in is unchanged. Unset COCOS_OAUTH_CLIENT_ID to sign in as ${OAUTH_CLIENT_ID}.`);
+    }
     const endpoints = await resolveEndpoints(process.env, options.fetchImpl, options.metadataTimeoutMs);
     const state = randomBytes(32).toString('base64url');
     // The verifier stays in this process; only its hash goes through the browser.
@@ -423,7 +430,7 @@ export async function startLogin(options: {
             options.fetchImpl,
             options.tokenTimeoutMs ?? TOKEN_EXCHANGE_TIMEOUT_MS,
         );
-        // The session names its client: a token of one client is not a sign-in for another.
+        // The session names its client, always the one of this program: a token of one client is not a sign-in for another.
         writeSession(options.sessionFile, { ...tokens, client_id: clientId });
         log('Signed in.');
         log(`Expires: ${new Date(tokens.expire_at).toISOString()}`);
