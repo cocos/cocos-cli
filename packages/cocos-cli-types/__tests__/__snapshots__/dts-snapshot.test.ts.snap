@@ -6688,6 +6688,10 @@ export declare class PluginManager extends EventEmitter_2 {
     protected readonly pkgPriorities: Record<string, number>;
     packageRegisterInfo: Map<string, InternalPackageInfo>;
     private platformRegisterInfoPool;
+    private readonly platformSessions;
+    private readonly expiredPlatforms;
+    private readonly platformExtensions;
+    private sessionGeneration;
     private externalDiscovery;
     private readonly scannedPlatformPaths;
     private readonly ensuringPlatforms;
@@ -6701,6 +6705,10 @@ export declare class PluginManager extends EventEmitter_2 {
     private registrationQueue;
     registerContribution(input: BuildRegistration): Promise<void>;
     private applyRegistration;
+    private commitRegistration;
+    private assertSessionGeneration;
+    private assertPlatformSession;
+    private discardExpiredPlatforms;
     private scanPlatforms;
     init(): Promise<void>;
     registerAllPlatform(): Promise<void>;

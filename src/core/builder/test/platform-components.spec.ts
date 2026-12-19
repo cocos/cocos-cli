@@ -223,6 +223,48 @@ describe('scanning the platform directories', () => {
         return loader;
     }
 
+    it.each(['validation', 'options', 'stage', 'template', 'copy', 'texture'])('drops protected %s on the first access after logout', async access => {
+        const loader = protectedPlugin();
+        const template = join(root, 'main.ejs');
+        writeFileSync(template, 'example');
+        writeFileSync(join(loader, 'loader.cjs'), 'exports.initialize = async () => {}; exports.close = () => {};');
+        writeFileSync(join(loader, 'config.cjs'), `
+            exports.default = {
+                displayName: 'SUDv2', platformType: 'HTML5',
+                options: { example: { type: 'string', default: 'yes', verifyRules: ['verifySample'] } },
+                verifyRuleMap: { verifySample: { func: () => false, message: 'example rule executed' } },
+                buildTemplateConfig: { templates: [{ path: ${JSON.stringify(template)}, destUrl: 'main.js' }], version: '1.0.0' },
+                customBuildStages: [{ name: 'upload', hook: 'upload' }],
+            };
+        `);
+        const previous = process.env.COCOS_PLATFORM_ACCESS_TOKEN;
+        const options = { platform: 'openpaas', packages: {} } as any;
+        try {
+            process.env.COCOS_PLATFORM_ACCESS_TOKEN = 'initial';
+            expect(await manager.ensurePlatform('openpaas')).toBe(true);
+            expect(manager.getBuildTemplateConfig('openpaas')).toBeDefined();
+            expect(manager.getBuildStageWithHookTasks('openpaas', 'upload')?.name).toBe('upload');
+            expect((await manager.checkBuildOption('openpaas', 'example', 'no', options)).valid).toBe(false);
+            delete process.env.COCOS_PLATFORM_ACCESS_TOKEN;
+            switch (access) {
+                case 'validation': await expect(manager.checkBuildOption('openpaas', 'example', 'no', options)).rejects.toThrow(/session expired/); break;
+                case 'options': await expect(manager.checkBuildOptions('openpaas', options)).rejects.toThrow(/session expired/); break;
+                case 'stage': expect(manager.getBuildStageWithHookTasks('openpaas', 'upload')).toBeNull(); break;
+                case 'template': expect(manager.getBuildTemplateConfig('openpaas')).toBeUndefined(); break;
+                case 'copy': await expect(manager.createBuildTemplate('SUDv2')).rejects.toThrow(/no build template/); break;
+                case 'texture': expect(manager.getTexturePlatformConfigs()).not.toHaveProperty('openpaas'); break;
+            }
+            expect(manager.platformConfig.openpaas).toBeUndefined();
+            process.env.COCOS_PLATFORM_ACCESS_TOKEN = 'next';
+            expect(await manager.ensurePlatform('openpaas')).toBe(true);
+            expect((await manager.checkBuildOption('openpaas', 'example', 'no', options)).valid).toBe(false);
+        } finally {
+            delete process.env.COCOS_PLATFORM_ACCESS_TOKEN;
+            manager.checkPlatform('openpaas');
+            if (previous !== undefined) process.env.COCOS_PLATFORM_ACCESS_TOKEN = previous;
+        }
+    });
+
     it('does not let a pending login block or remove a newer platform request', async () => {
         const loader = protectedPlugin();
         writeFileSync(join(loader, 'config.cjs'), "exports.default = { displayName: 'SUDv2', platformType: 'HTML5' };");
