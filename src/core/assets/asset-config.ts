@@ -9,6 +9,7 @@ import { createImportMetadataNodes } from './metadata';
 import { DEFAULT_CREATE_TEMPLATE_ROOT, resolveImportTemplateRoot } from './import-config-defaults';
 import { isLegacyProjectLocalization, resolveBuiltinExtensionsRoot } from '../extension-roots';
 import { scriptConfig } from '../scripting/shared/query-shared-settings';
+import type { AssetInitializationOptions } from './registration';
 
 export interface AssetDBConfig {
     restoreAssetDBFromCache: boolean;
@@ -175,6 +176,7 @@ function scanExtensionMounts(
 }
 
 class AssetConfig {
+    private restoreAssetDBFromCacheOverride: boolean | undefined;
     /**
      * 环境共享的资源库配置
      */
@@ -251,11 +253,12 @@ class AssetConfig {
         return canonical.registerInfo;
     }
 
-    async init() {
+    async init(options?: AssetInitializationOptions) {
         if (this._init) {
             console.warn('AssetConfig already init');
             return;
         }
+        this.restoreAssetDBFromCacheOverride = options?.restoreAssetDBFromCache;
         this._configInstance = await configurationRegistry.register('import', {
             defaults: {
                 restoreAssetDBFromCache: this._assetConfig.restoreAssetDBFromCache,
@@ -286,6 +289,12 @@ class AssetConfig {
             visible: true,
             library: join(enginePath, 'editor/library'),
         }];
+
+        // The embedding host owns extension selection. Do not scan a second set here.
+        if (options?.discovery === 'external') {
+            this._init = true;
+            return;
+        }
 
         // 扫描项目扩展与打包内置扩展的 asset-db mount 声明，并注册 db:// 域
         const registeredNames = new Set<string>();
@@ -334,7 +343,7 @@ class AssetConfig {
 
     private async syncRuntimeConfigFromConfiguration() {
         const importConfig = await this._configInstance.get<Partial<Pick<AssetDBConfig, 'restoreAssetDBFromCache' | 'globList' | 'createTemplateRoot'>>>();
-        this._assetConfig.restoreAssetDBFromCache = importConfig.restoreAssetDBFromCache ?? false;
+        this._assetConfig.restoreAssetDBFromCache = this.restoreAssetDBFromCacheOverride ?? importConfig.restoreAssetDBFromCache ?? false;
         this._assetConfig.globList = importConfig.globList ?? [];
         this._assetConfig.createTemplateRoot = resolveImportTemplateRoot(
             this._assetConfig.root,

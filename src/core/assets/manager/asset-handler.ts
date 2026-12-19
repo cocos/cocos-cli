@@ -16,6 +16,7 @@ import eol from 'eol';
 import { translateCreateMenuInfo, userTemplateMenu } from '../create-menu';
 import { createAssetPropertySchemaMap } from '../property-schema';
 import type { AssetPropertySchemaMap } from '../@types/public';
+import { assertAssetExtensionsCurrent } from '../extension-runtime';
 
 interface HandlerInfo extends AssetHandlerInfo {
     pkgName: string;
@@ -42,6 +43,7 @@ export class CustomImporter extends AssetDBImporter {
         this.extnames = extensions;
 
         this.import = async (asset: IAsset) => {
+            assertAssetExtensionsCurrent();
             await assetHandlerManager.runImporterHook(asset, 'before');
             const res = await ImportAsset.call(assetHandler, asset);
             await assetHandlerManager.runImporterHook(asset, 'after');
@@ -177,6 +179,9 @@ class AssetHandlerManager {
                 return this.name2importer[name] = new CustomImporter(extensions, this.name2handler[name]);
             }
         } catch (error) {
+            if (registerInfos.strict) {
+                throw error;
+            }
             delete this.name2registerInfo[name];
             console.error(error);
             console.error(`register asset-handler ${name} failed!`);
@@ -216,6 +221,7 @@ class AssetHandlerManager {
     }
 
     async findImporter(asset: IAsset, withoutDefaultImporter?: boolean): Promise<AssetDBImporter | null> {
+        assertAssetExtensionsCurrent();
         let extname = '';
         if (asset instanceof Asset && asset.extname) {
             extname = asset.extname;
