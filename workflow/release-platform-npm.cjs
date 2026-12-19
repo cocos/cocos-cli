@@ -204,7 +204,7 @@ async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.e
         || Object.keys(lock).length !== 1 || !Object.hasOwn(lock, 'sudv2'))) {
         throw new Error('Expected a versioned release lock containing only sudv2' + (npmReleaseId ? ' for ' + npmReleaseId : ''));
     }
-    const keyIdentity = npmComponents ? { environment: 'dev', channelCode: 'opengame', platformCode: 'openpaas', releaseId } : undefined;
+    const keyIdentity = npmComponents ? { environment: 'dev', channelCode: 'cocos-cli', platformCode: 'openpaas', releaseId } : undefined;
     const token = npmComponents ? undefined : sourceToken || readSourceToken();
     if (!npmComponents) await assertCurrentPlatformCommits(lock, token, sourceFetcher);
     console.log('Platform release lock SHA-256: ' + sha256);

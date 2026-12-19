@@ -186,7 +186,7 @@ exports.createProgram = () => {
 
 const entries = async file => { const names = []; await tar.list({ file, onReadEntry: entry => names.push(entry.path.replace(/^\.\//, '')) }); return names.sort(); };
 
-const platformKey = { environment: 'dev', platformCode: 'openpaas', channelCode: 'opengame', releaseId: 'test' };
+const platformKey = { environment: 'dev', platformCode: 'openpaas', channelCode: 'cocos-cli', releaseId: 'test' };
 
 test('standalone components and entry never import SDK loaders, including via --platforms', async t => {
     const { root, output } = await fixture(t);

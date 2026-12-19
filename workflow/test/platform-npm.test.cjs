@@ -43,7 +43,7 @@ test('a CDN npm platform package must carry the matching server-managed key iden
     const releaseId = 'cli-123-2';
     const platform = 'sudv2';
     const commit = 'a'.repeat(40);
-    const keyIdentity = { releaseId, channelCode: 'opengame', platformCode: 'openpaas', environment: 'dev' };
+    const keyIdentity = { releaseId, channelCode: 'cocos-cli', platformCode: 'openpaas', environment: 'dev' };
     const manifest = { name: platform, version: '1.0.0', cocosPlatformTargets: targets,
         contributes: { builder: { register: true, platform: 'openpaas', config: './loader/config.cjs' } } };
     const payload = {
