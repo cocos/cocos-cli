@@ -284,10 +284,22 @@ async function writeArchive(files, root, directory, baseName) {
     return { file, sha256, bytes };
 }
 
+function assertEnginePartsSource(source) {
+    if (fs.existsSync(path.join(source, 'engine-sdk.json')) || fs.existsSync(path.join(source, '.engine-parts', 'engine.json'))) {
+        throw new Error('Engine npm parts require an engine source checkout. Configure enginePath in config.local.json: ' + source);
+    }
+}
+
 async function packEngineParts(options) {
     const root = options.root || path.join(__dirname, '..');
+    const standalone = options.standalone === true;
+    if (standalone) assertEnginePartsSource(options.source);
     const planned = await planEngineParts({ root, source: options.source });
     const { catalog, plan, groups } = planned;
+    if (standalone && fs.existsSync(path.join(plan.root, 'native/gulpfile.js'))) {
+        const missing = SIMULATOR_BUILD_DEPENDENCIES.filter(name => !plan.files.some(file => file.path === `node_modules/${name}/package.json`));
+        if (missing.length) throw new Error(`Missing simulator build dependencies: ${missing.join(', ')}. Run npm run install:engine.`);
+    }
     const requested = options.parts?.length ? options.parts : Object.keys(catalog.parts);
     for (const name of requested) if (!groups.has(name)) throw new Error(`Unknown engine part: ${name}`);
     const summary = {
@@ -313,6 +325,7 @@ async function packEngineParts(options) {
     // An engine is installed from its base parts, so a version starts with them: nothing else is published before they are.
     const base = resolvePartOrder(catalog, catalog.base);
     const existing = fs.existsSync(indexFile) ? readJson(indexFile) : undefined;
+    if (existing && (standalone || existing.standalone)) throw new Error(`Standalone engine parts require a fresh output directory: ${directory}`);
     const lacking = base.filter(name => !published(existing, name) && !summary.parts.some(part => part.name === name && willPublish(part)));
     if (lacking.length) {
         const portable = lacking.filter(name => artifactKey(catalog, name) === 'any');
@@ -322,7 +335,9 @@ async function packEngineParts(options) {
                 : `Publish ${lacking.length > 1 ? 'them' : 'it'} first, or in the same run.`));
     }
     const commit = engineCommit(plan.root);
-    summary.revision = existing ? await publishedRevision(planned, existing, directory, { commit, portable }) : await engineRevision(planned);
+    // A release ZIP is self-contained and never merges into the multi-publisher registry.
+    if (!standalone) summary.revision = existing ? await publishedRevision(planned, existing, directory, { commit, portable }) : await engineRevision(planned);
+    const identity = standalone ? { standalone: true } : { revision: summary.revision };
     // What the version is held to: what its index records, or what this run records when it is the first to publish the version.
     const builtFrom = existing ? existing.builtFrom ?? {} : buildIdentity(catalog, commit);
     for (const part of summary.parts) {
@@ -333,9 +348,9 @@ async function packEngineParts(options) {
     /** Read, merge and write the version index while no other publisher does the same. */
     const locked = action => withPublishLock(summary.output, action, options.lockTimeoutMs);
     const updateIndex = change => locked(async () => {
-        const index = fs.existsSync(indexFile) ? readJson(indexFile) : { schemaVersion: 1, engineVersion: plan.version, revision: summary.revision, builtFrom, parts: {} };
+        const index = fs.existsSync(indexFile) ? readJson(indexFile) : { schemaVersion: 1, engineVersion: plan.version, ...identity, builtFrom, parts: {} };
         // The checks above read the index before the lock was taken. Another publisher may have created or replaced the version since.
-        if (index.revision !== summary.revision || JSON.stringify(index.builtFrom ?? {}) !== JSON.stringify(builtFrom)) {
+        if (index.standalone !== identity.standalone || index.revision !== summary.revision || JSON.stringify(index.builtFrom ?? {}) !== JSON.stringify(builtFrom)) {
             throw new Error(`${directory} already holds parts of another build of engine ${plan.version} (${index.revision}); this one is ${summary.revision}. Parts of different builds cannot share a version directory: remove it or use another output.`);
         }
         const superseded = change(index);
@@ -381,7 +396,7 @@ async function packEngineParts(options) {
         const missing = base.filter(name => !published(index, name));
         if (missing.length) throw new Error(`Engine ${plan.version} in ${summary.output} lost its base part ${missing.join(', ')} while this run was publishing; it is not added to the registry index.`);
         const current = fs.existsSync(registryFile) ? readJson(registryFile) : { schemaVersion: 1, default: plan.version, engines: {} };
-        current.engines[plan.version] = { revision: summary.revision, index: `${plan.version}/index.json` };
+        current.engines[plan.version] = { ...identity, index: `${plan.version}/index.json` };
         if (options.makeDefault) current.default = plan.version;
         await writeJson(registryFile, current);
         return current;
@@ -420,4 +435,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { packEngineParts, planEngineParts, writeArchive };
+module.exports = { assertEnginePartsSource, packEngineParts, planEngineParts, writeArchive };

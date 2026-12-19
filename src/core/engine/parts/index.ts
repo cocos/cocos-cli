@@ -23,7 +23,8 @@ export interface EnginePartsCatalog {
 export interface ManagedEngine {
     schemaVersion: 1;
     engineVersion: string;
-    revision: string;
+    revision?: string;
+    standalone?: true;
     registry?: string;
     /** 装进来的压缩包是按哪一份 engine-parts.json 切的 */
     catalog?: string;
@@ -202,6 +203,16 @@ async function installMissingPartsLocked(
     const parts = enginePartsCatalog();
     const installed: string[] = [];
     const skipped = new Set<string>();
+    // A standalone ZIP has no revision. Check the archives already installed before mixing in more parts.
+    if (index.standalone) {
+        for (const name of Object.keys(parts.parts)) {
+            if (!shared.partIsInstalled(parts, enginePath, name)) continue;
+            const local = shared.readInstalledPart(enginePath, name)!;
+            if (index.parts[name]?.artifacts?.[local.artifact]?.sha256 !== local.sha256) {
+                throw new Error(`Installed engine part ${name} differs from ${registry}. Install this ZIP into a fresh engine directory.`);
+            }
+        }
+    }
     for (const name of shared.missingParts(parts, enginePath, names)) {
         const key = shared.artifactKey(parts, name);
         const artifact = index.parts[name]?.artifacts?.[key];
@@ -272,7 +283,7 @@ async function isReadyForFirstInstall(directory: string): Promise<boolean> {
     return entries.length === 1 && entries[0] === shared.STATE_DIR && !shared.readManagedEngine(directory);
 }
 
-/** 在一个空目录里开始装某个版本的引擎：记下版本和修订号，再装基础分包 */
+/** 在一个空目录里开始装某个版本的引擎，记下来源后再装基础分包 */
 export async function installEngine(target: string, version: string, registry: string, root?: EngineRegistryIndex): Promise<void> {
     // engine.json 里记的下载源要在别的工作目录下也指向同一处
     registry = shared.normalizeRegistry(registry);
@@ -291,7 +302,8 @@ export async function installEngine(target: string, version: string, registry: s
             if (!await isReadyForFirstInstall(target)) {
                 throw new Error(`Cannot install engine ${version} into ${target}: the directory is not empty and was not created by cocos-cli`);
             }
-            const state: ManagedEngine = { schemaVersion: 1, engineVersion: version, revision: index.revision, registry, catalog: index.builtFrom?.catalog };
+            const state: ManagedEngine = { schemaVersion: 1, engineVersion: version, registry, catalog: index.builtFrom?.catalog,
+                ...(index.standalone ? { standalone: true } : { revision: index.revision }) };
             await writeJson(join(target, shared.STATE_DIR, 'engine.json'), state);
         }
         await installMissingPartsLocked(target, enginePartsCatalog().base, {}, index, registry);

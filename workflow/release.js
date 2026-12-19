@@ -15,7 +15,8 @@ const { resolveEnginePath } = require('./engine-path');
 const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
 const { prepareBuiltReleases, validateManagementEnvironment, sendRequests } = require('./upload-release-info');
 const { uploadReleaseArchives, validateFtpEnvironment } = require('./release-ftp');
-const { buildEngineSimulator, portableCcDeclarations } = require('./pack-sdk');
+const { buildEngineSimulator, portableCcDeclarations, validateEngineOutputs } = require('./pack-sdk');
+const { assertEnginePartsSource } = require('./pack-engine-parts');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
 const { packReleaseCliComponents, packReleaseEngineParts, resolveNpmComponentsSource } = require('./release-cli-components');
 const { findNativeBinaries, signBinaryFile, notarizeNativeBinaries } = require('./release-macos-sign.cjs');
@@ -243,9 +244,11 @@ async function scanProjectFiles(upload) {
     if (publishRelative && isInside(context.rootDir, context.publishDir)) {
         ignore.push(`${convertPathToPattern(publishRelative)}/**`);
     }
-    const source = context.engine?.path ?? resolveEnginePath(context.rootDir);
-    if (isInside(context.rootDir, source)) {
-        ignore.push(`${convertPathToPattern(path.relative(context.rootDir, source))}/**`);
+    const sources = new Set([context.engine?.path, context.partsSource ?? resolveEnginePath(context.rootDir)]);
+    for (const source of sources) {
+        if (source && isInside(context.rootDir, source)) {
+            ignore.push(`${convertPathToPattern(path.relative(context.rootDir, source))}/**`);
+        }
     }
     const { files, toolManifest } = await collectReleaseFiles(context.rootDir, ignore, process.platform, {
         receiptPath: context.args.engineSdkReceipt,
@@ -267,25 +270,37 @@ async function scanProjectFiles(upload) {
  * Build the simulator in the same source checkout used by setup:dev.
  */
 async function buildSimulatorArtifacts() {
-    if (context.engine || process.env.SKIP_SIMULATOR_BUILD === '1') {
+    if ((context.engine && !context.partsSource) || process.env.SKIP_SIMULATOR_BUILD === '1') {
         console.log('Skipping simulator build in release');
         return;
     }
 
-    await buildEngineSimulator(resolveEnginePath(context.rootDir));
+    await buildEngineSimulator(context.partsSource ?? resolveEnginePath(context.rootDir));
 }
 
 /**
  * Update Repos
  */
-async function updateRepos() {
-    if (context.engine) return;
+async function updateRepos(packParts) {
+    context.partsSource = undefined;
+    if (context.engine && !packParts) return;
     const source = resolveEnginePath(context.rootDir);
+    if (packParts) assertEnginePartsSource(source);
     if (path.relative(source, path.join(context.rootDir, 'packages/engine')) === '') {
         await runCommand('npm', ['run', 'update:repos', '--', '--verify-engine-external'], { cwd: context.rootDir });
     }
     const publishing = context.configs.some(config => config.zip && config.upload);
     context.source = sourceIdentity(source, publishing);
+    if (packParts) {
+        context.partsSource = source;
+        if (context.engine) {
+            const { version, commitId } = context.engine.receipt;
+            if (context.source?.commitId !== commitId || context.source?.version !== version) {
+                throw new Error(`Engine npm parts require a clean source checkout of ${version} at ${commitId}: ${source}`);
+            }
+            return;
+        }
+    }
     const archive = await downloadEngineSdk({ root: context.rootDir, identity: context.source });
     if (archive) {
         console.log('Using verified CDN Engine SDK: ' + archive.receipt.artifactName);
@@ -304,10 +319,17 @@ async function installDeps() {
     // A developer's minimal test setup must not produce a partial release.
     const env = { ...process.env, COCOS_RELEASE_TOOLS: 'true', COCOS_STRICT_TOOL_DOWNLOADS: 'true', MINIMAL_DOWNLOAD_TOOLS: 'false' };
     if (context.engine) {
-        // setup:cli reuses the prepared engine and skips building the compiler.
-        const compilerDir = path.join(context.rootDir, 'packages', 'engine-compiler');
-        await fs.remove(path.join(compilerDir, 'dist'));
-        runTscCommand(compilerDir);
+        // The SDK supplies the CLI build only. The parts need the full checkout and its dev dependencies.
+        if (context.partsSource) {
+            await runCommand('npm', ['run', 'install:engine'], { cwd: context.rootDir });
+            await runCommand(process.execPath, ['--max-old-space-size=8192', path.join(__dirname, 'compiler-engine.js'),
+                '--force', '--engine-path', context.partsSource], { cwd: context.rootDir, shell: false });
+            await runCommand('npm', ['run', 'build:min'], { cwd: context.partsSource });
+        } else {
+            const compilerDir = path.join(context.rootDir, 'packages', 'engine-compiler');
+            await fs.remove(path.join(compilerDir, 'dist'));
+            runTscCommand(compilerDir);
+        }
         await withTemporaryCcDeclaration(context.rootDir, () => runCommand(process.execPath, [
             path.join(__dirname, 'setup-dev.js'), '--skip-engine', '--engine-path', context.engine.snapshot,
         ], { cwd: context.rootDir, env, shell: false }));
@@ -628,7 +650,7 @@ async function buildReleaseTargets(outputs) {
 async function uploadArchives() {
     const releases = context.configs.filter(config => config.zip && config.upload).map(config => context.results[config.type]);
     if (!releases.length) return;
-    if (context.source && !context.engineArchive.reused) {
+    if (context.source && (context.partsSource || !context.engineArchive.reused)) {
         const source = sourceIdentity(resolveEnginePath(context.rootDir), true);
         if (source.commitId !== context.source.commitId || source.version !== context.source.version
             || context.engineArchive.receipt.commitId !== source.commitId || context.engineArchive.receipt.version !== source.version) {
@@ -700,24 +722,22 @@ async function releaseTask() {
         if (releaseDir && context.args.publishName) checkNpmOutput(releaseDir + '-npm-parts.zip', upload);
         await selectPreparedEngine();
         await clean();
-        await updateRepos();
+        await updateRepos(Boolean(releaseDir));
         if (releaseDir) {
-            const engineVersion = context.engine?.receipt.version ?? context.source?.version
-                ?? (await fs.readJson(path.join(resolveEnginePath(context.rootDir), 'package.json'))).version;
+            const engineVersion = context.source?.version ?? (await fs.readJson(path.join(context.partsSource, 'package.json'))).version;
             checkNpmOutput(path.join(context.publishDir, enginePartsFilename(path.basename(releaseDir), engineVersion)), upload);
         }
         await installDeps();
         await buildSimulatorArtifacts();
+        if (context.engine && context.partsSource) {
+            validateEngineOutputs(context.partsSource, context.source.version, process.env.SKIP_SIMULATOR_BUILD === '1');
+        }
         await readIgnorePatterns();
         await prepareEngineArchive();
         await scanProjectFiles(upload);
         context.results = await buildReleaseTargets(outputs);
         if (releaseDir) {
-            // Use the signed bundle when present. Electron ships separately from its verified engine snapshot.
-            const source = context.results.nodejs?.zipFile
-                ? path.join(releaseDir, 'packages', 'engine')
-                : context.engineArchive?.snapshot ?? context.engine?.snapshot;
-            const parts = await packReleaseEngineParts({ root: context.rootDir, source, releaseDir });
+            const parts = await packReleaseEngineParts({ root: context.rootDir, source: context.partsSource, releaseDir });
             context.results.npmParts = await recordNpmArchive('npm-parts', parts, outputs);
         }
         const components = await packReleaseCliComponents(context.results, {

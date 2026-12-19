@@ -100,7 +100,8 @@ function readManagedEngine(enginePath) {
     const file = path.join(enginePath, STATE_DIR, 'engine.json');
     if (!fs.existsSync(file)) return undefined;
     const state = readJson(file);
-    if (state?.schemaVersion !== 1 || typeof state.engineVersion !== 'string' || typeof state.revision !== 'string' || !state.revision) throw new Error(`Invalid engine state: ${file}`);
+    const validIdentity = state?.standalone === true ? state.revision === undefined : typeof state?.revision === 'string' && state.revision;
+    if (state?.schemaVersion !== 1 || typeof state.engineVersion !== 'string' || !validIdentity) throw new Error(`Invalid engine state: ${file}`);
     return state;
 }
 

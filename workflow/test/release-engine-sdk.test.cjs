@@ -551,10 +551,15 @@ test('Electron release validates source, protects existing outputs and creates Z
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '-m', 'test');
     await stampSimulator(source);
     // Run the real Gulp pipeline and ZIP writer, substituting only network and build prerequisites.
-    const run = (output, mode = 'zip', githubActions = 'false') => spawnSync(process.execPath, ['-e', `
-        const [source, publishDir, mode] = process.argv.slice(1);
+    const run = (output, mode = 'zip', githubActions = 'false', sdk = '') => spawnSync(process.execPath, ['-e', `
+        const [source, publishDir, mode, sdk] = process.argv.slice(1);
         require('./workflow/engine-path').resolveEnginePath = () => source;
+        const sourceSteps = [];
         require('./workflow/utils').runCommand = async (cmd, args, options) => {
+            if (args.includes('install:engine')) sourceSteps.push('install');
+            if (args.some(arg => arg.endsWith('compiler-engine.js')) && args.includes('--force') && args.includes(source)) sourceSteps.push('compile');
+            if (args.includes('build:min') && options.cwd === source) sourceSteps.push('min');
+            if (args.includes('--skip-engine') && args.includes(sdk)) sourceSteps.push('setup-cli');
             if (args.includes('setup:dev')) {
                 if (options.env.COCOS_STRICT_TOOL_DOWNLOADS !== 'true' || options.env.MINIMAL_DOWNLOAD_TOOLS !== 'false') {
                     throw Error('Release must prepare the full tool set in strict mode');
@@ -591,6 +596,13 @@ test('Electron release validates source, protects existing outputs and creates Z
         };
         require('./workflow/materialize-asset-db-workspace').materializeAssetDbWorkspace = async () => {};
         const releaseFiles = require('./workflow/release-files');
+        if (sdk) {
+            const engineSdk = require('./workflow/release-engine-sdk');
+            engineSdk.downloadEngineSdk = async ({ root }) => ({
+                snapshot: sdk, receipt: await engineSdk.validateReleaseEngine(root, sdk),
+            });
+            releaseFiles.withTemporaryCcDeclaration = async (_, build) => build();
+        }
         releaseFiles.collectReleaseFiles = async () => ({ files: ['package.json', 'engine-compatibility.json', 'engine-parts.json', 'packages/cc-module/package.json', 'packages/cc-module/cc.d.ts',
             'packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts', 'dist/cli.js', 'dist/core/engine/selection.js',
             'workflow/engine-compatibility.js', 'workflow/engine-path.js', 'workflow/engine-parts.js'] });
@@ -603,6 +615,12 @@ test('Electron release validates source, protects existing outputs and creates Z
         };
         let componentsZip;
         const componentRelease = require('./workflow/release-cli-components');
+        const packParts = componentRelease.packReleaseEngineParts;
+        componentRelease.packReleaseEngineParts = async options => {
+            require('node:assert/strict').equal(options.source, source);
+            if (sdk) require('node:assert/strict').deepEqual(sourceSteps, ['install', 'compile', 'min', 'setup-cli']);
+            return packParts(options);
+        };
         componentRelease.resolveNpmComponentsSource = ({ npmPlatforms, upload }) => {
             const rebuild = ['upload', 'upload-fails', 'npm-platforms', 'component-collision', 'partial-build', 'both'].includes(mode);
             require('node:assert/strict').equal(npmPlatforms ?? upload, rebuild);
@@ -659,7 +677,7 @@ test('Electron release validates source, protects existing outputs and creates Z
             if (mode === 'npm-platforms') process.argv.push('--npm-platforms');
             gulp.series('release')(failed);
         }
-    `, source, output, mode], { cwd: root, encoding: 'utf8', timeout: 60000, env: { ...process.env,
+    `, source, output, mode, sdk], { cwd: root, encoding: 'utf8', timeout: 60000, env: { ...process.env,
         ORG_UPLOAD_URL: 'ftp.invalid', ORG_FTP_PORT: '21', ORG_FTP_USER: 'test', ORG_FTP_PASS: 'test',
         SUD_AUTH_CLIENT_SECRET: 'test', MANAGEMENT_URL_DEV: 'https://dev.invalid', MANAGEMENT_URL_FAT: 'https://fat.invalid',
         MANAGEMENT_URL_RELEASE: mode === 'invalid-env' ? 'invalid' : 'https://release.invalid',
@@ -721,7 +739,10 @@ test('Electron release validates source, protects existing outputs and creates Z
         const registry = JSON.parse(await parts.file('index.json').async('string'));
         const index = JSON.parse(await parts.file(registry.engines[version].index).async('string'));
         assert.equal(index.builtFrom.engineCommit, selection.commitId);
-        assert.equal(index.revision, registry.engines[version].revision);
+        assert.equal(index.standalone, true);
+        assert.equal(registry.engines[version].standalone, true);
+        assert.ok(!Object.hasOwn(index, 'revision'));
+        assert.ok(!Object.hasOwn(registry.engines[version], 'revision'));
         assert.ok(index.parts.core.artifacts.any);
         assert.ok(index.parts.simulator.artifacts[process.platform + '-' + process.arch]);
         for (const part of Object.values(index.parts)) {
@@ -748,6 +769,12 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.ok(!fs.readdirSync(nodeDir).some(name => name.endsWith('-npm-components.zip')));
     const nodeFile = fs.readdirSync(nodeDir).find(name => name.startsWith('cocos-cli-') && name.endsWith('.zip'));
     await checkParts(nodeDir, path.basename(nodeFile, '.zip'));
+    const reusedDir = path.join(work, 'reused-sdk');
+    const reused = run(reusedDir, 'zip', 'false', path.join(nodeDir, path.basename(nodeFile, '.zip'), 'packages/engine'));
+    assert.equal(reused.status, 0, reused.stdout + reused.stderr);
+    assert.match(reused.stdout, /Using verified CDN Engine SDK/);
+    const reusedFile = fs.readdirSync(reusedDir).find(name => name.startsWith('cocos-sdk-') && name.endsWith('.zip') && !name.endsWith('-npm-components.zip'));
+    await checkParts(reusedDir, path.basename(reusedFile, '.zip'));
     const nodeZip = await require('jszip').loadAsync(fs.readFileSync(path.join(nodeDir, nodeFile)));
     for (const archive of [zip, nodeZip]) {
         assert.deepEqual(archive.file(/(^|\/)\.(?:npmrc$|env(?:\.|$))/i), []);
