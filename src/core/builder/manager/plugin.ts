@@ -1,6 +1,5 @@
 import type { BuildRegistration } from '../registration';
 import EventEmitter from 'events';
-import { createHash } from 'node:crypto';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'path';
 import { checkBuildCommonOptionsByKey, checkBundleCompressionSetting } from '../share/common-options-validator';
 import { PLATFORMS } from '../share/platforms-options';
@@ -195,70 +194,11 @@ function scanExtensionBuilderHooks(root: string): ExtensionBuilderHook[] {
     return result;
 }
 
-interface PlatformLoaderSession {
-    root: string;
-    tokenDigest: string;
-    ready: Promise<void>;
-    close(): void;
-}
-
-const platformLoaderSessions = new Map<string, PlatformLoaderSession>();
-
-function tokenDigest(token = process.env.COCOS_PLATFORM_ACCESS_TOKEN?.trim()) {
-    return token ? createHash('sha256').update(token).digest('hex') : '';
-}
-
-function currentPlatformSession(root: string) {
-    const session = platformLoaderSessions.get(root);
-    if (!session) return;
-    if (session.tokenDigest === tokenDigest()) return session;
-    platformLoaderSessions.delete(root);
-    session.close();
-}
-
-async function initializePlatformLoader(root: string, platform: string, key: { environment?: string; platformCode?: string }) {
-    const environment = key.environment;
-    if (key.platformCode !== platform || !environment || !['dev', 'fat', 'prod'].includes(environment)) {
-        throw new Error(`Invalid server-managed key identity for platform ${platform}`);
-    }
-    let session = currentPlatformSession(root);
-    if (!session) {
-        const accessToken = process.env.COCOS_PLATFORM_ACCESS_TOKEN?.trim();
-        if (!accessToken) throw new Error(`Set COCOS_PLATFORM_ACCESS_TOKEN before loading protected platform ${platform}`);
-        const loader: {
-            initialize(options: { environment: string; accessToken: string }): Promise<void>;
-            close(): void;
-        } = require(join(root, 'loader', 'loader.cjs'));
-        const initialize = async () => loader.initialize({ environment, accessToken });
-        session = {
-            root, tokenDigest: tokenDigest(accessToken), close: () => loader.close(),
-            ready: initialize(),
-        };
-        platformLoaderSessions.set(root, session);
-    }
-    try {
-        await session.ready;
-    } catch {
-        // A late rejection from an earlier login must not discard the new session.
-        if (platformLoaderSessions.get(root) === session) {
-            platformLoaderSessions.delete(root);
-            session.close();
-        }
-        throw new Error(`Could not initialize the server-managed key loader for platform ${platform}`);
-    }
-    if (currentPlatformSession(root) !== session) throw new Error(`Platform session changed while loading ${platform}`);
-    return session;
-}
-
-type DiscoveredPlatform = IPlatformRegisterInfo & { session?: PlatformLoaderSession };
-type AssetProcessors = Record<string, (...args: unknown[]) => unknown>;
-type PlatformExtension = { info: IPluginRegisterInfo; processors: AssetProcessors };
-
 /**
  * 读一个平台目录声明的平台。usable 说这个目录现在能不能用（按组件下载的 CLI 里，解压到一半的目录不能用）：
  * 不能用就不加载它的配置。Node 会把加载过的模块记住，解压到一半时加载到的空配置，等同一个进程把组件装完了也还是那份空的。
  */
-async function getRegisterInfo(root: string, dirName: string, usable: (directory: string, platform: string) => boolean): Promise<DiscoveredPlatform | null> {
+function getRegisterInfo(root: string, dirName: string, usable: (directory: string, platform: string) => boolean) : IPlatformRegisterInfo | null {
     const packageJSONPath = join(root, 'package.json');
     if (existsSync(packageJSONPath)) {
         const packageJSON = require(packageJSONPath);
@@ -266,10 +206,7 @@ async function getRegisterInfo(root: string, dirName: string, usable: (directory
         if (!builder.register || !usable(dirName, builder.platform)) {
             return null;
         }
-        const session = packageJSON.cocosPlatformKey
-            ? await initializePlatformLoader(root, builder.platform, packageJSON.cocosPlatformKey) : undefined;
         return {
-            session,
             platform: builder.platform,
             hooks: builder.hooks ? join(root, builder.hooks) : undefined,
             config: require(join(root, builder.config)).default,
@@ -299,9 +236,9 @@ async function getRegisterInfo(root: string, dirName: string, usable: (directory
     throw new Error(`Can not find package.json in root: ${root}`);
 }
 
-async function scanPluginRoot(root: string, usable: (directory: string, platform: string) => boolean): Promise<DiscoveredPlatform[]>{
+async function scanPluginRoot(root: string, usable: (directory: string, platform: string) => boolean): Promise<IPlatformRegisterInfo[]>{
     const dirNames = readdirSync(root);
-    const res: DiscoveredPlatform[] = [];
+    const res: IPlatformRegisterInfo[] = [];
     for (const dirName of dirNames) {
         try {
             const registerInfo = await getRegisterInfo(join(root, dirName), dirName, usable);
@@ -349,18 +286,12 @@ export class PluginManager extends EventEmitter {
     public packageRegisterInfo: Map<string, InternalPackageInfo> = new Map();
 
     private platformRegisterInfoPool: Map<string, IPlatformRegisterInfo> = new Map();
-    private readonly platformSessions = new Map<string, PlatformLoaderSession>();
-    private readonly expiredPlatforms = new Set<string>();
-    // Host extensions outlive a login. Keep only their own contributions, never the
-    // protected platform's exports or the merged configuration.
-    private readonly platformExtensions = new Map<string, PlatformExtension[]>();
-    private sessionGeneration = 0;
     /** 平台由宿主自己注册（init({ discovery: 'external' })）：不扫本机的平台目录，也不为没注册的平台下载组件 */
     private externalDiscovery = false;
     /** 扫到过的平台目录。目录里的翻译和配置里的显示名每个目录只处理一次 */
     private readonly scannedPlatformPaths = new Set<string>();
     /** 正在备的平台。同一个平台同时来的几个请求等同一次，不各自去注册 */
-    private readonly ensuringPlatforms = new Map<string, { digest: string; promise: Promise<boolean> }>();
+    private readonly ensuringPlatforms = new Map<string, Promise<boolean>>();
 
     public useExternalDiscovery(): void {
         this.externalDiscovery = true;
@@ -386,16 +317,13 @@ export class PluginManager extends EventEmitter {
 
     /** Serialize registrations so concurrent callers cannot claim the same slot. */
     public registerContribution(input: BuildRegistration): Promise<void> {
-        this.discardExpiredPlatforms();
         const prepared = lodash.cloneDeep(input);
-        const generation = this.sessionGeneration;
-        const operation = this.registrationQueue.then(() => this.applyRegistration(prepared, generation));
+        const operation = this.registrationQueue.then(() => this.applyRegistration(prepared));
         this.registrationQueue = operation.catch(() => undefined);
         return operation;
     }
 
-    private async applyRegistration(input: BuildRegistration, generation: number): Promise<void> {
-        this.assertSessionGeneration(generation);
+    private async applyRegistration(input: BuildRegistration): Promise<void> {
         if (input.kind !== 'platform' && input.kind !== 'plugin') { throw new Error('Unsupported build registration kind.'); }
         const { platform, extensionId, root } = input;
         if (!platform || !extensionId || !root || ['__proto__', 'prototype', 'constructor'].includes(platform)
@@ -425,7 +353,7 @@ export class PluginManager extends EventEmitter {
                 throw new Error(`Invalid build platform config: platform=${platform} provider=${extensionId} root=${root} field=textureCompressConfig; expected a known platformType and support.rgb/support.rgba string arrays.`);
             }
         }
-        const processors: AssetProcessors = {};
+        const processors: Record<string, (...args: unknown[]) => unknown> = {};
         if (input.assetHandlers) {
             const module = Utils.File.requireFile(input.assetHandlers);
             for (const name of CustomAssetHandlerTypes) {
@@ -454,15 +382,6 @@ export class PluginManager extends EventEmitter {
         for (const field of fields) { Object.assign(draft, { [field]: lodash.cloneDeep(this[field]) }); }
         if (info.type === 'register') { draft.registerPlatform(info); }
         const defaults = draft.prepareInternalRegistration(info);
-        const session = this.platformSessions.get(platform);
-        const extensions = session && info.type === 'register'
-            ? lodash.cloneDeep(this.platformExtensions.get(session.root) ?? []) : [];
-        // Restore extensions in registration order in the same draft, so a failed
-        // login or metadata update cannot expose a partially registered platform.
-        for (const extension of extensions) {
-            this.translateConfigDisplayFields(extension.info.config);
-            lodash.merge(defaults, draft.prepareInternalRegistration(extension.info));
-        }
         const nodes = createBuilderPlatformMetadataNodes(platform, {
             commonOptionConfigs: builderConfig.commonOptionConfigs as unknown as Record<string, ICocosConfigurationPropertySchema>,
             useCacheDefaults: {},
@@ -475,11 +394,8 @@ export class PluginManager extends EventEmitter {
         // The configuration registry publishes defaults and metadata together. No separate
         // setProject writes may survive a failed registration.
         await configurationRegistry.register('builder', { defaults, nodes });
-        // Never restore a draft containing registrations discarded during the await.
-        this.assertSessionGeneration(generation);
         for (const field of fields) { Object.assign(this, { [field]: draft[field] }); }
         if (info.type === 'register') {
-            this.expiredPlatforms.delete(platform);
             this.platformRegisterInfoPool.set(platform, info);
             const texture = info.config.textureCompressConfig;
             if (texture) {
@@ -488,20 +404,6 @@ export class PluginManager extends EventEmitter {
                 group.support.rgba = lodash.union(group.support.rgba, texture.support.rgba);
             }
         }
-        this.commitRegistration(info, extensionId, processors);
-        for (const extension of extensions) {
-            this.commitRegistration(extension.info, extension.info.pkgName!, extension.processors);
-        }
-        if (session && info.type === 'plugin') {
-            const saved = this.platformExtensions.get(session.root) ?? [];
-            saved.push({ info: lodash.cloneDeep(info), processors });
-            this.platformExtensions.set(session.root, saved);
-        }
-    }
-
-    private commitRegistration(info: IBuilderRegisterInfo, extensionId: string, processors: AssetProcessors) {
-        const { platform, config } = info;
-        const pkgName = info.pkgName || platform;
         for (const [ruleName, rule] of Object.entries(config.verifyRuleMap || {})) {
             validatorManager.addRule(ruleName, rule, platform + pkgName);
         }
@@ -512,43 +414,7 @@ export class PluginManager extends EventEmitter {
                 if (processors[name]) { handlers[name][pkgName] = processors[name]; }
             }
         }
-        this.registrationOwners.set(JSON.stringify([platform, pkgName]), extensionId);
-    }
-
-    private assertSessionGeneration(generation: number) {
-        this.discardExpiredPlatforms();
-        if (generation !== this.sessionGeneration) throw new Error('Platform session changed during registration');
-    }
-
-    private assertPlatformSession(platform: string) {
-        this.discardExpiredPlatforms();
-        if (this.expiredPlatforms.has(platform)) throw new Error(`Platform session expired for ${platform}. Register the platform again.`);
-    }
-
-    // Closing the loader drops its module cache. The builder also holds exports and
-    // registration slots, which must be released before the next login can register.
-    private discardExpiredPlatforms() {
-        for (const [platform, session] of this.platformSessions) {
-            if (currentPlatformSession(session.root) === session) continue;
-            this.sessionGeneration++;
-            this.platformSessions.delete(platform);
-            this.expiredPlatforms.add(platform);
-            this.platformRegisterInfoPool.delete(platform);
-            this.scannedPlatformPaths.delete(session.root);
-            for (const [label, template] of Object.entries(this.buildTemplateConfigMap)) {
-                if (template.pkgName === platform) delete this.buildTemplateConfigMap[label];
-            }
-            for (const pkgName of Object.keys(this.configMap[platform] ?? {})) {
-                this.registrationOwners.delete(JSON.stringify([platform, pkgName]));
-                validatorManager.removeRules(platform + pkgName);
-                if (this.customBuildStagesMap[pkgName]) delete this.customBuildStagesMap[pkgName][platform];
-            }
-            this.platformAssetHandlers.delete(platform);
-            for (const map of [this.platformConfig, this.bundleConfigs, this.commonOptionConfig, this.pkgOptionConfigs,
-                this.configMap, this.builderPathsMap, this.extensionBuilderHookSlots, this.customBuildStages, this.platformPkgPriorities]) {
-                delete map[platform];
-            }
-        }
+        this.registrationOwners.set(slot, extensionId);
     }
 
     /**
@@ -556,8 +422,7 @@ export class PluginManager extends EventEmitter {
      * 同名的平台，后面的目录替换前面的（和以前只扫一遍时一样）；已经注册的平台不动，不管是扫出来的还是宿主注册的。
      */
     private async scanPlatforms() {
-        this.discardExpiredPlatforms();
-        const found = new Map<string, DiscoveredPlatform>();
+        const found = new Map<string, IPlatformRegisterInfo>();
         for (const { root, builtin } of this.platformRoots()) {
             if (!existsSync(root)) {
                 continue;
@@ -577,14 +442,8 @@ export class PluginManager extends EventEmitter {
             }
         }
         for (const [platform, info] of found) {
-            if (info.session && currentPlatformSession(info.path) !== info.session) continue;
             if (this.platformConfig[platform] || this.platformRegisterInfoPool.get(platform)?.path === info.path) {
                 continue;
-            }
-            if (info.session) {
-                this.platformSessions.set(platform, info.session);
-            } else {
-                this.platformSessions.delete(platform);
             }
             this.platformRegisterInfoPool.set(platform, info);
         }
@@ -631,35 +490,27 @@ export class PluginManager extends EventEmitter {
         if (this.checkPlatform(platform)) {
             return true;
         }
-        if (!platform) return false;
-        const digest = tokenDigest();
-        const pending = this.ensuringPlatforms.get(platform);
-        if (pending?.digest === digest) return pending.promise;
-
-        // A different login must not wait for an earlier key request. Only the
-        // current operation can register the platform or remove its pending entry.
-        const isCurrent = (): boolean => this.ensuringPlatforms.get(platform)?.promise === promise;
-        const promise: Promise<boolean> = (async () => {
-            const info = await this.resolvePlatformInfo(platform);
-            if (!info || !isCurrent() || digest !== tokenDigest()) return false;
-            await this.register(platform);
-            return isCurrent() && digest === tokenDigest() && this.checkPlatform(platform);
-        })().finally(() => {
-            if (isCurrent()) this.ensuringPlatforms.delete(platform);
-        });
-        this.ensuringPlatforms.set(platform, { digest, promise });
-        return promise;
+        // 同时来的请求（MCP 里并发的构建、阶段任务）共用一次：各做各的话，后一个会在前一个注册完之后再注册一遍，报注册冲突
+        let pending = this.ensuringPlatforms.get(platform);
+        if (!pending) {
+            pending = (async () => {
+                if (!platform || !(await this.resolvePlatformInfo(platform))) {
+                    return false;
+                }
+                await this.register(platform);
+                return this.checkPlatform(platform);
+            })().finally(() => this.ensuringPlatforms.delete(platform));
+            this.ensuringPlatforms.set(platform, pending);
+        }
+        return pending;
     }
 
     public async register(platform: string) {
-        this.discardExpiredPlatforms();
         if (this.platformConfig[platform]) {
             console.debug(`platform ${platform} has register already!`);
             return;
         }
-        const generation = this.sessionGeneration;
         const info = await this.resolvePlatformInfo(platform);
-        this.assertSessionGeneration(generation);
         if (!info) {
             throw new Error(`Can not find platform register info for ${platform}`);
         }
@@ -698,7 +549,6 @@ export class PluginManager extends EventEmitter {
     }
 
     public checkPlatform(platform: string) {
-        this.discardExpiredPlatforms();
         try {
             return !!platform && !!this.platformConfig[platform].platformType;
         } catch (error) {
@@ -898,7 +748,6 @@ export class PluginManager extends EventEmitter {
     }
 
     public refreshDisplayI18nFields() {
-        this.discardExpiredPlatforms();
         this.translateConfigItemsDisplayFields(builderConfig.commonOptionConfigs);
 
         for (const info of this.platformRegisterInfoPool.values()) {
@@ -949,12 +798,10 @@ export class PluginManager extends EventEmitter {
     }
 
     public getCommonOptionConfigs(platform: Platform): Record<string, IBuilderConfigItem> {
-        this.discardExpiredPlatforms();
         return this.commonOptionConfig[platform];
     }
 
     public getCommonOptionConfigByKey(key: keyof IBuildTaskOption, options: IBuildTaskOption): IBuilderConfigItem | null {
-        this.discardExpiredPlatforms();
         const config = this.commonOptionConfig[options.platform as Platform] && this.commonOptionConfig[options.platform as Platform][key] || {};
         if (builderConfig.commonOptionConfigs[key]) {
             const defaultConfig = JSON.parse(JSON.stringify(builderConfig.commonOptionConfigs[key]));
@@ -967,11 +814,10 @@ export class PluginManager extends EventEmitter {
     }
 
     public getPackageOptionConfigByKey(key: string, pkgName: string, options: IBuildTaskOption): IBuilderConfigItem | null {
-        this.discardExpiredPlatforms();
         if (!key || !pkgName) {
             return null;
         }
-        const configs = this.pkgOptionConfigs[options.platform as Platform]?.[pkgName];
+        const configs = this.pkgOptionConfigs[options.platform as Platform][pkgName];
         if (!configs) {
             return null;
         }
@@ -1004,7 +850,6 @@ export class PluginManager extends EventEmitter {
      * @param options
      */
     public async checkOptions(options: MakeRequired<IBuildCommandOption, 'platform' | 'mainBundleCompressionType'>): Promise<undefined | IBuildTaskOption> {
-        this.assertPlatformSession(options.platform);
         // 对参数做数据验证
         let checkRes = true;
         if (this.bundleConfigs[options.platform as Platform]) {
@@ -1169,10 +1014,8 @@ export class PluginManager extends EventEmitter {
     }
 
     public async checkCommonOptionByKey(key: keyof IBuildTaskOption, value: any, options: IBuildTaskOption): Promise<BuildCheckResult> {
-        this.assertPlatformSession(options.platform);
         // 优先使用自定义的校验函数
         const res = await checkBuildCommonOptionsByKey(key, value, options);
-        this.assertPlatformSession(options.platform);
         if (res) {
             return res;
         }
@@ -1189,7 +1032,6 @@ export class PluginManager extends EventEmitter {
             options,
             this.commonOptionConfig[options.platform as Platform] && this.commonOptionConfig[options.platform as Platform][key]?.verifyKey || (options.platform + options.platform),
         );
-        this.assertPlatformSession(options.platform);
         if (!error) {
             return {
                 valid: true,
@@ -1248,7 +1090,6 @@ export class PluginManager extends EventEmitter {
             options,
             platform + pkgName,
         );
-        this.assertPlatformSession(platform);
         if (!error) {
             return {
                 valid: true,
@@ -1267,7 +1108,6 @@ export class PluginManager extends EventEmitter {
     }
 
     public async checkBuildOption(platform: string, key: string, value: unknown, options: IBuildTaskOption): Promise<BuildCheckResult> {
-        this.assertPlatformSession(platform);
         const verifyOptions = this.createVerifyOptions(platform, key, value, options);
         const commonOptions = this.commonOptionConfig[platform] || {};
         if (key === 'mainBundleCompressionType') {
@@ -1288,7 +1128,6 @@ export class PluginManager extends EventEmitter {
     }
 
     public async checkBuildOptions(platform: string, options: IBuildTaskOption): Promise<Record<string, BuildCheckResult>> {
-        this.assertPlatformSession(platform);
         const result: Record<string, BuildCheckResult> = {};
         const schema = this.collectPlatformConfigItems(platform);
         const verifyOptions = lodash.cloneDeep(options || {}) as IBuildTaskOption;
@@ -1306,7 +1145,6 @@ export class PluginManager extends EventEmitter {
     }
 
     private async checkPluginOptions(options: IBuildTaskOption) {
-        this.assertPlatformSession(options.platform);
         if (typeof options.packages !== 'object') {
             return false;
         }
@@ -1317,7 +1155,7 @@ export class PluginManager extends EventEmitter {
                 continue;
             }
 
-            const buildConfig = this.configMap[options.platform as Platform]?.[pkgName];
+            const buildConfig = pluginManager.configMap[options.platform as Platform][pkgName];
             if (!buildConfig || !buildConfig.options) {
                 continue;
             }
@@ -1331,9 +1169,8 @@ export class PluginManager extends EventEmitter {
                     value,
                     buildConfig.options[key].verifyRules!,
                     options,
-                    this.commonOptionConfig[options.platform as Platform]?.[key]?.verifyKey || (options.platform + pkgName),
+                    pluginManager.commonOptionConfig[options.platform as Platform]?.[key]?.verifyKey || (options.platform + pkgName),
                 );
-                this.assertPlatformSession(options.platform);
                 if (!error) {
                     continue;
                 }
@@ -1344,9 +1181,8 @@ export class PluginManager extends EventEmitter {
                         buildConfig.options[key].default,
                         buildConfig.options[key].verifyRules!,
                         options,
-                        this.commonOptionConfig[options.platform as Platform]?.[key]?.verifyKey || (options.platform + pkgName),
+                        pluginManager.commonOptionConfig[options.platform as Platform]?.[key]?.verifyKey || (options.platform + pkgName),
                     ));
-                    this.assertPlatformSession(options.platform);
                 }
                 const verifyLevel: IConsoleType = buildConfig.options[key].verifyLevel || 'error';
                 const errMsg = (typeof error === 'string' && i18n.transI18nName(error)) || error;
@@ -1378,8 +1214,7 @@ export class PluginManager extends EventEmitter {
     }
 
     public shouldGenerateOptions(platform: Platform | string): boolean {
-        this.discardExpiredPlatforms();
-        const customBuildStageMap = this.customBuildStages[platform] ?? {};
+        const customBuildStageMap = this.customBuildStages[platform];
         return !!Object.values(customBuildStageMap).find((stages) => stages.find((stageItem => stageItem.requiredBuildOptions !== false)));
     }
 
@@ -1388,17 +1223,14 @@ export class PluginManager extends EventEmitter {
      * @param platform
      */
     public async getOptionsByPlatform<P extends Platform | string>(platform: P): Promise<IBuildTaskOption> {
-        this.assertPlatformSession(platform);
         const options = cloneConfigValue(await builderConfig.getProject<IBuildTaskOption>(`platforms.${platform}`));
         const commonOptions = cloneConfigValue(await builderConfig.getProject<IBuildCommandOption>(`common`));
-        this.assertPlatformSession(platform);
         commonOptions.platform = platform;
         commonOptions.outputName = platform;
         return Object.assign({}, commonOptions, options);
     }
 
     public getTexturePlatformConfigs(): Record<string, ITextureCompressConfig> {
-        this.discardExpiredPlatforms();
         const result: Record<string, ITextureCompressConfig> = {};
         Object.keys(this.platformConfig).forEach((platform) => {
             result[platform] = {
@@ -1468,7 +1300,6 @@ export class PluginManager extends EventEmitter {
     }
 
     public getPlatformBuildSchema(platform: Platform | string): PlatformBuildSchema {
-        this.discardExpiredPlatforms();
         if (!this.platformConfig[platform]) {
             throw new Error(`Can not find platform config for ${platform}`);
         }
@@ -1482,7 +1313,6 @@ export class PluginManager extends EventEmitter {
     }
 
     public queryPlatformConfig(): PlatformConfigItem[] {
-        this.discardExpiredPlatforms();
         // HACK(临时): fb-instant-games / google-play 暂不对外,在平台查询的总出口处过滤掉。
         //   PinK 构建面板(走 pluginManager.queryPlatformConfig)、core/lib 接口等所有消费方都经此方法,
         //   统一隐藏。待平台就绪后移除此过滤。
@@ -1513,7 +1343,6 @@ export class PluginManager extends EventEmitter {
     }
 
     public getRegisteredPlatforms(): string[] {
-        this.discardExpiredPlatforms();
         return Object.keys(this.platformConfig);
     }
 
@@ -1521,7 +1350,6 @@ export class PluginManager extends EventEmitter {
      * 查询所有平台的 Bundle 配置，按平台类型分组
      */
     public queryBundleConfig(): Record<string, BundleQueryConfig> {
-        this.discardExpiredPlatforms();
         const result: Record<string, BundleQueryConfig> = {};
 
         for (const [platform, bundleConfig] of Object.entries(this.bundleConfigs)) {
@@ -1550,7 +1378,6 @@ export class PluginManager extends EventEmitter {
      * 查询所有平台的纹理压缩配置，按纹理压缩平台类型分组
      */
     public queryTextureCompressConfig(): TextureCompressFullRenderConfig {
-        this.discardExpiredPlatforms();
         const platformRenderConfigs: Record<string, TextureCompressRenderConfig> = {};
 
         for (const [platform, config] of Object.entries(this.platformConfig)) {
@@ -1589,7 +1416,6 @@ export class PluginManager extends EventEmitter {
      * @returns 
      */
     public getBuildStageWithHookTasks(platform: Platform | string, taskName: string): IBuildStageItem | null {
-        this.discardExpiredPlatforms();
         const customStages = this.customBuildStages[platform];
         if (!customStages) {
             return null;
@@ -1609,7 +1435,6 @@ export class PluginManager extends EventEmitter {
      * @param platform
      */
     public getBuildStageConfigByPlatform(platform: Platform) {
-        this.discardExpiredPlatforms();
         if (!this.customBuildStages[platform]) {
             return null;
         }
@@ -1655,7 +1480,6 @@ export class PluginManager extends EventEmitter {
      * @param platform
      */
     public getHooksInfo(platform: Platform | string): IBuildHooksInfo {
-        this.discardExpiredPlatforms();
         // 为了保障插件的先后注册顺序，采用了数组的方式传递
         const result: IBuildHooksInfo = {
             pkgNameOrder: [],
@@ -1676,8 +1500,7 @@ export class PluginManager extends EventEmitter {
     }
 
     public getBuildTemplateConfig(platform: string): BuildTemplateConfig {
-        this.discardExpiredPlatforms();
-        const config = this.buildTemplateConfigMap[this.platformConfig[platform]?.createTemplateLabel];
+        const config = this.buildTemplateConfigMap[this.platformConfig[platform].createTemplateLabel];
         if (!config) {
             return config;
         }
@@ -1690,7 +1513,6 @@ export class PluginManager extends EventEmitter {
      * @returns 
      */
     public async createBuildTemplate(nameOrPlatform: string): Promise<void> {
-        this.discardExpiredPlatforms();
         const platformConfig = this.platformConfig[nameOrPlatform];
         if (platformConfig) {
             const createTemplateLabel = platformConfig.createTemplateLabel;
@@ -1742,7 +1564,6 @@ export class PluginManager extends EventEmitter {
         required: string[];
     };
     public getAssetHandlers(type: ICustomAssetHandlerType, platform?: string) {
-        this.discardExpiredPlatforms();
         const scoped = platform ? this.platformAssetHandlers.get(platform)?.[type] : undefined;
         const handles = { ...this.assetHandlers[type], ...scoped };
         const pkgNames = Object.keys(handles);

@@ -8,10 +8,6 @@ class ValidatorManager {
     private validators: Record<string, Validator> = {};
     private defaultValidator = new Validator();
 
-    removeRules(pkgName: string) {
-        delete this.validators[pkgName];
-    }
-
     /**
      * 添加校验规则
      * @param name
