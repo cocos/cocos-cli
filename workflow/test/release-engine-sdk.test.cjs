@@ -621,6 +621,7 @@ test('Electron release validates source, protects existing outputs and creates Z
         const sourceSteps = [];
         require('./workflow/utils').runCommand = async (cmd, args, options) => {
             if (mode.startsWith('prepared') && args.includes('update:repos')) throw Error('Unexpected checkout of the default Engine tag');
+            if (mode === 'prepared-offline' && args.includes('install:engine')) throw Error('Unexpected engine install during offline packaging');
             if (args.includes('install:engine')) sourceSteps.push('install');
             if (args.some(arg => arg.endsWith('compiler-engine.js')) && args.includes('--force') && args.includes(source)) sourceSteps.push('compile');
             if (args.includes('build:min') && options.cwd === source) sourceSteps.push('min');
@@ -759,7 +760,7 @@ test('Electron release validates source, protects existing outputs and creates Z
             }).catch(failed);
         } else if (mode.startsWith('prepared')) {
             process.argv = ['node', 'release', '--publish-dir', publishDir, mode === 'prepared-offline' ? '--electron' : '--nodejs', '--zip', '--engine-sdk', sdk];
-            if (mode === 'prepared-required') process.argv.push('--engine-parts');
+            if (mode === 'prepared-required' || mode === 'prepared-legacy') process.argv.push('--engine-parts');
             if (mode === 'prepared-skip') process.argv.push('--no-engine-parts');
             if (mode === 'prepared-offline') process.argv.push('--no-npm-platforms', '--engine-commit', require(sdk + '/engine-sdk.json').commitId);
             gulp.series('release')(failed);
@@ -910,6 +911,25 @@ test('Electron release validates source, protects existing outputs and creates Z
     const overlayFile = fs.readdirSync(overlayDir).find(name => name.startsWith('cocos-cli-') && name.endsWith('.zip'));
     await checkParts(overlayDir, path.basename(overlayFile, '.zip'));
 
+    const checkOfflineZip = (name, input) => {
+        const dir = path.join(work, name);
+        const result = run(dir, 'prepared-offline', 'false', input);
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.match(result.stderr, /Skipping engine npm parts/);
+        const outputs = fs.readdirSync(dir);
+        assert.ok(outputs.some(file => file.startsWith('cocos-sdk-') && file.endsWith('.zip')));
+        assert.ok(!outputs.some(file => file.endsWith('-npm-parts.zip')));
+    };
+    // Even a matching checkout may lack installed dependencies or the toolchain to rebuild the simulator.
+    const modules = path.join(source, 'node_modules');
+    const saved = path.join(work, 'saved-modules');
+    fs.renameSync(modules, saved);
+    try {
+        checkOfflineZip('offline-no-dependencies', lean);
+    } finally {
+        fs.renameSync(saved, modules);
+    }
+
     const old = path.join(work, 'old-sdk');
     fs.cpSync(lean, old, { recursive: true });
     const stamp = leanManifest.files.find(file => file.path === 'bin/simulator/simulator-artifact.json');
@@ -919,6 +939,7 @@ test('Electron release validates source, protects existing outputs and creates Z
     fs.writeFileSync(path.join(old, stamp.path), bytes);
     Object.assign(stamp, { bytes: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') });
     saveManifest(old, leanManifest);
+    checkOfflineZip('offline-no-stamp', old);
     const fallback = run(path.join(work, 'from-source'), 'prepared-legacy', 'false', old);
     assert.equal(fallback.status, 0, fallback.stdout + fallback.stderr);
     assert.match(fallback.stdout, /Building engine npm parts from source/);
@@ -1005,12 +1026,7 @@ test('Electron release validates source, protects existing outputs and creates Z
     const independent = run(path.join(work, 'prepared-independent'), 'prepared', 'false', sdk);
     assert.equal(independent.status, 0, independent.stdout + independent.stderr);
     assert.match(independent.stdout, /Using verified Engine SDK for engine npm parts/);
-    const offlineDir = path.join(work, 'offline');
-    const offline = run(offlineDir, 'prepared-offline', 'false', lean);
-    assert.equal(offline.status, 0, offline.stdout + offline.stderr);
-    assert.match(offline.stderr, /Skipping engine npm parts/);
-    assert.ok(fs.readdirSync(offlineDir).some(name => name.startsWith('cocos-sdk-') && name.endsWith('.zip')));
-    assert.ok(!fs.readdirSync(offlineDir).some(name => name.endsWith('-npm-parts.zip')));
+    checkOfflineZip('offline-different-commit', lean);
     const mismatch = run(path.join(work, 'prepared-mismatch'), 'prepared-required', 'false', lean);
     assert.notEqual(mismatch.status, 0);
     assert.match(mismatch.stderr, new RegExp('clean source checkout at ' + selection.commitId));

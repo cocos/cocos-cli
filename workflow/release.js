@@ -317,14 +317,14 @@ async function updateRepos(packParts) {
         context.sdkParts = await planVerifiedSdkParts({ root, snapshot, receipt, dependencySource: matchingSource });
         console.log('Using verified Engine SDK for engine npm parts');
     } catch (error) {
-        console.warn('Cannot reuse Engine SDK for engine npm parts: ' + error.message);
-        try {
-            context.partsSource = await matchingSource();
-            console.log('Building engine npm parts from source');
-        } catch (sourceError) {
-            if (publishing || context.args.engineParts || !context.args.engineSdk) throw sourceError;
-            console.warn('Skipping engine npm parts for this local SDK build: ' + sourceError.message);
+        // A matching checkout alone does not mean an offline SDK build can install or compile the engine.
+        if (context.args.engineSdk && !publishing && !context.args.engineParts) {
+            console.warn('Skipping engine npm parts for this local SDK build: ' + error.message);
+            return;
         }
+        console.warn('Cannot reuse Engine SDK for engine npm parts: ' + error.message);
+        context.partsSource = await matchingSource();
+        console.log('Building engine npm parts from source');
     }
 }
 
