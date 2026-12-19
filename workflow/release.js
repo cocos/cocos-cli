@@ -8,7 +8,7 @@ const gulp = require('gulp');
 const { runCommand, runTscCommand, zipArchive, publishArchive } = require('./utils');
 const { materializeAssetDbWorkspace } = require('./materialize-asset-db-workspace');
 const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath } = require('./release-files');
-const { sourceIdentity, prepareReleaseSource, downloadEngineSdk, inspectReleaseEngine, verifyEnginePayload, validateReleaseEngine, prepareReleaseEngineArchive,
+const { sourceIdentity, prepareReleaseSource, verifyPinnedExternal, downloadEngineSdk, inspectReleaseEngine, verifyEnginePayload, validateReleaseEngine, prepareReleaseEngineArchive,
     publishEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
 const { sdkArchiveUrl, enginePartsFilename } = require('./sdk-archive-url');
 const { resolveEnginePath } = require('./engine-path');
@@ -670,6 +670,7 @@ async function uploadArchives() {
     const releases = context.configs.filter(config => config.zip && config.upload).map(config => context.results[config.type]);
     if (!releases.length) return;
     if (context.source && (context.partsSource || context.sdkParts || !context.engineArchive.reused)) {
+        if (context.partsSource) verifyPinnedExternal(context.rootDir, context.partsSource);
         const source = sourceIdentity(resolveEnginePath(context.rootDir), true);
         if (source.commitId !== context.source.commitId || source.version !== context.source.version
             || context.engineArchive.receipt.commitId !== source.commitId || context.engineArchive.receipt.version !== source.version) {
@@ -747,6 +748,8 @@ async function releaseTask() {
         await selectPreparedEngine();
         await clean();
         await updateRepos(packParts);
+        // Only source-built parts consume native/external. Its checkout is ignored by the engine's Git status.
+        if (context.partsSource && (context.engine || upload)) verifyPinnedExternal(context.rootDir, context.partsSource);
         if (context.sdkParts || context.partsSource) {
             const engineVersion = context.engine?.receipt.version ?? context.source?.version ?? (await fs.readJson(path.join(context.partsSource, 'package.json'))).version;
             checkNpmOutput(path.join(context.publishDir, enginePartsFilename(path.basename(releaseDir), engineVersion)), upload);

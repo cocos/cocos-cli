@@ -12,7 +12,7 @@ const { packSdk, REQUIRED, buildEngineSimulator } = require('../pack-sdk');
 const { zipArchive } = require('../utils');
 const { hashReleaseZip, writeReleaseInfo } = require('../release-info');
 const { validateReleaseEngine, expectedEngineCommit, downloadEngineSdk, sourceIdentity, engineRecordName,
-    prepareReleaseEngineArchive, prepareReleaseSource, releaseArtifactName } = require('../release-engine-sdk');
+    prepareReleaseEngineArchive, prepareReleaseSource, verifyPinnedExternal, releaseArtifactName } = require('../release-engine-sdk');
 
 const root = path.resolve(__dirname, '../..');
 const policy = readPolicy(root);
@@ -50,11 +50,12 @@ test('pinned engine parts verify the selected source and native dependency witho
     const calls = [];
     const options = { root, source, pinnedCommit, publishing: true, run: async (...args) => calls.push(args) };
     await assert.rejects(prepareReleaseSource({ ...options, pinnedCommit: 'f'.repeat(40) }), /clean source checkout/);
-    await assert.rejects(prepareReleaseSource(options), /native\/external at v4\.0\.0-9/);
+    assert.throws(() => verifyPinnedExternal(root, source), /native\/external at v4\.0\.0-9/);
     git(external, 'update-ref', 'refs/cocos/repo-tags/v4.0.0-9', externalCommit);
+    verifyPinnedExternal(root, source);
     assert.equal((await prepareReleaseSource(options)).commitId, pinnedCommit);
     fs.writeFileSync(path.join(external, 'fixture'), 'edited');
-    await assert.rejects(prepareReleaseSource(options), /Local changes/);
+    assert.throws(() => verifyPinnedExternal(root, source), /Local changes/);
     assert.equal(fs.readFileSync(path.join(external, 'fixture'), 'utf8'), 'edited');
     assert.equal(git(external, 'rev-parse', 'HEAD'), externalCommit);
     assert.equal(git(source, 'rev-parse', 'HEAD'), pinnedCommit);
@@ -940,6 +941,14 @@ test('Electron release validates source, protects existing outputs and creates Z
     Object.assign(stamp, { bytes: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') });
     saveManifest(old, leanManifest);
     checkOfflineZip('offline-no-stamp', old);
+    external('tag', '-d', 'v4.0.0-10');
+    external('tag', '--no-sign', 'v4.0.0-9');
+    for (const mode of ['prepared-legacy', 'zip']) {
+        const stale = run(path.join(work, 'wrong-external-' + mode), mode, 'false', old);
+        assert.notEqual(stale.status, 0);
+        assert.match(stale.stderr, /native\/external at v4\.0\.0-10/);
+    }
+    external('tag', '--no-sign', 'v4.0.0-10');
     const fallback = run(path.join(work, 'from-source'), 'prepared-legacy', 'false', old);
     assert.equal(fallback.status, 0, fallback.stdout + fallback.stderr);
     assert.match(fallback.stdout, /Building engine npm parts from source/);

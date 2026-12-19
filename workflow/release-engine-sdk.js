@@ -105,7 +105,6 @@ async function prepareReleaseSource({ root, source, pinnedCommit, publishing, ru
     if (pinnedCommit && identity?.commitId !== pinnedCommit) {
         throw new Error(`Engine npm parts require a clean source checkout at ${pinnedCommit}: ${source}`);
     }
-    if (managed && pinnedCommit) verifyPinnedExternal(root, source);
     return identity;
 }
 
@@ -350,4 +349,4 @@ async function publishEngineArchive(archive, publishDir) {
 }
 
 module.exports = { expectedEngineCommit, commitMismatch, releaseArtifactName, inspectReleaseEngine, verifyEnginePayload, validateReleaseEngine, downloadEngineSdk,
-    sourceIdentity, prepareReleaseSource, engineRecordName, prepareReleaseEngineArchive, publishEngineArchive, stageReleaseEngine, downloadFromMirror };
+    sourceIdentity, prepareReleaseSource, verifyPinnedExternal, engineRecordName, prepareReleaseEngineArchive, publishEngineArchive, stageReleaseEngine, downloadFromMirror };
