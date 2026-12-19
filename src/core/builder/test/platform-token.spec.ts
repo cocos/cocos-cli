@@ -705,7 +705,7 @@ describe('the access token of the openpaas platform', () => {
         });
 
         it('looking up the build schema of a platform prepares it first, and fails with the reason when it cannot be prepared', async () => {
-            const { getPlatformBuildSchema } = await import('../index');
+            const { getPlatformBuildSchema: readRegistered, queryPlatformBuildSchema: getPlatformBuildSchema } = await import('../index');
             const { pluginManager } = jest.requireMock('../manager/plugin') as { pluginManager: { ensurePlatform: jest.Mock; getPlatformBuildSchema: jest.Mock } };
             const order: string[] = [];
             const schema = { common: [], platformOptions: [], supportPlatforms: [] };
@@ -714,6 +714,11 @@ describe('the access token of the openpaas platform', () => {
             try {
                 await expect(getPlatformBuildSchema('openpaas')).resolves.toBe(schema);
                 expect(order).toEqual(['prepared openpaas', 'read']);
+
+                // 原来那个同步的读法不变：只读已经加载的配置，不去备平台
+                expect(readRegistered('openpaas')).toBe(schema);
+                expect(order).toEqual(['prepared openpaas', 'read', 'read']);
+                order.pop();
 
                 // 领不到密钥：报的是这个原因，不去读还没加载的配置
                 pluginManager.ensurePlatform.mockRejectedValue(new Error('Building openpaas needs a sign-in. Run cocos auth, then build again.'));

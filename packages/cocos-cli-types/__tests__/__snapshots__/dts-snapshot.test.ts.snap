@@ -3622,6 +3622,7 @@ export declare namespace CoreBuilderIndex {
         queryTextureCompressConfig_2 as queryTextureCompressConfig,
         queryPlatformConfig_2 as queryPlatformConfig,
         getPlatformBuildSchema_2 as getPlatformBuildSchema,
+        queryPlatformBuildSchema,
         refreshDisplayI18nFields_2 as refreshDisplayI18nFields,
         createBuildTemplate_2 as createBuildTemplate,
         checkBuildOption_2 as checkBuildOption,
@@ -4213,7 +4214,7 @@ export declare interface GetManualChunkApi {
 }
 export declare type GetModuleInfo = (moduleId: string) => ModuleInfo | null;
 export declare function getPlatformBuildSchema(platform: Platform | string): Promise<PlatformBuildSchema>;
-declare function getPlatformBuildSchema_2(platform: Platform_2 | string): Promise<PlatformBuildSchema_2>;
+declare function getPlatformBuildSchema_2(platform: Platform_2 | string): PlatformBuildSchema_2;
 export declare function getPreviewSettings<P extends Platform>(options?: IBuildTaskOption<P>): Promise<IPreviewSettingsResult>;
 declare function getPreviewSettings_2<P extends Platform_2>(options?: IBuildTaskOption_2<P>): Promise<IPreviewSettingsResult_2>;
 export declare function getPreviewUrl(dest: string, platform?: string): Promise<string>;
@@ -6834,6 +6835,7 @@ export declare function queryBundleConfig(): Promise<Record<string, BundleQueryC
 declare function queryBundleConfig_2(): Record<string, BundleQueryConfig_2>;
 export declare function queryDefaultBuildConfigByPlatform(platform: Platform): Promise<IBuildTaskOption<string>>;
 declare function queryDefaultBuildConfigByPlatform_2(platform: Platform_2): Promise<IBuildTaskOption_2<string>>;
+declare function queryPlatformBuildSchema(platform: Platform_2 | string): Promise<PlatformBuildSchema_2>;
 export declare function queryPlatformConfig(): Promise<PlatformConfigItem[]>;
 declare function queryPlatformConfig_2(): PlatformConfigItem_2[];
 export declare function queryTextureCompressConfig(): Promise<TextureCompressFullRenderConfig>;

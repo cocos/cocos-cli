@@ -72,8 +72,9 @@ export interface PlatformConfigItem {
      * then. The other fields stand in for what the package's configuration will say: `displayName` is the
      * platform id, `platformType` is 'INVALID_PLATFORM', and the rest is false or absent.
      *
-     * `getPlatformBuildSchema(platform)` or a build of the platform fetches the key: the item is complete
-     * afterwards, or the call fails with the reason the key was not given.
+     * The SDK's `getPlatformBuildSchema(platform)` (queryPlatformBuildSchema in the core) or a build of the
+     * platform fetches the key: the item is complete afterwards, or the call fails with the reason the key
+     * was not given.
      */
     locked?: true;
 }

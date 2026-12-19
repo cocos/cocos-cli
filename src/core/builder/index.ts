@@ -531,12 +531,17 @@ export function queryPlatformConfig() {
     return pluginManager.queryPlatformConfig();
 }
 
+/** 一个已经注册的平台的构建配置界面描述。只读本机已经加载的配置，不去备平台；还没备好的平台用 queryPlatformBuildSchema */
+export function getPlatformBuildSchema(platform: Platform | string) {
+    return pluginManager.getPlatformBuildSchema(platform);
+}
+
 /**
- * 一个平台的构建配置界面描述（构建面板、SDK）。
- * 和查默认构建配置一样先把平台备好：按组件下载的 CLI 里这个平台的组件可能还没装；加密发布的平台包要先领到密钥才读得到配置，
+ * 一个平台的构建配置界面描述，先把平台备好再读（SDK 的 getPlatformBuildSchema 走这里）。
+ * 和查默认构建配置一样：按组件下载的 CLI 里这个平台的组件可能还没装；加密发布的平台包要先领到密钥才读得到配置，
  * 平台列表里标着 locked 的就是这种。备不好时报的是原因（比如领不到密钥），不是“没有这个平台的配置”。
  */
-export async function getPlatformBuildSchema(platform: Platform | string) {
+export async function queryPlatformBuildSchema(platform: Platform | string) {
     await pluginManager.ensurePlatform(String(platform));
     return pluginManager.getPlatformBuildSchema(platform);
 }

@@ -1438,7 +1438,7 @@ export class PluginManager extends EventEmitter {
         });
         // 装在本机、但包还没加载的平台（加密发布的包，这个进程还没领到它的密钥；或者包里的密钥写得不全）：
         // 名称、类型这些都在包的配置里，现在读不到。照样列出来，调用方才选得到它。这里不去领密钥：
-        // 查它的构建配置（getPlatformBuildSchema）或者构建它时才领，领到之后这一项就是完整的，领不到时那里报原因
+        // 查它的构建配置（SDK 的 getPlatformBuildSchema，也就是 queryPlatformBuildSchema）或者构建它时才领，领到之后这一项就是完整的，领不到时那里报原因
         for (const [platform, item] of this.lockedPlatforms) {
             listed.push({
                 platform, displayName: platform, platformType: 'INVALID_PLATFORM', isNative: false,
