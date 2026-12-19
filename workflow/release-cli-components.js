@@ -6,11 +6,12 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { packCliComponents } = require('./pack-cli-components');
 const { packCliEntry } = require('./pack-cli-entry');
+const { packEngineParts } = require('./pack-engine-parts');
 const { installPlatformDependencies } = require('./release-files');
 const macSign = require('./release-macos-sign.cjs');
 const platformNpm = require('./release-platform-npm.cjs');
 const platformProtection = require('./republish-platform-npm.cjs');
-const { downloadRoot } = require('./sdk-archive-url');
+const { downloadRoot, enginePartsFilename } = require('./sdk-archive-url');
 const { publishArchive, zipArchive } = require('./utils');
 
 function cliNpmReleaseId(env = process.env) {
@@ -106,4 +107,21 @@ async function packReleaseCliComponents(releases, { platformSource, root } = {})
     return { releaseDir: source.releaseDir, zipFile: archive };
 }
 
-module.exports = { cliNpmReleaseId, resolveNpmComponentsSource, packReleaseCliComponents };
+async function packReleaseEngineParts({ root, source, releaseDir }) {
+    const output = path.dirname(releaseDir);
+    const staging = await fs.mkdtemp(path.join(output, '.engine-parts-'));
+    try {
+        const registry = path.join(staging, 'registry');
+        // Each ZIP starts with an empty registry and must be installable on its own.
+        const { engineVersion } = await packEngineParts({ root, source, output: registry, publishAny: true });
+        const filename = enginePartsFilename(path.basename(releaseDir), engineVersion);
+        const zipFile = path.join(output, filename);
+        const staged = await zipArchive(registry, path.join(staging, filename), { includeRoot: false, compressionLevel: 0 });
+        await publishArchive(staged, zipFile);
+        return { releaseDir, zipFile };
+    } finally {
+        await fs.rm(staging, { recursive: true, force: true });
+    }
+}
+
+module.exports = { cliNpmReleaseId, resolveNpmComponentsSource, packReleaseCliComponents, packReleaseEngineParts };

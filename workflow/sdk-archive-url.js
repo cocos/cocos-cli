@@ -13,7 +13,8 @@ function downloadRoot(base, variable = 'DOWNLOAD_BASE_URL') {
 
 function sdkArchiveRoot(base, kind) {
     const directories = {
-        nodejs: 'CocosSDK/', electron: 'pink/cli-sdk/', engine: 'pink/engine-sdk/', 'npm-components': 'npm/component/',
+        nodejs: 'CocosSDK/', electron: 'pink/cli-sdk/', engine: 'pink/engine-sdk/',
+        'npm-components': 'npm/component/', 'npm-parts': 'npm/component/',
     };
     if (!Object.hasOwn(directories, kind)) throw new Error(`Unknown SDK release target: ${kind}`);
     return new URL(directories[kind], downloadRoot(base));
@@ -31,4 +32,11 @@ function sdkArchiveUrl(base, kind, name) {
     return new URL(encodeURIComponent(name), sdkArchiveRoot(base, kind)).href;
 }
 
-module.exports = { downloadRoot, sdkArchiveRoot, sdkArchiveUrl, cliIconUrl };
+function enginePartsFilename(releaseName, engineVersion) {
+    const match = /^cocos-(?:cli|sdk)-((?:mac|win)-\d{12})-/.exec(releaseName);
+    if (!match) return releaseName + '-npm-parts.zip';
+    if (!engineVersion || !/^[\w.+-]+$/.test(engineVersion)) throw new Error('Invalid engine version for npm parts');
+    return `cocos-engine-${match[1]}-${engineVersion}-npm-parts.zip`;
+}
+
+module.exports = { downloadRoot, sdkArchiveRoot, sdkArchiveUrl, cliIconUrl, enginePartsFilename };

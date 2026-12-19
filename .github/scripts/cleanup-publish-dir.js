@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const { createHash } = require('node:crypto');
+const { enginePartsFilename } = require('../../workflow/sdk-archive-url');
 
 function readRecord(file) {
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
@@ -9,9 +10,8 @@ function readRecord(file) {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return undefined; }
 }
 
-function npmComponentFiles(publishDir, name) {
-    const record = readRecord(path.join(publishDir, name, 'npm-components.json'));
-    const zipFilename = name + '-npm-components.zip';
+function npmArchiveFiles(publishDir, name, type, zipFilename) {
+    const record = readRecord(path.join(publishDir, name, type + '.json'));
     if (record?.zipFilename !== zipFilename || !/^[a-f0-9]{64}$/.test(record.zipSha256)) return [];
     const archive = path.join(publishDir, zipFilename);
     if (!fs.lstatSync(archive, { throwIfNoEntry: false })?.isFile()) return [];
@@ -25,7 +25,7 @@ function npmComponentFiles(publishDir, name) {
     }
     if (hash.digest('hex') !== record.zipSha256) return [];
     const files = [zipFilename];
-    const infoFilename = name + '-npm-components.json';
+    const infoFilename = zipFilename.replace(/\.zip$/, '.json');
     const receipt = readRecord(path.join(publishDir, infoFilename));
     if (receipt?.zipFilename === zipFilename && receipt.zipSha256 === record.zipSha256) files.push(infoFilename);
     return files;
@@ -62,7 +62,7 @@ function releaseGroups(publishDir) {
                 files.push(`cocos-engine-sdk-${engine.engineVersion}-${engine.platform}-${engine.arch}-node${engine.nodeAbi}-${engine.sha256}.zip`);
             }
             // Resolve only direct, regular children from the directory listing.
-            groups.push({ mtime: stat.mtimeMs, name, files: files.filter(file => entries.get(file)?.isFile()) });
+            groups.push({ mtime: stat.mtimeMs, name, engineVersion: engine.engineVersion, files: files.filter(file => entries.get(file)?.isFile()) });
         } catch {
             // Leave incomplete or unrecognized releases alone.
         }
@@ -78,17 +78,22 @@ function cleanupOldPublishFiles(publishDir, keepCount = 6) {
         const retained = new Set();
         const obsolete = new Set();
         // Keep each directory with its ZIPs, including Engine ZIPs shared by multiple targets.
-        for (const [index, { name, files }] of releaseGroups(publishDir).entries()) {
+        for (const [index, { name, files, engineVersion }] of releaseGroups(publishDir).entries()) {
             const target = index < keepCount ? retained : obsolete;
             for (const file of [...files, name]) target.add(file);
-            if (target === obsolete) for (const file of npmComponentFiles(publishDir, name)) target.add(file);
+            if (target === obsolete) {
+                for (const file of npmArchiveFiles(publishDir, name, 'npm-components', name + '-npm-components.zip')) target.add(file);
+                if (typeof engineVersion === 'string' && /^[\w.+-]+$/.test(engineVersion)) {
+                    for (const file of npmArchiveFiles(publishDir, name, 'npm-parts', enginePartsFilename(name, engineVersion))) target.add(file);
+                }
+            }
         }
         for (const name of obsolete) {
             if (retained.has(name)) continue;
             const file = path.join(publishDir, name);
             const stat = fs.lstatSync(file);
             if (stat.isDirectory() && !name.endsWith('.zip')) fs.rmSync(file, { recursive: true });
-            else if (stat.isFile() && /(?:\.zip|\.txt|-npm-components\.json)$/.test(name)) fs.unlinkSync(file);
+            else if (stat.isFile() && /(?:\.zip|\.txt|-npm-(?:components|parts)\.json)$/.test(name)) fs.unlinkSync(file);
             else continue;
             console.log('已清理旧发布产物 ' + name);
         }

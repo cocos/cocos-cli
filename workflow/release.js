@@ -10,14 +10,14 @@ const { materializeAssetDbWorkspace } = require('./materialize-asset-db-workspac
 const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath } = require('./release-files');
 const { sourceIdentity, downloadEngineSdk, inspectReleaseEngine, verifyEnginePayload, validateReleaseEngine, prepareReleaseEngineArchive,
     publishEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
-const { sdkArchiveUrl } = require('./sdk-archive-url');
+const { sdkArchiveUrl, enginePartsFilename } = require('./sdk-archive-url');
 const { resolveEnginePath } = require('./engine-path');
 const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
 const { prepareBuiltReleases, validateManagementEnvironment, sendRequests } = require('./upload-release-info');
 const { uploadReleaseArchives, validateFtpEnvironment } = require('./release-ftp');
 const { buildEngineSimulator, portableCcDeclarations } = require('./pack-sdk');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
-const { packReleaseCliComponents, resolveNpmComponentsSource } = require('./release-cli-components');
+const { packReleaseCliComponents, packReleaseEngineParts, resolveNpmComponentsSource } = require('./release-cli-components');
 const { findNativeBinaries, signBinaryFile, notarizeNativeBinaries } = require('./release-macos-sign.cjs');
 
 // Global context to share state between tasks
@@ -195,13 +195,19 @@ function checkReleaseOutput(file) {
     if (fs.lstatSync(file, { throwIfNoEntry: false })) throw new Error('Release output already exists: ' + file);
 }
 
-function checkComponentsOutputs(upload) {
-    const source = context.configs.find(config => config.zip && config.type === 'nodejs')
-        ?? context.configs.find(config => config.zip && config.type === 'electron');
-    if (!source) return;
-    const prefix = releaseDirectory(source.type) + '-npm-components';
-    checkReleaseOutput(prefix + '.zip');
-    if (upload) checkReleaseOutput(prefix + '.json');
+function checkNpmOutput(zipFile, upload) {
+    checkReleaseOutput(zipFile);
+    if (upload) checkReleaseOutput(zipFile.replace(/\.zip$/, '.json'));
+}
+
+async function recordNpmArchive(type, { releaseDir, zipFile }, outputs) {
+    outputs.push(zipFile);
+    const { sha256: zipSha256 } = await hashReleaseZip(zipFile);
+    await fs.writeJson(path.join(releaseDir, type + '.json'), {
+        zipFilename: path.basename(zipFile), zipSha256,
+    }, { spaces: 2, flag: 'wx' });
+    console.log(type === 'npm-components' ? 'CLI npm components ZIP:' : 'Engine npm parts ZIP:', zipFile);
+    return { type, zipFile, zipSha256 };
 }
 
 /**
@@ -634,24 +640,31 @@ async function uploadArchives() {
     }));
     // Validate and freeze the registration payloads before the first remote write.
     context.requests = prepareBuiltReleases(targets, context.engineArchive.receipt);
-    const components = context.results.npmComponents;
-    if (!components) {
-        await uploadReleaseArchives(context.engineArchive, releases);
-    } else {
-        const zipFilename = path.basename(components.zipFile);
-        const zipUrl = sdkArchiveUrl(process.env.DOWNLOAD_BASE_URL, components.type, zipFilename);
-        const infoFile = path.join(context.publishDir, zipFilename.replace(/\.zip$/, '.json'));
-        const receipt = await fs.promises.open(infoFile, 'wx', 0o600);
-        let complete = false;
-        try {
-            await uploadReleaseArchives(context.engineArchive, [...releases, components]);
-            await receipt.writeFile(JSON.stringify({ zipFilename, zipUrl, zipSha256: components.zipSha256 }, null, 2) + '\n');
-            complete = true;
-        } finally {
-            await receipt.close();
-            if (!complete) await fs.remove(infoFile);
+    const npmArchives = [context.results.npmComponents, context.results.npmParts].filter(Boolean);
+    const receipts = [];
+    let complete = false;
+    try {
+        for (const { type, zipFile, zipSha256 } of npmArchives) {
+            const zipFilename = path.basename(zipFile);
+            const zipUrl = sdkArchiveUrl(process.env.DOWNLOAD_BASE_URL, type, zipFilename);
+            const file = zipFile.replace(/\.zip$/, '.json');
+            const handle = await fs.promises.open(file, 'wx', 0o600);
+            receipts.push({ file, handle, type, info: { zipFilename, zipUrl, zipSha256 } });
         }
-        console.log(process.env.GITHUB_ACTIONS === 'true' ? 'Uploaded npm components ZIP' : `Uploaded npm components ZIP: ${zipUrl}`);
+        await uploadReleaseArchives(context.engineArchive, [...releases, ...npmArchives]);
+        for (const { handle, info } of receipts) {
+            await handle.writeFile(JSON.stringify(info, null, 2) + '\n');
+        }
+        complete = true;
+    } finally {
+        await Promise.all(receipts.map(async ({ handle, file }) => {
+            await handle.close();
+            if (!complete) await fs.remove(file);
+        }));
+    }
+    for (const { type, info } of receipts) {
+        const label = type === 'npm-components' ? 'Uploaded npm components ZIP' : 'Uploaded engine npm parts ZIP';
+        console.log(process.env.GITHUB_ACTIONS === 'true' ? label : `${label}: ${info.zipUrl}`);
     }
     for (const target of targets) context.results[target.type] = target;
 }
@@ -676,31 +689,42 @@ async function releaseTask() {
     let failure;
     try {
         await getProjectVersion();
-        const platformSource = context.configs.some(config => config.zip)
+        const zipTarget = context.configs.find(config => config.zip && config.type === 'nodejs')
+            ?? context.configs.find(config => config.zip && config.type === 'electron');
+        const releaseDir = zipTarget && releaseDirectory(zipTarget.type);
+        const platformSource = zipTarget
             ? resolveNpmComponentsSource({ npmPlatforms: context.args.npmPlatforms, upload,
                 notarize: context.configs.some(config => config.zip && config.notarize) }) : undefined;
-        if (platformSource) checkComponentsOutputs(upload);
-        else if (context.configs.some(config => config.zip)) console.log('Skipping npm components ZIP; no separate platform package source was selected');
+        if (platformSource) checkNpmOutput(releaseDir + '-npm-components.zip', upload);
+        else if (zipTarget) console.log('Skipping npm components ZIP; no separate platform package source was selected');
+        if (releaseDir && context.args.publishName) checkNpmOutput(releaseDir + '-npm-parts.zip', upload);
         await selectPreparedEngine();
         await clean();
         await updateRepos();
+        if (releaseDir) {
+            const engineVersion = context.engine?.receipt.version ?? context.source?.version
+                ?? (await fs.readJson(path.join(resolveEnginePath(context.rootDir), 'package.json'))).version;
+            checkNpmOutput(path.join(context.publishDir, enginePartsFilename(path.basename(releaseDir), engineVersion)), upload);
+        }
         await installDeps();
         await buildSimulatorArtifacts();
         await readIgnorePatterns();
         await prepareEngineArchive();
         await scanProjectFiles(upload);
         context.results = await buildReleaseTargets(outputs);
+        if (releaseDir) {
+            // Use the signed bundle when present. Electron ships separately from its verified engine snapshot.
+            const source = context.results.nodejs?.zipFile
+                ? path.join(releaseDir, 'packages', 'engine')
+                : context.engineArchive?.snapshot ?? context.engine?.snapshot;
+            const parts = await packReleaseEngineParts({ root: context.rootDir, source, releaseDir });
+            context.results.npmParts = await recordNpmArchive('npm-parts', parts, outputs);
+        }
         const components = await packReleaseCliComponents(context.results, {
             platformSource, root: context.rootDir,
         });
         if (components) {
-            outputs.push(components.zipFile);
-            const { sha256 } = await hashReleaseZip(components.zipFile);
-            await fs.writeJson(path.join(components.releaseDir, 'npm-components.json'), {
-                zipFilename: path.basename(components.zipFile), zipSha256: sha256,
-            }, { spaces: 2, flag: 'wx' });
-            context.results.npmComponents = { type: 'npm-components', zipFile: components.zipFile, zipSha256: sha256 };
-            console.log(`CLI npm components ZIP: ${components.zipFile}`);
+            context.results.npmComponents = await recordNpmArchive('npm-components', components, outputs);
         }
         if (context.engineArchive?.pendingPublish) {
             context.engineArchive.file = await publishEngineArchive(context.engineArchive, context.publishDir);

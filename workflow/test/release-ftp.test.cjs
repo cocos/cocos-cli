@@ -42,7 +42,7 @@ test('publishes the Engine, CLI and npm components ZIPs to their download direct
                 const target = {
                     '/releases/CocosSDK/': 'node.zip',
                     '/releases/pink/cli-sdk/': 'electron.zip',
-                    '/releases/npm/component/': 'components.zip',
+                    '/releases/npm/component/': uploaded.some(([source]) => source === 'out/components.zip') ? 'parts.zip' : 'components.zip',
                 }[directory] ?? (locks.length ? 'original.zip' : engineRecordName(receipt));
                 assert.equal(command, 'MKD .lock-' + target);
             } else {
@@ -73,6 +73,7 @@ test('publishes the Engine, CLI and npm components ZIPs to their download direct
         { type: 'nodejs', zipFile: 'out/node.zip', zipSha256: 'd'.repeat(64) },
         { type: 'electron', zipFile: 'out/electron.zip', zipSha256: 'd'.repeat(64) },
         { type: 'npm-components', zipFile: 'out/components.zip', zipSha256: 'd'.repeat(64) },
+        { type: 'npm-parts', zipFile: 'out/parts.zip', zipSha256: 'd'.repeat(64) },
     ];
     await uploadReleaseArchives({ file: 'download/original.zip', receipt }, cli, env, client);
     assert.deepEqual(uploaded, [
@@ -81,17 +82,18 @@ test('publishes the Engine, CLI and npm components ZIPs to their download direct
         ['out/node.zip', '/releases/CocosSDK/node.zip'],
         ['out/electron.zip', '/releases/pink/cli-sdk/electron.zip'],
         ['out/components.zip', '/releases/npm/component/components.zip'],
+        ['out/parts.zip', '/releases/npm/component/parts.zip'],
     ]);
     assert.equal(closed, true);
     uploaded.length = 0;
     await uploadReleaseArchives({ reused: true }, cli, env, client);
-    assert.deepEqual(uploaded.map(([source]) => source), ['out/node.zip', 'out/electron.zip', 'out/components.zip']);
+    assert.deepEqual(uploaded.map(([source]) => source), ['out/node.zip', 'out/electron.zip', 'out/components.zip', 'out/parts.zip']);
     client.rename = async () => { throw new Error('FTP denied rename'); };
     closed = false;
     await assert.rejects(uploadReleaseArchives({ file: 'download/original.zip', receipt }, cli, env, client), /denied rename/);
     assert.equal(pending, undefined);
     assert.deepEqual(locks, []);
-    assert.equal(uploaded.length, 3);
+    assert.equal(uploaded.length, 4);
     assert.equal(closed, true);
 });
 
