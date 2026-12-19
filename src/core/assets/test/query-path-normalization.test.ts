@@ -89,6 +89,20 @@ describe('asset query path normalization', () => {
         jest.restoreAllMocks();
     });
 
+    it('finds registered masks by the reflected animation graph type', () => {
+        const assetQuery = require('../manager/query').default as typeof import('../manager/query').default;
+        const mask = { uuid: 'mask' };
+        mockAssetDBMap.assets.uuid2asset = new Map([[mask.uuid, mask]]);
+        jest.spyOn(assetQuery, 'queryAssetProperty').mockReturnValue('cc.AnimationMask');
+
+        const types = ['cc.animation.AnimationMask'];
+        expect(assetQuery.queryAssets({ ccType: types })).toEqual([mask]);
+        expect(types).toEqual(['cc.animation.AnimationMask']);
+        expect(assetQuery.queryAssets({ ccType: 'cc.animation.AnimationMask' })).toEqual([mask]);
+        expect(assetQuery.queryAssets({ ccType: 'cc.AnimationMask' })).toEqual([mask]);
+        expect(assetQuery.queryAssets({ ccType: 'cc.AnimationClip' })).toEqual([]);
+    });
+
     it('queryAssetInfo should normalize a database-name relative asset path', () => {
         const assetQuery = require('../manager/query').default as typeof import('../manager/query').default;
         const assetInfo = {
