@@ -204,15 +204,14 @@ interface PlatformLoaderSession {
 
 const platformLoaderSessions = new Map<string, PlatformLoaderSession>();
 
-function tokenDigest(token: string) {
-    return createHash('sha256').update(token).digest('hex');
+function tokenDigest(token = process.env.COCOS_PLATFORM_ACCESS_TOKEN?.trim()) {
+    return token ? createHash('sha256').update(token).digest('hex') : '';
 }
 
 function currentPlatformSession(root: string) {
     const session = platformLoaderSessions.get(root);
     if (!session) return;
-    const token = process.env.COCOS_PLATFORM_ACCESS_TOKEN?.trim();
-    if (token && session.tokenDigest === tokenDigest(token)) return session;
+    if (session.tokenDigest === tokenDigest()) return session;
     platformLoaderSessions.delete(root);
     session.close();
 }
@@ -252,6 +251,8 @@ async function initializePlatformLoader(root: string, platform: string, key: { e
 }
 
 type DiscoveredPlatform = IPlatformRegisterInfo & { session?: PlatformLoaderSession };
+type AssetProcessors = Record<string, (...args: unknown[]) => unknown>;
+type PlatformExtension = { info: IPluginRegisterInfo; processors: AssetProcessors };
 
 /**
  * 读一个平台目录声明的平台。usable 说这个目录现在能不能用（按组件下载的 CLI 里，解压到一半的目录不能用）：
@@ -349,13 +350,16 @@ export class PluginManager extends EventEmitter {
 
     private platformRegisterInfoPool: Map<string, IPlatformRegisterInfo> = new Map();
     private readonly platformSessions = new Map<string, PlatformLoaderSession>();
+    // Host extensions outlive a login. Keep only their own contributions, never the
+    // protected platform's exports or the merged configuration.
+    private readonly platformExtensions = new Map<string, PlatformExtension[]>();
     private sessionGeneration = 0;
     /** 平台由宿主自己注册（init({ discovery: 'external' })）：不扫本机的平台目录，也不为没注册的平台下载组件 */
     private externalDiscovery = false;
     /** 扫到过的平台目录。目录里的翻译和配置里的显示名每个目录只处理一次 */
     private readonly scannedPlatformPaths = new Set<string>();
     /** 正在备的平台。同一个平台同时来的几个请求等同一次，不各自去注册 */
-    private readonly ensuringPlatforms = new Map<string, Promise<boolean>>();
+    private readonly ensuringPlatforms = new Map<string, { digest: string; promise: Promise<boolean> }>();
 
     public useExternalDiscovery(): void {
         this.externalDiscovery = true;
@@ -420,7 +424,7 @@ export class PluginManager extends EventEmitter {
                 throw new Error(`Invalid build platform config: platform=${platform} provider=${extensionId} root=${root} field=textureCompressConfig; expected a known platformType and support.rgb/support.rgba string arrays.`);
             }
         }
-        const processors: Record<string, (...args: unknown[]) => unknown> = {};
+        const processors: AssetProcessors = {};
         if (input.assetHandlers) {
             const module = Utils.File.requireFile(input.assetHandlers);
             for (const name of CustomAssetHandlerTypes) {
@@ -449,6 +453,15 @@ export class PluginManager extends EventEmitter {
         for (const field of fields) { Object.assign(draft, { [field]: lodash.cloneDeep(this[field]) }); }
         if (info.type === 'register') { draft.registerPlatform(info); }
         const defaults = draft.prepareInternalRegistration(info);
+        const session = this.platformSessions.get(platform);
+        const extensions = session && info.type === 'register'
+            ? lodash.cloneDeep(this.platformExtensions.get(session.root) ?? []) : [];
+        // Restore extensions in registration order in the same draft, so a failed
+        // login or metadata update cannot expose a partially registered platform.
+        for (const extension of extensions) {
+            this.translateConfigDisplayFields(extension.info.config);
+            lodash.merge(defaults, draft.prepareInternalRegistration(extension.info));
+        }
         const nodes = createBuilderPlatformMetadataNodes(platform, {
             commonOptionConfigs: builderConfig.commonOptionConfigs as unknown as Record<string, ICocosConfigurationPropertySchema>,
             useCacheDefaults: {},
@@ -473,6 +486,20 @@ export class PluginManager extends EventEmitter {
                 group.support.rgba = lodash.union(group.support.rgba, texture.support.rgba);
             }
         }
+        this.commitRegistration(info, extensionId, processors);
+        for (const extension of extensions) {
+            this.commitRegistration(extension.info, extension.info.pkgName!, extension.processors);
+        }
+        if (session && info.type === 'plugin') {
+            const saved = this.platformExtensions.get(session.root) ?? [];
+            saved.push({ info: lodash.cloneDeep(info), processors });
+            this.platformExtensions.set(session.root, saved);
+        }
+    }
+
+    private commitRegistration(info: IBuilderRegisterInfo, extensionId: string, processors: AssetProcessors) {
+        const { platform, config } = info;
+        const pkgName = info.pkgName || platform;
         for (const [ruleName, rule] of Object.entries(config.verifyRuleMap || {})) {
             validatorManager.addRule(ruleName, rule, platform + pkgName);
         }
@@ -483,7 +510,7 @@ export class PluginManager extends EventEmitter {
                 if (processors[name]) { handlers[name][pkgName] = processors[name]; }
             }
         }
-        this.registrationOwners.set(slot, extensionId);
+        this.registrationOwners.set(JSON.stringify([platform, pkgName]), extensionId);
     }
 
     private assertSessionGeneration(generation: number) {
@@ -595,19 +622,24 @@ export class PluginManager extends EventEmitter {
         if (this.checkPlatform(platform)) {
             return true;
         }
-        // 同时来的请求（MCP 里并发的构建、阶段任务）共用一次：各做各的话，后一个会在前一个注册完之后再注册一遍，报注册冲突
-        let pending = this.ensuringPlatforms.get(platform);
-        if (!pending) {
-            pending = (async () => {
-                if (!platform || !(await this.resolvePlatformInfo(platform))) {
-                    return false;
-                }
-                await this.register(platform);
-                return this.checkPlatform(platform);
-            })().finally(() => this.ensuringPlatforms.delete(platform));
-            this.ensuringPlatforms.set(platform, pending);
-        }
-        return pending;
+        if (!platform) return false;
+        const digest = tokenDigest();
+        const pending = this.ensuringPlatforms.get(platform);
+        if (pending?.digest === digest) return pending.promise;
+
+        // A different login must not wait for an earlier key request. Only the
+        // current operation can register the platform or remove its pending entry.
+        const isCurrent = (): boolean => this.ensuringPlatforms.get(platform)?.promise === promise;
+        const promise: Promise<boolean> = (async () => {
+            const info = await this.resolvePlatformInfo(platform);
+            if (!info || !isCurrent() || digest !== tokenDigest()) return false;
+            await this.register(platform);
+            return isCurrent() && digest === tokenDigest() && this.checkPlatform(platform);
+        })().finally(() => {
+            if (isCurrent()) this.ensuringPlatforms.delete(platform);
+        });
+        this.ensuringPlatforms.set(platform, { digest, promise });
+        return promise;
     }
 
     public async register(platform: string) {
@@ -1677,6 +1709,7 @@ export class PluginManager extends EventEmitter {
         required: string[];
     };
     public getAssetHandlers(type: ICustomAssetHandlerType, platform?: string) {
+        this.discardExpiredPlatforms();
         const scoped = platform ? this.platformAssetHandlers.get(platform)?.[type] : undefined;
         const handles = { ...this.assetHandlers[type], ...scoped };
         const pkgNames = Object.keys(handles);
