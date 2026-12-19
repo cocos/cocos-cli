@@ -18,6 +18,10 @@
  * 平台插件有两个来源，只用一个：
  * - 设了 COCOS_NPM_URL：按平台发布锁从下载源取加密的平台包（和 release、pack:cli-sdk 用同一套下载和校验），每个包一个组件；
  * - 没设：--platforms 指的目录，不给就是 CLI 自己的 packages/platforms，按目录里的原样打。
+ *
+ * 加密的平台包不属于 CLI 的修订号：CLI 只发布一份，平台包是发布“进”这个修订号的，平台重新发布之后换成新的。
+ * 密钥由服务端保管的包是给一个合作方加密的（cocosPlatformKey.channelCode），登记在索引的 partners.<合作方> 下，
+ * 一个下载源里可以有多个合作方的包；装的时候 CLI 按 client 取自己那个合作方的。每次运行发布一个合作方的包。
  */
 'use strict';
 
@@ -45,6 +49,8 @@ const hostKey = () => `${process.platform}-${process.arch}`;
 /** 每个加密平台包都带着原生加载器的机器（发布记录必须有这两个，见 release-platform-npm.cjs） */
 const PROTECTED_PLATFORM_HOSTS = ['win32-x64', 'darwin-arm64'];
 const megabytes = bytes => `${(bytes / 1048576).toFixed(1)} MB`;
+/** 合作方的名字是索引里的键，CLI 拿 client 的名字来对。只收字母、数字和 . _ - */
+const PARTNER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /**
  * 公开档里额外放行的平台（--public-platforms）各自的组件。只放行加密的平台包：
@@ -378,10 +384,15 @@ async function planProtectedPlatforms({ release }) {
         const platform = packaged.contributes?.builder?.platform;
         if (typeof platform !== 'string' || !platform) throw new Error(`Platform package ${directory} of the platform release names no build platform`);
         const serverKey = Boolean(packaged.cocosPlatformKey) && typeof packaged.cocosPlatformKey === 'object';
+        // 密钥由服务端保管的包只有它的合作方领得到钥匙：记下是哪个合作方，索引里按合作方分开登记
+        const partner = serverKey ? packaged.cocosPlatformKey.channelCode : undefined;
+        if (serverKey && (typeof partner !== 'string' || !PARTNER_NAME.test(partner))) {
+            throw new Error(`Platform package ${directory} of the platform release does not name the partner its key belongs to (cocosPlatformKey.channelCode)`);
+        }
         const pending = needDependencies.includes(`${PLATFORMS_DIR}/${directory}/`);
         plugins.push({
             component: pluginComponent(directory), platform, title: `${platform} target (protected platform package ${directory})`,
-            files: own, protected: true, ...(serverKey ? { serverKey: true } : {}), ...(pending ? { pendingDependencies: directory } : {}),
+            files: own, protected: true, directory, ...(serverKey ? { serverKey: true, partner } : {}), ...(pending ? { pendingDependencies: directory } : {}),
         });
     }
     return { plugins, lockSha256: metadata.platformReleaseLockSha256 };
@@ -461,8 +472,9 @@ function markHostGenerated(files, hostFiles) {
  * dryRun：只看不改。真正打包（不是 dry-run）时和 CLI SDK 一样核对、必要时重新取一遍本机已装的工具。
  * 设了 COCOS_NPM_URL 时平台插件来自平台发布锁（见 planProtectedPlatforms）；platformRelease 是传给下载那一步的参数（测试用）。
  * 这里不装加密平台包的运行时依赖：修订号用不着它们，要发布的那几个在选定组件之后才装（installPlatformComponentDependencies）。
+ * platformPackages 为 false：只要修订号（打入口时）。加密的平台包不进修订号，这时不去下载平台发布。
  */
-async function planCliComponents({ source, platforms, dryRun = true, platformRelease }) {
+async function planCliComponents({ source, platforms, dryRun = true, platformRelease, platformPackages = true }) {
     const fromRelease = usesPlatformReleaseLock();
     if (fromRelease && platforms) {
         throw new Error('COCOS_NPM_URL is set, so platform plugins come from the platform release it names; --platforms would pack a directory as it is. Use one of the two.');
@@ -518,20 +530,21 @@ async function planCliComponents({ source, platforms, dryRun = true, platformRel
     const platformMap = { ...catalog.platforms };
 
     const directory = fromRelease ? undefined : platforms ?? (fs.existsSync(path.join(root, PLATFORMS_DIR)) ? path.join(root, PLATFORMS_DIR) : undefined);
-    const release = fromRelease ? await planProtectedPlatforms({ release: platformRelease }) : undefined;
+    const release = fromRelease && platformPackages ? await planProtectedPlatforms({ release: platformRelease }) : undefined;
     for (const plugin of release ? release.plugins : directory ? await planPlatformPlugins(directory) : []) {
         if (components[plugin.component]) throw new Error(`Platform plugin component name is taken: ${plugin.component}`);
         if (platformMap[plugin.platform]) throw new Error(`Platform "${plugin.platform}" is provided by both ${platformMap[plugin.platform]} and ${plugin.component}`);
         // 插件挂在构建流程上
         components[plugin.component] = {
             title: plugin.title, deps: [graph.owner['builder-common']], packs: [], files: plugin.files, packages: [], plugin: true,
-            ...(plugin.protected ? { protected: true } : {}), ...(plugin.serverKey ? { serverKey: true } : {}),
+            ...(plugin.protected ? { protected: true, directory: plugin.directory } : {}),
+            ...(plugin.serverKey ? { serverKey: true, partner: plugin.partner } : {}),
             ...(plugin.pendingDependencies ? { pendingDependencies: plugin.pendingDependencies } : {}),
         };
         platformMap[plugin.platform] = plugin.component;
         if (plugin.protected) {
             // 加密的平台包是给这台机器裁好的：只带这台机器的原生加载器，package.json 里写着这台机器的 os / cpu，
-            // 依赖也是在这台机器上装的。整个组件按机器发布，不进与机器无关的修订号；修订号里记的是平台发布锁（见 cliRevision）。
+            // 依赖也是在这台机器上装的。整个组件按机器发布，不进修订号（见 cliRevision）。
             for (const file of plugin.files) hostFiles.add(file.path);
             continue;
         }
@@ -588,8 +601,9 @@ function convertedLineEndings(root, portable) {
  * 各台机器的本机专用压缩包才能放进同一个目录。
  * 修订号按字节算，所以 git 把换行转掉的 checkout（Windows 上 core.autocrlf=true 的默认行为）不能用来发布：
  * 算出来的是另一个修订号，压缩包会落到入口永远不去找的目录。发现这种 checkout 直接报错，不去猜哪些文件该按文本归一。
- * 加密的平台包按机器发布，文件不进修订号，进修订号的是平台发布锁的摘要：它在每台机器上都一样，
- * 平台包换了（重新加密、换了提交）它就变，新的平台包不会落进旧修订号、被当成“已经发布过”而留着旧的压缩包。
+ * 加密的平台包不进修订号，平台发布锁也不进：同一份 CLI 只有一个修订号，哪个合作方的平台包、平台包发布了几次都不改它。
+ * 平台包换了（重新加密、换了提交）之后在同一个修订号下重新发布，索引里每个压缩包记着它来自哪次平台发布，
+ * 不是同一次的不会被当成“已经发布过”而留着（见 packCliComponents）。
  */
 async function cliRevision(planned) {
     // Platform plugins live outside planned.files; their portable files still change the revision.
@@ -610,7 +624,6 @@ async function cliRevision(planned) {
     const hashes = await mapLimit(portable, fileHash);
     const hash = crypto.createHash('sha256');
     const entries = portable.map((file, index) => [file.path, hashes[index]]);
-    if (planned.platformRelease) entries.push([`${PLATFORMS_DIR}/`, `release-lock:${planned.platformRelease.lockSha256}`]);
     hash.update(JSON.stringify(entries.sort((a, b) => a[0] < b[0] ? -1 : 1)));
     return `sha256:${hash.digest('hex')}`;
 }
@@ -781,6 +794,7 @@ async function packCliComponents(options) {
             const component = planned.components[name];
             return {
                 name, artifact: component.artifact, deps: component.deps, files: component.files.length, unpackedBytes: component.unpackedBytes, packages: component.packages.length,
+                ...(component.partner ? { partner: component.partner } : {}),
                 ...(component.pendingDependencies ? { dependencies: 'installed when packing, not counted here' } : {}),
             };
         }),
@@ -849,13 +863,39 @@ async function packCliComponents(options) {
                     : '')
                 + 'Nothing was written.');
         }
+        // 一个组件名、一个构建平台，要么是所有 client 共用的，要么是按合作方登记的，不能两边都有：
+        // 装的时候某个合作方看到的是共用的加上它自己的，两边重名就不知道该装哪个。什么都不写，直接报错。
+        const shared = new Set(requested.filter(name => !planned.components[name].partner));
+        const partnerOwned = new Set(requested.filter(name => planned.components[name].partner));
+        const partnerEntries = Object.entries(existingIndex?.partners || {});
+        const clash = [
+            ...[...partnerOwned].filter(name => existingIndex?.components?.[name]).map(name => `component ${name} is already published for every client`),
+            ...[...shared].flatMap(name => partnerEntries.filter(([, own]) => own.components?.[name]).map(([partner]) => `component ${name} is already published for the partner ${partner}`)),
+            ...Object.entries(selectedPlatforms).flatMap(([platform, name]) => partnerOwned.has(name)
+                ? (existingIndex?.platforms?.[platform] ? [`platform ${platform} is already provided for every client by ${existingIndex.platforms[platform]}`] : [])
+                : partnerEntries.filter(([, own]) => own.platforms?.[platform]).map(([partner]) => `platform ${platform} is already provided for the partner ${partner}`)),
+        ];
+        if (clash.length) {
+            throw new Error(`${indexFile}: ${clash.join('; ')}. A component or a platform is either shared by every client or published per partner, not both. `
+                + 'Publish into a new directory, or remove that revision first. Nothing was written.');
+        }
         await fsp.mkdir(directory, { recursive: true });
         const index = existingIndex || {
             schemaVersion: 1, cliVersion: planned.version, revision: summary.revision, ...(publicProfile ? { profile: 'public' } : {}), components: {}, platforms: {},
         };
+        /** 这个组件登记在哪：共用的在 components 下，给一个合作方加密的平台包在 partners.<合作方>.components 下 */
+        const holderOf = name => {
+            const partner = planned.components[name].partner;
+            if (!partner) return index;
+            index.partners ??= {};
+            return index.partners[partner] ??= { components: {}, platforms: {} };
+        };
         // 只列组件真的在索引里的平台：没发布的组件不能让它的平台被当成装得上
         const advertise = () => {
-            index.platforms = Object.fromEntries(Object.entries({ ...index.platforms, ...selectedPlatforms }).filter(([, name]) => index.components[name]));
+            const listed = (holder, own) => Object.fromEntries(Object.entries({ ...holder.platforms, ...own }).filter(([, name]) => holder.components[name]));
+            const platformsOf = partner => Object.fromEntries(Object.entries(selectedPlatforms).filter(([, name]) => planned.components[name].partner === partner));
+            index.platforms = listed(index, platformsOf(undefined));
+            for (const [partner, own] of Object.entries(index.partners || {})) own.platforms = listed(own, platformsOf(partner));
         };
         for (const item of summary.components) {
             const component = planned.components[item.name];
@@ -866,12 +906,15 @@ async function packCliComponents(options) {
                 item.skipped = `portable archives are published from ${PORTABLE_PUBLISHER} only`;
                 continue;
             }
-            const entry = index.components[item.name] ??= { title: component.title, deps: component.deps, packs: component.packs, artifacts: {} };
-            Object.assign(entry, { title: component.title, deps: component.deps, packs: component.packs });
+            const entry = holderOf(item.name).components[item.name] ??= { title: component.title, deps: component.deps, packs: component.packs, artifacts: {} };
+            // directory：加密的平台包整个占着 packages/platforms 下的这个目录，装的时候先清掉里面原来的包
+            Object.assign(entry, { title: component.title, deps: component.deps, packs: component.packs, ...(component.directory ? { directory: component.directory } : {}) });
             const baseName = `${item.name}${item.artifact === 'any' ? '' : `-${item.artifact}`}`;
             const existing = entry.artifacts[item.artifact];
-            if (existing && !options.force && await isPublishedArchive(summary.output, existing)) {
-                // 修订号相同，内容就相同；已经发布的压缩包不重写，装过它的机器记着它的摘要。
+            // 加密的平台包不在修订号里：同一个修订号下，它来自哪次平台发布记在压缩包上，不是这一次的就换掉
+            const release = component.protected ? planned.platformRelease.lockSha256 : undefined;
+            if (existing && !options.force && existing.release === release && await isPublishedArchive(summary.output, existing)) {
+                // 修订号相同（加密的平台包：平台发布相同），内容就相同；已经发布的压缩包不重写，装过它的机器记着它的摘要。
                 // 只留和索引记的摘要对得上的：文件在、内容坏了的，下面重新打一份，索引改记新打的这份
                 Object.assign(item, { sha256: existing.sha256, bytes: existing.bytes, kept: true });
                 continue;
@@ -880,18 +923,23 @@ async function packCliComponents(options) {
             // 压缩包按内容命名（<名字>-<摘要前缀>.tgz）：同一个下载地址永远是同一份内容，--force 重打出不同内容也不会动已经发布的文件
             const archive = await writeArchive(component.files, planned.root, directory, baseName);
             Object.assign(item, { sha256: archive.sha256, bytes: archive.bytes });
-            entry.artifacts[item.artifact] = { file: `${relative}/${archive.file}`, sha256: archive.sha256, bytes: archive.bytes, files: item.files, unpackedBytes: item.unpackedBytes };
+            entry.artifacts[item.artifact] = {
+                file: `${relative}/${archive.file}`, sha256: archive.sha256, bytes: archive.bytes, files: item.files, unpackedBytes: item.unpackedBytes,
+                ...(release ? { release } : {}),
+            };
         }
         // 索引到这里才写，而且只写一次：压缩包先全部写好，依赖查过都在，再整体替换。
         // 中途停下的话，下载源上还是上一份索引；不会出现组件已经登记、它依赖的组件还没写进来的索引。
         advertise();
-        for (const [name, component] of Object.entries(index.components)) {
+        // 合作方的平台包依赖的是共用的组件
+        const listedComponents = [...Object.entries(index.components), ...Object.values(index.partners || {}).flatMap(own => Object.entries(own.components))];
+        for (const [name, component] of listedComponents) {
             const absent = component.deps.filter(dep => !index.components[dep]);
             if (absent.length) throw new Error(`${indexFile}: component "${name}" depends on ${absent.join(', ')}, which ${absent.length > 1 ? 'are' : 'is'} not in the index`);
         }
         // 索引只登记还在的压缩包。这次运行期间这个修订号的目录被人删掉（清掉一次发错的发布）的话，
         // 压缩包跟着没了；照写索引会得到一份指向不存在文件的索引，而且这次运行还报成功。
-        const gone = Object.values(index.components).flatMap(component => Object.values(component.artifacts))
+        const gone = listedComponents.flatMap(([, component]) => Object.values(component.artifacts))
             .map(artifact => artifact.file).filter(file => !fs.existsSync(path.join(summary.output, file)));
         if (gone.length) {
             throw new Error(`${indexFile} would list ${gone.length} archive${gone.length > 1 ? 's' : ''} that ${gone.length > 1 ? 'are' : 'is'} not in ${summary.output} (${gone.slice(0, 3).join(', ')}${gone.length > 3 ? ', ...' : ''}). `
@@ -939,7 +987,8 @@ async function main() {
             + '--platforms is a directory of platform plugins; each becomes a component of its own. Default: packages/platforms of the CLI, if present.\n'
             + 'With COCOS_NPM_URL set, platform plugins are the protected platform packages of the platform release in that directory instead\n'
             + '    (the same download and checks as npm run release); --platforms is refused. Their components are published per machine.\n'
-            + '    The revision then follows the platform release: publish from every machine against the same one (COCOS_PLATFORM_RELEASE_LOCK_SHA256 pins it).\n'
+            + '    They are not part of the revision: the CLI is published once, and a new platform release replaces its packages under the same revision.\n'
+            + '    A package with a server-managed key is listed for the partner it is encrypted for; run once per partner into the same directory.\n'
             + '--public-platforms adds the components of these build platforms (for example openpaas) to the public profile. Protected platform packages only.\n'
             + 'Archives already published for the same revision are kept unless --force is given.');
         return;

@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { availableComponents, cliInstall, componentsFor, describeComponents, ensureComponents, unprovidedPlatforms } from './components';
+import { availableComponents, cliInstall, componentsFor, describeComponents, describeOtherClients, ensureComponents, unprovidedPlatforms } from './components';
 import { megabytes } from './store';
 
 /**
@@ -29,10 +29,15 @@ export class ComponentCommand {
                         return;
                     }
                     console.log(`Registry: ${report.registry ?? 'not configured'}`);
+                    console.log(`Client: ${report.partner}`);
                     const width = Math.max(...report.components.map(item => item.name.length));
                     for (const item of report.components) {
                         const size = item.bytes === undefined ? 'not published for this machine' : megabytes(item.bytes);
-                        console.log(`  ${item.installed ? 'installed    ' : 'not installed'}  ${item.name.padEnd(width)}  ${size.padStart(9)}  ${item.title}`);
+                        const state = item.outdated ? 'outdated     ' : item.installed ? 'installed    ' : 'not installed';
+                        console.log(`  ${state}  ${item.name.padEnd(width)}  ${size.padStart(9)}  ${item.title}`);
+                    }
+                    if (report.components.some(item => item.outdated)) {
+                        console.log(`Outdated: the registry has a newer release of that platform package. Run: ${cliInstall().command} component install <component>`);
                     }
                 } catch (error) {
                     console.error('Failed to list CLI components:', error instanceof Error ? error.message : error);
@@ -41,7 +46,7 @@ export class ComponentCommand {
             });
 
         component.command('install [components...]')
-            .description('Download CLI components ahead of use, together with the components they need')
+            .description('Download CLI components ahead of use, together with the components they need; brings installed platform packages up to the registry\'s current release')
             .option('-p, --platform <platform...>', 'Install what building these target platforms needs')
             .option('--all', 'Install every component published for this machine')
             .action(async (components: string[], options: { platform?: string[]; all?: boolean }) => {
@@ -53,10 +58,12 @@ export class ComponentCommand {
                         return;
                     }
                     // 写错的、下载源没有的平台要说出来：和别的平台写在一起时不能当作没看见，否则准备离线机器的人到构建时才发现
-                    const { unknown, provided } = options.all ? { unknown: [], provided: [] } : await unprovidedPlatforms(options.platform ?? []);
+                    const { unknown, provided, otherClients } = options.all
+                        ? { unknown: [], provided: [], otherClients: [] } : await unprovidedPlatforms(options.platform ?? []);
                     if (unknown.length) {
                         console.error(`The registry has no CLI component for the target platform${unknown.length > 1 ? 's' : ''} ${unknown.join(', ')}. Nothing was installed. `
-                            + (provided.length ? `Platforms it provides: ${provided.join(', ')}.` : 'It provides no target platform.'));
+                            + (provided.length ? `Platforms it provides: ${provided.join(', ')}.` : 'It provides no target platform.')
+                            + (otherClients.length ? ` ${describeOtherClients(otherClients, install)}` : ''));
                         process.exitCode = 1;
                         return;
                     }
@@ -70,7 +77,8 @@ export class ComponentCommand {
                         process.exitCode = 1;
                         return;
                     }
-                    const installed = await ensureComponents(requested);
+                    // 明确要求安装时，装着的加密平台包也换成下载源现在登记的那一份
+                    const installed = await ensureComponents(requested, install, { update: true });
                     console.log(installed.length
                         ? `Installed CLI components: ${installed.join(', ')}`
                         : `Nothing to install: ${options.all ? 'every CLI component published for this machine is' : `${requested.join(', ')} and the components they need are`} already in place.`);

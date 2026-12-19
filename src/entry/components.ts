@@ -6,6 +6,9 @@
  * 组件怎么划分写在 catalog.json 里，下载源由 workflow/pack-cli-components.js 生成。
  *
  * 只有 npm 装的命令入口、以及由它装出来的目录才会下载组件；源码目录和整包 CLI SDK 当作完整的，不下载也不检查。
+ *
+ * 加密的平台包是给一个合作方加密的，别的合作方领不到它的钥匙。同一份 CLI（同一个修订号）给所有合作方用：
+ * 下载源的索引里这些包按合作方分开登记（partners），CLI 按自己的 client 取自己那个合作方的。
  */
 import { createHash } from 'crypto';
 import { existsSync, readdirSync, readFileSync } from 'fs';
@@ -38,7 +41,23 @@ export interface CliComponent {
     /** 组成这个组件的能力包 */
     packs: string[];
     /** 键是 any，或者 <系统>-<CPU 架构> */
-    artifacts: Record<string, RegistryArtifact>;
+    artifacts: Record<string, CliArtifact>;
+    /** 加密的平台包：整个占着 packages/platforms 下的这个目录，装之前先清掉里面原来的包 */
+    directory?: string;
+}
+
+export interface CliArtifact extends RegistryArtifact {
+    /**
+     * 加密的平台包来自哪次平台发布。这些包不在修订号里，同一个修订号下会换成新的；
+     * 别的压缩包没有这一项，同一个修订号下内容不变。
+     */
+    release?: string;
+}
+
+/** 只给一个合作方的组件和平台：给它加密的平台包 */
+export interface CliPartnerComponents {
+    components: Record<string, CliComponent>;
+    platforms: Record<string, string>;
 }
 
 /** 一个 CLI 修订号的索引，在下载源的 <版本>/<修订号前 12 位>/index.json */
@@ -51,6 +70,11 @@ export interface CliIndex {
     components: Record<string, CliComponent>;
     /** 构建目标平台 → 提供它的组件 */
     platforms: Record<string, string>;
+    /**
+     * 合作方 → 只给它的组件和平台。下载源里每个合作方的都在；
+     * CLI 用的索引（cachedIndex、loadIndex 给出的）里，自己那个合作方的已经并进 components 和 platforms。
+     */
+    partners?: Record<string, CliPartnerComponents>;
 }
 
 export interface InstalledComponent {
@@ -59,6 +83,8 @@ export interface InstalledComponent {
     artifact: string;
     /** 装这个组件的机器（系统-CPU 架构） */
     host?: string;
+    /** 装的是给这个合作方的那一份。所有 client 共用的组件没有这一项 */
+    partner?: string;
     sha256: string;
     bytes: number;
     files: number;
@@ -78,9 +104,25 @@ export interface CliInstall {
     engineRegistry?: string;
     /** 命令的名字，用在帮助和提示里 */
     command: string;
+    /** 这份 CLI 以哪个合作方的身份运行：决定装哪个合作方的加密平台包。见 resolvePartner */
+    partner: string;
 }
 
 const DEFAULT_COMMAND = 'cocos';
+/** 没有另外指定 client 时的合作方：CLI 自己 */
+export const DEFAULT_PARTNER = 'cocos-cli';
+/** 给 client 起名的环境变量。授权、领平台包的钥匙用的也是它 */
+export const CLIENT_ENV = 'COCOS_OAUTH_CLIENT_ID';
+/** 合作方的名字，和发布脚本（workflow/pack-cli-components.js 的 PARTNER_NAME）一致 */
+const isPartnerName = (name: string) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name);
+
+/**
+ * 合作方就是 client 的名字：平台包是给哪个 client 加密的，哪个 client 才领得到它的钥匙。
+ * 这里只读环境变量，不读授权记录：入口包里没有授权那部分代码，而且装哪个包不该取决于有没有授权过。
+ */
+export function resolvePartner(env: NodeJS.ProcessEnv = process.env): string {
+    return env[CLIENT_ENV]?.trim() || DEFAULT_PARTNER;
+}
 
 /** Registry locations that mean the same from any cwd: URLs stay, directories become absolute. */
 function normalizeCliRegistry(value: string | undefined, base: string = process.cwd()): string | undefined {
@@ -122,7 +164,7 @@ export function cliStoreRoot(env: NodeJS.ProcessEnv = process.env): string {
 export function resolveCliInstall(packageRoot: string = PACKAGE_ROOT, env: NodeJS.ProcessEnv = process.env): CliInstall {
     const registry = normalizeCliRegistry(env.COCOS_CLI_REGISTRY);
     const managed = (found: ManagedCli, root: string): CliInstall => ({
-        managed: true, root, cliVersion: found.cliVersion, revision: found.revision,
+        managed: true, root, cliVersion: found.cliVersion, revision: found.revision, partner: resolvePartner(env),
         // Marker/registry paths may have been written relative at pack time; freeze them against the entry package.
         registry: registry ?? normalizeCliRegistry(found.registry, packageRoot),
         engineRegistry: normalizeCliRegistry(found.engineRegistry, packageRoot),
@@ -139,7 +181,7 @@ export function resolveCliInstall(packageRoot: string = PACKAGE_ROOT, env: NodeJ
     const state = readJson<ManagedCli>(join(packageRoot, STATE_DIR, 'cli.json'));
     if (isManagedCli(state)) return managed(state, packageRoot);
     return {
-        managed: false, root: packageRoot, command: DEFAULT_COMMAND,
+        managed: false, root: packageRoot, command: DEFAULT_COMMAND, partner: resolvePartner(env),
         cliVersion: readJson<{ version: string }>(join(packageRoot, 'package.json'))?.version ?? 'unknown',
     };
 }
@@ -152,18 +194,59 @@ export function cliInstall(): CliInstall {
 /** 组件名会用来拼本机的文件名，只接受小写字母、数字和连字符 */
 const isComponentName = (name: string) => /^[a-z0-9][a-z0-9-]*$/.test(name);
 
+const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+
+function isComponents(components: unknown): components is Record<string, CliComponent> {
+    return isObject(components) && Object.keys(components).every(name => {
+        const component = components[name] as Partial<CliComponent> | undefined;
+        return isComponentName(name) && Array.isArray(component?.deps) && Array.isArray(component.packs) && isObject(component.artifacts);
+    });
+}
+
+/**
+ * 合作方那一部分：名字合法，而且和所有 client 共用的组件、平台不重名。
+ * 重名的话合出来的索引里一个名字有两份内容，不知道该装哪份；这样的索引不用。
+ */
+function isPartners(partners: unknown, index: CliIndex): boolean {
+    if (partners === undefined) return true;
+    return isObject(partners) && Object.keys(partners).every(partner => {
+        const own = partners[partner] as Partial<CliPartnerComponents> | undefined;
+        return isPartnerName(partner) && isComponents(own?.components) && isObject(own.platforms)
+            && Object.keys(own.components).every(name => !Object.hasOwn(index.components, name))
+            && Object.keys(own.platforms).every(platform => !Object.hasOwn(index.platforms, platform));
+    });
+}
+
 function isCliIndex(index: CliIndex | undefined, install: CliInstall): index is CliIndex {
     return index?.schemaVersion === 1 && index.cliVersion === install.cliVersion && index.revision === install.revision
-        && !!index.components && typeof index.components === 'object' && !!index.platforms && typeof index.platforms === 'object'
-        && Object.keys(index.components).every(name => isComponentName(name)
-            && Array.isArray(index.components[name]?.deps) && Array.isArray(index.components[name].packs)
-            && !!index.components[name].artifacts && typeof index.components[name].artifacts === 'object');
+        && isComponents(index.components) && isObject(index.platforms) && isPartners(index.partners, index);
+}
+
+/** 下载源给这个合作方单独登记的组件和平台。没有就是空的 */
+function partnerComponents(index: CliIndex, partner: string): CliPartnerComponents {
+    return index.partners && Object.hasOwn(index.partners, partner) ? index.partners[partner] : { components: {}, platforms: {} };
+}
+
+/**
+ * 这份 CLI 用的索引：所有 client 共用的，加上它自己那个合作方的。别的合作方的组件不在里面，装不到。
+ * 本机存的是下载源的原样（每个合作方的都在），换了 client 不用重新下载索引。
+ */
+function indexFor(index: CliIndex, install: CliInstall): CliIndex {
+    const own = partnerComponents(index, install.partner);
+    if (!Object.keys(own.components).length && !Object.keys(own.platforms).length) return index;
+    return { ...index, components: { ...index.components, ...own.components }, platforms: { ...index.platforms, ...own.platforms } };
+}
+
+/** 这个平台下载源只给别的合作方提供，给的是哪些 */
+function otherPartnersOf(index: CliIndex, platform: string, install: CliInstall): string[] {
+    if (Object.hasOwn(index.platforms, platform)) return [];
+    return Object.keys(index.partners ?? {}).filter(partner => partner !== install.partner && Object.hasOwn(index.partners![partner].platforms, platform)).sort();
 }
 
 const cachedIndexes = new Map<string, CliIndex>();
-/** Cache key: same store root can hold indexes from different registries for the same revision. */
+/** Cache key: same store root can hold indexes from different registries for the same revision, seen by different clients. */
 function indexCacheKey(install: CliInstall): string {
-    return `${install.root}\0${install.registry ?? ''}`;
+    return `${install.root}\0${install.registry ?? ''}\0${install.partner}`;
 }
 function indexFile(install: CliInstall): string {
     const registry = install.registry ?? '';
@@ -178,8 +261,9 @@ function cachedIndex(install: CliInstall): CliIndex | undefined {
 
     const scoped = readJson<CliIndex>(indexFile(install));
     if (isCliIndex(scoped, install)) {
-        cachedIndexes.set(key, scoped);
-        return scoped;
+        const view = indexFor(scoped, install);
+        cachedIndexes.set(key, view);
+        return view;
     }
 
     // Older installs wrote a single index.json; only reuse it for the same registry.
@@ -187,8 +271,9 @@ function cachedIndex(install: CliInstall): CliIndex | undefined {
     if (!isCliIndex(legacy, install)) return undefined;
     const marker = readJson<ManagedCli>(join(install.root, STATE_DIR, 'cli.json'));
     if (install.registry && marker?.registry && install.registry !== marker.registry) return undefined;
-    cachedIndexes.set(key, legacy);
-    return legacy;
+    const view = indexFor(legacy, install);
+    cachedIndexes.set(key, view);
+    return view;
 }
 
 /**
@@ -260,12 +345,14 @@ async function loadIndex(install: CliInstall, refresh = false): Promise<CliIndex
             throw new Error(`CLI registry ${registry} has an invalid index for CLI ${install.cliVersion} (${install.revision}): ${relative}`);
         }
         const scoped = indexFile({ ...install, registry });
+        // 存的是下载源的原样，用的是按 client 合出来的那一份
         await writeJson(scoped, index);
-        cachedIndexes.set(indexCacheKey({ ...install, registry }), index);
+        const view = indexFor(index, install);
+        cachedIndexes.set(indexCacheKey({ ...install, registry }), view);
         refreshedIndexes.set(indexCacheKey({ ...install, registry }), Date.now());
         // 记下载源要在索引存好之后：recordInstall 只在这个下载源的索引已经在本机时才把记录换成它
         await recordInstall({ ...install, registry });
-        return index;
+        return view;
     } catch (error) {
         // 读不到的这一次也算要过了，间隔从读完算起：连不上的下载源每次都要等到超时
         if (cached) refreshedIndexes.set(key, Date.now());
@@ -309,17 +396,40 @@ function isPlatformInterrupted(install: CliInstall, platform: string): boolean {
 }
 
 const installedNames = new Map<string, Set<string>>();
+/** 同一个目录里装着的合作方平台包，只对它的合作方算装好了 */
+const installedKey = (install: CliInstall) => `${install.root}\0${install.partner}`;
+const receiptOf = (install: CliInstall, name: string) => readJson<InstalledComponent>(join(install.root, STATE_DIR, 'components', `${name}.json`));
 function isInstalled(install: CliInstall, name: string): boolean {
-    let names = installedNames.get(install.root);
-    if (!names) installedNames.set(install.root, names = new Set());
+    let names = installedNames.get(installedKey(install));
+    if (!names) installedNames.set(installedKey(install), names = new Set());
     if (names.has(name)) return true;
     // 只认写完整的、这个组件自己的安装记录：空文件、写了一半的、别的组件的记录都不算，当作没装，下次用到时重装
-    const receipt = readJson<InstalledComponent>(join(install.root, STATE_DIR, 'components', `${name}.json`));
+    const receipt = receiptOf(install, name);
     if (receipt?.schemaVersion !== 1 || receipt.name !== name) return false;
     // 别的机器（系统或 CPU 架构不同，比如 Rosetta 下的 x64 和原生 arm64）装的不算
     if (receipt.host !== undefined && receipt.host !== hostKey()) return false;
-    names.add(name);
+    // 给别的合作方装的不算：那是给它加密的平台包，这个 client 领不到它的钥匙
+    if (receipt.partner !== undefined && receipt.partner !== install.partner) return false;
+    // 合作方的平台包每次都读安装记录，不记在这个进程里：同一个目录，别的 client 的进程随时可能换上它自己的那一份
+    if (receipt.partner === undefined) names.add(name);
     return true;
+}
+
+/** 本机这个组件是给别的合作方装的 */
+function isInstalledForAnotherPartner(install: CliInstall, name: string): boolean {
+    const receipt = receiptOf(install, name);
+    return receipt?.schemaVersion === 1 && receipt.name === name && receipt.partner !== undefined && receipt.partner !== install.partner;
+}
+
+/**
+ * 装着的加密平台包不是下载源现在登记的那一份：平台重新发布过。
+ * 只有这类压缩包（记着 release 的）会在同一个修订号下换，别的内容不变，不比。
+ */
+function isOutdated(install: CliInstall, index: CliIndex, name: string): boolean {
+    const found = Object.hasOwn(index.components, name) ? artifactOf(index, name) : undefined;
+    if (!found?.artifact.release || !isInstalled(install, name)) return false;
+    const receipt = receiptOf(install, name);
+    return !!receipt && receipt.sha256 !== found.artifact.sha256;
 }
 
 /** 把要用的组件连同它们依赖的组件排成安装顺序，被依赖的在前 */
@@ -340,11 +450,12 @@ export function resolveComponentOrder(components: Record<string, { deps: string[
     return order;
 }
 
-const missing = (install: CliInstall, index: CliIndex, names: readonly string[]) =>
-    resolveComponentOrder(index.components, names).filter(name => !isInstalled(install, name));
+/** update：装着、但不是下载源现在登记的那一份的加密平台包也算要装 */
+const missing = (install: CliInstall, index: CliIndex, names: readonly string[], update = false) =>
+    resolveComponentOrder(index.components, names).filter(name => !isInstalled(install, name) || (update && isOutdated(install, index, name)));
 
 /** 这台机器用哪个压缩包：专给这台机器的优先，其次是通用的 */
-function artifactOf(index: CliIndex, name: string): { key: string; artifact: RegistryArtifact } | undefined {
+function artifactOf(index: CliIndex, name: string): { key: string; artifact: CliArtifact } | undefined {
     const artifacts = index.components[name].artifacts;
     const key = Object.hasOwn(artifacts, hostKey()) ? hostKey() : 'any';
     return Object.hasOwn(artifacts, key) ? { key, artifact: artifacts[key] } : undefined;
@@ -360,6 +471,13 @@ async function installComponent(install: CliInstall, index: CliIndex, name: stri
     if (!found) throw new Error(`CLI registry ${registry} has no component ${name} of CLI ${install.cliVersion} for ${hostKey()}`);
     const { key, artifact } = found;
     const stateDir = join(install.root, STATE_DIR);
+    const component = index.components[name];
+    const partner = Object.hasOwn(partnerComponents(index, install.partner).components, name) ? install.partner : undefined;
+    // 加密的平台包整个占着一个平台目录。里面原来的包（别的合作方的、上一次平台发布的）文件不一样，先清掉再解压。
+    // 只认和组件名对得上的目录名：索引不能让一个组件去删别的目录
+    const directory = typeof component.directory === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(component.directory)
+        && pluginComponentName(component.directory) === name ? component.directory : undefined;
+    installedNames.get(installedKey(install))?.delete(name);
     // 进度写到标准错误，不混进命令自己的输出
     console.error(`[CLI] Downloading component ${name} (${megabytes(artifact.bytes)}) from ${registry}`);
     await installArchive({
@@ -370,10 +488,11 @@ async function installComponent(install: CliInstall, index: CliIndex, name: stri
             const pending: PendingComponent = { schemaVersion: 1, name, platforms: Object.keys(index.platforms).filter(platform => index.platforms[platform] === name) };
             await writeJson(pendingFile(install, name), pending);
             await rm(join(stateDir, 'components', `${name}.json`), { force: true });
+            if (directory) await rm(join(install.root, 'packages', 'platforms', directory), { recursive: true, force: true });
         },
     });
     const state: InstalledComponent = {
-        schemaVersion: 1, name, artifact: key, host: hostKey(), sha256: artifact.sha256, bytes: artifact.bytes,
+        schemaVersion: 1, name, artifact: key, host: hostKey(), ...(partner ? { partner } : {}), sha256: artifact.sha256, bytes: artifact.bytes,
         files: artifact.files, unpackedBytes: artifact.unpackedBytes, installedAt: new Date().toISOString(),
     };
     await writeJson(join(stateDir, 'components', `${name}.json`), state);
@@ -384,10 +503,13 @@ async function installComponent(install: CliInstall, index: CliIndex, name: stri
 /**
  * 保证这些组件和它们依赖的组件已经装好，缺的从下载源装上。返回这次新装的组件。
  * 已经齐了就不访问下载源。完整的 CLI 直接返回。
+ *
+ * update：装着的加密平台包不是下载源现在登记的那一份（平台重新发布过）时换成新的，为此总要向下载源要一次索引。
+ * 只有明确要求安装（component install）时这样做；执行命令时不换，正在用的包不会在用的时候被换掉。
  */
-export async function ensureComponents(names: readonly string[], install: CliInstall = cliInstall()): Promise<string[]> {
+export async function ensureComponents(names: readonly string[], install: CliInstall = cliInstall(), { update = false } = {}): Promise<string[]> {
     if (!install.managed || !names.length) return [];
-    const cached = indexForInstalledCheck(install);
+    const cached = update ? undefined : indexForInstalledCheck(install);
     if (cached) {
         try {
             if (!missing(install, cached, names).length) return [];
@@ -396,11 +518,11 @@ export async function ensureComponents(names: readonly string[], install: CliIns
         }
     }
     return queued(install.root, async () => {
-        let index = await loadIndex(install);
+        let index = await loadIndex(install, update);
         // 本机存着的索引可能是别的机器先装时留下的：没有这台机器的压缩包，或者不认识要装的组件，就去下载源看看现在有没有
         if (!installable(install, index, names)) index = await loadIndex(install, true);
-        if (!missing(install, index, names).length) return [];
-        const registry = requireRegistry(install, `download the CLI components ${missing(install, index, names).join(', ')} from`);
+        if (!missing(install, index, names, update).length) return [];
+        const registry = requireRegistry(install, `download the CLI components ${missing(install, index, names, update).join(', ')} from`);
         return withDirectoryLock(join(install.root, STATE_DIR, 'lock'), {
             timeoutMs: Number(process.env.COCOS_CLI_LOCK_TIMEOUT_MS || 60 * 60 * 1000),
             waiting: `[CLI] Waiting for another process to finish installing CLI components into ${install.root}`,
@@ -408,10 +530,10 @@ export async function ensureComponents(names: readonly string[], install: CliIns
         }, async () => {
             const installed: string[] = [];
             // 等锁的时候别的进程可能已经装了一部分
-            installedNames.delete(install.root);
+            installedNames.delete(installedKey(install));
             // 每个组件在一次安装里只换一次压缩包：下载源来回换登记的那一份时，不能占着锁一直装下去
             const replaced = new Set<string>();
-            for (let name = missing(install, index, names)[0]; name; name = missing(install, index, names)[0]) {
+            for (let name = missing(install, index, names, update)[0]; name; name = missing(install, index, names, update)[0]) {
                 try {
                     await installComponent(install, index, name, registry);
                 } catch (error) {
@@ -464,11 +586,24 @@ export async function componentsFor(packs: readonly string[], platforms: readonl
  * 这些构建目标平台里，下载源的哪些没有组件提供。provided 是它提供的全部平台。
  * 给明确要预先安装平台的命令用：执行命令时遇到不认识的平台不报错（可能是本机另外放的平台插件），预先安装时不认识就是装不了。
  */
-export async function unprovidedPlatforms(platforms: readonly string[], install: CliInstall = cliInstall()): Promise<{ unknown: string[]; provided: string[] }> {
-    if (!install.managed || !platforms.length) return { unknown: [], provided: [] };
+export async function unprovidedPlatforms(
+    platforms: readonly string[], install: CliInstall = cliInstall(),
+): Promise<{ unknown: string[]; provided: string[]; otherClients: string[] }> {
+    if (!install.managed || !platforms.length) return { unknown: [], provided: [], otherClients: [] };
     let index = await loadIndex(install);
     if (platforms.some(platform => !Object.hasOwn(index.platforms, platform))) index = await loadIndex(install, true);
-    return { unknown: platforms.filter(platform => !Object.hasOwn(index.platforms, platform)), provided: Object.keys(index.platforms).sort() };
+    const unknown = platforms.filter(platform => !Object.hasOwn(index.platforms, platform));
+    return {
+        unknown, provided: Object.keys(index.platforms).sort(),
+        // 其中下载源有、但只给别的合作方的
+        otherClients: unknown.filter(platform => otherPartnersOf(index, platform, install).length),
+    };
+}
+
+/** 一个平台下载源只给别的合作方提供时的说明 */
+export function describeOtherClients(platforms: readonly string[], install: CliInstall = cliInstall()): string {
+    return `${platforms.join(', ')} ${platforms.length > 1 ? 'are' : 'is'} published in this registry for other clients only. `
+        + `This CLI runs as the client "${install.partner}"; the client is named by ${CLIENT_ENV}.`;
 }
 
 /** 这个能力包的代码在不在本机。完整的 CLI 里都在 */
@@ -511,6 +646,8 @@ export function isPlatformPluginInstalled(directory: string, platform: string, i
     const own = pluginComponentName(directory);
     // 这个目录的组件开始解压过、没有装完：不看当前的索引里有没有它，换了下载源它也还是解压到一半的
     if (isInterrupted(install, own)) return false;
+    // 目录里是给别的合作方加密的包：这个 client 领不到它的钥匙，不能用。下载源有自己这个合作方的，用到时换上
+    if (isInstalledForAnotherPartner(install, own)) return false;
     const index = indexForInstalledCheck(install);
     const name = index && Object.hasOwn(index.platforms, platform) ? index.platforms[platform] : undefined;
     if (!name || name !== own) return true;
@@ -526,7 +663,15 @@ export async function ensurePack(pack: string, install: CliInstall = cliInstall(
 /** 构建、生成、运行一个目标平台之前调用。返回这次新装的组件 */
 export async function ensurePlatformComponents(platform: string, install: CliInstall = cliInstall()): Promise<string[]> {
     if (!install.managed) return [];
-    return ensureComponents(await componentsFor([], [platform], install), install);
+    const names = await componentsFor([], [platform], install);
+    // 本机没有这个平台才会走到这里。下载源有它、但只给别的合作方：说清楚，不要等构建去报“不支持的平台”
+    if (!names.length) {
+        const index = indexForInstalledCheck(install);
+        if (index && otherPartnersOf(index, platform, install).length) {
+            throw new Error(`The build platform ${describeOtherClients([platform], install)}`);
+        }
+    }
+    return ensureComponents(names, install);
 }
 
 /** 一个能力包不在本机时的说明，给不能等下载的调用方报错用 */
@@ -542,6 +687,8 @@ export interface ComponentsReport {
     cliVersion: string;
     revision?: string;
     registry?: string;
+    /** 这份 CLI 以哪个合作方的身份运行。列出来的是所有 client 共用的组件加上它的 */
+    partner: string;
     /** installed 为 null：完整的 CLI，没有逐个组件的记录 */
     components: Array<{
         name: string; title: string;
@@ -549,6 +696,10 @@ export interface ComponentsReport {
         deps?: string[]; installed: boolean | null;
         /** 这台机器要下载的压缩包大小。下载源没有给这台机器提供时没有 */
         bytes?: number; files?: number; unpackedBytes?: number; installedAt?: string;
+        /** 只给这个合作方的组件（给它加密的平台包） */
+        partner?: string;
+        /** 装着的不是下载源现在登记的那一份（平台重新发布过），component install 会换成新的 */
+        outdated?: boolean;
     }>;
 }
 
@@ -557,7 +708,7 @@ export interface ComponentsReport {
  * 同一个修订号的下载源可以事后给这台机器补发压缩包，只看本机存的索引会一直说“没有给这台机器发布”。
  */
 export async function describeComponents(install: CliInstall = cliInstall()): Promise<ComponentsReport> {
-    const report = { managed: install.managed, root: install.root, cliVersion: install.cliVersion, revision: install.revision, registry: install.registry };
+    const report = { managed: install.managed, root: install.root, cliVersion: install.cliVersion, revision: install.revision, registry: install.registry, partner: install.partner };
     if (!install.managed) {
         const components: Record<string, { title: string }> = catalog.components;
         return { ...report, components: Object.keys(components).map(name => ({ name, title: components[name].title, installed: null })) };
@@ -572,6 +723,8 @@ export async function describeComponents(install: CliInstall = cliInstall()): Pr
             return {
                 name, title: component.title, deps: component.deps, installed: !!state,
                 bytes: artifact?.bytes, files: artifact?.files, unpackedBytes: artifact?.unpackedBytes, installedAt: state?.installedAt,
+                ...(Object.hasOwn(partnerComponents(index, install.partner).components, name) ? { partner: install.partner } : {}),
+                ...(isOutdated(install, index, name) ? { outdated: true } : {}),
             };
         }),
     };
