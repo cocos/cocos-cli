@@ -172,11 +172,26 @@ function connectFtp(client, env) {
     });
 }
 
+async function enterExistingDirectory(client, directory) {
+    try {
+        await client.cd(directory);
+        return true;
+    } catch (error) {
+        // FTP 550 can also mean access denied. Confirm absence from the parent before treating it as a first publish.
+        const parent = path.posix.dirname(directory);
+        if (error.code !== 550 || parent === directory) throw error;
+        if (!await enterExistingDirectory(client, parent)) return false;
+        if ((await client.list()).some(entry => entry.name === path.posix.basename(directory))) throw error;
+        return false;
+    }
+}
+
 async function checkEngineRebuild(identity, env = process.env, client = new Client()) {
     try {
         validateFtpEnvironment(env);
         await connectFtp(client, env);
-        await client.cd(decodeURIComponent(sdkArchiveRoot(env.DOWNLOAD_BASE_URL, 'engine').pathname));
+        const directory = decodeURIComponent(sdkArchiveRoot(env.DOWNLOAD_BASE_URL, 'engine').pathname);
+        if (!await enterExistingDirectory(client, directory)) return;
         await checkEngineRecord(client, engineRecordName(identity));
     } finally {
         client.close();

@@ -50,6 +50,24 @@ test('a rebuild after CDN validation failure checks the FTP record without writi
     assert.equal(closed, 4);
 });
 
+test('engine preflight distinguishes missing directories from denied access without creating them', async () => {
+    const env = { ORG_UPLOAD_URL: 'ftp.example.test', ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture',
+        DOWNLOAD_BASE_URL: 'https://cdn.example.test/releases/' };
+    const entries = [];
+    const denied = Object.assign(new Error('FTP directory unavailable'), { code: 550 });
+    const client = {
+        async access() {},
+        async cd(dir) { if (dir !== '/releases') throw denied; },
+        async list() { return entries; },
+        close() {},
+    };
+    await checkEngineRebuild(receipt, env, client);
+    entries.push({ name: 'pink' });
+    await assert.rejects(checkEngineRebuild(receipt, env, client), error => error === denied);
+    client.cd = async () => { throw Object.assign(new Error('Connection closed'), { code: 421 }); };
+    await assert.rejects(checkEngineRebuild(receipt, env, client), /Connection closed/);
+});
+
 test('publishes the Engine, CLI and npm components ZIPs to their download directories', async () => {
     const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/releases/', ORG_UPLOAD_URL: 'ftp.example.test',
         ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };

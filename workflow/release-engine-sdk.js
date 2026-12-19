@@ -232,11 +232,9 @@ async function downloadEngineSdk({ root, identity, downloadBase = process.env.DO
         return archive;
     } catch (error) {
         if (!(error instanceof EngineArtifactUnavailable) && !(phase === 'validation' && fallbackOnInvalid)) throw error;
-        // An existing CDN record may still point to an immutable release at the origin.
-        if (phase !== 'record') {
-            console.warn('Cannot reuse Engine SDK from CDN: ' + error.message);
-            await beforeRebuild?.(identity);
-        }
+        if (phase !== 'record') console.warn('Cannot reuse Engine SDK from CDN: ' + error.message);
+        // A cached 404 for either the record or the ZIP can hide an existing release.
+        await beforeRebuild?.(identity);
         console.log('Building Engine SDK from source: ' + record);
         return undefined;
     } finally {

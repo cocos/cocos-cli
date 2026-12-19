@@ -278,10 +278,10 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     const checks = [];
     const beforeRebuild = async value => checks.push(value);
     assert.equal(await downloadEngineSdk({ ...args, beforeRebuild }), undefined);
-    assert.deepEqual(checks, []);
+    assert.deepEqual(checks, [identity]);
     objects.set(base + key, () => Response.json(receipt));
     assert.equal(await downloadEngineSdk({ ...args, beforeRebuild }), undefined);
-    assert.deepEqual(checks, [identity]);
+    assert.deepEqual(checks, [identity, identity]);
     objects.set(base + released.name, () => new Response(payload));
     const manifestFile = path.join(sdk, 'engine-sdk.json');
     const originalManifest = fs.readFileSync(manifestFile);
@@ -732,7 +732,10 @@ test('Electron release validates source, protects existing outputs and creates Z
             console.log('CDN miss');
             return new Response(null, { status: 404 });
         };
-        require('./workflow/release-ftp').checkEngineRebuild = async () => { throw Error('Conflicting Engine SDK record at origin'); };
+        require('./workflow/release-ftp').checkEngineRebuild = async () => {
+            console.log('Checked SDK origin');
+            if (mode === 'conflicting-sdk') throw Error('Conflicting Engine SDK record at origin');
+        };
         require('./workflow/release-ftp').uploadReleaseArchives = async (archive, releases) => {
             if (mode === 'upload-fails') throw Error('FTP is unavailable');
             const fs = require('node:fs'), path = require('node:path');
@@ -789,6 +792,8 @@ test('Electron release validates source, protects existing outputs and creates Z
         GITHUB_ACTIONS: githubActions,
         COCOS_STRICT_TOOL_DOWNLOADS: 'false', MINIMAL_DOWNLOAD_TOOLS: 'true',
         SKIP_SIMULATOR_BUILD: '1', DOWNLOAD_BASE_URL: 'https://cdn.example.test/', CODESIGN_IDENTITY: '', APPLE_DEVELOPER_ID: '',
+        COCOS_NPM_URL: '', COCOS_RELEASE_EXTENSION_DIR: work, COCOS_RELEASE_EXTENSION_REQUIRED: '',
+        COCOS_RELEASE_EXTENSION_REPO: '', COCOS_RELEASE_EXTENSION_REVISION: '',
     } });
     const invalidEnv = run(path.join(work, 'invalid-env'), 'invalid-env');
     assert.notEqual(invalidEnv.status, 0);
@@ -825,6 +830,7 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.equal(fs.readdirSync(bothDir).filter(name => name.endsWith('-npm-parts.zip')).length, 1);
     assert.equal(fs.readdirSync(bothDir).filter(name => name.endsWith('-npm-parts.json')).length, 1);
     assert.match(both.stdout, /SDK and npm ZIPs ready for FTP[\s\S]*Validated metadata ready/);
+    assert.match(both.stdout, /CDN miss[\s\S]*Checked SDK origin[\s\S]*Scanning project files/);
     const mixed = run(path.join(work, 'mixed'), 'mixed');
     assert.equal(mixed.status, 0, mixed.stdout + mixed.stderr);
     assert.match(mixed.stdout, /SDK and npm ZIPs ready for FTP[\s\S]*Validated metadata ready/);
@@ -833,6 +839,7 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /CDN miss/);
+    assert.doesNotMatch(result.stdout, /Checked SDK origin/);
     const archives = fs.readdirSync(output).filter(name => name.startsWith('cocos-sdk-') && name.endsWith('.zip') && !name.endsWith('-npm-components.zip'));
     assert.equal(archives.length, 1);
     assert.match(archives[0], /^cocos-sdk-(win|mac)-\d{12}-/);
