@@ -56,7 +56,7 @@ Actions 发布前会保留最近 6 个已完成的 CLI 发布目录。每个目�
 
 所有发布目标构建和测试成功后，流程会在上传前核对 ZIP 摘要、推荐引擎版本和架构。首次发布先上传独立 Engine ZIP，再写入对应的 CDN 记录，最后上传 CLI 包并登记元数据。CDN 命中时跳过 Engine 文件上传。旧 ZIP 缺少对应记录时，首次发布会从源码重新构建。只打包不上传可执行 `npm run release -- --nodejs --zip` 或 `npm run release -- --electron --zip`。
 
-`npm run release` 在启用 ZIP 打包时也会生成一份 `*-npm-components.zip`，包含 npm 入口、当前平台可用的组件包和索引。解压后，`COCOS_CLI_REGISTRY` 可以指向解压目录。启用上传时，下载地址和 SHA-256 记录在打包机发布目录下的同名 JSON 中。
+`npm run release` 使用独立的分包来源生成 `*-npm-components.zip`，包含 npm 入口、当前平台可用的组件包和索引。解压后，`COCOS_CLI_REGISTRY` 可以指向解压目录。启用上传时，下载地址和 SHA-256 记录在打包机发布目录下的同名 JSON 中。
 
 命令行指定 `--upload` 或 Actions 勾选 FTP 上传时会自动创建 ZIP。CLI 默认文件名中的时间精确到秒（YYMMDDHHmmss）。FTP 上已有同名 ZIP 时，SHA-256 一致则复用，内容不同则停止上传并保留旧文件。
 

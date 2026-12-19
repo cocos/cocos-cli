@@ -602,8 +602,14 @@ test('Electron release validates source, protects existing outputs and creates Z
             else fs.writeFileSync(dest, '{}');
         };
         let componentsZip;
-        require('./workflow/release-cli-components').packReleaseCliComponents = async (releases, options) => {
-            require('node:assert/strict').equal(options.npmPlatforms, ['upload', 'upload-fails', 'npm-platforms'].includes(mode));
+        const componentRelease = require('./workflow/release-cli-components');
+        componentRelease.resolveNpmComponentsSource = ({ npmPlatforms, upload }) => {
+            const rebuild = ['upload', 'upload-fails', 'npm-platforms', 'component-collision', 'partial-build'].includes(mode);
+            require('node:assert/strict').equal(npmPlatforms ?? upload, rebuild);
+            return rebuild || mode === 'zip' ? { downloadBase: 'https://cdn.example.test/' } : undefined;
+        };
+        componentRelease.packReleaseCliComponents = async (releases, { platformSource }) => {
+            if (!platformSource) return;
             const { zipFile, releaseDir } = releases.nodejs ?? releases.electron;
             const fs = require('node:fs');
             if (!fs.existsSync(zipFile)) throw Error('CLI components must use an already built release');
@@ -705,6 +711,7 @@ test('Electron release validates source, protects existing outputs and creates Z
     const nodeDir = path.join(work, 'nodejs');
     const node = run(nodeDir, 'nodejs');
     assert.equal(node.status, 0, node.stdout + node.stderr);
+    assert.ok(!fs.readdirSync(nodeDir).some(name => name.endsWith('-npm-components.zip')));
     const nodeFile = fs.readdirSync(nodeDir).find(name => name.endsWith('.zip') && !name.endsWith('-npm-components.zip'));
     const nodeZip = await require('jszip').loadAsync(fs.readFileSync(path.join(nodeDir, nodeFile)));
     for (const archive of [zip, nodeZip]) {

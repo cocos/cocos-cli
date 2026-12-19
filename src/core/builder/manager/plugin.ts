@@ -194,17 +194,44 @@ function scanExtensionBuilderHooks(root: string): ExtensionBuilderHook[] {
     return result;
 }
 
+const platformLoaderSessions = new Map<string, Promise<void>>();
+
+async function initializePlatformLoader(root: string, platform: string, key: { environment?: string; platformCode?: string }): Promise<void> {
+    const environment = key.environment;
+    if (key.platformCode !== platform || !environment || !['dev', 'fat', 'prod'].includes(environment)) {
+        throw new Error(`Invalid server-managed key identity for platform ${platform}`);
+    }
+    const loaderPath = join(root, 'loader', 'loader.cjs');
+    let session = platformLoaderSessions.get(loaderPath);
+    if (!session) {
+        const accessToken = process.env.COCOS_PLATFORM_ACCESS_TOKEN?.trim();
+        if (!accessToken) throw new Error(`Set COCOS_PLATFORM_ACCESS_TOKEN before loading protected platform ${platform}`);
+        session = Promise.resolve().then(async () => {
+            const loader: { initialize(options: { environment: string; accessToken: string }): Promise<void> } = require(loaderPath);
+            await loader.initialize({ environment, accessToken });
+        }).catch(() => {
+            platformLoaderSessions.delete(loaderPath);
+            throw new Error(`Could not initialize the server-managed key loader for platform ${platform}`);
+        });
+        platformLoaderSessions.set(loaderPath, session);
+    }
+    await session;
+}
+
 /**
  * 读一个平台目录声明的平台。usable 说这个目录现在能不能用（按组件下载的 CLI 里，解压到一半的目录不能用）：
  * 不能用就不加载它的配置。Node 会把加载过的模块记住，解压到一半时加载到的空配置，等同一个进程把组件装完了也还是那份空的。
  */
-function getRegisterInfo(root: string, dirName: string, usable: (directory: string, platform: string) => boolean) : IPlatformRegisterInfo | null {
+async function getRegisterInfo(root: string, dirName: string, usable: (directory: string, platform: string) => boolean): Promise<IPlatformRegisterInfo | null> {
     const packageJSONPath = join(root, 'package.json');
     if (existsSync(packageJSONPath)) {
         const packageJSON = require(packageJSONPath);
         const builder: IPackageRegisterInfo = packageJSON.contributes.builder;
         if (!builder.register || !usable(dirName, builder.platform)) {
             return null;
+        }
+        if (packageJSON.cocosPlatformKey) {
+            await initializePlatformLoader(root, builder.platform, packageJSON.cocosPlatformKey);
         }
         return {
             platform: builder.platform,

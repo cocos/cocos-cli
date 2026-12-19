@@ -21,16 +21,33 @@ function cliNpmReleaseId(env = process.env) {
     return 'cli-' + runId + '-' + attempt;
 }
 
-async function stageNpmPlatforms(root, staging) {
-    const repository = process.env.COCOS_PLATFORM_PROTECTION_REPO?.trim();
-    if (!repository) throw new Error('Set COCOS_PLATFORM_PROTECTION_REPO for the npm platform release');
-    const downloadBase = new URL('npm/v1/opengame/dev/', downloadRoot(process.env.DOWNLOAD_BASE_URL, 'DOWNLOAD_BASE_URL')).href;
-    const identity = process.env.CODESIGN_IDENTITY || process.env.APPLE_DEVELOPER_ID;
-    if (process.platform === 'darwin' && !identity) throw new Error('Set CODESIGN_IDENTITY or APPLE_DEVELOPER_ID to sign the macOS npm platform loader');
+function resolveNpmComponentsSource({ npmPlatforms, upload }, env = process.env, platform = process.platform) {
+    if (npmPlatforms === false) return;
+    const rebuild = npmPlatforms === true || upload;
+    const cdn = env.COCOS_NPM_COMPONENTS_PLATFORM_URL?.trim();
+    if (!rebuild && !cdn) return;
+    const repository = rebuild ? env.COCOS_PLATFORM_PROTECTION_REPO?.trim() : undefined;
+    if (rebuild && !repository) throw new Error('Set COCOS_PLATFORM_PROTECTION_REPO for the npm platform release');
+    if (rebuild && !env.DOWNLOAD_BASE_URL?.trim()) throw new Error('Set DOWNLOAD_BASE_URL for the npm platform release');
+    const downloadBase = rebuild
+        ? new URL('npm/v1/opengame/dev/', downloadRoot(env.DOWNLOAD_BASE_URL)).href
+        : downloadRoot(cdn, 'COCOS_NPM_COMPONENTS_PLATFORM_URL').href;
+    const identity = platform === 'darwin' ? env.CODESIGN_IDENTITY || env.APPLE_DEVELOPER_ID : undefined;
+    if (platform === 'darwin' && upload && !identity) {
+        throw new Error('Set CODESIGN_IDENTITY or APPLE_DEVELOPER_ID before publishing the macOS npm components ZIP');
+    }
+    return { repository, downloadBase, identity };
+}
 
-    const npmReleaseId = cliNpmReleaseId();
-    const releaseLockSha256 = await platformProtection.republishPlatformNpm(root, repository, { npmReleaseId, downloadBase });
-    const prepared = await platformNpm.preparePlatformNpmFiles({ files: [], downloadBase, releaseLockSha256, npmReleaseId });
+async function stageNpmPlatforms(root, staging, { repository, downloadBase, identity }) {
+    const npmReleaseId = repository ? cliNpmReleaseId() : undefined;
+    const releaseLockSha256 = repository
+        ? await platformProtection.republishPlatformNpm(root, repository, { npmReleaseId, downloadBase })
+        : '';
+    const prepared = await platformNpm.preparePlatformNpmFiles({
+        files: [], downloadBase, releaseLockSha256, npmReleaseId, npmComponents: true,
+    });
+
     for (const file of prepared.files) {
         const destination = path.join(staging, file.path);
         await fs.mkdir(path.dirname(destination), { recursive: true });
@@ -38,7 +55,7 @@ async function stageNpmPlatforms(root, staging) {
     }
     await installPlatformDependencies(staging, prepared.metadata.installPlatformDependencies);
     const platforms = path.join(staging, 'packages', 'platforms');
-    if (process.platform === 'darwin') {
+    if (identity) {
         const plugin = path.join(platforms, 'sudv2');
         const loader = path.join(plugin, 'loader', 'darwin-' + process.arch, 'platform-loader.node');
         const binaries = (await findNativeBinaries(plugin)).filter(file => path.extname(file) === '.node');
@@ -51,20 +68,22 @@ async function stageNpmPlatforms(root, staging) {
                 throw new Error('Expected a valid Developer ID Application signature on ' + path.relative(plugin, file));
             }
         }
+    } else if (process.platform === 'darwin') {
+        console.log('No signing identity configured; skipping signing for the local npm components ZIP');
     }
-    return { platforms, platformLockSha256: releaseLockSha256 };
+    return { platforms, platformLockSha256: prepared.metadata.platformReleaseLockSha256 };
 }
 
-async function packReleaseCliComponents(releases, { npmPlatforms = false, root } = {}) {
+async function packReleaseCliComponents(releases, { platformSource, root } = {}) {
     const source = releases.nodejs?.zipFile ? releases.nodejs : releases.electron;
-    if (!source?.zipFile) return;
+    if (!source?.zipFile || !platformSource) return;
 
     const output = path.dirname(source.releaseDir);
     const archive = path.join(output, path.basename(source.releaseDir) + '-npm-components.zip');
     const staging = await fs.mkdtemp(path.join(output, '.cli-components-'));
     try {
         const registry = path.join(staging, 'registry');
-        const platformRelease = npmPlatforms ? await stageNpmPlatforms(root, staging) : undefined;
+        const platformRelease = await stageNpmPlatforms(root, staging, platformSource);
         const options = { source: source.releaseDir, output: registry, preparedRelease: true, ...platformRelease };
         // Each release ZIP includes portable components and the variants for its own build host.
         const components = await packCliComponents({ ...options, profile: 'pink', publishAny: true });
@@ -83,4 +102,4 @@ async function packReleaseCliComponents(releases, { npmPlatforms = false, root }
     return { releaseDir: source.releaseDir, zipFile: archive };
 }
 
-module.exports = { cliNpmReleaseId, packReleaseCliComponents };
+module.exports = { cliNpmReleaseId, resolveNpmComponentsSource, packReleaseCliComponents };

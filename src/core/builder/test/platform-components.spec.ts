@@ -46,7 +46,7 @@ jest.mock('../../../global', () => ({
     GlobalPaths: { workspace: '/tmp/test-workspace' },
 }));
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { PluginManager } from '../manager/plugin';
@@ -209,6 +209,44 @@ describe('scanning the platform directories', () => {
     afterEach(() => {
         jest.restoreAllMocks();
         rmSync(root, { recursive: true, force: true });
+    });
+
+    it('awaits the protected loader before reading the platform config and reuses the session on later scans', async () => {
+        const target = plugin(extra, 'sudv2', 'openpaas', 'SUDv2');
+        const loader = join(target, 'loader');
+        const loaded = join(loader, 'loaded');
+        mkdirSync(loader);
+        writeFileSync(join(target, 'package.json'), JSON.stringify({
+            name: 'sudv2', cocosPlatformKey: { environment: 'dev', platformCode: 'openpaas', channelCode: 'opengame', releaseId: 'fixture' },
+            contributes: { builder: { register: true, platform: 'openpaas', config: './loader/config.cjs' } },
+        }));
+        writeFileSync(join(loader, 'loader.cjs'), `
+            exports.initialize = async ({ environment, accessToken }) => {
+                await Promise.resolve();
+                if (environment !== 'dev' || accessToken !== 'fixture-token') throw new Error('wrong loader options');
+                require('fs').appendFileSync(${JSON.stringify(loaded)}, '1');
+            };
+        `);
+        writeFileSync(join(loader, 'config.cjs'), `
+            if (!require('fs').existsSync(${JSON.stringify(loaded)})) throw new Error('loader not initialized');
+            exports.default = { displayName: 'SUDv2', platformType: 'HTML5' };
+        `);
+        const previous = process.env.COCOS_PLATFORM_ACCESS_TOKEN;
+        try {
+            delete process.env.COCOS_PLATFORM_ACCESS_TOKEN;
+            const errors = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+            await internals.scanPlatforms();
+            expect(internals.platformRegisterInfoPool.has('openpaas')).toBe(false);
+            expect(String(errors.mock.calls[0][0])).toContain('COCOS_PLATFORM_ACCESS_TOKEN');
+            process.env.COCOS_PLATFORM_ACCESS_TOKEN = 'fixture-token';
+            await internals.scanPlatforms();
+            await internals.scanPlatforms();
+            expect(internals.platformRegisterInfoPool.get('openpaas')?.config.displayName).toBe('SUDv2');
+            expect(readFileSync(loaded, 'utf8')).toBe('1');
+        } finally {
+            if (previous === undefined) delete process.env.COCOS_PLATFORM_ACCESS_TOKEN;
+            else process.env.COCOS_PLATFORM_ACCESS_TOKEN = previous;
+        }
     });
 
     it('a plugin in packages/platforms replaces the built-in platform of the same name, also when it appears after the first scan', async () => {

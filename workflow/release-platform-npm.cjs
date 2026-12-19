@@ -24,30 +24,29 @@ function readSourceToken() {
     }
 }
 
-async function assertCurrentPlatformCommits(lock, token, fetchHead, npmReleaseId) {
-    const branch = npmReleaseId ? 'npm branch' : 'default-branch';
+async function assertCurrentPlatformCommits(lock, token, fetchHead) {
     const comparisons = await Promise.all(Object.entries(lock).map(async ([name, published]) => {
         const repository = 'cocos/cocos-pal-' + name;
-        const url = 'https://api.github.com/repos/' + repository + '/commits?per_page=1' + (npmReleaseId ? '&sha=npm' : '');
+        const url = 'https://api.github.com/repos/' + repository + '/commits?per_page=1';
         const response = await fetchHead(url, {
             headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, 'Cache-Control': 'no-cache' },
             redirect: 'error',
             signal: AbortSignal.timeout(20000),
-        }).catch(error => { throw new Error('Cannot verify the ' + branch + ' HEAD of ' + repository + ': ' + error.message); });
+        }).catch(error => { throw new Error('Cannot verify the default-branch HEAD of ' + repository + ': ' + error.message); });
         if (!response.ok) {
             await response.body?.cancel();
-            throw new Error('Cannot verify the ' + branch + ' HEAD of ' + repository + ' (GitHub HTTP ' + response.status + ')');
+            throw new Error('Cannot verify the default-branch HEAD of ' + repository + ' (GitHub HTTP ' + response.status + ')');
         }
         const commits = await response.json();
         const head = commits[0]?.sha;
         if (typeof head !== 'string' || !/^[a-f0-9]{40}$/.test(head)) {
-            throw new Error('GitHub did not report a valid ' + branch + ' HEAD for ' + repository);
+            throw new Error('GitHub did not report a valid default-branch HEAD for ' + repository);
         }
         if (published !== head) return `${repository}: CDN ${published}, HEAD ${head}`;
     }));
     const stale = comparisons.filter(Boolean);
     if (stale.length) {
-        throw new StalePlatformNpmError('Platform npm packages do not match the current ' + branch + ' HEAD. Publish updated packages.\n' + stale.join('\n'));
+        throw new StalePlatformNpmError('Platform npm packages do not match the current default-branch HEAD. Publish updated packages.\n' + stale.join('\n'));
     }
 }
 
@@ -113,7 +112,11 @@ async function archiveFiles(archive) {
     return entries;
 }
 
-async function readPlatformNpm(archive, workspace, plugin, record, target) {
+function matchesKeyIdentity(actual, expected) {
+    return Object.entries(expected).every(([name, value]) => actual?.[name] === value);
+}
+
+async function readPlatformNpm(archive, workspace, plugin, record, target, keyIdentity) {
     const { manifest, platform } = plugin;
     const { targets } = record;
     const entries = await archiveFiles(archive);
@@ -135,6 +138,10 @@ async function readPlatformNpm(archive, workspace, plugin, record, target) {
         filter: name => selectedNames.has(name.slice('package/'.length)) });
 
     const packaged = JSON.parse(await fs.readFile(join(output, 'package.json'), 'utf8'));
+    if (keyIdentity && (!matchesKeyIdentity(packaged.cocosPlatformKey, keyIdentity)
+        || packaged.contributes?.builder?.platform !== keyIdentity.platformCode)) {
+        throw new Error('Platform archive is missing its server-managed key identity: ' + platform);
+    }
     const npmName = typeof packaged.name === 'string' && /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/.test(packaged.name)
         && packaged.name.replace(/^@/, '').replace('/', '-');
     const npmVersion = typeof packaged.version === 'string' && packaged.version.split('+')[0];
@@ -184,16 +191,18 @@ async function readPlatformNpm(archive, workspace, plugin, record, target) {
 
 async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.env.COCOS_NPM_URL,
     target = process.platform + '-' + process.arch, fetcher = fetch,
-    releaseLockSha256 = process.env.COCOS_PLATFORM_RELEASE_LOCK_SHA256, npmReleaseId,
+    releaseLockSha256 = process.env.COCOS_PLATFORM_RELEASE_LOCK_SHA256, npmReleaseId, npmComponents = Boolean(npmReleaseId),
     sourceToken = process.env.COCOS_SOURCE_READ_TOKEN, sourceFetcher = fetch }) {
     if (!downloadBase?.trim()) throw new Error('Set COCOS_NPM_URL to the platform npm download directory');
     if (npmReleaseId && !releaseLockSha256) throw new Error('The npm platform release requires its published lock SHA-256');
     const { platforms: lock, releaseId, archiveDigests, sha256 } = await downloadPlatformReleaseLock(downloadBase, releaseLockSha256, fetcher);
-    if (npmReleaseId && (releaseId !== npmReleaseId || Object.keys(lock).length !== 1 || !Object.hasOwn(lock, 'sudv2'))) {
-        throw new Error('Expected a release lock containing only sudv2 for ' + npmReleaseId);
+    if (npmComponents && (!releaseId || (npmReleaseId && releaseId !== npmReleaseId)
+        || Object.keys(lock).length !== 1 || !Object.hasOwn(lock, 'sudv2'))) {
+        throw new Error('Expected a versioned release lock containing only sudv2' + (npmReleaseId ? ' for ' + npmReleaseId : ''));
     }
-    const token = sourceToken || readSourceToken();
-    await assertCurrentPlatformCommits(lock, token, sourceFetcher, npmReleaseId);
+    const keyIdentity = npmComponents ? { environment: 'dev', channelCode: 'opengame', platformCode: 'openpaas', releaseId } : undefined;
+    const token = npmComponents ? undefined : sourceToken || readSourceToken();
+    if (!npmComponents) await assertCurrentPlatformCommits(lock, token, sourceFetcher);
     console.log('Platform release lock SHA-256: ' + sha256);
     const metadata = { platformReleaseLockSha256: sha256,
         protectedPlatforms: Object.entries(lock).map(([name, commit]) => ({ name, commit, target })),
@@ -215,13 +224,16 @@ async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.e
             if (releaseId !== undefined && record.sha256 !== archiveDigests[platform]) {
                 throw new Error('Platform npm release record digest does not match the release lock: ' + platform);
             }
+            if (keyIdentity && !matchesKeyIdentity(record.keyIdentity, keyIdentity)) {
+                throw new Error('Platform release record is missing its server-managed key identity: ' + platform);
+            }
             const name = record.artifactName ?? platformNpmFilename(record);
             const archive = join(workspace, name);
             await downloadFromMirror(url, name, archive, fetcher);
             if ((await fs.stat(archive)).size !== record.bytes || await sha256File(archive) !== record.sha256) {
                 throw new Error('Platform npm archive digest or size mismatch: ' + name);
             }
-            const { inputs, hasDependencies } = await readPlatformNpm(archive, workspace, { platform }, record, target);
+            const { inputs, hasDependencies } = await readPlatformNpm(archive, workspace, { platform }, record, target, keyIdentity);
             if (hasDependencies) metadata.installPlatformDependencies.push(prefix);
             for (const file of inputs) {
                 result.push({ ...file, path: prefix + file.path });
@@ -230,7 +242,7 @@ async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.e
             await fs.rm(workspace, { recursive: true, force: true });
         }
     }
-    await assertCurrentPlatformCommits(lock, token, sourceFetcher, npmReleaseId);
+    if (!npmComponents) await assertCurrentPlatformCommits(lock, token, sourceFetcher);
     return { files: result, metadata };
 }
 

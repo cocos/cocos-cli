@@ -198,11 +198,25 @@ test('a release produces one ZIP with the npm entry and the full component regis
     write(source, toolPath, signedBytes);
     t.mock.method(ToolDownloader.prototype, 'processTool', () => assert.fail('A prepared release must not replace tools'));
     const { packReleaseCliComponents } = require('../release-cli-components');
+    write(source, 'packages/platforms/sdk-only/package.json', {
+        name: 'sdk-only', contributes: { builder: { register: true, platform: 'sdk-only' } },
+    });
+    t.mock.method(require('../republish-platform-npm.cjs'), 'republishPlatformNpm', () => assert.fail('CDN-only packaging cannot publish'));
+    t.mock.method(require('../release-platform-npm.cjs'), 'preparePlatformNpmFiles', async options => {
+        assert.equal(options.npmComponents, true);
+        assert.equal(options.releaseLockSha256, '');
+        return { metadata: { installPlatformDependencies: [], platformReleaseLockSha256: 'a'.repeat(64) }, files: [
+            { path: 'packages/platforms/sudv2/package.json', mode: 0o644, content: JSON.stringify({
+                name: 'sudv2', contributes: { builder: { register: true, platform: 'openpaas' } },
+            }) },
+        ] };
+    });
     assert.equal(await packReleaseCliComponents({ nodejs: { releaseDir: source } }), undefined);
+    assert.equal(await packReleaseCliComponents({ nodejs: { releaseDir: source, zipFile: source + '.zip' } }), undefined);
     const { zipFile } = await packReleaseCliComponents({
         nodejs: { releaseDir: source, zipFile: source + '.zip' },
         electron: { releaseDir: path.join(output, 'not-the-source'), zipFile: 'electron.zip' },
-    });
+    }, { platformSource: { downloadBase: 'https://cdn.example.test/' } });
     assert.equal(zipFile, source + '-npm-components.zip');
     assert.deepEqual(fs.readdirSync(output).sort(), [path.basename(source), path.basename(zipFile)].sort());
 
@@ -210,7 +224,8 @@ test('a release produces one ZIP with the npm entry and the full component regis
     const registry = JSON.parse(await zip.file('index.json').async('string'));
     const index = JSON.parse(await zip.file(registry.versions['1.2.3'].index).async('string'));
     assert.equal(registry.profile, 'full');
-    assert.deepEqual(Object.keys(index.components).sort(), ['a', 'base', 'build', 'c', 'extras']);
+    assert.deepEqual(Object.keys(index.components).sort(), ['a', 'base', 'build', 'c', 'extras', 'platform-sudv2']);
+    assert.equal(index.platforms['sdk-only'], undefined);
     assert.ok(index.components.base.artifacts.any);
     assert.ok(index.components.c.artifacts[host]);
     for (const { artifacts } of Object.values(index.components)) {
@@ -236,7 +251,7 @@ test('the npm release puts only the freshly published sudv2 plugin in the compon
 }, async t => {
     const { root } = await fixture(t);
     write(root, 'packages/platforms/WeChat/package.json', { name: 'wx', contributes: { builder: { register: true, platform: 'wechatgame' } } });
-    const { packReleaseCliComponents } = require('../release-cli-components');
+    const { packReleaseCliComponents, resolveNpmComponentsSource } = require('../release-cli-components');
     const protection = require('../republish-platform-npm.cjs');
     const platformNpm = require('../release-platform-npm.cjs');
     const env = { GITHUB_RUN_ID: '9001', GITHUB_RUN_ATTEMPT: '3', COCOS_PLATFORM_PROTECTION_REPO: 'fixture',
@@ -260,7 +275,8 @@ test('the npm release puts only the freshly published sudv2 plugin in the compon
         assert.equal(options.npmReleaseId, expectedReleaseId);
         assert.equal(options.releaseLockSha256, releaseLockSha256);
         assert.equal(options.downloadBase, 'https://cdn.example.test/npm/v1/opengame/dev/');
-        return { metadata: { installPlatformDependencies: [] }, files: [
+        assert.equal(options.npmComponents, true);
+        return { metadata: { installPlatformDependencies: [], platformReleaseLockSha256: releaseLockSha256 }, files: [
             { path: 'packages/platforms/sudv2/package.json', mode: 0o644, content: JSON.stringify({
                 name: 'sudv2', os: [process.platform], cpu: [process.arch], contributes: { builder: { register: true, platform: 'openpaas' } },
             }) },
@@ -269,7 +285,8 @@ test('the npm release puts only the freshly published sudv2 plugin in the compon
             { path: configPath, mode: 0o644, content: Buffer.from(expectedReleaseId) },
         ] };
     });
-    const pack = () => packReleaseCliComponents({ nodejs: { releaseDir: root, zipFile: root + '.zip' } }, { npmPlatforms: true, root });
+    const platformSource = resolveNpmComponentsSource({ npmPlatforms: true });
+    const pack = () => packReleaseCliComponents({ nodejs: { releaseDir: root, zipFile: root + '.zip' } }, { platformSource, root });
     const { zipFile } = await pack();
     t.after(() => fs.rmSync(zipFile, { force: true }));
     assert.equal(publish.mock.callCount(), 1);

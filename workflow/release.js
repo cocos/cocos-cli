@@ -17,7 +17,7 @@ const { prepareBuiltReleases, validateManagementEnvironment, sendRequests } = re
 const { uploadReleaseArchives, validateFtpEnvironment } = require('./release-ftp');
 const { buildEngineSimulator, portableCcDeclarations } = require('./pack-sdk');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
-const { packReleaseCliComponents } = require('./release-cli-components');
+const { packReleaseCliComponents, resolveNpmComponentsSource } = require('./release-cli-components');
 const { findNativeBinaries, signBinaryFile, selectNotarizationTargets } = require('./release-macos-sign.cjs');
 
 // Global context to share state between tasks
@@ -51,7 +51,7 @@ function parseArgs(cb) {
         .option('--electron', 'Create Electron release package')
         .option('--zip', 'Create ZIP archive')
         .option('--npm-platforms', 'Build platform packages for the CLI components ZIP when only packaging')
-        .option('--no-npm-platforms', 'Use the SDK platform packages in the CLI components ZIP')
+        .option('--no-npm-platforms', 'Skip the CLI components ZIP')
         .option('--upload', 'Create ZIP archives and upload to FTP server')
         .option('--publish-dir <dir>', 'Specify release directory (defaults to .publish)')
         .option('--publish-name <name>', 'Custom name for the release artifact')
@@ -728,7 +728,10 @@ async function releaseTask() {
     let failure;
     try {
         await getProjectVersion();
-        checkComponentsOutputs(upload);
+        const platformSource = context.configs.some(config => config.zip)
+            ? resolveNpmComponentsSource({ npmPlatforms: context.args.npmPlatforms, upload }) : undefined;
+        if (platformSource) checkComponentsOutputs(upload);
+        else if (context.configs.some(config => config.zip)) console.log('Skipping npm components ZIP; no separate platform package source was selected');
         await selectPreparedEngine();
         await clean();
         await updateRepos();
@@ -739,7 +742,7 @@ async function releaseTask() {
         await scanProjectFiles(upload);
         context.results = await buildReleaseTargets(outputs);
         const components = await packReleaseCliComponents(context.results, {
-            npmPlatforms: context.args.npmPlatforms ?? upload, root: context.rootDir,
+            platformSource, root: context.rootDir,
         });
         if (components) {
             outputs.push(components.zipFile);

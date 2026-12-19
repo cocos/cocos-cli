@@ -10,10 +10,23 @@ const platformNpm = require('../release-platform-npm.cjs');
 const { packSdk, REQUIRED } = require('../pack-sdk');
 const { prepareReleaseFiles } = require('../release-extension.cjs');
 const { republishPlatformNpm } = require('../republish-platform-npm.cjs');
-const { cliNpmReleaseId } = require('../release-cli-components');
+const { cliNpmReleaseId, resolveNpmComponentsSource } = require('../release-cli-components');
 
 const firstLock = 'a'.repeat(64);
 const secondLock = 'b'.repeat(64);
+
+test('npm components use only a separate CDN or protection build and require a Mac signer before upload', () => {
+    const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/', COCOS_PLATFORM_PROTECTION_REPO: 'fixture' };
+    assert.equal(resolveNpmComponentsSource({}, env, 'darwin'), undefined);
+    assert.equal(resolveNpmComponentsSource({ npmPlatforms: false, upload: true }, env, 'darwin'), undefined);
+    assert.deepEqual(resolveNpmComponentsSource({}, {
+        ...env, COCOS_NPM_COMPONENTS_PLATFORM_URL: 'https://cdn.example.test/existing/',
+    }, 'darwin'), { repository: undefined, downloadBase: 'https://cdn.example.test/existing/', identity: undefined });
+    assert.throws(() => resolveNpmComponentsSource({ upload: true }, env, 'darwin'), /before publishing the macOS npm components ZIP/);
+    assert.deepEqual(resolveNpmComponentsSource({ upload: true }, { ...env, CODESIGN_IDENTITY: 'fixture' }, 'darwin'), {
+        repository: 'fixture', downloadBase: 'https://cdn.example.test/npm/v1/opengame/dev/', identity: 'fixture',
+    });
+});
 
 function git(cwd, ...args) {
     return execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args],
