@@ -233,7 +233,7 @@ function checkSimulatorOutput(root, files, { commit, version }) {
  * One gzipped tar of plain files, paths relative to the engine directory, written under a name made of its content hash.
  * Nothing that exists is overwritten, so the archive an index already lists stays whole while a new one is written.
  */
-async function writeArchive(files, root, directory, baseName) {
+async function writeArchive(files, root, directory, baseName, { standalone = false } = {}) {
     const tar = require('tar');
     const archive = path.join(directory, `.${baseName}-${crypto.randomUUID()}.tgz.tmp`);
     const unpacked = `${archive}.tar`;
@@ -244,6 +244,8 @@ async function writeArchive(files, root, directory, baseName) {
     const overlaid = files.filter(file => !direct.includes(file));
     // Links are stored as the files they point to, like the Engine SDK snapshot does.
     const options = { file: unpacked, portable: true, follow: true };
+    // The standalone installer compares archive hashes when adding parts to an existing engine.
+    if (standalone) options.mtime = new Date('1985-10-26T08:15:00.000Z');
     const hash = crypto.createHash('sha256');
     let bytes = 0;
     try {
@@ -381,7 +383,7 @@ async function packEngineParts(options) {
         }
         const baseName = `${part.name}${part.artifact === 'any' ? '' : `-${part.artifact}`}`;
         options.onProgress?.(part);
-        const archive = await writeArchive(groups.get(part.name), plan.root, directory, baseName);
+        const archive = await writeArchive(groups.get(part.name), plan.root, directory, baseName, { standalone });
         Object.assign(part, archive);
         // The index changes only now that the archive is whole, so an interrupted run leaves the index as it was.
         await updateIndex(index => {
