@@ -168,6 +168,10 @@ async function readPlatformNpm(archive, workspace, plugin, record, target, keyId
     const runtimeIds = ids.filter(id => !probeIds.has(id));
     if (!runtimeIds.length) throw new Error('Platform archive is missing runtime modules: ' + platform);
     const browserView = packaged.contributes.pinkBuilder?.customView?.replace(/^\.\//, '');
+    const extensionHost = packaged.contributes.pinkBuilder?.customExtensionHost?.replace(/^\.\//, '');
+    for (const entry of [browserView, extensionHost]) {
+        if (entry && !selectedNames.has(entry)) throw new Error(`Platform archive ${platform} is missing ${entry}`);
+    }
     for (const { path } of entries) {
         if (/^(?:src|scripts|node_modules)\//.test(path) || /\.(?:tsx?|mts|cts|map)$/i.test(path) ||
             (/^dist\/.*\.(?:[cm]?js|jsx)$/i.test(path) && path !== browserView && path !== 'dist/view/build-config.js' &&

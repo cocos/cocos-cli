@@ -90,6 +90,13 @@ test('a CDN npm platform package must carry the matching server-managed key iden
     await assert.rejects(unpack(keyIdentity, keyIdentity, false), /server-managed platform package in the SDK/);
     await assert.rejects(unpack(keyIdentity, undefined, false), /server-managed platform package in the SDK/);
     await assert.rejects(unpack(keyIdentity, { ...keyIdentity, environment: 'prod' }), /record is missing its server-managed key identity/);
+    manifest.contributes.pinkBuilder = { customExtensionHost: './loader/extension-host.cjs' };
+    await assert.rejects(unpack(keyIdentity, keyIdentity), /missing.*extension-host\.cjs/i);
+    payload['loader/extension-host.cjs'] = 'host';
+    await fs.writeFile(join(root, 'loader/extension-host.cjs'), 'host');
+    assert.ok((await unpack(keyIdentity, keyIdentity)).files.some(file => file.path.endsWith('/loader/extension-host.cjs')));
+    manifest.contributes.pinkBuilder.customView = './dist/view/build-config.js';
+    await assert.rejects(unpack(keyIdentity, keyIdentity), /missing.*build-config\.js/i);
 });
 
 test('the FTP origin reuses the verified archive for the same platform commit after re-encryption', async t => {
