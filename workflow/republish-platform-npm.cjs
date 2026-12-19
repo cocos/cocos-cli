@@ -103,18 +103,15 @@ async function republishPlatformNpm(root, repository, { npmReleaseId, downloadBa
     // An explicit release ID makes the publisher dispatch a new build instead of reusing a CDN release.
     const args = npmReleaseId ? ['--', '--ref', branch, '--partner', 'opengame', '--env', 'dev', '--release-id', npmReleaseId] : [];
     const lock = join(parent, '.cocos-platform-protection-release.lock');
-    // Older publishers hold an empty directory for the entire release. They have no PID we can check.
-    try {
-        if (!(await fs.readdir(lock)).length) {
-            throw new Error('A legacy platform release may still hold ' + lock + '. Remove it only after confirming that release has stopped.');
-        }
-    } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-    }
     return withDirectoryLock(lock, async () => {
         await checkoutBranch(parent, directory, repository, branch);
         return runPublisher(directory, args, downloadBase);
-    }, { timeoutMs: 1000 });
+    }, {
+        timeoutMs: 1000,
+        preserveEmpty: true,
+        timeoutMessage: owner => owner ? undefined :
+            'A legacy platform release may still hold ' + lock + '. Remove it only after confirming that release has stopped.',
+    });
 }
 
 module.exports = { republishPlatformNpm };

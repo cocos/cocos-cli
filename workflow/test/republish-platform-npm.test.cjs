@@ -100,6 +100,24 @@ test('platform publication recovers after an interrupted process and leaves live
     await assert.rejects(fs.stat(lock), { code: 'ENOENT' });
 });
 
+test('a legacy publisher can acquire the lock while the new publisher is starting', async t => {
+    const { cli, repo, sibling } = await fixture(t);
+    const lock = join(dirname(cli), '.cocos-platform-protection-release.lock');
+    const mkdir = fs.mkdir;
+    let raced = false;
+    t.mock.method(fs, 'mkdir', async (path, options) => {
+        if (!raced && (path === lock || path.startsWith(lock + '.'))) {
+            raced = true;
+            await mkdir(lock);
+        }
+        return mkdir(path, options);
+    });
+    await assert.rejects(republishPlatformNpm(cli, repo), /legacy platform release/);
+    assert.equal(raced, true);
+    assert.deepEqual(await fs.readdir(lock), []);
+    await assert.rejects(fs.stat(sibling), { code: 'ENOENT' });
+});
+
 test('CLI release and SDK packing republish stale platform packages and retry by the published SHA', async t => {
     const { cli, repo, sibling } = await fixture(t);
     const env = { COCOS_NPM_URL: 'https://packages.example.test/internal/', COCOS_PLATFORM_PROTECTION_REPO: repo };
