@@ -1257,6 +1257,41 @@ test('cleanup preserves unrelated outputs and an Engine ZIP shared with a newer 
     assert.deepEqual(fs.readdirSync(dir).sort(), [other, 'unrelated.zip'].sort());
 });
 
+test('cleanup can retry after a locked npm receipt or ZIP is released', t => {
+    const { cleanupOldPublishFiles } = require('../../.github/scripts/cleanup-publish-dir');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-retention-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const name = 'cocos-cli-win-261202090102-0.2.0';
+    const release = path.join(dir, name);
+    fs.mkdirSync(release);
+    fs.writeFileSync(path.join(release, 'cli-info-win.json'), JSON.stringify({
+        platform: 'win32', version: '0.2.0', releaseType: 'nodejs',
+    }));
+    fs.writeFileSync(path.join(release, 'engine-info-win.json'), '{}');
+    const zip = release + '-npm-components.zip';
+    const receipt = release + '-npm-components.json';
+    const record = JSON.stringify({
+        zipFilename: path.basename(zip), zipSha256: crypto.createHash('sha256').update('components').digest('hex'),
+    });
+    fs.writeFileSync(path.join(release, 'npm-components.json'), record);
+    fs.writeFileSync(zip, 'components');
+    fs.writeFileSync(receipt, record);
+    const unlink = fs.unlinkSync;
+    for (const locked of [receipt, zip]) {
+        const mock = t.mock.method(fs, 'unlinkSync', file => {
+            if (file === locked) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+            unlink(file);
+        });
+        cleanupOldPublishFiles(dir, 0);
+        mock.mock.restore();
+        assert.ok(fs.existsSync(locked));
+        assert.ok(fs.existsSync(zip));
+        assert.ok(fs.existsSync(release));
+    }
+    cleanupOldPublishFiles(dir, 0);
+    assert.deepEqual(fs.readdirSync(dir), []);
+});
+
 test('cleanup preserves npm component files whose release does not own them', t => {
     const { cleanupOldPublishFiles } = require('../../.github/scripts/cleanup-publish-dir');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-retention-'));

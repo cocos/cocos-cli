@@ -27,7 +27,8 @@ function npmArchiveFiles(publishDir, name, type, zipFilename) {
     const files = [zipFilename];
     const infoFilename = zipFilename.replace(/\.zip$/, '.json');
     const receipt = readRecord(path.join(publishDir, infoFilename));
-    if (receipt?.zipFilename === zipFilename && receipt.zipSha256 === record.zipSha256) files.push(infoFilename);
+    // A retry needs the ZIP to verify ownership of its receipt.
+    if (receipt?.zipFilename === zipFilename && receipt.zipSha256 === record.zipSha256) files.unshift(infoFilename);
     return files;
 }
 
@@ -80,13 +81,15 @@ function cleanupOldPublishFiles(publishDir, keepCount = 6) {
         // Keep each directory with its ZIPs, including Engine ZIPs shared by multiple targets.
         for (const [index, { name, files, engineVersion }] of releaseGroups(publishDir).entries()) {
             const target = index < keepCount ? retained : obsolete;
-            for (const file of [...files, name]) target.add(file);
+            for (const file of files) target.add(file);
             if (target === obsolete) {
                 for (const file of npmArchiveFiles(publishDir, name, 'npm-components', name + '-npm-components.zip')) target.add(file);
                 if (typeof engineVersion === 'string' && /^[\w.+-]+$/.test(engineVersion)) {
                     for (const file of npmArchiveFiles(publishDir, name, 'npm-parts', enginePartsFilename(name, engineVersion))) target.add(file);
                 }
             }
+            // Keep the ownership records until all related archives have been removed.
+            target.add(name);
         }
         for (const name of obsolete) {
             if (retained.has(name)) continue;
