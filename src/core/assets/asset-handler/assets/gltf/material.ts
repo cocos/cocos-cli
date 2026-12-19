@@ -8,7 +8,7 @@ import { DefaultGltfAssetFinder } from './asset-finder';
 import { loadAssetSync } from '../utils/load-asset-sync';
 import { glTfReaderManager } from './reader-manager';
 
-import { getDependUUIDList, i18nTranslate, mergeMeta } from '../../utils';
+import { getDependUUIDList, i18nTranslate } from '../../utils';
 import { parse } from 'url';
 import { AssetHandler } from '../../../@types/protected';
 import assetDBManager from '../../../manager/asset-db';
@@ -88,22 +88,34 @@ export const GltfMaterialHandler: AssetHandler = {
             }
 
             if (!asset.parent) {
-                return false;
+                throw new Error(`Missing parent for material ${materialUuid}`);
             }
 
-            const fbxMeta = asset.parent.meta;
-            if (!fbxMeta.userData.materials || typeof fbxMeta.userData.materials !== 'object') {
-                fbxMeta.userData.materials = {};
+            const { userData } = asset.parent.meta;
+            const previous = userData.materials;
+            const material = typeof content === 'string' ? JSON.parse(content) : content;
+            // Accept legacy untyped objects and Creator object tables with a material root.
+            const root = Array.isArray(material) ? material[0] : material;
+            if (!root || typeof root !== 'object' || Array.isArray(root)
+                || (root.__type__ !== undefined && root.__type__ !== 'cc.Material')) {
+                throw new Error(`Invalid material content for ${materialUuid}`);
             }
-
+            // The parent already references this virtual material in subMetas.
+            userData.materials = {
+                ...(previous && typeof previous === 'object' ? previous : {}),
+                [materialUuid]: material,
+            };
             try {
-                fbxMeta.userData.materials[materialUuid] = typeof content === 'string' ? JSON.parse(content) : content;
-                mergeMeta(asset.meta, fbxMeta);
-                await asset.save();
-            } catch (e) {
-                console.error(`Save materials({asset(${materialUuid})} data to fbx {asset(${asset.parent.uuid})} failed!`);
-                console.error(e);
-                return false;
+                if (await asset.save() === false) {
+                    throw new Error(`Failed to save material ${materialUuid}`);
+                }
+            } catch (error) {
+                if (previous === undefined) {
+                    delete userData.materials;
+                } else {
+                    userData.materials = previous;
+                }
+                throw error;
             }
             return true;
         },
