@@ -9,7 +9,7 @@ const semver = require('semver');
 const { sdkArchiveRoot } = require('./sdk-archive-url');
 const { checkEngineCompatibility, readPolicy } = require('./engine-compatibility');
 const { resolveEngineSelection } = require('./engine-path');
-const { describeArtifact, validateManifest, verifySdkFiles, materialize } = require('./sdk-matrix');
+const { describeArtifact, validateManifest, verifySdkFiles, SdkFileReadError, materialize } = require('./sdk-matrix');
 const { packSdk, validateEngineOutputs, isPrivateConfigName } = require('./pack-sdk');
 const { hashReleaseZip } = require('./release-info');
 const { zipArchive, publishArchive, windowsTar, readGitCommit, hasGitChanges, runCommand } = require('./utils');
@@ -214,13 +214,22 @@ function hashedArchiveName(engine, sha256) {
     return `cocos-engine-sdk-${engine.version}-${engine.platform}-${engine.arch}-node${engine.nodeAbi}-${sha256}.zip`;
 }
 
+async function removeFailedWorkspace(workspace, error) {
+    try {
+        await fs.promises.rm(workspace, { recursive: true, force: true });
+    } catch (cleanupError) {
+        // On Windows the file that failed to open may still be locked during cleanup.
+        console.warn(`Cannot remove Engine SDK workspace ${workspace}: ${cleanupError.message}`);
+        throw error;
+    }
+}
+
 async function downloadEngineSdk({ root, identity, downloadBase = process.env.DOWNLOAD_BASE_URL, tempDir = os.tmpdir(), fetcher = fetch,
     fallbackOnInvalid = false, beforeRebuild }) {
     if (!downloadBase || !identity) return undefined;
     const base = sdkArchiveRoot(downloadBase, 'engine').href;
     const record = engineRecordName(identity);
     const workspace = await fs.promises.mkdtemp(path.join(tempDir, 'cocos-release-engine-'));
-    let keep = false;
     let phase = 'record';
     try {
         const metadata = path.join(workspace, record);
@@ -236,17 +245,17 @@ async function downloadEngineSdk({ root, identity, downloadBase = process.env.DO
         phase = 'validation';
         const archive = await verifyArchive(root, workspace, file, receipt, { allowLegacyProvenance: true });
         archive.receipt.downloadSource = 'cdn';
-        keep = true;
         return archive;
     } catch (error) {
+        await removeFailedWorkspace(workspace, error);
+        // A local read failure says nothing about the published SDK. Keep the original diagnostic.
+        if (error instanceof SdkFileReadError) throw error;
         if (!(error instanceof EngineArtifactUnavailable) && !(phase === 'validation' && fallbackOnInvalid)) throw error;
         if (phase !== 'record') console.warn('Cannot reuse Engine SDK from CDN: ' + error.message);
         // A cached 404 for either the record or the ZIP can hide an existing release.
         await beforeRebuild?.(identity);
         console.log('Building Engine SDK from source: ' + record);
         return undefined;
-    } finally {
-        if (!keep) await fs.promises.rm(workspace, { recursive: true, force: true });
     }
 }
 
@@ -310,7 +319,7 @@ async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'
             await fs.promises.copyFile(original, file, fs.constants.COPYFILE_FICLONE);
             return await verifyArchive(root, workspace, file, receipt, { allowLegacyProvenance: localOnly, verifyPreparedPayload });
         } catch (error) {
-            await fs.promises.rm(workspace, { recursive: true, force: true });
+            await removeFailedWorkspace(workspace, error);
             throw error;
         }
     }

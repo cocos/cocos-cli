@@ -152,7 +152,7 @@ test('release checks local compatibility and SDK identities before validating pa
     fs.writeFileSync(receipt, '{}');
     check(/no longer matches the downloaded artifact/, { withReceipt: true });
     // A stale SDK should report its commit even when its payload would also fail validation.
-    fs.writeFileSync(path.join(sdk, 'bin/.declarations/cc.d.ts'), 'corrupted');
+    fs.writeFileSync(path.join(sdk, 'bin/.declarations/cc.d.ts'), '[]');
     const nextCommit = 'b'.repeat(40);
     const mismatch = new RegExp(`expected commit ${nextCommit}, found ${commitId}`);
     check(mismatch, { expectedCommit: nextCommit });
@@ -295,6 +295,36 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     assert.equal(await downloadEngineSdk({ ...args, beforeRebuild }), undefined);
     assert.deepEqual(checks, [identity, identity]);
     objects.set(base + released.name, () => new Response(payload));
+    // Local read failures must not be masked by an origin conflict during the rebuild check.
+    const read = fs.createReadStream;
+    const busy = Object.assign(new Error('resource busy or locked'), { code: 'EBUSY' });
+    const stream = t.mock.method(fs, 'createReadStream', (file, ...options) => {
+        if (path.basename(file) === 'cc.d.ts') return require('node:stream').Readable.from([Promise.reject(busy)]);
+        return read(file, ...options);
+    });
+    const verifyBusy = async () => {
+        await assert.rejects(downloadEngineSdk({ ...args, fallbackOnInvalid: true, beforeRebuild }), error => {
+            assert.equal(error.cause, busy);
+            assert.equal(error.code, 'EBUSY');
+            assert.match(error.message, /Cannot read SDK file .*cc\.d\.ts.*EBUSY.*resource busy or locked/);
+            return true;
+        });
+        assert.deepEqual(checks, [identity, identity]);
+    };
+    try {
+        await verifyBusy();
+        const remove = t.mock.method(fs.promises, 'rm', async () => { throw new Error('archive still locked'); });
+        const warn = t.mock.method(console, 'warn', () => {});
+        try {
+            await verifyBusy();
+            assert.match(warn.mock.calls[0].arguments.join(' '), /archive still locked/);
+        } finally {
+            remove.mock.restore();
+            warn.mock.restore();
+        }
+    } finally {
+        stream.mock.restore();
+    }
     const manifestFile = path.join(sdk, 'engine-sdk.json');
     const originalManifest = fs.readFileSync(manifestFile);
     const unstamped = JSON.parse(originalManifest);

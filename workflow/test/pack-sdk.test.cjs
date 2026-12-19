@@ -551,7 +551,7 @@ test('repacking a prepared SDK verifies the original manifest before inheriting 
     const copy = await packSdk({ kind: 'engine', source, output, build: false });
     assert.equal(copy.revision, original.revision);
     assert.equal(JSON.parse(fs.readFileSync(path.join(output, 'engine-sdk.json'))).commitId, commitId);
-    write(source, 'cocos/core/platform/macro.ts', 'local change');
+    write(source, 'cocos/core/platform/macro.ts', 'modified');
     const modified = { kind: 'engine', source, output: source + '-modified', build: false };
     await assert.rejects(packSdk(modified), /SHA256 mismatch.*macro.ts/);
     assert(!fs.existsSync(modified.output));
