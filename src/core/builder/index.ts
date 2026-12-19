@@ -241,6 +241,10 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
 
     try {
         options.dest = utils.Path.resolveToRaw(options.dest);
+        if (stageName === 'upload' &&
+            !pluginManager.getBuildStageWithHookTasks(options.platform, stageName)) {
+            throw new Error('The installed platform plugin does not support upload.');
+        }
         const buildOptions = readBuildTaskOptions(options.dest);
         if (!buildOptions) {
             throw new Error('Build options is not exist!');

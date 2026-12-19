@@ -325,6 +325,47 @@ describe('executeBuildStageTask', () => {
         });
     });
 
+    it('fails an upload when the platform has no upload stage and no upload options were supplied', async () => {
+        const { executeBuildStageTask } = await import('../index');
+        mockGetBuildStageWithHookTasks.mockReturnValue(null);
+
+        const result = await executeBuildStageTask('task-id', 'upload', {
+            dest: 'build/wechatgame',
+            platform: 'wechatgame',
+        });
+
+        expect(result).toMatchObject({ code: 34, reason: 'The installed platform plugin does not support upload.' });
+        expect(mockRequireFile).not.toHaveBeenCalled();
+    });
+
+    it('passes upload options through the original stage hook', async () => {
+        const { executeBuildStageTask } = await import('../index');
+        const { getUploadStageOptions } = await import('../share/platforms-options');
+        const uploadOptions = { version: '1.0.0', privateKeyPath: 'C:/ci secrets/upload.key' };
+        const uploadResult = { platform: 'wechatgame', version: '1.0.0' };
+        const upload = jest.fn(async function (this: { buildExitRes: { custom: Record<string, unknown> } }, _root, options) {
+            expect(options.packages.wechatgame.version).toBe(uploadOptions.version);
+            expect(options.packages.wechatgame.privateKeyPath).toBe(uploadOptions.privateKeyPath);
+            this.buildExitRes.custom.upload = uploadResult;
+        });
+        mockReadJSONSync.mockReturnValue({ platform: 'wechatgame' });
+        mockGetHooksInfo.mockReturnValue({
+            pkgNameOrder: ['wechatgame'],
+            infos: { wechatgame: { path: 'wechatgame/hooks', internal: true } },
+        });
+        mockGetBuildStageWithHookTasks.mockReturnValue({ name: 'upload', hook: 'upload' });
+        mockRequireFile.mockReturnValue({ throwError: true, upload });
+
+        const result = await executeBuildStageTask('task-id', 'upload', {
+            dest: 'build/wechatgame',
+            platform: 'wechatgame',
+            ...getUploadStageOptions('wechatgame', undefined, uploadOptions),
+        });
+
+        expect(upload.mock.calls[0]).toHaveLength(2);
+        expect(result).toMatchObject({ code: 0, custom: { upload: uploadResult } });
+    });
+
     it('uses current stage log destination for non-web stages by default', async () => {
         const { executeBuildStageTask } = await import('../index');
         const { newConsole } = await import('../../base/console');

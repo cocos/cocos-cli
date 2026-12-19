@@ -7,7 +7,7 @@ import type { SceneApi } from '../api/scene/scene';
 import type { SystemApi } from '../api/system/system';
 import { SchemaProjectPath, SchemaPort, SchemaProjectType, TProjectPath, TPort, TProjectType } from './schema';
 import { param } from './decorator/decorator';
-import { SchemaPlatform, TPlatform, SchemaBuildOption, TBuildOption, SchemaPlatformCanMake, TPlatformCanMake, SchemaBuildDest, TBuildDest, SchemaUploadAccessToken, TUploadAccessToken } from './builder/schema';
+import { SchemaPlatform, TPlatform, SchemaBuildOption, TBuildOption, SchemaPlatformCanMake, TPlatformCanMake, SchemaBuildDest, TBuildDest, SchemaUploadAccessToken, TUploadAccessToken, SchemaUploadOptions, TUploadOptions } from './builder/schema';
 
 export class CocosAPI {
     private launcher?: import('../core/launcher').default;
@@ -118,9 +118,9 @@ export class CocosAPI {
      * @param platform
      * @param dest
      */
-    public static async uploadProject(@param(SchemaPlatform) platform: TPlatform, @param(SchemaBuildDest) dest: TBuildDest, @param(SchemaUploadAccessToken) accessToken?: TUploadAccessToken) {
+    public static async uploadProject(@param(SchemaPlatform) platform: TPlatform, @param(SchemaBuildDest) dest: TBuildDest, @param(SchemaUploadAccessToken) accessToken?: TUploadAccessToken, @param(SchemaUploadOptions) uploadOptions?: TUploadOptions) {
         const { default: Launcher } = await import('../core/launcher');
-        return await Launcher.upload(platform, dest, accessToken);
+        return await Launcher.upload(platform, dest, accessToken, uploadOptions);
     }
 
     /**

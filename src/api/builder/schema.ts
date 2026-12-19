@@ -478,6 +478,18 @@ export type TWebMobilePackages = z.infer<typeof SchemaWebMobilePackages>;
 export const SchemaBuildDest = z.string().min(1).describe('Build Output Directory, supports absolute path and project:// protocol URL'); // 构建输出目录，支持绝对路径和 project:// 协议 URL
 export type TBuildDest = z.infer<typeof SchemaBuildDest>;
 
+export type TUploadOptions = {
+    version?: string;
+    privateKeyPath?: string;
+    desc?: string;
+};
+
+export const SchemaUploadOptions = z.object({
+    version: z.string().optional(),
+    privateKeyPath: z.string().optional(),
+    desc: z.string().optional(),
+}).optional().describe('Options for the target platform upload') satisfies z.ZodType<TUploadOptions | undefined>;
+
 export const SchemaUploadAccessToken = z.string().min(1).optional().describe('Access token used by the target platform upload API'); // 平台上传 API 使用的 access token
 export type TUploadAccessToken = z.infer<typeof SchemaUploadAccessToken>;
 
