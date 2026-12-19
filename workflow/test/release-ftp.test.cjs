@@ -4,7 +4,7 @@ const os = require('node:os');
 const { createHash } = require('node:crypto');
 const path = require('node:path');
 const { test } = require('node:test');
-const { uploadReleaseArchives } = require('../release-ftp');
+const { uploadReleaseArchives, checkEngineRebuild } = require('../release-ftp');
 const { engineRecordName } = require('../release-engine-sdk');
 const receipt = { version: '4.0.0-beta.3', platform: 'win32', arch: 'x64', nodeAbi: '127', commitId: 'a'.repeat(40),
     revision: 'sha256:' + 'b'.repeat(64), zipSha256: 'sha256:' + 'c'.repeat(64) };
@@ -22,7 +22,53 @@ test('rejects invalid FTP ports and unsafe decoded paths before connecting', asy
     }
 });
 
-test('publishes the original Engine ZIP once and both CLI ZIPs to their download directories', async () => {
+test('a rebuild after CDN validation failure checks the FTP record without writing to the origin', async () => {
+    const env = { ORG_UPLOAD_URL: 'ftp.example.test', ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture',
+        DOWNLOAD_BASE_URL: 'https://cdn.example.test/releases/' };
+    const key = engineRecordName(receipt);
+    const current = { ...receipt, artifactName: 'old.zip' };
+    const entries = [];
+    let closed = 0;
+    const client = {
+        async access() {},
+        async cd(dir) { assert.equal(dir, '/releases/pink/engine-sdk/'); },
+        async list() { return entries; },
+        async downloadTo(stream, name) {
+            assert.equal(name, key);
+            stream.end(JSON.stringify(current));
+        },
+        close() { closed++; },
+    };
+    await checkEngineRebuild(receipt, env, client);
+    entries.push({ name: key });
+    await checkEngineRebuild(receipt, env, client);
+    entries.push({ name: 'old.zip' });
+    await assert.rejects(checkEngineRebuild(receipt, env, client), /Conflicting Engine SDK record/);
+    current.commitId = 'f'.repeat(40);
+    entries.pop();
+    await assert.rejects(checkEngineRebuild(receipt, env, client), /Conflicting Engine SDK record/);
+    assert.equal(closed, 4);
+});
+
+test('engine preflight distinguishes missing directories from denied access without creating them', async () => {
+    const env = { ORG_UPLOAD_URL: 'ftp.example.test', ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture',
+        DOWNLOAD_BASE_URL: 'https://cdn.example.test/releases/' };
+    const entries = [];
+    const denied = Object.assign(new Error('FTP directory unavailable'), { code: 550 });
+    const client = {
+        async access() {},
+        async cd(dir) { if (dir !== '/releases') throw denied; },
+        async list() { return entries; },
+        close() {},
+    };
+    await checkEngineRebuild(receipt, env, client);
+    entries.push({ name: 'pink' });
+    await assert.rejects(checkEngineRebuild(receipt, env, client), error => error === denied);
+    client.cd = async () => { throw Object.assign(new Error('Connection closed'), { code: 421 }); };
+    await assert.rejects(checkEngineRebuild(receipt, env, client), /Connection closed/);
+});
+
+test('publishes the Engine, CLI and npm components ZIPs to their download directories', async () => {
     const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/releases/', ORG_UPLOAD_URL: 'ftp.example.test',
         ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };
     const uploaded = [];
@@ -39,8 +85,11 @@ test('publishes the original Engine ZIP once and both CLI ZIPs to their download
                 return { message: '213 ' + (pending.source.endsWith('original.zip') ? 'c' : 'd').repeat(64) };
             }
             if (locks.length % 2 === 0) {
-                const target = directory.endsWith('/CocosSDK/') ? 'node.zip'
-                    : directory.endsWith('/cli-sdk/') ? 'electron.zip' : locks.length ? 'original.zip' : engineRecordName(receipt);
+                const target = {
+                    '/releases/CocosSDK/': 'node.zip',
+                    '/releases/pink/cli-sdk/': 'electron.zip',
+                    '/releases/npm/component/': uploaded.some(([source]) => source === 'out/components.zip') ? 'parts.zip' : 'components.zip',
+                }[directory] ?? (locks.length ? 'original.zip' : engineRecordName(receipt));
                 assert.equal(command, 'MKD .lock-' + target);
             } else {
                 assert(command.startsWith('MKD ' + locks.at(-1) + '/owner-'));
@@ -66,24 +115,31 @@ test('publishes the original Engine ZIP once and both CLI ZIPs to their download
         async remove(temp) { assert.equal(temp, pending.temp); pending = undefined; },
         close() { closed = true; },
     };
-    const cli = [{ type: 'nodejs', zipFile: 'out/node.zip', zipSha256: 'd'.repeat(64) }, { type: 'electron', zipFile: 'out/electron.zip', zipSha256: 'd'.repeat(64) }];
+    const cli = [
+        { type: 'nodejs', zipFile: 'out/node.zip', zipSha256: 'd'.repeat(64) },
+        { type: 'electron', zipFile: 'out/electron.zip', zipSha256: 'd'.repeat(64) },
+        { type: 'npm-components', zipFile: 'out/components.zip', zipSha256: 'd'.repeat(64) },
+        { type: 'npm-parts', zipFile: 'out/parts.zip', zipSha256: 'd'.repeat(64) },
+    ];
     await uploadReleaseArchives({ file: 'download/original.zip', receipt }, cli, env, client);
     assert.deepEqual(uploaded, [
         ['download/original.zip', '/releases/pink/engine-sdk/original.zip'],
         ['record', '/releases/pink/engine-sdk/' + engineRecordName(receipt)],
         ['out/node.zip', '/releases/CocosSDK/node.zip'],
         ['out/electron.zip', '/releases/pink/cli-sdk/electron.zip'],
+        ['out/components.zip', '/releases/npm/component/components.zip'],
+        ['out/parts.zip', '/releases/npm/component/parts.zip'],
     ]);
     assert.equal(closed, true);
     uploaded.length = 0;
     await uploadReleaseArchives({ reused: true }, cli, env, client);
-    assert.deepEqual(uploaded.map(([source]) => source), ['out/node.zip', 'out/electron.zip']);
+    assert.deepEqual(uploaded.map(([source]) => source), ['out/node.zip', 'out/electron.zip', 'out/components.zip', 'out/parts.zip']);
     client.rename = async () => { throw new Error('FTP denied rename'); };
     closed = false;
     await assert.rejects(uploadReleaseArchives({ file: 'download/original.zip', receipt }, cli, env, client), /denied rename/);
     assert.equal(pending, undefined);
     assert.deepEqual(locks, []);
-    assert.equal(uploaded.length, 2);
+    assert.equal(uploaded.length, 4);
     assert.equal(closed, true);
 });
 

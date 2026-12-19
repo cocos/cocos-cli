@@ -17,7 +17,7 @@ export const TerrainHandler: AssetHandler = {
         generateMenuInfo() {
             return [
                 {
-                    label: 'i18n:ENGINE.assets.newTerrain',
+                    label: 'i18n:assets.create_asset.terrain',
                     fullFileName: 'terrain.terrain',
                     template: `db://internal/default_file_content/${TerrainHandler.name}/default.terrain`,
                     name: 'default',

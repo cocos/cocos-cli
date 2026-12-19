@@ -39,7 +39,7 @@ export const EffectHeaderHandler: AssetHandler = {
         generateMenuInfo() {
             return [
                 {
-                    label: 'i18n:ENGINE.assets.newChunk',
+                    label: 'i18n:assets.create_asset.effect_header',
                     fullFileName: 'chunk.chunk',
                     template: `db://internal/default_file_content/${EffectHeaderHandler.name}/chunk`,
                     name: 'default',

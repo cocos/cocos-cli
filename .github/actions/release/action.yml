@@ -32,6 +32,12 @@ inputs:
   engine-sdk-receipt:
     description: Selection record for the downloaded Engine SDK
     required: false
+  engine-commit:
+    description: Full Engine source commit selected for the precompiled SDK
+    required: false
+  npm-platforms:
+    description: 'Publish platform packages even when ZIP uploads are disabled'
+    default: 'false'
   dependencies-installed:
     description: CLI dependencies have already been installed by setup-env
     default: 'false'
@@ -73,7 +79,9 @@ runs:
         REPORT_SERVER_URL: ${{ inputs.report-server-url }}
         RELEASE_ENGINE_SDK: ${{ inputs.engine-sdk }}
         RELEASE_ENGINE_SDK_RECEIPT: ${{ inputs.engine-sdk-receipt }}
+        RELEASE_ENGINE_COMMIT: ${{ inputs.engine-commit }}
         RELEASE_DEPENDENCIES_INSTALLED: ${{ inputs.dependencies-installed }}
+        RELEASE_NPM_PLATFORMS: ${{ inputs.npm-platforms }}
     
     - name: Check release result
       shell: bash

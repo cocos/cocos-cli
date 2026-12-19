@@ -97,7 +97,9 @@ async function main() {
             configs: configs,
             engineSdk: process.env.RELEASE_ENGINE_SDK || undefined,
             engineSdkReceipt: process.env.RELEASE_ENGINE_SDK_RECEIPT || undefined,
+            engineCommit: process.env.RELEASE_ENGINE_COMMIT || undefined,
             dependenciesInstalled: process.env.RELEASE_DEPENDENCIES_INSTALLED === 'true',
+            npmPlatforms: process.env.RELEASE_NPM_PLATFORMS === 'true' ? true : undefined,
         });
         
         // 处理结果，为每个类型生成 URL

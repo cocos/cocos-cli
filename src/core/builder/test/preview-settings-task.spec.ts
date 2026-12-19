@@ -107,7 +107,7 @@ jest.mock('../worker/builder/tasks/build-task/asset', () => mockExecutor('tasks/
 jest.mock('../worker/builder/tasks/postprocess-task/template', () => mockExecutor('tasks/postprocess-task/template'));
 jest.mock('../worker/builder/tasks/postprocess-task/suffix', () => mockExecutor('tasks/postprocess-task/suffix'));
 
-import { getPreviewSettings, queryDefaultBuildConfigByPlatform } from '../core';
+import { getPreviewSettings, queryRegisteredBuildConfigByPlatform } from '../core';
 import { PreviewSettingsTask } from '../worker/builder/preview-settings-task';
 
 const releaseAll = jest.fn();
@@ -173,7 +173,7 @@ describe('preview settings', () => {
         expect(mockGetOptionsByPlatform).toHaveBeenCalledWith('web-desktop');
         expect((mockTaskThis[0] as PreviewSettingsTask).id).toBe('from-default');
 
-        const defaults = await queryDefaultBuildConfigByPlatform('web-desktop' as never);
+        const defaults = await queryRegisteredBuildConfigByPlatform('web-desktop' as never);
         expect(defaults).toEqual(previewOptions({ taskId: 'from-default' }));
         expect(defaults).not.toBe(await mockGetOptionsByPlatform.mock.results[1].value);
     });

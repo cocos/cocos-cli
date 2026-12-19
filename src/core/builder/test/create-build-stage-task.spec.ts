@@ -6,6 +6,10 @@ const mockReadJSONSync = jest.fn();
 const mockRecord = jest.fn();
 const mockCreateLogSinkRestorer = jest.fn(() => jest.fn());
 const mockRequireFile = jest.fn();
+const mockEnsurePlatform = jest.fn(async () => true);
+const mockEnsureEnginePlatform = jest.fn(async (_platform: string, _options?: { enginePath?: string }) => [] as string[]);
+
+jest.mock('../../engine/parts', () => ({ ensureEnginePlatform: mockEnsureEnginePlatform }));
 
 jest.mock('fs-extra', () => ({
     readJSONSync: mockReadJSONSync,
@@ -13,6 +17,8 @@ jest.mock('fs-extra', () => ({
 
 jest.mock('../manager/plugin', () => ({
     pluginManager: {
+        ensurePlatform: mockEnsurePlatform,
+        usePlatformKey: jest.fn(async () => undefined),
         getBuildStageWithHookTasks: mockGetBuildStageWithHookTasks,
         getHooksInfo: mockGetHooksInfo,
     },
@@ -107,7 +113,11 @@ describe('createBuildStageTask', () => {
         mockReadJSONSync.mockImplementation(() => { throw missing; });
         const options = { dest: 'build/windows', platform: 'windows', loadSavedOptions: true };
         await expect(createBuildStageTask('task-id', 'run', { ...options })).rejects.toBe(missing);
-        mockGetBuildStageWithHookTasks.mockReturnValue({ ...stageConfig, requiredBuildOptions: false });
+        mockGetBuildStageWithHookTasks.mockReturnValue(undefined);
+        mockEnsurePlatform.mockImplementationOnce(async () => {
+            mockGetBuildStageWithHookTasks.mockReturnValue({ ...stageConfig, requiredBuildOptions: false });
+            return true;
+        });
         await expect(createBuildStageTask('task-id', 'run', { ...options })).resolves.toMatchObject({ options: { platform: 'windows', packages: {} } });
         mockReadJSONSync.mockReturnValue([]);
         await expect(createBuildStageTask('task-id', 'run', { ...options })).rejects.toThrow('Build options must be an object.');
@@ -149,6 +159,35 @@ describe('createBuildStageTask', () => {
             onAfterRun: 'onAfterRun',
         });
         expect(task.buildExitRes.dest).toBe('raw:build/web-desktop');
+    });
+
+    it('installs engine parts where the stage task is created, for the engine the saved build configuration names', async () => {
+        const { createBuildStageTask } = await import('../index');
+        mockReadJSONSync.mockReturnValue({ platform: 'android', packages: {}, cocosParams: { enginePath: '/engines/native-make' } });
+
+        // run / upload / publish 只是打开或发出已有的构建产物，不需要引擎分包
+        for (const stage of ['run', 'upload', 'publish']) {
+            await createBuildStageTask('task-id', stage, { dest: 'build/android', platform: 'android' as any });
+        }
+        expect(mockEnsureEnginePlatform).not.toHaveBeenCalled();
+
+        await createBuildStageTask('task-id', 'make', { dest: 'build/android', platform: 'android' as any });
+        await createBuildStageTask('task-id', 'make', { dest: 'build/web-desktop', platform: 'web-desktop' });
+        expect(mockEnsureEnginePlatform.mock.calls).toEqual([
+            ['android', { enginePath: '/engines/native-make' }],
+            ['web-desktop', undefined],
+        ]);
+
+        // 分包装不上：不创建任务
+        mockEnsureEnginePlatform.mockRejectedValueOnce(new Error('Engine registry has no part native-android'));
+        await expect(createBuildStageTask('task-id', 'make', { dest: 'build/android', platform: 'android' as any })).rejects.toThrow('Engine registry has no part native-android');
+
+        // 平台没有这个阶段：任务运行时会跳过，不为它装分包
+        mockEnsureEnginePlatform.mockClear();
+        mockGetBuildStageWithHookTasks.mockReturnValue(null);
+        const skipped = await createBuildStageTask('task-id', 'make', { dest: 'build/android', platform: 'android' as any });
+        expect(await skipped.run()).toBe(true);
+        expect(mockEnsureEnginePlatform).not.toHaveBeenCalled();
     });
 
     it('reads and merges persisted build options for non-web stage tasks', async () => {

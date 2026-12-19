@@ -41,6 +41,11 @@ export class SceneWorker {
             return false;
         }
 
+        // 场景和它依赖的包要读的引擎分包在这里装齐：从 Launcher 启动、SDK 直接调 Scene.startupWorker、进程重启，都走这里
+        const { packEngineParts } = await import('../../packs');
+        const { ensureEngineParts } = await import('../../engine/parts');
+        await ensureEngineParts(packEngineParts(['scene']), { enginePath });
+
         // 保存启动参数以便重启时使用
         this.enginePath = enginePath;
         this.projectPath = projectPath;

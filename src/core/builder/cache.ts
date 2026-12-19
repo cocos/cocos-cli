@@ -1,3 +1,4 @@
+import { existsSync } from 'fs';
 import { emptyDir, ensureDir, lstat, pathExists, readdir, remove } from 'fs-extra';
 import { basename, extname, join, parse, resolve } from 'path';
 import builderConfig from './share/builder-config';
@@ -31,11 +32,16 @@ function getLegacyProjectAssetCacheRoot() {
 
 function getGlobalCacheRoots() {
     const engineBin = join(GlobalPaths.enginePath, 'bin');
-    return [
+    const roots = [
         join(engineBin, 'temp'),
         join(engineBin, '.cache', 'editor-cache'),
-        join(engineBin, '.cache', 'dev-cli'),
     ];
+    // Managed engines ship loaders under bin/.cache/dev-cli as part of core / browser-engine.
+    // Clearing that tree leaves part markers claiming install while the files are gone.
+    if (!existsSync(join(GlobalPaths.enginePath, '.engine-parts', 'engine.json'))) {
+        roots.push(join(engineBin, '.cache', 'dev-cli'));
+    }
+    return roots;
 }
 
 function uniquePaths(paths: string[]) {

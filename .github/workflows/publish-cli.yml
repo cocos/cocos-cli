@@ -18,6 +18,10 @@ on:
         required: true
         default: true
         type: boolean
+      npm-platforms:
+        description: 'Publish platform packages even when ZIP uploads are disabled'
+        default: false
+        type: boolean
       upload-ftp:
         description: '上传 CLI 和独立 Engine SDK ZIP 到 FTP 服务器'
         required: true
@@ -79,6 +83,9 @@ jobs:
           COCOS_NPM_URL: '${{ secrets.COCOS_NPM_URL }}'
           COCOS_PLATFORM_PROTECTION_REPO: '${{ secrets.COCOS_PLATFORM_PROTECTION_REPO }}'
           COCOS_PLATFORM_RELEASE_LOCK_SHA256: '${{ vars.COCOS_PLATFORM_RELEASE_LOCK_SHA256 }}'
+          # Whose platform packages the npm components ZIP carries, and for which environment. Empty: the defaults.
+          COCOS_NPM_COMPONENTS_PARTNERS: '${{ vars.COCOS_NPM_COMPONENTS_PARTNERS }}'
+          COCOS_NPM_COMPONENTS_ENVIRONMENT: '${{ vars.COCOS_NPM_COMPONENTS_ENVIRONMENT }}'
           COCOS_RELEASE_DOWNLOAD_BASE_URL: '${{ secrets.DOWNLOAD_BASE_URL || vars.DOWNLOAD_BASE_URL }}'
           COCOS_SOURCE_READ_TOKEN: '${{ secrets.COCOS_SOURCE_READ_TOKEN }}'
         with:
@@ -86,6 +93,7 @@ jobs:
           nodejs: ${{ inputs.nodejs == true && 'true' || 'false' }}
           electron: ${{ inputs.electron == true && 'true' || 'false' }}
           create-zip: ${{ inputs.create-zip == true && 'true' || 'false' }}
+          npm-platforms: ${{ inputs.npm-platforms == true && 'true' || 'false' }}
           upload: ${{ inputs.upload-ftp == true && 'true' || 'false' }}
           report-server-url: ${{ steps.setup-config.outputs.REPORT_SERVER_URL }}
           dependencies-installed: 'true'

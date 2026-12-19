@@ -9,6 +9,10 @@ const config: IPlatformBuildPluginConfig = {
     platformType: 'WINDOWS',
     doc: 'editor/publish/windows/build-example-windows.html',
     commonOptions: {
+        // 与 Editor 一致：显示内置服务器开关，地址由公共构建流程生成。
+        useBuiltinServer: {
+            hidden: false,
+        },
         nativeCodeBundleMode: {
             default: 'wasm',
         },
@@ -24,6 +28,10 @@ const config: IPlatformBuildPluginConfig = {
     },
     options: {
         ...baseNativeCommonOptions,
+        encrypted: { ...baseNativeCommonOptions.encrypted, hidden: false },
+        JobSystem: { ...baseNativeCommonOptions.JobSystem, hidden: false },
+        compressZip: { ...baseNativeCommonOptions.compressZip, hidden: false },
+        xxteaKey: { ...baseNativeCommonOptions.xxteaKey, hidden: false },
         executableName: {
             label: 'i18n:windows.options.executable_name',
             type: 'string',
@@ -66,7 +74,7 @@ const config: IPlatformBuildPluginConfig = {
             label: 'i18n:windows.options.cmakeGenerators',
             type: 'string',
             default: '',
-            hidden: true,
+            hidden: false,
         },
     },
     hooks: './hooks',

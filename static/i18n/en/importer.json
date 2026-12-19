@@ -97,6 +97,7 @@
             "filter_linear": "Linear"
         },
         "image": {
+            "description": "Choose how to import images and whether to flip them vertically.",
             "type_raw": "raw",
             "type_texture": "texture",
             "type_normal_map": "normal map",

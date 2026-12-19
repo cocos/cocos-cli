@@ -91,6 +91,25 @@ describe('builder clearCache', () => {
         expect(await pathExists(engineLogFile)).toBe(true);
     });
 
+    it('keeps managed-engine loaders under bin/.cache/dev-cli when clearing global cache', async () => {
+        const engineTempFile = join(mockGlobalPaths.enginePath, 'bin', 'temp', 'engine-cache.js');
+        const editorCacheFile = join(mockGlobalPaths.enginePath, 'bin', '.cache', 'editor-cache', 'wechatgame', 'meta.json');
+        const managedLoader = join(mockGlobalPaths.enginePath, 'bin', '.cache', 'dev-cli', 'web', 'loader.js');
+        await outputFile(engineTempFile, 'engine');
+        await outputFile(editorCacheFile, '{}');
+        await outputFile(managedLoader, 'loader');
+        await outputFile(join(mockGlobalPaths.enginePath, '.engine-parts', 'engine.json'), JSON.stringify({
+            schemaVersion: 1, engineVersion: '4.0.0', revision: 'sha256:abc',
+        }));
+
+        const result = await clearCache({ scope: 'global' });
+
+        expect(result.scope).toBe('global');
+        await expect(readdir(join(mockGlobalPaths.enginePath, 'bin', 'temp'))).resolves.toEqual([]);
+        await expect(readdir(join(mockGlobalPaths.enginePath, 'bin', '.cache', 'editor-cache'))).resolves.toEqual([]);
+        expect(await pathExists(managedLoader)).toBe(true);
+    });
+
     it('clears project and global cache when scope is all', async () => {
         const projectCacheFile = join(mockBuilderConfig.projectTempDir, 'builder', 'TexturePacker1.0.1', 'build', 'atlas.json');
         const globalCacheFile = join(mockGlobalPaths.enginePath, 'bin', 'temp', 'engine-cache.js');

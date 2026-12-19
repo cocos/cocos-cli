@@ -3,6 +3,7 @@ import { readJSONSync } from 'fs-extra';
 import i18n from '../base/i18n';
 import { BuildExitCode, BuildStageProgressCallback, IBuildCommandOption, IBuildResultData, IBuildStageOptions, IBuildStageTaskCreationOptions, IBuildTaskOption, IBundleBuildOptions, Platform } from './@types/private';
 import { pluginManager } from './manager/plugin';
+import { holdPlatformAccessToken } from './manager/platform-token';
 import { formatMSTime } from './share/utils';
 import { newConsole } from '../base/console';
 import { basename, extname, isAbsolute, join } from 'path';
@@ -13,6 +14,7 @@ import { middlewareService } from '../../server/middleware/core';
 import BuildMiddleware from './build.middleware';
 import { BuildGlobalInfo } from './share/global';
 import { initBuildCore } from './core';
+import { ensureEnginePlatform } from '../engine/parts';
 export { clearCache } from './cache';
 export type { BuildCacheScope, ClearCacheOptions, ClearCacheResult } from './cache';
 // 预览也要用的两个接口实现在 core 里，这里照原样导出
@@ -31,6 +33,7 @@ export async function init(platform?: string[] | BuildInitializationOptions) {
     }
     if (platform && !Array.isArray(platform)) {
         // external: only init config + middleware, no filesystem discovery
+        pluginManager.useExternalDiscovery();
         await builderConfig.init();
         registerBuildMiddleware();
         return;
@@ -73,7 +76,61 @@ function ensureBuildLogSink(options: { logDest?: string; taskName?: string; plat
     return options.logDest;
 }
 
+/** 一个平台的任务跑的时候拿住的东西 */
+interface PlatformHold {
+    /** 在里面跑任务：任务自己再起的子平台、后续阶段都算在这一次授权里，不再向服务端领密钥 */
+    run<T>(task: () => Promise<T>): Promise<T>;
+    /** 任务结束时（不论成败）放手 */
+    release(): void;
+}
+
+/**
+ * 一个平台的任务开始跑时拿住两样东西：
+ * 加密发布的平台包的密钥（任务跑完之前留在它手里，这期间不再向服务端领），和 openpaas 平台干活用的令牌。
+ * 两样出自同一次授权：密钥是用哪个令牌领的，平台干活用的就是哪个令牌。
+ * 这个平台有别的任务正在跑时，在这里等它跑完。
+ */
+async function holdPlatform(platform: string, packageOptions: Record<string, unknown> | undefined): Promise<PlatformHold> {
+    const key = await pluginManager.usePlatformKey(platform);
+    try {
+        const releaseAccessToken = holdPlatformAccessToken(platform, packageOptions, { authorized: key?.signIn });
+        return {
+            run: (task) => key ? key.run(task) : task(),
+            release: () => {
+                releaseAccessToken();
+                key?.release();
+            },
+        };
+    } catch (error) {
+        key?.release();
+        throw error;
+    }
+}
+
+/**
+ * 让任务从 run 开始到结束（不论成败）拿住平台的密钥和令牌。给创建任务后自己调 run 的调用方（SDK）。
+ * 平台的选项在 run 的时候向任务要（packageOptions）：任务自己留着的那一份才是它的钩子用的。
+ * BuildTask 存的是选项的拷贝，调用方之后拿原来那个对象去配下一次构建，改的不是这个任务的选项
+ */
+function heldWhileRunning<T extends { run(): Promise<unknown> }>(task: T, platform: string, packageOptions: () => Record<string, unknown> | undefined): T {
+    const run = task.run.bind(task);
+    task.run = (async () => {
+        const hold = await holdPlatform(platform, packageOptions());
+        try {
+            return await hold.run(run);
+        } finally {
+            hold.release();
+        }
+    }) as T['run'];
+    return task;
+}
+
 export async function createBuildTask<P extends Platform>(platform: P, options?: IBuildCommandOption) {
+    // 不经过命令入口的调用（比如 MCP 的 builder-build）：按组件下载的 CLI 里这个平台的组件可能还没装、没注册
+    await pluginManager.ensurePlatform(platform);
+    // 构建这个平台要读的引擎分包还没装的话，先装上。
+    // 放在创建任务这一处：build() 和直接拿任务自己跑的调用方（SDK）走的是同一个检查
+    await ensureEnginePlatform(platform);
     if (!options) {
         options = await pluginManager.getOptionsByPlatform(platform);
     }
@@ -101,7 +158,10 @@ export async function createBuildTask<P extends Platform>(platform: P, options?:
     realOptions.logDest = options.logDest;
 
     const { BuildTask } = await import('./worker/builder');
-    return new BuildTask(options.taskId, realOptions);
+    // 这个平台的插件要用的访问令牌（见 platform-token.ts）：任务运行期间拿着，结束时收回。
+    // 包在创建任务这一处，理由同上面的引擎分包：build() 和自己拿任务去跑的调用方走的是同一条路
+    const task = new BuildTask(options.taskId, realOptions);
+    return heldWhileRunning(task, platform, () => task.options.packages?.[platform]);
 }
 
 export async function build<P extends Platform>(platform: P, options?: IBuildCommandOption): Promise<IBuildResultData> {
@@ -148,7 +208,14 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
 export async function createBundleBuildTask(bundleOptions: IBundleBuildOptions) {
     const { BundleManager } = await import('./worker/builder/asset-handler/bundle');
     const options = bundleOptions.buildTaskOptions;
-    return await BundleManager.create(options);
+    // 和 createBuildTask 一样：按组件下载的 CLI 里这个平台的组件可能还没装、没注册
+    await pluginManager.ensurePlatform(options.platform);
+    await ensureEnginePlatform(options.platform);
+    // 单独构建 Bundle 也跑平台的钩子：和完整构建一样，从 run 开始到结束拿住平台的密钥和令牌。
+    // 包在创建任务这一处：buildBundleOnly() 和自己拿任务去跑的调用方（SDK）走的是同一条路
+    const platform = options.platform;
+    const task = await BundleManager.create(options);
+    return heldWhileRunning(task, platform, () => task.options.packages?.[platform]);
 }
 
 export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promise<IBuildResultData> {
@@ -197,13 +264,31 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
 export function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions): Promise<import('./worker/builder/stage-task-manager').BuildStageTask>;
 export function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions): Promise<import('./worker/builder/stage-task-manager').BuildStageTask>;
 export async function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions) {
-    return createBuildStageTaskWithBuildOptions(taskId, stageName, options, readBuildOptionsForBuildStage(stageName, options));
+    const buildOptions = options.loadSavedOptions ? undefined : readBuildOptionsForBuildStage(options);
+    const platform = options.platform;
+    const task = await createBuildStageTaskWithBuildOptions(taskId, stageName, options, buildOptions);
+    return heldWhileRunning(task, platform, () => task.options.packages?.[platform]);
 }
 
-async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: string, options: IBuildStageOptions, buildOptions?: IBuildTaskOption<any>) {
+async function ensureStagePlatform(platform: string, stageName: string) {
+    if (!(await pluginManager.ensurePlatform(platform))) {
+        throw new Error(`Unsupported platform ${platform} for the ${stageName} stage: it is not registered, and no CLI component provides it.`);
+    }
+}
+
+async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions, buildOptions?: IBuildTaskOption<any>) {
     options.dest = utils.Path.resolveToRaw(options.dest);
+    // 阶段是平台插件注册的。按组件下载的 CLI 里这个平台的组件没装的话，下面查不到阶段，任务会被当成“平台没有这个阶段”跳过并报成功。
+    // 所以先把平台备好。备不好（没注册，下载源也不提供）就报错：跳过只留给已经注册的平台上没有的阶段。
+    await ensureStagePlatform(options.platform, stageName);
+    const registered = pluginManager.getBuildStageWithHookTasks(options.platform, stageName);
+    const preparedOptions = buildOptions ?? readBuildOptionsForBuildStage(options, registered?.requiredBuildOptions !== false);
+    // A stage the platform does not have is skipped when the task runs, and reads nothing from the engine.
+    if (registered) {
+        await ensureStageEngineParts(stageName, options.platform, preparedOptions);
+    }
     const { BuildStageTask } = await import('./worker/builder/stage-task-manager');
-    const stageConfig = pluginManager.getBuildStageWithHookTasks(options.platform, stageName) || {
+    const stageConfig = registered || {
         name: stageName,
         hook: stageName,
     };
@@ -211,16 +296,15 @@ async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: s
     return new BuildStageTask(taskId, {
         hooksInfo: pluginManager.getHooksInfo(options.platform),
         root: options.dest,
-        buildTaskOptions: buildOptions!,
+        buildTaskOptions: preparedOptions,
         ...stageConfig,
     });
 }
 
-function readBuildOptionsForBuildStage(stageName: string, options: IBuildStageTaskCreationOptions) {
+function readBuildOptionsForBuildStage(options: IBuildStageTaskCreationOptions, required = true) {
     options.dest = utils.Path.resolveToRaw(options.dest);
     let buildOptions;
     if (options.loadSavedOptions) {
-        const required = pluginManager.getBuildStageWithHookTasks(options.platform, stageName)?.requiredBuildOptions !== false;
         try {
             buildOptions = readBuildTaskOptions(options.dest);
         } catch (error) {
@@ -259,6 +343,34 @@ function mergeBuildStageRuntimeOptions(buildOptions: IBuildTaskOption<any>, opti
     }
 }
 
+/**
+ * 保存下来的构建配置里记的引擎目录。原生平台的 make 读的是 cocosParams.enginePath，
+ * 旧的配置甚至没有 engineInfo（整个文件就是 cocosParams），这时候也要装对应引擎的分包。
+ */
+function savedBuildEnginePath(buildOptions: IBuildTaskOption<any>): string | undefined {
+    const saved = buildOptions as { cocosParams?: { enginePath?: unknown }; cMakeConfig?: unknown; enginePath?: unknown };
+    const candidates = [buildOptions.engineInfo?.typescript?.path, saved.cocosParams?.enginePath, saved.cMakeConfig ? saved.enginePath : undefined];
+    return candidates.find((value): value is string => typeof value === 'string' && !!value);
+}
+
+/** Stages that only serve or ship an existing build do not need engine parts installed first. */
+function stageNeedsEngineParts(stageName: string): boolean {
+    return stageName !== 'run' && stageName !== 'upload' && stageName !== 'publish';
+}
+
+/**
+ * Called where a stage task is created, so that executeBuildStageTask, each platform of a cascade, and callers that take
+ * the task from createBuildStageTask all pass the same check. make/run stages use the engine path saved in
+ * cocos.compile.config.json, which may differ from the current default selection: parts are installed for that engine.
+ * Web `run` / `upload` / `publish` only serve or ship an existing build; they must not pull build-tools/source just
+ * because the platform's build parts list includes them.
+ */
+async function ensureStageEngineParts(stageName: string, platform: string, buildOptions?: IBuildTaskOption<any>): Promise<void> {
+    if (!stageNeedsEngineParts(stageName)) return;
+    const savedEngine = buildOptions && savedBuildEnginePath(buildOptions);
+    await ensureEnginePlatform(platform, savedEngine ? { enginePath: savedEngine } : undefined);
+}
+
 export async function executeBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions, onProgress?: BuildStageProgressCallback): Promise<IBuildResultData> {
     if (!options.taskName) {
         options.taskName = stageName;
@@ -266,20 +378,25 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
 
     const restoreLogSink = newConsole.createLogSinkRestorer();
     ensureBuildLogSink(options, options.taskName, options.logDest);
+    let hold: PlatformHold | undefined;
 
     try {
+        // The saved build options are read first: they name the engine the stage will use, and
+        // ensureStageEngineParts installs parts for that engine when the stage task is created.
         options.dest = utils.Path.resolveToRaw(options.dest);
         const buildOptions = readBuildTaskOptions(options.dest);
         if (!buildOptions) {
             throw new Error('Build options is not exist!');
         }
         mergeBuildStageRuntimeOptions(buildOptions, options);
-        let result: IBuildResultData;
-        if (shouldCascadeBuildStage(options, buildOptions)) {
-            result = await executeBuildStageTaskCascade(taskId, stageName, options, buildOptions, onProgress, restoreLogSink);
-        } else {
-            result = await executeSingleBuildStageTask(taskId, stageName, options, buildOptions, onProgress, restoreLogSink);
-        }
+        // The platform is made ready here, before anything is held for it: this is the use that is authorized
+        // for a package with a server-managed key.
+        await ensureStagePlatform(options.platform, stageName);
+        // Held while the stage of this platform, and of the child platforms it cascades to, runs.
+        hold = await holdPlatform(options.platform, buildOptions.packages?.[options.platform]);
+        const result = await hold.run(() => shouldCascadeBuildStage(options, buildOptions)
+            ? executeBuildStageTaskCascade(taskId, stageName, options, buildOptions, onProgress, restoreLogSink)
+            : executeSingleBuildStageTask(taskId, stageName, options, buildOptions, onProgress, restoreLogSink));
         if (result.code !== BuildExitCode.BUILD_SUCCESS) {
             restoreLogSink();
         }
@@ -288,6 +405,7 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
         console.error(error);
         return { code: BuildExitCode.BUILD_FAILED, reason: error?.message || String(error) };
     } finally {
+        hold?.release();
         restoreLogSink();
     }
 }
@@ -425,7 +543,18 @@ export function queryPlatformConfig() {
     return pluginManager.queryPlatformConfig();
 }
 
+/** 一个已经注册的平台的构建配置界面描述。只读本机已经加载的配置，不去备平台；还没备好的平台用 queryPlatformBuildSchema */
 export function getPlatformBuildSchema(platform: Platform | string) {
+    return pluginManager.getPlatformBuildSchema(platform);
+}
+
+/**
+ * 一个平台的构建配置界面描述，先把平台备好再读（SDK 的 getPlatformBuildSchema 走这里）。
+ * 和查默认构建配置一样：按组件下载的 CLI 里这个平台的组件可能还没装；加密发布的平台包要先领到密钥才读得到配置，
+ * 平台列表里标着 locked 的就是这种。备不好时报的是原因（比如领不到密钥），不是“没有这个平台的配置”。
+ */
+export async function queryPlatformBuildSchema(platform: Platform | string) {
+    await pluginManager.ensurePlatform(String(platform));
     return pluginManager.getPlatformBuildSchema(platform);
 }
 
