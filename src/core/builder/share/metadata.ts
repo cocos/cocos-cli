@@ -223,6 +223,11 @@ function createBuilderBundleConfigNode(
     }, order);
 }
 
+export function formatBuilderPlatformTitle(displayName: string): string {
+    const suffix = translateMetadataText('i18n:configuration.builder.platform.configSuffix') ?? 'Platform Config';
+    return `${displayName} ${suffix}`;
+}
+
 function createBuilderPlatformNode(
     platform: string,
     source: IBuilderMetadataSource,
@@ -266,12 +271,9 @@ function createBuilderPlatformNode(
     }
 
     const platformTitle = translateMetadataText(source.platformTitles[platform], platform) ?? platform;
-    const configSuffix = translateMetadataText('i18n:configuration.builder.platform.configSuffix')
-        ?? 'Platform Config';
-
     return createNode(
         `builder.platforms.${platform}`,
-        `${platformTitle} ${configSuffix}`,
+        formatBuilderPlatformTitle(platformTitle),
         'builder',
         properties,
         order
