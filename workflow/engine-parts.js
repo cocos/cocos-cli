@@ -100,7 +100,8 @@ function readManagedEngine(enginePath) {
     const file = path.join(enginePath, STATE_DIR, 'engine.json');
     if (!fs.existsSync(file)) return undefined;
     const state = readJson(file);
-    if (state?.schemaVersion !== 1 || typeof state.engineVersion !== 'string' || typeof state.revision !== 'string' || !state.revision) throw new Error(`Invalid engine state: ${file}`);
+    const validIdentity = state?.standalone === true ? state.revision === undefined : typeof state?.revision === 'string' && state.revision;
+    if (state?.schemaVersion !== 1 || typeof state.engineVersion !== 'string' || !validIdentity) throw new Error(`Invalid engine state: ${file}`);
     return state;
 }
 
@@ -225,17 +226,29 @@ const removeCandidate = candidate => fsp.rm(candidate, { recursive: true, force:
 
 /**
  * Put this process's lock in place. Returns true, or the error that refused it because the name is taken.
- * The lock is prepared under a name of its own every time: a directory that could not be removed after a refused attempt
+ * By default the lock is prepared under a name of its own: a directory that could not be removed after a refused attempt
  * (it goes to `leftovers`) is not in the way of the next one.
  */
-async function takeLock(lock, token, leftovers) {
-    const candidate = `${lock}.${crypto.randomUUID()}`;
-    await fsp.mkdir(candidate);
+async function takeLock(lock, token, leftovers, preserveEmpty) {
+    // A legacy publisher holds an empty directory. Only mkdir is exclusive in that case:
+    // POSIX rename can replace an empty directory, even if we just checked for it.
+    const candidate = preserveEmpty ? lock : `${lock}.${crypto.randomUUID()}`;
+    try {
+        await fsp.mkdir(candidate);
+    } catch (error) {
+        if (preserveEmpty && LOCK_TAKEN.has(error.code)) return error;
+        throw error;
+    }
     try {
         await fsp.writeFile(path.join(candidate, `${token}.json`), JSON.stringify({ pid: process.pid, thread: threadId, host: os.hostname(), since: Date.now(), token }));
-        await fsp.rename(candidate, lock);
+        if (!preserveEmpty) await fsp.rename(candidate, lock);
         return true;
     } catch (error) {
+        if (preserveEmpty) {
+            await fsp.unlink(path.join(lock, `${token}.json`)).catch(() => undefined);
+            await fsp.rmdir(lock).catch(() => undefined);
+            throw error;
+        }
         await removeCandidate(candidate).catch(() => leftovers.push(candidate));
         if (!LOCK_TAKEN.has(error.code)) throw error;
         return error;
@@ -298,6 +311,18 @@ async function dropLockOwners(lock, names) {
     await removeEmptyLock(lock);
 }
 
+// When an empty directory may belong to a legacy publisher, only the process that
+// removed the unique owner file can remove that directory. Never retry a lost race.
+async function dropExclusiveOwner(lock, name) {
+    try {
+        await fsp.unlink(path.join(lock, name));
+    } catch (error) {
+        if (error.code === 'ENOENT') return;
+        throw error;
+    }
+    await fsp.rmdir(lock);
+}
+
 /**
  * What to delete by hand when a lock is not taken over although its owner may be gone: the owner started on another machine,
  * whose processes cannot be checked from here, or its process number is in use on this one, possibly by another program by now.
@@ -326,14 +351,16 @@ async function withDirectoryLock(lock, action, options) {
     }
 }
 
-async function runLocked(lock, token, leftovers, action, { timeoutMs = 60 * 60 * 1000, graceMs = 10_000, pollMs = 250, onWait, timeoutMessage } = {}) {
+async function runLocked(lock, token, leftovers, action, {
+    timeoutMs = 60 * 60 * 1000, graceMs = 10_000, pollMs = 250, onWait, timeoutMessage, preserveEmpty = false,
+} = {}) {
     const deadline = Date.now() + timeoutMs;
     const unreadableSince = new Map();
     let announced = false;
     let refusedSince;
     await fsp.mkdir(path.dirname(lock), { recursive: true });
     for (;;) {
-        const refused = await takeLock(lock, token, leftovers);
+        const refused = await takeLock(lock, token, leftovers, preserveEmpty);
         if (refused === true) break;
         let entries;
         let unlisted;
@@ -353,8 +380,8 @@ async function runLocked(lock, token, leftovers, action, { timeoutMs = 60 * 60 *
         }
         refusedSince = undefined;
         if (!entries.length) {
-            // An empty directory nobody holds: left by a process that stopped between deleting its owner file and the directory.
-            await removeEmptyLock(lock);
+            // Older publishers can hold an empty directory for the entire release.
+            if (!preserveEmpty) await removeEmptyLock(lock);
             if (expired()) throw timeout();
             await sleep(Math.min(pollMs, 20));
             continue;
@@ -370,7 +397,12 @@ async function runLocked(lock, token, leftovers, action, { timeoutMs = 60 * 60 *
             return now - unreadableSince.get(entry.name) > graceMs;
         });
         if (abandoned) {
-            await dropLockOwners(lock, entries.map(entry => entry.name));
+            if (preserveEmpty) {
+                if (entries.length !== 1) throw timeout();
+                await dropExclusiveOwner(lock, entries[0].name);
+            } else {
+                await dropLockOwners(lock, entries.map(entry => entry.name));
+            }
             continue;
         }
         if (expired()) throw timeout();
@@ -378,7 +410,7 @@ async function runLocked(lock, token, leftovers, action, { timeoutMs = 60 * 60 *
         await sleep(pollMs);
     }
     // Only this process's own file: a lock that was taken over while this process was stalled belongs to somebody else now.
-    const release = () => dropLockOwners(lock, [`${token}.json`]);
+    const release = () => preserveEmpty ? dropExclusiveOwner(lock, `${token}.json`) : dropLockOwners(lock, [`${token}.json`]);
     let result;
     try {
         result = await action();

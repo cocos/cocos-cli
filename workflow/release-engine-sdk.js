@@ -9,10 +9,11 @@ const semver = require('semver');
 const { sdkArchiveRoot } = require('./sdk-archive-url');
 const { checkEngineCompatibility, readPolicy } = require('./engine-compatibility');
 const { resolveEngineSelection } = require('./engine-path');
-const { describeArtifact, validateManifest, verifySdkFiles, materialize } = require('./sdk-matrix');
+const { describeArtifact, validateManifest, verifySdkFiles, SdkFileReadError, materialize } = require('./sdk-matrix');
 const { packSdk, validateEngineOutputs, isPrivateConfigName } = require('./pack-sdk');
 const { hashReleaseZip } = require('./release-info');
-const { zipArchive, publishArchive, windowsTar, readGitCommit, hasGitChanges } = require('./utils');
+const { zipArchive, publishArchive, windowsTar, readGitCommit, hasGitChanges, runCommand } = require('./utils');
+const UpdateRepo = require('./update-repo');
 
 const sourcePolicy = require('./engine-source-policy.json');
 const { selectRefs } = require('./sdk-engine-sources');
@@ -75,6 +76,44 @@ function sourceIdentity(source, publishing) {
         return undefined;
     }
     return { ...host(), version: JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8')).version, commitId };
+}
+
+function verifyPinnedExternal(root, source, expectedCommit) {
+    const target = path.join(source, 'native/external');
+    const config = path.join(source, 'native/external-config.json');
+    const { from } = JSON.parse(fs.readFileSync(config, 'utf8').replace(/^\uFEFF/, ''));
+    if (from?.type !== 'github' || !from.owner || !from.name || !from.checkout) {
+        throw new Error('Missing native external repository or tag in ' + config);
+    }
+    const updater = new UpdateRepo({ rootDir: root });
+    const reason = updater.checkUpdate({ target, repo: `https://github.com/${from.owner}/${from.name}.git` });
+    if (reason) throw new Error('Cannot verify pinned Engine native/external. ' + reason);
+    // update:repos keeps local tags intact when an upstream tag moves.
+    const tracked = 'refs/cocos/repo-tags/' + from.checkout;
+    const local = 'refs/tags/' + from.checkout;
+    const refs = updater.git(['for-each-ref', '--format=%(refname)', tracked, local], target).split(/\r?\n/);
+    const selected = refs.includes(tracked) ? tracked : local;
+    const head = updater.git(['rev-parse', '--verify', 'HEAD'], target);
+    if (!refs.includes(selected) || updater.git(['rev-parse', '--verify', selected + '^{commit}'], target) !== head) {
+        throw new Error(`Engine npm parts require native/external at ${from.checkout}: ${target}`);
+    }
+    if (expectedCommit && head !== expectedCommit) {
+        throw new Error(`Engine native/external changed during release: expected ${expectedCommit}, found ${head}`);
+    }
+    return head;
+}
+
+async function prepareReleaseSource({ root, source, pinnedCommit, publishing, run = runCommand }) {
+    const managed = path.relative(source, path.join(root, 'packages/engine')) === '';
+    // Updating to repo.json's default ref would replace an explicitly selected Engine checkout.
+    if (managed && !pinnedCommit) {
+        await run('npm', ['run', 'update:repos', '--', '--verify-engine-external'], { cwd: root });
+    }
+    const identity = sourceIdentity(source, publishing);
+    if (pinnedCommit && identity?.commitId !== pinnedCommit) {
+        throw new Error(`Engine npm parts require a clean source checkout at ${pinnedCommit}: ${source}`);
+    }
+    return identity;
 }
 
 async function downloadFromMirror(root, name, destination, fetcher) {
@@ -175,36 +214,63 @@ function hashedArchiveName(engine, sha256) {
     return `cocos-engine-sdk-${engine.version}-${engine.platform}-${engine.arch}-node${engine.nodeAbi}-${sha256}.zip`;
 }
 
-async function downloadEngineSdk({ root, identity, downloadBase = process.env.DOWNLOAD_BASE_URL, tempDir = os.tmpdir(), fetcher = fetch }) {
+// Keep local I/O separate from parsing and digest checks, which can invalidate an archive.
+async function readSdkFile(file, read) {
+    try {
+        return await read(file);
+    } catch (error) {
+        throw new SdkFileReadError(path.basename(file), error);
+    }
+}
+
+async function removeFailedWorkspace(workspace, error) {
+    try {
+        await fs.promises.rm(workspace, { recursive: true, force: true });
+    } catch (cleanupError) {
+        // On Windows the file that failed to open may still be locked during cleanup.
+        console.warn(`Cannot remove Engine SDK workspace ${workspace}: ${cleanupError.message}`);
+        throw error;
+    }
+}
+
+async function downloadEngineSdk({ root, identity, downloadBase = process.env.DOWNLOAD_BASE_URL, tempDir = os.tmpdir(), fetcher = fetch,
+    fallbackOnInvalid = false, beforeRebuild }) {
     if (!downloadBase || !identity) return undefined;
     const base = sdkArchiveRoot(downloadBase, 'engine').href;
     const record = engineRecordName(identity);
     const workspace = await fs.promises.mkdtemp(path.join(tempDir, 'cocos-release-engine-'));
-    let keep = false;
+    let phase = 'record';
     try {
         const metadata = path.join(workspace, record);
         await downloadFromMirror(base, record, metadata, fetcher);
-        const receipt = JSON.parse(await fs.promises.readFile(metadata, 'utf8'));
+        phase = 'validation';
+        const receipt = JSON.parse(await readSdkFile(metadata, fs.promises.readFile));
         if (!receipt || receipt.version !== identity.version || !sameHost(identity, receipt) || receipt.commitId !== identity.commitId
             || !digestPattern.test(receipt.revision) || !digestPattern.test(receipt.zipSha256)
             || !/^[\w.+-]+\.zip$/i.test(receipt.artifactName)) throw new Error('Invalid Engine SDK CDN record: ' + record);
         const file = path.join(workspace, receipt.artifactName);
+        phase = 'archive';
         await downloadFromMirror(base, receipt.artifactName, file, fetcher);
+        phase = 'validation';
         const archive = await verifyArchive(root, workspace, file, receipt, { allowLegacyProvenance: true });
         archive.receipt.downloadSource = 'cdn';
-        keep = true;
         return archive;
     } catch (error) {
-        if (!(error instanceof EngineArtifactUnavailable)) throw error;
-        console.log('Engine SDK not found on CDN, building from source: ' + record);
+        await removeFailedWorkspace(workspace, error);
+        // Local I/O failures (e.g. ENOSPC creating the extraction directory) cannot be
+        // repaired by rebuilding. A missing entry in an extracted archive can be.
+        if (error instanceof SdkFileReadError || (error.code !== 'ENOENT' && Object.hasOwn(os.constants.errno, error.code))) throw error;
+        if (!(error instanceof EngineArtifactUnavailable) && !(phase === 'validation' && fallbackOnInvalid)) throw error;
+        if (phase !== 'record') console.warn('Cannot reuse Engine SDK from CDN: ' + error.message);
+        // A cached 404 for either the record or the ZIP can hide an existing release.
+        await beforeRebuild?.(identity);
+        console.log('Building Engine SDK from source: ' + record);
         return undefined;
-    } finally {
-        if (!keep) await fs.promises.rm(workspace, { recursive: true, force: true });
     }
 }
 
 async function verifyArchive(root, workspace, file, receipt, { allowLegacyProvenance = false, verifyPreparedPayload } = {}) {
-    const { sha256 } = await hashReleaseZip(file);
+    const { sha256 } = await readSdkFile(file, hashReleaseZip);
     if (`sha256:${sha256}` !== receipt.zipSha256) throw new Error(`Engine SDK ZIP SHA-256 mismatch: ${file}`);
     // The extracted SDK and receipt can match even when the ZIP contains a different build.
     // Read only the identity metadata before extracting the SDK payload.
@@ -263,7 +329,7 @@ async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'
             await fs.promises.copyFile(original, file, fs.constants.COPYFILE_FICLONE);
             return await verifyArchive(root, workspace, file, receipt, { allowLegacyProvenance: localOnly, verifyPreparedPayload });
         } catch (error) {
-            await fs.promises.rm(workspace, { recursive: true, force: true });
+            await removeFailedWorkspace(workspace, error);
             throw error;
         }
     }
@@ -309,4 +375,4 @@ async function publishEngineArchive(archive, publishDir) {
 }
 
 module.exports = { expectedEngineCommit, commitMismatch, releaseArtifactName, inspectReleaseEngine, verifyEnginePayload, validateReleaseEngine, downloadEngineSdk,
-    sourceIdentity, engineRecordName, prepareReleaseEngineArchive, publishEngineArchive, stageReleaseEngine, downloadFromMirror };
+    sourceIdentity, prepareReleaseSource, verifyPinnedExternal, engineRecordName, prepareReleaseEngineArchive, publishEngineArchive, stageReleaseEngine, downloadFromMirror };

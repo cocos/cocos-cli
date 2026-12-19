@@ -122,6 +122,22 @@ test('artifact paths and credential-bearing URLs are rejected', () => {
     for (const file of ['../outside', '/outside', 'C:/outside', 'a\\b', 'a//b', 'a/./b']) assert.throws(() => safeFile(file), /Unsafe/);
     for (const location of ['http://example.com/sdk', 'https://user:secret@example.com/sdk', 'https://example.com/sdk?token=secret']) assert.throws(() => validateCatalog(catalog([entry('4.0.0', { location })])), /HTTPS/);
 });
+test('SDK verification distinguishes unreadable files, size changes and digest mismatches', async t => {
+    const { verifySdkFiles } = require('../sdk-matrix');
+    const dir = fixture(t);
+    const file = path.join(dir, 'test.bin');
+    const manifest = { files: [{ path: 'test.bin', bytes: 3, sha256: crypto.createHash('sha256').update('abc').digest('hex') }] };
+    await assert.rejects(verifySdkFiles(dir, manifest), error => {
+        assert.equal(error.code, 'ENOENT');
+        assert.equal(error.cause.path, file);
+        assert.match(error.message, /Cannot read SDK file test.bin.*ENOENT/);
+        return true;
+    });
+    fs.writeFileSync(file, 'ab');
+    await assert.rejects(verifySdkFiles(dir, manifest), /SDK file size mismatch: test.bin/);
+    fs.writeFileSync(file, 'xyz');
+    await assert.rejects(verifySdkFiles(dir, manifest), /SDK content SHA256 mismatch: test.bin/);
+});
 test('materialized SDK validates hashes, isolates files, and repairs corrupt cache from verified source', async t => {
     const dir = fixture(t), source = path.join(dir, 'source'), artifact = path.join(dir, 'artifact');
     write(path.join(source, 'package.json'), { version: '4.0.0', name: 'engine' });
@@ -142,7 +158,9 @@ test('materialized SDK validates hashes, isolates files, and repairs corrupt cac
     assert.equal(JSON.parse(fs.readFileSync(stored)).version, '4.0.0');
     fs.writeFileSync(stored, 'corrupt');
     fs.writeFileSync(path.join(artifact, 'package.json'), 'corrupt source');
-    await assert.rejects(materialize(descriptor, 'engine', cache, path.join(dir, 'bad')), /SHA256 mismatch/);
+    await assert.rejects(materialize(descriptor, 'engine', cache, path.join(dir, 'bad')), /SDK file size mismatch/);
+    fs.writeFileSync(path.join(artifact, 'package.json'), Buffer.alloc(fs.statSync(path.join(dir, 'second/package.json')).size, 65));
+    await assert.rejects(materialize(descriptor, 'engine', cache, path.join(dir, 'bad-hash')), /SDK content SHA256 mismatch/);
     await assert.rejects(materialize({ ...descriptor, manifestSha256: crypto.randomBytes(32).toString('hex') }, 'engine', cache, path.join(dir, 'wrong')), /manifest SHA256/);
 });
 test('failed acquisition saves report and local sample cannot satisfy release gate', async t => {

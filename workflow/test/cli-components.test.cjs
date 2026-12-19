@@ -186,6 +186,315 @@ exports.createProgram = () => {
 
 const entries = async file => { const names = []; await tar.list({ file, onReadEntry: entry => names.push(entry.path.replace(/^\.\//, '')) }); return names.sort(); };
 
+const platformKey = { environment: 'dev', platformCode: 'openpaas', channelCode: 'opengame', releaseId: 'test' };
+
+test('standalone components and entry never import SDK loaders, including via --platforms', async t => {
+    const { root, output } = await fixture(t);
+    const plugins = path.join(root, 'packages/platforms');
+    const manifest = { name: 'openpaas', cocosPlatformTargets: [host],
+        contributes: { builder: { register: true, platform: 'openpaas', config: './loader/config.cjs' } } };
+    write(plugins, 'sudv2/package.json', manifest);
+    write(plugins, 'sudv2/loader/loader.cjs');
+    write(plugins, 'sudv2/loader/' + host + '/platform-loader.node');
+    write(plugins, 'sudv2/dist/config.ccc');
+    const options = { source: root, output, profile: 'pink' };
+    const result = await packCliComponents(options);
+    assert.ok(!result.components.some(item => item.name === 'platform-sudv2'));
+    assert.equal((await packCliEntry(options)).revision, result.revision);
+    await assert.rejects(packCliComponents({ ...options, platforms: plugins }), /Cannot pack protected platform/);
+    await assert.rejects(packCliEntry({ ...options, platforms: plugins }), /Cannot pack protected platform/);
+    write(plugins, 'sudv2/package.json', { ...manifest, cocosPlatformKey: platformKey });
+    await assert.rejects(packCliComponents({ ...options, platforms: plugins }), /Cannot pack protected platform/);
+});
+
+test('a locked platform loader cannot silently disappear from a release component', async t => {
+    const { root } = await fixture(t);
+    const platforms = temporary(t);
+    const loader = 'sudv2/loader/' + host + '/platform-loader.node';
+    write(platforms, 'sudv2/package.json', { name: 'sudv2', cocosPlatformKey: platformKey,
+        contributes: { builder: { register: true, platform: 'openpaas' } } });
+    write(platforms, loader, 'loader');
+    const resolve = fs.promises.realpath;
+    t.mock.method(fs.promises, 'realpath', async (file, ...args) => {
+        if (file === path.join(platforms, loader)) throw Object.assign(new Error('loader is busy'), { code: 'EBUSY' });
+        return resolve(file, ...args);
+    });
+    await assert.rejects(planCliComponents({ source: root, platforms, platformLockSha256: 'a'.repeat(64) }), { code: 'EBUSY' });
+});
+
+test('republishing into an older registry isolates SDK plugins from the entry and installed store', async t => {
+    const { root, output } = await fixture(t);
+    const options = { source: root, output, profile: 'pink', force: true };
+    const plan = await planCliComponents({ source: root });
+    // Before the isolation change the revision covered portable files alone.
+    const portable = plan.files.filter(file => !plan.hostFiles.has(file.path))
+        .map(file => [file.path, crypto.createHash('sha256').update(file.content || fs.readFileSync(file.source)).digest('hex')])
+        .sort(([a], [b]) => a < b ? -1 : 1);
+    const old = crypto.createHash('sha256').update(JSON.stringify(portable)).digest('hex');
+    const oldIndex = '1.2.3/' + old.slice(0, 12) + '/index.json';
+    const legacy = { revision: 'sha256:' + old, components: { 'platform-sudv2': { deps: [], artifacts: {} } },
+        platforms: { openpaas: 'platform-sudv2' } };
+    write(output, oldIndex, legacy);
+    write(output, 'index.json', { profile: 'full', versions: { '1.2.3': { revision: legacy.revision, index: oldIndex } } });
+    const result = await packCliComponents(options);
+    const entry = await packCliEntry(options);
+    const active = read(path.join(output, 'index.json')).versions['1.2.3'];
+    assert.notEqual(active.index, oldIndex);
+    assert.equal(active.revision, result.revision);
+    assert.equal(entry.revision, result.revision);
+    const index = read(path.join(output, active.index));
+    assert.equal(index.components['platform-sudv2'], undefined);
+    assert.equal(index.platforms.openpaas, undefined);
+    assert.deepEqual(read(path.join(output, oldIndex)), legacy);
+
+    Object.assign(index.components, legacy.components);
+    Object.assign(index.platforms, legacy.platforms);
+    write(output, active.index, index);
+    await assert.rejects(packCliComponents(options), /Unexpected platform component platform-sudv2/);
+    await assert.rejects(packCliEntry(options), /Unexpected platform component platform-sudv2/);
+    delete index.components['platform-sudv2'];
+    index.platforms.openpaas = 'build';
+    write(output, active.index, index);
+    await assert.rejects(packCliComponents(options), /Unexpected platform mapping for openpaas/);
+});
+
+test('a release produces one ZIP with the npm entry and the full component registry', async t => {
+    const { root } = await fixture(t);
+    const output = temporary(t);
+    const source = path.join(output, 'cocos-cli-test');
+    fs.renameSync(root, source);
+    write(source, 'static/web/editor-extends.bundle.js', 'left over from a previous build');
+    write(source, 'static/web/scene-bundle.js', 'left over from a previous build');
+    const toolPath = `static/tools/cmft/${cmftFile()}`;
+    const signedBytes = 'signed cmft';
+    write(source, toolPath, signedBytes);
+    t.mock.method(ToolDownloader.prototype, 'processTool', () => assert.fail('A prepared release must not replace tools'));
+    const { packReleaseCliComponents } = require('../release-cli-components');
+    write(source, 'packages/platforms/sdk-only/package.json', {
+        name: 'sdk-only', contributes: { builder: { register: true, platform: 'sdk-only' } },
+    });
+    t.mock.method(require('../republish-platform-npm.cjs'), 'republishPlatformNpm', () => assert.fail('CDN-only packaging cannot publish'));
+    t.mock.method(require('../release-platform-npm.cjs'), 'preparePlatformNpmFiles', async options => {
+        assert.equal(options.npmComponents, true);
+        assert.equal(options.releaseLockSha256, '');
+        return { metadata: { installPlatformDependencies: [], platformReleaseLockSha256: 'a'.repeat(64) }, files: [
+            { path: 'packages/platforms/sudv2/package.json', mode: 0o644, content: JSON.stringify({
+                name: 'sudv2', cocosPlatformKey: platformKey, contributes: { builder: { register: true, platform: 'openpaas' } },
+            }) },
+        ] };
+    });
+    assert.equal(await packReleaseCliComponents({ releaseDir: source }), undefined);
+    assert.equal(await packReleaseCliComponents({ releaseDir: source, zipFile: source + '.zip' }), undefined);
+    const outputs = [];
+    const { zipFile } = await packReleaseCliComponents({
+        releaseDir: source, zipFile: source + '.zip',
+    }, { platformSource: { downloadBase: 'https://cdn.example.test/' }, outputs });
+    assert.equal(zipFile, source + '-npm-components.zip');
+    assert.deepEqual(outputs, [zipFile]);
+    assert.deepEqual(fs.readdirSync(output).sort(), [path.basename(source), path.basename(zipFile)].sort());
+
+    const zip = await require('jszip').loadAsync(fs.readFileSync(zipFile));
+    const registry = JSON.parse(await zip.file('index.json').async('string'));
+    const index = JSON.parse(await zip.file(registry.versions['1.2.3'].index).async('string'));
+    assert.equal(registry.profile, 'full');
+    assert.deepEqual(Object.keys(index.components).sort(), ['a', 'base', 'build', 'c', 'extras', 'platform-sudv2']);
+    assert.equal(index.platforms['sdk-only'], undefined);
+    assert.ok(index.components.base.artifacts.any);
+    assert.ok(index.components.c.artifacts[host]);
+    for (const { artifacts } of Object.values(index.components)) {
+        for (const artifact of Object.values(artifacts)) {
+            assert.equal(crypto.createHash('sha256').update(await zip.file(artifact.file).async('nodebuffer')).digest('hex'), artifact.sha256);
+        }
+    }
+    const entry = path.join(output, 'entry.tgz');
+    fs.writeFileSync(entry, await zip.file('npm/cocos-cli-1.2.3.tgz').async('nodebuffer'));
+    const installed = path.join(output, 'installed');
+    fs.mkdirSync(installed);
+    await tar.extract({ file: entry, cwd: installed });
+    assert.equal(read(path.join(installed, 'package/cli-entry.json')).revision, index.revision);
+    const tools = path.join(output, 'tools.tgz');
+    fs.writeFileSync(tools, await zip.file(index.components.c.artifacts[host].file).async('nodebuffer'));
+    await tar.extract({ file: tools, cwd: installed });
+    assert.equal(fs.readFileSync(path.join(installed, toolPath), 'utf8'), signedBytes);
+    assert.equal(fs.readFileSync(path.join(source, toolPath), 'utf8'), signedBytes);
+});
+
+test('macOS components preserve signed tools, restore executable bits and notarize all native files before packing', async t => {
+    const { root } = await fixture(t);
+    const { packReleaseCliComponents } = require('../release-cli-components');
+    const macSign = require('../release-macos-sign.cjs');
+    const loader = 'loader/' + host + '/platform-loader.node';
+    const prefix = 'packages/platforms/sudv2/';
+    const macho = Buffer.alloc(32);
+    macho.writeUInt32BE(0xcffaedfe);
+    macho.writeUInt32LE(8, 12);
+    const tool = 'tools/sud-package-sign-tool';
+    const unsignedTool = 'tools/convert';
+    const dylib = 'tools/libhelper.dylib';
+    const vendor = Buffer.from(macho);
+    vendor.writeUInt32LE(2, 12);
+    const executable = Buffer.concat([vendor, Buffer.from('convert')]);
+    const library = Buffer.from(macho);
+    library.writeUInt32LE(6, 12);
+    const chmod = t.mock.method(fs.promises, 'chmod');
+    t.mock.method(require('../release-platform-npm.cjs'), 'preparePlatformNpmFiles', async () => ({
+        metadata: { installPlatformDependencies: [], platformReleaseLockSha256: 'e'.repeat(64) },
+        files: [
+            { path: prefix + 'package.json', mode: 0o644, content: JSON.stringify({
+                name: 'sudv2', cocosPlatformKey: platformKey, contributes: { builder: { register: true, platform: 'openpaas' } },
+            }) },
+            { path: prefix + loader, mode: 0o755, content: macho },
+            { path: prefix + tool, mode: 0o644, content: vendor },
+            { path: prefix + unsignedTool, mode: 0o644, content: executable },
+            { path: prefix + dylib, mode: 0o644, content: library },
+        ],
+    }));
+    for (const key of ['APPLE_ID', 'APPLE_PASSWORD', 'APPLE_TEAM_ID']) {
+        const previous = process.env[key];
+        t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+        process.env[key] = 'fixture';
+    }
+    const archive = root + '-npm-components.zip';
+    t.after(() => fs.rmSync(archive, { force: true }));
+    const signed = Buffer.concat([macho, Buffer.from('signed')]);
+    const signedLibrary = Buffer.concat([library, Buffer.from('signed')]);
+    const signedTool = Buffer.concat([executable, Buffer.from('signed')]);
+    t.mock.method(macSign, 'signBinaryFile', async file => fs.appendFileSync(file, 'signed'));
+    let status = 'Invalid';
+    const submissions = [];
+    const child = require('node:child_process');
+    const spawn = child.spawnSync;
+    t.mock.method(child, 'spawnSync', (cmd, args, options) => {
+        if (cmd === 'codesign') {
+            const bytes = fs.readFileSync(args.at(-1));
+            const valid = [vendor, signed, signedLibrary, signedTool].some(expected => expected.equals(bytes));
+            return { status: valid ? 0 : 1, stderr: 'Authority=Developer ID Application: Test' };
+        }
+        if (cmd !== 'xcrun') return spawn(cmd, args, options);
+        assert.deepEqual(args.slice(0, 2), ['notarytool', 'submit']);
+        assert.ok(args.includes('--wait'));
+        submissions.push(fs.readFileSync(args[2]));
+        assert.ok(!fs.existsSync(archive));
+        return { status: 0, stdout: JSON.stringify({ status }) };
+    });
+    const pack = () => packReleaseCliComponents({ releaseDir: root, zipFile: root + '.zip' },
+        { platformSource: { identity: 'fixture', notarize: true, upload: true } });
+    await assert.rejects(pack(), /notarytool status: Invalid/);
+    assert.ok(!fs.existsSync(archive));
+    status = 'Accepted';
+    await pack();
+    assert.equal(submissions.length, 2);
+    const submission = await require('jszip').loadAsync(submissions[1]);
+    assert.ok(chmod.mock.calls.some(({ arguments: [file, mode] }) =>
+        file.endsWith('sud-package-sign-tool') && (mode & 0o111) === 0o111));
+    const zip = await require('jszip').loadAsync(fs.readFileSync(archive));
+    const registry = JSON.parse(await zip.file('index.json').async('string'));
+    const index = JSON.parse(await zip.file(registry.versions['1.2.3'].index).async('string'));
+    const file = index.components['platform-sudv2'].artifacts[host].file;
+    const dest = temporary(t);
+    const plugin = path.join(dest, 'plugin.tgz');
+    fs.writeFileSync(plugin, await zip.file(file).async('nodebuffer'));
+    await tar.extract({ file: plugin, cwd: dest });
+    for (const [name, expected] of [[loader, signed], [tool, vendor], [unsignedTool, signedTool], [dylib, signedLibrary]]) {
+        assert.deepEqual(await submission.file(name).async('nodebuffer'), expected);
+        assert.deepEqual(fs.readFileSync(path.join(dest, prefix + name)), expected);
+    }
+    if (process.platform !== 'win32') assert.ok(fs.statSync(path.join(dest, prefix + tool)).mode & 0o111);
+});
+
+test('the npm release puts only the freshly published sudv2 plugin in the component ZIP', {
+    skip: process.platform === 'darwin' ? 'this fixture does not have a Developer ID certificate' : false,
+}, async t => {
+    const { root } = await fixture(t);
+    write(root, 'packages/platforms/WeChat/package.json', { name: 'wx', contributes: { builder: { register: true, platform: 'wechatgame' } } });
+    const { packReleaseCliComponents, resolveNpmComponentsSource } = require('../release-cli-components');
+    const protection = require('../republish-platform-npm.cjs');
+    const platformNpm = require('../release-platform-npm.cjs');
+    const env = { GITHUB_RUN_ID: '9001', GITHUB_RUN_ATTEMPT: '3', COCOS_PLATFORM_PROTECTION_REPO: 'fixture',
+        DOWNLOAD_BASE_URL: 'https://cdn.example.test/' };
+    for (const [name, value] of Object.entries(env)) {
+        const previous = process.env[name];
+        t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+        process.env[name] = value;
+    }
+    let releaseLockSha256 = 'c'.repeat(64);
+    let expectedReleaseId = 'cli-9001-3';
+    const publish = t.mock.method(protection, 'republishPlatformNpm', async (cwd, repo, { npmReleaseId }) => {
+        assert.equal(cwd, root);
+        assert.equal(repo, 'fixture');
+        assert.equal(npmReleaseId, expectedReleaseId);
+        return releaseLockSha256;
+    });
+    const loaderPath = 'packages/platforms/sudv2/loader/' + host + '/platform-loader.node';
+    const configPath = 'packages/platforms/sudv2/dist/config.ccc';
+    const load = t.mock.method(platformNpm, 'preparePlatformNpmFiles', async options => {
+        assert.equal(options.npmReleaseId, expectedReleaseId);
+        assert.equal(options.releaseLockSha256, releaseLockSha256);
+        assert.equal(options.downloadBase, 'https://cdn.example.test/npm/v1/opengame/dev/');
+        assert.equal(options.npmComponents, true);
+        return { metadata: { installPlatformDependencies: [], platformReleaseLockSha256: releaseLockSha256 }, files: [
+            { path: 'packages/platforms/sudv2/package.json', mode: 0o644, content: JSON.stringify({
+                name: 'sudv2', cocosPlatformKey: { ...platformKey, releaseId: expectedReleaseId },
+                os: [process.platform], cpu: [process.arch], contributes: { builder: { register: true, platform: 'openpaas' } },
+            }) },
+            { path: 'packages/platforms/sudv2/loader/loader.cjs', mode: 0o644, content: 'module.exports = () => {};' },
+            { path: loaderPath, mode: 0o755, content: Buffer.from('published loader') },
+            { path: configPath, mode: 0o644, content: Buffer.from(expectedReleaseId) },
+        ] };
+    });
+    const platformSource = resolveNpmComponentsSource({ npmPlatforms: true });
+    const pack = () => packReleaseCliComponents({ releaseDir: root, zipFile: root + '.zip' }, { platformSource, root });
+    const { zipFile } = await pack();
+    t.after(() => fs.rmSync(zipFile, { force: true }));
+    assert.equal(publish.mock.callCount(), 1);
+    assert.equal(load.mock.callCount(), 1);
+    const zip = await require('jszip').loadAsync(fs.readFileSync(zipFile));
+    const registry = JSON.parse(await zip.file('index.json').async('string'));
+    const index = JSON.parse(await zip.file(registry.versions['1.2.3'].index).async('string'));
+    assert.equal(index.platforms.openpaas, 'platform-sudv2');
+    assert.equal(index.platforms.wechatgame, undefined);
+    const artifact = index.components['platform-sudv2'].artifacts[host];
+    const plugin = path.join(temporary(t), 'plugin.tgz');
+    const bytes = await zip.file(artifact.file).async('nodebuffer');
+    assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), artifact.sha256);
+    fs.writeFileSync(plugin, bytes);
+    const files = await entries(plugin);
+    assert.ok(files.includes(loaderPath));
+    assert.ok(files.includes('packages/platforms/sudv2/loader/loader.cjs'));
+    assert.ok(fs.existsSync(path.join(root, 'packages/platforms/WeChat/package.json')));
+
+    const store = temporary(t);
+    const installFromZip = async archive => {
+        const registryDir = temporary(t);
+        for (const file of archive.filter((name, entry) => !entry.dir)) {
+            const destination = path.join(registryDir, file.name);
+            fs.mkdirSync(path.dirname(destination), { recursive: true });
+            fs.writeFileSync(destination, await file.async('nodebuffer'));
+        }
+        const entryRoot = temporary(t);
+        await tar.extract({ file: path.join(registryDir, 'npm/cocos-cli-1.2.3.tgz'), cwd: entryRoot, strip: 1 });
+        const { resolveCliInstall, ensurePlatformComponents } = manager();
+        const install = resolveCliInstall(entryRoot, { COCOS_CLI_REGISTRY: registryDir, COCOS_CLI_STORE: store });
+        await ensurePlatformComponents('openpaas', install);
+        assert.equal(fs.readFileSync(path.join(install.root, configPath), 'utf8'), expectedReleaseId);
+        return install;
+    };
+    const first = built ? await installFromZip(zip) : undefined;
+
+    fs.unlinkSync(zipFile);
+    process.env.GITHUB_RUN_ATTEMPT = '4';
+    expectedReleaseId = 'cli-9001-4';
+    releaseLockSha256 = 'd'.repeat(64);
+    assert.equal((await pack()).zipFile, zipFile);
+    assert.equal(publish.mock.callCount(), 2);
+    assert.equal(load.mock.callCount(), 2);
+    const updatedZip = await require('jszip').loadAsync(fs.readFileSync(zipFile));
+    const updatedRegistry = JSON.parse(await updatedZip.file('index.json').async('string'));
+    const updatedIndex = JSON.parse(await updatedZip.file(updatedRegistry.versions['1.2.3'].index).async('string'));
+    assert.notEqual(updatedIndex.revision, index.revision);
+    if (first) assert.notEqual((await installFromZip(updatedZip)).root, first.root);
+});
+
 test('packing gives every file to one component, and every installed package to the component that refers to it', needsBuild, async t => {
     const { root, output } = await fixture(t);
     const summary = await packCliComponents({ source: root, output, registry: 'https://example.test/cli' });

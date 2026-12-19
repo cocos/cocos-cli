@@ -267,21 +267,31 @@ const within = (parent, child) => {
  * 插件自己的文件只收发布用的那几类（dist、static、i18n、tools、webgame、package.json、说明文档），
  * 并且去掉脚本里的 sourceMappingURL。指到插件目录之外的链接不跟，直接报错。
  */
-async function planPlatformPlugins(directory) {
+async function planPlatformPlugins(directory, platformLockSha256) {
     const plugins = [];
     for (const entry of (await fsp.readdir(directory)).sort()) {
         const root = path.join(directory, entry);
         const manifestFile = path.join(root, 'package.json');
-        if (!fs.existsSync(manifestFile)) continue;
-        const platform = readJson(manifestFile).contributes?.builder?.platform;
+        if (!platformLockSha256 && !fs.existsSync(manifestFile)) continue;
+        const manifest = readJson(manifestFile);
+        const platform = manifest.contributes?.builder?.platform;
         if (typeof platform !== 'string' || !platform) continue;
+        // Only the release pipeline supplies a verified lock and a separate staging directory.
+        const protectedPlugin = manifest.cocosPlatformTargets || manifest.cocosPlatformKey ||
+            platform === 'openpaas' || entry.toLowerCase() === 'sudv2' || fs.existsSync(path.join(root, 'loader', 'loader.cjs'));
+        if (protectedPlugin && (!platformLockSha256 || !manifest.cocosPlatformKey)) {
+            throw new Error(`Cannot pack protected platform ${entry} from a local directory. Use npm run release:npm.`);
+        }
         const component = `platform-${entry.toLowerCase().replace(/[^a-z0-9-]/g, '-')}`;
         const realRoot = await fsp.realpath(root);
         const files = [];
         const walk = async (source, relative, ancestors) => {
             const name = path.basename(source);
             if (name === '.bin' || isExcludedName(name)) return;
-            const real = await fsp.realpath(source).catch(() => undefined);
+            const real = await fsp.realpath(source).catch(error => {
+                // Local plugins may contain dangling links. Every staged release file is required.
+                if (platformLockSha256 || error.code !== 'ENOENT') throw error;
+            });
             if (!real) return; // 断掉的链接
             if (!within(realRoot, real)) throw new Error(`Platform plugin link escapes its directory: ${source} -> ${real}`);
             if (isExcludedName(path.basename(real))) return; // 换个名字指向私有文件的链接
@@ -332,8 +342,8 @@ function markHostGenerated(files, hostFiles) {
 }
 
 /** dryRun：只看不改。真正打包（不是 dry-run）时和 CLI SDK 一样核对、必要时重新取一遍本机已装的工具 */
-async function planCliComponents({ source, platforms, dryRun = true }) {
-    const plan = await planSdk({ kind: 'cli', source, dryRun });
+async function planCliComponents({ source, platforms, dryRun = true, preparedRelease = false, platformLockSha256 }) {
+    const plan = await planSdk({ kind: 'cli', source, dryRun, preparedRelease });
     const root = plan.root;
     // 入口靠命令清单认命令；清单和实际的命令对不上，装出来的入口就会认错命令
     const { generateCommandManifest, serialize } = require('./generate-command-manifest');
@@ -383,8 +393,8 @@ async function planCliComponents({ source, platforms, dryRun = true }) {
     for (const [destination, component] of owners) components[component].packages.push(destination);
     const platformMap = { ...catalog.platforms };
 
-    const directory = platforms ?? (fs.existsSync(path.join(root, PLATFORMS_DIR)) ? path.join(root, PLATFORMS_DIR) : undefined);
-    for (const plugin of directory ? await planPlatformPlugins(directory) : []) {
+    // An SDK's own plugins must never become npm components by default.
+    for (const plugin of platforms ? await planPlatformPlugins(platforms, platformLockSha256) : []) {
         if (components[plugin.component]) throw new Error(`Platform plugin component name is taken: ${plugin.component}`);
         if (platformMap[plugin.platform]) throw new Error(`Platform "${plugin.platform}" is provided by both ${platformMap[plugin.platform]} and ${plugin.component}`);
         // 插件挂在构建流程上
@@ -443,7 +453,7 @@ function convertedLineEndings(root, portable) {
  * 修订号按字节算，所以 git 把换行转掉的 checkout（Windows 上 core.autocrlf=true 的默认行为）不能用来发布：
  * 算出来的是另一个修订号，压缩包会落到入口永远不去找的目录。发现这种 checkout 直接报错，不去猜哪些文件该按文本归一。
  */
-async function cliRevision(planned) {
+async function cliRevision(planned, platformLockSha256) {
     // Platform plugins live outside planned.files; their portable files still change the revision.
     const byPath = new Map();
     for (const file of planned.files) byPath.set(file.path, file);
@@ -462,6 +472,9 @@ async function cliRevision(planned) {
     const hashes = await mapLimit(portable, fileHash);
     const hash = crypto.createHash('sha256');
     hash.update(JSON.stringify(portable.map((file, index) => [file.path, hashes[index]]).sort((a, b) => a[0] < b[0] ? -1 : 1)));
+    // Older unmarked revisions could include host-only SDK loaders. Give standalone
+    // builds their own revision so neither the registry nor an installed store is reused.
+    hash.update('\nplatform-lock:').update(platformLockSha256 || 'none');
     return `sha256:${hash.digest('hex')}`;
 }
 
@@ -571,6 +584,20 @@ function revisionIndexes(output) {
     return found;
 }
 
+function checkIndexedPlugins(index, planned) {
+    // A partial publish may keep plugins from the same plan, never from a different source.
+    for (const name of Object.keys(index.components)) {
+        if (name.startsWith('platform-') && !Object.hasOwn(planned.components, name)) {
+            throw new Error(`Unexpected platform component ${name} in the existing index. Publish into a clean registry.`);
+        }
+    }
+    for (const [platform, name] of Object.entries(index.platforms || {})) {
+        if (planned.platforms[platform] !== name) {
+            throw new Error(`Unexpected platform mapping for ${platform} in the existing index. Publish into a clean registry.`);
+        }
+    }
+}
+
 /**
  * 入口里写着一个修订号，装上之后它只去下载源的这个修订号下找组件。
  * 打入口之前这个修订号必须已经发布在同一个输出目录里，并且带着放运行时的那个组件；
@@ -582,6 +609,7 @@ async function requirePublishedRevision(output, planned, revision) {
     const index = fs.existsSync(indexFile) ? readJson(indexFile) : undefined;
     const runtime = index?.revision === revision && runtimeComponent(index);
     if (runtime) {
+        checkIndexedPlugins(index, planned);
         // 索引登记了还不够：压缩包本身也得在这个目录里，而且是完整的。
         // 只留着索引、压缩包被删掉的目录打出来的入口，装上之后下载不到运行时。
         const needed = new Set([runtime]);
@@ -605,7 +633,8 @@ async function requirePublishedRevision(output, planned, revision) {
 
 async function packCliComponents(options) {
     const source = options.source || path.join(__dirname, '..');
-    const planned = await planCliComponents({ source, platforms: options.platforms, dryRun: Boolean(options.dryRun) });
+    const planned = await planCliComponents({ source, platforms: options.platforms, dryRun: Boolean(options.dryRun),
+        preparedRelease: options.preparedRelease, platformLockSha256: options.platformLockSha256 });
     const requested = resolveRequestedComponents(planned, options);
     for (const name of requested) if (!planned.components[name]) throw new Error(`Unknown CLI component: ${name}`);
     const selected = new Set(requested);
@@ -631,7 +660,7 @@ async function packCliComponents(options) {
         throw new Error(`Tools of this machine are not installed: ${missingTools.join(', ')}. Their components would be published without them, under the same revision. Run: npm run download-tools`);
     }
 
-    summary.revision = await cliRevision(planned);
+    summary.revision = await cliRevision(planned, options.platformLockSha256);
     const tag = summary.revision.replace(/^sha256:/, '').slice(0, 12);
     const relative = `${planned.version}/${tag}`;
     const directory = path.join(summary.output, planned.version, tag);
@@ -642,6 +671,7 @@ async function packCliComponents(options) {
         if (existingIndex && existingIndex.revision !== summary.revision) {
             throw new Error(`${indexFile} belongs to another revision: ${existingIndex.revision}`);
         }
+        if (existingIndex) checkIndexedPlugins(existingIndex, planned);
         const registryFile = path.join(summary.output, 'index.json');
         const existingRegistry = fs.existsSync(registryFile) ? readJson(registryFile) : null;
         if (existingRegistry && (!existingRegistry.versions || typeof existingRegistry.versions !== 'object')) {
@@ -778,7 +808,7 @@ async function main() {
             + '    separate output directories: a run with one profile refuses a directory that holds a release of the other.\n'
             + 'A revision needs the component that holds the runtime: a run that starts a revision has to publish it.\n'
             + `Portable (any) archives are published from ${PORTABLE_PUBLISHER} only; other machines add host-specific archives. --publish-any overrides that.\n`
-            + '--platforms is a directory of platform plugins; each becomes a component of its own. Default: packages/platforms of the CLI, if present.\n'
+            + '--platforms adds local third-party plugins. Use npm run release:npm for protected platforms.\n'
             + 'Archives already published for the same revision are kept unless --force is given.');
         return;
     }
