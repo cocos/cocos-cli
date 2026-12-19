@@ -66,6 +66,16 @@ export interface PlatformConfigItem {
     createTemplateLabel?: string;
     supportTextureCompress: boolean;
     customBuildStages?: IBuildStageItem[];
+    /**
+     * Set for a platform that is installed but whose package is not loaded yet: the package is released
+     * encrypted, and its key has not been fetched in this process. Only `platform` and `pluginPath` are known
+     * then. The other fields stand in for what the package's configuration will say: `displayName` is the
+     * platform id, `platformType` is 'INVALID_PLATFORM', and the rest is false or absent.
+     *
+     * `getPlatformBuildSchema(platform)` or a build of the platform fetches the key: the item is complete
+     * afterwards, or the call fails with the reason the key was not given.
+     */
+    locked?: true;
 }
 
 export interface IPlatformRegisterInfo {

@@ -571,6 +571,45 @@ describe('platform packages released with a server-managed key', () => {
             expect(errors).not.toHaveBeenCalled();
         });
 
+        it('an installed protected platform is listed before its key is fetched, as locked, and in full once it has been prepared', async () => {
+            signIn(TOKEN);
+            const directory = protectedPlugin(extra, 'sudv2', 'openpaas');
+            plainPlugin(builtin, 'web-mobile', 'web-mobile', 'built-in');
+            await manager.init();
+            await manager.registerAllPlatform();
+            // 列表里有它，只有平台名和包目录是真的；列出来不领密钥，也不读它的配置
+            expect(manager.queryPlatformConfig().map((item) => [item.platform, item.locked])).toEqual([['web-mobile', undefined], ['openpaas', true]]);
+            expect(manager.queryPlatformConfig()[1]).toEqual({
+                platform: 'openpaas', displayName: 'openpaas', platformType: 'INVALID_PLATFORM', isNative: false,
+                pluginPath: directory, supportTextureCompress: false, locked: true,
+            });
+            expect(service).not.toHaveBeenCalled();
+            expect(loaderOf(directory).configLoads).toBe(0);
+            // 还没备好时，直接读它的配置界面描述读不到
+            expect(() => manager.getPlatformBuildSchema('openpaas')).toThrow('Can not find platform config for openpaas');
+
+            // 备好之后（查它的构建配置、构建它）：列表里是它自己的配置，不再标 locked，也只列一次
+            await expect(manager.ensurePlatform('openpaas')).resolves.toBe(true);
+            const listed = manager.queryPlatformConfig().filter((item) => item.platform === 'openpaas');
+            expect(listed).toHaveLength(1);
+            expect(listed[0]).toMatchObject({ platform: 'openpaas', platformType: 'HTML5', pluginPath: directory });
+            expect(listed[0].locked).toBeUndefined();
+        });
+
+        it('a protected platform whose key is refused, or whose package names its key incompletely, stays listed as locked', async () => {
+            jest.spyOn(console, 'error').mockImplementation(() => undefined);
+            signIn(TOKEN);
+            service.mockReturnValue('Key request failed (HTTP 403)');
+            const refused = protectedPlugin(extra, 'sudv2', 'openpaas');
+            const broken = protectedPlugin(extra, 'taobao', 'taobao-mini-game', { releaseId: 'r1' });
+            await manager.init();
+            await expect(manager.ensurePlatform('openpaas')).rejects.toThrow('HTTP 403');
+            await expect(manager.ensurePlatform('taobao-mini-game')).rejects.toMatchObject({ failure: 'unsupported' });
+            expect(manager.queryPlatformConfig().map((item) => [item.platform, item.pluginPath, item.locked]).sort()).toEqual([
+                ['openpaas', refused, true], ['taobao-mini-game', broken, true],
+            ]);
+        });
+
         it('a build of the platform fetches the key, then loads the configuration and registers the platform with its hooks', async () => {
             signIn(TOKEN);
             const directory = protectedPlugin(extra, 'sudv2', 'openpaas');

@@ -4213,7 +4213,7 @@ export declare interface GetManualChunkApi {
 }
 export declare type GetModuleInfo = (moduleId: string) => ModuleInfo | null;
 export declare function getPlatformBuildSchema(platform: Platform | string): Promise<PlatformBuildSchema>;
-declare function getPlatformBuildSchema_2(platform: Platform_2 | string): PlatformBuildSchema_2;
+declare function getPlatformBuildSchema_2(platform: Platform_2 | string): Promise<PlatformBuildSchema_2>;
 export declare function getPreviewSettings<P extends Platform>(options?: IBuildTaskOption<P>): Promise<IPreviewSettingsResult>;
 declare function getPreviewSettings_2<P extends Platform_2>(options?: IBuildTaskOption_2<P>): Promise<IPreviewSettingsResult_2>;
 export declare function getPreviewUrl(dest: string, platform?: string): Promise<string>;
@@ -6594,6 +6594,7 @@ export declare interface PlatformConfigItem {
     createTemplateLabel?: string;
     supportTextureCompress: boolean;
     customBuildStages?: IBuildStageItem[];
+    locked?: true;
 }
 export declare interface PlatformKeyHold {
     signIn: string;

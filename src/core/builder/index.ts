@@ -107,11 +107,15 @@ async function holdPlatform(platform: string, packageOptions: Record<string, unk
     }
 }
 
-/** 让任务从 run 开始到结束（不论成败）拿住平台的密钥和令牌。给创建任务后自己调 run 的调用方（SDK） */
-function heldWhileRunning<T extends { run(): Promise<unknown> }>(task: T, platform: string, packageOptions: Record<string, unknown> | undefined): T {
+/**
+ * 让任务从 run 开始到结束（不论成败）拿住平台的密钥和令牌。给创建任务后自己调 run 的调用方（SDK）。
+ * 平台的选项在 run 的时候向任务要（packageOptions）：任务自己留着的那一份才是它的钩子用的。
+ * BuildTask 存的是选项的拷贝，调用方之后拿原来那个对象去配下一次构建，改的不是这个任务的选项
+ */
+function heldWhileRunning<T extends { run(): Promise<unknown> }>(task: T, platform: string, packageOptions: () => Record<string, unknown> | undefined): T {
     const run = task.run.bind(task);
     task.run = (async () => {
-        const hold = await holdPlatform(platform, packageOptions);
+        const hold = await holdPlatform(platform, packageOptions());
         try {
             return await hold.run(run);
         } finally {
@@ -156,7 +160,8 @@ export async function createBuildTask<P extends Platform>(platform: P, options?:
     const { BuildTask } = await import('./worker/builder');
     // 这个平台的插件要用的访问令牌（见 platform-token.ts）：任务运行期间拿着，结束时收回。
     // 包在创建任务这一处，理由同上面的引擎分包：build() 和自己拿任务去跑的调用方走的是同一条路
-    return heldWhileRunning(new BuildTask(options.taskId, realOptions), platform, realOptions.packages?.[platform]);
+    const task = new BuildTask(options.taskId, realOptions);
+    return heldWhileRunning(task, platform, () => task.options.packages?.[platform]);
 }
 
 export async function build<P extends Platform>(platform: P, options?: IBuildCommandOption): Promise<IBuildResultData> {
@@ -208,7 +213,9 @@ export async function createBundleBuildTask(bundleOptions: IBundleBuildOptions) 
     await ensureEnginePlatform(options.platform);
     // 单独构建 Bundle 也跑平台的钩子：和完整构建一样，从 run 开始到结束拿住平台的密钥和令牌。
     // 包在创建任务这一处：buildBundleOnly() 和自己拿任务去跑的调用方（SDK）走的是同一条路
-    return heldWhileRunning(await BundleManager.create(options), options.platform, options.packages?.[options.platform]);
+    const platform = options.platform;
+    const task = await BundleManager.create(options);
+    return heldWhileRunning(task, platform, () => task.options.packages?.[platform]);
 }
 
 export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promise<IBuildResultData> {
@@ -256,8 +263,10 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
 
 export async function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions) {
     const buildOptions = readBuildOptionsForBuildStage(options);
+    const platform = options.platform;
     const task = await createBuildStageTaskWithBuildOptions(taskId, stageName, options, buildOptions);
-    return heldWhileRunning(task, options.platform, buildOptions.packages?.[options.platform]);
+    // 阶段任务用的就是这里读出来的这一份选项（buildTaskOptions），不是调用方的对象
+    return heldWhileRunning(task, platform, () => buildOptions.packages?.[platform]);
 }
 
 async function ensureStagePlatform(platform: string, stageName: string) {
@@ -522,7 +531,13 @@ export function queryPlatformConfig() {
     return pluginManager.queryPlatformConfig();
 }
 
-export function getPlatformBuildSchema(platform: Platform | string) {
+/**
+ * 一个平台的构建配置界面描述（构建面板、SDK）。
+ * 和查默认构建配置一样先把平台备好：按组件下载的 CLI 里这个平台的组件可能还没装；加密发布的平台包要先领到密钥才读得到配置，
+ * 平台列表里标着 locked 的就是这种。备不好时报的是原因（比如领不到密钥），不是“没有这个平台的配置”。
+ */
+export async function getPlatformBuildSchema(platform: Platform | string) {
+    await pluginManager.ensurePlatform(String(platform));
     return pluginManager.getPlatformBuildSchema(platform);
 }
 

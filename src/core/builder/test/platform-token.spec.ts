@@ -22,6 +22,7 @@ jest.mock('../manager/plugin', () => ({
         getOptionsByPlatform: jest.fn(async () => ({})),
         checkPlatform: jest.fn(() => true),
         checkOptions: jest.fn(async (options: object) => options),
+        getPlatformBuildSchema: jest.fn(),
         getBuildStageWithHookTasks: mockGetBuildStageWithHookTasks,
         getHooksInfo: mockGetHooksInfo,
     },
@@ -72,7 +73,8 @@ jest.mock('../worker/builder', () => ({
         mockBuildTask(JSON.parse(JSON.stringify(options)));
         // ...and what the platform's hooks find while the task runs.
         const run = jest.fn(async () => mockBuildRun(process.env.OPENPAAS_ACCESS_TOKEN));
-        return { id, options, on: jest.fn(), run, error: undefined, buildExitRes: { code: 0, dest: 'build/openpaas', custom: {} } };
+        // Like the task itself, it keeps a copy of the options it was created with.
+        return { id, options: JSON.parse(JSON.stringify(options)), on: jest.fn(), run, error: undefined, buildExitRes: { code: 0, dest: 'build/openpaas', custom: {} } };
     }),
 }));
 
@@ -674,6 +676,52 @@ describe('the access token of the openpaas platform', () => {
             expect(held).toBe(0);
             expect(release).toHaveBeenCalledTimes(3);
             expect(process.env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
+        });
+
+        it('a task taken from createBuildTask is checked with the options it keeps, not with what its caller has made of the object since', async () => {
+            const { createBuildTask } = await import('../index');
+            signIn();
+            mockUsePlatformKey.mockResolvedValue(keyHold());
+            // 调用方跳过选项检查，任务拿到的就是调用方的对象；任务自己存一份拷贝
+            const input = { skipCheck: true, packages: { openpaas: { appid: 'game' } as Record<string, unknown> } };
+            const first = await createBuildTask('openpaas' as any, input as any);
+            // 调用方接着拿同一个对象去配下一次构建：另一个令牌
+            input.packages.openpaas.accessToken = 'another-account';
+            const second = await createBuildTask('openpaas' as any, input as any);
+
+            // 第一个任务的选项里没有那个令牌：它用本机登录跑
+            await first.run();
+            expect(mockBuildRun.mock.calls).toEqual([[SIGN_IN]]);
+            expect(process.env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
+            // 第二个任务的选项里有：照旧被拒绝
+            await expect(second.run()).rejects.toThrow('gives openpaas another token to work with');
+            expect(mockBuildRun).toHaveBeenCalledTimes(1);
+
+            // 上传地址也一样：调用方之后给对象加上自己的地址，不改变已经创建的任务把登录交给谁
+            const third = await createBuildTask('openpaas' as any, { skipCheck: true, packages: input.packages = { openpaas: { appid: 'game' } } } as any);
+            input.packages.openpaas.uploadBaseUrl = ADDRESS;
+            await third.run();
+            expect(mockBuildRun.mock.calls[1]).toEqual([SIGN_IN]);
+        });
+
+        it('looking up the build schema of a platform prepares it first, and fails with the reason when it cannot be prepared', async () => {
+            const { getPlatformBuildSchema } = await import('../index');
+            const { pluginManager } = jest.requireMock('../manager/plugin') as { pluginManager: { ensurePlatform: jest.Mock; getPlatformBuildSchema: jest.Mock } };
+            const order: string[] = [];
+            const schema = { common: [], platformOptions: [], supportPlatforms: [] };
+            pluginManager.getPlatformBuildSchema.mockImplementation(() => { order.push('read'); return schema; });
+            pluginManager.ensurePlatform.mockImplementation(async (platform: string) => { order.push(`prepared ${platform}`); return true; });
+            try {
+                await expect(getPlatformBuildSchema('openpaas')).resolves.toBe(schema);
+                expect(order).toEqual(['prepared openpaas', 'read']);
+
+                // 领不到密钥：报的是这个原因，不去读还没加载的配置
+                pluginManager.ensurePlatform.mockRejectedValue(new Error('Building openpaas needs a sign-in. Run cocos auth, then build again.'));
+                await expect(getPlatformBuildSchema('openpaas')).rejects.toThrow('Building openpaas needs a sign-in.');
+                expect(order).toEqual(['prepared openpaas', 'read']);
+            } finally {
+                pluginManager.ensurePlatform.mockImplementation(async () => true);
+            }
         });
 
         it('a stage task taken from createBuildStageTask holds it while it runs', async () => {
