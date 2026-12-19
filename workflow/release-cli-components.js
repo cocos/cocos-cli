@@ -52,7 +52,7 @@ async function stageNpmPlatforms(root, staging) {
             }
         }
     }
-    return platforms;
+    return { platforms, platformLockSha256: releaseLockSha256 };
 }
 
 async function packReleaseCliComponents(releases, { npmPlatforms = false, root } = {}) {
@@ -64,8 +64,8 @@ async function packReleaseCliComponents(releases, { npmPlatforms = false, root }
     const staging = await fs.mkdtemp(path.join(output, '.cli-components-'));
     try {
         const registry = path.join(staging, 'registry');
-        const platforms = npmPlatforms ? await stageNpmPlatforms(root, staging) : undefined;
-        const options = { source: source.releaseDir, output: registry, platforms };
+        const platformRelease = npmPlatforms ? await stageNpmPlatforms(root, staging) : undefined;
+        const options = { source: source.releaseDir, output: registry, preparedRelease: true, ...platformRelease };
         // Each release ZIP includes portable components and the variants for its own build host.
         const components = await packCliComponents({ ...options, profile: 'pink', publishAny: true });
         const entry = await packCliEntry(options);
@@ -80,7 +80,7 @@ async function packReleaseCliComponents(releases, { npmPlatforms = false, root }
     } finally {
         await fs.rm(staging, { recursive: true, force: true });
     }
-    return archive;
+    return { releaseDir: source.releaseDir, zipFile: archive };
 }
 
 module.exports = { cliNpmReleaseId, packReleaseCliComponents };

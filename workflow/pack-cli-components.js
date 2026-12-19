@@ -332,8 +332,8 @@ function markHostGenerated(files, hostFiles) {
 }
 
 /** dryRun：只看不改。真正打包（不是 dry-run）时和 CLI SDK 一样核对、必要时重新取一遍本机已装的工具 */
-async function planCliComponents({ source, platforms, dryRun = true }) {
-    const plan = await planSdk({ kind: 'cli', source, dryRun });
+async function planCliComponents({ source, platforms, dryRun = true, preparedRelease = false }) {
+    const plan = await planSdk({ kind: 'cli', source, dryRun, preparedRelease });
     const root = plan.root;
     // 入口靠命令清单认命令；清单和实际的命令对不上，装出来的入口就会认错命令
     const { generateCommandManifest, serialize } = require('./generate-command-manifest');
@@ -443,7 +443,7 @@ function convertedLineEndings(root, portable) {
  * 修订号按字节算，所以 git 把换行转掉的 checkout（Windows 上 core.autocrlf=true 的默认行为）不能用来发布：
  * 算出来的是另一个修订号，压缩包会落到入口永远不去找的目录。发现这种 checkout 直接报错，不去猜哪些文件该按文本归一。
  */
-async function cliRevision(planned) {
+async function cliRevision(planned, platformLockSha256) {
     // Platform plugins live outside planned.files; their portable files still change the revision.
     const byPath = new Map();
     for (const file of planned.files) byPath.set(file.path, file);
@@ -462,6 +462,8 @@ async function cliRevision(planned) {
     const hashes = await mapLimit(portable, fileHash);
     const hash = crypto.createHash('sha256');
     hash.update(JSON.stringify(portable.map((file, index) => [file.path, hashes[index]]).sort((a, b) => a[0] < b[0] ? -1 : 1)));
+    // The platform archive is host-specific, but all hosts can use the same verified release lock.
+    if (platformLockSha256) hash.update('\nplatform-lock:').update(platformLockSha256);
     return `sha256:${hash.digest('hex')}`;
 }
 
@@ -605,7 +607,8 @@ async function requirePublishedRevision(output, planned, revision) {
 
 async function packCliComponents(options) {
     const source = options.source || path.join(__dirname, '..');
-    const planned = await planCliComponents({ source, platforms: options.platforms, dryRun: Boolean(options.dryRun) });
+    const planned = await planCliComponents({ source, platforms: options.platforms, dryRun: Boolean(options.dryRun),
+        preparedRelease: options.preparedRelease });
     const requested = resolveRequestedComponents(planned, options);
     for (const name of requested) if (!planned.components[name]) throw new Error(`Unknown CLI component: ${name}`);
     const selected = new Set(requested);
@@ -631,7 +634,7 @@ async function packCliComponents(options) {
         throw new Error(`Tools of this machine are not installed: ${missingTools.join(', ')}. Their components would be published without them, under the same revision. Run: npm run download-tools`);
     }
 
-    summary.revision = await cliRevision(planned);
+    summary.revision = await cliRevision(planned, options.platformLockSha256);
     const tag = summary.revision.replace(/^sha256:/, '').slice(0, 12);
     const relative = `${planned.version}/${tag}`;
     const directory = path.join(summary.output, planned.version, tag);

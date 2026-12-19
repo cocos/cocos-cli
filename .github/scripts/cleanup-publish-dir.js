@@ -1,6 +1,35 @@
 #!/usr/bin/env node
 const fs = require('fs');
 const path = require('path');
+const { createHash } = require('node:crypto');
+
+function readRecord(file) {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.size > 64 * 1024) return;
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return undefined; }
+}
+
+function npmComponentFiles(publishDir, name) {
+    const record = readRecord(path.join(publishDir, name, 'npm-components.json'));
+    const zipFilename = name + '-npm-components.zip';
+    if (record?.zipFilename !== zipFilename || !/^[a-f0-9]{64}$/.test(record.zipSha256)) return [];
+    const archive = path.join(publishDir, zipFilename);
+    if (!fs.lstatSync(archive, { throwIfNoEntry: false })?.isFile()) return [];
+    const hash = createHash('sha256');
+    const file = fs.openSync(archive, 'r');
+    try {
+        const buffer = Buffer.alloc(1024 * 1024);
+        for (let bytes = fs.readSync(file, buffer); bytes; bytes = fs.readSync(file, buffer)) hash.update(buffer.subarray(0, bytes));
+    } finally {
+        fs.closeSync(file);
+    }
+    if (hash.digest('hex') !== record.zipSha256) return [];
+    const files = [zipFilename];
+    const infoFilename = name + '-npm-components.json';
+    const receipt = readRecord(path.join(publishDir, infoFilename));
+    if (receipt?.zipFilename === zipFilename && receipt.zipSha256 === record.zipSha256) files.push(infoFilename);
+    return files;
+}
 
 // Only completed releases with matching metadata are eligible for cleanup.
 function releaseGroups(publishDir) {
@@ -21,7 +50,7 @@ function releaseGroups(publishDir) {
             const engine = JSON.parse(fs.readFileSync(path.join(dir, `engine-info-${host}.json`), 'utf8'));
             const files = [];
             if (/^sha256:[a-f0-9]{64}$/.test(cli.hash)) {
-                files.push(name + '.zip', name + '-npm-components.zip', name + '-npm-components.json');
+                files.push(name + '.zip');
                 // Only claim the MD5 sidecar written by the release workflow.
                 const sidecar = name + '.txt';
                 if (entries.get(sidecar)?.isFile() && fs.statSync(path.join(publishDir, sidecar)).size === 32
@@ -52,6 +81,7 @@ function cleanupOldPublishFiles(publishDir, keepCount = 6) {
         for (const [index, { name, files }] of releaseGroups(publishDir).entries()) {
             const target = index < keepCount ? retained : obsolete;
             for (const file of [...files, name]) target.add(file);
+            if (target === obsolete) for (const file of npmComponentFiles(publishDir, name)) target.add(file);
         }
         for (const name of obsolete) {
             if (retained.has(name)) continue;

@@ -202,13 +202,13 @@ function withExtraDependencies(root, manifest, names) {
     return { ...manifest, optionalDependencies: { ...manifest.optionalDependencies, ...Object.fromEntries(extra.map(name => [name, '*'])) } };
 }
 
-async function planSdk({ kind, source, dryRun = true, extraDependencies = [] }) {
+async function planSdk({ kind, source, dryRun = true, extraDependencies = [], preparedRelease = false }) {
     const { root, pkg } = resolveSdkSource(kind, source);
     for (const required of REQUIRED[kind]) {
         const stat = fs.statSync(path.join(root, required), { throwIfNoEntry: false });
         if (!stat?.isFile() || !stat.size) throw new Error(`Missing ${kind} SDK build input: ${required}. Expected a nonempty file.`);
     }
-    if (kind === 'cli') await prepareSnapshotTools(root, dryRun);
+    if (kind === 'cli' && !preparedRelease) await prepareSnapshotTools(root, dryRun);
     const bundledPackages = kind === 'engine' && fs.existsSync(path.join(root, XCODE_TOOL, 'package.json')) ? [XCODE_TOOL] : [];
     const graph = dependencies(root, withExtraDependencies(root, pkg, extraDependencies), bundledPackages);
     const units = (kind === 'cli' ? CLI_ROOTS : ENGINE_ROOTS)

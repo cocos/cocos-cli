@@ -30,8 +30,8 @@ on:
         default: true
         type: boolean
       npm-platforms:
-        description: 'Build platform packages for the CLI components ZIP'
-        default: true
+        description: 'Build platform packages for ZIP-only releases'
+        default: false
         type: boolean
       upload-ftp:
         description: '上传 CLI 和独立 Engine SDK ZIP 到 FTP 服务器'

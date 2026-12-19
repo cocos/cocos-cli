@@ -500,8 +500,8 @@ test('Publish delegates SDK reuse and compilation to release without Actions art
     assert.equal(steps.find(step => step.uses === './.github/actions/setup-env').with['prepare-engine-source'], 'false');
     const releaseAction = yaml.load(fs.readFileSync(path.join(root, '.github/actions/release/action.yml'), 'utf8'));
     assert.equal(releaseAction.inputs['npm-platforms'].default, 'false');
-    assert.equal(workflow.on.workflow_dispatch.inputs['npm-platforms'].default, true);
-    assert.equal(attempt.on.workflow_call.inputs['npm-platforms'].default, true);
+    assert.equal(workflow.on.workflow_dispatch.inputs['npm-platforms'].default, false);
+    assert.equal(attempt.on.workflow_call.inputs['npm-platforms'].default, false);
 });
 
 test('Publish setup builds Asset DB before engine selection tests when Engine preparation is skipped', () => {
@@ -603,13 +603,13 @@ test('Electron release validates source, protects existing outputs and creates Z
         };
         let componentsZip;
         require('./workflow/release-cli-components').packReleaseCliComponents = async (releases, options) => {
-            require('node:assert/strict').equal(options.npmPlatforms, mode !== 'sdk-platforms');
+            require('node:assert/strict').equal(options.npmPlatforms, ['upload', 'upload-fails', 'npm-platforms'].includes(mode));
             const { zipFile, releaseDir } = releases.nodejs ?? releases.electron;
             const fs = require('node:fs');
             if (!fs.existsSync(zipFile)) throw Error('CLI components must use an already built release');
             componentsZip = releaseDir + '-npm-components.zip';
             fs.writeFileSync(componentsZip, 'components fixture', { flag: 'wx' });
-            return componentsZip;
+            return { releaseDir, zipFile: componentsZip };
         };
         global.fetch = async url => {
             if (!url.href?.startsWith('https://cdn.example.test/pink/engine-sdk/')) throw Error('Unexpected request');
@@ -642,8 +642,9 @@ test('Electron release validates source, protects existing outputs and creates Z
             }).catch(failed);
         } else {
             process.argv = ['node', 'release', '--publish-dir', publishDir, '--publish-name', 'custom',
-                '--electron', ['upload', 'upload-fails', 'invalid-env'].includes(mode) ? '--upload' : '--zip'];
+                '--electron', ['upload', 'upload-fails', 'invalid-env', 'component-collision'].includes(mode) ? '--upload' : '--zip'];
             if (mode === 'sdk-platforms') process.argv.push('--no-npm-platforms');
+            if (mode === 'npm-platforms') process.argv.push('--npm-platforms');
             gulp.series('release')(failed);
         }
     `, source, output, mode], { cwd: root, encoding: 'utf8', timeout: 60000, env: { ...process.env,
@@ -725,6 +726,20 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.equal(fs.readFileSync(important, 'utf8'), 'preserve');
     const sdkPlatforms = run(path.join(work, 'sdk platforms'), 'sdk-platforms');
     assert.equal(sdkPlatforms.status, 0, sdkPlatforms.stdout + sdkPlatforms.stderr);
+    const explicit = run(path.join(work, 'explicit npm platforms'), 'npm-platforms');
+    assert.equal(explicit.status, 0, explicit.stdout + explicit.stderr);
+    for (const extension of ['zip', 'json']) {
+        const collisionDir = path.join(work, 'component-' + extension + '-collision');
+        fs.mkdirSync(collisionDir);
+        const file = 'custom-npm-components.' + extension;
+        fs.writeFileSync(path.join(collisionDir, file), 'keep');
+        const blocked = run(collisionDir, 'component-collision');
+        assert.equal(blocked.status, 1);
+        assert.ok(blocked.stderr.includes('Release output already exists: ' + path.join(collisionDir, file)));
+        assert.doesNotMatch(blocked.stdout, /CDN miss|Scanning project files|ZIPs ready for FTP/);
+        assert.deepEqual(fs.readdirSync(collisionDir), [file]);
+        assert.equal(fs.readFileSync(path.join(collisionDir, file), 'utf8'), 'keep');
+    }
     const uploadedDir = path.join(work, 'upload with spaces');
     const upload = run(uploadedDir, 'upload');
     assert.equal(upload.status, 0, upload.stdout + upload.stderr);
@@ -734,6 +749,7 @@ test('Electron release validates source, protects existing outputs and creates Z
     const { sha256: zipSha256 } = await hashReleaseZip(path.join(uploadedDir, zipFilename));
     const infoName = 'custom-npm-components.json';
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(uploadedDir, infoName), 'utf8')), { zipFilename, zipUrl, zipSha256 });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(uploadedDir, 'custom/npm-components.json'), 'utf8')), { zipFilename, zipSha256 });
     assert.ok(upload.stdout.includes(zipUrl));
     const actionsDir = path.join(work, 'actions upload');
     const actions = run(actionsDir, 'upload', 'true');
@@ -878,7 +894,12 @@ test('cleanup preserves unrelated outputs and an Engine ZIP shared with a newer 
         }));
         fs.writeFileSync(output + '.zip', 'archive');
         fs.writeFileSync(output + '-npm-components.zip', 'components');
-        fs.writeFileSync(output + '-npm-components.json', '{}');
+        const record = {
+            zipFilename: name + '-npm-components.zip',
+            zipSha256: crypto.createHash('sha256').update('components').digest('hex'),
+        };
+        fs.writeFileSync(path.join(output, 'npm-components.json'), JSON.stringify(record));
+        fs.writeFileSync(output + '-npm-components.json', JSON.stringify(record));
         fs.writeFileSync(output + '.txt', 'a'.repeat(32));
         if (name === older) fs.utimesSync(info, 10000, 10000);
     }
@@ -895,6 +916,34 @@ test('cleanup preserves unrelated outputs and an Engine ZIP shared with a newer 
     ].sort());
     cleanupOldPublishFiles(dir, 0);
     assert.deepEqual(fs.readdirSync(dir).sort(), [other, 'unrelated.zip'].sort());
+});
+
+test('cleanup preserves npm component files whose release does not own them', t => {
+    const { cleanupOldPublishFiles } = require('../../.github/scripts/cleanup-publish-dir');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-retention-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const sha256 = 'a'.repeat(64);
+    for (const [index, scenario] of ['receipt only', 'no record', 'wrong archive digest', 'unrelated receipt'].entries()) {
+        const name = 'cocos-cli-win-26120209010' + index + '-0.2.0';
+        const release = path.join(dir, name);
+        fs.mkdirSync(release);
+        fs.writeFileSync(path.join(release, 'cli-info-win.json'), JSON.stringify({
+            platform: 'win32', version: '0.2.0', releaseType: 'nodejs', hash: 'sha256:' + sha256,
+        }));
+        fs.writeFileSync(path.join(release, 'engine-info-win.json'), '{}');
+        const zipFilename = name + '-npm-components.zip';
+        const zipSha256 = scenario === 'wrong archive digest' ? sha256 : crypto.createHash('sha256').update('components').digest('hex');
+        const infoFilename = name + '-npm-components.json';
+        const record = { zipFilename, zipSha256 };
+        if (scenario !== 'receipt only') fs.writeFileSync(path.join(dir, zipFilename), 'components');
+        if (scenario !== 'no record' && scenario !== 'receipt only') {
+            fs.writeFileSync(path.join(release, 'npm-components.json'), JSON.stringify(record));
+        }
+        fs.writeFileSync(path.join(dir, infoFilename), scenario === 'unrelated receipt' ? '{}' : JSON.stringify(record));
+    }
+    cleanupOldPublishFiles(dir, 0);
+    assert.equal(fs.readdirSync(dir).filter(name => name.endsWith('.json')).length, 4);
+    assert.equal(fs.readdirSync(dir).filter(name => name.endsWith('.zip')).length, 2);
 });
 
 test('a concurrent ZIP cannot be overwritten when promoting a staged CLI archive', async t => {

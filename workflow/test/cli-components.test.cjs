@@ -193,9 +193,13 @@ test('a release produces one ZIP with the npm entry and the full component regis
     fs.renameSync(root, source);
     write(source, 'static/web/editor-extends.bundle.js', 'left over from a previous build');
     write(source, 'static/web/scene-bundle.js', 'left over from a previous build');
+    const toolPath = `static/tools/cmft/${cmftFile()}`;
+    const signedBytes = 'signed cmft';
+    write(source, toolPath, signedBytes);
+    t.mock.method(ToolDownloader.prototype, 'processTool', () => assert.fail('A prepared release must not replace tools'));
     const { packReleaseCliComponents } = require('../release-cli-components');
     assert.equal(await packReleaseCliComponents({ nodejs: { releaseDir: source } }), undefined);
-    const zipFile = await packReleaseCliComponents({
+    const { zipFile } = await packReleaseCliComponents({
         nodejs: { releaseDir: source, zipFile: source + '.zip' },
         electron: { releaseDir: path.join(output, 'not-the-source'), zipFile: 'electron.zip' },
     });
@@ -220,6 +224,11 @@ test('a release produces one ZIP with the npm entry and the full component regis
     fs.mkdirSync(installed);
     await tar.extract({ file: entry, cwd: installed });
     assert.equal(read(path.join(installed, 'package/cli-entry.json')).revision, index.revision);
+    const tools = path.join(output, 'tools.tgz');
+    fs.writeFileSync(tools, await zip.file(index.components.c.artifacts[host].file).async('nodebuffer'));
+    await tar.extract({ file: tools, cwd: installed });
+    assert.equal(fs.readFileSync(path.join(installed, toolPath), 'utf8'), signedBytes);
+    assert.equal(fs.readFileSync(path.join(source, toolPath), 'utf8'), signedBytes);
 });
 
 test('the npm release puts only the freshly published sudv2 plugin in the component ZIP', {
@@ -246,20 +255,22 @@ test('the npm release puts only the freshly published sudv2 plugin in the compon
         return releaseLockSha256;
     });
     const loaderPath = 'packages/platforms/sudv2/loader/' + host + '/platform-loader.node';
+    const configPath = 'packages/platforms/sudv2/dist/config.ccc';
     const load = t.mock.method(platformNpm, 'preparePlatformNpmFiles', async options => {
         assert.equal(options.npmReleaseId, expectedReleaseId);
         assert.equal(options.releaseLockSha256, releaseLockSha256);
         assert.equal(options.downloadBase, 'https://cdn.example.test/npm/v1/opengame/dev/');
         return { metadata: { installPlatformDependencies: [] }, files: [
             { path: 'packages/platforms/sudv2/package.json', mode: 0o644, content: JSON.stringify({
-                name: 'sudv2', contributes: { builder: { register: true, platform: 'openpaas' } },
+                name: 'sudv2', os: [process.platform], cpu: [process.arch], contributes: { builder: { register: true, platform: 'openpaas' } },
             }) },
             { path: 'packages/platforms/sudv2/loader/loader.cjs', mode: 0o644, content: 'module.exports = () => {};' },
             { path: loaderPath, mode: 0o755, content: Buffer.from('published loader') },
+            { path: configPath, mode: 0o644, content: Buffer.from(expectedReleaseId) },
         ] };
     });
     const pack = () => packReleaseCliComponents({ nodejs: { releaseDir: root, zipFile: root + '.zip' } }, { npmPlatforms: true, root });
-    const zipFile = await pack();
+    const { zipFile } = await pack();
     t.after(() => fs.rmSync(zipFile, { force: true }));
     assert.equal(publish.mock.callCount(), 1);
     assert.equal(load.mock.callCount(), 1);
@@ -278,13 +289,36 @@ test('the npm release puts only the freshly published sudv2 plugin in the compon
     assert.ok(files.includes('packages/platforms/sudv2/loader/loader.cjs'));
     assert.ok(fs.existsSync(path.join(root, 'packages/platforms/WeChat/package.json')));
 
+    const store = temporary(t);
+    const installFromZip = async archive => {
+        const registryDir = temporary(t);
+        for (const file of archive.filter((name, entry) => !entry.dir)) {
+            const destination = path.join(registryDir, file.name);
+            fs.mkdirSync(path.dirname(destination), { recursive: true });
+            fs.writeFileSync(destination, await file.async('nodebuffer'));
+        }
+        const entryRoot = temporary(t);
+        await tar.extract({ file: path.join(registryDir, 'npm/cocos-cli-1.2.3.tgz'), cwd: entryRoot, strip: 1 });
+        const { resolveCliInstall, ensurePlatformComponents } = manager();
+        const install = resolveCliInstall(entryRoot, { COCOS_CLI_REGISTRY: registryDir, COCOS_CLI_STORE: store });
+        await ensurePlatformComponents('openpaas', install);
+        assert.equal(fs.readFileSync(path.join(install.root, configPath), 'utf8'), expectedReleaseId);
+        return install;
+    };
+    const first = built ? await installFromZip(zip) : undefined;
+
     fs.unlinkSync(zipFile);
     process.env.GITHUB_RUN_ATTEMPT = '4';
     expectedReleaseId = 'cli-9001-4';
     releaseLockSha256 = 'd'.repeat(64);
-    assert.equal(await pack(), zipFile);
+    assert.equal((await pack()).zipFile, zipFile);
     assert.equal(publish.mock.callCount(), 2);
     assert.equal(load.mock.callCount(), 2);
+    const updatedZip = await require('jszip').loadAsync(fs.readFileSync(zipFile));
+    const updatedRegistry = JSON.parse(await updatedZip.file('index.json').async('string'));
+    const updatedIndex = JSON.parse(await updatedZip.file(updatedRegistry.versions['1.2.3'].index).async('string'));
+    assert.notEqual(updatedIndex.revision, index.revision);
+    if (first) assert.notEqual((await installFromZip(updatedZip)).root, first.root);
 });
 
 test('packing gives every file to one component, and every installed package to the component that refers to it', needsBuild, async t => {

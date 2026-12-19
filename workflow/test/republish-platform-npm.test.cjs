@@ -88,6 +88,7 @@ test('CLI release and SDK packing republish stale platform packages and retry by
     await assert.rejects(prepareReleaseFiles(input), error => error === failure);
     failure = stale;
     await assert.rejects(prepareReleaseFiles({ ...input, dryRun: true }), error => error === stale);
+    await assert.rejects(prepareReleaseFiles({ ...input, publishPlatformNpm: false }), error => error === stale);
 
     await fs.writeFile(join(cli, 'package.json'), JSON.stringify({ name: 'test-cli', version: '1.0.0' }));
     for (const relative of REQUIRED.cli) {

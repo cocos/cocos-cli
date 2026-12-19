@@ -50,7 +50,7 @@ function parseArgs(cb) {
         .option('--nodejs', 'Create Node.js release package')
         .option('--electron', 'Create Electron release package')
         .option('--zip', 'Create ZIP archive')
-        .option('--npm-platforms', 'Build platform packages for the CLI components ZIP (default)')
+        .option('--npm-platforms', 'Build platform packages for the CLI components ZIP when only packaging')
         .option('--no-npm-platforms', 'Use the SDK platform packages in the CLI components ZIP')
         .option('--upload', 'Create ZIP archives and upload to FTP server')
         .option('--publish-dir <dir>', 'Specify release directory (defaults to .publish)')
@@ -183,6 +183,27 @@ function generateReleaseDirectoryName(type, version) {
     return storeReleaseDirName[type];
 }
 
+function releaseDirectory(type) {
+    const name = generateReleaseDirectoryName(type, context.version);
+    if (name === '.' || name === '..' || path.basename(name) !== name || /[\x00-\x1f\\/]/.test(name)) {
+        throw new Error('Publish name must be a directory name');
+    }
+    return path.join(context.publishDir, name);
+}
+
+function checkReleaseOutput(file) {
+    if (fs.lstatSync(file, { throwIfNoEntry: false })) throw new Error('Release output already exists: ' + file);
+}
+
+function checkComponentsOutputs(upload) {
+    const source = context.configs.find(config => config.zip && config.type === 'nodejs')
+        ?? context.configs.find(config => config.zip && config.type === 'electron');
+    if (!source) return;
+    const prefix = releaseDirectory(source.type) + '-npm-components';
+    checkReleaseOutput(prefix + '.zip');
+    if (upload) checkReleaseOutput(prefix + '.json');
+}
+
 /**
  * Read ignore patterns
  */
@@ -209,7 +230,7 @@ async function readIgnorePatterns() {
 /**
  * Scan project files to copy
  */
-async function scanProjectFiles() {
+async function scanProjectFiles(upload) {
     console.log(`Scanning project files and ${process.platform} tools...`);
     const ignore = [...context.ignorePatterns];
     const publishRelative = path.relative(context.rootDir, context.publishDir);
@@ -227,7 +248,7 @@ async function scanProjectFiles() {
         includePlatforms: !usesPlatformReleaseLock(),
     });
     const prepared = await prepareReleaseFiles({
-        root: context.rootDir, files: files.map(file => ({ path: file })), target: 'release',
+        root: context.rootDir, files: files.map(file => ({ path: file })), target: 'release', publishPlatformNpm: upload,
     });
     context.allFiles = prepared.files;
     context.installPlatformDependencies = usesPlatformReleaseLock()
@@ -478,22 +499,18 @@ async function prepareEngineArchive() {
 
 async function buildRelease(config, outputs) {
     const releaseDirName = () => generateReleaseDirectoryName(config.type, context.version);
-    const extensionDir = () => path.join(context.publishDir, releaseDirName());
+    const extensionDir = () => releaseDirectory(config.type);
     let zipFilePath = null;
     let zipSha256;
     let engineReceipt = context.engineArchive?.receipt ?? context.engine?.receipt;
 
     const prepareDir = async () => {
-        const name = releaseDirName();
-        if (name === '.' || name === '..' || path.basename(name) !== name || /[\x00-\x1f\\/]/.test(name)) {
-            throw new Error('Publish name must be a directory name');
-        }
         const dir = extensionDir();
         console.log(`Starting release ${config.type} version ${context.version}...`);
         // A caller-supplied name is not proof that we own the directory or its sibling files.
         if (config.zip) {
             for (const file of [dir + '.zip', dir + '.txt']) {
-                if (fs.lstatSync(file, { throwIfNoEntry: false })) throw new Error('Release output already exists: ' + file);
+                checkReleaseOutput(file);
             }
         }
         await fs.mkdir(dir);
@@ -670,13 +687,22 @@ async function uploadArchives() {
     // Validate and freeze the registration payloads before the first remote write.
     context.requests = prepareBuiltReleases(targets, context.engineArchive.receipt);
     const components = context.results.npmComponents;
-    await uploadReleaseArchives(context.engineArchive, components ? [...releases, components] : releases);
-    if (components) {
+    if (!components) {
+        await uploadReleaseArchives(context.engineArchive, releases);
+    } else {
         const zipFilename = path.basename(components.zipFile);
         const zipUrl = sdkArchiveUrl(process.env.DOWNLOAD_BASE_URL, components.type, zipFilename);
         const infoFile = path.join(context.publishDir, zipFilename.replace(/\.zip$/, '.json'));
-        await fs.writeJson(infoFile, { zipFilename, zipUrl, zipSha256: components.zipSha256 },
-            { spaces: 2, mode: 0o600, flag: 'wx' });
+        const receipt = await fs.promises.open(infoFile, 'wx', 0o600);
+        let complete = false;
+        try {
+            await uploadReleaseArchives(context.engineArchive, [...releases, components]);
+            await receipt.writeFile(JSON.stringify({ zipFilename, zipUrl, zipSha256: components.zipSha256 }, null, 2) + '\n');
+            complete = true;
+        } finally {
+            await receipt.close();
+            if (!complete) await fs.remove(infoFile);
+        }
         console.log(process.env.GITHUB_ACTIONS === 'true' ? 'Uploaded npm components ZIP' : `Uploaded npm components ZIP: ${zipUrl}`);
     }
     for (const target of targets) context.results[target.type] = target;
@@ -689,7 +715,8 @@ async function publishReleaseMetadata() {
 async function releaseTask() {
     // Both Gulp and the GitHub Action use this entry point.
     context.requests = [];
-    if (context.configs.some(config => config.upload)) {
+    const upload = context.configs.some(config => config.upload);
+    if (upload) {
         validateFtpEnvironment();
         validateManagementEnvironment();
     }
@@ -700,24 +727,28 @@ async function releaseTask() {
     let buildsComplete = false;
     let failure;
     try {
+        await getProjectVersion();
+        checkComponentsOutputs(upload);
         await selectPreparedEngine();
         await clean();
         await updateRepos();
         await installDeps();
         await buildSimulatorArtifacts();
-        await getProjectVersion();
         await readIgnorePatterns();
         await prepareEngineArchive();
-        await scanProjectFiles();
+        await scanProjectFiles(upload);
         context.results = await buildReleaseTargets(outputs);
-        const componentsZip = await packReleaseCliComponents(context.results, {
-            npmPlatforms: context.args.npmPlatforms !== false, root: context.rootDir,
+        const components = await packReleaseCliComponents(context.results, {
+            npmPlatforms: context.args.npmPlatforms ?? upload, root: context.rootDir,
         });
-        if (componentsZip) {
-            outputs.push(componentsZip);
-            const { sha256 } = await hashReleaseZip(componentsZip);
-            context.results.npmComponents = { type: 'npm-components', zipFile: componentsZip, zipSha256: sha256 };
-            console.log(`CLI npm components ZIP: ${componentsZip}`);
+        if (components) {
+            outputs.push(components.zipFile);
+            const { sha256 } = await hashReleaseZip(components.zipFile);
+            await fs.writeJson(path.join(components.releaseDir, 'npm-components.json'), {
+                zipFilename: path.basename(components.zipFile), zipSha256: sha256,
+            }, { spaces: 2, flag: 'wx' });
+            context.results.npmComponents = { type: 'npm-components', zipFile: components.zipFile, zipSha256: sha256 };
+            console.log(`CLI npm components ZIP: ${components.zipFile}`);
         }
         if (context.engineArchive?.pendingPublish) {
             context.engineArchive.file = await publishEngineArchive(context.engineArchive, context.publishDir);
