@@ -1,8 +1,10 @@
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import * as decode from '../decode';
 import { convertAssets, rewriteAssetUrlReferences } from '../convert';
 import { buildAssetIndex } from '../asset-index';
+import { loadFormatDefaults } from '../defaults';
 import { resolveProjectFormatMode } from '../format-registry';
 
 const ENGINE_PATH = resolve(__dirname, '../../../../packages/engine');
@@ -52,6 +54,28 @@ describe('convertAssets migration regressions and safety invariants', () => {
                 chmodSync(dir, 0o755);
             } catch { /* ignore */ }
             rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    test.each(['scene', 'prefab'])('--out checks %s semantics before writing the destination', kind => {
+        const projectPath = createTempProject();
+        tempDirs.push(projectPath);
+        const target = join(projectPath, 'assets', 'Main.' + kind);
+        const out = join(projectPath, 'Main.t' + kind);
+        writeFileSync(target, kind === 'scene' ? EMPTY_SCENE_JSON() : SIMPLE_PREFAB_JSON('Main'));
+        const original = decode.tsceneToSceneJson;
+        const decoder = jest.spyOn(decode, 'tsceneToSceneJson').mockImplementation((text, options) => {
+            const result = original(text, options);
+            if (result.ok) result.objects[1]._name = 'Corrupted';
+            return result;
+        });
+        try {
+            const result = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { target, out });
+            expect(result.status).toBe('error');
+            expect(result.files[0].message).toMatch(/differs semantically.*_name/);
+            expect(existsSync(out)).toBe(false);
+        } finally {
+            decoder.mockRestore();
         }
     });
 
@@ -168,7 +192,13 @@ describe('convertAssets migration regressions and safety invariants', () => {
         const toText = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { to: 'text', inPlace: true });
         expect(toText.status).toBe('ok');
         const text = readFileSync(join(projectPath, 'assets/Level.tscene'), 'utf8');
-        expect(text).toContain('_skyColorLDR: [0.452588, 0.607642, 0.755699, 0]');
+        // Engines that declare @sceneProperty pair the two stored colors under one public field.
+        if (loadFormatDefaults().classes.get('cc.AmbientInfo')?.byName.get('_skyColorLDR')?.projection === 'ldr') {
+            expect(text).toContain('skyColor:');
+            expect(text).toContain('ldr: [0.452588, 0.607642, 0.755699, 0]');
+        } else {
+            expect(text).toContain('_skyColorLDR: [0.452588, 0.607642, 0.755699, 0]');
+        }
         expect(text).not.toContain('_skyColorHDR');
         expect(text).not.toContain('_groundAlbedoHDR');
 

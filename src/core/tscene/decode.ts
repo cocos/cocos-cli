@@ -1,3 +1,4 @@
+import { projectedLdr } from '../metadata/scene-property';
 import type { TriStateFieldClass } from '../metadata';
 import {
     AddressSegment,
@@ -27,7 +28,7 @@ import {
     SceneKind,
     splitAssetFragment,
 } from './common';
-import { ClassTable, FieldKind, FormatField, loadFormatDefaults } from './defaults';
+import { ClassTable, FieldKind, FormatField, fieldDefaultValue, loadFormatDefaults } from './defaults';
 import {
     assignStickyComponentKeys,
     assignStickyNodeSegments,
@@ -77,9 +78,11 @@ export interface DecodeOptions {
     sceneUuid?: string;
     assetName?: string;
     typeCid?: (name: string) => string | 'ambiguous' | undefined;
+    typeCidCandidates?: (name: string) => string[] | undefined;
     typeName?: (cid: string) => string | undefined;
     fieldClass?: (cid: string, field: string) => TriStateFieldClass;
     fieldIsPrimitive?: (cid: string, field: string) => boolean;
+    userField?: (cid: string, field: string) => { serialized: string; public: string; kind: FieldKind; isPrimitive: boolean } | undefined;
     assetClass?: (url: string) => string | undefined;
     resolveAlias?: (ref: string) => string | undefined;
     layers?: Readonly<Record<string, number>>;
@@ -2154,11 +2157,12 @@ class Decoder {
         if (fromTable) return { cid: fromTable };
         const builtin = this.defaults.byShort.get(name);
         if (builtin) return { cid: builtin };
-        if (this.defaults.classes.has(name) || looksLikeCid(name)) return { cid: name };
+        if (this.defaults.classes.has(name)) return { cid: name };
         if (!this.typeLookups.has(name)) this.typeLookups.set(name, this.options.typeCid?.(name));
         const fromMeta = this.typeLookups.get(name);
         if (fromMeta === 'ambiguous') return { ambiguous: true };
         if (fromMeta) return { cid: fromMeta };
+        if (looksLikeCid(name)) return { cid: name };
         return {};
     }
 
@@ -2167,7 +2171,9 @@ class Decoder {
         const resolved = this.resolveClassId(name);
         if (resolved.ambiguous) {
             this.unresolvedTypes.add(name);
-            this.error(DiagnosticCode.TYPE_UNKNOWN, `Type ${name} is ambiguous`, offset);
+            const candidates = this.options.typeCidCandidates?.(name);
+            const detail = candidates?.length ? ` (${candidates.join(', ')})` : '';
+            this.error(DiagnosticCode.TYPE_UNKNOWN, `Type ${name} is ambiguous${detail}`, offset, candidates?.length ? { candidates } : {});
             return name;
         }
         return resolved.cid ?? name;
@@ -2178,13 +2184,18 @@ class Decoder {
         if (resolved.cid) return resolved.cid;
         this.unresolvedTypes.add(name);
         const builtins = [...this.defaults.byShort.keys()];
-        const suggestion = [...new Set([...closest(name, builtins), ...(this.options.suggestTypes?.(name) ?? [])])].slice(0, 3);
-        this.warn(
-            DiagnosticCode.TYPE_UNKNOWN,
-            resolved.ambiguous ? `Component type ${name} is ambiguous` : `Component type ${name} is not known`,
-            offset,
-            suggestion.length ? { candidates: suggestion } : {},
-        );
+        const cidCandidates = resolved.ambiguous ? this.options.typeCidCandidates?.(name) : undefined;
+        const suggestion = cidCandidates?.length
+            ? cidCandidates
+            : [...new Set([...closest(name, builtins), ...(this.options.suggestTypes?.(name) ?? [])])].slice(0, 3);
+        const msg = resolved.ambiguous
+            ? `Component type ${name} is ambiguous${cidCandidates?.length ? `: ${cidCandidates.join(', ')}` : ''}`
+            : `Component type ${name} is not known`;
+        if (resolved.ambiguous && this.options.unresolved !== 'keep') {
+            this.error(DiagnosticCode.TYPE_UNKNOWN, msg, offset, suggestion.length ? { candidates: suggestion } : {});
+        } else {
+            this.warn(DiagnosticCode.TYPE_UNKNOWN, msg, offset, suggestion.length ? { candidates: suggestion } : {});
+        }
         return name;
     }
 
@@ -2260,13 +2271,57 @@ class Decoder {
         if (this.defaults.valueTypes[declared]) return null;
         const clsTable = this.defaults.classes.get(declared);
         if (clsTable && clsTable.kind !== 'asset') return null;
-        return valueNode.kind === 'seq' ? { arrayOfObject: declared } : { object: declared };
+        return result.isArray || valueNode.kind === 'seq' ? { arrayOfObject: declared } : { object: declared };
     }
 
     private isPrimitiveBuiltinField(field: FormatField | undefined): boolean {
         if (!field || field.kind !== null || !('value' in field.default)) return false;
         const t = typeof field.default.value;
         return t === 'string' || t === 'number' || t === 'boolean';
+    }
+
+    private rejectPrivate(field: FormatField | undefined, entry: YEntry, name = entry.key): boolean {
+        if (!field?.projection || name === field.public) return false;
+        this.error(DiagnosticCode.FIELD_UNKNOWN, `Use "${field.public}" instead of "${name}" in a text scene.`,
+            entry.keyRange.start, { candidates: [field.public] });
+        return true;
+    }
+
+    private projectedValues(
+        field: FormatField,
+        entry: YEntry,
+        kind: FieldKind,
+        primitive: boolean,
+        override = false,
+    ): [FormatField, LiveValue, { key: { start: number; end: number }; value: { start: number; end: number }; sub?: 'hdr' | 'ldr' }?][] {
+        const node = entry.value;
+        const own = { key: entry.keyRange, value: node.range };
+        if (field.projection === 'square' && node.kind === 'scalar') {
+            if (typeof node.value !== 'number' || node.value <= 0 || !Number.isInteger(node.value)) {
+                this.error(DiagnosticCode.TYPE_MISMATCH, `${field.public} expects a positive integer`, node.range.start);
+                return [];
+            }
+            return [[field, { __type__: 'cc.Vec2', x: node.value, y: node.value }, own]];
+        }
+        const ldr = field.ldr;
+        if (ldr && node.kind === 'map' && node.entries.some(item => item.key === 'hdr' || item.key === 'ldr')) {
+            const pair: [FormatField, LiveValue, { key: { start: number; end: number }; value: { start: number; end: number }; sub?: 'hdr' | 'ldr' }?][] = [];
+            for (const item of node.entries) {
+                if (item.key !== 'hdr' && item.key !== 'ldr') {
+                    this.error(DiagnosticCode.FIELD_UNKNOWN, `${field.public} takes hdr and ldr`, item.keyRange.start, { candidates: ['hdr', 'ldr'] });
+                    continue;
+                }
+                const value = this.decodeValue(item.value, kind, primitive);
+                if (value !== undefined) pair.push([item.key === 'hdr' ? field : ldr, value, { key: item.keyRange, value: item.value.range, sub: item.key }]);
+            }
+            if (!override && pair.length !== 2) this.error(DiagnosticCode.STRUCTURE, `${field.public} needs both hdr and ldr`, node.range.start);
+            return pair;
+        }
+        const value = this.decodeValue(node, kind, primitive);
+        if (value === undefined) return [];
+        if (!ldr) return [[field, value, own]];
+        const converted = projectedLdr(value, fieldDefaultValue(field), fieldDefaultValue(ldr));
+        return [[field, value, own], [ldr, isLiveObject(converted) ? { ...converted } : converted]];
     }
 
     private readFields(
@@ -2276,6 +2331,7 @@ class Decoder {
         skip: Set<string>,
         extras?: [string, LiveValue][],
         userCid?: string,
+        userFieldNames?: Map<string, string>,
     ): Map<string, LiveValue> {
         const values = new Map<string, LiveValue>();
         const ranges = this.record(live, block.range);
@@ -2325,29 +2381,57 @@ class Decoder {
                 }
                 for (const item of entry.value.entries) {
                     const field = table?.byName.get(item.key) ?? table?.byAlias.get(item.key);
+                    if (this.rejectPrivate(field, item)) continue;
+                    const resolvedUser = !field && userCid ? this.options.userField?.(userCid, item.key) : undefined;
+                    const targetName = resolvedUser ? resolvedUser.serialized : item.key;
+                    if (resolvedUser && targetName !== item.key) userFieldNames?.set(targetName, item.key);
                     const kind = field
                         ? this.applyLayerOverlay(field, fieldKindOf(field))
-                        : userCid
-                            ? this.userFieldKind(userCid, item.key, item.value)
-                            : null;
+                        : resolvedUser
+                            ? (resolvedUser.kind ?? (!resolvedUser.isPrimitive ? this.userFieldKind(userCid!, targetName, item.value) : null))
+                            : userCid
+                                ? this.userFieldKind(userCid, item.key, item.value)
+                                : null;
                     const isPrimitive = field
                         ? this.isPrimitiveBuiltinField(field)
-                        : Boolean(userCid && this.options.fieldIsPrimitive?.(userCid, item.key));
-                    put(item.key, item, kind, entry.value, true, isPrimitive);
+                        : resolvedUser
+                            ? resolvedUser.isPrimitive
+                            : Boolean(userCid && this.options.fieldIsPrimitive?.(userCid, item.key));
+                    put(targetName, item, kind, entry.value, true, isPrimitive);
                 }
                 continue;
             }
             if (entry.key === '$editorExtras') continue;
             const field = table?.byPublic.get(entry.key) ?? table?.byName.get(entry.key) ?? table?.byAlias.get(entry.key);
+            const resolvedUser = !field && userCid ? this.options.userField?.(userCid, entry.key) : undefined;
+            const userTargetName = resolvedUser ? resolvedUser.serialized : entry.key;
+            if (resolvedUser && userTargetName !== entry.key) userFieldNames?.set(userTargetName, entry.key);
             const kind = field
                 ? this.applyLayerOverlay(field, fieldKindOf(field))
-                : userCid
-                    ? this.userFieldKind(userCid, entry.key, entry.value)
-                    : null;
+                : resolvedUser
+                    ? (resolvedUser.kind ?? (!resolvedUser.isPrimitive ? this.userFieldKind(userCid!, userTargetName, entry.value) : null))
+                    : userCid
+                        ? this.userFieldKind(userCid, entry.key, entry.value)
+                        : null;
             const isPrimitive = field
                 ? this.isPrimitiveBuiltinField(field)
-                : Boolean(userCid && this.options.fieldIsPrimitive?.(userCid, entry.key));
-            put(field ? field.name : entry.key, entry, kind, block, false, isPrimitive);
+                : resolvedUser
+                    ? resolvedUser.isPrimitive
+                    : Boolean(userCid && this.options.fieldIsPrimitive?.(userCid, entry.key));
+            if (this.rejectPrivate(field, entry)) continue;
+            if (field?.ldr || field?.projection === 'square') {
+                this.fieldDepth++;
+                for (const [target, value, authored] of this.projectedValues(field, entry, kind, isPrimitive)) {
+                    values.set(target.name, value);
+                    if (authored) {
+                        ranges.members.set(target.name, {
+                            key: authored.key, value: authored.value,
+                            ...(path ? { path: [...path, entry.key, ...(authored.sub ? [authored.sub] : [])] } : {}),
+                        });
+                    }
+                }
+                this.fieldDepth--;
+            } else put(field ? field.name : userTargetName, entry, kind, block, false, isPrimitive);
         }
         return values;
     }
@@ -2759,7 +2843,9 @@ class Decoder {
         const table = component.builtin ?? this.defaults.classes.get('cc.Component')!;
         const user = !component.builtin;
         const userFields: [string, LiveValue][] = [];
-        const values = this.readFields(block, table, live, new Set(['id', '_id']), userFields, user ? component.cid : undefined);
+        const userFieldNames = user ? new Map<string, string>() : undefined;
+        const skip = new Set(['id', '_id']);
+        const values = this.readFields(block, table, live, skip, userFields, user ? component.cid : undefined, userFieldNames);
         if (!values.has('node')) values.set('node', component.mounted ? null : new Ref(node.live));
         const id = block.entries.find(e => e.key === 'id');
         if (id && (id.value.kind !== 'scalar' || typeof id.value.value !== 'string')) {
@@ -2775,11 +2861,13 @@ class Decoder {
             values.set('__prefab', new Ref({ __type__: 'cc.CompPrefabInfo', fileId }));
         }
         if (user) this.typeUserAssetFields(component.cid, userFields);
-        const explicit = user ? userFields.map(([name]) => name) : undefined;
+        const paired = table.fields.filter(field => field.ldr && values.has(field.name));
+        const explicit = user ? userFields.map(([name]) => name) : paired.length ? paired.map(field => field.name) : undefined;
         const hasExplicitId = block.entries.some(e => e.key === '_id');
         const parsedComp = parseComponentKey(component.key);
         const tsceneMeta: JsonObject = {};
         if (explicit) tsceneMeta.explicitFields = explicit;
+        if (userFieldNames && userFieldNames.size > 0) tsceneMeta.fieldNames = Object.fromEntries(userFieldNames);
         if (hasExplicitId) tsceneMeta.preserveId = true;
         if (parsedComp) {
             tsceneMeta.stickyTag = parsedComp.tag ?? (parsedComp.occurrence > 1 ? String(parsedComp.occurrence) : '');
@@ -2963,6 +3051,7 @@ class Decoder {
                 if (Object.prototype.hasOwnProperty.call(kind.enum, value)) {
                     return decodeCanonicalValue(value, fieldTypeFromFormatKind(kind)) as number;
                 }
+                if (kind.open) return value;
                 this.error(
                     DiagnosticCode.ENUM_OUT_OF_RANGE,
                     `Unknown enum symbol ${value}; available symbols: ${Object.entries(kind.enum).map(([name, number]) => `${name}=${JSON.stringify(number)}`).join(', ')}`,
@@ -3593,6 +3682,7 @@ class Decoder {
         const overrideField = (chain: string[], table: ClassTable | undefined, key: string, entry: YEntry, userCid?: string) => {
             const [head, ...rest] = splitPath(key);
             const field = table?.byPublic.get(head) ?? table?.byName.get(head) ?? table?.byAlias.get(head);
+            if (this.rejectPrivate(field, entry, head)) return;
             if (table && !field) {
                 const fieldCandidates = closest(head, [...table.byPublic.keys()]);
                 const hint = fieldCandidates.length ? ` (closest: ${fieldCandidates.join(', ')})` : '';
@@ -3613,11 +3703,17 @@ class Decoder {
                     ? ('arrayOfObject' in rawKind ? { object: rawKind.arrayOfObject } : 'arrayOf' in rawKind ? { value: rawKind.arrayOf } : null)
                     : null;
             const isPrimitive = !rest.length && (field ? this.isPrimitiveBuiltinField(field) : Boolean(userCid && this.options.fieldIsPrimitive?.(userCid, head)));
-            overrideValue(chain, path, targetPath, this.decodeValue(entry.value, kind, isPrimitive));
+            if (!rest.length && (field?.ldr || field?.projection === 'square')) {
+                for (const [target, value] of this.projectedValues(field, entry, kind, isPrimitive, true)) {
+                    overrideValue(chain, [target.name], [target.name], value);
+                }
+            } else overrideValue(chain, path, targetPath, this.decodeValue(entry.value, kind, isPrimitive));
         };
         const overrideRaw = (chain: string[], table: ClassTable | undefined, key: string, entry: YEntry, userCid?: string) => {
             const path = key.split('.');
-            const field = path.length === 1 ? (table?.byName.get(path[0]) ?? table?.byAlias.get(path[0])) : undefined;
+            const stored = table?.byName.get(path[0]) ?? table?.byAlias.get(path[0]);
+            if (this.rejectPrivate(stored, entry, path[0])) return;
+            const field = path.length === 1 ? stored : undefined;
             const kind = path.length === 1
                 ? (field ? this.applyLayerOverlay(field, fieldKindOf(field)) : userCid ? this.userFieldKind(userCid, path[0], entry.value) : null)
                 : null;

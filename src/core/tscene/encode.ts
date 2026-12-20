@@ -1,3 +1,4 @@
+import { projectedLdr } from '../metadata/scene-property';
 import { createHash } from 'node:crypto';
 import { AddressSegment, decodeAddress, encodeAddress, isValidStickyTag } from './address';
 import { normalizeAssetUuid } from './asset-index';
@@ -23,7 +24,7 @@ import {
     splitAssetFragment,
     TAIL_KEYS,
 } from './common';
-import { FieldKind, FormatField, loadFormatDefaults } from './defaults';
+import { FieldKind, FormatField, fieldDefaultValue, loadFormatDefaults } from './defaults';
 import { TEXT_EXTRAS_KEY } from './format-registry';
 import { IMAGE_SUB_ASSETS } from './importer-types';
 import { buildInstanceLayout, hasPrefabInstances, InstanceLayout, Override } from './instances';
@@ -39,6 +40,7 @@ export interface EncodeOptions {
     assetUuid?: (url: string) => string | undefined;
     assetAlias?: (uuid: string) => string | undefined;
     typeName?: (cid: string) => string | undefined;
+    userField?: (cid: string, serializedName: string) => { public?: string; kind?: FieldKind } | undefined;
     layers?: Readonly<Record<string, number>>;
     prefabLoader?: PrefabLoader;
     rekey?: boolean;
@@ -1097,9 +1099,16 @@ class Encoder {
             const own = storage(path);
             return targetPaths.some(target => target.length <= own.length && target.every((segment, i) => segment === own[i]));
         };
+        const paired = new Map<string, JsonObject>();
         for (const override of overrides) {
             if (dead(override.path)) continue;
             const field = table?.byName.get(override.path[0]) ?? table?.byPublic?.get(override.path[0]);
+            if (override.path.length === 1 && (field?.projection === 'hdr' || field?.projection === 'ldr')) {
+                const pair = paired.get(field.public) ?? {};
+                pair[field.projection] = override.value;
+                paired.set(field.public, pair);
+                continue;
+            }
             const rawKind = field ? this.applyLayerOverlay(field, fieldKindOf(field)) : null;
             const kind: FieldKind = override.path.length === 1
                 ? rawKind
@@ -1112,6 +1121,10 @@ class Encoder {
                 encoded = this.quantizeTuple(encoded as number[], 4, field?.name === '_lscale');
             }
             entries.push({ path: override.path, value: encoded });
+        }
+        for (const [name, pair] of paired) {
+            const field = table!.byPublic!.get(name)!;
+            block.set(name, this.encodePair(field, pair.hdr, pair.ldr));
         }
         for (const { path, target } of references?.values() ?? []) entries.push({ path, value: this.targetReference(target) });
         const blockFields = new Map<string, WValue>();
@@ -1231,26 +1244,44 @@ class Encoder {
                 this.writeEditorExtras(block, object);
                 continue;
             }
+            if (this.writeProjected(block, object, field)) continue;
             const value = handled.has(field.name) ? undefined : this.withTargets(readField(object, field), field.name, references, field.public);
             if (value !== undefined) this.writeField(block, field, value, cid === 'cc.UITransform' && field.name === '_contentSize');
         }
         const explicit = this.options.respectExplicitFields ? this.explicitFields(object) : undefined;
         const reserved = new Set<string>([...table.byPublic.keys(), ...RESERVED_BLOCK_KEYS]);
         if (!known) {
+            const tsceneFieldNames = this.tsceneFieldNames(object);
             for (const name of Object.keys(object)) {
                 if (handled.has(name) || table.byName.has(name)) continue;
                 if (name === '__scriptAsset' && !builtin) continue;
                 if (explicit && !explicit.has(name)) continue;
-                const value = this.withTargets(object[name], name, references)!;
-                if (reserved.has(name) || name.startsWith('$') || name.startsWith('+') || name.startsWith('-')) {
-                    extra.set(name, this.encodeValue(value, null));
+                const resolved = this.options.userField?.(cid, name);
+                const outName = (resolved?.public && resolved.public !== name ? resolved.public : undefined)
+                    ?? tsceneFieldNames?.[name]
+                    ?? name;
+                const fieldKind = resolved?.kind ?? null;
+                const value = this.withTargets(object[name], name, references, outName)!;
+                if (reserved.has(outName) || outName.startsWith('$') || outName.startsWith('+') || outName.startsWith('-')) {
+                    extra.set(outName, this.encodeValue(value, fieldKind));
                 } else {
-                    block.set(name, this.encodeValue(value, null));
+                    block.set(outName, this.encodeValue(value, fieldKind));
                 }
             }
         }
         if (extra.size) block.set('$fields', extra);
         return block;
+    }
+
+    private tsceneFieldNames(object: JsonObject): Record<string, string> | undefined {
+        const extras = object.__editorExtras__;
+        const tscene = isObject(extras) && isObject(extras[TEXT_EXTRAS_KEY]) ? (extras[TEXT_EXTRAS_KEY] as JsonObject) : undefined;
+        if (!tscene || !isObject(tscene.fieldNames)) return undefined;
+        const out: Record<string, string> = Object.create(null);
+        for (const [k, v] of Object.entries(tscene.fieldNames)) {
+            if (typeof v === 'string') out[k] = v;
+        }
+        return out;
     }
 
     private explicitFields(object: JsonObject): Set<string> | undefined {
@@ -1314,6 +1345,40 @@ class Encoder {
         }
         if (quat !== undefined) extra.set('_lrot', this.encodeValue(quat, null));
         if (euler !== undefined) extra.set('_euler', this.encodeValue(euler, null));
+    }
+
+    private encodePair(field: FormatField, hdr: Json | undefined, ldr: Json | undefined): WValue {
+        const encode = (item: Json) => this.encodeValue(item, fieldKindOf(field));
+        if (hdr !== undefined && sameJson(ldr, projectedLdr(hdr, fieldDefaultValue(field), fieldDefaultValue(field.ldr!)))) {
+            return encode(hdr);
+        }
+        // A legacy prefab override can override just one slot.
+        const pair = new WMap();
+        if (hdr !== undefined) pair.set('hdr', encode(hdr));
+        if (ldr !== undefined) pair.set('ldr', encode(ldr));
+        return pair;
+    }
+
+    private writeProjected(block: WMap, object: JsonObject, field: FormatField): boolean {
+        if (field.projection === 'ldr') return true;
+        if (field.projection !== 'square' && !field.ldr) return false;
+        const hdrDefault = fieldDefaultValue(field);
+        const value = withFill(readField(object, field), hdrDefault);
+        if (value === undefined) return false;
+        if (field.ldr) {
+            const ldrDefault = fieldDefaultValue(field.ldr);
+            const ldr = withFill(readField(object, field.ldr), ldrDefault);
+            if (ldr === undefined) return false;
+            if (!sameJson(value, hdrDefault) || !sameJson(ldr, ldrDefault) || this.explicitFields(object)?.has(field.name)) {
+                block.set(field.public, this.encodePair(field, value, ldr));
+            }
+            return true;
+        }
+        if (isObject(value) && typeof value.x === 'number' && value.x === value.y && Number.isInteger(value.x) && value.x > 0) {
+            if (!sameJson(value, hdrDefault)) block.set(field.public, value.x);
+            return true;
+        }
+        return false;
     }
 
     private writeField(block: WMap, field: FormatField, value: Json, quantize: boolean, preserveNonZero = false) {
@@ -1491,6 +1556,7 @@ class Encoder {
                     this.writeEditorExtras(map, value);
                     continue;
                 }
+                if (this.writeProjected(map, value, field)) continue;
                 const fieldValue = readField(value, field);
                 if (handlerClass !== null && field.name === 'component') {
                     if (handlerClass) map.set('component', handlerClass);

@@ -58,6 +58,8 @@ export interface AssetEntry {
 export interface IndexSource {
     database: string;
     root: string;
+    library?: string;
+    readonly?: boolean;
     metaFiles: number;
     complete: boolean;
     errors: string[];
@@ -92,6 +94,20 @@ export interface StagedMetaAlias {
     aliasRef: string;
     previousText: string;
     nextText: string;
+    mainUrl?: string;
+}
+
+export interface AliasStagingTransaction {
+    stage(entry: AssetEntry): StagedMetaAlias | undefined;
+    readonly staged: readonly StagedMetaAlias[];
+    rollback(): void;
+    commit(): readonly StagedMetaAlias[];
+}
+
+function libraryArtifactPath(libraryRoot: string, uuid: string, ext = '.json'): string | undefined {
+    const normalized = uuid.trim();
+    if (normalized.length < 2) return undefined;
+    return join(libraryRoot, normalized.slice(0, 2), `${normalized}${ext}`);
 }
 
 export function normalizeAssetUuid(text: string): string | null {
@@ -202,14 +218,32 @@ export class AssetIndex {
     private readonly mainByAlias = new Map<string, AssetEntry[]>();
     private readonly invalidAliasList: { entry: AssetEntry; rawAlias: string; reason: string }[] = [];
     private readonly pendingByUrl = new Map<string, string>();
+    private readonly mountsByDatabase = new Map<string, Mount>();
     private readonly allEntries: readonly AssetEntry[];
 
     constructor(
         entries: AssetEntry[],
         readonly sources: readonly IndexSource[],
         pendingSources: ReadonlyMap<string, string> = new Map(),
+        mounts?: readonly Mount[],
     ) {
         this.allEntries = entries;
+        if (mounts) {
+            for (const mount of mounts) {
+                this.mountsByDatabase.set(mount.database, mount);
+            }
+        } else {
+            for (const source of sources) {
+                if (!this.mountsByDatabase.has(source.database)) {
+                    this.mountsByDatabase.set(source.database, {
+                        database: source.database,
+                        root: source.root,
+                        library: source.library,
+                        readonly: source.readonly ?? source.database !== 'assets',
+                    });
+                }
+            }
+        }
         for (const [url, sourceFile] of pendingSources) {
             this.pendingByUrl.set(url, sourceFile);
         }
@@ -437,6 +471,18 @@ export class AssetIndex {
         return this.canonicalAliasFor(entry);
     }
 
+    private unregisterAliasInMemory(mainEntry: AssetEntry, alias: string): void {
+        if (mainEntry.alias === alias) {
+            delete mainEntry.alias;
+        }
+        const list = this.mainByAlias.get(alias);
+        if (list) {
+            const idx = list.indexOf(mainEntry);
+            if (idx >= 0) list.splice(idx, 1);
+            if (list.length === 0) this.mainByAlias.delete(alias);
+        }
+    }
+
     stageAlias(entry: AssetEntry): StagedMetaAlias | undefined {
         if (entry.database !== 'assets') return undefined;
         const mainEntry = this.mainEntryOf(entry);
@@ -451,8 +497,55 @@ export class AssetIndex {
         const nextText = formatMetaWithAlias(previousText, allocated);
         this.registerAliasInMemory(mainEntry, allocated);
         const aliasRef = this.canonicalAliasFor(entry);
-        if (!aliasRef) return undefined;
-        return { metaFile: mainEntry.metaFile, alias: allocated, aliasRef, previousText, nextText };
+        if (!aliasRef) {
+            this.unregisterAliasInMemory(mainEntry, allocated);
+            return undefined;
+        }
+        return { metaFile: mainEntry.metaFile, alias: allocated, aliasRef, previousText, nextText, mainUrl: mainEntry.url };
+    }
+
+    unstageAlias(staged: Pick<StagedMetaAlias, 'metaFile' | 'alias'> & { mainUrl?: string }): boolean {
+        let mainEntry = staged.mainUrl ? this.mainByUrl.get(staged.mainUrl) : undefined;
+        if (!mainEntry) {
+            const list = this.mainByAlias.get(staged.alias);
+            mainEntry = list?.find(item => item.metaFile === staged.metaFile);
+        }
+        if (!mainEntry || mainEntry.alias !== staged.alias) return false;
+        this.unregisterAliasInMemory(mainEntry, staged.alias);
+        return true;
+    }
+
+    unstageAliases(stagedList: readonly (Pick<StagedMetaAlias, 'metaFile' | 'alias'> & { mainUrl?: string })[]): void {
+        for (let i = stagedList.length - 1; i >= 0; i--) {
+            this.unstageAlias(stagedList[i]);
+        }
+    }
+
+    beginAliasStaging(): AliasStagingTransaction {
+        const items: StagedMetaAlias[] = [];
+        let closed = false;
+        return {
+            stage: (entry: AssetEntry): StagedMetaAlias | undefined => {
+                if (closed) return undefined;
+                const staged = this.stageAlias(entry);
+                if (staged) items.push(staged);
+                return staged;
+            },
+            get staged(): readonly StagedMetaAlias[] {
+                return items;
+            },
+            rollback: (): void => {
+                if (closed) return;
+                closed = true;
+                this.unstageAliases(items);
+                items.length = 0;
+            },
+            commit: (): readonly StagedMetaAlias[] => {
+                if (closed) return [];
+                closed = true;
+                return [...items];
+            },
+        };
     }
 
     aliasConflicts(): { alias: string; entries: AssetEntry[] }[] {
@@ -611,17 +704,58 @@ export class AssetIndex {
     conflicts(): AssetEntry[][] {
         return [...this.entries.values()].filter(entries => entries.length > 1);
     }
+
+    mountOf(database: string): Mount | undefined {
+        return this.mountsByDatabase.get(database);
+    }
+
+    mountLibraryFor(entryOrDatabase: Pick<AssetEntry, 'database'> | string): string | undefined {
+        const database = typeof entryOrDatabase === 'string' ? entryOrDatabase : entryOrDatabase.database;
+        return this.mountsByDatabase.get(database)?.library;
+    }
+
+    libraryFile(entryOrUuid: AssetEntry | string, ext = '.json'): string | undefined {
+        const entry = typeof entryOrUuid === 'string'
+            ? (() => {
+                const looked = this.lookup(entryOrUuid);
+                return looked.status === 'found' ? looked.entry : undefined;
+            })()
+            : entryOrUuid;
+        if (!entry || !entry.uuid) return undefined;
+        const lib = this.mountLibraryFor(entry);
+        if (!lib) return undefined;
+        return libraryArtifactPath(lib, entry.uuid, ext);
+    }
+
+    subAssetLibraryFile(uuid: string, ext = '.json'): string | undefined {
+        const looked = this.lookup(uuid);
+        if (looked.status === 'found') {
+            return this.libraryFile(looked.entry, ext);
+        }
+        if (looked.status === 'subasset-missing') {
+            const norm = normalizeAssetUuid(uuid);
+            if (!norm) return undefined;
+            const lib = this.mountLibraryFor(looked.mainEntry);
+            if (!lib) return undefined;
+            return libraryArtifactPath(lib, norm, ext);
+        }
+        return undefined;
+    }
 }
 
 export interface Mount {
     database: string;
     root: string;
+    library?: string;
+    readonly?: boolean;
 }
 
 function mountsOf(projectPath: string, enginePath: string, sources: IndexSource[]): Mount[] {
+    const library = join(projectPath, 'library');
+    const internalLibrary = join(enginePath, 'editor/library');
     const mounts: Mount[] = [
-        { database: 'assets', root: join(projectPath, 'assets') },
-        { database: 'internal', root: join(enginePath, 'editor/assets') },
+        { database: 'assets', root: join(projectPath, 'assets'), library, readonly: false },
+        { database: 'internal', root: join(enginePath, 'editor/assets'), library: internalLibrary, readonly: true },
     ];
     const extensions = join(projectPath, 'extensions');
     let entries: Dirent[] = [];
@@ -874,7 +1008,8 @@ export function buildAssetIndex(options: { projectPath: string; enginePath: stri
         }
         : undefined;
 
-    for (const mount of mountsOf(options.projectPath, options.enginePath, sources)) {
+    const mounts = mountsOf(options.projectPath, options.enginePath, sources);
+    for (const mount of mounts) {
         sources.push(scan(mount, entries, pendingSources, cacheState));
     }
 
@@ -890,5 +1025,5 @@ export function buildAssetIndex(options: { projectPath: string; enginePath: stri
         }
     }
 
-    return new AssetIndex(entries, sources, pendingSources);
+    return new AssetIndex(entries, sources, pendingSources, mounts);
 }

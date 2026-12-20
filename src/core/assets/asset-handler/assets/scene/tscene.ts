@@ -9,6 +9,7 @@ import { backfillAssetUuids } from '../../../../tscene/backfill';
 import { DEFAULT_FLOAT_TOLERANCE, stabilizeAgainstBaseline } from '../../../../tscene/baseline';
 import { DiagnosticCode, DIAGNOSTICS } from '../../../../tscene/codes';
 import { TsceneSaveConflictError } from '../../../../tscene/errors';
+import { createUserFieldResolver } from '../../../../tscene/document-loader';
 import { DecodeDiagnostic, tsceneToSceneJson, UnknownFieldFact } from '../../../../tscene/decode';
 import { SourceText } from '../../../../tscene/document/json';
 import { sceneJsonToTscene } from '../../../../tscene/encode';
@@ -281,6 +282,16 @@ export function isTsceneAssetStale(
 function liveAssetClassLookup() {
     const lookup = createAssetDBLookup();
     const assetClass = (url: string): string | undefined => {
+        if (url.startsWith('uuid://')) {
+            const found = lookup.resolveUuid(url.slice('uuid://'.length));
+            return found.status === 'found' ? found.target.type ?? undefined : undefined;
+        }
+        if (url.startsWith('db://') || url.startsWith('asset://')) {
+            const found = lookup.resolvePath(url);
+            return found.status === 'found' ? found.target.type ?? undefined : undefined;
+        }
+        const byUuid = lookup.resolveUuid(url);
+        if (byUuid.status === 'found') return byUuid.target.type ?? undefined;
         const found = lookup.resolvePath(url);
         return found.status === 'found' ? found.target.type ?? undefined : undefined;
     };
@@ -293,9 +304,12 @@ function liveAssetClassLookup() {
 
 interface TrackedMetadataCallbacks {
     typeCid: (name: string) => string | 'ambiguous' | undefined;
+    typeCidCandidates: (name: string) => string[] | undefined;
     typeName: (cid: string) => string | undefined;
     fieldClass: (cid: string, field: string) => ReturnType<MetadataView['fieldClass']>;
     fieldIsPrimitive: (cid: string, field: string) => boolean;
+    userField: ReturnType<typeof createUserFieldResolver>['resolveUserField'];
+    userFieldInfo: ReturnType<typeof createUserFieldResolver>['userFieldInfo'];
     consumedCids: Set<string>;
     consumedNames: Set<string>;
     mergeFrom: (other: { consumedCids: Iterable<string>; consumedNames: Iterable<string> }) => void;
@@ -305,6 +319,14 @@ interface TrackedMetadataCallbacks {
 function makeTrackedMetadataCallbacks(metadata: MetadataView): TrackedMetadataCallbacks {
     const consumedCids = new Set<string>();
     const consumedNames = new Set<string>();
+    const paths = (() => {
+        try {
+            return resolveLiveProjectPaths();
+        } catch {
+            return undefined;
+        }
+    })();
+    const resolver = createUserFieldResolver(() => metadata, paths);
 
     const typeCid = (name: string): string | 'ambiguous' | undefined => {
         consumedNames.add(name);
@@ -315,6 +337,11 @@ function makeTrackedMetadataCallbacks(metadata: MetadataView): TrackedMetadataCa
             return res.cid;
         }
         return undefined;
+    };
+
+    const typeCidCandidates = (name: string): string[] | undefined => {
+        consumedNames.add(name);
+        return resolver.typeCidCandidates(name);
     };
 
     const typeName = (cid: string): string | undefined => {
@@ -339,6 +366,16 @@ function makeTrackedMetadataCallbacks(metadata: MetadataView): TrackedMetadataCa
         return type?.kind === 'primitive' || type?.kind === 'enum' || type?.kind === 'bitmask';
     };
 
+    const userField: TrackedMetadataCallbacks['userField'] = (cid, field) => {
+        consumedCids.add(cid);
+        return resolver.resolveUserField(cid, field);
+    };
+
+    const userFieldInfo: TrackedMetadataCallbacks['userFieldInfo'] = (cid, serializedName) => {
+        consumedCids.add(cid);
+        return resolver.userFieldInfo(cid, serializedName);
+    };
+
     const mergeFrom = (other: { consumedCids: Iterable<string>; consumedNames: Iterable<string> }) => {
         for (const cid of other.consumedCids) consumedCids.add(cid);
         for (const name of other.consumedNames) consumedNames.add(name);
@@ -358,7 +395,19 @@ function makeTrackedMetadataCallbacks(metadata: MetadataView): TrackedMetadataCa
         };
     };
 
-    return { typeCid, typeName, fieldClass, fieldIsPrimitive, consumedCids, consumedNames, mergeFrom, finalize };
+    return {
+        typeCid,
+        typeCidCandidates,
+        typeName,
+        fieldClass,
+        fieldIsPrimitive,
+        userField,
+        userFieldInfo,
+        consumedCids,
+        consumedNames,
+        mergeFrom,
+        finalize,
+    };
 }
 
 function trackAliasLookups(resolveAlias: (ref: string) => string | undefined) {
@@ -394,9 +443,11 @@ export function compileTsceneSource(asset: Asset, kind: SceneKind): CompiledTsce
         sceneUuid: asset.uuid,
         assetName: asset.basename,
         typeCid: tracked.typeCid,
+        typeCidCandidates: tracked.typeCidCandidates,
         typeName: tracked.typeName,
         fieldClass: tracked.fieldClass,
         fieldIsPrimitive: tracked.fieldIsPrimitive,
+        userField: tracked.userField,
         assetClass,
         resolveAlias: trackedResolveAlias,
         layers: metadata.layers.symbols,
@@ -626,6 +677,16 @@ export function tsceneTextToSave(
         const parsedObjects = incomingObjects ?? (JSON.parse(text) as any[]);
         const prefabLoader = sourcePrefabs(asset, metadata, maxUnpackedFoldChainLength);
         const resolveExistingAlias = createLiveAliasResolver(lookup);
+        const saveFieldResolver = createUserFieldResolver(
+            () => metadata,
+            (() => {
+                try {
+                    return resolveLiveProjectPaths();
+                } catch {
+                    return undefined;
+                }
+            })(),
+        );
 
         const encoded = sceneJsonToTscene(parsedObjects, {
             kind,
@@ -644,6 +705,7 @@ export function tsceneTextToSave(
                 const res = metadata.typeName(cid);
                 return res.status === 'ok' ? res.name : undefined;
             },
+            userField: saveFieldResolver.userFieldInfo,
             layers: metadata.layers.symbols,
             prefabLoader,
             respectExplicitFields: true,
@@ -673,9 +735,11 @@ export function tsceneTextToSave(
             sceneUuid: asset.uuid,
             assetName: asset.basename,
             typeCid: tracked.typeCid,
+            typeCidCandidates: tracked.typeCidCandidates,
             typeName: tracked.typeName,
             fieldClass: tracked.fieldClass,
             fieldIsPrimitive: tracked.fieldIsPrimitive,
+            userField: tracked.userField,
             assetClass,
             resolveAlias,
             layers: metadata.layers.symbols,
@@ -701,9 +765,11 @@ export function tsceneTextToSave(
                     sceneUuid: asset.uuid,
                     assetName: asset.basename,
                     typeCid: tracked.typeCid,
+                    typeCidCandidates: tracked.typeCidCandidates,
                     typeName: tracked.typeName,
                     fieldClass: tracked.fieldClass,
                     fieldIsPrimitive: tracked.fieldIsPrimitive,
+                    userField: tracked.userField,
                     assetClass,
                     resolveAlias,
                     layers: metadata.layers.symbols,
@@ -734,9 +800,11 @@ export function tsceneTextToSave(
         sceneUuid: asset.uuid,
         assetName: asset.basename,
         typeCid: tracked.typeCid,
+        typeCidCandidates: tracked.typeCidCandidates,
         typeName: tracked.typeName,
         fieldClass: tracked.fieldClass,
         fieldIsPrimitive: tracked.fieldIsPrimitive,
+        userField: tracked.userField,
         assetClass,
         resolveAlias,
         layers: metadata.layers.symbols,
@@ -900,9 +968,11 @@ function sourcePrefabs(
                             sceneUuid: source.uuid,
                             assetName: (source as Asset).basename,
                             typeCid: childTracked.typeCid,
+                            typeCidCandidates: childTracked.typeCidCandidates,
                             typeName: childTracked.typeName,
                             fieldClass: childTracked.fieldClass,
                             fieldIsPrimitive: childTracked.fieldIsPrimitive,
+                            userField: childTracked.userField,
                             assetClass,
                             resolveAlias: trackedChildResolveAlias,
                             layers: metadata.layers.symbols,

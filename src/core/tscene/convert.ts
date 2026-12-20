@@ -803,6 +803,50 @@ function createStageAliasCallback(
     };
 }
 
+function verifySceneText(
+    context: TsceneProject,
+    file: string,
+    kind: SceneKind,
+    sceneUuid: string | undefined,
+    text: string,
+    options: {
+        prefabLoader?: PrefabLoader;
+        references?: ReferenceLookup;
+        assetUuid?: ProjectLookups['assetUuid'];
+        rekeyed?: boolean;
+        tolerance?: number;
+    },
+): { message: string; diagnostics: DecodeDiagnostic[] } | undefined {
+    const { lookups, maxUnpackedFoldChainLength } = context;
+    const prefabLoader = options.prefabLoader ?? context.prefabLoader;
+    const out = tsceneToSceneJson(text, {
+        kind, maxUnpackedFoldChainLength, sceneUuid, assetName: assetNameOf(file),
+        typeCid: lookups.typeCid,
+        typeCidCandidates: lookups.typeCidCandidates,
+        typeName: lookups.typeName,
+        fieldClass: lookups.fieldClass,
+        fieldIsPrimitive: lookups.fieldIsPrimitive,
+        userField: lookups.resolveUserField,
+        assetClass: lookups.assetClass,
+        resolveAlias: lookups.resolveAlias,
+        layers: lookups.layers,
+        prefabLoader,
+        unresolved: 'keep',
+        tolerantOverrides: true,
+    });
+    if (!out.ok) return { message: 'The converted file does not compile', diagnostics: out.diagnostics };
+    backfillAssetUuids(out.objects, options.references ?? lookups, { mode: 'compile' });
+    // Compare against the source on disk, before backfill or quantization changed it.
+    const differences = semanticDifferences(JSON.parse(readFileSync(file, 'utf8')), out.objects, {
+        prefabLoader: [context.prefabLoader, prefabLoader],
+        rekeyed: options.rekeyed,
+        assetUuid: options.assetUuid ?? (url => url.startsWith('asset://') ? lookups.resolveAlias(url) : lookups.assetUuid(url)),
+        limit: 3,
+        tolerance: options.tolerance,
+    });
+    if (differences.length) return { message: `Converted file differs semantically: ${differences.join('; ')}`, diagnostics: [] };
+}
+
 function convertSingleToTextOrJson(
     context: TsceneProject,
     file: string,
@@ -823,6 +867,7 @@ function convertSingleToTextOrJson(
                 assetUuid: lookups.assetUuid,
                 assetAlias,
                 typeName: lookups.typeName,
+                userField: lookups.userFieldInfo,
                 layers: lookups.layers,
                 prefabLoader,
                 quantize,
@@ -833,6 +878,13 @@ function convertSingleToTextOrJson(
                 message: issue.message,
                 offset: null,
             }));
+            const failure = verifySceneText(context, file, source.kind, sceneUuid, result.text, {
+                tolerance: result.quantize?.maxAbsoluteError || undefined,
+            });
+            if (failure) return {
+                file: { status: 'error', message: failure.message },
+                diagnostics: [...diagnostics, ...failure.diagnostics],
+            };
             const droppedMounts = hasDroppedMounts(result.issues);
             return {
                 text: result.text,
@@ -852,9 +904,11 @@ function convertSingleToTextOrJson(
             sceneUuid,
             assetName: assetNameOf(file),
             typeCid: lookups.typeCid,
+            typeCidCandidates: lookups.typeCidCandidates,
             typeName: lookups.typeName,
             fieldClass: lookups.fieldClass,
             fieldIsPrimitive: lookups.fieldIsPrimitive,
+            userField: lookups.resolveUserField,
             assetClass: lookups.assetClass,
             resolveAlias: lookups.resolveAlias,
             layers: lookups.layers,
@@ -1355,6 +1409,7 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
                     assetUuid,
                     assetAlias: migrateAssetAlias,
                     typeName: lookups.typeName,
+                    userField: lookups.userFieldInfo,
                     layers: lookups.layers,
                     prefabLoader: sourceLoader,
                     rekey: rekeyForEntry(entry.source.kind),
@@ -1384,9 +1439,11 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
                     sceneUuid: entry.uuid,
                     assetName: assetNameOf(entry.file),
                     typeCid: lookups.typeCid,
+                    typeCidCandidates: lookups.typeCidCandidates,
                     typeName: lookups.typeName,
                     fieldClass: lookups.fieldClass,
                     fieldIsPrimitive: lookups.fieldIsPrimitive,
+                    userField: lookups.resolveUserField,
                     assetClass: lookups.assetClass,
                     resolveAlias: lookups.resolveAlias,
                     layers: lookups.layers,
@@ -1463,9 +1520,11 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
                         sceneUuid: uuid,
                         assetName: assetNameOf(entry.file),
                         typeCid: lookups.typeCid,
+                        typeCidCandidates: lookups.typeCidCandidates,
                         typeName: lookups.typeName,
                         fieldClass: lookups.fieldClass,
                         fieldIsPrimitive: lookups.fieldIsPrimitive,
+                        userField: lookups.resolveUserField,
                         assetClass: lookups.assetClass,
                         resolveAlias: lookups.resolveAlias,
                         layers: lookups.layers,
@@ -1492,37 +1551,16 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
         for (const [index, entry] of plan.entries()) {
             const row = files[index];
             if (row.status === 'error') continue;
-            const out = tsceneToSceneJson(texts.get(entry.uuid!)!, {
-                kind: entry.source.kind,
-                maxUnpackedFoldChainLength,
-                sceneUuid: entry.uuid,
-                assetName: assetNameOf(entry.file),
-                typeCid: lookups.typeCid,
-                typeName: lookups.typeName,
-                fieldClass: lookups.fieldClass,
-                fieldIsPrimitive: lookups.fieldIsPrimitive,
-                assetClass: lookups.assetClass,
-                resolveAlias: lookups.resolveAlias,
-                layers: lookups.layers,
+            const failure = verifySceneText(context, entry.file, entry.source.kind, entry.uuid, texts.get(entry.uuid!)!, {
                 prefabLoader: migratedLoader,
-                unresolved: 'keep',
-                tolerantOverrides: true,
-            });
-            if (!out.ok) {
-                Object.assign(row, { status: 'error', message: 'The converted file does not compile' });
-                diagnostics.push(...out.diagnostics.map(d => ({ ...d, file: row.to! })));
-                continue;
-            }
-            backfillAssetUuids(out.objects, migratedLookups, { mode: 'compile' });
-            const differences = semanticDifferences(JSON.parse(readFileSync(entry.file, 'utf8')), out.objects, {
-                prefabLoader: [prefabLoader, migratedLoader],
+                references: migratedLookups,
                 rekeyed: rekeyForEntry(entry.source.kind),
                 assetUuid: compareUuid,
-                limit: 3,
                 tolerance,
             });
-            if (differences.length) {
-                Object.assign(row, { status: 'error', message: `Converted file differs semantically: ${differences.join('; ')}` });
+            if (failure) {
+                Object.assign(row, { status: 'error', message: failure.message });
+                diagnostics.push(...failure.diagnostics.map(d => ({ ...d, file: row.to! })));
             }
         }
     }

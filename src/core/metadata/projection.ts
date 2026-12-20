@@ -215,6 +215,8 @@ export function resolveFieldOnClass(
             .map(([serialized, field]) => ({ serialized, field }));
     }
     if ('public' in selector) {
+        const primary = cls.instance?.fields.find(field => field.projection === 'hdr' && field.public === selector.public);
+        if (primary) return [{ serialized: primary.name, field: cls.fields[primary.name] }];
         return Object.entries(cls.fields)
             .filter(([, field]) => field.public === selector.public)
             .map(([serialized, field]) => ({ serialized, field }));

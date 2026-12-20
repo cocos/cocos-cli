@@ -51,6 +51,7 @@ export interface InstanceFieldSymbols {
 export interface InstanceFieldInfo {
     name: string;
     public: string;
+    projection?: 'direct' | 'hdr' | 'ldr' | 'square';
     default: InstanceDefault;
     alias?: string;
     symbols?: InstanceFieldSymbols;
@@ -223,6 +224,7 @@ export const classInstanceInfoSchema = z.object({
     fields: z.array(z.object({
         name: nonEmpty,
         public: nonEmpty,
+        projection: z.enum(['direct', 'hdr', 'ldr', 'square']).optional(),
         default: z.discriminatedUnion('kind', [
             z.object({ kind: z.literal('static'), json: serializedJson }).strict(),
             z.object({ kind: z.literal('absent') }).strict(),

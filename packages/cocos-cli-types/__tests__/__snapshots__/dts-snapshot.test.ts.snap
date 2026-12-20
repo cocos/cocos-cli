@@ -12662,7 +12662,13 @@ export declare interface Diagnostic {
     componentCid?: string;
     objectIndex?: number | null;
     field?: string;
+    detail?: string;
     candidates?: string[];
+    related?: {
+        file: string;
+        line?: number;
+    };
+    fixable?: boolean;
     coverageReason?: CoverageReason;
     byteAffecting?: boolean;
     prefabInternal?: true;
@@ -12720,6 +12726,7 @@ export declare const DiagnosticCode: {
     readonly CAMERA_LAYER_MISMATCH: "CAMERA_LAYER_MISMATCH";
     readonly START_SCENE_EMPTY_SCAFFOLD: "START_SCENE_EMPTY_SCAFFOLD";
     readonly CANVAS_DESIGN_RESOLUTION_MISMATCH: "CANVAS_DESIGN_RESOLUTION_MISMATCH";
+    readonly COMPONENT_REQUIREMENT_MISSING: "COMPONENT_REQUIREMENT_MISSING";
 };
 export declare type DiagnosticCode = typeof DiagnosticCode[keyof typeof DiagnosticCode];
 export declare interface DirectoryAssetUserData {
@@ -20094,7 +20101,13 @@ export declare interface Diagnostic {
     componentCid?: string;
     objectIndex?: number | null;
     field?: string;
+    detail?: string;
     candidates?: string[];
+    related?: {
+        file: string;
+        line?: number;
+    };
+    fixable?: boolean;
     coverageReason?: CoverageReason;
     byteAffecting?: boolean;
     prefabInternal?: true;
@@ -20152,6 +20165,7 @@ export declare const DiagnosticCode: {
     readonly CAMERA_LAYER_MISMATCH: "CAMERA_LAYER_MISMATCH";
     readonly START_SCENE_EMPTY_SCAFFOLD: "START_SCENE_EMPTY_SCAFFOLD";
     readonly CANVAS_DESIGN_RESOLUTION_MISMATCH: "CANVAS_DESIGN_RESOLUTION_MISMATCH";
+    readonly COMPONENT_REQUIREMENT_MISSING: "COMPONENT_REQUIREMENT_MISSING";
 };
 export declare type DiagnosticCode = typeof DiagnosticCode[keyof typeof DiagnosticCode];
 export declare interface FileCoverage {
