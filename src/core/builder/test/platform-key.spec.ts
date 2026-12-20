@@ -69,6 +69,8 @@ const shared = globalThis as unknown as { __keyService?: KeyService; __loaders?:
 const IDENTITY: PlatformKeyIdentity = { releaseId: 'r42-17-a2', channelCode: 'cocos-cli', platformCode: 'openpaas', environment: 'dev' };
 const TOKEN = 'token-of-the-first-sign-in';
 const OTHER_TOKEN = 'token-of-the-second-sign-in';
+// A small wall-clock adjustment between writing and reading the session must not revive it.
+const EXPIRED_AT = Date.UTC(2020, 0, 1);
 
 describe('platform packages released with a server-managed key', () => {
     let root: string;
@@ -383,7 +385,7 @@ describe('platform packages released with a server-managed key', () => {
         });
 
         it('a sign-in that has expired is not sent to the service', async () => {
-            oauth.writeSession(sessionFile, { access_token: TOKEN, expire_at: Date.now() - 1 });
+            oauth.writeSession(sessionFile, { access_token: TOKEN, expire_at: EXPIRED_AT });
             const error = await failure();
             expect(error.failure).toBe('sign-in-required');
             expect(error.message).toBe('Building openpaas needs a sign-in, and the stored one has expired. Run cocos auth, then build again.');
@@ -468,7 +470,7 @@ describe('platform packages released with a server-managed key', () => {
             await open();
             const task = await use();
             // 构建进行中登录过期或没了：新的使用被拒绝，正在跑的构建之后还要加载钩子，密钥不能从它手里收走
-            oauth.writeSession(sessionFile, { access_token: TOKEN, expire_at: Date.now() - 1 });
+            oauth.writeSession(sessionFile, { access_token: TOKEN, expire_at: EXPIRED_AT });
             expect((await failure()).failure).toBe('sign-in-required');
             signIn(undefined);
             expect((await failure()).failure).toBe('sign-in-required');

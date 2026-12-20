@@ -93,6 +93,7 @@ import * as oauth from '../../auth/oauth';
 import { holdPlatformAccessToken } from '../manager/platform-token';
 
 const SIGN_IN = 'stored-sign-in-token';
+const EXPIRED_AT = Date.UTC(2020, 0, 1);
 const ADDRESS = 'https://uploads.example.test';
 
 describe('the access token of the openpaas platform', () => {
@@ -163,7 +164,7 @@ describe('the access token of the openpaas platform', () => {
 
         it('hands nothing over without a sign-in, with an expired one, or with one made as another client', () => {
             expect(during('openpaas', {}).found).toBeUndefined();
-            signIn(Date.now() - 1);
+            signIn(EXPIRED_AT);
             expect(during('openpaas', {}).found).toBeUndefined();
             signIn(undefined, 'partner');
             expect(during('openpaas', {}).found).toBeUndefined();
