@@ -118,6 +118,24 @@ Engine 和 CLI 的 ZIP 上传到临时文件后，脚本会核对 SHA-256。FTP 
 - `cli-info-*.json` 从 CLI 的 `package.json` 读取版本、名称、作者和兼容范围，`recommended_engine_version` 记录本次构建实际使用的引擎版本。补发 CLI 时只接受 `releaseType` 为 `electron` 的记录，`--cli-url` 只能覆盖地址。旧记录缺少该字段时，请先核实产物属于 Electron，再在本地记录中补上 `"releaseType": "electron"`。Node.js 发布目录可用 `--only engine` 单独补发引擎。生成 ZIP 时，`hash` 记录带 `sha256:` 前缀的 ZIP 摘要。
 - `engine-info-*.json` 记录本次使用的引擎版本、源码 commit、SDK revision、平台、架构和 Node ABI。`sha256` 是实际发布的 Engine ZIP 摘要。目录中存在 `engine-sdk-selection.json` 时，补发前始终核对 ZIP 摘要及记录中已有的引擎身份字段，填写 URL 或使用 `--engine-url` 不会跳过检查。本地复用下载的 SDK 时，可搭配 `--engine-sdk-receipt` 指定下载记录，并将原始 ZIP 以记录中的文件名放在记录旁。
 
+### FTP 中断后补传并登记版本
+
+如果 `npm run release` 已打完 ZIP，在 FTP 阶段失败，请保留原来的 `.publish` 目录、发布子目录和 ZIP。在原 Windows 或 macOS 打包机的仓库根目录，使用原来的 `DOWNLOAD_BASE_URL` 和发布环境变量。以下示例取自文件名 `cocos-cli-win-261220121600-0.2.0-beta.4.zip` 中的 12 位时间戳。
+
+```powershell
+# 先在本地校验，列出将提交的请求
+npm run release:resume -- 261220121600
+
+# 确认文件属于同一次发布后，补传并向 DEV、FAT 和 RELEASE 登记
+npm run release:resume -- 261220121600 --upload
+```
+
+默认查找相同时间戳的 Node.js 和 Electron 目录。两个目录的生成时间可能相差几秒，请按原发布日志核对。如果 `cocos-sdk-win-*` 的时间戳为 `261220121602`，请在两条命令后都加上 `--electron 261220121602`。只构建了一个目标时，使用该目标的时间戳和 `--node-only` 或 `--electron-only`。Node.js 单目标仅登记引擎。用 `--publish-dir <目录>` 指定其他输出目录。补传按标准文件名查找产物，不支持自定义 `--publish-name`。
+
+命令校验 CLI 和已记录的 npm ZIP 摘要，复用原发布选中的 CDN 引擎。对本地引擎，命令从输出目录读取 `engine-sdk-selection.json` 指向的原始 ZIP，并重新校验 SDK。如果原 ZIP 保存在单独的下载目录，请先把它按原名复制到输出目录。
+
+加上 `--upload` 后，FTP 超时为 5 分钟。服务器上同名且 SHA-256 一致的 ZIP 会跳过，内容冲突时停止。全部 ZIP 上传或校验成功后，命令补写 npm 回执，再向三个环境提交发布数据。如果只有部分环境的登记失败，请用 `npm run upload:release-info -- --release-dir <发布子目录> --env <环境> --only <engine|cli|compatibility>` 补交对应请求，避免重复提交已成功的记录。
+
 ## 使用方式
 
 在 CLI 仓库根目录执行：

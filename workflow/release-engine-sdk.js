@@ -316,12 +316,13 @@ async function stageReleaseEngine({ source, receipt, archive, destination }) {
 }
 
 async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'), source, receiptPath, receipt, publishDir,
+    archiveDir = receiptPath && path.dirname(path.resolve(receiptPath)),
     keepSnapshot = false, localOnly = false, deferPublish = false, verifyPreparedPayload }) {
-    if (receiptPath) {
+    if (archiveDir) {
         if (!/^[\w.+-]+\.zip$/i.test(receipt?.artifactName) || !digestPattern.test(receipt.zipSha256)) {
             throw new Error('Engine SDK receipt must identify the original ZIP filename and SHA-256 for release metadata');
         }
-        const original = path.join(path.dirname(path.resolve(receiptPath)), receipt.artifactName);
+        const original = path.join(archiveDir, receipt.artifactName);
         const workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cocos-release-engine-'));
         try {
             // Keep the exact validated ZIP for bundling and upload, even if the download directory changes.
