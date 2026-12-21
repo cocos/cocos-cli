@@ -1,7 +1,7 @@
 import type { BuildInitializationOptions, BuildRegistration } from './registration';
 import { readJSONSync } from 'fs-extra';
 import i18n from '../base/i18n';
-import { BuildExitCode, BuildStageProgressCallback, IBuildCommandOption, IBuildResultData, IBuildStageOptions, IBuildStageTaskCreationOptions, IBuildTaskOption, IBundleBuildOptions, Platform } from './@types/private';
+import { BuildExitCode, BuildStageProgressCallback, IBuildCommandOption, IBuildResultData, IBuildStageOptions, IBuildTaskOption, IBundleBuildOptions, Platform } from './@types/private';
 import { pluginManager } from './manager/plugin';
 import { holdPlatformAccessToken } from './manager/platform-token';
 import { formatMSTime } from './share/utils';
@@ -262,12 +262,9 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
     }
 }
 
-export function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions): Promise<BuildStageTask>;
-export function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions): Promise<BuildStageTask>;
-export async function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions) {
-    const buildOptions = options.loadSavedOptions ? undefined : readBuildOptionsForBuildStage(options);
+export async function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions): Promise<BuildStageTask> {
     const platform = options.platform;
-    const task = await createBuildStageTaskWithBuildOptions(taskId, stageName, options, buildOptions);
+    const task = await createBuildStageTaskWithBuildOptions(taskId, stageName, options);
     return heldWhileRunning(task, platform, () => task.options.packages?.[platform]);
 }
 
@@ -277,13 +274,14 @@ async function ensureStagePlatform(platform: string, stageName: string) {
     }
 }
 
-async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions, buildOptions?: IBuildTaskOption<any>) {
+async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: string, options: IBuildStageOptions, buildOptions?: IBuildTaskOption<any>) {
     options.dest = utils.Path.resolveToRaw(options.dest);
     // 阶段是平台插件注册的。按组件下载的 CLI 里这个平台的组件没装的话，下面查不到阶段，任务会被当成“平台没有这个阶段”跳过并报成功。
     // 所以先把平台备好。备不好（没注册，下载源也不提供）就报错：跳过只留给已经注册的平台上没有的阶段。
     await ensureStagePlatform(options.platform, stageName);
     const registered = pluginManager.getBuildStageWithHookTasks(options.platform, stageName);
-    const preparedOptions = buildOptions ?? readBuildOptionsForBuildStage(options, registered?.requiredBuildOptions !== false);
+    const requiresSavedOptions = !!registered && registered.requiredBuildOptions !== false;
+    const preparedOptions = buildOptions ?? prepareBuildOptionsForStage(options, requiresSavedOptions);
     // A stage the platform does not have is skipped when the task runs, and reads nothing from the engine.
     if (registered) {
         await ensureStageEngineParts(stageName, options.platform, preparedOptions);
@@ -302,24 +300,12 @@ async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: s
     });
 }
 
-function readBuildOptionsForBuildStage(options: IBuildStageTaskCreationOptions, required = true) {
-    options.dest = utils.Path.resolveToRaw(options.dest);
-    let buildOptions;
-    if (options.loadSavedOptions) {
-        try {
-            buildOptions = readBuildTaskOptions(options.dest);
-        } catch (error) {
-            if (required || (error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
-            buildOptions = { platform: options.platform, packages: {} };
-        }
-        if (!buildOptions || typeof buildOptions !== 'object' || Array.isArray(buildOptions)) {
-            throw new Error('Build options must be an object.');
-        }
-    } else if (options.platform.startsWith('web')) {
-        buildOptions = { platform: options.platform, packages: {} } as any;
-    } else {
-        buildOptions = readBuildTaskOptions(options.dest);
-        if (!buildOptions) { throw new Error('Build options is not exist!'); }
+function prepareBuildOptionsForStage(options: IBuildStageOptions, requiresSavedOptions: boolean): IBuildTaskOption<any> {
+    const buildOptions = requiresSavedOptions
+        ? readBuildTaskOptions(options.dest)
+        : { platform: options.platform, packages: {} } as IBuildTaskOption<any>;
+    if (!buildOptions || typeof buildOptions !== 'object' || Array.isArray(buildOptions)) {
+        throw new Error('Build options must be an object.');
     }
     mergeBuildStageRuntimeOptions(buildOptions, options);
     return buildOptions;

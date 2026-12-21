@@ -375,11 +375,6 @@ export interface IBuildStageOptions {
     childTaskIds?: string[];
 }
 
-export interface IBuildStageTaskCreationOptions extends IBuildStageOptions {
-    /** Load saved build options using the registered stage's requirements. */
-    loadSavedOptions?: boolean;
-}
-
 export type BuildStageProgressCallback = (message: string, progress: number) => void;
 
 export enum BuildExitCode {

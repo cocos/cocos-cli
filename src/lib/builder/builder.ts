@@ -3,7 +3,7 @@ export type { BuildInitializationOptions, BuildRegistration };
 /** Explicit registration, platform-scoped processors and task hook lifecycle. */
 export const registrationVersion = 2;
 
-import type { BuildStageProgressCallback, IBuildCommandOption, IBuildResultData, IBuildStageOptions, IBuildStageTaskCreationOptions, IBuildTaskOption, IBundleBuildOptions, IPackOptions, IPreviewSettingsResult, Platform, PreviewPackResult } from '../../core/builder/@types/private';
+import type { BuildStageProgressCallback, IBuildCommandOption, IBuildResultData, IBuildStageOptions, IBuildTaskOption, IBundleBuildOptions, IPackOptions, IPreviewSettingsResult, Platform, PreviewPackResult } from '../../core/builder/@types/private';
 import type { BuildConfiguration } from '../../core/builder/@types/config-export';
 import type { BuildCheckResult, PlatformBuildSchema, PlatformConfigItem } from '../../core/builder/@types/protected';
 import type { BuildCacheScope, ClearCacheOptions, ClearCacheResult } from '../../core/builder/cache';
@@ -51,9 +51,7 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
     return builder.executeBuildStageTask(taskId, stageName, options, onProgress);
 }
 
-export function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions): Promise<BuildStageTask>;
-export function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions): Promise<BuildStageTask>;
-export async function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions) {
+export async function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions): Promise<BuildStageTask> {
     const builder = await import('../../core/builder');
     return builder.createBuildStageTask(taskId, stageName, options);
 }
