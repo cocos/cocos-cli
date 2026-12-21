@@ -86,10 +86,11 @@ test('public profile dry-run selects only the public components of the built CLI
         'static/game-agent/cocos-game-development/SKILL.md',
         'static/game-tools/cocos-game-development/setup.cjs',
         'static/game-tools/cocos-game-development/scripts/playtest-modules.cjs',
+        'static/game-tools/cocos-game-development/scripts/playtest-templates.cjs',
         'static/game-tools/cocos-game-development/web-playtest/client.cjs',
     ]) assert.ok(projectFiles.has(file), file);
     // The prompt hook resolves scripts before a Web build has installed the assets component.
-    for (const name of ['@cocos/creator-programming-rollup-plugin-mod-lo', '@cocos/creator-programming-mod-lo']) {
+    for (const name of ['@cocos/creator-programming-rollup-plugin-mod-lo', '@cocos/creator-programming-mod-lo', 'ejs']) {
         assert.ok(plan.components.project.packages.some(dir => dir.endsWith(`node_modules/${name}`)), name);
     }
     // Naming components keeps the profile and stays inside it.

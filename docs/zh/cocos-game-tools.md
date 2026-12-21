@@ -94,13 +94,14 @@ PinK 的开工 Hook 与独立 CLI 都复用 `cocos tools engine-update check` �
 | `scripts/check-effect.cjs` | `cocos tools check-effect` 调用当前 SDK 的 Effect 编译器，列出实际生成的 technique、pass 和 shader。 |
 | `scripts/cocos-mcp.cjs` | `cocos tools mcp` 连接已就绪的本地 MCP，查询、读取 schema 或按显式请求调用工具。 |
 | `scripts/project-files.cjs` | 为独立验收、内置试玩和构建副本提供共享清单和源码摘要。按 `asset-db.mount` 声明和开关解析资源目录，合并重叠路径。同步核对 `engine-mangle-config.json`、自定义启动图和脚本映射。仅在副本内重定位工程内的绝对 `script.importMap`、映射键、目标和作用域。 |
-| `scripts/playtest-modules.cjs` | 从资源、挂载目录和映射入口递归收集依赖。用 CLI 自带的 Babel 提取导入、再导出、静态路径的动态导入及 `require`，由 Cocos ModLo 解析。逐项核对导入方、导入方式、模块名和实际选中的文件。若原工程与副本选择了不同模块，在构建前停止验收。 |
+| `scripts/playtest-modules.cjs` | 复用 Cocos 的 Babel 预设和 ModLo，按导入文件的模块类型解析依赖，区分 ESM 局部函数与 CommonJS 包装器生成的加载。追踪 `data:text/javascript` 转发的静态引用。副本无法隔离引用或选中不同模块时停止验收。 |
+| `scripts/playtest-templates.cjs` | 从 `index.ejs`、`index.js.ejs` 和 `application.ejs` 追踪嵌套的相对路径 include。用 CLI 的 EJS 解析模板和路径，检查时不执行项目代码。共享文件纳入源码摘要和试玩副本，无法确认的动态路径会提示待验。 |
 | `scripts/playtest-inputs.cjs` | 核对 CLI、导入引擎、编译引擎、内置扩展和依赖。每次重新解析链接，跟踪实际目录上层的 `node_modules`，相同目录只扫描一次。托管试玩与独立构建共用同一规则。构建期间允许编译器在所选引擎的 `bin/temp` 生成缓存，其他文件仍参与源码核对。回放和回执复用都核对构建后的完整指纹。 |
 | `src/commands/build.ts` | 独立 Web 门禁使用 `cocos build --playtest-proof`。解析 `--build-config` 时保留路径和同一份字节的 SHA-256。完成导入和必要分包准备后登记导入引擎和 `engineInfo.typescript.path` 使用的编译引擎，构建结束时复核输入并保存产物摘要。普通构建无需启用。 |
 | `scripts/playtest-gate.cjs` | `cocos tools playtest-gate` 核对最近一次试玩的配置、游戏指纹、预览构建、四项验收、无输入对照和独立截图。每次重建分配新 ID。旧版构建记录需要重新构建和验收。 |
 | `scripts/playtest-build.cjs` | 独立验收分别复核同源静态资源的正文和响应摘要。状态码、MIME、CSP 等执行条件变化会让旧回执失效。拒绝重定向、无法复核的请求变体和不完整响应。托管试玩检测外部网络输入，决定能否复用结果。 |
-| `scripts/playtest-control.cjs` | 两种试玩共用画布选择、画面统计、Profiler 排除和计时逻辑。输入前开始观察对照页，直到最后一次输入后的响应窗口结束。 |
-| `scripts/playtest-web.cjs` | 用 Playwright 打开玩法预览，实际聚焦、按键、点击和读取运行状态，输出射击玩法的结构化验收报告。 |
+| `scripts/playtest-control.cjs` | 两种试玩共用画布检测和无输入对照。比较正常帧与移开画布内容后的参考帧，恢复样式和优先级。整张截图的颜色数只供诊断，CSS 留边的颜色不能用于证明画面有效。 |
+| `scripts/playtest-web.cjs` | 用 Playwright 打开预览，实际聚焦、按键、点击和读取运行状态。分别核对就绪、移动、跳跃和射击画面，输出结构化验收报告。 |
 | `scripts/serve-web.cjs` | `cocos tools serve-web` 在本地回环地址提供已有 Web 构建。项目自动试玩也复用同一文件服务。 |
 | `scripts/test-effect-pixels.cjs` | 编译 Effect 并测试选定像素，供图形专题验证实际输出。 |
 | `scripts/test-effect-sprite.cjs` | 在 Sprite 路径验证 Effect，区分 shader 编译和 Sprite 材质绑定。 |

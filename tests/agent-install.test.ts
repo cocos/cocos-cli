@@ -409,6 +409,23 @@ describe('cocos agent install', () => {
         expect(existsSync(join(game, '.cocos-agent/preview-client.sha256'))).toBe(true);
     }, 30_000);
 
+    it.each(['custom.json', 'cocos-game-development-preview.json'])('preflights conflicting %s before installing a project preview', name => {
+        const preview = join(game, 'bench-preview.cjs');
+        const hooks = join(game, '.github/hooks');
+        const file = join(hooks, name);
+        const original = JSON.stringify({ hooks: { Stop: [{ command: 'node preview/web-request.cjs' }] } });
+        mkdirSync(hooks, { recursive: true });
+        writeFileSync(file, original);
+        writeFileSync(preview, 'console.log("custom preview");');
+        const before = readdirSync(dir, { recursive: true }).sort();
+        const rejected = run(game, '--use-project-preview', '--sdk', sdk);
+        expect(rejected.status).not.toBe(0);
+        expect(rejected.stderr).toContain(name);
+        expect(readdirSync(dir, { recursive: true }).sort()).toEqual(before);
+        expect(readFileSync(file, 'utf8')).toBe(original);
+        expect(readFileSync(preview, 'utf8')).toBe('console.log("custom preview");');
+    }, 30_000);
+
     it('re-approves an edited project preview only with explicit upgrade and a managed hook', () => {
         const preview = join(game, 'bench-preview.cjs');
         const pin = join(game, '.cocos-agent/preview-client.sha256');

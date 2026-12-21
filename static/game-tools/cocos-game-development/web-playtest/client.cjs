@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { Worker } = require('node:worker_threads');
-const { matchesPlaytestEngine, resolvePlaytestEngine, sdkComponentManagerPath } = require('../scripts/engine-selection.cjs');
+const { matchesPlaytestEngine, realPath, resolvePlaytestEngine, sdkComponentManagerPath } = require('../scripts/engine-selection.cjs');
 const { buildPlatform, projectPlan, projectSnapshot } = require('../scripts/project-files.cjs');
 const { inputFingerprint, sameBuildSources } = require('../scripts/playtest-inputs.cjs');
 const { serveFiles } = require('../scripts/serve-web.cjs');
@@ -305,7 +305,7 @@ async function run(context, signal) {
     const plan = JSON.parse(planBytes.toString('utf8'));
     const planDigest = sha(planBytes);
     let resolved;
-    try { resolved = resolvePlaytestEngine(root, context); }
+    try { resolved = resolvePlaytestEngine(root, context, { prepare: context.prepareEngine }); }
     catch (error) {
         if (context.requestEngineKey !== undefined) return { retryInForeground: true };
         throw error;
@@ -604,11 +604,12 @@ async function requestOrRun(context) {
             owner.owner.split(':')[0] !== engineScope(context.engineOverride)) return checkedRun(context);
         // Check the effective SDK as well as the option. The two processes can
         // see different profiles, COCOS_ENGINE_ROOT values or CLI installations.
-        const selected = fileInfo(context.planPath) ? resolvePlaytestEngine(context.root, context) : undefined;
+        const deadline = performance.now() + requestTimeoutMs;
+        const selected = fileInfo(context.planPath)
+            ? resolvePlaytestEngine(context.root, context, { prepare: context.prepareEngine }) : undefined;
         request = (selected?.engineKey ?? '') + ':' + randomUUID();
         db.prepare('INSERT INTO requests VALUES (?,?,?,NULL)').run(request, owner.owner, now());
         const response = db.prepare('SELECT result FROM requests WHERE id=?');
-        const deadline = performance.now() + requestTimeoutMs;
         while (performance.now() < deadline) {
             const current = lease(db);
             if (!current || current.owner !== owner.owner || current.heartbeat < now() - 12) {
@@ -620,7 +621,7 @@ async function requestOrRun(context) {
                 if (selected && resolvePlaytestEngine(context.root, context).engineKey !== selected.engineKey) {
                     return receipt('UNVERIFIED', 'host', '等待试玩期间 SDK 或引擎绑定发生变化，请验证最新版本。');
                 }
-                if (result.retryInForeground) return checkedRun({ ...context, deadline });
+                if (result.retryInForeground) return checkedRun({ ...context, deadline, prepareEngine: false });
                 if ((result.status === 'PASS' || (result.status === 'FAIL' && result.build_exit_code === 0))
                     && (!selected || !matchesPlaytestEngine(result, selected))) {
                     return receipt('UNVERIFIED', 'host', '宿主回执与本次选择的 CLI 或引擎不一致，请检查项目绑定。');
@@ -642,13 +643,16 @@ async function main(args, options) {
     let result;
     try {
         if (args[0] === '--playtest-engine') {
-            context.engineOverride = fs.realpathSync.native(args[1]);
+            context.engineOverride = realPath(args[1]);
             args = args.slice(2);
         }
         if (args.length === 1 && args[0] === '--serve') {
             await serve(context);
             return;
         }
+        // Resolve the new engine before deriving the queue identity. The
+        // request never grants the host permission to download a base SDK.
+        context.prepareEngine = args.length === 1 && args[0] === '--prepare-engine';
         result = await requestOrRun(context);
     } catch (error) { result = receipt('UNVERIFIED', 'host', error.message.slice(0, 1000)); }
     console.log(JSON.stringify(result));

@@ -113,6 +113,8 @@ cocos tools playtest --serve
 
 安装、SDK 检查和内置试玩使用同一选取顺序。安装命令传入 `--sdk <CLI 安装目录>` 时优先选用并登记该路径。之后优先使用项目显式登记的 CLI，其次使用 `COCOS_AGENT_SDK` 或 `COCOS_CLI_ROOT`，最后自动定位。分离的 Engine SDK 可用 `--engine-path <引擎目录>` 指定，也可由实际 CLI 根据项目的 `engineSdk.path` 或 `config.local.json` 定位。旧版随 CLI 提供的 `packages/engine` 也可以使用。
 
+更换引擎后，主动运行 `cocos tools playtest` 可通过安装时使用的 CLI 分包源准备缺少的基础引擎组件。SDK 检查和回执核对不会安装基础引擎。旧版 Web 客户端可能内嵌 SDK 路径。只有脚本摘要、缺少安装清单时，安装器会在换绑前停止，保留原配置和本地修改，交由维护者核对来源后迁移。
+
 用 `cocos --engine-path <引擎目录> tools playtest` 可以只为本次试玩选择引擎，保留项目原有绑定。普通请求会保留工程的引擎选择。宿主的 SDK、引擎或覆盖参数不匹配时，CLI 会在前台执行。托管试玩会自动构建，只有[独立键鼠射击门禁](static/game-agent/cocos-game-development/references/delivery-playtest.md)需要在 Web 构建时加 `--playtest-proof`，以核对预览文件、源码、SDK 和依赖。如指定 `--build-config`，即使文件在项目外，修改或删除它也会使记录失效。如 `engineInfo.typescript.path` 指向另一套引擎，导入和编译使用的两个引擎都会核对。升级后首次使用独立门禁需要重新构建。
 
 开工时，Agent 会检查本机 CLI 自带的开发工具和 Markdown。没有变化时不增加提示。同一份更新只提醒一次。开发者明确同意后，Agent 执行回执中的 `cocos agent update --confirm <id>`，只写入发生变化的分发文件，保留本地修改和删除。关键运行时有冲突时，整批更新会在写入前停止。

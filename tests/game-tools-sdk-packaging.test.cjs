@@ -12,7 +12,7 @@ const bundle = 'static/game-tools/cocos-game-development';
 const knowledge = 'static/game-agent/cocos-game-development';
 const required = [`${bundle}/setup.cjs`, `${bundle}/scripts/engine-update.cjs`, `${bundle}/scripts/engine-state.cjs`,
     `${bundle}/scripts/project-files.cjs`, `${bundle}/scripts/playtest-build.cjs`, `${bundle}/scripts/playtest-control.cjs`,
-    `${bundle}/scripts/playtest-inputs.cjs`, `${bundle}/scripts/playtest-modules.cjs`,
+    `${bundle}/scripts/playtest-inputs.cjs`, `${bundle}/scripts/playtest-modules.cjs`, `${bundle}/scripts/playtest-templates.cjs`,
     `${bundle}/scripts/agent-update.cjs`, `${bundle}/scripts/agent-release.cjs`,
     `${bundle}/web-playtest/client.cjs`, `${bundle}/web-playtest/build-inputs.cjs`, `${knowledge}/SKILL.md`];
 const releaseCollector = path.join(__dirname, '../workflow/release-files.js');
@@ -53,10 +53,11 @@ test('agent install prepares only core in the selected cold SDK, while inspectio
         TSX_TSCONFIG_PATH: path.join(repository, 'tsconfig.json') };
     delete env.COCOS_ENGINE_ROOT;
     // The setup process and its resolver have to use --sdk rather than the calling CLI.
-    const install = (overrides, ...options) => spawnSync(process.execPath, ['--require', require.resolve('tsx/cjs'),
-        path.join(repository, 'src/cli.ts'), ...options, 'agent', 'install', '--sdk', sdk], {
+    const cli = (overrides, ...args) => spawnSync(process.execPath, ['--require', require.resolve('tsx/cjs'),
+        path.join(repository, 'src/cli.ts'), ...args], {
         cwd: game, env: { ...env, ...overrides }, encoding: 'utf8', timeout: 30000,
     });
+    const install = (overrides, ...options) => cli(overrides, ...options, 'agent', 'install', '--sdk', sdk);
     const inspect = () => spawnSync(process.execPath, ['-e',
         `const { selectedEngine } = require(${source(bundle + '/scripts/engine-selection.cjs')});
         console.log(selectedEngine(process.cwd(), process.argv[1], process.execPath).version)`,
@@ -71,6 +72,36 @@ test('agent install prepares only core in the selected cold SDK, while inspectio
     assert.equal(cold.status, 0, cold.stderr);
     assert.deepEqual(fs.readdirSync(path.join(store, '4.0.0/.engine-parts/parts')), ['core.json']);
     assert.equal(inspect().stdout.trim(), '4.0.0');
+
+    // The game can change its binding after installation. Stop and inspection
+    // must not install a new engine. An active request should prepare core
+    // before resolving its identity, even if the browser is not installed.
+    const switched = path.join(tmp, 'switched engine');
+    const temporary = path.join(tmp, 'one-off engine');
+    write(game, 'settings/cocos.config.json', JSON.stringify({ engineSdk: { path: '../switched engine' } }));
+    write(game, 'settings/game-agent-playtest.json', '{"scene":"assets/Main.scene"}');
+    assert.notEqual(inspect().status, 0);
+    const stop = spawnSync(process.execPath, ['-e',
+        `const { play } = require(${source(bundle + '/hooks/pink-project-preview.cjs')});
+        console.log(JSON.stringify(play(process.cwd(), 30, { trigger: 'stop' })))`],
+    { cwd: game, env, encoding: 'utf8' });
+    assert.equal(stop.status, 0, stop.stderr);
+    assert.equal(JSON.parse(stop.stdout).status, 'UNVERIFIED');
+    assert(!fs.existsSync(switched));
+    const play = (...options) => {
+        const result = cli({ PLAYWRIGHT_MODULE: path.join(tmp, 'absent.cjs') }, ...options, 'tools', 'playtest');
+        assert.equal(result.status, 2, result.stderr);
+        const receipt = JSON.parse(result.stdout);
+        assert.equal(receipt.stage, 'setup', result.stdout);
+        assert.match(receipt.diagnostic, /Playwright/);
+    };
+    play('--engine-path', temporary);
+    assert.deepEqual(fs.readdirSync(path.join(temporary, '.engine-parts/parts')), ['core.json']);
+    assert(!fs.existsSync(switched));
+    play();
+    assert.deepEqual(fs.readdirSync(path.join(switched, '.engine-parts/parts')), ['core.json']);
+    assert.equal(inspect().stdout.trim(), '4.0.0');
+
     const target = path.join(tmp, 'explicit engine');
     const explicit = install({}, '--engine-path', target);
     assert.equal(explicit.status, 0, explicit.stderr);

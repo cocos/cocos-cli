@@ -185,6 +185,33 @@ function setup(project, values) {
         const receipt = base.checkedPath(project, webInstall);
         checkLegacyWeb(project, legacy?.files ?? (base.lstat(receipt) ? base.readJSON(receipt) : {}), migration);
     }
+    const { assertManagedProtocol, authoredClient, projectClient } = require('./hooks/pink-project-preview.cjs');
+    const authored = authoredClient(project);
+    const oldAuthored = !authored ? base.checkedPath(project, 'bench-preview.py') : null;
+    if (useProject && !authored) throw new Error('请提供自有 bench-preview.cjs、.js 或 .mjs；已有 Python 预览脚本保持原样。');
+    if (useProject && (installedWeb || standaloneWeb || legacy)) {
+        throw new Error('工程已有已登记的 Web 客户端，切换自有试玩前请核对现有试玩 Hook。');
+    }
+    if (!installedWeb && !standaloneWeb && !legacy && !authored && oldAuthored && base.lstat(oldAuthored)?.isFile()) {
+        throw new Error('保留已有 bench-preview.py。可将其迁移为自有 JavaScript 预览并显式传 --use-project-preview。');
+    }
+    const needsAuthoredReview = !installedWeb && !standaloneWeb && !legacy && authored && !useProject && !pinned;
+    if (needsAuthoredReview) throw new Error('已保留自有试玩命令。核对脚本后加 --use-project-preview 重新执行。');
+    if (standaloneWeb && fs.readFileSync(pin, 'utf8').trim() !== base.fileHash(projectClient(project))) {
+        throw new Error('保留本地修改的 Web 客户端，请核对原登记与本地差异。');
+    }
+    if (standaloneWeb) {
+        assertManagedProtocol(project, managedPath);
+        // A pin authenticates the launcher, not our right to edit it. Older
+        // standalone launchers embed paths and ignore the machine profile.
+        if (requestedTools) {
+            throw new Error('现有 Web 试玩客户端缺少安装清单，无法确认可安全换绑 SDK 或工具。请维护者核对原客户端与登记来源后迁移。未更改工具配置。');
+        }
+    }
+    const custom = !installedWeb && !standaloneWeb && !legacy && Boolean(authored);
+    const registerPreview = custom && base.planPinkPlaytest(project, pinkDocs, upgrade, useProject);
+    if (!custom && !standaloneWeb) base.previewHookTarget(project);
+
     const currentProfile = engines.readToolProfile(project);
     const saved = legacy ? {
         ...currentProfile, sdk: legacy.tools.sdk, sdkSource: 'explicit', engine: legacy.tools.engine_override ?? null,
@@ -207,29 +234,7 @@ function setup(project, values) {
         engines.selectedEngine(project, chosen.sdk, node, override.value, { prepare: true });
     }
 
-    const { assertManagedProtocol, authoredClient, projectClient } = require('./hooks/pink-project-preview.cjs');
-    const authored = authoredClient(project);
-    const oldAuthored = !authored ? base.checkedPath(project, 'bench-preview.py') : null;
-    if (useProject && !authored) throw new Error('请提供自有 bench-preview.cjs、.js 或 .mjs；已有 Python 预览脚本保持原样。');
-    if (useProject && (installedWeb || standaloneWeb || legacy)) {
-        throw new Error('工程已有已登记的 Web 客户端，切换自有试玩前请核对现有试玩 Hook。');
-    }
-    if (!installedWeb && !standaloneWeb && !legacy && !authored && oldAuthored && base.lstat(oldAuthored)?.isFile()) {
-        throw new Error('保留已有 bench-preview.py。可将其迁移为自有 JavaScript 预览并显式传 --use-project-preview。');
-    }
-    const needsAuthoredReview = !installedWeb && !standaloneWeb && !legacy && authored && !useProject && !pinned;
-    if (needsAuthoredReview) throw new Error('已保留自有试玩命令。核对脚本后加 --use-project-preview 重新执行。');
-    if (standaloneWeb && fs.readFileSync(pin, 'utf8').trim() !== base.fileHash(projectClient(project))) {
-        throw new Error('保留本地修改的 Web 客户端，请核对原登记与本地差异。');
-    }
-    if (standaloneWeb) assertManagedProtocol(project, managedPath);
-    if (!installedWeb && !standaloneWeb && !legacy && authored && pinned
-        && fs.readFileSync(pin, 'utf8').trim() !== base.fileHash(authored) && (!upgrade || !useProject)) {
-        throw new Error('自有试玩脚本与原登记不一致，请核对变更后使用 --upgrade --use-project-preview 重新登记。');
-    }
-
     if (values['with-browser']) prepareBrowser(project, chosen, saved);
-    const custom = !installedWeb && !standaloneWeb && !legacy && Boolean(authored);
     const saveTools = (!custom && !standaloneWeb) || requestedTools;
     if (custom || standaloneWeb) {
         base.install(project, upgrade, pinkDocs);
@@ -239,7 +244,7 @@ function setup(project, values) {
             base.pinkFeedback(project, pinkDocs, upgrade);
             console.log('沿用本工程已登记的 Web 试玩客户端。');
         } else {
-            base.pinkPlaytest(project, pinkDocs, upgrade, useProject);
+            registerPreview();
         }
     } else {
         const { installClient } = require('./web-playtest/install.cjs');
@@ -247,7 +252,7 @@ function setup(project, values) {
         installClient(project, null, { ...migration, pinkDocs, legacyFiles: legacy?.files });
     }
     if (!legacy && saveTools) saveProfile(project, chosen, saved);
-    if ((custom || standaloneWeb) && requestedTools) {
+    if (custom && requestedTools) {
         console.log(`工具配置已登记到 ${engines.toolProfile(project)}。现有试玩客户端需自行读取这些配置。`);
     }
     base.progressHook(project, pinkDocs, upgrade);

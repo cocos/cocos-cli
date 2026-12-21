@@ -6,6 +6,7 @@ const { resolve, join, relative, isAbsolute, sep } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { EXIT, compact, executeReceipt, unverified } = require('./pink-command-preview.cjs');
 const { emitHook } = require('./hook-io.cjs');
+const { realPath } = require('../scripts/engine-selection.cjs');
 
 const PIN = '.cocos-agent/preview-client.sha256';
 const MANAGED_CLIENT = 'tools/cocos-game-development/web-playtest/bench-preview.cjs';
@@ -162,11 +163,14 @@ function pinnedCommand(client, args = []) {
         env: { ...process.env, COCOS_PREVIEW_CLIENT_SHA256: client.expected } };
 }
 
-function projectReceipt(project, timeout, engine) {
+function projectReceipt(project, timeout, engine, trigger) {
     try {
         const client = approvedClient(project, engine);
         if (!client) return unverified('请核对工程已登记的试玩客户端和摘要。');
-        const { argv, env } = pinnedCommand(client);
+        // Only a foreground playtest can provision a new base engine. Stop,
+        // receipt comparisons and custom clients never request installation.
+        const prepare = trigger === 'author' && client.path === join(project, MANAGED_CLIENT);
+        const { argv, env } = pinnedCommand(client, prepare ? ['--prepare-engine'] : []);
         const receipt = executeReceipt(project, argv, timeout, env);
         if (client.path !== join(project, MANAGED_CLIENT)) delete receipt.compiler_cache;
         if (engine && receipt.status === 'PASS' && (!receipt.engine || realpathSync.native(receipt.engine) !== engine)) {
@@ -199,7 +203,7 @@ function play(project, timeout = 480, { trigger = 'author', engine } = {}) {
     try {
         const { gameFingerprint } = require('../scripts/playtest-gate.cjs');
         const before = trigger === 'stop' ? null : gameFingerprint(project);
-        receipt = projectReceipt(project, timeout, engine);
+        receipt = projectReceipt(project, timeout, engine, trigger);
         if (before) {
             const after = gameFingerprint(project);
             if (before !== after && !matchesCompilerCache(project, receipt, before, after)) {
@@ -226,7 +230,7 @@ function main(args) {
     try {
         let engine;
         if (args[0] === '--engine-path') {
-            engine = realpathSync.native(args[1]);
+            engine = realPath(args[1]);
             args = args.slice(2);
         }
         if (args[0] === '--approved-client' && args.length === 2 || args.length === 1 && args[0] === '--serve') {

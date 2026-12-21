@@ -5,8 +5,7 @@ const path = require('node:path');
 const { parseArgs } = require('node:util');
 const installer = require('../install.cjs');
 const { checkPreviewScripts } = require('../legacy-web.cjs');
-const { registerDistribution } = require('../scripts/agent-release.cjs');
-const { resolveExecutable, selectedEngine } = require('../scripts/engine-selection.cjs');
+const { resolveExecutable } = require('../scripts/engine-selection.cjs');
 const { resolvePlaywright } = require('./portable-tools.cjs');
 
 const webTools = `${installer.TOOLS_PATH}/web-playtest`;
@@ -16,7 +15,7 @@ const legacyNames = [
 ];
 const webInstall = '.cocos-agent/web-install.json';
 const webPending = '.cocos-agent/web-install.pending.json';
-const stopConfig = '.github/hooks/cocos-game-development-preview.json';
+const stopConfig = installer.PREVIEW_HOOK;
 
 function bundle(sources, entry) {
     const factories = sources.map(name => {
@@ -47,7 +46,7 @@ function clientSource(tools) {
     const browser = bundle(['../scripts/playtest-control.cjs', '../scripts/playtest-build.cjs', './hud.cjs', './replay.cjs'],
         "load('./replay.cjs');");
     const sources = ['../scripts/engine-selection.cjs', '../scripts/serve-web.cjs', '../scripts/project-files.cjs',
-        '../scripts/playtest-inputs.cjs', '../scripts/playtest-modules.cjs',
+        '../scripts/playtest-inputs.cjs', '../scripts/playtest-modules.cjs', '../scripts/playtest-templates.cjs',
         './web-source.cjs', './build-inputs.cjs', './portable-tools.cjs', './client.cjs'];
     return Buffer.from(bundle(sources, `void load('./client.cjs').main(process.argv.slice(2), {
     root: require('node:path').resolve(__dirname, '../../..'), clientFile: __filename,
@@ -68,18 +67,6 @@ function nextFiles(tools, pinkDocs) {
         [installer.PREVIEW_PIN]: Buffer.from(`${installer.digest(client)}\n`),
         [stopConfig]: hook,
     };
-}
-
-function assertExclusiveHook(project) {
-    const hooks = installer.checkedPath(project, '.github/hooks');
-    if (!installer.lstat(hooks)) return;
-    for (const name of fs.readdirSync(hooks).filter(name => name.endsWith('.json')).sort()) {
-        const file = path.join(hooks, name);
-        if (file === path.join(project, stopConfig)) continue;
-        if (!installer.lstat(file)?.isFile() || /pink[_-]delivery[_-]stop\.[cjmpys]+|web-request\.[cjmpys]+/.test(fs.readFileSync(file, 'utf8'))) {
-            throw new Error(`请维护者核对 ${file} 并选择一套交付检查，已有文件保留。`);
-        }
-    }
 }
 
 // Python and Node share one launcher pin. Updating that pin while keeping
@@ -106,7 +93,7 @@ function checkLegacyWeb(project, previous, { upgrade, cleanupLegacy } = {}) {
 
 function installClient(project, tools = null, { upgrade = false, cleanupLegacy = false, pinkDocs = true, legacyFiles } = {}) {
     project = fs.realpathSync.native(project);
-    assertExclusiveHook(project);
+    installer.previewHookTarget(project);
     const file = installer.checkedPath(project, webInstall);
     let oldReceipt = installer.fileHash(file);
     const managed = tools === null || oldReceipt !== null;
@@ -184,21 +171,16 @@ function main(argv) {
         return;
     }
     if (positionals.length !== 1 || !values.sdk) throw new Error('请选择已有游戏工程根目录并传入 --sdk。');
-    const migration = installer.migrationOptions(values);
     const project = fs.realpathSync.native(positionals[0]);
     const sdk = fs.realpathSync.native(values.sdk);
     if (!installer.lstat(path.join(sdk, 'dist/cli.js'))?.isFile()) throw new Error('所选 SDK 缺少 dist/cli.js');
     const node = resolveExecutable(values.node ?? process.execPath);
     if (!node) throw new Error('找不到 Node，请用 --node 指定当前 SDK 所需的版本');
-    const engine = values.engine && fs.realpathSync.native(values.engine);
-    selectedEngine(project, sdk, node, engine);
     const playwright = resolvePlaywright(node, values.playwright, [project]);
     if (!playwright) throw new Error('找不到 Playwright，请安装或用 --playwright 指定已有模块的绝对路径');
-    const chrome = values.chrome ? resolveExecutable(values.chrome) : '';
-    if (values.chrome && !chrome) throw new Error('找不到所选 Chrome 可执行文件');
-    installClient(project, { sdk, node, playwright, chrome, ...(engine && { engine_override: engine }) }, migration);
-    installer.finishMigration(project, true, migration);
-    registerDistribution(installer, project);
+    // Keep this entry point compatible without baking workstation paths into
+    // its launcher. The normal installer owns both the binding and receipt.
+    require('../setup.cjs').setup(project, { ...values, sdk, node, playwright });
 }
 
 module.exports = { clientSource, installClient, checkLegacyWeb, nextFiles, webInstall, webPending };

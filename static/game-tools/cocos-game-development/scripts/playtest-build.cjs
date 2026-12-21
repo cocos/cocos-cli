@@ -13,8 +13,8 @@ const maxFiles = 4096;
 const timeout = 6000;
 const changed = 2;
 const responseChanged = 3;
-// Older reports could certify the page behind an invisible canvas.
-const captureVersion = 6;
+// Previous reports could skip movement and jump frames or count CSS letterboxing.
+const captureVersion = 7;
 
 // Keep the decoded body hash comparable with the on-disk build proof. The
 // same bytes can execute differently under a new MIME type or document policy.

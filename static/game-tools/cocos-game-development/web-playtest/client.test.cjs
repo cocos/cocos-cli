@@ -63,6 +63,66 @@ test('direct installers register the CLI compiler for local dependencies outside
     }
 });
 
+test('a direct Web install and a later SDK switch use the same portable client binding', t => {
+    const { root, put } = fixture(t);
+    const home = fixture(t).root;
+    const [a, b] = [fixture(t), fixture(t)];
+    for (const sdk of [a, b]) {
+        sdk.put('packages/engine/package.json', '{"version":"4.0.0"}');
+        sdk.put('dist/cli.js', 'console.error("Error: build from " + process.cwd()); process.exitCode = 1;');
+    }
+    const playwright = a.put('playwright.cjs', '');
+    const env = { ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home,
+        COCOS_AGENT_SDK: a.root, COCOS_ENGINE_ROOT: '' };
+    const run = (file, ...args) => spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', file, ...args],
+        { cwd: root, env, encoding: 'utf8' });
+    const direct = run(require.resolve('./install.cjs'), root, '--sdk', a.root, '--playwright', playwright);
+    assert.equal(direct.status, 0, direct.stderr);
+    const launcher = path.join(root, installer.TOOLS_PATH, 'web-playtest/bench-preview.cjs');
+    const pinned = fs.readFileSync(launcher);
+    assert(!pinned.includes(JSON.stringify(a.root)));
+    assert(fs.existsSync(path.join(root, '.cocos-agent/web-install.json')));
+    const changed = run(require.resolve('../setup.cjs'), root, '--upgrade', '--sdk', b.root);
+    assert.equal(changed.status, 0, changed.stderr);
+    assert.deepEqual(fs.readFileSync(launcher), pinned);
+    const observed = run(require.resolve('../scripts/engine-update.cjs'), 'sources');
+    assert.equal(observed.status, 0, observed.stderr);
+    assert.equal(JSON.parse(observed.stdout).observed.sources.engine.root, path.join(b.root, 'packages/engine'));
+    put('assets/Main.scene', '[]');
+    put('assets/Main.scene.meta', '{"uuid":"main"}');
+    put('settings/game-agent-playtest.json', JSON.stringify({ scene: 'assets/Main.scene', intent: 'open',
+        steps: [{ requirement: 'open', inputs: [{ key: 'Space' }], observe: { node: 'Door', field: 'open' },
+            before: false, after: true }] }));
+    const play = run(require.resolve('../hooks/pink-project-preview.cjs'));
+    const receipt = JSON.parse(play.stdout);
+    assert.equal(receipt.stage, 'build', play.stdout);
+    assert.equal(receipt.sdk, b.root);
+    assert.equal(receipt.engine, path.join(b.root, 'packages/engine'));
+    assert(receipt.diagnostic.includes('build from ' + b.root), receipt.diagnostic);
+});
+
+test('an old embedded launcher without an ownership receipt blocks rebinding before any writes', t => {
+    const { root, put } = fixture(t);
+    const { root: sdk, put: sdkFile } = fixture(t);
+    const home = fixture(t).root;
+    const old = require('./install.cjs').clientSource({ sdk, node: process.execPath });
+    const launcher = put('tools/cocos-game-development/web-playtest/bench-preview.cjs', old);
+    put('tools/cocos-game-development/web-playtest/web-request.cjs', '');
+    put(installer.PREVIEW_PIN, sha(old));
+    sdkFile('dist/cli.js', '');
+    const before = fs.readdirSync(root, { recursive: true }).sort();
+    const newer = fixture(t);
+    newer.put('dist/cli.js', '');
+    newer.put('packages/engine/package.json', '{}');
+    const changed = spawnSync(process.execPath, [require.resolve('../setup.cjs'), root, '--upgrade', '--sdk', newer.root],
+        { cwd: root, env: { ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home }, encoding: 'utf8' });
+    assert.notEqual(changed.status, 0);
+    assert.match(changed.stderr, /缺少安装清单.*换绑/);
+    assert.deepEqual(fs.readdirSync(root, { recursive: true }).sort(), before);
+    assert.deepEqual(fs.readFileSync(launcher), old);
+    assert.deepEqual(fs.readdirSync(home).sort(), ['assets', 'package.json']);
+});
+
 test('binds the current plan in a shell without cocos or Node on PATH', t => {
     const { root, put } = fixture(t, "cocos web's test-");
     installClient(root);
@@ -639,6 +699,26 @@ test('a managed SDK prepares Web before fingerprinting and never reuses a receip
     assert.equal(result.stage, 'setup');
     assert.match(result.diagnostic, /Web unavailable/);
     assert.equal(result.reused, false);
+});
+
+test('only the author prepares a new engine before matching the host, never the host or receipt check', async t => {
+    const { sdkFile, engineA, run, withHost } = splitFixture(t);
+    fs.rmSync(engineA, { recursive: true });
+    const marker = path.join(engineA, 'prepared');
+    sdkFile('dist/core/engine/parts/index.js', `
+        const fs = require('node:fs'), path = require('node:path');
+        exports.prepareEngine = async ({ projectConfig }) => {
+            if (process.env.FIXTURE_ROLE !== 'author') throw new Error('host must not prepare engine');
+            fs.mkdirSync(projectConfig.path, { recursive: true });
+            fs.appendFileSync(path.join(projectConfig.path, 'prepared'), 'once');
+            fs.writeFileSync(path.join(projectConfig.path, 'package.json'), '{"version":"4.0"}');
+        };`);
+    await withHost({ env: { FIXTURE_ROLE: 'host' } }, async () => {
+        assert(!fs.existsSync(engineA));
+        const first = await run(engineA, { args: ['--prepare-engine'], env: { FIXTURE_ROLE: 'author' } });
+        assert.equal(first.transport, 'project-host');
+        assert.equal(fs.readFileSync(marker, 'utf8'), 'once');
+    });
 });
 
 test('a full CLI prepares the selected managed engine before the first hosted Web snapshot', async t => {

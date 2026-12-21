@@ -20,6 +20,7 @@ const SKILL_RECEIPT = '.cocos-agent/skill-install.json';
 const TOOLS_RECEIPT = '.cocos-agent/tools-install.json';
 const HOOK_NODE = '.cocos-agent/hook-node-path';
 const PREVIEW_PIN = '.cocos-agent/preview-client.sha256';
+const PREVIEW_HOOK = '.github/hooks/cocos-game-development-preview.json';
 
 // Shared modules loaded by the shipped hooks. Standalone commands, optional hook
 // entry points, samples and Markdown can keep project edits independently.
@@ -407,16 +408,24 @@ function hookConfig(events, makeAction) {
     return jsonBytes({ hooks: Object.fromEntries(events.map(([event, timeout]) => [event, [makeAction(timeout)]])) });
 }
 
-function writeHookConfig(target, data, legacy, upgrade, beforeWrite) {
+function planHookConfig(target, data, legacy, upgrade) {
     const stats = lstat(target);
-    if (stats && !stats.isFile()) return false;
+    if (stats && !stats.isFile()) return;
     const current = fileHash(target);
-    if (current === digest(data)) return true;
+    if (current === digest(data)) return () => {};
     const candidates = [data, ...(Array.isArray(legacy) ? legacy : [legacy])];
     if (current !== null && (!upgrade || !candidates.some(value =>
-        value && matchesRelease(target, current, digest(value), upgrade)))) return false;
-    beforeWrite?.();
-    writeFile(target, data, 0o644, current);
+        value && matchesRelease(target, current, digest(value), upgrade)))) return;
+    return beforeWrite => {
+        beforeWrite?.();
+        writeFile(target, data, 0o644, current);
+    };
+}
+
+function writeHookConfig(target, data, legacy, upgrade, beforeWrite) {
+    const apply = planHookConfig(target, data, legacy, upgrade);
+    if (!apply) return false;
+    apply(beforeWrite);
     return true;
 }
 
@@ -427,6 +436,13 @@ function checkOtherHooks(folder, managed, pattern) {
         if (!lstat(existing)?.isFile() || pattern.test(fs.readFileSync(existing, 'utf8'))) return existing;
     }
     return null;
+}
+
+function previewHookTarget(project) {
+    const target = checkedPath(project, PREVIEW_HOOK);
+    const conflict = checkOtherHooks(path.dirname(target), target, /(?:pink[_-]delivery[_-]stop|web-request)\.(?:py|[cm]?js)\b/);
+    if (conflict) throw new Error(`请维护者核对 ${conflict} 并选择一套交付检查，已有文件保留。`);
+    return target;
 }
 
 function requireHook(project, entry) {
@@ -475,22 +491,21 @@ function pinkFeedback(project, pinkDocs = true, upgrade = false) {
         });
 }
 
-function pinkPlaytest(project, pinkDocs = true, upgrade = false, approveEdited = false) {
-    requireHook(project, 'hooks/pink-delivery-stop.cjs');
+// Validate the existing hooks and pin before provisioning tools or writing the
+// project. The entry script itself is installed between planning and applying.
+function planPinkPlaytest(project, pinkDocs = true, upgrade = false, approveEdited = false) {
     const { authoredClient } = require('./hooks/pink-project-preview.cjs');
     const candidate = authoredClient(project);
     if (!candidate) throw new Error('请先在游戏根放入维护者提供的真实试玩命令 bench-preview.cjs、.js 或 .mjs。');
     const client = checkedPath(project, path.basename(candidate));
-    const folder = checkedPath(project, '.github/hooks');
-    const target = checkedPath(project, '.github/hooks/cocos-game-development-preview.json');
+    const target = previewHookTarget(project);
     const pin = checkedPath(project, PREVIEW_PIN);
     const events = [['UserPromptSubmit', 75], ['Stop', 570]];
     const data = hookConfig(events, timeout => hookAction(`${TOOLS_PATH}/hooks/pink-delivery-stop.cjs`, timeout, ['--project-preview']));
     const legacy = [TOOLS_PATH, pinkDocs ? DOCS_PATH : SKILL_PATH].map(layout => hookConfig(events, timeout =>
         legacyAction(`${layout}/hooks/pink_delivery_stop.py --project-preview`, timeout, '')));
-    const conflict = checkOtherHooks(folder, target, /pink[_-]delivery[_-]stop\.(?:py|cjs)|web-request\.(?:py|cjs)/);
-    if (conflict) throw new Error(`请维护者核对 ${conflict} 并选择一套交付检查，已有文件保留。`);
-    const pinData = Buffer.from(`${fileHash(client)}\n`);
+    const clientHash = fileHash(client);
+    const pinData = Buffer.from(`${clientHash}\n`);
     const priorPin = fileHash(pin);
     if (priorPin !== null && !matchesRelease(pin, priorPin, digest(pinData), upgrade)) {
         const ownsCurrentHook = matchesRelease(target, fileHash(target), digest(data), upgrade);
@@ -501,12 +516,18 @@ function pinkPlaytest(project, pinkDocs = true, upgrade = false, approveEdited =
             throw new Error(`试玩客户端与原登记不一致，请核对原有 Hook 和摘要 ${pin}，确认后使用 --upgrade --use-project-preview。`);
         }
     }
-    if (!writeHookConfig(target, data, legacy, upgrade)) {
+    const apply = planHookConfig(target, data, legacy, upgrade);
+    if (!apply) {
         throw new Error(`保留已有的试玩 Hook ${target}。请由维护者核对并合并配置。`);
     }
-    if (priorPin !== digest(pinData)) writeFile(pin, pinData, 0o644, priorPin);
-    pinkFeedback(project, pinkDocs, upgrade);
-    console.log(`已登记 ${path.basename(client)} 并接入项目试玩 Hook，PinK 工作区启用 chat.useHooks 后生效。`);
+    return () => {
+        requireHook(project, 'hooks/pink-delivery-stop.cjs');
+        if (fileHash(client) !== clientHash) throw new Error(`试玩客户端在安装期间发生变化，请重新核对：${client}`);
+        apply();
+        if (priorPin !== digest(pinData)) writeFile(pin, pinData, 0o644, priorPin);
+        pinkFeedback(project, pinkDocs, upgrade);
+        console.log(`已登记 ${path.basename(client)} 并接入项目试玩 Hook，PinK 工作区启用 chat.useHooks 后生效。`);
+    };
 }
 
 function gitHooksPath(project) {
@@ -686,13 +707,14 @@ function main(argv) {
     const { upgrade } = migration;
     const pinkDocs = Boolean(values['pink-docs']);
     if (values['pink-playtest'] && !pinkDocs) throw new Error('--pink-playtest 需要 --pink-docs。');
+    const registerPreview = values['pink-playtest'] && planPinkPlaytest(project, pinkDocs, upgrade, true);
     const created = install(project, upgrade, pinkDocs);
     if (values['project-entry'] || (pinkDocs && (created || !upgrade)) || (upgrade && lstat(path.join(project, 'AGENTS.md')))) {
         projectEntry(project, pinkDocs, upgrade);
     }
     const startup = path.join(project, '.github/hooks/cocos-game-development-startup.json');
     if ((pinkDocs && (created || !upgrade)) || (upgrade && lstat(startup))) pinkStartupHook(project, pinkDocs, upgrade);
-    if (values['pink-playtest']) pinkPlaytest(project, pinkDocs, upgrade, true);
+    if (registerPreview) registerPreview();
     finishMigration(project, pinkDocs, migration);
     registerDistribution({ HERE, fileHash, jsonBytes, writeFile }, project);
 }
@@ -707,9 +729,9 @@ if (require.main === module) {
 }
 
 module.exports = {
-    PACKAGE, HERE, MARKDOWN, DOCS_PATH, SKILL_PATH, TOOLS_PATH, PREVIEW_PIN,
+    PACKAGE, HERE, MARKDOWN, DOCS_PATH, SKILL_PATH, TOOLS_PATH, PREVIEW_PIN, PREVIEW_HOOK, previewHookTarget,
     digest, jsonBytes, readJSON, isRecord, lstat, validateHashes, checkedPath, fileHash, matchesRelease, writeFile,
     validateProject, validateNodeRuntime, hasDocsInstall, install, planUpdate, finishMigration, projectEntry, installHookRuntime,
     migrationOptions, automationReferences,
-    progressHook, pinkStartupHook, pinkFeedback, pinkPlaytest, hookAction, hookConfig, legacyAction, writeHookConfig,
+    progressHook, pinkStartupHook, pinkFeedback, planPinkPlaytest, hookAction, hookConfig, legacyAction, writeHookConfig,
 };

@@ -4,8 +4,9 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath, pathToFileURL } = require('node:url');
-const { projectConfigSection, realPath } = require('./engine-selection.cjs');
+const { mergeSection, projectConfigSection, realPath } = require('./engine-selection.cjs');
 const { collectModules } = require('./playtest-modules.cjs');
+const { collectTemplates } = require('./playtest-templates.cjs');
 
 // Keep the gate, managed replay and its disposable build copy on the same set of project inputs.
 const baseFiles = [
@@ -86,8 +87,21 @@ function portableMap(root, file, map) {
 // PluginManager.getOptionsByPlatform for inherited Web inputs before reuse.
 const buildPlatform = 'web-mobile';
 function managedWebOptions(project) {
-    const builder = projectConfigSection(project, 'builder', { local: true }).value;
-    return { ...builder?.common, ...builder?.platforms?.[buildPlatform] };
+    // ConfigurationManager migrates both Web keys from the legacy root to
+    // local scope. Read them separately like BaseConfiguration.get(key):
+    // null at the requested key inherits, null inside its object replaces.
+    const layers = {};
+    projectConfigSection(project, 'builder', {
+        local: true,
+        onSection(name, data) { layers[path.dirname(name)] = data.builder; },
+    });
+    const local = mergeSection(layers['.'] ?? {}, layers.profiles ?? {});
+    const option = read => {
+        const base = read(layers.settings);
+        const override = read(local);
+        return override == null ? base : mergeSection(base, override);
+    };
+    return { ...option(builder => builder?.common), ...option(builder => builder?.platforms?.[buildPlatform]) };
 }
 
 // Both the shadow and the proof use the same local module closure.
@@ -189,6 +203,7 @@ function configuredInputs(root, files, digest, databases, project, rewrites) {
         }
     }
     try {
+        collectTemplates(root, project, include);
         collectModules({ root, project, databases, script, map, mapFile: absolute ? location : mapFile, entries, include, digest });
     } catch (error) {
         error.code = 'PLAYTEST_MODULE_INPUT';

@@ -6,7 +6,7 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 const { performance } = require('node:perf_hooks');
 const { trackBuild } = require('./playtest-build.cjs');
-const { gameCanvas, measureCanvas, observeWithControl, performInputs, withoutStats } = require('./playtest-control.cjs');
+const { gameCanvas, hasGameImage, measureCanvas, observeWithControl, performInputs, withoutStats } = require('./playtest-control.cjs');
 
 const usage = 'node playtest-web.cjs --config <game-playtest.json> --out <new-or-empty-directory>';
 const names = ['visual', 'move', 'jump', 'fire'];
@@ -142,8 +142,8 @@ async function runPlayer(pages, config, ctx) {
     async function screenshot(name) {
         const filename = name + '.png';
         const options = { path: path.join(out, filename), timeout: config.readyTimeoutMs };
-        if (name === 'ready' || name === 'fire') frames[name] = await measureCanvas(canvas, inspector, options);
-        else await canvas.screenshot(options);
+        if (name === 'entry') await canvas.screenshot(options);
+        else frames[name] = await measureCanvas(canvas, inspector, options);
         report.artifacts[name] = filename;
     }
     const snap = async (probe = read) => {
@@ -294,19 +294,18 @@ async function run(file, out) {
                 report.warnings.push({ kind: 'screenshot', message: captureError.message });
             }
         }
-        const { ready: before, fire: after } = frames;
-        if (before && after) {
+        const { ready: before, move, jump, fire: after } = frames;
+        if (before && move && jump && after) {
             const clean = await withoutStats(page, async hidden => {
                 if (!hidden) return;
                 const canvas = await gameCanvas(page, config.canvas);
                 report.artifacts.gameOnly = 'game-only.png';
                 return measureCanvas(canvas, inspector, {path: path.join(out, report.artifacts.gameOnly), timeout: config.readyTimeoutMs});
             });
-            const samples = [before, after, clean].filter(Boolean);
+            const samples = [before, move, jump, after, clean].filter(Boolean);
             const visible = samples.every(s => s.visibleSamples > 0);
-            const ok = samples.every((s) => s.range >= config.visual.minRange && s.colors >= config.visual.minColors
-                && s.contentFraction >= config.visual.minContentFraction);
-            Object.assign(report.checks[0], { status: visible ? status(ok) : 'UNVERIFIED', before, after, clean,
+            const ok = samples.every(s => hasGameImage(s, config.visual));
+            Object.assign(report.checks[0], { status: visible ? status(ok) : 'UNVERIFIED', before, move, jump, after, clean,
                 evidence: { ...config.visual, first: report.artifacts.ready, last: report.artifacts.fire },
                 ...(!visible ? { reason: 'Cannot verify visible game pixels. Check canvas and ancestor opacity and overlays.' } :
                     ok ? {} : { reason: 'Captured canvas lacks the configured color range or non-dominant content' }) });

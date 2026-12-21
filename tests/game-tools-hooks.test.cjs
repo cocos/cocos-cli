@@ -547,7 +547,7 @@ test('same-context pages share one capture and old network or visual policies ca
     resource(context, url, 'document', 'index');
     const build = await finish();
     assert.equal(build.complete, true);
-    for (const version of [4, 5]) {
+    for (const version of [4, 5, 6]) {
         assert.throws(() => verifyBuild(url, { url, build: { ...build, version } }), /缺少完整的预览构建记录/);
     }
 });
@@ -672,13 +672,58 @@ test('playtest gate checks both pages for conflicting or unverified resources', 
     for (const page of [player, control]) assert.equal(page.listenerCount('response'), 0);
 });
 
+test('Web template includes belong to the same snapshot, copy and proof without executing the template', async t => {
+    const { copyProject } = require(`${tools}/web-playtest/client.cjs`);
+    const { projectSnapshot } = require(`${tools}/scripts/project-files.cjs`);
+    const root = fixture(t);
+    const shadow = join(fixture(t), 'copy');
+    const template = join(root, 'build-templates/web-mobile/index.ejs');
+    const shared = join(root, 'shared');
+    const controls = join(shared, 'controls.ejs');
+    fs.mkdirSync(dirname(template), { recursive: true });
+    fs.mkdirSync(shared);
+    fs.writeFileSync(template, '<%# include("missing") %><% const opts = {include: true}; if (opts.include) { %>'
+        + '<%- include("../../shared/outer") %><% } %>');
+    fs.writeFileSync(join(shared, 'outer.ejs'), '<% include controls.ejs %>');
+    fs.writeFileSync(controls, 'enabled');
+    fs.writeFileSync(join(shared, 'unrelated.ejs'), 'unrelated');
+    const original = projectSnapshot(root);
+    copyProject(root, shadow, original.files, original.rewrites);
+    assert.equal(projectSnapshot(shadow, { project: root }).source, original.source);
+    assert.equal(fs.existsSync(join(shadow, 'shared/unrelated.ejs')), false);
+    const render = dir => require('ejs').renderFile(join(dir, 'build-templates/web-mobile/index.ejs'), {});
+    assert.equal(await render(root), 'enabled');
+    assert.equal(await render(shadow), 'enabled');
+    const midBuild = beginBuild(root);
+    const dest = join(root, 'build');
+    fs.mkdirSync(dest);
+    fs.writeFileSync(join(dest, 'index.html'), await render(root));
+    fs.writeFileSync(controls, 'disabled');
+    assert.notEqual(projectSnapshot(root).source, original.source);
+    assert.throws(() => midBuild(dest), /输入已改变/);
+    fs.writeFileSync(controls, 'enabled');
+    const next = beginBuild(root);
+    next(dest);
+    const previous = deliveryFingerprint(root);
+    fs.writeFileSync(controls, 'disabled');
+    assert.notEqual(deliveryFingerprint(root), previous);
+    fs.writeFileSync(controls, '<% throw Error("not executed") %><%- include(cocosTemplate, {}) %>');
+    assert.doesNotThrow(() => projectSnapshot(root));
+    fs.writeFileSync(template, '<% const cocosTemplate = getTemplate(); %><%- include(cocosTemplate) %>');
+    assert.throws(() => projectSnapshot(root), { code: 'PLAYTEST_MODULE_INPUT' });
+    for (const include of ['choice', '"../../../external"', '"missing"', 'getTemplate()']) {
+        fs.writeFileSync(template, '<%- include(' + include + ') %>');
+        assert.throws(() => projectSnapshot(root), { code: 'PLAYTEST_MODULE_INPUT' });
+    }
+});
+
 async function gateFixture(t) {
     const workspace = fixture(t);
     const root = join(workspace, 'game');
     fs.mkdirSync(join(root, 'assets'), { recursive: true });
     fs.writeFileSync(join(root, 'package.json'), '{}');
     const gate = join(root, 'playtest-gate.cjs');
-    for (const file of ['playtest-gate.cjs', 'project-files.cjs', 'engine-selection.cjs', 'playtest-inputs.cjs', 'playtest-modules.cjs', 'playtest-build.cjs']) {
+    for (const file of ['playtest-gate.cjs', 'project-files.cjs', 'engine-selection.cjs', 'playtest-inputs.cjs', 'playtest-modules.cjs', 'playtest-templates.cjs', 'playtest-build.cjs']) {
         fs.copyFileSync(require.resolve(`${tools}/scripts/${file}`), join(root, file));
     }
     const build = join(root, 'build/web');

@@ -82,6 +82,53 @@ describe('Web playtest proof with effective builder options', () => {
         expect(exit).toHaveBeenCalledWith(0);
     }
 
+    it('tracks the actual inherited compiler when the profile clears a whole Web key', async () => {
+        const { BaseConfiguration } = await import('../src/core/configuration/script/config');
+        const { PluginManager } = await import('../src/core/builder/manager/plugin');
+        const { buildInputFingerprint } = require('../static/game-tools/cocos-game-development/web-playtest/build-inputs.cjs');
+        const { managedWebOptions } = require('../static/game-tools/cocos-game-development/scripts/project-files.cjs');
+        const compiler = join(dir, 'inherited');
+        mkdirSync(compiler);
+        const source = join(compiler, 'compiler.js');
+        writeFileSync(source, 'original');
+        writeFileSync(join(compiler, 'package.json'), '{}');
+        const web = { engineInfo: { typescript: { path: compiler } } };
+        const builder = { common: {}, platforms: { 'web-mobile': web } };
+        const profile = { common: null, platforms: { 'web-mobile': null } };
+        for (const [folder, value] of [['settings', builder], ['profiles', profile]] as const) {
+            mkdirSync(join(project, folder));
+            writeFileSync(join(project, folder, 'cocos.config.json'), JSON.stringify({ builder: value }));
+        }
+        const config = new BaseConfiguration('builder');
+        Object.assign(config.getAll('project')!, builder);
+        Object.assign(config.getAll('local')!, profile);
+        mockProject.mockImplementation((key: string) => config.get(key));
+        const actual = await new PluginManager().getOptionsByPlatform('web-mobile');
+        const artifacts = join(project, 'temp');
+        mkdirSync(artifacts);
+        const tool = join(mockSdk, 'index.js');
+        writeFileSync(tool, 'module.exports = {};');
+        const fingerprint = () => buildInputFingerprint({ engine: mockEngine, sdk: mockSdk,
+            node: tool, chrome: tool, playwright: tool }, project, artifacts);
+        expect(actual.engineInfo).toEqual(web.engineInfo);
+        expect(managedWebOptions(project).engineInfo).toEqual(actual.engineInfo);
+        const previous = fingerprint();
+        expect(previous.reusable).toBe(true);
+        expect(previous.compileEngine).toBe(compiler);
+        appendFileSync(source, 'changed');
+        expect(fingerprint().digest).not.toBe(previous.digest);
+        // A nested null is still an explicit override. A root Web key is migrated into local scope.
+        writeFileSync(join(project, 'profiles/cocos.config.json'), JSON.stringify({
+            builder: { platforms: { 'web-mobile': { engineInfo: null } } },
+        }));
+        expect(managedWebOptions(project).engineInfo).toBeNull();
+        writeFileSync(join(project, 'profiles/cocos.config.json'), '{}');
+        writeFileSync(join(project, 'cocos.config.json'), JSON.stringify({
+            builder: { platforms: { 'web-mobile': { engineInfo: { typescript: { path: mockEngine } } } } },
+        }));
+        expect(managedWebOptions(project).engineInfo.typescript.path).toBe(mockEngine);
+    });
+
     it('materializes the inherited default before the very first proof and retains its exact bytes', async () => {
         await build({}, () => {
             expect(parseMangleConfig(file, 'HTML5')?.mangleList).toEqual(defaultMangleConfig.COMMON.mangleList);

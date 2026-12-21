@@ -269,14 +269,14 @@ function playtestBinding(project, { tools, engineOverride } = {}) {
 
 // Resolve on both sides of the host queue. The client needs no browser to
 // identify its engine. The host must always use its own trusted bindings.
-function resolvePlaytestEngine(project, options) {
+function resolvePlaytestEngine(project, options, { prepare = false } = {}) {
     const { sdk, paths, override } = playtestBinding(project, options);
     if (!sdk || !statIfPresent(path.join(sdk, 'dist/cli.js'))?.isFile()) {
         throw new Error('找不到本工程可构建 Web 的 SDK。用 cocos agent install --sdk <实际SDK> 登记，或设置 COCOS_AGENT_SDK。');
     }
     const node = resolveExecutable(paths.node);
     if (!node) throw new Error('找不到已登记的 Node，请运行 cocos agent install --node <Node 路径>。');
-    const selection = selectedEngine(project, sdk, node, override.value);
+    const selection = selectedEngine(project, sdk, node, override.value, { prepare });
     const engine = realpathSync.native(selection.path);
     const manifest = path.join(sdk, 'package.json');
     const sdkVersion = statIfPresent(manifest)?.isFile() ? readJson(manifest).version : undefined;
@@ -308,6 +308,6 @@ function matchesPlaytestEngine(result, resolved) {
 
 module.exports = {
     engineOverrideFor, matchesPlaytestEngine, playtestBinding, resolvePlaytestEngine,
-    environmentCliSdk, findCli, missing, projectConfigSection, projectEngineConfig, readJson, readToolProfile, realPath, resolveExecutable,
+    environmentCliSdk, findCli, mergeSection, missing, projectConfigSection, projectEngineConfig, readJson, readToolProfile, realPath, resolveExecutable,
     sameSdk, sdkComponentManagerPath, selectCliSdk, selectedEngine, selectToolPaths, splitEngineSelection, statIfPresent, toolProfile,
 };

@@ -127,6 +127,52 @@ for (const [mode, hide] of [
     });
 }
 
+test('standalone gate restores author position and priority before every input', browser, async t => {
+    const { replay, invoke } = await fixture(t);
+    const { report } = await replay(`
+        const canvas = document.querySelector('canvas');
+        canvas.style.setProperty('object-position','30% 20%','important');
+        void getComputedStyle(canvas).objectPosition;
+        canvas.style.transition = 'object-position 1s';
+        addEventListener('keydown', () => {
+            if (getComputedStyle(canvas).objectPosition !== '30% 20%' ||
+                canvas.style.getPropertyPriority('object-position') !== 'important' ||
+                canvas.style.transitionProperty !== 'object-position') throw Error('canvas style changed');
+        });
+        ${keyboard}`);
+    assert.equal(report.status, 'PASS', JSON.stringify(report.errors));
+    assert.match((await invoke('status')).stdout, /^PASS /);
+});
+
+test('standalone gate rejects a black canvas with colorful CSS letterboxing', browser, async t => {
+    const { replay, invoke } = await fixture(t);
+    const { report } = await replay(`
+        ctx.canvas.style.cssText = 'width:300px;height:240px;object-fit:contain;background:linear-gradient(to right,blue,red)';
+        ctx.fillStyle = 'black'; ctx.fillRect(0,0,300,150);
+        ${keyboard}`);
+    const visual = report.checks[0];
+    assert.equal(report.status, 'FAIL');
+    assert(visual.after.colors >= report.config.visual.minColors && visual.after.visibleSamples > 0);
+    assert.equal(visual.after.gameColors, 1);
+    assert.equal(visual.after.contentFraction, 0);
+    assert.match((await invoke('status')).stdout, /^NEEDS_PLAYTEST/);
+});
+
+for (const [action, key] of [['move', 'KeyD'], ['jump', 'Space']]) {
+    test(`standalone gate rejects an invisible ${action} even if firing restores the image`, browser, async t => {
+        const { replay, invoke } = await fixture(t);
+        const { report } = await replay(`
+            addEventListener('keydown', e => { ctx.canvas.style.opacity = e.code === '${key}' ? '0' : '1'; });
+            ${keyboard}`);
+        const visual = report.checks[0];
+        assert.deepEqual(report.checks.slice(1).map(check => check.status), ['PASS', 'PASS', 'PASS']);
+        assert(visual.before.visibleSamples > 0 && visual.after.visibleSamples > 0);
+        assert.equal(visual[action].visibleSamples, 0);
+        assert.equal(report.status, 'UNVERIFIED');
+        assert.match((await invoke('status')).stdout, /^NEEDS_PLAYTEST/);
+    });
+}
+
 test('a change to script MIME or document policy invalidates a pass with identical bytes', browser, async t => {
     let mode = 'original';
     const game = await fixture(t, (req, res) => {
@@ -244,6 +290,25 @@ async function assertProofExpiresAfter({ build, invoke }, change) {
     assert.match(status.stdout, /^NEEDS_PLAYTEST/);
     assert.match(stale.stdout, /^UNVERIFIED/);
 }
+
+test('an EJS partial outside build-templates controls the Web output and expires the previous pass', browser, async t => {
+    const { root, web, page, check, invoke } = await fixture(t);
+    const template = join(root, 'build-templates/web-mobile/index.ejs');
+    const partial = join(root, 'shared/controls.ejs');
+    fs.mkdirSync(join(root, 'build-templates/web-mobile'), { recursive: true });
+    fs.mkdirSync(join(root, 'shared'));
+    fs.writeFileSync(template, '<%- include("../../shared/controls.ejs") %>' + page());
+    const enable = flag => fs.writeFileSync(partial, '<script>window.canFire=' + flag + ';</script>');
+    enable(true);
+    async function build() {
+        const finish = require(gate).beginBuild(root);
+        fs.writeFileSync(join(web, 'index.html'), await require('ejs').renderFile(template, {}));
+        fs.writeFileSync(join(web, 'game.js'), keyboard.replace('sample.shot++;', 'if (window.canFire) sample.shot++;'));
+        finish(web);
+        return check();
+    }
+    await assertProofExpiresAfter({ build, invoke }, () => enable(false));
+});
 
 test('standalone proof expires when only the external build config selects a different start scene', browser, async t => {
     const game = await cliWebFixture(t);
@@ -528,3 +593,53 @@ test('standalone gate withholds a receipt when a separate origin supplies the ga
     assert.match(result.stderr, /跨域/);
     assert.equal((await invoke('status')).code, 1);
 });
+
+for (const kind of ['CommonJS import()', 'data: re-export']) {
+    test('a ' + kind + ' cannot hide a change to the firing rule from the gate', browser, async t => {
+        const { ModLo } = require('@cocos/creator-programming-mod-lo/lib/mod-lo');
+        const plugin = require('@cocos/creator-programming-rollup-plugin-mod-lo').default;
+        const { root, replay, invoke } = await fixture(t);
+        const put = (name, value) => {
+            const file = join(root, name);
+            fs.mkdirSync(require('node:path').dirname(file), { recursive: true });
+            fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
+        };
+        const controls = keyboard.replace('onkeydown =', 'window.onkeydown =')
+            .replace('sample.shot++;', 'if (window.canFire) sample.shot++;');
+        let map;
+        const external = kind === 'CommonJS import()';
+        const rule = external ? '../packages/shared/rule.mjs' : 'shared/rule.mjs';
+        if (external) {
+            put('assets/play.mjs', "import load from 'helper'; load().then(() => {" + controls + "});");
+            put('node_modules/helper/package.json', { exports: './index.cjs' });
+            put('node_modules/helper/index.cjs', "module.exports = () => import('rules');");
+            put('../packages/rules/package.json', { name: 'rules', main: './main.mjs',
+                exports: { import: './other.mjs', require: './main.mjs' } });
+            put('../packages/rules/other.mjs', 'export default true;');
+            put('../packages/rules/main.mjs', "export { default } from '../shared/rule.mjs';");
+            fs.symlinkSync(join(root, '../packages/rules'), join(root, 'node_modules/rules'),
+                process.platform === 'win32' ? 'junction' : 'dir');
+        } else {
+            const url = pathToFileURL(join(root, rule)).href;
+            map = { imports: { rules: 'data:text/javascript,' + encodeURIComponent('export { default } from "' + url + '";') } };
+            put('settings/cocos.config.json', { script: { importMap: 'project://map.json' } });
+            put('map.json', map);
+            put('assets/play.mjs', "import 'rules';" + controls);
+        }
+        async function build() {
+            const modLo = new ModLo({ _compressUUID: id => id, _helperModule: plugin.helperModule });
+            modLo.setAssetPrefixes([pathToFileURL(join(root, 'assets') + sep).href]);
+            if (map) modLo.setImportMap(map, pathToFileURL(join(root, 'map.json')));
+            const bundle = await require('rollup').rollup({
+                input: pathToFileURL(join(root, 'assets/play.mjs')).href, plugins: [plugin({ modLo })],
+            });
+            try {
+                const { output } = await bundle.generate({ format: 'iife', inlineDynamicImports: true });
+                return replay(output[0].code);
+            } finally { await bundle.close(); }
+        }
+        const enable = value => put(rule, 'window.canFire = ' + value + '; export default ' + value + ';');
+        enable(true);
+        await assertProofExpiresAfter({ build, invoke }, () => enable(false));
+    });
+}

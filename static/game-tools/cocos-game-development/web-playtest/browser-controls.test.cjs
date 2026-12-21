@@ -112,12 +112,36 @@ describe('real Chromium browser controls', { skip: !playwright && 'Set PLAYWRIGH
         });
     }
 
+    test('a solid bitmap cannot borrow colors from CSS letterboxing', () => {
+        const result = runCase('UNVERIFIED', { timeoutMs: 350, init: `
+            const canvas = document.querySelector('canvas');
+            canvas.style.cssText = 'width:300px;height:240px;object-fit:contain;background:linear-gradient(to right,red,blue)';
+            canvas.getContext('2d').fillRect(0,0,300,150);
+            onkeydown = () => { state = true; };` });
+        const final = result.visual.frames.at(-1);
+        assert(final.colors > 1 && final.visibleSamples > 0);
+        assert.equal(final.gameColors, 1);
+        assert.equal(final.contentFraction, 0);
+    });
+
+    test('a stylesheet !important position is restored before input on a sparse canvas', () => {
+        const result = runCase('PASS', { timeoutMs: 350, init: `
+            const canvas = document.querySelector('canvas');
+            const sheet = document.createElement('style');
+            sheet.textContent = '#GameCanvas { object-position:30% 20% !important; transition:object-position 1s; }';
+            document.head.append(sheet);
+            onkeydown = () => {
+                state = !canvas.hasAttribute('style') && getComputedStyle(canvas).objectPosition === '30% 20%';
+            };` });
+        assert.equal(result.visual.frames.at(-1).gameColors, 2);
+    });
+
     test('checks the displayed WebGL image and restores the canvas before input', () => {
         const result = runCase('PASS', {timeoutMs: 450, init: `
             const previous = document.querySelector('canvas');
             const canvas = previous.cloneNode();
             previous.replaceWith(canvas);
-            canvas.style.objectPosition = '30% 20%';
+            canvas.style.setProperty('object-position','30% 20%','important');
             const gl = canvas.getContext('webgl', {preserveDrawingBuffer: false});
             gl.clearColor(0,0,0,1);
             gl.clear(gl.COLOR_BUFFER_BIT);
@@ -125,7 +149,8 @@ describe('real Chromium browser controls', { skip: !playwright && 'Set PLAYWRIGH
             gl.scissor(30, 30, 120, 80);
             gl.clearColor(1,0,0,1);
             gl.clear(gl.COLOR_BUFFER_BIT);
-            onkeydown = () => { state = getComputedStyle(canvas).objectPosition === '30% 20%'; };`});
+            onkeydown = () => { state = getComputedStyle(canvas).objectPosition === '30% 20%'
+                && canvas.style.getPropertyPriority('object-position') === 'important'; };`});
         assert(result.visual.frames.every(frame => frame.visibleSamples > 0));
     });
 

@@ -275,6 +275,103 @@ function workspacePackage(t) {
     return game;
 }
 
+// Compare the scanner to the actual Web plugin, including its transforms
+// and the importer type it passes to ModLo when resolving an edge.
+async function compileModules(root, entry, map) {
+    const plugin = require('@cocos/creator-programming-rollup-plugin-mod-lo').default;
+    const modLo = new ModLo({ _compressUUID: id => id, _helperModule: plugin.helperModule });
+    modLo.setAssetPrefixes([pathToFileURL(path.join(root, 'assets') + path.sep).href]);
+    if (map) modLo.setImportMap(map, pathToFileURL(path.join(root, 'map.json')));
+    const bundle = await require('rollup').rollup({
+        input: pathToFileURL(path.join(root, 'assets', entry)).href, plugins: [plugin({ modLo })],
+    });
+    try {
+        const { output } = await bundle.generate({ format: 'system' });
+        return output.map(chunk => chunk.code).join('\n');
+    } finally { await bundle.close(); }
+}
+
+test('capture skips bound ESM helpers and imports erased by the Cocos TypeScript preset', async t => {
+    const { root, shadow, write, put } = fixture(t);
+    put('node_modules/types/package.json', { types: './index.d.ts' });
+    write('node_modules/types/index.d.ts', 'export interface Actor { name: string }');
+    put('node_modules/actions/package.json', { type: 'module', exports: './index.js' });
+    write('node_modules/actions/index.js', [
+        "function require(action) { return action; }",
+        "export const next = (actor, require) => require(actor.name);",
+        "export const first = require('walk');",
+    ].join('\n'));
+    write('assets/game.ts', [
+        "import { Actor } from 'types'; import { next, first } from 'actions';",
+        "const actor: Actor = { name: first }; console.log(next(actor, x => x));",
+    ].join('\n'));
+    assert.match(await compileModules(root, 'game.ts'), /walk/);
+    copyProject(root, shadow);
+    assert.equal(sourceFingerprint(root), sourceFingerprint(shadow, { project: root }));
+    write('assets/game.ts', 'export const load = (name: string) => require(name);');
+    assert.throws(() => sourceFingerprint(root), /动态模块路径/);
+    write('assets/game.ts', "import { Actor } from 'types'; console.log(Actor);");
+    assert.throws(() => sourceFingerprint(root), { code: 'PLAYTEST_MODULE_INPUT' });
+});
+
+test('a shadowed literal require in a CommonJS wrapper remains a real Rollup input', async t => {
+    const { root, write } = fixture(t);
+    write('assets/play.mjs', "import run from './wrapper.cjs'; console.log(run());");
+    write('assets/wrapper.cjs', "module.exports = function(require) { return require('../shared/walk.cjs'); };");
+    write('shared/walk.cjs', "module.exports = 'WALK-RULE';");
+    assert.match(await compileModules(root, 'play.mjs'), /WALK-RULE/);
+    assert.ok(projectSnapshot(root).files.includes(path.join('shared', 'walk.cjs')));
+});
+
+test('dynamic import in a CommonJS wrapper tracks the same package entry as the Web builder', async t => {
+    const { root, write, put, shadow } = workspacePackage(t);
+    write('assets/play.mjs', "import load from 'helper'; load().then(r => console.log(r));");
+    put('node_modules/helper/package.json', { exports: './index.cjs' });
+    write('node_modules/helper/index.cjs', "module.exports = () => import('rules');");
+    put('../packages/rules/package.json', { name: 'rules', main: './main.mjs',
+        exports: { import: './esm.mjs', require: './main.mjs' } });
+    write('../packages/rules/esm.mjs', "export default 'WRONG-ENTRY';");
+    write('../packages/rules/main.mjs', "export { default } from '../shared/move.mjs';");
+    write('../packages/shared/move.mjs', "export default 'ACTUAL-ENTRY';");
+    copyProject(root, shadow);
+    const code = await compileModules(root, 'play.mjs');
+    assert.match(code, /ACTUAL-ENTRY/);
+    assert.doesNotMatch(code, /WRONG-ENTRY/);
+    assert.match(await compileModules(shadow, 'play.mjs'), /ACTUAL-ENTRY/);
+    assert.equal(sourceFingerprint(root), sourceFingerprint(shadow, { project: root }));
+    write('build/web/index.html', '<!DOCTYPE html>');
+    write('build/web/index.js', code);
+    beginBuild(root)(path.join(root, 'build/web'));
+    const before = deliveryFingerprint(root);
+    write('../packages/shared/move.mjs', "export default 'CHANGED-ENTRY';");
+    assert.match(await compileModules(root, 'play.mjs'), /CHANGED-ENTRY/);
+    assert.notEqual(deliveryFingerprint(root), before);
+});
+
+test('data: re-exports expire a proof and cannot let a copy read the original project', async t => {
+    const { root, write, put, shadow } = fixture(t);
+    const data = text => 'data:text/javascript,' + encodeURIComponent(text);
+    put('settings/cocos.config.json', { script: { importMap: 'project://map.json' } });
+    write('assets/play.mjs', "import { play } from 'rules'; console.log(play);");
+    const file = pathToFileURL(path.join(root, 'shared/rules.mjs')).href;
+    const map = { imports: { rules: data('export { play } from "' + file + '";') } };
+    put('map.json', map);
+    write('shared/rules.mjs', "export const play = 'ORIGINAL-RULE';");
+    const code = await compileModules(root, 'play.mjs', map);
+    assert.match(code, /ORIGINAL-RULE/);
+    write('build/web/index.html', '<!DOCTYPE html>');
+    write('build/web/index.js', code);
+    beginBuild(root)(path.join(root, 'build/web'));
+    const before = deliveryFingerprint(root);
+    write('shared/rules.mjs', "export const play = 'CHANGED-RULE';");
+    assert.match(await compileModules(root, 'play.mjs', map), /CHANGED-RULE/);
+    assert.notEqual(deliveryFingerprint(root), before);
+    copyProject(root, shadow);
+    assert.throws(() => sourceFingerprint(shadow, { project: root }), /无法隔离试玩输入/);
+    put('map.json', { imports: { rules: data("export const play = 'INLINE-RULE';") } });
+    assert.doesNotThrow(() => sourceFingerprint(root));
+});
+
 test('a linked package tracks only reachable workspace siblings in place, across staging and proof checks', t => {
     verifyWorkspaceClosure(workspacePackage(t));
 });

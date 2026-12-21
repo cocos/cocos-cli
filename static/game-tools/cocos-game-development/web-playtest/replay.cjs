@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const hud = require('./hud.cjs');
-const { controlLimit, gameCanvas, holdTime, measureCanvas, observeWithControl, performInputs, withoutStats } = require('../scripts/playtest-control.cjs');
+const { controlLimit, gameCanvas, hasGameImage, holdTime, measureCanvas, observeWithControl, performInputs, withoutStats } = require('../scripts/playtest-control.cjs');
 const { trackLocalBuild } = require('../scripts/playtest-build.cjs');
 const [file, url, output, playwright, chrome, expectedEffect] = process.argv.slice(2);
 const save = (name, data) => fs.writeFileSync(path.join(output, name), JSON.stringify(data, null, 2));
@@ -329,8 +329,7 @@ async function main() {
                 // after the full response window, even if the state changed early.
                 await withoutStats(game.page, () => snap(game,'game-only.png'));
                 const visible = frames.at(-1)?.name === 'game-only.png' &&
-                    frames.filter(frame => frame.name !== 'start.png').every(frame =>
-                        frame.visibleSamples > 0 && frame.colors > 1 && frame.contentFraction > 0);
+                    frames.filter(frame => frame.name !== 'start.png').every(frame => hasGameImage(frame));
                 report.visual = { visible, frames };
                 check(visible, '未确认可见游戏画面。请检查画布及父级透明度、遮挡、相机可见层和游戏截图，Profiler 面板不计入画面。');
             }
