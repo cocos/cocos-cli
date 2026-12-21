@@ -66,6 +66,8 @@ node workflow/download-tools.js
 - huawei-rpk-tools - Huawei RPK tools
 - keystore - Debug keystore
 
+The full CLI release includes `xiaomi-pack-tools`, `quickgame-toolkit` and `huawei-rpk-tools` with their own `node_modules`. Standalone CLI SDK snapshots and the PinK `extras` component omit these directories and their manifest entries to prevent incomplete tools from passing cache checks. Platform plugins still include their own tool ZIPs.
+
 ## Directory Structure
 
 ```

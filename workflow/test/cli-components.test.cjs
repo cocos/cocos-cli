@@ -231,6 +231,28 @@ test('a plugin with a bundled adb ZIP produces a host component and keeps a port
     assert.notEqual(await cliRevision(await planCliComponents(options)), revision);
 });
 
+test('PinK extras do not ship partial npm tool directories or claim they are reusable', async t => {
+    const { root, output } = await fixture(t);
+    const file = 'static/tools/manifest.json';
+    const manifest = read(path.join(root, file));
+    const expected = Object.keys(manifest).sort();
+    const omitted = ['xiaomi-pack-tools', 'huawei-rpk-tools', 'quickgame-toolkit'];
+    for (const { dist, requiredFile, url, sha256 } of getToolsForPlatform()) {
+        if (!omitted.includes(dist)) continue;
+        const dir = 'static/tools/' + dist;
+        write(root, dir + '/' + requiredFile, 'entry');
+        write(root, dir + '/node_modules/dep/index.js', 'runtime');
+        manifest[dist] = { url, sha256, installedSha256: await installedDigest(path.join(root, dir)) };
+    }
+    write(root, file, manifest);
+    const summary = await packCliComponents({ source: root, output, profile: 'pink', preparedRelease: true });
+    const dest = temporary(t);
+    await tar.extract({ file: archiveOf(output, summary, 'extras', host), cwd: dest });
+    assert.deepEqual(Object.keys(read(path.join(dest, file))).sort(), expected);
+    for (const dist of omitted) assert.ok(!fs.existsSync(path.join(dest, 'static/tools', dist)));
+    assert.deepEqual(read(path.join(root, file)), manifest);
+});
+
 test('standalone components and entry never import SDK loaders, including via --platforms', async t => {
     const { root, output } = await fixture(t);
     const plugins = path.join(root, 'packages/platforms');

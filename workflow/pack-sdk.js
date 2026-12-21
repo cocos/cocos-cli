@@ -17,7 +17,12 @@ const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-exte
 const { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent,
     installPlatformDependencies, legacySceneRuntimeFiles } = require('./release-files');
 const { ToolDownloader, getToolsForPlatform, isKnownToolUrl } = require('./download-tools');
-const hostToolDirs = new Set(getToolsForPlatform().map(tool => tool.dist));
+// Snapshots and PinK extras omit nested node_modules. These standalone npm
+// tools cannot run without them. Keep the full installations for release.js
+// and the independently packaged platform ZIPs, never cache a partial copy.
+const standaloneNpmTools = new Set(['xiaomi-pack-tools', 'quickgame-toolkit', 'huawei-rpk-tools']);
+const snapshotTools = getToolsForPlatform().filter(tool => !standaloneNpmTools.has(tool.dist));
+const hostToolDirs = new Set(snapshotTools.map(tool => tool.dist));
 const CLI_TYPES = ['packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts'];
 // Windows MAX_PATH (260) minus typical install root + "resources/toolchain/cli/" (~95 chars) leaves ~160 chars for CLI-relative paths.
 const MAX_CLI_RELATIVE_PATH_LENGTH = 160;
@@ -132,7 +137,9 @@ async function scanUnit(unit, kind, trimmedTools) {
     async function walk(source, relative, ancestors) {
         const destination = slash(path.join(unit.destination, relative));
         function omit() {
-            if (destination.startsWith('static/tools/')) trimmedTools?.add(destination.split('/')[2]);
+            if (!destination.startsWith('static/tools/')) return;
+            const dist = destination.split('/')[2];
+            if (hostToolDirs.has(dist)) trimmedTools?.add(dist);
         }
         if (excluded(unit.dependency ? relative : destination, kind, unit.dependency, packageName)) return omit();
         const real = await fsp.realpath(source);
@@ -178,7 +185,7 @@ function resolveSdkSource(kind, source) {
 
 async function prepareSnapshotTools(root, dryRun) {
     const downloader = new ToolDownloader({ projectRoot: root });
-    const tools = getToolsForPlatform().filter(tool => fs.existsSync(path.join(downloader.toolsDir, tool.dist)));
+    const tools = snapshotTools.filter(tool => fs.existsSync(path.join(downloader.toolsDir, tool.dist)));
     const refresh = [];
     for (const [index, tool] of tools.entries()) {
         const record = downloader.manifest[tool.dist];

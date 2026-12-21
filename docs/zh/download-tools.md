@@ -66,6 +66,8 @@ node workflow/download-tools.js
 - huawei-rpk-tools - 华为 RPK 工具
 - keystore - 调试密钥库
 
+`xiaomi-pack-tools`、`quickgame-toolkit` 和 `huawei-rpk-tools` 依赖各自目录中的 `node_modules`。完整 CLI 发布包保留这些工具。独立 CLI SDK 快照和 PinK 的 `extras` 组件会排除这三个目录及其清单记录，避免把缺少依赖的工具当成完整缓存。平台插件自带的工具 ZIP 仍随插件打包。
+
 ## 目录结构
 
 ```
