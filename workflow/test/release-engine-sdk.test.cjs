@@ -153,11 +153,8 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     const commitId = git('rev-parse', 'HEAD');
     await stampSimulator(engine);
     const sdk = path.join(work, 'sdk');
-    // The fixture engine cannot be loaded by the metadata extractor; its manifest is a prepared output.
-    const { runCommand } = require('../utils');
-    const run = (command, args, options) => args.some(arg => arg.endsWith('build-component-manifest.js')) ? undefined : runCommand(command, args, options);
     const packed = await packSdk({ kind: 'engine', source: engine, output: sdk,
-        build: true, compiledInThisRun: true, skipSimulator: true, run });
+        build: true, compiledInThisRun: true, skipSimulator: true });
     // A clean Git checkout can still contain stale ignored loader files.
     const raw = path.join(work, 'unverified');
     await packSdk({ kind: 'engine', source: engine, output: raw, build: false });
@@ -346,7 +343,7 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     const standalone = await prepareReleaseEngineArchive({ root, source: sdkPath, receipt, publishDir: work });
     assert.equal(standalone.receipt.revision, receipt.revision);
     assert.equal(standalone.receipt.zipSha256, 'sha256:' + crypto.createHash('sha256').update(fs.readFileSync(standalone.file)).digest('hex'));
-    const fromSource = await prepareReleaseEngineArchive({ root, source: engine, publishDir: work, run });
+    const fromSource = await prepareReleaseEngineArchive({ root, source: engine, publishDir: work });
     assert.equal(fromSource.receipt.commitId, commitId);
     assert.equal(fromSource.receipt.artifactName, path.basename(fromSource.file));
     assert.match(fromSource.receipt.zipSha256, /^sha256:[a-f0-9]{64}$/);
@@ -384,7 +381,7 @@ test('release verifies the downloaded ZIP digest, manifest and host, and records
     fs.writeFileSync(path.join(engine, 'bin/.declarations/cc.d.ts'), originalDeclaration);
     fs.rmSync(path.join(engine, 'native/simulator/Release'), { recursive: true });
     const before = fs.readdirSync(work);
-    await assert.rejects(prepareReleaseEngineArchive({ root, source: engine, publishDir: work, run }), /Missing Engine SDK build artifact: native\/simulator/);
+    await assert.rejects(prepareReleaseEngineArchive({ root, source: engine, publishDir: work }), /Missing Engine SDK build artifact: native\/simulator/);
     assert.deepEqual(fs.readdirSync(work), before, 'an incomplete SDK must not produce a ZIP');
     const infoDir = path.join(work, 'cli-release');
     fs.mkdirSync(infoDir);

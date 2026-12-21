@@ -214,7 +214,7 @@ function extractEngineArchive(archive, destination) {
     execFileSync(tar, ['-xf', archive, '-C', destination], { stdio: 'inherit' });
 }
 
-async function stageReleaseEngine({ source, receipt, archive, destination, run }) {
+async function stageReleaseEngine({ source, receipt, archive, destination }) {
     if (archive) {
         await fs.promises.mkdir(destination);
         extractEngineArchive(archive.file, destination);
@@ -227,12 +227,12 @@ async function stageReleaseEngine({ source, receipt, archive, destination, run }
         }
     } else {
         // install:engine and setup:dev --force already prepared declarations and dev-cli.
-        await packSdk({ kind: 'engine', source, output: destination, build: true, compiledInThisRun: true, skipSimulator: true, run });
+        await packSdk({ kind: 'engine', source, output: destination, build: true, compiledInThisRun: true, skipSimulator: true });
     }
 }
 
 async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'), source, receiptPath, receipt, publishDir,
-    keepSnapshot = false, localOnly = false, deferPublish = false, run }) {
+    keepSnapshot = false, localOnly = false, deferPublish = false }) {
     if (receiptPath) {
         if (!/^[\w.+-]+\.zip$/i.test(receipt?.artifactName) || !digestPattern.test(receipt.zipSha256)) {
             throw new Error('Engine SDK receipt must identify the original ZIP filename and SHA-256 for release metadata');
@@ -254,7 +254,7 @@ async function prepareReleaseEngineArchive({ root = path.resolve(__dirname, '..'
     let retained = false;
     try {
         const snapshot = path.join(stage, 'engine');
-        await stageReleaseEngine({ source, receipt, destination: snapshot, run });
+        await stageReleaseEngine({ source, receipt, destination: snapshot });
         const identity = await validateReleaseEngine(root, snapshot, receipt, { requireClean: true, strict: true });
         const archive = await zipArchive(snapshot, path.join(stage, 'engine.zip'), { includeRoot: false, exclude: [] });
         const { sha256 } = await hashReleaseZip(archive);

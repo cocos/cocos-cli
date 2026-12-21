@@ -9,7 +9,6 @@ module.exports = function writeEngineOutputs(root, engineVersion) {
         fs.writeFileSync(file, data);
     }
     write('bin/dev/cc-min/min.js', 'minified');
-    write('bin/components.builtin.manifest.json', '{}');
     const simulator = platformArtifacts[process.platform];
     if (!simulator) return;
     write('native/external/CMakeLists.txt', 'project(fixture)');
