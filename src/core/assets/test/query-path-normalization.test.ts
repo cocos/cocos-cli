@@ -89,6 +89,13 @@ describe('asset query path normalization', () => {
         jest.restoreAllMocks();
     });
 
+    it.each([null, 1])('ignores invalid ccType from untyped callers: %j', (ccType) => {
+        const assetQuery = require('../manager/query').default as typeof import('../manager/query').default;
+        const asset = { uuid: 'asset' };
+        mockAssetDBMap.assets.uuid2asset = new Map([[asset.uuid, asset]]);
+        expect(assetQuery.queryAssets({ ccType } as unknown as Parameters<typeof assetQuery.queryAssets>[0])).toEqual([asset]);
+    });
+
     it('finds registered masks by the reflected animation graph type', () => {
         const assetQuery = require('../manager/query').default as typeof import('../manager/query').default;
         const mask = { uuid: 'mask' };

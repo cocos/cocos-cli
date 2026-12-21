@@ -923,8 +923,8 @@ const FilterHandlerInfos: FilterHandlerInfo[] = [{
     handler: (ccTypes: string[], asset: IAsset) => {
         return ccTypes.includes(assetQuery.queryAssetProperty(asset, 'type'));
     },
-    resolve: (value?: string | string[]) => {
-        const types = typeof value === 'string' ? [value.trim()] : value;
+    resolve: (value: unknown) => {
+        const types = typeof value === 'string' ? [value.trim()] : Array.isArray(value) ? value : undefined;
         // 动画图反射使用引擎类名，AssetDB 仍以旧类型登记遮罩。
         if (types?.includes(ANIMATION_MASK_TYPE) && !types.includes(ANIMATION_MASK_ASSET_TYPE)) {
             return [...types, ANIMATION_MASK_ASSET_TYPE];

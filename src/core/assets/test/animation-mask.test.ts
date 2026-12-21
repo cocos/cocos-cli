@@ -1,3 +1,4 @@
+import { SchemaAnimationMaskDump } from '../../../api/assets/schema';
 import {
     applyJointChanges,
     extractPrefabJointPaths,
@@ -103,7 +104,9 @@ describe('AnimationMask serialization', () => {
 
     test.each([true, false])('reports an explicit root state of %s without an editable root', (enabled) => {
         const mask = parseAnimationMaskSource([{ ...root, _jointMasks: [{ __id__: 1 }] }, { ...joint, path: '', enabled }]);
-        expect(jointMasksToDump('mask', mask.joints)).toStrictEqual({ version: 1, assetUuid: 'mask', joints: [], rootEnabled: enabled });
+        const dump = jointMasksToDump('mask', mask.joints);
+        expect(dump).toStrictEqual({ version: 1, assetUuid: 'mask', joints: [], rootEnabled: enabled });
+        expect(SchemaAnimationMaskDump.parse(dump)).toStrictEqual(dump);
         expect(jointMasksToDump('mask', [joint])).not.toHaveProperty('rootEnabled');
     });
 
