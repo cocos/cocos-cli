@@ -58,6 +58,21 @@ describe('createBuildTask', () => {
 
     afterEach(() => { consoleDebug.mockRestore(); });
 
+    it('exposes the actual prepared options before running the build, including the skipCheck path', async () => {
+        const { build } = await import('../index');
+        const { pluginManager } = await import('../manager/plugin');
+        const merged = { platform: 'web-mobile', engineInfo: { typescript: { path: '/compiler' } } };
+        (pluginManager.checkOptions as jest.Mock).mockResolvedValueOnce(merged);
+        const seen = jest.fn(async () => {});
+        await build('web-mobile', {}, seen);
+        expect(seen).toHaveBeenCalledWith(merged);
+        expect(mockBuildTask.mock.calls[0][1]).toBe(merged);
+        const raw = { skipCheck: true };
+        await build('web-mobile', raw, seen);
+        expect(seen).toHaveBeenLastCalledWith(raw);
+        expect(pluginManager.checkOptions).toHaveBeenCalledTimes(1);
+    });
+
     it('installs the engine parts of the platform before the task exists, for callers that run the task themselves', async () => {
         const { createBuildTask } = await import('../index');
 

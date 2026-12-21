@@ -8,7 +8,7 @@ import { ensureMangleConfig, defaultMangleConfig } from '../src/core/builder/wor
 import { parseMangleConfig } from '../src/core/builder/worker/builder/asset-handler/script/mangle-config-parser';
 
 const mockBuild = jest.fn();
-const mockOptions = jest.fn();
+const mockProject = jest.fn();
 let mockSdk: string;
 let mockEngine: string;
 jest.mock('../src/api/index', () => ({}));
@@ -18,7 +18,7 @@ jest.mock('../src/core/launcher', () => class {
     build = mockBuild;
 });
 jest.mock('../src/core/engine/parts', () => ({ ensureEnginePlatform: jest.fn() }));
-jest.mock('../src/core/builder/share/builder-config', () => ({ init: jest.fn(), getProject: mockOptions }));
+jest.mock('../src/core/builder/share/builder-config', () => ({ getProject: (key: string) => mockProject(key) }));
 jest.mock('../src/core/extension-roots', () => ({ resolveBuiltinExtensionsRoot: () => undefined }));
 jest.mock('../src/global', () => ({
     GlobalConfig: {},
@@ -29,7 +29,7 @@ jest.mock('../src/commands/tools', () => ({
     gameToolPath: (file: string) => join(__dirname, '../static/game-tools/cocos-game-development', file),
 }));
 
-describe('Web playtest proof with property mangling', () => {
+describe('Web playtest proof with effective builder options', () => {
     let dir: string;
     let project: string;
     let file: string;
@@ -45,7 +45,7 @@ describe('Web playtest proof with property mangling', () => {
             writeFileSync(join(root, 'package.json'), '{"version":"4.0.0"}');
         }
         mkdirSync(join(project, 'assets'));
-        mockOptions.mockResolvedValue({ common: { mangleProperties: true }, platforms: {} });
+        mockProject.mockImplementation(async key => key === 'common' ? { mangleProperties: true } : {});
         mockBuild.mockReset();
     });
 
@@ -60,14 +60,18 @@ describe('Web playtest proof with property mangling', () => {
         const config = join(dir, 'build.json');
         writeFileSync(config, JSON.stringify(options));
         const output = join(project, 'build');
-        mockBuild.mockImplementation(async () => {
+        mockBuild.mockImplementation(async (_platform, raw, beforeRun) => {
+            const { PluginManager } = await import('../src/core/builder/manager/plugin');
+            const manager = new PluginManager();
+            jest.spyOn(manager, 'checkCommonOptionByKey').mockResolvedValue({ valid: true });
+            await beforeRun(raw.skipCheck ? raw : await manager.checkOptions(raw));
             during?.();
             mkdirSync(output, { recursive: true });
             writeFileSync(join(output, 'index.html'), '<html></html>');
             return { code: 0, dest: output };
         });
-        const exit = jest.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-        const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+        const exit = jest.spyOn(process, 'exit').mockClear().mockImplementation(() => undefined as never);
+        const error = jest.spyOn(console, 'error').mockClear().mockImplementation(() => {});
         const cli = new Command();
         new BuildCommand(cli).register();
         await cli.parseAsync(['build', '--project', project, '--platform', 'web-mobile', '--build-config', config, '--playtest-proof'], { from: 'user' });
@@ -90,12 +94,27 @@ describe('Web playtest proof with property mangling', () => {
         [false, false, true, false, true],
         [true, true, undefined, true, false],
     ])('honors common %s, platform %s, explicit %s, skipCheck %s', async (common, platform, explicit, skipCheck, enabled) => {
-        mockOptions.mockResolvedValue({
-            common: { mangleProperties: common },
-            platforms: { 'web-mobile': { mangleProperties: platform } },
-        });
+        mockProject.mockImplementation(async key => ({ mangleProperties: key === 'common' ? common : platform }));
         await build({ mangleProperties: explicit, skipCheck });
         expect(existsSync(file)).toBe(enabled);
+    });
+
+    it.each(['common', 'platforms.web-mobile'])('rejects a change inside a compiler inherited from %s', async key => {
+        const compiler = join(dir, 'compiler B');
+        mkdirSync(compiler);
+        const input = join(compiler, 'package.json');
+        writeFileSync(input, '{"version":"4.0.0"}');
+        mockProject.mockImplementation(async name => name === key
+            ? { engineInfo: { typescript: { path: compiler } } } : {});
+        await expect(build({}, () => appendFileSync(input, ' '))).rejects.toThrow('构建期间游戏输入已改变');
+        const proof = join(project, '.cocos-agent/playtests/standalone-build-v4.json');
+        expect(JSON.parse(readFileSync(proof, 'utf8')).inputs).toBeUndefined();
+        await build({});
+        expect(JSON.parse(readFileSync(proof, 'utf8')).toolchain).toMatchObject({
+            engine: mockEngine, compileEngine: compiler,
+        });
+        await build({ engineInfo: { typescript: { path: mockEngine } } }, () => appendFileSync(input, ' '));
+        expect(JSON.parse(readFileSync(proof, 'utf8')).toolchain.compileEngine).toBe(mockEngine);
     });
 
     it('preserves custom configuration and rejects even a byte-only edit while building', async () => {

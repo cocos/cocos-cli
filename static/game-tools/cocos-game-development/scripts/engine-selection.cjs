@@ -209,7 +209,7 @@ function engineOverrideFor(sdk, explicit, saved) {
     return { source: 'project' };
 }
 
-function selectedEngine(project, sdk, node, explicit) {
+function selectedEngine(project, sdk, node, explicit, { prepare = false } = {}) {
     const cli = realPath(sdk);
     if (!splitEngineSelection(cli)) {
         const legacy = realPath(path.join(cli, 'packages/engine'));
@@ -223,20 +223,29 @@ function selectedEngine(project, sdk, node, explicit) {
     if (!executable) throw new Error('定位本工程使用的引擎需要 Node，请用 --node 指定。');
     const script = `
 const fs = require('node:fs');
-const [root, projectRoot, explicitPath] = process.argv.slice(1);
-try {
-    const { resolveEngineSelection } = require(require('node:path').join(root, 'workflow/engine-path.js'));
+const path = require('node:path');
+const [root, projectRoot, mode, explicitPath] = process.argv.slice(1);
+(async () => {
+    const { resolveEngineSelection } = require(path.join(root, 'workflow/engine-path.js'));
     const projectConfig = JSON.parse(fs.readFileSync(0, 'utf8'));
-    console.log(JSON.stringify(resolveEngineSelection(root, { projectRoot, explicitPath, projectConfig })));
-} catch (error) {
+    const request = { projectRoot, explicitPath, projectConfig };
+    // Older split SDKs can select an engine but have no component installer.
+    const parts = path.join(root, 'dist/core/engine/parts/index.js');
+    if (mode === 'prepare' && fs.existsSync(parts)) {
+        console.log = console.error; // Keep SDK download progress out of the JSON result.
+        await require(parts).prepareEngine(request);
+    }
+    process.stdout.write(JSON.stringify(resolveEngineSelection(root, request)));
+})().catch(error => {
     console.error(error.message);
     process.exitCode = 1;
-}
+});
 `;
-    const args = ['-e', script, '--', cli, project];
+    const args = ['-e', script, '--', cli, project, prepare ? 'prepare' : 'inspect'];
     const requested = explicit && realPath(path.resolve(project, explicit));
     if (requested) args.push(requested);
-    const result = spawnSync(executable, args, { input: JSON.stringify(projectEngineConfig(project)), encoding: 'utf8', timeout: 15_000 });
+    const result = spawnSync(executable, args, { input: JSON.stringify(projectEngineConfig(project)), encoding: 'utf8',
+        timeout: prepare ? 300_000 : 15_000 });
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error(result.stderr.trim().slice(0, 1500) || `无法确定 CLI 引擎：${cli}`);
     const selection = JSON.parse(result.stdout);

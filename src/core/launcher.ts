@@ -135,14 +135,14 @@ export default class Launcher {
      * @param platform
      * @param options
      */
-    async build(platform: Platform, options: Partial<IBuildCommandOption>) {
+    async build(platform: Platform, options: Partial<IBuildCommandOption>, beforeRun?: import('./builder').BeforeBuildRun) {
         GlobalConfig.mode = 'simple';
         // 先导入项目
         await this.import();
         // 执行构建流程
         const { init, build } = await loadBuilder();
         await init([platform]);
-        return await build(platform, options);
+        return beforeRun ? build(platform, options, beforeRun) : build(platform, options);
     }
 
     static async make(platform: Platform, dest: string) {

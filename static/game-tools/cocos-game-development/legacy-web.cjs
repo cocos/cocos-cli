@@ -34,7 +34,7 @@ function checkPreviewScripts(project, retired) {
         const words = command.replaceAll('\\', '/').toLowerCase().split(/[\s"'=;&|()<>]+/).map(path.posix.normalize);
         const entry = retired.find(file => words.some(word => word === file || word.endsWith(`/${file}`)));
         if (entry) {
-            throw new Error(`package.json 的 scripts.${name} 仍引用 ${entry}。已保留旧试玩工具。请将该脚本迁移到 cocos tools playtest 后重新运行 cocos agent install --upgrade。`);
+            throw new Error(`package.json 的 scripts.${name} 仍引用 ${entry}。已保留旧试玩工具。请将该脚本迁移到 cocos tools playtest 后重新运行 cocos agent install --upgrade --cleanup-legacy。`);
         }
     }
 }

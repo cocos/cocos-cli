@@ -4,11 +4,10 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { BaseCommand } from './base';
 import { IBuildCommandOption, BuildExitCode } from '../core/builder/@types/protected';
-import type { BuildConfiguration } from '../core/builder/@types/config-export';
 import { ensureMangleConfig } from '../core/builder/worker/builder/asset-handler/script/default-mangle-config';
 import { existsSync, readJSONSync } from 'fs-extra';
 import { gameToolPath } from './tools';
-import { getEnginePathOverride, GlobalConfig, GlobalPaths } from '../global';
+import { getEnginePathOverride, GlobalPaths } from '../global';
 import { resolveBuiltinExtensionsRoot } from '../core/extension-roots';
 import { resolveToRaw } from '../core/base/utils/path';
 
@@ -54,19 +53,8 @@ function webBuildInputs(project: string, options: IBuildCommandOption) {
 
 type WebBuildOptions = IBuildCommandOption & { platform: 'web-mobile' | 'web-desktop' };
 
-// createBuildTask skips the default merge for skipCheck. Otherwise the command
-// overrides platform and common options, including an explicit false.
-async function usesPropertyMangling(options: WebBuildOptions) {
-    if (options.skipCheck || options.mangleProperties != null) return options.mangleProperties;
-    const { default: builderConfig } = await import('../core/builder/share/builder-config');
-    await builderConfig.init();
-    const { platforms, common } = await builderConfig.getProject<BuildConfiguration>();
-    return platforms[options.platform]?.mangleProperties ?? common.mangleProperties;
-}
-
-// Keep the gate optional. Importing for the first time may create or upgrade
-// .meta files. Snapshot the inputs after that import, under the same ownership
-// as the build. Launcher.build reuses the already completed import.
+// The launcher completes import and platform setup under the project lock.
+// Observe the task's actual options, including skipCheck and plugin defaults.
 async function buildForPlaytest(
     project: string,
     options: WebBuildOptions,
@@ -75,19 +63,16 @@ async function buildForPlaytest(
     const { default: Launcher } = await import('../core/launcher');
     const launcher = new Launcher(project);
     try {
-        GlobalConfig.mode = 'simple';
-        await launcher.import();
-        // A first Web build can install engine parts. Complete that step before
-        // snapshotting the exact engine and CLI used by the launcher.
-        const { ensureEnginePlatform } = await import('../core/engine/parts');
-        await ensureEnginePlatform(options.platform);
-        const inputs = webBuildInputs(realpathSync.native(project), options);
-        // The compiler reads this project file even on its first build. Keep
-        // its exact bytes in the original snapshot, unlike generated caches.
-        if (await usesPropertyMangling(options)) await ensureMangleConfig(project);
-        const finish = require(gameToolPath('scripts/playtest-gate.cjs')).beginBuild(project, inputs, buildConfig);
-        const result = await launcher.build(options.platform, options);
-        if (result.code === BuildExitCode.BUILD_SUCCESS) finish(result.dest);
+        let finish: ((dest: string) => void) | undefined;
+        const result = await launcher.build(options.platform, options, async effective => {
+            const inputs = webBuildInputs(realpathSync.native(project), effective);
+            if (effective.mangleProperties) await ensureMangleConfig(project);
+            finish = require(gameToolPath('scripts/playtest-gate.cjs')).beginBuild(project, inputs, buildConfig);
+        });
+        if (result.code === BuildExitCode.BUILD_SUCCESS) {
+            if (!finish) throw new Error('The builder did not expose the effective Web build inputs.');
+            finish(result.dest);
+        }
         return result;
     } finally {
         await launcher.close();

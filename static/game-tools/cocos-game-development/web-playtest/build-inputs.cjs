@@ -5,6 +5,7 @@ const { createRequire } = require('node:module');
 const path = require('node:path');
 const { fileInfo } = require('./web-source.cjs');
 const { scanBuildInputs } = require('../scripts/playtest-inputs.cjs');
+const { managedWebOptions } = require('../scripts/project-files.cjs');
 
 // A launcher may live outside both the SDK and the game. Follow official Playwright wrappers
 // to playwright-core. Never infer that an arbitrary executable's parent is a package root.
@@ -33,11 +34,16 @@ function buildInputFingerprint({ sdk, engine, ...tools }, project, artifacts, de
     // An unidentified browser may still be used for a fresh run, never for reuse.
     let files;
     try { files = toolInputs(tools); } catch { /* No reusable tool identity. */ }
-    // The managed Web builder has no engineInfo override. Its Node process
-    // inherits the development extension path from the launch environment.
+    // An inherited compiler can differ from the SDK used to import assets.
+    const { engineInfo } = managedWebOptions(project);
+    const compileEngine = engineInfo ? engineInfo.typescript?.path : engine;
+    if (typeof compileEngine !== 'string' || !path.isAbsolute(compileEngine)) {
+        return { diagnostic: '请为试玩配置绝对路径 engineInfo.typescript.path。' };
+    }
     const extensions = Object.hasOwn(process.env, 'VSCODE_DEV') ? process.env.COCOS_CLI_DEV_BUILTIN_EXTENSIONS_ROOT : undefined;
     if (extensions !== undefined && !path.isAbsolute(extensions)) return { diagnostic: '内置扩展目录需要绝对路径。' };
-    const result = scanBuildInputs(project, { sdk, engine, extensions, artifacts, files, deadline });
+    const result = scanBuildInputs(project, { sdk, engine, compileEngine, extensions, artifacts, files, deadline });
+    if (result?.digest) result.compileEngine = compileEngine;
     if (result?.digest && (!files || !tools.chrome)) result.reusable = false;
     return result;
 }

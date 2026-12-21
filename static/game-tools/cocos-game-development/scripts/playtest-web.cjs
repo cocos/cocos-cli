@@ -6,7 +6,7 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 const { performance } = require('node:perf_hooks');
 const { trackBuild } = require('./playtest-build.cjs');
-const { gameCanvas, imageStats, observeWithControl, performInputs, withoutStats } = require('./playtest-control.cjs');
+const { gameCanvas, measureCanvas, observeWithControl, performInputs, withoutStats } = require('./playtest-control.cjs');
 
 const usage = 'node playtest-web.cjs --config <game-playtest.json> --out <new-or-empty-directory>';
 const names = ['visual', 'move', 'jump', 'fire'];
@@ -134,14 +134,16 @@ function reached(id, action, before, state) {
 }
 
 async function runPlayer(pages, config, ctx) {
-    const { report, out } = ctx;
+    const { report, out, inspector, frames } = ctx;
     const clock = () => Math.round(performance.now() - ctx.start);
     const input = (action, type, key) => report.inputs.push({ action, type, ...(key ? { key } : {}), atMs: clock() });
     const games = await Promise.all(pages.map(page => openGame(page, config)));
     const { canvas, read } = games[0];
     async function screenshot(name) {
         const filename = name + '.png';
-        await canvas.screenshot({ path: path.join(out, filename), timeout: config.readyTimeoutMs });
+        const options = { path: path.join(out, filename), timeout: config.readyTimeoutMs };
+        if (name === 'ready' || name === 'fire') frames[name] = await measureCanvas(canvas, inspector, options);
+        else await canvas.screenshot(options);
         report.artifacts[name] = filename;
     }
     const snap = async (probe = read) => {
@@ -279,8 +281,10 @@ async function run(file, out) {
                 if (r.status() >= 400) resourceError('http', r.status() + ' ' + r.url(), r.url());
             });
         }
+        const inspector = await context.newPage();
+        const frames = {};
         try {
-            await runPlayer(pages, config, { report, out, start });
+            await runPlayer(pages, config, { report, out, start, inspector, frames });
         } catch (error) {
             report.errors.push({ kind: 'player', message: error.message });
             try {
@@ -290,25 +294,22 @@ async function run(file, out) {
                 report.warnings.push({ kind: 'screenshot', message: captureError.message });
             }
         }
-        // Analyse the ready (or, on startup failure, entry) frame and the last
-        // resulting frame; geometry or text in only one frame is insufficient.
-        const first = report.artifacts.ready || report.artifacts.entry;
-        const last = report.artifacts.fire || report.artifacts.jump || report.artifacts.move;
-        if (first && last) {
-            const inspector = await context.newPage();
-            const measure = (name) => inspector.evaluate(imageStats, fs.readFileSync(path.join(out, name)).toString('base64'));
-            const before = await measure(first), after = await measure(last);
+        const { ready: before, fire: after } = frames;
+        if (before && after) {
             const clean = await withoutStats(page, async hidden => {
                 if (!hidden) return;
                 const canvas = await gameCanvas(page, config.canvas);
                 report.artifacts.gameOnly = 'game-only.png';
-                await canvas.screenshot({path: path.join(out, report.artifacts.gameOnly)});
-                return measure(report.artifacts.gameOnly);
+                return measureCanvas(canvas, inspector, {path: path.join(out, report.artifacts.gameOnly), timeout: config.readyTimeoutMs});
             });
-            const ok = [before, after, clean].filter(Boolean).every((s) => s.range >= config.visual.minRange && s.colors >= config.visual.minColors
+            const samples = [before, after, clean].filter(Boolean);
+            const visible = samples.every(s => s.visibleSamples > 0);
+            const ok = samples.every((s) => s.range >= config.visual.minRange && s.colors >= config.visual.minColors
                 && s.contentFraction >= config.visual.minContentFraction);
-            Object.assign(report.checks[0], { status: status(ok), before, after, clean, evidence: { ...config.visual, first, last },
-                ...(ok ? {} : { reason: 'Captured canvas lacks the configured color range or non-dominant content' }) });
+            Object.assign(report.checks[0], { status: visible ? status(ok) : 'UNVERIFIED', before, after, clean,
+                evidence: { ...config.visual, first: report.artifacts.ready, last: report.artifacts.fire },
+                ...(!visible ? { reason: 'Cannot verify visible game pixels. Check canvas and ancestor opacity and overlays.' } :
+                    ok ? {} : { reason: 'Captured canvas lacks the configured color range or non-dominant content' }) });
         }
         // The last screenshot is evidence too. Keep monitoring through its capture.
         try { report.build = await finishBuild(); }

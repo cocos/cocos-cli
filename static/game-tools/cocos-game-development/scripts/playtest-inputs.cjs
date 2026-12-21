@@ -34,8 +34,8 @@ function dependencyRoots(project, artifacts, hash) {
     return { roots, collect };
 }
 
-// Only skip package code when its physical file belongs to a dependency
-// tree checked by the metadata scan. A workspace link can lead elsewhere.
+// Filesystem metadata tracks edits under these physical roots. A module
+// here can still import a workspace sibling beyond those roots.
 function installedDependencies(project) {
     const { roots, collect } = dependencyRoots(project);
     collect(project);

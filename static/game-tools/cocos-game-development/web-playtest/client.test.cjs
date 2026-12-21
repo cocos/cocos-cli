@@ -105,17 +105,38 @@ test('migrates only unmodified legacy preview scripts and reuses the project sta
     put(pin, `${sha(original)}\n`);
     put(saved, JSON.stringify({ [old]: sha(original), [pin]: sha(`${sha(original)}\n`), [helper]: sha('legacy companion') }));
     assert.throws(() => installClient(root), /--upgrade/);
+    const cleanup = { upgrade: true, cleanupLegacy: true };
+    const before = fs.readFileSync(path.join(root, saved));
+    assert.throws(() => installClient(root, null, { upgrade: true }), /--cleanup-legacy/);
+    const options = { encoding: 'utf8', env: { ...process.env, HOME: root, USERPROFILE: root,
+        XDG_CONFIG_HOME: root, LOCALAPPDATA: root, COCOS_AGENT_SDK: '', COCOS_CLI_ROOT: '', PATH: '' } };
+    const upgrade = spawnSync(process.execPath, [require.resolve('../setup.cjs'), root, '--upgrade'], options);
+    assert.equal(upgrade.status, 1, upgrade.stderr);
+    assert.match(upgrade.stderr, /--cleanup-legacy/);
+    assert(!fs.existsSync(path.join(root, 'tools')));
+    assert(!fs.existsSync(path.join(root, '.github')));
+    assert(!fs.existsSync(path.join(root, '.vscode')));
+    assert.deepEqual(fs.readFileSync(path.join(root, saved)), before);
+    assert.equal(fs.readFileSync(path.join(root, pin), 'utf8').trim(), sha(original));
     put(old, 'maintainer edit\n');
-    assert.throws(() => installClient(root, null, { upgrade: true }), /保留开发者修改过/);
+    assert.throws(() => installClient(root, null, cleanup), /保留开发者修改过/);
     assert.equal(fs.readFileSync(path.join(root, old), 'utf8'), 'maintainer edit\n');
     put(old, original);
     put('package.json', JSON.stringify({ pink: { from: 'pink' }, scripts: { preview: 'py -3 bench-preview.py' } }));
-    assert.throws(() => installClient(root, null, { upgrade: true }), /scripts\.preview.*bench-preview\.py.*cocos tools playtest/);
+    assert.throws(() => installClient(root, null, cleanup), /scripts\.preview.*bench-preview\.py.*cocos tools playtest/);
     assert.equal(fs.readFileSync(path.join(root, old), 'utf8'), original);
     assert.equal(fs.readFileSync(path.join(root, helper), 'utf8'), 'legacy companion');
     assert.equal(fs.readFileSync(path.join(root, pin), 'utf8').trim(), sha(original));
     put('package.json', JSON.stringify({ pink: { from: 'pink' }, scripts: { preview: 'cocos tools playtest' } }));
-    installClient(root, null, { upgrade: true });
+    const workflow = put('.github/workflows/test.yml', 'steps:\n  - uses: ./.github/actions/local-check\n');
+    put('.github/actions/local-check/action.yml', 'runs:\n  using: composite\n  steps:\n    - uses: "./shared action"\n');
+    put('shared action/action.yaml', 'runs:\n  using: composite\n  steps:\n    - run: python3 bench-preview.py\n');
+    assert.throws(() => installClient(root, null, cleanup), /自动化仍引用/);
+    assert.deepEqual(fs.readFileSync(path.join(root, saved)), before);
+    fs.unlinkSync(workflow);
+    put('.github/workflows/reusable.yml', 'on: workflow_call\n');
+    put('.github/workflows/other.yml', 'jobs:\n  reusable:\n    uses: ./.github/workflows/reusable.yml\n');
+    installClient(root, null, cleanup);
     installClient(root);
     assert(!fs.existsSync(path.join(root, old)));
     assert(!fs.existsSync(path.join(root, helper)));
@@ -139,10 +160,13 @@ test('resumes upgrading a verified legacy installer with no previous Web receipt
         if (filename === path.join(root, pin)) throw new Error('test interruption');
         return write(filename, ...args);
     });
-    assert.throws(() => installClient(root, null, { upgrade: true, legacyFiles }), /test interruption/);
+    assert.throws(() => installClient(root, null, { upgrade: true, legacyFiles }), /--cleanup-legacy/);
+    assert(!fs.existsSync(manifest));
+    assert.throws(() => installClient(root, null, { upgrade: true, cleanupLegacy: true, legacyFiles }), /test interruption/);
     assert.deepEqual(JSON.parse(fs.readFileSync(manifest, 'utf8')), legacyFiles);
     interrupted.mock.restore();
-    installClient(root, null, { upgrade: true });
+    assert.throws(() => installClient(root, null, { upgrade: true }), /--cleanup-legacy/);
+    installClient(root, null, { upgrade: true, cleanupLegacy: true });
     assert.equal(fs.existsSync(path.join(root, old)), false);
     assert.equal(fs.readFileSync(path.join(root, pin), 'utf8').length, 65);
 });
@@ -424,6 +448,46 @@ function splitFixture(t, { nested = false } = {}) {
     }
     return { root, workspace, sdkFile, cli, driver, rules, engineA, engineB, explicit, client, run, withHost };
 }
+
+test('managed replay checks the inherited compiler, its inputs and splash files separately from the importer', async t => {
+    const { cli, engineA, engineB, root, client, run } = splitFixture(t);
+    const config = path.join(root, 'settings/cocos.config.json');
+    const script = path.join(engineB, 'compiler.js');
+    const image = path.join(root, 'custom/splash.png');
+    fs.mkdirSync(path.dirname(image));
+    fs.writeFileSync(image, 'custom');
+    fs.writeFileSync(script, 'original');
+    fs.writeFileSync(config, JSON.stringify({
+        engineSdk: { path: engineA },
+        builder: {
+            common: { engineInfo: { typescript: { path: engineA } } },
+            platforms: { 'web-mobile': {
+                engineInfo: { typescript: { path: engineB } },
+                splashScreen: { logo: { type: 'custom', image: 'project://custom/splash.png' } },
+            } },
+        },
+    }));
+    fs.appendFileSync(cli, `
+        const copy = flag('--project');
+        const web = JSON.parse(fs.readFileSync(path.join(copy, 'settings/cocos.config.json'))).builder.platforms['web-mobile'];
+        const compiler = path.join(web.engineInfo.typescript.path, 'compiler.js');
+        fs.readFileSync(path.join(copy, 'custom/splash.png'));
+        if (mode === 'edit-compiler') fs.appendFileSync(compiler, '!');
+        if (fs.readFileSync(compiler, 'utf8') === 'broken') fs.writeFileSync(path.join(output, 'index.html'), 'disabled');
+    `);
+    const first = await run(engineA);
+    assert.equal(first.compile_engine, engineB);
+    assert.equal((await run(engineA)).reused, true);
+    fs.writeFileSync(image, 'modified');
+    assert.equal((await run(engineA)).reused, false);
+    const latest = path.join(root, 'temp/game-agent-web/latest.json');
+    const saved = fs.readFileSync(latest, 'utf8');
+    const attempt = await collect(client([], { FIXTURE_MODE: 'edit-compiler' }));
+    assert.equal(JSON.parse(attempt.output).status, 'UNVERIFIED');
+    assert.equal(fs.readFileSync(latest, 'utf8'), saved);
+    fs.writeFileSync(script, 'broken');
+    assert.equal((await run(engineA, { disabled: true })).reused, false);
+});
 
 test('a cold Web build passes immediately and reuses only the post-build compiler cache', async t => {
     const { cli, engineA, run, withHost } = splitFixture(t);

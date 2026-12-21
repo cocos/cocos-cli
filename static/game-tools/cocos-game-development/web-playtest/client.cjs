@@ -8,7 +8,7 @@ const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { Worker } = require('node:worker_threads');
 const { matchesPlaytestEngine, resolvePlaytestEngine, sdkComponentManagerPath } = require('../scripts/engine-selection.cjs');
-const { projectPlan, projectSnapshot } = require('../scripts/project-files.cjs');
+const { buildPlatform, projectPlan, projectSnapshot } = require('../scripts/project-files.cjs');
 const { inputFingerprint, sameBuildSources } = require('../scripts/playtest-inputs.cjs');
 const { serveFiles } = require('../scripts/serve-web.cjs');
 const { buildInputFingerprint } = require('./build-inputs.cjs');
@@ -17,7 +17,6 @@ const { assertUnlinked, fileInfo, openState, sha, sourceFingerprint } = require(
 
 const CODE = { PASS: 0, FAIL: 1, UNVERIFIED: 2 };
 const GUIDE = '.cocos-agent/web-playtest.md';
-const buildPlatform = 'web-mobile';
 const requestTimeoutMs = 450000;
 const splitPlan = '剩余试玩时间不足以完成所有对照观察。请拆分验收方案后重试。';
 const runMarker = 'cocos-web-playtest-v1';
@@ -393,7 +392,7 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
     const args = [cli, ...(split ? ['--engine-path', engine] : []), 'build', '--project', shadow,
         '--platform', buildPlatform, '--build-config', config];
     const buildLog = path.relative(root, log);
-    const details = { source, plan_sha256: planDigest, sdk, engine, engine_key: tools.engineKey,
+    const details = { source, plan_sha256: planDigest, sdk, engine, compile_engine: before?.compileEngine, engine_key: tools.engineKey,
         evidence: buildLog, build_evidence: buildLog, execution: 'FAILED' };
     // When the compiler is itself a game dependency, the outer hooks see
     // its cache too. Bind their exact project-only fingerprints to this run.

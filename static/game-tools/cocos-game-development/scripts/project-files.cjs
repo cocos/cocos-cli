@@ -82,6 +82,14 @@ function portableMap(root, file, map) {
     return changed ? copy : undefined;
 }
 
+// The managed builder supplies only output and scene options. Match
+// PluginManager.getOptionsByPlatform for inherited Web inputs before reuse.
+const buildPlatform = 'web-mobile';
+function managedWebOptions(project) {
+    const builder = projectConfigSection(project, 'builder', { local: true }).value;
+    return { ...builder?.common, ...builder?.platforms?.[buildPlatform] };
+}
+
 // Both the shadow and the proof use the same local module closure.
 function configuredInputs(root, files, digest, databases, project, rewrites) {
     const config = section => projectConfigSection(root, section, { local: true }).value;
@@ -130,9 +138,10 @@ function configuredInputs(root, files, digest, databases, project, rewrites) {
         return value;
     }
 
-    const splash = config('engine')?.splashScreen;
-    for (const layer of [splash?.logo, splash?.background]) {
-        if (layer?.type === 'custom') input(layer.image);
+    for (const splash of [config('engine')?.splashScreen, managedWebOptions(root).splashScreen]) {
+        for (const layer of [splash?.logo, splash?.background]) {
+            if (layer?.type === 'custom') input(layer.image);
+        }
     }
     let owner;
     const { value: script } = projectConfigSection(root, 'script', {
@@ -297,4 +306,4 @@ function sourceFingerprint(root, options) {
     return projectSnapshot(root, options).source;
 }
 
-module.exports = { projectFiles, projectPlan, projectSnapshot, fileHash, sourceFingerprint };
+module.exports = { buildPlatform, managedWebOptions, projectFiles, projectPlan, projectSnapshot, fileHash, sourceFingerprint };

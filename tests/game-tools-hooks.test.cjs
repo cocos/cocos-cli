@@ -533,7 +533,7 @@ test('both playtests track runtime inputs across controls, including requests wi
     }
 });
 
-test('same-context pages share one capture and older incomplete network policies cannot prove a pass', async () => {
+test('same-context pages share one capture and old network or visual policies cannot prove a pass', async () => {
     const url = 'https://game.test/';
     const context = new EventEmitter();
     const pages = [new EventEmitter(), new EventEmitter()];
@@ -547,7 +547,9 @@ test('same-context pages share one capture and older incomplete network policies
     resource(context, url, 'document', 'index');
     const build = await finish();
     assert.equal(build.complete, true);
-    assert.throws(() => verifyBuild(url, { url, build: { ...build, version: 4 } }), /缺少完整的预览构建记录/);
+    for (const version of [4, 5]) {
+        assert.throws(() => verifyBuild(url, { url, build: { ...build, version } }), /缺少完整的预览构建记录/);
+    }
 });
 
 test('playtest gate withholds a pass for cross-origin gameplay resources', async () => {

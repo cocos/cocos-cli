@@ -87,6 +87,48 @@ test('reports the minimum observation and input time when validating a plan', ()
 });
 
 describe('real Chromium browser controls', { skip: !playwright && 'Set PLAYWRIGHT_MODULE to run the browser checks' }, () => {
+    for (const [mode, hide] of [
+        ['transparent', "canvas.style.opacity = '0'"],
+        ['transparent ancestor', "canvas.parentElement.style.opacity = '0'"],
+        ['empty', "canvas.getContext('2d').clearRect(0,0,300,150)"],
+        ['covered', `const overlay = document.createElement('div');
+            overlay.style.cssText = 'position:fixed;inset:0;pointer-events:none;background:linear-gradient(to right,blue,red)';
+            document.body.append(overlay)`],
+    ]) {
+        test(`ignores a colorful backdrop when the game canvas is ${mode}`, () => {
+            const result = runCase('UNVERIFIED', {timeoutMs: 300, init: `
+                const canvas = document.querySelector('canvas');
+                const wrapper = document.createElement('div');
+                canvas.before(wrapper);
+                wrapper.append(canvas);
+                document.body.style.background = 'linear-gradient(to right,blue,red)';
+                ${hide};
+                onkeydown = () => { state = true; };`});
+            assert.equal(result.steps[0].after, true);
+            assert.equal(result.visual.visible, false);
+            const final = result.visual.frames.at(-1);
+            assert(final.colors > 1);
+            assert.equal(final.visibleSamples, 0);
+        });
+    }
+
+    test('checks the displayed WebGL image and restores the canvas before input', () => {
+        const result = runCase('PASS', {timeoutMs: 450, init: `
+            const previous = document.querySelector('canvas');
+            const canvas = previous.cloneNode();
+            previous.replaceWith(canvas);
+            canvas.style.objectPosition = '30% 20%';
+            const gl = canvas.getContext('webgl', {preserveDrawingBuffer: false});
+            gl.clearColor(0,0,0,1);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.enable(gl.SCISSOR_TEST);
+            gl.scissor(30, 30, 120, 80);
+            gl.clearColor(1,0,0,1);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            onkeydown = () => { state = getComputedStyle(canvas).objectPosition === '30% 20%'; };`});
+        assert(result.visual.frames.every(frame => frame.visibleSamples > 0));
+    });
+
     test('a valid opening frame cannot certify gameplay that clears the canvas', () => {
         const result = runCase('UNVERIFIED', { timeoutMs: 350, init: `
             onkeydown = () => { state = true; setTimeout(() => document.querySelector('canvas')

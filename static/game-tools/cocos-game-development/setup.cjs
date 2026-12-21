@@ -167,7 +167,8 @@ function setup(project, values) {
     const pinkDocs = !(base.lstat(skill) || (base.lstat(docs)?.isDirectory() && !base.hasDocsInstall(project)));
     const workspace = workspaceSetting(project);
     const requestedTools = Boolean(values.sdk || values.engine || values.node || values.playwright || values.chrome || values['with-browser']);
-    const upgrade = Boolean(values.upgrade);
+    const migration = base.migrationOptions(values);
+    const { upgrade } = migration;
     const useProject = Boolean(values['use-project-preview']);
     const installedWeb = ['web-install.json', 'web-install.pending.json'].some(name =>
         base.lstat(base.checkedPath(project, `.cocos-agent/${name}`))?.isFile());
@@ -177,7 +178,13 @@ function setup(project, values) {
     const standaloneWeb = !installedWeb && base.lstat(managedPath)?.isFile()
         && base.lstat(base.checkedPath(project, `${base.TOOLS_PATH}/web-playtest/web-request.cjs`))?.isFile() && pinned;
     const legacy = !installedWeb && !standaloneWeb && pinned ? require('./legacy-web.cjs').legacyBoundWeb(project) : null;
-    if (legacy && !upgrade) throw new Error('迁移已有试玩工具需要显式传 --upgrade。');
+    if (installedWeb || legacy) {
+        // The Python and Node launchers cannot own the same pin. Check before
+        // provisioning any tools or changing the project's machine bindings.
+        const { checkLegacyWeb, webInstall } = require('./web-playtest/install.cjs');
+        const receipt = base.checkedPath(project, webInstall);
+        checkLegacyWeb(project, legacy?.files ?? (base.lstat(receipt) ? base.readJSON(receipt) : {}), migration);
+    }
     const currentProfile = engines.readToolProfile(project);
     const saved = legacy ? {
         ...currentProfile, sdk: legacy.tools.sdk, sdkSource: 'explicit', engine: legacy.tools.engine_override ?? null,
@@ -191,12 +198,13 @@ function setup(project, values) {
     if (chosen.sdk) {
         chosen.sdkSource = origin;
         const binding = engines.sameSdk(saved, chosen.sdk) ? saved.engine : undefined;
-        if (values.engine) chosen.engine = fs.realpathSync.native(path.resolve(values.engine));
+        // A selected managed directory can be created by prepareEngine below.
+        if (values.engine) chosen.engine = engines.realPath(values.engine);
         else if (saved.engine && !binding) chosen.engine = null;
         explicitEngine = chosen.engine || binding;
         const { node } = engines.selectToolPaths({ ...saved, ...chosen });
         const override = engines.engineOverrideFor(chosen.sdk, chosen.engine, binding);
-        engines.selectedEngine(project, chosen.sdk, node, override.value);
+        engines.selectedEngine(project, chosen.sdk, node, override.value, { prepare: true });
     }
 
     const { assertManagedProtocol, authoredClient, projectClient } = require('./hooks/pink-project-preview.cjs');
@@ -236,7 +244,7 @@ function setup(project, values) {
     } else {
         const { installClient } = require('./web-playtest/install.cjs');
         if (legacy) saveProfile(project, chosen, saved);
-        installClient(project, null, { upgrade, pinkDocs, legacyFiles: legacy?.files });
+        installClient(project, null, { ...migration, pinkDocs, legacyFiles: legacy?.files });
     }
     if (!legacy && saveTools) saveProfile(project, chosen, saved);
     if ((custom || standaloneWeb) && requestedTools) {
@@ -257,7 +265,7 @@ function setup(project, values) {
         args.push('check');
         runChecked(process.execPath, args, { stdio: 'inherit', env: { ...process.env, COCOS_AGENT_INSTALLING: '1' } });
     }
-    base.finishMigration(project, pinkDocs, upgrade);
+    base.finishMigration(project, pinkDocs, migration);
     agent.record(base, project, previous, release, { pinkDocs, web: !custom && !standaloneWeb });
     console.log(`Cocos 游戏开发 Agent 已安装到 ${project}`);
     if (!custom && !standaloneWeb) console.log('本地试玩宿主：从游戏根运行 cocos tools playtest --serve。');
@@ -267,10 +275,11 @@ function main(argv) {
     const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
         sdk: { type: 'string' }, 'default-sdk': { type: 'string' }, engine: { type: 'string' }, node: { type: 'string' },
         playwright: { type: 'string' }, chrome: { type: 'string' }, 'with-browser': { type: 'boolean' },
-        upgrade: { type: 'boolean' }, 'use-project-preview': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+        upgrade: { type: 'boolean' }, 'cleanup-legacy': { type: 'boolean' },
+        'use-project-preview': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     } });
     if (values.help) {
-        console.log('用法：cocos agent install [--project 工程目录] [--sdk SDK] [--upgrade] [--with-browser] [--use-project-preview]');
+        console.log('用法：cocos agent install [--project 工程目录] [--sdk SDK] [--upgrade [--cleanup-legacy]] [--with-browser] [--use-project-preview]');
         return;
     }
     if (positionals.length > 1) throw new Error('安装时请只指定一个游戏工程路径。');
@@ -286,4 +295,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { main, setup };
+module.exports = { main, setup, prepareBrowser };

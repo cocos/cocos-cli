@@ -91,11 +91,41 @@ test('standalone gate replays previous keys on the control and checks every inpu
     const { replay, invoke } = await fixture(t);
     const { result, report } = await replay(keyboard);
     assert.equal(result.code ?? 0, 0, result.stderr);
+    assert(report.checks[0].before.visibleSamples > 0 && report.checks[0].after.visibleSamples > 0);
     assert.deepEqual(report.checks.slice(1).map(check => check.control.matched), [false, false, false]);
     assert.equal(report.checks[2].control.before.x, 5);
     assert.equal(report.checks[3].control.before.jumped, true);
     assert.match((await invoke('status')).stdout, /^PASS /);
 });
+
+for (const [mode, hide] of [
+    ['transparent', "canvas.style.opacity = '0'"],
+    ['inside a transparent parent', "canvas.parentElement.style.opacity = '0'"],
+    ['fully covered', `const overlay = document.createElement('div');
+        overlay.style.cssText = 'position:fixed;inset:0;pointer-events:none;background:linear-gradient(90deg,blue 8px,red 308px)';
+        document.body.append(overlay)`],
+    ['empty after firing', "addEventListener('keydown', e => { if (e.code === 'KeyJ') ctx.clearRect(0,0,300,150); })"],
+]) {
+    test(`standalone gate rejects a canvas over a gradient when ${mode}`, browser, async t => {
+        const { replay, invoke } = await fixture(t);
+        const { report } = await replay(`
+            const canvas = document.querySelector('canvas');
+            const wrapper = document.createElement('div');
+            canvas.before(wrapper);
+            wrapper.append(canvas);
+            document.body.style.background = 'linear-gradient(90deg, blue 8px, red 308px)';
+            ${hide};
+            ${keyboard}`);
+        assert.deepEqual(report.checks.slice(1).map(check => check.status), ['PASS', 'PASS', 'PASS']);
+        assert.equal(report.status, 'UNVERIFIED');
+        const visual = report.checks[0];
+        assert.equal(visual.status, 'UNVERIFIED');
+        if (mode === 'empty after firing') assert(visual.before.visibleSamples > 0);
+        assert(visual.after.colors >= report.config.visual.minColors);
+        assert.equal(visual.after.visibleSamples, 0);
+        assert.match((await invoke('status')).stdout, /^NEEDS_PLAYTEST/);
+    });
+}
 
 test('a change to script MIME or document policy invalidates a pass with identical bytes', browser, async t => {
     let mode = 'original';
@@ -172,7 +202,10 @@ async function cliWebFixture(t) {
                 fs.realpathSync.native(join(__dirname, 'packages/engine')));
         };
         Launcher.prototype.close = async () => {};
-        Launcher.prototype.build = async function (platform, { startScene, engineInfo }) {
+        Launcher.prototype.build = async function (platform, options, beforeRun) {
+            await this.import();
+            await beforeRun(options);
+            const { startScene, engineInfo } = options;
             const dest = join(this.projectPath, 'web');
             fs.writeFileSync(join(dest, 'index.html'), ${JSON.stringify(page())});
             const input = engineInfo ? fs.readFileSync(join(engineInfo.typescript.path, 'cocos/input.ts'), 'utf8') : '';
@@ -249,7 +282,14 @@ test('a mapped module re-export loads the same code in both trees and a sibling 
 });
 
 test('a hoisted workspace re-export loads the same sibling in both trees and expires the proof after an edit', browser, async t => {
-    const game = await fixture(t);
+    await linkedReexport(await fixture(t), false);
+});
+
+test('a normal installed wrapper must not hide a hoisted workspace re-export from the gate', browser, async t => {
+    await linkedReexport(await fixture(t), true);
+});
+
+async function linkedReexport(game, wrapped) {
     const rules = join(game.root, '../packages/game-rules');
     const modules = join(game.root, '../node_modules');
     fs.mkdirSync(rules, { recursive: true });
@@ -258,15 +298,21 @@ test('a hoisted workspace re-export loads the same sibling in both trees and exp
     fs.writeFileSync(join(rules, 'package.json'), JSON.stringify({ name: 'game-rules', exports: './index.mjs' }));
     fs.writeFileSync(join(rules, 'index.mjs'), "export { fire } from '../shared/movement.mjs';");
     fs.symlinkSync(rules, join(modules, 'game-rules'), process.platform === 'win32' ? 'junction' : 'dir');
-    await assertReexportExpires(game, '../packages/shared/movement.mjs');
-});
+    if (wrapped) {
+        const wrapper = join(modules, 'play-wrapper');
+        fs.mkdirSync(wrapper);
+        fs.writeFileSync(join(wrapper, 'package.json'), JSON.stringify({ exports: './index.mjs' }));
+        fs.writeFileSync(join(wrapper, 'index.mjs'), "export { fire } from 'game-rules';");
+    }
+    await assertReexportExpires(game, '../packages/shared/movement.mjs', wrapped ? 'play-wrapper' : 'game-rules');
+}
 
-async function assertReexportExpires({ root, replay, invoke }, sibling) {
+async function assertReexportExpires({ root, replay, invoke }, sibling, source = 'game-rules') {
     const { ModLo } = require('@cocos/creator-programming-mod-lo/lib/mod-lo');
     const { rollup } = require('rollup');
     const { copyProject } = require('../static/game-tools/cocos-game-development/web-playtest/client.cjs');
     const { sourceFingerprint } = require('../static/game-tools/cocos-game-development/scripts/project-files.cjs');
-    fs.writeFileSync(join(root, 'assets/play.mjs'), "import { fire } from 'game-rules';\n" + keyboard.replace('sample.shot++;', 'fire();'));
+    fs.writeFileSync(join(root, 'assets/play.mjs'), `import { fire } from ${JSON.stringify(source)};\n` + keyboard.replace('sample.shot++;', 'fire();'));
     fs.writeFileSync(join(root, sibling), 'export function fire() { sample.shot++; }');
 
     // Use the effective map in each tree independently of the snapshot code.

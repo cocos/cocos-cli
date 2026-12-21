@@ -19,6 +19,67 @@ const releaseCollector = path.join(__dirname, '../workflow/release-files.js');
 const foreignDownload = 'static/tools/fixture-foreign-tool/binary';
 const repository = path.dirname(__dirname);
 
+test('agent install prepares only core in the selected cold SDK, while inspection stays read-only', async t => {
+    const { packEngineParts } = require('../workflow/pack-engine-parts');
+    const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(tmpdir(), 'agent-cold-sdk-')));
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    const sdk = path.join(tmp, 'split CLI'), engine = path.join(tmp, 'parts source');
+    const game = path.join(tmp, 'game'), store = path.join(tmp, 'store'), registry = path.join(tmp, 'registry');
+    const write = (base, name, data) => {
+        const file = path.join(base, name);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, data);
+    };
+    for (const name of ['engine-parts.json', 'engine-compatibility.json', 'package.json']) {
+        write(sdk, name, fs.readFileSync(path.join(repository, name)));
+    }
+    // Load the checkout's actual installer in the selected SDK without requiring a prebuilt dist tree.
+    const source = file => JSON.stringify(path.join(repository, file));
+    write(sdk, 'dist/cli.js', '');
+    write(sdk, 'workflow/engine-path.js', `module.exports = require(${source('workflow/engine-path.js')});`);
+    write(sdk, 'dist/core/engine/parts/index.js', `
+        require(${JSON.stringify(require.resolve('tsx/cjs'))});
+        require(${source('src/global.ts')}).GlobalPaths.workspace = ${JSON.stringify(sdk)};
+        module.exports = require(${source('src/core/engine/parts/index.ts')});`);
+    write(engine, 'package.json', '{"name":"engine","version":"4.0.0"}');
+    for (const name of REQUIRED.engine) write(engine, name, name.endsWith('.json') ? '{}' : name);
+    await packEngineParts({ root: sdk, source: engine, output: registry, parts: ['core'], publishAny: true, makeDefault: true });
+    write(game, 'package.json', '{"name":"game","creator":{"version":"4.0.0"}}');
+    fs.mkdirSync(path.join(game, 'assets'));
+    fs.mkdirSync(path.join(game, 'settings'));
+    fs.mkdirSync(store);
+    const env = { ...process.env, HOME: tmp, USERPROFILE: tmp, LOCALAPPDATA: tmp, XDG_CONFIG_HOME: tmp,
+        COCOS_ENGINE_STORE: store, COCOS_ENGINE_REGISTRY: registry, COCOS_AGENT_SDK: repository,
+        TSX_TSCONFIG_PATH: path.join(repository, 'tsconfig.json') };
+    delete env.COCOS_ENGINE_ROOT;
+    // The setup process and its resolver have to use --sdk rather than the calling CLI.
+    const install = (overrides, ...options) => spawnSync(process.execPath, ['--require', require.resolve('tsx/cjs'),
+        path.join(repository, 'src/cli.ts'), ...options, 'agent', 'install', '--sdk', sdk], {
+        cwd: game, env: { ...env, ...overrides }, encoding: 'utf8', timeout: 30000,
+    });
+    const inspect = () => spawnSync(process.execPath, ['-e',
+        `const { selectedEngine } = require(${source(bundle + '/scripts/engine-selection.cjs')});
+        console.log(selectedEngine(process.cwd(), process.argv[1], process.execPath).version)`,
+        sdk], { cwd: game, env, encoding: 'utf8' });
+    assert.notEqual(inspect().status, 0);
+    assert.deepEqual(fs.readdirSync(store), []);
+    const broken = install({ COCOS_ENGINE_REGISTRY: path.join(tmp, 'missing') });
+    assert.notEqual(broken.status, 0);
+    assert.match(broken.stderr, /missing/);
+    assert.deepEqual(fs.readdirSync(game).sort(), ['assets', 'package.json', 'settings']);
+    const cold = install();
+    assert.equal(cold.status, 0, cold.stderr);
+    assert.deepEqual(fs.readdirSync(path.join(store, '4.0.0/.engine-parts/parts')), ['core.json']);
+    assert.equal(inspect().stdout.trim(), '4.0.0');
+    const target = path.join(tmp, 'explicit engine');
+    const explicit = install({}, '--engine-path', target);
+    assert.equal(explicit.status, 0, explicit.stderr);
+    assert.deepEqual(fs.readdirSync(path.join(target, '.engine-parts/parts')), ['core.json']);
+    fs.rmSync(registry, { recursive: true });
+    const warm = install();
+    assert.equal(warm.status, 0, warm.stderr);
+});
+
 function fixture(t) {
     const root = fs.mkdtempSync(path.join(tmpdir(), 'cocos-game-tools-pack-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));

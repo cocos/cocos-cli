@@ -276,7 +276,22 @@ function workspacePackage(t) {
 }
 
 test('a linked package tracks only reachable workspace siblings in place, across staging and proof checks', t => {
-    const { root, write, put, hashes } = workspacePackage(t);
+    verifyWorkspaceClosure(workspacePackage(t));
+});
+
+test('installed local and hoisted wrappers lead to the same linked workspace closure', t => {
+    const game = workspacePackage(t);
+    game.write('assets/play.mjs', "import 'play-wrapper';");
+    game.put('node_modules/play-wrapper/package.json', { exports: './index.mjs' });
+    game.write('node_modules/play-wrapper/index.mjs', "export * from './dispatch.mjs';");
+    game.write('node_modules/play-wrapper/dispatch.mjs', "export * from '@demo/adapter';");
+    game.put('../node_modules/@demo/adapter/package.json', { exports: './main.mjs' });
+    game.write('../node_modules/@demo/adapter/main.mjs', "export * from 'rules';");
+    game.write('../node_modules/@demo/adapter/unused.mjs', "import 'not-installed';");
+    verifyWorkspaceClosure(game);
+});
+
+function verifyWorkspaceClosure({ root, write, put, hashes }) {
     const shared = '../packages/shared';
     write('../packages/rules/index.mjs', "export * from '../shared/load.mjs';");
     write(shared + '/load.mjs', "import '../rules/index.mjs'; export const run = () => import('./move.cjs');");
@@ -307,7 +322,7 @@ test('a linked package tracks only reachable workspace siblings in place, across
     const finish = beginBuild(root);
     put(shared + '/package.json', { type: 'commonjs' });
     assert.throws(() => finish(web), /构建期间游戏输入已改变/);
-});
+}
 
 test('workspace links respect the preserveSymlinks setting', t => {
     const { root, write, put, shadow } = workspacePackage(t);
@@ -362,7 +377,31 @@ test('a linked package cannot certify an unresolved or computed workspace import
     assert.ok(!fs.existsSync(shadow));
 });
 
-test('ordinary installed packages stay on the metadata scan rather than the workspace parser', t => {
+test('a CommonJS wrapper must not hide a change to the workspace during a build', t => {
+    const { root, write, put } = workspacePackage(t);
+    write('assets/play.mjs', "import './play.cjs';");
+    write('assets/play.cjs', "module.exports = require('wrapper');");
+    write('../node_modules/wrapper/index.js', "module.exports = require('rules');");
+    put('../packages/rules/package.json', { name: 'rules', main: './index.js' });
+    write('../packages/rules/index.js', "module.exports = require('../shared/move.js');");
+    write('../packages/shared/move.js', 'module.exports = 5;');
+    write('build/web/index.html', '<!DOCTYPE html>');
+    const finish = beginBuild(root);
+    write('../packages/shared/move.js', 'module.exports = 0;');
+    assert.throws(() => finish(path.join(root, 'build/web')), /构建期间游戏输入已改变/);
+});
+
+test('an installed wrapper with an unknown dependency cannot certify a build', t => {
+    const { root, write, put } = fixture(t);
+    write('assets/play.mjs', "import 'wrapper';");
+    put('../node_modules/wrapper/package.json', { exports: './index.mjs' });
+    for (const code of ["export * from 'missing';", 'export const load = id => import(id);']) {
+        write('../node_modules/wrapper/index.mjs', code);
+        assert.throws(() => beginBuild(root), { code: 'PLAYTEST_MODULE_INPUT' });
+    }
+});
+
+test('ordinary installed package bytes stay covered by the metadata scan', t => {
     const { write, put, hashes } = fixture(t);
     write('assets/play.mjs', "import 'rules';");
     put('../node_modules/rules/package.json', { exports: './index.mjs' });

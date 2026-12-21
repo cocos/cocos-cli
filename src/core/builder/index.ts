@@ -111,7 +111,11 @@ export async function createBuildTask<P extends Platform>(platform: P, options?:
     return new BuildTask(options.taskId, realOptions);
 }
 
-export async function build<P extends Platform>(platform: P, options?: IBuildCommandOption): Promise<IBuildResultData> {
+export type BeforeBuildRun = (options: Readonly<IBuildTaskOption>) => Promise<void>;
+
+export async function build<P extends Platform>(
+    platform: P, options?: IBuildCommandOption, beforeRun?: BeforeBuildRun,
+): Promise<IBuildResultData> {
     const startTime = Date.now();
     let buildSuccess = true;
     const restoreLogSink = newConsole.createLogSinkRestorer();
@@ -119,6 +123,9 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
     // 显示构建开始信息
     try {
         const builder = await createBuildTask(platform, options);
+        // The task owns the validated, merged options. Observe them once, after
+        // platform preparation and before any build steps can write output.
+        if (beforeRun) await beforeRun(builder.options);
         newConsole.buildStart(platform);
 
         // 监听构建进度

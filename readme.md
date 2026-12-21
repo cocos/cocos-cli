@@ -90,7 +90,7 @@ For detailed command documentation, see [Commands Documentation](docs/en/command
 
 ## Cocos game development Agent
 
-If your CLI uses downloadable engine parts and the project has no installed engine yet, run `cocos engine install --project .` first. Add `--platform web-mobile` to prepare a Web playtest before the first build. Use `cocos engine list --project .` to inspect installed parts without downloading anything.
+With a configured engine registry, `cocos agent install` uses the selected CLI to prepare missing base engine parts before validating the project binding. To prefetch the remaining Web parts, run `cocos engine install --project . --platform web-mobile`. Use `cocos engine list --project .` to inspect installed parts without downloading anything.
 
 Run this command in an existing game repository using the Cocos CLI Node.js runtime, version 22.17.0 or later. Playwright and Chromium are only needed for automated Web playtests.
 
@@ -119,6 +119,8 @@ At startup the Agent checks the Markdown and tools bundled with the local CLI. U
 
 Ask the Agent to run `cocos agent update` to onboard an existing Node installation, revisit a deferred update, or check a different CLI installation. The check runs offline and leaves the build SDK selection intact. Use `cocos agent install --upgrade` for manual migrations from older layouts.
 
+Upgrades keep legacy scripts and helpers by default. After migrating callers, a maintainer can explicitly run `cocos agent install --upgrade --cleanup-legacy` to remove unchanged, previously installed files. Known references or local edits prevent cleanup. Check dynamic callers yourself. If a Python preview launcher shares the new launcher's verification file, migration stops before overwriting it.
+
 The installer enables project hooks and respects existing explicit settings. The playtest host needs Node, Playwright and Chromium. Run `cocos tools --help` for the tool list and `cocos agent install --help` for installation options.
 
 An upgrade stops before replacing shared runtime dependencies that conflict with local changes. It can repair line-ending conversions when the original file matches the release manifest. The launcher still checks the exact client bytes before executing them.
@@ -145,6 +147,10 @@ npm run build:simulator:runtime
 The public API lives in `src/lib/simulator/simulator.ts` (generated types in `packages/cocos-cli-types/simulator.d.ts`). See [docs/en/simulator.md](docs/en/simulator.md) for an overview.
 
 ## 🧪 Testing
+
+### Browser playtest regressions
+
+Run `npm run test:playtest` from the CLI checkout to exercise managed replay and the standalone gate serially in a real browser. This opt-in command reuses installed tools and prepares missing Playwright or Chromium components in the user cache. Set `PLAYWRIGHT_MODULE` and `CHROME_PATH` to use specific installations. Setup failures exit nonzero. The shared PR workflow does not run this browser suite.
 
 ### Unit Tests
 

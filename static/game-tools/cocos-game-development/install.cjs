@@ -301,7 +301,7 @@ function planUpdate(project, { pinkDocs, web }) {
         planTree(project, layout, docsFiles(pinkDocs), SKILL_RECEIPT, { upgrade: true, automatic: true }),
         planTree(project, TOOLS_PATH, toolFiles(), TOOLS_RECEIPT, { upgrade: true, automatic: true }),
     ];
-    const { nextFiles, webInstall, webPending } = require('./web-playtest/install.cjs');
+    const { checkLegacyWeb, nextFiles, webInstall, webPending } = require('./web-playtest/install.cjs');
     const receipt = checkedPath(project, webInstall);
     const receiptHash = fileHash(receipt);
     if (lstat(checkedPath(project, webPending)) || Boolean(receiptHash) !== web) {
@@ -309,6 +309,7 @@ function planUpdate(project, { pinkDocs, web }) {
     }
     if (web) {
         const previous = validateHashes(readJSON(receipt));
+        checkLegacyWeb(project, previous);
         const generated = nextFiles(null, pinkDocs);
         const files = new Map(Object.entries(generated).map(([name, data]) => [name, { data, mode: 0o644 }]));
         plans.push(planFiles(project, { target: project, files, receipt, receiptHash, previous, upgrade: true, automatic: true }));
@@ -523,11 +524,10 @@ function addConfigFiles(configs, folder, include = () => true) {
     }
 }
 
-// A script can change directories before invoking a relative entry point. A
-// workflow can also declare its working directory after the run block. Treat
-// every declared directory as a possible base, without executing project code.
+// Reference checks are an additional veto on explicit cleanup. An empty
+// result never authorizes an ordinary upgrade to remove project files.
 function retiredReferences(layout, retired) {
-    const targets = retired.map(name => `${layout}/${name}`.toLowerCase());
+    const targets = retired.map(name => path.posix.join(layout, name).toLowerCase());
     const names = new Set(retired.map(name => path.posix.basename(name).toLowerCase()));
     return content => {
         const text = content.replace(/[\\/]+/g, '/').toLowerCase();
@@ -538,7 +538,7 @@ function retiredReferences(layout, retired) {
         if (matches('.')) return true;
 
         const defaults = text.matchAll(/\b(?:working-directory|cwd)["']?\s*:\s*["']?([^\s"',}]+)/g);
-        const changes = text.matchAll(/\b(?:cd|chdir|pushd|set-location|push-location)\s+(?:(?:\/d|--|-path)\s+)?["']?([^\s"'`;&|,)]+)/g);
+        const changes = text.matchAll(/\b(?:cd|chdir|pushd|set-location|push-location)\s+(?:(?:\/d|--|-(?:literal)?path)\s+)?["']?([^\s"'`;&|,)]+)/g);
         const bases = new Set(['.']);
         for (const [, dir] of [...defaults, ...changes]) {
             if (/[$%]/.test(dir)) return true; // An unresolved base might select this layout.
@@ -553,7 +553,7 @@ function retiredReferences(layout, retired) {
     };
 }
 
-function customReferences(project, layout, hashes, retired) {
+function automationReferences(project, layout, retired, ignored = []) {
     const gitHooks = gitHooksPath(project);
     if (layout !== TOOLS_PATH && gitHooks === path.join(project, layout, 'hooks')) return true;
     const configs = ['AGENTS.md', '.claude/settings.json', '.claude/settings.local.json', '.cocos-agent/web-request.py',
@@ -569,12 +569,33 @@ function customReferences(project, layout, hashes, retired) {
     if (isRecord(scripts) && Object.values(scripts).some(script => typeof script === 'string' && refersToRetired(script))) {
         return true;
     }
-    for (const filename of configs) {
+    // Local composite actions may delegate to other local actions. Inspect
+    // only their metadata, never execute a workflow or follow a project link.
+    const pending = new Set(configs);
+    for (const filename of pending) {
+        if (ignored.includes(filename)) continue;
         const info = lstat(filename);
         if (info?.isSymbolicLink()) return true;
         if (!info?.isFile()) continue;
-        if (refersToRetired(fs.readFileSync(filename, 'utf8'))) return true;
+        const content = fs.readFileSync(filename, 'utf8');
+        if (refersToRetired(content)) return true;
+        if (/\.ya?ml$/i.test(filename)) {
+            for (const [, location] of content.matchAll(/\buses\s*:\s*["']?\.\/([^"'\r\n#,}]*)/g)) {
+                const directory = path.posix.normalize(location.trim()).replace(/\/$/, '');
+                if (directory.includes('$') || pending.size > 1024) return true;
+                // A local reusable workflow is a file, already in the scan.
+                if (directory !== '.' && lstat(checkedPath(project, directory))?.isFile()) continue;
+                for (const name of ['action.yml', 'action.yaml']) {
+                    pending.add(checkedPath(project, path.posix.join(directory, name)));
+                }
+            }
+        }
     }
+    return false;
+}
+
+function customReferences(project, layout, hashes, retired) {
+    if (automationReferences(project, layout, retired)) return true;
     const folder = path.join(project, layout);
     if (!lstat(folder)?.isDirectory()) return false;
     for (const info of fs.readdirSync(folder, { recursive: true, withFileTypes: true })) {
@@ -605,8 +626,13 @@ function pruneEmptyParents(filename, root) {
     }
 }
 
-function finishMigration(project, pinkDocs, upgrade) {
-    if (!upgrade) return;
+function migrationOptions(values) {
+    if (values['cleanup-legacy'] && !values.upgrade) throw new Error('--cleanup-legacy 需要同时传 --upgrade。');
+    return { upgrade: Boolean(values.upgrade), cleanupLegacy: Boolean(values['cleanup-legacy']) };
+}
+
+function finishMigration(project, pinkDocs, { upgrade, cleanupLegacy }) {
+    if (!upgrade || !cleanupLegacy) return;
     const docs = pinkDocs ? DOCS_PATH : SKILL_PATH;
     const layouts = [
         [docs, SKILL_RECEIPT, name => !name.endsWith('.md')],
@@ -614,12 +640,19 @@ function finishMigration(project, pinkDocs, upgrade) {
     ];
     for (const [layout, receipt, isRetired] of layouts) {
         const target = checkedPath(project, layout);
-        const previous = readReceipt(checkedPath(project, receipt), layout);
+        const manifest = checkedPath(project, receipt);
+        const original = fileHash(manifest);
+        const previous = readReceipt(manifest, layout);
         const retired = Object.keys(previous).filter(isRetired);
         const oldReceipt = layout === docs ? checkedPath(target, OLD_RECEIPT) : null;
         if (retired.length === 0 && !(oldReceipt && lstat(oldReceipt)?.isFile())) continue;
-        if (customReferences(project, layout, previous, retired)) {
-            console.log(`保留 ${layout} 中仍被本地规则或 Hook 使用的旧工具；请核对引用后再次运行 --upgrade。`);
+        // A modified entry can import an unchanged helper. Keep the whole
+        // group, including its original hashes, until it can be retired safely.
+        if (retired.some(name => {
+            const current = localHash(target, name);
+            return current !== null && current !== previous[name];
+        }) || customReferences(project, layout, previous, retired)) {
+            console.log(`保留 ${layout} 中有本地修改或引用的旧工具和依赖。`);
             continue;
         }
         for (const name of retired) {
@@ -627,28 +660,30 @@ function finishMigration(project, pinkDocs, upgrade) {
             if (localHash(target, name) === previous[name]) {
                 fs.unlinkSync(filename);
                 pruneEmptyParents(filename, target);
-            } else if (lstat(filename)) {
-                console.log(`保留已有自定义文件：${filename}`);
-            }
+            } else if (lstat(filename)) throw new Error(`旧工具在清理期间发生变化，已保留：${filename}`);
+            // A file recreated by the project after cleanup is not ours.
+            delete previous[name];
         }
         if (oldReceipt && lstat(oldReceipt)?.isFile()) {
             readReceipt(oldReceipt, layout, true);
             fs.unlinkSync(oldReceipt);
         }
+        if (retired.length) writeFile(manifest, receiptBytes(previous, layout), 0o644, original);
     }
 }
 
 function main(argv) {
-    const flags = ['upgrade', 'project-entry', 'pink-docs', 'pink-playtest', 'help'];
+    const flags = ['upgrade', 'cleanup-legacy', 'project-entry', 'pink-docs', 'pink-playtest', 'help'];
     const options = Object.fromEntries(flags.map(name => [name, { type: 'boolean' }]));
     const { values, positionals } = parseArgs({ args: argv, options, allowPositionals: true });
     if (values.help) {
-        console.log('用法：node install.cjs 工程目录 [--upgrade] [--project-entry] [--pink-docs] [--pink-playtest]');
+        console.log('用法：node install.cjs 工程目录 [--upgrade [--cleanup-legacy]] [--project-entry] [--pink-docs] [--pink-playtest]');
         return;
     }
     if (positionals.length !== 1) throw new Error('请指定一个游戏工程路径。');
     const project = fs.realpathSync.native(path.resolve(positionals[0]));
-    const upgrade = Boolean(values.upgrade);
+    const migration = migrationOptions(values);
+    const { upgrade } = migration;
     const pinkDocs = Boolean(values['pink-docs']);
     if (values['pink-playtest'] && !pinkDocs) throw new Error('--pink-playtest 需要 --pink-docs。');
     const created = install(project, upgrade, pinkDocs);
@@ -658,7 +693,7 @@ function main(argv) {
     const startup = path.join(project, '.github/hooks/cocos-game-development-startup.json');
     if ((pinkDocs && (created || !upgrade)) || (upgrade && lstat(startup))) pinkStartupHook(project, pinkDocs, upgrade);
     if (values['pink-playtest']) pinkPlaytest(project, pinkDocs, upgrade, true);
-    finishMigration(project, pinkDocs, upgrade);
+    finishMigration(project, pinkDocs, migration);
     registerDistribution({ HERE, fileHash, jsonBytes, writeFile }, project);
 }
 
@@ -675,5 +710,6 @@ module.exports = {
     PACKAGE, HERE, MARKDOWN, DOCS_PATH, SKILL_PATH, TOOLS_PATH, PREVIEW_PIN,
     digest, jsonBytes, readJSON, isRecord, lstat, validateHashes, checkedPath, fileHash, matchesRelease, writeFile,
     validateProject, validateNodeRuntime, hasDocsInstall, install, planUpdate, finishMigration, projectEntry, installHookRuntime,
+    migrationOptions, automationReferences,
     progressHook, pinkStartupHook, pinkFeedback, pinkPlaytest, hookAction, hookConfig, legacyAction, writeHookConfig,
 };

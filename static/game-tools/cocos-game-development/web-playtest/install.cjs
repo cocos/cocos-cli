@@ -82,7 +82,29 @@ function assertExclusiveHook(project) {
     }
 }
 
-function installClient(project, tools = null, { upgrade = false, pinkDocs = true, legacyFiles } = {}) {
+// Python and Node share one launcher pin. Updating that pin while keeping
+// the Python launcher would silently disable an existing preview host.
+function checkLegacyWeb(project, previous, { upgrade, cleanupLegacy } = {}) {
+    const retired = legacyNames.filter(name => Object.hasOwn(previous, name));
+    if (!retired.length) return retired;
+    if (!upgrade || !cleanupLegacy) {
+        throw new Error('新旧试玩客户端共用启动校验文件。请先迁移旧调用方，再用 cocos agent install --upgrade --cleanup-legacy 替换旧试玩工具。');
+    }
+    checkPreviewScripts(project, retired);
+    const managed = [stopConfig, ...retired].map(name => path.join(project, name));
+    if (installer.automationReferences(project, '', retired, managed)) {
+        throw new Error('保留项目自动化仍引用的旧试玩工具，请先核对调用方。');
+    }
+    for (const name of retired) {
+        const current = installer.fileHash(installer.checkedPath(project, name));
+        if (current !== null && current !== previous[name]) {
+            throw new Error(`保留开发者修改过的旧试玩工具，请核对后重试：${name}`);
+        }
+    }
+    return retired;
+}
+
+function installClient(project, tools = null, { upgrade = false, cleanupLegacy = false, pinkDocs = true, legacyFiles } = {}) {
     project = fs.realpathSync.native(project);
     assertExclusiveHook(project);
     const file = installer.checkedPath(project, webInstall);
@@ -90,15 +112,7 @@ function installClient(project, tools = null, { upgrade = false, pinkDocs = true
     const managed = tools === null || oldReceipt !== null;
     const previous = oldReceipt ? installer.validateHashes(installer.readJSON(file)) :
         legacyFiles ? installer.validateHashes(legacyFiles) : {};
-    const retired = legacyNames.filter(name => Object.hasOwn(previous, name));
-    if (retired.length && !upgrade) throw new Error('迁移已有试玩工具需要显式传 --upgrade。');
-    if (retired.length) checkPreviewScripts(project, retired);
-    for (const name of retired) {
-        const current = installer.fileHash(installer.checkedPath(project, name));
-        if (current !== null && current !== previous[name]) {
-            throw new Error(`保留开发者修改过的旧试玩工具，请核对后重试：${name}`);
-        }
-    }
+    const retired = checkLegacyWeb(project, previous, { upgrade, cleanupLegacy });
     const generated = nextFiles(tools, pinkDocs);
     const targets = [];
     for (const [name, data] of Object.entries(generated)) {
@@ -163,13 +177,14 @@ function main(argv) {
     const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
         sdk: { type: 'string' }, engine: { type: 'string' }, node: { type: 'string' },
         playwright: { type: 'string', default: 'playwright' }, chrome: { type: 'string' },
-        upgrade: { type: 'boolean', default: false }, help: { type: 'boolean', short: 'h' },
+        upgrade: { type: 'boolean', default: false }, 'cleanup-legacy': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     } });
     if (values.help) {
-        console.log('Usage: node install.cjs <game> --sdk <cli> [--engine <sdk>] [--playwright <module>] [--chrome <executable>] [--upgrade]');
+        console.log('Usage: node install.cjs <game> --sdk <cli> [--engine <sdk>] [--playwright <module>] [--chrome <executable>] [--upgrade [--cleanup-legacy]]');
         return;
     }
     if (positionals.length !== 1 || !values.sdk) throw new Error('请选择已有游戏工程根目录并传入 --sdk。');
+    const migration = installer.migrationOptions(values);
     const project = fs.realpathSync.native(positionals[0]);
     const sdk = fs.realpathSync.native(values.sdk);
     if (!installer.lstat(path.join(sdk, 'dist/cli.js'))?.isFile()) throw new Error('所选 SDK 缺少 dist/cli.js');
@@ -181,11 +196,12 @@ function main(argv) {
     if (!playwright) throw new Error('找不到 Playwright，请安装或用 --playwright 指定已有模块的绝对路径');
     const chrome = values.chrome ? resolveExecutable(values.chrome) : '';
     if (values.chrome && !chrome) throw new Error('找不到所选 Chrome 可执行文件');
-    installClient(project, { sdk, node, playwright, chrome, ...(engine && { engine_override: engine }) }, { upgrade: values.upgrade });
+    installClient(project, { sdk, node, playwright, chrome, ...(engine && { engine_override: engine }) }, migration);
+    installer.finishMigration(project, true, migration);
     registerDistribution(installer, project);
 }
 
-module.exports = { clientSource, installClient, nextFiles, webInstall, webPending };
+module.exports = { clientSource, installClient, checkLegacyWeb, nextFiles, webInstall, webPending };
 if (require.main === module) {
     try { main(process.argv.slice(2)); } catch (error) {
         console.error(error.message);

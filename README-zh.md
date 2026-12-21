@@ -90,7 +90,7 @@ cocos --help
 
 ## Cocos 游戏开发 Agent
 
-使用按需下载引擎分包的 CLI 且尚未安装引擎时，先在游戏根目录运行 `cocos engine install --project .`。准备 Web 试玩时可加 `--platform web-mobile`，一次装好构建需要的分包。运行 `cocos engine list --project .` 可查看本地分包状态，不会触发下载。
+已配置引擎分包源时，`cocos agent install` 会通过所选 CLI 补齐缺少的基础分包，再核对项目引擎。需要提前准备 Web 构建分包时，可运行 `cocos engine install --project . --platform web-mobile`。运行 `cocos engine list --project .` 可查看本地分包状态，不会触发下载。
 
 在已有游戏的仓库根目录执行以下命令，沿用 Cocos CLI 的 Node.js 22.17.0 或以上。Playwright 和 Chromium 只在 Web 自动试玩需要时准备。
 
@@ -118,6 +118,8 @@ cocos tools playtest --serve
 开工时，Agent 会检查本机 CLI 自带的开发工具和 Markdown。没有变化时不增加提示。同一份更新只提醒一次。开发者明确同意后，Agent 执行回执中的 `cocos agent update --confirm <id>`，只写入发生变化的分发文件，保留本地修改和删除。关键运行时有冲突时，整批更新会在写入前停止。
 
 旧版 Node 工程首次接入、暂缓后想重新查看，或切换 CLI 安装目录时，可让 Agent 运行 `cocos agent update`。此检查不下载 CLI，也不改变构建 SDK。手动迁移旧布局仍可用 `cocos agent install --upgrade`。
+
+升级默认保留旧脚本和辅助文件。维护者确认已迁移调用方后，可显式运行 `cocos agent install --upgrade --cleanup-legacy` 清理原样保留的旧版分发文件。发现已知引用或本地修改时会保留相关文件，动态调用需由维护者核对。若旧 Python 试玩入口和新入口共用启动校验文件，安装器会在覆盖前停止并提示迁移。
 
 安装器会启用项目 Hook，并保留已有的显式设置。试玩宿主需要 Node、Playwright 和 Chromium。运行 `cocos tools --help` 查看可用工具，运行 `cocos agent install --help` 查看安装选项。
 
@@ -193,6 +195,10 @@ npm run update:repos
 ```
 
 ## 🧪 测试
+
+### 浏览器试玩回归
+
+在 CLI 仓库根运行 `npm run test:playtest`，用真实浏览器串行测试托管试玩和独立门禁。命令优先复用现有工具，缺少 Playwright 或 Chromium 时在用户缓存中按需准备。可用 `PLAYWRIGHT_MODULE` 和 `CHROME_PATH` 指定已有安装。环境准备失败会返回非零退出码。普通 PR 工作流不自动执行这组浏览器测试。
 
 ### 单元测试
 

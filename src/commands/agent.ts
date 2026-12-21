@@ -9,6 +9,7 @@ interface InstallOptions {
     playwright?: string;
     chrome?: string;
     upgrade?: boolean;
+    cleanupLegacy?: boolean;
     useProjectPreview?: boolean;
     withBrowser?: boolean;
 }
@@ -36,12 +37,14 @@ export class AgentCommand extends BaseCommand {
             .option('--use-project-preview', 'Register the existing project-owned JavaScript bench-preview client')
             .option('--with-browser', 'Provision Playwright and Chromium on this computer when missing')
             .option('--upgrade', 'Update distributed files while preserving local customizations')
+            .option('--cleanup-legacy', 'With --upgrade, remove unmodified legacy tools after migrating their callers')
             .action((options: InstallOptions) => {
                 const args = [resolve(options.project), ...gameSdkArgs(options.sdk)];
                 if (options.node) args.push('--node', options.node);
                 if (options.playwright) args.push('--playwright', options.playwright);
                 if (options.chrome) args.push('--chrome', options.chrome);
                 if (options.upgrade) args.push('--upgrade');
+                if (options.cleanupLegacy) args.push('--cleanup-legacy');
                 if (options.withBrowser) args.push('--with-browser');
                 if (options.useProjectPreview) args.push('--use-project-preview');
 

@@ -13,8 +13,8 @@ const maxFiles = 4096;
 const timeout = 6000;
 const changed = 2;
 const responseChanged = 3;
-// Older reports could omit runtime inputs even when marked complete.
-const captureVersion = 5;
+// Older reports could certify the page behind an invisible canvas.
+const captureVersion = 6;
 
 // Keep the decoded body hash comparable with the on-disk build proof. The
 // same bytes can execute differently under a new MIME type or document policy.
