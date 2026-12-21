@@ -118,6 +118,12 @@ Engine 和 CLI 的 ZIP 上传到临时文件后，脚本会核对 SHA-256。FTP 
 - `cli-info-*.json` 从 CLI 的 `package.json` 读取版本、名称、作者和兼容范围，`recommended_engine_version` 记录本次构建实际使用的引擎版本。补发 CLI 时只接受 `releaseType` 为 `electron` 的记录，`--cli-url` 只能覆盖地址。旧记录缺少该字段时，请先核实产物属于 Electron，再在本地记录中补上 `"releaseType": "electron"`。Node.js 发布目录可用 `--only engine` 单独补发引擎。生成 ZIP 时，`hash` 记录带 `sha256:` 前缀的 ZIP 摘要。
 - `engine-info-*.json` 记录本次使用的引擎版本、源码 commit、SDK revision、平台、架构和 Node ABI。`sha256` 是实际发布的 Engine ZIP 摘要。目录中存在 `engine-sdk-selection.json` 时，补发前始终核对 ZIP 摘要及记录中已有的引擎身份字段，填写 URL 或使用 `--engine-url` 不会跳过检查。本地复用下载的 SDK 时，可搭配 `--engine-sdk-receipt` 指定下载记录，并将原始 ZIP 以记录中的文件名放在记录旁。
 
+### PinK 平台插件入口
+
+平台包中 `pinkBuildPlatforms` 和 `pinkBuildPlugins` 声明的 `config`、`hooks` 和 `editorHooks` 必须指向随包发布的文件。加密后的脚本通过 `loader/*.cjs` 加载。编辑器钩子只在 PinK 扩展宿主中加载。平台根目录的 `package.nls.json` 和 `package.nls.<语言>.json` 会随 SDK 和 npm 组件一起发布。
+
+旧平台包可能仍指向已加密的 `dist/*.js`。配置了 `COCOS_PLATFORM_PROTECTION_REPO` 且允许自动补发时，CLI 会用新的发布 ID 重建这类 SDK 平台包一次，再检查新产物。请先更新打包工具的 `main` 和 `remote-key-management`，分别用于 SDK 和 npm 组件。已经生成且缺少入口的 CLI ZIP 需要重新打包。
+
 ### FTP 中断后补传并登记版本
 
 如果 `npm run release` 已打完 ZIP，在 FTP 阶段失败，请保留原来的 `.publish` 目录、发布子目录和 ZIP。在原 Windows 或 macOS 打包机的仓库根目录，使用原来的 `DOWNLOAD_BASE_URL` 和发布环境变量。以下示例取自文件名 `cocos-cli-win-261220121600-0.2.0-beta.4.zip` 中的 12 位时间戳。

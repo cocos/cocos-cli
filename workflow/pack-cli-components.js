@@ -31,6 +31,7 @@ const { spawnSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
 const { planSdk, isExcludedName } = require('./pack-sdk');
 const { platformRuntimePath, platformRuntimeContent } = require('./release-files');
+const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { writeArchive } = require('./pack-engine-parts');
 const { partnerName } = require('./platform-npm-record.cjs');
 const { withDirectoryLock, lockRecoveryHint } = require('./engine-parts');
@@ -322,6 +323,8 @@ async function planPlatformPlugins(directory, platformLockSha256) {
             }
         };
         await walk(root, '', new Set());
+        const paths = new Set(files.map(file => file.path));
+        assertPinkBuildEntries(manifest, entry, file => paths.has(`${PLATFORMS_DIR}/${entry}/${file}`));
         plugins.push({ component, platform, ...(partner ? { partner } : {}), title: `${platform} target (platform plugin ${entry})`, files });
     }
     return plugins;

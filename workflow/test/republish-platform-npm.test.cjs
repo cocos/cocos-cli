@@ -197,6 +197,13 @@ test('CLI release and SDK packing republish stale platform packages and retry by
     const sdkCallStart = prepare.mock.callCount();
     assert.equal((await packSdk(sdk)).releaseExtension.releaseLockSha256, firstLock);
     assert.deepEqual(prepare.mock.calls.slice(sdkCallStart).map(call => call.arguments[0].releaseLockSha256), [undefined, firstLock]);
+
+    // A fixed packer needs a fresh upload even when no PAL source commit changed.
+    stale.forceRebuild = true;
+    await fs.appendFile(join(repo, 'publisher.cjs'),
+        'require("node:assert/strict").match(process.argv.slice(2).join(" "), /^--partner cocos-cli --release-id cli-sdk-[a-f0-9-]+$/);\n');
+    git(repo, 'commit', '-qam', 'Expect a fresh SDK platform build');
+    assert.equal((await prepareReleaseFiles(input)).metadata.releaseLockSha256, firstLock);
 });
 
 test('npm uses the remote key branch and a unique release ID while SDK releases use cocos-cli on main', async t => {

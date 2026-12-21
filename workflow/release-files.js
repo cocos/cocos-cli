@@ -17,7 +17,7 @@ const legacySceneRuntimeFiles = [
 ];
 const platformsDir = 'packages/platforms';
 const platformRuntimeDirs = ['dist', 'static', 'i18n', 'tools', 'webgame'];
-const platformPatterns = [...platformRuntimeDirs.map(dir => `${dir}/**`), 'loader/**', 'node_modules/**', 'package.json', 'README*', 'LICENSE*', 'NOTICE*']
+const platformPatterns = [...platformRuntimeDirs.map(dir => `${dir}/**`), 'loader/**', 'node_modules/**', 'package.json', 'package.nls*.json', 'README*', 'LICENSE*', 'NOTICE*']
     .map(pattern => `${platformsDir}/*/${pattern}`);
 const sourceMapDirective = /^[\t ]*\/\/[#@][\t ]*sourceMappingURL[\t ]*=[^\r\n]*$|\/\*[#@][\t ]*sourceMappingURL[\t ]*=[^*\r\n]*\*\/[\t ]*$/gm;
 
@@ -33,10 +33,10 @@ function platformRuntimePath(file, { includeDependencies = false, includeDirecto
         const relative = children.join('/');
         if (includeDirectories && (!relative || relative === target)) return true;
         return relative === target + '/platform-loader.node'
-            || /^(?:config\.cjs|hooks\.cjs|extension-host\.cjs|loader\.cjs|modules\.json)$/.test(relative);
+            || /^(?:(?:config|hooks|extension-host|pink-\d+|loader)\.cjs|modules\.json)$/.test(relative);
     }
     if (!platformRuntimeDirs.includes(area)) {
-        return children.length === 0 && /^(?:package\.json$|README|LICENSE|NOTICE)/i.test(area);
+        return children.length === 0 && /^(?:package(?:\.nls(?:\.[\w-]+)?)?\.json$|README|LICENSE|NOTICE)/i.test(area);
     }
     return !children.some(part => /^(?:\.|__tests__$|tests?$)/i.test(part)) && !/\.(?:map|jsx|tsx?|mts|cts)$/i.test(file);
 }

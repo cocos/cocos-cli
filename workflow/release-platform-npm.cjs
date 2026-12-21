@@ -6,6 +6,7 @@ const { tmpdir } = require('node:os');
 const { join, posix } = require('node:path');
 const tar = require('tar');
 const { downloadFromMirror } = require('./release-engine-sdk');
+const { assertPinkBuildEntries, MissingPinkEntryError } = require('./pink-build-entries.cjs');
 const { receiptName, platformNpmRoot, platformReleaseLockDirectory, platformReleaseLockUrl, parsePlatformReleaseLock, maxLockBytes,
     validatePlatformNpmRecord, assertEncryptedModules, platformNpmFilename, sha256File, npmComponentsDefaults, npmComponentsChannel } = require('./platform-npm-record.cjs');
 
@@ -163,6 +164,16 @@ async function readPlatformNpm(archive, workspace, plugin, record, target, keyId
     const ids = JSON.parse(await fs.readFile(join(output, moduleList), 'utf8'));
     assertEncryptedModules(ids, paths, platform);
     const runtimeIds = ids.filter(id => !probeIds.has(id));
+    try {
+        assertPinkBuildEntries(packaged, platform, entry => selectedNames.has(entry));
+    } catch (error) {
+        // Older packers sealed these modules without rewriting the PinK manifest. The PAL commit may still be current.
+        if (!(error instanceof MissingPinkEntryError) || keyIdentity) throw error;
+        if (error.file !== 'package.nls.json' && !runtimeIds.includes(error.file) && !runtimeIds.includes(error.file + '.js')) throw error;
+        const stale = new StalePlatformNpmError(error.message + '. Rebuild the SDK platform packages with the updated packer.');
+        stale.forceRebuild = true;
+        throw stale;
+    }
     if (!runtimeIds.length) throw new Error('Platform archive is missing runtime modules: ' + platform);
     const browserView = packaged.contributes.pinkBuilder?.customView?.replace(/^\.\//, '');
     const extensionHost = packaged.contributes.pinkBuilder?.customExtensionHost?.replace(/^\.\//, '');

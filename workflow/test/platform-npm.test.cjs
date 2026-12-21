@@ -113,6 +113,16 @@ test('a CDN npm platform package must carry the matching server-managed key iden
     payload['loader/extension-host.cjs'] = 'host';
     await fs.writeFile(join(root, 'loader/extension-host.cjs'), 'host');
     assert.ok((await unpack(keyIdentity, keyIdentity)).files.some(file => file.path.endsWith('/loader/extension-host.cjs')));
+    manifest.contributes.pinkBuildPlatforms = [{ config: './dist/config.js' }];
+    await assert.rejects(unpack(undefined, undefined, false), error =>
+        error instanceof require('../release-platform-npm.cjs').StalePlatformNpmError && error.forceRebuild);
+    await assert.rejects(unpack(keyIdentity, keyIdentity), /Missing PinK platform entry: sudv2\/dist\/config.js/);
+    manifest.contributes.pinkBuildPlatforms[0].config = './loader/config.cjs';
+    manifest.contributes.pinkBuildPlugins = [{ hooks: './loader/config.cjs', editorHooks: './loader/pink-1.cjs' }];
+    await assert.rejects(unpack(keyIdentity, keyIdentity), /Missing PinK platform entry: sudv2\/loader\/pink-1.cjs/);
+    payload['loader/pink-1.cjs'] = 'editor';
+    await fs.writeFile(join(root, 'loader/pink-1.cjs'), 'editor');
+    assert.ok((await unpack(keyIdentity, keyIdentity)).files.some(file => file.path.endsWith('/loader/pink-1.cjs')));
     manifest.contributes.pinkBuilder.customView = './dist/view/build-config.js';
     await assert.rejects(unpack(keyIdentity, keyIdentity), /missing.*build-config\.js/i);
 });

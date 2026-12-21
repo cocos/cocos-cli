@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { assertEncryptedModules } = require('./platform-npm-record.cjs');
+const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 
 const cliRoot = resolve(__dirname, '..');
 
@@ -71,6 +72,7 @@ async function prepareReleaseFiles(options) {
         if (!match) continue;
         const prefix = file.path.slice(0, -'package.json'.length);
         const manifest = await readJson(file);
+        assertPinkBuildEntries(manifest, match[1], entry => platformFiles.has(prefix + entry));
         platformManifests.set(prefix.slice(0, -1), manifest);
         if (Object.hasOwn(manifest, 'cocosPlatformKey')) {
             throw new Error('Cannot use a server-managed platform package in the SDK: ' + match[1]);
@@ -110,7 +112,7 @@ async function selectReleaseFiles({ root, files, target, dryRun = false, publish
             console.warn(error.message);
             console.log('Publishing current platform npm packages from the configured protection repository');
             const { republishPlatformNpm } = require('./republish-platform-npm.cjs');
-            const releaseLockSha256 = await republishPlatformNpm(root, repository);
+            const releaseLockSha256 = await republishPlatformNpm(root, repository, { forceRebuild: error.forceRebuild });
             return validateResult(await preparePlatformNpmFiles({ files, releaseLockSha256 }));
         }
     }
