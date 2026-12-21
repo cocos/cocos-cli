@@ -653,6 +653,54 @@ test('release excludes only the selected Engine ZIP and original receipt inside 
     assert.deepEqual(files.sort(), ['downloads [local]/runtime.zip', 'static/original-engine.zip']);
 });
 
+test('release verifies the whole source once and emits reusable tool records after glob exclusions', async t => {
+    const { ToolDownloader } = require('../download-tools');
+    const { installedDigest } = require('../tool-integrity');
+    const root = fixture(t), output = fixture(t);
+    const manifest = {};
+    const tools = getToolsForPlatform('win32');
+    const omissions = {
+        PVRTexTool_win32: '__MACOSX/._PVRTexToolCLI.exe',
+        cmft: '__MACOSX/._cmftRelease64.exe',
+        LightFX: '.DS_Store',
+        'lightmap-tools': 'nested/.DS_Store',
+        'quickgame-toolkit': 'node_modules/example/.gitattributes',
+        'huawei-rpk-tools': 'node_modules/example/.gitignore',
+    };
+    for (const { dist, url, requiredFile, sha256 } of tools) {
+        const prefix = 'static/tools/' + dist + '/';
+        write(root, prefix + requiredFile, 'tool');
+        if (omissions[dist]) write(root, prefix + omissions[dist], 'omitted');
+        manifest[dist] = { url, sha256, installedSha256: await installedDigest(path.join(root, prefix)) };
+    }
+    write(root, toolManifestPath, manifest);
+    const collect = () => collectReleaseFiles(root, ['**/.gitattributes', '**/.gitignore'], 'win32', { requireTools: true });
+    const read = t.mock.method(fs.promises, 'readFile');
+    const { files, toolManifest } = await collect();
+    const reads = read.mock.calls.map(call => call.arguments[0]);
+    read.mock.restore();
+    const cmft = tools.find(tool => tool.dist === 'cmft');
+    assert.equal(reads.filter(file => file === path.join(root, 'static/tools/cmft', cmft.requiredFile)).length, 1);
+    for (const file of files) {
+        if (file === toolManifestPath) write(output, file, toolManifest);
+        else await copyReleaseFile(path.join(root, file), path.join(output, file), file);
+    }
+    const downloader = new ToolDownloader({ projectRoot: output });
+    downloader.downloadFile = async () => assert.fail('A packaged tool should be reusable');
+    for (const [index, tool] of tools.entries()) {
+        const { dist } = tool;
+        if (omissions[dist]) {
+            assert.ok(!files.includes('static/tools/' + dist + '/' + omissions[dist]));
+            assert.notEqual(toolManifest[dist].installedSha256, manifest[dist].installedSha256);
+        } else assert.deepEqual(toolManifest[dist], manifest[dist]);
+        assert.equal(toolManifest[dist].sha256, manifest[dist].sha256);
+        assert.ok((await downloader.processTool(tool, index, tools.length)).skipped, dist);
+    }
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, toolManifestPath))), manifest);
+    write(root, 'static/tools/cmft/' + omissions.cmft, 'changed after installation');
+    await assert.rejects(collect(), /integrity mismatch: cmft/);
+});
+
 test('release checks the final file list for platform tool entries', async t => {
     for (const platform of ['win32', 'darwin']) {
         const root = fixture(t);

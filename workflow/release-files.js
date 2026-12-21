@@ -1,7 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { copy } = require('fs-extra');
-const { matchesInstallation, installedDigest } = require('./tool-integrity');
+const { verifiedInstalledDigest, installedDigest } = require('./tool-integrity');
 const { foreignHostTool } = require('./host-tools');
 const { globby } = require('globby');
 const { getToolsForPlatform, isKnownToolUrl, platformVariantToolDirs } = require('./download-tools');
@@ -43,7 +43,9 @@ function platformRuntimePath(file, { includeDependencies = false, includeDirecto
 }
 
 async function collectReleaseFiles(rootDir, ignore, platform = process.platform, { receiptPath, artifactName, requireTools = false, includePlatforms = true } = {}) {
-    ignore = [...ignore, ...privateFiles, '**/__MACOSX/**', '**/.DS_Store'];
+    ignore = [...ignore, ...privateFiles, '**/__MACOSX/**', '**/.DS_Store',
+        // Match the ZIP exclusions before hashing the tool payload.
+        'static/tools/**/*.DS_Store', 'static/tools/**/*.Thumbs.db'];
     const tools = getToolsForPlatform(platform);
     // Globs with a literal prefix start inside that directory, even with link traversal disabled.
     const inputDirs = ['static', toolsDir, 'packages', ...tools.map(tool => toolsDir + '/' + tool.dist)];
@@ -91,41 +93,46 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform,
     const sourceManifest = toolFiles.includes(toolManifestPath)
         ? JSON.parse(await fs.readFile(path.join(rootDir, toolManifestPath), 'utf8')) : {};
     const included = new Set(files.filter(file => file.startsWith(toolsDir + '/')));
-    const trimmed = new Set(toolFiles.filter(file => !included.has(file)).map(file => file.split('/')[2]));
+    // Globs can omit files before host filtering, so any scanned tool may
+    // have a smaller payload than the original installation.
+    const scanned = new Set(toolFiles.map(file => file.split('/')[2]));
     for (const tool of tools) {
         const { dist, requiredFile } = tool;
         if (requireTools && requiredFile) {
             const entry = `${toolsDir}/${dist}/${requiredFile}`;
             const stat = included.has(entry) && await fs.lstat(path.join(rootDir, entry));
             if (!stat || !stat.isFile() || !stat.size) throw new Error('Missing or empty release tool: ' + entry);
-            if (!await matchesInstallation(path.join(rootDir, toolsDir, dist), tool, sourceManifest[dist])) {
-                throw new Error('Release tool integrity mismatch: ' + dist + '. Run npm run download-tools.');
-            }
             if (platform === 'darwin' && process.platform !== 'win32' && !path.extname(requiredFile) && !(stat.mode & 0o111)) {
                 throw new Error('Release tool is not executable: ' + entry);
             }
         }
     }
-    return { files, toolManifest: await filterToolManifest(rootDir, platform, included, sourceManifest, { trimmed }) };
+    const toolManifest = await filterToolManifest(rootDir, platform, included, sourceManifest, { trimmed: scanned, requireTools });
+    return { files, toolManifest };
 }
 
-async function filterToolManifest(root, platform, included, sourceManifest, { trimmed, dryRun = false }) {
+async function filterToolManifest(root, platform, included, sourceManifest, { trimmed, dryRun = false, requireTools = false }) {
     const installed = new Set([...included].map(file => file.split('/')[2]));
     const toolManifest = {};
     for (const tool of getToolsForPlatform(platform)) {
         const { dist, url } = tool;
         if (!installed.has(dist) && !trimmed.has(dist)) continue;
         const record = sourceManifest[dist];
+        const prefix = toolsDir + '/' + dist + '/';
+        const include = file => included.has(prefix + file);
+        if (requireTools && tool.requiredFile) {
+            const installedSha256 = await verifiedInstalledDigest(path.join(root, prefix), tool, record, include);
+            if (!installedSha256) throw new Error('Release tool integrity mismatch: ' + dist + '. Run npm run download-tools.');
+            toolManifest[dist] = { ...record, installedSha256 };
+            continue;
+        }
         const legacy = dryRun && isKnownToolUrl(tool, record?.url);
         if (platformVariantToolDirs.has(dist) && record?.url !== url && !legacy) {
             throw new Error(`Tool ${dist} has no matching download record for ${platform}. Check the setup:dev tool download log.`);
         }
         if (!record || !installed.has(dist)) continue;
-        // Verify the full download first. Only the output record describes the
-        // subset shipped to this host, never overwrite the source cache digest.
         if (record.installedSha256 && trimmed.has(dist)) {
-            const prefix = toolsDir + '/' + dist + '/';
-            const installedSha256 = await installedDigest(path.join(root, prefix), file => included.has(prefix + file));
+            const installedSha256 = await installedDigest(path.join(root, prefix), include);
             toolManifest[dist] = { ...record, installedSha256 };
         } else toolManifest[dist] = record;
     }
