@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import BuildCommand from '../src/commands/build';
+import { takeBuildObserver } from '../src/core/base/build-observer';
 import { ensureMangleConfig, defaultMangleConfig } from '../src/core/builder/worker/builder/asset-handler/script/default-mangle-config';
 import { parseMangleConfig } from '../src/core/builder/worker/builder/asset-handler/script/mangle-config-parser';
 
@@ -60,7 +61,9 @@ describe('Web playtest proof with effective builder options', () => {
         const config = join(dir, 'build.json');
         writeFileSync(config, JSON.stringify(options));
         const output = join(project, 'build');
-        mockBuild.mockImplementation(async (_platform, raw, beforeRun) => {
+        mockBuild.mockImplementation(async (_platform, raw) => {
+            const beforeRun = takeBuildObserver(raw);
+            if (!beforeRun) throw new Error('Missing build observer');
             const { PluginManager } = await import('../src/core/builder/manager/plugin');
             const manager = new PluginManager();
             jest.spyOn(manager, 'checkCommonOptionByKey').mockResolvedValue({ valid: true });

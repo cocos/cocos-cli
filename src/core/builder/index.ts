@@ -14,6 +14,7 @@ import BuildMiddleware from './build.middleware';
 import { BuildGlobalInfo } from './share/global';
 import { initBuildCore } from './core';
 import { ensureEnginePlatform } from '../engine/parts';
+import { takeBuildObserver } from '../base/build-observer';
 export { clearCache } from './cache';
 export type { BuildCacheScope, ClearCacheOptions, ClearCacheResult } from './cache';
 // 预览也要用的两个接口实现在 core 里，这里照原样导出
@@ -111,17 +112,14 @@ export async function createBuildTask<P extends Platform>(platform: P, options?:
     return new BuildTask(options.taskId, realOptions);
 }
 
-export type BeforeBuildRun = (options: Readonly<IBuildTaskOption>) => Promise<void>;
-
-export async function build<P extends Platform>(
-    platform: P, options?: IBuildCommandOption, beforeRun?: BeforeBuildRun,
-): Promise<IBuildResultData> {
+export async function build<P extends Platform>(platform: P, options?: IBuildCommandOption): Promise<IBuildResultData> {
     const startTime = Date.now();
     let buildSuccess = true;
     const restoreLogSink = newConsole.createLogSinkRestorer();
 
     // 显示构建开始信息
     try {
+        const beforeRun = takeBuildObserver(options);
         const builder = await createBuildTask(platform, options);
         // The task owns the validated, merged options. Observe them once, after
         // platform preparation and before any build steps can write output.

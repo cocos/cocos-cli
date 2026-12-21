@@ -10,6 +10,7 @@ import { gameToolPath } from './tools';
 import { getEnginePathOverride, GlobalPaths } from '../global';
 import { resolveBuiltinExtensionsRoot } from '../core/extension-roots';
 import { resolveToRaw } from '../core/base/utils/path';
+import { withBuildObserver } from '../core/base/build-observer';
 
 interface BuildConfigProof {
     path: string;
@@ -64,11 +65,12 @@ async function buildForPlaytest(
     const launcher = new Launcher(project);
     try {
         let finish: ((dest: string) => void) | undefined;
-        const result = await launcher.build(options.platform, options, async effective => {
+        const request = withBuildObserver(options, async effective => {
             const inputs = webBuildInputs(realpathSync.native(project), effective);
             if (effective.mangleProperties) await ensureMangleConfig(project);
             finish = require(gameToolPath('scripts/playtest-gate.cjs')).beginBuild(project, inputs, buildConfig);
         });
+        const result = await launcher.build(options.platform, request);
         if (result.code === BuildExitCode.BUILD_SUCCESS) {
             if (!finish) throw new Error('The builder did not expose the effective Web build inputs.');
             finish(result.dest);

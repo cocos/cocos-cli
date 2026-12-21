@@ -1,3 +1,5 @@
+import { withBuildObserver } from '../../base/build-observer';
+
 const mockEnsureEnginePlatform = jest.fn(async (_platform: string) => [] as string[]);
 const mockBuildTask = jest.fn();
 const mockCheckPlatform = jest.fn(() => true);
@@ -64,13 +66,26 @@ describe('createBuildTask', () => {
         const merged = { platform: 'web-mobile', engineInfo: { typescript: { path: '/compiler' } } };
         (pluginManager.checkOptions as jest.Mock).mockResolvedValueOnce(merged);
         const seen = jest.fn(async () => {});
-        await build('web-mobile', {}, seen);
+        await build('web-mobile', withBuildObserver({}, seen));
         expect(seen).toHaveBeenCalledWith(merged);
         expect(mockBuildTask.mock.calls[0][1]).toBe(merged);
-        const raw = { skipCheck: true };
-        await build('web-mobile', raw, seen);
+        const raw = withBuildObserver({ skipCheck: true }, seen);
+        await build('web-mobile', raw);
         expect(seen).toHaveBeenLastCalledWith(raw);
         expect(pluginManager.checkOptions).toHaveBeenCalledTimes(1);
+    });
+
+    it('observes only the requested build, once, without serializing the callback', async () => {
+        const { build } = await import('../index');
+        const seen = jest.fn(async () => {});
+        const plain = { skipCheck: true };
+        const request = withBuildObserver(plain, seen);
+        expect(Reflect.ownKeys(request)).toEqual(Reflect.ownKeys(plain));
+        await build('web-mobile', plain);
+        expect(seen).not.toHaveBeenCalled();
+        await build('web-mobile', request);
+        await build('web-mobile', request);
+        expect(seen).toHaveBeenCalledTimes(1);
     });
 
     it('installs the engine parts of the platform before the task exists, for callers that run the task themselves', async () => {
