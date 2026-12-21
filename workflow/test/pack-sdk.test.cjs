@@ -138,6 +138,31 @@ test('local SDK plugins keep their runtime dependency tree without duplicating h
     assert.equal(manifest.files.filter(file => file.path === 'node_modules/shared/index.js').length, 1);
 });
 
+test('local SDK resolves dotted PinK entry names when the .js suffix is omitted', async t => {
+    const options = fixture(t);
+    const prefix = 'packages/platforms/example/';
+    const config = './dist/pink.config';
+    write(options.source, prefix + 'package.json', {
+        name: 'example', contributes: { pinkBuildPlatforms: [{ config }] },
+    });
+    write(options.source, prefix + 'dist/pink.config.js', 'module.exports = { ready: true };');
+    await packSdk(options);
+    assert.deepEqual(require(path.join(options.output, prefix, config)), { ready: true });
+});
+
+test('explicit PinK script suffixes must match the packaged file', async t => {
+    const options = fixture(t);
+    const prefix = 'packages/platforms/example/';
+    for (const suffix of ['js', 'cjs']) {
+        const hooks = './dist/pink.hooks.' + suffix;
+        write(options.source, prefix + 'package.json', {
+            name: 'example', contributes: { pinkBuildPlugins: [{ hooks }] },
+        });
+        write(options.source, prefix + hooks + '.js', 'module.exports = {};');
+        await assert.rejects(packSdk(options), { message: 'Missing PinK platform entry: example/' + hooks.slice(2) });
+    }
+});
+
 test('local SDK packaging walks the loader directory and keeps only the target OS and architecture', async t => {
     const options = fixture(t);
     const prefix = 'packages/platforms/example/loader/';

@@ -24,7 +24,8 @@ function assertPinkBuildEntries(manifest, platform, hasFile) {
                 if (!file || /[:\x00-\x1f]/.test(file) || file.split('/').some(part => !part || part === '.' || part === '..')) {
                     throw new Error('Invalid ' + group + ' ' + field + ' in ' + platform);
                 }
-                if (hasFile(file) || (!/\.[^/]+$/.test(file) && hasFile(file + '.js'))) continue;
+                // A dot can be part of the module name, as in ./dist/pink.config.
+                if (hasFile(file) || (!/\.(?:js|cjs)$/.test(file) && hasFile(file + '.js'))) continue;
                 throw new MissingPinkEntryError(platform, file);
             }
         }
