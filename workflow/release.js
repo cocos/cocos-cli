@@ -18,6 +18,7 @@ const { uploadReleaseArchives, validateFtpEnvironment, checkEngineRebuild } = re
 const { buildEngineSimulator, portableCcDeclarations, validateEngineOutputs } = require('./pack-sdk');
 const { assertEnginePartsSource, planVerifiedSdkParts } = require('./pack-engine-parts');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
+const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { packReleaseCliComponents, packReleaseEngineParts, resolveNpmComponentsSource } = require('./release-cli-components');
 const { findNativeBinaries, signBinaryFile, notarizeNativeBinaries } = require('./release-macos-sign.cjs');
 
@@ -261,6 +262,7 @@ async function scanProjectFiles(upload) {
         root: context.rootDir, files: files.map(file => ({ path: file })), target: 'release', publishPlatformNpm: upload,
     });
     context.allFiles = prepared.files;
+    context.platformManifests = prepared.platformManifests;
     context.installPlatformDependencies = usesPlatformReleaseLock()
         ? prepared.metadata.installPlatformDependencies : [];
     context.toolManifest = toolManifest;
@@ -608,6 +610,12 @@ async function buildRelease(config, outputs) {
 
     const pack = async () => {
         await removePrivateReleaseFiles(extensionDir());
+        // Installation, rebuilds and signing can change the files after the initial scan.
+        for (const directory of context.platformManifests.keys()) {
+            const root = path.join(extensionDir(), directory);
+            const manifest = await fs.readJson(path.join(root, 'package.json'));
+            assertPinkBuildEntries(manifest, directory, file => fs.statSync(path.join(root, file), { throwIfNoEntry: false })?.isFile());
+        }
         if (config.zip) {
             console.log('Creating ZIP archive...');
             const dir = extensionDir();

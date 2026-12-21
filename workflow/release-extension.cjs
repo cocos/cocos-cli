@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { assertEncryptedModules } = require('./platform-npm-record.cjs');
+const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 
 const cliRoot = resolve(__dirname, '..');
 
@@ -71,6 +72,7 @@ async function prepareReleaseFiles(options) {
         if (!match) continue;
         const prefix = file.path.slice(0, -'package.json'.length);
         const manifest = await readJson(file);
+        assertPinkBuildEntries(manifest, match[1], entry => platformFiles.has(prefix + entry));
         platformManifests.set(prefix.slice(0, -1), manifest);
         if (Object.hasOwn(manifest, 'cocosPlatformKey')) {
             throw new Error('Cannot use a server-managed platform package in the SDK: ' + match[1]);
@@ -102,16 +104,24 @@ async function prepareReleaseFiles(options) {
 async function selectReleaseFiles({ root, files, target, dryRun = false, publishPlatformNpm = true }) {
     if (usesPlatformReleaseLock()) {
         const { preparePlatformNpmFiles, StalePlatformNpmError } = require('./release-platform-npm.cjs');
-        try {
-            return validateResult(await preparePlatformNpmFiles({ files, dryRun }));
-        } catch (error) {
-            const repository = process.env.COCOS_PLATFORM_PROTECTION_REPO?.trim();
-            if (!(error instanceof StalePlatformNpmError) || dryRun || !repository || !publishPlatformNpm) throw error;
-            console.warn(error.message);
-            console.log('Publishing current platform npm packages from the configured protection repository');
-            const { republishPlatformNpm } = require('./republish-platform-npm.cjs');
-            const releaseLockSha256 = await republishPlatformNpm(root, repository);
-            return validateResult(await preparePlatformNpmFiles({ files, releaseLockSha256 }));
+        const repository = process.env.COCOS_PLATFORM_PROTECTION_REPO?.trim();
+        let releaseLockSha256;
+        let forceRebuild = false;
+        for (;;) {
+            try {
+                return validateResult(await preparePlatformNpmFiles({ files, dryRun, releaseLockSha256 }));
+            } catch (error) {
+                if (!(error instanceof StalePlatformNpmError) || dryRun || !repository || !publishPlatformNpm) throw error;
+                // Refreshing a stale lock can reuse a package with missing entries.
+                // Only that case can escalate to a rebuild, and a rebuild is always final.
+                if (forceRebuild || (releaseLockSha256 && !error.forceRebuild)) throw error;
+                forceRebuild = Boolean(error.forceRebuild);
+                console.warn(error.message);
+                console.log(forceRebuild ? 'Rebuilding platform npm packages with a new release ID'
+                    : 'Publishing current platform npm packages from the configured protection repository');
+                const { republishPlatformNpm } = require('./republish-platform-npm.cjs');
+                releaseLockSha256 = await republishPlatformNpm(root, repository, { forceRebuild });
+            }
         }
     }
     const directory = process.env.COCOS_RELEASE_EXTENSION_DIR;

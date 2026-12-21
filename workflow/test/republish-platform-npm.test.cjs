@@ -153,8 +153,7 @@ test('a legacy publisher can acquire the lock while the new publisher is startin
     await assert.rejects(fs.stat(sibling), { code: 'ENOENT' });
 });
 
-test('CLI release and SDK packing republish stale platform packages and retry by the published SHA', async t => {
-    const { cli, repo, sibling } = await fixture(t);
+function usePlatformRelease(t, repo) {
     const env = { COCOS_NPM_URL: 'https://packages.example.test/internal/', COCOS_PLATFORM_PROTECTION_REPO: repo };
     const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
     t.after(() => {
@@ -164,7 +163,56 @@ test('CLI release and SDK packing republish stale platform packages and retry by
         }
     });
     Object.assign(process.env, env);
+}
 
+test('a refreshed SDK lock can reuse an old package that needs one forced rebuild', async t => {
+    usePlatformRelease(t, 'fixture');
+    const stale = new platformNpm.StalePlatformNpmError('Outdated platform commits');
+    const missing = new platformNpm.StalePlatformNpmError('Missing PinK entry');
+    missing.forceRebuild = true;
+    const failed = new Error('Archive download failed');
+    const input = { root: 'cli', target: 'release', files: [] };
+    const published = [];
+    const locks = [];
+    let failures = [stale, missing];
+    t.mock.method(require('../republish-platform-npm.cjs'), 'republishPlatformNpm', async (root, repo, { forceRebuild }) => {
+        published.push(forceRebuild);
+        assert.ok(published.length <= 2, 'too many publication attempts');
+        return forceRebuild ? secondLock : firstLock;
+    });
+    t.mock.method(platformNpm, 'preparePlatformNpmFiles', async ({ releaseLockSha256, files }) => {
+        locks.push(releaseLockSha256);
+        if (failures.length) throw failures.shift();
+        return { files, metadata: { releaseLockSha256 } };
+    });
+
+    assert.equal((await prepareReleaseFiles(input)).metadata.releaseLockSha256, secondLock);
+    assert.deepEqual(locks, [undefined, firstLock, secondLock]);
+    assert.deepEqual(published, [false, true]);
+
+    for (const [errors, expected] of [
+        [[stale, stale], [false]],
+        [[stale, failed], [false]],
+        [[missing, missing], [true]],
+        [[stale, missing, missing], [false, true]],
+    ]) {
+        published.length = 0;
+        failures = [...errors];
+        await assert.rejects(prepareReleaseFiles(input), error => error === errors.at(-1));
+        assert.deepEqual(published, expected);
+    }
+
+    published.length = 0;
+    for (const options of [{ dryRun: true }, { publishPlatformNpm: false }]) {
+        failures = [missing];
+        await assert.rejects(prepareReleaseFiles({ ...input, ...options }), error => error === missing);
+    }
+    assert.deepEqual(published, []);
+});
+
+test('CLI release and SDK packing republish stale platform packages and retry by the published SHA', async t => {
+    const { cli, repo, sibling } = await fixture(t);
+    usePlatformRelease(t, repo);
     const files = [{ path: 'dist/index.js' }];
     const input = { root: cli, files, target: 'release' };
     const stale = new platformNpm.StalePlatformNpmError('Stale platform package');
@@ -197,6 +245,13 @@ test('CLI release and SDK packing republish stale platform packages and retry by
     const sdkCallStart = prepare.mock.callCount();
     assert.equal((await packSdk(sdk)).releaseExtension.releaseLockSha256, firstLock);
     assert.deepEqual(prepare.mock.calls.slice(sdkCallStart).map(call => call.arguments[0].releaseLockSha256), [undefined, firstLock]);
+
+    // A fixed packer needs a fresh upload even when no PAL source commit changed.
+    stale.forceRebuild = true;
+    await fs.appendFile(join(repo, 'publisher.cjs'),
+        'require("node:assert/strict").match(process.argv.slice(2).join(" "), /^--partner cocos-cli --release-id cli-sdk-[a-f0-9-]+$/);\n');
+    git(repo, 'commit', '-qam', 'Expect a fresh SDK platform build');
+    assert.equal((await prepareReleaseFiles(input)).metadata.releaseLockSha256, firstLock);
 });
 
 test('npm uses the remote key branch and a unique release ID while SDK releases use cocos-cli on main', async t => {

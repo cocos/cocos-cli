@@ -466,8 +466,11 @@ test('the npm release packs every freshly published platform instead of reusing 
             { path: configPath, mode: 0o644, content: Buffer.from(expectedReleaseId) },
             { path: 'packages/platforms/wechat/package.json', mode: 0o644, content: JSON.stringify({
                 name: 'wechat', cocosPlatformKey: { ...platformKey, platformCode: 'wechatgame', releaseId: expectedReleaseId },
-                contributes: { builder: { register: true, platform: 'wechatgame' } },
+                contributes: { builder: { register: true, platform: 'wechatgame' },
+                    pinkBuildPlatforms: [{ platform: 'wechatgame', editorHooks: './loader/pink-2.cjs' }] },
             }) },
+            { path: 'packages/platforms/wechat/loader/pink-2.cjs', mode: 0o644, content: 'editor' },
+            { path: 'packages/platforms/wechat/package.nls.zh.json', mode: 0o644, content: '{}' },
             { path: 'packages/platforms/wechat/loader/' + host + '/platform-loader.node', mode: 0o755, content: Buffer.from('wechat loader') },
             { path: wechatPath, mode: 0o644, content: Buffer.from('wechat-' + expectedReleaseId) },
         ] };
@@ -485,6 +488,13 @@ test('the npm release packs every freshly published platform instead of reusing 
     assert.equal(index.partners[keyPartner].platforms.openpaas, partnerComponent);
     assert.equal(index.platforms.wechatgame, undefined);
     assert.equal(index.partners[keyPartner].platforms.wechatgame, 'platform-wechat-' + keyPartner);
+    const wechat = index.partners[keyPartner].components['platform-wechat-' + keyPartner].artifacts[host];
+    const wxArchive = path.join(temporary(t), 'wechat.tgz');
+    fs.writeFileSync(wxArchive, await zip.file(wechat.file).async('nodebuffer'));
+    const wxFiles = await entries(wxArchive);
+    for (const file of ['loader/pink-2.cjs', 'package.nls.zh.json']) {
+        assert.ok(wxFiles.includes('packages/platforms/wechat@' + keyPartner + '/' + file));
+    }
     const artifact = index.partners[keyPartner].components[partnerComponent].artifacts[host];
     const plugin = path.join(temporary(t), 'plugin.tgz');
     const bytes = await zip.file(artifact.file).async('nodebuffer');

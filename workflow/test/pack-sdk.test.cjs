@@ -138,6 +138,31 @@ test('local SDK plugins keep their runtime dependency tree without duplicating h
     assert.equal(manifest.files.filter(file => file.path === 'node_modules/shared/index.js').length, 1);
 });
 
+test('local SDK resolves dotted PinK entry names when the .js suffix is omitted', async t => {
+    const options = fixture(t);
+    const prefix = 'packages/platforms/example/';
+    const config = './dist/pink.config';
+    write(options.source, prefix + 'package.json', {
+        name: 'example', contributes: { pinkBuildPlatforms: [{ config }] },
+    });
+    write(options.source, prefix + 'dist/pink.config.js', 'module.exports = { ready: true };');
+    await packSdk(options);
+    assert.deepEqual(require(path.join(options.output, prefix, config)), { ready: true });
+});
+
+test('explicit PinK script suffixes must match the packaged file', async t => {
+    const options = fixture(t);
+    const prefix = 'packages/platforms/example/';
+    for (const suffix of ['js', 'cjs']) {
+        const hooks = './dist/pink.hooks.' + suffix;
+        write(options.source, prefix + 'package.json', {
+            name: 'example', contributes: { pinkBuildPlugins: [{ hooks }] },
+        });
+        write(options.source, prefix + hooks + '.js', 'module.exports = {};');
+        await assert.rejects(packSdk(options), { message: 'Missing PinK platform entry: example/' + hooks.slice(2) });
+    }
+});
+
 test('local SDK packaging walks the loader directory and keeps only the target OS and architecture', async t => {
     const options = fixture(t);
     const prefix = 'packages/platforms/example/loader/';
@@ -204,7 +229,26 @@ test('both SDK entry points reject local plugins without a usable host loader', 
     write(options.source, prefix + 'dist/config.ccc', 'encrypted');
     await check(undefined, /missing encrypted modules.*dist\/hooks.cjs.ccc/);
     write(options.source, prefix + 'dist/hooks.cjs.ccc', 'encrypted');
+    plugin.contributes.pinkBuildPlatforms = [{ config: './dist/pink-config.js', hooks: './loader/hooks.cjs' }];
+    await check(undefined, /Missing PinK platform entry: example\/dist\/pink-config\.js/);
+    plugin.contributes.pinkBuildPlatforms[0].config = './loader/pink-2.cjs';
+    write(options.source, prefix + 'loader/pink-2.cjs', 'config');
+    plugin.contributes.pinkBuildPlugins = [{}, { editorHooks: './loader/pink-3.cjs' }];
+    await check(undefined, /Missing PinK platform entry: example\/loader\/pink-3\.cjs/);
+    write(options.source, prefix + 'loader/pink-3.cjs', 'editor');
+    plugin.contributes.pinkConfiguration = [{ title: '%example.title%' }];
+    await check(undefined, /Missing PinK platform entry: example\/package\.nls\.json/);
+    for (const name of ['package.nls.json', 'package.nls.zh.json', 'package.nls.zh-CN.json', 'package.nls-private.json']) {
+        write(options.source, prefix + name, { 'example.title': name });
+    }
+    const release = await collectReleaseFiles(options.source, []);
     await packSdk(options);
+    for (const name of ['package.nls.json', 'package.nls.zh.json', 'package.nls.zh-CN.json', 'loader/pink-2.cjs', 'loader/pink-3.cjs']) {
+        assert.ok(release.files.includes(prefix + name), name);
+        assert.ok(fs.existsSync(path.join(options.output, prefix, name)), name);
+    }
+    assert(!release.files.includes(prefix + 'package.nls-private.json'));
+    assert(!fs.existsSync(path.join(options.output, prefix, 'package.nls-private.json')));
     assert.ok(fs.existsSync(path.join(options.output, prefix, 'dist/view/build-config.js')));
 });
 
