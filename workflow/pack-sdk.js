@@ -131,7 +131,7 @@ function excluded(relative, kind, dependency, packageName) {
     return false;
 }
 
-async function scanUnit(unit, kind, trimmedTools) {
+async function scanUnit(unit, kind, trimmedTools, filteredTools) {
     const files = [];
     const packageName = unit.dependency ? unit.manifest?.name : undefined;
     async function walk(source, relative, ancestors) {
@@ -153,7 +153,10 @@ async function scanUnit(unit, kind, trimmedTools) {
             const next = new Set(ancestors).add(real);
             for (const entry of await fsp.readdir(source)) await walk(path.join(source, entry), relative ? `${relative}/${entry}` : entry, next);
         } else if (stat.isFile()) {
-            if (kind === 'cli' && foreignHostTool(destination, process.platform, source)) return omit();
+            if (kind === 'cli' && foreignHostTool(destination, process.platform, source)) {
+                if (unit.dependency) filteredTools?.push(destination);
+                return omit();
+            }
             const content = kind === 'cli' && isPlatformPath(destination) ? await platformRuntimeContent(source, destination) : undefined;
             files.push({ source, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
         }
@@ -261,7 +264,8 @@ async function planSdk({ kind, source, dryRun = true, extraDependencies = [], pr
         .map(relative => ({ source: path.join(root, relative), destination: relative, dependency: false, root }));
     for (const node of graph.nodes) units.push({ ...node, dependency: true, root });
     const trimmed = new Set();
-    const scans = await mapLimit(units, unit => scanUnit(unit, kind, trimmed));
+    const filteredTools = [];
+    const scans = await mapLimit(units, unit => scanUnit(unit, kind, trimmed, filteredTools));
     const files = new Map();
     for (const entry of scans.flat()) {
         if (files.has(entry.path)) throw new Error(`Duplicate SDK file: ${entry.path}`);
@@ -293,7 +297,7 @@ async function planSdk({ kind, source, dryRun = true, extraDependencies = [], pr
     files.set('package.json', { path: 'package.json', content: packageBytes, bytes: packageBytes.length, mode: 0o644 });
     const sorted = [...files.values()].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     if (kind === 'cli' && sorted.some(entry => entry.path.startsWith('packages/engine/'))) throw new Error('CLI SDK unexpectedly contains Engine SDK');
-    return { kind, root, version: pkg.version, files: sorted, graph };
+    return { kind, root, version: pkg.version, files: sorted, graph, filteredTools };
 }
 
 async function fileHash(filename) {

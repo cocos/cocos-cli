@@ -410,10 +410,14 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
         }
         if (file.path.startsWith('static/tools/') || isHostBinary(file)) hostFiles.add(file.path);
     }
-    markHostGenerated(files, hostFiles);
+    markHostGenerated(files, hostFiles, plan.filteredTools);
 
     const components = {};
     const hostComponents = new Set();
+    for (const file of plan.filteredTools) {
+        const owner = owners.get(packageRootOf(file));
+        if (owner) hostComponents.add(owner);
+    }
     for (const [name, component] of Object.entries(catalog.components)) {
         if (holdsTools(component)) hostComponents.add(name);
         components[name] = { title: component.title, deps: graph.deps[name], packs: component.packs, files: [], packages: [] };
@@ -519,9 +523,9 @@ async function cliRevision(planned, platformLockSha256) {
             hash.update('\nhost-archive:').update(file.path).update(await fileHash({ source: file.source }));
         }
     }
-    // Older unmarked revisions could include host-only SDK loaders. Give standalone
-    // builds their own revision so neither the registry nor an installed store is reused.
-    hash.update('\nplatform-lock:').update(platformLockSha256 || 'none');
+    // A pre-filtered standalone archive could be indexed as "any". Version the
+    // policy, not the host, so old indexes and receipts cannot supply it again.
+    hash.update('\nplatform-lock:').update(platformLockSha256 || 'none:host-tools-v2');
     return `sha256:${hash.digest('hex')}`;
 }
 

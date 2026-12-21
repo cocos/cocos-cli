@@ -250,7 +250,7 @@ async function pluginPublishers(t) {
         const index = read(path.join(output, read(path.join(output, 'index.json')).versions['1.2.3'].index));
         return index.components[name].artifacts;
     };
-    return { platforms, publish, artifacts, output };
+    return { root, platforms, publish, artifacts, output };
 }
 
 test('a plugin whose only executable is filtered cannot supply an any archive to Windows', async t => {
@@ -270,6 +270,47 @@ test('a plugin whose only executable is filtered cannot supply an any archive to
     const after = artifacts(component);
     assert.ok(!after.any);
     assert.ok((await entries(path.join(output, after['win32-' + process.arch].file))).includes('packages/platforms/' + unzip));
+});
+
+test('a filtered executable in a shared CLI dependency keeps its owning component host-specific', async t => {
+    const { root, publish, artifacts, output } = await pluginPublishers(t);
+    const unzip = 'node_modules/shared/node_modules/v-unzip/bin/unzip.exe';
+    write(root, 'node_modules/shared/package.json', { name: 'shared', version: '3.2.1', dependencies: { 'v-unzip': '*' } });
+    write(root, 'node_modules/shared/node_modules/v-unzip/package.json', { name: 'v-unzip', version: '1.1.0' });
+    write(root, unzip);
+    const mac = await publish('darwin');
+    assert.deepEqual(Object.keys(artifacts('a')), ['darwin-' + process.arch]);
+    const win = await publish('win32');
+    assert.equal(win.revision, mac.revision);
+    assert.ok((await entries(path.join(output, artifacts('a')['win32-' + process.arch].file))).includes(unzip));
+});
+
+test('republishing a plugin isolates old any archives and their installed receipts', async t => {
+    const { root, output, platforms, publish, artifacts } = await pluginPublishers(t);
+    const name = 'platform-huawei';
+    write(platforms, 'huawei/package.json', { contributes: { builder: { platform: 'huawei-quick-game' } } });
+    write(platforms, 'huawei/node_modules/v-unzip/bin/unzip.exe');
+    // Reconstruct the revision of the old publisher. Portable bytes are unchanged
+    // because it omitted unzip.exe on Mac and excluded the binary hash on Windows.
+    const plan = await planCliComponents({ source: root, platforms });
+    const files = [...plan.files, ...plan.components[name].files].filter(file => !plan.hostFiles.has(file.path));
+    const portable = files.map(file => [file.path, crypto.createHash('sha256').update(file.content ?? fs.readFileSync(file.source)).digest('hex')])
+        .sort(([a], [b]) => a < b ? -1 : 1);
+    const old = crypto.createHash('sha256').update(JSON.stringify(portable)).update('\nplatform-lock:none').digest('hex');
+    const index = '1.2.3/' + old.slice(0, 12) + '/index.json';
+    const bytes = 'legacy portable archive';
+    const any = { file: 'obsolete.tgz', bytes: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+    write(output, any.file, bytes);
+    const legacy = { schemaVersion: 1, cliVersion: '1.2.3', revision: 'sha256:' + old,
+        components: { [name]: { deps: [], artifacts: { any } } },
+        platforms: { 'huawei-quick-game': name } };
+    write(output, index, legacy);
+    write(output, 'index.json', { profile: 'full', versions: { '1.2.3': { revision: legacy.revision, index } } });
+    const updated = await publish('darwin', name);
+    assert.notEqual(updated.revision, legacy.revision);
+    assert.ok(!artifacts(name).any);
+    assert.deepEqual(read(path.join(output, index)), legacy);
+    assert.equal((await publish('win32', name)).revision, updated.revision);
 });
 
 test('standalone ADB ZIPs keep the same revision when Linux adds its original archive', async t => {
