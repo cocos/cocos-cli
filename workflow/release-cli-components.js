@@ -1,6 +1,5 @@
 'use strict';
 
-const childProcess = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -97,7 +96,8 @@ async function stageNpmPlatforms(root, staging, { repository, downloadBase, part
         locks.push([partner, prepared.metadata.platformReleaseLockSha256]);
     }
     if (process.platform === 'darwin' || identity) {
-        const binaries = await macSign.findNativeBinaries(platforms);
+        const archives = [];
+        const binaries = await macSign.findNativeBinaries(platforms, { platformsDir: platforms, archives });
         const found = new Set(binaries);
         for (const directory of loaders) {
             const loader = path.resolve(platforms, directory, 'loader', process.platform + '-' + process.arch, 'platform-loader.node');
@@ -109,8 +109,8 @@ async function stageNpmPlatforms(root, staging, { repository, downloadBase, part
             if (stat.isFile()) await fs.chmod(file, (stat.mode & 0o777) | 0o111);
         }
         if (identity) {
-            await signPlatformBinaries(platforms, binaries, identity);
-            if (notarize) await macSign.notarizeNativeBinaries(platforms, binaries, { required: upload });
+            await macSign.signPlatformBinaries(platforms, binaries, identity);
+            await macSign.signArchivesAndNotarize(platforms, binaries, archives, identity, { notarize, required: upload });
         } else {
             console.log('No signing identity configured; skipping signing for the local npm components ZIP');
         }
@@ -119,24 +119,6 @@ async function stageNpmPlatforms(root, staging, { repository, downloadBase, part
     const platformLockSha256 = locks.length === 1 ? locks[0][1]
         : createHash('sha256').update(locks.map(lock => lock.join('=')).sort().join('\n')).digest('hex');
     return { platforms, platformLockSha256 };
-}
-
-function hasDeveloperSignature(file) {
-    const verification = childProcess.spawnSync('codesign', ['--verify', '--strict', file]);
-    if (verification.status !== 0) return false;
-    const details = childProcess.spawnSync('codesign', ['--display', '--verbose=4', file], { encoding: 'utf8' });
-    return details.status === 0 && /^Authority=Developer ID Application:/m.test(details.stderr);
-}
-
-async function signPlatformBinaries(plugin, binaries, identity) {
-    for (const file of binaries) {
-        // Keep a vendor's valid signature on bundled tools. Always sign the Node loaders here.
-        if (path.extname(file) !== '.node' && hasDeveloperSignature(file)) continue;
-        await macSign.signBinaryFile(file, identity, { rootDir: plugin });
-        if (!hasDeveloperSignature(file)) {
-            throw new Error('Expected a valid Developer ID Application signature on ' + path.relative(plugin, file));
-        }
-    }
 }
 
 async function packReleaseCliComponents(source, { platformSource, root, outputs } = {}) {

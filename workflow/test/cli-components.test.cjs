@@ -367,7 +367,6 @@ test('a release produces one ZIP with the npm entry and the full component regis
 test('macOS components preserve signed tools, restore executable bits and notarize all native files before packing', async t => {
     const { root } = await fixture(t);
     const { packReleaseCliComponents } = require('../release-cli-components');
-    const macSign = require('../release-macos-sign.cjs');
     const loader = 'loader/' + host + '/platform-loader.node';
     const prefix = 'packages/platforms/sudv2/';
     const macho = Buffer.alloc(32);
@@ -381,6 +380,10 @@ test('macOS components preserve signed tools, restore executable bits and notari
     const executable = Buffer.concat([vendor, Buffer.from('convert')]);
     const library = Buffer.from(macho);
     library.writeUInt32LE(6, 12);
+    const toolZip = new (require('jszip'))();
+    toolZip.file('bin/helper', executable);
+    const archivedTool = 'tools/platform-tools.zip';
+    const toolBytes = await toolZip.generateAsync({ type: 'nodebuffer' });
     const chmod = t.mock.method(fs.promises, 'chmod');
     const wechat = 'packages/platforms/wechat/';
     let wechatLoader = Buffer.from('not Mach-O');
@@ -400,6 +403,7 @@ test('macOS components preserve signed tools, restore executable bits and notari
             { path: prefix + tool, mode: 0o644, content: vendor },
             { path: prefix + unsignedTool, mode: 0o644, content: executable },
             { path: prefix + dylib, mode: 0o644, content: library },
+            { path: prefix + archivedTool, mode: 0o644, content: toolBytes },
         ],
     }));
     for (const key of ['APPLE_ID', 'APPLE_PASSWORD', 'APPLE_TEAM_ID']) {
@@ -412,10 +416,14 @@ test('macOS components preserve signed tools, restore executable bits and notari
     const signed = Buffer.concat([macho, Buffer.from('signed')]);
     const signedLibrary = Buffer.concat([library, Buffer.from('signed')]);
     const signedTool = Buffer.concat([executable, Buffer.from('signed')]);
-    t.mock.method(macSign, 'signBinaryFile', async file => fs.appendFileSync(file, 'signed'));
+    const child = require('node:child_process');
+    const exec = child.execFileSync;
+    t.mock.method(child, 'execFileSync', (cmd, args, options) => {
+        if (cmd !== 'codesign') return exec(cmd, args, options);
+        fs.appendFileSync(args.at(-1), 'signed');
+    });
     let status = 'Invalid';
     const submissions = [];
-    const child = require('node:child_process');
     const spawn = child.spawnSync;
     t.mock.method(child, 'spawnSync', (cmd, args, options) => {
         if (cmd === 'codesign') {
@@ -459,6 +467,11 @@ test('macOS components preserve signed tools, restore executable bits and notari
         if (process.platform === 'win32' && name !== loader) assert.ok(!fs.existsSync(packaged));
         else assert.deepEqual(fs.readFileSync(packaged), expected);
     }
+    const packedTools = await require('jszip').loadAsync(fs.readFileSync(path.join(dest, partnerPrefix + archivedTool)));
+    const submitted = submission.file(/\/helper$/);
+    assert.equal(submitted.length, 1);
+    assert.deepEqual(await submitted[0].async('nodebuffer'), signedTool);
+    assert.deepEqual(await packedTools.file('bin/helper').async('nodebuffer'), signedTool);
     const wechatFile = index.partners[keyPartner].components['platform-wechat-' + keyPartner].artifacts[host].file;
     fs.writeFileSync(plugin, await zip.file(wechatFile).async('nodebuffer'));
     await tar.extract({ file: plugin, cwd: dest });

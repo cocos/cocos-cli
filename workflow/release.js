@@ -21,7 +21,7 @@ const { assertEnginePartsSource, planVerifiedSdkParts } = require('./pack-engine
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { packReleaseCliComponents, packReleaseEngineParts, resolveNpmComponentsSource } = require('./release-cli-components');
-const { findNativeBinaries, signBinaryFile, notarizeNativeBinaries } = require('./release-macos-sign.cjs');
+const { findNativeBinaries, signBinaryFile, signArchivesAndNotarize } = require('./release-macos-sign.cjs');
 
 // Global context to share state between tasks
 const context = {
@@ -430,8 +430,9 @@ async function signAndNotarizeNativeBinaries(extensionDir, config) {
         return;
     }
 
-    const binaryFiles = await findNativeBinaries(extensionDir);
-    if (binaryFiles.length === 0) {
+    const archives = [];
+    const binaryFiles = await findNativeBinaries(extensionDir, { archives });
+    if (!binaryFiles.length && !archives.length) {
         console.log('No native binaries found; skipping signing');
         return;
     }
@@ -458,10 +459,7 @@ async function signAndNotarizeNativeBinaries(extensionDir, config) {
         await signBinaryFile(binaryFile, identity, { rootDir: extensionDir });
     }
 
-    // Notarization
-    if (config.notarize) {
-        await notarizeNativeBinaries(extensionDir, binaryFiles);
-    }
+    await signArchivesAndNotarize(extensionDir, binaryFiles, archives, identity, { notarize: config.notarize });
     await refreshSignedToolDigests(extensionDir, binaryFiles);
 }
 

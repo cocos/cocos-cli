@@ -51,29 +51,48 @@ async function hostToolArchive(file, source, content, platform = process.platfor
     const bytes = content ?? await fs.promises.readFile(source);
     if (!bytes.includes('node_modules/adb-driver/bin/')) return;
     const zip = await require('jszip').loadAsync(bytes);
+    const { hasAdb, changed } = filterArchiveAdb(zip, file, platform);
+    if (!hasAdb) return;
+    // A signed staging archive may already have the right binaries and mode.
+    if (!changed) return bytes;
+    return generateToolArchive(zip, file);
+}
+
+function filterArchiveAdb(zip, file, platform) {
     const host = adbDirectory(platform);
     const roots = new Set();
+    let changed = false;
     for (const name of Object.keys(zip.files)) {
         // The original Honor ZIP has > 65,535 entries including AppleDouble
         // metadata. JSZip writes classic ZIPs, so omit those duplicate entries.
         if (name.startsWith('__MACOSX/') || /(^|\/)\.DS_Store$/.test(name)) {
             delete zip.files[name];
+            changed = true;
             continue;
         }
         const match = /^((?:.*\/)?node_modules\/adb-driver\/bin\/)([^/]+)\//.exec(name);
         if (!match) continue;
         roots.add(match[1]);
-        if (match[2] !== host) delete zip.files[name];
+        if (match[2] !== host) {
+            delete zip.files[name];
+            changed = true;
+        }
     }
-    if (!roots.size) return;
     for (const root of roots) {
         const executable = root + (platform === 'win32' ? 'window/adb.exe' : 'mac/adb');
         const adb = zip.file(executable);
         if (!adb) throw new Error('Missing ' + executable + ' in ' + file);
-        if (platform === 'darwin') adb.unixPermissions = 0o100755;
+        if (platform === 'darwin' && adb.unixPermissions !== 0o100755) {
+            adb.unixPermissions = 0o100755;
+            changed = true;
+        }
     }
+    return { hasAdb: roots.size > 0, changed };
+}
+
+function generateToolArchive(zip, file) {
     if (Object.keys(zip.files).length >= 0xffff) throw new Error('Too many ZIP entries in ' + file);
     return zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX', compression: 'DEFLATE' });
 }
 
-module.exports = { foreignHostTool, hostToolArchive };
+module.exports = { foreignHostTool, hostToolArchive, filterArchiveAdb, generateToolArchive };

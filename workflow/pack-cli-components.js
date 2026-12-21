@@ -322,7 +322,9 @@ async function planPlatformPlugins(directory, platformLockSha256) {
                 if (foreignHostTool(destination, process.platform, real)) return;
                 const archive = await hostToolArchive(destination, real);
                 const content = archive ?? await platformRuntimeContent(real, destination);
-                files.push({ source: real, path: destination, content, hostArchive: Boolean(archive),
+                // Mac signing can change any tool ZIP. The release lock covers its original bytes.
+                const hostArchive = Boolean(archive || (platformLockSha256 && /^\/tools\/.+\.zip$/i.test(relative)));
+                files.push({ source: real, path: destination, content, hostArchive,
                     bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
             }
         };
