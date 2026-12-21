@@ -290,11 +290,6 @@ async function run(file, out) {
                 report.warnings.push({ kind: 'screenshot', message: captureError.message });
             }
         }
-        try { report.build = await finishBuild(); }
-        catch (error) {
-            report.build = { complete: false };
-            report.errors.push({ kind: 'build', message: error.message });
-        }
         // Analyse the ready (or, on startup failure, entry) frame and the last
         // resulting frame; geometry or text in only one frame is insufficient.
         const first = report.artifacts.ready || report.artifacts.entry;
@@ -314,6 +309,12 @@ async function run(file, out) {
                 && s.contentFraction >= config.visual.minContentFraction);
             Object.assign(report.checks[0], { status: status(ok), before, after, clean, evidence: { ...config.visual, first, last },
                 ...(ok ? {} : { reason: 'Captured canvas lacks the configured color range or non-dominant content' }) });
+        }
+        // The last screenshot is evidence too. Keep monitoring through its capture.
+        try { report.build = await finishBuild(); }
+        catch (error) {
+            report.build = { complete: false };
+            report.errors.push({ kind: 'build', message: error.message });
         }
     } catch (error) {
         report.errors.push({ kind: 'setup', message: error.message });

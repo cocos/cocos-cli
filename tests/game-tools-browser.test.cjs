@@ -231,10 +231,8 @@ test('standalone proof expires when only the configured compilation engine chang
 });
 
 test('a mapped module re-export loads the same code in both trees and a sibling edit expires the proof', browser, async t => {
-    const { ModLo } = require('@cocos/creator-programming-mod-lo/lib/mod-lo');
-    const { rollup } = require('rollup');
-    const { copyProject } = require('../static/game-tools/cocos-game-development/web-playtest/client.cjs');
-    const { root, replay, invoke } = await fixture(t);
+    const game = await fixture(t);
+    const { root } = game;
     fs.mkdirSync(join(root, 'settings'));
     fs.mkdirSync(join(root, 'local-rules'));
     const importMap = join(root, 'map.json');
@@ -246,18 +244,41 @@ test('a mapped module re-export loads the same code in both trees and a sibling 
         } },
     }));
     fs.writeFileSync(join(root, 'fallback.mjs'), 'export function fire() {}');
-    fs.writeFileSync(join(root, 'assets/play.mjs'), "import { fire } from 'game-rules';\n" + keyboard.replace('sample.shot++;', 'fire();'));
     fs.writeFileSync(join(root, 'local-rules/rules.mjs'), "export { fire } from './fire.mjs';");
-    const sibling = 'local-rules/fire.mjs';
+    await assertReexportExpires(game, 'local-rules/fire.mjs');
+});
+
+test('a hoisted workspace re-export loads the same sibling in both trees and expires the proof after an edit', browser, async t => {
+    const game = await fixture(t);
+    const rules = join(game.root, '../packages/game-rules');
+    const modules = join(game.root, '../node_modules');
+    fs.mkdirSync(rules, { recursive: true });
+    fs.mkdirSync(join(rules, '../shared'));
+    fs.mkdirSync(modules);
+    fs.writeFileSync(join(rules, 'package.json'), JSON.stringify({ name: 'game-rules', exports: './index.mjs' }));
+    fs.writeFileSync(join(rules, 'index.mjs'), "export { fire } from '../shared/movement.mjs';");
+    fs.symlinkSync(rules, join(modules, 'game-rules'), process.platform === 'win32' ? 'junction' : 'dir');
+    await assertReexportExpires(game, '../packages/shared/movement.mjs');
+});
+
+async function assertReexportExpires({ root, replay, invoke }, sibling) {
+    const { ModLo } = require('@cocos/creator-programming-mod-lo/lib/mod-lo');
+    const { rollup } = require('rollup');
+    const { copyProject } = require('../static/game-tools/cocos-game-development/web-playtest/client.cjs');
+    const { sourceFingerprint } = require('../static/game-tools/cocos-game-development/scripts/project-files.cjs');
+    fs.writeFileSync(join(root, 'assets/play.mjs'), "import { fire } from 'game-rules';\n" + keyboard.replace('sample.shot++;', 'fire();'));
     fs.writeFileSync(join(root, sibling), 'export function fire() { sample.shot++; }');
 
     // Use the effective map in each tree independently of the snapshot code.
     async function compile(project) {
-        const { script } = JSON.parse(fs.readFileSync(join(project, 'settings/cocos.config.json'), 'utf8'));
-        const map = script.importMap.startsWith('project://')
-            ? join(project, script.importMap.slice('project://'.length)) : script.importMap;
         const modLo = new ModLo({ _compressUUID: uuid => uuid, preserveSymlinks: false });
-        modLo.setImportMap(JSON.parse(fs.readFileSync(map, 'utf8')), pathToFileURL(map));
+        const config = join(project, 'settings/cocos.config.json');
+        if (fs.existsSync(config)) {
+            const { script } = JSON.parse(fs.readFileSync(config, 'utf8'));
+            const map = script.importMap.startsWith('project://')
+                ? join(project, script.importMap.slice('project://'.length)) : script.importMap;
+            modLo.setImportMap(JSON.parse(fs.readFileSync(map, 'utf8')), pathToFileURL(map));
+        }
         modLo.setAssetPrefixes([pathToFileURL(join(project, 'assets') + sep).href]);
         const bundle = await rollup({
             input: join(project, 'assets/play.mjs'),
@@ -282,6 +303,7 @@ test('a mapped module re-export loads the same code in both trees and a sibling 
     async function build() {
         const shadow = join(root, '..', 'shadow-' + ++attempt);
         copyProject(root, shadow);
+        assert.equal(sourceFingerprint(shadow, { project: root }), sourceFingerprint(root));
         const original = await compile(root);
         const staged = await compile(shadow);
         assert.deepEqual(staged, original);
@@ -289,7 +311,7 @@ test('a mapped module re-export loads the same code in both trees and a sibling 
     }
 
     await assertProofExpiresAfter({ build, invoke }, () => fs.writeFileSync(join(root, sibling), 'export function fire() {}'));
-});
+}
 
 test('standalone proof expires when only a hoisted gameplay package changes', browser, async t => {
     const { cjsResolve } = require('@cocos/creator-programming-mod-lo/lib/resolver/cjs-resolve');
@@ -361,6 +383,52 @@ test('an extensionless JSON file served by a second origin never authorizes reus
     assert.equal((await invoke('status')).code, 1);
     assert.equal((await replay(script)).report.status, 'FAIL');
 });
+
+for (const channel of ['POST', 'WebSocket']) {
+    test(`standalone gate cannot certify rules delivered via ${channel}`, browser, async t => {
+        let enabled = true, requests = 0;
+        const rules = () => {
+            requests++;
+            return JSON.stringify({ enabled });
+        };
+        const { replay, invoke, check, config } = await fixture(t, (req, res) => {
+            if (req.url === '/rules.json' && req.method === 'POST') {
+                res.writeHead(200, { 'Content-Type': 'application/json', 'X-Cocos-Static': '1' });
+                res.end(rules());
+                return true;
+            }
+        });
+        let load = `fetch('/rules.json', {method:'POST'}).then(r => r.json()).then(applyRules);`;
+        if (channel === 'WebSocket') {
+            const server = new (require('ws').WebSocketServer)({ host: '127.0.0.1', port: 0 });
+            t.after(() => {
+                for (const client of server.clients) client.terminate();
+                server.close();
+            });
+            await once(server, 'listening');
+            server.on('connection', client => { client.send(rules()); client.close(); });
+            load = `const socket = new WebSocket('ws://127.0.0.1:${server.address().port}/rules');
+                socket.onmessage = event => applyRules(JSON.parse(event.data));`;
+        }
+        config.startDelayMs = 250;
+        const { result, report } = await replay(`function applyRules(data) { if (data.enabled) { ${keyboard} } } ${load}`);
+        assert(report.checks.every(c => c.status === 'PASS'), result.stderr);
+        assert.equal(report.status, 'UNVERIFIED');
+        assert.equal(report.build.complete, false);
+        assert.match(result.stderr, /GET|WebSocket/);
+        const before = requests;
+        assert(before > 0);
+        enabled = false;
+        const stale = await invoke('status');
+        assert.equal(stale.code, 1);
+        assert.match(stale.stdout, /^NEEDS_PLAYTEST/);
+        assert.equal(requests, before, 'status must not replay runtime requests');
+        const fresh = await check();
+        assert.equal(fresh.report.status, 'FAIL');
+        assert.equal(fresh.report.checks.find(c => c.id === 'move').status, 'FAIL');
+        assert(requests > before);
+    });
+}
 
 test('a redirect cannot silently move script execution away from the captured URL', browser, async t => {
     const { web, replay, invoke } = await fixture(t, (req, res) => {

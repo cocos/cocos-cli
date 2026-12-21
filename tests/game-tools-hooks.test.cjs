@@ -17,7 +17,7 @@ const { handle: delivery } = require(`${tools}/hooks/pink-delivery-stop.cjs`);
 const { feedback, observedPass } = require(`${tools}/hooks/pink-preview-feedback.cjs`);
 const { play, PIN } = require(`${tools}/hooks/pink-project-preview.cjs`);
 const { beginBuild, deliveryFingerprint, gameFingerprint, status } = require(`${tools}/scripts/playtest-gate.cjs`);
-const { trackBuild, trackLocalBuild } = require(`${tools}/scripts/playtest-build.cjs`);
+const { trackBuild, trackLocalBuild, verifyBuild } = require(`${tools}/scripts/playtest-build.cjs`);
 const { serveFiles } = require(`${tools}/scripts/serve-web.cjs`);
 
 function fixture(t) {
@@ -507,21 +507,47 @@ function resource(page, url, type, content, { status = 200, ...headers } = {}) {
     });
 }
 
-test('managed cache requires local network inputs on every page, including the control', () => {
+test('both playtests track runtime inputs across controls, including requests without responses', async () => {
     const url = 'http://127.0.0.1:12345/';
-    for (const [event, value] of [
-        ['request', { url: () => 'http://127.0.0.1:54321/game-rules.json' }],
-        ['websocket'], ['serviceworker'],
+    const request = (method, type = 'fetch', address = url + 'rules.json?token=private') =>
+        ({ url: () => address, method: () => method, resourceType: () => type });
+    for (const [event, value, reason] of [
+        ['request', request('GET', 'xhr', 'http://127.0.0.1:54321/game-rules.json'), /跨域/],
+        ['request', request('GET', 'eventsource'), /EventSource/],
+        ...['POST', 'PUT', 'DELETE', 'HEAD', 'PATCH'].map(method => ['request', request(method), /非 GET/]),
+        ['websocket', null, /WebSocket/], ['serviceworker', null, /Service Worker/], ['popup', null, /额外窗口/],
+        ['response', { request: () => request('POST'), url: () => url }, /非 GET/],
+        ['response', { request: () => request('GET'), url: () => url, fromServiceWorker: () => true }, /Service Worker/],
     ]) {
         const pages = [new EventEmitter(), new EventEmitter()];
-        for (const page of pages) page.context = () => page;
+        const contexts = pages.map(() => new EventEmitter());
+        pages.forEach((page, i) => { page.context = () => contexts[i]; });
         const isLocal = trackLocalBuild(pages, url);
-        pages[0].emit('request', {url: () => url + 'game-rules'});
-        pages[1].emit('request', {url: () => 'data:image/png;base64,AAAA'});
-        assert.equal(isLocal(), true);
-        pages[1].emit(event, value);
+        const finish = trackBuild(pages, url);
+        resource(contexts[0], url, 'document', 'index');
+        const source = event === 'websocket' || event === 'popup' ? pages[1] : contexts[1];
+        source.emit(event, value);
         assert.equal(isLocal(), false);
+        await assert.rejects(finish(), err => reason.test(err.message) && !err.message.includes('private'));
+        for (const emitter of [...pages, ...contexts]) assert.deepEqual(emitter.eventNames(), []);
     }
+});
+
+test('same-context pages share one capture and older incomplete network policies cannot prove a pass', async () => {
+    const url = 'https://game.test/';
+    const context = new EventEmitter();
+    const pages = [new EventEmitter(), new EventEmitter()];
+    for (const page of pages) page.context = () => context;
+    const isLocal = trackLocalBuild(pages, url);
+    context.emit('request', { url: () => url + 'game-rules', method: () => 'GET', resourceType: () => 'fetch' });
+    context.emit('request', { url: () => 'data:image/png;base64,AAAA' });
+    assert.equal(isLocal(), true);
+    const finish = trackBuild(pages, url);
+    assert.equal(context.listenerCount('request'), 1);
+    resource(context, url, 'document', 'index');
+    const build = await finish();
+    assert.equal(build.complete, true);
+    assert.throws(() => verifyBuild(url, { url, build: { ...build, version: 4 } }), /缺少完整的预览构建记录/);
 });
 
 test('playtest gate withholds a pass for cross-origin gameplay resources', async () => {
@@ -558,7 +584,7 @@ test('a same-origin fetch without verifiable static identity is never read back 
         await assert.rejects(finish(), /静态构建资源/);
     }
     const finish = trackBuild(page, 'https://game.test/');
-    page.emit('request', { method: () => 'GET', url: () => 'https://game.test/never-sent.js' });
+    page.emit('request', { method: () => 'GET', resourceType: () => 'script', url: () => 'https://game.test/never-sent.js' });
     await assert.rejects(finish(), /尚未收到完整响应/);
     assert.equal(page.listenerCount('request'), 0);
 });

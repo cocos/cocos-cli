@@ -9,7 +9,7 @@ const { fileURLToPath, pathToFileURL } = require('node:url');
 const { ModLo } = require('@cocos/creator-programming-mod-lo/lib/mod-lo');
 const { projectConfigSection } = require('../scripts/engine-selection.cjs');
 const { projectSnapshot } = require('../scripts/project-files.cjs');
-const { gameFingerprint } = require('../scripts/playtest-gate.cjs');
+const { beginBuild, deliveryFingerprint, gameFingerprint } = require('../scripts/playtest-gate.cjs');
 const { copyProject } = require('./client.cjs');
 const { sourceFingerprint } = require('./web-source.cjs');
 
@@ -263,6 +263,115 @@ test('a different hoisted package selected by the shadow changes its module fing
     put('../copy/node_modules/rules/package.json', { name: 'rules', main: './index.mjs' });
     write('../copy/node_modules/rules/index.mjs', 'export const fire = false;');
     assert.notEqual(sourceFingerprint(shadow), before);
+});
+
+function workspacePackage(t) {
+    const game = fixture(t);
+    game.put('../packages/rules/package.json', { name: 'rules', exports: './index.mjs' });
+    const modules = path.join(game.root, '../node_modules');
+    fs.mkdirSync(modules);
+    fs.symlinkSync(path.join(game.root, '../packages/rules'), path.join(modules, 'rules'), process.platform === 'win32' ? 'junction' : 'dir');
+    game.write('assets/play.mjs', "import 'rules';");
+    return game;
+}
+
+test('a linked package tracks only reachable workspace siblings in place, across staging and proof checks', t => {
+    const { root, write, put, hashes } = workspacePackage(t);
+    const shared = '../packages/shared';
+    write('../packages/rules/index.mjs', "export * from '../shared/load.mjs';");
+    write(shared + '/load.mjs', "import '../rules/index.mjs'; export const run = () => import('./move.cjs');");
+    write(shared + '/move.cjs', "module.exports = require('./speed.json');");
+    put(shared + '/speed.json', { speed: 5 });
+    put(shared + '/package.json', { type: 'module' });
+    const shadow = path.join(root, 'temp/game-agent-web/tmp/game');
+    fs.mkdirSync(path.dirname(shadow), { recursive: true });
+    const snapshot = projectSnapshot(root);
+    assert.ok(snapshot.files.every(name => !name.startsWith('..')));
+    copyProject(root, shadow, snapshot.files, snapshot.rewrites);
+    assert.equal(sourceFingerprint(shadow, { project: root }), snapshot.source);
+    const web = path.join(root, 'build/web');
+    write('build/web/index.html', '<!DOCTYPE html>');
+    beginBuild(root)(web);
+    const proof = path.join(root, '.cocos-agent/playtests/standalone-build-v4.json');
+    const record = fs.readFileSync(proof);
+    const values = () => [...hashes(), deliveryFingerprint(root)];
+    const before = values();
+    write(shared + '/unused.mjs', 'export const points = 2;');
+    assert.deepEqual(values(), before);
+    put(shared + '/speed.json', { speed: 0 });
+    values().forEach((value, i) => assert.notEqual(value, before[i]));
+    assert.equal(sourceFingerprint(shadow, { project: root }), sourceFingerprint(root));
+    assert.deepEqual(fs.readFileSync(proof), record);
+    put(shared + '/speed.json', { speed: 5 });
+    assert.deepEqual(values(), before);
+    const finish = beginBuild(root);
+    put(shared + '/package.json', { type: 'commonjs' });
+    assert.throws(() => finish(web), /构建期间游戏输入已改变/);
+});
+
+test('workspace links respect the preserveSymlinks setting', t => {
+    const { root, write, put, shadow } = workspacePackage(t);
+    write('../packages/rules/index.mjs', "export * from '../shared/move.mjs';");
+    write('../packages/shared/move.mjs', 'export const speed = 5;');
+    write('../node_modules/shared/move.mjs', 'export const speed = 3;');
+    put('settings/cocos.config.json', { script: { preserveSymlinks: true } });
+    copyProject(root, shadow);
+    const before = gameFingerprint(root);
+    assert.equal(sourceFingerprint(root), sourceFingerprint(shadow));
+    write('../packages/shared/move.mjs', 'export const speed = 0;');
+    assert.equal(gameFingerprint(root), before);
+    write('../node_modules/shared/move.mjs', 'export const speed = 0;');
+    assert.notEqual(gameFingerprint(root), before);
+});
+
+test('preserved aliases of one linked package must not swap their selected imports in the copy', t => {
+    const { root, shadow, write, put } = fixture(t);
+    write('assets/play.mjs', "import 'one'; import 'two';");
+    put('../rules/package.json', { exports: './index.mjs' });
+    write('../rules/index.mjs', "export * from 'mode';");
+    fs.mkdirSync(path.join(root, 'node_modules'));
+    for (const name of ['one', 'two']) {
+        fs.symlinkSync(path.join(root, '../rules'), path.join(root, 'node_modules', name), process.platform === 'win32' ? 'junction' : 'dir');
+    }
+    put('settings/cocos.config.json', { script: { preserveSymlinks: true, importMap: 'project://map.json' } });
+    put('map.json', { scopes: {
+        '../game/node_modules/one/': { mode: './on.mjs' },
+        '../game/node_modules/two/': { mode: './off.mjs' },
+        '../copy/node_modules/one/': { mode: './off.mjs' },
+        '../copy/node_modules/two/': { mode: './on.mjs' },
+    } });
+    write('on.mjs', 'export const active = true;');
+    write('off.mjs', 'export const active = false;');
+    copyProject(root, shadow);
+    assert.notEqual(sourceFingerprint(root), sourceFingerprint(shadow, { project: root }));
+});
+
+test('a linked package cannot certify an unresolved or computed workspace import', t => {
+    const { root, shadow, write } = workspacePackage(t);
+    write('../packages/rules/index.mjs', "export * from '../shared/move.mjs';");
+    for (const code of ["export * from './missing.mjs';", 'export const run = id => import(id);']) {
+        write('../packages/shared/move.mjs', code);
+        for (const read of [sourceFingerprint, gameFingerprint]) assert.throws(() => read(root), { code: 'PLAYTEST_MODULE_INPUT' });
+        assert.throws(() => copyProject(root, shadow), { code: 'PLAYTEST_MODULE_INPUT' });
+        assert.ok(!fs.existsSync(shadow));
+    }
+    // A sparse file exercises the pre-read bound without allocating its contents.
+    fs.truncateSync(path.join(root, '../packages/shared/move.mjs'), 8 * 1024 * 1024 + 1);
+    assert.throws(() => gameFingerprint(root), /工作区依赖超出核对上限/);
+    assert.throws(() => copyProject(root, shadow), /工作区依赖超出核对上限/);
+    assert.ok(!fs.existsSync(shadow));
+});
+
+test('ordinary installed packages stay on the metadata scan rather than the workspace parser', t => {
+    const { write, put, hashes } = fixture(t);
+    write('assets/play.mjs', "import 'rules';");
+    put('../node_modules/rules/package.json', { exports: './index.mjs' });
+    write('../node_modules/rules/index.mjs', 'export const speed = 5;');
+    const before = hashes();
+    write('../node_modules/rules/index.mjs', 'export const speed = 10;');
+    const after = hashes();
+    assert.equal(after[0], before[0]);
+    assert.notEqual(after[1], before[1]);
 });
 
 test('a prefix mapping follows re-exports, cycles and literal imports outside the mapped directory', t => {

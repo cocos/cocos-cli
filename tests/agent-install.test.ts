@@ -73,6 +73,23 @@ describe('cocos agent install', () => {
         expect(realpathSync.native(actual)).toBe(realpathSync.native(expected));
     }
 
+    const legacyTools = {
+        'scripts/engine_update.py': 'from engine_sources import version\n',
+        'scripts/engine_sources.py': 'version = "test"\n',
+    };
+
+    function seedLegacyTools(folder: string) {
+        mkdirSync(join(folder, 'scripts'), { recursive: true });
+        return Object.fromEntries(Object.entries(legacyTools).map(([name, text]) => {
+            writeFileSync(join(folder, name), text);
+            return [name, createHash('sha256').update(text).digest('hex')];
+        }));
+    }
+
+    function expectLegacyTools(folder: string) {
+        for (const [name, text] of Object.entries(legacyTools)) expect(readFileSync(join(folder, name), 'utf8')).toBe(text);
+    }
+
     beforeEach(() => {
         dir = mkdtempSync(join(tmpdir(), 'cocos-cli-agent-'));
         game = join(dir, 'game with spaces');
@@ -147,6 +164,12 @@ describe('cocos agent install', () => {
             delete tools.files[script];
             rmSync(join(game, toolDir, script));
         }
+        // Confirming a bundle update must not retire an entry still used by project automation.
+        const workflow = join(game, '.github/workflows/check.yml');
+        const original = `on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: python3 ${toolDir}/scripts/engine_update.py check\n`;
+        mkdirSync(join(game, '.github/workflows'), { recursive: true });
+        writeFileSync(workflow, original);
+        Object.assign(tools.files, seedLegacyTools(join(game, toolDir)));
         writeFileSync(receipt, JSON.stringify(tools));
         const check = cli(game, 'tools', 'engine-update', 'check');
         expect(check.stdout).toContain('AGENT_UPDATE legacy@');
@@ -160,6 +183,8 @@ describe('cocos agent install', () => {
         if (update.status !== 0) throw new Error(update.stderr + update.stdout);
         expect(update.stdout).toContain('AGENT_UPDATED');
         expect(existsSync(join(game, toolDir, installed))).toBe(true);
+        expect(readFileSync(workflow, 'utf8')).toBe(original);
+        expectLegacyTools(join(game, toolDir));
         expectSamePath(observedEngine(), join(sdk, 'packages/engine'));
         expect(cli(game, 'agent', 'update', '--confirm', id!).status).not.toBe(0);
         expect(cli(game, 'agent', 'update').stdout).toContain('AGENT_CURRENT');
@@ -264,27 +289,30 @@ describe('cocos agent install', () => {
         expect(existsSync(join(game, '.cocos-agent/skill-install.json'))).toBe(true);
     }, 30_000);
 
-    it('keeps old engine update tools and imports used by npm scripts until those scripts migrate', () => {
+    it.each([
+        ['npm paths', `python3 "${docsDir}/scripts/engine_update.py" check`,
+            'py -3 ".\\tools\\cocos-game-development\\scripts\\engine_update.py" check'],
+        ['npm working directories', `cd "./${docsDir}/scripts" && python3 ./engine_update.py check`,
+            `cd ${toolDir} && python3 scripts/engine_update.py check`],
+        ['npm chained directories', `cd docs && cd game-agent/cocos-game-development && python3 ./scripts/engine_update.py check`,
+            'cd /d ".\\tools\\cocos-game-development\\hooks" && py -3 ..\\scripts\\engine_update.py check'],
+        ['check.yml', `run: python3 "${docsDir}/scripts/engine_update.py" check`,
+            `run: python3 ${toolDir}/scripts/engine_update.py check`],
+        ['check.yaml', `working-directory: ./${docsDir}\n        run: python3 scripts/engine_update.py check`,
+            'run: py -3 .\\engine_update.py check\n        working-directory: .\\tools\\cocos-game-development\\scripts'],
+    ])('keeps old tools and their imports while referenced by %s', (source, checkDocs, checkTools) => {
         const knowledge = join(game, docsDir);
         const runtime = join(game, toolDir);
-        const script = 'scripts/engine_update.py';
-        const dependency = 'scripts/engine_sources.py';
         const manifest = join(game, 'package.json');
-        const original = JSON.stringify({ pink: { from: 'pink' }, scripts: {
-            checkDocs: `python3 "${docsDir}/${script}" check`,
-            checkTools: `py -3 ".\\${`${toolDir}/${script}`.replaceAll('/', '\\')}" check`,
-        } }, null, 2);
-        const fixture = {
-            [script]: 'from engine_sources import version\n',
-            [dependency]: 'version = "test"\n',
-        };
-        const files = Object.fromEntries(Object.entries(fixture).map(([name, text]) =>
-            [name, createHash('sha256').update(text).digest('hex')]));
-        writeFileSync(manifest, original);
-        for (const folder of [knowledge, runtime]) {
-            mkdirSync(join(folder, 'scripts'), { recursive: true });
-            for (const [name, text] of Object.entries(fixture)) writeFileSync(join(folder, name), text);
-        }
+        const workflows = join(game, '.github/workflows');
+        const npm = source.startsWith('npm');
+        const config = npm ? manifest : join(workflows, source);
+        if (!npm) mkdirSync(workflows, { recursive: true });
+        const original = npm ? JSON.stringify({ pink: { from: 'pink' }, scripts: { checkDocs, checkTools } }, null, 2)
+            : `on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - ${checkDocs}\n      - ${checkTools}\n`;
+        writeFileSync(config, original);
+        const files = seedLegacyTools(knowledge);
+        seedLegacyTools(runtime);
         writeFileSync(join(knowledge, '.cocos-game-development-install.json'), JSON.stringify({
             format: 1, skill: 'cocos-game-development', files,
         }));
@@ -295,16 +323,20 @@ describe('cocos agent install', () => {
 
         const preserved = run(game, '--upgrade');
         if (preserved.status !== 0) throw new Error(preserved.stderr + preserved.stdout);
-        expect(readFileSync(manifest, 'utf8')).toBe(original);
-        for (const folder of [knowledge, runtime]) {
-            for (const [name, text] of Object.entries(fixture)) expect(readFileSync(join(folder, name), 'utf8')).toBe(text);
-        }
+        expect(readFileSync(config, 'utf8')).toBe(original);
+        expectLegacyTools(knowledge);
+        expectLegacyTools(runtime);
 
-        writeFileSync(manifest, JSON.stringify({ pink: { from: 'pink' }, scripts: { check: 'cocos tools engine-update check' } }));
+        const migrated = npm ? JSON.stringify({ pink: { from: 'pink' }, scripts: {
+            check: 'cocos tools engine-update check', unrelated: 'cd other && python3 scripts/engine_update.py check',
+        } })
+            : 'on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cocos tools engine-update check\n';
+        writeFileSync(config, migrated);
         const retired = run(game, '--upgrade');
         if (retired.status !== 0) throw new Error(retired.stderr + retired.stdout);
+        expect(readFileSync(config, 'utf8')).toBe(migrated);
         for (const folder of [knowledge, runtime]) {
-            for (const name of Object.keys(fixture)) expect(existsSync(join(folder, name))).toBe(false);
+            for (const name of Object.keys(legacyTools)) expect(existsSync(join(folder, name))).toBe(false);
         }
         expect(existsSync(join(runtime, 'scripts/engine-update.cjs'))).toBe(true);
     }, 30_000);

@@ -515,10 +515,42 @@ function gitHooksPath(project) {
 }
 
 function addConfigFiles(configs, folder, include = () => true) {
-    if (!lstat(folder)?.isDirectory()) return;
+    const info = lstat(folder);
+    if (info?.isSymbolicLink()) configs.push(folder); // Unknown references. Never follow a link to decide what to delete.
+    if (!info?.isDirectory()) return;
     for (const name of fs.readdirSync(folder)) {
         if (include(name)) configs.push(path.join(folder, name));
     }
+}
+
+// A script can change directories before invoking a relative entry point. A
+// workflow can also declare its working directory after the run block. Treat
+// every declared directory as a possible base, without executing project code.
+function retiredReferences(layout, retired) {
+    const targets = retired.map(name => `${layout}/${name}`.toLowerCase());
+    const names = new Set(retired.map(name => path.posix.basename(name).toLowerCase()));
+    return content => {
+        const text = content.replace(/[\\/]+/g, '/').toLowerCase();
+        if (targets.some(target => text.includes(target))) return true;
+        const paths = (text.match(/[\w./-]+/g) || []).filter(file => names.has(path.posix.basename(file)));
+        if (!paths.length) return false;
+        const matches = dir => paths.some(file => targets.includes(path.posix.join(dir, file)));
+        if (matches('.')) return true;
+
+        const defaults = text.matchAll(/\b(?:working-directory|cwd)["']?\s*:\s*["']?([^\s"',}]+)/g);
+        const changes = text.matchAll(/\b(?:cd|chdir|pushd|set-location|push-location)\s+(?:(?:\/d|--|-path)\s+)?["']?([^\s"'`;&|,)]+)/g);
+        const bases = new Set(['.']);
+        for (const [, dir] of [...defaults, ...changes]) {
+            if (/[$%]/.test(dir)) return true; // An unresolved base might select this layout.
+            for (const base of [...bases]) {
+                const cwd = path.posix.join(base, dir);
+                if (matches(cwd)) return true;
+                // Allow chained cd commands without accumulating unrelated workflow paths.
+                if (targets.some(target => target.startsWith(cwd + '/'))) bases.add(cwd);
+            }
+        }
+        return false;
+    };
 }
 
 function customReferences(project, layout, hashes, retired) {
@@ -527,14 +559,12 @@ function customReferences(project, layout, hashes, retired) {
     const configs = ['AGENTS.md', '.claude/settings.json', '.claude/settings.local.json', '.cocos-agent/web-request.py',
         '.vscode/settings.json', '.pre-commit-config.yaml'].map(name => path.join(project, name));
     addConfigFiles(configs, path.join(project, '.github/hooks'), name => name.endsWith('.json'));
+    addConfigFiles(configs, path.join(project, '.github/workflows'), name => /\.ya?ml$/i.test(name));
     addConfigFiles(configs, path.join(project, '.husky'));
     if (gitHooks && !path.relative(project, gitHooks).startsWith('..')) {
         addConfigFiles(configs, gitHooks, name => !name.endsWith('.sample'));
     }
-    function refersToRetired(content) {
-        const normalized = content.replaceAll('\\', '/').replace(/\/{2,}/g, '/');
-        return retired.some(name => normalized.includes(`${layout}/${name}`));
-    }
+    const refersToRetired = retiredReferences(layout, retired);
     const scripts = readJSON(path.join(project, 'package.json')).scripts;
     if (isRecord(scripts) && Object.values(scripts).some(script => typeof script === 'string' && refersToRetired(script))) {
         return true;

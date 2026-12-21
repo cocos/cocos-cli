@@ -1,10 +1,12 @@
 'use strict';
 
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const { createRequire } = require('node:module');
 const path = require('node:path');
 const { fileURLToPath, pathToFileURL } = require('node:url');
 const { readToolProfile } = require('./engine-selection.cjs');
+const { installedDependencies } = require('./playtest-inputs.cjs');
 
 // Load the distributor's existing compiler dependencies, never game code,
 // Babel configuration or a path read from a playtest receipt. An installed
@@ -81,6 +83,30 @@ function resolver({ load, modLo }, databases, script, map, mapFile) {
     };
 }
 
+// Linked modules live outside the normal project walk. Keep additional
+// reads bounded, including nearest package.json lookups and import cycles.
+const workspaceLimit = 4096;
+function workspaceReader(digest, edges) {
+    let remainingFiles = workspaceLimit;
+    let remainingBytes = 64 * 1024 * 1024;
+    return (file, optional = false) => {
+        const info = fs.statSync(file, { throwIfNoEntry: false });
+        if (!info && optional) return;
+        if (!info?.isFile() || !/\.(?:[cm]?[jt]sx?|json)$/i.test(file)) throw new Error('无法核对工作区模块：' + file);
+        remainingBytes -= info.size;
+        if (--remainingFiles < 0 || info.size > 8 * 1024 * 1024 || remainingBytes < 0) {
+            throw new Error('工作区依赖超出核对上限（4096 个文件、单个 8 MiB、总计 64 MiB）。');
+        }
+        // A copy plan needs reachability only. JSON has no outgoing edges.
+        const json = file.endsWith('.json');
+        if (json && !digest) return '';
+        const bytes = fs.readFileSync(file);
+        if (digest) edges.add(JSON.stringify(['workspace', fs.realpathSync.native(file),
+            createHash('sha256').update(bytes).digest('hex')]));
+        return json ? '' : bytes.toString('utf8');
+    };
+}
+
 // Scan authored entry points once. A Set also acts as a work queue for
 // re-exports, cycles and dependencies outside the standard project folders.
 function collectModules({ root, project, databases, script, map, mapFile, entries, include, digest }) {
@@ -112,16 +138,23 @@ function collectModules({ root, project, databases, script, map, mapFile, entrie
 
     const edges = new Set();
     const manifests = new Set([root]);
-    let parser, resolve;
+    // Keep the resolver's original path in the queue. A physical file may
+    // have several logical import-map scopes when symlinks are preserved.
+    const workspace = new Map();
+    const readWorkspace = workspaceReader(digest, edges);
+    let parser, resolve, installed;
     for (const file of queue) {
         try {
+            const workspaceId = workspace.get(file);
+            const importer = workspaceId ?? path.relative(root, file);
             // ModLo uses the nearest package.json for .js type and self-exports.
             for (let dir = path.dirname(file); !manifests.has(dir); dir = path.dirname(dir)) {
                 manifests.add(dir);
-                if (include(path.join(dir, 'package.json'))) break;
+                const manifest = path.join(dir, 'package.json');
+                if (workspaceId ? readWorkspace(manifest, true) !== undefined : include(manifest)) break;
             }
-            if (file.endsWith('.json')) continue;
-            const source = fs.readFileSync(file, 'utf8');
+            if (!workspaceId && file.endsWith('.json')) continue;
+            const source = workspaceId ? readWorkspace(file) : fs.readFileSync(file, 'utf8');
             // No syntax matching here. Only skip parsing if no dependency
             // keyword can be present. Babel handles comments and strings.
             if (!/\b(?:import|from|require)\b|\\u/.test(source)) continue;
@@ -136,16 +169,26 @@ function collectModules({ root, project, databases, script, map, mapFile, entrie
                 if (url?.protocol === 'file:') {
                     const target = fileURLToPath(url);
                     const bare = !/^(?:\.{1,2}(?:[\\/]|$)|[\\/]|[a-z][a-z\d+.-]*:)/i.test(id);
-                    if (include(target, { bare })) {
+                    if (include(target, { packageDependency: bare || !!workspaceId })) {
                         queue.add(target);
                         selected = ['local', path.relative(root, target), url.search, url.hash];
                     } else {
-                        // The dependency scanner hashes packages separately. A
-                        // shadow link must still select the same physical module.
-                        selected = ['package', fs.realpathSync.native(target), url.search, url.hash];
+                        const real = fs.realpathSync.native(target);
+                        const alias = script?.preserveSymlinks && path.relative(root, target);
+                        const identity = alias ? [real, alias.startsWith('node_modules' + path.sep) ? alias : target] : real;
+                        selected = ['package', identity, url.search, url.hash];
+                        // A linked package can re-export a sibling outside
+                        // its own directory. Follow only reachable modules,
+                        // without copying or scanning the whole workspace.
+                        installed ??= installedDependencies(root);
+                        if (!installed(real)) {
+                            workspace.set(target, identity);
+                            if (workspace.size > workspaceLimit) throw new Error('工作区依赖超出核对上限');
+                            queue.add(target);
+                        }
                     }
                 }
-                if (digest) edges.add(JSON.stringify([path.relative(root, file), type, id, selected]));
+                if (digest) edges.add(JSON.stringify([importer, type, id, selected]));
             }
         } catch (error) {
             throw new Error('无法核对脚本依赖 ' + path.relative(root, file) + '：' + error.message.slice(0, 360));

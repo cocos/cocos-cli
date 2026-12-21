@@ -18,7 +18,9 @@ PinK 项目已接入 Web 试玩时，由 Agent 根据本轮原需求和已实现
 
 只有使用独立键鼠射击门禁时，才需要在 CLI 的 Web 构建命令上加 `--playtest-proof`。使用 `--build-config` 时，CLI 会记录配置的绝对路径和解析前原始字节的 SHA-256，即使文件在项目外。如 `engineInfo.typescript.path` 指向另一套引擎，建议使用绝对路径。CLI 分别核对导入与编译所用的引擎、内置扩展和依赖。构建结束时复核输入并记录产物摘要。记录仅保存在本机 `.cocos-agent/playtests/`。浏览器加载的资源必须与这份构建记录一致。旧版记录、构建配置变更或丢失、源码或依赖变化、服务仍提供旧包时，需要重新构建。每次带此参数重建后都要重新试玩。独立门禁指定 `--engine-path` 时还会核对这次构建的实际引擎。普通 `cocos tools playtest` 会自动构建，无需这一步。
 
-独立门禁会复核状态码、脚本 MIME、页面 CSP 等执行条件。若响应头变化，先修复预览服务，再重新试玩。无法复核请求变体时，使用 `cocos tools serve-web` 提供静态文件。旧试玩回执缺少响应摘要时需要重新试玩。
+开启 `mangleProperties` 时，首次构建会在记录输入前准备默认的 `engine-mangle-config.json`。已有文件保持原样。配置内容或链接工作区包实际导入的外部模块变化后，需要重新构建并试玩。
+
+独立门禁只复核同源静态 GET 资源及其状态码、脚本 MIME、页面 CSP 等执行条件。POST 等非 GET 请求、WebSocket、EventSource、Service Worker 或弹窗会引入无法复核的运行时输入。此时即使各动作通过也保留 `UNVERIFIED`，`status` 不会重发接口请求。可用 `cocos tools serve-web` 验证独立的静态版本，联机行为另验。旧版回执需要重新试玩。
 
 项目自定义启动图和脚本映射表建议用 `project://` 路径。工程内的绝对映射路径会自动在试玩副本中重定位。若提示副本或脚本依赖不一致，检查 `script.importMap` 的映射键、`scopes` 作用域和目标，以及对应脚本的导入或再导出路径。动态 `import()` 和 `require()` 使用字面量路径，运行时选择可通过列举加载函数实现。
 

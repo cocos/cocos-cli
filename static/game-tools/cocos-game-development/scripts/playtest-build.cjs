@@ -13,7 +13,8 @@ const maxFiles = 4096;
 const timeout = 6000;
 const changed = 2;
 const responseChanged = 3;
-const captureVersion = 4;
+// Older reports could omit runtime inputs even when marked complete.
+const captureVersion = 5;
 
 // Keep the decoded body hash comparable with the on-disk build proof. The
 // same bytes can execute differently under a new MIME type or document policy.
@@ -40,40 +41,75 @@ function networkUrl(address) {
     if (url.protocol === 'http:' || url.protocol === 'https:') return url;
 }
 
-// The managed server serves only the disposable local build. Its port and files
-// disappear on exit. Never replay a game's external requests to validate a cache hit.
-function trackLocalBuild(pages, entry) {
+// Both clients need the same boundary. A live result is observable, but a static
+// proof cannot reproduce an API call, a message stream or a worker's response.
+function monitorRuntime(pages, entry, { requested, observe } = {}) {
     const { origin } = new URL(entry);
-    let local = true;
-    const external = () => { local = false; };
-    for (const page of pages) {
-        const context = page.context();
-        context.on('request', request => {
-            const url = networkUrl(request.url());
-            if (url && url.origin !== origin) external();
-        });
-        context.on('serviceworker', external);
-        page.on('websocket', external);
+    let reason;
+    const socket = () => { reason ??= '无法复核 WebSocket 消息'; };
+    const worker = () => { reason ??= '无法复核 Service Worker 提供的运行时数据'; };
+    const popup = () => { reason ??= '无法复核额外窗口的运行时数据'; };
+    function eligible(request, address) {
+        const url = networkUrl(address);
+        if (!url || reason) return;
+        if (url.origin !== origin) reason = '无法复核跨域构建资源，请将游戏资源与预览入口部署到同一来源后重新试玩';
+        else if (request.method() !== 'GET') reason = '无法复核非 GET 运行时请求，验收不会重放接口调用';
+        else if (request.resourceType() === 'eventsource') reason = '无法复核 EventSource 消息';
+        else if (request.serviceWorker?.()) worker();
+        else return url;
     }
-    return () => local;
+    function onRequest(request) {
+        if (eligible(request, request.url())) requested?.(request);
+    }
+    function onResponse(response) {
+        if (response.fromServiceWorker?.()) worker();
+        const request = response.request();
+        const url = eligible(request, response.url());
+        if (url) observe?.(response, request, url);
+    }
+    // Include requests made by workers and controls, once per browser context.
+    const contexts = new Set(pages.map(page => page.context?.() ?? page));
+    for (const context of contexts) {
+        context.on('request', onRequest);
+        context.on('response', onResponse);
+        context.on('serviceworker', worker);
+        if (context.serviceWorkers?.().length) worker();
+    }
+    for (const page of pages) {
+        page.on('websocket', socket);
+        page.on('popup', popup);
+    }
+    return () => {
+        for (const context of contexts) {
+            context.off('request', onRequest);
+            context.off('response', onResponse);
+            context.off('serviceworker', worker);
+        }
+        for (const page of pages) {
+            page.off('websocket', socket);
+            page.off('popup', popup);
+        }
+        return reason;
+    };
+}
+
+// The managed server serves a disposable local build. Unverifiable runtime
+// inputs prevent reuse, but don't discard the results of this live replay.
+function trackLocalBuild(pages, entry) {
+    const finish = monitorRuntime(pages, entry);
+    return () => !finish();
 }
 
 function trackBuild(targets, entry) {
     const pages = Array.isArray(targets) ? targets : [targets];
-    const { origin } = new URL(entry);
     const files = new Map();
     const responses = new Map();
     const pending = [];
     const waiting = new Set();
     let error;
-    function requested(request) {
-        if (request.method() === 'GET' && networkUrl(request.url())) waiting.add(request);
-    }
-    function observe(response) {
-        const request = response.request();
+    function observe(response, request, url) {
         waiting.delete(request);
-        const url = networkUrl(response.url());
-        if (error || !url || request.method() !== 'GET') return;
+        if (error) return;
         // A digest of the final URL cannot prove that the original URL still points there.
         const status = response.status();
         if (request.redirectedFrom?.() || status >= 300 && status < 400) {
@@ -87,16 +123,7 @@ function trackBuild(targets, entry) {
             headers['x-cocos-static'] !== '1') {
             // An extensionless fetch might be a rules file or an API. Only a static
             // server can disambiguate these without reissuing an arbitrary request.
-            if (type === 'fetch' || type === 'xhr') {
-                const source = url.origin === origin ? '同源' : '跨域';
-                error = new Error(`无法确认${source}请求是否为静态构建资源，请用 cocos tools serve-web 提供构建目录后重新试玩`);
-            }
-            return;
-        }
-        // A missing digest would let status accept a different build served by a CDN.
-        // Never follow arbitrary hosts from a report or expose signed resource URLs.
-        if (url.origin !== origin) {
-            error = new Error('无法复核跨域构建资源，请将游戏资源与预览入口部署到同一来源后重新试玩');
+            error = new Error('无法确认同源请求是否为静态构建资源，请用 cocos tools serve-web 提供构建目录后重新试玩');
             return;
         }
         const key = url.pathname + url.search;
@@ -114,15 +141,10 @@ function trackBuild(targets, entry) {
             responses.set(key, metadata);
         }).catch(reason => { error ??= reason; }));
     }
-    for (const page of pages) {
-        page.on('request', requested);
-        page.on('response', observe);
-    }
+    const finish = monitorRuntime(pages, entry, { requested: request => waiting.add(request), observe });
     return async () => {
-        for (const page of pages) {
-            page.off('request', requested);
-            page.off('response', observe);
-        }
+        const reason = finish();
+        if (reason) throw new Error(reason);
         if (error) throw error;
         if (waiting.size) throw new Error('预览构建资源尚未收到完整响应，请检查网络后重新试玩');
         let timer;

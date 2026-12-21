@@ -86,12 +86,12 @@ function portableMap(root, file, map) {
 function configuredInputs(root, files, digest, databases, project, rewrites) {
     const config = section => projectConfigSection(root, section, { local: true }).value;
     const extra = new Set();
-    function include(file, { prefix = false, bare = false } = {}) {
+    function include(file, { prefix = false, packageDependency = false } = {}) {
         const name = path.relative(root, file);
         const first = name.split(path.sep)[0];
-        // A bare package can be hoisted above either tree. Map targets and
-        // relative imports must still pass the ordinary isolation checks.
-        if (bare && !contains(root, file)) return false;
+        // A package and its imports can live outside either tree. Verify
+        // them in place. Direct relative imports still require isolation.
+        if (packageDependency && !contains(root, file)) return false;
         if (!name || !contains(root, file) || /^(?:temp|build|library|\.git|\.cocos-agent)$/i.test(first)) {
             throw new Error(`无法隔离试玩输入，请将引用移入项目资源目录：${file}`);
         }

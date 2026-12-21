@@ -27,11 +27,22 @@ function dependencyRoots(project, artifacts, hash) {
             if (!fileInfo(target)?.isDirectory() || inside(target, project) || (artifacts && inside(artifacts, target))) {
                 throw new Error('Invalid dependency root');
             }
-            hash.update(`modules\0${modules}\0${target}\0`);
+            hash?.update(`modules\0${modules}\0${target}\0`);
             roots.add(target);
         }
     }
     return { roots, collect };
+}
+
+// Only skip package code when its physical file belongs to a dependency
+// tree checked by the metadata scan. A workspace link can lead elsewhere.
+function installedDependencies(project) {
+    const { roots, collect } = dependencyRoots(project);
+    collect(project);
+    return file => {
+        for (const root of roots) if (inside(root, file)) return true;
+        return false;
+    };
 }
 
 // Match the layout written by the Web engine compiler, not arbitrary siblings
@@ -183,4 +194,4 @@ function inputFingerprint(project, source, options) {
     return inputSnapshot(project, source, options).digest;
 }
 
-module.exports = { scanBuildInputs, sameBuildSources, inputSnapshot, inputFingerprint };
+module.exports = { installedDependencies, scanBuildInputs, sameBuildSources, inputSnapshot, inputFingerprint };
