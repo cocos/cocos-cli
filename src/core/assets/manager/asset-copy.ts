@@ -1,10 +1,17 @@
 import { existsSync, readdir, readFileSync, stat } from 'fs-extra';
+import { realpathSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve } from 'path';
+import { findAssetsRoot, inspectTargetTree } from './asset-tree';
+export { assertTargetTreeFormat } from './asset-tree';
 import type { AssetOperationOption } from '../@types/public';
 import utils from '../../base/utils';
 import { allocateFreshCopyAlias, isValidAlias, parseAssetAliasRef, readMetaAlias } from '../../tscene/alias';
-import { editTsceneAssets, remapTsceneUuidValues } from '../../tscene/asset-paths';
-import { findConflictingSibling, isTextSceneFile } from '../../tscene/format-registry';
+import { importRoots, installImport, inventory, validImportPath, within, type ImportInventory } from './import-transaction';
+import { fragmentUuid, splitAssetFragment } from '../../tscene/common';
+import { parseYamlSubset } from '../../tscene/yaml-subset';
+import { editTsceneAssets, normalizeTsceneText, remapTsceneUuidValues, textYamlAssetOccurrences } from '../../tscene/asset-paths';
+import { findConflictingSibling, isTextSceneFile, sceneKindOfAny } from '../../tscene/format-registry';
 import { getReservedLiveAliases } from '../asset-handler/utils/resolve-asset-references';
 import assetDBManager from './asset-db';
 import { copyPath, deletePath, readPath, renamePath, writePath } from './filesystem';
@@ -56,6 +63,8 @@ function collectMetaUuidMap(
     meta: JsonRecord,
     nextUuid: string,
     uuidMap: Map<string, string>,
+    preserved?: Map<string, string>,
+    chain = '',
 ): void {
     if (typeof meta.uuid !== 'string' || !meta.uuid) {
         throw new Error('Asset meta is missing a valid uuid');
@@ -72,7 +81,8 @@ function collectMetaUuidMap(
             continue;
         }
         const subId = typeof value.id === 'string' && value.id ? value.id : key;
-        collectMetaUuidMap(value, `${nextUuid}@${subId}`, uuidMap);
+        const child = chain + '@' + subId;
+        collectMetaUuidMap(value, preserved?.get(child) ?? nextUuid + '@' + subId, uuidMap, preserved, child);
     }
 }
 
@@ -87,7 +97,7 @@ function replaceMappedUuids(value: unknown, uuidMap: Map<string, string>): unkno
         return value;
     }
 
-    const result: JsonRecord = {};
+    const result: JsonRecord = Object.create(null);
     for (const [key, item] of Object.entries(value)) {
         const mappedKey = uuidMap.get(key) ?? key;
         result[mappedKey] = replaceMappedUuids(item, uuidMap);
@@ -102,42 +112,37 @@ function replaceMappedJsonStrings(content: string, uuidMap: Map<string, string>)
         return null;
     }
 
-    let rewritten = content;
-    let changed = false;
-    for (const [sourceUuid, targetUuid] of uuidMap) {
-        const sourceJsonString = JSON.stringify(sourceUuid);
-        if (!rewritten.includes(sourceJsonString)) {
-            continue;
-        }
-        rewritten = rewritten.split(sourceJsonString).join(JSON.stringify(targetUuid));
-        changed = true;
-    }
-    return changed ? rewritten : null;
+    // One pass prevents an overwrite mapping A -> B -> C from cascading.
+    const rewritten = content.replace(/"(?:[^"\\]|\\.)*"/g, token => {
+        const mapped = uuidMap.get(JSON.parse(token));
+        return mapped === undefined ? token : JSON.stringify(mapped);
+    });
+    return rewritten === content ? null : rewritten;
 }
 
-async function collectNestedMetaPaths(directory: string, paths: string[]): Promise<void> {
+async function collectNestedMetaPaths(directory: string, paths: string[], skip?: string): Promise<void> {
+    if (directory === skip) return;
     for (const name of await readdir(directory)) {
         const path = join(directory, name);
         const pathStat = await stat(path);
         if (pathStat.isDirectory()) {
-            await collectNestedMetaPaths(path, paths);
+            await collectNestedMetaPaths(path, paths, skip);
         } else if (name.endsWith('.meta')) {
             paths.push(path);
         }
     }
 }
 
-async function collectMetaCopyEntries(source: string): Promise<{ entries: MetaCopyEntry[]; paths: string[] }> {
+async function collectMetaCopyEntries(source: string, target: string): Promise<{ entries: MetaCopyEntry[]; paths: string[] }> {
     const metaPaths: string[] = [];
     const sourceMeta = `${source}.meta`;
     if (!existsSync(sourceMeta)) {
+        await inspectTargetTree(source, target);
         throw new Error(`Cannot copy asset because its meta file does not exist: ${sourceMeta}`);
     }
     metaPaths.push(sourceMeta);
 
-    if ((await stat(source)).isDirectory()) {
-        await collectNestedMetaPaths(source, metaPaths);
-    }
+    await inspectTargetTree(source, target, metaPaths);
 
     const entries = await Promise.all(metaPaths.map(async (metaPath) => {
         const content = await readPath(metaPath, 'utf8');
@@ -178,39 +183,38 @@ function setMetaAlias(meta: JsonRecord, alias: string): void {
     }
 }
 
-function findAssetsRoot(targetPath: string): string | undefined {
-    const dbTarget = assetDBManager.assetDBMap.assets?.options?.target;
-    if (typeof dbTarget === 'string' && dbTarget.length > 0 && utils.Path.contains(dbTarget, targetPath)) {
-        return resolve(dbTarget);
-    }
-    let cur = resolve(dirname(targetPath));
-    let outermostAssets: string | undefined;
-    while (true) {
-        if (basename(cur) === 'assets') {
-            if (existsSync(join(dirname(cur), 'settings')) || existsSync(join(dirname(cur), 'package.json'))) {
-                return cur;
-            }
-            outermostAssets = cur;
-        }
-        const parent = dirname(cur);
-        if (parent === cur) {
-            return outermostAssets;
-        }
-        cur = parent;
-    }
+function sameFsPath(a: string | undefined, b: string | undefined): boolean {
+    if (!a || !b) return false;
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
-async function collectReservedAliases(assetsRoot: string | undefined): Promise<Set<string>> {
-    const assetsDb = assetDBManager.assetDBMap.assets;
-    if (assetsDb?.path2asset && assetsDb.path2asset.size > 0) {
-        return getReservedLiveAliases(assetsDb);
+async function collectReservedAliases(assetsRoot: string | undefined, scanned?: { source: string; entries: MetaCopyEntry[] }, disk?: Iterable<JsonRecord>): Promise<Set<string>> {
+    const assetsDb = assetDBManager.assetDBMap?.assets;
+    const mounted = assetsDb?.options?.target;
+    const mountedRoot = disk && mounted
+        ? await realpath(mounted).catch(() => resolve(mounted))
+        : undefined;
+    const live = assetsDb?.path2asset?.size && (!disk || sameFsPath(mountedRoot, assetsRoot));
+    const reserved = live ? getReservedLiveAliases(assetsDb) : new Set<string>();
+    if (disk) {
+        for (const meta of disk) {
+            const alias = readMetaAlias(meta);
+            if (alias) reserved.add(alias);
+        }
+        return reserved;
     }
-    const reserved = new Set<string>();
+    if (live) return reserved;
     if (!assetsRoot || !existsSync(assetsRoot)) {
         return reserved;
     }
     const metaPaths: string[] = [];
-    await collectNestedMetaPaths(assetsRoot, metaPaths);
+    await collectNestedMetaPaths(assetsRoot, metaPaths, scanned?.source);
+    if (scanned && utils.Path.contains(assetsRoot, scanned.source)) {
+        for (const entry of scanned.entries) {
+            const alias = readMetaAlias(entry.meta);
+            if (alias) reserved.add(alias);
+        }
+    }
     for (const metaPath of metaPaths) {
         try {
             const parsed = JSON.parse(readFileSync(metaPath, 'utf8'));
@@ -239,12 +243,18 @@ function replaceMappedTsceneContent(
     content: string,
     uuidMap: Map<string, string>,
     aliasMap: Map<string, string>,
+    paths?: Map<string, string>,
 ): string | null {
     let working = content;
     let changed = false;
 
-    if (aliasMap.size > 0) {
-        const edited = editTsceneAssets(working, (assetPath) => {
+    if (aliasMap.size > 0 || paths) {
+        const edited = editTsceneAssets(working, (assetPath, uuid) => {
+            if (paths && assetPath.startsWith('db://assets/')) {
+                const ref = selectedPath(assetPath, paths);
+                if (!ref) return;
+                return { path: 'db://assets/' + ref.target + ref.suffix, uuid: uuid && mappedUuid(uuid, uuidMap) };
+            }
             if (!assetPath.startsWith('asset://')) return undefined;
             const parsed = parseAssetAliasRef(assetPath);
             if (!parsed || !parsed.valid) return undefined;
@@ -259,7 +269,7 @@ function replaceMappedTsceneContent(
     }
 
     if (uuidMap.size > 0) {
-        const remapped = remapTsceneUuidValues(working, (uuid) => uuidMap.get(uuid));
+        const remapped = remapTsceneUuidValues(working, uuid => paths ? mappedUuid(uuid, uuidMap) : uuidMap.get(uuid));
         if (remapped && remapped.count > 0) {
             working = remapped.text;
             changed = true;
@@ -347,11 +357,11 @@ export async function copyAssetSource(
         );
     }
 
-    const { entries: metaEntries, paths: metaPaths } = await collectMetaCopyEntries(source);
+    const { entries: metaEntries, paths: metaPaths } = await collectMetaCopyEntries(source, target);
     const uuidMap = new Map<string, string>();
     const hasCopiedTextScenes = metaPaths.some((metaPath) => isTextSceneFile(metaPath.slice(0, -'.meta'.length)));
     const assetsRoot = hasCopiedTextScenes ? findAssetsRoot(target) : undefined;
-    const reservedAliases = hasCopiedTextScenes ? await collectReservedAliases(assetsRoot) : new Set<string>();
+    const reservedAliases = hasCopiedTextScenes ? await collectReservedAliases(assetsRoot, { source, entries: metaEntries }) : new Set<string>();
     const aliasMap = new Map<string, string>();
 
     for (const entry of metaEntries) {
@@ -507,4 +517,439 @@ export async function copyAssetSource(
             active = false;
         },
     };
+}
+
+export interface AssetImportSelection {
+    /** Relative path under `sourceRoot` (file or directory; must NOT be a standalone `.meta` path). */
+    source: string;
+    /** Relative path under `assetsRoot` (file or directory). */
+    target: string;
+}
+
+export interface AssetImportRemapOptions {
+    /** Absolute path to the extracted disposable staging root. Never mutated by planning or `apply()`. */
+    sourceRoot: string;
+    /** Absolute path to the target project's `assets/` directory. */
+    assetsRoot: string;
+    selections: readonly AssetImportSelection[];
+    /** When false (default), any occupied destination asset or orphan `.meta` produces `TARGET_EXISTS`. When true, compatible destinations are replaced while preserving destination UUIDs/aliases/compatible sub-asset UUIDs. */
+    overwrite?: boolean;
+}
+
+export type AssetImportConflictCode =
+    | 'INVALID_PATH'
+    | 'OVERLAPPING_SELECTION'
+    | 'TARGET_EXISTS'
+    | 'TARGET_COLLISION'
+    | 'INVALID_META'
+    | 'DUPLICATE_UUID'
+    | 'DUPLICATE_ALIAS'
+    | 'AMBIGUOUS_REFERENCE'
+    | 'INVALID_TEXT'
+    | 'STALE_PLAN';
+
+export interface AssetImportConflict {
+    code: AssetImportConflictCode;
+    path: string;
+    relatedPath?: string;
+    message: string;
+}
+
+export interface AssetImportPlannedFile {
+    /** Relative path under `sourceRoot`. */
+    source: string;
+    /** Relative path under `assetsRoot`. */
+    target: string;
+    /** True when the asset or `.meta` payload was rewritten during remapping. */
+    rewritten: boolean;
+}
+
+export interface AssetImportApplyOptions {
+    /** When true and `assetDBManager` is ready with `assets` mounted at `assetsRoot`, refreshes installed top-level target roots via `assetManager.refreshAsset`. Defaults to false. */
+    refresh?: boolean;
+}
+
+export type AssetImportApplyResult =
+    | { ok: true; writtenFiles: string[]; refreshed: boolean }
+    | { ok: false; conflicts: AssetImportConflict[] };
+
+export interface AssetImportRemapPlan {
+    /** Detached read-only sourceUuid -> targetUuid map (includes `main@subId` entries; JSON-serializable across IPC). */
+    readonly uuidMap: Readonly<Record<string, string>>;
+    /** Detached read-only sourceAlias -> targetAlias map (JSON-serializable across IPC). */
+    readonly aliasMap: Readonly<Record<string, string>>;
+    /** Planned asset & `.meta` writes in deterministic order. */
+    readonly files: readonly AssetImportPlannedFile[];
+    /** Unselected external references preserved verbatim (`asset://`, `db://`, `uuid://`). */
+    readonly externalRefs: readonly { target: string; ref: string }[];
+    /** Rechecks plan freshness, installs remapped files + sidecars into `assetsRoot` with reverse rollback on I/O failure, and optionally refreshes AssetDB. Single-use. */
+    apply(options?: AssetImportApplyOptions): Promise<AssetImportApplyResult>;
+}
+
+export type AssetImportPreflight =
+    | { ok: true; plan: AssetImportRemapPlan }
+    | { ok: false; conflicts: AssetImportConflict[] };
+
+function selectedPath(url: string, paths: Map<string, string>) {
+    const path = url.slice('db://assets/'.length);
+    // A filename may itself contain '@'. Try the longest actual path first.
+    let source = path;
+    while (source) {
+        const target = paths.get(source);
+        if (target) return { source, target, suffix: path.slice(source.length) };
+        const at = source.lastIndexOf('@');
+        if (at < 0) break;
+        source = source.slice(0, at);
+    }
+}
+
+function mappedUuid(uuid: string, map: Map<string, string>): string | undefined {
+    const exact = map.get(uuid);
+    if (exact) return exact;
+    const [main] = uuid.split('@');
+    const mapped = map.get(main);
+    return mapped && mapped + uuid.slice(main.length);
+}
+
+type ImportMeta = JsonRecord & { uuid: string };
+type ReportConflict = (code: AssetImportConflictCode, path: string, message: string, relatedPath?: string) => void;
+
+function readImportMetas(tree: ImportInventory, required: Set<string>, report: ReportConflict) {
+    const metas = new Map<string, ImportMeta>();
+    for (const [path, data] of tree.payloads) {
+        if (!path.endsWith('.meta')) continue;
+        const asset = path.slice(0, -5);
+        try {
+            const meta = JSON.parse(data.toString('utf8').replace(/^\uFEFF/, ''));
+            if (!isRecord(meta) || typeof meta.uuid !== 'string' || !meta.uuid.trim() || /[\s@]/.test(meta.uuid)) {
+                throw new Error('Expected a main asset UUID');
+            }
+            metas.set(asset, meta as ImportMeta);
+        } catch (error) {
+            if (required.has(asset)) report('INVALID_META', path, String(error));
+        }
+    }
+    return metas;
+}
+
+/** Match sub-assets by importer id chain, even if the serialized UUID uses another suffix. */
+function identities(meta: JsonRecord, path: string, report?: ReportConflict) {
+    const result = new Map<string, string>();
+    function visit(node: unknown, chain: string) {
+        if (!isRecord(node) || typeof node.uuid !== 'string' || !node.uuid.trim() || result.has(chain)) {
+            report?.('INVALID_META', path, 'Invalid or repeated sub-asset chain ' + chain);
+            return;
+        }
+        result.set(chain, node.uuid);
+        if (node.subMetas === undefined) return;
+        if (!isRecord(node.subMetas)) {
+            report?.('INVALID_META', path, 'Expected a subMetas object');
+            return;
+        }
+        for (const [key, child] of Object.entries(node.subMetas)) {
+            const id = isRecord(child) && typeof child.id === 'string' && child.id || key;
+            visit(child, chain + '@' + id);
+        }
+    }
+    visit(meta, '');
+    return result;
+}
+
+function category(path: string, meta?: JsonRecord) {
+    if (/\.[jt]s$/i.test(path) || meta?.importer === 'typescript' || meta?.importer === 'javascript') return 'script';
+    return sceneKindOfAny(path) ?? 'asset';
+}
+
+function sceneStem(path: string) {
+    const kind = sceneKindOfAny(path);
+    return kind && kind + ':' + path.slice(0, -extname(path).length).toLowerCase();
+}
+
+function checkImportTargets(
+    selected: Map<string, string>, source: ImportInventory, target: ImportInventory,
+    overwrite: boolean, report: ReportConflict,
+): Set<string> {
+    const directories = new Map<string, string>();
+    const occupied = new Map<string, string>();
+    const stems = new Map<string, string>();
+    for (const [path, kind] of target.entries) {
+        occupied.set(path.toLowerCase(), path);
+        const stem = sceneStem(path);
+        if (stem && kind === 'file') stems.set(stem, path);
+    }
+    const planned = new Map<string, string>();
+    for (const [from, to] of selected) {
+        const directory = source.entries.get(from) === 'directory';
+        for (let parent = directory ? to : dirname(to); parent !== '.'; parent = dirname(parent)) {
+            const folded = parent.toLowerCase();
+            const previous = directories.get(folded);
+            if (previous && previous !== parent) {
+                report('TARGET_COLLISION', parent, 'Case-folded directory collision', previous);
+            } else if (!previous) {
+                if (planned.has(folded)) report('TARGET_COLLISION', parent, 'Directory conflicts with a planned file', planned.get(folded));
+                directories.set(folded, parent);
+            }
+            if (parent === to) continue;
+            const existing = occupied.get(folded);
+            if (existing && (existing !== parent || target.entries.get(existing) !== 'directory')) {
+                report(target.entries.get(existing) === 'link' ? 'INVALID_PATH' : 'TARGET_COLLISION', to, 'Invalid parent directory', existing);
+            }
+        }
+        const key = to.toLowerCase();
+        const existing = occupied.get(key);
+        const sidecar = occupied.get(key + '.meta');
+        const kind = existing && target.entries.get(existing);
+        if (kind === 'link' || (sidecar && target.entries.get(sidecar) !== 'file')) {
+            report('INVALID_PATH', to, 'Cannot install over a link or invalid sidecar');
+        } else if ((existing || sidecar) && !overwrite) {
+            report('TARGET_EXISTS', to, 'Destination or sidecar already exists');
+        } else if ((existing && (existing !== to || (kind === 'directory') !== directory))
+            || (sidecar && (!existing || sidecar !== to + '.meta'))) {
+            report('TARGET_COLLISION', to, 'Incompatible destination');
+        } else if (existing && !directory && !sidecar) {
+            report('INVALID_META', to, 'Overwrite requires a destination sidecar');
+        }
+        if (planned.has(key)) report('TARGET_COLLISION', to, 'Case-folded destination collision', planned.get(key));
+        else if (!directory && directories.has(key)) report('TARGET_COLLISION', to, 'File conflicts with a planned directory', directories.get(key));
+        planned.set(key, to);
+        const stem = !directory && sceneStem(to);
+        if (stem) {
+            const sibling = stems.get(stem);
+            if (sibling && sibling !== to) report('TARGET_COLLISION', to, 'Conflicting scene or prefab format', sibling);
+            stems.set(stem, to);
+        }
+    }
+    return new Set(directories.values());
+}
+
+export async function planAssetImportRemap(options: AssetImportRemapOptions): Promise<AssetImportPreflight> {
+    const conflicts: AssetImportConflict[] = [];
+    const report: ReportConflict = (code, path, message, relatedPath) => {
+        conflicts.push({ code, path, message, ...(relatedPath ? { relatedPath } : {}) });
+    };
+    const { sourceRoot, assetsRoot, overwrite = false } = options;
+    const selections: AssetImportSelection[] = [];
+    for (const { source, target } of options.selections) {
+        if (!validImportPath(source) || !validImportPath(target)) {
+            report('INVALID_PATH', validImportPath(source) ? target : source, 'Expected a normalized relative asset path');
+            continue;
+        }
+        const overlaps = (a: string, b: string) => within(a, b) || within(b, a);
+        const previous = selections.find(s => overlaps(s.source, source) || overlaps(s.target.toLowerCase(), target.toLowerCase()));
+        if (previous) report('OVERLAPPING_SELECTION', source, 'Selections overlap', previous.source);
+        else selections.push({ source, target });
+    }
+    if (!options.selections.length) report('INVALID_PATH', '', 'Select at least one asset');
+
+    async function snapshot() {
+        const [src, dst] = await importRoots(sourceRoot, assetsRoot);
+        const source = await inventory(src, selections.map(s => s.source));
+        // Occupancy and sidecars determine target identity. Do not load existing project payloads on a merge.
+        const target = await inventory(dst, []);
+        const targetMetas = readImportMetas(target, new Set(), report);
+        const reserved = await collectReservedAliases(dst, undefined, targetMetas.values());
+        const stamp = JSON.stringify([src, dst, source.digest, target.digest, [...reserved].sort()]);
+        return { source, target, dst, reserved, stamp, targetMetas };
+    }
+    let initial;
+    try {
+        initial = await snapshot();
+    } catch (error) {
+        report('INVALID_PATH', sourceRoot, String(error));
+        return { ok: false, conflicts };
+    }
+    const { source, target, dst, targetMetas, reserved, stamp } = initial;
+    const selected = new Map<string, string>();
+    for (const item of selections) {
+        if (!source.entries.has(item.source)) report('INVALID_PATH', item.source, 'Missing source');
+        for (const [path, kind] of source.entries) {
+            if (!within(path, item.source) && path !== item.source + '.meta') continue;
+            if (kind === 'link') report('INVALID_PATH', path, 'Links and special files cannot be imported');
+            else if (path.endsWith('.meta')) {
+                if (kind !== 'file' || !source.entries.has(path.slice(0, -5))) report('INVALID_META', path, 'Orphan or invalid sidecar');
+            } else {
+                const to = item.target + path.slice(item.source.length);
+                if (!validImportPath(to)) report('INVALID_PATH', path, 'Invalid member path');
+                else selected.set(path, to);
+            }
+        }
+    }
+    const directories = checkImportTargets(selected, source, target, overwrite, report);
+    const metas = readImportMetas(source, new Set(selected.keys()), report);
+    const uuidMap = new Map<string, string>();
+    const aliasMap = new Map<string, string>();
+    const aliases = new Map<string, string>();
+    const used = new Set<string>();
+    const owners = new Map<string, string>();
+    const aliasOwners = new Map<string, string>();
+    const ambiguous = new Set<string>();
+    const ambiguousAliases = new Set<string>();
+    for (const [path, meta] of targetMetas) {
+        for (const uuid of identities(meta, path).values()) used.add(uuid);
+    }
+    for (const [path, meta] of metas) {
+        const alias = readMetaAlias(meta);
+        if (alias && category(path, meta) !== 'script' && meta.importer !== 'directory' && source.entries.get(path) !== 'directory') {
+            const old = aliasOwners.get(alias);
+            if (old) {
+                ambiguousAliases.add(alias);
+                if (selected.has(path) && selected.has(old)) report('DUPLICATE_ALIAS', path, 'Repeated alias ' + alias, old);
+            }
+            if (!old || selected.has(path)) aliasOwners.set(alias, path);
+        }
+        for (const uuid of identities(meta, path, selected.has(path) ? report : undefined).values()) {
+            used.add(uuid);
+            const old = owners.get(uuid);
+            if (old) {
+                ambiguous.add(uuid);
+                if (selected.has(path) && selected.has(old)) report('DUPLICATE_UUID', path, 'Repeated UUID ' + uuid, old);
+            }
+            if (!old || selected.has(path)) owners.set(uuid, path);
+        }
+    }
+
+    // Allocate every identity before interpreting any payload, including cyclic references.
+    for (const [from, to] of selected) {
+        const meta = metas.get(from);
+        const previous = overwrite ? targetMetas.get(to) : undefined;
+        const directory = source.entries.get(from) === 'directory';
+        if (overwrite && target.entries.has(to)) {
+            if (!directory && !meta) report('INVALID_META', from + '.meta', 'Overwrite of an existing asset requires source metadata');
+            if (target.entries.has(to + '.meta') && !previous) report('INVALID_META', to + '.meta', 'Invalid destination metadata');
+            if (!directory && category(from, meta) !== category(to, previous)) report('TARGET_COLLISION', to, 'Incompatible asset category');
+        }
+        if (!meta) continue;
+        const oldIds = previous && identities(previous, to, report);
+        if (oldIds) {
+            const incoming = identities(meta, from);
+            for (const chain of oldIds.keys()) {
+                if (!incoming.has(chain)) report('TARGET_COLLISION', to, 'Overwrite would drop sub-asset ' + chain);
+            }
+        }
+        let uuid = previous?.uuid;
+        if (!uuid) {
+            do { uuid = utils.UUID.generate(false); } while (used.has(uuid));
+            used.add(uuid);
+        }
+        try {
+            collectMetaUuidMap(meta, uuid, uuidMap, oldIds);
+        } catch (error) {
+            report('INVALID_META', from + '.meta', String(error));
+        }
+        if (directory || meta.importer === 'directory' || category(from, meta) === 'script') continue;
+        const sourceAlias = readMetaAlias(meta);
+        const alias = readMetaAlias(previous) ?? (sourceAlias && !reserved.has(sourceAlias)
+            ? sourceAlias : allocateFreshCopyAlias('db://assets/' + to, uuid, reserved));
+        reserved.add(alias);
+        aliases.set(from, alias);
+        if (sourceAlias) aliasMap.set(sourceAlias, alias);
+    }
+
+    const jsonMap = new Map(uuidMap);
+    for (const [from, to] of uuidMap) {
+        if (from === to || from.includes('@')) continue;
+        for (const min of [false, true]) {
+            jsonMap.set(utils.UUID.compressUUID(from, min), utils.UUID.compressUUID(to, min));
+        }
+    }
+    const externalRefs: { target: string; ref: string }[] = [];
+    const files: AssetImportPlannedFile[] = [];
+    const writes = new Map<string, Buffer>();
+    function add(from: string, to: string, body?: string | null) {
+        const input = source.payloads.get(from)!;
+        const bytes = body == null ? input : Buffer.from(body);
+        files.push({ source: from, target: to, rewritten: !bytes.equals(input) });
+        writes.set(to, bytes);
+    }
+    async function rewriteText(text: string, to: string) {
+        const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '';
+        const body = text.slice(bom.length);
+        const parsed = parseYamlSubset(body);
+        if (!parsed.ok || parsed.value.kind !== 'map') {
+            report('INVALID_TEXT', to, 'Expected a parseable text scene or prefab');
+            return;
+        }
+        for (const { value, scheme } of textYamlAssetOccurrences(body) ?? []) {
+            let internal = false;
+            let uncertain = false;
+            if (scheme === 'asset') {
+                const alias = parseAssetAliasRef(value)!.alias;
+                internal = aliasMap.has(alias);
+                uncertain = internal && ambiguousAliases.has(alias);
+            } else if (scheme === 'uuid') {
+                const uuid = value.slice('uuid://'.length);
+                internal = !!mappedUuid(uuid, uuidMap);
+                uncertain = internal && (ambiguous.has(uuid) || ambiguous.has(uuid.split('@')[0]));
+            } else if (value.startsWith('db://assets/')) {
+                const { path, fragment } = splitAssetFragment(value);
+                const ref = selectedPath(path, selected);
+                internal = !!ref;
+                if (fragment) {
+                    const uuid = fragmentUuid(path, fragment);
+                    const owner = uuid && (owners.get(uuid) ?? owners.get(uuid.split('@')[0]));
+                    uncertain = internal ? owner !== ref!.source || !uuid || ambiguous.has(uuid) : !!owner && selected.has(owner);
+                }
+            }
+            if (uncertain) report('AMBIGUOUS_REFERENCE', to, 'Conflicting reference ' + value);
+            else if (!internal) externalRefs.push({ target: to, ref: value });
+        }
+        const expanded = parsed.anchored ? normalizeTsceneText(body)!.text : body;
+        const rewritten = replaceMappedTsceneContent(expanded, uuidMap, aliasMap, selected);
+        if (rewritten === null) return null;
+        if (!parsed.anchored) return bom + rewritten;
+        // Project only the changed scalars back onto the source, keeping anchors and comments.
+        const { projectAnchoredAssetScalarEdits } = await import('../../tscene/validation/surgical-fix');
+        const projected = projectAnchoredAssetScalarEdits(body, expanded, rewritten);
+        if (projected === undefined) {
+            report('INVALID_TEXT', to, 'Cannot preserve anchored references');
+            return;
+        }
+        return bom + projected;
+    }
+
+    for (const [from, to] of selected) {
+        if (source.entries.get(from) === 'file') {
+            const bytes = source.payloads.get(from)!;
+            const body = isTextSceneFile(from) || isTextSceneFile(to) ? await rewriteText(bytes.toString('utf8'), to)
+                : JSON_ASSET_EXTENSIONS.has(extname(from).toLowerCase()) ? replaceMappedJsonStrings(bytes.toString('utf8'), jsonMap) : null;
+            add(from, to, body);
+        }
+        const meta = metas.get(from);
+        if (meta) {
+            const output = replaceMappedUuids(meta, uuidMap) as JsonRecord;
+            stripMetaAlias(output);
+            const alias = aliases.get(from);
+            if (alias) setMetaAlias(output, alias);
+            add(from + '.meta', to + '.meta', JSON.stringify(output, null, 2) + '\n');
+        }
+    }
+    if (conflicts.length) return { ok: false, conflicts };
+
+    let consumed = false;
+    const stale = (): AssetImportApplyResult => ({
+        ok: false, conflicts: [{ code: 'STALE_PLAN', path: assetsRoot, message: 'Import plan expired or already applied' }],
+    });
+    return { ok: true, plan: {
+        uuidMap: Object.freeze(Object.fromEntries(uuidMap)),
+        aliasMap: Object.freeze(Object.fromEntries(aliasMap)),
+        files, externalRefs,
+        async apply(applyOptions) {
+            if (consumed) return stale();
+            consumed = true;
+            try {
+                if ((await snapshot()).stamp !== stamp) return stale();
+            } catch {
+                return stale();
+            }
+            await installImport(dst, directories, writes, target.entries);
+            const mounted = assetDBManager.assetDBInfo?.assets?.target;
+            const refreshed = Boolean(applyOptions?.refresh && assetDBManager.ready && mounted
+                && sameFsPath(await realpath(mounted).catch(() => resolve(mounted)), dst));
+            if (refreshed) {
+                const { default: assetManager } = await import('./asset');
+                for (const item of selections) await assetManager.refreshAsset(join(resolve(mounted), item.target));
+            }
+            return { ok: true, writtenFiles: [...writes.keys()], refreshed };
+        },
+    } };
 }

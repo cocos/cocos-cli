@@ -13,6 +13,7 @@ import assetConfig from '../asset-config';
 import { url2path, ensureOutputData, url2uuid, pathToDbUrlIfAssetDBPath, dirnameForDbUrlOrPath } from '../utils';
 import assetDBManager from './asset-db';
 import assetHandlerManager from './asset-handler';
+import { assertTargetTreeFormat } from './asset-tree';
 import { copyAssetSource } from './asset-copy';
 import { AssetMovePreflights, type ResolvedAssetMove } from './asset-move/preflight';
 import { copyPath, moveAssetSource, removeAssetSource, renamePath } from './filesystem';
@@ -829,6 +830,7 @@ class AssetOperation extends EventEmitter {
         if (target.startsWith('db://')) {
             target = url2path(target);
         }
+        if (sceneKindOfAny(target) && !asset.isDirectory()) assertTargetFormat(target);
         target = this._checkOverwrite(target, options);
 
         const targetIsAssetDBRoot = Object.values(assetDBManager.assetDBInfo).some((info) => (
@@ -1245,7 +1247,7 @@ class AssetOperation extends EventEmitter {
         const sourceUuid = asset.uuid;
         const requestedTarget = target;
         target = this._checkOverwrite(target, option, this._isMoveTargetOccupied);
-        assertTargetFormat(target);
+        await assertTargetTreeFormat(source, target);
         assertNoConflictingSceneSibling(target, source);
         const queryTarget = (): IAsset | null => {
             if (request && target === request.target) {
@@ -1334,7 +1336,7 @@ class AssetOperation extends EventEmitter {
 
         let target = join(dirname(source), newName);
         target = this._checkOverwrite(target, option);
-        assertTargetFormat(target);
+        await assertTargetTreeFormat(source, target);
         assertNoConflictingSceneSibling(target, source);
         // 源地址不能被目标地址包含，也不能相等
         if (target.startsWith(join(source, '/'))) {

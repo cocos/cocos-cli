@@ -1,0 +1,302 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { assetDBManager, assetManager, planAssetImportRemap, type AssetImportSelection } from '../index';
+import { assetFragment } from '../../tscene/common';
+import utils from '../../base/utils';
+
+const main = '10000000-0000-4000-8000-000000000001';
+const hero = '20000000-0000-4000-8000-000000000002';
+const dest = '30000000-0000-4000-8000-000000000003';
+const script = '40000000-0000-4000-8000-000000000004';
+const child = '50000000-0000-4000-8000-000000000005';
+const texture = (uuid: string, alias: string, suffix = '@a@b') => ({
+    uuid, importer: 'image', userData: { alias }, subMetas: {
+        first: { id: 'a', uuid: uuid + '@a', subMetas: { b: { uuid: uuid + suffix } } },
+    },
+});
+function put(root: string, name: string, body: string, meta?: object) {
+    const path = join(root, name);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, body);
+    if (meta) writeFileSync(path + '.meta', JSON.stringify(meta));
+}
+function bytes(root: string, prefix = ''): unknown[] {
+    return readdirSync(join(root, prefix), { withFileTypes: true }).map(entry => {
+        const path = join(prefix, entry.name);
+        return [path, entry.isSymbolicLink() ? 'link' : entry.isDirectory() ? bytes(root, path) : readFileSync(join(root, path))];
+    });
+}
+
+it('exposes the import planner through the compiled host assets subpath', () => {
+    // Use Node's package self-reference resolution outside Jest's TypeScript resolver.
+    execFileSync(process.execPath, ['-e', `
+        const assert = require('node:assert/strict');
+        const entry = 'cocos-cli/host/core/assets/index';
+        assert.equal(require.resolve(entry), require('node:path').resolve('dist/core/assets/index.js'));
+        assert.equal(typeof require(entry).planAssetImportRemap, 'function');
+    `], { cwd: join(__dirname, '../../../..') });
+});
+
+describe('host batch import', () => {
+    let root: string;
+    let sourceRoot: string;
+    let assetsRoot: string;
+    const selections = [{ source: 'A', target: 'Scenes' }, { source: 'B', target: 'Art' }];
+    const plan = (items: AssetImportSelection[] = selections, overwrite = false) =>
+        planAssetImportRemap({ sourceRoot, assetsRoot, selections: items, overwrite });
+    async function ready(items = selections, overwrite = false) {
+        const result = await plan(items, overwrite);
+        if (!result.ok) throw new Error(JSON.stringify(result.conflicts));
+        return result.plan;
+    }
+    const read = (name: string) => readFileSync(join(assetsRoot, name), 'utf8');
+    const dbRef = 'db://assets/B/child.tprefab#' + assetFragment('db://assets/B/child.tprefab', child);
+    const scene = [
+        'format: tscene', 'image: asset://hero@a@b', 'child: ' + dbRef, 'script: uuid://' + script,
+        'nested: uuid://' + hero + '@a@b', 'frame: uuid://' + hero + '@spriteFrame',
+        'path: db://assets/B/image.png@spriteFrame', 'plain: "prefix asset://hero"', '# asset://hero',
+        '$raw: {x: asset://hero}', '$types: {Y: uuid://' + script + '}', '',
+    ].join('\n');
+
+    beforeEach(() => {
+        root = mkdtempSync(join(tmpdir(), 'asset-remap-'));
+        sourceRoot = join(root, 'zip');
+        assetsRoot = join(root, 'assets');
+        put(root, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+        put(sourceRoot, 'A/Main.tscene', scene, { uuid: main, userData: { alias: 'entry' } });
+        put(sourceRoot, 'B/child.tprefab', 'format: tprefab\nref: uuid://' + main, { uuid: child });
+        put(sourceRoot, 'B/image.png', 'pixels', texture(hero, 'hero'));
+        put(sourceRoot, 'B/user.ts', 'export {}', { uuid: script, importer: 'typescript', userData: { alias: 'strip' } });
+        put(sourceRoot, 'A/old.prefab', JSON.stringify([hero, ...[true, false].map(min => utils.UUID.compressUUID(script, min))]));
+        put(assetsRoot, 'existing.png', 'target', { uuid: dest, userData: { alias: 'hero' } });
+    });
+    afterEach(() => {
+        jest.restoreAllMocks();
+        rmSync(root, { recursive: true, force: true });
+    });
+
+    it('maps cycles, nested references, fragments and both compressed script ids across roots', async () => {
+        const before = bytes(root);
+        const batch = await ready();
+        expect(bytes(root)).toEqual(before);
+        const { uuidMap: ids, aliasMap } = batch;
+        expect(JSON.parse(JSON.stringify(ids))).toEqual(ids);
+        expect(aliasMap.hero).not.toBe('hero');
+        expect(aliasMap.entry).toBe('entry');
+        expect(ids[hero + '@a@b']).toBe(ids[hero] + '@a@b');
+        expect(batch.externalRefs).toEqual([]);
+        const original = bytes(sourceRoot);
+        expect(await batch.apply()).toEqual({ ok: true, refreshed: false, writtenFiles: batch.files.map(f => f.target) });
+        expect(bytes(sourceRoot)).toEqual(original);
+        const text = read('Scenes/Main.tscene');
+        expect(text).toContain('image: asset://' + aliasMap.hero + '@a@b');
+        expect(text).toContain('uuid://' + ids[hero] + '@spriteFrame');
+        expect(text).toContain('uuid://' + ids[hero + '@a@b']);
+        expect(text).toContain('script: uuid://' + ids[script]);
+        expect(text).toContain('db://assets/Art/image.png@spriteFrame');
+        expect(text).toContain('db://assets/Art/child.tprefab#' + assetFragment('db://assets/Art/child.tprefab', ids[child]));
+        expect(text.slice(text.indexOf('plain:'))).toBe(scene.slice(scene.indexOf('plain:')));
+        expect(read('Art/child.tprefab')).toContain('uuid://' + ids[main]);
+        expect(JSON.parse(read('Art/user.ts.meta')).userData.alias).toBeUndefined();
+        expect(JSON.parse(read('Scenes/old.prefab'))).toEqual([ids[hero], ...[true, false].map(min => utils.UUID.compressUUID(ids[script], min))]);
+        expect(await batch.apply()).toMatchObject({ ok: false, conflicts: [{ code: 'STALE_PLAN' }] });
+    });
+
+    it('preserves anchors, comments and opaque fields while remapping selected scalars', async () => {
+        const original = '\uFEFFformat: tscene\r\none: &ref {image: asset://hero@a@b} # keep\r\ntwo: *ref\r\n$raw: {image: asset://hero}\r\n';
+        put(sourceRoot, 'A/Main.tscene', original);
+        const batch = await ready();
+        await batch.apply();
+        expect(read('Scenes/Main.tscene')).toBe(original.replace('hero@a@b', batch.aliasMap.hero + '@a@b'));
+    });
+
+    it('leaves external references intact even when their aliases exist in the target project', async () => {
+        const batch = await ready([selections[0]]);
+        expect(batch.externalRefs.map(ref => ref.ref)).toEqual(['asset://hero@a@b', dbRef, 'uuid://' + script,
+            'uuid://' + hero + '@a@b', 'uuid://' + hero + '@spriteFrame', 'db://assets/B/image.png@spriteFrame']);
+        await batch.apply();
+        expect(read('Scenes/Main.tscene')).toBe(scene);
+    });
+
+    it('merges directories and preserves existing main, nested and prefab identities and aliases', async () => {
+        put(sourceRoot, 'B.meta', JSON.stringify({ uuid: 'source-folder', importer: 'directory' }));
+        put(assetsRoot, 'Art.meta', JSON.stringify({ uuid: 'target-folder', importer: 'directory' }));
+        put(assetsRoot, 'Art/image.png', 'old', texture('texture', 'kept', '@existing'));
+        put(assetsRoot, 'Art/child.tprefab', 'old', { uuid: dest, userData: { alias: 'oldPrefab' } });
+        put(assetsRoot, 'Art/keep.txt', 'unrelated');
+        const batch = await ready(selections, true);
+        expect(batch.uuidMap[hero + '@a@b']).toBe('texture@existing');
+        expect(batch.aliasMap.hero).toBe('kept');
+        await batch.apply();
+        expect(read('Art/keep.txt')).toBe('unrelated');
+        expect(JSON.parse(read('Art.meta')).uuid).toBe('target-folder');
+        expect(JSON.parse(read('Art/image.png.meta'))).toEqual(texture('texture', 'kept', '@existing'));
+        expect(JSON.parse(read('Art/child.tprefab.meta'))).toEqual({ uuid: dest, userData: { alias: 'oldPrefab' } });
+        expect(read('Scenes/Main.tscene')).toContain('uuid://texture@existing');
+    });
+
+    it('rejects distinct spellings of a shared ancestor before creating directories', async () => {
+        const items = [{ source: 'B/image.png', target: 'UI/icons/a.png' }, { source: 'B/user.ts', target: 'ui/scripts/b.ts' }];
+        const before = bytes(root);
+        expect(await plan(items)).toMatchObject({
+            ok: false, conflicts: [{ code: 'TARGET_COLLISION', path: 'ui', relatedPath: 'UI' }],
+        });
+        expect(bytes(root)).toEqual(before);
+        items[1].target = 'UI/scripts/b.ts';
+        expect(await plan(items)).toMatchObject({ ok: true });
+    });
+
+    it('only reports occupancy when overwrite is disabled and destination sub-assets differ', async () => {
+        put(sourceRoot, 'flat.png', 'new', { uuid: hero });
+        put(assetsRoot, 'existing.png', 'old', texture(dest, 'kept'));
+        expect(await plan([{ source: 'flat.png', target: 'existing.png' }])).toMatchObject({
+            ok: false, conflicts: [{ code: 'TARGET_EXISTS', path: 'existing.png' }],
+        });
+    });
+
+    it('refuses to overwrite an asset with a file missing source metadata', async () => {
+        put(sourceRoot, 'flat.png', 'new');
+        put(assetsRoot, 'existing.png', 'old', texture(dest, 'kept'));
+        const before = bytes(root);
+        expect(await plan([{ source: 'flat.png', target: 'existing.png' }], true)).toMatchObject({
+            ok: false, conflicts: [{
+                code: 'INVALID_META', path: 'flat.png.meta', message: 'Overwrite of an existing asset requires source metadata',
+            }],
+        });
+        expect(bytes(root)).toEqual(before);
+    });
+
+    it.each(['traversal', 'absolute', 'link', 'target link', 'sidecar', 'overlap', 'case', 'occupied', 'orphan',
+        'sibling', 'batch', 'metadata', 'uuid', 'alias', 'fragment', 'text', 'lost child', 'category'])(
+        'reports %s before writing', async kind => {
+            let items = [...selections];
+            const codes: Record<string, string> = {
+                overlap: 'OVERLAPPING_SELECTION', case: 'OVERLAPPING_SELECTION', occupied: 'TARGET_EXISTS', orphan: 'TARGET_EXISTS',
+                sibling: 'TARGET_COLLISION', batch: 'TARGET_COLLISION', metadata: 'INVALID_META', uuid: 'DUPLICATE_UUID',
+                alias: 'DUPLICATE_ALIAS', fragment: 'AMBIGUOUS_REFERENCE', text: 'INVALID_TEXT',
+                'lost child': 'TARGET_COLLISION', category: 'TARGET_COLLISION',
+            };
+            if (kind === 'traversal') items = [{ source: '../A', target: 'x' }];
+            if (kind === 'absolute') items = [{ source: 'A', target: root }];
+            if (kind === 'link') symlinkSync(root, join(sourceRoot, 'A/escape'));
+            if (kind === 'target link') symlinkSync(root, join(assetsRoot, 'Art'));
+            if (kind === 'sidecar') items = [{ source: 'A/Main.tscene.meta', target: 'x' }];
+            if (kind === 'overlap') items.push({ source: 'A/Main.tscene', target: 'main' });
+            if (kind === 'case') items[1] = { source: 'B', target: 'SCENES/folder' };
+            if (kind === 'occupied') put(assetsRoot, 'Scenes', 'taken');
+            if (kind === 'orphan') put(assetsRoot, 'Scenes.meta', '{}');
+            if (kind === 'sibling') put(assetsRoot, 'Scenes/old.tprefab', 'exists');
+            if (kind === 'batch') put(sourceRoot, 'A/Old.tprefab', 'format: tprefab');
+            if (kind === 'metadata') put(sourceRoot, 'A/Main.tscene.meta', '[]');
+            if (kind === 'uuid') put(sourceRoot, 'B/copy', '', { uuid: main });
+            if (kind === 'alias') put(sourceRoot, 'B/copy', '', { uuid: 'other', userData: { alias: 'hero' } });
+            if (kind === 'fragment') put(sourceRoot, 'A/Main.tscene', scene.replace('B/child.tprefab', 'B/image.png'));
+            if (kind === 'text') {
+                put(sourceRoot, 'invalid.tscene', 'format: [');
+                items = [{ source: 'invalid.tscene', target: 'invalid.tscene' }];
+            }
+            if (kind === 'lost child') put(assetsRoot, 'Art/child.tprefab', 'old', texture(dest, 'old'));
+            if (kind === 'category') items = [{ source: 'B/user.ts', target: 'existing.png' }];
+            const before = bytes(root);
+            expect(await plan(items, ['lost child', 'category'].includes(kind))).toMatchObject({
+                ok: false, conflicts: expect.arrayContaining([expect.objectContaining({ code: codes[kind] ?? 'INVALID_PATH' })]),
+            });
+            expect(bytes(root)).toEqual(before);
+        });
+
+    it.each(['source', 'meta', 'alias', 'occupancy'])('rejects stale %s before creating any staging files', async kind => {
+        put(assetsRoot, 'Art/image.png', 'old', texture('original', 'old'));
+        const batch = await ready(selections, true);
+        if (kind === 'source') put(sourceRoot, 'B/image.png', 'edited');
+        if (kind === 'meta') put(assetsRoot, 'Art/image.png.meta', '{}');
+        if (kind === 'alias') put(assetsRoot, 'new', '', { uuid: 'extra', userData: { alias: 'entry' } });
+        if (kind === 'occupancy') put(assetsRoot, 'Scenes', 'taken');
+        const before = bytes(root);
+        expect(await batch.apply()).toMatchObject({ ok: false, conflicts: [{ code: 'STALE_PLAN' }] });
+        expect(bytes(root)).toEqual(before);
+    });
+
+    it.each([true, false])('restores bytes and directories on install failure (overwrite %s)', async overwrite => {
+        if (overwrite) put(assetsRoot, 'Scenes/Main.tscene', 'old', { uuid: 'existing' });
+        const batch = await ready(selections, overwrite);
+        const before = bytes(root);
+        const fs = require('node:fs/promises');
+        const link = fs.link;
+        const cause = new Error('install failed');
+        jest.spyOn(fs, 'link').mockImplementation((from, to) => {
+            if (String(to).endsWith('old.prefab')) throw cause;
+            return link(from, to);
+        });
+        await expect(batch.apply()).rejects.toMatchObject({ cause, message: expect.stringContaining('old.prefab') });
+        expect(bytes(root)).toEqual(before);
+    });
+
+    it.each([false, true])('preserves a file created after stamp validation (cross-device %s)', async crossDevice => {
+        const batch = await ready([{ source: 'B/image.png', target: 'new.png' }]);
+        const fs = require('node:fs/promises');
+        const link = fs.link;
+        jest.spyOn(fs, 'link').mockImplementation((from, to) => {
+            if (String(to).endsWith('new.png.meta')) {
+                writeFileSync(String(to), 'concurrent', { flag: 'wx' });
+                if (crossDevice) throw Object.assign(new Error('cross-device'), { code: 'EXDEV' });
+            }
+            return link(from, to);
+        });
+        const before = readdirSync(assetsRoot);
+        await expect(batch.apply()).rejects.toMatchObject({ cause: { code: 'EEXIST' } });
+        expect(read('new.png.meta')).toBe('concurrent');
+        expect(readdirSync(assetsRoot).sort()).toEqual([...before, 'new.png.meta'].sort());
+    });
+
+    it('refreshes committed files and attempts remaining cleanup when a backup cannot be deleted', async () => {
+        const batch = await ready([{ source: 'B/image.png', target: 'existing.png' }], true);
+        jest.replaceProperty(assetDBManager, 'ready', true);
+        jest.replaceProperty(assetDBManager, 'assetDBInfo', { assets: { target: assetsRoot } } as any);
+        const refresh = jest.spyOn(assetManager, 'refreshAsset').mockResolvedValue(1);
+        const cleanup = jest.spyOn(require('node:fs/promises'), 'rm').mockRejectedValueOnce(new Error('busy'));
+        jest.spyOn(console, 'warn').mockImplementation(() => {});
+        await expect(batch.apply({ refresh: true })).resolves.toMatchObject({ ok: true, refreshed: true });
+        expect(read('existing.png')).toBe('pixels');
+        expect(JSON.parse(read('existing.png.meta')).uuid).toBe(dest);
+        expect(refresh).toHaveBeenCalledWith(join(assetsRoot, 'existing.png'));
+        expect(cleanup).toHaveBeenCalledTimes(2);
+        expect(readdirSync(assetsRoot).filter(name => name.startsWith('.import-backup-'))).toHaveLength(1);
+    });
+
+    it.each([true, false])('reserves live aliases and refreshes using the mounted spelling (symlinked input %s)', async aliasInput => {
+        const alias = join(root, 'alias');
+        symlinkSync(assetsRoot, alias, 'junction');
+        const mounted = aliasInput ? assetsRoot : alias;
+        if (aliasInput) assetsRoot = alias;
+        const live = { meta: { userData: { alias: 'entry' } } };
+        jest.replaceProperty(assetDBManager, 'ready', true);
+        jest.replaceProperty(assetDBManager, 'assetDBInfo', { assets: { target: mounted } } as any);
+        jest.replaceProperty(assetDBManager, 'assetDBMap', {
+            assets: { options: { target: mounted }, path2asset: new Map([['live', live]]) },
+        } as any);
+        const refresh = jest.spyOn(assetManager, 'refreshAsset').mockResolvedValue(1);
+        const batch = await ready();
+        expect(batch.aliasMap.entry).not.toBe('entry');
+        await expect(batch.apply({ refresh: true })).resolves.toMatchObject({ ok: true, refreshed: true });
+        expect(refresh.mock.calls).toEqual(selections.map(item => [join(mounted, item.target)]));
+    });
+
+    it.each([true, false])('refreshes only selected roots for the mounted project (matching %s)', async matching => {
+        const batch = await ready();
+        const old = assetDBManager.assetDBInfo.assets;
+        const readyBefore = assetDBManager.ready;
+        const refresh = jest.spyOn(assetManager, 'refreshAsset').mockResolvedValue(1);
+        try {
+            assetDBManager.ready = true;
+            assetDBManager.assetDBInfo.assets = { target: matching ? assetsRoot : root } as any;
+            expect(await batch.apply({ refresh: true })).toMatchObject({ ok: true, refreshed: matching });
+            expect(refresh.mock.calls).toEqual(matching ? selections.map(item => [join(assetsRoot, item.target)]) : []);
+        } finally {
+            assetDBManager.ready = readyBefore;
+            if (old) assetDBManager.assetDBInfo.assets = old;
+            else delete assetDBManager.assetDBInfo.assets;
+        }
+    });
+});

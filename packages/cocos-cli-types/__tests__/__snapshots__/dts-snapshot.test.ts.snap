@@ -1928,6 +1928,7 @@ export declare function queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: strin
 export declare function queryAssetInfos(options?: QueryAssetsOption, dataKeys?: (keyof IAssetInfo)[]): Promise<IAssetInfo[]>;
 export declare function queryAssetMeta(urlOrUUIDOrPath: string): Promise<IAssetMeta<'unknown'> | null>;
 export declare interface QueryAssetsOption {
+    compatibleFormat?: boolean;
     ccType?: string | string[],
     isBundle?: boolean,
     importer?: string | string[],
@@ -8852,6 +8853,7 @@ export declare interface IClipboardState {
     paths: string[];
 }
 export declare interface ICloseOptions {
+    expectedCanvas?: IExpectedCanvas;
     urlOrUUID?: string;
     save?: boolean;
     allowDeletedSourceFallback?: boolean;
@@ -9032,6 +9034,12 @@ export declare interface IExecuteComponentMethodOptions {
     path: string;
     name: string;
     args: any[];
+}
+export declare interface IExpectedCanvas {
+    readonly runtimeId: string;
+    readonly uuid: string;
+    readonly generation: number;
+    readonly editRevision: number;
 }
 export declare interface IFbxSetting {
     unitConversion?: 'geometry-level' | 'hierarchy-level' | 'disabled';
@@ -9798,6 +9806,7 @@ export declare interface IReloadFromDiskDiagnostic {
     column?: number;
 }
 export declare interface IReloadFromDiskOptions {
+    expectedCanvas?: IExpectedCanvas;
     expectedUuid?: string;
     discardDirty?: boolean;
 }
@@ -9837,6 +9846,8 @@ export declare interface IRevertToPrefabParams {
     nodePath: string;
 }
 export declare interface ISaveOptions {
+    reopen?: boolean;
+    expectedCanvas?: IExpectedCanvas;
     expectedDigest?: string;
     urlOrUUID?: string;
     checkConflict?: boolean;
@@ -12577,6 +12588,7 @@ export declare interface ConvertArgs {
     quantize?: boolean;
     inPlace?: boolean;
     dryRun?: boolean;
+    requireComplete?: boolean;
 }
 export declare interface ConvertedFile {
     from: string;
@@ -12593,9 +12605,13 @@ export declare interface ConvertProjectOptions {
     to?: ConvertFormat;
     dryRun?: boolean;
     quantize?: boolean;
+    requireComplete?: boolean;
     enginePath?: string;
 }
 export declare interface ConvertResult {
+    committed: boolean;
+    backupDir?: string;
+    journalPath?: string;
     status: 'ok' | 'incomplete' | 'not-found' | 'error';
     message?: string;
     files: ConvertedFile[];
@@ -13352,6 +13368,7 @@ export declare function init_6(): Promise<void>;
 export declare function init_7(projectPath: string): Promise<void>;
 export declare function initEngine(enginePath: string, projectPath: string, serverURL?: string): Promise<void>;
 export declare function initProgrammingFacet(): Promise<ProgrammingFacet>;
+export declare function inspectProjectFormatConfig(projectPath: string): ProjectFormatInspection;
 export declare interface IPhysicsConfig {
     gravity: IVec3Like;
     allowSleep: boolean;
@@ -13494,6 +13511,7 @@ export declare interface ISocketConfig {
     connection: (socket: any) => void;
     disconnect: (socket: any) => void;
 }
+export declare function isPathAllowedByProjectFormat(mode: ProjectFormatMode, projectPath: string, filePath?: string, dbUrl?: string): boolean;
 export declare interface ISplashBackgroundColor {
     x: number;
     y: number;
@@ -13948,7 +13966,24 @@ export declare interface ProjectCreatorInfo {
         remote?: {};
     };
 }
+export declare interface ProjectFormatDiagnostic {
+    code: ProjectFormatDiagnosticCode;
+    severity: 'warning' | 'error';
+    file: Exclude<ProjectFormatSource, 'none'>;
+    field?: 'sceneFormat' | 'project.sceneFormat';
+    message: string;
+}
+export declare type ProjectFormatDiagnosticCode = 'READ_FAILED' | 'INVALID_JSON' | 'INVALID_ROOT' | 'INVALID_MODE' | 'CONFLICTING_MODE' | 'LEGACY_ROOT_PENDING';
+export declare type ProjectFormatHealth = 'ok' | 'missing' | 'corrupt' | 'invalid' | 'conflict';
+export declare interface ProjectFormatInspection {
+    mode: ProjectFormatMode;
+    explicitMode: ProjectFormatMode | null;
+    source: ProjectFormatSource;
+    health: ProjectFormatHealth;
+    diagnostics: ProjectFormatDiagnostic[];
+}
 export declare type ProjectFormatMode = 'text' | 'json';
+export declare type ProjectFormatSource = 'settings/cocos.config.json' | 'settings/v2/packages/project.json' | 'cocos.config.json' | 'none';
 export declare interface ProjectInfo {
     name: string;
     type: ProjectType;
@@ -13969,6 +14004,7 @@ export declare function queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: strin
 export declare function queryAssetInfos(options?: QueryAssetsOption, dataKeys?: (keyof IAssetInfo)[]): Promise<IAssetInfo[]>;
 export declare function queryAssetMeta(urlOrUUIDOrPath: string): Promise<IAssetMeta<'unknown'> | null>;
 export declare interface QueryAssetsOption {
+    compatibleFormat?: boolean;
     ccType?: string | string[],
     isBundle?: boolean,
     importer?: string | string[],
@@ -14374,6 +14410,13 @@ export declare namespace TScene {
         validateProject,
         DiagnosticCode,
         clearProjectFormatModeCache,
+        inspectProjectFormatConfig,
+        isPathAllowedByProjectFormat,
+        ProjectFormatSource,
+        ProjectFormatHealth,
+        ProjectFormatDiagnosticCode,
+        ProjectFormatDiagnostic,
+        ProjectFormatInspection,
         readExplicitProjectFormatMode,
         resolveProjectFormatMode,
         isSaveConflictError,
@@ -14721,6 +14764,7 @@ import { IEditorSyncState } from './cli';
 import { IEngineService } from './cli';
 import { IEraseLODOptions } from './cli';
 import { IExecuteComponentMethodOptions } from './cli';
+import { IExpectedCanvas } from './cli';
 import { IExportData } from './builder';
 import { IGetPrefabInfoParams } from './cli';
 import { IGizmoService } from './cli';
@@ -15701,6 +15745,7 @@ export declare namespace CoreSceneCommonIndex {
         IEditorSyncState,
         IBaseIdentifier,
         ICreateOptions,
+        IExpectedCanvas,
         ISaveOptions,
         IOpenOptions,
         IReloadOptions,
@@ -16068,6 +16113,7 @@ export declare namespace CoreSceneIndex {
         IEditorSyncState,
         IBaseIdentifier,
         ICreateOptions,
+        IExpectedCanvas,
         ISaveOptions,
         IOpenOptions,
         IReloadOptions,
@@ -18492,6 +18538,7 @@ export declare namespace SceneCommon {
         IEditorSyncState,
         IBaseIdentifier,
         ICreateOptions,
+        IExpectedCanvas,
         ISaveOptions,
         IOpenOptions,
         IReloadOptions,
@@ -19377,6 +19424,7 @@ declare interface TerrainSession {
 }
 declare const textAssetHost: {
     waitForTextAssetImport: typeof waitForTextAssetImport;
+    assertAssetFormatAllowed(uuid: string): void;
     assertSceneOpenTarget(uuid: string, requireSource: boolean): void;
     queryTextSourceDigest(uuid: string): string | null;
     readTextPrefabSource(uuid: string, expectedDigest: string): string;
@@ -20040,6 +20088,7 @@ export declare interface ConvertArgs {
     quantize?: boolean;
     inPlace?: boolean;
     dryRun?: boolean;
+    requireComplete?: boolean;
 }
 export declare interface ConvertedFile {
     from: string;
@@ -20056,9 +20105,13 @@ export declare interface ConvertProjectOptions {
     to?: ConvertFormat;
     dryRun?: boolean;
     quantize?: boolean;
+    requireComplete?: boolean;
     enginePath?: string;
 }
 export declare interface ConvertResult {
+    committed: boolean;
+    backupDir?: string;
+    journalPath?: string;
     status: 'ok' | 'incomplete' | 'not-found' | 'error';
     message?: string;
     files: ConvertedFile[];
@@ -20189,11 +20242,30 @@ export declare interface FileReport {
         reason: string;
     }[];
 }
+export declare function inspectProjectFormatConfig(projectPath: string): ProjectFormatInspection;
+export declare function isPathAllowedByProjectFormat(mode: ProjectFormatMode, projectPath: string, filePath?: string, dbUrl?: string): boolean;
 export declare function isSaveConflictError(error: unknown): boolean;
 export declare function prepareTsceneMetadata(projectPath: string, options?: {
     enginePath?: string;
 }): Promise<void>;
+export declare interface ProjectFormatDiagnostic {
+    code: ProjectFormatDiagnosticCode;
+    severity: 'warning' | 'error';
+    file: Exclude<ProjectFormatSource, 'none'>;
+    field?: 'sceneFormat' | 'project.sceneFormat';
+    message: string;
+}
+export declare type ProjectFormatDiagnosticCode = 'READ_FAILED' | 'INVALID_JSON' | 'INVALID_ROOT' | 'INVALID_MODE' | 'CONFLICTING_MODE' | 'LEGACY_ROOT_PENDING';
+export declare type ProjectFormatHealth = 'ok' | 'missing' | 'corrupt' | 'invalid' | 'conflict';
+export declare interface ProjectFormatInspection {
+    mode: ProjectFormatMode;
+    explicitMode: ProjectFormatMode | null;
+    source: ProjectFormatSource;
+    health: ProjectFormatHealth;
+    diagnostics: ProjectFormatDiagnostic[];
+}
 export declare type ProjectFormatMode = 'text' | 'json';
+export declare type ProjectFormatSource = 'settings/cocos.config.json' | 'settings/v2/packages/project.json' | 'cocos.config.json' | 'none';
 export declare interface QuantizeReport {
     changedFields: number;
     maxAbsoluteError: number;

@@ -1,3 +1,6 @@
+import assetConfig from '../../../assets/asset-config';
+import { assertProjectFormatAllowsPath, sceneKindOfAny } from '../../../tscene/format-registry';
+
 const ASSET_BASE_TYPE = 'cc.Asset';
 
 export interface IAssetReferenceInfo {
@@ -65,16 +68,19 @@ export async function resolveAssetReference(
         return value;
     }
 
-    if (isTypeCompatible(assetInfo, expectedType)) {
-        return requestedReference === assetInfo.uuid
-            ? value
-            : { ...value, uuid: assetInfo.uuid };
-    }
-
-    const subAssets = collectSubAssets(assetInfo);
+    const direct = isTypeCompatible(assetInfo, expectedType);
+    const subAssets = direct ? [] : collectSubAssets(assetInfo);
     const compatibleSubAssets = subAssets.filter((candidate) => isTypeCompatible(candidate, expectedType));
-    if (compatibleSubAssets.length === 1) {
-        return { ...value, uuid: compatibleSubAssets[0].uuid };
+    if (direct || compatibleSubAssets.length === 1) {
+        // Encoded virtual URLs may end in .prefab. Resolve the physical owner by
+        // UUID, never by splitting a path (model file names can contain '@').
+        if (assetInfo.url?.startsWith('db://assets/') && sceneKindOfAny(assetInfo.url)) {
+            const rootUuid = assetInfo.uuid.split('@')[0];
+            const owner = rootUuid === assetInfo.uuid ? assetInfo : await queryAssetInfo(rootUuid);
+            if (owner?.url) assertProjectFormatAllowsPath(assetConfig.data.root, owner.url);
+        }
+        const uuid = direct ? assetInfo.uuid : compatibleSubAssets[0].uuid;
+        return requestedReference === uuid ? value : { ...value, uuid };
     }
 
     const compatibleDescription = compatibleSubAssets.length > 0

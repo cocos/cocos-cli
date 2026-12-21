@@ -246,6 +246,16 @@ export class UndoService extends BaseService<IUndoEvents> implements IUndoServic
         this._emitDirtyIfChanged(wasDirty);
     }
 
+    /** @internal */
+    getHistoryRevision(): number {
+        return this._undoMgr.getHistoryRevision();
+    }
+
+    /** @internal */
+    hasOnlyActiveRecording(commandId: string): boolean {
+        return this._undoMgr.hasOnlyActiveRecording(commandId);
+    }
+
     hasActiveRecording(uuid?: string): boolean {
         return this._undoMgr.hasActiveRecording(uuid);
     }

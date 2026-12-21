@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import assetConfig from '../../assets/asset-config';
 import assetQuery from '../../assets/manager/query';
+import { assetOwner } from '../../assets/manager/asset-owner';
 import { waitForTextAssetImport } from '../../assets/manager/operation';
 import {
     computeSourceDigest, CONSUMED_FACTS_KEY, type ConsumedFacts, SOURCE_DIGEST_KEY, isTsceneSource, readExpectedSource,
@@ -12,14 +13,16 @@ import { assertProjectFormatAllowsPath } from '../../tscene/format-registry';
 export const textAssetHost = {
     waitForTextAssetImport,
 
+    assertAssetFormatAllowed(uuid: string): void {
+        textAssetHost.assertSceneOpenTarget(uuid, false);
+    },
+
     assertSceneOpenTarget(uuid: string, requireSource: boolean): void {
-        // Virtual assets use synthetic paths such as model.fbx@mesh@prefab.
-        // Validate their owning file, including when its real name contains '@'.
-        let asset = assetQuery.queryAsset(uuid);
-        while (asset?.parent) asset = asset.parent;
-        if (!asset?.source) throw new Error('Missing scene or prefab ' + uuid);
-        assertProjectFormatAllowsPath(assetConfig.data.root, asset.source, asset.url);
-        if (requireSource && !existsSync(asset.source)) throw new Error('Missing scene or prefab ' + asset.url);
+        const asset = assetQuery.queryAsset(uuid);
+        const owner = asset && assetOwner(asset);
+        if (!owner?.source) throw new Error('Missing scene or prefab ' + uuid);
+        assertProjectFormatAllowsPath(assetConfig.data.root, owner.source, owner.url);
+        if (requireSource && !existsSync(owner.source)) throw new Error('Missing scene or prefab ' + owner.url);
     },
 
     /** Read the actual source in Node, never through the browser runtime's fs stub. */

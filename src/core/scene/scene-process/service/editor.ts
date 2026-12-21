@@ -446,7 +446,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
         return this.runLifecycle(() => this.openUnlocked(params));
     }
 
-    private async openUnlocked(params: IOpenOptions): Promise<TEditorEntity> {
+    private async openUnlocked(params: IOpenOptions, guardReopen?: (target: IAssetInfo) => Promise<void>): Promise<TEditorEntity> {
         const { urlOrUUID } = params;
 
         let assetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [urlOrUUID]);
@@ -477,10 +477,12 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
                 return this.refreshTextClosure(root, true);
             });
         }
+        // Run after all asynchronous target preparation, immediately before detaching the source.
+        if (guardReopen) await guardReopen(assetInfo);
         if (currentEditorUuid) {
             if (currentEditor) {
-                if (protectCurrent) {
-                    await this.closeProtected(currentEditor, true);
+                if (protectCurrent || guardReopen) {
+                    await this.closeProtected(currentEditor, protectCurrent);
                 } else {
                     this.invalidateEditorSession();
                     const currentAssetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [currentEditorUuid]);
@@ -699,13 +701,62 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             throw new Error('另存为需要指定目标资源');
         }
         try {
+            const source = this.currentEditorUuid;
+            const reopen = params.reopen === true;
+            const expected = readExpectedCanvas(params) ?? (reopen && source ? {
+                uuid: source, generation: this.editorSessionGeneration,
+                runtimeId: runtimeIdOf(this), editRevision: canvasRevision.value,
+            } : undefined);
+            const original = source && this.editorMap.get(source);
+            const assertSource = () => {
+                if (expected === undefined) return;
+                const current = !!source && !!original && this.currentEditorUuid === source && this.editorMap.get(source) === original;
+                assertExpectedCanvas(this, expected, current, isCanvasBusy(this.lockCount), 'saveAs');
+            };
+            assertSource();
             const strict = (this.implicitSaveCheckConflict && params.checkConflict !== false) || params.expectedDigest !== undefined;
             const { assetInfo, editor, currentEditorUuid } = await this.resolveSaveTarget(urlOrUUID, strict);
-            if (strict && assetInfo.uuid === currentEditorUuid && isTextSceneFile(assetInfo.file || assetInfo.url)) {
+            assertSource();
+            const text = isTextSceneFile(assetInfo.file || assetInfo.url);
+            if (assetInfo.uuid === currentEditorUuid && (expected || (strict && text))) {
                 return this.saveUnlocked(params);
             }
-            const result = await editor.saveAs(assetInfo);
+            let options: SaveAssetOptions | undefined;
+            if (assetInfo.uuid !== currentEditorUuid && params.expectedDigest !== undefined) {
+                if (params.checkConflict === false) throw new Error('expectedDigest cannot be combined with checkConflict: false');
+                if (!text) throw new Error('expectedDigest is only supported for text scene/prefab targets');
+                const expectedDigest = await assertTextSourceFresh(assetInfo, params.expectedDigest);
+                assertSource();
+                options = { checkConflict: true, expectedDigest };
+            }
+            if (reopen) {
+                await this.saveTerrainAssets();
+                assertSource();
+            }
+            const result = options ? await editor.saveAs(assetInfo, options) : await editor.saveAs(assetInfo);
             this.assertSavedTarget(result, assetInfo);
+            if (reopen) {
+                let releaseSwap: (() => void) | undefined;
+                try {
+                    assertSource();
+                    await this.openUnlocked({ urlOrUUID: result.uuid, saveCurrent: false }, async target => {
+                        this.assertSavedTarget(target, result);
+                        if (text && result.sourceDigest) {
+                            await assertTextSourceFresh(result, result.sourceDigest);
+                        }
+                        // Import and digest checks can both yield to new edits.
+                        assertSource();
+                        releaseSwap = canvasRevision.holdSwap();
+                    });
+                } catch (error) {
+                    const failure = error instanceof Error ? error : new Error(String(error));
+                    const status = this.currentEditorUuid === source ? 'reopen refused' : 'reopen failed';
+                    failure.message += ` ${result.url} was written but ${status}.`;
+                    throw failure;
+                } finally {
+                    releaseSwap?.();
+                }
+            }
             console.log(`另存为 ${assetInfo.url}`);
             return result;
         } catch (error) {

@@ -1,3 +1,5 @@
+import project from '../../../project';
+import { isPathAllowedByProjectFormat, resolveFreshProjectFormatMode, resolveProjectFormatMode, type ProjectFormatMode } from '../../../tscene/format-registry';
 import type { IPreviewSettingsResult } from '../../../builder/@types/private/index';
 
 /**
@@ -15,8 +17,8 @@ const pending = new Map<string, { version: number; promise: Promise<IPreviewSett
 let cacheVersion = 0;
 let generationTail: Promise<void> = Promise.resolve();
 
-function makeCacheKey(startScene: string, sceneEditor: boolean): string {
-    return JSON.stringify({ startScene, sceneEditor });
+function makeCacheKey(startScene: string, sceneEditor: boolean, mode: ProjectFormatMode): string {
+    return JSON.stringify({ startScene, sceneEditor, mode });
 }
 
 /**
@@ -55,16 +57,13 @@ export async function getCachedSceneEditorSettings(): Promise<IPreviewSettingsRe
 }
 
 async function getCachedSettings(startScene: string, sceneEditor: boolean): Promise<IPreviewSettingsResult> {
-    const cacheKey = makeCacheKey(startScene, sceneEditor);
-    const cached = cache.get(cacheKey);
-    if (cached) {
-        return cached;
-    }
-    // 第一道门禁：asset-db 连 ready 标志都没置位，必然未就绪，直接快速失败（省去无谓的生成尝试）。
     const { assetDBManager } = await import('../../../assets/index');
-    if (!assetDBManager.ready) {
-        throw new PreviewNotReadyError();
-    }
+    if (!assetDBManager.ready) throw new PreviewNotReadyError();
+    const projectPath = project.path;
+    const mode = sceneEditor || !projectPath ? 'json' : resolveProjectFormatMode(projectPath);
+    const cacheKey = makeCacheKey(startScene, sceneEditor, mode);
+    const cached = cache.get(cacheKey);
+    if (cached) return cached;
 
     const pendingEntry = pending.get(cacheKey);
     if (pendingEntry && pendingEntry.version === cacheVersion) {
@@ -73,10 +72,11 @@ async function getCachedSettings(startScene: string, sceneEditor: boolean): Prom
 
     const version = cacheVersion;
     const promise = runSettingsGeneration(async () => {
-        const result = await generatePreviewSettings(startScene, sceneEditor);
+        const latest = sceneEditor || !projectPath ? 'json' : resolveFreshProjectFormatMode(projectPath);
+        const result = await generatePreviewSettings(startScene, sceneEditor, projectPath, latest);
         // 资源变化后不能让已经过期的异步生成重新写入缓存。
         if (version === cacheVersion) {
-            cache.set(cacheKey, result);
+            cache.set(makeCacheKey(startScene, sceneEditor, latest), result);
         }
         return result;
     });
@@ -109,7 +109,7 @@ async function runSettingsGeneration<T>(task: () => Promise<T>): Promise<T> {
  * 生成并**校验**预览 settings。未就绪（生成抛错或 builtinAssets 为空）时抛 PreviewNotReadyError。
  * 抽出为独立函数，供 getCachedPreviewSettings 与 live-reload 的就绪探测复用；不写缓存。
  */
-async function generatePreviewSettings(startScene: string, sceneEditor: boolean): Promise<IPreviewSettingsResult> {
+async function generatePreviewSettings(startScene: string, sceneEditor: boolean, projectPath: string, mode: ProjectFormatMode): Promise<IPreviewSettingsResult> {
     const { assetManager } = await import('../../../assets/index');
     let result: IPreviewSettingsResult;
     try {
@@ -141,23 +141,25 @@ async function generatePreviewSettings(startScene: string, sceneEditor: boolean)
             (options as any).startScene,
             (options as any).packages?.['web-desktop']?.startScene,
         ];
+        const allScenes = assetManager.queryAssetInfos({ ccType: 'cc.SceneAsset' }) || [];
+        const eligibleScenes = sceneEditor ? allScenes : allScenes.filter(scene =>
+            isPathAllowedByProjectFormat(mode, projectPath, scene.file || scene.url, scene.url));
+        const eligibleSceneUuids = new Set(eligibleScenes.map(scene => scene.uuid));
         let effectiveScene = '';
         for (const candidate of candidates) {
-            if (candidate && assetManager.queryAssetInfo(candidate)) {
-                effectiveScene = candidate;
-                break;
+            if (!candidate) continue;
+            const info = assetManager.queryAssetInfo(candidate);
+            if (!info) continue;
+            if (!sceneEditor && !eligibleSceneUuids.has(info.uuid)) {
+                console.warn('[Preview Server] Skipping unavailable start scene for sceneFormat=' + mode, candidate);
+                continue;
             }
+            effectiveScene = sceneEditor ? candidate : info.uuid;
+            break;
         }
-        if (!effectiveScene) {
-            effectiveScene = await resolveDefaultStartScene();
-        }
-        (options as any).startScene = effectiveScene;
+        (options as any).startScene = effectiveScene || eligibleScenes[0]?.uuid || '';
         (options as any).sceneEditor = sceneEditor;
-        // 预览模式下注册项目中的全部场景，使运行时 cc.director.loadScene(name)/(uuid) 可加载任意场景，
-        // 对齐编辑器预览行为。构建配置里的 scenes 默认只含构建时勾选的子集，会导致脚本里按名
-        // loadScene 其它场景时报 "not in the build settings before playing"。
-        const allScenes = assetManager.queryAssetInfos({ ccType: 'cc.SceneAsset' }) || [];
-        (options as any).scenes = allScenes.map((scene) => ({ url: scene.url, uuid: scene.uuid }));
+        (options as any).scenes = eligibleScenes.map(scene => ({ url: scene.url, uuid: scene.uuid }));
         result = await getPreviewSettings(options);
     } catch (err) {
         // asset-db.ready 置位后、内置资源库/内置 bundle 尚未完全导入时，getPreviewSettings 会因
@@ -203,23 +205,6 @@ export async function isPreviewSettingsReady(startScene = ''): Promise<boolean> 
         }
         throw err;
     }
-}
-
-/**
- * 项目未配置启动场景（或配置已失效）时，回退到项目中的第一个场景资源。
- */
-async function resolveDefaultStartScene(): Promise<string> {
-    try {
-        const { assetManager } = await import('../../../assets/index');
-        const scenes = assetManager.queryAssetInfos({ ccType: 'cc.SceneAsset' });
-        if (scenes && scenes.length) {
-            return scenes[0].uuid;
-        }
-        console.warn('[Preview Server] No scene asset found in project; launch scene will be empty.');
-    } catch (err) {
-        console.warn('[Preview Server] Failed to resolve default start scene:', err);
-    }
-    return '';
 }
 
 /**

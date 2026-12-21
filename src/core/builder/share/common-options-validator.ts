@@ -2,6 +2,8 @@
  * 校验构建通用配置参数
  */
 
+import project from '../../project';
+import { isPathAllowedByProjectFormat, resolveFreshProjectFormatMode } from '../../tscene/format-registry';
 import { basename, isAbsolute, join } from 'path';
 import { BundleCompressionTypes } from './bundle-utils';
 import { pluginManager } from '../manager/plugin';
@@ -37,6 +39,13 @@ export const overwriteModuleConfig: Record<string, ModuleConfig> = {
     },
 };
 
+class FormatMismatchError extends Error {}
+
+function resolveBuilderProjectContext() {
+    const projectPath = project.path;
+    return { projectPath: projectPath || '', mode: projectPath ? resolveFreshProjectFormatMode(projectPath) : 'json' as const };
+}
+
 /**
  * 校验场景数据
  * @returns 校验结果
@@ -47,11 +56,16 @@ export function checkScenes(scenes: IBuildSceneItem[]): boolean | Error {
         return new Error('Scenes is empty');
     }
     const validScenes = scenes.filter((scene) => scene && scene.uuid);
+    const { projectPath, mode } = resolveBuilderProjectContext();
+    const res = validScenes.map(scene => assetManager.queryUrl(scene.uuid));
+    for (const url of res) {
+        if (url && !isPathAllowedByProjectFormat(mode, projectPath, url)) {
+            return new FormatMismatchError('[ASSET_FORMAT_MISMATCH] ' + url + ' is incompatible with sceneFormat=' + mode);
+        }
+    }
     if (validScenes.length !== scenes.length) {
         return new Error(i18n.t('builder.error.missing_scenes'));
     }
-
-    const res = validScenes.map((scene) => assetManager.queryUrl(scene.uuid));
     const invalidIndex = res.findIndex((url) => !url);
     if (invalidIndex !== -1) {
         return new Error(i18n.t('builder.error.missing_scenes', {
@@ -69,6 +83,10 @@ export function checkStartScene(uuidOrUrl: string): boolean | Error {
     const asset = assetManager.queryAsset(uuidOrUrl);
     if (!asset) {
         return new Error(`can not find asset by uuid or url ${uuidOrUrl}`);
+    }
+    const { projectPath, mode } = resolveBuilderProjectContext();
+    if (!isPathAllowedByProjectFormat(mode, projectPath, asset.source || asset.url, asset.url)) {
+        return new FormatMismatchError('[ASSET_FORMAT_MISMATCH] ' + asset.url + ' is incompatible with sceneFormat=' + mode);
     }
     const bundleDirInfos = assetManager.queryAssets({ isBundle: true });
     if (bundleDirInfos.find((info) => asset.url.startsWith(info.url + '/'))) {
@@ -207,7 +225,8 @@ export function getDefaultScenes(): IInternalBuildSceneItem[] {
         return [];
     }
     const directory = assetManager.queryAssets({ isBundle: true });
-    return scenes.map((asset) => {
+    const { projectPath, mode } = resolveBuilderProjectContext();
+    return scenes.filter(asset => isPathAllowedByProjectFormat(mode, projectPath, asset.source || asset.url, asset.url)).map((asset) => {
         return {
             url: asset.url,
             uuid: asset.uuid,
@@ -255,7 +274,9 @@ export async function checkBuildCommonOptionsByKey(key: string, value: any, opti
             {
                 const error = checkScenes(value) || false;
                 if (error instanceof Error) {
-                    res = createInvalidCheckResult(error.message, getDefaultScenes());
+                    if (error instanceof FormatMismatchError) return createInvalidCheckResult(error.message, undefined);
+                    const defaults = getDefaultScenes();
+                    res = createInvalidCheckResult(error.message, defaults.length ? defaults : undefined);
                 }
                 return res;
             }
@@ -263,7 +284,8 @@ export async function checkBuildCommonOptionsByKey(key: string, value: any, opti
             {
                 const error = checkStartScene(value) || false;
                 if (error instanceof Error) {
-                    res = createInvalidCheckResult(error.message, getDefaultStartScene());
+                    if (error instanceof FormatMismatchError) return createInvalidCheckResult(error.message, undefined);
+                    res = createInvalidCheckResult(error.message, getDefaultStartScene() || undefined);
                 }
                 return res;
             }

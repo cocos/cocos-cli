@@ -21,6 +21,38 @@ class FakeCommand implements IUndoCommand {
 }
 
 describe('SceneUndoManager', () => {
+    it('counts history mutations even when the current checkpoint returns to the same command', async () => {
+        const manager = new SceneUndoManager({
+            snapshotAdapter: { capture: () => new Map(), equals: () => true, apply: () => ({ success: true }) },
+        });
+        const recording = manager.beginRecording('a');
+        expect(manager.hasOnlyActiveRecording(recording)).toBe(true);
+        const nested = manager.beginRecording('b');
+        expect(manager.hasOnlyActiveRecording(recording)).toBe(false);
+        manager.cancelRecording(nested);
+        const group = manager.beginGroup();
+        expect(manager.hasOnlyActiveRecording(recording)).toBe(false);
+        expect(manager.getHistoryRevision()).toBe(0);
+        manager.endGroup(group);
+        manager.cancelRecording(recording);
+        expect(manager.getHistoryRevision()).toBe(1);
+        const start = manager.createCheckpoint();
+        manager.push(new FakeCommand());
+        await manager.undo();
+        expect(manager.createCheckpoint()).toEqual(start);
+        await manager.redo();
+        expect(manager.getHistoryRevision()).toBe(4);
+        await manager.discardScopedChangesAfterCheckpoint(start, {});
+        expect(manager.getHistoryRevision()).toBe(5);
+        const batch = manager.beginGroup();
+        manager.push(new FakeCommand());
+        manager.pushWithPrevious(new FakeCommand(), { type: 'test', scope: {}, previousScope: {} });
+        manager.endGroup(batch);
+        expect(manager.getHistoryRevision()).toBe(8);
+        manager.reset();
+        expect(manager.getHistoryRevision()).toBe(9);
+    });
+
     it('never confuses a trimmed save point with the undo floor', async () => {
         const manager = new SceneUndoManager();
         const empty = manager.createCheckpoint();

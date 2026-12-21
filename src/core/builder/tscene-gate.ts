@@ -61,10 +61,16 @@ export function isUnderDirectory(
     return rel === '' || (rel !== '..' && !rel.startsWith(`..${p.sep}`) && !p.isAbsolute(rel));
 }
 
+export function resolveConfiguredBundleRoots(configs?: readonly { root?: string }[]): string[] | undefined {
+    return configs?.length ? configs.flatMap(config => config.root ? [config.root] : []) : undefined;
+}
+
 function collectDynamicRuntimeSeeds(projectPath: string, options?: TsceneBuildGateOptions): string[] {
     const dynamicRoots: string[] = [];
-    if (options?.bundleRoots?.length) {
-        dynamicRoots.push(...options.bundleRoots);
+    if (options?.bundleRoots) {
+        for (const root of options.bundleRoots) {
+            dynamicRoots.push(root.startsWith('db://') ? assetManager.queryAsset(root)?.source || root : root);
+        }
     } else {
         const resourcesDir = resolve(projectPath, 'assets', 'resources');
         if (existsSync(resourcesDir)) {
@@ -106,10 +112,10 @@ function collectDynamicRuntimeSeeds(projectPath: string, options?: TsceneBuildGa
 
 export function collectBuildClosureFiles(projectPath: string, options?: TsceneBuildGateOptions): string[] {
     const seeds: string[] = [];
-    if (options?.startScene) {
+    if (!options?.bundleOnly && options?.startScene) {
         seeds.push(options.startScene);
     }
-    if (Array.isArray(options?.scenes)) {
+    if (!options?.bundleOnly && Array.isArray(options?.scenes)) {
         for (const item of options.scenes) {
             if (typeof item === 'string') {
                 seeds.push(item);
@@ -124,6 +130,7 @@ export function collectBuildClosureFiles(projectPath: string, options?: TsceneBu
     seeds.push(...collectDynamicRuntimeSeeds(projectPath, options));
 
     if (seeds.length === 0) {
+        if (options?.bundleOnly && options.bundleRoots) return [];
         return projectValidatableFiles(projectPath).filter((file) => sceneKindOfAny(file) !== undefined);
     }
 
@@ -258,6 +265,7 @@ export async function runTsceneBuildGate(options?: TsceneBuildGateOptions): Prom
     }
 
     const closureFiles = collectBuildClosureFiles(projectPath, options);
+    if (options?.bundleOnly && options.bundleRoots && !closureFiles.length) return NOOP_HANDLE;
     const textFilesInClosure = closureFiles.filter(isTextSceneFile);
     const collisions = closureFiles.length > 0
         ? [...new Set(closureFiles.map((file) => dirname(file)))].flatMap((dir) => detectFormatCollisionsInDirectory(dir))

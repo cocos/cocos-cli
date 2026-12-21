@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import * as ts from 'typescript';
 import { computeSourceDigest } from '../src/core/assets/asset-handler/assets/scene/tscene';
-import type { IEditorSyncState } from '../src/core/scene/common';
+import type { IEditorSyncState, IExpectedCanvas } from '../src/core/scene/common';
 import { TsceneSaveConflictError } from '../src/core/tscene/errors';
 import {
     createDefaultDiskPort,
@@ -917,6 +917,168 @@ describe('createSceneSync', () => {
             enhEvents = [];
         });
 
+        const canvas = () => ({
+            uuid: ROOT_UUID, generation: 1, runtimeId: 'rt-1', editRevision: 2,
+        });
+
+        it('refuses busy handoff before document and editor work', async () => {
+            const sync = await attachedEnhanced();
+            const get = jest.spyOn(documents, 'get');
+            enhEditor.state.busy = true;
+            expect(await sync.handoff()).toMatchObject({ ok: false, reason: 'busy' });
+            expect(get).not.toHaveBeenCalled();
+            expect(documents.saved).toEqual([]);
+            expect(enhEditor.count('save') + enhEditor.count('reloadFromDisk')).toBe(0);
+        });
+
+        it.each(['runtime', 'generation', 'edit', 'dirty', 'busy', 'member', 'disk', 'root', 'stale', 'refused', 'success'])(
+            'binds one handoff save to the original canvas and rechecks %s', async change => {
+                const sync = await attachedEnhanced();
+                enhEditor.edit('new');
+                if (change === 'stale') enhEditor.saveError = { code: 'STALE_SNAPSHOT' };
+                if (change === 'refused') enhEditor.saveError = new TsceneSaveConflictError(rootFile, 'saving');
+                enhEditor.afterSave = () => {
+                    const state = enhEditor.state;
+                    if (change === 'runtime') state.runtimeId = 'replacement';
+                    if (change === 'generation') state.generation++;
+                    if (change === 'edit') state.editRevision = 5;
+                    if (change === 'dirty') state.dirty = true;
+                    if (change === 'busy') state.busy = true;
+                    if (change === 'member') state.dependencies[0].uuid = 'other';
+                    if (change === 'disk') agentWrites(childFile, 'changed');
+                    if (change === 'root') agentWrites(rootFile, 'changed');
+                };
+                const result = await sync.handoff();
+                expect(result).toMatchObject(change === 'success' ? { ok: true }
+                    : { ok: false, reason: change === 'refused' ? 'save-refused' : 'canvas-changed' });
+                expect(enhEditor.count('save')).toBe(1);
+                expect(enhEditor.last('save').expectedCanvas).toEqual(canvas());
+                expect(enhEditor.count('reloadFromDisk')).toBe(0);
+            });
+
+        it.each(['sync', 'async', 'mixed'])('checks dual dirty and accepts disappearing clean drafts with %s get', async mode => {
+            const port: DocumentPort = {
+                get: path => mode === 'sync' || (mode === 'mixed' && path === rootFile)
+                    ? documents.get(path) : Promise.resolve().then(() => documents.get(path)),
+                save: documents.save.bind(documents),
+            };
+            const sync = createSceneSync({ editor, documents: port });
+            await sync.attach();
+            documents.drafts.set(childFile, { text: 'draft', version: 2 });
+            editor.edit('edit');
+            expect(await sync.handoff()).toEqual({ ok: false, reason: 'dual-dirty', paths: [childFile] });
+            editor.load();
+            expect(await sync.handoff()).toEqual({ ok: true });
+            expect(documents.saved).toEqual([[childFile, 2]]);
+            editor.edit('edit');
+            expect(await sync.handoff()).toEqual({ ok: true });
+            expect(editor.last('save')).not.toHaveProperty('expectedCanvas');
+        });
+
+        it.each(['draft dirty', 'draft version', 'canvas dirty', 'canvas version', 'draft replace', 'draft busy'])(
+            'checks mutable IPC document observations after %s', async change => {
+                const doc = { dirty: change.startsWith('draft'), version: 1 };
+                const mutate = () => {
+                    doc.dirty = change.endsWith('dirty');
+                    if (change.endsWith('version')) doc.version++;
+                    if (change.endsWith('replace')) enhEditor.state.generation++;
+                    if (change.endsWith('busy')) enhEditor.state.busy = true;
+                };
+                const sync = createSceneSync({ editor: enhEditor, documents: {
+                    get: async path => path === childFile ? doc : null,
+                    save: async () => { mutate(); return { saved: true, version: 1 }; },
+                } });
+                await sync.attach();
+                if (!doc.dirty) {
+                    enhEditor.edit('edit');
+                    enhEditor.afterSave = mutate;
+                }
+                const result = await sync.handoff();
+                expect(result).toMatchObject(change.endsWith('busy') ? { reason: 'busy' } : change.endsWith('replace')
+                    ? { reason: 'canvas-changed' } : { reason: 'document-changed', paths: [childFile] });
+                expect(enhEditor.count('reloadFromDisk')).toBe(0);
+            });
+
+        it.each(['deleted', 'invalid'])('discards a confirmed %s source without loading it', async condition => {
+            const close = jest.fn(async () => true);
+            Object.assign(enhEditor, { close });
+            const sync = await attachedEnhanced();
+            const issued = await sync.reconcile({ token: true });
+            expect(issued.token).toBeDefined();
+            enhEditor.edit('edit');
+            if (condition === 'deleted') rmSync(rootFile);
+            else agentWrites(rootFile, 'format: [');
+            const { conflict } = await sync.reconcile();
+            enhEvents.length = 0;
+            expect(await sync.discardAndClose(conflict!.id)).toEqual({ ok: true });
+            expect(close.mock.calls).toEqual([[{ urlOrUUID: ROOT_UUID, save: false, expectedCanvas: canvas() }]]);
+            expect(enhEvents).toEqual([{ status: 'no_editor' }]);
+            expect(enhEditor.count('save') + enhEditor.count('reloadFromDisk')).toBe(0);
+            expect(await sync.runSynced(jest.fn(), { mode: 'write', expectedToken: issued.token }))
+                .toMatchObject({ ran: false, changed: ['unknown-token'] });
+        });
+
+        it.each(['id', 'dirty', 'edit', 'generation', 'runtime', 'root', 'child', 'during-read', 'stale-close',
+            'busy', 'preview', 'false', 'throw', 'no-close', 'read-error'])('retains the conflict on refused discard (%s)', async change => {
+            const close = jest.fn(async () => {
+                if (change === 'stale-close') throw { code: 'STALE_SNAPSHOT' };
+                if (change === 'throw') throw new Error('worker');
+                return change !== 'false';
+            });
+            if (change !== 'no-close') Object.assign(enhEditor, { close });
+            const { sync, conflict } = await enhancedConflicted();
+            const state = enhEditor.state;
+            if (change === 'dirty') state.dirty = false;
+            if (change === 'edit') enhEditor.edit('another');
+            if (change === 'generation') state.generation++;
+            if (change === 'runtime') state.runtimeId = 'other';
+            if (change === 'root') agentWrites(rootFile, 'newer');
+            if (change === 'child') agentWrites(childFile, 'newer');
+            if (change === 'busy') state.busy = true;
+            if (change === 'preview') state.inPreview = true;
+            if (change === 'read-error') { rmSync(childFile); mkdirSync(childFile); }
+            if (change === 'during-read') {
+                const second = enhEditor.queryCount + 2;
+                enhEditor.beforeQuery = n => { if (n === second) enhEditor.edit('concurrent'); };
+            }
+            const code = change === 'no-close' ? 'UNSUPPORTED' : change === 'busy' ? 'BUSY' : change === 'preview' ? 'PREVIEW'
+                : ['false', 'throw', 'read-error'].includes(change) ? 'CLOSE_FAILED' : 'STALE_SNAPSHOT';
+            const res = await sync.discardAndClose(change === 'id' ? 'wrong' : conflict.id);
+            expect(res).toMatchObject({ ok: false, code, conflict });
+            if (!res.ok) res.conflict!.id = 'mutated';
+            expect(await sync.discardAndClose('wrong')).toMatchObject({ conflict });
+            expect(close).toHaveBeenCalledTimes(['false', 'throw', 'stale-close'].includes(change) ? 1 : 0);
+            expect(enhEditor.count('save') + enhEditor.count('reloadFromDisk')).toBe(0);
+        });
+
+        it('never downgrades guarded discard on legacy workers', async () => {
+            const close = jest.fn();
+            Object.assign(editor, { close });
+            const { sync, conflict } = await conflicted();
+            expect(await sync.discardAndClose(conflict.id)).toMatchObject({ code: 'UNSUPPORTED' });
+            expect(close).not.toHaveBeenCalled();
+        });
+
+        it.each(['keep-local', 'take-disk', 'child'] as const)('issues a usable token directly after %s', async action => {
+            const { sync, conflict } = await enhancedConflicted(action === 'child' ? childFile : rootFile);
+            const result = await sync.resolve(conflict.id, action === 'child' ? 'keep-local' : action, { token: true });
+            if (action === 'child') expect(enhEditor.last('reloadFromDisk').expectedCanvas).toEqual(canvas());
+            expect(result).toMatchObject({ dirty: false, token: expect.any(String) });
+            expect(await sync.runSynced(() => 42, { mode: 'write', expectedToken: result.token })).toMatchObject({ ran: true, value: 42 });
+        });
+
+        it.each(['dirty', 'replacement', 'swap'])('withholds a resolution token after %s', async change => {
+            const { sync, conflict } = await enhancedConflicted();
+            enhEditor.afterSave = () => {
+                if (change === 'dirty') enhEditor.edit('again');
+                else enhEditor.state.generation++;
+            };
+            if (change === 'swap') enhEditor.reloadOverride = { ok: true, code: 'OK', editedDuringSwap: true } as IReloadFromDiskResult;
+            const result = await sync.resolve(conflict.id, change === 'swap' ? 'take-disk' : 'keep-local', { token: true });
+            expect(result.dirty).toBe(change !== 'replacement');
+            expect(result.token).toBeUndefined();
+        });
+
         it('issues a new conflict id and notifies listeners when canvas keeps being edited', async () => {
             const { sync, conflict: conflictA } = await enhancedConflicted();
             const revA = conflictA.runtime.editRevision!;
@@ -979,6 +1141,20 @@ describe('createSceneSync', () => {
                     editRevision: conflictA.runtime.editRevision,
                 },
             });
+        });
+
+        it('reports a stale snapshot when edited during the guarded keep-local child reload', async () => {
+            const { sync, conflict } = await enhancedConflicted(childFile);
+            enhEditor.duringReload = () => enhEditor.edit('format: tscene\n.: {name: NewEdit}\n');
+            const result = await sync.resolve(conflict.id, 'keep-local', { token: true });
+            expect(result).toMatchObject({ status: 'conflict', code: 'STALE_SNAPSHOT' });
+            expect(result.conflict!.id).not.toBe(conflict.id);
+            expect(result.token).toBeUndefined();
+            expect(enhEditor.count('save')).toBe(1);
+            expect(enhEditor.count('reloadFromDisk')).toBe(1);
+            expect(enhEditor.last('reloadFromDisk').expectedCanvas).toEqual(canvas());
+            expect(enhEditor.canvasText).toContain('NewEdit');
+            expect(enhEvents.at(-1)).toEqual(result);
         });
 
         it('maps keep-local save STALE_SNAPSHOT into a fresh conflict with code', async () => {
@@ -1642,4 +1818,19 @@ describe('scene sync stays a host-only module', () => {
         const checked: [ProxyIsEditorPort, StateIsLoadedState] = [true, true];
         expect(checked).toEqual([true, true]);
     });
+});
+
+it('type-checks guarded proxy calls and legacy adapters', () => {
+    type HostScene = typeof import('../src/core/scene/main-process')['Scene'];
+    const check = (scene: HostScene, canvas: ExpectedCanvas, worker: IExpectedCanvas, legacy: Omit<EditorPort, 'close'>) => {
+        const port: EditorPort = legacy;
+        const fromHost: IExpectedCanvas = canvas;
+        const fromWorker: ExpectedCanvas = worker;
+        void scene.save(withExpectedCanvas({}, fromHost));
+        void scene.saveAs(withExpectedCanvas({ urlOrUUID: 'target' }, fromWorker));
+        void scene.close(withExpectedCanvas({ save: false }, canvas));
+        void scene.reloadFromDisk(withExpectedCanvas({}, canvas));
+        return port;
+    };
+    expect(typeof check).toBe('function');
 });

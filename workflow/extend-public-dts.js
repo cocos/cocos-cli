@@ -229,6 +229,7 @@ async function extendPublicDts() {
     for (const info of sources.values()) {
         const { source, destination: name } = info;
         if (!source.isDeclarationFile) continue;
+        const isCore = normalize(source.fileName).startsWith(normalize(path.join(root, 'dist/core')) + '/');
         const edits = [];
         const aliases = new Map();
         function replacement(node) { return reused.get(originalSymbol(checker.getSymbolAtLocation(node), checker)); }
@@ -245,6 +246,12 @@ async function extendPublicDts() {
             return true;
         }
         function visit(node) {
+            // Worker-only methods stay in dist, outside the public editor namespaces.
+            if (isCore && ts.isMethodDeclaration(node)
+                && ts.getJSDocTags(node).some(tag => tag.tagName.text === 'internal')) {
+                edits.push({ start: node.getFullStart(), end: node.end, text: '' });
+                return;
+            }
             let literal;
             if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) literal = node.moduleSpecifier;
             else if (ts.isExternalModuleReference(node) && node.expression && ts.isStringLiteral(node.expression)) literal = node.expression;

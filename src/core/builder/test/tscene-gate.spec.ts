@@ -245,6 +245,29 @@ InstOuter/InstInner/Leaf:
         await expect(runTsceneBuildGate()).rejects.toThrow(/FILE_ID_DUPLICATE/);
     });
 
+    test('bundle-only seeds resolve DB roots, ignore launch scenes and never fall back outside explicit roots', async () => {
+        const projectPath = makeProject();
+        const root = join(projectPath, 'assets/pack');
+        mkdirSync(root);
+        const main = join(projectPath, 'assets/Bad.tscene');
+        const prefab = join(root, 'Child.tprefab');
+        writeFileSync(main, 'format: [');
+        writeFileSync(prefab, 'format: tprefab');
+        const assets = [
+            { uuid: 'start', source: main }, { uuid: 'item', source: prefab }, { uuid: 'db://assets/pack', source: root },
+        ];
+        mockQueryAssets.mockReturnValue(assets);
+        mockQueryAsset.mockImplementation(key => assets.find(asset => asset.uuid === key));
+        const options = { bundleOnly: true, startScene: 'start', scenes: ['start'], bundleRoots: ['db://assets/pack'] };
+        expect(collectBuildClosureFiles(projectPath, options)).toEqual([prefab]);
+        options.bundleRoots = [join(projectPath, 'assets/empty')];
+        expect(collectBuildClosureFiles(projectPath, options)).toEqual([]);
+        mockResolveLiveProjectPaths.mockReturnValue({ projectPath, enginePath: ENGINE_PATH });
+        const gate = await runTsceneBuildGate(options);
+        gate.releaseOverlay();
+        expect(mockReconcileStaleTsceneAssets).not.toHaveBeenCalled();
+    });
+
     test('Windows cross-drive isUnderDirectory and db://internal exclusion in collectBuildClosureFiles', () => {
         // Cross-drive paths on Windows must NOT be treated as under parentDir.
         expect(isUnderDirectory('C:\\proj\\assets\\resources', 'D:\\other\\a.tscene', path.win32)).toBe(false);

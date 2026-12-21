@@ -1,5 +1,6 @@
 'use strict';
 
+import { resolveConfiguredBundleRoots, runTsceneBuildGate } from '../../tscene-gate';
 import { emptyDirSync, ensureDir, outputFileSync, outputJSONSync } from 'fs-extra';
 import { join } from 'path';
 import { BuildResult } from './manager/build-result';
@@ -94,7 +95,17 @@ export class BuildTask extends BuildTaskCore {
      * 执行具体的构建任务
      */
     public async run() {
-        return this.withHookLifecycle(() => this.runTask());
+        const options = this.options;
+        const gate = options.preview || (options as any).parentTaskId ? undefined : await runTsceneBuildGate(
+            options.buildMode === 'bundle' || options.buildBundleOnly
+                ? { bundleOnly: true, bundleRoots: resolveConfiguredBundleRoots(options.bundleConfigs) }
+                : { startScene: options.startScene, scenes: options.scenes },
+        );
+        try {
+            return await this.withHookLifecycle(() => this.runTask());
+        } finally {
+            gate?.releaseOverlay();
+        }
     }
 
     private async runTask() {

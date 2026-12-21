@@ -9,6 +9,8 @@ import assetHandlerManager from './asset-handler';
 import script from '../../scripting';
 import i18n from '../../base/i18n';
 import assetConfig from '../asset-config';
+import { assetOwner } from './asset-owner';
+import { isPathAllowedByProjectFormat, resolveFreshProjectFormatMode } from '../../tscene/format-registry';
 import minimatch from 'minimatch';
 import utils from '../../base/utils';
 import { existsSync, readJSONSync, readdirSync } from 'fs-extra';
@@ -239,6 +241,11 @@ class AssetQueryManager {
             });
             filterAssets = searchAssets(filterInfos, allAssets);
         }
+        if (options?.compatibleFormat === true) {
+            // Virtual matches can bring the result count back to the root count.
+            // This is still a filtered query, so do not append database pseudo-assets.
+            return filterCompatibleAssets(filterAssets).map(asset => this.encodeAsset(asset, dataKeys));
+        }
         const result = filterAssets.map((asset) => this.encodeAsset(asset, dataKeys));
         if (!options || (allAssets.length && allAssets.length === result.length)) {
             // 无效过滤条件或者查询全部资源时需要包含默认 db 的资源，主要为了兼容旧版本的接口行为，正常资源查询应该不包含数据库对象
@@ -283,7 +290,7 @@ class AssetQueryManager {
             });
             assets = searchAssets(filterInfos, assets);
         }
-        return assets;
+        return options?.compatibleFormat === true ? filterCompatibleAssets(assets) : assets;
     }
 
     /**
@@ -877,6 +884,15 @@ const TYPES: Record<string, string[]> = {
     effect: ['.effect'],
     image: ['.jpg', '.png', '.jpeg', '.webp', '.tga'],
 };
+
+function filterCompatibleAssets(assets: IAsset[]): IAsset[] {
+    const projectPath = assetConfig.data.root;
+    const mode = resolveFreshProjectFormatMode(projectPath);
+    return assets.filter(asset => {
+        const owner = assetOwner(asset);
+        return isPathAllowedByProjectFormat(mode, projectPath, owner.source, owner.url);
+    });
+}
 
 export function searchAssets(filterHandlerInfos: FilterHandlerInfo[], assets: IAsset[], resultAssets: IAsset[] = []) {
     if (!filterHandlerInfos.length) {

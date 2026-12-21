@@ -49,3 +49,17 @@ export async function stopAssetDB() {
 
 export { default as assetManager } from './manager/asset';
 export { default as assetDBManager } from './manager/asset-db';
+
+/** @internal Direct host imports only. */
+export {
+    planAssetImportRemap,
+    type AssetImportSelection,
+    type AssetImportRemapOptions,
+    type AssetImportConflictCode,
+    type AssetImportConflict,
+    type AssetImportPlannedFile,
+    type AssetImportApplyOptions,
+    type AssetImportApplyResult,
+    type AssetImportRemapPlan,
+    type AssetImportPreflight,
+} from './manager/asset-copy';

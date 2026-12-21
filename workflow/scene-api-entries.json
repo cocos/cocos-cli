@@ -1,7 +1,7 @@
 {
   "host": {
     "commands/base": "commands/base",
-    "core/assets/index": "core/assets/index",
+    "core/assets/index": "core/assets/editor-api",
     "core/base/editor-shim": "core/base/editor-shim",
     "core/base/i18n": "core/base/i18n",
     "core/base/utils/uuid": "core/base/utils/uuid",

@@ -218,11 +218,12 @@ export function createProjectLookups(options: {
     enginePath: string;
     metadata?: MetadataView;
     assets?: AssetIndex;
+    useCache?: boolean;
 }): ProjectLookups {
     let assetSnapshot: AssetIndex | undefined = options.assets;
-    const getAssets = () => assetSnapshot ??= buildAssetIndex({ projectPath: options.projectPath, enginePath: options.enginePath });
+    const getAssets = () => assetSnapshot ??= buildAssetIndex({ projectPath: options.projectPath, enginePath: options.enginePath, useCache: options.useCache });
     let metaSnapshot: MetadataView | undefined = options.metadata;
-    const getMetadata = () => metaSnapshot ??= MetadataProvider.open({ projectPath: options.projectPath, enginePath: options.enginePath });
+    const getMetadata = () => metaSnapshot ??= MetadataProvider.open({ projectPath: options.projectPath, enginePath: options.enginePath, useCache: options.useCache });
     const userFields = createUserFieldResolver(getMetadata, { projectPath: options.projectPath, enginePath: options.enginePath });
 
     return {
@@ -383,6 +384,7 @@ export function openTsceneProject(options: {
     enginePath: string;
     metadata?: MetadataView;
     assets?: AssetIndex;
+    useCache?: boolean;
 }): TsceneProject {
     ensureFormatDefaults({ projectPath: options.projectPath, enginePath: options.enginePath });
     const lookups = createProjectLookups(options);

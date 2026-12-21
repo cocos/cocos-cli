@@ -67,8 +67,8 @@ export class PrefabEditor extends BaseEditor {
         return this.saveSerializedDataToAsset(this.entity.identifier.assetUuid, options);
     }
 
-    async saveAs(asset: IAssetInfo): Promise<IAssetInfo> {
-        return this.saveSerializedDataToAsset(asset.uuid);
+    async saveAs(asset: IAssetInfo, options?: SaveAssetOptions): Promise<IAssetInfo> {
+        return this.saveSerializedDataToAsset(asset.uuid, options);
     }
 
     private async saveSerializedDataToAsset(assetUuid: string, options?: SaveAssetOptions): Promise<IAssetInfo> {
@@ -81,7 +81,7 @@ export class PrefabEditor extends BaseEditor {
         if (isSaveAs) {
             serializedData = withoutRootSourceDigest(serializedData);
         }
-        const saveArgs: [string, string, SaveAssetOptions?] = !isSaveAs && options
+        const saveArgs: [string, string, SaveAssetOptions?] = options
             ? [assetUuid, serializedData, options]
             : [assetUuid, serializedData];
         const saved = await Rpc.getInstance().request('assetManager', 'saveAsset', saveArgs);

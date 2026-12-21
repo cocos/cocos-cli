@@ -13,7 +13,6 @@ import { middlewareService } from '../../server/middleware/core';
 import BuildMiddleware from './build.middleware';
 import { BuildGlobalInfo } from './share/global';
 import { initBuildCore } from './core';
-import { runTsceneBuildGate } from './tscene-gate';
 export { clearCache } from './cache';
 export type { BuildCacheScope, ClearCacheOptions, ClearCacheResult } from './cache';
 // 预览也要用的两个接口实现在 core 里，这里照原样导出
@@ -109,14 +108,9 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
     const startTime = Date.now();
     let buildSuccess = true;
     const restoreLogSink = newConsole.createLogSinkRestorer();
-    let tsceneGate: Awaited<ReturnType<typeof runTsceneBuildGate>> | undefined;
 
     // 显示构建开始信息
     try {
-        tsceneGate = await runTsceneBuildGate({
-            startScene: options?.startScene,
-            scenes: options?.scenes,
-        });
         const builder = await createBuildTask(platform, options);
         newConsole.buildStart(platform);
 
@@ -147,7 +141,6 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
         }
         return { code: errorCode as Exclude<BuildExitCode, BuildExitCode.BUILD_SUCCESS>, reason: error?.message || String(error) };
     } finally {
-        tsceneGate?.releaseOverlay();
         restoreLogSink();
     }
 }
@@ -164,7 +157,6 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
     const tasksLabel = bundleOptions.taskName || 'bundle-build';
     const taskStartTime = Date.now();
     const restoreLogSink = newConsole.createLogSinkRestorer();
-    let tsceneGate: Awaited<ReturnType<typeof runTsceneBuildGate>> | undefined;
 
     try {
         bundleOptions.logDest = ensureBuildLogSink({ platform: options.platform }, tasksLabel, bundleOptions.logDest);
@@ -172,11 +164,6 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
         console.debug('Start build task, options:', options);
         newConsole.trackMemoryStart(`builder:build-bundle-total`);
 
-        tsceneGate = await runTsceneBuildGate({
-            startScene: options.startScene,
-            scenes: options.scenes,
-            bundleOnly: true,
-        });
 
         const builder = await createBundleBuildTask(bundleOptions);
         builder.on('update', (message: string, progress: number) => {
@@ -204,7 +191,6 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
         newConsole.taskComplete('Bundle Build', false, totalDuration);
         return { code: BuildExitCode.BUILD_FAILED, reason: errMsg };
     } finally {
-        tsceneGate?.releaseOverlay();
         restoreLogSink();
     }
 }

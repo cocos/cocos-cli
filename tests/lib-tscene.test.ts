@@ -87,6 +87,16 @@ describe('TScene SDK facade (src/lib/tscene)', () => {
         expect(TScene.isSaveConflictError(new Error('other'))).toBe(false);
     });
 
+    it.each(['text', 'json'] as const)('exposes the project format predicate for %s hosts', mode => {
+        const project = createTempProject();
+        tempDirs.push(project);
+        for (const kind of ['scene', 'prefab']) {
+            expect(TScene.isPathAllowedByProjectFormat(mode, project, join(project, 'assets', 'Hero.' + kind))).toBe(mode === 'json');
+            expect(TScene.isPathAllowedByProjectFormat(mode, project, 'db://assets/Hero.t' + kind)).toBe(mode === 'text');
+            expect(TScene.isPathAllowedByProjectFormat(mode, project, 'db://internal/Hero.' + kind)).toBe(true);
+        }
+    });
+
     it('distinguishes unconfigured, explicit json, and explicit text format modes', () => {
         const unconfigured = createTempProject();
         tempDirs.push(unconfigured);
@@ -313,6 +323,40 @@ describe('TScene SDK facade (src/lib/tscene)', () => {
         }
     });
 
+    it('skips config I/O for unrelated paths and extension databases', () => {
+        const fs = require('node:fs');
+        const reads = jest.spyOn(fs, 'readFileSync');
+        const stats = jest.spyOn(fs, 'statSync');
+        try {
+            assertProjectFormatAllowsPath('/project', 'assets/icon.png');
+            assertProjectFormatAllowsPath('/project', 'db://internal/a.tscene');
+            assertProjectFormatAllowsPath('/project', '/ext/assets/a.prefab');
+            expect([reads.mock.calls.length, stats.mock.calls.length]).toEqual([0, 0]);
+        } finally {
+            reads.mockRestore();
+            stats.mockRestore();
+        }
+    });
+
+    it.each(['settings/cocos.config.json', 'settings/v2/packages/project.json'])('preserves BOM and unchanged bytes in %s', config => {
+        const project = createTempProject();
+        tempDirs.push(project);
+        mkdirSync(join(project, 'settings/v2/packages'), { recursive: true });
+        const path = join(project, config);
+        const before = '\uFEFF{"sceneFormat":"text","tscene":{"maxUnpackedFoldChainLength":11}}';
+        writeFileSync(path, before);
+        expect(TScene.resolveProjectFormatMode(project)).toBe('text');
+        expect(TScene.inspectProjectFormatConfig(project).mode).toBe('text');
+        expect(TScene.convertProject(project, { requireComplete: true }).committed).toBe(false);
+        expect(readFileSync(path, 'utf8')).toBe(before);
+        expect(TScene.convertProject(project, { to: 'json' }).committed).toBe(true);
+        const after = readFileSync(path, 'utf8');
+        expect(after[0]).toBe('\uFEFF');
+        expect(JSON.parse(after.slice(1))).toEqual({ sceneFormat: 'json', tscene: { maxUnpackedFoldChainLength: 11 } });
+        writeFileSync(join(project, 'assets/bad.tscene'), 'format: tprefab');
+        expect(TScene.convertProject(project, { requireComplete: true })).toMatchObject({ committed: false, status: 'error' });
+    });
+
     describe('validateProject', () => {
         let project: string;
         const file = 'assets/Main.tscene';
@@ -331,6 +375,57 @@ describe('TScene SDK facade (src/lib/tscene)', () => {
                 'format: tscene', '.: {name: Main}', 'Icon:', '  UITransform: {contentSize: [100, 100]}',
                 '  Sprite: {spriteFrame: db://assets/hero.png@spriteFrame}', '',
             ].join('\n'));
+        });
+
+        it.each([true, false])('tracks UUID-only main and sprite-frame repairs exactly once (matching DB %s)', async matching => {
+            const image = join(project, 'assets/x.png');
+            const sidecar = 'assets/x.png.meta';
+            writeFileSync(image, 'image');
+            writeFileSync(join(project, 'assets/Holder.ts'), [
+                "import { _decorator, Component, ImageAsset } from 'cc';",
+                'const { ccclass, property } = _decorator;',
+                "@ccclass('Holder') export class Holder extends Component {",
+                '    @property(ImageAsset) image: ImageAsset | null = null;',
+                '}',
+            ].join('\n'));
+            writeFileSync(join(project, 'assets/Holder.ts.meta'), JSON.stringify({ importer: 'typescript', uuid: '17e32aef-6e10-4804-b44c-ececfe50d7da' }));
+            writeFileSync(image + '.meta', JSON.stringify({
+                importer: 'image', uuid: SCENE_UUID, userData: {},
+                subMetas: { spriteFrame: { id: 'spriteFrame', name: 'spriteFrame', importer: 'sprite-frame', uuid: SCENE_UUID + '@spriteFrame' } },
+            }));
+            writeFileSync(join(project, file), [
+                'format: tscene', '.: {name: Main}', 'Icon:', '  UITransform: {contentSize: [100, 100]}',
+                '  Sprite: {spriteFrame: uuid://' + SCENE_UUID + '@spriteFrame}',
+                '  Holder: {image: uuid://' + SCENE_UUID + '}', '',
+            ].join('\n'));
+            const oldReady = assetDBManager.ready;
+            const oldMount = assetDBManager.assetDBInfo.assets;
+            const refresh = jest.spyOn(assetManager, 'refreshAsset').mockResolvedValue(1);
+            assetDBManager.ready = true;
+            assetDBManager.assetDBInfo.assets = { target: join(project, matching ? 'assets' : 'other') } as any;
+            const fix = () => TScene.validateProject(project, { files: [file], fix: true, enginePath: ENGINE_PATH });
+            try {
+                const result = await fix();
+                expect(result.writtenFiles.sort()).toEqual([file, sidecar]);
+                expect(result.touchedMetas).toEqual([sidecar]);
+                const alias = JSON.parse(readFileSync(image + '.meta', 'utf8')).userData.alias;
+                expect(alias).toBeTruthy();
+                const text = readFileSync(join(project, file), 'utf8');
+                expect(text).toContain('asset://' + alias + '@spriteFrame');
+                expect(text).toContain('image: asset://' + alias);
+                expect(text).not.toContain('uuid://');
+                expect(refresh.mock.calls.map(([path]) => path).sort()).toEqual(matching ? [join(project, file), image].sort() : []);
+                refresh.mockClear();
+                const second = await fix();
+                expect(readFileSync(join(project, file), 'utf8')).toEqual(text);
+                expect(second).toMatchObject({ writtenFiles: [], touchedMetas: [] });
+                expect(refresh).not.toHaveBeenCalled();
+            } finally {
+                refresh.mockRestore();
+                assetDBManager.ready = oldReady;
+                if (oldMount) assetDBManager.assetDBInfo.assets = oldMount;
+                else delete assetDBManager.assetDBInfo.assets;
+            }
         });
 
         it('reads only text assets and returns early for a filtered empty list', async () => {
