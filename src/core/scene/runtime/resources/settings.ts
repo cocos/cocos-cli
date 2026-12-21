@@ -1,4 +1,5 @@
 import type { IPreviewSettingsResult } from '../../../builder/@types/private/index';
+import { needsSavedLaunchScene } from './launch-scene';
 
 /**
  * 动态预览的 settings 缓存。
@@ -113,9 +114,10 @@ async function generatePreviewSettings(startScene: string, sceneEditor: boolean)
     const { assetManager } = await import('../../../assets/index');
     let result: IPreviewSettingsResult;
     try {
-        const { getPreviewSettings, queryDefaultBuildConfigByPlatform } = await import('../../../builder/index');
+        // 只引用构建器里和预览共用的那一层，不引用产出文件的 builder/index
+        const { getPreviewSettings, queryRegisteredBuildConfigByPlatform } = await import('../../../builder/core');
         const { fillIncludeModulesFromProjectConfig } = await import('../../../builder/share/common-options-validator');
-        const tmp = await queryDefaultBuildConfigByPlatform('web-desktop');
+        const tmp = await queryRegisteredBuildConfigByPlatform('web-desktop');
         const options = JSON.parse(JSON.stringify(tmp));
         // 预览必须 debug=true，否则内置 bundle 加载即崩（Cannot read properties of undefined (reading 'cc.EffectAsset')）。
         // 原因：预览的 getPreviewSettings 只跑 data/setting task，不跑 bundle 构建，bundle 配置永远不经过
@@ -150,6 +152,13 @@ async function generatePreviewSettings(startScene: string, sceneEditor: boolean)
         if (!effectiveScene) {
             effectiveScene = await resolveDefaultStartScene();
         }
+        // PinK 0.0.2.4 在 launchScene 为空时仍会请求 /scene/.json；预览不得把空启动场景交给 boot。
+        // 场景编辑器路径不走该 boot，「在编辑器里运行」跑的是实时场景快照，这两种允许空。
+        if (!effectiveScene && needsSavedLaunchScene(startScene, sceneEditor)) {
+            throw new PreviewNotReadyError(
+                'No launchable start scene for preview. Configure a start scene outside custom Asset Bundles, or pass an explicit scene override.',
+            );
+        }
         (options as any).startScene = effectiveScene;
         (options as any).sceneEditor = sceneEditor;
         // 预览模式下注册项目中的全部场景，使运行时 cc.director.loadScene(name)/(uuid) 可加载任意场景，
@@ -159,6 +168,9 @@ async function generatePreviewSettings(startScene: string, sceneEditor: boolean)
         (options as any).scenes = allScenes.map((scene) => ({ url: scene.url, uuid: scene.uuid }));
         result = await getPreviewSettings(options);
     } catch (err) {
+        if (err instanceof PreviewNotReadyError) {
+            throw err;
+        }
         // asset-db.ready 置位后、内置资源库/内置 bundle 尚未完全导入时，getPreviewSettings 会因
         // bundleMap[INTERNAL] 缺失等抛错。这属于「尚未就绪」，转成可重试错误（503）而非裸 500，
         // 且不缓存，交由 live-reload 在真正就绪后推送 browser:reload 自愈。
@@ -205,21 +217,26 @@ export async function isPreviewSettingsReady(startScene = ''): Promise<boolean> 
 }
 
 /**
- * 项目未配置启动场景（或配置已失效）时，回退到项目中的第一个场景资源。
+ * 项目未配置启动场景（或配置已失效）时，回退到预览可 boot 的默认启动场景。
+ * 优先与构建校验一致：只选不在自定义 Asset Bundle 里的场景（`getDefaultStartScene`）。
+ * 若工程里只有 bundled 场景，预览仍取 `getDefaultScenes()[0]`（已排除 internal 模板）作为 boot 兜底，
+ * 避免 PinK 在空 launchScene 下请求 `/scene/.json`；构建侧 `checkStartScene` 规则不变。
+ * 保持模块私有，避免经 HostModules 进入已发布的 scene DTS。
  */
 async function resolveDefaultStartScene(): Promise<string> {
     try {
-        const { assetManager } = await import('../../../assets/index');
-        const scenes = assetManager.queryAssetInfos({ ccType: 'cc.SceneAsset' });
-        if (scenes && scenes.length) {
-            return scenes[0].uuid;
+        const { getDefaultStartScene, getDefaultScenes } = await import('../../../builder/share/common-options-validator');
+        const scene = getDefaultStartScene() || getDefaultScenes()[0]?.uuid || '';
+        if (scene) {
+            return scene;
         }
-        console.warn('[Preview Server] No scene asset found in project; launch scene will be empty.');
+        console.warn('[Preview Server] No launchable start scene found in project; launch scene will be empty.');
     } catch (err) {
         console.warn('[Preview Server] Failed to resolve default start scene:', err);
     }
     return '';
 }
+
 
 /**
  * 清空预览 settings 缓存。脚本重编译或资源变化后调用。

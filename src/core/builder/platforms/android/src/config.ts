@@ -31,6 +31,11 @@ const config: IPlatformBuildPluginConfig = {
     },
     options: {
         ...baseNativeCommonOptions,
+        encrypted: { ...baseNativeCommonOptions.encrypted, hidden: false },
+        xxteaKey: { ...baseNativeCommonOptions.xxteaKey, hidden: false },
+        compressZip: { ...baseNativeCommonOptions.compressZip, hidden: false },
+        // Android 构建面板显示任务调度系统，覆盖原生公共配置的隐藏设置。
+        JobSystem: { ...baseNativeCommonOptions.JobSystem, hidden: false },
         swappy: {
             label: 'i18n:android.options.swappy',
             type: 'boolean',
@@ -80,7 +85,8 @@ const config: IPlatformBuildPluginConfig = {
             type: 'array',
             items: { type: 'string' },
             default: ['arm64-v8a'],
-            hidden: true,
+            // 通过平台配置显示原生引擎架构选择。
+            hidden: false,
         },
         resizeableActivity: {
             label: 'i18n:android.options.resizeable_activity',

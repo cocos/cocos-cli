@@ -123,6 +123,24 @@ describe('测试 db 的操作接口', function () {
         });
     });
 
+    it('clears removed texture redirects and restores them when switching image types', async () => {
+        const targetName = `${name}-switch-type.png`;
+        const targetUrl = `${TestGlobalEnv.testRootUrl}/${targetName}`;
+        const metaPath = join(databasePath, `${targetName}.meta`);
+        await assetManager.copyAsset('db://assets/default_btn_normal.png', targetUrl);
+
+        for (const type of ['raw', 'texture', 'normal map', 'sprite-frame', 'texture cube']) {
+            await assetManager.updateUserDataByPath(targetUrl, 'type', type);
+            const { userData, subMetas } = readJSONSync(metaPath);
+            expect(userData.type).toBe(type);
+            if (type === 'texture' || type === 'sprite-frame') {
+                expect(userData.redirect).toBe(subMetas['6c48a'].uuid);
+            } else {
+                expect(userData).not.toHaveProperty('redirect');
+            }
+        }
+    });
+
     describe('copy-asset', () => {
         it('copies a texture cube image without falling back to sprite-frame', async function () {
             const sourceUrl = 'db://internal/default_skybox/default_skybox.png';
@@ -685,10 +703,25 @@ describe('测试 db 的操作接口', function () {
     });
 
     describe('create-asset-by-type', () => {
-        it.each(['2d', '3d'])('records the %s scene template for initial camera orientation', async (templateName) => {
-            const asset = await assetManager.createAssetByType('scene', databasePath, `${name}-view-${templateName}`, { templateName });
+        it.each(['2d', '3d'])('records the %s scene template for initial camera orientation once the scene pack is loaded', async (templateName) => {
             const { sceneConfigInstance } = await import('../../scene/scene-configs');
+            const asset = await assetManager.createAssetByType('scene', databasePath, `${name}-view-${templateName}`, { templateName });
             expect(await sceneConfigInstance.get(`sceneView.initialModes.${asset.uuid}`, 'local')).toBe(templateName);
+        });
+
+        it('notifies listeners about scenes created from a built-in template only', async () => {
+            const { onSceneCreatedFromTemplate } = await import('../scene-template');
+            const created: [string, string][] = [];
+            const off = onSceneCreatedFromTemplate((uuid, template) => { created.push([uuid, template]); });
+            try {
+                const fromTemplate = await assetManager.createAssetByType('scene', databasePath, `${name}-notify-template`, { templateName: '2d' });
+                const template = readFileSync(fromTemplate.file, 'utf8');
+                await assetManager.createAssetByType('scene', databasePath, `${name}-notify-content`, { templateName: '2d', content: template });
+                await assetManager.createAssetByType('prefab', databasePath, `${name}-notify-prefab`);
+                expect(created).toEqual([[fromTemplate.uuid, '2d']]);
+            } finally {
+                off();
+            }
         });
         // 导入共享的测试数据
         const { CREATE_ASSET_TYPE_TEST_CASES } = require('../../../../tests/shared/asset-test-data');

@@ -48,6 +48,8 @@ class ScriptConfig {
 
     private _init = false;
 
+    private _setProjectListeners: ((path: string, value: any) => void)[] = [];
+
     async init() {
         if (this._init) {
             return;
@@ -65,11 +67,18 @@ class ScriptConfig {
 
     async setProject(path: string, value: any, scope?: ConfigurationScope) {
         const result = await this._configInstance.set(path, value, scope);
-        if (path === 'sortingPlugin') {
-            const { default: assetConfig } = await import('../../assets/asset-config');
-            assetConfig.setSortingPlugin(value);
+        for (const listener of this._setProjectListeners) {
+            listener(path, value);
         }
         return result;
+    }
+
+    /**
+     * setProject 写入之后同步通知。
+     * 资源库要跟着 sortingPlugin 更新插件脚本顺序，它在脚本编译之上，由它来这里订阅。
+     */
+    onDidSetProject(listener: (path: string, value: any) => void) {
+        this._setProjectListeners.push(listener);
     }
 }
 

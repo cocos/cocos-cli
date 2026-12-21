@@ -39,7 +39,7 @@ export async function onAfterInit(this: IBuilder, options: IGooglePlayInternalBu
     }
 
     if (googlePlay.useDebugKeystore) {
-        googlePlay.keystorePath = join(GlobalPaths.staticDir, '../tools/keystore/debug.keystore');
+        googlePlay.keystorePath = join(GlobalPaths.staticDir, 'tools/keystore/debug.keystore');
         googlePlay.keystoreAlias = 'debug_keystore';
         googlePlay.keystorePassword = '123456';
         googlePlay.keystoreAliasPassword = '123456';

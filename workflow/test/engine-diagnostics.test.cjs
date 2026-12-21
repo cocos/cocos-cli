@@ -122,3 +122,65 @@ test('doctor --json emits one parseable report and meaningful exit codes', t => 
     assert.equal(bad.status, 1, bad.stderr);
     assert.equal(JSON.parse(bad.stdout).ok, false);
 });
+test('an engine assembled from parts lists them, and is complete without the browser build until preview needs it', t => {
+    const { root, engine } = fixture(t);
+    const previous = process.env.COCOS_ENGINE_REGISTRY;
+    t.after(() => { if (previous === undefined) delete process.env.COCOS_ENGINE_REGISTRY; else process.env.COCOS_ENGINE_REGISTRY = previous; });
+    delete process.env.COCOS_ENGINE_REGISTRY;
+    assert.equal(diagnose(root).parts, null);
+
+    fs.writeFileSync(path.join(root, 'engine-parts.json'), fs.readFileSync(path.join(cli, 'engine-parts.json')));
+    fs.rmSync(path.join(engine, 'engine-sdk.json'));
+    for (const file of policy.requiredFiles.web) fs.rmSync(path.join(engine, file));
+    assert.match(diagnose(root).errors[0], /Missing required web file/);
+    write(engine, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: '4.0.0', revision: 'sha256:parts', registry: 'https://example.invalid/engines' });
+    write(engine, '.engine-parts/parts/core.json', { name: 'core' });
+    let report = diagnose(root);
+    assert.equal(report.ok, true);
+    assert.equal(report.engine.revision, 'sha256:parts');
+    assert.equal(report.compatibility.profile, 'runtime');
+    assert.equal(report.parts.registry, 'https://example.invalid/engines');
+    assert.deepEqual(report.parts.installed, ['core']);
+    assert.ok(report.parts.notInstalled.includes('browser-engine') && report.parts.notInstalled.includes('native-android'));
+
+    // Once the browser build is recorded as installed, its files are required again.
+    write(engine, '.engine-parts/parts/browser-engine.json', { name: 'browser-engine' });
+    process.env.COCOS_ENGINE_REGISTRY = '/mirror/engines';
+    report = diagnose(root);
+    assert.match(report.errors[0], /Missing required web file/);
+    assert.equal(report.compatibility.profile, 'web');
+    assert.equal(report.parts.registry, path.resolve('/mirror/engines'));
+});
+test('a CLI with a registry and no engine yet says the engine is downloaded on first use', t => {
+    const { root, engine } = fixture(t);
+    const previous = process.env.COCOS_ENGINE_REGISTRY;
+    t.after(() => { if (previous === undefined) delete process.env.COCOS_ENGINE_REGISTRY; else process.env.COCOS_ENGINE_REGISTRY = previous; });
+    delete process.env.COCOS_ENGINE_REGISTRY;
+    fs.rmSync(engine, { recursive: true });
+    let report = diagnose(root);
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.warnings, []);
+    write(root, 'config.local.json', { enginePath: './custom engine', engineRegistry: 'https://example.invalid/engines' });
+    report = diagnose(root);
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.warnings, ['No engine is installed yet. It is downloaded from https://example.invalid/engines when a project is first opened.']);
+});
+test('a failed inspection of the engine parts is reported, not taken for a complete engine', t => {
+    const { root, engine } = fixture(t);
+    const previous = process.env.COCOS_ENGINE_REGISTRY;
+    t.after(() => { if (previous === undefined) delete process.env.COCOS_ENGINE_REGISTRY; else process.env.COCOS_ENGINE_REGISTRY = previous; });
+    delete process.env.COCOS_ENGINE_REGISTRY;
+    fs.writeFileSync(path.join(root, 'engine-parts.json'), fs.readFileSync(path.join(cli, 'engine-parts.json')));
+    fs.rmSync(path.join(engine, 'engine-sdk.json'));
+    write(engine, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: '4.0.0', revision: 'sha256:parts' });
+    write(engine, '.engine-parts/parts/core.json', { name: 'core' });
+    assert.equal(diagnose(root).partsError, null);
+
+    write(root, 'config.local.json', { enginePath: './custom engine', engineRegistry: '' });
+    const report = diagnose(root);
+    assert.equal(report.ok, false);
+    assert.equal(report.engine.version, '4.0.0');
+    assert.equal(report.parts, null);
+    assert.match(report.partsError, /engineRegistry .* must be a URL or a directory/);
+    assert.match(report.errors[0], /Cannot inspect the engine parts of .*engineRegistry/);
+});

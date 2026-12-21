@@ -1,50 +1,19 @@
 #!/usr/bin/env node
+/**
+ * 运行时的命令行：加载这个模块就解析并执行 process.argv 里的命令。
+ * 用户执行的 cocos 是 src/entry/cli.ts，它把命令要用的组件装好之后加载这个模块。
+ */
 import { initSentry } from './core/base/sentry';
 initSentry();
 
-import { Command } from 'commander';
-import { BuildCommand, McpServerCommand, CommandRegistry, CreateCommand, MakeCommand, RunCommand, UploadCommand, PublishCommand } from './commands';
+import { createProgram } from './commands/program';
 import { config } from './display/config';
 import { setEnginePathOverride } from './global';
-import { DoctorCommand } from './commands/doctor';
 
-const program = new Command();
-
-// 全局配置
-program
-    .name('cocos')
-    .description('Cocos CLI tool for project management and building')
-    .version(require('../package.json').version)
-    .option('--debug', 'Enable debug mode')
-    .option('--no-interactive', 'Disable interactive mode (for CI)')
-    .option('--config <path>', 'Specify config file path')
-    .option('--engine-path <path>', 'Select an Engine SDK (overrides project and local defaults)');
+const { program } = createProgram();
 
 program.hook('preAction', () => {
     setEnginePathOverride(program.opts().enginePath);
-});
-
-// 全局错误处理
-program.exitOverride();
-
-// 注册命令
-const commandRegistry = new CommandRegistry();
-commandRegistry.register(new CreateCommand(program));
-commandRegistry.register(new BuildCommand(program));
-commandRegistry.register(new McpServerCommand(program));
-commandRegistry.register(new MakeCommand(program));
-commandRegistry.register(new RunCommand(program));
-commandRegistry.register(new UploadCommand(program));
-commandRegistry.register(new PublishCommand(program));
-commandRegistry.register(new DoctorCommand(program));
-
-// 注册所有命令
-commandRegistry.registerAll();
-
-// 错误处理
-program.configureHelp({
-    sortSubcommands: true,
-    subcommandTerm: (cmd) => cmd.name()
 });
 
 // 解析命令行参数

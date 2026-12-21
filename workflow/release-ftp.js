@@ -3,7 +3,9 @@ const { engineRecordName } = require('./release-engine-sdk');
 const { Readable, Writable } = require('node:stream');
 const { createHash, randomUUID } = require('node:crypto');
 const { Client } = require('basic-ftp');
-const { sdkArchiveRoot, sdkArchiveUrl } = require('./sdk-archive-url');
+const { downloadRoot, sdkArchiveRoot, sdkArchiveUrl } = require('./sdk-archive-url');
+const { receiptName, platformNpmRoot, platformReleaseLockUrl, parsePlatformReleaseLock,
+    validatePlatformNpmRecord, platformNpmFilename } = require('./platform-npm-record.cjs');
 
 async function remoteSha256(client, name) {
     try {
@@ -48,7 +50,8 @@ async function uploadFile(session, file, name, expectedSha256) {
     try {
         await client.uploadFrom(file, temporary);
         if (expectedSha256 && await remoteSha256(client, temporary) !== expectedSha256) {
-            throw new Error('Uploaded ZIP SHA-256 mismatch: ' + name);
+            const type = name.endsWith('.zip') ? 'ZIP' : name.endsWith('.tgz') ? 'npm archive' : 'platform lock';
+            throw new Error('Uploaded ' + type + ' SHA-256 mismatch: ' + name);
         }
         await client.rename(temporary, name);
     } catch (error) {
@@ -115,7 +118,8 @@ async function uploadZip(session, file, name, sha256) {
     });
 }
 
-async function hasMatchingRecord(client, key, record) {
+// Before rebuilding there is no candidate record yet. Only a missing or dangling record can be replaced.
+async function checkEngineRecord(client, key, record) {
     const entries = await client.list();
     if (!entries.some(entry => entry.name === key)) return false;
     const chunks = [];
@@ -129,7 +133,7 @@ async function hasMatchingRecord(client, key, record) {
         },
     }), key);
     const current = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    if (Object.entries(record).every(([field, value]) => current?.[field] === value)) return true;
+    if (record && Object.entries(record).every(([field, value]) => current?.[field] === value)) return true;
     // A CDN miss alone is not proof of deletion. Only repair a dangling record at the FTP origin.
     if (current && engineRecordName(current) === key && /^[\w.+-]+\.zip$/i.test(current.artifactName)
         && !entries.some(entry => entry.name === current.artifactName)) return false;
@@ -144,29 +148,60 @@ async function publishEngine(session, archive, name) {
     const key = engineRecordName(record);
     // Different ZIP digests can correspond to a single source commit. Lock the record first.
     return withUploadLock(session, key, async () => {
-        const matches = await hasMatchingRecord(client, key, record);
+        const matches = await checkEngineRecord(client, key, record);
         const uploaded = await uploadZip(session, archive.file, name, zipSha256.slice(7));
         if (!matches) await uploadFile(session, Readable.from([JSON.stringify(record)]), key);
         return uploaded;
     });
 }
 
-function validateFtpEnvironment(env = process.env) {
-    if (!env.ORG_UPLOAD_URL || !env.ORG_FTP_USER || !env.ORG_FTP_PASS || !env.DOWNLOAD_BASE_URL) {
-        throw new Error('FTP publishing requires ORG_UPLOAD_URL, ORG_FTP_USER, ORG_FTP_PASS and DOWNLOAD_BASE_URL');
+function validateFtpEnvironment(env = process.env, baseVariable = 'DOWNLOAD_BASE_URL') {
+    const base = env[baseVariable]?.trim();
+    if (!env.ORG_UPLOAD_URL || !env.ORG_FTP_USER || !env.ORG_FTP_PASS || !base) {
+        throw new Error('FTP publishing requires ORG_UPLOAD_URL, ORG_FTP_USER, ORG_FTP_PASS and ' + baseVariable);
     }
     const port = Number(env.ORG_FTP_PORT || 21);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid ORG_FTP_PORT');
-    sdkArchiveRoot(env.DOWNLOAD_BASE_URL, 'engine');
+    downloadRoot(base, baseVariable);
+}
+
+function connectFtp(client, env) {
+    return client.access({
+        host: env.ORG_UPLOAD_URL, port: Number(env.ORG_FTP_PORT || 21),
+        user: env.ORG_FTP_USER, password: env.ORG_FTP_PASS, secure: env.FTP_SECURE === 'true',
+    });
+}
+
+async function enterExistingDirectory(client, directory) {
+    try {
+        await client.cd(directory);
+        return true;
+    } catch (error) {
+        // FTP 550 can also mean access denied. Confirm absence from the parent before treating it as a first publish.
+        const parent = path.posix.dirname(directory);
+        if (error.code !== 550 || parent === directory) throw error;
+        if (!await enterExistingDirectory(client, parent)) return false;
+        if ((await client.list()).some(entry => entry.name === path.posix.basename(directory))) throw error;
+        return false;
+    }
+}
+
+async function checkEngineRebuild(identity, env = process.env, client = new Client()) {
+    try {
+        validateFtpEnvironment(env);
+        await connectFtp(client, env);
+        const directory = decodeURIComponent(sdkArchiveRoot(env.DOWNLOAD_BASE_URL, 'engine').pathname);
+        if (!await enterExistingDirectory(client, directory)) return;
+        await checkEngineRecord(client, engineRecordName(identity));
+    } finally {
+        client.close();
+    }
 }
 
 async function uploadReleaseArchives(archive, cliReleases, env = process.env, client = new Client()) {
     try {
         validateFtpEnvironment(env);
-        const connect = () => client.access({
-            host: env.ORG_UPLOAD_URL, port: Number(env.ORG_FTP_PORT || 21),
-            user: env.ORG_FTP_USER, password: env.ORG_FTP_PASS, secure: env.FTP_SECURE === 'true',
-        });
+        const connect = () => connectFtp(client, env);
         if (!archive.reused && !/^sha256:[a-f0-9]{64}$/.test(archive.receipt.zipSha256)) throw new Error('Missing Engine ZIP SHA-256');
         for (const release of cliReleases) {
             sdkArchiveUrl(env.DOWNLOAD_BASE_URL, release.type, path.basename(release.zipFile));
@@ -193,11 +228,103 @@ async function uploadReleaseArchives(archive, cliReleases, env = process.env, cl
                 console.log(`Reusing existing ${kind} ZIP (SHA-256 verified): ${name}`);
                 continue;
             }
-            console.log(`Uploaded ${kind} SDK: ${sdkArchiveUrl(env.DOWNLOAD_BASE_URL, kind, name)}`);
+            if (kind !== 'npm-components' && kind !== 'npm-parts') {
+                console.log(`Uploaded ${kind} SDK: ${sdkArchiveUrl(env.DOWNLOAD_BASE_URL, kind, name)}`);
+            }
         }
     } finally {
         client.close();
     }
 }
 
-module.exports = { uploadReleaseArchives, validateFtpEnvironment };
+async function readPlatformNpmRecord(client) {
+    const chunks = [];
+    let bytes = 0;
+    await client.downloadTo(new Writable({
+        write(chunk, encoding, done) {
+            bytes += chunk.length;
+            if (bytes > 64 * 1024) return done(new Error('Oversized platform npm release record'));
+            chunks.push(chunk);
+            done();
+        },
+    }), receiptName);
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+async function uploadPlatformNpmArchives(packages, { lockContent, env = process.env, client = new Client() } = {}) {
+    try {
+        validateFtpEnvironment(env, 'COCOS_NPM_URL');
+        const downloadBase = env.COCOS_NPM_URL;
+        const { platforms, releaseId, archiveDigests } = parsePlatformReleaseLock(lockContent);
+        const locked = new Map(Object.entries(platforms));
+        const lockSha256 = createHash('sha256').update(lockContent).digest('hex');
+        const lockUrl = platformReleaseLockUrl(downloadBase, lockSha256);
+        const connect = () => connectFtp(client, env);
+        const plans = packages.map(({ record, file }) => {
+            const url = platformNpmRoot(downloadBase, record.platform, record.commit, releaseId);
+            validatePlatformNpmRecord(record, { ...record, targets: ['win32-x64', 'darwin-arm64'] });
+            if (locked.get(record.platform) !== record.commit ||
+                (releaseId !== undefined && archiveDigests[record.platform] !== record.sha256)) {
+                throw new Error('npm package does not match the platform release lock: ' + record.platform);
+            }
+            locked.delete(record.platform);
+            const published = releaseId === undefined ? record : { ...record, artifactName: record.filename };
+            return { record: published, file, url };
+        });
+        if (locked.size) throw new Error('Missing npm packages for the platform release lock: ' + [...locked.keys()].join(', '));
+        await connect();
+        async function sessionFor(url) {
+            const directory = decodeURIComponent(url.pathname);
+            await client.ensureDir(directory);
+            const reconnect = async () => {
+                await connect();
+                await client.cd(directory);
+            };
+            return { client, reconnect, directory };
+        }
+        for (const { record, file, url } of plans) {
+            const session = await sessionFor(url);
+            await withUploadLock(session, receiptName, async () => {
+                const entries = await client.list();
+                if (entries.some(entry => entry.name === receiptName)) {
+                    const published = validatePlatformNpmRecord(await readPlatformNpmRecord(client), record);
+                    if (releaseId !== undefined && published.sha256 !== record.sha256) {
+                        throw new Error('Platform npm release record digest does not match the release lock: ' + record.platform);
+                    }
+                    const name = published.artifactName ?? platformNpmFilename(published);
+                    if (entries.some(entry => entry.name === name)) {
+                        if (await remoteSha256(client, name) !== published.sha256) {
+                            throw new Error('Platform npm archive SHA-256 mismatch: ' + name);
+                        }
+                        console.log('Reusing platform npm package: ' + new URL(name, url));
+                        return;
+                    }
+                }
+                const name = record.artifactName ?? platformNpmFilename(record);
+                if (entries.some(entry => entry.name === name)) {
+                    if (await remoteSha256(client, name) !== record.sha256) {
+                        throw new Error('Platform npm archive SHA-256 mismatch: ' + name);
+                    }
+                } else {
+                    await uploadFile(session, file, name, record.sha256);
+                }
+                await uploadFile(session, Readable.from([JSON.stringify(record)]), receiptName);
+                console.log('Uploaded platform npm package: ' + new URL(name, url));
+            });
+        }
+        const session = await sessionFor(new URL('.', lockUrl));
+        const name = path.posix.basename(lockUrl.pathname);
+        await withUploadLock(session, name, async () => {
+            if ((await client.list()).some(entry => entry.name === name)) {
+                if (await remoteSha256(client, name) !== lockSha256) throw new Error('Platform release lock SHA-256 mismatch: ' + name);
+                return;
+            }
+            await uploadFile(session, Readable.from([lockContent]), name, lockSha256);
+        });
+        return { lockSha256, lockUrl: lockUrl.href };
+    } finally {
+        client.close();
+    }
+}
+
+module.exports = { uploadReleaseArchives, uploadPlatformNpmArchives, validateFtpEnvironment, checkEngineRebuild };

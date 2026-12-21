@@ -187,7 +187,7 @@ Platform parameters use `packages[platform]`; extension parameters use `packages
 
 Bundled Web and native platforms retain `contributes.builder` for standalone CLI discovery. PinK reads `pinkBuildPlatforms`; an internal packaging adapter supplies schema and translation resources while reusing the execution configuration and lifecycle hook module. Hook names, arguments and `this` bindings remain unchanged.
 
-The adapter retains execution-only fields and defaults omitted from the display schema, and recursively preserves validation metadata on visible fields. Android, Google Play and HarmonyOS Next expose their editor hooks through the normal extension main entry: `activate()` returns `buildHooks`. Standalone CLI does not activate these editor scripts.
+The adapter retains execution-only fields and defaults omitted from the display schema, and recursively preserves validation metadata on visible fields. Android, Google Play and HarmonyOS Next declare an `editorHooks` module in their `pinkBuildPlatforms` entries. The module directly exports `preBuildHook`; PinK loads it in the extension host. The CLI lifecycle `hooks` entry and its calling conventions are unchanged. Standalone CLI does not load editor hook modules.
 
 These declarations require the corresponding PinK registration implementation. Separate platform repositories and real-project builds still require integration verification; this change remains a draft.
 

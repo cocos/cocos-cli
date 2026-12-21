@@ -1,6 +1,6 @@
 'use strict';
 import i18next from 'i18next';
-import { I18n } from '../../base/i18n-class';
+import { I18n, interpolation } from '../../base/i18n-class';
 import { Rpc } from './rpc';
 
 const i18n = new I18n(i18next.createInstance());
@@ -36,12 +36,16 @@ export function initLocalI18n(): Promise<void> {
                 await i18n.instance.init({
                     lng: lang,
                     fallbackLng: 'en',
+                    interpolation,
                     resources: { [lang]: { translation: {} } },
                 });
                 _ready = true;
             }
+            // RPC returns a complete snapshot. Drop terms removed since the last load.
             for (const [l, bundle] of Object.entries(data)) {
-                i18n.instance.addResources(l, 'translation', flattenBundle(bundle));
+                const entries = flattenBundle(bundle);
+                i18n.instance.removeResourceBundle(l, 'translation');
+                i18n.instance.addResources(l, 'translation', entries);
             }
             await i18n.setLanguage(lang);
         } catch (e) {

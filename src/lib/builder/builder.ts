@@ -7,6 +7,7 @@ import type { BuildStageProgressCallback, IBuildCommandOption, IBuildResultData,
 import type { BuildConfiguration } from '../../core/builder/@types/config-export';
 import type { BuildCheckResult, PlatformBuildSchema, PlatformConfigItem } from '../../core/builder/@types/protected';
 import type { BuildCacheScope, ClearCacheOptions, ClearCacheResult } from '../../core/builder/cache';
+import { importPackModule } from '../../core/packs';
 
 export type * from '../../core/builder/@types/private';
 export type * from '../../core/builder/@types/config-export';
@@ -65,7 +66,7 @@ export async function run(platform: Platform, dest: string) {
 }
 
 export async function getPreviewUrl(dest: string, platform?: string): Promise<string> {
-    const commonUtils = await import('../../core/builder/platforms/web-common/utils');
+    const commonUtils = await importPackModule<typeof import('../../core/builder/platforms/web-common/utils')>('builder-web-common', 'core/builder/platforms/web-common/utils');
     return commonUtils.getPreviewUrl(dest, platform);
 }
 
@@ -108,7 +109,8 @@ export async function queryPlatformConfig(): Promise<PlatformConfigItem[]> {
 
 export async function getPlatformBuildSchema(platform: Platform | string): Promise<PlatformBuildSchema> {
     const builder = await import('../../core/builder');
-    return builder.getPlatformBuildSchema(platform);
+    // Prepares the platform first: an encrypted platform package has no configuration to read before its key is fetched.
+    return builder.queryPlatformBuildSchema(platform);
 }
 
 export async function refreshDisplayI18nFields(): Promise<void> {

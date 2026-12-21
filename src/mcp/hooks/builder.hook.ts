@@ -2,10 +2,11 @@ import { z } from 'zod';
 import { join, resolve } from 'path';
 import { existsSync, readdirSync, readFileSync } from 'fs';
 import { SchemaBuildBaseOption, SchemaKnownBuildOptions, SchemaOtherPlatformBuildOption } from '../../api/builder/schema';
+import type { McpContribution } from '../contribution';
 
 const KNOWN_BUILD_PLATFORMS = ['web-desktop', 'web-mobile', 'android', 'ios', 'windows', 'mac', 'ohos', 'harmonyos-next', 'google-play', 'huawei-agc'];
 
-export class BuilderHook {
+export class BuilderHook implements McpContribution {
     private dynamicPlatforms: string[] = [];
 
     constructor() {
@@ -151,3 +152,5 @@ export class BuilderHook {
         }
     }
 }
+
+export default BuilderHook;

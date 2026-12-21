@@ -148,7 +148,7 @@ test('one source shard restores shared inputs, builds only its commit and immedi
 test('shared bundle freezes all refs without requiring any prepared engine', async t => {
     const dir = fixture(t), cli = await cliFixture(dir), source = path.join(dir, 'source');
     for (const name of ['src', 'tests', 'e2e', 'dist', 'static', 'workflow', 'packages', '@types', 'node_modules', '.github']) fs.mkdirSync(path.join(source, name), { recursive: true });
-    for (const name of ['.vscodeignore', 'package.json', 'package-lock.json', 'tsconfig.json', 'jest.config.ts', 'engine-compatibility.json']) write(path.join(source, name), '{}');
+    for (const name of ['.vscodeignore', 'package.json', 'package-lock.json', 'tsconfig.json', 'jest.config.ts', 'engine-compatibility.json', 'engine-parts.json']) write(path.join(source, name), '{}');
     const snapshot = path.join(dir, 'plan');
     await prepareSources({ cli, output: snapshot, frozenRefs: refs, planOnly: true });
     const result = await bundleSources({ id: 'target-0', runner: 'test', node: process.versions.node }, source, cli, snapshot, path.join(dir, 'bundle'));

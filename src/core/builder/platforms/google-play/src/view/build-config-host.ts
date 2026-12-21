@@ -236,25 +236,17 @@ async function saveCustomIcon(source: string, outputName: string, projectPath: s
     return saveProjectCustomIcon(sourcePath, projectPath, 'custom', outputName);
 }
 
-export function activate() {
-    return {
-        buildHooks: {
-            [PLATFORM]: {
-                preBuildHook: async (options: Record<string, unknown>) => {
-                    const buildOptions = options as GooglePlayBuildOptions;
-                    const pkg = buildOptions.packages?.[PLATFORM];
-                    const patch = await createProgramPathPatch(pkg);
+export async function preBuildHook(options: Record<string, unknown>) {
+    const buildOptions = options as GooglePlayBuildOptions;
+    const pkg = buildOptions.packages?.[PLATFORM];
+    const patch = await createProgramPathPatch(pkg);
 
-                    if (Object.keys(patch).length) {
-                        return {
-                            packages: {
-                                [PLATFORM]: patch,
-                            },
-                        };
-                    }
-                    return;
-                },
+    if (Object.keys(patch).length) {
+        return {
+            packages: {
+                [PLATFORM]: patch,
             },
-        },
-    };
+        };
+    }
+    return;
 }

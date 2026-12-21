@@ -9,7 +9,8 @@ import { socketService } from './socket';
 import { consoleLogService } from './console-log';
 import { middlewareService } from './middleware';
 import { cors } from './utils/cors';
-import { createRequestGuard, RequestGuardConfig } from './utils/request-guard';
+import { createRequestGuard, isAllowedHostHeader, RequestGuardConfig } from './utils/request-guard';
+import { buildResourceRoute, clearBuildPaths, serveBuildResource } from './build-resources';
 import path from 'path';
 import { IMiddlewareContribution } from './interfaces';
 
@@ -33,6 +34,10 @@ export class ServerService {
         cert: '',// HTTPS 证书文件路径
         ca: '',// 证书的签发请求文件 csr ，没有可省略
     };
+
+    public get isRunning() {
+        return !!this.server?.listening;
+    }
 
     public get url() {
         if (this.server && this.server.listening) {
@@ -69,17 +74,67 @@ export class ServerService {
     }
 
     async stop(): Promise<void> {
-        if (!this.server) return;
+        clearBuildPaths();
+        const server = this.server;
+        if (!server) return;
+
+        // 各 teardown 彼此独立：disconnectSockets 会同步跑 middleware disconnect，
+        // 任一抛错也不能跳过 Engine.IO / console-log / HTTP 连接清理。
+        const teardownErrors: unknown[] = [];
+        const runTeardown = (fn: () => void) => {
+            try {
+                fn();
+            } catch (err) {
+                teardownErrors.push(err);
+            }
+        };
+
         return new Promise((resolve, reject) => {
-            this.server?.close((err?: Error) => {
-                if (err) {
-                    reject(err);
+            let settled = false;
+            const finish = (closeErr?: Error) => {
+                if (settled) {
                     return;
                 }
-                console.log('关闭服务器');
+                settled = true;
                 this.server = undefined;
-                resolve();
+                if (!closeErr && teardownErrors.length === 0) {
+                    console.log('关闭服务器');
+                }
+                const firstTeardown = teardownErrors[0];
+                const err = firstTeardown instanceof Error
+                    ? firstTeardown
+                    : firstTeardown
+                        ? new Error(String(firstTeardown))
+                        : closeErr;
+                if (err) {
+                    reject(err);
+                } else {
+                    resolve();
+                }
+            };
+
+            // 无响应的已升级 WebSocket 可能拖到 close 握手超时；限定在后端关停预算内强拆。
+            const FORCE_STOP_MS = 5_000;
+            const forceTimer = setTimeout(() => {
+                runTeardown(() => socketService.closeTransports(0));
+                runTeardown(() => consoleLogService.disconnect());
+                runTeardown(() => server.closeAllConnections());
+                finish(new Error(`Server stop timed out after ${FORCE_STOP_MS}ms`));
+            }, FORCE_STOP_MS);
+            forceTimer.unref?.();
+
+            server.close((err?: Error) => {
+                clearTimeout(forceTimer);
+                finish(err);
             });
+            // close 只是不再接受新连接，要等已有的连接都断开才回调。
+            // 浏览器页面的 keep-alive、socket.io 和日志转发的长连接不会自己断，这里主动断开。
+            // disconnectSockets 只覆盖已进入 namespace 的客户端；握手未完成的已升级 WebSocket
+            // 要靠 Engine.IO close，closeAllConnections 也会跳过它们。
+            runTeardown(() => socketService.io?.disconnectSockets(true));
+            runTeardown(() => socketService.closeTransports());
+            runTeardown(() => consoleLogService.disconnect());
+            runTeardown(() => server.closeAllConnections());
         });
 
     }
@@ -166,6 +221,15 @@ export class ServerService {
     }
 
     init() {
+        // Registered build files support device origins; control routes retain their guard.
+        this.app.get(buildResourceRoute, (req, res) => {
+            if (!isAllowedHostHeader(req.headers.host, this.requestGuardConfig)) {
+                res.status(403).send('403 - Host not allowed');
+                return;
+            }
+            res.setHeader('Access-Control-Allow-Origin', '*');
+            void serveBuildResource(req, res);
+        });
         this.app.use(createRequestGuard(() => this.requestGuardConfig));
         this.app.use(cors);
         this.app.use(compression());

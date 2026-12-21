@@ -167,6 +167,8 @@ export interface IBuildCommonOptions {
     mainBundleCompressionType: BundleCompressionType;
     mainBundleIsRemote: boolean;
     server?: string; // 服务器地址
+    /** Use the persistent host's built-in resource server for this build. */
+    useBuiltinServer?: boolean;
     startSceneAssetBundle: boolean; // 配置初始场景为远程包
     bundleCommonJs?: string;
     binGroupConfig?: IBinGroupConfig;
@@ -347,15 +349,15 @@ export interface IBuildTaskItemJSON extends ITaskItemJSON {
 
 export type IOrientation = 'auto' | 'landscape' | 'portrait';
 
-import { IOptions as webDesktopOptions } from '../../platforms/web-desktop/src/type';
-export { webDesktopOptions };
-import { IOptions as webMobileOptions } from '../../platforms/web-mobile/src/type';
-export { webMobileOptions };
-import { IOptions as windowsOptions } from '../../platforms/windows/src/type';
-export { windowsOptions };
-import { IOptions as nativeOptions } from '../../platforms/native-common/type';
+import type { IOptions as webDesktopOptions } from '../../platforms/web-desktop/src/type';
+export type { webDesktopOptions };
+import type { IOptions as webMobileOptions } from '../../platforms/web-mobile/src/type';
+export type { webMobileOptions };
+import type { IOptions as windowsOptions } from '../../platforms/windows/src/type';
+export type { windowsOptions };
+import type { IOptions as nativeOptions } from '../../platforms/native-common/type';
 import { IInternalBuildOptions } from '../protected';
-export { nativeOptions };
+export type { nativeOptions };
 
 /**
  * 构建所需的完整参数

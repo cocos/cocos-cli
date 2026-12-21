@@ -18,6 +18,18 @@ function write(root, relative, content) {
 function fixture(t, kind = 'cli', version = '4.0.0') {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cocos-sdk-pack-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    // Local snapshots must not use a release runner's CDN or protection checkout.
+    if (kind === 'cli') {
+        const keys = ['COCOS_NPM_URL', 'COCOS_RELEASE_EXTENSION_DIR', 'COCOS_RELEASE_EXTENSION_REQUIRED',
+            'COCOS_RELEASE_EXTENSION_REPO', 'COCOS_RELEASE_EXTENSION_REVISION'];
+        const saved = keys.map(key => process.env[key]);
+        t.after(() => keys.forEach((key, index) => {
+            if (saved[index] === undefined) delete process.env[key];
+            else process.env[key] = saved[index];
+        }));
+        for (const key of keys) delete process.env[key];
+        process.env.COCOS_RELEASE_EXTENSION_DIR = root;
+    }
     const source = path.join(root, 'source');
     write(source, 'package.json', { name: `test-${kind}`, version, scripts: { postinstall: 'exit 99' }, devDependencies: { unused: '*' } });
     for (const relative of REQUIRED[kind]) write(source, relative, 'prepared');
@@ -87,7 +99,8 @@ test('CLI snapshot keeps platform runtime assets while omitting adapter sources,
         write(options.source, platform + file, 'private');
     }
     write(options.source, platform + 'dist/index.js', 'run();\n//# sourceMappingURL=data:application/json;base64,e30=');
-    for (const file of ['package.json', 'i18n/en.js', 'tools/runtime.zip']) write(options.source, platform + file, 'keep');
+    write(options.source, platform + 'package.json', { name: 'example' });
+    for (const file of ['i18n/en.js', 'tools/runtime.zip']) write(options.source, platform + file, 'keep');
     write(options.source, 'static/tools/foreign/tool', 'omit');
     write(options.source, 'static/tools/keystore/debug.keystore', 'keep');
     const { url, sha256 } = require('../download-tools').getToolsForPlatform().find(t => t.dist === 'keystore');
@@ -102,6 +115,97 @@ test('CLI snapshot keeps platform runtime assets while omitting adapter sources,
     assert.equal(fs.readFileSync(path.join(options.output, platform, 'dist/index.js'), 'utf8'), 'run();\n');
     assert(!files.includes('static/tools/foreign/tool'));
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.output, 'static/tools/manifest.json'))), { keystore });
+});
+
+test('local SDK plugins keep their runtime dependency tree without duplicating hoisted packages', async t => {
+    const options = fixture(t);
+    const prefix = 'packages/platforms/example/';
+    const shared = { shared: '1.0.0' };
+    write(options.source, 'package.json', { name: 'cli', version: '4.0.0', dependencies: shared });
+    write(options.source, prefix + 'package.json', {
+        name: 'example', dependencies: { runtime: '1.0.0', ...shared }, devDependencies: { unused: '*' },
+    });
+    write(options.source, prefix + 'dist/hooks.js', "module.exports = require('runtime') + require('shared');");
+    for (const [name, code] of Object.entries({ runtime: "require('nested')", nested: '3', shared: '7', unused: '1' })) {
+        const dir = (name === 'shared' ? '' : prefix) + 'node_modules/' + name + '/';
+        write(options.source, dir + 'package.json', { name, version: '1.0.0', dependencies: name === 'runtime' ? { nested: '*' } : {} });
+        write(options.source, dir + 'index.js', 'module.exports = ' + code);
+    }
+    await packSdk(options);
+    assert.equal(require(path.join(options.output, prefix, 'dist/hooks.js')), 10);
+    assert.ok(!fs.existsSync(path.join(options.output, prefix, 'node_modules/unused')));
+    const manifest = JSON.parse(fs.readFileSync(path.join(options.output, 'cli-sdk.json')));
+    assert.equal(manifest.files.filter(file => file.path === 'node_modules/shared/index.js').length, 1);
+});
+
+test('local SDK packaging walks the loader directory and keeps only the target OS and architecture', async t => {
+    const options = fixture(t);
+    const prefix = 'packages/platforms/example/loader/';
+    const host = process.platform + '-' + process.arch;
+    const otherArch = process.arch === 'x64' ? 'arm64' : 'x64';
+    const targets = [host, process.platform + '-' + otherArch, (process.platform === 'darwin' ? 'win32' : 'darwin') + '-' + process.arch];
+    write(options.source, 'packages/platforms/example/package.json', { name: 'example', cocosPlatformTargets: targets });
+    for (const target of targets) write(options.source, prefix + target + '/platform-loader.node', target);
+    for (const name of ['config.cjs', 'loader.cjs', 'private.js']) write(options.source, prefix + name, 'data');
+    write(options.source, prefix + 'modules.json', ['dist/config.js']);
+    write(options.source, 'packages/platforms/example/dist/config.ccc', 'encrypted');
+    const expected = ['config.cjs', 'loader.cjs', 'modules.json', host + '/platform-loader.node'].sort();
+    const loaders = files => files.filter(name => name.startsWith(prefix)).map(name => name.slice(prefix.length)).sort();
+    const release = await require('../release-files').collectReleaseFiles(options.source, []);
+    assert.deepEqual(loaders(release.files), expected);
+    await packSdk(options);
+    const manifest = JSON.parse(fs.readFileSync(path.join(options.output, 'cli-sdk.json')));
+    assert.deepEqual(loaders(manifest.files.map(file => file.path)), expected);
+});
+
+test('both SDK entry points reject local plugins without a usable host loader', async t => {
+    const { collectReleaseFiles } = require('../release-files');
+    const { prepareReleaseFiles } = require('../release-extension.cjs');
+    const options = fixture(t);
+    const prefix = 'packages/platforms/example/';
+    const host = process.platform + '-' + process.arch;
+    const foreign = (process.platform === 'darwin' ? 'win32' : 'darwin') + '-' + process.arch;
+    const plugin = { name: 'example', contributes: { builder: { config: './loader/config.cjs' } } };
+    for (const file of ['config.cjs', 'loader.cjs', 'modules.json', foreign + '/platform-loader.node']) {
+        write(options.source, prefix + 'loader/' + file, 'data');
+    }
+    async function check(targets, error) {
+        write(options.source, prefix + 'package.json', { ...plugin, cocosPlatformTargets: targets });
+        const { files } = await collectReleaseFiles(options.source, []);
+        await assert.rejects(prepareReleaseFiles({
+            root: options.source, target: 'release', files: files.map(path => ({ path })),
+        }), error);
+        await assert.rejects(packSdk(options), error);
+        assert.ok(!fs.existsSync(options.output));
+    }
+    await check(undefined, /Missing platform loader: packages\/platforms\/example/);
+    await check([host, foreign], /Missing platform loader: packages\/platforms\/example/);
+    write(options.source, prefix + 'loader/' + host + '/platform-loader.node', host);
+    await check([foreign], /Platform plugin example does not support/);
+    plugin.contributes.builder.hooks = './loader/hooks.cjs';
+    await check([host], /Missing platform loader: .*\/hooks\.cjs/);
+    write(options.source, prefix + 'loader/hooks.cjs', 'data');
+    plugin.contributes.pinkBuilder = { customExtensionHost: './loader/extension-host.cjs' };
+    await check([host], /Missing platform loader: .*\/extension-host\.cjs/);
+    plugin.contributes.pinkBuilder.customExtensionHost = 'loader/extension-host.cjs';
+    await check([host], /Missing platform loader: .*\/extension-host\.cjs/);
+    write(options.source, prefix + 'loader/extension-host.cjs', 'data');
+    plugin.contributes.pinkBuilder.customView = './dist/view/build-config.js';
+    await check([host], /Missing platform entry: .*\/dist\/view\/build-config\.js/);
+    write(options.source, prefix + 'dist/view/build-config.js', 'data');
+    plugin.contributes.builder.config = 'loader/config.cjs';
+    for (const name of ['config.cjs', 'loader.cjs', 'modules.json']) {
+        fs.unlinkSync(path.join(options.source, prefix, 'loader', name));
+        await check(undefined, { message: 'Missing platform loader: ' + prefix + 'loader/' + name });
+        write(options.source, prefix + 'loader/' + name, 'data');
+    }
+    write(options.source, prefix + 'loader/modules.json', ['dist/config.js', 'dist/hooks.cjs']);
+    await check(undefined, /missing encrypted modules.*dist\/config.ccc/);
+    write(options.source, prefix + 'dist/config.ccc', 'encrypted');
+    await check(undefined, /missing encrypted modules.*dist\/hooks.cjs.ccc/);
+    write(options.source, prefix + 'dist/hooks.cjs.ccc', 'encrypted');
+    await packSdk(options);
+    assert.ok(fs.existsSync(path.join(options.output, prefix, 'dist/view/build-config.js')));
 });
 
 test('CLI snapshot resolves both cc declaration proxies without the original engine checkout', async t => {
@@ -318,6 +422,86 @@ test('CLI and Engine snapshots reject empty files and directories for every requ
     }
 });
 
+test('platform snapshots ship compiled runtime files without development source or source maps', async t => {
+    const options = fixture(t);
+    const platform = 'packages/platforms/example/';
+    write(options.source, platform + 'package.json', { name: 'example' });
+    for (const file of [
+        'README.md', 'static/build-template.ejs', 'i18n/zh.js',
+        'tools/helper', 'webgame/config.json', 'dist/adapter/web-adapter.js',
+    ]) write(options.source, platform + file, 'runtime');
+    const omitted = [
+        'src/config.ts', 'adapter/wrapper/source.js', 'scripts/build-adapter.js', 'tsconfig.json',
+        'dist/config.js.map', 'dist/private.ts', 'dist/tests/config.js',
+    ];
+    for (const file of omitted) write(options.source, platform + file, 'development');
+    write(options.source, platform + 'dist/config.js', 'exports.value = 5;\n//# sourceMappingURL=data:application/json;base64,U09VUkNF\n');
+    const result = await packSdk(options);
+    const manifest = JSON.parse(fs.readFileSync(path.join(options.output, 'cli-sdk.json')));
+    assert.equal(result.bytes, manifest.files.reduce((total, file) => total + file.bytes, 0));
+    for (const file of omitted) assert.equal(fs.existsSync(path.join(options.output, platform, file)), false, file);
+    for (const file of ['package.json', 'README.md', 'static/build-template.ejs', 'i18n/zh.js', 'tools/helper', 'webgame/config.json', 'dist/adapter/web-adapter.js']) {
+        assert.equal(fs.existsSync(path.join(options.output, platform, file)), true, file);
+    }
+    const compiled = fs.readFileSync(path.join(options.output, platform, 'dist/config.js'), 'utf8');
+    assert.match(compiled, /exports\.value = 5/);
+    assert.doesNotMatch(compiled, /sourceMappingURL|U09VUkNF/);
+    assert.match(fs.readFileSync(path.join(options.source, platform, 'dist/config.js'), 'utf8'), /sourceMappingURL/);
+});
+
+test('a platform SDK cannot include source via a link placed in dist', async t => {
+    const options = fixture(t);
+    const platform = path.join(options.source, 'packages/platforms/example');
+    write(platform, 'src/config.js', 'source');
+    fs.mkdirSync(path.join(platform, 'dist'));
+    fs.symlinkSync(path.join(platform, 'src'), path.join(platform, 'dist/source-alias'), process.platform === 'win32' ? 'junction' : 'dir');
+    await assert.rejects(packSdk(options), /Platform SDK inputs must not include symbolic links/);
+    assert.equal(fs.existsSync(options.output), false);
+});
+
+test('local SDK plugin dependencies follow the manifest supplied by the release extension', async t => {
+    const options = fixture(t);
+    const platform = 'packages/platforms/example/';
+    write(options.source, platform + 'package.json', { name: 'example', dependencies: { removed: '*' } });
+    write(options.source, platform + 'node_modules/added/package.json', { name: 'added', version: '1.0.0' });
+    write(options.source, platform + 'node_modules/added/index.js', 'module.exports = 42;');
+    write(process.env.COCOS_RELEASE_EXTENSION_DIR, 'release-extension.cjs', `
+        module.exports = async ({ files }) => {
+            const content = Buffer.from(JSON.stringify({ name: 'example', dependencies: { added: '*' } }));
+            return { files: files.map(file => file.path === 'packages/platforms/example/package.json'
+                ? { ...file, content, bytes: content.length } : file) };
+        };
+    `);
+    await packSdk(options);
+    assert.equal(require(path.join(options.output, platform, 'node_modules/added')), 42);
+});
+
+test('CLI snapshot packages files generated by a release extension', async t => {
+    const options = fixture(t);
+    const extension = path.join(path.dirname(options.source), 'extension');
+    process.env.COCOS_RELEASE_EXTENSION_DIR = extension;
+    process.env.COCOS_RELEASE_EXTENSION_REQUIRED = '1';
+    write(extension, 'release-extension.cjs', `
+        module.exports = async ({ files, target, dryRun }) => {
+            const metadata = { target };
+            if (dryRun) return { files, metadata };
+            const content = Buffer.from('generated');
+            return { files: [...files, { path: 'static/generated.txt', content, bytes: content.length, mode: 0o644 }], metadata };
+        };
+    `);
+
+    const planned = await packSdk({ ...options, dryRun: true });
+    assert.deepEqual(planned.releaseExtension, { target: 'cli-sdk' });
+    assert.equal(fs.existsSync(options.output), false);
+
+    const packed = await packSdk(options);
+    const manifest = JSON.parse(fs.readFileSync(path.join(options.output, 'cli-sdk.json')));
+    assert.deepEqual(manifest.releaseExtension, packed.releaseExtension);
+    const file = manifest.files.find(entry => entry.path === 'static/generated.txt');
+    assert.equal(file.sha256, crypto.createHash('sha256').update('generated').digest('hex'));
+    assert.equal(fs.readFileSync(path.join(options.output, file.path), 'utf8'), 'generated');
+});
+
 test('missing build input and invalid version fail early', async t => {
     const options = fixture(t);
     fs.unlinkSync(path.join(options.source, 'dist/cli.js'));
@@ -384,11 +568,35 @@ test('repacking a prepared SDK verifies the original manifest before inheriting 
     const copy = await packSdk({ kind: 'engine', source, output, build: false });
     assert.equal(copy.revision, original.revision);
     assert.equal(JSON.parse(fs.readFileSync(path.join(output, 'engine-sdk.json'))).commitId, commitId);
-    write(source, 'cocos/core/platform/macro.ts', 'local change');
+    write(source, 'cocos/core/platform/macro.ts', 'modified');
     const modified = { kind: 'engine', source, output: source + '-modified', build: false };
     await assert.rejects(packSdk(modified), /SHA256 mismatch.*macro.ts/);
     assert(!fs.existsSync(modified.output));
     write(source, 'engine-sdk.json', { ...original, commitId, files: original.files.slice(1) });
     await assert.rejects(packSdk(modified), /revision does not match/);
     assert(!fs.existsSync(modified.output));
+});
+
+test('CLI snapshot prunes dependency source maps and TypeScript loc/lcl files, and rejects overly long paths', async t => {
+    const options = fixture(t);
+    write(options.source, 'package.json', { name: 'test-cli', version: '4.0.0', dependencies: { typescript: '5.0.0', dep: '1.0.0' } });
+    write(options.source, 'node_modules/typescript/package.json', { name: 'typescript', version: '5.0.0' });
+    write(options.source, 'node_modules/typescript/lib/typescript.js', 'runtime');
+    write(options.source, 'node_modules/typescript/loc/lcl/CHS/TypeScriptLanguageService/Microsoft.CodeAnalysis.TypeScript.EditorFeatures.dll.lcl', 'vs-lcl');
+    write(options.source, 'node_modules/dep/package.json', { name: 'dep', version: '1.0.0' });
+    write(options.source, 'node_modules/dep/index.js', 'runtime');
+    write(options.source, 'node_modules/dep/index.js.map', 'sourcemap');
+    write(options.source, 'node_modules/dep/index.d.ts.map', 'dtsmap');
+    write(options.source, 'node_modules/dep/data.map', 'keep-non-sourcemap');
+    await packSdk(options);
+    assert.equal(fs.existsSync(path.join(options.output, 'node_modules/typescript/lib/typescript.js')), true);
+    assert.equal(fs.existsSync(path.join(options.output, 'node_modules/typescript/loc/lcl')), false);
+    assert.equal(fs.existsSync(path.join(options.output, 'node_modules/dep/index.js')), true);
+    assert.equal(fs.existsSync(path.join(options.output, 'node_modules/dep/data.map')), true);
+    assert.equal(fs.existsSync(path.join(options.output, 'node_modules/dep/index.js.map')), false);
+    assert.equal(fs.existsSync(path.join(options.output, 'node_modules/dep/index.d.ts.map')), false);
+
+    const longRel = `node_modules/dep/${'a'.repeat(150)}/file.js`;
+    write(options.source, longRel, 'too-long');
+    await assert.rejects(packSdk({ ...options, output: `${options.output}-long`, dryRun: true }), /exceeding 160 chars/);
 });

@@ -100,6 +100,11 @@ jobs:
         id: type-check
         run: npx tsc -b
 
+      - name: Test the command entry and CLI components
+        run: |
+          npm run generate:commands
+          npm run test:cli-components
+
       - name: Build simulator runtime artifacts
         run: npm run build:simulator:runtime
 
@@ -107,6 +112,9 @@ jobs:
         run: |
           node --test workflow/test-runner.test.cjs workflow/postinstall.test.cjs
           npm run test:groups
+
+      - name: Verify editor hook entries
+        run: node --test workflow/test/platform-editor-hooks.test.cjs
 
       - name: Verify release script compression
         run: npm run test:terser

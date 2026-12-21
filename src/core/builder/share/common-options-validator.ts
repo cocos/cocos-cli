@@ -310,6 +310,15 @@ export async function checkBuildCommonOptionsByKey(key: string, value: any, opti
                 }
             }
             break;
+        case 'useBuiltinServer':
+            if (value === undefined || value === 'false') {
+                res = createValidCheckResult(false);
+            } else if (value === 'true') {
+                res = createValidCheckResult(true);
+            } else if (typeof value !== 'boolean') {
+                res = createInvalidCheckResult('useBuiltinServer must be a boolean');
+            }
+            break;
         case 'md5Cache':
         case 'debug':
         case 'useSplashScreen':
@@ -324,6 +333,9 @@ export async function checkBuildCommonOptionsByKey(key: string, value: any, opti
             break;
         case 'server':
             {
+                if (options.useBuiltinServer === true || (options.useBuiltinServer as unknown) === 'true') {
+                    break;
+                }
                 const message = await validatorManager.check(
                     value,
                     builderConfig.commonOptionConfigs.server.verifyRules || [],

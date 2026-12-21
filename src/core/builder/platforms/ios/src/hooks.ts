@@ -77,18 +77,6 @@ export async function onAfterBundleInit(options: IIOSInternalBuildOptions) {
     options.assetSerializeOptions!['cc.EffectAsset'].glsl4 = renderBackEnd.metal ?? true;
 }
 
-export async function onAfterBuildAssets(options: IIOSInternalBuildOptions, result: InternalBuildResult, cache: BuilderCache) {
-    // 380 防止构建过程中修改启用插屏，问卷校验失败
-    if (!options.useSplashScreen) {
-        options.useSplashScreen = true;
-    }
-}
-
-export async function onBeforeCompressSettings(options: IIOSInternalBuildOptions, result: InternalBuildResult, cache: BuilderCache) {
-    // 校验完插屏后，压缩 settings 前，关闭 iOS 平台插屏
-    result.settings.splashScreen && (result.settings.splashScreen.totalTime = 0);
-}
-
 export async function onAfterBuild(this: IBuilder, options: IIOSInternalBuildOptions, result: InternalBuildResult) {
     await nativeCommonHook.onAfterBuild.call(this, options, result);
     // generate 之后 make 之前，生成插屏图片，暂时屏蔽
