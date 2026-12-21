@@ -95,37 +95,6 @@ describe('AssetDB 查询接口', () => {
         fse.removeSync(PATH1.ROOT);
     });
 
-    it('save - 旧 meta 存在但缓存缺失时返回失败', async () => {
-        const asset = queryAsset(PATH1.UUID1);
-        const metaPath = asset.source + '.meta';
-        const cache = DB1.metaManager.path2meta;
-        const item = cache[metaPath];
-        expect(item).to.exist;
-        expect(fse.existsSync(metaPath)).to.equal(true);
-        delete cache[metaPath];
-        try {
-            expect(await asset.save()).to.equal(false);
-        } finally {
-            cache[metaPath] = item;
-        }
-    });
-
-    it('save - 写入后索引更新失败仍保持内存与磁盘一致', async () => {
-        const asset = queryAsset(PATH1.UUID1);
-        const add = DB1.infoManager.add;
-        const metaPath = asset.source + '.meta';
-        asset.meta.userData.materials = { sample: { value: 3 } };
-        DB1.infoManager.add = () => { throw new Error('index update failed'); };
-        try {
-            expect(await asset.save()).to.equal(true);
-            expect(fse.readJsonSync(metaPath).userData.materials).to.deep.equal(asset.meta.userData.materials);
-        } finally {
-            DB1.infoManager.add = add;
-            delete asset.meta.userData.materials;
-            await asset.save();
-        }
-    });
-
     it('saveToLibrary - 扩展名', () => {
         const lfile = path.join(PATH1.LIBRARY, PATH1.UUID1.substr(0, 2), PATH1.UUID1);
         expect(fse.existsSync(lfile + '.js')).to.equals(true);

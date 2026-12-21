@@ -669,19 +669,11 @@ export class Asset extends VirtualAsset {
             return false;
         }
         const metaPath = this.source + '.meta';
-        const written = await this._assetDB.metaManager.write(metaPath, {
+        await this._assetDB.metaManager.write(metaPath, {
             context: createOperationContext('write', this.source, [metaPath]),
         });
-        if (written === false) {
-            return false;
-        }
-        // Meta 已持久化，索引刷新失败不能让调用方回滚内存数据。
-        try {
-            const metaStats = await fsStat(metaPath);
-            this._assetDB.infoManager.add(metaPath, metaStats.mtimeMs);
-        } catch (error) {
-            this._assetDB.console.warn(`Failed to refresh metadata index for ${metaPath}: ${error}`);
-        }
+        const metaStats = await fsStat(metaPath);
+        this._assetDB.infoManager.add(metaPath, metaStats.mtimeMs);
         return true;
     }
 

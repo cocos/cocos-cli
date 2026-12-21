@@ -938,7 +938,6 @@ export declare interface AssetMoveOptions extends AssetOperationOption {
 }
 declare class AssetOperation extends EventEmitter {
     private readonly _importTaskByTargetPath;
-    private readonly _materialSavesByParent;
     private readonly _reservedImportTargetPaths;
     private readonly _movePreflights;
     private _moveQueue;
@@ -964,7 +963,6 @@ declare class AssetOperation extends EventEmitter {
     importAsset(source: string, target: string, options?: AssetOperationOption_2): Promise<IAssetInfo_2[]>;
     private _importAsset;
     private _queueImportByTargetPath;
-    private _queueWrite;
     private _isPathOccupied;
     private _isMoveTargetOccupied;
     private _reserveImportTargetPath;
@@ -15001,7 +14999,6 @@ declare interface AssetManagerEvents {
 }
 declare class AssetOperation extends EventEmitter {
     private readonly _importTaskByTargetPath;
-    private readonly _materialSavesByParent;
     private readonly _reservedImportTargetPaths;
     private readonly _movePreflights;
     private _moveQueue;
@@ -15027,7 +15024,6 @@ declare class AssetOperation extends EventEmitter {
     importAsset(source: string, target: string, options?: AssetOperationOption): Promise<IAssetInfo[]>;
     private _importAsset;
     private _queueImportByTargetPath;
-    private _queueWrite;
     private _isPathOccupied;
     private _isMoveTargetOccupied;
     private _reserveImportTargetPath;
