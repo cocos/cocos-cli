@@ -271,6 +271,15 @@ async function createMacZipArchive(sourceDir, outputPath, options = {}) {
     return resolvedOutputPath;
 }
 
+// Only the final Node.js and Electron archives use this policy.
+function resolveReleaseZipLevel(value, platform = process.platform) {
+    if (value === undefined) return platform === 'win32' ? 5 : 9;
+    if (!/^[0-9]$/.test(value)) {
+        throw new Error('--zip-level or COCOS_RELEASE_ZIP_LEVEL must be an integer from 0 to 9');
+    }
+    return Number(value);
+}
+
 /**
  * Cross-platform zip helper that chooses the optimal backend
  * @param {string} sourceDir Source directory to archive
@@ -325,6 +334,7 @@ module.exports = {
     logTitle,
     hasDevelopmentEnvironment,
     readGitCommit, hasGitChanges,
+    resolveReleaseZipLevel,
     create7ZipArchive,
     createMacZipArchive,
     zipArchive,
