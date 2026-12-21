@@ -126,7 +126,7 @@ test('the command manifest next to the built entry matches the commands of the b
 });
 
 /** A built CLI with five packs in four components, installed packages, and a tool. */
-async function fixture(t) {
+async function fixture(t, { includeCmft = true } = {}) {
     const root = temporary(t);
     write(root, 'package.json', { name: 'cocos-cli', version: '1.2.3', license: 'MIT', dependencies: { commander: '*', tar: '*', shared: '*', 'only-build': '*', native: '*', unused: '*' } });
     for (const file of REQUIRED.cli) write(root, file, file.endsWith('.json') ? '{}' : `// ${file}`);
@@ -164,7 +164,7 @@ exports.createProgram = () => {
     write(root, 'dist/c/index.js', "import shared from 'shared';");
     // pack-sdk only keeps host tool dirs; a real (not dry-run) pack checks each one against its manifest record.
     const hostTools = {};
-    for (const tool of getToolsForPlatform().filter(candidate => candidate.dist === 'cmft' || candidate.dist === 'keystore')) {
+    for (const tool of getToolsForPlatform().filter(candidate => (includeCmft && candidate.dist === 'cmft') || candidate.dist === 'keystore')) {
         write(root, `static/tools/${tool.dist}/${tool.requiredFile}`, 'tool');
         hostTools[tool.dist] = { url: tool.url, sha256: tool.sha256, installedSha256: await installedDigest(path.join(root, 'static/tools', tool.dist)) };
     }
@@ -229,6 +229,66 @@ test('a plugin with a bundled adb ZIP produces a host component and keeps a port
     zip.file('index.js', 'updated packaging script');
     fs.writeFileSync(path.join(platforms, file), await zip.generateAsync({ type: 'nodebuffer' }));
     assert.notEqual(await cliRevision(await planCliComponents(options)), revision);
+});
+
+// Publish the same standalone plugins to one registry in multiple passes.
+// The fixture's cmft belongs to the real host, outside these selected components.
+async function pluginPublishers(t) {
+    const { root, output } = await fixture(t, { includeCmft: false });
+    const platforms = temporary(t);
+    const original = Object.getOwnPropertyDescriptor(process, 'platform');
+    const publish = async (platform, ...plugins) => {
+        Object.defineProperty(process, 'platform', { value: platform });
+        try {
+            return await packCliComponentsImpl({ source: root, output, platforms, components: ['base', 'a', 'build', ...plugins],
+                publishAny: platform === 'darwin' });
+        } finally {
+            Object.defineProperty(process, 'platform', original);
+        }
+    };
+    const artifacts = name => {
+        const index = read(path.join(output, read(path.join(output, 'index.json')).versions['1.2.3'].index));
+        return index.components[name].artifacts;
+    };
+    return { platforms, publish, artifacts, output };
+}
+
+test('a plugin whose only executable is filtered cannot supply an any archive to Windows', async t => {
+    const { platforms, publish, artifacts, output } = await pluginPublishers(t);
+    const component = 'platform-huawei';
+    const unzip = 'huawei/node_modules/v-unzip/bin/unzip.exe';
+    write(platforms, 'huawei/package.json', { contributes: { builder: { platform: 'huawei-quick-game' } } });
+    write(platforms, unzip);
+    write(platforms, 'huawei/node_modules/v-unzip/build/config.gypi');
+    const mac = await publish('darwin', component);
+    await publish('win32');
+    const before = artifacts(component);
+    assert.deepEqual(Object.keys(before), ['darwin-' + process.arch]);
+    assert.ok(!(await entries(path.join(output, before['darwin-' + process.arch].file))).includes('packages/platforms/' + unzip));
+    const win = await publish('win32', component);
+    assert.equal(win.revision, mac.revision);
+    const after = artifacts(component);
+    assert.ok(!after.any);
+    assert.ok((await entries(path.join(output, after['win32-' + process.arch].file))).includes('packages/platforms/' + unzip));
+});
+
+test('standalone ADB ZIPs keep the same revision when Linux adds its original archive', async t => {
+    const { platforms, publish, artifacts, output } = await pluginPublishers(t);
+    const component = 'platform-honor';
+    const file = 'honor/tools/honor-pack-tools.zip';
+    write(platforms, 'honor/package.json', { contributes: { builder: { platform: 'honor' } } });
+    const zip = new (require('jszip'))();
+    for (const name of ['mac/adb', 'linux/adb', 'window/adb.exe']) zip.file('node_modules/adb-driver/bin/' + name, name);
+    const original = await zip.generateAsync({ type: 'nodebuffer' });
+    write(platforms, file);
+    fs.writeFileSync(path.join(platforms, file), original);
+    const mac = await publish('darwin', component);
+    for (const platform of ['win32', 'linux']) assert.equal((await publish(platform, component)).revision, mac.revision);
+    const variants = artifacts(component);
+    assert.deepEqual(Object.keys(variants).sort(), ['darwin', 'linux', 'win32'].map(os => os + '-' + process.arch));
+    const dest = temporary(t);
+    await tar.extract({ file: path.join(output, variants['linux-' + process.arch].file), cwd: dest });
+    assert.deepEqual(fs.readFileSync(path.join(dest, 'packages/platforms', file)), original);
 });
 
 test('PinK extras do not ship partial npm tool directories or claim they are reusable', async t => {

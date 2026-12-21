@@ -600,6 +600,13 @@ test('host tools are filtered after npm install without altering the Engine SDK 
             'node_modules/@cocos/fbx2gltf/bin/Darwin/FBX2glTF': mac,
             'node_modules/@cocos/fbx-gltf-conv/bin/win32/FBX-glTF-conv.exe': !mac,
             'node_modules/gl/deps/windows/dll/libEGL.dll': !mac,
+            'node_modules/gl/deps/linux/so/libEGL.so': false,
+            'node_modules/gl/deps/linux/so/libGLESv2.so': false,
+            'node_modules/gl/deps/linux-arm64/so/libEGL.so': false,
+            'node_modules/gl/deps/linux-arm64/so/libGLESv2.so': false,
+            'packages/platforms/example/node_modules/gl/deps/linux/so/libEGL.so': false,
+            'packages/engine/node_modules/gl/deps/linux/so/libEGL.so': true,
+            'node_modules/example/deps/linux/so/libEGL.so': true,
             'node_modules/gl/deps/darwin/dylib/libEGL.dylib': mac,
             'node_modules/bare-os/prebuilds/darwin-arm64/os.bare': mac,
             'node_modules/bare-os/prebuilds/win32-x64/os.bare': !mac,
@@ -610,6 +617,7 @@ test('host tools are filtered after npm install without altering the Engine SDK 
         for (const file of Object.keys(files)) write(root, file);
         await removeForeignDependencyTools(root, platform);
         for (const [file, keep] of Object.entries(files)) assert.equal(fs.existsSync(path.join(root, file)), keep, file);
+        assert.equal(foreignHostTool('node_modules/gl/deps/linux/so/libEGL.so', 'linux'), false);
         const tool = 'packages/platforms/test/tools/sign';
         assert.equal(foreignHostTool(tool, platform, null, Buffer.from('cafebabe00000002', 'hex')), !mac);
         assert.equal(foreignHostTool(tool + '.exe', platform), mac);

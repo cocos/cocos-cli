@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 
+const adbEntry = /^((?:.*\/)?node_modules\/adb-driver\/bin\/)([^/]+)\//;
 const adbDirectory = platform => platform === 'win32' ? 'window' : 'mac';
 
 // Only host executables belong here. Build targets, CMake platform modules,
@@ -19,6 +20,8 @@ function foreignHostTool(file, platform, source, content) {
         if (adb) return adb[1] !== adbDirectory(platform);
         const prebuild = /\/prebuilds\/(darwin|win32|ios|linux|android)-[^/]+\/.*\.(bare|node)$/.exec(file);
         if (prebuild) return prebuild[1] !== platform;
+        // gl bundles both Linux architectures alongside its Windows and macOS libraries.
+        if (/(?:^|\/)node_modules\/gl\/deps\/linux(?:-arm64)?\/so\/[^/]+\.so$/.test(file)) return true;
         // Packages such as clipboardy and v-unzip bundle Windows fallbacks on Mac.
         if (/\.(dll|exe)$/i.test(file)) return !windows;
         if (/\.dylib$/i.test(file)) return windows;
@@ -46,11 +49,15 @@ function foreignHostTool(file, platform, source, content) {
 // Filter the ZIP in memory so neither the checkout nor the verified download
 // changes. Leave unrelated archives byte-for-byte intact.
 async function hostToolArchive(file, source, content, platform = process.platform) {
-    if (!/^packages\/platforms\/[^/]+\/tools\/.+\.zip$/i.test(file)
-        || !['win32', 'darwin'].includes(platform)) return;
+    if (!/^packages\/platforms\/[^/]+\/tools\/.+\.zip$/i.test(file)) return;
     const bytes = content ?? await fs.promises.readFile(source);
     if (!bytes.includes('node_modules/adb-driver/bin/')) return;
     const zip = await require('jszip').loadAsync(bytes);
+    // All publishers must classify this ZIP alike, even when using the original bytes.
+    if (platform !== 'win32' && platform !== 'darwin') {
+        const hasAdb = Object.keys(zip.files).some(name => !name.startsWith('__MACOSX/') && adbEntry.test(name));
+        return hasAdb ? bytes : undefined;
+    }
     const { hasAdb, changed } = filterArchiveAdb(zip, file, platform);
     if (!hasAdb) return;
     // A signed staging archive may already have the right binaries and mode.
@@ -70,7 +77,7 @@ function filterArchiveAdb(zip, file, platform) {
             changed = true;
             continue;
         }
-        const match = /^((?:.*\/)?node_modules\/adb-driver\/bin\/)([^/]+)\//.exec(name);
+        const match = adbEntry.exec(name);
         if (!match) continue;
         roots.add(match[1]);
         if (match[2] !== host) {
