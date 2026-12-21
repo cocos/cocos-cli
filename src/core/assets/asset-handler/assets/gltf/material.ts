@@ -92,7 +92,14 @@ export const GltfMaterialHandler: AssetHandler = {
             }
 
             const { userData } = asset.parent.meta;
+            // Refuse malformed maps rather than persisting a partial set of overrides.
+            if (!userData || typeof userData !== 'object' || Array.isArray(userData)) {
+                throw new Error(`Invalid material metadata for ${materialUuid}`);
+            }
             const previous = userData.materials;
+            if (previous !== undefined && (!previous || typeof previous !== 'object' || Array.isArray(previous))) {
+                throw new Error(`Invalid material metadata for ${materialUuid}`);
+            }
             const material = typeof content === 'string' ? JSON.parse(content) : content;
             // Accept legacy untyped objects and Creator object tables with a material root.
             const root = Array.isArray(material) ? material[0] : material;
@@ -102,7 +109,7 @@ export const GltfMaterialHandler: AssetHandler = {
             }
             // The parent already references this virtual material in subMetas.
             userData.materials = {
-                ...(previous && typeof previous === 'object' ? previous : {}),
+                ...previous,
                 [materialUuid]: material,
             };
             try {

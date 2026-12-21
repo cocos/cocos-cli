@@ -253,6 +253,7 @@ function getSceneOrPrefabJsonError(asset: IAsset, content: string | Buffer): str
 class AssetOperation extends EventEmitter {
 
     private readonly _importTaskByTargetPath = new Map<string, Promise<void>>();
+    private readonly _materialSavesByParent = new Map<string, Promise<void>>();
     private readonly _reservedImportTargetPaths = new Map<string, number>();
     private readonly _movePreflights = new AssetMovePreflights();
     private _moveQueue: Promise<void> = Promise.resolve();
@@ -394,7 +395,7 @@ class AssetOperation extends EventEmitter {
             // Sibling materials share a parent meta. A preceding reimport may replace the child.
             const parentUuid = asset.parent.uuid;
             const uuid = asset.uuid;
-            return this._runAnimationGraphExternalWrites([asset.parent, asset], async () => {
+            return this._queueWrite(this._materialSavesByParent, parentUuid, async () => {
                 const current = assetQuery.queryAsset(uuid);
                 if (!current || current.uuid !== uuid || current.parent?.uuid !== parentUuid
                     || current.meta.importer !== 'gltf-material' || !current.source) {
@@ -594,16 +595,18 @@ class AssetOperation extends EventEmitter {
     }
 
     private _queueImportByTargetPath<T = unknown>(targetPath: string, task: () => Promise<T>): Promise<T> {
-        const targetKey = this._getImportTargetKey(targetPath);
+        return this._queueWrite(this._importTaskByTargetPath, this._getImportTargetKey(targetPath), task);
+    }
 
-        const previousTask = this._importTaskByTargetPath.get(targetKey) ?? Promise.resolve();
+    private _queueWrite<T>(queues: Map<string, Promise<void>>, key: string, task: () => Promise<T>): Promise<T> {
+        const previousTask = queues.get(key) ?? Promise.resolve();
         const taskResult = previousTask.then(task);
         const taskTail = taskResult.then(() => undefined, () => undefined); // never reject
-        this._importTaskByTargetPath.set(targetKey, taskTail);
+        queues.set(key, taskTail);
 
         return taskResult.finally(() => {
-            if (this._importTaskByTargetPath.get(targetKey) === taskTail) {
-                this._importTaskByTargetPath.delete(targetKey);
+            if (queues.get(key) === taskTail) {
+                queues.delete(key);
             }
         });
     }

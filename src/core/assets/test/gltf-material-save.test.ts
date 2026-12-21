@@ -69,6 +69,14 @@ it.each(['null', 'false', '1', '"invalid"', '[]', '[null]', '{"__type__":"cc.Pre
     expect(parent.meta.userData.materials).toEqual({ 'model@b': { value: 2 } });
 });
 
+it.each([null, [], { materials: [{ value: 1 }] }].map(userData => ({ userData })))('rejects malformed parent metadata without overwriting it: %j', async ({ userData }) => {
+    const { asset, parent, persist } = fixture();
+    Object.assign(parent.meta, { userData });
+    await expect(save(asset, '{}')).rejects.toThrow('Invalid material metadata');
+    expect(parent.meta.userData).toBe(userData);
+    expect(persist).not.toHaveBeenCalled();
+});
+
 it('preserves serialized material object tables', async () => {
     const { asset, parent } = fixture();
     const table = [{ __type__: 'cc.Material', _props: [{ __id__: 1 }] }, { color: 42 }];
