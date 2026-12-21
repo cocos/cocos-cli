@@ -129,7 +129,7 @@ test('CI restores downloads before installation and caches tools after successfu
     assert.equal(action.inputs['prepare-engine-source'].default, 'true');
     assert.equal(steps[build].env.COCOS_STRICT_TOOL_DOWNLOADS, 'true');
     assert.equal(steps[install].if, undefined);
-    assert.equal(steps[build].if, preparesEngineSource);
+    assert.equal(steps[build].if, `${preparesEngineSource} && steps.engine-ready.outputs.ready != 'true'`);
     for (const id of ['npm-cache', 'tools-cache']) {
         const restore = steps.findIndex(step => step.id === id);
         const save = steps.findIndex(step => step.uses === 'actions/cache/save@v4' && step.with.key.includes(id));
@@ -144,6 +144,53 @@ test('CI restores downloads before installation and caches tools after successfu
     for (const input of ['runner.os', 'runner.arch', 'MINIMAL_DOWNLOAD_TOOLS', 'workflow/download-tools.js']) {
         assert.ok(toolsCache.with.key.includes(input));
     }
+});
+
+test('only PR checks opt in to compiled engine reuse and supersede obsolete checks', () => {
+    for (const file of ['pr-test', 'check-dts', 'daily-e2e', 'publish-cli', 'publish-dts']) {
+        const workflow = yaml.load(fs.readFileSync(path.join(__dirname, '../.github/workflows', file + '.yml'), 'utf8'));
+        const setups = Object.values(workflow.jobs).flatMap(job => job.steps ?? [])
+            .filter(step => step.uses === './.github/actions/setup-env');
+        assert.ok(setups.length, file);
+        const pr = file === 'pr-test' || file === 'check-dts';
+        for (const step of setups) assert.equal(step.with?.['cache-engine-compile'] === 'true', pr, file);
+        if (!pr) continue;
+        assert.equal(workflow.concurrency['cancel-in-progress'], true);
+        assert.ok(workflow.concurrency.group.startsWith(file + '-'));
+        assert.match(workflow.concurrency.group, /github.event.pull_request.number/);
+        assert.match(workflow.concurrency.group, /github.run_id/);
+        const gate = workflow.jobs['check-changes'] ?? workflow.jobs['check-dts'];
+        for (const condition of [gate.if, workflow.concurrency.group]) {
+            assert.ok(condition.includes("github.event.action != 'edited' || github.event.changes.title || github.event.changes.base"));
+        }
+    }
+});
+
+test('quick compilation cache is exact, validated and never skips the CLI build', () => {
+    const action = yaml.load(fs.readFileSync(path.join(__dirname, '../.github/actions/setup-env/action.yml'), 'utf8'));
+    assert.equal(action.inputs['cache-engine-compile'].default, 'false');
+    const steps = action.runs.steps;
+    const inputs = steps.find(step => step.id === 'engine-inputs');
+    const restore = steps.find(step => step.id === 'engine-cache');
+    const ready = steps.find(step => step.id === 'engine-ready');
+    const hit = steps.find(step => step.run?.includes('npm run setup:cli -- --force'));
+    const save = steps.find(step => step.with?.key?.includes('engine-cache.outputs.cache-primary-key'));
+    assert.equal(inputs.if, "inputs.prepare-engine-source == 'true' && inputs.cache-engine-compile == 'true'");
+    assert.match(inputs.run, /packages\/engine rev-parse HEAD/);
+    assert.match(inputs.run, /native\/external rev-parse HEAD/);
+    assert.equal(restore.with['restore-keys'], undefined);
+    for (const input of ['runner.os', 'runner.arch', 'outputs.node', 'outputs.revision', 'package-lock.json',
+        'packages/engine/package-lock.json', 'packages/engine-compiler/src', 'workflow/compiler-engine.js']) {
+        assert.ok(restore.with.key.includes(input), input);
+    }
+    assert.equal(ready.if, "steps.engine-cache.outputs.cache-hit == 'true'");
+    assert.equal(hit.if, "steps.engine-ready.outputs.ready == 'true'");
+    assert.equal(hit.env.COCOS_STRICT_TOOL_DOWNLOADS, 'true');
+    assert.match(hit.run, /tsc -p packages\/engine-compiler/);
+    assert.equal(save.with.path, restore.with.path);
+    const order = [steps.find(step => step.run === 'npm run install:engine'), inputs, restore, ready,
+        steps.find(step => step.run === 'npm run setup:dev -- --force'), hit, save].map(step => steps.indexOf(step));
+    assert.ok(order.every((index, i) => index >= 0 && (!i || index > order[i - 1])));
 });
 
 function runFailedToolDownload(strict) {
