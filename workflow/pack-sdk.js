@@ -24,7 +24,10 @@ const portableCcDeclarations = CLI_TYPES.map(file => `/// <reference path="../..
 const CLI_ROOTS = [...CLI_TYPES, 'dist', 'static', 'docs/en', 'docs/zh', 'docs/dev/environment-setup.md', 'readme.md', 'README-zh.md', 'config.local.example.json', 'engine-compatibility.json', 'workflow/engine-path.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'packages/cc-module', 'packages/engine-compiler/dist', 'packages/platforms', 'LICENSE'];
 const XCODE_TOOL = 'scripts/native-pack-tool/xcode';
 const ENGINE_COMPILER_OUTPUTS = ['bin/.cache/dev-cli/editor/loader.js', 'bin/.cache/dev-cli/web/loader.js', 'bin/.editor/web-adapter.js', 'bin/.editor/engine-adapter.js'];
-const ENGINE_ROOTS = ['cocos', 'editor', 'exports', 'extensions', 'external', 'native', 'pal', 'templates', 'vendor', 'licenses', '@types', XCODE_TOOL, 'bin/.cache/dev-cli', 'bin/.declarations', 'bin/.editor', 'bin/adapter', 'bin/dev/cc-min', 'bin/simulator', 'bin/native-preview', 'cc.config.json', 'cc.config.schema.json', 'DebugInfos.json', 'DebugInfos.d.ts', 'predefine.ts', 'tsconfig.json', 'LICENSE', 'AUTHORS.txt'];
+// Built-in class metadata extracted from bin/.cache/dev-cli by workflow/build-component-manifest.js.
+const BUILTIN_MANIFEST = 'bin/components.builtin.manifest.json';
+const BUILTIN_MANIFEST_CAPABILITY = 'builtin-class-manifest';
+const ENGINE_ROOTS = ['cocos', 'editor', 'exports', 'extensions', 'external', 'native', 'pal', 'templates', 'vendor', 'licenses', '@types', XCODE_TOOL, 'bin/.cache/dev-cli', 'bin/.declarations', 'bin/.editor', 'bin/adapter', 'bin/dev/cc-min', 'bin/simulator', 'bin/native-preview', BUILTIN_MANIFEST, 'cc.config.json', 'cc.config.schema.json', 'DebugInfos.json', 'DebugInfos.d.ts', 'predefine.ts', 'tsconfig.json', 'LICENSE', 'AUTHORS.txt'];
 const REQUIRED = {
     cli: [...CLI_TYPES, 'dist/cli.js', 'dist/index.js', 'workflow/engine-path.js', 'workflow/engine-compatibility.js', 'workflow/engine-diagnostics.js', 'engine-compatibility.json', 'packages/cc-module/loader.js', 'packages/cc-module/preload.js', 'packages/engine-compiler/dist/index.js'],
     engine: ['cc.config.json', 'cocos/core/platform/macro.ts', 'editor/engine-features/render-config.json', ...ENGINE_COMPILER_OUTPUTS, 'bin/.declarations/cc.d.ts', 'bin/.declarations/cc.editor.d.ts'],
@@ -263,7 +266,7 @@ async function buildEngineSimulator(source, run = runCommand, env = process.env)
     }
 }
 
-async function prepareEngineSdk({ source, pkg, skipSimulator, compiledInThisRun, run = runCommand }) {
+async function prepareEngineSdk({ source, pkg, skipSimulator, compiledInThisRun, manifestCliRoot, run = runCommand }) {
     if (!pkg.scripts?.['build:min'] || fs.existsSync(path.join(source, 'engine-sdk.json'))) {
         throw new Error(`Engine SDK build requires an installed Engine source checkout with build:min: ${source}. Use --skip-build for a prepared snapshot.`);
     }
@@ -288,9 +291,13 @@ async function prepareEngineSdk({ source, pkg, skipSimulator, compiledInThisRun,
         for (const name of ['web-adapter.js', 'engine-adapter.js']) requireBuildArtifact(source, `bin/adapter/nodejs/${name}`);
         await run(process.execPath, ['--max-old-space-size=8192', path.join(__dirname, 'compiler-engine.js'), '--force', '--engine-path', source], nodeOptions);
     }
+    // The manifest depends only on dev-cli output, which also exists when the caller compiled it in this run.
+    // The extractor lives in a compiled CLI (dist/); a caller without one names the prepared CLI to use.
+    await run(process.execPath, [path.join(__dirname, 'build-component-manifest.js'),
+        ...(manifestCliRoot ? ['--cli-root', path.resolve(manifestCliRoot)] : []), '--engine-path', source], nodeOptions);
     await run('npm', ['run', 'build:min'], { cwd: source, env });
     if (simulator) await buildEngineSimulator(source, run, env);
-    validateEngineOutputs(source, pkg.version, skipSimulator);
+    validateEngineOutputs(source, pkg.version, skipSimulator, undefined, true);
 }
 
 const simulatorDirectories = [['bin/simulator', 'runtime'], ['native/simulator/Release', 'native']];
@@ -317,7 +324,7 @@ function validateNativeInputs(source, requireListed = () => {}) {
     }
 }
 
-function validateEngineOutputs(source, version, skipSimulator = false, manifest) {
+function validateEngineOutputs(source, version, skipSimulator = false, manifest, requireBuiltinManifest = false) {
     const listed = manifest && new Set(manifest.files.map(entry => entry.path));
     function requireListed(relative) {
         if (listed && !listed.has(relative)) throw new Error('Missing Engine SDK manifest entry: ' + relative);
@@ -331,6 +338,11 @@ function validateEngineOutputs(source, version, skipSimulator = false, manifest)
         entry.isFile() && entry.name.endsWith('.js') && (!listed || listed.has('bin/dev/cc-min/' + entry.name))
         && fs.statSync(path.join(ccMin, entry.name)).size > 0)) {
         throw new Error('Missing Engine SDK build output: ' + ccMin + '/*.js');
+    }
+    // Engine SDKs packed before this capability existed stay valid; the CLI then extracts into its user cache.
+    if (requireBuiltinManifest || manifest?.capabilities?.includes(BUILTIN_MANIFEST_CAPABILITY)) {
+        requireListed(BUILTIN_MANIFEST);
+        requireBuildArtifact(source, BUILTIN_MANIFEST);
     }
     const simulator = platformArtifacts[process.platform];
     if (skipSimulator || !simulator) return;
@@ -406,7 +418,7 @@ async function packSdkSnapshot(options, dependencyStage) {
     const dirtyAtStart = gitSource && (!initialCommit || hasGitChanges(root));
     if (!dryRun && kind === 'engine' && options.build) {
         await prepareEngineSdk({ source: root, pkg, skipSimulator: options.skipSimulator,
-            compiledInThisRun: options.compiledInThisRun, run: options.run });
+            compiledInThisRun: options.compiledInThisRun, manifestCliRoot: options.manifestCliRoot, run: options.run });
     }
     const engineManifest = path.join(root, 'engine-sdk.json');
     const previous = kind === 'engine' && fs.existsSync(engineManifest) ? readJson(engineManifest) : undefined;
@@ -475,12 +487,14 @@ async function packSdkSnapshot(options, dependencyStage) {
     // Preserve provenance across repacks, never upgrade a snapshot built with --skip-build.
     const buildProvenance = previous ? previous.buildProvenance
         : options.build && commitId && !sourceDirty ? { commitId, revision } : null;
+    const capabilities = previous ? previous.capabilities ?? []
+        : kind === 'engine' && manifestFiles.some(entry => entry.path === BUILTIN_MANIFEST) ? [BUILTIN_MANIFEST_CAPABILITY] : [];
     const metadata = {
         ...(kind === 'engine' ? { buildProvenance: buildProvenance ?? null } : {}),
         schemaVersion: 1, kind: plan.kind, ...(plan.kind === 'engine' ? { engineVersion: plan.version } : { cliVersion: plan.version }),
         ...(/^[a-f0-9]{40}$/.test(commitId) ? { commitId } : {}),
         ...(sourceDirty ? { sourceDirty: true } : {}),
-        revision, capabilities: [],
+        revision, capabilities,
         platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules,
         dependencies: plan.graph.nodes.map(node => ({ path: node.destination, name: node.manifest.name, version: node.manifest.version })).sort((a, b) => a.path.localeCompare(b.path)),
         dependencyWarnings: plan.graph.warnings, skippedOptionalDependencies: plan.graph.skippedOptional,
@@ -506,4 +520,4 @@ async function main() {
     }), null, 2));
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { isPrivateConfigName, portableCcDeclarations, MAX_CLI_RELATIVE_PATH_LENGTH, assertCliPathLengths, packSdk, planSdk, dependencies, REQUIRED, buildEngineSimulator, validateEngineOutputs };
+module.exports = { isPrivateConfigName, portableCcDeclarations, MAX_CLI_RELATIVE_PATH_LENGTH, assertCliPathLengths, packSdk, planSdk, dependencies, REQUIRED, buildEngineSimulator, validateEngineOutputs, BUILTIN_MANIFEST, BUILTIN_MANIFEST_CAPABILITY };
