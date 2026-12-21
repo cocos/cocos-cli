@@ -15,6 +15,7 @@ import BuildMiddleware from './build.middleware';
 import { BuildGlobalInfo } from './share/global';
 import { initBuildCore } from './core';
 import { ensureEnginePlatform } from '../engine/parts';
+import type { BuildStageTask } from './worker/builder/stage-task-manager';
 export { clearCache } from './cache';
 export type { BuildCacheScope, ClearCacheOptions, ClearCacheResult } from './cache';
 // 预览也要用的两个接口实现在 core 里，这里照原样导出
@@ -261,8 +262,8 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
     }
 }
 
-export function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions): Promise<import('./worker/builder/stage-task-manager').BuildStageTask>;
-export function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions): Promise<import('./worker/builder/stage-task-manager').BuildStageTask>;
+export function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions): Promise<BuildStageTask>;
+export function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions): Promise<BuildStageTask>;
 export async function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions) {
     const buildOptions = options.loadSavedOptions ? undefined : readBuildOptionsForBuildStage(options);
     const platform = options.platform;

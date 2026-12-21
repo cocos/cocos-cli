@@ -7,6 +7,7 @@ import type { BuildStageProgressCallback, IBuildCommandOption, IBuildResultData,
 import type { BuildConfiguration } from '../../core/builder/@types/config-export';
 import type { BuildCheckResult, PlatformBuildSchema, PlatformConfigItem } from '../../core/builder/@types/protected';
 import type { BuildCacheScope, ClearCacheOptions, ClearCacheResult } from '../../core/builder/cache';
+import type { BuildStageTask } from '../../core/builder/worker/builder/stage-task-manager';
 import { importPackModule } from '../../core/packs';
 
 export type * from '../../core/builder/@types/private';
@@ -50,8 +51,8 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
     return builder.executeBuildStageTask(taskId, stageName, options, onProgress);
 }
 
-export function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions): Promise<import('../../core/builder/worker/builder/stage-task-manager').BuildStageTask>;
-export function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions): Promise<import('../../core/builder/worker/builder/stage-task-manager').BuildStageTask>;
+export function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions): Promise<BuildStageTask>;
+export function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions): Promise<BuildStageTask>;
 export async function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageTaskCreationOptions) {
     const builder = await import('../../core/builder');
     return builder.createBuildStageTask(taskId, stageName, options);
