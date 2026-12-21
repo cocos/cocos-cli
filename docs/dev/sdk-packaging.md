@@ -120,9 +120,7 @@ Engine 和 CLI 的 ZIP 上传到临时文件后，脚本会核对 SHA-256。FTP 
 
 ### PinK 平台插件入口
 
-平台包中 `pinkBuildPlatforms` 和 `pinkBuildPlugins` 声明的 `config`、`hooks` 和 `editorHooks` 必须指向随包发布的文件。加密后的脚本通过 `loader/*.cjs` 加载。编辑器钩子只在 PinK 扩展宿主中加载。平台根目录的 `package.nls.json` 和 `package.nls.<语言>.json` 会随 SDK 和 npm 组件一起发布。
-
-旧平台包可能仍指向已加密的 `dist/*.js`。配置了 `COCOS_PLATFORM_PROTECTION_REPO` 且允许自动补发时，CLI 会用新的发布 ID 重建这类 SDK 平台包一次，再检查新产物。请先更新打包工具的 `main` 和 `remote-key-management`，分别用于 SDK 和 npm 组件。已经生成且缺少入口的 CLI ZIP 需要重新打包。
+平台包中 `pinkBuildPlatforms` 和 `pinkBuildPlugins` 声明的 `config`、`hooks` 和 `editorHooks` 必须指向随包发布的文件。`editorHooks` 在 PinK 扩展宿主中运行。平台根目录的 `package.nls.json` 和 `package.nls.<语言>.json` 会随 SDK 和 npm 组件一起发布。已生成的 ZIP 如果缺少入口文件，需要重新打包。
 
 ### FTP 中断后补传并登记版本
 
