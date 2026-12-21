@@ -193,6 +193,44 @@ const partnerComponent = 'platform-sudv2-' + keyPartner;
 const partnerPrefix = 'packages/platforms/sudv2@' + keyPartner + '/';
 const inPartnerDirectory = file => file.replace('packages/platforms/sudv2/', partnerPrefix);
 
+test('a plugin with a bundled adb ZIP produces a host component and keeps a portable revision', {
+    skip: !['win32', 'darwin'].includes(process.platform),
+}, async t => {
+    const { root, output } = await fixture(t);
+    const platforms = temporary(t);
+    const JSZip = require('jszip');
+    const file = 'honor/tools/honor-pack-tools.zip';
+    const prefix = 'node_modules/adb-driver/bin/';
+    write(platforms, 'honor/package.json', { name: 'honor', contributes: { builder: { platform: 'honor' } } });
+    write(platforms, file);
+    const zip = new JSZip();
+    zip.file(prefix + 'mac/adb', 'mac');
+    zip.file(prefix + 'window/adb.exe', 'win');
+    const bytes = await zip.generateAsync({ type: 'nodebuffer' });
+    fs.writeFileSync(path.join(platforms, file), bytes);
+    const options = { source: root, output, platforms, profile: 'pink' };
+    const plan = await planCliComponents(options);
+    assert.ok(plan.hostFiles.has('packages/platforms/' + file));
+    assert.equal(plan.components['platform-honor'].artifact, host);
+    const revision = await cliRevision(plan);
+    const result = await packCliComponents(options);
+    assert.equal(result.revision, revision);
+    const index = read(path.join(output, read(path.join(output, 'index.json')).versions['1.2.3'].index));
+    const archive = index.components['platform-honor'].artifacts[host].file;
+    const dest = temporary(t);
+    await tar.extract({ file: path.join(output, archive), cwd: dest });
+    const shipped = await JSZip.loadAsync(fs.readFileSync(path.join(dest, 'packages/platforms', file)));
+    assert.equal(Boolean(shipped.file(prefix + 'mac/adb')), process.platform === 'darwin');
+    assert.equal(Boolean(shipped.file(prefix + 'window/adb.exe')), process.platform === 'win32');
+    assert.deepEqual(fs.readFileSync(path.join(platforms, file)), bytes);
+    const tool = plan.components['platform-honor'].files.find(item => item.hostArchive);
+    tool.content = Buffer.from('other host output');
+    assert.equal(await cliRevision(plan), revision);
+    zip.file('index.js', 'updated packaging script');
+    fs.writeFileSync(path.join(platforms, file), await zip.generateAsync({ type: 'nodebuffer' }));
+    assert.notEqual(await cliRevision(await planCliComponents(options)), revision);
+});
+
 test('standalone components and entry never import SDK loaders, including via --platforms', async t => {
     const { root, output } = await fixture(t);
     const plugins = path.join(root, 'packages/platforms');

@@ -126,14 +126,17 @@ function excluded(relative, kind, dependency, packageName) {
     return false;
 }
 
-async function scanUnit(unit, kind) {
+async function scanUnit(unit, kind, trimmedTools) {
     const files = [];
     const packageName = unit.dependency ? unit.manifest?.name : undefined;
     async function walk(source, relative, ancestors) {
-        if (excluded(unit.dependency ? relative : slash(path.join(unit.destination, relative)), kind, unit.dependency, packageName)) return;
+        const destination = slash(path.join(unit.destination, relative));
+        function omit() {
+            if (destination.startsWith('static/tools/')) trimmedTools?.add(destination.split('/')[2]);
+        }
+        if (excluded(unit.dependency ? relative : destination, kind, unit.dependency, packageName)) return omit();
         const real = await fsp.realpath(source);
         if (!inside(unit.root, real)) throw new Error(`SDK input link escapes source: ${source} -> ${real}`);
-        const destination = slash(path.join(unit.destination, relative));
         if (!unit.dependency && kind === 'cli' && isPlatformPath(destination) && real !== source) {
             throw new Error('Platform SDK inputs must not include symbolic links: ' + source);
         }
@@ -143,7 +146,7 @@ async function scanUnit(unit, kind) {
             const next = new Set(ancestors).add(real);
             for (const entry of await fsp.readdir(source)) await walk(path.join(source, entry), relative ? `${relative}/${entry}` : entry, next);
         } else if (stat.isFile()) {
-            if (kind === 'cli' && foreignHostTool(destination, process.platform, source)) return;
+            if (kind === 'cli' && foreignHostTool(destination, process.platform, source)) return omit();
             const content = kind === 'cli' && isPlatformPath(destination) ? await platformRuntimeContent(source, destination) : undefined;
             files.push({ source, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
         }
@@ -250,7 +253,8 @@ async function planSdk({ kind, source, dryRun = true, extraDependencies = [], pr
         .filter(relative => fs.existsSync(path.join(root, relative)))
         .map(relative => ({ source: path.join(root, relative), destination: relative, dependency: false, root }));
     for (const node of graph.nodes) units.push({ ...node, dependency: true, root });
-    const scans = await mapLimit(units, unit => scanUnit(unit, kind));
+    const trimmed = new Set();
+    const scans = await mapLimit(units, unit => scanUnit(unit, kind, trimmed));
     const files = new Map();
     for (const entry of scans.flat()) {
         if (files.has(entry.path)) throw new Error(`Duplicate SDK file: ${entry.path}`);
@@ -260,8 +264,8 @@ async function planSdk({ kind, source, dryRun = true, extraDependencies = [], pr
         const toolManifest = files.get('static/tools/manifest.json');
         if (toolManifest) {
             const records = readJson(toolManifest.source);
-            const installed = new Set([...files.keys()].filter(file => file.startsWith('static/tools/')).map(file => file.split('/')[2]));
-            const filtered = filterToolManifest(process.platform, installed, records, { dryRun });
+            const included = new Set([...files.keys()].filter(file => file.startsWith('static/tools/')));
+            const filtered = await filterToolManifest(root, process.platform, included, records, { trimmed, dryRun });
             toolManifest.content = Buffer.from(JSON.stringify(filtered, null, 2));
             toolManifest.bytes = toolManifest.content.length;
         }

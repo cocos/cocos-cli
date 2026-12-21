@@ -534,6 +534,62 @@ test('release copies only matching host tools and keeps shared tools and target 
     }
 });
 
+test('release drops foreign adb binaries and hashes the shipped Xiaomi tree, including signed bytes', async t => {
+    const { installedDigest, matchesInstallation } = require('../tool-integrity');
+    const { refreshSignedToolDigests } = require('../release-files');
+    for (const platform of ['win32', 'darwin']) {
+        const root = fixture(t), output = fixture(t);
+        const tool = getToolsForPlatform(platform).find(item => item.dist === 'xiaomi-pack-tools');
+        const prefix = 'static/tools/' + tool.dist;
+        const adb = prefix + '/node_modules/adb-driver/bin/';
+        write(root, prefix + '/package.json', '{}');
+        for (const file of ['window/adb.exe', 'mac/adb', 'linux/adb']) write(root, adb + file, file);
+        const original = { url: tool.url, sha256: tool.sha256, installedSha256: await installedDigest(path.join(root, prefix)) };
+        write(root, toolManifestPath, { [tool.dist]: original });
+        const result = await collectReleaseFiles(root, [], platform);
+        for (const file of result.files) {
+            if (file === toolManifestPath) write(output, file, result.toolManifest);
+            else await copyReleaseFile(path.join(root, file), path.join(output, file), file);
+        }
+        assert.notEqual(result.toolManifest[tool.dist].installedSha256, original.installedSha256);
+        assert.ok(await matchesInstallation(path.join(root, prefix), tool, original));
+        assert.ok(await matchesInstallation(path.join(output, prefix), tool, result.toolManifest[tool.dist]));
+        const binary = path.join(output, adb, platform === 'win32' ? 'window/adb.exe' : 'mac/adb');
+        fs.appendFileSync(binary, 'signed');
+        await refreshSignedToolDigests(output, [binary]);
+        const signed = JSON.parse(fs.readFileSync(path.join(output, toolManifestPath)));
+        assert.ok(await matchesInstallation(path.join(output, prefix), tool, signed[tool.dist]));
+        assert.equal(signed[tool.dist].sha256, original.sha256);
+    }
+});
+
+test('nested platform ZIPs retain only the host adb and preserve the toolchain', async () => {
+    const JSZip = require('jszip');
+    const { hostToolArchive } = require('../host-tools');
+    const file = 'packages/platforms/honor@partner/tools/honor-pack-tools.zip';
+    const base = 'node_modules/adb-driver/bin/';
+    const zip = new JSZip();
+    zip.file('index.js', 'pack', { unixPermissions: 0o100755 });
+    for (const name of ['mac/adb', 'window/adb.exe', 'window/AdbWinApi.dll', 'window/AdbWinUsbApi.dll', 'linux/adb']) {
+        zip.file(base + name, name);
+        zip.file('__MACOSX/' + base + name, 'metadata');
+    }
+    const source = await zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX' });
+    for (const platform of ['win32', 'darwin']) {
+        const bytes = await hostToolArchive(file, null, source, platform);
+        const result = await JSZip.loadAsync(bytes, { checkCRC32: true });
+        const keep = platform === 'win32' ? ['window/adb.exe', 'window/AdbWinApi.dll', 'window/AdbWinUsbApi.dll'] : ['mac/adb'];
+        const files = Object.values(result.files).filter(entry => !entry.dir).map(entry => entry.name);
+        assert.deepEqual(files.sort(), ['index.js', ...keep.map(name => base + name)].sort());
+        assert.equal(await result.file('index.js').async('string'), 'pack');
+        assert.ok(result.file('index.js').unixPermissions & 0o111);
+        if (platform === 'darwin') assert.ok(result.file(base + 'mac/adb').unixPermissions & 0o111);
+        for (const name of keep) assert.equal(await result.file(base + name).async('string'), name);
+    }
+    zip.remove(base + 'mac/adb');
+    await assert.rejects(hostToolArchive(file, null, await zip.generateAsync({ type: 'nodebuffer' }), 'darwin'), /Missing .*mac\/adb/);
+});
+
 test('host tools are filtered after npm install without altering the Engine SDK or target scripts', async t => {
     const { removeForeignDependencyTools } = require('../release-files');
     const { foreignHostTool } = require('../host-tools');

@@ -31,7 +31,7 @@ const { spawnSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
 const { planSdk, isExcludedName } = require('./pack-sdk');
 const { platformRuntimePath, platformRuntimeContent } = require('./release-files');
-const { foreignHostTool } = require('./host-tools');
+const { foreignHostTool, hostToolArchive } = require('./host-tools');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { writeArchive } = require('./pack-engine-parts');
 const { partnerName } = require('./platform-npm-record.cjs');
@@ -320,8 +320,10 @@ async function planPlatformPlugins(directory, platformLockSha256) {
                 const destination = `${PLATFORMS_DIR}/${entry}${relative}`;
                 if (!platformRuntimePath(destination, { includeDependencies: true })) return;
                 if (foreignHostTool(destination, process.platform, real)) return;
-                const content = await platformRuntimeContent(real, destination);
-                files.push({ source: real, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
+                const archive = await hostToolArchive(destination, real);
+                const content = archive ?? await platformRuntimeContent(real, destination);
+                files.push({ source: real, path: destination, content, hostArchive: Boolean(archive),
+                    bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
             }
         };
         await walk(root, '', new Set());
@@ -439,7 +441,7 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
         }
         for (const file of plugin.files) {
             const underRestricted = [...restrictedRoots].some(root => file.path === root || file.path.startsWith(`${root}/`));
-            if (underRestricted || isHostBinary(file)) hostFiles.add(file.path);
+            if (underRestricted || file.hostArchive || isHostBinary(file)) hostFiles.add(file.path);
         }
         markHostGenerated(plugin.files, hostFiles);
     }
@@ -500,6 +502,14 @@ async function cliRevision(planned, platformLockSha256) {
     const hashes = await mapLimit(portable, fileHash);
     const hash = crypto.createHash('sha256');
     hash.update(JSON.stringify(portable.map((file, index) => [file.path, hashes[index]]).sort((a, b) => a[0] < b[0] ? -1 : 1)));
+    // Standalone plugins have no release lock. Track changes to their original
+    // toolchains without hashing the different ZIPs emitted on Windows and Mac.
+    if (!platformLockSha256) {
+        const archives = [...byPath.values()].filter(file => file.hostArchive);
+        for (const file of archives.sort((a, b) => a.path < b.path ? -1 : 1)) {
+            hash.update('\nhost-archive:').update(file.path).update(await fileHash({ source: file.source }));
+        }
+    }
     // Older unmarked revisions could include host-only SDK loaders. Give standalone
     // builds their own revision so neither the registry nor an installed store is reused.
     hash.update('\nplatform-lock:').update(platformLockSha256 || 'none');

@@ -2,6 +2,8 @@
 
 const fs = require('node:fs');
 
+const adbDirectory = platform => platform === 'win32' ? 'window' : 'mac';
+
 // Only host executables belong here. Build targets, CMake platform modules,
 // platform JS dispatchers and the separate Engine SDK must stay portable.
 function foreignHostTool(file, platform, source, content) {
@@ -14,7 +16,7 @@ function foreignHostTool(file, platform, source, content) {
     if (file.includes('node_modules/')) {
         // Even the host-specific Xiaomi packages contain all three adb builds.
         const adb = /\/adb-driver\/bin\/([^/]+)\//.exec(file);
-        if (adb) return adb[1] !== (windows ? 'window' : 'mac');
+        if (adb) return adb[1] !== adbDirectory(platform);
         const prebuild = /\/prebuilds\/(darwin|win32|ios|linux|android)-[^/]+\/.*\.(bare|node)$/.exec(file);
         if (prebuild) return prebuild[1] !== platform;
         // Packages such as clipboardy and v-unzip bundle Windows fallbacks on Mac.
@@ -40,4 +42,38 @@ function foreignHostTool(file, platform, source, content) {
         : magic.startsWith('4d5a');
 }
 
-module.exports = { foreignHostTool };
+// Some plugins (notably Honor) extract their own npm toolchain at build time.
+// Filter the ZIP in memory so neither the checkout nor the verified download
+// changes. Leave unrelated archives byte-for-byte intact.
+async function hostToolArchive(file, source, content, platform = process.platform) {
+    if (!/^packages\/platforms\/[^/]+\/tools\/.+\.zip$/i.test(file)
+        || !['win32', 'darwin'].includes(platform)) return;
+    const bytes = content ?? await fs.promises.readFile(source);
+    if (!bytes.includes('node_modules/adb-driver/bin/')) return;
+    const zip = await require('jszip').loadAsync(bytes);
+    const host = adbDirectory(platform);
+    const roots = new Set();
+    for (const name of Object.keys(zip.files)) {
+        // The original Honor ZIP has > 65,535 entries including AppleDouble
+        // metadata. JSZip writes classic ZIPs, so omit those duplicate entries.
+        if (name.startsWith('__MACOSX/') || /(^|\/)\.DS_Store$/.test(name)) {
+            delete zip.files[name];
+            continue;
+        }
+        const match = /^((?:.*\/)?node_modules\/adb-driver\/bin\/)([^/]+)\//.exec(name);
+        if (!match) continue;
+        roots.add(match[1]);
+        if (match[2] !== host) delete zip.files[name];
+    }
+    if (!roots.size) return;
+    for (const root of roots) {
+        const executable = root + (platform === 'win32' ? 'window/adb.exe' : 'mac/adb');
+        const adb = zip.file(executable);
+        if (!adb) throw new Error('Missing ' + executable + ' in ' + file);
+        if (platform === 'darwin') adb.unixPermissions = 0o100755;
+    }
+    if (Object.keys(zip.files).length >= 0xffff) throw new Error('Too many ZIP entries in ' + file);
+    return zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX', compression: 'DEFLATE' });
+}
+
+module.exports = { foreignHostTool, hostToolArchive };

@@ -4,7 +4,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 // Preserve sorted traversal order while hashing a bounded number of files at once.
-async function inventory(root) {
+async function inventory(root, include) {
     const files = [];
     async function walk(directory) {
         const entries = await fs.promises.readdir(directory, { withFileTypes: true });
@@ -12,6 +12,7 @@ async function inventory(root) {
         for (const entry of entries) {
             const file = path.join(directory, entry.name);
             const relative = path.relative(root, file).split(path.sep).join('/');
+            if (include && !entry.isDirectory() && !include(relative)) continue;
             if (entry.isSymbolicLink()) {
                 const target = await fs.promises.readlink(file);
                 const resolved = path.resolve(directory, target);
@@ -62,8 +63,8 @@ function assertToolDirectory(projectRoot, directory) {
     }
 }
 
-async function installedDigest(directory) {
-    return crypto.createHash('sha256').update(JSON.stringify(await inventory(directory))).digest('hex');
+async function installedDigest(directory, include) {
+    return crypto.createHash('sha256').update(JSON.stringify(await inventory(directory, include))).digest('hex');
 }
 
 async function matchesInstallation(directory, tool, record) {

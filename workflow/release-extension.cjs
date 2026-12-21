@@ -6,7 +6,7 @@ const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { assertEncryptedModules } = require('./platform-npm-record.cjs');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
-const { foreignHostTool } = require('./host-tools');
+const { foreignHostTool, hostToolArchive } = require('./host-tools');
 
 const cliRoot = resolve(__dirname, '..');
 
@@ -63,8 +63,16 @@ async function prepareReleaseFiles(options) {
     const excluded = new Set();
     for (const file of prepared.files) {
         if (!file.path.startsWith('packages/platforms/')) continue;
-        if (foreignHostTool(file.path, process.platform, file.source || join(options.root, file.path), file.content)) excluded.add(file);
-        else platformFiles.set(file.path, file);
+        const source = file.source || join(options.root, file.path);
+        if (foreignHostTool(file.path, process.platform, source, file.content)) {
+            excluded.add(file);
+            continue;
+        }
+        if (/\.zip$/i.test(file.path)) {
+            const content = await hostToolArchive(file.path, source, file.content);
+            if (content) Object.assign(file, { content, bytes: content.length });
+        }
+        platformFiles.set(file.path, file);
     }
     async function readJson(file) {
         const source = options.target === 'cli-sdk' && file.source ? file.source : join(options.root, file.path);

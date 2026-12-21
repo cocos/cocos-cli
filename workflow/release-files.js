@@ -1,7 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { copy } = require('fs-extra');
-const { matchesInstallation } = require('./tool-integrity');
+const { matchesInstallation, installedDigest } = require('./tool-integrity');
 const { foreignHostTool } = require('./host-tools');
 const { globby } = require('globby');
 const { getToolsForPlatform, isKnownToolUrl, platformVariantToolDirs } = require('./download-tools');
@@ -90,8 +90,8 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform,
         && !foreignHostTool(file, platform, path.join(rootDir, file)));
     const sourceManifest = toolFiles.includes(toolManifestPath)
         ? JSON.parse(await fs.readFile(path.join(rootDir, toolManifestPath), 'utf8')) : {};
-    const installed = new Set(toolFiles.map(file => file.split('/')[2]));
-    const included = new Set(toolFiles);
+    const included = new Set(files.filter(file => file.startsWith(toolsDir + '/')));
+    const trimmed = new Set(toolFiles.filter(file => !included.has(file)).map(file => file.split('/')[2]));
     for (const tool of tools) {
         const { dist, requiredFile } = tool;
         if (requireTools && requiredFile) {
@@ -106,22 +106,47 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform,
             }
         }
     }
-    return { files, toolManifest: filterToolManifest(platform, installed, sourceManifest) };
+    return { files, toolManifest: await filterToolManifest(rootDir, platform, included, sourceManifest, { trimmed }) };
 }
 
-function filterToolManifest(platform, installed, sourceManifest, { dryRun = false } = {}) {
+async function filterToolManifest(root, platform, included, sourceManifest, { trimmed, dryRun = false }) {
+    const installed = new Set([...included].map(file => file.split('/')[2]));
     const toolManifest = {};
     for (const tool of getToolsForPlatform(platform)) {
         const { dist, url } = tool;
-        if (!installed.has(dist)) continue;
+        if (!installed.has(dist) && !trimmed.has(dist)) continue;
         const record = sourceManifest[dist];
         const legacy = dryRun && isKnownToolUrl(tool, record?.url);
         if (platformVariantToolDirs.has(dist) && record?.url !== url && !legacy) {
             throw new Error(`Tool ${dist} has no matching download record for ${platform}. Check the setup:dev tool download log.`);
         }
-        if (record) toolManifest[dist] = record;
+        if (!record || !installed.has(dist)) continue;
+        // Verify the full download first. Only the output record describes the
+        // subset shipped to this host, never overwrite the source cache digest.
+        if (record.installedSha256 && trimmed.has(dist)) {
+            const prefix = toolsDir + '/' + dist + '/';
+            const installedSha256 = await installedDigest(path.join(root, prefix), file => included.has(prefix + file));
+            toolManifest[dist] = { ...record, installedSha256 };
+        } else toolManifest[dist] = record;
     }
     return toolManifest;
+}
+
+// Signing changes executable bytes and sometimes modes after the input scan.
+// Update only affected directories in this target's staging area.
+async function refreshSignedToolDigests(root, binaries) {
+    const changed = new Set();
+    for (const binary of binaries) {
+        const parts = path.relative(root, binary).split(path.sep);
+        if (parts[0] === 'static' && parts[1] === 'tools' && parts[2]) changed.add(parts[2]);
+    }
+    if (!changed.size) return;
+    const file = path.join(root, toolManifestPath);
+    const manifest = JSON.parse(await fs.readFile(file, 'utf8'));
+    for (const name of changed) {
+        if (manifest[name]?.installedSha256) manifest[name].installedSha256 = await installedDigest(path.join(root, toolsDir, name));
+    }
+    await fs.writeFile(file, JSON.stringify(manifest, null, 2) + '\n');
 }
 
 async function platformRuntimeContent(source, file) {
@@ -191,4 +216,4 @@ async function installPlatformDependencies(root, platforms) {
 }
 
 module.exports = { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent, collectReleaseFiles, copyReleaseFile,
-    removeForeignDependencyTools, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath, legacySceneRuntimeFiles };
+    refreshSignedToolDigests, removeForeignDependencyTools, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath, legacySceneRuntimeFiles };

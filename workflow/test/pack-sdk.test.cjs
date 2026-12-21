@@ -120,6 +120,40 @@ test('CLI snapshot upgrades full CMake and drops stale Python directories and re
     assert.equal(records.cmake.sha256, tool.sha256);
 });
 
+test('SDK packages the filtered platform ZIP and records the digest of the emitted tools', {
+    skip: !['win32', 'darwin'].includes(process.platform),
+}, async t => {
+    const options = fixture(t);
+    const JSZip = require('jszip');
+    const { installedDigest, matchesInstallation } = require('../tool-integrity');
+    const tool = require('../download-tools').getToolsForPlatform().find(item => item.dist === 'xiaomi-pack-tools');
+    const prefix = 'static/tools/' + tool.dist;
+    const base = 'node_modules/adb-driver/bin/';
+    const file = 'packages/platforms/honor/tools/honor-pack-tools.zip';
+    const zip = new JSZip();
+    for (const name of ['mac/adb', 'window/adb.exe']) {
+        zip.file(base + name, name);
+        write(options.source, prefix + '/' + base + name, name);
+    }
+    const bytes = await zip.generateAsync({ type: 'nodebuffer' });
+    write(options.source, file, '');
+    fs.writeFileSync(path.join(options.source, file), bytes);
+    write(options.source, prefix + '/package.json', '{}');
+    const record = { url: tool.url, sha256: tool.sha256, installedSha256: await installedDigest(path.join(options.source, prefix)) };
+    write(options.source, 'static/tools/manifest.json', { [tool.dist]: record });
+    await packSdk(options);
+    const shipped = fs.readFileSync(path.join(options.output, file));
+    const deployed = await JSZip.loadAsync(shipped);
+    assert.equal(Boolean(deployed.file(base + 'mac/adb')), process.platform === 'darwin');
+    assert.equal(Boolean(deployed.file(base + 'window/adb.exe')), process.platform === 'win32');
+    assert.deepEqual(fs.readFileSync(path.join(options.source, file)), bytes);
+    const sdk = JSON.parse(fs.readFileSync(path.join(options.output, 'cli-sdk.json')));
+    assert.equal(sdk.files.find(item => item.path === file).sha256, crypto.createHash('sha256').update(shipped).digest('hex'));
+    const manifest = JSON.parse(fs.readFileSync(path.join(options.output, 'static/tools/manifest.json')));
+    assert.ok(await matchesInstallation(path.join(options.output, prefix), tool, manifest[tool.dist]));
+    assert.ok(await matchesInstallation(path.join(options.source, prefix), tool, record));
+});
+
 test('CLI snapshot keeps platform runtime assets while omitting adapter sources, maps and foreign tools', async t => {
     const options = fixture(t);
     const platform = 'packages/platforms/example/';
