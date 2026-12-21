@@ -202,8 +202,11 @@ async function cliWebFixture(t) {
                 fs.realpathSync.native(join(__dirname, 'packages/engine')));
         };
         Launcher.prototype.close = async () => {};
-        Launcher.prototype.build = async function (platform, options, beforeRun) {
+        Launcher.prototype.build = async function (platform, options) {
             await this.import();
+            const { takeBuildObserver } = require(${JSON.stringify(join(repo, 'src/core/base/build-observer.ts'))});
+            const beforeRun = takeBuildObserver(options);
+            require('node:assert/strict').equal(typeof beforeRun, 'function');
             await beforeRun(options);
             const { startScene, engineInfo } = options;
             const dest = join(this.projectPath, 'web');
