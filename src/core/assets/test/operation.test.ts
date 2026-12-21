@@ -183,7 +183,26 @@ describe('测试 db 的操作接口', function () {
                 originalSize: { width, height },
                 capInsets: [2, 3, 4, 5],
             });
+            expect(saved.ver).toBe('1.0.13');
             expect(saved.userData).not.toHaveProperty('cropToBorderCenter');
+        });
+
+        it('clamps overlapping nine-slice borders inside the custom trim rectangle', async () => {
+            const filename = `${name}-trimmed-nine-slice.png`;
+            await assetManager.copyAsset('db://assets/default_btn_normal.png', `${TestGlobalEnv.testRootUrl}/${filename}`);
+            const frame = readJSONSync(join(databasePath, `${filename}.meta`)).subMetas.f9941;
+            await assetManager.updateUserData(frame.uuid, {
+                ...frame.userData,
+                trimType: 'custom', trimX: 2, trimY: 3, width: 10, height: 12,
+                cropToBorderCenter: true,
+                borderLeft: 6, borderTop: 7, borderRight: 8, borderBottom: 9,
+            });
+
+            const info = assetManager.queryAssetInfo(frame.uuid)!;
+            expect(readJSONSync(info.library['.json']).content).toMatchObject({
+                rect: { x: 2, y: 3, width: 10, height: 12 },
+                capInsets: [6, 7, 4, 5],
+            });
         });
 
         it('copies a sprite-frame image with new UUIDs and preserved metadata', async function () {
