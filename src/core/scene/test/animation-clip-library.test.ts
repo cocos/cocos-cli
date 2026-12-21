@@ -11,7 +11,17 @@ class FakeAnimationClip {
 
 class FakeAnimation {
     private _clips: FakeAnimationClip[] = [];
-    defaultClip: FakeAnimationClip | null = null;
+    private _defaultClip: FakeAnimationClip | null = null;
+    get defaultClip() {
+        return this._defaultClip;
+    }
+    set defaultClip(clip: FakeAnimationClip | null) {
+        this._defaultClip = clip;
+        if (clip && !this._clips.some(item => item === clip || (clip._uuid && item?._uuid === clip._uuid))) {
+            this._clips.push(clip);
+            this.createState(clip);
+        }
+    }
     getState = jest.fn();
     createState = jest.fn();
     removeState = jest.fn();
@@ -95,6 +105,24 @@ describe('animation clip library', () => {
         expect(data.clips).toEqual(clips);
         expect(data.defaultClip).toBe(clips[0]);
         expect(resolveAnimationClip(data, 'model@17')).toBe(clips[17]);
+
+        controller.graphClips = [];
+        expect((await queryNodeAnimationData(node)).defaultClip).toBe(clips[17]);
+        skeletal.defaultClip = new FakeAnimationClip('', 'Unbound', []);
+        expect((await queryNodeAnimationData(node)).defaultClip).toBe(clips[0]);
+    });
+
+    it('keeps graph clips usable when component slots are missing', async () => {
+        const { SkeletalAnimation, animation } = require('cc');
+        const skeletal = new SkeletalAnimation();
+        const controller = new animation.AnimationController();
+        const graph = new FakeAnimationClip('graph', 'Graph', []);
+        controller.graphClips = [graph];
+        skeletal.setRawClips(null);
+        const node = { getComponent: (ctor: unknown) => ctor === animation.AnimationController ? controller : skeletal };
+        expect((await queryNodeAnimationData(node)).clips).toEqual([graph]);
+        rebindNodeAnimationClip(node, graph);
+        expect(skeletal.createState).not.toHaveBeenCalled();
     });
 
     it('refreshes only bound component clips and reports baked state alongside a controller', async () => {
@@ -117,11 +145,14 @@ describe('animation clip library', () => {
         rebindNodeAnimationClip(node, graph);
         expect(skeletal.clips).toEqual([old]);
         rebindNodeAnimationClip(node, updated);
+        expect(skeletal.createState).toHaveBeenCalledWith(updated);
         expect(skeletal.defaultClip).toBeNull();
         expect(resolveAnimationClip(await queryNodeAnimationData(node), updated._uuid)).toBe(updated);
         skeletal.defaultClip = old;
-        skeletal.clips = [];
+        skeletal.setRawClips([]);
+        skeletal.createState.mockClear();
         rebindNodeAnimationClip(node, updated);
+        expect(skeletal.createState).toHaveBeenCalledTimes(1);
         expect(skeletal.defaultClip).toBe(updated);
         expect(skeletal.clips).toEqual([]);
     });

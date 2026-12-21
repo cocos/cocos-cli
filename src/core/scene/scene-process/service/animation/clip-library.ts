@@ -31,17 +31,17 @@ export async function queryNodeAnimationData(node: Node, preferredClipUuid?: str
         clips = (await visitAnimationClipsInController(animComp))
             .filter((clip): clip is AnimationClip => Boolean(clip?.name));
         const component = node.getComponent(Animation);
+        defaultClip = clips[0] || component?.defaultClip || null;
         if (component) {
-            clips.push(...component.clips.filter((clip): clip is AnimationClip => Boolean(clip?.name)));
+            clips.push(...(component.clips || []).filter((clip): clip is AnimationClip => Boolean(clip?.name)));
             if (component.defaultClip?.name) {
                 clips.push(component.defaultClip);
             }
         }
-        defaultClip = clips[0] || null;
     }
 
     clips = uniqAnimationClips(clips);
-    if (!defaultClip?.name) {
+    if (!defaultClip?.name || !clipUuid(defaultClip)) {
         defaultClip = clips[0] || null;
     }
     if (options.recoverClipBinding && (clips.length === 0 || !defaultClip) && preferredClipUuid && animComp instanceof Animation) {
@@ -131,6 +131,9 @@ export function rebindNodeAnimationClip(node: Node, clip: AnimationClip): void {
     // Assigning Animation.clips stops every state and may clear an unrelated default.
     const uuid = clipUuid(clip);
     const slots = component.clips;
+    if (!Array.isArray(slots)) {
+        return;
+    }
     const isDefault = clipUuid(component.defaultClip) === uuid;
     if (!uuid || (!isDefault && !slots.some(item => clipUuid(item) === uuid))) {
         return;
