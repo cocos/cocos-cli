@@ -5,7 +5,7 @@ declare const EditorExtends: any;
 
 import dumpUtil from './utils';
 import { getDumpComponentAccess } from './service-access';
-import { applyParticleInspectorMetadata } from './particle-inspector-metadata';
+import { applyParticleInspectorMetadata, applyRangeInspectorMetadata } from './particle-inspector-metadata';
 import { withLightProbeCoefficientType } from './light-probe-metadata';
 import { withLightmapTextureType } from './lightmap-metadata';
 
@@ -681,6 +681,9 @@ export function encodeObject(object: any, attributes: any, owner: any = null, ob
                     _checkConstructorRewriteType(dumpData, object[key], attrs);
                 });
                 data.value = result;
+                if (data.userData?.allowedModes) {
+                    applyRangeInspectorMetadata(data);
+                }
             } else {
                 // 构造器存在，但是属性不存在，无法继续递归序列化内部属性
                 data.value = null;
