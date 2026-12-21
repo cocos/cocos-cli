@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { availableComponents, cliInstall, componentsFor, describeComponents, ensureComponents, unprovidedPlatforms } from './components';
+import { availableComponents, cliInstall, componentsFor, describeComponents, describeOtherClients, ensureComponents, unprovidedPlatforms } from './components';
 import { megabytes } from './store';
 
 /**
@@ -29,6 +29,7 @@ export class ComponentCommand {
                         return;
                     }
                     console.log(`Registry: ${report.registry ?? 'not configured'}`);
+                    console.log(`Client: ${report.partner}`);
                     const width = Math.max(...report.components.map(item => item.name.length));
                     for (const item of report.components) {
                         const size = item.bytes === undefined ? 'not published for this machine' : megabytes(item.bytes);
@@ -53,10 +54,12 @@ export class ComponentCommand {
                         return;
                     }
                     // 写错的、下载源没有的平台要说出来：和别的平台写在一起时不能当作没看见，否则准备离线机器的人到构建时才发现
-                    const { unknown, provided } = options.all ? { unknown: [], provided: [] } : await unprovidedPlatforms(options.platform ?? []);
+                    const { unknown, provided, otherClients } = options.all
+                        ? { unknown: [], provided: [], otherClients: [] } : await unprovidedPlatforms(options.platform ?? []);
                     if (unknown.length) {
                         console.error(`The registry has no CLI component for the target platform${unknown.length > 1 ? 's' : ''} ${unknown.join(', ')}. Nothing was installed. `
-                            + (provided.length ? `Platforms it provides: ${provided.join(', ')}.` : 'It provides no target platform.'));
+                            + (provided.length ? `Platforms it provides: ${provided.join(', ')}.` : 'It provides no target platform.')
+                            + (otherClients.length ? ` ${describeOtherClients(otherClients, install)}` : ''));
                         process.exitCode = 1;
                         return;
                     }

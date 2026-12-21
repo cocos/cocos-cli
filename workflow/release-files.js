@@ -9,9 +9,15 @@ const { runCommand } = require('./utils');
 const privateFiles = ['**/.npmrc', '**/.env', '**/.env.*', 'workflow/test/**', 'workflow/*.test.cjs'];
 const toolsDir = 'static/tools';
 const toolManifestPath = `${toolsDir}/manifest.json`;
+const legacySceneRuntimeFiles = [
+    'static/web/editor-extends.bundle.js',
+    'static/web/polyfills.bundle.js',
+    'static/web/scene-bundle.js',
+    'static/web/scene-bundle.js.map',
+];
 const platformsDir = 'packages/platforms';
 const platformRuntimeDirs = ['dist', 'static', 'i18n', 'tools', 'webgame'];
-const platformPatterns = [...platformRuntimeDirs.map(dir => `${dir}/**`), 'node_modules/**', 'package.json', 'README*', 'LICENSE*', 'NOTICE*']
+const platformPatterns = [...platformRuntimeDirs.map(dir => `${dir}/**`), 'loader/**', 'node_modules/**', 'package.json', 'README*', 'LICENSE*', 'NOTICE*']
     .map(pattern => `${platformsDir}/*/${pattern}`);
 const sourceMapDirective = /^[\t ]*\/\/[#@][\t ]*sourceMappingURL[\t ]*=[^\r\n]*$|\/\*[#@][\t ]*sourceMappingURL[\t ]*=[^*\r\n]*\*\/[\t ]*$/gm;
 
@@ -19,10 +25,16 @@ function isPlatformPath(file) {
     return file === platformsDir || file.startsWith(`${platformsDir}/`);
 }
 
-function platformRuntimePath(file, { includeDependencies = false } = {}) {
+function platformRuntimePath(file, { includeDependencies = false, includeDirectories = false, target = process.platform + '-' + process.arch } = {}) {
     const [, , , area, ...children] = file.split('/');
     if (!area) return true;
     if (area === 'node_modules') return includeDependencies;
+    if (area === 'loader') {
+        const relative = children.join('/');
+        if (includeDirectories && (!relative || relative === target)) return true;
+        return relative === target + '/platform-loader.node'
+            || /^(?:config\.cjs|hooks\.cjs|extension-host\.cjs|loader\.cjs|modules\.json)$/.test(relative);
+    }
     if (!platformRuntimeDirs.includes(area)) {
         return children.length === 0 && /^(?:package\.json$|README|LICENSE|NOTICE)/i.test(area);
     }
@@ -43,7 +55,8 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform,
     }
     const toolPatterns = tools.flatMap(({ dist }) => [`${toolsDir}/${dist}`, `${toolsDir}/${dist}/**`]);
     const options = { cwd: rootDir, dot: true, onlyFiles: true, followSymbolicLinks: false, expandDirectories: false, ignore };
-    const projectIgnore = [...ignore, `${toolsDir}/**`, `${platformsDir}/**`, 'packages/engine/**', '.temp/**', 'temp/engine-sdk/**', 'config.local.json'];
+    const projectIgnore = [...ignore, `${toolsDir}/**`, `${platformsDir}/**`, 'packages/engine/**', '.temp/**', 'temp/engine-sdk/**',
+        'config.local.json', ...legacySceneRuntimeFiles];
     const [projectFiles, toolEntries, platformFiles] = await Promise.all([
         globby(['**/*'], { ...options, ignore: projectIgnore }),
         globby([...toolPatterns, toolManifestPath], { ...options, onlyFiles: false, objectMode: true }),
@@ -70,7 +83,7 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform,
     }
     // The receipt and its sibling ZIP can live inside the CLI checkout, outside the extracted SDK.
     const inputs = receiptPath ? [path.resolve(receiptPath), path.resolve(path.dirname(receiptPath), artifactName)] : [];
-    const platformRuntimeFiles = platformFiles.filter(file => platformRuntimePath(file, { includeDependencies: true }));
+    const platformRuntimeFiles = platformFiles.filter(file => platformRuntimePath(file, { includeDependencies: true, target: platform + '-' + process.arch }));
     const files = [...projectFiles, ...toolFiles, ...platformRuntimeFiles].filter(file =>
         !inputs.some(input => path.relative(input, path.join(rootDir, file)) === ''));
     const sourceManifest = toolFiles.includes(toolManifestPath)
@@ -163,4 +176,5 @@ async function installPlatformDependencies(root, platforms) {
     }
 }
 
-module.exports = { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent, collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath };
+module.exports = { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent, collectReleaseFiles, copyReleaseFile,
+    removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath, legacySceneRuntimeFiles };

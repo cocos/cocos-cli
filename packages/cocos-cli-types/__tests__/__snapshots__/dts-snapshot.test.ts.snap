@@ -3623,6 +3623,7 @@ export declare namespace CoreBuilderIndex {
         queryTextureCompressConfig_2 as queryTextureCompressConfig,
         queryPlatformConfig_2 as queryPlatformConfig,
         getPlatformBuildSchema_2 as getPlatformBuildSchema,
+        queryPlatformBuildSchema,
         refreshDisplayI18nFields_2 as refreshDisplayI18nFields,
         createBuildTemplate_2 as createBuildTemplate,
         checkBuildOption_2 as checkBuildOption,
@@ -6595,6 +6596,12 @@ export declare interface PlatformConfigItem {
     createTemplateLabel?: string;
     supportTextureCompress: boolean;
     customBuildStages?: IBuildStageItem[];
+    locked?: true;
+}
+export declare interface PlatformKeyHold {
+    signIn: string;
+    run<T>(task: () => Promise<T>): Promise<T>;
+    release(): void;
 }
 export declare interface PlatformPackageOptionMap {
     'web-desktop': webDesktopOptions;
@@ -6689,6 +6696,8 @@ export declare class PluginManager extends EventEmitter_2 {
     protected readonly pkgPriorities: Record<string, number>;
     packageRegisterInfo: Map<string, InternalPackageInfo>;
     private platformRegisterInfoPool;
+    private lockedPlatforms;
+    private keyedPlatforms;
     private externalDiscovery;
     private readonly scannedPlatformPaths;
     private readonly ensuringPlatforms;
@@ -6703,6 +6712,10 @@ export declare class PluginManager extends EventEmitter_2 {
     registerContribution(input: BuildRegistration): Promise<void>;
     private applyRegistration;
     private scanPlatforms;
+    private unlockPlatform;
+    private keyedPlatform;
+    private recheckPlatformKey;
+    usePlatformKey(platform: string): Promise<PlatformKeyHold | undefined>;
     init(): Promise<void>;
     registerAllPlatform(): Promise<void>;
     private resolvePlatformInfo;
@@ -6823,6 +6836,7 @@ export declare function queryBundleConfig(): Promise<Record<string, BundleQueryC
 declare function queryBundleConfig_2(): Record<string, BundleQueryConfig_2>;
 export declare function queryDefaultBuildConfigByPlatform(platform: Platform): Promise<IBuildTaskOption<string>>;
 declare function queryDefaultBuildConfigByPlatform_2(platform: Platform_2): Promise<IBuildTaskOption_2<string>>;
+declare function queryPlatformBuildSchema(platform: Platform_2 | string): Promise<PlatformBuildSchema_2>;
 export declare function queryPlatformConfig(): Promise<PlatformConfigItem[]>;
 declare function queryPlatformConfig_2(): PlatformConfigItem_2[];
 export declare function queryTextureCompressConfig(): Promise<TextureCompressFullRenderConfig>;

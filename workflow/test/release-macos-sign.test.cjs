@@ -113,8 +113,14 @@ test('findNativeBinaries scans signable Mach-O files and bundles deepest-first w
     await writeFile(dir, 'packages/engine/native/ignored-bin', MACHO_EXECUTE);
 
     const qtFramework = path.join(dir, 'static/tools/cmake/Frameworks/QtCore.framework');
-    await fs.symlink('A', path.join(qtFramework, 'Versions/Current'));
-    await fs.symlink('Versions/Current/QtCore', path.join(qtFramework, 'QtCore'));
+    const current = path.join(qtFramework, 'Versions/Current');
+    if (process.platform === 'win32') {
+        // Directory junctions exercise the same link exclusion without developer mode.
+        await fs.symlink(path.dirname(qtBin), current, 'junction');
+    } else {
+        await fs.symlink('A', current);
+        await fs.symlink('Versions/Current/QtCore', path.join(qtFramework, 'QtCore'));
+    }
 
     const targets = await findNativeBinaries(dir);
     assert.deepEqual(new Set(targets), new Set([adb, pvr, qtBin, qtFramework, esbuild, nativeAddon]));
@@ -122,6 +128,7 @@ test('findNativeBinaries scans signable Mach-O files and bundles deepest-first w
     // Deeper nested binaries inside a .framework must be signed before the .framework bundle itself.
     assert.ok(targets.indexOf(qtBin) < targets.indexOf(qtFramework));
     // Symlinked entries must not appear separately.
+    assert.equal(targets.includes(path.join(current, 'QtCore')), false);
     assert.equal(targets.includes(path.join(qtFramework, 'QtCore')), false);
 });
 

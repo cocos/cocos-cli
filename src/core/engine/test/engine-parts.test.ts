@@ -22,7 +22,7 @@ import { registryFile } from '../parts/registry';
 const REPO = join(__dirname, '../../../..');
 const { packEngineParts: packEnginePartsImpl } = require('../../../../workflow/pack-engine-parts') as {
     packEngineParts(options: {
-        root: string; source: string; output: string; parts?: string[]; makeDefault?: boolean; publishAny?: boolean;
+        root: string; source: string; output: string; parts?: string[]; makeDefault?: boolean; publishAny?: boolean; standalone?: boolean;
     }): Promise<{ revision: string }>;
 };
 /** Fixture registries need `any` on every CI OS; production defaults to macOS-only for portable parts. */
@@ -169,6 +169,43 @@ beforeEach(() => {
 afterEach(() => { log.mockRestore(); });
 
 describe('starting an engine from parts', () => {
+    it('invalidates a previous host simulator when adding standalone parts on a different host', async () => {
+        const output = fresh('standalone');
+        const source = fakeEngine(fresh('checkout'), VERSION);
+        await packEngineParts({ root, source, output, standalone: true });
+        const engine = await managedEngine([], output);
+        const marker = '.engine-parts/parts/simulator.json';
+        write(engine, marker, { name: 'simulator', artifact: 'other-host', sha256: 'a'.repeat(64) });
+        write(engine, 'bin/simulator/old.js');
+        await ensureEngineParts(['simulator'], { enginePath: engine, ifAvailable: true });
+        expect(existsSync(join(engine, marker))).toBe(true);
+        expect(existsSync(join(engine, 'bin/simulator/old.js'))).toBe(true);
+        await ensureEngineParts(['source'], { enginePath: engine });
+        expect(installed(engine)).toEqual(['build-tools', 'core', 'source']);
+        expect(existsSync(join(engine, 'bin/simulator/old.js'))).toBe(false);
+    });
+
+    it('installs a standalone release without a revision and checks installed archives before adding parts', async () => {
+        const output = fresh('standalone');
+        const source = fakeEngine(fresh('checkout'), VERSION);
+        const result = await packEngineParts({ root, source, output, standalone: true });
+        expect(result).not.toHaveProperty('revision');
+        const engine = await managedEngine(['build-tools'], output);
+        expect(installed(engine)).toEqual(['build-tools', 'core']);
+        expect(JSON.parse(readFileSync(state(engine, 'engine.json'), 'utf8'))).not.toHaveProperty('revision');
+        expect(resolveEngineSelection(root, { explicitPath: engine }).revision).toBeUndefined();
+        const file = join(output, VERSION, 'index.json');
+        const index = JSON.parse(readFileSync(file, 'utf8'));
+        index.parts.core.artifacts.any.sha256 = '0'.repeat(64);
+        writeFileSync(file, JSON.stringify(index));
+        await expect(ensureEngineParts(['source'], { enginePath: engine })).rejects.toThrow(/part core differs/);
+        await expect(packEngineParts({ root, source, output })).rejects.toThrow(/fresh output/);
+        write(source, 'native/gulpfile.js');
+        await expect(packEngineParts({ root, source, output: fresh(), standalone: true })).rejects.toThrow(/Missing simulator build dependencies/);
+        write(source, 'engine-sdk.json', {});
+        await expect(packEngineParts({ root, source, output: fresh(), standalone: true })).rejects.toThrow(/source checkout/);
+    });
+
     it('installs only the base part into an empty directory that was asked for', async () => {
         const engine = fresh('engine');
         mkdirSync(engine);
@@ -402,7 +439,7 @@ describe('adding parts to an engine', () => {
         const engine = await managedEngine();
         write(engine, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: VERSION, revision });
         delete process.env.COCOS_ENGINE_REGISTRY;
-        const install = jest.spyOn(components, 'cliInstall').mockReturnValue({ managed: true, root: base, cliVersion: '1.0.0', command: 'cocos', engineRegistry: registry });
+        const install = jest.spyOn(components, 'cliInstall').mockReturnValue({ managed: true, root: base, cliVersion: '1.0.0', command: 'cocos', partner: 'cocos-cli', engineRegistry: registry });
         try {
             expect(describeEngineParts(engine).registry).toBe(registry);
             expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);
@@ -416,7 +453,7 @@ describe('adding parts to an engine', () => {
         delete process.env.COCOS_ENGINE_REGISTRY;
         // 入口带的默认下载源是另一个地方（这里是个不存在的目录）：从镜像装的引擎接着从镜像补
         const elsewhere = join(base, 'entry-default-registry');
-        const install = jest.spyOn(components, 'cliInstall').mockReturnValue({ managed: true, root: base, cliVersion: '1.0.0', command: 'cocos', engineRegistry: elsewhere });
+        const install = jest.spyOn(components, 'cliInstall').mockReturnValue({ managed: true, root: base, cliVersion: '1.0.0', command: 'cocos', partner: 'cocos-cli', engineRegistry: elsewhere });
         try {
             expect(describeEngineParts(engine).registry).toBe(registry);
             expect(await ensureEngineParts(['browser-engine'], { enginePath: engine })).toEqual(['browser-engine']);

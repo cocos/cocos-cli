@@ -4,6 +4,8 @@ const { execFileSync, spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const { dirname, join } = require('node:path');
 const { createInterface } = require('node:readline');
+const { withDirectoryLock } = require('./engine-parts');
+const { npmComponentsDefaults } = require('./platform-npm-record.cjs');
 const { runCommand } = require('./utils');
 
 function git(directory, args) {
@@ -22,12 +24,12 @@ function repositoryIdentity(url) {
     return github ? github[1].replace(/\.git$/i, '').toLowerCase() : url;
 }
 
-async function checkoutMain(parent, directory, repository) {
+async function checkoutBranch(parent, directory, repository, branch) {
     const entry = await fs.lstat(directory).catch(error => {
         if (error.code !== 'ENOENT') throw error;
     });
     if (!entry) {
-        git(parent, ['clone', '--single-branch', '--branch', 'main', '--', repository, directory]);
+        git(parent, ['clone', '--single-branch', '--branch', branch, '--', repository, directory]);
         return;
     }
     if (!entry.isDirectory() || !await fs.lstat(join(directory, '.git')).catch(error => {
@@ -43,21 +45,22 @@ async function checkoutMain(parent, directory, repository) {
     if (git(directory, ['status', '--porcelain', '--untracked-files=normal'])) {
         throw new Error('The platform protection checkout has local changes: ' + directory);
     }
-    git(directory, ['fetch', '--no-tags', '--', repository, 'refs/heads/main']);
+    const ref = 'refs/heads/' + branch;
+    git(directory, ['fetch', '--no-tags', '--', repository, ref]);
     const commit = git(directory, ['rev-parse', '--verify', 'FETCH_HEAD']);
-    if (git(directory, ['branch', '--list', 'main'])) {
-        if (git(directory, ['rev-list', '--count', commit + '..refs/heads/main']) !== '0') {
-            throw new Error('Local platform protection main has commits outside the configured remote main: ' + directory);
+    if (git(directory, ['branch', '--list', branch])) {
+        if (git(directory, ['rev-list', '--count', commit + '..' + ref]) !== '0') {
+            throw new Error('Local platform protection ' + branch + ' has commits outside the configured remote ' + branch + ': ' + directory);
         }
-        git(directory, ['switch', 'main']);
+        git(directory, ['switch', branch]);
         git(directory, ['merge', '--ff-only', commit]);
     } else {
-        git(directory, ['switch', '--create', 'main', commit]);
+        git(directory, ['switch', '--create', branch, commit]);
     }
-    if (git(directory, ['rev-parse', 'HEAD']) !== commit) throw new Error('Platform protection checkout does not match remote main');
+    if (git(directory, ['rev-parse', 'HEAD']) !== commit) throw new Error('Platform protection checkout does not match remote ' + branch);
 }
 
-async function runPublisher(directory) {
+async function runPublisher(directory, args, downloadBase) {
     const manifest = JSON.parse(await fs.readFile(join(directory, 'package.json'), 'utf8'));
     if (manifest.name !== 'cocos-platform-protection' || !manifest.scripts?.release) {
         throw new Error('The configured checkout does not provide the cocos-platform-protection release script');
@@ -69,17 +72,20 @@ async function runPublisher(directory) {
 
     const env = { ...process.env };
     delete env.GITHUB_STEP_SUMMARY;
-    const child = spawn(executable, [...prefix, 'run', 'release'], {
-        cwd: directory, env, stdio: ['inherit', 'pipe', 'inherit'], windowsHide: true,
+    const child = spawn(executable, [...prefix, 'run', 'release', ...args], {
+        cwd: directory, env, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true,
     });
     let lockSha256;
-    const downloadBase = process.env.COCOS_NPM_URL?.trim();
+    const redact = line => downloadBase
+        ? line.replace(/(?:https?|ftps):\/\/[^\s]+/g, url => url.startsWith(downloadBase) ? '[platform CDN]' : url)
+        : line;
     const lines = createInterface({ input: child.stdout });
     lines.on('line', line => {
-        console.log(downloadBase ? line.replaceAll(downloadBase, '[platform CDN]') : line);
+        console.log(redact(line));
         const match = /^COCOS_PLATFORM_RELEASE_LOCK_SHA256=([a-f0-9]{64})$/.exec(line);
         if (match) lockSha256 = match[1];
     });
+    createInterface({ input: child.stderr }).on('line', line => console.error(redact(line)));
     await new Promise((resolve, reject) => {
         child.once('error', reject);
         child.once('close', (code, signal) => {
@@ -91,22 +97,25 @@ async function runPublisher(directory) {
     return lockSha256;
 }
 
-async function republishPlatformNpm(root, repository) {
+async function republishPlatformNpm(root, repository, { npmReleaseId, downloadBase = process.env.COCOS_NPM_URL?.trim(),
+    partner = npmComponentsDefaults.partner, environment = npmComponentsDefaults.environment } = {}) {
     const parent = dirname(await fs.realpath(root));
-    const directory = join(parent, 'cocos-platform-protection');
+    const branch = npmReleaseId ? 'remote-key-management' : 'main';
+    const directory = join(parent, npmReleaseId ? 'cocos-platform-protection-npm' : 'cocos-platform-protection');
+    // An explicit release ID makes the publisher dispatch a new build instead of reusing a CDN release.
+    const args = npmReleaseId
+        ? ['--', '--ref', branch, '--partner', partner, '--env', environment, '--release-id', npmReleaseId]
+        : ['--', '--partner', 'cocos-cli'];
     const lock = join(parent, '.cocos-platform-protection-release.lock');
-    try {
-        await fs.mkdir(lock);
-    } catch (error) {
-        if (error.code !== 'EEXIST') throw error;
-        throw new Error('A platform protection release already holds ' + lock);
-    }
-    try {
-        await checkoutMain(parent, directory, repository);
-        return await runPublisher(directory);
-    } finally {
-        await fs.rmdir(lock);
-    }
+    return withDirectoryLock(lock, async () => {
+        await checkoutBranch(parent, directory, repository, branch);
+        return runPublisher(directory, args, downloadBase);
+    }, {
+        timeoutMs: 1000,
+        preserveEmpty: true,
+        timeoutMessage: owner => owner ? undefined :
+            'A legacy platform release may still hold ' + lock + '. Remove it only after confirming that release has stopped.',
+    });
 }
 
 module.exports = { republishPlatformNpm };

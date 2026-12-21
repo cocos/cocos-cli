@@ -9,6 +9,7 @@ jest.mock('fs-extra', () => ({}));
 jest.mock('../manager/plugin', () => ({
     pluginManager: {
         ensurePlatform: jest.fn(async () => true),
+        usePlatformKey: jest.fn(async () => undefined),
         getOptionsByPlatform: jest.fn(async () => ({})),
         checkPlatform: mockCheckPlatform,
         checkOptions: jest.fn(async (options: object) => options),

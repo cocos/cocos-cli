@@ -26,6 +26,26 @@ type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions)
  */
 export const OAUTH_CLIENT_ID = 'cocos-cli';
 
+/**
+ * The client this program runs as. COCOS_OAUTH_CLIENT_ID names another registered client, which is how a
+ * partner's platform runs this program under its own identity; without it the client is the one above.
+ *
+ * Only the client above signs in here (startLogin). Another client takes the token its platform provides
+ * (build-token.ts), so a sign-in made as that client would be read by nothing, and it would replace the one
+ * stored for the client above.
+ */
+export function resolveClientId(env: NodeJS.ProcessEnv = process.env): string {
+    const value = env.COCOS_OAUTH_CLIENT_ID?.trim();
+    if (!value) {
+        return OAUTH_CLIENT_ID;
+    }
+    // RFC 6749 appendix A.1: visible ASCII. It goes into a URL and a form body, never into a shell.
+    if (!/^[\x21-\x7e]+$/.test(value)) {
+        throw new Error('COCOS_OAUTH_CLIENT_ID is not a valid client id.');
+    }
+    return value;
+}
+
 /** Where the endpoints are when the service publishes no metadata. */
 export const OAUTH_PATHS = {
     authorize: '/authorize',
@@ -104,6 +124,13 @@ export interface TokenSession {
     refresh_token?: string;
     /** Unix milliseconds, computed from the token response's `expires_in` when it arrives. */
     expire_at: number;
+    /** The client the sign-in was made as: OAUTH_CLIENT_ID, which a session written before this was recorded does not name. */
+    client_id?: string;
+}
+
+/** The client a stored session belongs to. */
+export function sessionClientId(session: TokenSession): string {
+    return session.client_id ?? OAUTH_CLIENT_ID;
 }
 
 export interface PkcePair {
@@ -126,10 +153,12 @@ export function defaultSessionFile(): string {
     return join(homedir(), '.cocos-cli', 'auth.json');
 }
 
-export function buildAuthorizeUrl(authorizationEndpoint: string, redirectUri: string, state: string, challenge: string): string {
+export function buildAuthorizeUrl(
+    authorizationEndpoint: string, redirectUri: string, state: string, challenge: string, clientId: string = OAUTH_CLIENT_ID,
+): string {
     const url = new URL(authorizationEndpoint);
     url.searchParams.set('response_type', 'code');
-    url.searchParams.set('client_id', OAUTH_CLIENT_ID);
+    url.searchParams.set('client_id', clientId);
     url.searchParams.set('redirect_uri', redirectUri);
     url.searchParams.set('state', state);
     url.searchParams.set('code_challenge', challenge);
@@ -320,6 +349,8 @@ export interface AuthCodeGrant {
     redirectUri: string;
     /** The verifier whose challenge was sent in the authorization request. */
     codeVerifier: string;
+    /** Must be the client of the authorization request. Without it: OAUTH_CLIENT_ID. */
+    clientId?: string;
 }
 
 export async function exchangeAuthCode(
@@ -333,7 +364,7 @@ export async function exchangeAuthCode(
         grant_type: 'authorization_code',
         code: grant.code,
         redirect_uri: grant.redirectUri,
-        client_id: OAUTH_CLIENT_ID,
+        client_id: grant.clientId ?? OAUTH_CLIENT_ID,
         code_verifier: grant.codeVerifier,
     });
     return requestToken(tokenEndpoint, {
@@ -357,7 +388,11 @@ export async function startLogin(options: {
     metadataTimeoutMs?: number;
 }): Promise<void> {
     const log = options.log ?? ((line: string) => console.log(line));
-    // Fail on a bad COCOS_AUTH_URL or COCOS_TOKEN_URL before opening a browser or accepting a callback.
+    // Fail on a bad COCOS_AUTH_URL, COCOS_TOKEN_URL or COCOS_OAUTH_CLIENT_ID before opening a browser or accepting a callback.
+    const clientId = resolveClientId();
+    if (clientId !== OAUTH_CLIENT_ID) {
+        throw new Error(`cocos auth signs in as the client ${OAUTH_CLIENT_ID}, and COCOS_OAUTH_CLIENT_ID names ${clientId}. Another client does not sign in here: its platform provides the access token of its builds. Nothing was signed in, and the stored sign-in is unchanged. Unset COCOS_OAUTH_CLIENT_ID to sign in as ${OAUTH_CLIENT_ID}.`);
+    }
     const endpoints = await resolveEndpoints(process.env, options.fetchImpl, options.metadataTimeoutMs);
     const state = randomBytes(32).toString('base64url');
     // The verifier stays in this process; only its hash goes through the browser.
@@ -365,7 +400,7 @@ export async function startLogin(options: {
     const callback = await createLoginCallbackServer(state, { value: endpoints.issuer, required: endpoints.issuerRequired });
     const codePromise = callback.waitForCode();
     void codePromise.catch(() => undefined);
-    const authorizeUrl = buildAuthorizeUrl(endpoints.authorizationEndpoint, callback.redirectUri, state, pkce.challenge);
+    const authorizeUrl = buildAuthorizeUrl(endpoints.authorizationEndpoint, callback.redirectUri, state, pkce.challenge, clientId);
     log('Opening the browser to sign in.');
     log(authorizeUrl);
     const reportBrowserError = (error: unknown) => {
@@ -391,11 +426,12 @@ export async function startLogin(options: {
         ]);
         const tokens = await exchangeAuthCode(
             endpoints.tokenEndpoint,
-            { code, redirectUri: callback.redirectUri, codeVerifier: pkce.verifier },
+            { code, redirectUri: callback.redirectUri, codeVerifier: pkce.verifier, clientId },
             options.fetchImpl,
             options.tokenTimeoutMs ?? TOKEN_EXCHANGE_TIMEOUT_MS,
         );
-        writeSession(options.sessionFile, tokens);
+        // The session names its client, always the one of this program: a token of one client is not a sign-in for another.
+        writeSession(options.sessionFile, { ...tokens, client_id: clientId });
         log('Signed in.');
         log(`Expires: ${new Date(tokens.expire_at).toISOString()}`);
     } finally {
@@ -545,6 +581,7 @@ function isTokenSession(value: Partial<TokenSession>): value is TokenSession {
     return typeof value.access_token === 'string'
         && value.access_token.length > 0
         && (value.refresh_token === undefined || (typeof value.refresh_token === 'string' && value.refresh_token.length > 0))
+        && (value.client_id === undefined || (typeof value.client_id === 'string' && value.client_id.length > 0))
         && isValidExpireAt(value.expire_at);
 }
 

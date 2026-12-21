@@ -60,6 +60,11 @@ it('discovers artifacts and rejects recorded engine version mismatches', async (
         expect(await simulatorBuilder.isBuilt(engine)).toBe(false);
         await outputFile(join(manifest.artifactRoot, manifest.entry), 'test artifact');
         expect(await simulatorBuilder.getExecutablePath(engine)).toBe(join(manifest.artifactRoot, manifest.entry));
+        const builtAt = '2026-01-01T00:00:00.000Z';
+        await outputJSON(join(manifest.artifactRoot, 'simulator-artifact.json'), {
+            formatVersion: 1, kind: 'native', platform: process.platform, arch: process.arch, engineVersion: '4.0.0', builtAt,
+        });
+        expect((await simulatorBuilder.getManifest(engine))?.builtAt).toBe(builtAt);
         await outputJSON(join(manifest.artifactRoot, 'simulator-artifact.json'), {
             formatVersion: 1, kind: 'native', platform: process.platform, arch: process.arch, engineVersion: '3.0.0',
         });
