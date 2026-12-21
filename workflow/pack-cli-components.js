@@ -31,6 +31,7 @@ const { spawnSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
 const { planSdk, isExcludedName } = require('./pack-sdk');
 const { platformRuntimePath, platformRuntimeContent } = require('./release-files');
+const { foreignHostTool } = require('./host-tools');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { writeArchive } = require('./pack-engine-parts');
 const { partnerName } = require('./platform-npm-record.cjs');
@@ -318,6 +319,7 @@ async function planPlatformPlugins(directory, platformLockSha256) {
             } else if (stat.isFile()) {
                 const destination = `${PLATFORMS_DIR}/${entry}${relative}`;
                 if (!platformRuntimePath(destination, { includeDependencies: true })) return;
+                if (foreignHostTool(destination, process.platform, real)) return;
                 const content = await platformRuntimeContent(real, destination);
                 files.push({ source: real, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
             }

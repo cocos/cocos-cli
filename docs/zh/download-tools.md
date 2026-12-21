@@ -39,13 +39,12 @@ node workflow/download-tools.js
 - mali_win32 - Mali GPU 工具
 - libwebp_win32 - WebP 图像处理
 - openSSLWin64 - SSL 加密库
-- Python27-win32 - Python 2.7
 - astc-encoder - ASTC 纹理编码器
 - xiaomi-pack-tools - 小米打包工具
 - lightmap-tools - 光照贴图工具
 - LightFX - UV 展开工具
 - cmft - 立方体贴图工具
-- cmake - 构建工具
+- cmake - 命令行构建工具、运行模块、模板、许可声明及 Windows 资源编译助手 cmcldeps
 - windows-process-tree - 进程树工具
 
 ### macOS 平台工具
@@ -58,7 +57,7 @@ node workflow/download-tools.js
 - lightmap-tools - 光照贴图工具
 - LightFX - UV 展开工具
 - cmft - 立方体贴图工具
-- cmake - 构建工具
+- cmake - 通用架构命令行构建工具、运行模块、模板及许可声明
 - process-info - 进程信息工具
 
 ### 通用工具
@@ -76,7 +75,6 @@ static/tools/
 ├── mali_win32/
 ├── libwebp_win32/
 ├── openSSLWin64/
-├── Python27-win32/
 ├── astc-encoder/
 ├── xiaomi-pack-tools/
 ├── lightmap-tools/

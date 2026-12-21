@@ -92,6 +92,34 @@ test('CLI dry-run leaves legacy HTTP tools untouched and packing upgrades only i
     assert.equal(calls.length, 1);
 });
 
+test('CLI snapshot upgrades full CMake and drops stale Python directories and records', async t => {
+    const options = fixture(t);
+    const { ToolDownloader, getToolsForPlatform } = require('../download-tools');
+    const tool = getToolsForPlatform().find(item => item.dist === 'cmake');
+    if (!tool) return t.skip('No bundled CMake on this host');
+    const manifest = 'static/tools/manifest.json';
+    const old = { cmake: tool.source, 'Python27-win32': { url: 'old' } };
+    write(options.source, manifest, old);
+    write(options.source, 'static/tools/Python27-win32/Python27/python.exe', 'legacy');
+    write(options.source, 'static/tools/cmake/bin/ctest', 'full');
+    t.mock.method(ToolDownloader.prototype, 'downloadFile', async (url, file) => {
+        assert.equal(url, tool.url);
+        const zip = new (require('jszip'))();
+        zip.file(tool.requiredFile, 'runtime');
+        fs.writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }));
+    });
+    await packSdk({ ...options, dryRun: true });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.source, manifest))), old);
+    await packSdk(options);
+    const output = path.join(options.output, 'static/tools');
+    assert.equal(fs.existsSync(path.join(output, 'Python27-win32')), false);
+    assert.equal(fs.existsSync(path.join(output, 'cmake/bin/ctest')), false);
+    assert.equal(fs.readFileSync(path.join(output, 'cmake', tool.requiredFile), 'utf8'), 'runtime');
+    const records = JSON.parse(fs.readFileSync(path.join(options.output, manifest)));
+    assert.deepEqual(Object.keys(records), ['cmake']);
+    assert.equal(records.cmake.sha256, tool.sha256);
+});
+
 test('CLI snapshot keeps platform runtime assets while omitting adapter sources, maps and foreign tools', async t => {
     const options = fixture(t);
     const platform = 'packages/platforms/example/';

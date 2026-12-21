@@ -11,11 +11,12 @@ const semver = require('semver');
 const { assertSdkComplete, resolveEnginePath } = require('./engine-path');
 const { readGitCommit, hasGitChanges, runCommand } = require('./utils');
 const { platformArtifacts } = require('./build-simulator');
+const { foreignHostTool } = require('./host-tools');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
 
 const { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent,
     installPlatformDependencies, legacySceneRuntimeFiles } = require('./release-files');
-const { ToolDownloader, getToolsForPlatform } = require('./download-tools');
+const { ToolDownloader, getToolsForPlatform, isKnownToolUrl } = require('./download-tools');
 const hostToolDirs = new Set(getToolsForPlatform().map(tool => tool.dist));
 const CLI_TYPES = ['packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts'];
 // Windows MAX_PATH (260) minus typical install root + "resources/toolchain/cli/" (~95 chars) leaves ~160 chars for CLI-relative paths.
@@ -142,6 +143,7 @@ async function scanUnit(unit, kind) {
             const next = new Set(ancestors).add(real);
             for (const entry of await fsp.readdir(source)) await walk(path.join(source, entry), relative ? `${relative}/${entry}` : entry, next);
         } else if (stat.isFile()) {
+            if (kind === 'cli' && foreignHostTool(destination, process.platform, source)) return;
             const content = kind === 'cli' && isPlatformPath(destination) ? await platformRuntimeContent(source, destination) : undefined;
             files.push({ source, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
         }
@@ -177,7 +179,7 @@ async function prepareSnapshotTools(root, dryRun) {
     const refresh = [];
     for (const [index, tool] of tools.entries()) {
         const record = downloader.manifest[tool.dist];
-        if (!record || ![tool.url, tool.url.replace('https:', 'http:')].includes(record.url)) {
+        if (!record || !isKnownToolUrl(tool, record.url)) {
             throw new Error('Unexpected tool origin for ' + tool.dist + '. Run npm run download-tools.');
         }
         downloader.checkPaths(path.join(downloader.toolsDir, tool.dist));
@@ -191,7 +193,7 @@ async function prepareSnapshotTools(root, dryRun) {
         }
     }
     if (refresh.length) console.warn('Tools requiring verified download before packing: ' + refresh.join(', '));
-    if (downloader.manifestDirty) downloader.saveManifest();
+    if (!dryRun && downloader.manifestDirty) downloader.saveManifest();
     if (!dryRun && tools.length) downloader.cleanupTempDir();
 }
 

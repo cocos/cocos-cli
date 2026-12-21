@@ -6,6 +6,7 @@ const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { assertEncryptedModules } = require('./platform-npm-record.cjs');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
+const { foreignHostTool } = require('./host-tools');
 
 const cliRoot = resolve(__dirname, '..');
 
@@ -55,11 +56,15 @@ function platformEntryPath(entry) {
 
 async function prepareReleaseFiles(options) {
     const prepared = await selectReleaseFiles(options);
+    // Release extensions may replace the local plugin tree with downloaded files.
     const host = process.platform + '-' + process.arch;
     const platformFiles = new Map();
     const platformManifests = new Map();
+    const excluded = new Set();
     for (const file of prepared.files) {
-        if (file.path.startsWith('packages/platforms/')) platformFiles.set(file.path, file);
+        if (!file.path.startsWith('packages/platforms/')) continue;
+        if (foreignHostTool(file.path, process.platform, file.source || join(options.root, file.path), file.content)) excluded.add(file);
+        else platformFiles.set(file.path, file);
     }
     async function readJson(file) {
         const source = options.target === 'cli-sdk' && file.source ? file.source : join(options.root, file.path);
@@ -98,7 +103,8 @@ async function prepareReleaseFiles(options) {
         const ids = await readJson(platformFiles.get(prefix + 'loader/modules.json'));
         assertEncryptedModules(ids, platformFiles, match[1], prefix);
     }
-    return { ...prepared, platformManifests };
+    const files = excluded.size ? prepared.files.filter(file => !excluded.has(file)) : prepared.files;
+    return { ...prepared, files, platformManifests };
 }
 
 async function selectReleaseFiles({ root, files, target, dryRun = false, publishPlatformNpm = true }) {

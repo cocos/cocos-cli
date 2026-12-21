@@ -2,8 +2,9 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { copy } = require('fs-extra');
 const { matchesInstallation } = require('./tool-integrity');
+const { foreignHostTool } = require('./host-tools');
 const { globby } = require('globby');
-const { getToolsForPlatform, platformVariantToolDirs } = require('./download-tools');
+const { getToolsForPlatform, isKnownToolUrl, platformVariantToolDirs } = require('./download-tools');
 const { runCommand } = require('./utils');
 
 const privateFiles = ['**/.npmrc', '**/.env', '**/.env.*', 'workflow/test/**', 'workflow/*.test.cjs'];
@@ -85,7 +86,8 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform,
     const inputs = receiptPath ? [path.resolve(receiptPath), path.resolve(path.dirname(receiptPath), artifactName)] : [];
     const platformRuntimeFiles = platformFiles.filter(file => platformRuntimePath(file, { includeDependencies: true, target: platform + '-' + process.arch }));
     const files = [...projectFiles, ...toolFiles, ...platformRuntimeFiles].filter(file =>
-        !inputs.some(input => path.relative(input, path.join(rootDir, file)) === ''));
+        !inputs.some(input => path.relative(input, path.join(rootDir, file)) === '')
+        && !foreignHostTool(file, platform, path.join(rootDir, file)));
     const sourceManifest = toolFiles.includes(toolManifestPath)
         ? JSON.parse(await fs.readFile(path.join(rootDir, toolManifestPath), 'utf8')) : {};
     const installed = new Set(toolFiles.map(file => file.split('/')[2]));
@@ -109,10 +111,11 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform,
 
 function filterToolManifest(platform, installed, sourceManifest, { dryRun = false } = {}) {
     const toolManifest = {};
-    for (const { dist, url } of getToolsForPlatform(platform)) {
+    for (const tool of getToolsForPlatform(platform)) {
+        const { dist, url } = tool;
         if (!installed.has(dist)) continue;
         const record = sourceManifest[dist];
-        const legacy = dryRun && record?.url === url.replace('https:', 'http:');
+        const legacy = dryRun && isKnownToolUrl(tool, record?.url);
         if (platformVariantToolDirs.has(dist) && record?.url !== url && !legacy) {
             throw new Error(`Tool ${dist} has no matching download record for ${platform}. Check the setup:dev tool download log.`);
         }
@@ -151,6 +154,17 @@ async function removePrivateReleaseFiles(dir) {
     }
 }
 
+// npm install / rebuild can bring back prebuilt tools after the input scan.
+async function removeForeignDependencyTools(dir, platform = process.platform) {
+    const files = await globby('**/node_modules/**', {
+        cwd: dir, followSymbolicLinks: false, expandDirectories: false, ignore: ['packages/engine/**'],
+    });
+    for (const file of files) {
+        const absolute = path.join(dir, file);
+        if (foreignHostTool(file, platform, absolute)) await fs.unlink(absolute);
+    }
+}
+
 // setup-dev writes references to the temporary Engine SDK into the developer's workspace.
 // Restore the original bytes even if the build subprocess exits unsuccessfully.
 async function withTemporaryCcDeclaration(root, build) {
@@ -177,4 +191,4 @@ async function installPlatformDependencies(root, platforms) {
 }
 
 module.exports = { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent, collectReleaseFiles, copyReleaseFile,
-    removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath, legacySceneRuntimeFiles };
+    removeForeignDependencyTools, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath, legacySceneRuntimeFiles };

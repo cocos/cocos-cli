@@ -7,7 +7,7 @@ const { Command } = require('commander');
 const gulp = require('gulp');
 const { runCommand, runTscCommand, zipArchive, publishArchive } = require('./utils');
 const { materializeAssetDbWorkspace } = require('./materialize-asset-db-workspace');
-const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath } = require('./release-files');
+const { collectReleaseFiles, copyReleaseFile, removeForeignDependencyTools, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath } = require('./release-files');
 const { sourceIdentity, prepareReleaseSource, verifyPinnedExternal, downloadEngineSdk, inspectReleaseEngine, verifyEnginePayload, validateReleaseEngine, prepareReleaseEngineArchive,
     publishEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
 const { sdkArchiveUrl, enginePartsFilename } = require('./sdk-archive-url');
@@ -553,6 +553,7 @@ async function buildRelease(config, outputs) {
         if (config.type === 'nodejs') {
             await runCommand('npm', ['run', 'rebuild:node-gyp'], { cwd: extensionDir() });
         }
+        await removeForeignDependencyTools(extensionDir());
     };
 
     const bundleEngine = async () => {

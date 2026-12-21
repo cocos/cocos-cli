@@ -505,21 +505,25 @@ test('release excludes packaging rules and PinK validation but keeps platform en
 
 test('release copies only matching host tools and keeps shared tools and target plugins', async t => {
     const root = fixture(t);
-    const windowsFiles = ['static/tools/PVRTexTool_win32/PVRTexToolCLI.exe', 'static/tools/unzip.exe/unzip.exe'];
-    const macFiles = ['static/tools/PVRTexTool_darwin/PVRTexToolCLI', 'static/tools/process-info/mac_arm.node'];
-    const sharedFiles = ['static/tools/cmake/bin/tool', 'static/tools/keystore/debug.keystore',
+    const adb = 'static/tools/xiaomi-pack-tools/node_modules/adb-driver/bin/';
+    const windowsFiles = ['static/tools/PVRTexTool_win32/PVRTexToolCLI.exe', 'static/tools/unzip.exe/unzip.exe',
+        'static/tools/cmake/bin/cmake.exe', 'static/tools/cmake/bin/cmcldeps.exe', adb + 'window/adb.exe'];
+    const macFiles = ['static/tools/PVRTexTool_darwin/PVRTexToolCLI', 'static/tools/process-info/mac_arm.node',
+        'static/tools/cmake/bin/cmake', adb + 'mac/adb'];
+    const sharedFiles = ['static/tools/cmake/share/cmake-4.4/Modules/Platform/Darwin.cmake', 'static/tools/keystore/debug.keystore',
         'static/build-templates/android/marker', 'packages/platforms/wechatgame/dist/index.js'];
     const excludedFiles = ['static/tools/.sdk-tool-integrity.json', 'static/tools/unknown/old-tool', '.publish/old-release/file',
         '.temp/broken-tool.zip', 'temp/engine-sdk/old/bin/loader.js', 'packages/engine/bin/loader.js', 'config.local.json',
         '.npmrc', '.env', '.env.local', 'workflow/test/example.test.cjs', 'workflow/postinstall.test.cjs',
         'packages/platforms/wechatgame/node_modules/demo/.npmrc', 'packages/platforms/wechatgame/dist/.env.test',
-        'static/tools/cmake/.npmrc'];
+        'static/tools/cmake/.npmrc', 'static/tools/Python27-win32/Python27/python.exe', adb + 'linux/adb'];
     for (const file of [...windowsFiles, ...macFiles, ...sharedFiles, ...excludedFiles]) write(root, file);
 
     for (const [platform, keep, remove] of [['win32', windowsFiles, macFiles], ['darwin', macFiles, windowsFiles]]) {
         const other = platform === 'win32' ? 'darwin' : 'win32';
         const manifest = Object.fromEntries([...getToolsForPlatform(other), ...getToolsForPlatform(platform)]
             .map(({ dist, url }) => [dist, { url }]));
+        manifest['Python27-win32'] = { url: 'old' };
         write(root, toolManifestPath, manifest);
         const result = await collectReleaseFiles(root, ['.publish/**'], platform);
         assert.deepEqual(result.files.sort(), [toolManifestPath, ...keep, ...sharedFiles].sort());
@@ -527,6 +531,33 @@ test('release copies only matching host tools and keeps shared tools and target 
         assert.deepEqual(result.toolManifest, Object.fromEntries(names.map(name => [name, manifest[name]])));
         assert(remove.every(file => fs.existsSync(path.join(root, file))));
         assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, toolManifestPath))), manifest);
+    }
+});
+
+test('host tools are filtered after npm install without altering the Engine SDK or target scripts', async t => {
+    const { removeForeignDependencyTools } = require('../release-files');
+    const { foreignHostTool } = require('../host-tools');
+    for (const platform of ['win32', 'darwin']) {
+        const root = fixture(t);
+        const mac = platform === 'darwin';
+        const files = {
+            'node_modules/@cocos/fbx2gltf/bin/Darwin/FBX2glTF': mac,
+            'node_modules/@cocos/fbx-gltf-conv/bin/win32/FBX-glTF-conv.exe': !mac,
+            'node_modules/gl/deps/windows/dll/libEGL.dll': !mac,
+            'node_modules/gl/deps/darwin/dylib/libEGL.dylib': mac,
+            'node_modules/bare-os/prebuilds/darwin-arm64/os.bare': mac,
+            'node_modules/bare-os/prebuilds/win32-x64/os.bare': !mac,
+            'packages/engine/node_modules/gl/deps/windows/dll/libEGL.dll': true,
+            'node_modules/clipboardy/lib/macos.js': true,
+            'packages/platforms/example/node_modules/v-unzip/bin/unzip.exe': !mac,
+        };
+        for (const file of Object.keys(files)) write(root, file);
+        await removeForeignDependencyTools(root, platform);
+        for (const [file, keep] of Object.entries(files)) assert.equal(fs.existsSync(path.join(root, file)), keep, file);
+        const tool = 'packages/platforms/test/tools/sign';
+        assert.equal(foreignHostTool(tool, platform, null, Buffer.from('cafebabe00000002', 'hex')), !mac);
+        assert.equal(foreignHostTool(tool + '.exe', platform), mac);
+        assert.equal(foreignHostTool(tool, platform, null, Buffer.from('#!/bin/sh')), false);
     }
 });
 

@@ -415,7 +415,11 @@ test('macOS components preserve signed tools, restore executable bits and notari
     await tar.extract({ file: plugin, cwd: dest });
     for (const [name, expected] of [[loader, signed], [tool, vendor], [unsignedTool, signedTool], [dylib, signedLibrary]]) {
         assert.deepEqual(await submission.file('sudv2@' + keyPartner + '/' + name).async('nodebuffer'), expected);
-        assert.deepEqual(fs.readFileSync(path.join(dest, partnerPrefix + name)), expected);
+        // A mocked signing identity exercises notarization on Windows too.
+        // The actual Windows component still must not contain Mac tools.
+        const packaged = path.join(dest, partnerPrefix + name);
+        if (process.platform === 'win32' && name !== loader) assert.ok(!fs.existsSync(packaged));
+        else assert.deepEqual(fs.readFileSync(packaged), expected);
     }
     const wechatFile = index.partners[keyPartner].components['platform-wechat-' + keyPartner].artifacts[host].file;
     fs.writeFileSync(plugin, await zip.file(wechatFile).async('nodebuffer'));
@@ -1608,18 +1612,19 @@ test('whether a file is machine-specific does not depend on its execute bit, whi
     const { root } = await fixture(t);
     // An ELF file that a package ships without the execute bit, as every file looks on Windows.
     const elf = extra => Buffer.from(`7f454c4602010100${extra}`, 'hex').toString('latin1');
-    const binary = path.join(root, 'node_modules/only-build/prebuilds/linux-x64/addon.bare');
-    write(root, 'node_modules/only-build/prebuilds/linux-x64/addon.bare', elf(''));
+    const relative = 'node_modules/only-build/prebuilds/' + host + '/addon.bare';
+    const binary = path.join(root, relative);
+    write(root, relative, elf(''));
     fs.chmodSync(binary, 0o644);
     const plain = await planned(root);
     assert.match(plain.revision, /^sha256:[0-9a-f]{64}$/);
-    assert.ok(plain.plan.hostFiles.has('node_modules/only-build/prebuilds/linux-x64/addon.bare'));
+    assert.ok(plain.plan.hostFiles.has(relative));
     fs.chmodSync(binary, 0o755);
     const executable = await planned(root);
     assert.equal(executable.revision, plain.revision);
     assert.deepEqual(executable.artifacts, plain.artifacts);
     // It is left out of the portable revision either way: changing it does not move the revision.
-    write(root, 'node_modules/only-build/prebuilds/linux-x64/addon.bare', elf('01'));
+    write(root, relative, elf('01'));
     fs.chmodSync(binary, 0o644);
     assert.equal((await planned(root)).revision, plain.revision);
 });
