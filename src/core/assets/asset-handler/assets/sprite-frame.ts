@@ -154,7 +154,12 @@ export const SpriteFrameHandler: AssetHandler = {
     },
     importer: {
         // 版本号如果变更，则会强制重新导入
-        version: '1.0.13',
+        version: '1.0.12',
+
+        // 仅重建旧编辑器标记过的裁切缓存，导入成功后标记会被移除。
+        async force(asset) {
+            return asset.userData.cropToBorderCenter === true;
+        },
 
         /**
          * 实际导入流程

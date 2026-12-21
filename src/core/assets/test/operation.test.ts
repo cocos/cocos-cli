@@ -163,6 +163,39 @@ describe('测试 db 的操作接口', function () {
             }
         });
 
+        it('refreshes only legacy center-cropped nine-slice caches once without a version change', async () => {
+            const filename = `${name}-cached-nine-slice.png`;
+            const url = `${TestGlobalEnv.testRootUrl}/${filename}`;
+            await assetManager.copyAsset('db://assets/default_btn_normal.png', url);
+            const image = assetManager.queryAsset(url)!;
+            const frame = image.subAssets.f9941;
+            const writes = jest.spyOn(frame, 'saveToLibrary');
+            try {
+                // Queue an unchanged parent just as AssetDB does when reopening a cached project.
+                const scan = async () => {
+                    const queue = image._assetDB.taskManager;
+                    queue.addTask(image);
+                    await queue.waitQueue();
+                };
+                frame.meta.ver = '1.0.12';
+                await scan();
+                expect(writes).not.toHaveBeenCalled();
+
+                Object.assign(frame.userData, { cropToBorderCenter: true, borderLeft: 2 });
+                await scan();
+                expect(writes).toHaveBeenCalledTimes(1);
+                const saved = readJSONSync(join(databasePath, `${filename}.meta`)).subMetas.f9941;
+                expect(saved.ver).toBe('1.0.12');
+                expect(saved.userData).not.toHaveProperty('cropToBorderCenter');
+                expect(readJSONSync(assetManager.queryAssetInfo(frame.uuid)!.library['.json']).content.capInsets[0]).toBe(2);
+
+                await scan();
+                expect(writes).toHaveBeenCalledTimes(1);
+            } finally {
+                writes.mockRestore();
+            }
+        });
+
         it('preserves nine-slice borders when reimporting a legacy center-cropped frame', async () => {
             const filename = `${name}-nine-slice.png`;
             await assetManager.copyAsset('db://assets/default_btn_normal.png', `${TestGlobalEnv.testRootUrl}/${filename}`);
@@ -183,7 +216,6 @@ describe('测试 db 的操作接口', function () {
                 originalSize: { width, height },
                 capInsets: [2, 3, 4, 5],
             });
-            expect(saved.ver).toBe('1.0.13');
             expect(saved.userData).not.toHaveProperty('cropToBorderCenter');
         });
 
