@@ -11,12 +11,18 @@ const semver = require('semver');
 const { assertSdkComplete, resolveEnginePath } = require('./engine-path');
 const { readGitCommit, hasGitChanges, runCommand } = require('./utils');
 const { platformArtifacts } = require('./build-simulator');
+const { foreignHostTool } = require('./host-tools');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
 
 const { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent,
     installPlatformDependencies, legacySceneRuntimeFiles } = require('./release-files');
-const { ToolDownloader, getToolsForPlatform } = require('./download-tools');
-const hostToolDirs = new Set(getToolsForPlatform().map(tool => tool.dist));
+const { ToolDownloader, getToolsForPlatform, isKnownToolUrl } = require('./download-tools');
+// Snapshots and PinK extras omit nested node_modules. These standalone npm
+// tools cannot run without them. Keep the full installations for release.js
+// and the independently packaged platform ZIPs, never cache a partial copy.
+const standaloneNpmTools = new Set(['xiaomi-pack-tools', 'quickgame-toolkit', 'huawei-rpk-tools']);
+const snapshotTools = getToolsForPlatform().filter(tool => !standaloneNpmTools.has(tool.dist));
+const hostToolDirs = new Set(snapshotTools.map(tool => tool.dist));
 const CLI_TYPES = ['packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts'];
 // Windows MAX_PATH (260) minus typical install root + "resources/toolchain/cli/" (~95 chars) leaves ~160 chars for CLI-relative paths.
 const MAX_CLI_RELATIVE_PATH_LENGTH = 160;
@@ -125,14 +131,19 @@ function excluded(relative, kind, dependency, packageName) {
     return false;
 }
 
-async function scanUnit(unit, kind) {
+async function scanUnit(unit, kind, trimmedTools, filteredTools) {
     const files = [];
     const packageName = unit.dependency ? unit.manifest?.name : undefined;
     async function walk(source, relative, ancestors) {
-        if (excluded(unit.dependency ? relative : slash(path.join(unit.destination, relative)), kind, unit.dependency, packageName)) return;
+        const destination = slash(path.join(unit.destination, relative));
+        function omit() {
+            if (!destination.startsWith('static/tools/')) return;
+            const dist = destination.split('/')[2];
+            if (hostToolDirs.has(dist)) trimmedTools?.add(dist);
+        }
+        if (excluded(unit.dependency ? relative : destination, kind, unit.dependency, packageName)) return omit();
         const real = await fsp.realpath(source);
         if (!inside(unit.root, real)) throw new Error(`SDK input link escapes source: ${source} -> ${real}`);
-        const destination = slash(path.join(unit.destination, relative));
         if (!unit.dependency && kind === 'cli' && isPlatformPath(destination) && real !== source) {
             throw new Error('Platform SDK inputs must not include symbolic links: ' + source);
         }
@@ -142,6 +153,10 @@ async function scanUnit(unit, kind) {
             const next = new Set(ancestors).add(real);
             for (const entry of await fsp.readdir(source)) await walk(path.join(source, entry), relative ? `${relative}/${entry}` : entry, next);
         } else if (stat.isFile()) {
+            if (kind === 'cli' && foreignHostTool(destination, process.platform, source)) {
+                if (unit.dependency) filteredTools?.push(destination);
+                return omit();
+            }
             const content = kind === 'cli' && isPlatformPath(destination) ? await platformRuntimeContent(source, destination) : undefined;
             files.push({ source, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
         }
@@ -173,11 +188,11 @@ function resolveSdkSource(kind, source) {
 
 async function prepareSnapshotTools(root, dryRun) {
     const downloader = new ToolDownloader({ projectRoot: root });
-    const tools = getToolsForPlatform().filter(tool => fs.existsSync(path.join(downloader.toolsDir, tool.dist)));
+    const tools = snapshotTools.filter(tool => fs.existsSync(path.join(downloader.toolsDir, tool.dist)));
     const refresh = [];
     for (const [index, tool] of tools.entries()) {
         const record = downloader.manifest[tool.dist];
-        if (!record || ![tool.url, tool.url.replace('https:', 'http:')].includes(record.url)) {
+        if (!record || !isKnownToolUrl(tool, record.url)) {
             throw new Error('Unexpected tool origin for ' + tool.dist + '. Run npm run download-tools.');
         }
         downloader.checkPaths(path.join(downloader.toolsDir, tool.dist));
@@ -191,7 +206,7 @@ async function prepareSnapshotTools(root, dryRun) {
         }
     }
     if (refresh.length) console.warn('Tools requiring verified download before packing: ' + refresh.join(', '));
-    if (downloader.manifestDirty) downloader.saveManifest();
+    if (!dryRun && downloader.manifestDirty) downloader.saveManifest();
     if (!dryRun && tools.length) downloader.cleanupTempDir();
 }
 
@@ -248,7 +263,9 @@ async function planSdk({ kind, source, dryRun = true, extraDependencies = [], pr
         .filter(relative => fs.existsSync(path.join(root, relative)))
         .map(relative => ({ source: path.join(root, relative), destination: relative, dependency: false, root }));
     for (const node of graph.nodes) units.push({ ...node, dependency: true, root });
-    const scans = await mapLimit(units, unit => scanUnit(unit, kind));
+    const trimmed = new Set();
+    const filteredTools = [];
+    const scans = await mapLimit(units, unit => scanUnit(unit, kind, trimmed, filteredTools));
     const files = new Map();
     for (const entry of scans.flat()) {
         if (files.has(entry.path)) throw new Error(`Duplicate SDK file: ${entry.path}`);
@@ -258,8 +275,8 @@ async function planSdk({ kind, source, dryRun = true, extraDependencies = [], pr
         const toolManifest = files.get('static/tools/manifest.json');
         if (toolManifest) {
             const records = readJson(toolManifest.source);
-            const installed = new Set([...files.keys()].filter(file => file.startsWith('static/tools/')).map(file => file.split('/')[2]));
-            const filtered = filterToolManifest(process.platform, installed, records, { dryRun });
+            const included = new Set([...files.keys()].filter(file => file.startsWith('static/tools/')));
+            const filtered = await filterToolManifest(root, process.platform, included, records, { trimmed, dryRun });
             toolManifest.content = Buffer.from(JSON.stringify(filtered, null, 2));
             toolManifest.bytes = toolManifest.content.length;
         }
@@ -280,7 +297,7 @@ async function planSdk({ kind, source, dryRun = true, extraDependencies = [], pr
     files.set('package.json', { path: 'package.json', content: packageBytes, bytes: packageBytes.length, mode: 0o644 });
     const sorted = [...files.values()].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     if (kind === 'cli' && sorted.some(entry => entry.path.startsWith('packages/engine/'))) throw new Error('CLI SDK unexpectedly contains Engine SDK');
-    return { kind, root, version: pkg.version, files: sorted, graph };
+    return { kind, root, version: pkg.version, files: sorted, graph, filteredTools };
 }
 
 async function fileHash(filename) {

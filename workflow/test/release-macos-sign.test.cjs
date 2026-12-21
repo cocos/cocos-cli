@@ -10,6 +10,7 @@ const {
     isMachOBinary,
     findNativeBinaries,
     signBinaryFile,
+    signArchivesAndNotarize,
     isRetryableCodesignError,
     selectNotarizationTargets,
 } = require('../release-macos-sign.cjs');
@@ -197,4 +198,65 @@ test('selectNotarizationTargets omits descendants already covered by a bundle di
 
     const selected = selectNotarizationTargets([qtBinary, qtFramework, adb, siblingFramework, qtFramework]);
     assert.deepEqual(selected, [adb, qtFramework, siblingFramework]);
+});
+
+test('SDK signs archived adb and universal binaries, preserves unrelated ZIPs and leaves no staging files', async t => {
+    const root = await createTempDir(t);
+    const JSZip = require('jszip');
+    const adb = 'node_modules/adb-driver/bin/mac/adb';
+    const zip = new JSZip();
+    zip.file(adb, MACHO_EXECUTE);
+    zip.file('node_modules/adb-driver/bin/window/adb.exe', 'Windows');
+    zip.file('lib/helper', FAT_DYLIB);
+    zip.file('lib/object', FAT_OBJECT);
+    zip.file('pack.js', 'pack');
+    const raw = await zip.generateAsync({ type: 'nodebuffer' });
+    const file = await writeFile(root, 'packages/platforms/honor/tools/tools.zip', raw);
+    const untouched = await writeFile(root, 'packages/platforms/honor/static/unused.zip', raw);
+    const plain = new JSZip().file('file.js', 'ok');
+    const original = await plain.generateAsync({ type: 'nodebuffer' });
+    const other = await writeFile(root, 'packages/platforms/other/tools/sub/tools.zip', original);
+    const archives = [];
+    const binaries = await findNativeBinaries(root, { archives });
+    assert.deepEqual(binaries, []);
+    assert.deepEqual(new Set(archives), new Set([file, other]));
+
+    const child = require('node:child_process');
+    const sync = require('node:fs');
+    const commands = t.mock.method(child, 'execFileSync', (cmd, args) => {
+        assert.equal(cmd, 'codesign');
+        assert.equal(args.at(-2), 'fixture');
+        sync.appendFileSync(args.at(-1), 'signed');
+    });
+    let valid = false;
+    t.mock.method(child, 'spawnSync', (cmd, args) => {
+        assert.equal(cmd, 'codesign');
+        const signed = sync.readFileSync(args.at(-1)).subarray(-6).toString() === 'signed';
+        return { status: signed ? 0 : 1, stderr: valid ? 'Authority=Developer ID Application: Test' : 'Signature=adhoc' };
+    });
+    const run = () => signArchivesAndNotarize(root, binaries, archives, 'fixture', { notarize: false });
+    await assert.rejects(run(), /Expected a valid Developer ID/);
+    assert.deepEqual(await fs.readFile(file), raw);
+    assert.deepEqual(await fs.readdir(root), ['packages']);
+    valid = true;
+    commands.mock.resetCalls();
+    await run();
+    assert.equal(commands.mock.callCount(), 2);
+    const result = await JSZip.loadAsync(await fs.readFile(file), { checkCRC32: true });
+    assert.equal(result.file('node_modules/adb-driver/bin/window/adb.exe'), null);
+    assert.equal(result.file(adb).unixPermissions, 0o100755);
+    for (const [name, bytes] of [[adb, MACHO_EXECUTE], ['lib/helper', FAT_DYLIB]]) {
+        assert.deepEqual(await result.file(name).async('nodebuffer'), Buffer.concat([bytes, Buffer.from('signed')]));
+    }
+    assert.deepEqual(await result.file('lib/object').async('nodebuffer'), FAT_OBJECT);
+    assert.equal(await result.file('pack.js').async('string'), 'pack');
+    assert.deepEqual(await fs.readFile(untouched), raw);
+    assert.deepEqual(await fs.readFile(other), original);
+    assert.deepEqual(await fs.readdir(root), ['packages']);
+    // Already verified vendor signatures survive another pass.
+    await run();
+    assert.equal(commands.mock.callCount(), 2);
+    zip.file(adb, 'invalid executable');
+    await fs.writeFile(file, await zip.generateAsync({ type: 'nodebuffer' }));
+    await assert.rejects(run(), /Invalid macOS adb/);
 });

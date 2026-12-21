@@ -45,12 +45,6 @@ const tools = {
             requiredFile: 'bin/openssl.exe',
         },
         {
-            url: 'https://download.cocos.com/CocosSDK/tools/Python27-win32.zip',
-            sha256: 'd06cbee4dc0f80e00e4f4d51f8b79b1fde9245098cd985f004e1361b0de51f30',
-            dist: 'Python27-win32',
-            requiredFile: 'Python27/python.exe',
-        },
-        {
             url: 'https://download.cocos.com/CocosSDK/tools/astcenc/astcenc-win32-5.2.0-250220.zip',
             sha256: 'b048ca840c909e98d3acdcdbfe130dd335f89b0886985705ef92e657f9e48533',
             dist: 'astc-encoder',
@@ -85,8 +79,12 @@ const tools = {
             essential: true,
         },
         {
-            url: 'https://download.cocos.com/CocosSDK/tools/cmake-4.4.2-windows-x86_64.zip',
-            sha256: 'd488edf80097f9756f7e09d4ff54a74a028af27ddb63a0a9f8cfe78cb89d322f',
+            url: 'https://download.cocos.com/CocosSDK/tools/cmake-4.4.2-windows-x86_64-cli.zip',
+            sha256: 'd1f9f8a5bd296a32445abd23480046f14df9eb47dea76a365d2eb0d3bd6bc1b1',
+            source: {
+                url: 'https://download.cocos.com/CocosSDK/tools/cmake-4.4.2-windows-x86_64.zip',
+                sha256: 'd488edf80097f9756f7e09d4ff54a74a028af27ddb63a0a9f8cfe78cb89d322f',
+            },
             dist: 'cmake',
             requiredFile: 'bin/cmake.exe',
             essential: true,
@@ -154,8 +152,12 @@ const tools = {
             essential: true,
         },
         {
-            url: 'https://download.cocos.com/CocosSDK/tools/cmake-4.4.2-macos-universal.zip',
-            sha256: '1b5c15807e1422957162279c3aab3dfd8e87b79764da2cc070ef0e258201e5ea',
+            url: 'https://download.cocos.com/CocosSDK/tools/cmake-4.4.2-macos-universal-cli.zip',
+            sha256: '38805ceea2e19d5647ff024c31544616b5a6170d7acc18ea7fd998cb538c3e7c',
+            source: {
+                url: 'https://download.cocos.com/CocosSDK/tools/cmake-4.4.2-macos-universal.zip',
+                sha256: '1b5c15807e1422957162279c3aab3dfd8e87b79764da2cc070ef0e258201e5ea',
+            },
             dist: 'cmake',
             requiredFile: 'bin/cmake',
             essential: true,
@@ -197,6 +199,11 @@ function getToolsForPlatform(platform = process.platform) {
     return [...(tools[platform] || []), ...tools.common];
 }
 
+// Snapshot packing may refresh an existing full CMake installation in place.
+function isKnownToolUrl(tool, url) {
+    return [tool.url, tool.source?.url].some(origin => origin && (url === origin || url === origin.replace('https:', 'http:')));
+}
+
 function containsToolFiles(directory, requiredFile) {
     if (!fs.lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) return false;
     if (requiredFile) {
@@ -234,7 +241,8 @@ class ToolDownloader {
 
         // 加载已存在的 manifest（如果存在）
         this.manifest = this.loadManifestLocalFile();
-        this.manifestDirty = false;
+        this.manifestDirty = Object.hasOwn(this.manifest, 'Python27-win32');
+        delete this.manifest['Python27-win32'];
     }
 
     // 确保目录存在
@@ -297,10 +305,10 @@ class ToolDownloader {
                 console.log(`Downloaded ${path.basename(destPath)} (${this.formatBytes(size)})`);
                 return; // 成功则退出
             } catch (error) {
-                console.log(`\n⚠️  下载失败 (尝试 ${attempt}/${retries}): ${error.message}`);
-
                 // 清理失败的文件
                 fs.rmSync(partial, { force: true });
+                if (error.statusCode === 404) throw error;
+                console.log(`\n⚠️  下载失败 (尝试 ${attempt}/${retries}): ${error.message}`);
 
                 if (attempt === retries) {
                     throw error; // 最后一次尝试失败，抛出错误
@@ -332,7 +340,7 @@ class ToolDownloader {
                 if (address.protocol === 'https:' && next.protocol !== 'https:') throw new Error('Insecure tool download redirect');
                 return this._downloadFileSingle(next, destPath, redirects + 1);
             }
-            throw new Error(`HTTP ${response.statusCode}: ${response.statusMessage}`);
+            throw Object.assign(new Error(`HTTP ${response.statusCode}: ${response.statusMessage}`), { statusCode: response.statusCode });
         }
         // Wait for the file to close and propagate interrupted responses and disk errors to the retry loop.
         await pipeline(response, fs.createWriteStream(destPath, { flags: 'wx' }));
@@ -472,7 +480,29 @@ class ToolDownloader {
         }
     }
 
-    // 主处理函数
+    async downloadTool(tool, destination) {
+        try {
+            await this.downloadFile(tool.url, destination, 3, tool.sha256);
+        } catch (error) {
+            // Before the slim ZIP is published, produce exactly the same bytes
+            // from the pinned full distribution. Never mask a checksum failure.
+            if (!tool.source || error.statusCode !== 404) throw error;
+            console.log('Preparing bundled CMake from the full distribution');
+            const source = destination + '.' + randomUUID() + '.source';
+            try {
+                await this.downloadFile(tool.source.url, source, 3, tool.source.sha256);
+                const runtime = await require('./cmake-runtime').cmakeRuntime(await fs.promises.readFile(source));
+                if (createHash('sha256').update(runtime).digest('hex') !== tool.sha256) {
+                    throw new Error('CMake runtime SHA-256 mismatch');
+                }
+                await fs.promises.writeFile(source, runtime);
+                fs.renameSync(source, destination);
+            } finally {
+                fs.rmSync(source, { force: true });
+            }
+        }
+    }
+
     async processTool(tool, index, total) {
         const progress = `[${index + 1}/${total}]`;
         console.log(`\n${progress} 处理: ${tool.dist}`);
@@ -490,7 +520,7 @@ class ToolDownloader {
                 return { success: true, skipped: true };
             }
 
-            await this.downloadFile(tool.url, tempFilePath, 3, tool.sha256);
+            await this.downloadTool(tool, tempFilePath);
 
             const digest = this.isArchiveFile(tempFilePath)
                 ? await this.extractFile(tempFilePath, targetDir, tool.requiredFile)
@@ -622,4 +652,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { ToolDownloader, getToolsForPlatform, platformVariantToolDirs };
+module.exports = { ToolDownloader, getToolsForPlatform, isKnownToolUrl, platformVariantToolDirs };

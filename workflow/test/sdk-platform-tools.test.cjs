@@ -30,6 +30,48 @@ function downloader(root, fail = false) {
     };
     return value;
 }
+test('a missing CMake runtime is rebuilt from a pinned source, never from a bad download', async t => {
+    const { cmakeRuntime } = require('../cmake-runtime');
+    const JSZip = require('jszip');
+    const digest = bytes => require('node:crypto').createHash('sha256').update(bytes).digest('hex');
+    const root = fixture(t);
+    const dest = path.join(root, 'runtime.zip');
+    const d = new ToolDownloader({ projectRoot: root });
+    for (const platform of ['win32', 'darwin']) {
+        const tools = getToolsForPlatform(platform);
+        assert.ok(!tools.some(tool => tool.dist === 'Python27-win32'));
+        const tool = tools.find(item => item.dist === 'cmake');
+        const zip = new JSZip();
+        const keep = [tool.requiredFile, 'share/cmake-4.4/Modules/Platform/Darwin.cmake',
+            'share/cmake-4.4/Templates/sample', 'share/cmake-4.4/Licenses/LGPLv3.txt'];
+        if (platform === 'win32') keep.push('bin/cmcldeps.exe');
+        for (const name of [...keep, 'doc/cmake/LICENSE.rst', 'doc/cmake/cmzstd/LICENSE', 'doc/cmake/html/index.html',
+            'bin/ctest.exe', 'bin/cpack', 'bin/ccmake', 'bin/cmake-gui', 'man/cmake', 'share/cmake-4.4/Help/index.rst',
+            'MacOS/CMake', 'Resources/icon', 'PlugIns/plugin', 'Frameworks/QtCore']) zip.file(name, name);
+        const original = await zip.generateAsync({ type: 'nodebuffer' });
+        const runtime = await cmakeRuntime(original);
+        const result = await JSZip.loadAsync(runtime);
+        assert.deepEqual(Object.keys(result.files).sort(), [...keep, 'share/cmake-4.4/Licenses/LICENSE.rst',
+            'share/cmake-4.4/Licenses/cmzstd/LICENSE'].sort());
+        assert.equal(await result.file(tool.requiredFile).async('string'), tool.requiredFile);
+        assert.ok(result.file(tool.requiredFile).unixPermissions & 0o111);
+        const requests = [];
+        d._downloadFileSingle = async (url, file) => {
+            requests.push(url);
+            if (url === tool.url) throw Object.assign(Error('missing'), { statusCode: 404 });
+            fs.writeFileSync(file, original);
+        };
+        await d.downloadTool({ ...tool, sha256: digest(runtime), source: { ...tool.source, sha256: digest(original) } }, dest);
+        assert.deepEqual(requests, [tool.url, tool.source.url]);
+        assert.deepEqual(fs.readFileSync(dest), runtime);
+        await assert.rejects(d.downloadTool({ ...tool, source: { ...tool.source, sha256: digest(original) } }, dest), /runtime SHA-256 mismatch/);
+        assert.deepEqual(fs.readdirSync(root), ['runtime.zip']);
+        d.downloadFile = async url => { assert.equal(url, tool.url); throw Error('SHA-256 mismatch'); };
+        await assert.rejects(d.downloadTool(tool, dest), /SHA-256 mismatch/);
+        delete d.downloadFile;
+    }
+});
+
 test('tool upgrade and CI repair reject linked roots before touching outside files', async t => {
     for (const relative of ['static', 'static/tools', 'static/tools/cmake', '.temp']) {
         const root = fixture(t);

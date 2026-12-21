@@ -31,6 +31,7 @@ const { spawnSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
 const { planSdk, isExcludedName } = require('./pack-sdk');
 const { platformRuntimePath, platformRuntimeContent } = require('./release-files');
+const { foreignHostTool, hostToolArchive } = require('./host-tools');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { writeArchive } = require('./pack-engine-parts');
 const { partnerName } = require('./platform-npm-record.cjs');
@@ -300,6 +301,7 @@ async function planPlatformPlugins(directory, platformLockSha256) {
         const component = `platform-${entry.toLowerCase().replace(/[^a-z0-9-]/g, '-')}`;
         const realRoot = await fsp.realpath(root);
         const files = [];
+        const filteredTools = [];
         const walk = async (source, relative, ancestors) => {
             const name = path.basename(source);
             if (name === '.bin' || isExcludedName(name)) return;
@@ -318,14 +320,22 @@ async function planPlatformPlugins(directory, platformLockSha256) {
             } else if (stat.isFile()) {
                 const destination = `${PLATFORMS_DIR}/${entry}${relative}`;
                 if (!platformRuntimePath(destination, { includeDependencies: true })) return;
-                const content = await platformRuntimeContent(real, destination);
-                files.push({ source: real, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
+                if (foreignHostTool(destination, process.platform, real)) {
+                    filteredTools.push(destination);
+                    return;
+                }
+                const archive = await hostToolArchive(destination, real);
+                const content = archive ?? await platformRuntimeContent(real, destination);
+                // Mac signing can change any tool ZIP. The release lock covers its original bytes.
+                const hostArchive = Boolean(archive || (platformLockSha256 && /^\/tools\/.+\.zip$/i.test(relative)));
+                files.push({ source: real, path: destination, content, hostArchive,
+                    bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
             }
         };
         await walk(root, '', new Set());
         const paths = new Set(files.map(file => file.path));
         assertPinkBuildEntries(manifest, entry, file => paths.has(`${PLATFORMS_DIR}/${entry}/${file}`));
-        plugins.push({ component, platform, ...(partner ? { partner } : {}), title: `${platform} target (platform plugin ${entry})`, files });
+        plugins.push({ component, platform, filteredTools, ...(partner ? { partner } : {}), title: `${platform} target (platform plugin ${entry})`, files });
     }
     return plugins;
 }
@@ -344,8 +354,8 @@ function packageRootOf(file) {
  */
 const HOST_GENERATED_DIRECTORIES = new Set(['build', 'prebuilds', 'vendor']);
 const HOST_GENERATED_NAMES = new Set(['config.gypi', 'platform.json']);
-function markHostGenerated(files, hostFiles) {
-    const native = new Set();
+function markHostGenerated(files, hostFiles, filteredTools = []) {
+    const native = new Set(filteredTools.map(packageRootOf).filter(Boolean));
     for (const file of files) {
         const root = packageRootOf(file.path);
         if (root && (isHostBinary(file) || path.posix.basename(file.path) === 'binding.gyp')) native.add(root);
@@ -400,10 +410,16 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
         }
         if (file.path.startsWith('static/tools/') || isHostBinary(file)) hostFiles.add(file.path);
     }
-    markHostGenerated(files, hostFiles);
+    markHostGenerated(files, hostFiles, plan.filteredTools);
 
     const components = {};
+    const hostComponents = new Set();
+    for (const file of plan.filteredTools) {
+        const owner = owners.get(packageRootOf(file));
+        if (owner) hostComponents.add(owner);
+    }
     for (const [name, component] of Object.entries(catalog.components)) {
+        if (holdsTools(component)) hostComponents.add(name);
         components[name] = { title: component.title, deps: graph.deps[name], packs: component.packs, files: [], packages: [] };
     }
     for (const file of files) components[assigned.get(file.path)].files.push(file);
@@ -437,16 +453,17 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
         }
         for (const file of plugin.files) {
             const underRestricted = [...restrictedRoots].some(root => file.path === root || file.path.startsWith(`${root}/`));
-            if (underRestricted || isHostBinary(file)) hostFiles.add(file.path);
+            if (underRestricted || file.hostArchive || isHostBinary(file)) hostFiles.add(file.path);
         }
-        markHostGenerated(plugin.files, hostFiles);
+        // Removing the only native tool still makes this archive host-specific.
+        if (plugin.filteredTools.length) hostComponents.add(plugin.component);
+        markHostGenerated(plugin.files, hostFiles, plugin.filteredTools);
     }
 
     for (const [name, component] of Object.entries(components)) {
         component.files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
         component.packages.sort();
-        const declaredHost = !component.plugin && holdsTools(catalog.components[name]);
-        component.artifact = declaredHost || component.files.some(file => hostFiles.has(file.path)) ? hostKey() : 'any';
+        component.artifact = hostComponents.has(name) || component.files.some(file => hostFiles.has(file.path)) ? hostKey() : 'any';
         component.unpackedBytes = component.files.reduce((sum, file) => sum + file.bytes, 0);
     }
     return {
@@ -498,9 +515,17 @@ async function cliRevision(planned, platformLockSha256) {
     const hashes = await mapLimit(portable, fileHash);
     const hash = crypto.createHash('sha256');
     hash.update(JSON.stringify(portable.map((file, index) => [file.path, hashes[index]]).sort((a, b) => a[0] < b[0] ? -1 : 1)));
-    // Older unmarked revisions could include host-only SDK loaders. Give standalone
-    // builds their own revision so neither the registry nor an installed store is reused.
-    hash.update('\nplatform-lock:').update(platformLockSha256 || 'none');
+    // Standalone plugins have no release lock. Track changes to their original
+    // toolchains without hashing the different ZIPs emitted on Windows and Mac.
+    if (!platformLockSha256) {
+        const archives = [...byPath.values()].filter(file => file.hostArchive);
+        for (const file of archives.sort((a, b) => a.path < b.path ? -1 : 1)) {
+            hash.update('\nhost-archive:').update(file.path).update(await fileHash({ source: file.source }));
+        }
+    }
+    // A pre-filtered standalone archive could be indexed as "any". Version the
+    // policy, not the host, so old indexes and receipts cannot supply it again.
+    hash.update('\nplatform-lock:').update(platformLockSha256 || 'none:host-tools-v2');
     return `sha256:${hash.digest('hex')}`;
 }
 

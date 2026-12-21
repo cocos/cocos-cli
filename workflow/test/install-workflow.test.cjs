@@ -505,21 +505,25 @@ test('release excludes packaging rules and PinK validation but keeps platform en
 
 test('release copies only matching host tools and keeps shared tools and target plugins', async t => {
     const root = fixture(t);
-    const windowsFiles = ['static/tools/PVRTexTool_win32/PVRTexToolCLI.exe', 'static/tools/unzip.exe/unzip.exe'];
-    const macFiles = ['static/tools/PVRTexTool_darwin/PVRTexToolCLI', 'static/tools/process-info/mac_arm.node'];
-    const sharedFiles = ['static/tools/cmake/bin/tool', 'static/tools/keystore/debug.keystore',
+    const adb = 'static/tools/xiaomi-pack-tools/node_modules/adb-driver/bin/';
+    const windowsFiles = ['static/tools/PVRTexTool_win32/PVRTexToolCLI.exe', 'static/tools/unzip.exe/unzip.exe',
+        'static/tools/cmake/bin/cmake.exe', 'static/tools/cmake/bin/cmcldeps.exe', adb + 'window/adb.exe'];
+    const macFiles = ['static/tools/PVRTexTool_darwin/PVRTexToolCLI', 'static/tools/process-info/mac_arm.node',
+        'static/tools/cmake/bin/cmake', adb + 'mac/adb'];
+    const sharedFiles = ['static/tools/cmake/share/cmake-4.4/Modules/Platform/Darwin.cmake', 'static/tools/keystore/debug.keystore',
         'static/build-templates/android/marker', 'packages/platforms/wechatgame/dist/index.js'];
     const excludedFiles = ['static/tools/.sdk-tool-integrity.json', 'static/tools/unknown/old-tool', '.publish/old-release/file',
         '.temp/broken-tool.zip', 'temp/engine-sdk/old/bin/loader.js', 'packages/engine/bin/loader.js', 'config.local.json',
         '.npmrc', '.env', '.env.local', 'workflow/test/example.test.cjs', 'workflow/postinstall.test.cjs',
         'packages/platforms/wechatgame/node_modules/demo/.npmrc', 'packages/platforms/wechatgame/dist/.env.test',
-        'static/tools/cmake/.npmrc'];
+        'static/tools/cmake/.npmrc', 'static/tools/Python27-win32/Python27/python.exe', adb + 'linux/adb'];
     for (const file of [...windowsFiles, ...macFiles, ...sharedFiles, ...excludedFiles]) write(root, file);
 
     for (const [platform, keep, remove] of [['win32', windowsFiles, macFiles], ['darwin', macFiles, windowsFiles]]) {
         const other = platform === 'win32' ? 'darwin' : 'win32';
         const manifest = Object.fromEntries([...getToolsForPlatform(other), ...getToolsForPlatform(platform)]
             .map(({ dist, url }) => [dist, { url }]));
+        manifest['Python27-win32'] = { url: 'old' };
         write(root, toolManifestPath, manifest);
         const result = await collectReleaseFiles(root, ['.publish/**'], platform);
         assert.deepEqual(result.files.sort(), [toolManifestPath, ...keep, ...sharedFiles].sort());
@@ -527,6 +531,97 @@ test('release copies only matching host tools and keeps shared tools and target 
         assert.deepEqual(result.toolManifest, Object.fromEntries(names.map(name => [name, manifest[name]])));
         assert(remove.every(file => fs.existsSync(path.join(root, file))));
         assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, toolManifestPath))), manifest);
+    }
+});
+
+test('release drops foreign adb binaries and hashes the shipped Xiaomi tree, including signed bytes', async t => {
+    const { installedDigest, matchesInstallation } = require('../tool-integrity');
+    const { refreshSignedToolDigests } = require('../release-files');
+    for (const platform of ['win32', 'darwin']) {
+        const root = fixture(t), output = fixture(t);
+        const tool = getToolsForPlatform(platform).find(item => item.dist === 'xiaomi-pack-tools');
+        const prefix = 'static/tools/' + tool.dist;
+        const adb = prefix + '/node_modules/adb-driver/bin/';
+        write(root, prefix + '/package.json', '{}');
+        for (const file of ['window/adb.exe', 'mac/adb', 'linux/adb']) write(root, adb + file, file);
+        const original = { url: tool.url, sha256: tool.sha256, installedSha256: await installedDigest(path.join(root, prefix)) };
+        write(root, toolManifestPath, { [tool.dist]: original });
+        const result = await collectReleaseFiles(root, [], platform);
+        for (const file of result.files) {
+            if (file === toolManifestPath) write(output, file, result.toolManifest);
+            else await copyReleaseFile(path.join(root, file), path.join(output, file), file);
+        }
+        assert.notEqual(result.toolManifest[tool.dist].installedSha256, original.installedSha256);
+        assert.ok(await matchesInstallation(path.join(root, prefix), tool, original));
+        assert.ok(await matchesInstallation(path.join(output, prefix), tool, result.toolManifest[tool.dist]));
+        const binary = path.join(output, adb, platform === 'win32' ? 'window/adb.exe' : 'mac/adb');
+        fs.appendFileSync(binary, 'signed');
+        await refreshSignedToolDigests(output, [binary]);
+        const signed = JSON.parse(fs.readFileSync(path.join(output, toolManifestPath)));
+        assert.ok(await matchesInstallation(path.join(output, prefix), tool, signed[tool.dist]));
+        assert.equal(signed[tool.dist].sha256, original.sha256);
+    }
+});
+
+test('nested platform ZIPs retain only the host adb and preserve the toolchain', async () => {
+    const JSZip = require('jszip');
+    const { hostToolArchive } = require('../host-tools');
+    const file = 'packages/platforms/honor@partner/tools/honor-pack-tools.zip';
+    const base = 'node_modules/adb-driver/bin/';
+    const zip = new JSZip();
+    zip.file('index.js', 'pack', { unixPermissions: 0o100755 });
+    for (const name of ['mac/adb', 'window/adb.exe', 'window/AdbWinApi.dll', 'window/AdbWinUsbApi.dll', 'linux/adb']) {
+        zip.file(base + name, name);
+        zip.file('__MACOSX/' + base + name, 'metadata');
+    }
+    const source = await zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX' });
+    for (const platform of ['win32', 'darwin']) {
+        const bytes = await hostToolArchive(file, null, source, platform);
+        const result = await JSZip.loadAsync(bytes, { checkCRC32: true });
+        const keep = platform === 'win32' ? ['window/adb.exe', 'window/AdbWinApi.dll', 'window/AdbWinUsbApi.dll'] : ['mac/adb'];
+        const files = Object.values(result.files).filter(entry => !entry.dir).map(entry => entry.name);
+        assert.deepEqual(files.sort(), ['index.js', ...keep.map(name => base + name)].sort());
+        assert.equal(await result.file('index.js').async('string'), 'pack');
+        assert.ok(result.file('index.js').unixPermissions & 0o111);
+        if (platform === 'darwin') assert.ok(result.file(base + 'mac/adb').unixPermissions & 0o111);
+        for (const name of keep) assert.equal(await result.file(base + name).async('string'), name);
+    }
+    zip.remove(base + 'mac/adb');
+    await assert.rejects(hostToolArchive(file, null, await zip.generateAsync({ type: 'nodebuffer' }), 'darwin'), /Missing .*mac\/adb/);
+});
+
+test('host tools are filtered after npm install without altering the Engine SDK or target scripts', async t => {
+    const { removeForeignDependencyTools } = require('../release-files');
+    const { foreignHostTool } = require('../host-tools');
+    for (const platform of ['win32', 'darwin']) {
+        const root = fixture(t);
+        const mac = platform === 'darwin';
+        const files = {
+            'node_modules/@cocos/fbx2gltf/bin/Darwin/FBX2glTF': mac,
+            'node_modules/@cocos/fbx-gltf-conv/bin/win32/FBX-glTF-conv.exe': !mac,
+            'node_modules/gl/deps/windows/dll/libEGL.dll': !mac,
+            'node_modules/gl/deps/linux/so/libEGL.so': false,
+            'node_modules/gl/deps/linux/so/libGLESv2.so': false,
+            'node_modules/gl/deps/linux-arm64/so/libEGL.so': false,
+            'node_modules/gl/deps/linux-arm64/so/libGLESv2.so': false,
+            'packages/platforms/example/node_modules/gl/deps/linux/so/libEGL.so': false,
+            'packages/engine/node_modules/gl/deps/linux/so/libEGL.so': true,
+            'node_modules/example/deps/linux/so/libEGL.so': true,
+            'node_modules/gl/deps/darwin/dylib/libEGL.dylib': mac,
+            'node_modules/bare-os/prebuilds/darwin-arm64/os.bare': mac,
+            'node_modules/bare-os/prebuilds/win32-x64/os.bare': !mac,
+            'packages/engine/node_modules/gl/deps/windows/dll/libEGL.dll': true,
+            'node_modules/clipboardy/lib/macos.js': true,
+            'packages/platforms/example/node_modules/v-unzip/bin/unzip.exe': !mac,
+        };
+        for (const file of Object.keys(files)) write(root, file);
+        await removeForeignDependencyTools(root, platform);
+        for (const [file, keep] of Object.entries(files)) assert.equal(fs.existsSync(path.join(root, file)), keep, file);
+        assert.equal(foreignHostTool('node_modules/gl/deps/linux/so/libEGL.so', 'linux'), false);
+        const tool = 'packages/platforms/test/tools/sign';
+        assert.equal(foreignHostTool(tool, platform, null, Buffer.from('cafebabe00000002', 'hex')), !mac);
+        assert.equal(foreignHostTool(tool + '.exe', platform), mac);
+        assert.equal(foreignHostTool(tool, platform, null, Buffer.from('#!/bin/sh')), false);
     }
 });
 
@@ -564,6 +659,54 @@ test('release excludes only the selected Engine ZIP and original receipt inside 
     write(root, 'static/original-engine.zip', 'keep');
     const { files } = await collectReleaseFiles(root, [], 'win32', { receiptPath, artifactName });
     assert.deepEqual(files.sort(), ['downloads [local]/runtime.zip', 'static/original-engine.zip']);
+});
+
+test('release verifies the whole source once and emits reusable tool records after glob exclusions', async t => {
+    const { ToolDownloader } = require('../download-tools');
+    const { installedDigest } = require('../tool-integrity');
+    const root = fixture(t), output = fixture(t);
+    const manifest = {};
+    const tools = getToolsForPlatform('win32');
+    const omissions = {
+        PVRTexTool_win32: '__MACOSX/._PVRTexToolCLI.exe',
+        cmft: '__MACOSX/._cmftRelease64.exe',
+        LightFX: '.DS_Store',
+        'lightmap-tools': 'nested/.DS_Store',
+        'quickgame-toolkit': 'node_modules/example/.gitattributes',
+        'huawei-rpk-tools': 'node_modules/example/.gitignore',
+    };
+    for (const { dist, url, requiredFile, sha256 } of tools) {
+        const prefix = 'static/tools/' + dist + '/';
+        write(root, prefix + requiredFile, 'tool');
+        if (omissions[dist]) write(root, prefix + omissions[dist], 'omitted');
+        manifest[dist] = { url, sha256, installedSha256: await installedDigest(path.join(root, prefix)) };
+    }
+    write(root, toolManifestPath, manifest);
+    const collect = () => collectReleaseFiles(root, ['**/.gitattributes', '**/.gitignore'], 'win32', { requireTools: true });
+    const read = t.mock.method(fs.promises, 'readFile');
+    const { files, toolManifest } = await collect();
+    const reads = read.mock.calls.map(call => call.arguments[0]);
+    read.mock.restore();
+    const cmft = tools.find(tool => tool.dist === 'cmft');
+    assert.equal(reads.filter(file => file === path.join(root, 'static/tools/cmft', cmft.requiredFile)).length, 1);
+    for (const file of files) {
+        if (file === toolManifestPath) write(output, file, toolManifest);
+        else await copyReleaseFile(path.join(root, file), path.join(output, file), file);
+    }
+    const downloader = new ToolDownloader({ projectRoot: output });
+    downloader.downloadFile = async () => assert.fail('A packaged tool should be reusable');
+    for (const [index, tool] of tools.entries()) {
+        const { dist } = tool;
+        if (omissions[dist]) {
+            assert.ok(!files.includes('static/tools/' + dist + '/' + omissions[dist]));
+            assert.notEqual(toolManifest[dist].installedSha256, manifest[dist].installedSha256);
+        } else assert.deepEqual(toolManifest[dist], manifest[dist]);
+        assert.equal(toolManifest[dist].sha256, manifest[dist].sha256);
+        assert.ok((await downloader.processTool(tool, index, tools.length)).skipped, dist);
+    }
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, toolManifestPath))), manifest);
+    write(root, 'static/tools/cmft/' + omissions.cmft, 'changed after installation');
+    await assert.rejects(collect(), /integrity mismatch: cmft/);
 });
 
 test('release checks the final file list for platform tool entries', async t => {

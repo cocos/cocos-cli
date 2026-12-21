@@ -39,13 +39,12 @@ node workflow/download-tools.js
 - mali_win32 - Mali GPU 工具
 - libwebp_win32 - WebP 图像处理
 - openSSLWin64 - SSL 加密库
-- Python27-win32 - Python 2.7
 - astc-encoder - ASTC 纹理编码器
 - xiaomi-pack-tools - 小米打包工具
 - lightmap-tools - 光照贴图工具
 - LightFX - UV 展开工具
 - cmft - 立方体贴图工具
-- cmake - 构建工具
+- cmake - 命令行构建工具、运行模块、模板、许可声明及 Windows 资源编译助手 cmcldeps
 - windows-process-tree - 进程树工具
 
 ### macOS 平台工具
@@ -58,7 +57,7 @@ node workflow/download-tools.js
 - lightmap-tools - 光照贴图工具
 - LightFX - UV 展开工具
 - cmft - 立方体贴图工具
-- cmake - 构建工具
+- cmake - 通用架构命令行构建工具、运行模块、模板及许可声明
 - process-info - 进程信息工具
 
 ### 通用工具
@@ -66,6 +65,8 @@ node workflow/download-tools.js
 - quickgame-toolkit - 快游戏工具包
 - huawei-rpk-tools - 华为 RPK 工具
 - keystore - 调试密钥库
+
+`xiaomi-pack-tools`、`quickgame-toolkit` 和 `huawei-rpk-tools` 依赖各自目录中的 `node_modules`。完整 CLI 发布包保留这些工具。独立 CLI SDK 快照和 PinK 的 `extras` 组件会排除这三个目录及其清单记录，避免把缺少依赖的工具当成完整缓存。平台插件自带的工具 ZIP 仍随插件打包。
 
 ## 目录结构
 
@@ -76,7 +77,6 @@ static/tools/
 ├── mali_win32/
 ├── libwebp_win32/
 ├── openSSLWin64/
-├── Python27-win32/
 ├── astc-encoder/
 ├── xiaomi-pack-tools/
 ├── lightmap-tools/

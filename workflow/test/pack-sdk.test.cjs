@@ -92,6 +92,94 @@ test('CLI dry-run leaves legacy HTTP tools untouched and packing upgrades only i
     assert.equal(calls.length, 1);
 });
 
+test('CLI snapshot upgrades full CMake and drops stale Python directories and records', async t => {
+    const options = fixture(t);
+    const { ToolDownloader, getToolsForPlatform } = require('../download-tools');
+    const tool = getToolsForPlatform().find(item => item.dist === 'cmake');
+    if (!tool) return t.skip('No bundled CMake on this host');
+    const manifest = 'static/tools/manifest.json';
+    const old = { cmake: tool.source, 'Python27-win32': { url: 'old' } };
+    write(options.source, manifest, old);
+    write(options.source, 'static/tools/Python27-win32/Python27/python.exe', 'legacy');
+    write(options.source, 'static/tools/cmake/bin/ctest', 'full');
+    t.mock.method(ToolDownloader.prototype, 'downloadFile', async (url, file) => {
+        assert.equal(url, tool.url);
+        const zip = new (require('jszip'))();
+        zip.file(tool.requiredFile, 'runtime');
+        fs.writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }));
+    });
+    await packSdk({ ...options, dryRun: true });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.source, manifest))), old);
+    await packSdk(options);
+    const output = path.join(options.output, 'static/tools');
+    assert.equal(fs.existsSync(path.join(output, 'Python27-win32')), false);
+    assert.equal(fs.existsSync(path.join(output, 'cmake/bin/ctest')), false);
+    assert.equal(fs.readFileSync(path.join(output, 'cmake', tool.requiredFile), 'utf8'), 'runtime');
+    const records = JSON.parse(fs.readFileSync(path.join(options.output, manifest)));
+    assert.deepEqual(Object.keys(records), ['cmake']);
+    assert.equal(records.cmake.sha256, tool.sha256);
+});
+
+test('SDK packages the filtered platform ZIP and records the digest of the emitted tools', {
+    skip: !['win32', 'darwin'].includes(process.platform),
+}, async t => {
+    const options = fixture(t);
+    const JSZip = require('jszip');
+    const { installedDigest, matchesInstallation } = require('../tool-integrity');
+    const tool = require('../download-tools').getToolsForPlatform().find(item => item.dist === 'keystore');
+    const prefix = 'static/tools/' + tool.dist;
+    const base = 'node_modules/adb-driver/bin/';
+    const file = 'packages/platforms/honor/tools/honor-pack-tools.zip';
+    const zip = new JSZip();
+    for (const name of ['mac/adb', 'window/adb.exe']) {
+        zip.file(base + name, name);
+    }
+    const bytes = await zip.generateAsync({ type: 'nodebuffer' });
+    write(options.source, file, '');
+    fs.writeFileSync(path.join(options.source, file), bytes);
+    write(options.source, prefix + '/' + tool.requiredFile, 'key');
+    write(options.source, prefix + '/__MACOSX/._debug.keystore', 'metadata');
+    const record = { url: tool.url, sha256: tool.sha256, installedSha256: await installedDigest(path.join(options.source, prefix)) };
+    write(options.source, 'static/tools/manifest.json', { [tool.dist]: record });
+    await packSdk(options);
+    const shipped = fs.readFileSync(path.join(options.output, file));
+    const deployed = await JSZip.loadAsync(shipped);
+    assert.equal(Boolean(deployed.file(base + 'mac/adb')), process.platform === 'darwin');
+    assert.equal(Boolean(deployed.file(base + 'window/adb.exe')), process.platform === 'win32');
+    assert.deepEqual(fs.readFileSync(path.join(options.source, file)), bytes);
+    const sdk = JSON.parse(fs.readFileSync(path.join(options.output, 'cli-sdk.json')));
+    assert.equal(sdk.files.find(item => item.path === file).sha256, crypto.createHash('sha256').update(shipped).digest('hex'));
+    const manifest = JSON.parse(fs.readFileSync(path.join(options.output, 'static/tools/manifest.json')));
+    assert.ok(await matchesInstallation(path.join(options.output, prefix), tool, manifest[tool.dist]));
+    assert.ok(await matchesInstallation(path.join(options.source, prefix), tool, record));
+});
+
+test('CLI snapshots omit standalone npm tools together with their records without touching the full installation', async t => {
+    const options = fixture(t);
+    const { ToolDownloader, getToolsForPlatform } = require('../download-tools');
+    const { installedDigest } = require('../tool-integrity');
+    const manifest = {};
+    const omitted = ['xiaomi-pack-tools', 'quickgame-toolkit', 'huawei-rpk-tools'];
+    for (const { dist, requiredFile, url, sha256 } of getToolsForPlatform()) {
+        if (!omitted.includes(dist)) continue;
+        const dir = 'static/tools/' + dist;
+        write(options.source, dir + '/' + requiredFile, 'entry');
+        write(options.source, dir + '/node_modules/.bin/quickgame', 'cli');
+        manifest[dist] = { url, sha256, installedSha256: await installedDigest(path.join(options.source, dir)) };
+    }
+    const file = 'static/tools/manifest.json';
+    write(options.source, file, manifest);
+    const prepare = t.mock.method(ToolDownloader.prototype, 'processTool');
+    await packSdk(options);
+    assert.equal(prepare.mock.callCount(), 0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.output, file))), {});
+    for (const dist of Object.keys(manifest)) {
+        assert.ok(!fs.existsSync(path.join(options.output, 'static/tools', dist)));
+        assert.equal(await installedDigest(path.join(options.source, 'static/tools', dist)), manifest[dist].installedSha256);
+    }
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.source, file))), manifest);
+});
+
 test('CLI snapshot keeps platform runtime assets while omitting adapter sources, maps and foreign tools', async t => {
     const options = fixture(t);
     const platform = 'packages/platforms/example/';

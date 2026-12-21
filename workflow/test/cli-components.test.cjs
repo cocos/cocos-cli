@@ -126,7 +126,7 @@ test('the command manifest next to the built entry matches the commands of the b
 });
 
 /** A built CLI with five packs in four components, installed packages, and a tool. */
-async function fixture(t) {
+async function fixture(t, { includeCmft = true } = {}) {
     const root = temporary(t);
     write(root, 'package.json', { name: 'cocos-cli', version: '1.2.3', license: 'MIT', dependencies: { commander: '*', tar: '*', shared: '*', 'only-build': '*', native: '*', unused: '*' } });
     for (const file of REQUIRED.cli) write(root, file, file.endsWith('.json') ? '{}' : `// ${file}`);
@@ -164,7 +164,7 @@ exports.createProgram = () => {
     write(root, 'dist/c/index.js', "import shared from 'shared';");
     // pack-sdk only keeps host tool dirs; a real (not dry-run) pack checks each one against its manifest record.
     const hostTools = {};
-    for (const tool of getToolsForPlatform().filter(candidate => candidate.dist === 'cmft' || candidate.dist === 'keystore')) {
+    for (const tool of getToolsForPlatform().filter(candidate => (includeCmft && candidate.dist === 'cmft') || candidate.dist === 'keystore')) {
         write(root, `static/tools/${tool.dist}/${tool.requiredFile}`, 'tool');
         hostTools[tool.dist] = { url: tool.url, sha256: tool.sha256, installedSha256: await installedDigest(path.join(root, 'static/tools', tool.dist)) };
     }
@@ -192,6 +192,167 @@ const keyPartner = platformKey.channelCode;
 const partnerComponent = 'platform-sudv2-' + keyPartner;
 const partnerPrefix = 'packages/platforms/sudv2@' + keyPartner + '/';
 const inPartnerDirectory = file => file.replace('packages/platforms/sudv2/', partnerPrefix);
+
+test('a plugin with a bundled adb ZIP produces a host component and keeps a portable revision', {
+    skip: !['win32', 'darwin'].includes(process.platform),
+}, async t => {
+    const { root, output } = await fixture(t);
+    const platforms = temporary(t);
+    const JSZip = require('jszip');
+    const file = 'honor/tools/honor-pack-tools.zip';
+    const prefix = 'node_modules/adb-driver/bin/';
+    write(platforms, 'honor/package.json', { name: 'honor', contributes: { builder: { platform: 'honor' } } });
+    write(platforms, file);
+    const zip = new JSZip();
+    zip.file(prefix + 'mac/adb', 'mac');
+    zip.file(prefix + 'window/adb.exe', 'win');
+    const bytes = await zip.generateAsync({ type: 'nodebuffer' });
+    fs.writeFileSync(path.join(platforms, file), bytes);
+    const options = { source: root, output, platforms, profile: 'pink' };
+    const plan = await planCliComponents(options);
+    assert.ok(plan.hostFiles.has('packages/platforms/' + file));
+    assert.equal(plan.components['platform-honor'].artifact, host);
+    const revision = await cliRevision(plan);
+    const result = await packCliComponents(options);
+    assert.equal(result.revision, revision);
+    const index = read(path.join(output, read(path.join(output, 'index.json')).versions['1.2.3'].index));
+    const archive = index.components['platform-honor'].artifacts[host].file;
+    const dest = temporary(t);
+    await tar.extract({ file: path.join(output, archive), cwd: dest });
+    const shipped = await JSZip.loadAsync(fs.readFileSync(path.join(dest, 'packages/platforms', file)));
+    assert.equal(Boolean(shipped.file(prefix + 'mac/adb')), process.platform === 'darwin');
+    assert.equal(Boolean(shipped.file(prefix + 'window/adb.exe')), process.platform === 'win32');
+    assert.deepEqual(fs.readFileSync(path.join(platforms, file)), bytes);
+    const tool = plan.components['platform-honor'].files.find(item => item.hostArchive);
+    tool.content = Buffer.from('other host output');
+    assert.equal(await cliRevision(plan), revision);
+    zip.file('index.js', 'updated packaging script');
+    fs.writeFileSync(path.join(platforms, file), await zip.generateAsync({ type: 'nodebuffer' }));
+    assert.notEqual(await cliRevision(await planCliComponents(options)), revision);
+});
+
+// Publish the same standalone plugins to one registry in multiple passes.
+// The fixture's cmft belongs to the real host, outside these selected components.
+async function pluginPublishers(t) {
+    const { root, output } = await fixture(t, { includeCmft: false });
+    const platforms = temporary(t);
+    const original = Object.getOwnPropertyDescriptor(process, 'platform');
+    const publish = async (platform, ...plugins) => {
+        Object.defineProperty(process, 'platform', { value: platform });
+        try {
+            return await packCliComponentsImpl({ source: root, output, platforms, components: ['base', 'a', 'build', ...plugins],
+                publishAny: platform === 'darwin' });
+        } finally {
+            Object.defineProperty(process, 'platform', original);
+        }
+    };
+    const artifacts = name => {
+        const index = read(path.join(output, read(path.join(output, 'index.json')).versions['1.2.3'].index));
+        return index.components[name].artifacts;
+    };
+    return { root, platforms, publish, artifacts, output };
+}
+
+test('a plugin whose only executable is filtered cannot supply an any archive to Windows', async t => {
+    const { platforms, publish, artifacts, output } = await pluginPublishers(t);
+    const component = 'platform-huawei';
+    const unzip = 'huawei/node_modules/v-unzip/bin/unzip.exe';
+    write(platforms, 'huawei/package.json', { contributes: { builder: { platform: 'huawei-quick-game' } } });
+    write(platforms, unzip);
+    write(platforms, 'huawei/node_modules/v-unzip/build/config.gypi');
+    const mac = await publish('darwin', component);
+    await publish('win32');
+    const before = artifacts(component);
+    assert.deepEqual(Object.keys(before), ['darwin-' + process.arch]);
+    assert.ok(!(await entries(path.join(output, before['darwin-' + process.arch].file))).includes('packages/platforms/' + unzip));
+    const win = await publish('win32', component);
+    assert.equal(win.revision, mac.revision);
+    const after = artifacts(component);
+    assert.ok(!after.any);
+    assert.ok((await entries(path.join(output, after['win32-' + process.arch].file))).includes('packages/platforms/' + unzip));
+});
+
+test('a filtered executable in a shared CLI dependency keeps its owning component host-specific', async t => {
+    const { root, publish, artifacts, output } = await pluginPublishers(t);
+    const unzip = 'node_modules/shared/node_modules/v-unzip/bin/unzip.exe';
+    write(root, 'node_modules/shared/package.json', { name: 'shared', version: '3.2.1', dependencies: { 'v-unzip': '*' } });
+    write(root, 'node_modules/shared/node_modules/v-unzip/package.json', { name: 'v-unzip', version: '1.1.0' });
+    write(root, unzip);
+    const mac = await publish('darwin');
+    assert.deepEqual(Object.keys(artifacts('a')), ['darwin-' + process.arch]);
+    const win = await publish('win32');
+    assert.equal(win.revision, mac.revision);
+    assert.ok((await entries(path.join(output, artifacts('a')['win32-' + process.arch].file))).includes(unzip));
+});
+
+test('republishing a plugin isolates old any archives and their installed receipts', async t => {
+    const { root, output, platforms, publish, artifacts } = await pluginPublishers(t);
+    const name = 'platform-huawei';
+    write(platforms, 'huawei/package.json', { contributes: { builder: { platform: 'huawei-quick-game' } } });
+    write(platforms, 'huawei/node_modules/v-unzip/bin/unzip.exe');
+    // Reconstruct the revision of the old publisher. Portable bytes are unchanged
+    // because it omitted unzip.exe on Mac and excluded the binary hash on Windows.
+    const plan = await planCliComponents({ source: root, platforms });
+    const files = [...plan.files, ...plan.components[name].files].filter(file => !plan.hostFiles.has(file.path));
+    const portable = files.map(file => [file.path, crypto.createHash('sha256').update(file.content ?? fs.readFileSync(file.source)).digest('hex')])
+        .sort(([a], [b]) => a < b ? -1 : 1);
+    const old = crypto.createHash('sha256').update(JSON.stringify(portable)).update('\nplatform-lock:none').digest('hex');
+    const index = '1.2.3/' + old.slice(0, 12) + '/index.json';
+    const bytes = 'legacy portable archive';
+    const any = { file: 'obsolete.tgz', bytes: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+    write(output, any.file, bytes);
+    const legacy = { schemaVersion: 1, cliVersion: '1.2.3', revision: 'sha256:' + old,
+        components: { [name]: { deps: [], artifacts: { any } } },
+        platforms: { 'huawei-quick-game': name } };
+    write(output, index, legacy);
+    write(output, 'index.json', { profile: 'full', versions: { '1.2.3': { revision: legacy.revision, index } } });
+    const updated = await publish('darwin', name);
+    assert.notEqual(updated.revision, legacy.revision);
+    assert.ok(!artifacts(name).any);
+    assert.deepEqual(read(path.join(output, index)), legacy);
+    assert.equal((await publish('win32', name)).revision, updated.revision);
+});
+
+test('standalone ADB ZIPs keep the same revision when Linux adds its original archive', async t => {
+    const { platforms, publish, artifacts, output } = await pluginPublishers(t);
+    const component = 'platform-honor';
+    const file = 'honor/tools/honor-pack-tools.zip';
+    write(platforms, 'honor/package.json', { contributes: { builder: { platform: 'honor' } } });
+    const zip = new (require('jszip'))();
+    for (const name of ['mac/adb', 'linux/adb', 'window/adb.exe']) zip.file('node_modules/adb-driver/bin/' + name, name);
+    const original = await zip.generateAsync({ type: 'nodebuffer' });
+    write(platforms, file);
+    fs.writeFileSync(path.join(platforms, file), original);
+    const mac = await publish('darwin', component);
+    for (const platform of ['win32', 'linux']) assert.equal((await publish(platform, component)).revision, mac.revision);
+    const variants = artifacts(component);
+    assert.deepEqual(Object.keys(variants).sort(), ['darwin', 'linux', 'win32'].map(os => os + '-' + process.arch));
+    const dest = temporary(t);
+    await tar.extract({ file: path.join(output, variants['linux-' + process.arch].file), cwd: dest });
+    assert.deepEqual(fs.readFileSync(path.join(dest, 'packages/platforms', file)), original);
+});
+
+test('PinK extras do not ship partial npm tool directories or claim they are reusable', async t => {
+    const { root, output } = await fixture(t);
+    const file = 'static/tools/manifest.json';
+    const manifest = read(path.join(root, file));
+    const expected = Object.keys(manifest).sort();
+    const omitted = ['xiaomi-pack-tools', 'huawei-rpk-tools', 'quickgame-toolkit'];
+    for (const { dist, requiredFile, url, sha256 } of getToolsForPlatform()) {
+        if (!omitted.includes(dist)) continue;
+        const dir = 'static/tools/' + dist;
+        write(root, dir + '/' + requiredFile, 'entry');
+        write(root, dir + '/node_modules/dep/index.js', 'runtime');
+        manifest[dist] = { url, sha256, installedSha256: await installedDigest(path.join(root, dir)) };
+    }
+    write(root, file, manifest);
+    const summary = await packCliComponents({ source: root, output, profile: 'pink', preparedRelease: true });
+    const dest = temporary(t);
+    await tar.extract({ file: archiveOf(output, summary, 'extras', host), cwd: dest });
+    assert.deepEqual(Object.keys(read(path.join(dest, file))).sort(), expected);
+    for (const dist of omitted) assert.ok(!fs.existsSync(path.join(dest, 'static/tools', dist)));
+    assert.deepEqual(read(path.join(root, file)), manifest);
+});
 
 test('standalone components and entry never import SDK loaders, including via --platforms', async t => {
     const { root, output } = await fixture(t);
@@ -329,7 +490,6 @@ test('a release produces one ZIP with the npm entry and the full component regis
 test('macOS components preserve signed tools, restore executable bits and notarize all native files before packing', async t => {
     const { root } = await fixture(t);
     const { packReleaseCliComponents } = require('../release-cli-components');
-    const macSign = require('../release-macos-sign.cjs');
     const loader = 'loader/' + host + '/platform-loader.node';
     const prefix = 'packages/platforms/sudv2/';
     const macho = Buffer.alloc(32);
@@ -343,6 +503,10 @@ test('macOS components preserve signed tools, restore executable bits and notari
     const executable = Buffer.concat([vendor, Buffer.from('convert')]);
     const library = Buffer.from(macho);
     library.writeUInt32LE(6, 12);
+    const toolZip = new (require('jszip'))();
+    toolZip.file('bin/helper', executable);
+    const archivedTool = 'tools/platform-tools.zip';
+    const toolBytes = await toolZip.generateAsync({ type: 'nodebuffer' });
     const chmod = t.mock.method(fs.promises, 'chmod');
     const wechat = 'packages/platforms/wechat/';
     let wechatLoader = Buffer.from('not Mach-O');
@@ -362,6 +526,7 @@ test('macOS components preserve signed tools, restore executable bits and notari
             { path: prefix + tool, mode: 0o644, content: vendor },
             { path: prefix + unsignedTool, mode: 0o644, content: executable },
             { path: prefix + dylib, mode: 0o644, content: library },
+            { path: prefix + archivedTool, mode: 0o644, content: toolBytes },
         ],
     }));
     for (const key of ['APPLE_ID', 'APPLE_PASSWORD', 'APPLE_TEAM_ID']) {
@@ -374,10 +539,14 @@ test('macOS components preserve signed tools, restore executable bits and notari
     const signed = Buffer.concat([macho, Buffer.from('signed')]);
     const signedLibrary = Buffer.concat([library, Buffer.from('signed')]);
     const signedTool = Buffer.concat([executable, Buffer.from('signed')]);
-    t.mock.method(macSign, 'signBinaryFile', async file => fs.appendFileSync(file, 'signed'));
+    const child = require('node:child_process');
+    const exec = child.execFileSync;
+    t.mock.method(child, 'execFileSync', (cmd, args, options) => {
+        if (cmd !== 'codesign') return exec(cmd, args, options);
+        fs.appendFileSync(args.at(-1), 'signed');
+    });
     let status = 'Invalid';
     const submissions = [];
-    const child = require('node:child_process');
     const spawn = child.spawnSync;
     t.mock.method(child, 'spawnSync', (cmd, args, options) => {
         if (cmd === 'codesign') {
@@ -415,8 +584,17 @@ test('macOS components preserve signed tools, restore executable bits and notari
     await tar.extract({ file: plugin, cwd: dest });
     for (const [name, expected] of [[loader, signed], [tool, vendor], [unsignedTool, signedTool], [dylib, signedLibrary]]) {
         assert.deepEqual(await submission.file('sudv2@' + keyPartner + '/' + name).async('nodebuffer'), expected);
-        assert.deepEqual(fs.readFileSync(path.join(dest, partnerPrefix + name)), expected);
+        // A mocked signing identity exercises notarization on Windows too.
+        // The actual Windows component still must not contain Mac tools.
+        const packaged = path.join(dest, partnerPrefix + name);
+        if (process.platform === 'win32' && name !== loader) assert.ok(!fs.existsSync(packaged));
+        else assert.deepEqual(fs.readFileSync(packaged), expected);
     }
+    const packedTools = await require('jszip').loadAsync(fs.readFileSync(path.join(dest, partnerPrefix + archivedTool)));
+    const submitted = submission.file(/\/helper$/);
+    assert.equal(submitted.length, 1);
+    assert.deepEqual(await submitted[0].async('nodebuffer'), signedTool);
+    assert.deepEqual(await packedTools.file('bin/helper').async('nodebuffer'), signedTool);
     const wechatFile = index.partners[keyPartner].components['platform-wechat-' + keyPartner].artifacts[host].file;
     fs.writeFileSync(plugin, await zip.file(wechatFile).async('nodebuffer'));
     await tar.extract({ file: plugin, cwd: dest });
@@ -1608,18 +1786,19 @@ test('whether a file is machine-specific does not depend on its execute bit, whi
     const { root } = await fixture(t);
     // An ELF file that a package ships without the execute bit, as every file looks on Windows.
     const elf = extra => Buffer.from(`7f454c4602010100${extra}`, 'hex').toString('latin1');
-    const binary = path.join(root, 'node_modules/only-build/prebuilds/linux-x64/addon.bare');
-    write(root, 'node_modules/only-build/prebuilds/linux-x64/addon.bare', elf(''));
+    const relative = 'node_modules/only-build/prebuilds/' + host + '/addon.bare';
+    const binary = path.join(root, relative);
+    write(root, relative, elf(''));
     fs.chmodSync(binary, 0o644);
     const plain = await planned(root);
     assert.match(plain.revision, /^sha256:[0-9a-f]{64}$/);
-    assert.ok(plain.plan.hostFiles.has('node_modules/only-build/prebuilds/linux-x64/addon.bare'));
+    assert.ok(plain.plan.hostFiles.has(relative));
     fs.chmodSync(binary, 0o755);
     const executable = await planned(root);
     assert.equal(executable.revision, plain.revision);
     assert.deepEqual(executable.artifacts, plain.artifacts);
     // It is left out of the portable revision either way: changing it does not move the revision.
-    write(root, 'node_modules/only-build/prebuilds/linux-x64/addon.bare', elf('01'));
+    write(root, relative, elf('01'));
     fs.chmodSync(binary, 0o644);
     assert.equal((await planned(root)).revision, plain.revision);
 });
