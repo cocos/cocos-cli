@@ -1,0 +1,68 @@
+diff --git a/node_modules/@cocos/creator-programming-mod-lo/lib/mod-lo.js b/node_modules/@cocos/creator-programming-mod-lo/lib/mod-lo.js
+index a45f540..57faa18 100644
+--- a/node_modules/@cocos/creator-programming-mod-lo/lib/mod-lo.js
++++ b/node_modules/@cocos/creator-programming-mod-lo/lib/mod-lo.js
+@@ -96,6 +96,7 @@ class ModLo {
+         this._importMetaURLValid = _importMetaURLValid;
+         this._importRestrictions = importRestrictions;
+         this._preserveSymlinks = preserveSymlinks;
++        this._followSymlinksCache = new Map();
+         this.setExtraExportsConditions(exportsConditions !== null && exportsConditions !== void 0 ? exportsConditions : []);
+         this.setLoadMappings({});
+     }
+@@ -275,6 +276,10 @@ class ModLo {
+         if ((0, creator_programming_common_1.isCjsInteropUrl)(url)) {
+             return url;
+         }
++        const cached = this._followSymlinksCache.get(url.href);
++        if (cached !== undefined) {
++            return cached;
++        }
+         const path = (0, url_1.fileURLToPath)(url);
+         let realPath = '';
+         try {
+@@ -283,12 +288,15 @@ class ModLo {
+         catch (err) {
+             // If error is thrown(for example, since path does not exists).
+             // We treat it as not symlinks.
++            this._followSymlinksCache.set(url.href, url);
+             return url;
+         }
+         if (realPath === path) {
++            this._followSymlinksCache.set(url.href, url);
+             return url;
+         }
+         const realUrl = (0, url_1.pathToFileURL)(realPath);
++        this._followSymlinksCache.set(url.href, realUrl);
+         return realUrl;
+     }
+     _getMtime(url) {
+diff --git a/node_modules/@cocos/creator-programming-mod-lo/lib/transformer/babel/babel-transformer.js b/node_modules/@cocos/creator-programming-mod-lo/lib/transformer/babel/babel-transformer.js
+index 692a3b2..4031517 100644
+--- a/node_modules/@cocos/creator-programming-mod-lo/lib/transformer/babel/babel-transformer.js
++++ b/node_modules/@cocos/creator-programming-mod-lo/lib/transformer/babel/babel-transformer.js
+@@ -258,7 +258,7 @@ class BabelModBase {
+     _transform(plugins, presets) {
+         const { _url: url, _source: source, _sourceType: sourceType, _map: inputSourceMap, } = this;
+         const babelResult = babel.transformSync(source, Object.assign(Object.assign({ filename: url.href, code: true, ast: false, sourceType,
+-            inputSourceMap }, this._getGenerateOptions()), { assumptions: this._assumptions, configFile: false, presets,
++            inputSourceMap }, this._getGenerateOptions()), { assumptions: this._assumptions, configFile: false, babelrc: false, presets,
+             plugins }));
+         (0, asserts_1.assertsNonNullable)(babelResult);
+         (0, asserts_1.assertsNonNullable)(babelResult.code);
+@@ -271,13 +271,13 @@ class BabelModBase {
+         (0, asserts_1.asserts)(passes.length > 0);
+         const { _url: url, _source: source, _sourceType: sourceType, _map: inputSourceMap, } = this;
+         const firstPass = passes[0];
+-        const firstPassResult = babel.transformSync(source, Object.assign({ code: false, ast: true, sourceType, filename: url.href, assumptions: this._assumptions }, firstPass));
++        const firstPassResult = babel.transformSync(source, Object.assign({ code: false, ast: true, sourceType, filename: url.href, assumptions: this._assumptions, configFile: false, babelrc: false }, firstPass));
+         (0, asserts_1.assertsNonNullable)(firstPassResult);
+         (0, asserts_1.assertsNonNullable)(firstPassResult.ast);
+         let ast = firstPassResult.ast;
+         for (let iPass = 1; iPass < passes.length; ++iPass) {
+             const pass = passes[iPass];
+-            const passResult = babel.transformFromAstSync(ast, source, Object.assign({ code: false, ast: true, cloneInputAst: true, filename: url.href }, pass));
++            const passResult = babel.transformFromAstSync(ast, source, Object.assign({ code: false, ast: true, cloneInputAst: true, filename: url.href, configFile: false, babelrc: false }, pass));
+             (0, asserts_1.assertsNonNullable)(passResult);
+             (0, asserts_1.assertsNonNullable)(passResult.ast);
+             ast = passResult.ast;
