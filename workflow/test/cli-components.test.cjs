@@ -1794,7 +1794,8 @@ test('whether a file is machine-specific does not depend on its execute bit, whi
     const open = promises.open;
     let headerReads = 0;
     t.mock.method(promises, 'open', async (file, ...args) => {
-        if (file === binary) headerReads++;
+        // Windows runners may spell the temp root as a short or canonical path.
+        if (typeof file === 'string' && path.basename(file) === 'addon.bare') headerReads++;
         return open(file, ...args);
     });
     const plain = await planned(root);
