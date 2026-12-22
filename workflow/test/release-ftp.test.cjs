@@ -472,9 +472,10 @@ test('publishes the expanded npm layout atomically and verifies it on retry', as
                 for (let parent = cwd; parent !== '/'; parent = path.posix.dirname(parent)) dirs.add(parent);
             },
             async cd(dir) { cwd = resolve(dir); },
-            async list() {
+            async list(dir) {
+                assert.equal(dir, undefined); // LIST -a with a path is not portable.
                 return [...dirs, ...remote.keys()].filter(entry => path.posix.dirname(entry) === cwd && !path.posix.basename(entry).startsWith('.'))
-                    .map(entry => ({ name: path.posix.basename(entry) }));
+                    .map(entry => ({ name: path.posix.basename(entry), isDirectory: dirs.has(entry), isFile: remote.has(entry) }));
             },
             async send(command) {
                 if (command.startsWith('MKD ')) {
@@ -548,6 +549,23 @@ test('publishes the expanded npm layout atomically and verifies it on retry', as
     assert.equal(hashPeak, 2);
     assert.equal(renamed, 1);
     assert.deepEqual([...remote.keys()].sort(), files.map(file => base + '/' + name + '/' + file).sort());
+    // A valid subset of the remote files does not identify the same release.
+    const foreign = base + '/' + name + '/npm/older-entry.tgz';
+    remote.set(foreign, Buffer.from('other release'));
+    await assert.rejects(upload(), /already exists with different contents/);
+    assert.equal(remote.get(foreign).toString(), 'other release');
+    remote.delete(foreign);
+    const engineOnly = { ...layout, files: layout.files.filter(file => file.name.startsWith('engine-registry/')) };
+    await assert.rejects(uploadReleaseArchives({ reused: true }, [], env, control, engineOnly, client), /already exists with different contents/);
+    const entry = base + '/' + name + '/' + files[2];
+    remote.delete(entry);
+    await assert.rejects(upload(), /already exists with different contents/);
+    dirs.add(entry);
+    await assert.rejects(upload(), /already exists with different contents/);
+    dirs.delete(entry);
+    remote.set(entry, Buffer.from(files[2]));
+    assert.equal(renamed, 1);
+    assert.deepEqual([...dirs].filter(dir => dir.includes('.lock-')), []);
     remote.set(base + '/' + name + '/' + files[0], Buffer.from('changed'));
     await assert.rejects(upload(), /already exists with different contents/);
     fs.writeFileSync(path.join(layout.root, files[0]), 'changed');

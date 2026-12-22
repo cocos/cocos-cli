@@ -232,10 +232,46 @@ async function transferNpmFiles(items, { connect, createClient, concurrency }, t
     if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('\n'));
 }
 
+// Hashing only the requested files would accept a different release with extra registries or entries.
+async function verifyNpmDirectory({ client, directory }, layout) {
+    const directories = new Map();
+    for (const { name } of layout.files) {
+        let parent = layout.name;
+        for (const part of name.split('/')) {
+            if (!directories.has(parent)) directories.set(parent, new Set());
+            directories.get(parent).add(part);
+            parent += '/' + part;
+        }
+    }
+    // Some LIST-only servers handle "-a" but interpret "-a <path>" as a literal filename.
+    // Visit only manifest directories, then restore the working directory for lock cleanup.
+    try {
+        for (const [dir, expected] of directories) {
+            await client.cd(path.posix.join(directory, dir));
+            for (const entry of await client.list()) {
+                const remote = dir + '/' + entry.name;
+                const correctType = directories.has(remote) ? entry.isDirectory : entry.isFile;
+                if (!correctType || !expected.delete(entry.name)) {
+                    throw new Error('Npm layout already exists with different contents: ' + remote);
+                }
+            }
+            if (expected.size) {
+                const missing = dir + '/' + expected.values().next().value;
+                throw new Error('Npm layout already exists with different contents: missing ' + missing);
+            }
+        }
+    } finally {
+        if (!client.closed) await client.cd(directory);
+    }
+}
+
 async function uploadNpmLayout(session, layout) {
     const { client, directory, reconnect } = session;
     await withUploadLock(session, layout.name, async () => {
-        if ((await client.list()).some(entry => entry.name === layout.name)) {
+        const existing = (await client.list()).find(entry => entry.name === layout.name);
+        if (existing) {
+            if (!existing.isDirectory) throw new Error('Npm layout already exists with different contents: ' + layout.name);
+            await verifyNpmDirectory(session, layout);
             return transferNpmFiles(layout.files, session, async ({ client }, { name, sha256 }) => {
                 const remote = layout.name + '/' + name;
                 if (await remoteSha256(client, path.posix.join(directory, remote)) !== sha256) {
