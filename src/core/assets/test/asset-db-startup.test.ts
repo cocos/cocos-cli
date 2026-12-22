@@ -7,6 +7,7 @@ import { ModLo } from '@cocos/creator-programming-mod-lo/lib/mod-lo';
 import { ModuleNotFoundError } from '@cocos/creator-programming-mod-lo/lib/resolver/resolve-error';
 import { DBChangeType } from '../../scripting/packer-driver/asset-db-interop';
 import type AssetDBManager from '../manager/asset-db';
+import { patchAssetDBInfo } from '../manager/asset-db';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
 
 const mockCreate = jest.fn();
@@ -491,7 +492,14 @@ describe('AssetDB startup scripting domains', () => {
             return { p, starts, finishes, readyEvents, gates };
         }
 
-        afterEach(() => { delete process.env.COCOS_PERF_PARALLEL_DB_STARTUP; });
+        afterEach(() => { delete process.env.COCOS_PERF_PARALLEL_DB_STARTUP; delete process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY; });
+
+        it('sets importConcurrency from highImportConcurrency switch', () => {
+            process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY = '1';
+            expect(patchAssetDBInfo({ name: 'x', target: '/tmp/x', temp: '/tmp/x-temp', library: '/tmp/x-lib', readonly: false, visible: true }).importConcurrency).toBe(12);
+            process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY = '0';
+            expect(patchAssetDBInfo({ name: 'x', target: '/tmp/x', temp: '/tmp/x-temp', library: '/tmp/x-lib', readonly: false, visible: true }).importConcurrency).toBe(5);
+        });
 
         it('defaults to off in central governance', () => {
             delete process.env.COCOS_PERF_PARALLEL_DB_STARTUP;

@@ -838,7 +838,7 @@ const assetDBManager = new AssetDBManager();
 export default assetDBManager;
 (globalThis as any).assetDBManager = assetDBManager;
 
-function patchAssetDBInfo(config: AssetDBRegisterInfo): IAssetDBInfo {
+export function patchAssetDBInfo(config: AssetDBRegisterInfo): IAssetDBInfo {
     return {
         name: config.name,
         target: Utils.Path.normalize(config.target),
@@ -853,6 +853,7 @@ function patchAssetDBInfo(config: AssetDBRegisterInfo): IAssetDBInfo {
         visible: config.visible,
         state: 'none',
         preImportExtList: config.preImportExtList || [],
+        importConcurrency: isPerfSwitchEnabled('highImportConcurrency') ? 12 : 5,
     };
 }
 
