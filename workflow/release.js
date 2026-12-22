@@ -11,12 +11,12 @@ const { collectReleaseFiles, copyReleaseFile, refreshSignedToolDigests, removeFo
     withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath } = require('./release-files');
 const { sourceIdentity, prepareReleaseSource, verifyPinnedExternal, downloadEngineSdk, inspectReleaseEngine, verifyEnginePayload, validateReleaseEngine, prepareReleaseEngineArchive,
     publishEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
-const { sdkArchiveRoot, sdkArchiveUrl, enginePartsFilename } = require('./sdk-archive-url');
+const { sdkArchiveUrl, enginePartsFilename } = require('./sdk-archive-url');
 const { resolveEnginePath } = require('./engine-path');
 const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
 const { prepareBuiltReleases, validateManagementEnvironment, sendRequests } = require('./upload-release-info');
 const { uploadReleaseArchives, validateFtpEnvironment, checkEngineRebuild } = require('./release-ftp');
-const { finishNpmLayout, npmLayoutName } = require('./npm-release-layout');
+const { finishNpmLayout, npmLayoutName, npmRegistryUrls } = require('./npm-release-layout');
 const { buildEngineSimulator, portableCcDeclarations, validateEngineOutputs } = require('./pack-sdk');
 const { assertEnginePartsSource, planVerifiedSdkParts } = require('./pack-engine-parts');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
@@ -207,10 +207,10 @@ function checkNpmOutput(zipFile, upload) {
     if (upload) checkReleaseOutput(zipFile.replace(/\.zip$/, '.json'));
 }
 
-async function recordNpmArchive(type, { releaseDir, zipFile }) {
+async function recordNpmArchive(type, { releaseDir, zipFile }, layoutSha256) {
     const { sha256: zipSha256 } = await hashReleaseZip(zipFile);
     await fs.writeJson(path.join(releaseDir, type + '.json'), {
-        zipFilename: path.basename(zipFile), zipSha256,
+        zipFilename: path.basename(zipFile), zipSha256, layoutSha256,
     }, { spaces: 2, flag: 'wx' });
     console.log(type === 'npm-components' ? 'CLI npm components ZIP:' : 'Engine npm parts ZIP:', zipFile);
     return { type, zipFile, zipSha256 };
@@ -795,11 +795,7 @@ async function releaseTask() {
         if (hasParts || platformSource) {
             const layout = await fs.promises.mkdtemp(path.join(releaseDir, '.npm-layout-'));
             const name = npmLayoutName(path.basename(releaseDir), context.version);
-            const layoutUrl = upload && new URL(name + '/', sdkArchiveRoot(process.env.DOWNLOAD_BASE_URL, 'npm-components'));
-            const registryUrls = layoutUrl?.protocol === 'https:' ? {
-                registry: new URL('cli-registry/', layoutUrl).href,
-                engineRegistry: hasParts ? new URL('engine-registry/', layoutUrl).href : undefined,
-            } : undefined;
+            const registryUrls = upload ? npmRegistryUrls(process.env.DOWNLOAD_BASE_URL, name, hasParts) : undefined;
             const packs = await Promise.allSettled([
                 hasParts && timeReleaseStep('shared', 'packReleaseEngineParts', () => packReleaseEngineParts({
                     root: context.rootDir, source: context.partsSource, sdkParts: context.sdkParts, releaseDir, outputs, layout,
@@ -811,9 +807,10 @@ async function releaseTask() {
             if (failures.length === 1) throw failures[0];
             if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('\n'));
             const [parts, components] = packs.map(result => result.value);
-            if (parts) context.results.npmParts = await recordNpmArchive('npm-parts', parts);
-            if (components) context.results.npmComponents = await recordNpmArchive('npm-components', components);
             context.results.npmLayout = await finishNpmLayout(releaseDir, layout, name);
+            const { layoutSha256 } = context.results.npmLayout;
+            if (parts) context.results.npmParts = await recordNpmArchive('npm-parts', parts, layoutSha256);
+            if (components) context.results.npmComponents = await recordNpmArchive('npm-components', components, layoutSha256);
             console.log('Expanded npm component layout:', context.results.npmLayout.root);
         }
         if (context.engineArchive?.pendingPublish) {

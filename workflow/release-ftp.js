@@ -3,6 +3,7 @@ const { engineRecordName } = require('./release-engine-sdk');
 const { Readable, Writable } = require('node:stream');
 const { createHash, randomUUID } = require('node:crypto');
 const { Client } = require('basic-ftp');
+const { npmConcurrency } = require('./utils');
 const { downloadRoot, sdkArchiveRoot, sdkArchiveUrl } = require('./sdk-archive-url');
 const { receiptName, platformNpmRoot, platformReleaseLockUrl, parsePlatformReleaseLock,
     validatePlatformNpmRecord, platformNpmFilename } = require('./platform-npm-record.cjs');
@@ -205,57 +206,67 @@ function validateNpmLayout({ name, files }) {
     }
 }
 
-async function uploadNpmLayout(session, layout, createClient) {
-    const { client, directory, connect, reconnect } = session;
+// A connection has one working directory and can only process one FTP command at a time.
+async function transferNpmFiles(items, { connect, createClient, concurrency }, transfer) {
+    const pending = items.values();
+    let failed = false;
+    async function worker() {
+        let client;
+        try {
+            client = createClient();
+            await connect(client);
+            const session = { client };
+            while (!failed) {
+                const next = pending.next();
+                if (next.done) return;
+                await transfer(session, next.value);
+            }
+        } catch (error) {
+            failed = true;
+            throw error;
+        } finally { client?.close(); }
+    }
+    const results = await Promise.allSettled(Array.from({ length: Math.min(concurrency, items.length) }, worker));
+    const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
+    if (failures.length === 1) throw failures[0];
+    if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('\n'));
+}
+
+async function uploadNpmLayout(session, layout) {
+    const { client, directory, reconnect } = session;
     await withUploadLock(session, layout.name, async () => {
         if ((await client.list()).some(entry => entry.name === layout.name)) {
-            for (const { name, sha256 } of layout.files) {
-                if (await remoteSha256(client, layout.name + '/' + name) !== sha256) {
-                    throw new Error('Npm layout already exists with different contents: ' + layout.name + '/' + name);
+            return transferNpmFiles(layout.files, session, async ({ client }, { name, sha256 }) => {
+                const remote = layout.name + '/' + name;
+                if (await remoteSha256(client, path.posix.join(directory, remote)) !== sha256) {
+                    throw new Error('Npm layout already exists with different contents: ' + remote);
                 }
-            }
-            return;
+            });
         }
 
         const staging = '.upload-' + randomUUID();
         await client.send('MKD ' + staging);
         try {
-            const pending = layout.files.values();
-            let failed = false;
-            async function worker() {
-                const workerClient = createClient();
-                try {
-                    await connect(workerClient);
-                    let current;
-                    while (!failed) {
-                        const next = pending.next();
-                        if (next.done) return;
-                        const { name, sha256 } = next.value;
-                        const parent = path.posix.join(directory, staging, path.posix.dirname(name));
-                        if (parent !== current) {
-                            await workerClient.ensureDir(parent);
-                            current = parent;
-                        }
-                        const file = path.posix.basename(name);
-                        await workerClient.uploadFrom(path.join(layout.root, ...name.split('/')), file);
-                        if (await remoteSha256(workerClient, file) !== sha256) throw new Error('Uploaded npm layout SHA-256 mismatch: ' + name);
-                    }
-                } catch (error) {
-                    failed = true;
-                    throw error;
-                } finally { workerClient.close(); }
-            }
-            const results = await Promise.allSettled(Array.from({ length: Math.min(3, layout.files.length) }, worker));
-            const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
-            if (failures.length === 1) throw failures[0];
-            if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('\n'));
+            await transferNpmFiles(layout.files, session, async (worker, { name, sha256 }) => {
+                const parent = path.posix.join(directory, staging, path.posix.dirname(name));
+                if (parent !== worker.directory) {
+                    await worker.client.ensureDir(parent);
+                    worker.directory = parent;
+                }
+                const file = path.posix.basename(name);
+                await worker.client.uploadFrom(path.join(layout.root, ...name.split('/')), file);
+                if (await remoteSha256(worker.client, file) !== sha256) throw new Error('Uploaded npm layout SHA-256 mismatch: ' + name);
+            });
+            if (client.closed) await reconnect();
             await client.rename(staging, layout.name);
         } catch (error) {
             try {
                 if (client.closed) await reconnect();
-                if ((await client.list()).some(entry => entry.name === staging)) {
+                // LIST may hide dot directories. Only remove the unique staging path we created.
+                try {
                     await client.removeDir(path.posix.join(directory, staging));
-                    await client.cd(directory);
+                } finally {
+                    if (!client.closed) await client.cd(directory);
                 }
             } catch (cleanupError) {
                 throw new AggregateError([error, cleanupError], 'Npm layout upload failed: ' + error.message + '. FTP staging cleanup failed: ' + cleanupError.message);
@@ -276,9 +287,10 @@ async function uploadReleaseArchives(archive, cliReleases, env = process.env, cl
             if (!/^[a-f0-9]{64}$/.test(release.zipSha256)) throw new Error('Missing CLI ZIP SHA-256: ' + release.zipFile);
         }
         if (layout) validateNpmLayout(layout);
+        const npmZips = cliReleases.filter(release => release.type === 'npm-components' || release.type === 'npm-parts');
+        const mainZips = cliReleases.filter(release => !npmZips.includes(release));
+        const concurrency = (layout || npmZips.length) && npmConcurrency('COCOS_NPM_UPLOAD_CONCURRENCY', 3, env);
         await connect();
-        const npmZips = layout ? cliReleases.filter(release => release.type === 'npm-components' || release.type === 'npm-parts') : [];
-        const mainZips = layout ? cliReleases.filter(release => !npmZips.includes(release)) : cliReleases;
         const targets = archive.reused ? mainZips : [{ type: 'engine', zipFile: archive.file }, ...mainZips];
         for (const { type: kind, zipFile: file, zipSha256 } of targets) {
             const root = sdkArchiveRoot(env.DOWNLOAD_BASE_URL, kind);
@@ -299,25 +311,29 @@ async function uploadReleaseArchives(archive, cliReleases, env = process.env, cl
                 console.log(`Reusing existing ${kind} ZIP (SHA-256 verified): ${name}`);
                 continue;
             }
-            if (kind !== 'npm-components' && kind !== 'npm-parts') {
-                console.log(`Uploaded ${kind} SDK: ${sdkArchiveUrl(env.DOWNLOAD_BASE_URL, kind, name)}`);
-            }
+            console.log(`Uploaded ${kind} SDK: ${sdkArchiveUrl(env.DOWNLOAD_BASE_URL, kind, name)}`);
         }
-        if (layout) {
-            const uploads = await Promise.allSettled(npmZips.map(release =>
-                uploadReleaseArchives({ reused: true }, [release], env, createClient())));
-            const failures = uploads.filter(result => result.status === 'rejected').map(result => result.reason);
-            if (failures.length === 1) throw failures[0];
-            if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('\n'));
+        if (layout || npmZips.length) {
             const root = sdkArchiveRoot(env.DOWNLOAD_BASE_URL, 'npm-components');
             const directory = decodeURIComponent(root.pathname);
-            await client.ensureDir(directory);
-            const reconnect = async () => {
-                await connect();
-                await client.cd(directory);
+            const pool = { connect: worker => connectFtp(worker, env), createClient, concurrency };
+            const reconnect = async worker => {
+                await pool.connect(worker);
+                await worker.cd(directory);
             };
-            await uploadNpmLayout({ client, directory, reconnect, connect: worker => connectFtp(worker, env) }, layout, createClient);
-            console.log('Uploaded npm component registries:', new URL(layout.name + '/', root).href);
+            await transferNpmFiles(npmZips, pool, async ({ client }, { type, zipFile, zipSha256 }) => {
+                await client.ensureDir(directory);
+                const name = path.basename(zipFile);
+                if (!await uploadZip({ client, directory, reconnect: () => reconnect(client) }, zipFile, name, zipSha256)) {
+                    console.log(`Reusing existing ${type} ZIP (SHA-256 verified): ${name}`);
+                }
+            });
+            if (layout) {
+                if (client.closed) await connect();
+                await client.ensureDir(directory);
+                await uploadNpmLayout({ ...pool, client, directory, reconnect: () => reconnect(client) }, layout);
+                console.log('Uploaded npm component registries:', new URL(layout.name + '/', root).href);
+            }
         }
     } finally {
         client.close();

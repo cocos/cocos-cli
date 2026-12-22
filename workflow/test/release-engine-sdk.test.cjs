@@ -977,6 +977,7 @@ test('Electron release validates source, protects existing outputs and creates Z
         }
         assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, release, 'npm-parts.json'))), {
             zipFilename: filename, zipSha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+            layoutSha256: crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, release, 'npm-layout.json'))).digest('hex'),
         });
         assert(!fs.existsSync(path.join(dir, filename.replace(/\.zip$/, '.json'))));
     }
@@ -1126,7 +1127,8 @@ test('Electron release validates source, protects existing outputs and creates Z
     const { sha256: zipSha256 } = await hashReleaseZip(path.join(uploadedDir, zipFilename));
     const infoName = 'custom-npm-components.json';
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(uploadedDir, infoName), 'utf8')), { zipFilename, zipUrl, zipSha256 });
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(uploadedDir, 'custom/npm-components.json'), 'utf8')), { zipFilename, zipSha256 });
+    const layoutSha256 = crypto.createHash('sha256').update(fs.readFileSync(path.join(uploadedDir, 'custom/npm-layout.json'))).digest('hex');
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(uploadedDir, 'custom/npm-components.json'), 'utf8')), { zipFilename, zipSha256, layoutSha256 });
     assert.ok(upload.stdout.includes(zipUrl));
     const partsFilename = 'custom-npm-parts.zip';
     const partsUrl = 'https://cdn.example.test/npm/component/' + partsFilename;

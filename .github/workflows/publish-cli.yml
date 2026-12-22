@@ -86,6 +86,8 @@ jobs:
           # Whose platform packages the npm components ZIP carries, and for which environment. Empty: the defaults.
           COCOS_NPM_COMPONENTS_PARTNERS: '${{ vars.COCOS_NPM_COMPONENTS_PARTNERS }}'
           COCOS_NPM_COMPONENTS_ENVIRONMENT: '${{ vars.COCOS_NPM_COMPONENTS_ENVIRONMENT }}'
+          COCOS_NPM_PACK_CONCURRENCY: '${{ vars.COCOS_NPM_PACK_CONCURRENCY }}'
+          COCOS_NPM_UPLOAD_CONCURRENCY: '${{ vars.COCOS_NPM_UPLOAD_CONCURRENCY }}'
           COCOS_RELEASE_DOWNLOAD_BASE_URL: '${{ secrets.DOWNLOAD_BASE_URL || vars.DOWNLOAD_BASE_URL }}'
           COCOS_SOURCE_READ_TOKEN: '${{ secrets.COCOS_SOURCE_READ_TOKEN }}'
         with:
