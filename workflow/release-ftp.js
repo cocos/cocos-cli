@@ -68,7 +68,8 @@ async function uploadFile(session, file, name, expectedSha256) {
 
 async function withUploadLock(session, name, action) {
     const { client, reconnect, directory } = session;
-    const lock = '.lock-' + name;
+    // Verification and cleanup can leave the session in a subdirectory, even on failure.
+    const lock = path.posix.join(directory, '.lock-' + name);
     const owner = lock + '/owner-' + randomUUID();
     try {
         await client.send('MKD ' + lock);
@@ -76,7 +77,7 @@ async function withUploadLock(session, name, action) {
         const detail = client.closed
             ? ' The server may have created the lock before the connection closed. Check active publishers before manual cleanup.'
             : '';
-        throw new Error(`Cannot lock SDK upload: ${directory}${lock}. ${error.message}${detail}`, { cause: error });
+        throw new Error(`Cannot lock SDK upload: ${lock}. ${error.message}${detail}`, { cause: error });
     }
     let marked = false;
     let failure;
@@ -102,7 +103,7 @@ async function withUploadLock(session, name, action) {
             }
             await client.removeEmptyDir(lock);
         } catch (error) {
-            const detail = `Cannot release FTP lock ${directory}${lock} (${path.posix.basename(owner)}). ${error.message} Check active publishers before manual cleanup.`;
+            const detail = `Cannot release FTP lock ${lock} (${path.posix.basename(owner)}). ${error.message} Check active publishers before manual cleanup.`;
             if (failure) throw new AggregateError([failure, error], failure.message + ' ' + detail);
             throw new Error(detail, { cause: error });
         }
@@ -244,24 +245,19 @@ async function verifyNpmDirectory({ client, directory }, layout) {
         }
     }
     // Some LIST-only servers handle "-a" but interpret "-a <path>" as a literal filename.
-    // Visit only manifest directories, then restore the working directory for lock cleanup.
-    try {
-        for (const [dir, expected] of directories) {
-            await client.cd(path.posix.join(directory, dir));
-            for (const entry of await client.list()) {
-                const remote = dir + '/' + entry.name;
-                const correctType = directories.has(remote) ? entry.isDirectory : entry.isFile;
-                if (!correctType || !expected.delete(entry.name)) {
-                    throw new Error('Npm layout already exists with different contents: ' + remote);
-                }
-            }
-            if (expected.size) {
-                const missing = dir + '/' + expected.values().next().value;
-                throw new Error('Npm layout already exists with different contents: missing ' + missing);
+    for (const [dir, expected] of directories) {
+        await client.cd(path.posix.join(directory, dir));
+        for (const entry of await client.list()) {
+            const remote = dir + '/' + entry.name;
+            const correctType = directories.has(remote) ? entry.isDirectory : entry.isFile;
+            if (!correctType || !expected.delete(entry.name)) {
+                throw new Error('Npm layout already exists with different contents: ' + remote);
             }
         }
-    } finally {
-        if (!client.closed) await client.cd(directory);
+        if (expected.size) {
+            const missing = dir + '/' + expected.values().next().value;
+            throw new Error('Npm layout already exists with different contents: missing ' + missing);
+        }
     }
 }
 
@@ -299,11 +295,7 @@ async function uploadNpmLayout(session, layout) {
             try {
                 if (client.closed) await reconnect();
                 // LIST may hide dot directories. Only remove the unique staging path we created.
-                try {
-                    await client.removeDir(path.posix.join(directory, staging));
-                } finally {
-                    if (!client.closed) await client.cd(directory);
-                }
+                await client.removeDir(path.posix.join(directory, staging));
             } catch (cleanupError) {
                 throw new AggregateError([error, cleanupError], 'Npm layout upload failed: ' + error.message + '. FTP staging cleanup failed: ' + cleanupError.message);
             }

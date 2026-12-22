@@ -95,7 +95,7 @@ test('publishes the Engine, CLI and npm components ZIPs to their download direct
                     '/releases/pink/cli-sdk/': 'electron.zip',
                     '/releases/npm/component/': uploaded.some(([source]) => source === 'out/components.zip') ? 'parts.zip' : 'components.zip',
                 }[directory] ?? (locks.length ? 'original.zip' : engineRecordName(receipt));
-                assert.equal(command, 'MKD .lock-' + target);
+                assert.equal(command, 'MKD ' + directory + '.lock-' + target);
             } else {
                 assert(command.startsWith('MKD ' + locks.at(-1) + '/owner-'));
             }
@@ -212,7 +212,7 @@ test('the first publisher owns the CDN record across retries and competing ZIP n
         async removeEmptyDir(lock) { assert(locks.delete(lock)); },
         async downloadTo(out, name) { out.end(files.get(name)); },
         async uploadFrom(source, tmp) {
-            assert(locks.has('.lock-' + key));
+            assert(locks.has('/pink/engine-sdk/.lock-' + key));
             files.set(tmp, typeof source === 'string' ? fs.readFileSync(source) : await require('node:stream/consumers').buffer(source));
         },
         async rename(tmp, name) {
@@ -245,7 +245,7 @@ test('the first publisher owns the CDN record across retries and competing ZIP n
 test('losing the first MKD reply reports the unconfirmed lock and leaves it untouched', async () => {
     const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/', ORG_UPLOAD_URL: 'ftp.example.test',
         ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };
-    const key = '.lock-' + engineRecordName(receipt);
+    const key = '/pink/engine-sdk/.lock-' + engineRecordName(receipt);
     const locks = new Set();
     const replyLost = new Error('connection closed before MKD reply');
     const client = {
@@ -263,7 +263,7 @@ test('losing the first MKD reply reports the unconfirmed lock and leaves it unto
         close() {},
     };
     await assert.rejects(uploadReleaseArchives({ file: 'original.zip', receipt }, [], env, client), error => {
-        assert(error.message.includes('/pink/engine-sdk/' + key));
+        assert(error.message.includes(key));
         assert.match(error.message, /Check active publishers before manual cleanup/);
         assert.equal(error.cause, replyLost);
         return true;
@@ -277,8 +277,8 @@ test('FTP reconnect releases both owned locks without deleting a replacement loc
     const archive = { file: 'original.zip', receipt };
     for (const scenario of ['disconnect', 'replacement', 'offline', 'lost-reply']) {
         const locks = new Set();
-        const outer = '.lock-' + engineRecordName(receipt);
-        const inner = '.lock-original.zip';
+        const outer = '/releases/pink/engine-sdk/.lock-' + engineRecordName(receipt);
+        const inner = '/releases/pink/engine-sdk/.lock-original.zip';
         let temporary;
         let connections = 0;
         let directory;
@@ -419,7 +419,7 @@ test('CLI ZIP names are immutable across retries and competing uploads', async (
         },
         async removeEmptyDir(lock) { assert(locks.delete(lock)); },
         async uploadFrom(source, tmp) {
-            assert(locks.has('.lock-' + name));
+            assert(locks.has('/pink/cli-sdk/.lock-' + name));
             files.set(tmp, source.split('/')[0]);
         },
         async rename(tmp, dest) {
@@ -461,7 +461,7 @@ test('publishes the expanded npm layout atomically and verifies it on retry', as
     const base = '/releases/npm/component';
     const remote = new Map();
     const dirs = new Set([base]);
-    let failFile, active = 0, peak = 0, renamed = 0, hashing = 0, hashPeak = 0;
+    let failFile, failListing, active = 0, peak = 0, renamed = 0, hashing = 0, hashPeak = 0;
     function client() {
         let cwd;
         const resolve = name => path.posix.resolve(cwd, name);
@@ -471,8 +471,13 @@ test('publishes the expanded npm layout atomically and verifies it on retry', as
                 cwd = resolve(dir);
                 for (let parent = cwd; parent !== '/'; parent = path.posix.dirname(parent)) dirs.add(parent);
             },
-            async cd(dir) { cwd = resolve(dir); },
+            async cd(dir) {
+                // A failed CWD leaves the session inside the published layout.
+                if (cwd.startsWith(base + '/' + name + '/') && resolve(dir) === base) throw Error('450 Cannot return to parent');
+                cwd = resolve(dir);
+            },
             async list(dir) {
+                if (cwd === failListing) throw Error('450 Listing interrupted');
                 assert.equal(dir, undefined); // LIST -a with a path is not portable.
                 return [...dirs, ...remote.keys()].filter(entry => path.posix.dirname(entry) === cwd && !path.posix.basename(entry).startsWith('.'))
                     .map(entry => ({ name: path.posix.basename(entry), isDirectory: dirs.has(entry), isFile: remote.has(entry) }));
@@ -544,6 +549,11 @@ test('publishes the expanded npm layout atomically and verifies it on retry', as
     env.COCOS_NPM_UPLOAD_CONCURRENCY = '2';
     await upload();
     assert.equal(peak, 2);
+    // A nested listing failure must preserve the original error and allow an immediate retry.
+    failListing = base + '/' + name + '/cli-registry';
+    await assert.rejects(upload(), /450 Listing interrupted/);
+    assert.deepEqual([...dirs].filter(dir => dir.includes('.lock-')), []);
+    failListing = undefined;
     hashPeak = 0;
     await upload();
     assert.equal(hashPeak, 2);
