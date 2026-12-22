@@ -1,0 +1,49 @@
+import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
+
+export type AccessorComponentReader = (buffer: DataView, offset: number) => number;
+export type AccessorComponentWriter = (buffer: DataView, offset: number, value: number) => void;
+
+export function readAccessorComponents(
+    inputBuffer: DataView,
+    outputBuffer: DataView,
+    inputStride: number,
+    outputStride: number,
+    count: number,
+    componentCount: number,
+    bytesPerElement: number,
+    readComponent: AccessorComponentReader,
+    writeComponent: AccessorComponentWriter,
+    isFloat32 = false,
+    useFastPath = isPerfSwitchEnabled('gltfAccessorFastpath'),
+): void {
+    if (useFastPath) {
+        const elementBytes = componentCount * bytesPerElement;
+        if (inputStride === elementBytes && outputStride === elementBytes && !isFloat32) {
+            const byteLength = count * elementBytes;
+            new Uint8Array(outputBuffer.buffer, outputBuffer.byteOffset, byteLength).set(
+                new Uint8Array(inputBuffer.buffer, inputBuffer.byteOffset, byteLength),
+            );
+            return;
+        }
+        for (let iAttribute = 0; iAttribute < count; ++iAttribute) {
+            const inBase = inputStride * iAttribute;
+            const outBase = outputStride * iAttribute;
+            for (let iComponent = 0; iComponent < componentCount; ++iComponent) {
+                const componentBytesOffset = bytesPerElement * iComponent;
+                const value = readComponent(inputBuffer, inBase + componentBytesOffset);
+                writeComponent(outputBuffer, outBase + componentBytesOffset, value);
+            }
+        }
+        return;
+    }
+
+    for (let iAttribute = 0; iAttribute < count; ++iAttribute) {
+        const i = new DataView(inputBuffer.buffer, inputBuffer.byteOffset + inputStride * iAttribute);
+        const o = new DataView(outputBuffer.buffer, outputBuffer.byteOffset + outputStride * iAttribute);
+        for (let iComponent = 0; iComponent < componentCount; ++iComponent) {
+            const componentBytesOffset = bytesPerElement * iComponent;
+            const value = readComponent(i, componentBytesOffset);
+            writeComponent(o, componentBytesOffset, value);
+        }
+    }
+}

@@ -16,6 +16,16 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '初始资源库导入期间合并脚本编译变更，由 afterStartDB 一次性全量构建',
     },
+    gltfAccessorFastpath: {
+        key: 'COCOS_PERF_GLTF_ACCESSOR_FASTPATH',
+        defaultEnabled: true,
+        description: 'glTF accessor 读取消除逐元素 DataView 分配（整数紧打包直接内存拷贝）',
+    },
+    asyncMediaDuration: {
+        key: 'COCOS_PERF_ASYNC_MEDIA_DURATION',
+        defaultEnabled: true,
+        description: '音频/视频时长探测使用有界并发异步 execFile，替代阻塞主线程的 execSync',
+    },
 } as const satisfies Record<string, PerfSwitchDescriptor>;
 
 export type PerfSwitchName = keyof typeof PERF_SWITCH_DEFINITIONS;

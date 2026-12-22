@@ -2,6 +2,7 @@
 
 import type { CCON } from 'cc/editor/serialization';
 import i18n from '../../base/i18n';
+import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import Utils from '../../base/utils';
 import { MissingClass } from '../../engine/editor-extends/missing-reporter/missing-class-reporter';
 import { Asset } from '@cocos/asset-db';
@@ -300,16 +301,79 @@ export function mergeMeta(a: IAssetMeta, b: IAssetMeta) {
     });
 }
 
+const mediaDurationCache = new Map<string, Promise<number>>();
+const ffprobeWaitQueue: Array<() => void> = [];
+let activeFfprobeCount = 0;
+const MAX_CONCURRENT_FFPROBE = 8;
+
+function drainFfprobeQueue() {
+    while (activeFfprobeCount < MAX_CONCURRENT_FFPROBE && ffprobeWaitQueue.length > 0) {
+        const next = ffprobeWaitQueue.shift()!;
+        next();
+    }
+}
+
+function runLimitedFfprobe<T>(task: () => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+        const run = () => {
+            activeFfprobeCount++;
+            task().then(
+                (value) => {
+                    activeFfprobeCount--;
+                    drainFfprobeQueue();
+                    resolve(value);
+                },
+                (error) => {
+                    activeFfprobeCount--;
+                    drainFfprobeQueue();
+                    reject(error);
+                },
+            );
+        };
+        if (activeFfprobeCount < MAX_CONCURRENT_FFPROBE) {
+            run();
+        } else {
+            ffprobeWaitQueue.push(run);
+        }
+    });
+}
+
 export async function getMediaDuration(filePath: string) {
     const ffprobe = require('@ffprobe-installer/ffprobe');
-    const { execSync } = require('child_process');
     const ffprobePath = ffprobe.path;
-    const command = `"${ffprobePath}" -v error -show_entries format=duration -of csv=p=0 "${filePath}"`;
+    if (!isPerfSwitchEnabled('asyncMediaDuration')) {
+        const { execSync } = require('child_process');
+        const command = `"${ffprobePath}" -v error -show_entries format=duration -of csv=p=0 "${filePath}"`;
+        try {
+            const result = execSync(command).toString().trim();
+            return parseFloat(result);
+        } catch (error: any) {
+            throw new Error(`获取媒体时长失败: ${error.message}`);
+        }
+    }
 
+    const cached = mediaDurationCache.get(filePath);
+    if (cached) {
+        return cached;
+    }
+    const { execFile } = require('child_process');
+    const promise = runLimitedFfprobe(() => new Promise<number>((resolve, reject) => {
+        execFile(ffprobePath, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', filePath], {
+            encoding: 'utf8',
+            maxBuffer: 4 * 1024 * 1024,
+        }, (error: Error | null, stdout: string | Buffer) => {
+            if (error) {
+                reject(new Error(`获取媒体时长失败: ${error.message}`));
+                return;
+            }
+            resolve(parseFloat(String(stdout).trim()));
+        });
+    }));
+    mediaDurationCache.set(filePath, promise);
     try {
-        const result = execSync(command).toString().trim();
-        return parseFloat(result);
-    } catch (error: any) {
-        throw new Error(`获取媒体时长失败: ${error.message}`);
+        return await promise;
+    } catch (error) {
+        mediaDurationCache.delete(filePath);
+        throw error;
     }
 }
