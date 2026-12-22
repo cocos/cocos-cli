@@ -41,6 +41,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: false,
         description: '（实验，默认关闭）直接冷启动模式下并发启动多个 asset-db 实例；A/B 显示墙钟收益约 0%，保留作溯源对照',
     },
+    nodeCompileCache: {
+        key: 'COCOS_PERF_NODE_COMPILE_CACHE',
+        defaultEnabled: false,
+        description: '（实验，默认关闭）Node V8 字节码编译缓存；A/B 实测开启后冷启动反而慢约 1.9s，保留作溯源对照',
+    },
 } as const satisfies Record<string, PerfSwitchDescriptor>;
 
 export type PerfSwitchName = keyof typeof PERF_SWITCH_DEFINITIONS;
