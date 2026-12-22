@@ -240,26 +240,17 @@ async function writeArchive(files, root, directory, baseName, { standalone = fal
     // Leading ./ keeps names such as @types/... from being read as "@archive" arguments.
     const names = entries => entries.map(file => `./${file.path}`);
     // Files sharing an inode with another file would be stored as hard-link entries; those are staged as copies, which are plain files.
-    const direct = [];
-    const overlaid = [];
-    for (const file of files) {
-        const inPlace = file.source && !file.content && !(file.nlink > 1)
-            && path.relative(path.join(root, ...file.path.split('/')), file.source) === '';
-        (inPlace ? direct : overlaid).push(file);
-    }
+    const direct = files.filter(file => file.source && !file.content && !(file.nlink > 1) && path.relative(path.join(root, ...file.path.split('/')), file.source) === '');
+    const overlaid = files.filter(file => !direct.includes(file));
     // Links are stored as the files they point to, like the Engine SDK snapshot does.
-    const options = { portable: true, follow: true };
+    const options = { file: unpacked, portable: true, follow: true };
     // The standalone installer compares archive hashes when adding parts to an existing engine.
     if (standalone) options.mtime = new Date('1985-10-26T08:15:00.000Z');
     const hash = crypto.createHash('sha256');
     let bytes = 0;
     try {
-        let input;
-        if (!overlaid.length) {
-            // Avoid writing and reading a second, uncompressed copy of the whole part.
-            input = tar.create({ ...options, cwd: root }, names(direct));
-        } else {
-            if (direct.length) await tar.create({ ...options, file: unpacked, cwd: root }, names(direct));
+        if (direct.length) await tar.create({ ...options, cwd: root }, names(direct));
+        if (overlaid.length) {
             // Generated files and files that live outside their place in the engine are staged first.
             const overlay = await fsp.mkdtemp(path.join(os.tmpdir(), 'engine-part-'));
             try {
@@ -269,13 +260,12 @@ async function writeArchive(files, root, directory, baseName, { standalone = fal
                     if (file.content) await fsp.writeFile(destination, file.content, { mode: file.mode });
                     else await fsp.copyFile(file.source, destination);
                 }
-                await (direct.length ? tar.replace : tar.create)({ ...options, file: unpacked, cwd: overlay }, names(overlaid));
+                await (direct.length ? tar.replace : tar.create)({ ...options, cwd: overlay }, names(overlaid));
             } finally {
                 await fsp.rm(overlay, { recursive: true, force: true });
             }
-            input = fs.createReadStream(unpacked);
         }
-        await pipeline(input, zlib.createGzip(), async function* (chunks) {
+        await pipeline(fs.createReadStream(unpacked), zlib.createGzip(), async function* (chunks) {
             for await (const chunk of chunks) { hash.update(chunk); bytes += chunk.length; yield chunk; }
         }, fs.createWriteStream(archive));
         // The installer refuses anything but plain files; find out here rather than on a user's machine.
@@ -289,7 +279,7 @@ async function writeArchive(files, root, directory, baseName, { standalone = fal
         await fsp.rm(archive, { force: true });
         throw error;
     } finally {
-        if (overlaid.length) await fsp.rm(unpacked, { force: true });
+        await fsp.rm(unpacked, { force: true });
     }
     const sha256 = hash.digest('hex');
     const file = `${baseName}-${sha256.slice(0, 16)}.tgz`;

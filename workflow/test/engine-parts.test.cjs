@@ -31,28 +31,6 @@ function temporary(t) {
     return root;
 }
 
-test('direct part streaming preserves the standalone archive and cleans up read failures', async t => {
-    const { writeArchive } = require('../pack-engine-parts');
-    const root = temporary(t);
-    const output = path.join(root, 'output');
-    fs.mkdirSync(output);
-    const files = ['package.json', '@types/demo.ts', 'nested/file with spaces'].map(name => {
-        write(root, name, name.repeat(4096));
-        return { path: name, source: path.join(root, name) };
-    });
-    const reference = path.join(root, 'before.tar');
-    await tar.create({ cwd: root, file: reference, portable: true, follow: true,
-        mtime: new Date('1985-10-26T08:15:00.000Z') }, files.map(file => './' + file.path));
-    const expected = require('node:zlib').gzipSync(fs.readFileSync(reference));
-    const result = await writeArchive(files, root, output, 'fixture', { standalone: true });
-    assert.deepEqual(fs.readFileSync(path.join(output, result.file)), expected);
-    assert.equal(result.bytes, expected.length);
-    assert.equal(result.sha256, require('node:crypto').createHash('sha256').update(expected).digest('hex'));
-    fs.unlinkSync(files[1].source);
-    await assert.rejects(writeArchive(files, root, output, 'missing'), /ENOENT/);
-    assert.deepEqual(fs.readdirSync(output), [result.file]);
-});
-
 const catalog = {
     schemaVersion: 1, base: ['core'],
     parts: {

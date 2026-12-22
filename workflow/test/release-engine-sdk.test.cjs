@@ -9,7 +9,7 @@ const crypto = require('node:crypto');
 const { execFileSync, spawnSync } = require('node:child_process');
 const { readPolicy } = require('../engine-compatibility');
 const { packSdk, REQUIRED, buildEngineSimulator } = require('../pack-sdk');
-const { resolveReleaseZipLevel, zipArchive } = require('../utils');
+const { zipArchive } = require('../utils');
 const { hashReleaseZip, writeReleaseInfo } = require('../release-info');
 const { validateReleaseEngine, expectedEngineCommit, downloadEngineSdk, sourceIdentity, engineRecordName,
     prepareReleaseEngineArchive, prepareReleaseSource, verifyPinnedExternal, releaseArtifactName } = require('../release-engine-sdk');
@@ -640,18 +640,6 @@ test('Actions release reports a failed status when Engine SDK selection fails', 
     assert.equal(fs.readFileSync(output, 'utf8'), 'release_success=false\n');
 });
 
-test('release ZIP levels use platform defaults and accept only a single digit', () => {
-    assert.equal(resolveReleaseZipLevel(undefined, 'win32'), 5);
-    assert.equal(resolveReleaseZipLevel(undefined, 'darwin'), 9);
-    for (let level = 0; level <= 9; level++) {
-        assert.equal(resolveReleaseZipLevel(String(level), 'win32'), level);
-        assert.equal(resolveReleaseZipLevel(String(level), 'darwin'), level);
-    }
-    for (const input of ['', ' ', '00', '-1', '10', '5.5', '3x', 'NaN']) {
-        assert.throws(() => resolveReleaseZipLevel(input), /COCOS_RELEASE_ZIP_LEVEL/);
-    }
-});
-
 test('Electron release validates source, protects existing outputs and creates ZIPs for uploads', {
     skip: !['win32', 'darwin'].includes(process.platform),
 }, async t => {
@@ -692,8 +680,6 @@ test('Electron release validates source, protects existing outputs and creates Z
     // Run the real Gulp pipeline and ZIP writer, substituting only network and build prerequisites.
     const run = (output, mode = 'zip', githubActions = 'false', sdk = '') => spawnSync(process.execPath, ['-e', `
         const [source, publishDir, mode, sdk] = process.argv.slice(1);
-        if (mode === 'mixed' || mode === 'sdk-platforms') process.env.COCOS_RELEASE_ZIP_LEVEL = '3';
-        else delete process.env.COCOS_RELEASE_ZIP_LEVEL;
         require('./workflow/engine-path').resolveEnginePath = () => source;
         const fsExtra = require('fs-extra');
         const remove = fsExtra.remove;
@@ -869,7 +855,7 @@ test('Electron release validates source, protects existing outputs and creates Z
         } else {
             process.argv = ['node', 'release', '--publish-dir', publishDir, '--publish-name', 'custom',
                 '--electron', ['upload', 'upload-fails', 'invalid-env', 'component-collision', 'conflicting-sdk'].includes(mode) ? '--upload' : '--zip'];
-            if (mode === 'sdk-platforms') process.argv.push('--no-npm-platforms', '--zip-level', '0');
+            if (mode === 'sdk-platforms') process.argv.push('--no-npm-platforms');
             if (mode === 'npm-platforms') process.argv.push('--npm-platforms');
             gulp.series('release')(failed);
         }
@@ -915,20 +901,12 @@ test('Electron release validates source, protects existing outputs and creates Z
     const bothDir = path.join(work, 'both');
     const both = run(bothDir, 'both');
     assert.equal(both.status, 0, both.stdout + both.stderr);
-    for (const target of ['nodejs', 'electron']) {
-        const prefix = '[release:' + target + '] ';
-        assert.ok(both.stdout.includes(prefix + 'zip (level ' + (process.platform === 'win32' ? 5 : 9) + ')'));
-        assert.ok(both.stdout.includes(prefix + 'hashReleaseZip '));
-    }
-    assert.match(both.stdout, /\[release:shared\] scanProjectFiles \d+\.\d+s/);
     assert.equal(fs.readdirSync(bothDir).filter(name => name.endsWith('-npm-parts.zip')).length, 1);
     assert.equal(fs.readdirSync(bothDir).filter(name => name.endsWith('-npm-parts.json')).length, 1);
     assert.match(both.stdout, /SDK and npm ZIPs ready for FTP[\s\S]*Validated metadata ready/);
     assert.match(both.stdout, /CDN miss[\s\S]*Checked SDK origin[\s\S]*Scanning project files/);
     const mixed = run(path.join(work, 'mixed'), 'mixed');
     assert.equal(mixed.status, 0, mixed.stdout + mixed.stderr);
-    assert.match(mixed.stdout, /\[release:nodejs\] zip \(level 3\)/);
-    assert.match(mixed.stdout, /\[release:electron\] zip \(level 3\)/);
     assert.match(mixed.stdout, /SDK and npm ZIPs ready for FTP[\s\S]*Validated metadata ready/);
     const output = path.join(work, 'valid release');
     const result = run(output);
@@ -1097,9 +1075,6 @@ test('Electron release validates source, protects existing outputs and creates Z
     assert.ok(!fs.existsSync(path.join(retryDir, 'custom-npm-parts.zip')));
     const sdkPlatforms = run(retryDir, 'sdk-platforms');
     assert.equal(sdkPlatforms.status, 0, sdkPlatforms.stdout + sdkPlatforms.stderr);
-    assert.match(sdkPlatforms.stdout, /\[release:electron\] zip \(level 0\)/);
-    const stored = await require('jszip').loadAsync(fs.readFileSync(path.join(retryDir, 'custom.zip')), { checkCRC32: true });
-    assert.equal(stored.file(/(^|\/)engine-sdk-selection\.json$/).length, 1);
     assert.ok(fs.existsSync(path.join(retryDir, 'custom-npm-parts.zip')));
     const explicit = run(path.join(work, 'explicit npm platforms'), 'npm-platforms');
     assert.equal(explicit.status, 0, explicit.stdout + explicit.stderr);
@@ -1241,7 +1216,7 @@ test('only a release without business options defaults to uploading both targets
     assert.match(explicit.stdout, /OPTIONS ACCEPTED/);
     assert.doesNotMatch(explicit.stdout, /enabling default mode/);
     for (const env of [{ npm_config_upload: '' }, { npm_config_nodejs: 'true', npm_config_zip: 'true' },
-        { npm_config_engine_sdk: 'custom' }, { npm_config_publish_dir: 'custom' }, { npm_config_zip_level: '3' }]) {
+        { npm_config_engine_sdk: 'custom' }, { npm_config_publish_dir: 'custom' }]) {
         const result = run([], env);
         assert.ifError(result.error);
         assert.notEqual(result.status, 0);
@@ -1255,22 +1230,6 @@ test('only a release without business options defaults to uploading both targets
         assert.notEqual(result.status, 0, flags.join(' '));
         assert.match(result.stderr, /unknown option|too many arguments|specify a release type|does not support --dry-run/i);
         assert.doesNotMatch(result.stdout, /enabling default mode|OPTIONS ACCEPTED/);
-    }
-});
-
-test('invalid ZIP configuration stops before release preparation', () => {
-    for (const [options, level, message] of [
-        [['--zip-level', '5'], '5', /--zip-level requires a ZIP target/],
-        [['--zip'], '10', /COCOS_RELEASE_ZIP_LEVEL/],
-        [['--zip', '--zip-level', '-1'], '5', /COCOS_RELEASE_ZIP_LEVEL/],
-    ]) {
-        const result = spawnSync(process.execPath, [path.join(root, 'node_modules/gulp/bin/gulp.js'), 'release',
-            '--gulpfile', 'workflow/release.js', '--nodejs', ...options, '--engine-commit', 'invalid'],
-        { cwd: root, encoding: 'utf8', timeout: 30000, env: { ...process.env, COCOS_RELEASE_ZIP_LEVEL: level } });
-        assert.ifError(result.error);
-        assert.notEqual(result.status, 0);
-        assert.match(result.stdout + result.stderr, message);
-        assert.doesNotMatch(result.stdout, /Project Version:|Using publish directory/);
     }
 });
 

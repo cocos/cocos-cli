@@ -52,16 +52,6 @@ CLI 发布会过滤本机私有配置和工作流测试文件，清理只作用�
 
 无参数执行 `npm run release` 会构建两个目标并上传。指定参数时请使用 `npm run release --` 传递参数，并明确选择 `--nodejs` 或 `--electron`。发布脚本不支持 `--dry-run` 或 `--no-upload`。发布参数无效或未正确传递时，脚本会在构建前退出。
 
-Node.js 和 Electron 主 ZIP 在 Windows 默认使用压缩等级 `5`，macOS 默认使用 `9`，无需配置环境变量。可用 `COCOS_RELEASE_ZIP_LEVEL` 调整默认值，或用优先级更高的 `--zip-level` 指定单次打包等级。两者都只接受一位数字 `0` 到 `9`，其中 `0` 表示只存储。此设置不影响独立 Engine ZIP、npm 分包或 macOS 公证包。
-
-以下命令仅在本地生成 Node.js 发布包，使用压缩等级 `3`，不会上传。
-
-```sh
-npm run release -- --nodejs --zip --zip-level 3
-```
-
-日志按 `[release:nodejs]`、`[release:electron]` 和 `[release:shared]` 记录各阶段的秒数。`pack` 总耗时已包含 `zip (level N)` 压缩和 `hashReleaseZip` 摘要计算。两个目标可能并行执行，各项耗时不宜直接相加。
-
 Actions 发布前会保留最近 6 个已完成的 CLI 发布目录。每个目录及其 ZIP、MD5 校验文件计为一组，仍被保留组引用的 Engine ZIP 会一起保留。
 
 所有发布目标构建和测试成功后，流程会在上传前核对 ZIP 摘要、推荐引擎版本和架构。首次发布先上传独立 Engine ZIP，再写入对应的 CDN 记录，最后上传 CLI 包并登记元数据。CDN 命中时跳过 Engine 文件上传。旧 ZIP 缺少对应记录时，首次发布会从源码重新构建。只打包不上传可执行 `npm run release -- --nodejs --zip` 或 `npm run release -- --electron --zip`。
