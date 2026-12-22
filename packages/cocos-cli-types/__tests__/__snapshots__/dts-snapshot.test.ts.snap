@@ -3621,6 +3621,7 @@ export declare namespace CoreBuilderIndex {
         queryBuildConfig_2 as queryBuildConfig,
         queryBundleConfig_2 as queryBundleConfig,
         queryTextureCompressConfig_2 as queryTextureCompressConfig,
+        updatePlatformDisplayNames_2 as updatePlatformDisplayNames,
         queryPlatformConfig_2 as queryPlatformConfig,
         getPlatformBuildSchema_2 as getPlatformBuildSchema,
         queryPlatformBuildSchema,
@@ -6695,6 +6696,7 @@ export declare class PluginManager extends EventEmitter_2 {
     private platformPkgPriorities;
     protected readonly pkgPriorities: Record<string, number>;
     packageRegisterInfo: Map<string, InternalPackageInfo>;
+    private platformDisplayNames;
     private platformRegisterInfoPool;
     private lockedPlatforms;
     private keyedPlatforms;
@@ -6751,6 +6753,8 @@ export declare class PluginManager extends EventEmitter_2 {
     private checkPluginOptions;
     shouldGenerateOptions(platform: Platform | string): boolean;
     getOptionsByPlatform<P extends Platform | string>(platform: P): Promise<IBuildTaskOption>;
+    updatePlatformDisplayNames(names: Record<string, string>): void;
+    private refreshPlatformNames;
     getTexturePlatformConfigs(): Record<string, ITextureCompressConfig>;
     private cloneDisplayOptions;
     private cloneConfigItem;
@@ -7680,6 +7684,8 @@ export declare interface TypedEventEmitter<T extends { [event: string]: (...args
         removeListener<K extends keyof T>(event: K, listener: T[K]): this;
         setMaxListeners(n: number): this;
 }
+export declare function updatePlatformDisplayNames(names: Record<string, string>): Promise<void>;
+declare function updatePlatformDisplayNames_2(names: Record<string, string>): void;
 export declare function upload(platform: Platform, dest: string, accessToken?: string): Promise<IBuildResultData>;
 export declare type Url = string;
 export declare interface UserCompressConfig {
