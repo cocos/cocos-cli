@@ -534,3 +534,46 @@ test('publishes the expanded npm layout atomically and verifies it on retry', as
     fs.writeFileSync(path.join(layout.root, files[0]), 'changed');
     await assert.rejects(readNpmLayout(root), /contents changed/);
 });
+
+test('independent npm ZIPs upload concurrently and finish before layout publication begins', { timeout: 5000 }, async () => {
+    const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/releases/', ORG_UPLOAD_URL: 'ftp.example.test',
+        ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };
+    const names = ['components.zip', 'parts.zip'];
+    const releases = names.map((name, index) => ({
+        type: index ? 'npm-parts' : 'npm-components', zipFile: name, zipSha256: 'd'.repeat(64),
+    }));
+    const layout = { name: 'win-20261220210000-beta.5', files: [{ name: 'cli-registry/index.json', sha256: 'a'.repeat(64) }] };
+    const attempts = [];
+    const finished = [];
+    const gate = Promise.withResolvers();
+    const root = {
+        async access() {},
+        async ensureDir() { assert.fail('A failed ZIP upload must stop before publishing registries'); },
+        close() {},
+    };
+    function client() {
+        let source;
+        return {
+            async access() {},
+            async ensureDir(directory) { assert.equal(directory, '/releases/npm/component/'); },
+            async list() { return []; },
+            async send(command) {
+                if (command.startsWith('HASH ')) return { message: '213 ' + 'd'.repeat(64) };
+            },
+            async uploadFrom(file) {
+                source = file;
+                attempts.push(file);
+                if (attempts.length === releases.length) gate.resolve();
+                await gate.promise;
+                if (file === names[0]) throw Error('ZIP unavailable');
+            },
+            async rename(_temporary, name) { assert.equal(name, source); finished.push(name); },
+            async remove() {},
+            async removeEmptyDir() {},
+            close() {},
+        };
+    }
+    await assert.rejects(uploadReleaseArchives({ reused: true }, releases, env, root, layout, client), /ZIP unavailable/);
+    assert.deepEqual([...attempts].sort(), [...names].sort());
+    assert.deepEqual(finished, [names[1]]);
+});
