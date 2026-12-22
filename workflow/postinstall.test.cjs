@@ -190,11 +190,46 @@ test('quick compilation cache is exact, validated and never skips the CLI build'
     assert.equal(ready.if, "steps.engine-cache.outputs.cache-hit == 'true'");
     assert.equal(hit.if, "steps.engine-ready.outputs.ready == 'true'");
     assert.equal(hit.env.COCOS_STRICT_TOOL_DOWNLOADS, 'true');
-    assert.match(hit.run, /tsc -p packages\/engine-compiler/);
+    assert.match(hit.run, /tsc -p packages\/engine-compiler[\s\S]+restore-engine-adapters\.cjs[\s\S]+npm run setup:cli/);
     assert.equal(save.with.path, restore.with.path);
     const order = [steps.find(step => step.run === 'npm run install:engine'), inputs, restore, ready,
         steps.find(step => step.run === 'npm run setup:dev -- --force'), hit, save].map(step => steps.indexOf(step));
     assert.ok(order.every((index, i) => index >= 0 && (!i || index > order[i - 1])));
+});
+
+test('a warm dev-cli cache must restore the runtime adapters before the CLI can use it', async t => {
+    const { restoreEngineAdapters } = require('../.github/actions/setup-env/restore-engine-adapters.cjs');
+    const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cli-engine-hit-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const engine = path.join(root, 'packages/engine');
+    const write = (name, content) => {
+        fs.mkdirSync(path.dirname(name), { recursive: true });
+        fs.writeFileSync(name, content);
+    };
+    const policy = require('../engine-compatibility.json');
+    write(path.join(root, 'engine-compatibility.json'), JSON.stringify(policy));
+    write(path.join(engine, 'package.json'), JSON.stringify({ version: '4.0.0' }));
+    for (const file of Object.values(policy.requiredFiles).flat()) {
+        if (!file.startsWith('bin/.editor/')) write(path.join(engine, file), '{}');
+    }
+    write(path.join(root, 'packages/engine-compiler/dist/core/compiler.js'), `
+        const fs = require('node:fs');
+        const path = require('node:path');
+        exports.EngineCompiler = { create: engine => ({ async updateAdapter() {
+            fs.mkdirSync(path.join(engine, 'bin/.editor'), { recursive: true });
+            for (const name of ['web-adapter.js', 'engine-adapter.js']) {
+                const file = path.join(engine, 'bin/adapter/nodejs', name);
+                if (fs.existsSync(file)) fs.copyFileSync(file, path.join(engine, 'bin/.editor', name));
+            }
+        } }) };
+    `);
+    await assert.rejects(restoreEngineAdapters(root), /web-adapter\.js/);
+    write(path.join(engine, 'bin/adapter/nodejs/web-adapter.js'), 'web');
+    await assert.rejects(restoreEngineAdapters(root), /engine-adapter\.js/);
+    write(path.join(engine, 'bin/adapter/nodejs/engine-adapter.js'), 'engine');
+    await restoreEngineAdapters(root);
+    assert.equal(fs.readFileSync(path.join(engine, 'bin/.editor/web-adapter.js'), 'utf8'), 'web');
+    assert.equal(fs.readFileSync(path.join(engine, 'bin/.editor/engine-adapter.js'), 'utf8'), 'engine');
 });
 
 function runFailedToolDownload(strict) {

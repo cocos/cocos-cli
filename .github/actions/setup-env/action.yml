@@ -132,6 +132,7 @@ runs:
       run: |
         # The CLI also ships the compiler itself. Only skip its two QuickCompiler invocations.
         node node_modules/typescript/bin/tsc -p packages/engine-compiler
+        node .github/actions/setup-env/restore-engine-adapters.cjs
         npm run setup:cli -- --force
 
     - name: Save engine compilation
