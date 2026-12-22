@@ -26,6 +26,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '音频/视频时长探测使用有界并发异步 execFile，替代阻塞主线程的 execSync',
     },
+    scriptTransformWorkers: {
+        key: 'COCOS_PERF_SCRIPT_WORKER_TRANSFORM',
+        defaultEnabled: true,
+        description: 'QuickPack 构建前用 worker_threads 线程池并行预编译脚本模块，主线程命中预编译缓存',
+    },
 } as const satisfies Record<string, PerfSwitchDescriptor>;
 
 export type PerfSwitchName = keyof typeof PERF_SWITCH_DEFINITIONS;
