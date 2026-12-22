@@ -122,6 +122,64 @@ describe('executeBuildStageTask', () => {
         consoleError.mockRestore();
     });
 
+    it.each(['web-desktop', 'web-mobile', 'custom-platform'])('uses runtime options in both SDK entry points for %s without a saved file', async (platform) => {
+        const { createBuildStageTask, executeBuildStageTask } = await import('../../../lib/builder/builder');
+        mockGetBuildStageWithHookTasks.mockReturnValue({ ...stageConfig, requiredBuildOptions: false });
+        mockReadJSONSync.mockImplementation(() => { throw new Error('No saved file'); });
+        const dest = `build/${platform}`;
+        const packages = { [platform]: { mode: 'explicit' } };
+        const task = await createBuildStageTask('create', 'run', { platform, dest, packages });
+        expect(await task.run()).toBe(true);
+        const result = await executeBuildStageTask('execute', 'run', { platform, dest, packages });
+        expect(result.code).toBe(0);
+        expect(mockReadJSONSync).not.toHaveBeenCalled();
+        expect(hookModule.run).toHaveBeenCalledTimes(2);
+        for (const [, options] of hookModule.run.mock.calls) {
+            expect(options).toMatchObject({ platform, dest, packages });
+        }
+    });
+
+    it('requires saved options by default in both SDK entry points', async () => {
+        const { createBuildStageTask, executeBuildStageTask } = await import('../../../lib/builder/builder');
+        mockReadJSONSync.mockImplementation(() => { throw new Error('No saved file'); });
+        const options = { platform: 'custom-platform', dest: 'build/custom-platform' };
+        await expect(createBuildStageTask('create', 'run', { ...options })).rejects.toThrow('No saved file');
+        await expect(executeBuildStageTask('execute', 'run', { ...options })).resolves.toMatchObject({ code: 34, reason: 'No saved file' });
+        expect(hookModule.run).not.toHaveBeenCalled();
+    });
+
+    it('reads the parent once and runs a child that does not require a saved file', async () => {
+        const { executeBuildStageTask } = await import('../index');
+        mockReadJSONSync.mockReturnValueOnce({
+            platform: 'openpaas',
+            subTaskPlatforms: ['web-desktop'],
+            subTaskBuildOutputs: { 'web-desktop': { dest: 'build/child' } },
+        }).mockImplementation(() => { throw new Error('Unexpected read'); });
+        mockGetBuildStageWithHookTasks.mockImplementation(platform => ({
+            ...stageConfig, requiredBuildOptions: platform !== 'web-desktop',
+        }));
+        const result = await executeBuildStageTask('parent', 'run', { platform: 'openpaas', dest: 'build/parent' });
+        expect(result.code).toBe(0);
+        expect(mockReadJSONSync).toHaveBeenCalledTimes(1);
+        expect(hookModule.run.mock.calls.map(([root]) => root)).toEqual(['build/parent', 'build/child']);
+    });
+
+    it('uses explicit child outputs when the parent stage has no saved options', async () => {
+        const { executeBuildStageTask } = await import('../index');
+        mockReadJSONSync.mockReturnValue({ platform: 'android', packages: { android: { mode: 'saved' } } });
+        mockGetBuildStageWithHookTasks.mockImplementation(platform => ({
+            ...stageConfig, requiredBuildOptions: platform !== 'web-desktop',
+        }));
+        const result = await executeBuildStageTask('parent', 'run', {
+            platform: 'web-desktop', dest: 'build/parent', subTaskPlatforms: ['android'],
+            subTaskBuildOutputs: { android: { platform: 'android', dest: 'build/child', buildPath: 'build', outputName: 'child' } },
+        });
+        expect(result.code).toBe(0);
+        expect(mockReadJSONSync).toHaveBeenCalledTimes(1);
+        expect(mockReadJSONSync).toHaveBeenCalledWith(join('build/child', 'cocos.compile.config.json'));
+        expect(hookModule.run.mock.calls.map(([root]) => root)).toEqual(['build/parent', 'build/child']);
+    });
+
     it('forwards build stage progress updates through callback', async () => {
         const { executeBuildStageTask } = await import('../index');
         const onProgress = jest.fn();

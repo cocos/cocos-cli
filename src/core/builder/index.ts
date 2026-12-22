@@ -15,6 +15,7 @@ import BuildMiddleware from './build.middleware';
 import { BuildGlobalInfo } from './share/global';
 import { initBuildCore } from './core';
 import { ensureEnginePlatform } from '../engine/parts';
+import type { IBuildStageItem } from './@types/protected';
 import type { BuildStageTask } from './worker/builder/stage-task-manager';
 export { clearCache } from './cache';
 export type { BuildCacheScope, ClearCacheOptions, ClearCacheResult } from './cache';
@@ -280,8 +281,7 @@ async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: s
     // 所以先把平台备好。备不好（没注册，下载源也不提供）就报错：跳过只留给已经注册的平台上没有的阶段。
     await ensureStagePlatform(options.platform, stageName);
     const registered = pluginManager.getBuildStageWithHookTasks(options.platform, stageName);
-    const requiresSavedOptions = !!registered && registered.requiredBuildOptions !== false;
-    const preparedOptions = buildOptions ?? prepareBuildOptionsForStage(options, requiresSavedOptions);
+    const preparedOptions = buildOptions ?? prepareBuildOptionsForStage(options, registered);
     // A stage the platform does not have is skipped when the task runs, and reads nothing from the engine.
     if (registered) {
         await ensureStageEngineParts(stageName, options.platform, preparedOptions);
@@ -300,8 +300,8 @@ async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: s
     });
 }
 
-function prepareBuildOptionsForStage(options: IBuildStageOptions, requiresSavedOptions: boolean): IBuildTaskOption<any> {
-    const buildOptions = requiresSavedOptions
+function prepareBuildOptionsForStage(options: IBuildStageOptions, stage: IBuildStageItem | null): IBuildTaskOption<any> {
+    const buildOptions = stage && stage.requiredBuildOptions !== false
         ? readBuildTaskOptions(options.dest)
         : { platform: options.platform, packages: {} } as IBuildTaskOption<any>;
     if (!buildOptions || typeof buildOptions !== 'object' || Array.isArray(buildOptions)) {
@@ -368,17 +368,15 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
     let hold: PlatformHold | undefined;
 
     try {
-        // The saved build options are read first: they name the engine the stage will use, and
-        // ensureStageEngineParts installs parts for that engine when the stage task is created.
         options.dest = utils.Path.resolveToRaw(options.dest);
-        const buildOptions = readBuildTaskOptions(options.dest);
-        if (!buildOptions) {
-            throw new Error('Build options is not exist!');
-        }
-        mergeBuildStageRuntimeOptions(buildOptions, options);
-        // The platform is made ready here, before anything is held for it: this is the use that is authorized
-        // for a package with a server-managed key.
+        // Lazy platforms register their stage requirements when first loaded.
         await ensureStagePlatform(options.platform, stageName);
+        const stage = pluginManager.getBuildStageWithHookTasks(options.platform, stageName);
+        const buildOptions = prepareBuildOptionsForStage(options, stage);
+        if (stage?.requiredBuildOptions === false && options.subTaskPlatforms?.length) {
+            buildOptions.subTaskPlatforms = options.subTaskPlatforms;
+            buildOptions.subTaskBuildOutputs = options.subTaskBuildOutputs;
+        }
         // Held while the stage of this platform, and of the child platforms it cascades to, runs.
         hold = await holdPlatform(options.platform, buildOptions.packages?.[options.platform]);
         const result = await hold.run(() => shouldCascadeBuildStage(options, buildOptions)
@@ -432,11 +430,8 @@ async function executeBuildStageTaskCascade(
             platform: target.platform,
             dest: target.dest,
         };
-        const buildOptions = readBuildTaskOptions(utils.Path.resolveToRaw(target.dest));
-        if (!buildOptions) {
-            return failBuildStage(`Build options is not exist for ${target.platform}!`);
-        }
-        mergeBuildStageRuntimeOptions(buildOptions, targetOptions);
+        // Reuse the parent's options. Each child prepares its own options from its registered stage.
+        const buildOptions = target.required ? parentBuildOptions : undefined;
         const result = await executeSingleBuildStageTask(taskId, stageName, targetOptions, buildOptions, onProgress, restoreLogSink);
         if (result.code !== BuildExitCode.BUILD_SUCCESS) {
             return result;
@@ -472,7 +467,7 @@ async function executeSingleBuildStageTask(
     taskId: string,
     stageName: string,
     options: IBuildStageOptions,
-    buildOptions: IBuildTaskOption<any>,
+    buildOptions: IBuildTaskOption<any> | undefined,
     onProgress?: BuildStageProgressCallback,
     restoreLogSink?: () => void,
 ): Promise<IBuildResultData> {
