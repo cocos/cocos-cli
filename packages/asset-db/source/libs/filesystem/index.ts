@@ -22,7 +22,22 @@ function normalizeOperationPath(path: string) {
     return normalize(path);
 }
 
+let lastContextPruneAt = 0;
+const CONTEXT_PRUNE_INTERVAL = 1000;
+
+function isContextPruneThrottleEnabled(): boolean {
+    const raw = process.env['COCOS_PERF_ASSET_CONTEXT_PRUNE_THROTTLE'];
+    if (raw === undefined || raw === '') return true;
+    return !['0', 'false', 'off', 'no'].includes(raw.trim().toLowerCase());
+}
+
 function pruneOperationContexts(now = Date.now()) {
+    if (isContextPruneThrottleEnabled()) {
+        if (lastContextPruneAt !== 0 && now - lastContextPruneAt >= 0 && now - lastContextPruneAt < CONTEXT_PRUNE_INTERVAL) {
+            return;
+        }
+    }
+    lastContextPruneAt = now;
     for (const [path, context] of operationContexts) {
         if (now - context.timestamp > OPERATION_CONTEXT_TTL) {
             operationContexts.delete(path);
@@ -30,7 +45,7 @@ function pruneOperationContexts(now = Date.now()) {
     }
 }
 
-function rememberOperationContext(context?: IAssetOperationContext) {
+export function rememberOperationContext(context?: IAssetOperationContext) {
     if (!context) {
         return;
     }
@@ -66,17 +81,30 @@ export function resetFileSystemProvider() {
 
 export function resetOperationContexts() {
     operationContexts.clear();
+    lastContextPruneAt = 0;
 }
 
 export function peekOperationContext(path: string) {
-    pruneOperationContexts();
-    return operationContexts.get(normalizeOperationPath(path));
+    const now = Date.now();
+    pruneOperationContexts(now);
+    const key = normalizeOperationPath(path);
+    const context = operationContexts.get(key);
+    if (context && now - context.timestamp > OPERATION_CONTEXT_TTL) {
+        operationContexts.delete(key);
+        return undefined;
+    }
+    return context;
 }
 
 export function takeOperationContext(path: string) {
-    pruneOperationContexts();
+    const now = Date.now();
+    pruneOperationContexts(now);
     const key = normalizeOperationPath(path);
     const context = operationContexts.get(key);
+    if (context && now - context.timestamp > OPERATION_CONTEXT_TTL) {
+        operationContexts.delete(key);
+        return undefined;
+    }
     operationContexts.delete(key);
     return context;
 }

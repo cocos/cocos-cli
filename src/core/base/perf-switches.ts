@@ -51,6 +51,16 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: false,
         description: '将 asset-db 导入并发从默认 5 提高到 12，以填充原生子进程与异步 I/O 等待窗口',
     },
+    assetDbPathKeyMemo: {
+        key: 'COCOS_PERF_PATH_KEY_MEMO',
+        defaultEnabled: true,
+        description: 'asset-db 纯函数 toPathKey 结果有界 memo，减少重复 path.normalize/parse',
+    },
+    assetDbContextPruneThrottle: {
+        key: 'COCOS_PERF_ASSET_CONTEXT_PRUNE_THROTTLE',
+        defaultEnabled: true,
+        description: 'asset-db 操作上下文全表过期扫描限频，读取端按单条精确判断 TTL',
+    },
 } as const satisfies Record<string, PerfSwitchDescriptor>;
 
 export type PerfSwitchName = keyof typeof PERF_SWITCH_DEFINITIONS;
