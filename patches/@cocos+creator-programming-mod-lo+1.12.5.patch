@@ -38,10 +38,113 @@ index a45f540..57faa18 100644
      }
      _getMtime(url) {
 diff --git a/node_modules/@cocos/creator-programming-mod-lo/lib/transformer/babel/babel-transformer.js b/node_modules/@cocos/creator-programming-mod-lo/lib/transformer/babel/babel-transformer.js
-index 692a3b2..4031517 100644
+index 692a3b2..8e17fbd 100644
 --- a/node_modules/@cocos/creator-programming-mod-lo/lib/transformer/babel/babel-transformer.js
 +++ b/node_modules/@cocos/creator-programming-mod-lo/lib/transformer/babel/babel-transformer.js
-@@ -258,7 +258,7 @@ class BabelModBase {
+@@ -46,6 +46,13 @@ const generator = __importStar(require("@babel/generator"));
+ const transform_common_js_fast_1 = require("../transform-common-js-fast");
+ const dynamic_import_vars_1 = __importDefault(require("./babel-plugins/dynamic-import-vars"));
+ const plugin_check_obsolete_1 = require("./babel-plugins/plugin-check-obsolete");
++let swcCore = null;
++try {
++    swcCore = process.env.COCOS_DISABLE_SWC_TRANSFORM ? null : require('@swc/core');
++}
++catch (err) {
++    swcCore = null;
++}
+ class BabelTransformer {
+     constructor({ targets, loose, useDefineForClassFields, allowDeclareFields, cr, dynamicImportVars, _internalTransform, _helperModule = '', }) {
+         this._targets = targets;
+@@ -113,14 +120,20 @@ class BabelTransformer {
+      */
+     transform(url, source, map, options, disableTransform) {
+         const { plugins, presets } = this._getPluginsPresetsOfModule(options, disableTransform);
+-        return new BabelEsmMod(url, source, map ? normalizeSourceMapAsBabelInput(map) : undefined, undefined, 'module', this._assumptions, presets, plugins);
++        const mod = new BabelEsmMod(url, source, map ? normalizeSourceMapAsBabelInput(map) : undefined, undefined, 'module', this._assumptions, presets, plugins);
++        mod._swcLoose = this._loose;
++        mod._swcUseDefineForClassFields = this._useDefineForClassFields;
++        return mod;
+     }
+     /**
+      * Transform a JSON module into ESM representation.
+      */
+     transformJson(url, source, inputSourceMap) {
+         const jsonEsmSource = (0, transform_json_1.transformJson)(url, source);
+-        return new BabelJsonMod(url, jsonEsmSource, undefined, source, 'module', this._assumptions, [this._getEnvPreset()], []);
++        const mod = new BabelJsonMod(url, jsonEsmSource, undefined, source, 'module', this._assumptions, [this._getEnvPreset()], []);
++        mod._swcLoose = this._loose;
++        mod._swcUseDefineForClassFields = this._useDefineForClassFields;
++        return mod;
+     }
+     /**
+      * Transform a CommonJS module into ESM representation.
+@@ -133,7 +146,10 @@ class BabelTransformer {
+         else {
+             const { code: esmRepCode, map: esmRepMap } = fastCommonJsMod.module();
+             const { plugins, presets } = this._getPluginsPresetsOfCommonJsModule();
+-            return new BabelCommonJsMod(url, esmRepCode, esmRepMap ? normalizeSourceMapAsBabelInput(esmRepMap) : undefined, source, 'module', this._assumptions, presets, plugins);
++            const mod = new BabelCommonJsMod(url, esmRepCode, esmRepMap ? normalizeSourceMapAsBabelInput(esmRepMap) : undefined, source, 'module', this._assumptions, presets, plugins);
++            mod._swcLoose = this._loose;
++            mod._swcUseDefineForClassFields = this._useDefineForClassFields;
++            return mod;
+         }
+     }
+     loadHelper(url) {
+@@ -233,18 +249,46 @@ class BabelModBase {
+     }
+     systemjs(resolver) {
+         let specifiers = [];
++        const detectImports = resolver ? [(0, detect_imports_1.createBabelPluginDetectAndRewriteImports)({ specifiers, rewrite: resolver })] : [];
++        // Fast path: run only the Cocos Babel plugins on the TS source, then let SWC do
++        // the expensive syntax lowering + SystemJS transform (benchmark: ~3.6x).
++        if (swcCore) {
++            try {
++                const swcPresets = this._presets.filter(preset => !(Array.isArray(preset) && preset[0] === preset_env_1.default));
++                const firstPass = babel.transformSync(this._source, {
++                    filename: this._url.href, sourceType: this._sourceType, configFile: false, babelrc: false,
++                    code: true, ast: false, sourceMaps: true, inputSourceMap: this._map,
++                    assumptions: this._assumptions,
++                    presets: swcPresets,
++                    plugins: [...this._plugins, ...detectImports],
++                });
++                const swcResult = swcCore.transformSync(firstPass.code, {
++                    filename: this._url.href,
++                    jsc: {
++                        parser: { syntax: 'typescript', decorators: true },
++                        target: 'es2018',
++                        loose: this._swcLoose === undefined ? false : this._swcLoose,
++                        transform: { legacyDecorator: true, useDefineForClassFields: this._swcUseDefineForClassFields === undefined ? true : this._swcUseDefineForClassFields },
++                    },
++                    module: { type: 'systemjs' },
++                    sourceMaps: true,
++                    inputSourceMap: firstPass.map ? JSON.stringify(firstPass.map) : undefined,
++                });
++                return {
++                    source: { code: swcResult.code, map: swcResult.map ? JSON.parse(swcResult.map) : undefined },
++                    moduleSpecifiers: specifiers,
++                };
++            }
++            catch (error) {
++                if (this._logger && this._logger.debug) this._logger.debug('SWC fast path failed, falling back to Babel: ' + error);
++            }
++        }
+         const systemJsPlugins = [
+             [plugin_transform_modules_systemjs_1.default],
+-            // Dynamic import() transformation must be enabled using the
+-            // @babel/plugin-proposal-dynamic-import plugin. Babel 8 will
+-            // no longer transform import() without using that plugin.
+             [plugin_proposal_dynamic_import_1.default],
+         ];
+         if (resolver) {
+-            systemJsPlugins.unshift([(0, detect_imports_1.createBabelPluginDetectAndRewriteImports)({
+-                    specifiers,
+-                    rewrite: resolver,
+-                })]);
++            systemJsPlugins.unshift(detectImports);
+         }
+         const source = this._transformMultiplePasses([
+             { plugins: this._plugins, presets: this._presets, },
+@@ -258,7 +302,7 @@ class BabelModBase {
      _transform(plugins, presets) {
          const { _url: url, _source: source, _sourceType: sourceType, _map: inputSourceMap, } = this;
          const babelResult = babel.transformSync(source, Object.assign(Object.assign({ filename: url.href, code: true, ast: false, sourceType,
@@ -50,7 +153,7 @@ index 692a3b2..4031517 100644
              plugins }));
          (0, asserts_1.assertsNonNullable)(babelResult);
          (0, asserts_1.assertsNonNullable)(babelResult.code);
-@@ -271,13 +271,13 @@ class BabelModBase {
+@@ -271,13 +315,13 @@ class BabelModBase {
          (0, asserts_1.asserts)(passes.length > 0);
          const { _url: url, _source: source, _sourceType: sourceType, _map: inputSourceMap, } = this;
          const firstPass = passes[0];
