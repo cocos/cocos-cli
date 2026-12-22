@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -42,6 +42,7 @@ import {
     shouldExposeTsceneCustomTool,
 } from '../src/mcp/project-mode';
 import { createTsceneMcpTools } from '../src/mcp/tscene-tools';
+import * as packs from '../src/core/packs';
 
 describe('MCP tscene tool surface & tscene-convert dirty-scene guard', () => {
     const tempDirs: string[] = [];
@@ -58,6 +59,137 @@ describe('MCP tscene tool surface & tscene-convert dirty-scene guard', () => {
         for (const dir of tempDirs) {
             rmSync(dir, { recursive: true, force: true });
         }
+    });
+
+    describe('tscene-validate write receipts', () => {
+        type WriteOptions = { onWrite: (path: string) => void };
+        const { validate, validateStrict } = jest.requireMock('../src/core/tscene');
+        const assets = jest.requireMock('../src/core/assets');
+        const scene = 'assets/Scenes/Main.tscene';
+        const prefab = 'assets/Prefabs/Card.tprefab';
+        const texture = 'assets/Textures/hero.png';
+        const meta = texture + '.meta';
+        let projectPath: string;
+        let run: ReturnType<typeof createTsceneMcpTools>[number]['handler'];
+
+        beforeEach(() => {
+            projectPath = mkdtempSync(join(tmpdir(), 'cocos-mcp-validate-'));
+            tempDirs.push(projectPath);
+            mkdirSync(join(projectPath, 'assets'));
+            run = createTsceneMcpTools(projectPath).find(tool => tool.name === 'tscene-validate')!.handler;
+        });
+
+        afterEach(() => {
+            delete assets.assetDBManager;
+        });
+
+        test('refreshes assets before prefabs before scenes, independent of write order and fixes', async () => {
+            validate.mockImplementationOnce(({ onWrite }: WriteOptions) => {
+                onWrite(join(projectPath, scene));
+                onWrite(prefab);
+                onWrite(meta);
+                onWrite(scene);
+                onWrite(prefab + '.meta');
+                return { status: 'valid', fixes: [] };
+            });
+            expect(await run({ fix: true })).toEqual({
+                status: 'valid', fixes: [],
+                writtenFiles: [scene, prefab, meta, prefab + '.meta'],
+                touchedMetas: [meta, prefab + '.meta'],
+            });
+            expect(mockRefreshAsset.mock.calls).toEqual(
+                [texture, prefab, scene].map(path => [join(projectPath, path)]),
+            );
+        });
+
+        test('reports writes on strict validation failure and continues after a refresh error', async () => {
+            validateStrict.mockImplementationOnce(async ({ onWrite }: WriteOptions) => {
+                onWrite(scene);
+                onWrite(join(projectPath, meta));
+                throw new Error('validation interrupted');
+            });
+            mockRefreshAsset.mockRejectedValueOnce(new Error('refresh interrupted'));
+            expect(await run({ strict: true, fix: true })).toEqual({
+                status: 'error', message: 'validation interrupted', files: [], diagnostics: [], fixes: [],
+                writtenFiles: [scene, meta], touchedMetas: [meta],
+                refreshFailures: [{ file: texture, message: 'refresh interrupted' }],
+            });
+            expect(mockRefreshAsset.mock.calls).toEqual([[join(projectPath, texture)], [join(projectPath, scene)]]);
+        });
+
+        test('retains the validation result when the asset pipeline cannot load', async () => {
+            const load = packs.importPackModule;
+            const spy = jest.spyOn(packs, 'importPackModule').mockImplementation((pack, name) =>
+                pack === 'asset-pipeline' ? Promise.reject(new Error('pack unavailable')) : load(pack, name));
+            validate.mockImplementationOnce(({ onWrite }: WriteOptions) => {
+                onWrite(meta);
+                return { status: 'invalid' };
+            });
+            try {
+                expect(await run({ fix: true })).toEqual({
+                    status: 'invalid', writtenFiles: [meta], touchedMetas: [meta],
+                    refreshFailures: [{ file: texture, message: 'pack unavailable' }],
+                });
+                expect(mockRefreshAsset).not.toHaveBeenCalled();
+            } finally {
+                spy.mockRestore();
+            }
+        });
+
+        test.each(['different', 'unready', 'symlink'])('checks AssetDB mount before refreshing (%s)', async kind => {
+            const target = join(projectPath, 'mount');
+            if (kind === 'different') mkdirSync(target);
+            else symlinkSync(join(projectPath, 'assets'), target, process.platform === 'win32' ? 'junction' : 'dir');
+            assets.assetDBManager = { ready: kind !== 'unready', assetDBInfo: { assets: { target } } };
+            validate.mockImplementationOnce(({ onWrite }: WriteOptions) => {
+                onWrite(meta);
+                return { status: 'valid' };
+            });
+            expect(await run({ fix: true })).toMatchObject({ writtenFiles: [meta], touchedMetas: [meta] });
+            expect(mockRefreshAsset.mock.calls).toEqual(kind === 'symlink' ? [[join(projectPath, texture)]] : []);
+        });
+
+        test('compares Windows mounts case-insensitively and normalizes drive-qualified write receipts', async () => {
+            const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+            const project = 'C:\\Games\\Demo';
+            const written = project + '\\assets\\Textures\\hero.png.meta';
+            assets.assetDBManager = { ready: true, assetDBInfo: { assets: { target: 'c:\\games\\DEMO\\ASSETS' } } };
+            validate.mockImplementationOnce(({ onWrite }: WriteOptions) => {
+                onWrite(written);
+                return { status: 'valid' };
+            });
+            try {
+                // Use Windows path rules even when Jest runs on macOS.
+                Object.defineProperty(process, 'platform', { value: 'win32' });
+                jest.doMock('node:path', () => jest.requireActual('node:path').win32);
+                jest.doMock('../src/core/packs', () => ({
+                    importPackModule: async (_pack: string, name: string) =>
+                        name === 'core/assets' ? assets : { validate, prepareFormatDefaults: jest.fn() },
+                }));
+                jest.doMock('../src/global', () => ({ GlobalPaths: { enginePath: 'C:\\Engine' } }));
+                await jest.isolateModulesAsync(async () => {
+                    const tools: typeof import('../src/mcp/tscene-tools') = require('../src/mcp/tscene-tools');
+                    const validateTool = tools.createTsceneMcpTools(project).find(tool => tool.name === 'tscene-validate')!;
+                    expect(await validateTool.handler({ fix: true })).toMatchObject({ writtenFiles: [meta], touchedMetas: [meta] });
+                    expect(mockRefreshAsset.mock.calls).toEqual([[written.slice(0, -5)]]);
+                });
+            } finally {
+                Object.defineProperty(process, 'platform', platform);
+                jest.dontMock('node:path');
+                jest.dontMock('../src/core/packs');
+                jest.dontMock('../src/global');
+            }
+        });
+
+        test('keeps read-only results unchanged and rethrows errors before the first write', async () => {
+            const report = { status: 'valid', files: [] };
+            validate.mockReturnValueOnce(report);
+            expect(await run({})).toBe(report);
+            validateStrict.mockRejectedValueOnce(new Error('validation failed'));
+            await expect(run({ fix: true, strict: true })).rejects.toThrow('validation failed');
+            expect(await run({ fix: true })).toMatchObject({ writtenFiles: [], touchedMetas: [] });
+            expect(mockRefreshAsset).not.toHaveBeenCalled();
+        });
     });
 
     test('project-mode keeps query-current and query-all-component exposed in text mode and restricts custom tools to tscene-validate', () => {

@@ -321,6 +321,145 @@ describe('Editor lifecycle: saveCurrent, SAVE_CONFLICT RPC, reloadFromDisk, save
             expect(save).toHaveBeenCalledTimes(1);
         });
 
+        describe('soft reload', () => {
+            beforeEach(() => {
+                editor.setImplicitSaveCheckConflict(false);
+                mockRunSceneImmediateByJson.mockResolvedValue(editor.getRootNode());
+                mockUndo.clearHistory.mockClear().mockImplementation(() => { mockUndo.isDirty.mockReturnValue(false); });
+            });
+
+            afterEach(() => {
+                mockRunSceneImmediateByJson.mockReset();
+                mockUndo.clearHistory.mockReset();
+            });
+
+            test.each(['lifecycle queue', 'queryAssetInfo', 'waitLocks', 'editor.reload'])(
+                'keeps an edit during %s dirty until a protected close saves it', async (stage) => {
+                    const session = editor.getEditorSession();
+                    const edit = () => {
+                        canvasRevision.bump();
+                        mockUndo.isDirty.mockReturnValue(true);
+                    };
+                    let pending: Promise<void> | undefined;
+                    if (stage === 'lifecycle queue') {
+                        pending = editor.runForSession(session, async () => edit());
+                    } else if (stage === 'queryAssetInfo') {
+                        const request = mockRpcRequest.getMockImplementation()!;
+                        mockRpcRequest.mockImplementationOnce(async (...args) => {
+                            expect(args[1]).toBe('queryAssetInfo');
+                            edit();
+                            return request(...args);
+                        });
+                    } else if (stage === 'waitLocks') {
+                        jest.spyOn(editor, 'waitLocks').mockImplementationOnce(async () => edit());
+                    } else {
+                        mockRunSceneImmediateByJson.mockImplementationOnce(async () => {
+                            edit();
+                            return editor.getRootNode();
+                        });
+                    }
+                    const reload = editor.reloadForSession({}, session);
+                    await pending;
+                    await expect(reload).resolves.toBe(ReloadResult.SUCCESS);
+                    expect(mockUndo.clearHistory).not.toHaveBeenCalled();
+                    expect(mockUndo.isDirty()).toBe(true);
+                    editor.setImplicitSaveCheckConflict(true);
+                    await expect(editor.close({})).resolves.toBe(true);
+                    expect(save).toHaveBeenCalledWith({ checkConflict: true, expectedDigest: 'initial' });
+                },
+            );
+
+            test('a session reload keeps clean undo history when the queued revision changed or protection is active', async () => {
+                const session = editor.getEditorSession();
+                const pending = editor.runForSession(session, async () => canvasRevision.bump());
+                const reload = editor.reloadForSession({}, session);
+                await pending;
+                await expect(reload).resolves.toBe(ReloadResult.SUCCESS);
+                expect(mockUndo.clearHistory).not.toHaveBeenCalled();
+
+                editor.setImplicitSaveCheckConflict(true);
+                await expect(editor.reloadForSession({}, session)).resolves.toBe(ReloadResult.SUCCESS);
+                expect(mockUndo.clearHistory).not.toHaveBeenCalled();
+            });
+
+            test('coalesced reload requests keep an earlier preserve flag even when the last request clears it', async () => {
+                mockRunSceneImmediateByJson.mockImplementationOnce(async () => {
+                    // Re-enter the worker directly here because the public lifecycle queue serializes reload().
+                    await expect(editor['reloadUnlocked']({ preserveUndoHistory: true })).resolves.toBe(ReloadResult.QUEUED);
+                    await expect(editor['reloadUnlocked']({ preserveUndoHistory: false })).resolves.toBe(ReloadResult.QUEUED);
+                    return editor.getRootNode();
+                });
+                await expect(editor.reload({})).resolves.toBe(ReloadResult.SUCCESS);
+                expect(mockRunSceneImmediateByJson).toHaveBeenCalledTimes(2);
+                expect(mockUndo.clearHistory).not.toHaveBeenCalled();
+            });
+
+            test('a direct reload clears pre-existing dirty history only when unprotected', async () => {
+                mockUndo.isDirty.mockReturnValue(true);
+                editor.setImplicitSaveCheckConflict(true);
+                await expect(editor.reload({})).resolves.toBe(ReloadResult.SUCCESS);
+                expect(mockUndo.clearHistory).not.toHaveBeenCalled();
+                editor.setImplicitSaveCheckConflict(false);
+                await expect(editor.reload({})).resolves.toBe(ReloadResult.SUCCESS);
+                expect(mockUndo.clearHistory).toHaveBeenCalledTimes(1);
+                expect(mockUndo.isDirty()).toBe(false);
+            });
+
+            test.each(['hasActiveRecording', 'isGroupActive'] as const)('a direct reload respects Undo.%s()', async (flag) => {
+                mockUndo[flag].mockReturnValueOnce(true);
+                await expect(editor.reload({})).resolves.toBe(ReloadResult.SUCCESS);
+                expect(mockUndo.clearHistory).not.toHaveBeenCalled();
+            });
+        });
+
+        describe.each([true, false])('runtime preview with implicit save protection %s', (protect) => {
+            beforeEach(() => {
+                editor.setImplicitSaveCheckConflict(protect);
+                editor.adoptRuntimeScene({ uuid: 'a', name: 'Runtime' } as cc.Scene, { url: 'db://assets/Main.tscene' });
+                mockUndo.isDirty.mockReturnValue(true);
+                mockTerrain.isTerrainChange = true;
+                mockRpcRequest.mockClear();
+            });
+
+            test('rejects save and saveAs until the runtime scene is released', async () => {
+                await expect(editor.save({})).rejects.toMatchObject({ code: 'RUNTIME_SCENE' });
+                await expect(editor.saveAs({ urlOrUUID: 'copy' })).rejects.toMatchObject({ code: 'RUNTIME_SCENE' });
+                expect(mockRpcRequest).not.toHaveBeenCalled();
+                expect(mockTerrain.saveAsset).not.toHaveBeenCalled();
+                expect(save).not.toHaveBeenCalled();
+
+                editor.releaseRuntimeScene();
+                await editor.open({ urlOrUUID: 'a' });
+                await expect(editor.save({})).resolves.toMatchObject({ uuid: 'a' });
+                await expect(editor.saveAs({ urlOrUUID: 'copy' })).resolves.toMatchObject({ uuid: 'copy' });
+                expect(save).toHaveBeenCalledTimes(2);
+            });
+
+            test('switches directly to another asset without looking up or saving the runtime scene', async () => {
+                await editor.open({ urlOrUUID: 'other' });
+                expect(mockRpcRequest).not.toHaveBeenCalledWith('assetManager', 'queryAssetInfo', ['a']);
+                expect(mockTerrain.saveAsset).not.toHaveBeenCalled();
+                expect(save).not.toHaveBeenCalled();
+                expect(await editor.querySyncState()).toMatchObject({ uuid: 'other', inPreview: false });
+                await expect(editor.save({})).resolves.toMatchObject({ uuid: 'other' });
+            });
+
+            test('closes the runtime scene without writing the scene or terrain', async () => {
+                await expect(editor.close({})).resolves.toBe(true);
+                expect(mockTerrain.saveAsset).not.toHaveBeenCalled();
+                expect(save).not.toHaveBeenCalled();
+                expect(await editor.querySyncState()).toMatchObject({ uuid: null, inPreview: false });
+            });
+
+            test('also closes when the adopted runtime UUID is absent from AssetDB', async () => {
+                deleted = true;
+                await expect(editor.close({})).resolves.toBe(true);
+                expect(await editor.hasOpen()).toBe(false);
+                expect(mockTerrain.saveAsset).not.toHaveBeenCalled();
+                expect(save).not.toHaveBeenCalled();
+            });
+        });
+
         test('save with expectedCanvas rejects an edit made before serialization without saving or marking undo saved', async () => {
             mockUndo.isDirty.mockReturnValue(true);
             const state = await editor.querySyncState() as IGuardedSyncState;
@@ -642,6 +781,15 @@ describe('Editor lifecycle: saveCurrent, SAVE_CONFLICT RPC, reloadFromDisk, save
         await editorService.saveAs({ urlOrUUID: 'uuid-copy' });
         expect(JSON.parse(savedPayload)[1].__editorExtras__.tscene.sourceDigest).toBeUndefined();
         expect(liveScene.__editorExtras__.tscene.sourceDigest).toBe('orig-digest');
+    });
+
+    test('flushLiveSceneMutation silently skips a runtime scene with a real asset URL', async () => {
+        const save = jest.fn().mockRejectedValue({ code: 'RUNTIME_SCENE' });
+        await expect(flushLiveSceneMutation(true, {
+            queryCurrent: async () => ({ assetUrl: 'db://assets/Main.tscene' }),
+            save,
+        })).resolves.toBeUndefined();
+        expect(save).toHaveBeenCalledTimes(1);
     });
 
     test('FILE_EXTENSIONS includes tscene/tprefab and flushLiveSceneMutation covers all 4 branches', async () => {

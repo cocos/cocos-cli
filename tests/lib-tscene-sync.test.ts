@@ -954,6 +954,194 @@ describe('createSceneSync', () => {
             uuid: ROOT_UUID, generation: 1, runtimeId: 'rt-1', editRevision: 2,
         });
 
+        it.each([true, false])('refuses a busy explicit save without settling the conflict (dirty=%s)', async dirty => {
+            const { sync, conflict } = await enhancedConflicted();
+            enhEditor.state.busy = true;
+            enhEditor.state.dirty = dirty;
+            expect(await sync.save('save')).toEqual({
+                status: 'failed', message: 'canvas has an edit in progress', conflict, ...(dirty ? { dirty: true } : {}),
+            });
+            expect(enhEditor.count('save')).toBe(0);
+            expect(enhEvents).toHaveLength(1);
+        });
+
+        it('guards an explicit save and reports a new edit after the write without requesting a token', async () => {
+            const sync = await attachedEnhanced();
+            const expectedDigest = digestOf(rootFile);
+            enhEditor.edit('saved');
+            enhEditor.afterSave = () => enhEditor.edit('new draft');
+            expect(await sync.save('save')).toEqual({ status: 'unchanged', dirty: true });
+            expect(enhEditor.last('save')).toEqual({
+                urlOrUUID: ROOT_UUID, checkConflict: true, expectedDigest, expectedCanvas: canvas(),
+            });
+            expect(readFileSync(rootFile, 'utf8')).toBe('saved');
+            enhEditor.afterSave = undefined;
+            expect(await sync.save('save')).toEqual({ status: 'unchanged' });
+        });
+
+        it.each([false, true])('resamples a stale save without claiming the draft was saved (disk changed=%s)', async changed => {
+            const original = readFileSync(rootFile, 'utf8');
+            const { sync, conflict } = await enhancedConflicted();
+            agentWrites(rootFile, original);
+            enhEditor.beforeSave = () => {
+                enhEditor.edit('later edit');
+                if (changed) agentWrites(rootFile, 'external edit');
+            };
+            const result = await sync.save('save');
+            expect(enhEditor.last('save').expectedCanvas).toEqual(canvas());
+            expect(result.code).toBe('STALE_SNAPSHOT');
+            if (changed) {
+                expect(result).toMatchObject({ status: 'conflict', conflict: { changed: [{ path: rootFile }] } });
+                expect(result.conflict!.id).not.toBe(conflict.id);
+            } else {
+                expect(result).toMatchObject({ status: 'failed', dirty: true, conflict });
+                expect(enhEvents).toHaveLength(1);
+            }
+            expect(readFileSync(rootFile, 'utf8')).toBe(changed ? 'external edit' : original);
+        });
+
+        it.each([true, false])('rejects a removed prefab UUID even if its bytes are replaced (path known=%s)', async known => {
+            const revision = jest.fn(createDefaultDiskPort().revision);
+            const sync = createSceneSync({ editor: enhEditor, documents, disk: { revision } });
+            await sync.attach();
+            enhEditor.edit('dirty');
+            const { token } = await sync.reconcile({ token: true });
+            expect(token).toBeDefined();
+            revision.mockClear();
+            const bytes = readFileSync(childFile);
+            rmSync(childFile);
+            writeFileSync(childFile, bytes);
+            documents.drafts.set(childFile, { text: 'unrelated draft', version: 1 });
+            Object.assign(enhEditor.state.dependencies[0], { missing: true, path: known ? childFile : '' });
+            const result = await sync.reconcile({ token: true });
+            expect(result).toMatchObject({ status: 'conflict', conflict: {
+                changed: [{ path: known ? childFile : CHILD_UUID, diskDigest: null }],
+            } });
+            expect(result.token).toBeUndefined();
+            expect(await sync.save('save', { token: true })).toEqual(result);
+            expect(await sync.handoff()).toMatchObject({ ok: false, reason: 'conflict', conflict: result.conflict });
+            expect(await sync.runSynced(jest.fn(), { mode: 'read', expectedToken: token })).toEqual({
+                ok: false, ran: false, code: 'STALE_SNAPSHOT', changed: ['disk'],
+            });
+            expect(revision).not.toHaveBeenCalledWith(childFile);
+            expect(revision).not.toHaveBeenCalledWith(CHILD_UUID);
+            expect(enhEditor.count('save')).toBe(0);
+        });
+
+        it('does not lose a missing child when the current prefab moves to its former path', async () => {
+            const sync = await attachedEnhanced();
+            enhEditor.edit('dirty');
+            enhEditor.state.path = childFile;
+            enhEditor.state.sourceDigest = digestOf(childFile);
+            enhEditor.state.dependencies[0].missing = true;
+            const result = await sync.reconcile({ token: true });
+            expect(result).toMatchObject({ status: 'conflict', conflict: {
+                changed: [{ path: CHILD_UUID, diskDigest: null }],
+            } });
+            expect(result.token).toBeUndefined();
+        });
+
+        it('does not mistake a missing text child of a JSON canvas for a confirmed root deletion', async () => {
+            const close = jest.fn(async () => true);
+            Object.assign(enhEditor, { close });
+            const sync = await attachedEnhanced();
+            enhEditor.state.path = join(dir, 'assets/Main.scene');
+            enhEditor.state.sourceDigest = undefined;
+            enhEditor.state.dependencies[0].missing = true;
+            enhEditor.edit('dirty');
+            const { conflict } = await sync.reconcile();
+            const second = enhEditor.queryCount + 2;
+            enhEditor.beforeQuery = n => { if (n === second) enhEditor.state.path = null; };
+            expect(await sync.discardAndClose(conflict!.id)).toMatchObject({ ok: false, code: 'STALE_SNAPSHOT' });
+            expect(close).not.toHaveBeenCalled();
+        });
+
+        it('refuses to write a document if the dependency disappeared while looking up drafts', async () => {
+            const sync = await attachedEnhanced();
+            documents.drafts.set(childFile, { text: 'draft', version: 1 });
+            enhEditor.beforeQuery = n => { if (n === 2) enhEditor.state.dependencies[0].missing = true; };
+            expect(await sync.handoff()).toMatchObject({ ok: false, reason: 'canvas-changed' });
+            expect(documents.saved).toEqual([]);
+        });
+
+        it('bounds retries when a missing clean source keeps returning a stale reload refusal', async () => {
+            const sync = await attachedEnhanced();
+            enhEditor.state.path = null;
+            enhEditor.reloadOverride = { ok: false, code: 'DIRTY', message: 'Stale canvas snapshot: busy' };
+            enhEditor.beforeQuery = n => { if (n > 3) throw new Error('unbounded reload retry'); };
+            expect(await sync.reconcile()).toMatchObject({ status: 'failed' });
+            expect(enhEditor.count('reloadFromDisk')).toBe(2);
+        });
+
+        it('retains a deleted root conflict across AssetDB refresh, ignores replacement bytes and closes by UUID', async () => {
+            const close = jest.fn(async () => true);
+            Object.assign(enhEditor, { close });
+            const sync = await attachedEnhanced();
+            enhEditor.edit('dirty');
+            const bytes = readFileSync(rootFile);
+            rmSync(rootFile);
+            const { conflict } = await sync.reconcile();
+            expect(conflict!.changed).toEqual([{ path: rootFile, loadedDigest: enhEditor.state.sourceDigest, diskDigest: null }]);
+            enhEditor.state.path = null;
+            writeFileSync(rootFile, bytes);
+            expect(await sync.reconcile({ token: true })).toEqual({ status: 'conflict', conflict });
+            expect(await sync.save('save', { token: true })).toEqual({ status: 'conflict', conflict });
+            expect(await sync.handoff()).toMatchObject({ ok: false, reason: 'save-refused' });
+            expect(enhEvents).toHaveLength(1);
+            expect(await sync.discardAndClose(conflict!.id)).toEqual({ ok: true });
+            expect(close.mock.calls).toEqual([[{ urlOrUUID: ROOT_UUID, save: false, expectedCanvas: canvas() }]]);
+            expect(enhEditor.count('save') + enhEditor.count('reloadFromDisk')).toBe(0);
+        });
+
+        it.each([true, false])('only permits a path loss during guarded close for a confirmed deletion (deleted=%s)', async deleted => {
+            const close = jest.fn(async () => true);
+            Object.assign(enhEditor, { close });
+            const sync = await attachedEnhanced();
+            enhEditor.edit('dirty');
+            if (deleted) rmSync(rootFile);
+            else agentWrites(rootFile, 'changed');
+            const { conflict } = await sync.reconcile();
+            const next = enhEditor.queryCount + (deleted ? 2 : 1);
+            enhEditor.beforeQuery = n => {
+                if (n === next) {
+                    if (!deleted) rmSync(rootFile);
+                    enhEditor.state.path = null;
+                }
+            };
+            expect(await sync.discardAndClose(conflict!.id)).toMatchObject(deleted
+                ? { ok: true } : { ok: false, code: 'STALE_SNAPSHOT', conflict });
+            expect(close).toHaveBeenCalledTimes(deleted ? 1 : 0);
+        });
+
+        it('uses the last known root for a missing source, keeping failed resolution choices actionable', async () => {
+            const sync = await attachedEnhanced();
+            enhEditor.edit('draft');
+            enhEditor.state.path = null;
+            enhEditor.reloadOverride = { ok: false, code: 'ASSET_NOT_FOUND', message: 'missing' };
+            enhEditor.saveError = new TsceneSaveConflictError(rootFile, 'missing');
+            const { conflict } = await sync.save('save');
+            expect(conflict!.closure[0]).toMatchObject({ path: rootFile, diskDigest: null });
+            expect(await sync.resolve(conflict!.id, 'take-disk')).toMatchObject({ status: 'failed', conflict });
+            expect(enhEditor.last('reloadFromDisk')).toEqual({ expectedUuid: ROOT_UUID, expectedCanvas: canvas(), discardDirty: true });
+            expect(await sync.resolve(conflict!.id, 'keep-local')).toMatchObject({ status: 'conflict', conflict });
+            expect(enhEditor.last('save')).toMatchObject({ urlOrUUID: ROOT_UUID, checkConflict: true, expectedCanvas: canvas() });
+        });
+
+        it('fails handoff of a clean deleted canvas and defers preview with no path', async () => {
+            const sync = await attachedEnhanced();
+            enhEditor.state.path = null;
+            enhEditor.state.inPreview = true;
+            expect(await sync.reconcile()).toEqual({ status: 'deferred_preview' });
+            expect(await sync.save('save')).toEqual({ status: 'deferred_preview' });
+            enhEditor.state.inPreview = false;
+            enhEditor.reloadOverride = { ok: false, code: 'ASSET_NOT_FOUND' };
+            expect(await sync.handoff()).toMatchObject({ ok: false, reason: 'reconcile-failed' });
+            expect(enhEditor.last('reloadFromDisk')).toEqual({
+                expectedUuid: ROOT_UUID, expectedCanvas: { ...canvas(), editRevision: 1 },
+            });
+            expect(enhEditor.count('save')).toBe(0);
+        });
+
         it('refuses busy handoff before document and editor work', async () => {
             const sync = await attachedEnhanced();
             const get = jest.spyOn(documents, 'get');

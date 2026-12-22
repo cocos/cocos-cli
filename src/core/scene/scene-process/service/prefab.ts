@@ -45,6 +45,9 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         },
         (uuid) => ServiceEvents.emit('prefab:asset-reload', uuid),
         getCurrentEditorSession,
+        undefined,
+        undefined,
+        () => this._shouldPreserveUndoHistory(),
     );
     private _undo = new PrefabUndoHelper();
     private _utils = prefabUtils;
@@ -505,6 +508,13 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         }
     }
 
+    /** @internal */
+    private _shouldPreserveUndoHistory(): boolean {
+        return protectsPrefabWrites() || Boolean(
+            Service.Undo?.isDirty?.() || Service.Undo?.hasActiveRecording?.() || Service.Undo?.isGroupActive?.(),
+        );
+    }
+
     public async onAssetChanged(uuid: string) {
         const reloadState = this._undo.consumePreserveUndoHistoryForPrefabReload(uuid);
         const session = getCurrentEditorSession();
@@ -512,19 +522,20 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         if (!this.diskReloadActive && nodeOperation.assetToNodesMap.has(uuid) && await Service.Editor.hasOpen() && !this.diskReloadActive) {
             this._softReload.schedule({
                 changedUuid: uuid,
-                preserveUndoHistory: reloadState.preserveUndoHistory || !!Service.Undo?.isDirty?.(),
+                preserveUndoHistory: reloadState.preserveUndoHistory || this._shouldPreserveUndoHistory(),
                 editorSession: reloadState.editorSession ?? { uuid: session.uuid, generation: session.generation },
             });
         }
     }
 
     public async onAssetDeleted(uuid: string) {
-        this._undo.consumePreserveUndoHistoryForPrefabReload(uuid);
+        const reloadState = this._undo.consumePreserveUndoHistoryForPrefabReload(uuid);
         const session = getCurrentEditorSession();
         if (!this.diskReloadActive && nodeOperation.assetToNodesMap.has(uuid) && await Service.Editor.hasOpen() && !this.diskReloadActive) {
             this._softReload.schedule({
                 deletedUuid: uuid,
-                editorSession: session,
+                preserveUndoHistory: reloadState.preserveUndoHistory || this._shouldPreserveUndoHistory(),
+                editorSession: reloadState.editorSession ?? { uuid: session.uuid, generation: session.generation },
             });
         }
     }

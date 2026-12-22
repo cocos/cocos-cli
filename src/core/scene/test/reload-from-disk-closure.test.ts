@@ -59,6 +59,7 @@ describe('reload from the newly imported root', () => {
     let onRefresh: () => void;
     let onQueryAssetInfo: (uuid: string) => void;
     let onQueryPath: () => void;
+    let missingPaths: Set<string>;
     const refreshes = () => mockRequest.mock.calls.filter(([, m]) => m === 'refreshAssetOnly').map(([, , args]) => args[0]);
 
     beforeEach(async () => {
@@ -76,12 +77,13 @@ describe('reload from the newly imported root', () => {
         onRefresh = () => {};
         onQueryAssetInfo = () => {};
         onQueryPath = () => {};
+        missingPaths = new Set();
         old = { name: 'old', children: [instance('a')], ...extras('root-digest') };
         mockLoad.mockResolvedValueOnce({ scene: old }).mockResolvedValue({ scene: { name: 'fresh', ...extras('new-root') } });
         mockRequest.mockImplementation(async (_, method, [uuid]) => {
             if (method === 'queryPath') {
                 onQueryPath();
-                return file(uuid);
+                return missingPaths.has(uuid) ? '' : file(uuid);
             }
             if (method === 'queryAssetInfo') {
                 onQueryAssetInfo(uuid);
@@ -176,6 +178,38 @@ describe('reload from the newly imported root', () => {
         children.push(instance('a'));
         expect((await editor.querySyncState()).dependencies).toEqual(expected);
         expect(mockRequest.mock.calls.every(([, m]) => m === 'queryPath')).toBe(true);
+    });
+
+    it('remembers nested text paths from open before the first sync query, excluding deleted JSON prefabs', async () => {
+        const legacy = { _prefab: { instance: {}, asset: { _uuid: 'legacy', data: {} } } };
+        old.children = [{ children: [instance('a'), legacy] }];
+        missingPaths.add('a');
+        missingPaths.add('legacy');
+        expect((await editor.querySyncState()).dependencies).toEqual([
+            { uuid: 'a', path: file('a'), sourceDigest: 'old', missing: true },
+        ]);
+        await editor.close({ save: false });
+        expect((await editor.querySyncState()).dependencies).toEqual([]);
+        dependencies = [];
+        mockLoad.mockResolvedValueOnce({ scene: old });
+        await editor.open({ urlOrUUID: 'root' });
+        expect((await editor.querySyncState()).dependencies).toEqual([
+            { uuid: 'a', path: '', sourceDigest: 'old', missing: true },
+        ]);
+    });
+
+    it('remembers a newly observed text prefab and drops its path on canvas switch', async () => {
+        old.children = [instance('b')];
+        expect((await editor.querySyncState()).dependencies).toEqual([{ uuid: 'b', path: file('b'), sourceDigest: 'old' }]);
+        missingPaths.add('b');
+        expect((await editor.querySyncState()).dependencies).toEqual([
+            { uuid: 'b', path: file('b'), sourceDigest: 'old', missing: true },
+        ]);
+        mockLoad.mockResolvedValueOnce({ scene: old });
+        await editor.open({ urlOrUUID: 'other' });
+        expect((await editor.querySyncState()).dependencies).toEqual([
+            { uuid: 'b', path: '', sourceDigest: 'old', missing: true },
+        ]);
     });
 
     describe('canvas revision guards and swap gate', () => {

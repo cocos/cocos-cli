@@ -1,4 +1,5 @@
-import { resolve } from 'node:path';
+import { realpath } from 'node:fs/promises';
+import { extname, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { importPackModule } from '../core/packs';
 import { GlobalPaths } from '../global';
@@ -23,6 +24,57 @@ export interface CustomMcpToolDefinition {
     inputSchema: Record<string, z.ZodTypeAny>;
     outputSchema: z.ZodTypeAny;
     handler: (args: Record<string, any>) => Promise<Record<string, unknown>>;
+}
+
+async function sameDirectoryPath(a: string, b: string): Promise<boolean> {
+    const [ra, rb] = await Promise.all([
+        realpath(a).catch(() => resolve(a)),
+        realpath(b).catch(() => resolve(b)),
+    ]);
+    return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
+function refreshTier(filePath: string): number {
+    const ext = extname(filePath).toLowerCase();
+    if (ext === '.tprefab' || ext === '.prefab') return 1;
+    if (ext === '.tscene' || ext === '.scene' || ext === '.fire') return 2;
+    return 0;
+}
+
+function displayPath(projectPath: string, file: string): string {
+    return relative(projectPath, file).replace(/\\/g, '/');
+}
+
+async function refreshWrittenAssets(projectPath: string, written: ReadonlySet<string>) {
+    if (!written.size) return [];
+    // Publish aliases before importing the prefabs and scenes that reference them.
+    const sources = [...new Set([...written].map(file => file.replace(/\.meta$/i, '')))]
+        .sort((a, b) => refreshTier(a) - refreshTier(b));
+    const failure = (source: string, error: unknown) => ({
+        file: displayPath(projectPath, source),
+        message: error instanceof Error ? error.message : String(error),
+    });
+    let loaded;
+    try {
+        loaded = await loadAssets();
+    } catch (error) {
+        return sources.map(source => failure(source, error));
+    }
+    const { assetDBManager, assetManager } = loaded;
+    if (assetDBManager !== undefined) {
+        const mount = assetDBManager.assetDBInfo?.assets?.target;
+        if (!assetDBManager.ready || !mount || !(await sameDirectoryPath(mount, join(projectPath, 'assets')))) return [];
+    }
+    if (!assetManager?.refreshAsset) return [];
+    const failures = [];
+    for (const source of sources) {
+        try {
+            await assetManager.refreshAsset(source);
+        } catch (error) {
+            failures.push(failure(source, error));
+        }
+    }
+    return failures;
 }
 
 async function refreshAssetBestEffort(filePath: string): Promise<void> {
@@ -70,16 +122,29 @@ export function createTsceneMcpTools(
                 const { prepareFormatDefaults } = await loadFormatDefaults();
                 await prepareFormatDefaults({ projectPath, enginePath });
                 const { validate, validateStrict } = await loadTscene();
-                const result = strict
-                    ? await validateStrict({ projectPath, enginePath, files, fix })
-                    : validate({ projectPath, enginePath, files, fix });
-                if (fix && result.status !== 'error' && result.fixes?.length) {
-                    const touched = new Set<string>(result.fixes.map((item) => resolve(projectPath, item.file)));
-                    for (const file of touched) {
-                        await refreshAssetBestEffort(file);
-                    }
+                const written = new Set<string>();
+                const onWrite = fix ? (path: string) => { written.add(resolve(projectPath, path)); } : undefined;
+                const options = { projectPath, enginePath, files, fix, onWrite };
+                let result;
+                try {
+                    result = strict ? await validateStrict(options) : validate(options);
+                } catch (error) {
+                    if (!written.size) throw error;
+                    result = {
+                        status: 'error',
+                        message: error instanceof Error ? error.message : String(error),
+                        files: [], diagnostics: [], fixes: [],
+                    };
                 }
-                return result as unknown as Record<string, unknown>;
+                if (!fix) return result;
+                const refreshFailures = await refreshWrittenAssets(projectPath, written);
+                const writtenFiles = [...written].map(file => displayPath(projectPath, file));
+                return {
+                    ...result,
+                    writtenFiles,
+                    touchedMetas: writtenFiles.filter(file => file.endsWith('.meta')),
+                    ...(refreshFailures.length ? { refreshFailures } : {}),
+                };
             },
         },
         {

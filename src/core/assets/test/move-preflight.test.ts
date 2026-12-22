@@ -348,6 +348,33 @@ describe('asset move preflight and submission', () => {
         },
     );
 
+    it('rechecks the destination parent after format inspection even without Animation Graph writes', async () => {
+        const source = await createAsset('source.txt');
+        const target = 'db://assets/destination/source.txt';
+        const parent = dirname(mockPath(target));
+        const relocated = join(mockDatabase.options.target, 'relocated');
+        const preflight = await assetOperation.preflightMoveAsset(source.url, target);
+        const tree = require('../manager/asset-tree') as typeof import('../manager/asset-tree');
+        const inspect = tree.assertTargetTreeFormat;
+        jest.spyOn(tree, 'assertTargetTreeFormat').mockImplementationOnce(async (from, to) => {
+            await inspect(from, to);
+            // Keep the same parent inode, but replace the requested path with an alias.
+            await move(parent, relocated);
+            await symlink(relocated, parent, process.platform === 'win32' ? 'junction' : 'dir');
+        });
+        const rename = jest.fn();
+        setFileSystemProvider({ rename });
+
+        await expect(assetOperation.moveAsset(source.url, target, {
+            preflightToken: preflight.preflightToken,
+        })).rejects.toThrow('parent directory aliases');
+        expect(mockExternalWrites).not.toHaveBeenCalled();
+        expect(rename).not.toHaveBeenCalled();
+        expect(mockRefresh).not.toHaveBeenCalled();
+        expect(await readFile(source.source, 'utf8')).toBe('contents of source.txt');
+        expect(existsSync(mockPath(target))).toBe(false);
+    });
+
     it.each(['target changed', 'lifecycle reset'])(
         'rechecks after waiting for Animation Graph writes: %s',
         async change => {

@@ -98,13 +98,15 @@ IPC 桥须原样传递下列字段，包括 `false`、`0` 和缺省值。漏传 
 | 方向 | 必须保留的内容 |
 | --- | --- |
 | 请求 | `expectedCanvas` 的 `runtimeId`、`uuid`、`generation`、`editRevision`，以及 `expectedDigest`、`discardDirty`、`checkConflict`、`save` 和目标标识 |
-| 画布状态 | `runtimeId`、`uuid`、`path`、`generation`、`editRevision`、`busy`、`dirty`、`inPreview`、`implicitSaveCheckConflict`、`sourceDigest` 和 `dependencies[].{uuid,path,sourceDigest}` |
+| 画布状态 | `runtimeId`、`uuid`、`path`、`generation`、`editRevision`、`busy`、`dirty`、`inPreview`、`implicitSaveCheckConflict`、`sourceDigest` 和 `dependencies[].{uuid,path,sourceDigest,missing}` |
 | 重载结果 | `ok`、`code`、`reason`、`editedDuringSwap` |
 | 异常 | `code` 或 `errorCode`（`STALE_SNAPSHOT`、`SAVE_CONFLICT`、`SAVE_AS_REOPEN_REFUSED`、`SAVE_AS_REOPEN_FAILED`）、`errorDetails`（纯 JSON 对象），以及原始消息和前缀 `Stale canvas snapshot: ` |
 
 宿主自建的 WebView 或 `postMessage` 桥须显式拷贝 `code`、`errorCode` 和 `errorDetails`，因为 `structuredClone(Error)` 会丢失自定义属性。只有 `SAVE_AS_REOPEN_REFUSED` 表示 `sourceBound: true`。只转发 `code` 的旧桥也能据此决定保留 A 还是重开 B。
 
 `dependencies` 须递归覆盖当前画布实际加载的所有嵌套 `.tprefab`，按稳定 UUID 和路径去重。根及依赖的 `sourceDigest` 均取加载时记录的 UTF-8 文本 SHA-256。查询时重读磁盘作为基线会漏报外部编辑。磁盘端口单独读取最新摘要，文件已删除时返回 `null`，其他读取错误向上传递。
+
+`querySyncState()` 可在运行时返回 `dependencies[].missing?: boolean`。AssetDB 已无法解析某个文本预制体的 UUID 时，worker 标记 `missing: true`，保留最后已知路径或返回空串。宿主只用该路径或 UUID 展示冲突，按 `diskDigest: null` 处理，跳过该路径的摘要读取和草稿保存。即使同路径出现同内容的新资产，也不签发同步 token。
 
 ## 6. 异步文档与交接
 
@@ -161,5 +163,7 @@ if (!next.ok) return next.ran ? reportUnknownOrFailed(next) : refresh();
 ```
 
 交换期间出现编辑（`editedDuringSwap`）、画布仍脏或会话替换时不签发 token。磁盘文件损坏或已删除，且用户明确确认丢弃时，调用 `discardAndClose(conflict.id)`。该操作核对两次画布状态和完整闭包，只执行带版本守卫的关闭，不导入、不重载、不保存。成功后清除冲突和旧 token，并通知 `no_editor`。
+
+根资产删除后，AssetDB 刷新会使 `path` 变为 `null`。脏画布仍然打开，`reconcile()` 和 `save()` 继续报告 `conflict`。如果快照已记录根文件缺失且画布与其余闭包未变，冲突 ID 保持不变，可据此调用 `discardAndClose`。如果用户确认时的快照仍显示文件存在，关闭会返回 `STALE_SNAPSHOT`，须重新确认。缺源时交接脏画布返回 `save-refused`，干净画布重载失败则返回 `reconcile-failed`。要保留本地修改，请按上节另存并切换。
 
 失败保留原冲突。`STALE_SNAPSHOT` 要求重新 `reconcile()` 并刷新确认弹窗。`BUSY` 或 `PREVIEW` 时先结束交互或退出预览。`UNSUPPORTED` 时检查挂接状态、关闭端口及 worker 版本，禁止退回无守卫关闭。`CLOSE_FAILED` 时先核实实际关闭状态。

@@ -73,6 +73,91 @@ describe('convertAssets migration regressions and safety invariants', () => {
         return { projectPath, enginePath: ENGINE_PATH };
     }
 
+    function exportWithAlias() {
+        const target = projectWithScenes();
+        const image = join(target.projectPath, 'assets/hero.png');
+        const uuid = '11111111-1111-4111-8111-111111111111';
+        const frame = uuid + '@spriteFrame';
+        writeFileSync(image, 'image');
+        writeFileSync(image + '.meta', JSON.stringify({
+            importer: 'image', uuid, userData: {},
+            subMetas: { spriteFrame: { id: 'spriteFrame', name: 'spriteFrame', importer: 'sprite-frame', uuid: frame } },
+        }));
+        const scene = JSON.parse(EMPTY_SCENE_JSON());
+        scene[1]._components = [{ __id__: 2 }];
+        scene.push({ __type__: 'cc.Sprite', node: { __id__: 1 }, _spriteFrame: { __uuid__: frame } });
+        writeFileSync(join(target.projectPath, 'assets/Main.scene'), JSON.stringify(scene));
+        const out = join(target.projectPath, 'out/scenes');
+        return { target, out, meta: image + '.meta', first: join(out, 'Main.tscene') };
+    }
+
+    test.each([false, true])('--out restores earlier output and leaves aliases untouched on a later write failure (overwrite %s)', overwrite => {
+        const { target, out, meta, first } = exportWithAlias();
+        const before = readFileSync(meta);
+        const oldBytes = Buffer.from([0xff, 0xfe, 0x00, 0x0d, 0x0a]);
+        const blocked = join(out, 'Other.tscene');
+        mkdirSync(blocked, { recursive: true });
+        if (overwrite) writeFileSync(first, oldBytes);
+
+        const result = convertAssets(target, { target: 'assets', out });
+        expect(result).toMatchObject({ status: 'error', committed: false, message: expect.stringMatching(/^Export failed:/) });
+        expect(result).not.toHaveProperty('writtenFiles');
+        if (overwrite) expect(readFileSync(first)).toEqual(oldBytes);
+        else expect(existsSync(first)).toBe(false);
+        expect(readFileSync(meta)).toEqual(before);
+        expect(existsSync(blocked)).toBe(true);
+    });
+
+    test('--out rolls back a partially applied alias and removes only newly created output directories', () => {
+        const { target, out, meta } = exportWithAlias();
+        const before = readFileSync(meta);
+        const fs = require('node:fs');
+        const write = fs.writeFileSync;
+        const spy = jest.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+            write(file, data, options);
+            if (typeof file === 'number' && String(data).includes('"alias"')) throw new Error('alias write failed');
+        });
+        try {
+            const result = convertAssets(target, { target: 'assets', out });
+            expect(result).toMatchObject({ status: 'error', committed: false, message: 'Export failed: alias write failed' });
+            expect(result).not.toHaveProperty('writtenFiles');
+            expect(readFileSync(meta)).toEqual(before);
+            expect(existsSync(join(target.projectPath, 'out'))).toBe(false);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    test.each(['delete', 'ineffective delete', 'restore'])('--out reports only the output left by a failed rollback %s', failure => {
+        const { target, out, meta, first } = exportWithAlias();
+        const before = readFileSync(meta);
+        mkdirSync(join(out, 'Other.tscene'), { recursive: true });
+        const fs = require('node:fs');
+        const remove = fs.rmSync;
+        const write = fs.writeFileSync;
+        if (failure === 'restore') writeFileSync(first, 'original');
+        const spy = failure !== 'restore'
+            ? jest.spyOn(fs, 'rmSync').mockImplementation((file, options) => {
+                if (file === first && failure === 'ineffective delete') return;
+                if (file === first) throw new Error('cannot delete');
+                return remove(file, options);
+            })
+            : jest.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+                if (file === first && Buffer.isBuffer(data)) throw new Error('cannot restore');
+                return write(file, data, options);
+            });
+        try {
+            expect(convertAssets(target, { target: 'assets', out })).toMatchObject({
+                status: 'error', committed: false, message: expect.stringContaining('incomplete rollback'),
+                writtenFiles: [first],
+            });
+            expect(readFileSync(first, 'utf8')).toContain('asset://hero');
+            expect(readFileSync(meta)).toEqual(before);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
     test('strict migration and export leave mixed incomplete projects byte-identical and unlocked', () => {
         const target = projectWithScenes(true);
         const { projectPath } = target;

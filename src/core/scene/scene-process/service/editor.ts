@@ -124,6 +124,8 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
     private lifecyclePromise: Promise<void> = Promise.resolve();
     private editorSessionGeneration = 0;
     private implicitSaveCheckConflict = false;
+    /** @internal */
+    private readonly knownTextDependencyPaths = new Map<string, string>();
 
     setImplicitSaveCheckConflict(on: boolean): void {
         if (this.implicitSaveCheckConflict !== on) {
@@ -247,8 +249,24 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             || this.currentEditorUuid !== session.uuid) {
             snapshot.busy = true;
         }
-        const dependencies = Array.from(loaded, ([uuid, sourceDigest], i) => ({ uuid, sourceDigest, path: paths[i + 1] }))
-            .filter(dep => /\.tprefab$/i.test(dep.path));
+        const dependencies: Array<{ uuid: string; path: string; sourceDigest?: string; missing?: boolean }> = [];
+        let idx = 1;
+        for (const [uuid, sourceDigest] of loaded) {
+            const resolvedPath = paths[idx++] || '';
+            if (resolvedPath) {
+                if (/\.tprefab$/i.test(resolvedPath)) {
+                    if (!snapshot.busy) this.knownTextDependencyPaths.set(uuid, resolvedPath);
+                    dependencies.push({ uuid, sourceDigest, path: resolvedPath });
+                } else if (!snapshot.busy) {
+                    this.knownTextDependencyPaths.delete(uuid);
+                }
+            } else {
+                const knownPath = this.knownTextDependencyPaths.get(uuid);
+                if (knownPath !== undefined || sourceDigest !== undefined) {
+                    dependencies.push({ uuid, sourceDigest, path: knownPath ?? '', missing: true });
+                }
+            }
+        }
         return { ...snapshot, path: paths[0] || null, dependencies };
     }
 
@@ -430,6 +448,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
 
     /** 释放 adoptRuntimeScene 登记的运行时实体（幂等；不动磁盘、不发事件）。 */
     public releaseRuntimeScene(): void {
+        this.knownTextDependencyPaths.clear();
         const uuid = this.currentEditorUuid;
         if (uuid) {
             const editor = this.editorMap.get(uuid);
@@ -458,7 +477,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
         await Rpc.getInstance().request('textAssetHost', 'assertSceneOpenTarget', [assetInfo.uuid, this.implicitSaveCheckConflict]);
         const currentEditorUuid = this.currentEditorUuid;
         const currentEditor = currentEditorUuid ? this.editorMap.get(currentEditorUuid) : undefined;
-        const protectCurrent = this.implicitSaveCheckConflict && params.saveCurrent !== false;
+        const protectCurrent = !this.isRuntimeSceneAdopted && this.implicitSaveCheckConflict && params.saveCurrent !== false;
         if (currentEditor && protectCurrent) {
             if (assetInfo.uuid === currentEditorUuid) {
                 const result = await this.reloadFromDiskUnlocked({ expectedUuid: currentEditorUuid });
@@ -469,19 +488,25 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             }
             await this.saveBeforeClose();
         }
+        // Prepare paths separately: a failed open must leave the current canvas's cache intact.
+        const openingPaths = new Map<string, string>();
         if (this.implicitSaveCheckConflict && !assetInfo.uuid.includes('@') && isTextSceneFile(assetInfo.file || assetInfo.url)) {
             const target = assetInfo;
             // Asset change events may have arrived with no active canvas. Import before detaching the old one.
             assetInfo = await this.withDiskReload(async () => {
                 const root = await this.refreshImported(target.uuid, target.file);
-                return this.refreshTextClosure(root, true);
+                return this.refreshTextClosure(root, openingPaths);
             });
         }
         // Run after all asynchronous target preparation, immediately before detaching the source.
         if (guardReopen) await guardReopen(assetInfo);
         if (currentEditorUuid) {
             if (currentEditor) {
-                if (protectCurrent || guardReopen) {
+                if (this.isRuntimeSceneAdopted) {
+                    this.invalidateEditorSession();
+                    await currentEditor.close({ save: false });
+                    this.isRuntimeSceneAdopted = false;
+                } else if (protectCurrent || guardReopen) {
                     await this.closeProtected(currentEditor, protectCurrent);
                 } else {
                     this.invalidateEditorSession();
@@ -502,6 +527,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             }
         }
 
+        this.knownTextDependencyPaths.clear();
         const outputDependentInfo = async (err: any) => {
             try {
                 const rpc = Rpc.getInstance();
@@ -523,6 +549,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
                 this.editorMap.set(uuid, editor);
             }
             const encode = await editor.open(assetInfo, params);
+            for (const [id, file] of openingPaths) this.knownTextDependencyPaths.set(id, file);
 
             this._clearUndoHistory();
 
@@ -565,7 +592,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             const assetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [urlOrUUID]);
             const editor = assetInfo
                 ? this.editorMap.get(assetInfo.uuid)
-                : (this.implicitSaveCheckConflict && urlOrUUID === currentEditorUuid)
+                : ((this.isRuntimeSceneAdopted || this.implicitSaveCheckConflict) && urlOrUUID === currentEditorUuid)
                     || (params.allowDeletedSourceFallback && params.expectedCurrentUuid === currentEditorUuid)
                     ? this.editorMap.get(currentEditorUuid)
                     : undefined;
@@ -582,21 +609,23 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             }
 
             let result: boolean;
+            const shouldSave = !this.isRuntimeSceneAdopted && params.save !== false;
             if (this.implicitSaveCheckConflict) {
-                if (params.save !== false) await this.saveBeforeClose(expected);
-                result = await this.closeProtected(editor, params.save !== false);
+                if (shouldSave) await this.saveBeforeClose(expected);
+                result = await this.closeProtected(editor, shouldSave);
             } else {
                 this.invalidateEditorSession();
-                if (params.save !== false) {
+                if (shouldSave) {
                     await this.saveTerrainAssets();
                     if (expected !== undefined) {
                         assertExpectedCanvas(this, expected, true, isCanvasBusy(this.lockCount), 'close (terrain assets may have been saved)');
                     }
                 }
-                result = await editor.close({ save: params.save ?? true });
+                result = await editor.close({ save: shouldSave });
             }
 
             if (editor === this.editorMap.get(currentEditorUuid)) {
+                this.knownTextDependencyPaths.clear();
                 this._clearUndoHistory();
                 this.currentEditorUuid = null;
             }
@@ -630,6 +659,9 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
     private async saveUnlocked(params: ISaveOptions): Promise<IAssetInfo> {
         const urlOrUUID = params.urlOrUUID ?? this.currentEditorUuid;
         try {
+            if (this.isRuntimeSceneAdopted) {
+                throw Object.assign(new Error('预览运行期间不支持保存场景，请退出预览后再保存'), { code: 'RUNTIME_SCENE' });
+            }
             const expected = readExpectedCanvas(params);
             const checkConflict = params.checkConflict ?? this.implicitSaveCheckConflict;
             const strict = (this.implicitSaveCheckConflict && checkConflict) || params.expectedDigest !== undefined;
@@ -751,6 +783,9 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             throw new Error('另存为需要指定目标资源');
         }
         try {
+            if (this.isRuntimeSceneAdopted) {
+                throw Object.assign(new Error('预览运行期间不支持保存场景，请退出预览后再保存'), { code: 'RUNTIME_SCENE' });
+            }
             const source = this.currentEditorUuid;
             const reopen = params.reopen === true;
             const expected = readExpectedCanvas(params) ?? (reopen && source ? {
@@ -916,9 +951,10 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
         return info;
     }
 
-    private async refreshTextClosure(root: IAssetInfo, opening = false): Promise<IAssetInfo> {
+    private async refreshTextClosure(root: IAssetInfo, openingPaths?: Map<string, string>): Promise<IAssetInfo> {
         const rpc = Rpc.getInstance();
-        const loaded = this.loadedPrefabs(opening ? null : this.getRootNode());
+        const loaded = this.loadedPrefabs(openingPaths ? null : this.getRootNode());
+        const knownPaths = openingPaths ?? this.knownTextDependencyPaths;
         const evict = new Set<string>();
         const allDepUuids = new Set<string>();
         const refreshedDigests = new Map<string, string>();
@@ -928,6 +964,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             const dependencies = await rpc.request('textAssetHost', 'queryTextPrefabDependencies', [root.uuid]);
             let refreshed = false;
             for (const dep of dependencies) {
+                if (dep.file && /\.tprefab$/i.test(dep.file)) knownPaths.set(dep.uuid, dep.file);
                 allDepUuids.add(dep.uuid);
                 const cached = cc.assetManager.assets.get(dep.uuid) as cc.Prefab | undefined;
                 const staleCache = cached && getRootSourceDigest(cached.data) !== dep.digest;
@@ -937,7 +974,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
                     refreshedDigests.set(dep.uuid, dep.digest);
                     refreshed = true;
                     evict.add(dep.uuid);
-                } else if (staleCache || (opening && cached)) {
+                } else if (staleCache || (openingPaths && cached)) {
                     // On open even a current parent may retain a stale nested prefab instance.
                     evict.add(dep.uuid);
                 }
@@ -1159,20 +1196,27 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
     }
 
     public async reloadForSession(params: IReloadOptions, session: IEditorSessionSnapshot): Promise<ReloadResult> {
+        const revAtCall = canvasRevision.value;
         return this.runLifecycle(async () => {
             if (!this.isCurrentEditorSession(session)) {
                 return ReloadResult.EDITOR_NOT_FOUND;
             }
-            return this.reloadUnlocked(params);
+            const preserve = params.preserveUndoHistory
+                || this.implicitSaveCheckConflict
+                || !this._isCanvasPristine()
+                || canvasRevision.value !== revAtCall;
+            return this.reloadUnlocked(preserve ? { ...params, preserveUndoHistory: true } : params);
         });
     }
 
     private async reloadUnlocked(params: IReloadOptions): Promise<ReloadResult> {
         if (this._isReloading) {
-            this.needReloadAgain = params;
+            const preserve = this.needReloadAgain?.preserveUndoHistory || params.preserveUndoHistory;
+            this.needReloadAgain = preserve ? { ...params, preserveUndoHistory: true } : params;
             return ReloadResult.QUEUED;
         }
         this._isReloading = true;
+        const revBeforeQuery = canvasRevision.value;
 
         try {
             const urlOrUUID = params.urlOrUUID ?? this.currentEditorUuid;
@@ -1197,22 +1241,34 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             }
 
             this.reloadPromise = (async () => {
+                // beginWrite and both reload events advance our own revision. Only count intervening edits.
+                let editedAsync = canvasRevision.value !== revBeforeQuery;
                 const endWrite = canvasRevision.beginWrite();
+                let expectedRev = canvasRevision.value;
                 try {
                     let currentParams: IReloadOptions | null = params;
                     while (currentParams) {
                         await this.waitLocks();
+                        if (canvasRevision.value !== expectedRev) editedAsync = true;
                         // 重载不是对外的编辑器关闭/打开；这里只复用内部内容卸载/挂载边界。
                         this.emitInternal(InternalServiceEvents.EditorReloadClose);
                         canvasRevision.bump();
+                        const revAfterCloseBump = canvasRevision.value;
                         try {
                             await editor.reload();
+                            if (canvasRevision.value !== revAfterCloseBump) editedAsync = true;
                         } finally {
                             canvasRevision.bump();
+                            expectedRev = canvasRevision.value;
                             this.emitInternal(InternalServiceEvents.EditorReloadOpen);
                         }
 
-                        if (!currentParams.preserveUndoHistory) {
+                        const shouldPreserve = currentParams.preserveUndoHistory
+                            || this.needReloadAgain?.preserveUndoHistory
+                            || (this.implicitSaveCheckConflict && !this._isCanvasPristine())
+                            || editedAsync
+                            || undoHasActiveRecordingOrGroup();
+                        if (!shouldPreserve) {
                             this._clearUndoHistory();
                         }
 

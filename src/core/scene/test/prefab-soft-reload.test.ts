@@ -1,6 +1,98 @@
 import { ReloadResult } from '../common';
 import { PrefabSoftReloadScheduler } from '../scene-process/service/prefab/soft-reload';
 
+const mockEditor = {
+    checksImplicitSaves: false,
+    getEditorSession: () => ({ uuid: 'scene-a', generation: 1 }),
+    hasOpen: async () => true,
+    reloadForSession: jest.fn().mockResolvedValue(ReloadResult.SUCCESS),
+};
+const mockUndo = {
+    isDirty: jest.fn(() => false),
+    hasActiveRecording: jest.fn(() => false),
+    isGroupActive: jest.fn(() => false),
+};
+const mockConsumeReloadState = jest.fn().mockReturnValue({ preserveUndoHistory: false, editorSession: null });
+jest.mock('cc', () => ({}));
+jest.mock('../scene-process/rpc', () => ({}));
+jest.mock('../scene-process/service/core', () => ({
+    BaseService: class {},
+    register: () => () => undefined,
+    Service: { Editor: mockEditor, Undo: mockUndo },
+    ServiceEvents: { emit: jest.fn() },
+    queryRegisteredService: (name: string) => name === 'Editor' ? mockEditor : null,
+}));
+jest.mock('../scene-process/service/prefab/node', () => ({ nodeOperation: { assetToNodesMap: new Map([['prefab-a', []]]) } }));
+jest.mock('../scene-process/service/prefab/component', () => ({}));
+jest.mock('../scene-process/service/prefab/utils', () => ({}));
+jest.mock('../scene-process/service/scene/utils', () => ({}));
+jest.mock('../scene-process/service/undo/commands/prefab-unwrap-command', () => ({}));
+jest.mock('../scene-process/service/prefab/prefab-undo', () => ({
+    PrefabUndoHelper: class { consumePreserveUndoHistoryForPrefabReload = mockConsumeReloadState; },
+}));
+import { PrefabService } from '../scene-process/service/prefab';
+
+describe('PrefabService soft reload', () => {
+    beforeEach(() => {
+        jest.useFakeTimers();
+        jest.clearAllMocks();
+        mockEditor.checksImplicitSaves = false;
+        mockUndo.isDirty.mockReturnValue(false);
+        mockUndo.hasActiveRecording.mockReturnValue(false);
+        mockUndo.isGroupActive.mockReturnValue(false);
+    });
+
+    afterEach(() => {
+        jest.useRealTimers();
+    });
+
+    describe.each(['onAssetChanged', 'onAssetDeleted'] as const)('%s', (event) => {
+        it('keeps a dirty flag sampled when the reload was scheduled', async () => {
+            mockUndo.isDirty.mockReturnValue(true);
+            await new PrefabService()[event]('prefab-a');
+            mockUndo.isDirty.mockReturnValue(false);
+            jest.advanceTimersByTime(500);
+            await flushPromises();
+            expect(mockEditor.reloadForSession).toHaveBeenCalledWith(
+                { preserveUndoHistory: true, urlOrUUID: 'scene-a' }, mockEditor.getEditorSession(),
+            );
+        });
+
+        it.each(['isDirty', 'hasActiveRecording', 'isGroupActive', 'checksImplicitSaves'] as const)(
+            'preserves undo when %s becomes true during debounce', async (flag) => {
+                await new PrefabService()[event]('prefab-a');
+                jest.advanceTimersByTime(499);
+                expect(mockEditor.reloadForSession).not.toHaveBeenCalled();
+                if (flag === 'checksImplicitSaves') mockEditor.checksImplicitSaves = true;
+                else mockUndo[flag].mockReturnValue(true);
+                jest.advanceTimersByTime(1);
+                await flushPromises();
+                expect(mockEditor.reloadForSession).toHaveBeenCalledWith(
+                    { preserveUndoHistory: true, urlOrUUID: 'scene-a' }, mockEditor.getEditorSession(),
+                );
+            },
+        );
+    });
+
+    it('keeps an explicit undo request on a deletion even when the canvas is clean', async () => {
+        mockConsumeReloadState.mockReturnValueOnce({ preserveUndoHistory: true, editorSession: mockEditor.getEditorSession() });
+        await new PrefabService().onAssetDeleted('prefab-a');
+        jest.advanceTimersByTime(500);
+        await flushPromises();
+        expect(mockEditor.reloadForSession).toHaveBeenCalledWith(
+            { preserveUndoHistory: true, urlOrUUID: 'scene-a' }, mockEditor.getEditorSession(),
+        );
+    });
+
+    it('discards a deletion originating in a stale editor session', async () => {
+        mockConsumeReloadState.mockReturnValueOnce({ preserveUndoHistory: true, editorSession: { uuid: 'scene-a', generation: 0 } });
+        await new PrefabService().onAssetDeleted('prefab-a');
+        jest.advanceTimersByTime(500);
+        await flushPromises();
+        expect(mockEditor.reloadForSession).not.toHaveBeenCalled();
+    });
+});
+
 describe('PrefabSoftReloadScheduler', () => {
     beforeEach(() => {
         jest.useFakeTimers();

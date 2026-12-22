@@ -59,6 +59,8 @@ export interface ConvertedFile {
 export interface ConvertResult {
     /** True only when the export or migration was committed to disk. */
     committed: boolean;
+    /** Surviving written or un-restored file paths when an export rollback is incomplete. */
+    writtenFiles?: string[];
     /** Surviving recovery paths, when present. */
     backupDir?: string;
     journalPath?: string;
@@ -1086,23 +1088,51 @@ export function convertAssets(target: ConvertTarget, args: ConvertArgs): Convert
         && !args.dryRun && pendingWrites.length > 0;
     if (committed) {
         const appliedMetaEdits: TextFileEdit[] = [];
+        const appliedOutputs: Array<{ file: string; before: Buffer | undefined }> = [];
+        const createdDirs: string[] = [];
         try {
             for (const item of pendingWrites) {
-                mkdirSync(dirname(item.destination), { recursive: true });
+                const missing: string[] = [];
+                for (let dir = dirname(item.destination); !existsSync(dir) && dir !== dirname(dir); dir = dirname(dir)) {
+                    missing.push(dir);
+                }
+                for (const dir of missing.reverse()) {
+                    if (mkdirSync(dir, { recursive: true })) createdDirs.push(dir);
+                }
+                const before = existsSync(item.destination) && statSync(item.destination).isFile()
+                    ? readFileSync(item.destination) : undefined;
                 writeFileSync(item.destination, item.text, 'utf8');
+                appliedOutputs.push({ file: item.destination, before });
             }
             for (const edit of stagedMetaEdits.values()) {
                 writeEditAtomicallyTracked(edit, () => appliedMetaEdits.push(edit));
             }
         } catch (error) {
+            const surviving = new Set<string>();
             for (const edit of appliedMetaEdits.reverse()) {
-                try { writeFileSync(edit.file, edit.before, 'utf8'); } catch { /* best-effort */ }
+                try { writeFileSync(edit.file, edit.before, 'utf8'); } catch { surviving.add(edit.file); }
+            }
+            for (const { file, before } of appliedOutputs.reverse()) {
+                try {
+                    if (before !== undefined) {
+                        writeFileSync(file, before);
+                    } else {
+                        rmSync(file, { force: true });
+                        if (existsSync(file)) surviving.add(file);
+                    }
+                } catch {
+                    surviving.add(file);
+                }
+            }
+            for (const dir of createdDirs.reverse()) {
+                try { rmdirSync(dir); } catch { /* Keep non-empty directories. */ }
             }
             return {
                 committed: false, status: 'error',
-                message: `Export failed: ${error instanceof Error ? error.message : String(error)}`,
+                message: `Export failed${surviving.size ? ' (incomplete rollback)' : ''}: ${error instanceof Error ? error.message : String(error)}`,
                 files,
                 diagnostics,
+                ...(surviving.size ? { writtenFiles: [...surviving] } : {}),
             };
         }
     }

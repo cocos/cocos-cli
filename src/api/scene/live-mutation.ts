@@ -29,6 +29,7 @@ export async function flushLiveSceneMutation(
     try {
         await save();
     } catch (error) {
+        if ((error as { code?: unknown } | null)?.code === 'RUNTIME_SCENE') return;
         const msg = error instanceof Error ? error.message : String(error);
         const wrapped = new Error(`In-memory mutation succeeded, but saving the scene/prefab failed: ${msg}`);
         if (error && typeof error === 'object' && typeof (error as any).code === 'string') {

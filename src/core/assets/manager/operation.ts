@@ -1087,7 +1087,7 @@ class AssetOperation extends EventEmitter {
     }
 
     /** Resolves filesystem and mount facts once for both preflight and guarded submission. */
-    private _resolveMoveRequest(source: string, target: string): ResolvedAssetMove {
+    private _resolveMoveRequest(source: string, target: string, checkIndexedAliases = true): ResolvedAssetMove {
         const asset = assetQuery.queryAsset(source);
         if (!asset || asset._parent || !isAbsolute(asset.source)) {
             throw new Error('The move source must be an existing main asset.');
@@ -1177,7 +1177,7 @@ class AssetOperation extends EventEmitter {
             [dirname(sourcePath), dirname(sourceEntryPath)],
             [dirname(targetPath), dirname(targetEntryPath)],
         ]);
-        for (const indexed of assetQuery.queryAssets()) {
+        for (const indexed of checkIndexedAliases ? assetQuery.queryAssets() : []) {
             if (indexed._parent || !isAbsolute(indexed.source)) {
                 continue;
             }
@@ -1231,7 +1231,8 @@ class AssetOperation extends EventEmitter {
         const guard = option?.preflightToken !== undefined ? this._movePreflights.take(option.preflightToken) : undefined;
         let request: ResolvedAssetMove | undefined;
         if (guard) {
-            request = this._resolveMoveRequest(sourceRequest, targetRequest);
+            // Scan all indexed parents once per submission, after the asynchronous checks.
+            request = this._resolveMoveRequest(sourceRequest, targetRequest, false);
             guard(request);
             source = request.source;
             target = request.target;
@@ -1258,13 +1259,12 @@ class AssetOperation extends EventEmitter {
         let indexedTarget = queryTarget();
         const affectedGraphs = this._queryAnimationGraphAssetsAt(source, indexedTarget?.uuid ?? target);
         return this._runAnimationGraphExternalWrites(affectedGraphs, async () => {
-            if (affectedGraphs.length > 0) {
-                if (guard) {
-                    request = this._resolveMoveRequest(sourceRequest, targetRequest);
-                    guard(request);
-                }
-                indexedTarget = queryTarget();
+            if (guard) {
+                request = this._resolveMoveRequest(sourceRequest, targetRequest);
+                guard(request);
             }
+            assertNoConflictingSceneSibling(target, source);
+            indexedTarget = queryTarget();
             if (target !== requestedTarget && this._isMoveTargetOccupied(target)) {
                 throw new Error('The generated asset move destination changed before writing. Run preflightMoveAsset again.');
             }

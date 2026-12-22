@@ -3,7 +3,9 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { assetDBManager, assetManager, planAssetImportRemap, type AssetImportSelection } from '../index';
+import { remapTsceneClassIds } from '../../tscene/asset-paths';
 import { assetFragment } from '../../tscene/common';
+import { tsceneToSceneJson } from '../../tscene/decode';
 import utils from '../../base/utils';
 
 const main = '10000000-0000-4000-8000-000000000001';
@@ -53,11 +55,12 @@ describe('host batch import', () => {
     }
     const read = (name: string) => readFileSync(join(assetsRoot, name), 'utf8');
     const dbRef = 'db://assets/B/child.tprefab#' + assetFragment('db://assets/B/child.tprefab', child);
+    const typeTable = (uuid: string) => `$types: {Y: ${utils.UUID.compressUUID(uuid, false)}, Z: ${utils.UUID.compressUUID(uuid, true)}}`;
     const scene = [
         'format: tscene', 'image: asset://hero@a@b', 'child: ' + dbRef, 'script: uuid://' + script,
         'nested: uuid://' + hero + '@a@b', 'frame: uuid://' + hero + '@spriteFrame',
-        'path: db://assets/B/image.png@spriteFrame', 'plain: "prefix asset://hero"', '# asset://hero',
-        '$raw: {x: asset://hero}', '$types: {Y: uuid://' + script + '}', '',
+        'path: db://assets/B/image.png@spriteFrame', typeTable(script), 'plain: "prefix asset://hero"', '# asset://hero',
+        '$raw: {x: asset://hero}', '',
     ].join('\n');
 
     beforeEach(() => {
@@ -95,6 +98,7 @@ describe('host batch import', () => {
         expect(text).toContain('uuid://' + ids[hero] + '@spriteFrame');
         expect(text).toContain('uuid://' + ids[hero + '@a@b']);
         expect(text).toContain('script: uuid://' + ids[script]);
+        expect(text).toContain(typeTable(ids[script]));
         expect(text).toContain('db://assets/Art/image.png@spriteFrame');
         expect(text).toContain('db://assets/Art/child.tprefab#' + assetFragment('db://assets/Art/child.tprefab', ids[child]));
         expect(text.slice(text.indexOf('plain:'))).toBe(scene.slice(scene.indexOf('plain:')));
@@ -110,6 +114,70 @@ describe('host batch import', () => {
         const batch = await ready();
         await batch.apply();
         expect(read('Scenes/Main.tscene')).toBe(original.replace('hero@a@b', batch.aliasMap.hero + '@a@b'));
+    });
+
+    it('remaps class selectors in scenes and prefabs while preserving anchors, BOM, CRLF and opaque data', async () => {
+        const cid = (uuid: string) => utils.UUID.compressUUID(uuid, false);
+        const prefab = (id: string) => `format: tprefab\n.:\n  name: Card\n  ${id}: {id: cardLogic}\n`;
+        const document = (uuid: string, card: string) => [
+            '\uFEFFformat: tscene',
+            '.: {name: Main}',
+            'Holder:',
+            '  User:',
+            `    link: &link {$ref: {node: Other, component: ${cid(uuid)}~2}} # 保留引用`,
+            '    copy: *link',
+            `    config: {$inline: ${uuid}, type: ${script}}`,
+            `    assets: [{__uuid__: icon, type: ${cid(uuid)}}, {__path__: icon, __expectedType__: ${uuid}}]`,
+            `    click: {$inline: cc.ClickEvent, component: ${cid(uuid)}, handler: onClick}`,
+            '    data: {$ref: {object: state}}',
+            `    opaque: {$raw: {$type: ${cid(script)}, component: ${cid(script)}}}`,
+            'Other:',
+            `  ${cid(uuid)}: {}`,
+            `  ${cid(uuid)}~2: {}`,
+            'First:',
+            `  instance: &card uuid://${card}`,
+            `  -Components: [${cid(uuid)}]`,
+            `  +${cid(uuid)}~tag: {}`,
+            'Second:',
+            '  instance: *card',
+            `  -Components: {${cid(uuid)}: cardLogic}`,
+            '$types:',
+            `  User: &classId ${cid(uuid)} # ${cid(script)}`,
+            `  ${cid(uuid)}: *classId`,
+            '$objects:',
+            `  state: {$type: ${cid(uuid)}, value: ${cid(script)}}`,
+            '',
+        ].join('\r\n');
+        put(sourceRoot, 'A/Main.tscene', document(script, child));
+        put(sourceRoot, 'B/child.tprefab', prefab(cid(script)));
+        const batch = await ready();
+        const ids = batch.uuidMap;
+        await expect(batch.apply()).resolves.toMatchObject({ ok: true });
+        const imported = read('Scenes/Main.tscene');
+        expect(imported).toBe(document(ids[script], ids[child]));
+        expect(read('Art/child.tprefab')).toBe(prefab(cid(ids[script])));
+
+        const card = tsceneToSceneJson(read('Art/child.tprefab'), { kind: 'prefab', sceneUuid: ids[child] });
+        if (!card.ok) throw new Error(JSON.stringify(card.diagnostics));
+        expect(card.objects).toContainEqual(expect.objectContaining({ __type__: cid(ids[script]) }));
+        const decoded = tsceneToSceneJson(imported, {
+            kind: 'scene', sceneUuid: ids[main], prefabLoader: key => key === ids[child] ? card.objects : undefined,
+        });
+        if (!decoded.ok) throw new Error(JSON.stringify(decoded.diagnostics));
+        expect([...card.diagnostics, ...decoded.diagnostics].filter(d => d.code === 'TYPE_UNKNOWN')).toEqual([]);
+        expect(decoded.objects.find(o => o.click)).toMatchObject({
+            __type__: cid(ids[script]), click: { _componentId: cid(ids[script]) },
+        });
+    });
+
+    it('edits each anchored class identifier once, without cascading mappings or changing aliases', () => {
+        const original = `format: tscene\nOne: &block {&key ${script}: {component: &id ${script}}}\nTwo: *block\nThree: {*key : {component: *id}}\n`;
+        const map = new Map([[script, main], [main, dest]]);
+        expect(remapTsceneClassIds(original, map)).toEqual({ text: original.split(script).join(main), count: 2 });
+        expect(remapTsceneClassIds(original, new Map([[script, script]]))).toEqual({ text: original, count: 0 });
+        expect(remapTsceneClassIds('[', new Map())).toEqual({ text: '[', count: 0 });
+        expect(remapTsceneClassIds('[', map)).toBeUndefined();
+        expect(remapTsceneClassIds('[]', map)).toBeUndefined();
     });
 
     it('leaves external references intact even when their aliases exist in the target project', async () => {
@@ -153,6 +221,38 @@ describe('host batch import', () => {
         put(assetsRoot, 'existing.png', 'old', texture(dest, 'kept'));
         expect(await plan([{ source: 'flat.png', target: 'existing.png' }])).toMatchObject({
             ok: false, conflicts: [{ code: 'TARGET_EXISTS', path: 'existing.png' }],
+        });
+    });
+
+    describe.each([false, true])('scene import format checks (overwrite %s)', overwrite => {
+        const incoming = { uuid: '60000000-0000-4000-8000-000000000006' };
+        const previous = { uuid: '70000000-0000-4000-8000-000000000007' };
+
+        it.each([
+            ['Foo.tprefab', 'Foo.prefab', 'format: tprefab'],
+            ['Foo.prefab', 'Foo.tprefab', '[]'],
+            ['Main.tscene', 'Main.scene', 'format: tscene'],
+            ['Main.scene', 'Main.tscene', '[]'],
+            ['Main.tscene', 'Main.tprefab', 'format: tscene'],
+            ['Main.tprefab', 'Main.tscene', 'format: tprefab'],
+            ['Main.tscene', 'Main.json', 'format: tscene'],
+            ['Main.json', 'Main.tscene', '[]'],
+        ])('rejects %s to %s before writing', async (source, target, body) => {
+            put(sourceRoot, source, body, incoming);
+            if (overwrite) put(assetsRoot, target, 'existing', previous);
+            const before = bytes(root);
+            expect(await plan([{ source, target }], overwrite)).toMatchObject({
+                ok: false, conflicts: [{ code: 'TARGET_COLLISION', path: target, relatedPath: source }],
+            });
+            expect(bytes(root)).toEqual(before);
+        });
+
+        it('allows legacy .fire to .scene imports', async () => {
+            put(sourceRoot, 'Main.fire', '[]', incoming);
+            if (overwrite) put(assetsRoot, 'Main.scene', 'existing', previous);
+            const batch = await ready([{ source: 'Main.fire', target: 'Main.scene' }], overwrite);
+            await expect(batch.apply()).resolves.toMatchObject({ ok: true });
+            expect(read('Main.scene')).toBe('[]');
         });
     });
 

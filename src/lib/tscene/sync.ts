@@ -37,7 +37,7 @@ export interface LoadedState {
     implicitSaveCheckConflict?: boolean;
     inPreview: boolean;
     sourceDigest?: string;
-    dependencies: Array<{ uuid: string; path: string; sourceDigest?: string }>;
+    dependencies: Array<{ uuid: string; path: string; sourceDigest?: string; missing?: boolean }>;
     runtimeId?: string;
     editRevision?: number;
     busy?: boolean;
@@ -237,7 +237,8 @@ export function createDefaultDiskPort(): DiskPort {
     };
 }
 
-type OpenState = LoadedState & { uuid: string; path: string };
+type CanvasState = LoadedState & { uuid: string };
+type OpenState = CanvasState & { path: string };
 type EnhancedState = LoadedState & { runtimeId: string; editRevision: number };
 type EnhancedOpenState = OpenState & { runtimeId: string; editRevision: number };
 type ClosureFile = ConflictFile & { root: boolean };
@@ -264,7 +265,7 @@ const toConflictFile = ({ path, loadedDigest, diskDigest }: ClosureFile): Confli
 const sameDisk = (a: ConflictFile[], b: ConflictFile[]): boolean =>
     a.length === b.length && a.every((file, i) => file.path === b[i].path && file.diskDigest === b[i].diskDigest);
 
-function toExpectedCanvas(state: EnhancedOpenState): ExpectedCanvas {
+function toExpectedCanvas(state: CanvasState & EnhancedState): ExpectedCanvas {
     return {
         runtimeId: state.runtimeId,
         uuid: state.uuid,
@@ -300,7 +301,7 @@ function canonicalClosure(files: ClosureFile[]): ClosureFile[] {
 
 function sameDependencies(a: LoadedState, b: LoadedState): boolean {
     const keys = (state: LoadedState) => state.dependencies
-        .map(dep => JSON.stringify([dep.uuid, dep.path, dep.sourceDigest])).sort();
+        .map(dep => JSON.stringify([dep.uuid, dep.path, dep.sourceDigest, Boolean(dep.missing)])).sort();
     const left = keys(a);
     const right = keys(b);
     return left.length === right.length && left.every((key, i) => right[i] === key);
@@ -338,12 +339,15 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
     const ownerToken = {};
     let attached = false;
     let active: ConflictSnapshot | undefined;
+    // A JSON root is omitted from the text closure, so its first child must never authorize discarding the root.
+    let activeRoot: ConflictFile | undefined;
+    let lastKnownRoot: { uuid: string; path: string } | undefined;
     /** A clean canvas whose reload did not produce a loaded digest is not reloaded again for the same disk content. */
     let baselineAttempt: string | undefined;
     let tail: Promise<unknown> = Promise.resolve();
 
     /** A canvas still belongs to this instance if it has lost its source path. */
-    function targetsThisCanvas(state: LoadedState): boolean {
+    function targetsThisCanvas(state: LoadedState): state is CanvasState {
         return Boolean(state.uuid) && (options.canvasUuid === undefined || state.uuid === options.canvasUuid);
     }
 
@@ -351,11 +355,15 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
         return targetsThisCanvas(state) && Boolean(state.path);
     }
 
+    function isMissingSource(state: LoadedState): state is CanvasState & { path: null } {
+        return targetsThisCanvas(state) && !state.path && !state.inPreview;
+    }
+
     function documentPaths(state: LoadedState): string[] {
         const paths = new Set<string>();
         if (state.path) paths.add(state.path);
         for (const dep of state.dependencies) {
-            if (dep.path) paths.add(dep.path);
+            if (dep.path && !dep.missing) paths.add(dep.path);
         }
         return [...paths];
     }
@@ -393,41 +401,53 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
 
     /** A replacement worker (crash, idle reclaim) starts unprotected; turn protection back on when that shows. */
     async function queryState(): Promise<LoadedState> {
-        const state = await editor.querySyncState();
-        if (!attached || state.implicitSaveCheckConflict !== false) return state;
-        await editor.setImplicitSaveCheckConflict(true);
-        if (isEnhanced(state)) {
-            return editor.querySyncState();
+        let state = await editor.querySyncState();
+        if (attached && state.implicitSaveCheckConflict === false) {
+            await editor.setImplicitSaveCheckConflict(true);
+            state = isEnhanced(state) ? await editor.querySyncState() : { ...state, implicitSaveCheckConflict: true };
         }
-        return { ...state, implicitSaveCheckConflict: true };
+        if (targetsThisCanvas(state) && state.path) lastKnownRoot = { uuid: state.uuid, path: state.path };
+        return state;
     }
 
-    /** Root plus loaded nested prefabs. A JSON root carries no digest and is left to the editor's own save rules. */
-    function closurePaths(state: OpenState): Array<{ path: string; loadedDigest?: string; root: boolean }> {
-        const files = [{ path: state.path, loadedDigest: state.sourceDigest, root: true }];
+    /** A missing UUID's last path is for display only. A different asset may now occupy it. */
+    function closurePaths(state: CanvasState) {
+        const files = new Map<string, { path: string; loadedDigest?: string; root: boolean; missing: boolean }>();
+        if (!state.path || TEXT_SOURCE.test(state.path)) {
+            const path = state.path || (active?.runtime.uuid === state.uuid && activeRoot?.path)
+                || (lastKnownRoot?.uuid === state.uuid ? lastKnownRoot.path : '');
+            files.set(path, { path, loadedDigest: state.sourceDigest, root: true, missing: !state.path });
+        }
         for (const dep of state.dependencies) {
-            if (dep.path && !files.some(file => file.path === dep.path)) {
-                files.push({ path: dep.path, loadedDigest: dep.sourceDigest, root: false });
+            const missing = Boolean(dep.missing || !dep.path);
+            if (!missing && !TEXT_SOURCE.test(dep.path)) continue;
+            // A root can move into a deleted prefab's old path. Keep the missing UUID distinct.
+            const path = (missing && dep.path === state.path) ? dep.uuid : dep.path || dep.uuid;
+            const previous = files.get(path);
+            if (!previous || (missing && !previous.root)) {
+                files.set(path, { path, loadedDigest: dep.sourceDigest, root: false, missing });
             }
         }
-        return files;
+        return [...files.values()];
     }
 
-    async function readClosure(state: OpenState): Promise<ClosureFile[]> {
-        const files = closurePaths(state).filter(file => TEXT_SOURCE.test(file.path));
-        return Promise.all(files.map(async file => ({ ...file, diskDigest: await disk.revision(file.path) })));
+    async function readClosureForState(state: CanvasState): Promise<ClosureFile[]> {
+        return Promise.all(closurePaths(state).map(async ({ missing, ...file }) => ({
+            ...file, diskDigest: missing ? null : await disk.revision(file.path),
+        })));
     }
 
     /** Ends the active conflict, if any, and tells listeners what replaced it. */
     function settle(result: SyncResult): SyncResult {
         if (active) {
             active = undefined;
+            activeRoot = undefined;
             emit(result);
         }
         return result;
     }
 
-    function raiseConflict(origin: SyncOrigin, state: OpenState, closure: ClosureFile[], fresh = false, staleCode = false): SyncResult {
+    function raiseConflict(origin: SyncOrigin, state: CanvasState, closure: ClosureFile[], fresh = false, staleCode = false): SyncResult {
         const files = closure.map(toConflictFile);
         const changed = closure.filter(isChanged).map(toConflictFile);
         const enhanced = isEnhanced(state);
@@ -437,10 +457,11 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
             : current?.runtime.runtimeId === state.runtimeId && current?.runtime.editRevision === state.editRevision;
         if (!fresh && current
             && current.runtime.uuid === state.uuid && current.runtime.generation === state.generation
-            && sameEnhanced
+            && sameEnhanced && Boolean(activeRoot) === Boolean(closure[0]?.root)
             && sameDisk(current.closure, files) && sameDisk(current.changed, changed)) {
             return withStale({ status: 'conflict', conflict: structuredClone(current) }, staleCode);
         }
+        activeRoot = closure[0]?.root ? files[0] : undefined;
         active = {
             id: randomUUID(),
             origin,
@@ -459,8 +480,9 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
     /** The write or reload was refused because the canvas or the disk moved; look again and report what is there now. */
     async function conflictFromFreshState(origin: SyncOrigin, fresh = false, staleCode = false, refusal?: string): Promise<SyncResult> {
         const state = await queryState();
-        if (!isOpen(state)) return settle(withStale({ status: 'no_editor' }, staleCode));
-        const closure = await readClosure(state);
+        if (!targetsThisCanvas(state)) return settle(withStale({ status: 'no_editor' }, staleCode));
+        if (state.inPreview) return withStale({ status: 'deferred_preview' }, staleCode);
+        const closure = await readClosureForState(state);
         if (!closure.some(isChanged)) return settle(withStale({ status: 'unchanged' }, staleCode));
         if (!state.dirty) {
             if (origin === 'handoff') return withActive(withStale({ status: 'failed', message: refusal }, staleCode));
@@ -469,7 +491,7 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
                 ? reconcileInternal(origin, fresh, false, staleCode)
                 : withActive(withStale({ status: 'failed', message: refusal ?? 'refused while the canvas has no unsaved changes' }, staleCode));
         }
-        return raiseConflict(origin, state, closure, fresh, staleCode);
+        return raiseConflict(origin, state, closure, fresh && !isMissingSource(state), staleCode);
     }
 
     /** Maps a failed `reloadFromDisk`, including edits during the swap and a failed rollback. */
@@ -503,7 +525,7 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
             || state1.inPreview || state1.busy || !TEXT_SOURCE.test(state1.path)) {
             return untokened;
         }
-        const canonical = canonicalClosure(closure1 ?? await readClosure(state1));
+        const canonical = canonicalClosure(closure1 ?? await readClosureForState(state1));
         if (canonical.length === 0 || canonical.some(file => file.loadedDigest === undefined || file.diskDigest === null || file.loadedDigest !== file.diskDigest)) {
             return untokened;
         }
@@ -545,10 +567,13 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
 
         const state = await queryState();
         if (!isOpen(state)) return { ok: false, changed: ['closed'] };
-        const closure = canonicalClosure(await readClosure(state));
+        const closure = canonicalClosure(await readClosureForState(state));
         // Sample again so an edit made while the files were read is not missed.
         const after = await queryState();
         if (!isOpen(after)) return { ok: false, changed: ['closed'] };
+        if ([state, after].some(sample => sample.dependencies.some(dep => dep.missing || !dep.path))) {
+            return { ok: false, changed: ['disk'] };
+        }
 
         const changed: StaleReason[] = [];
         const add = (reason: StaleReason) => {
@@ -590,11 +615,13 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
         const state = await queryState();
         const enhanced = isEnhanced(state);
         const staleCode = staleMode === true || (staleMode === 'auto' && enhanced);
-        if (!isOpen(state)) return settle(withStale({ status: 'no_editor' }, staleCode));
+        if (!targetsThisCanvas(state)) return settle(withStale({ status: 'no_editor' }, staleCode));
         if (state.inPreview) return withStale({ status: 'deferred_preview' }, staleCode);
-        const closure = await readClosure(state);
+        // Missing clean roots go directly through the bounded reload path, without hashing unrelated files.
+        const missingRoot = isMissingSource(state);
+        const closure = missingRoot && !state.dirty ? [] : await readClosureForState(state);
         const changed = closure.filter(isChanged);
-        if (!changed.length) {
+        if (!missingRoot && !changed.length) {
             if (wantToken) {
                 return settle(withStale({ status: 'unchanged', ...await issueTokenFrom(state, closure) }, staleCode));
             }
@@ -604,12 +631,12 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
 
         const onlyMissingBaseline = changed.every(file => file.loadedDigest === undefined);
         const attempt = JSON.stringify([state.uuid, closure.map(file => [file.path, file.diskDigest])]);
-        if (onlyMissingBaseline && attempt === baselineAttempt) {
+        if (!missingRoot && onlyMissingBaseline && attempt === baselineAttempt) {
             return settle(withStale({ status: 'failed', message: 'reloadFromDisk did not record a source digest for the open asset' }, staleCode));
         }
 
         // A JSON root keeps the legacy single reload: its own changes are not tracked by digest.
-        if (!enhanced || !TEXT_SOURCE.test(state.path)) {
+        if (!enhanced || (state.path && !TEXT_SOURCE.test(state.path))) {
             const res = await editor.reloadFromDisk({ expectedUuid: state.uuid });
             if (!res.ok) {
                 const failure = await reloadFailure(res, origin, fresh, staleCode);
@@ -622,7 +649,7 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
             return settle(withStale({ status: 'reloaded' }, staleCode));
         }
 
-        let currentState: EnhancedOpenState = state;
+        let currentState: CanvasState & EnhancedState = state;
         let lastSucceeded = false;
         for (let attempts = 0; attempts < MAX_RELOAD_ATTEMPTS; attempts++) {
             if (currentState.busy) {
@@ -635,9 +662,9 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
             if (!res.ok) {
                 if (res.code === 'DIRTY') {
                     const next = await queryState();
-                    if (!isOpen(next)) return settle(withStale({ status: 'no_editor' }, staleCode));
+                    if (!targetsThisCanvas(next)) return settle(withStale({ status: 'no_editor' }, staleCode));
                     if (next.inPreview) return withStale({ status: 'deferred_preview' }, staleCode);
-                    if (next.dirty) return raiseConflict(origin, next, await readClosure(next), fresh, staleCode);
+                    if (next.dirty) return raiseConflict(origin, next, await readClosureForState(next), fresh, staleCode);
                     if (!isEnhanced(next)) {
                         return settle(withStale({ status: 'failed', message: res.message ?? 'reloadFromDisk failed: DIRTY' }, staleCode));
                     }
@@ -651,7 +678,7 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
             lastSucceeded = true;
             const editedDuringSwap = wasEditedDuringSwap(res);
             const reloaded = await queryState();
-            if (!isOpen(reloaded)) return settle(withStale({ status: 'no_editor' }, staleCode));
+            if (!targetsThisCanvas(reloaded)) return settle(withStale({ status: 'no_editor' }, staleCode));
             if (reloaded.inPreview) return withStale({ status: 'deferred_preview' }, staleCode);
             if (editedDuringSwap) {
                 baselineAttempt = undefined;
@@ -661,7 +688,7 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
                     message: 'canvas was edited during reload swap and remains dirty',
                 }, staleCode));
             }
-            const reloadedClosure = await readClosure(reloaded);
+            const reloadedClosure = await readClosureForState(reloaded);
             const reloadedChanged = reloadedClosure.filter(isChanged);
             if (!reloadedChanged.length) {
                 baselineAttempt = undefined;
@@ -676,9 +703,7 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
                 currentState = reloaded;
                 continue;
             }
-            const stillMissing = closurePaths(reloaded)
-                .some(file => TEXT_SOURCE.test(file.path) && file.loadedDigest === undefined);
-            baselineAttempt = stillMissing ? attempt : undefined;
+            baselineAttempt = hasMissing ? attempt : undefined;
             if (reloaded.dirty) {
                 return raiseConflict(origin, reloaded, reloadedClosure, fresh, staleCode);
             }
@@ -693,7 +718,7 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
 
     /** Conditional write of the root file. Returns a conflict result when the write was refused, otherwise undefined. */
     async function conditionalSave(
-        state: OpenState,
+        state: CanvasState,
         expectedDigest: string | undefined,
         origin: SyncOrigin,
         fresh = false,
@@ -706,7 +731,25 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
             await editor.save(saveOptions);
         } catch (error) {
             if (expectedCanvas && isStaleSnapshotError(error)) {
-                return conflictFromFreshState(origin, fresh, true);
+                const freshState = await queryState();
+                if (!targetsThisCanvas(freshState)) return settle(withStale({ status: 'no_editor' }, true));
+                if (freshState.inPreview) return withStale({ status: 'deferred_preview' }, true);
+                const freshClosure = await readClosureForState(freshState);
+                if (isMissingSource(freshState) || freshClosure.some(isChanged)) {
+                    return freshState.dirty
+                        ? raiseConflict(origin, freshState, freshClosure, fresh, true)
+                        : conflictFromFreshState(origin, fresh, true, errorMessage(error));
+                }
+                // A keep-local choice can become obsolete when the conflicting disk contents revert.
+                if (fresh && active && !sameDisk(active.closure, freshClosure)) {
+                    return settle(withStale({ status: 'unchanged' }, true));
+                }
+                return withActive({
+                    status: 'failed',
+                    code: 'STALE_SNAPSHOT',
+                    message: errorMessage(error),
+                    ...(freshState.dirty ? { dirty: true } : {}),
+                });
             }
             if (!isSaveConflictError(error)) throw error;
             return conflictFromFreshState(origin, fresh);
@@ -716,10 +759,23 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
 
     async function saveInternal(origin: 'save' | 'handoff' | 'close', wantToken = false): Promise<SyncResult> {
         const state = await queryState();
-        if (!isOpen(state)) return settle({ status: 'no_editor' });
+        if (!targetsThisCanvas(state)) return settle({ status: 'no_editor' });
         if (state.inPreview) return { status: 'deferred_preview' };
-        const closure = await readClosure(state);
-        if (closure.some(file => state.dirty ? isChanged(file) : file.loadedDigest !== undefined && isChanged(file))) {
+        if (state.busy) {
+            return withActive({
+                status: 'failed',
+                message: 'canvas has an edit in progress',
+                ...(state.dirty ? { dirty: true } : {}),
+            });
+        }
+        if (isMissingSource(state)) {
+            if (state.dirty || state.sourceDigest !== undefined) {
+                return raiseConflict(origin, state, await readClosureForState(state));
+            }
+            return withActive({ status: 'failed', message: 'source asset path is missing' });
+        }
+        const closure = await readClosureForState(state);
+        if (closure.some(file => file.diskDigest === null || ((state.dirty || file.loadedDigest !== undefined) && isChanged(file)))) {
             return raiseConflict(origin, state, closure);
         }
         if (!state.dirty) {
@@ -728,7 +784,9 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
             }
             return settle({ status: 'unchanged' });
         }
-        const refused = await conditionalSave(state, state.sourceDigest, origin);
+        const refused = await conditionalSave(
+            state, state.sourceDigest, origin, false, isEnhanced(state) ? toExpectedCanvas(state) : undefined,
+        );
         if (refused) return refused;
         const after = await queryState();
         if (wantToken) {
@@ -737,7 +795,7 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
                 && after.runtimeId === state.runtimeId;
             return settle({ status: 'unchanged', ...(sameCanvas ? await issueTokenFrom(after) : { dirty: after.dirty }) });
         }
-        return settle({ status: 'unchanged' });
+        return settle(after.dirty ? { status: 'unchanged', dirty: true } : { status: 'unchanged' });
     }
 
     async function readDocument(path: string): Promise<DocumentState | null> {
@@ -760,8 +818,9 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
             const changed = await checkDocuments(new Set([...observed.keys(), ...documentPaths(pre)]));
             if (changed) return changed;
         }
+        if (isMissingSource(pre)) return { ok: false, reason: 'reconcile-failed', message: 'source asset path is missing' };
         if (isOpen(pre) && !skipClosure) {
-            const closure = await readClosure(pre);
+            const closure = await readClosureForState(pre);
             // Legacy workers may not have recorded a digest even after a successful reload.
             if (closure.some(file => file.loadedDigest !== undefined && file.diskDigest !== file.loadedDigest)) {
                 return { ok: false, reason: 'reconcile-failed', message: 'disk changed again during handoff' };
@@ -803,7 +862,9 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
                 // The canvas may have changed while the host was reading the documents.
                 const pre = await queryState();
                 if (pre.busy) return { ok: false, reason: 'busy' };
-                if (!targetsThisCanvas(pre) || !sameCanvas(state, pre)) return { ok: false, reason: 'canvas-changed' };
+                if (!targetsThisCanvas(pre) || !sameCanvas(state, pre) || !sameDependencies(state, pre)) {
+                    return { ok: false, reason: 'canvas-changed' };
+                }
                 if (pre.dirty) return { ok: false, reason: 'dual-dirty', paths: drafts };
                 for (const path of drafts) {
                     const { saved, version } = await documents!.save(path, observed.get(path)!.version);
@@ -818,7 +879,7 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
                 if (!isOpen(state)) {
                     return { ok: false, reason: 'save-refused', message: 'canvas has unsaved changes but its source asset path is missing' };
                 }
-                const closure = await readClosure(state);
+                const closure = await readClosureForState(state);
                 const refused = closure.some(isChanged)
                     ? raiseConflict('handoff', state, closure)
                     : await conditionalSave(state, state.sourceDigest, 'handoff', false, isEnhanced(state) ? toExpectedCanvas(state) : undefined);
@@ -834,7 +895,7 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
                 const after = await queryState();
                 if (!isOpen(after) || !sameCanvas(state, after) || after.editRevision !== state.editRevision
                     || after.dirty || after.busy || after.inPreview || (isEnhanced(state) && after.implicitSaveCheckConflict !== true)
-                    || !sameDependencies(state, after) || (await readClosure(after)).some(isChanged)) {
+                    || !sameDependencies(state, after) || (await readClosureForState(after)).some(isChanged)) {
                     return { ok: false, reason: 'canvas-changed' };
                 }
                 const final = await queryState();
@@ -869,17 +930,18 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
         if (!expected) return failure('UNSUPPORTED', 'guarded close requires enhanced canvas state');
 
         const check = (state: LoadedState): DiscardAndCloseFailureCode | undefined => {
-            if (!isOpen(state) || !isEnhanced(state) || !state.dirty || state.implicitSaveCheckConflict !== true
+            if (!targetsThisCanvas(state) || !isEnhanced(state) || !state.dirty || state.implicitSaveCheckConflict !== true
                 || state.uuid !== expected.uuid || state.runtimeId !== expected.runtimeId
                 || state.generation !== expected.generation || state.editRevision !== expected.editRevision) return 'STALE_SNAPSHOT';
             if (state.inPreview) return 'PREVIEW';
             if (state.busy) return 'BUSY';
+            if (!state.path && activeRoot?.diskDigest !== null) return 'STALE_SNAPSHOT';
         };
         try {
             const first = await queryState();
             const invalid = check(first);
-            if (invalid || !isOpen(first)) return failure(invalid ?? 'STALE_SNAPSHOT');
-            const closure = await readClosure(first);
+            if (invalid || !targetsThisCanvas(first)) return failure(invalid ?? 'STALE_SNAPSHOT');
+            const closure = await readClosureForState(first);
             const previous = new Map(snapshot.closure.map(file => [file.path, file]));
             if (previous.size !== closure.length || closure.some(file => {
                 const old = previous.get(file.path);
@@ -889,7 +951,9 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
             const second = await queryState();
             const changed = check(second);
             if (changed) return failure(changed);
-            if (!sameCanvas(first, second) || first.sourceDigest !== second.sourceDigest || !sameDependencies(first, second)) {
+            // Both checks pin the runtime, UUID and generation. AssetDB can drop an already deleted root between them.
+            if ((first.path !== second.path && !isMissingSource(second))
+                || first.sourceDigest !== second.sourceDigest || !sameDependencies(first, second)) {
                 return failure('STALE_SNAPSHOT');
             }
             const closed = await editor.close(withExpectedCanvas({ urlOrUUID: first.uuid, save: false as const }, expected));
@@ -898,6 +962,7 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
             return failure(isStaleSnapshotError(error) ? 'STALE_SNAPSHOT' : 'CLOSE_FAILED', errorMessage(error));
         }
         tokens.clear();
+        lastKnownRoot = undefined;
         baselineAttempt = undefined;
         settle({ status: 'no_editor' });
         return { ok: true };
@@ -912,9 +977,11 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
         const state = await queryState();
         const expectedCanvas = fromSnapshot(snapshot);
         const enhanced = expectedCanvas !== undefined || isEnhanced(state);
-        const closure = isOpen(state) ? await readClosure(state) : [];
+        if (targetsThisCanvas(state) && state.inPreview) return { status: 'deferred_preview', conflict: structuredClone(snapshot) };
+        const confirmedMissing = isMissingSource(state) && activeRoot?.diskDigest === null;
+        const closure = isOpen(state) || confirmedMissing ? await readClosureForState(state) : [];
         // The user decided on what the snapshot showed. Anything else on disk or in the runtime voids that decision.
-        const runtimeMismatch = !isOpen(state)
+        const runtimeMismatch = (!isOpen(state) && !confirmedMissing)
             || state.uuid !== snapshot.runtime.uuid
             || state.generation !== snapshot.runtime.generation
             // A worker that gained or lost revision tracking cannot honor a choice made under the other protocol.
@@ -926,7 +993,6 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
         if (runtimeMismatch || !sameDisk(snapshot.closure, closure.map(toConflictFile))) {
             return reconcileInternal(snapshot.origin, true, false, enhanced);
         }
-        if (state.inPreview) return { status: 'deferred_preview', conflict: structuredClone(snapshot) };
 
         const finish = async (reloaded: boolean, edited = false): Promise<SyncResult> => {
             const after = await queryState();
@@ -1036,9 +1102,11 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
         }),
         dispose: () => enqueue(async () => {
             tokens.clear();
+            lastKnownRoot = undefined;
             if (!attached) return;
             attached = false;
             active = undefined;
+            activeRoot = undefined;
             baselineAttempt = undefined;
             if (!options.keepProtectionOnDispose) await editor.setImplicitSaveCheckConflict(false);
         }),

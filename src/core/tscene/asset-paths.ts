@@ -1,5 +1,5 @@
-import { ASSET_FRAGMENT, assetFragment, fragmentUuid, splitAssetFragment } from './common';
-import { parseYamlSubset, Range, scalarText, WMap, WValue, writeYamlSubset, YValue } from './yaml-subset';
+import { ASSET_FRAGMENT, assetFragment, componentKey, fragmentUuid, parseComponentKey, RESERVED_BLOCK_KEYS, splitAssetFragment } from './common';
+import { keyText, parseYamlSubset, Range, scalarText, WMap, WValue, writeYamlSubset, YMap, YValue } from './yaml-subset';
 
 function yValueToWValue(node: YValue, seenAssetUuids?: Map<string, string>): WValue {
     if (node.kind === 'scalar') {
@@ -132,6 +132,93 @@ export function remapTsceneUuidValues(text: string, map: (uuid: string) => strin
     });
     if (!res) return undefined;
     return { text: res.text, count: res.replacements.length, ...(res.normalized ? { normalized: true } : {}) };
+}
+
+/** Remap class identifiers at their original YAML ranges, leaving aliases, opaque data and unrelated strings intact. */
+export function remapTsceneClassIds(text: string, cidMap: ReadonlyMap<string, string>): { text: string; count: number } | undefined {
+    if (!cidMap.size) return { text, count: 0 };
+    const parsed = parseYamlSubset(text);
+    if (!parsed.ok || parsed.value.kind !== 'map') return undefined;
+
+    const edits = new Map<string, Range & { text: string }>();
+    const isAliasNode = (range: Range) => text[range.start] === '*';
+    const isFlow = (node: YValue) => text[node.range.start] === '{' || text[node.range.start] === '[';
+    function remapSelector(raw: string): string | undefined {
+        const prefix = raw.startsWith('+') ? '+' : '';
+        const selector = parseComponentKey(raw.slice(prefix.length));
+        if (!selector) return;
+        const type = cidMap.get(selector.type);
+        if (type !== undefined && type !== selector.type) return prefix + componentKey(type, selector.occurrence, selector.tag);
+    }
+    function replace(range: Range, formatted: string) {
+        if (isAliasNode(range)) return;
+        const { start, end } = range;
+        const anchor = text.slice(start, end).match(/^&[^\s[\]{},:]+\s+/)?.[0] ?? '';
+        edits.set(`${start}:${end}`, { start, end, text: anchor + formatted });
+    }
+    function replaceScalar(node: YValue, flow: boolean, selector = false) {
+        if (node.kind !== 'scalar' || typeof node.value !== 'string') return;
+        const next = selector ? remapSelector(node.value) : cidMap.get(node.value);
+        if (next !== undefined && next !== node.value) replace(node.range, scalarText(next, flow));
+    }
+    function visit(node: YValue, flow: boolean) {
+        if (node.kind === 'scalar' || isAliasNode(node.range)) return;
+        const inner = flow || isFlow(node);
+        if (node.kind === 'seq') {
+            for (const item of node.items) visit(item, inner);
+            return;
+        }
+        const asset = node.entries.some(entry => entry.key === '__uuid__' || entry.key === '__path__');
+        for (const { key, value } of node.entries) {
+            if (key === '$raw') continue;
+            if (key === '$type' || key === '$inline' || key === '__expectedType__' || (asset && key === 'type')) {
+                replaceScalar(value, inner);
+            } else if (key === 'component') {
+                replaceScalar(value, inner, true);
+            }
+            visit(value, inner);
+        }
+    }
+    function visitBlock(block: YMap, flow: boolean, removals = false) {
+        for (const { key, keyRange, value } of block.entries) {
+            if (key === '$raw') continue;
+            if (!removals && key === '-Components') {
+                if (isAliasNode(value.range)) continue;
+                const inner = flow || isFlow(value);
+                if (value.kind === 'seq') {
+                    for (const item of value.items) replaceScalar(item, inner, true);
+                } else if (value.kind === 'map') {
+                    visitBlock(value, inner, true);
+                }
+                continue;
+            }
+            if (removals || !RESERVED_BLOCK_KEYS.has(key)) {
+                const next = remapSelector(key);
+                if (next !== undefined) replace(keyRange, keyText(next, flow));
+            }
+            visit(value, flow);
+        }
+    }
+
+    const flow = isFlow(parsed.value);
+    for (const { key, value } of parsed.value.entries) {
+        if (key === 'format' || key === 'version' || key === '$raw' || isAliasNode(value.range)) continue;
+        const inner = flow || isFlow(value);
+        if (key === '$types') {
+            if (value.kind !== 'map') continue;
+            for (const entry of value.entries) {
+                if (entry.key === '$raw') continue;
+                const next = cidMap.get(entry.key);
+                if (next !== undefined && next !== entry.key) replace(entry.keyRange, keyText(next, inner));
+                replaceScalar(entry.value, inner);
+            }
+        } else if (key === '$objects') {
+            visit(value, flow);
+        } else if (value.kind === 'map') {
+            visitBlock(value, inner);
+        }
+    }
+    return { text: spliceText(text, [...edits.values()]), count: edits.size };
 }
 
 /** `text` with non-overlapping ranges replaced, built in one pass (one copy, however many changes). */

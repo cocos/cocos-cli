@@ -37,6 +37,7 @@ export class PrefabSoftReloadScheduler {
         private readonly _getCurrentEditorSession: GetCurrentEditorSession,
         private readonly _debounceMs = PREFAB_SOFT_RELOAD_DEBOUNCE_MS,
         private readonly _waitTimeoutMs = PREFAB_SOFT_RELOAD_WAIT_TIMEOUT_MS,
+        private readonly _shouldPreserveUndoHistory?: () => boolean,
     ) { }
 
     schedule(options: IPrefabSoftReloadOptions): void {
@@ -50,7 +51,8 @@ export class PrefabSoftReloadScheduler {
         if (this._assetUuids.size > 0) {
             this._preserveUndoHistory ||= !!options.preserveUndoHistory;
         } else {
-            this._preserveUndoHistory = false;
+            // Dropping the last change cancels its flag, but the deletion can request preservation itself.
+            this._preserveUndoHistory = !!options.preserveUndoHistory;
         }
 
         const currentSession = this._getCurrentEditorSession();
@@ -123,7 +125,7 @@ export class PrefabSoftReloadScheduler {
 
     private async _flush(): Promise<void> {
         const reloadedUuids = [...this._assetUuids];
-        const preserveUndoHistory = this._preserveUndoHistory;
+        const preserveUndoHistory = this._preserveUndoHistory || Boolean(this._shouldPreserveUndoHistory?.());
         const session = this._editorSession ?? this._getCurrentEditorSession();
 
         this._timer = null;

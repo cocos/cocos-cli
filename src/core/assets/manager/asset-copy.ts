@@ -12,7 +12,7 @@ import {
 } from './import-transaction';
 import { fragmentUuid, splitAssetFragment } from '../../tscene/common';
 import { parseYamlSubset } from '../../tscene/yaml-subset';
-import { editTsceneAssets, normalizeTsceneText, remapTsceneUuidValues, textYamlAssetOccurrences } from '../../tscene/asset-paths';
+import { editTsceneAssets, normalizeTsceneText, remapTsceneClassIds, remapTsceneUuidValues, textYamlAssetOccurrences } from '../../tscene/asset-paths';
 import { findConflictingSibling, isTextSceneFile, sceneKindOfAny } from '../../tscene/format-registry';
 import { getReservedLiveAliases } from '../asset-handler/utils/resolve-asset-references';
 import assetDBManager from './asset-db';
@@ -830,10 +830,17 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
         const meta = metas.get(from);
         const previous = overwrite ? targetMetas.get(to) : undefined;
         const directory = source.entries.get(from) === 'directory';
+        const fromSceneKind = !directory ? sceneKindOfAny(from) : undefined;
+        const toSceneKind = !directory ? sceneKindOfAny(to) : undefined;
+        const formatMismatch = !directory && Boolean(fromSceneKind || toSceneKind)
+            && (fromSceneKind !== toSceneKind || isTextSceneFile(from) !== isTextSceneFile(to));
+        if (formatMismatch) {
+            report('TARGET_COLLISION', to, 'Incompatible scene or prefab format', from);
+        }
         if (overwrite && target.entries.has(to)) {
             if (!directory && !meta) report('INVALID_META', from + '.meta', 'Overwrite of an existing asset requires source metadata');
             if (target.entries.has(to + '.meta') && !previous) report('INVALID_META', to + '.meta', 'Invalid destination metadata');
-            if (!directory && category(from, meta) !== category(to, previous)) report('TARGET_COLLISION', to, 'Incompatible asset category');
+            if (!directory && !formatMismatch && category(from, meta) !== category(to, previous)) report('TARGET_COLLISION', to, 'Incompatible asset category');
         }
         if (!meta) continue;
         const oldIds = previous && identities(previous, to, report);
@@ -862,13 +869,15 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
         if (sourceAlias) aliasMap.set(sourceAlias, alias);
     }
 
-    const jsonMap = new Map(uuidMap);
+    const cidMap = new Map<string, string>();
     for (const [from, to] of uuidMap) {
         if (from === to || from.includes('@')) continue;
+        cidMap.set(from, to);
         for (const min of [false, true]) {
-            jsonMap.set(utils.UUID.compressUUID(from, min), utils.UUID.compressUUID(to, min));
+            cidMap.set(utils.UUID.compressUUID(from, min), utils.UUID.compressUUID(to, min));
         }
     }
+    const jsonMap = new Map([...uuidMap, ...cidMap]);
     const externalRefs: { target: string; ref: string }[] = [];
     const files: AssetImportPlannedFile[] = [];
     const writes = new Map<string, Buffer>();
@@ -912,22 +921,29 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
         }
         const expanded = parsed.anchored ? normalizeTsceneText(body)!.text : body;
         const rewritten = replaceMappedTsceneContent(expanded, uuidMap, aliasMap, selected);
-        if (rewritten === null) return null;
-        if (!parsed.anchored) return bom + rewritten;
-        // Project only the changed scalars back onto the source, keeping anchors and comments.
-        const { projectAnchoredAssetScalarEdits } = await import('../../tscene/validation/surgical-fix');
-        const projected = projectAnchoredAssetScalarEdits(body, expanded, rewritten);
-        if (projected === undefined) {
-            report('INVALID_TEXT', to, 'Cannot preserve anchored references');
+        let afterAssets = rewritten ?? body;
+        if (rewritten !== null && parsed.anchored) {
+            // Project changed asset scalars before editing class identifiers at the original YAML sites.
+            const { projectAnchoredAssetScalarEdits } = await import('../../tscene/validation/surgical-fix');
+            const projected = projectAnchoredAssetScalarEdits(body, expanded, rewritten);
+            if (projected === undefined) {
+                report('INVALID_TEXT', to, 'Cannot preserve anchored references');
+                return;
+            }
+            afterAssets = projected;
+        }
+        const cidRewritten = remapTsceneClassIds(afterAssets, cidMap);
+        if (cidRewritten === undefined) {
+            report('INVALID_TEXT', to, 'Cannot remap class identifiers');
             return;
         }
-        return bom + projected;
+        return afterAssets !== body || cidRewritten.count > 0 ? bom + cidRewritten.text : null;
     }
 
     for (const [from, to] of selected) {
         if (source.entries.get(from) === 'file') {
             const bytes = source.payloads.get(from)!;
-            const body = isTextSceneFile(from) || isTextSceneFile(to) ? await rewriteText(bytes.toString('utf8'), to)
+            const body = isTextSceneFile(from) ? await rewriteText(bytes.toString('utf8'), to)
                 : JSON_ASSET_EXTENSIONS.has(extname(from).toLowerCase()) ? replaceMappedJsonStrings(bytes.toString('utf8'), jsonMap) : null;
             add(from, to, body);
         }
