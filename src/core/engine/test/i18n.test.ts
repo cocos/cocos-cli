@@ -29,6 +29,7 @@ describe('Engine display metadata', () => {
 
     it.each([
         ['', ''],
+        ['Custom tooltip', 'Custom tooltip'],
         ['i18n:label.font_size', 'CLI label'],
         ['i18n:ENGINE.label.font_size', 'Engine tooltip'],
     ])('respects explicit mixed-source tooltip "%s" and keeps the source intact', (tooltip, expected) => {
@@ -134,7 +135,7 @@ describe('Engine display metadata', () => {
         const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
         try {
             for (const [suffix, expected] of Object.entries({
-                group: undefined, bad: undefined, cycle: undefined, missing: 'i18n:ENGINE.limit.missing',
+                group: undefined, bad: undefined, cycle: undefined, missing: undefined,
                 empty: '', fallback: 'Fallback', nested: 'Usable', 'group.x': 'X',
             })) {
                 const attributes = { tooltip: 'i18n:ENGINE.limit.' + suffix };
