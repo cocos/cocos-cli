@@ -15,6 +15,7 @@ import i18n from '../../base/i18n';
 import Utils from '../../base/utils';
 import assetConfig from '../asset-config';
 import scripting from '../../scripting';
+import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { AssetChangeInfo, DBChangeType } from '../../scripting/packer-driver/asset-db-interop';
 import { AssetActionEnum } from '@cocos/asset-db';
 
@@ -290,6 +291,13 @@ class AssetDBManager extends EventEmitter {
      * 全部目录注册完成后，按原优先级直接启动已创建的数据库。
      */
     private async _startDirectly(assetDBNames: readonly string[]) {
+        if (isPerfSwitchEnabled('parallelDbStartup')) {
+            await Promise.all(assetDBNames.map(async (assetDBName) => {
+                await this._startDB(assetDBName);
+                this.emit('assets:db-ready', this.assetDBInfo[assetDBName]);
+            }));
+            return;
+        }
         for (const assetDBName of assetDBNames) {
             await this._startDB(assetDBName);
             this.emit('assets:db-ready', this.assetDBInfo[assetDBName]);

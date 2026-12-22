@@ -36,6 +36,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '资源扫描建库后立即在后台 worker 池启动脚本预编译，与资产导入重叠执行',
     },
+    parallelDbStartup: {
+        key: 'COCOS_PERF_PARALLEL_DB_STARTUP',
+        defaultEnabled: false,
+        description: '（实验，默认关闭）直接冷启动模式下并发启动多个 asset-db 实例；A/B 显示墙钟收益约 0%，保留作溯源对照',
+    },
 } as const satisfies Record<string, PerfSwitchDescriptor>;
 
 export type PerfSwitchName = keyof typeof PERF_SWITCH_DEFINITIONS;

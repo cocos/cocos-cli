@@ -7,6 +7,7 @@ import { ModLo } from '@cocos/creator-programming-mod-lo/lib/mod-lo';
 import { ModuleNotFoundError } from '@cocos/creator-programming-mod-lo/lib/resolver/resolve-error';
 import { DBChangeType } from '../../scripting/packer-driver/asset-db-interop';
 import type AssetDBManager from '../manager/asset-db';
+import { isPerfSwitchEnabled } from '../../base/perf-switches';
 
 const mockCreate = jest.fn();
 const mockUpdateDatabases = jest.fn();
@@ -467,5 +468,66 @@ describe('AssetDB startup scripting domains', () => {
         await manager.start();
         expect(() => resolver.resolve('../i18n/DoesNotExist', pathToFileURL(join(roots.assets, 'Entry.ts'))))
             .toThrow(ModuleNotFoundError);
+    });
+
+    describe('parallel initial DB startup switch', () => {
+        function runWithSwitch(enabled: boolean) {
+            process.env.COCOS_PERF_PARALLEL_DB_STARTUP = enabled ? '1' : '0';
+            expect(isPerfSwitchEnabled('parallelDbStartup')).toBe(enabled);
+            const proto = Object.getPrototypeOf(manager);
+            const inst: any = Object.create(proto);
+            inst.assetDBInfo = { a: { name: 'a' }, b: { name: 'b' }, c: { name: 'c' } };
+            const starts: string[] = [];
+            const finishes: string[] = [];
+            const readyEvents: string[] = [];
+            const gates = { a: [] as Array<() => void>, b: [] as Array<() => void>, c: [] as Array<() => void> };
+            inst.emit = (ev: string, info: { name: string }) => { if (ev === 'assets:db-ready') readyEvents.push(info.name); };
+            inst._startDB = jest.fn(async (name: string) => {
+                starts.push(name);
+                await new Promise<void>(resolve => gates[name as 'a'].push(resolve));
+                finishes.push(name);
+            });
+            const p = (inst as any)._startDirectly(['a', 'b', 'c']);
+            return { p, starts, finishes, readyEvents, gates };
+        }
+
+        afterEach(() => { delete process.env.COCOS_PERF_PARALLEL_DB_STARTUP; });
+
+        it('defaults to off in central governance', () => {
+            delete process.env.COCOS_PERF_PARALLEL_DB_STARTUP;
+            expect(isPerfSwitchEnabled('parallelDbStartup')).toBe(false);
+        });
+
+        it('starts databases sequentially when switch is off', async () => {
+            const { p, starts, gates, readyEvents } = runWithSwitch(false);
+            await Promise.resolve();
+            expect(starts).toEqual(['a']);
+            gates.a.shift()!();
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(starts).toEqual(['a', 'b']);
+            gates.b.shift()!();
+            await Promise.resolve();
+            await Promise.resolve();
+            gates.c.shift()!();
+            await p;
+            expect(readyEvents).toEqual(['a', 'b', 'c']);
+        });
+
+        it('starts all databases concurrently when switch is on and emits ready per DB', async () => {
+            const { p, starts, gates, readyEvents } = runWithSwitch(true);
+            await Promise.resolve();
+            expect(starts).toEqual(['a', 'b', 'c']);
+            gates.c.shift()!();
+            await Promise.resolve();
+            await Promise.resolve();
+            gates.a.shift()!();
+            await Promise.resolve();
+            await Promise.resolve();
+            gates.b.shift()!();
+            await p;
+            expect([...readyEvents].sort()).toEqual(['a', 'b', 'c']);
+            expect(readyEvents[0]).toBe('c');
+        });
     });
 });
