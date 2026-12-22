@@ -34,6 +34,7 @@ const { platformRuntimePath, platformRuntimeContent } = require('./release-files
 const { foreignHostTool, hostToolArchive } = require('./host-tools');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { writeArchive } = require('./pack-engine-parts');
+const { mapReleaseItems } = require('./utils');
 const { partnerName } = require('./platform-npm-record.cjs');
 const { withDirectoryLock, lockRecoveryHint } = require('./engine-parts');
 const { getToolsForPlatform } = require('./download-tools');
@@ -193,12 +194,16 @@ const MAGIC = ['feedface', 'feedfacf', 'cefaedfe', 'cffaedfe', 'cafebabe', '7f45
  * 只看扩展名和文件开头的几个字节，不看可执行权限：Windows 上任何文件都不报这个权限，
  * 而同一个文件在每台发布机器上必须得出同一个结论，否则各台机器算出的修订号不一样。
  */
-function isHostBinary(file) {
+async function isHostBinary(file) {
     if (/\.(node|dylib|so|dll|exe)$/i.test(file.path) || /\.so\.\d/.test(file.path)) return true;
     if (!file.source || file.bytes < 4) return false;
     const header = Buffer.alloc(4);
-    const descriptor = fs.openSync(file.source, 'r');
-    try { fs.readSync(descriptor, header, 0, 4, 0); } finally { fs.closeSync(descriptor); }
+    const handle = await fsp.open(file.source, 'r');
+    try {
+        await handle.read(header, 0, 4, 0);
+    } finally {
+        await handle.close();
+    }
     return MAGIC.includes(header.toString('hex')) || header.toString('latin1', 0, 2) === 'MZ';
 }
 
@@ -354,12 +359,16 @@ function packageRootOf(file) {
  */
 const HOST_GENERATED_DIRECTORIES = new Set(['build', 'prebuilds', 'vendor']);
 const HOST_GENERATED_NAMES = new Set(['config.gypi', 'platform.json']);
-function markHostGenerated(files, hostFiles, filteredTools = []) {
+async function markHostFiles(files, hostFiles, filteredTools = []) {
+    // Use the same header read to classify the file and its containing native package.
     const native = new Set(filteredTools.map(packageRootOf).filter(Boolean));
-    for (const file of files) {
+    await mapReleaseItems(files, 16, async file => {
         const root = packageRootOf(file.path);
-        if (root && (isHostBinary(file) || path.posix.basename(file.path) === 'binding.gyp')) native.add(root);
-    }
+        if (!root && hostFiles.has(file.path)) return;
+        const binary = await isHostBinary(file);
+        if (binary) hostFiles.add(file.path);
+        if (root && (binary || path.posix.basename(file.path) === 'binding.gyp')) native.add(root);
+    });
     for (const file of files) {
         const root = packageRootOf(file.path);
         if (!root || !native.has(root)) continue;
@@ -408,9 +417,9 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
             assigned.set(file.path, owners.get(destination));
             if (restricted.has(destination)) hostFiles.add(file.path);
         }
-        if (file.path.startsWith('static/tools/') || isHostBinary(file)) hostFiles.add(file.path);
+        if (file.path.startsWith('static/tools/')) hostFiles.add(file.path);
     }
-    markHostGenerated(files, hostFiles, plan.filteredTools);
+    await markHostFiles(files, hostFiles, plan.filteredTools);
 
     const components = {};
     const hostComponents = new Set();
@@ -453,11 +462,11 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
         }
         for (const file of plugin.files) {
             const underRestricted = [...restrictedRoots].some(root => file.path === root || file.path.startsWith(`${root}/`));
-            if (underRestricted || file.hostArchive || isHostBinary(file)) hostFiles.add(file.path);
+            if (underRestricted || file.hostArchive) hostFiles.add(file.path);
         }
         // Removing the only native tool still makes this archive host-specific.
         if (plugin.filteredTools.length) hostComponents.add(plugin.component);
-        markHostGenerated(plugin.files, hostFiles, plugin.filteredTools);
+        await markHostFiles(plugin.files, hostFiles, plugin.filteredTools);
     }
 
     for (const [name, component] of Object.entries(components)) {
