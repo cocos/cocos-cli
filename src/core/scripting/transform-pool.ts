@@ -85,6 +85,7 @@ export class ScriptTransformPool {
         uuidEntries: Array<[string, string]>,
         assetPrefixes: string[],
         memoryModules: Array<[string, string]>,
+        resolveMetaUuid = false,
     ): Promise<Map<string, PrecompiledModuleItem>> {
         const result = new Map<string, PrecompiledModuleItem>();
         if (urls.length === 0 || this.workerCount <= 0) {
@@ -110,6 +111,7 @@ export class ScriptTransformPool {
                         uuidEntries,
                         assetPrefixes,
                         memoryModules,
+                        resolveMetaUuid,
                     });
                     for (const [k, v] of reply.items) {
                         result.set(k, v);

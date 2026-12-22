@@ -46,6 +46,8 @@ jest.mock('../../scripting', () => ({
     default: {
         updateDatabases: (...args: unknown[]) => mockUpdateDatabases(...args),
         setInitialScriptBuildDeferral: jest.fn(),
+        startEarlyScriptPrecompile: jest.fn(),
+        clearEarlyScriptPrecompile: jest.fn(),
         compileScripts: jest.fn(),
     },
 }));

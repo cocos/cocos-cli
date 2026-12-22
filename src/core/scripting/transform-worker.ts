@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { ModLo, ModLoOptions } from '@cocos/creator-programming-mod-lo/lib/mod-lo';
 import { isBareSpecifier } from '@cocos/creator-programming-common/lib/specifier';
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
@@ -23,6 +25,7 @@ export interface TransformWorkerBatchJob {
     uuidEntries: Array<[string, string]>;
     assetPrefixes: string[];
     memoryModules: Array<[string, string]>;
+    resolveMetaUuid?: boolean;
 }
 
 export interface TransformWorkerBatchReply {
@@ -63,7 +66,9 @@ export function createTransformRunner(config: ModLoWorkerInitConfig): (job: Omit
     const internal = modLo as unknown as ModLoInternalState;
 
     return (job) => {
-        internal._uuidMap = new Map(job.uuidEntries);
+        if (!job.resolveMetaUuid) {
+            internal._uuidMap = new Map(job.uuidEntries);
+        }
         internal._assetPrefixes = job.assetPrefixes.slice();
         for (const key of Object.keys(internal._memoryModules)) {
             delete internal._memoryModules[key];
@@ -76,6 +81,21 @@ export function createTransformRunner(config: ModLoWorkerInitConfig): (job: Omit
         const failed: string[] = [];
         for (const urlHref of job.urls) {
             try {
+                if (job.resolveMetaUuid) {
+                    const urlObj = new URL(urlHref);
+                    if (urlObj.protocol !== 'file:') {
+                        continue;
+                    }
+                    const localPath = fileURLToPath(urlObj);
+                    if ((!localPath.endsWith('.ts') || localPath.endsWith('.d.ts')) && !localPath.endsWith('.js')) {
+                        continue;
+                    }
+                    const meta = JSON.parse(fs.readFileSync(localPath + '.meta', 'utf8'));
+                    if ((meta.importer !== 'typescript' && meta.importer !== 'javascript') || meta.userData?.isPlugin || !meta.uuid) {
+                        continue;
+                    }
+                    internal._uuidMap = new Map([[urlHref, meta.uuid]]);
+                }
                 const mod = modLo.load(new URL(urlHref)) as unknown as {
                     type: string;
                     systemjs: (resolver: (specifier: string) => string | undefined) => {

@@ -30,6 +30,7 @@ import Utils from '../../base/utils';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { ScriptTransformPool } from '../transform-pool';
 import { ModLoWorkerInitConfig, PrecompiledModuleItem } from '../transform-worker';
+import { clearEarlyPrecompilePromises, collectScriptCandidateUrls, getEarlyPrecompilePromise, startEarlyPrecompile } from '../early-precompile';
 import { TypeScriptConfigBuilder } from '../intelligence';
 import { eventEmitter, compilationState } from '../event-emitter';
 import { DBInfo } from '../@types/config-export';
@@ -419,6 +420,27 @@ export class PackerDriver {
         this._deferBuilds = defer;
     }
 
+    public startEarlyScriptPrecompile(): void {
+        if (!isPerfSwitchEnabled('scriptEarlyPrecompile') || !isPerfSwitchEnabled('scriptTransformWorkers')) {
+            return;
+        }
+        if (getEarlyPrecompilePromise('editor') || getEarlyPrecompilePromise('preview')) {
+            return;
+        }
+        const urls = collectScriptCandidateUrls(this._dbInfos.map(info => info.target));
+        const tasks = Object.keys(scriptTransformConfigs).map(targetName => ({
+            targetName,
+            urls,
+            assetPrefixes: this._targets[targetName].getAssetPrefixesSnapshot(),
+        }));
+        this._logger.debug(`Starting early background script precompile for ${urls.length} candidate files across ${tasks.length} targets.`);
+        startEarlyPrecompile(getScriptTransformPool(), tasks);
+    }
+
+    public clearEarlyScriptPrecompile(): void {
+        clearEarlyPrecompilePromises();
+    }
+
     public async clearCache() {
         if (this._clearing) {
             this._logger.debug('Failed to clear cache: previous clearing have not finished yet.');
@@ -539,6 +561,7 @@ export class PackerDriver {
 
     async destroyed() {
         this._init = false;
+        clearEarlyPrecompilePromises();
         await disposeSharedScriptTransformPool();
         await this._assetDbInterop.destroyed();
     }
@@ -904,6 +927,11 @@ class PackTarget {
         return this._ready;
     }
 
+    public getAssetPrefixesSnapshot(): string[] {
+        const internal = this._modLo as unknown as { _assetPrefixes: string[] };
+        return internal._assetPrefixes.slice();
+    }
+
     get respectToEngineFeatureSetting() {
         return this._respectToFeatureSetting;
     }
@@ -1006,19 +1034,25 @@ class PackTarget {
         let precompiledCache: Map<string, PrecompiledModuleItem> | undefined;
         if (isPerfSwitchEnabled('scriptTransformWorkers')) {
             try {
-                const urls = Array.from(new Set<string>([...prerequisiteAssetMods, engineIndexModURL, prerequisiteImportsModURL]));
-                const modLoInternal = this._modLo as unknown as {
-                    _uuidMap: Map<string, string>;
-                    _assetPrefixes: string[];
-                    _memoryModules: Record<string, { source: string }>;
-                };
-                precompiledCache = await getScriptTransformPool().precompile(
-                    this._name,
-                    urls,
-                    Array.from(modLoInternal._uuidMap.entries()),
-                    modLoInternal._assetPrefixes.slice(),
-                    Object.entries(modLoInternal._memoryModules).map(([href, m]) => [href, m.source] as [string, string]),
-                );
+                const earlyPromise = isPerfSwitchEnabled('scriptEarlyPrecompile') ? getEarlyPrecompilePromise(this._name) : undefined;
+                if (earlyPromise) {
+                    precompiledCache = await earlyPromise;
+                    this._logger.debug(`Using early precompiled script cache (${precompiledCache.size} modules) for target ${this._name}.`);
+                } else {
+                    const urls = Array.from(new Set<string>([...prerequisiteAssetMods, engineIndexModURL, prerequisiteImportsModURL]));
+                    const modLoInternal = this._modLo as unknown as {
+                        _uuidMap: Map<string, string>;
+                        _assetPrefixes: string[];
+                        _memoryModules: Record<string, { source: string }>;
+                    };
+                    precompiledCache = await getScriptTransformPool().precompile(
+                        this._name,
+                        urls,
+                        Array.from(modLoInternal._uuidMap.entries()),
+                        modLoInternal._assetPrefixes.slice(),
+                        Object.entries(modLoInternal._memoryModules).map(([href, m]) => [href, m.source] as [string, string]),
+                    );
+                }
             } catch (err) {
                 this._logger.debug(`Script worker precompile skipped due to error: ${String(err)}`);
                 precompiledCache = undefined;

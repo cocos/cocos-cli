@@ -119,6 +119,14 @@ class ScriptManager {
         PackerDriver.getInstance().setDeferBuilds(active);
     }
 
+    startEarlyScriptPrecompile(): void {
+        PackerDriver.getInstance().startEarlyScriptPrecompile();
+    }
+
+    clearEarlyScriptPrecompile(): void {
+        PackerDriver.getInstance().clearEarlyScriptPrecompile();
+    }
+
     /**
      * 
      * @param delay 延迟时间，单位为毫秒, 同一时间只能有一个延迟编译任务，如果存在则返回已有的任务ID

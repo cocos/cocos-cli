@@ -31,6 +31,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'QuickPack 构建前用 worker_threads 线程池并行预编译脚本模块，主线程命中预编译缓存',
     },
+    scriptEarlyPrecompile: {
+        key: 'COCOS_PERF_SCRIPT_EARLY_PRECOMPILE',
+        defaultEnabled: true,
+        description: '资源扫描建库后立即在后台 worker 池启动脚本预编译，与资产导入重叠执行',
+    },
 } as const satisfies Record<string, PerfSwitchDescriptor>;
 
 export type PerfSwitchName = keyof typeof PERF_SWITCH_DEFINITIONS;

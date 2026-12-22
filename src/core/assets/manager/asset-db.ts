@@ -137,6 +137,7 @@ class AssetDBManager extends EventEmitter {
         const assetDBNames = await this._prepareStartupDatabases();
         try {
             scripting.setInitialScriptBuildDeferral(true);
+            scripting.startEarlyScriptPrecompile();
             try {
                 if (AssetDBManager.useCache) {
                     await this._startFromCache(assetDBNames);
@@ -146,7 +147,11 @@ class AssetDBManager extends EventEmitter {
             } finally {
                 scripting.setInitialScriptBuildDeferral(false);
             }
-            await afterStartDB(this.assetDBInfo);
+            try {
+                await afterStartDB(this.assetDBInfo);
+            } finally {
+                scripting.clearEarlyScriptPrecompile();
+            }
         } catch (error) {
             await this._rollbackStartupDatabases(assetDBNames);
             throw error;
