@@ -42,6 +42,23 @@ test('bounded release work preserves input order and drains outstanding writes o
     assert.deepEqual(events, [0, 1, 'closed']);
 });
 
+test('concurrent platform failures report the first error in lock order, not the fastest response', async () => {
+    const { mapReleaseItems } = require('../utils');
+    const { StalePlatformNpmError } = require('../release-platform-npm.cjs');
+    const unavailable = new Error('HTTP 503');
+    const stale = new StalePlatformNpmError('Missing PinK entry');
+    stale.forceRebuild = true;
+    for (const slow of ['sud', 'wechat']) {
+        const finished = [];
+        await assert.rejects(mapReleaseItems(['sud', 'wechat', 'pending'], 2, async platform => {
+            if (platform === slow) await new Promise(resolve => setImmediate(resolve));
+            finished.push(platform);
+            throw platform === 'sud' ? unavailable : stale;
+        }), error => error === unavailable);
+        assert.deepEqual(finished, slow === 'sud' ? ['wechat', 'sud'] : ['sud', 'wechat']);
+    }
+});
+
 test('the CLI npm platform release verifies its exact lock and accepts a published build if the branch moves', async () => {
     const npmReleaseId = 'cli-123-2';
     const sha = 'a'.repeat(40);

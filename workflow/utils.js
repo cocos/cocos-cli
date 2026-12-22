@@ -283,7 +283,8 @@ async function mapReleaseItems(items, limit, action) {
             try {
                 results[index] = await action(items[index]);
             } catch (error) {
-                failure ??= { error };
+                // A stale platform error can trigger a republish. Match the first failure in lock order.
+                if (!failure || index < failure.index) failure = { index, error };
             }
         }
     }
