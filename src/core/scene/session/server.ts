@@ -7,6 +7,15 @@ import { sceneSessionMethods } from './methods';
 import { SceneSessionError, type SceneSessionDescriptor, type SceneSessionSnapshot, type SceneSessionCommand } from './protocol';
 
 export interface SceneSessionServerOptions { project: string; port?: number; allowedOrigins?: string[] }
+/** Supplied by the process that owns the scene worker; not part of the public options. */
+export interface SceneSessionServerHooks {
+    /** An authenticated request arrived: keep a running worker a while longer. Never starts it. */
+    renewLease?(): void;
+    /** Keeps the worker until the returned function is called. Never starts it. */
+    hold?(): (() => void) | undefined;
+    /** Runs in the session queue before a non-probe snapshot captures its revision. */
+    prepareSnapshot?(): Promise<void>;
+}
 export interface SceneSessionServer {
     descriptor: SceneSessionDescriptor;
     close(): Promise<void>;
@@ -47,7 +56,7 @@ function validate(command: SceneSessionCommand): void {
 }
 
 /** Starts an explicit, authenticated loopback endpoint. Does not initialize a project or a second worker. */
-export async function createSceneSessionServer(session: SceneSessionCoordinator, options: SceneSessionServerOptions): Promise<SceneSessionServer> {
+export async function createSceneSessionServer(session: SceneSessionCoordinator, options: SceneSessionServerOptions, hooks: SceneSessionServerHooks = {}): Promise<SceneSessionServer> {
     const token = randomBytes(32).toString('hex');
     const authorization = Buffer.from(`Bearer ${token}`);
     const pending = new Set<() => void>();
@@ -69,8 +78,15 @@ export async function createSceneSessionServer(session: SceneSessionCoordinator,
         }
         try {
             const url = new URL(request.url ?? '/', 'http://localhost');
+            // A state probe (`/snapshot?ifRunning=1`) neither starts the worker nor extends its lease or its idle time.
+            const probe = request.method === 'GET' && url.pathname === '/snapshot' && url.searchParams.get('ifRunning') === '1';
+            // A worker that is not running was reclaimed clean: there is nothing unsaved to report.
+            const idle = () => ({ project: options.project, version: session.version, sequence: session.cursor, current: null,
+                serializedScene: null, render: null, dirty: false, canUndo: false, canRedo: false, idle: true } satisfies SceneSessionSnapshot);
+            if (probe && session.isWorkerIdle()) { send(response, 200, idle()); return; }
+            if (!probe) hooks.renewLease?.();
             if (request.method === 'GET' && url.pathname === '/snapshot') {
-                const snapshot = await session.read(async provider => {
+                const snapshot: SceneSessionSnapshot = await session.read(async provider => {
                     const current = await provider.request('Editor', 'queryCurrent', []);
                     // The render snapshot is built from live state, never reloaded from the asset on disk.
                     const render = current ? await provider.request('Editor', 'queryRenderSnapshot', []) : null;
@@ -80,6 +96,10 @@ export async function createSceneSessionServer(session: SceneSessionCoordinator,
                     return { project: options.project, version: session.version, sequence: session.cursor, current,
                         serializedScene: render?.serializedScene ?? null, render,
                         dirty, canUndo, canRedo } satisfies SceneSessionSnapshot;
+                }, { probe, prepare: probe ? undefined : hooks.prepareSnapshot }).catch((error) => {
+                    // The worker was reclaimed under the probe, which does not hold it.
+                    if (probe && session.isWorkerIdle()) return idle();
+                    throw error;
                 });
                 send(response, 200, snapshot);
             } else if (request.method === 'POST' && url.pathname === '/command') {
@@ -92,22 +112,33 @@ export async function createSceneSessionServer(session: SceneSessionCoordinator,
                 if (!Number.isSafeInteger(after) || after < 0) throw new SceneSessionError('INVALID_COMMAND', 'Invalid event cursor');
                 let batch = session.events(epoch, after);
                 if (!batch.resync && !batch.events.length) {
-                    await new Promise<void>(resolve => {
-                        let timer: ReturnType<typeof setTimeout>;
-                        const finish = () => { clearTimeout(timer); unsubscribe(); pending.delete(finish); response.off('close', finish); resolve(); };
-                        const unsubscribe = session.subscribe(finish);
-                        pending.add(finish);
-                        response.once('close', finish);
-                        timer = setTimeout(finish, 20000);
-                    });
+                    // A waiting client is an attached editor: its worker is not reclaimed under it.
+                    const release = hooks.hold?.();
+                    try {
+                        await new Promise<void>(resolve => {
+                            let timer: ReturnType<typeof setTimeout>;
+                            const finish = () => { clearTimeout(timer); unsubscribe(); pending.delete(finish); response.off('close', finish); resolve(); };
+                            const unsubscribe = session.subscribe(finish);
+                            pending.add(finish);
+                            response.once('close', finish);
+                            timer = setTimeout(finish, 20000);
+                        });
+                    } finally {
+                        release?.();
+                        // The lease bridges the gap until the client polls again.
+                        hooks.renewLease?.();
+                    }
                     batch = session.events(epoch, after);
                 }
                 if (!response.destroyed) send(response, 200, batch);
             } else { send(response, 404, { code: 'NOT_FOUND', message: 'Unknown scene session endpoint' }); }
         } catch (error) {
             if (response.destroyed) return;
-            const code = error instanceof SceneSessionError ? error.code : 'COMMAND_FAILED';
             const rawCode = (error as { code?: unknown } | null)?.code;
+            const isWorkerUnavailable = (error instanceof Error && error.name === 'SceneWorkerUnavailableError')
+                || rawCode === 'SCENE_WORKER_UNAVAILABLE';
+            const code = error instanceof SceneSessionError ? error.code
+                : isWorkerUnavailable ? 'UNAVAILABLE' : 'COMMAND_FAILED';
             const errorCode = isSaveConflictError(error) ? SAVE_CONFLICT
                 : error instanceof SceneSessionError ? error.errorCode || undefined
                 : typeof rawCode === 'string' && rawCode.length > 0 && rawCode.length <= 64 ? rawCode : undefined;

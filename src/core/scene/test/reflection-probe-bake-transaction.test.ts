@@ -481,8 +481,10 @@ describe('ReflectionProbeService bake output transaction', () => {
             if (args[0] === 'reflectionProbeBakeHost' && args[1] === 'prepare') { await gate; }
             return normalRequest(...args);
         });
+        expect(service.isBaking).toBe(false);
         const pending = service.bake({ nodePath: 'Probe' });
         await Promise.resolve();
+        expect(service.isBaking).toBe(true);
         const snapshot = await service.getTaskState();
         expect(snapshot).toMatchObject({ taskId: expect.any(String), status: 'baking', total: 1 });
         snapshot.remaining.push({ componentUuid: 'fake', nodePath: 'fake' });
@@ -490,6 +492,7 @@ describe('ReflectionProbeService bake output transaction', () => {
         await expect(service.clearAll()).rejects.toThrow('already in progress');
         finish();
         await pending;
+        expect(service.isBaking).toBe(false);
         expect(await service.getTaskState()).toMatchObject({ taskId: snapshot.taskId, status: 'completed', completed: 1, results: [{ componentUuid: CAPTURE_RESULT.componentUuid }] });
     });
 

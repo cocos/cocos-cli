@@ -1,6 +1,22 @@
 import { Scene } from '../../core/scene';
+import { getSceneWorkerLifecycle } from '../../core/scene/main-process/lifecycle-registry';
 import { resolveProjectFormatMode } from '../../core/tscene/format-registry';
 import { resolveLiveProjectPaths } from '../../core/assets/asset-handler/assets/scene/tscene';
+
+export const NO_SCENE_OPEN = 'No scene is currently open.';
+
+/**
+ * True when the scene worker is stopped with no document to reopen. A tool that works on the open scene
+ * can then answer at once, instead of starting the worker only to learn that nothing is open.
+ */
+export function hasNoLiveScene(): boolean {
+    return getSceneWorkerLifecycle()?.holdsNoDocument() ?? false;
+}
+
+/** Fails a tool that works on the open scene when none can be open. */
+export function assertLiveSceneOpen(): void {
+    if (hasNoLiveScene()) throw new Error(NO_SCENE_OPEN);
+}
 
 export interface FlushLiveMutationDeps {
     resolveMode?: () => 'text' | 'json';

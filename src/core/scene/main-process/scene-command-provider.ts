@@ -55,6 +55,11 @@ export class WorkerSceneCommandProvider implements ISceneCommandProvider {
         return this.rpc.isConnect();
     }
 
+    /** Disconnects from the worker and rejects the requests still waiting for it with `reason`. */
+    public detach(reason?: string): void {
+        this.rpc.detach(reason);
+    }
+
     public dispose(): void {
         this.rpc.dispose();
     }

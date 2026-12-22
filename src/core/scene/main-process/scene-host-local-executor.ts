@@ -64,6 +64,11 @@ export class SceneHostLocalExecutor {
 
     public dispose(): void {
         this.rpc.dispose();
+        this.releaseAbandonedOperations();
+    }
+
+    /** Ends host-side bake transactions whose scene runtime is gone, without tearing down the executor. */
+    public releaseAbandonedOperations(): void {
         void this.modules.lightFXBakeHost.dispose().catch((error) => {
             console.error('[Node] Failed to dispose the LightFX bake host:', error);
         });

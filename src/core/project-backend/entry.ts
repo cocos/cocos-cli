@@ -7,7 +7,11 @@ async function main() {
     if (!project) throw new Error('Project path is required');
     const options = JSON.parse(process.argv[3] ?? '{}');
     const { startServer } = await importPackModule<typeof import('../../mcp/start-server')>('mcp', 'mcp/start-server');
-    const backend = await startServer(project, options.port, { sceneSessionOrigins: options.allowedOrigins });
+    const backend = await startServer(project, options.port, {
+        sceneSessionOrigins: options.allowedOrigins,
+        sceneWorker: options.sceneWorker,
+        sceneIdleMs: options.sceneIdleMs,
+    });
     let closing = false;
     const close = async () => {
         if (closing) return;

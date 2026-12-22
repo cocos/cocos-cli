@@ -65,7 +65,7 @@ export class CocosAPI {
     /**
      * 启动工程
      */
-    public async startup(@param(SchemaProjectPath) projectPath: TProjectPath, @param(SchemaPort) port?: TPort, options: { allowedOrigins?: string[]; publishReady?: boolean } = {}) {
+    public async startup(@param(SchemaProjectPath) projectPath: TProjectPath, @param(SchemaPort) port?: TPort, options: { allowedOrigins?: string[]; publishReady?: boolean; sceneWorker?: string; sceneIdleMs?: number | string; sharedSession?: boolean } = {}) {
         const { default: Launcher } = await import('../core/launcher');
         const launcher = new Launcher(projectPath);
         await launcher.startup(port, options);

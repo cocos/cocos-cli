@@ -214,6 +214,21 @@ describe('ParticleService 对齐 cocos-editor ParticleManager', () => {
         });
     });
 
+    describe('isPlaying', () => {
+        it('只在选中的粒子正在播放时为 true', () => {
+            expect(service.isPlaying).toBe(false);
+            const comp = createFakeParticle();
+            selectedComps.push(comp);
+            expect(service.isPlaying).toBe(false);
+
+            service.play();
+            expect(service.isPlaying).toBe(true);
+
+            service.pause();
+            expect(service.isPlaying).toBe(false);
+        });
+    });
+
     describe('play / stop / pause / restart', () => {
         it('play 会调用 comp.play 且清除 stoppedSet', () => {
             const comp = createFakeParticle();

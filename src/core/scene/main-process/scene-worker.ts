@@ -1,15 +1,74 @@
-import { fork, ChildProcess } from 'child_process';
+import { fork, spawnSync, ChildProcess } from 'child_process';
 import path from 'path';
 import { EventEmitter } from 'events';
+import { appendFileSync } from 'fs';
 import { SceneProcessEventTag, SceneReadyChannel } from '../common';
 import { Rpc } from './rpc';
 import type { SceneCommandProviderRegistration } from './rpc';
 import { getServerUrl } from '../../../server';
-import { disposeModuleMessages, listenModuleMessages } from './messages';
+import { disposeModuleMessages, ensureModuleMessages, listenModuleMessages } from './messages';
 import { getAvailablePort } from '../../../server/utils';
 
 export interface ISceneWorkerEvents {
     'restart': boolean,
+}
+
+export interface ISceneWorkerExit {
+    code: number | null;
+    signal: NodeJS.Signals | null;
+    /** The exit was not requested through stop(). */
+    crash: boolean;
+    /** SceneWorker restarts the process itself (autoRestart). */
+    willRestart: boolean;
+}
+
+const STOP_GRACE_MS = 10000;
+const KILL_CONFIRM_MS = 5000;
+
+/**
+ * One line per fork and exit, on the console and in COCOS_SCENE_WORKER_EVENT_LOG when set.
+ * A worker that exits during startup can fall entirely between process samples; these lines still account for it.
+ */
+function recordWorkerEvent(event: Record<string, unknown>): void {
+    const line = `[SceneWorkerEvent] ${JSON.stringify({ ...event, ownerPid: process.pid, at: Date.now() })}`;
+    console.log(line);
+    const file = process.env.COCOS_SCENE_WORKER_EVENT_LOG;
+    if (file) {
+        try {
+            appendFileSync(file, `${line}\n`, 'utf8');
+        } catch (error) {
+            console.warn('[SceneWorkerEventLogError]', String(error));
+        }
+    }
+}
+
+function isPidAlive(pid: number): boolean {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (error: any) {
+        return error?.code === 'EPERM';
+    }
+}
+
+/** Force-kills the worker. On Windows this also takes down everything it spawned. */
+function killTree(child: ChildProcess): void {
+    const pid = child.pid;
+    if (!pid) {
+        return;
+    }
+    if (process.platform === 'win32') {
+        const result = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, encoding: 'utf8' });
+        if (result.status !== 0 && isPidAlive(pid)) {
+            console.warn(`taskkill /T /F ${pid} failed: ${(result.stderr || result.stdout || result.error?.message || '').trim()}`);
+        }
+        return;
+    }
+    try {
+        child.kill('SIGKILL');
+    } catch {
+        // The process is already gone.
+    }
 }
 
 export class SceneWorker {
@@ -35,6 +94,20 @@ export class SceneWorker {
     private isManualStop = false; // 是否手动停止
     private commandProviderRegistration: SceneCommandProviderRegistration | null = null;
 
+    /** Restart after a crash. A lifecycle that starts the worker on demand turns this off. */
+    public autoRestart = true;
+    /** Called after every worker exit, once the restart decision is made. */
+    public exitHook: ((exit: ISceneWorkerExit) => void) | null = null;
+
+    public get pid(): number | null {
+        return this._process?.pid ?? null;
+    }
+
+    /** A crash restart is in progress. */
+    public get restarting(): boolean {
+        return this.isRestarting;
+    }
+
     async start(enginePath: string, projectPath: string): Promise<boolean> {
         if (this._process) {
             console.warn('重复启动场景进程，请 stop 进程在 start');
@@ -45,186 +118,177 @@ export class SceneWorker {
         this.enginePath = enginePath;
         this.projectPath = projectPath;
 
-        return new Promise(async (resolve) => {
-            let isResolved = false;
-            let startupTimer: NodeJS.Timeout | null = null;
+        try {
+            const args = [
+                `--enginePath=${enginePath}`,
+                `--projectPath=${projectPath}`,
+                `--serverURL=${getServerUrl()}`,
+            ];
+            const precessPath = path.join(__dirname, '../../../../dist/core/scene/scene-process/main.js');
+            const inspectPort = await getAvailablePort(9230);
+            if (this._process) return false;
+            console.log('--inspect= ' + inspectPort);
+            this._process = fork(precessPath, args, {
+                detached: false,
+                stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+                execArgv: [`--inspect=${inspectPort}`],
+            });
+        } catch (error) {
+            console.error('创建场景进程失败:', error);
+            return false;
+        }
+        const forked = this._process;
+        if (forked.pid) {
+            recordWorkerEvent({ event: 'fork', pid: forked.pid });
+            forked.once('exit', (code, signal) => {
+                recordWorkerEvent({ event: 'exit', pid: forked.pid, code, signal });
+            });
+        }
+
+        return new Promise((resolve) => {
+            let settled = false;
             let registration: SceneCommandProviderRegistration | null = null;
+            let listenerPromise: Promise<void>;
+            const finishStartup = (ready: boolean, terminate = false) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(startupTimer);
+                forked.off('message', onReady);
+                forked.off('error', onError);
+                forked.off('exit', onEarlyExit);
+                if (!ready) {
+                    this.releaseCommandProvider(registration);
+                    if (this._process === forked) {
+                        this._process = null;
+                        this.releaseModuleMessages();
+                    }
+                    if (terminate) killTree(forked);
+                }
+                resolve(ready);
+            };
 
-            const cleanup = () => {
-                if (startupTimer) {
-                    clearTimeout(startupTimer);
-                    startupTimer = null;
+            const onError = (error: Error) => {
+                console.error('场景进程启动失败:', error);
+                finishStartup(false);
+            };
+
+            const onEarlyExit = (code: number, signal: string | null) => {
+                console.error(`场景进程启动时退出 code:${code}, signal:${signal}`);
+                finishStartup(false);
+            };
+
+            const failStartup = (error: unknown) => {
+                if (settled) return;
+                console.error('注册场景进程监听器失败:', error);
+                finishStartup(false, true);
+            };
+
+            const onReady = (msg: unknown) => {
+                if (msg === SceneReadyChannel) {
+                    console.log('Scene process start.');
+                    forked.off('message', onReady);
+                    void listenerPromise.then(() => finishStartup(this._process === forked), failStartup);
                 }
             };
 
-            const resolveOnce = (result: boolean) => {
-                if (!isResolved) {
-                    isResolved = true;
-                    cleanup();
-                    resolve(result);
-                }
-            };
+            const startupTimer = setTimeout(() => {
+                console.error('场景进程启动超时');
+                finishStartup(false, true);
+            }, 30000);
 
-            const releaseRegistration = () => {
-                const ownedRegistration = registration;
-                registration = null;
-                this.releaseCommandProvider(ownedRegistration);
-            };
+            forked.on('error', onError);
+            forked.on('exit', onEarlyExit);
+            forked.on('message', onReady);
 
             try {
-                const args = [
-                    `--enginePath=${enginePath}`,
-                    `--projectPath=${projectPath}`,
-                    `--serverURL=${getServerUrl()}`,
-                ];
-                const precessPath = path.join(__dirname, '../../../../dist/core/scene/scene-process/main.js');
-                const inspectPort = await getAvailablePort(9230);
-                console.log('--inspect= ' + inspectPort);
-                this._process = fork(precessPath, args, {
-                    detached: false,
-                    stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
-                    execArgv: [`--inspect=${inspectPort}`],
-                });
-
-                // 监听进程启动错误
-                const onError = (error: Error) => {
-                    console.error('场景进程启动失败:', error);
-                    this._process?.off('error', onError);
-                    this._process?.off('exit', onEarlyExit);
-                    this._process = null;
-                    releaseRegistration();
-                    resolveOnce(false);
-                };
-
-                // 监听进程早期退出（启动失败）
-                const onEarlyExit = (code: number, signal: string | null) => {
-                    console.error(`场景进程启动时退出 code:${code}, signal:${signal}`);
-                    this._process?.off('error', onError);
-                    this._process?.off('exit', onEarlyExit);
-                    this._process = null;
-                    releaseRegistration();
-                    resolveOnce(false);
-                };
-
-                // 监听就绪消息
-                let listenerPromise: Promise<void> | null = null;
-                const failStartup = (error: unknown) => {
-                    console.error('注册场景进程监听器失败:', error);
-                    this._process?.off('message', onReady);
-                    this._process?.off('error', onError);
-                    this._process?.off('exit', onEarlyExit);
-                    if (this._process) {
-                        this._process.kill('SIGTERM');
-                        this._process = null;
-                    }
-                    releaseRegistration();
-                    resolveOnce(false);
-                };
-
-                const onReady = (msg: any) => {
-                    if (msg === SceneReadyChannel) {
-                        console.log('Scene process start.');
-                        this._process?.off('message', onReady);
-                        this._process?.off('error', onError);
-                        this._process?.off('exit', onEarlyExit);
-                        void (listenerPromise ?? Promise.resolve()).then(
-                            () => resolveOnce(true),
-                            failStartup,
-                        );
-                    }
-                };
-
-                // 设置启动超时（30秒）
-                startupTimer = setTimeout(() => {
-                    console.error('场景进程启动超时');
-                    this._process?.off('message', onReady);
-                    this._process?.off('error', onError);
-                    this._process?.off('exit', onEarlyExit);
-                    if (this._process) {
-                        this._process.kill('SIGTERM');
-                        this._process = null;
-                    }
-                    releaseRegistration();
-                    resolveOnce(false);
-                }, 30000);
-
-                // 注册事件监听器
-                this._process.on('error', onError);
-                this._process.on('exit', onEarlyExit);
-                this._process.on('message', onReady);
-
-                // 启动RPC和注册监听器
-                registration = Rpc.startup(this._process);
+                registration = Rpc.attachWorker(forked, this.isRestarting);
                 this.commandProviderRegistration = registration;
-                listenerPromise = this.registerListener();
+                listenerPromise = this.registerListener(forked, registration);
                 listenerPromise.catch(failStartup);
-
             } catch (error) {
-                console.error('创建场景进程失败:', error);
-                this._process = null;
-                releaseRegistration();
-                resolveOnce(false);
+                failStartup(error);
             }
         });
     }
 
-    async stop() {
-        const process = this._process;
-        if (!process) {
+    /**
+     * Stops the worker and resolves true only once its process has exited: the exit message first, then a
+     * forced kill after STOP_GRACE_MS, confirmed by the exit event or by the pid being gone.
+     */
+    async stop(): Promise<boolean> {
+        const child = this._process;
+        if (!child) {
             this.releaseCommandProvider();
             return true;
         }
         this.isManualStop = true;
-        disposeModuleMessages();
-        return new Promise<boolean>((resolve) => {
-            let settled = false;
-            let forceTimeout: ReturnType<typeof setTimeout> | undefined;
-            const cleanup = () => {
-                clearTimeout(timeout);
-                clearTimeout(forceTimeout);
-                process.off('exit', onExit);
-                process.off('error', onError);
-            };
-            const resolveOnce = (result: boolean) => {
-                if (settled) {
-                    return;
-                }
-                settled = true;
-                cleanup();
-                resolve(result);
-            };
-            const forceStop = () => {
-                if (settled || forceTimeout) return;
-                // Sending a signal does not prove the child has stopped writing.
-                forceTimeout = setTimeout(() => resolveOnce(false), 5000);
-                try { process.kill('SIGTERM'); } catch (_) { resolveOnce(false); }
-            };
-            const timeout = setTimeout(() => {
-                console.warn('Scene process stop timed out, force killing...');
-                forceStop();
-            }, 10000);
-
-            const onExit = () => {
-                console.log('Scene process stopped.');
-                this.clear();
-                resolveOnce(true);
-            };
-            const onError = (error: NodeJS.ErrnoException) => {
-                if (error.code === 'EPIPE' || error.message.includes('write EPIPE')) {
-                    return;
-                }
-                resolveOnce(false);
-            };
-
-            process.once('exit', onExit);
-            process.on('error', onError);
-
-            try {
-                process.send(SceneWorker.ExitWorkerEvent);
-            } catch (e) {
-                forceStop();
+        this.releaseModuleMessages();
+        const exited = () => child.exitCode != null || child.signalCode != null;
+        const waitExit = (ms: number) => new Promise<boolean>((resolve) => {
+            if (exited()) {
+                resolve(true);
+                return;
             }
+            const onExit = () => {
+                clearTimeout(timer);
+                resolve(true);
+            };
+            const timer = setTimeout(() => {
+                child.off('exit', onExit);
+                resolve(exited());
+            }, ms);
+            child.once('exit', onExit);
         });
+        // A write to a closing IPC channel (EPIPE) must not become an unhandled error.
+        const onError = (error: NodeJS.ErrnoException) => {
+            if (error.code === 'EPIPE' || error.message.includes('write EPIPE')) {
+                return;
+            }
+            console.warn('Scene process error while stopping:', error);
+        };
+        child.on('error', onError);
+        try {
+            let sent = false;
+            try {
+                child.send(SceneWorker.ExitWorkerEvent);
+                sent = true;
+            } catch {
+                // The channel is already closed.
+            }
+            let ok = await waitExit(sent ? STOP_GRACE_MS : 0);
+            if (!ok) {
+                console.warn(`Scene process ${child.pid} did not exit${sent ? ` in ${STOP_GRACE_MS} ms` : ''}, force killing...`);
+                killTree(child);
+                ok = await waitExit(KILL_CONFIRM_MS);
+            }
+            // Sending a signal does not prove the child has stopped writing.
+            if (!ok && child.pid && !isPidAlive(child.pid)) {
+                ok = true;
+            }
+            if (ok) {
+                console.log('Scene process stopped.');
+                if (!this._process || this._process === child) this.resetProcessState();
+            } else {
+                console.error(`Scene process ${child.pid} is still alive after the kill`);
+                if (this._process === child) {
+                    this.isManualStop = false;
+                    void ensureModuleMessages().catch((error) => console.error('[Scene] Failed to restore module message listeners:', error));
+                }
+            }
+            return ok;
+        } finally {
+            child.off('error', onError);
+        }
+    }
+
+    /** Forgets the stopped process. Event subscribers stay registered for the next start. */
+    private resetProcessState(): void {
+        this.releaseCommandProvider();
+        this.releaseModuleMessages();
+        this.currentRestartCount = 0;
+        this.isRestarting = false;
+        this.isManualStop = false;
+        this._process = null;
     }
 
     /**
@@ -304,11 +368,16 @@ export class SceneWorker {
         }
     }
 
-    async registerListener() {
-        const registration = this.commandProviderRegistration;
+    registerListener(): Promise<void>;
+    registerListener(child?: ChildProcess, registration?: SceneCommandProviderRegistration | null): Promise<void>;
+    async registerListener(
+        child: ChildProcess | undefined = this._process ?? undefined,
+        registration: SceneCommandProviderRegistration | null = this.commandProviderRegistration,
+    ) {
+        if (!child) throw new Error('Scene worker 未初始化, 请使用 sceneWorker.start');
 
-        this.process.on('message', (msg: { type: string, event: string, args: any[] }) => {
-            if (msg && msg.type === SceneProcessEventTag) {
+        child.on('message', (msg: { type: string, event: string, args: any[] }) => {
+            if (this._process === child && msg && msg.type === SceneProcessEventTag) {
                 // The shared session forwards invalidation names, not non-serializable engine objects.
                 if (/^(editor:|node:|component:|undo:|dirty:|scene:)/.test(msg.event)) {
                     Rpc.publishSceneEvent(msg.event);
@@ -317,11 +386,11 @@ export class SceneWorker {
             }
         });
 
-        this.process.stdout?.on('data', (chunk) => {
+        child.stdout?.on('data', (chunk) => {
             console.log(chunk.toString());
         });
 
-        this.process.stderr?.on('data', (chunk) => {
+        child.stderr?.on('data', (chunk) => {
             const str = chunk.toString();
             if (str.startsWith('[Scene]')) {
                 console.log(chunk.toString());
@@ -330,7 +399,7 @@ export class SceneWorker {
             }
         });
 
-        this.process.on('error', (err) => {
+        child.on('error', (err) => {
             if (err.message.startsWith('[Scene]')) {
                 console.error(err);
             } else {
@@ -338,17 +407,23 @@ export class SceneWorker {
             }
         });
 
-        this.process.on('exit', (code: number, signal) => {
+        child.on('exit', (code: number, signal) => {
             this.releaseCommandProvider(registration);
-            disposeModuleMessages();
+            // A timed-out child can exit after its replacement has already started.
+            if (this._process !== child) return;
+            this.releaseModuleMessages();
+            const isManualStop = this.isManualStop;
+            let willRestart = false;
             if (code !== 0) {
                 console.error(`场景进程退出异常 code:${code}, signal:${signal}`);
                 
                 // 判断是否为真正的崩溃（排除手动 kill 的情况）
                 const isCrash = this.isCrashExit(code);
                 
-                if (isCrash && !this.isManualStop && !this.isRestarting && this.enginePath && this.projectPath) {
+                if (isCrash && this.autoRestart && !this.isManualStop && !this.isRestarting && this.enginePath && this.projectPath) {
                     console.log('检测到场景进程崩溃，准备重启...');
+                    // restart() gives up once the attempts are used up.
+                    willRestart = this.currentRestartCount < this.maxRestartAttempts;
                     this.restart().catch(error => {
                         console.error('重启场景进程失败:', error);
                     });
@@ -363,9 +438,28 @@ export class SceneWorker {
 
             // 重置手动停止标志
             this.isManualStop = false;
+            if (!willRestart && this._process === child) {
+                // Not restarting: forget the dead process so the next start() can fork again.
+                this._process = null;
+            }
+            try {
+                this.exitHook?.({ code, signal, crash: !isManualStop && code !== 0, willRestart });
+            } catch (error) {
+                console.error('[Scene] exit hook failed:', error);
+            }
         });
         // 监听主进程模块的事件
-        await listenModuleMessages();
+        await (Rpc.hasCustomProvider() ? ensureModuleMessages() : listenModuleMessages());
+    }
+
+    /**
+     * Stops forwarding AssetDB and script notifications when the worker goes away. A host scene runtime that
+     * took over from the worker keeps receiving them: the listeners serve whichever provider is installed.
+     */
+    private releaseModuleMessages(): void {
+        if (!Rpc.hasCustomProvider()) {
+            disposeModuleMessages();
+        }
     }
 
     /** Releases only the provider registration acquired by the current Scene Worker. */

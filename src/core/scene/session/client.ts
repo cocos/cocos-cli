@@ -8,8 +8,15 @@ export class SceneSessionClient {
             throw new SceneSessionError('INVALID_SESSION', 'Expected a protocol 1 loopback scene session');
         }
     }
-    async snapshot(signal?: AbortSignal): Promise<SceneSessionSnapshot> {
-        const snapshot = await this.fetch<SceneSessionSnapshot>('/snapshot', undefined, signal);
+    snapshot(signal?: AbortSignal): Promise<SceneSessionSnapshot>;
+    /**
+     * `ifRunning` asks for the editor state without starting a scene worker that is stopped. Such a worker
+     * holds no unsaved changes, and the snapshot comes back with `idle: true` and no document. A worker
+     * that runs is read as it is: asking does not keep it running.
+     */
+    snapshot(signal?: AbortSignal, options?: { ifRunning?: boolean }): Promise<SceneSessionSnapshot>;
+    async snapshot(signal?: AbortSignal, options?: { ifRunning?: boolean }): Promise<SceneSessionSnapshot> {
+        const snapshot = await this.fetch<SceneSessionSnapshot>(options?.ifRunning ? '/snapshot?ifRunning=1' : '/snapshot', undefined, signal);
         if (snapshot.project !== this.descriptor.project) throw new SceneSessionError('PROJECT_MISMATCH', 'The connection descriptor belongs to a different project');
         return snapshot;
     }

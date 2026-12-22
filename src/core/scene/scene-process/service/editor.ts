@@ -23,11 +23,13 @@ import {
     IReloadFromDiskResult,
     IReloadOptions,
     ISaveOptions,
+    ISceneReclaimBlockers,
     IUndoCheckpoint,
     ReloadResult,
     TEditorEntity,
 } from '../../common';
 import { PrefabEditor, SceneEditor } from './editors';
+import { lightFXSceneOperation } from './baking/lightfx/scene-operation';
 import { IAssetInfo, SaveAssetOptions } from '../../../assets/@types/public';
 import { TsceneSaveConflictError } from '../../../tscene/errors';
 import { assertTextSourceFresh } from './source-digest';
@@ -122,6 +124,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
     private _isReloading = false;
     private isRuntimeSceneAdopted = false;
     private lifecyclePromise: Promise<void> = Promise.resolve();
+    private lifecycleOperations = 0;
     private editorSessionGeneration = 0;
     private implicitSaveCheckConflict = false;
     /** @internal */
@@ -406,6 +409,44 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             Service.Engine.repaintInEditMode();
         } finally {
             endWrite();
+        }
+    }
+
+    /**
+     * Host-only (IEditorHostService): what stopping this worker now would lose. A state that cannot be
+     * read counts as a blocker.
+     */
+    async queryReclaimBlockers(): Promise<ISceneReclaimBlockers> {
+        const blocked = (read: () => unknown): boolean => {
+            try {
+                return Boolean(read());
+            } catch {
+                return true;
+            }
+        };
+        const inPreview = this.isRuntimeSceneAdopted;
+        return {
+            dirty: this.isOpen ? !this._isCanvasPristine() : false,
+            history: blocked(() => Service.Undo.canUndo() || Service.Undo.canRedo()),
+            busy: this.lifecycleOperations > 0 || this._isReloading || this.lockCount > 0
+                || canvasRevision.busy || canvasRevision.swapGate() !== undefined
+                || !!this.reloadPromise || !!this.needReloadAgain
+                || blocked(() => queryRegisteredService<{ reloadPending: boolean }>('Prefab')?.reloadPending),
+            inPreview,
+            particlesPlaying: blocked(() => queryRegisteredService<{ isPlaying: boolean }>('Particle')?.isPlaying),
+            animationSession: blocked(() => queryRegisteredService<{ hasSession: boolean }>('Animation')?.hasSession),
+            bakeRunning: lightFXSceneOperation.isActive
+                || blocked(() => queryRegisteredService<{ isBaking: boolean }>('ReflectionProbe')?.isBaking),
+            // A preview runtime scene is not an asset the next worker could open.
+            current: this.isOpen && !inPreview ? this.currentEditorUuid : null,
+            generation: this.editorSessionGeneration,
+        };
+    }
+
+    /** Host-only (IEditorHostService): a replacement worker continues the previous worker's generations. */
+    seedSessionGeneration(generation: number): void {
+        if (Number.isSafeInteger(generation) && generation > this.editorSessionGeneration) {
+            this.editorSessionGeneration = generation;
         }
     }
 
@@ -1307,10 +1348,12 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
         this.lifecyclePromise = new Promise<void>((resolve) => {
             release = resolve;
         });
-        await previous;
+        this.lifecycleOperations++;
         try {
+            await previous;
             return await operation();
         } finally {
+            this.lifecycleOperations--;
             release();
         }
     }

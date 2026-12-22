@@ -118,6 +118,11 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
         return { revision: 0, logs: [], taskId: null, status: 'idle', remaining: [], total: 0, completed: 0, results: [], failures: [] };
     }
 
+    /** A bake or clear task is running. */
+    public get isBaking(): boolean {
+        return this._baking;
+    }
+
     private _publish(message?: string, level: 'info' | 'error' = 'info'): void {
         this._task.revision = ++this._revision;
         if (message) {

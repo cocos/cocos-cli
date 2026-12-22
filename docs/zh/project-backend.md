@@ -55,7 +55,7 @@ await stopProjectBackend(backend);
 | `stopProjectBackend(descriptor)` | 通过指定实例的控制地址、ownerId/token 请求正常关闭并等待，不依赖最后发布的 owner.json |
 | `Project.close()` | 关闭当前进程持有的项目后端；适用于自行使用低层 SDK 初始化项目的宿主 |
 
-`StartProjectBackendOptions`：`port` 为新后端 MCP HTTP 服务首选端口；`allowedOrigins` 为新后端场景服务白名单；`executable` 可指定 Node 路径；`startupTimeoutMs` 默认 180 秒；`requireMcp` 默认 true。连接一个不提供 MCP 的 SDK 后端时显式设 `requireMcp: false`。
+`StartProjectBackendOptions`：`port` 为新后端 MCP HTTP 服务首选端口；`allowedOrigins` 为新后端场景服务白名单；`executable` 可指定 Node 路径；`startupTimeoutMs` 默认 180 秒；`requireMcp` 默认 true。连接一个不提供 MCP 的 SDK 后端时显式设 `requireMcp: false`。`sceneWorker`（`auto`/`eager`/`lazy`，默认 `auto`）和 `sceneIdleMs` 决定新后端的场景 Worker 何时运行，已有后端保持自己的设置。
 
 `ProjectBackendDescriptor` 包含 `project/projectKey/ownerId/pid/url/token/state/sceneSession/mcpUrl`。`url` 是所有权控制端点，`sceneSession.url` 是场景命令端点，`mcpUrl` 是 MCP 地址，三者用途不同。描述符包含访问凭据，不应打印到公共日志或写入版本库。
 
@@ -68,6 +68,15 @@ await stopProjectBackend(backend);
 原来的 `cocos start-mcp-server --project ...` 也会建立控制端点并提供共享场景服务。重复命令可以启动另一个实例，IDE 要复用时使用 `ensureProjectBackend`。`--scene-session-file` 仍可额外导出场景连接描述符。MCP HTTP 服务的端口选择仍由服务器处理，与动态控制端口独立。
 
 普通构建/导入也会建立当前进程的控制端点；独立进程之间不再互斥。多个后端并发修改同一项目时，需要由调用方协调，或通过已有后端的 MCP 接口执行。
+
+`auto` 下，文本格式项目在启动时没有指定 `allowedOrigins`、`--scene-session-file` 或 `--scene-session-origin`，且宿主没有安装自己的场景命令提供者时，场景 Worker 按需启动：第一次需要场景的调用才创建进程，空闲 `sceneIdleMs`（默认 180 秒）后停止。其余情况 Worker 随后端启动并一直运行。共享场景服务对按需 Worker 的处理：
+
+- 每个通过认证的请求把 Worker 的保留期延长 60 秒；等待中的 `/events` 轮询期间 Worker 不会被停止。两者都不会启动 Worker。
+- `/snapshot?ifRunning=1`（`SceneSessionClient.snapshot(signal, { ifRunning: true })`）只查询状态：Worker 未运行时直接返回 `idle: true` 的空快照；Worker 运行时读取当前编辑器状态。两种情况都不启动 Worker、不延长保留期、不重置空闲计时，也不会重新打开回收前的文档。
+- Worker 停止后会话的 epoch 改变，客户端按 `resync` 重新获取快照；按需重新启动的 Worker 沿用停止后的 epoch。停止过程中到达的命令等停止结束后再处理：针对旧会话提交的命令返回 `CONFLICT`，不会执行，客户端刷新后重新提交。
+- 常驻 Worker 崩溃后自行重启期间没有可用的场景后端，快照请求返回 `503`；Worker 重新连接时会话的 epoch 再次改变，客户端据此再次重新获取快照。
+
+`Scene.startupWorker()` 始终要求常驻 Worker；如果 Worker 已按需启动，则保留该进程并不再回收。
 
 `Launcher.close()` 按顺序关闭场景服务、Worker、HTTP 服务、资源库、脚本服务并保存项目元数据，最后关闭本实例的控制端点。初始化中途失败会清理已经启动的部分。清理失败时保留控制端点并将状态设为 `failed`，供调用方诊断处理。
 

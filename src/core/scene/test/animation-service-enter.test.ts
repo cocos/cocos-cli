@@ -141,6 +141,15 @@ describe('AnimationService enter', () => {
         }
     });
 
+    it('reports whether an editing session is open', () => {
+        const service = new AnimationService() as any;
+        expect(service.hasSession).toBe(false);
+        service._session = { rootUuid: 'root-uuid', rootPath: 'Root', clipUuid: 'clip-uuid' };
+        expect(service.hasSession).toBe(true);
+        service._disposeSession();
+        expect(service.hasSession).toBe(false);
+    });
+
     it('queryState exposes sceneDirty independently from animation dirty', async () => {
         const service = new AnimationService() as any;
         service._session = {

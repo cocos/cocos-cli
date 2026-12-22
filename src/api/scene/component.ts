@@ -37,7 +37,7 @@ import { description, param, result, title, tool } from '../decorator/decorator.
 import { COMMON_STATUS, CommonResultType, getCommonErrorCode, getCommonErrorStatus } from '../base/schema-base';
 import { Scene, IComponentInfo } from '../../core/scene';
 import { ISetPropertyOptionsInfo } from '../../core/scene/common/cli/component';
-import { flushLiveSceneMutation } from './live-mutation';
+import { assertLiveSceneOpen, flushLiveSceneMutation } from './live-mutation';
 export { flushLiveSceneMutation, type FlushLiveMutationDeps } from './live-mutation';
 
 export class ComponentApi {
@@ -166,6 +166,7 @@ export class ComponentApi {
         @param(SchemaRegeneratePolygon2DPointsOptions) options: TRegeneratePolygon2DPointsOptions,
     ): Promise<CommonResultType<TRegeneratePolygon2DPointsResult>> {
         try {
+            assertLiveSceneOpen();
             const { saveScene, ...componentOptions } = options;
             const result = await Scene.Component.regeneratePolygon2DPoints(componentOptions);
             await flushLiveSceneMutation(saveScene);
@@ -194,6 +195,7 @@ export class ComponentApi {
         @param(SchemaRecalculateLODGroupBoundsOptions) options: TRecalculateLODGroupBoundsOptions,
     ): Promise<CommonResultType<TLODGroupBoundsResult>> {
         try {
+            assertLiveSceneOpen();
             const { saveScene, ...componentOptions } = options;
             const bounds = await Scene.Component.recalculateLODGroupBounds(componentOptions);
             await flushLiveSceneMutation(saveScene);
@@ -222,6 +224,7 @@ export class ComponentApi {
         @param(SchemaInsertLODOptions) options: TInsertLODOptions,
     ): Promise<CommonResultType<TLODGroupLevelsResult>> {
         try {
+            assertLiveSceneOpen();
             const { saveScene, ...componentOptions } = options;
             const lodState = await Scene.Component.insertLOD(componentOptions);
             await flushLiveSceneMutation(saveScene);
@@ -250,6 +253,7 @@ export class ComponentApi {
         @param(SchemaEraseLODOptions) options: TEraseLODOptions,
     ): Promise<CommonResultType<TLODGroupLevelsResult>> {
         try {
+            assertLiveSceneOpen();
             const { saveScene, ...componentOptions } = options;
             const lodState = await Scene.Component.eraseLOD(componentOptions);
             await flushLiveSceneMutation(saveScene);
@@ -278,6 +282,7 @@ export class ComponentApi {
         @param(SchemaQueryLODGroupRelativeHeightOptions) options: TQueryLODGroupRelativeHeightOptions,
     ): Promise<CommonResultType<TLODGroupRelativeHeightResult>> {
         try {
+            assertLiveSceneOpen();
             const relativeHeight = await Scene.Component.queryLODGroupRelativeHeight(options);
             return {
                 code: COMMON_STATUS.SUCCESS,

@@ -48,12 +48,13 @@ jest.mock('../src/core/metadata', () => ({ MetadataProvider: { prepare: mockMeta
 jest.mock('../src/core/tscene/defaults', () => ({ prepareFormatDefaults: mockFormatDefaultsPrepare }));
 import Launcher from '../src/core/launcher';
 import { ProjectBackendLease, discoverProjectBackend, ensureProjectOwnership, queryProjectBackend, releaseProjectOwnership } from '../src/core/project-backend/ownership';
+import { getSceneWorkerLifecycle, setSceneWorkerLifecycle } from '../src/core/scene/main-process/lifecycle-registry';
 
 describe('Launcher ownership boundary', () => {
     let project: string;
     let launcher: Launcher;
     beforeEach(async () => { jest.clearAllMocks(); project = await mkdtemp(join(tmpdir(), 'cocos-launcher-owner-')); launcher = new Launcher(project); });
-    afterEach(async () => { await launcher.close(); await rm(project, { recursive: true, force: true }); });
+    afterEach(async () => { await launcher.close(); setSceneWorkerLifecycle(null); await rm(project, { recursive: true, force: true }); });
 
     it('starts with a fresh control endpoint even when another backend exists for the project', async () => {
         const existing = await ProjectBackendLease.acquire(project);
@@ -134,6 +135,54 @@ describe('Launcher ownership boundary', () => {
         expect(mockFormatDefaultsPrepare).toHaveBeenCalledWith(expect.objectContaining({ enginePath: 'engine' }));
         const prepared = [mockEngineInit, mockMetadataPrepare, mockFormatDefaultsPrepare, mockScriptInit, mockAssetsInit];
         expect(callOrder(...prepared)).toEqual(ascending(callOrder(...prepared)));
+    });
+
+    it('leaves the scene worker policy to auto and reports no shared session by default', async () => {
+        await launcher.startup();
+        expect(mockSceneStart).toHaveBeenCalledWith('engine', expect.any(String), { mode: undefined, idleMs: undefined, sharedSession: false });
+    });
+
+    it('passes an explicit scene worker policy through to the scene startup', async () => {
+        await launcher.startup(undefined, { sceneWorker: 'lazy', sceneIdleMs: 2000 });
+        expect(mockSceneStart).toHaveBeenCalledWith('engine', expect.any(String), { mode: 'lazy', idleMs: 2000, sharedSession: false });
+    });
+
+    it.each<[string, { allowedOrigins?: string[]; sharedSession?: boolean }, boolean]>([
+        ['allowed origins', { allowedOrigins: ['vscode-webview://editor'] }, true],
+        ['an explicit flag', { sharedSession: true }, true],
+        ['an empty origin list', { allowedOrigins: [] }, false],
+    ])('treats %s as a shared session: %o', async (_name, options, shared) => {
+        await launcher.startup(undefined, options);
+        expect(mockSceneStart).toHaveBeenCalledWith('engine', expect.any(String), { mode: undefined, idleMs: undefined, sharedSession: shared });
+    });
+
+    it('disposes the worker lifecycle before stopping the worker object, and forgets it', async () => {
+        await launcher.startup();
+        const order: string[] = [];
+        const dispose = jest.fn(async () => { order.push('lifecycle'); });
+        setSceneWorkerLifecycle({ dispose } as any);
+        mockSceneStop.mockImplementationOnce(async () => { order.push('worker'); return true; });
+        await launcher.close();
+        expect(order).toEqual(['lifecycle', 'worker']);
+        expect(getSceneWorkerLifecycle()).toBeNull();
+        expect(await discoverProjectBackend(project)).toBeNull();
+    });
+
+    it('keeps ownership when the lifecycle cannot confirm that its worker stopped', async () => {
+        await launcher.startup();
+        setSceneWorkerLifecycle({ dispose: jest.fn(async () => { throw new Error('Scene worker stop could not confirm exit'); }) } as any);
+        try {
+            await expect(launcher.close()).rejects.toThrow('could not confirm exit');
+            // A worker that may still be writing is not stopped a second way, and the project stays owned.
+            expect(mockSceneStop).not.toHaveBeenCalled();
+            expect((await discoverProjectBackend(project))?.state).toBe('failed');
+        } finally {
+            // This owner cannot finish its shutdown any more: release what it holds so later tests can start.
+            const lease = (launcher as unknown as { ownership?: ProjectBackendLease }).ownership;
+            if (lease) await releaseProjectOwnership(lease);
+            (Launcher as unknown as { active?: Launcher }).active = undefined;
+            launcher = new Launcher(project);
+        }
     });
 
     it('cleans partial initialization and allows a replacement owner after failure', async () => {

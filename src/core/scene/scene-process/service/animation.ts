@@ -123,6 +123,11 @@ export class AnimationService extends BaseService<Record<string, any>> implement
         ServiceEvents?.on?.('asset-refresh', this._onAssetRefreshed);
     }
 
+    /** An animation editing session is open. */
+    public get hasSession(): boolean {
+        return this._session !== null;
+    }
+
     async enter(options: IAnimationEnterOptions): Promise<IAnimationStateInfo> {
         assertAnimationEditorOpened(Service.Editor.getRootNode());
 

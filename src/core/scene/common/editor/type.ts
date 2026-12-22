@@ -69,3 +69,28 @@ export interface IEditorSyncState {
     sourceDigest?: string;
     dependencies: IEditorSyncDependency[];
 }
+
+/**
+ * What stopping the scene worker now would lose. The worker is only stopped when every flag is `false`;
+ * a flag that cannot be determined is reported as `true`.
+ */
+export interface ISceneReclaimBlockers {
+    /** The canvas differs from the saved document. Includes a save point that undo can no longer reach, an open recording or group, and terrain edits. */
+    dirty: boolean;
+    /** Undo or redo steps exist. */
+    history: boolean;
+    /** An open, close, save or reload is running or queued. */
+    busy: boolean;
+    /** A preview runtime scene is adopted as the current editor. */
+    inPreview: boolean;
+    /** Particle systems are playing in the editor. */
+    particlesPlaying: boolean;
+    /** An animation editing session is open. */
+    animationSession: boolean;
+    /** A reflection-probe bake is running. */
+    bakeRunning: boolean;
+    /** The open asset, reopened on demand after the stop. Null in preview and when nothing is open. */
+    current: string | null;
+    /** The editor session generation; a later worker continues from it. */
+    generation: number;
+}

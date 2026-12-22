@@ -27,6 +27,8 @@ export interface SceneSessionSnapshot {
     dirty: boolean;
     canUndo: boolean;
     canRedo: boolean;
+    /** Set when an `ifRunning` snapshot was answered without starting a stopped scene worker. */
+    idle?: boolean;
 }
 export interface SceneRenderSnapshot {
     serializedScene: string;

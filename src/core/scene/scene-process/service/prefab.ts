@@ -304,6 +304,11 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
 
     private diskReloadActive = false;
 
+    /** A soft reload is scheduled or running, or the editor is reloading from disk. */
+    public get reloadPending(): boolean {
+        return this.diskReloadActive || this._softReload.pending;
+    }
+
     public setDiskReloadActive(active: boolean): void {
         this.diskReloadActive = active;
         if (active) this.invalidateSoftReload();

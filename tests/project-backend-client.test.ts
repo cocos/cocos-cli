@@ -55,6 +55,17 @@ describe('managed backend discovery with dynamic control ports', () => {
         expect(mockSpawn).toHaveBeenCalledTimes(1);
     });
 
+    it('starts a backend with the same arguments as before unless a scene worker policy is given', async () => {
+        backends.push(await startProjectBackend(project, { allowedOrigins: ['vscode-webview://editor'] }));
+        expect(JSON.parse(mockSpawn.mock.calls[0][1][2])).toEqual({ allowedOrigins: ['vscode-webview://editor'] });
+
+        backends.push(await startProjectBackend(project, { sceneWorker: 'eager', sceneIdleMs: 0 }));
+        expect(JSON.parse(mockSpawn.mock.calls[1][1][2])).toEqual({ sceneWorker: 'eager', sceneIdleMs: 0 });
+
+        backends.push(await startProjectBackend(project, { port: 0, sceneWorker: 'lazy', sceneIdleMs: 60000 }));
+        expect(JSON.parse(mockSpawn.mock.calls[2][1][2])).toEqual({ port: 0, sceneWorker: 'lazy', sceneIdleMs: 60000 });
+    });
+
     it('reports a child that exits before publishing readiness', async () => {
         mockSpawn.mockImplementationOnce((executable, _args, options) => {
             const child = realSpawn(executable, ['-e', 'process.exit(23)'], options);

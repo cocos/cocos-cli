@@ -17,9 +17,15 @@ export async function ensureOwnedSceneSession(options: SceneSessionServerOptions
     sessionOptions = { ...options, project: lease.descriptor.project };
     const pending = (async () => {
         const { Rpc } = await import('../main-process/rpc');
-        if (!Rpc.isConnect()) throw new Error('Start the authoritative scene worker before starting a shared scene session');
+        if (!Rpc.isConnect() && !Rpc.canStartWorker()) throw new Error('Start the authoritative scene worker before starting a shared scene session');
         const { createSceneSessionServer } = await import('./server');
-        const server = await createSceneSessionServer(Rpc.getSharedSession(), sessionOptions!);
+        const { getSceneWorkerLifecycle } = await import('../main-process/lifecycle-registry');
+        // Resolved per request: the lifecycle may be created, promoted or disposed after the endpoint opens.
+        const server = await createSceneSessionServer(Rpc.getSharedSession(), sessionOptions!, {
+            renewLease: () => getSceneWorkerLifecycle()?.renewLease(),
+            hold: () => getSceneWorkerLifecycle()?.hold(),
+            prepareSnapshot: async () => { await getSceneWorkerLifecycle()?.restorePending(); },
+        });
         const close = server.close.bind(server);
         let closed = false;
         server.close = async () => {

@@ -2,7 +2,7 @@ import type { IScene } from './scene';
 import type { Node, Scene } from 'cc';
 import type { INode } from '../node';
 import type { ICloseOptions, ICreateOptions, IOpenOptions, IReloadFromDiskOptions, IReloadOptions, ISaveOptions } from './options';
-import { IEditorSyncState, IReloadFromDiskResult, ReloadResult } from './type';
+import { IEditorSyncState, IReloadFromDiskResult, ISceneReclaimBlockers, ReloadResult } from './type';
 import { IAssetInfo } from '../../../assets/@types/public';
 import { IBaseIdentifier } from './base';
 import { IServiceEvents } from '../../scene-process/service/core';
@@ -45,6 +45,18 @@ export interface IPublicEditorService extends Omit<IEditorService,
     keyof IServiceEvents
 > {
 
+}
+
+/**
+ * Calls the process that owns the scene worker makes on it to manage its lifetime.
+ * They are kept out of IEditorService on purpose: nothing here can reach IPublicEditorService,
+ * the MCP tools or the shared scene session's method allowlist.
+ */
+export interface IEditorHostService {
+    /** What stopping the worker now would lose. */
+    queryReclaimBlockers(): Promise<ISceneReclaimBlockers>;
+    /** Keeps `querySyncState().generation` increasing across worker restarts. */
+    seedSessionGeneration(generation: number): void;
 }
 
 export interface IEditorService extends IServiceEvents {

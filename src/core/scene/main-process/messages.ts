@@ -2,6 +2,7 @@ import type { IAsset } from '../../assets/@types/protected/asset';
 
 let assetNotificationGeneration = 0;
 let disposeModuleMessageListeners: (() => void) | null = null;
+let listeningPromise: Promise<void> | null = null;
 const assetNotificationQueues = new Map<string, Promise<void>>();
 
 function isScriptAsset(asset: IAsset): boolean {
@@ -34,9 +35,21 @@ function enqueueAssetNotification(uuid: string, generation: number, notification
 
 export function disposeModuleMessages(): void {
     assetNotificationGeneration++;
+    listeningPromise = null;
     disposeModuleMessageListeners?.();
     disposeModuleMessageListeners = null;
     assetNotificationQueues.clear();
+}
+
+/** A host provider can be installed before the first worker, or after the last one was reclaimed. */
+export async function ensureModuleMessages(): Promise<void> {
+    if (disposeModuleMessageListeners) return;
+    if (listeningPromise) return listeningPromise;
+    const current = listenModuleMessages().finally(() => {
+        if (listeningPromise === current) listeningPromise = null;
+    });
+    listeningPromise = current;
+    await current;
 }
 
 export async function listenModuleMessages() {
@@ -46,6 +59,15 @@ export async function listenModuleMessages() {
     const { assetManager } = await import('../../assets');
     const { ScriptProxy } = await import('./proxy/script-proxy');
     const { AssetProxy } = await import('./proxy/asset-proxy');
+    const { getSceneWorkerLifecycle } = await import('./lifecycle-registry');
+    // Checked when a notification runs, not when it is queued: it must neither start a stopped worker
+    // nor follow one that is being stopped.
+    const deliverable = () => getSceneWorkerLifecycle()?.acceptsNotifications() ?? true;
+    const notify = (uuid: string, notification: () => Promise<void>) => {
+        enqueueAssetNotification(uuid, generation, async () => {
+            if (deliverable()) await notification();
+        });
+    };
 
     // A stop/restart can happen while the dynamic imports above are pending.
     // Do not attach listeners for that invalidated session.
@@ -55,12 +77,12 @@ export async function listenModuleMessages() {
 
     const onPackBuildEnd = (targetName: string) => {
         if (targetName === 'editor') {
-            enqueueAssetNotification('script', generation, () => ScriptProxy.investigatePackerDriver());
+            notify('script', () => ScriptProxy.investigatePackerDriver());
         }
     };
     const onAssetAdded = (asset: IAsset) => {
         if (isScriptAsset(asset)) {
-            enqueueAssetNotification('script', generation, () => ScriptProxy.loadScript());
+            notify('script', () => ScriptProxy.loadScript());
         }
     };
     const onAssetChanged = (asset: IAsset) => {
@@ -68,26 +90,26 @@ export async function listenModuleMessages() {
             return;
         }
         if (isScriptAsset(asset)) {
-            enqueueAssetNotification('script', generation, () => ScriptProxy.scriptChange());
+            notify('script', () => ScriptProxy.scriptChange());
         }
-        enqueueAssetNotification(asset.uuid, generation, () => AssetProxy.assetChanged(asset.uuid));
+        notify(asset.uuid, () => AssetProxy.assetChanged(asset.uuid));
     };
     const onAssetDeleted = (asset: IAsset) => {
         if (isScriptAsset(asset)) {
-            enqueueAssetNotification('script', generation, () => ScriptProxy.removeScript());
+            notify('script', () => ScriptProxy.removeScript());
         }
-        enqueueAssetNotification(asset.uuid, generation, () => AssetProxy.assetDeleted(asset.uuid));
+        notify(asset.uuid, () => AssetProxy.assetDeleted(asset.uuid));
     };
 
-    scriptManager.on('pack-build-end', onPackBuildEnd);
-    assetManager.on('asset-add', onAssetAdded);
-    assetManager.on('asset-change', onAssetChanged);
-    assetManager.on('asset-delete', onAssetDeleted);
+    scriptManager?.on?.('pack-build-end', onPackBuildEnd);
+    assetManager?.on?.('asset-add', onAssetAdded);
+    assetManager?.on?.('asset-change', onAssetChanged);
+    assetManager?.on?.('asset-delete', onAssetDeleted);
 
     disposeModuleMessageListeners = () => {
-        scriptManager.off('pack-build-end', onPackBuildEnd);
-        assetManager.off('asset-add', onAssetAdded);
-        assetManager.off('asset-change', onAssetChanged);
-        assetManager.off('asset-delete', onAssetDeleted);
+        scriptManager?.off?.('pack-build-end', onPackBuildEnd);
+        assetManager?.off?.('asset-add', onAssetAdded);
+        assetManager?.off?.('asset-change', onAssetChanged);
+        assetManager?.off?.('asset-delete', onAssetDeleted);
     };
 }

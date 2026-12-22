@@ -10,6 +10,13 @@ export interface StartProjectBackendOptions {
     startupTimeoutMs?: number;
     /** Defaults to true. Existing owners without MCP are not silently replaced. */
     requireMcp?: boolean;
+    /**
+     * Scene worker policy of a backend this call starts; an existing backend keeps its own.
+     * `auto` (default) starts the worker on demand for a text-format project without `allowedOrigins`.
+     */
+    sceneWorker?: 'auto' | 'eager' | 'lazy';
+    /** Idle time in milliseconds before an on-demand scene worker is stopped; 0 never stops it. */
+    sceneIdleMs?: number;
 }
 const pause = () => new Promise<void>(resolve => setTimeout(resolve, 100));
 const pendingStarts = new Map<string, Promise<ProjectBackendDescriptor>>();
@@ -42,7 +49,7 @@ export async function startProjectBackend(project: string, options: StartProject
     project = await canonicalProject(project);
     // Launch the built entry even when the SDK caller itself is running TypeScript sources.
     const entry = join(__dirname, '../../../dist/core/project-backend/entry.js');
-    const child = spawn(options.executable ?? process.execPath, [entry, project, JSON.stringify({ port: options.port, allowedOrigins: options.allowedOrigins })], {
+    const child = spawn(options.executable ?? process.execPath, [entry, project, JSON.stringify({ port: options.port, allowedOrigins: options.allowedOrigins, sceneWorker: options.sceneWorker, sceneIdleMs: options.sceneIdleMs })], {
         detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
     });

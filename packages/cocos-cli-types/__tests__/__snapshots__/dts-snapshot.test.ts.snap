@@ -10294,6 +10294,9 @@ declare class Launcher {
     startup(port?: number, options?: {
         allowedOrigins?: string[];
         publishReady?: boolean;
+        sceneWorker?: string;
+        sceneIdleMs?: number | string;
+        sharedSession?: boolean;
     }): Promise<void>;
     private startupOwned;
     build(platform: Platform, options: Partial<IBuildCommandOption>): Promise<IBuildResultData>;
@@ -14169,6 +14172,9 @@ export declare class SceneSessionClient {
     readonly descriptor: SceneSessionDescriptor;
     constructor(descriptor: SceneSessionDescriptor);
     snapshot(signal?: AbortSignal): Promise<SceneSessionSnapshot>;
+    snapshot(signal?: AbortSignal, options?: {
+        ifRunning?: boolean;
+    }): Promise<SceneSessionSnapshot>;
     command(command: SceneSessionCommand, signal?: AbortSignal): Promise<SceneCommandResult>;
     events(version: SceneVersion, after: number, signal?: AbortSignal): Promise<SceneEventBatch>;
     private fetch;
@@ -14216,6 +14222,7 @@ export declare interface SceneSessionSnapshot {
     dirty: boolean;
     canUndo: boolean;
     canRedo: boolean;
+    idle?: boolean;
 }
 export declare interface SceneVersion {
     epoch: string;
@@ -14369,6 +14376,8 @@ export declare interface StartProjectBackendOptions {
     executable?: string;
     startupTimeoutMs?: number;
     requireMcp?: boolean;
+    sceneWorker?: 'auto' | 'eager' | 'lazy';
+    sceneIdleMs?: number;
 }
 export declare function startSessionServer(options: SceneSessionServerOptions): Promise<SceneSessionServer>;
 export declare function startupWorker(projectPath: string): Promise<void>;
@@ -14502,6 +14511,7 @@ export declare class WorkerSceneCommandProvider implements ISceneCommandProvider
     request(module: string, method: string, args?: any[], options?: SceneCommandRequestOptions): Promise<any>;
     notify(module: string, method: string, args?: any[]): void;
     isConnect(): boolean | undefined;
+    detach(reason?: string): void;
     dispose(): void;
 }
 export declare type WrapMode = 'repeat' | 'clamp-to-edge' | 'mirrored-repeat';
@@ -14643,6 +14653,8 @@ export declare interface StartProjectBackendOptions {
     executable?: string;
     startupTimeoutMs?: number;
     requireMcp?: boolean;
+    sceneWorker?: 'auto' | 'eager' | 'lazy';
+    sceneIdleMs?: number;
 }
 export declare function stopProjectBackend(backend: ProjectBackendDescriptor): Promise<void>;
 export { }
@@ -15100,6 +15112,7 @@ declare class AnimationService extends BaseService<Record<string, any>> implemen
     private readonly _playback;
     private readonly _onAssetRefreshed;
     constructor();
+    get hasSession(): boolean;
     enter(options: IAnimationEnterOptions): Promise<IAnimationStateInfo>;
     exit(options: IAnimationExitOptions): Promise<IAnimationStateInfo>;
     queryState(): Promise<IAnimationStateInfo>;
@@ -15751,6 +15764,7 @@ export declare namespace CoreSceneCommonIndex {
         IEditorEvents,
         IEditorTarget,
         IPublicEditorService,
+        IEditorHostService,
         SCENE_TEMPLATE_TYPE,
         TSceneTemplateType,
         CREATE_TYPES,
@@ -15761,6 +15775,7 @@ export declare namespace CoreSceneCommonIndex {
         IReloadFromDiskResult,
         IEditorSyncDependency,
         IEditorSyncState,
+        ISceneReclaimBlockers,
         IBaseIdentifier,
         ICreateOptions,
         IExpectedCanvas,
@@ -16119,6 +16134,7 @@ export declare namespace CoreSceneIndex {
         IEditorEvents,
         IEditorTarget,
         IPublicEditorService,
+        IEditorHostService,
         SCENE_TEMPLATE_TYPE,
         TSceneTemplateType,
         CREATE_TYPES,
@@ -16129,6 +16145,7 @@ export declare namespace CoreSceneIndex {
         IReloadFromDiskResult,
         IEditorSyncDependency,
         IEditorSyncState,
+        ISceneReclaimBlockers,
         IBaseIdentifier,
         ICreateOptions,
         IExpectedCanvas,
@@ -16372,6 +16389,9 @@ export declare namespace CoreSceneMainProcessRpc {
         SceneHostLocalExecutor,
         SceneHostModules,
         SceneRpcClient,
+        IRpcCallInfo,
+        SceneWorkerState,
+        IRpcWorkerGate,
         RpcProxy,
         Rpc
     }
@@ -16520,6 +16540,7 @@ declare class EditorService extends BaseService<IEditorEvents> implements IEdito
     private _isReloading;
     private isRuntimeSceneAdopted;
     private lifecyclePromise;
+    private lifecycleOperations;
     private editorSessionGeneration;
     private implicitSaveCheckConflict;
     setImplicitSaveCheckConflict(on: boolean): void;
@@ -16545,6 +16566,8 @@ declare class EditorService extends BaseService<IEditorEvents> implements IEdito
     querySceneSerializedData(): Promise<string>;
     queryRenderSnapshot(): SceneRenderSnapshot_2 | null;
     applyRecordedChanges(changes: SceneRecordedChange_2[], label?: string): Promise<void>;
+    queryReclaimBlockers(): Promise<ISceneReclaimBlockers>;
+    seedSessionGeneration(generation: number): void;
     getRootNode(): cc_2.Scene | cc_2.Node | null;
     adoptRuntimeScene(scene: cc_2.Scene, identity?: {
         url?: string;
@@ -16913,6 +16936,10 @@ declare interface IEditorEvents {
     'editor:close': [];
     'editor:save': [];
     'editor:reload': [scene?: any];
+}
+declare interface IEditorHostService {
+    queryReclaimBlockers(): Promise<ISceneReclaimBlockers>;
+    seedSessionGeneration(generation: number): void;
 }
 declare interface IEditorSessionService {
     getEditorSession(): IEditorSessionSnapshot;
@@ -17443,6 +17470,24 @@ declare interface IResolveLightFXTextureSourceOptions {
     uuid: string;
     nativeExtension: string;
 }
+declare interface IRpcCallInfo {
+    module: string;
+    method: string;
+    args?: any[];
+}
+declare interface IRpcWorkerGate {
+    readonly passThrough: boolean;
+    readonly state: SceneWorkerState;
+    use<T>(send: () => Promise<T>, call?: IRpcCallInfo): Promise<T>;
+    settled(): Promise<void>;
+    answerIdle(call: IRpcCallInfo): {
+        value: unknown;
+    } | {
+        error: Error;
+    } | undefined;
+    hostEditor<T>(call: IRpcCallInfo, send: () => Promise<T>): Promise<T>;
+    workerDisplaced(): void;
+}
 declare interface IRunLightFXBakeOptions {
     operationId: string;
 }
@@ -17500,6 +17545,17 @@ declare interface ISceneKeyboardEvent {
     altKey: boolean;
     metaKey: boolean;
 }
+declare interface ISceneReclaimBlockers {
+    dirty: boolean;
+    history: boolean;
+    busy: boolean;
+    inPreview: boolean;
+    particlesPlaying: boolean;
+    animationSession: boolean;
+    bakeRunning: boolean;
+    current: string | null;
+    generation: number;
+}
 declare interface ISceneViewConfig {
     sceneLightOn: boolean;
     initialModes?: Record<string, '2d' | '3d'>;
@@ -17507,6 +17563,17 @@ declare interface ISceneViewConfig {
 declare interface ISceneViewEvents {
     'scene-view:light-changed': [isOn: boolean];
     'scene-view:visibility-changed': [visible: boolean];
+}
+declare interface ISceneWorkerExit {
+    code: number | null;
+    signal: NodeJS.Signals | null;
+    crash: boolean;
+    willRestart: boolean;
+}
+declare interface ISceneWorkerPolicyInput {
+    mode?: string;
+    idleMs?: number | string;
+    sharedSession?: boolean;
 }
 declare interface IScriptEvents {
     'script:execution-finished': [];
@@ -17616,6 +17683,7 @@ declare class LightFXBakeHost implements ILightFXBakeHostService {
     private lightmapImagesStage;
     reserveSceneOperation(options: IReserveLightFXSceneOperationOptions): Promise<ILightFXSceneOperationToken>;
     releaseSceneOperation(options: ILightFXSceneOperationToken): Promise<void>;
+    private finishSceneOperation;
     private validateSceneOperation;
     resolveTextureSource(options: IResolveLightFXTextureSourceOptions): Promise<IResolvedLightFXTextureSource | null>;
     queryLightmapTextureInfo(options: IQueryLightmapTextureInfoOptions): Promise<IQueryLightmapTextureInfoResult>;
@@ -17632,6 +17700,7 @@ declare class LightFXBakeHost implements ILightFXBakeHostService {
         target: LightFXBakeTarget | null;
     }>;
     removeLightmapAssets(options: IRemoveLightmapAssetsOptions): Promise<IRemoveLightmapAssetsResult>;
+    private releaseAbandonedSceneOperation;
     dispose(): Promise<void>;
     private validateBeginOptions;
     private validateSceneName;
@@ -18024,6 +18093,7 @@ declare class ParticleService extends BaseService<Pick<INodeEvents, 'node:change
     private _selectedUUIDs;
     private _stoppedSet;
     private _getSelectedParticleSystemComponents;
+    get isPlaying(): boolean;
     onSelectionSelect(path: string, paths: string[]): void;
     onSelectionUnselect(path: string, paths: string[]): void;
     onSelectionClear(): void;
@@ -18058,6 +18128,7 @@ declare class PrefabService extends BaseService<IPrefabEvents> implements IPrefa
     onEditorOpened(): void;
     onEditorDisposed(): void;
     private diskReloadActive;
+    get reloadPending(): boolean;
     setDiskReloadActive(active: boolean): void;
     invalidateSoftReload(): void;
     onNodeRemoved(node: Node_2): void;
@@ -18129,10 +18200,12 @@ declare class ProcessRPC<TModules extends Record<string, any>> {
     setWebTransport(baseUrl: string): void;
     register(handler: Record<string, any>): void;
     dispose(): void;
+    detach(reason?: string): void;
+    private close;
     isConnect(): boolean | undefined;
     private listen;
     private onMessage;
-    private reply;
+    private replyTo;
     request<K extends keyof TModules, M extends keyof TModules[K]>(module: K, method: M, ...rest: Parameters<TModules[K][M]> extends [] ? [args?: [], options?: RequestOptions] : [args: Parameters<TModules[K][M]>, options?: RequestOptions]): Promise<Awaited<ReturnType<TModules[K][M]>>>;
     executeLocal<K extends keyof TModules, M extends keyof TModules[K]>(module: K, method: M, args: any[]): Promise<Awaited<ReturnType<TModules[K][M]>>>;
     notify<K extends keyof TModules, M extends keyof TModules[K]>(module: K, method: M, args?: Parameters<TModules[K][M]>): void;
@@ -18274,6 +18347,7 @@ declare class ReflectionProbeService extends BaseService<IReflectionProbeEvents>
     private _batchProbes?;
     private _batchSelection?;
     private _idleTask;
+    get isBaking(): boolean;
     private _publish;
     startBake(options: IReflectionProbeBakeAllOptions): Promise<IReflectionProbeTaskState>;
     private _validateSelection;
@@ -18349,19 +18423,41 @@ declare class RpcProxy implements SceneRpcClient {
     private commandProviderRegistration;
     private hostLocalExecutor;
     private sharedSession;
+    private gate;
+    private explicitWorkerTakeoverDepth;
+    private workerProvider;
+    private readonly gatedProvider;
+    private sendToOwnedWorker;
+    runExplicitWorkerStart<T>(fn: () => Promise<T>): Promise<T>;
     getSharedSession(): SceneSessionCoordinator;
+    setWorkerGate(gate: IRpcWorkerGate | null): void;
+    hasCustomProvider(): boolean;
+    canStartWorker(): boolean;
+    isWorkerIdle(): boolean;
+    startHost(): void;
+    attachWorker(prc: ChildProcess | NodeJS.Process, restarted?: boolean): SceneCommandProviderRegistration_2;
+    detachWorker(reason?: string): void;
+    requestWorker<T>(module: string, method: string, args: any[], timeout?: number): Promise<T>;
     publishSceneEvent(event: string): void;
     getInstance(): SceneRpcClient;
     isConnect(): boolean | undefined;
     startup(prc: ChildProcess | NodeJS.Process): SceneCommandProviderRegistration_2;
     startup(prc?: undefined): undefined;
     setCommandProvider(provider: ISceneCommandProvider_2): SceneCommandProviderRegistration_2;
+    private installCommandProvider;
     resetCommandProvider(): void;
+    private releaseIdleModuleMessages;
+    private clearCommandProvider;
     requestHostEditor<M extends keyof HostEditorMethods>(method: M, args: Parameters<HostEditorMethods[M]>): Promise<Awaited<ReturnType<HostEditorMethods[M]>>>;
     request<K extends keyof IPublicServiceManager, M extends keyof IPublicServiceManager[K]>(module: K, method: M, ...rest: Parameters<SceneServiceMethod<K, M>> extends [] ? [args?: [], options?: SceneCommandRequestOptions_2] : [args: Parameters<SceneServiceMethod<K, M>>, options?: SceneCommandRequestOptions_2]): Promise<Awaited<ReturnType<SceneServiceMethod<K, M>>>>;
     notify<K extends keyof IPublicServiceManager, M extends keyof IPublicServiceManager[K]>(module: K, method: M, args?: Parameters<SceneServiceMethod<K, M>>): void;
     executeLocal(module: string, method: string, args?: any[]): Promise<any>;
     dispose(): void;
+    private activeGate;
+    private workerStopping;
+    private routedProvider;
+    private requestThroughGate;
+    private takeDisplacedWorker;
     private ensureHostLocalExecutor;
     private disposeCommandProvider;
 }
@@ -18565,6 +18661,7 @@ export declare namespace SceneCommon {
         IEditorEvents,
         IEditorTarget,
         IPublicEditorService,
+        IEditorHostService,
         SCENE_TEMPLATE_TYPE,
         TSceneTemplateType,
         CREATE_TYPES,
@@ -18575,6 +18672,7 @@ export declare namespace SceneCommon {
         IReloadFromDiskResult,
         IEditorSyncDependency,
         IEditorSyncState,
+        ISceneReclaimBlockers,
         IBaseIdentifier,
         ICreateOptions,
         IExpectedCanvas,
@@ -18869,6 +18967,7 @@ declare class SceneHostLocalExecutor {
     constructor(modules?: SceneHostModules);
     executeLocal(module: string, method: string, args?: any[]): Promise<any>;
     dispose(): void;
+    releaseAbandonedOperations(): void;
 }
 declare interface SceneHostModules {
     textAssetHost?: typeof textAssetHost;
@@ -19046,6 +19145,9 @@ export declare class SceneSessionClient {
     readonly descriptor: SceneSessionDescriptor;
     constructor(descriptor: SceneSessionDescriptor);
     snapshot(signal?: AbortSignal): Promise<SceneSessionSnapshot>;
+    snapshot(signal?: AbortSignal, options?: {
+        ifRunning?: boolean;
+    }): Promise<SceneSessionSnapshot>;
     command(command: SceneSessionCommand, signal?: AbortSignal): Promise<SceneCommandResult>;
     events(version: SceneVersion, after: number, signal?: AbortSignal): Promise<SceneEventBatch>;
     private fetch;
@@ -19062,6 +19164,8 @@ export declare interface SceneSessionCommand extends SceneCommand {
 }
 declare class SceneSessionCoordinator {
     private readonly provider;
+    private readonly workerIdle;
+    private readonly worker;
     private epoch;
     private revision;
     private sequence;
@@ -19072,6 +19176,8 @@ declare class SceneSessionCoordinator {
     private listeners;
     private resourceNotifications;
     constructor(provider: () => ISceneCommandProvider_2 | null);
+    constructor(provider: () => ISceneCommandProvider_2 | null, workerIdle?: () => boolean, worker?: SceneSessionWorkerHooks);
+    isWorkerIdle(): boolean;
     get version(): SceneVersion_2;
     get cursor(): number;
     reset(): void;
@@ -19079,6 +19185,10 @@ declare class SceneSessionCoordinator {
     subscribe(listener: () => void): () => void;
     events(epoch: string, after: number): SceneEventBatch_2;
     read<T>(read: (provider: ISceneCommandProvider_2) => Promise<T>): Promise<T>;
+    read<T>(read: (provider: ISceneCommandProvider_2) => Promise<T>, options?: {
+        probe?: boolean;
+        prepare?: () => Promise<void>;
+    }): Promise<T>;
     request(module: string, method: string, args: any[], options?: SceneCommandRequestOptions_2): Promise<any>;
     command(command: SceneSessionCommand_2): Promise<SceneCommandResult_2>;
     private execute;
@@ -19151,6 +19261,11 @@ export declare interface SceneSessionSnapshot {
     dirty: boolean;
     canUndo: boolean;
     canRedo: boolean;
+    idle?: boolean;
+}
+declare interface SceneSessionWorkerHooks {
+    stopping?(): Promise<void> | null;
+    probeProvider?(): ISceneCommandProvider_2 | null;
 }
 declare class SceneUtil {
     static readonly Timeout: number;
@@ -19226,11 +19341,18 @@ declare class SceneWorker {
     private isRestarting;
     private isManualStop;
     private commandProviderRegistration;
+    autoRestart: boolean;
+    exitHook: ((exit: ISceneWorkerExit) => void) | null;
+    get pid(): number | null;
+    get restarting(): boolean;
     start(enginePath: string, projectPath: string): Promise<boolean>;
     stop(): Promise<boolean>;
+    private resetProcessState;
     private isCrashExit;
     private restart;
     registerListener(): Promise<void>;
+    registerListener(child?: ChildProcess, registration?: SceneCommandProviderRegistration_2 | null): Promise<void>;
+    private releaseModuleMessages;
     private releaseCommandProvider;
     on<TEvents extends Record<string, any>>(event: keyof TEvents, listener: TEvents[keyof TEvents] extends void ? () => void : (payload: TEvents[keyof TEvents]) => void): void;
     on(event: string, listener: (...args: any[]) => void): void;
@@ -19242,6 +19364,7 @@ declare class SceneWorker {
     emit(event: string, ...args: any[]): void;
     clear(event?: string): void;
 }
+declare type SceneWorkerState = 'stopped' | 'starting' | 'ready' | 'stopping';
 declare const scriptingRoutes: ({
     url: RegExp;
     handler(req: Request_2, res: Response_2, next: NextFunction): Promise<Response_2 | void>;
@@ -19382,6 +19505,7 @@ export declare function setCommandProvider(provider: ISceneCommandProvider): Sce
 declare function setLayer(node: Node_2, layer: number, deep: boolean): void;
 export declare function startSessionServer(options: SceneSessionServerOptions): Promise<SceneSessionServer>;
 declare function startupScene(enginePath: string, projectPath: string): Promise<void>;
+declare function startupScene(enginePath: string, projectPath: string, options?: ISceneWorkerPolicyInput): Promise<void>;
 export declare function startupWorker(projectPath: string): Promise<void>;
 declare function synchronizeLightProbeTransform(node: Node_2, preserveCoefficients?: boolean): void;
 declare type TEditorInstance = Scene | Node_2;
@@ -19706,6 +19830,7 @@ export declare class WorkerSceneCommandProvider implements ISceneCommandProvider
     request(module: string, method: string, args?: any[], options?: SceneCommandRequestOptions): Promise<any>;
     notify(module: string, method: string, args?: any[]): void;
     isConnect(): boolean | undefined;
+    detach(reason?: string): void;
     dispose(): void;
 }
 export { }
