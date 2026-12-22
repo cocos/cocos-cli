@@ -70,56 +70,41 @@ if (!shouldSkipMcpTypes) {
     // 默认生成 MCP types
     console.log(`📋 生成 MCP types...`);
     
-    // 在 Windows 上使用 npm.cmd 以确保能够正确执行
-    const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-
-    const maxRetries = 3;
-    let attempt = 0;
-
-    function runGenerateTypes() {
-        attempt++;
+    const maxAttempts = 3;
+    function runGenerateTypes(attempt = 1) {
         if (attempt > 1) {
             console.log(`🔄 重试生成 MCP types (第 ${attempt} 次尝试)...`);
         }
 
-        const generateTypes = spawn(npmCmd, ['run', 'generate:mcp-types'], {
-            stdio: 'inherit',
-            shell: true,
-            env: { ...process.env }, // 传递环境变量
-        });
+        // 直接启动生成器，避免超时时只终止 npm 或 shell 而留下仍在写文件的子进程。
+        const generateTypes = spawn(process.execPath, [
+            '--max-old-space-size=4096', '--import', 'tsx', path.join(__dirname, 'generate-mcp-types.ts'),
+        ], { stdio: 'inherit' });
 
-        generateTypes.on('error', (err) => {
+        generateTypes.once('error', (err) => {
             console.error(`❌ 启动 MCP types 生成失败: ${err.message}`);
             process.exit(1);
         });
 
-        // 添加超时保护（120秒）
+        // 超时只负责终止进程。统一在 close 后决定重试或启动 Jest，避免并发运行两套 E2E。
+        let timedOut = false;
         const timeout = setTimeout(() => {
+            timedOut = true;
             console.error('❌ MCP types 生成超时（120秒），强制终止');
             generateTypes.kill('SIGKILL');
-            handleFailure();
         }, 120000);
 
-        generateTypes.on('close', (code) => {
+        generateTypes.once('close', (code) => {
             clearTimeout(timeout);
-            if (code !== 0) {
-                console.error(`❌ MCP types 生成失败，退出码: ${code}`);
-                handleFailure();
-            } else {
-                // 成功，继续执行 Jest
-                runJest();
+            if (!timedOut && code === 0) return runJest();
+            if (!timedOut) console.error(`❌ MCP types 生成失败，退出码: ${code}`);
+            if (attempt >= maxAttempts) {
+                console.error(`❌ 已达到最大尝试次数 (${maxAttempts})，放弃生成`);
+                return process.exit(1);
             }
+            console.log(`⏳ 3秒后进行第 ${attempt + 1} 次尝试...`);
+            setTimeout(() => runGenerateTypes(attempt + 1), 3000);
         });
-
-        function handleFailure() {
-            if (attempt < maxRetries) {
-                console.log(`⏳ 3秒后进行第 ${attempt + 1} 次尝试...`);
-                setTimeout(runGenerateTypes, 3000);
-            } else {
-                console.error(`❌ 已达到最大重试次数 (${maxRetries})，放弃生成`);
-                process.exit(1);
-            }
-        }
     }
 
     runGenerateTypes();
