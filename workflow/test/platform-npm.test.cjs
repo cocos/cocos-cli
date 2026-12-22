@@ -19,29 +19,6 @@ const env = { ORG_UPLOAD_URL: 'ftp.example.test', ORG_FTP_USER: 'user', ORG_FTP_
     COCOS_NPM_URL: 'https://cdn.example.test/platform-fixtures' };
 const digest = contents => createHash('sha256').update(contents).digest('hex');
 
-test('bounded release work preserves input order and drains outstanding writes on failure', async () => {
-    const { mapReleaseItems } = require('../utils');
-    const gate = Promise.withResolvers();
-    const started = [];
-    const output = await mapReleaseItems([0, 1, 2], 2, async index => {
-        started.push(index);
-        if (index === 0) await gate.promise;
-        if (index === 2) gate.resolve();
-        return 'file-' + index;
-    });
-    assert.deepEqual(started, [0, 1, 2]);
-    assert.deepEqual(output, ['file-0', 'file-1', 'file-2']);
-    const failure = new Error('copy failed');
-    const events = [];
-    await assert.rejects(mapReleaseItems([0, 1, 2], 2, async index => {
-        events.push(index);
-        if (index === 0) throw failure;
-        await new Promise(resolve => setImmediate(resolve));
-        events.push('closed');
-    }), error => error === failure);
-    assert.deepEqual(events, [0, 1, 'closed']);
-});
-
 test('the CLI npm platform release verifies its exact lock and accepts a published build if the branch moves', async () => {
     const npmReleaseId = 'cli-123-2';
     const sha = 'a'.repeat(40);
@@ -284,27 +261,6 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
     record.artifactName = record.filename;
     const fresh = await preparePlatformNpmFiles({ ...request, files: [{ path: 'dist/index.js' }], releaseLockSha256 });
     assert.deepEqual(fresh.metadata.installPlatformDependencies, [prefix]);
-
-    // Let the second platform start first on the mirror, but keep lock order in the result.
-    const parallelLock = Buffer.from(JSON.stringify({ sud: commit, wechat: commit }));
-    const parallelDigest = digest(parallelLock);
-    const second = Promise.withResolvers();
-    const parallel = await preparePlatformNpmFiles({
-        ...request, releaseLockSha256: parallelDigest, sourceFetcher: async () => Response.json([{ sha: commit }]),
-        fetcher: async url => {
-            if (url.href === platformReleaseLockUrl(env.COCOS_NPM_URL, parallelDigest).href) return new Response(parallelLock);
-            const platform = url.href.includes('/wechat/') ? 'wechat' : 'sud';
-            if (url.pathname.endsWith('/release.json')) {
-                if (platform === 'sud') await second.promise;
-                return Response.json({ ...record, platform });
-            }
-            if (platform === 'wechat') second.resolve();
-            return new Response(await fs.readFile(archive));
-        },
-    });
-    assert.deepEqual(parallel.metadata.installPlatformDependencies, [prefix, 'packages/platforms/wechat/']);
-    assert.deepEqual(parallel.files.filter(file => file.path.endsWith('/package.json')).map(file => file.path),
-        [prefix + 'package.json', 'packages/platforms/wechat/package.json']);
     assert.ok(fresh.files.some(file => file.path === prefix + 'dist/config.ccc'));
     const stale = await preparePlatformNpmFiles({ ...request, files: [...original, { path: 'packages/platforms/stale/package.json' }],
         releaseLockSha256 });

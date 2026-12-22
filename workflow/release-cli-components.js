@@ -12,7 +12,7 @@ const platformNpm = require('./release-platform-npm.cjs');
 const { npmComponentsDefaults, npmComponentsChannel, partnerName } = require('./platform-npm-record.cjs');
 const platformProtection = require('./republish-platform-npm.cjs');
 const { downloadRoot, enginePartsFilename } = require('./sdk-archive-url');
-const { mapReleaseItems, publishArchive, zipArchive } = require('./utils');
+const { publishArchive, zipArchive } = require('./utils');
 
 function cliNpmReleaseId(env = process.env) {
     const { GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: attempt } = env;
@@ -84,11 +84,11 @@ async function stageNpmPlatforms(root, staging, { repository, downloadBase, part
         const channel = npmComponentsChannel(partner);
         const staged = file => file.replace(/^(packages\/platforms\/[^/]+)/, '$1@' + channel);
 
-        await mapReleaseItems(prepared.files, 8, async file => {
+        for (const file of prepared.files) {
             const destination = path.join(staging, staged(file.path));
             await fs.mkdir(path.dirname(destination), { recursive: true });
             await fs.writeFile(destination, file.content, { mode: file.mode, flag: 'wx' });
-        });
+        }
         await releaseFiles.installPlatformDependencies(staging, prepared.metadata.installPlatformDependencies.map(staged));
         if (identity) {
             for (const { name } of prepared.metadata.protectedPlatforms) loaders.push(name + '@' + channel);

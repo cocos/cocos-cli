@@ -5,7 +5,6 @@ const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, posix } = require('node:path');
 const tar = require('tar');
-const { mapReleaseItems } = require('./utils');
 const { downloadFromMirror } = require('./release-engine-sdk');
 const { assertPinkBuildEntries, MissingPinkEntryError } = require('./pink-build-entries.cjs');
 const { receiptName, platformNpmRoot, platformReleaseLockDirectory, platformReleaseLockUrl, parsePlatformReleaseLock, maxLockBytes,
@@ -225,8 +224,7 @@ async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.e
     if (dryRun) return { files, metadata };
 
     const result = files.filter(file => !file.path.startsWith('packages/platforms/'));
-    // Each download has its own workspace. Merge verified inputs in lock order, independent of network timing.
-    const packages = await mapReleaseItems(Object.entries(lock), 3, async ([platform, commit]) => {
+    for (const [platform, commit] of Object.entries(lock)) {
         const prefix = 'packages/platforms/' + platform + '/';
         const url = platformNpmRoot(downloadBase, platform, commit, releaseId).href;
         const workspace = await fs.mkdtemp(join(tmpdir(), 'cocos-platform-npm-'));
@@ -257,14 +255,13 @@ async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.e
                 throw new Error('Platform npm archive digest or size mismatch: ' + name);
             }
             const { inputs, hasDependencies } = await readPlatformNpm(archive, workspace, { platform }, record, target, keyIdentity);
-            return { prefix, inputs, hasDependencies };
+            if (hasDependencies) metadata.installPlatformDependencies.push(prefix);
+            for (const file of inputs) {
+                result.push({ ...file, path: prefix + file.path });
+            }
         } finally {
             await fs.rm(workspace, { recursive: true, force: true });
         }
-    });
-    for (const { prefix, inputs, hasDependencies } of packages) {
-        if (hasDependencies) metadata.installPlatformDependencies.push(prefix);
-        for (const file of inputs) result.push({ ...file, path: prefix + file.path });
     }
     if (!npmComponents) await assertCurrentPlatformCommits(lock, token, sourceFetcher);
     return { files: result, metadata };
