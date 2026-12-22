@@ -19,6 +19,114 @@ const env = { ORG_UPLOAD_URL: 'ftp.example.test', ORG_FTP_USER: 'user', ORG_FTP_
     COCOS_NPM_URL: 'https://cdn.example.test/platform-fixtures' };
 const digest = contents => createHash('sha256').update(contents).digest('hex');
 
+test('the CLI npm platform release verifies its exact lock and accepts a published build if the branch moves', async () => {
+    const npmReleaseId = 'cli-123-2';
+    const sha = 'a'.repeat(40);
+    const lock = Buffer.from(JSON.stringify({ releaseId: npmReleaseId, platforms: {
+        sudv2: { commit: sha, sha256: 'b'.repeat(64) },
+        wechat: { commit: 'c'.repeat(40), sha256: 'd'.repeat(64) },
+    } }));
+    const lockSha256 = digest(lock);
+    const request = {
+        files: [], dryRun: true, downloadBase: env.COCOS_NPM_URL, npmReleaseId, npmComponents: true, releaseLockSha256: lockSha256,
+        fetcher: async url => {
+            assert.equal(url.href, platformReleaseLockUrl(env.COCOS_NPM_URL, lockSha256).href);
+            return new Response(lock);
+        },
+        sourceFetcher: async () => assert.fail('A pinned npm platform release must not consult the current branch HEAD'),
+    };
+    const { metadata } = await preparePlatformNpmFiles(request);
+    assert.equal(metadata.platformReleaseLockSha256, lockSha256);
+    assert.deepEqual(metadata.protectedPlatforms.map(item => item.name), ['sudv2', 'wechat']);
+    await assert.rejects(preparePlatformNpmFiles({ ...request, npmReleaseId: 'cli-123-1' }), /Expected a versioned platform release lock/);
+    await assert.rejects(preparePlatformNpmFiles({ ...request, releaseLockSha256: '' }), /requires its published lock/);
+});
+
+test('a CDN npm platform package must carry the matching server-managed key identity', async t => {
+    const root = await fs.mkdtemp(join(tmpdir(), 'platform-npm-key-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const releaseId = 'cli-123-2';
+    const platform = 'sudv2';
+    const commit = 'a'.repeat(40);
+    const keyIdentity = { releaseId, channelCode: 'cocos-cli', platformCode: 'openpaas', environment: 'fat' };
+    const manifest = { name: platform, version: '1.0.0', cocosPlatformTargets: targets,
+        contributes: { builder: { register: true, platform: 'openpaas', config: './loader/config.cjs' } } };
+    const payload = {
+        'loader/loader.cjs': 'loader',
+        'loader/config.cjs': 'config',
+        'loader/modules.json': '["dist/config.js"]',
+        'loader/darwin-arm64/platform-loader.node': 'mac loader',
+        'loader/win32-x64/platform-loader.node': 'windows loader',
+        'dist/config.ccc': 'encrypted config',
+    };
+    const filename = 'sudv2-1.0.0.tgz';
+    const archive = join(root, filename);
+    for (const [name, content] of Object.entries(payload)) {
+        const file = join(root, name);
+        await fs.mkdir(dirname(file), { recursive: true });
+        await fs.writeFile(file, content);
+    }
+    async function unpack(archiveIdentity, receiptIdentity, npmComponents = true, release = {}) {
+        await fs.writeFile(join(root, 'package.json'), JSON.stringify({ ...manifest, cocosPlatformKey: archiveIdentity }));
+        await tar.c({ file: archive, cwd: root, prefix: 'package/', gzip: true }, ['package.json', ...Object.keys(payload)]);
+        const zip = await fs.readFile(archive);
+        const record = { platform, commit, filename, artifactName: filename, targets,
+            sha256: digest(zip), bytes: zip.length, keyIdentity: receiptIdentity };
+        const lock = JSON.stringify({ releaseId, platforms: { [platform]: { commit, sha256: record.sha256 } } });
+        const lockSha256 = digest(lock);
+        const base = env.COCOS_NPM_URL;
+        return preparePlatformNpmFiles({
+            files: [{ path: 'packages/platforms/embedded/package.json' }], downloadBase: base, npmComponents, ...release,
+            target: 'win32-x64', releaseLockSha256: '', sourceToken: 'fixture',
+            sourceFetcher: () => npmComponents ? assert.fail('Use the published CDN lock') : Promise.resolve(Response.json([{ sha: commit }])),
+            fetcher: async url => {
+                if (url.href === base + '/locks/latest.json') return Response.json({ sha256: lockSha256 });
+                if (url.href === platformReleaseLockUrl(base, lockSha256).href) return new Response(lock);
+                if (url.href === base + '/' + releaseId + '/sudv2/release.json') return Response.json(record);
+                assert.equal(url.href, base + '/' + releaseId + '/sudv2/' + filename);
+                return new Response(zip);
+            },
+        });
+    }
+    const { files } = await unpack(keyIdentity, keyIdentity);
+    assert.ok(files.some(file => file.path === 'packages/platforms/sudv2/loader/win32-x64/platform-loader.node'));
+    assert.ok(files.every(file => file.path.startsWith('packages/platforms/sudv2/')));
+    await assert.rejects(unpack(undefined, keyIdentity), /archive is missing its server-managed key identity/);
+    await assert.rejects(unpack(keyIdentity, keyIdentity, false), /server-managed platform package in the SDK/);
+    await assert.rejects(unpack(keyIdentity, undefined, false), /server-managed platform package in the SDK/);
+    await assert.rejects(unpack(keyIdentity, { ...keyIdentity, environment: 'dev' }), /record is missing its server-managed key identity/);
+    await assert.rejects(unpack(keyIdentity, { ...keyIdentity, environment: 'prod' }), /record is missing its server-managed key identity/);
+    await assert.rejects(unpack(keyIdentity, { ...keyIdentity, channelCode: 'pink' }), /record is missing its server-managed key identity/);
+    await assert.rejects(unpack(keyIdentity, { ...keyIdentity, platformCode: 'wechatgame' }), /archive is missing its server-managed key identity/);
+    const wrongPlatform = { ...keyIdentity, platformCode: 'wechatgame' };
+    await assert.rejects(unpack(wrongPlatform, wrongPlatform), /archive is missing its server-managed key identity/);
+    const noCode = { ...keyIdentity, platformCode: undefined };
+    await assert.rejects(unpack(noCode, noCode), /record is missing its server-managed key identity/);
+    // The package of another partner or environment is taken only by a release that names them.
+    const other = { ...keyIdentity, channelCode: 'partner-b', environment: 'prod' };
+    await assert.rejects(unpack(other, other), /record is missing its server-managed key identity/);
+    await assert.rejects(unpack(other, other, true, { partner: 'partner-b' }), /record is missing its server-managed key identity/);
+    await assert.rejects(unpack(keyIdentity, other, true, { partner: 'partner-b', environment: 'prod' }), /archive is missing its server-managed key identity/);
+    assert.ok((await unpack(other, other, true, { partner: 'partner-b', environment: 'prod' })).files.length);
+    manifest.contributes.pinkBuilder = { customExtensionHost: './loader/extension-host.cjs' };
+    await assert.rejects(unpack(keyIdentity, keyIdentity), /missing.*extension-host\.cjs/i);
+    payload['loader/extension-host.cjs'] = 'host';
+    await fs.writeFile(join(root, 'loader/extension-host.cjs'), 'host');
+    assert.ok((await unpack(keyIdentity, keyIdentity)).files.some(file => file.path.endsWith('/loader/extension-host.cjs')));
+    manifest.contributes.pinkBuildPlatforms = [{ config: './dist/config.js' }];
+    await assert.rejects(unpack(undefined, undefined, false), error =>
+        error instanceof require('../release-platform-npm.cjs').StalePlatformNpmError && error.forceRebuild);
+    await assert.rejects(unpack(keyIdentity, keyIdentity), /Missing PinK platform entry: sudv2\/dist\/config.js/);
+    manifest.contributes.pinkBuildPlatforms[0].config = './loader/config.cjs';
+    manifest.contributes.pinkBuildPlugins = [{ hooks: './loader/config.cjs', editorHooks: './loader/pink-1.cjs' }];
+    await assert.rejects(unpack(keyIdentity, keyIdentity), /Missing PinK platform entry: sudv2\/loader\/pink-1.cjs/);
+    payload['loader/pink-1.cjs'] = 'editor';
+    await fs.writeFile(join(root, 'loader/pink-1.cjs'), 'editor');
+    assert.ok((await unpack(keyIdentity, keyIdentity)).files.some(file => file.path.endsWith('/loader/pink-1.cjs')));
+    manifest.contributes.pinkBuilder.customView = './dist/view/build-config.js';
+    await assert.rejects(unpack(keyIdentity, keyIdentity), /missing.*build-config\.js/i);
+});
+
 test('the FTP origin reuses the verified archive for the same platform commit after re-encryption', async t => {
     const root = await fs.mkdtemp(join(tmpdir(), 'platform-npm-cdn-'));
     t.after(() => fs.rm(root, { recursive: true, force: true }));

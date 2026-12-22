@@ -250,6 +250,7 @@ export const SchemaAnimationMaskJoint: z.ZodType<any> = z.lazy(() => z.object({
 export const SchemaAnimationMaskDump = z.object({
     version: z.literal(1).describe('Animation mask DTO schema version'), // DTO 版本
     assetUuid: z.string().min(1).describe('AnimationMask asset UUID'), // AnimationMask 资源 UUID
+    rootEnabled: z.boolean().optional().describe('Whether the empty-path root joint is enabled when present in the source'), // 仅源文件存在根关节时返回
     joints: z.array(SchemaAnimationMaskJoint).describe('Animation mask joint tree'), // 关节遮罩树
 }).describe('Stable AnimationMask DTO for panel and CLI consumption'); // 面板/CLI 专用稳定 AnimationMask DTO
 export const SchemaAnimationMaskChanges = z.array(z.object({

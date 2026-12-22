@@ -32,6 +32,11 @@ const config: IPlatformBuildPluginConfig = {
 
     options: {
         ...baseNativeCommonOptions,
+        // 平台面板显示脚本加密及任务调度配置，覆盖原生公共配置的隐藏设置。
+        encrypted: { ...baseNativeCommonOptions.encrypted, hidden: false },
+        xxteaKey: { ...baseNativeCommonOptions.xxteaKey, hidden: false },
+        compressZip: { ...baseNativeCommonOptions.compressZip, hidden: false },
+        JobSystem: { ...baseNativeCommonOptions.JobSystem, hidden: false },
         packageName: {
             label: 'i18n:ohos.options.package_name',
             type: 'string',

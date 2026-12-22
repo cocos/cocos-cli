@@ -167,6 +167,8 @@ export interface IBuildCommonOptions {
     mainBundleCompressionType: BundleCompressionType;
     mainBundleIsRemote: boolean;
     server?: string; // 服务器地址
+    /** Use the persistent host's built-in resource server for this build. */
+    useBuiltinServer?: boolean;
     startSceneAssetBundle: boolean; // 配置初始场景为远程包
     bundleCommonJs?: string;
     binGroupConfig?: IBinGroupConfig;

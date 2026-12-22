@@ -1,5 +1,4 @@
 import {
-    Animation,
     AnimationClip,
     Node,
 } from 'cc';
@@ -56,7 +55,7 @@ import {
     loadAnimationClip,
     queryAnimationClipsInfo,
     queryNodeAnimationData,
-    rebindAnimationComponentClip,
+    rebindNodeAnimationClip,
     resolveAnimationClip,
 } from './animation/clip-library';
 import {
@@ -619,10 +618,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
         if (saved) {
             await this._restoreCurrentClipAfterSelfSave(session.clipUuid, state.clip, savedSnapshot, propertyMetadataContext);
             const currentState = await this._getAnimationState(session.clipUuid);
-            const animComp = queryAnimationComponent(rootNode);
-            if (animComp instanceof Animation) {
-                rebindAnimationComponentClip(animComp, currentState.clip);
-            }
+            rebindNodeAnimationClip(rootNode, currentState.clip);
             this._markSelfSavedClipRefresh(session.clipUuid);
             if (options.saveScene === true) {
                 await this._saveSceneForAnimationSession(session);
@@ -806,9 +802,8 @@ export class AnimationService extends BaseService<Record<string, any>> implement
             return;
         }
         const rootNode = this._getSessionRootNode();
-        const animComp = queryAnimationComponent(rootNode);
-        if (clip && animComp instanceof Animation) {
-            rebindAnimationComponentClip(animComp, clip);
+        if (clip) {
+            rebindNodeAnimationClip(rootNode, clip);
         }
         this._animationStates.reset(uuid);
         await this._getAnimationState(uuid);
@@ -822,10 +817,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
             return;
         }
         const rootNode = this._getSessionRootNode();
-        const animComp = queryAnimationComponent(rootNode);
-        if (animComp instanceof Animation) {
-            rebindAnimationComponentClip(animComp, currentState.clip);
-        }
+        rebindNodeAnimationClip(rootNode, currentState.clip);
     }
 
     private _disposeSession(): void {

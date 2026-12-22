@@ -152,8 +152,7 @@ export function queryAnimationComponent(node: Node): Animation | animation.Anima
 }
 
 export function isUsingBakedAnimation(rootNode: Node): boolean {
-    const animComp = queryAnimationComponent(rootNode);
-    return animComp instanceof SkeletalAnimation && Boolean(animComp.useBakedAnimation);
+    return Boolean(rootNode.getComponent(SkeletalAnimation)?.useBakedAnimation);
 }
 
 export function isSkeletonClip(uuid: string, rootNode?: Node | null): boolean {

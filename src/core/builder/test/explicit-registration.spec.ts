@@ -275,6 +275,54 @@ describe('explicit build registration', () => {
         } finally { rmSync(root, { recursive: true, force: true }); }
     });
 
+    it('updates the Builder cache, settings and configuration queries without renaming the platform', async () => {
+        const manager = new PluginManager();
+        const input = platform('web-a');
+        input.config.displayName = 'Registered';
+        input.config.assetBundleConfig = { platformType: 'web', supportedCompressionTypes: ['none'] };
+        input.config.textureCompressConfig = { platformType: 'web', support: { rgb: [], rgba: [] } };
+        await manager.registerContribution(input);
+        const defaults = structuredClone(configuration.getDefaultConfig());
+        const readNames = () => [
+            manager.platformConfig['web-a'].name,
+            manager.queryPlatformConfig()[0].displayName,
+            manager.getTexturePlatformConfigs()['web-a'].name,
+            manager.queryBundleConfig().web.platformConfigs['web-a'].platformName,
+            manager.queryTextureCompressConfig().platformRenderConfigs.web.platformConfigs['web-a'].platformName,
+        ];
+        const title = async () => (await registry.getMetadata()).find(node => node.id === 'builder.platforms.web-a')!.title;
+        const originalTitle = await title();
+        expect(originalTitle).toContain('Registered');
+        expect(readNames()).toEqual(Array(5).fill('Registered'));
+        const names = { 'web-a': ' Mobile ' };
+        manager.updatePlatformDisplayNames(names);
+        names['web-a'] = 'Mutated';
+        expect(readNames()).toEqual(Array(5).fill('Mobile'));
+        expect(await title()).toBe(originalTitle.replace('Registered', 'Mobile'));
+        expect(manager.getRegisteredPlatforms()).toEqual(['web-a']);
+        expect(configuration.getDefaultConfig()).toEqual(defaults);
+        expect(input.config.displayName).toBe('Registered');
+        manager.updatePlatformDisplayNames({});
+        expect(readNames()).toEqual(Array(5).fill('Registered'));
+        expect(await title()).toBe(originalTitle);
+    });
+
+    it('applies names supplied before registration and replaces the entire map atomically', async () => {
+        const manager = new PluginManager();
+        manager.updatePlatformDisplayNames({ 'web-a': 'First' });
+        await manager.registerContribution(platform('web-a'));
+        expect(manager.platformConfig['web-a'].name).toBe('First');
+        expect(() => manager.updatePlatformDisplayNames({ 'web-a': 'Partial', other: ' ' })).toThrow(TypeError);
+        expect(() => manager.updatePlatformDisplayNames({ constructor: 'Invalid' })).toThrow(TypeError);
+        expect(manager.queryPlatformConfig()[0].displayName).toBe('First');
+        manager.updatePlatformDisplayNames({ 'web-b': 'Second' });
+        await manager.registerContribution(platform('web-b'));
+        expect(manager.queryPlatformConfig().map(item => item.displayName)).toEqual(['web-a', 'Second']);
+        const other = new PluginManager();
+        await other.registerContribution(platform('web-b'));
+        expect(other.queryPlatformConfig()[0].displayName).toBe('web-b');
+    });
+
     it('reports native template instances using registered platform capabilities', async () => {
         const manager = new PluginManager();
         const input = platform('partner-windows');

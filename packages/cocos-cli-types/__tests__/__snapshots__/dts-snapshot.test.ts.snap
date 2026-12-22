@@ -506,6 +506,7 @@ export declare interface AnimationMaskChange {
     recursive?: boolean;
 }
 export declare interface AnimationMaskDump {
+    rootEnabled?: boolean;
     version: 1;
     assetUuid: string;
     joints: AnimationMaskJoint[];
@@ -3620,8 +3621,10 @@ export declare namespace CoreBuilderIndex {
         queryBuildConfig_2 as queryBuildConfig,
         queryBundleConfig_2 as queryBundleConfig,
         queryTextureCompressConfig_2 as queryTextureCompressConfig,
+        updatePlatformDisplayNames_2 as updatePlatformDisplayNames,
         queryPlatformConfig_2 as queryPlatformConfig,
         getPlatformBuildSchema_2 as getPlatformBuildSchema,
+        queryPlatformBuildSchema,
         refreshDisplayI18nFields_2 as refreshDisplayI18nFields,
         createBuildTemplate_2 as createBuildTemplate,
         checkBuildOption_2 as checkBuildOption,
@@ -4501,6 +4504,7 @@ export declare interface IBuildCommonOptions {
     mainBundleCompressionType: BundleCompressionType;
     mainBundleIsRemote: boolean;
     server?: string;
+    useBuiltinServer?: boolean;
     startSceneAssetBundle: boolean;
     bundleCommonJs?: string;
     binGroupConfig?: IBinGroupConfig;
@@ -6593,6 +6597,12 @@ export declare interface PlatformConfigItem {
     createTemplateLabel?: string;
     supportTextureCompress: boolean;
     customBuildStages?: IBuildStageItem[];
+    locked?: true;
+}
+export declare interface PlatformKeyHold {
+    signIn: string;
+    run<T>(task: () => Promise<T>): Promise<T>;
+    release(): void;
 }
 export declare interface PlatformPackageOptionMap {
     'web-desktop': webDesktopOptions;
@@ -6686,7 +6696,10 @@ export declare class PluginManager extends EventEmitter_2 {
     private platformPkgPriorities;
     protected readonly pkgPriorities: Record<string, number>;
     packageRegisterInfo: Map<string, InternalPackageInfo>;
+    private platformDisplayNames;
     private platformRegisterInfoPool;
+    private lockedPlatforms;
+    private keyedPlatforms;
     private externalDiscovery;
     private readonly scannedPlatformPaths;
     private readonly ensuringPlatforms;
@@ -6701,6 +6714,10 @@ export declare class PluginManager extends EventEmitter_2 {
     registerContribution(input: BuildRegistration): Promise<void>;
     private applyRegistration;
     private scanPlatforms;
+    private unlockPlatform;
+    private keyedPlatform;
+    private recheckPlatformKey;
+    usePlatformKey(platform: string): Promise<PlatformKeyHold | undefined>;
     init(): Promise<void>;
     registerAllPlatform(): Promise<void>;
     private resolvePlatformInfo;
@@ -6736,6 +6753,8 @@ export declare class PluginManager extends EventEmitter_2 {
     private checkPluginOptions;
     shouldGenerateOptions(platform: Platform | string): boolean;
     getOptionsByPlatform<P extends Platform | string>(platform: P): Promise<IBuildTaskOption>;
+    updatePlatformDisplayNames(names: Record<string, string>): void;
+    private refreshPlatformNames;
     getTexturePlatformConfigs(): Record<string, ITextureCompressConfig>;
     private cloneDisplayOptions;
     private cloneConfigItem;
@@ -6821,6 +6840,7 @@ export declare function queryBundleConfig(): Promise<Record<string, BundleQueryC
 declare function queryBundleConfig_2(): Record<string, BundleQueryConfig_2>;
 export declare function queryDefaultBuildConfigByPlatform(platform: Platform): Promise<IBuildTaskOption<string>>;
 declare function queryDefaultBuildConfigByPlatform_2(platform: Platform_2): Promise<IBuildTaskOption_2<string>>;
+declare function queryPlatformBuildSchema(platform: Platform_2 | string): Promise<PlatformBuildSchema_2>;
 export declare function queryPlatformConfig(): Promise<PlatformConfigItem[]>;
 declare function queryPlatformConfig_2(): PlatformConfigItem_2[];
 export declare function queryTextureCompressConfig(): Promise<TextureCompressFullRenderConfig>;
@@ -7664,6 +7684,8 @@ export declare interface TypedEventEmitter<T extends { [event: string]: (...args
         removeListener<K extends keyof T>(event: K, listener: T[K]): this;
         setMaxListeners(n: number): this;
 }
+export declare function updatePlatformDisplayNames(names: Record<string, string>): Promise<void>;
+declare function updatePlatformDisplayNames_2(names: Record<string, string>): void;
 export declare function upload(platform: Platform, dest: string, accessToken?: string): Promise<IBuildResultData>;
 export declare type Url = string;
 export declare interface UserCompressConfig {
@@ -12103,6 +12125,7 @@ export declare interface AnimationMaskChange {
     recursive?: boolean;
 }
 export declare interface AnimationMaskDump {
+    rootEnabled?: boolean;
     version: 1;
     assetUuid: string;
     joints: AnimationMaskJoint[];

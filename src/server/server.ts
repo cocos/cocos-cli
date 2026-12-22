@@ -9,7 +9,8 @@ import { socketService } from './socket';
 import { consoleLogService } from './console-log';
 import { middlewareService } from './middleware';
 import { cors } from './utils/cors';
-import { createRequestGuard, RequestGuardConfig } from './utils/request-guard';
+import { createRequestGuard, isAllowedHostHeader, RequestGuardConfig } from './utils/request-guard';
+import { buildResourceRoute, clearBuildPaths, serveBuildResource } from './build-resources';
 import path from 'path';
 import { IMiddlewareContribution } from './interfaces';
 
@@ -33,6 +34,10 @@ export class ServerService {
         cert: '',// HTTPS 证书文件路径
         ca: '',// 证书的签发请求文件 csr ，没有可省略
     };
+
+    public get isRunning() {
+        return !!this.server?.listening;
+    }
 
     public get url() {
         if (this.server && this.server.listening) {
@@ -69,6 +74,7 @@ export class ServerService {
     }
 
     async stop(): Promise<void> {
+        clearBuildPaths();
         const server = this.server;
         if (!server) return;
 
@@ -215,6 +221,15 @@ export class ServerService {
     }
 
     init() {
+        // Registered build files support device origins; control routes retain their guard.
+        this.app.get(buildResourceRoute, (req, res) => {
+            if (!isAllowedHostHeader(req.headers.host, this.requestGuardConfig)) {
+                res.status(403).send('403 - Host not allowed');
+                return;
+            }
+            res.setHeader('Access-Control-Allow-Origin', '*');
+            void serveBuildResource(req, res);
+        });
         this.app.use(createRequestGuard(() => this.requestGuardConfig));
         this.app.use(cors);
         this.app.use(compression());

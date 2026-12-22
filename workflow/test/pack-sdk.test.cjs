@@ -18,6 +18,18 @@ function write(root, relative, content) {
 function fixture(t, kind = 'cli', version = '4.0.0') {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cocos-sdk-pack-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    // Local snapshots must not use a release runner's CDN or protection checkout.
+    if (kind === 'cli') {
+        const keys = ['COCOS_NPM_URL', 'COCOS_RELEASE_EXTENSION_DIR', 'COCOS_RELEASE_EXTENSION_REQUIRED',
+            'COCOS_RELEASE_EXTENSION_REPO', 'COCOS_RELEASE_EXTENSION_REVISION'];
+        const saved = keys.map(key => process.env[key]);
+        t.after(() => keys.forEach((key, index) => {
+            if (saved[index] === undefined) delete process.env[key];
+            else process.env[key] = saved[index];
+        }));
+        for (const key of keys) delete process.env[key];
+        process.env.COCOS_RELEASE_EXTENSION_DIR = root;
+    }
     const source = path.join(root, 'source');
     write(source, 'package.json', { name: `test-${kind}`, version, scripts: { postinstall: 'exit 99' }, devDependencies: { unused: '*' } });
     for (const relative of REQUIRED[kind]) write(source, relative, 'prepared');
@@ -103,6 +115,141 @@ test('CLI snapshot keeps platform runtime assets while omitting adapter sources,
     assert.equal(fs.readFileSync(path.join(options.output, platform, 'dist/index.js'), 'utf8'), 'run();\n');
     assert(!files.includes('static/tools/foreign/tool'));
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.output, 'static/tools/manifest.json'))), { keystore });
+});
+
+test('local SDK plugins keep their runtime dependency tree without duplicating hoisted packages', async t => {
+    const options = fixture(t);
+    const prefix = 'packages/platforms/example/';
+    const shared = { shared: '1.0.0' };
+    write(options.source, 'package.json', { name: 'cli', version: '4.0.0', dependencies: shared });
+    write(options.source, prefix + 'package.json', {
+        name: 'example', dependencies: { runtime: '1.0.0', ...shared }, devDependencies: { unused: '*' },
+    });
+    write(options.source, prefix + 'dist/hooks.js', "module.exports = require('runtime') + require('shared');");
+    for (const [name, code] of Object.entries({ runtime: "require('nested')", nested: '3', shared: '7', unused: '1' })) {
+        const dir = (name === 'shared' ? '' : prefix) + 'node_modules/' + name + '/';
+        write(options.source, dir + 'package.json', { name, version: '1.0.0', dependencies: name === 'runtime' ? { nested: '*' } : {} });
+        write(options.source, dir + 'index.js', 'module.exports = ' + code);
+    }
+    await packSdk(options);
+    assert.equal(require(path.join(options.output, prefix, 'dist/hooks.js')), 10);
+    assert.ok(!fs.existsSync(path.join(options.output, prefix, 'node_modules/unused')));
+    const manifest = JSON.parse(fs.readFileSync(path.join(options.output, 'cli-sdk.json')));
+    assert.equal(manifest.files.filter(file => file.path === 'node_modules/shared/index.js').length, 1);
+});
+
+test('local SDK resolves dotted PinK entry names when the .js suffix is omitted', async t => {
+    const options = fixture(t);
+    const prefix = 'packages/platforms/example/';
+    const config = './dist/pink.config';
+    write(options.source, prefix + 'package.json', {
+        name: 'example', contributes: { pinkBuildPlatforms: [{ config }] },
+    });
+    write(options.source, prefix + 'dist/pink.config.js', 'module.exports = { ready: true };');
+    await packSdk(options);
+    assert.deepEqual(require(path.join(options.output, prefix, config)), { ready: true });
+});
+
+test('explicit PinK script suffixes must match the packaged file', async t => {
+    const options = fixture(t);
+    const prefix = 'packages/platforms/example/';
+    for (const suffix of ['js', 'cjs']) {
+        const hooks = './dist/pink.hooks.' + suffix;
+        write(options.source, prefix + 'package.json', {
+            name: 'example', contributes: { pinkBuildPlugins: [{ hooks }] },
+        });
+        write(options.source, prefix + hooks + '.js', 'module.exports = {};');
+        await assert.rejects(packSdk(options), { message: 'Missing PinK platform entry: example/' + hooks.slice(2) });
+    }
+});
+
+test('local SDK packaging walks the loader directory and keeps only the target OS and architecture', async t => {
+    const options = fixture(t);
+    const prefix = 'packages/platforms/example/loader/';
+    const host = process.platform + '-' + process.arch;
+    const otherArch = process.arch === 'x64' ? 'arm64' : 'x64';
+    const targets = [host, process.platform + '-' + otherArch, (process.platform === 'darwin' ? 'win32' : 'darwin') + '-' + process.arch];
+    write(options.source, 'packages/platforms/example/package.json', { name: 'example', cocosPlatformTargets: targets });
+    for (const target of targets) write(options.source, prefix + target + '/platform-loader.node', target);
+    for (const name of ['config.cjs', 'loader.cjs', 'private.js']) write(options.source, prefix + name, 'data');
+    write(options.source, prefix + 'modules.json', ['dist/config.js']);
+    write(options.source, 'packages/platforms/example/dist/config.ccc', 'encrypted');
+    const expected = ['config.cjs', 'loader.cjs', 'modules.json', host + '/platform-loader.node'].sort();
+    const loaders = files => files.filter(name => name.startsWith(prefix)).map(name => name.slice(prefix.length)).sort();
+    const release = await require('../release-files').collectReleaseFiles(options.source, []);
+    assert.deepEqual(loaders(release.files), expected);
+    await packSdk(options);
+    const manifest = JSON.parse(fs.readFileSync(path.join(options.output, 'cli-sdk.json')));
+    assert.deepEqual(loaders(manifest.files.map(file => file.path)), expected);
+});
+
+test('both SDK entry points reject local plugins without a usable host loader', async t => {
+    const { collectReleaseFiles } = require('../release-files');
+    const { prepareReleaseFiles } = require('../release-extension.cjs');
+    const options = fixture(t);
+    const prefix = 'packages/platforms/example/';
+    const host = process.platform + '-' + process.arch;
+    const foreign = (process.platform === 'darwin' ? 'win32' : 'darwin') + '-' + process.arch;
+    const plugin = { name: 'example', contributes: { builder: { config: './loader/config.cjs' } } };
+    for (const file of ['config.cjs', 'loader.cjs', 'modules.json', foreign + '/platform-loader.node']) {
+        write(options.source, prefix + 'loader/' + file, 'data');
+    }
+    async function check(targets, error) {
+        write(options.source, prefix + 'package.json', { ...plugin, cocosPlatformTargets: targets });
+        const { files } = await collectReleaseFiles(options.source, []);
+        await assert.rejects(prepareReleaseFiles({
+            root: options.source, target: 'release', files: files.map(path => ({ path })),
+        }), error);
+        await assert.rejects(packSdk(options), error);
+        assert.ok(!fs.existsSync(options.output));
+    }
+    await check(undefined, /Missing platform loader: packages\/platforms\/example/);
+    await check([host, foreign], /Missing platform loader: packages\/platforms\/example/);
+    write(options.source, prefix + 'loader/' + host + '/platform-loader.node', host);
+    await check([foreign], /Platform plugin example does not support/);
+    plugin.contributes.builder.hooks = './loader/hooks.cjs';
+    await check([host], /Missing platform loader: .*\/hooks\.cjs/);
+    write(options.source, prefix + 'loader/hooks.cjs', 'data');
+    plugin.contributes.pinkBuilder = { customExtensionHost: './loader/extension-host.cjs' };
+    await check([host], /Missing platform loader: .*\/extension-host\.cjs/);
+    plugin.contributes.pinkBuilder.customExtensionHost = 'loader/extension-host.cjs';
+    await check([host], /Missing platform loader: .*\/extension-host\.cjs/);
+    write(options.source, prefix + 'loader/extension-host.cjs', 'data');
+    plugin.contributes.pinkBuilder.customView = './dist/view/build-config.js';
+    await check([host], /Missing platform entry: .*\/dist\/view\/build-config\.js/);
+    write(options.source, prefix + 'dist/view/build-config.js', 'data');
+    plugin.contributes.builder.config = 'loader/config.cjs';
+    for (const name of ['config.cjs', 'loader.cjs', 'modules.json']) {
+        fs.unlinkSync(path.join(options.source, prefix, 'loader', name));
+        await check(undefined, { message: 'Missing platform loader: ' + prefix + 'loader/' + name });
+        write(options.source, prefix + 'loader/' + name, 'data');
+    }
+    write(options.source, prefix + 'loader/modules.json', ['dist/config.js', 'dist/hooks.cjs']);
+    await check(undefined, /missing encrypted modules.*dist\/config.ccc/);
+    write(options.source, prefix + 'dist/config.ccc', 'encrypted');
+    await check(undefined, /missing encrypted modules.*dist\/hooks.cjs.ccc/);
+    write(options.source, prefix + 'dist/hooks.cjs.ccc', 'encrypted');
+    plugin.contributes.pinkBuildPlatforms = [{ config: './dist/pink-config.js', hooks: './loader/hooks.cjs' }];
+    await check(undefined, /Missing PinK platform entry: example\/dist\/pink-config\.js/);
+    plugin.contributes.pinkBuildPlatforms[0].config = './loader/pink-2.cjs';
+    write(options.source, prefix + 'loader/pink-2.cjs', 'config');
+    plugin.contributes.pinkBuildPlugins = [{}, { editorHooks: './loader/pink-3.cjs' }];
+    await check(undefined, /Missing PinK platform entry: example\/loader\/pink-3\.cjs/);
+    write(options.source, prefix + 'loader/pink-3.cjs', 'editor');
+    plugin.contributes.pinkConfiguration = [{ title: '%example.title%' }];
+    await check(undefined, /Missing PinK platform entry: example\/package\.nls\.json/);
+    for (const name of ['package.nls.json', 'package.nls.zh.json', 'package.nls.zh-CN.json', 'package.nls-private.json']) {
+        write(options.source, prefix + name, { 'example.title': name });
+    }
+    const release = await collectReleaseFiles(options.source, []);
+    await packSdk(options);
+    for (const name of ['package.nls.json', 'package.nls.zh.json', 'package.nls.zh-CN.json', 'loader/pink-2.cjs', 'loader/pink-3.cjs']) {
+        assert.ok(release.files.includes(prefix + name), name);
+        assert.ok(fs.existsSync(path.join(options.output, prefix, name)), name);
+    }
+    assert(!release.files.includes(prefix + 'package.nls-private.json'));
+    assert(!fs.existsSync(path.join(options.output, prefix, 'package.nls-private.json')));
+    assert.ok(fs.existsSync(path.join(options.output, prefix, 'dist/view/build-config.js')));
 });
 
 test('CLI snapshot resolves both cc declaration proxies without the original engine checkout', async t => {
@@ -356,16 +503,26 @@ test('a platform SDK cannot include source via a link placed in dist', async t =
     assert.equal(fs.existsSync(options.output), false);
 });
 
+test('local SDK plugin dependencies follow the manifest supplied by the release extension', async t => {
+    const options = fixture(t);
+    const platform = 'packages/platforms/example/';
+    write(options.source, platform + 'package.json', { name: 'example', dependencies: { removed: '*' } });
+    write(options.source, platform + 'node_modules/added/package.json', { name: 'added', version: '1.0.0' });
+    write(options.source, platform + 'node_modules/added/index.js', 'module.exports = 42;');
+    write(process.env.COCOS_RELEASE_EXTENSION_DIR, 'release-extension.cjs', `
+        module.exports = async ({ files }) => {
+            const content = Buffer.from(JSON.stringify({ name: 'example', dependencies: { added: '*' } }));
+            return { files: files.map(file => file.path === 'packages/platforms/example/package.json'
+                ? { ...file, content, bytes: content.length } : file) };
+        };
+    `);
+    await packSdk(options);
+    assert.equal(require(path.join(options.output, platform, 'node_modules/added')), 42);
+});
+
 test('CLI snapshot packages files generated by a release extension', async t => {
     const options = fixture(t);
     const extension = path.join(path.dirname(options.source), 'extension');
-    const keys = ['DIR', 'REPO', 'REVISION', 'REQUIRED'].map(key => 'COCOS_RELEASE_EXTENSION_' + key);
-    const saved = keys.map(key => process.env[key]);
-    t.after(() => keys.forEach((key, index) => {
-        if (saved[index] === undefined) delete process.env[key];
-        else process.env[key] = saved[index];
-    }));
-    for (const key of keys) delete process.env[key];
     process.env.COCOS_RELEASE_EXTENSION_DIR = extension;
     process.env.COCOS_RELEASE_EXTENSION_REQUIRED = '1';
     write(extension, 'release-extension.cjs', `
@@ -455,7 +612,7 @@ test('repacking a prepared SDK verifies the original manifest before inheriting 
     const copy = await packSdk({ kind: 'engine', source, output, build: false });
     assert.equal(copy.revision, original.revision);
     assert.equal(JSON.parse(fs.readFileSync(path.join(output, 'engine-sdk.json'))).commitId, commitId);
-    write(source, 'cocos/core/platform/macro.ts', 'local change');
+    write(source, 'cocos/core/platform/macro.ts', 'modified');
     const modified = { kind: 'engine', source, output: source + '-modified', build: false };
     await assert.rejects(packSdk(modified), /SHA256 mismatch.*macro.ts/);
     assert(!fs.existsSync(modified.output));

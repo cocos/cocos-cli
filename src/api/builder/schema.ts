@@ -158,6 +158,7 @@ const BuildConfigCoreFields = z.object({
     mainBundleCompressionType: z.enum(['none', 'merge_dep', 'merge_all_json', 'subpackage', 'zip']).describe('Specify the compression type of the main bundle'), // 指定主 bundle 的压缩类型
     mainBundleIsRemote: z.boolean().describe('Whether the main Bundle is a remote package'), // main Bundle 是否是远程包
     server: z.string().describe('Remote resource server address'), // 远程资源服务器地址
+    useBuiltinServer: z.boolean().describe('Use the built-in resource server'),
     startSceneAssetBundle: z.boolean().describe('Specify the initial scene as a remote Bundle package'), // 指定初始场景为远程 Bundle 包
     bundleConfigs: z.array(SchemaBundleConfig).describe('Specify parameters for building Bundles, if not passed, pack according to the original configuration of all Bundles in the project'), // 构建 Bundle 的指定包含传参，未传递时按照项目内所有 Bundle 的原始配置打包
     moveRemoteBundleScript: z.boolean().describe('Remove scripts from remote Bundle packages, automatically checked for mini-game platforms'), // 移除远程包 Bundle 的脚本，小游戏平台将会自动勾选
@@ -172,6 +173,10 @@ const BuildConfigCoreFields = z.object({
 
     // Resource Processing // 资源处理
     skipCompressTexture: z.boolean().describe('Whether to skip texture compression'), // 是否跳过纹理压缩
+    binGroupConfig: z.object({
+        enable: z.boolean(),
+        threshold: z.number(),
+    }).describe('Binary asset grouping configuration'),
     packAutoAtlas: z.boolean().describe('Whether to auto atlas'), // 是否自动合图
 
     // Other Options // 其他选项
@@ -230,7 +235,13 @@ export const SchemaWebMobileBuildOption = SchemaBuildBaseOption
 // Windows Build Options // Windows 构建选项
 export const SchemaWindowsBuildOption = SchemaBuildBaseOption
     .extend({
-        platform: z.literal('windows').describe('Build Platform') // 构建平台
+        platform: z.literal('windows').describe('Build Platform'), // 构建平台
+        packages: z.object({
+            windows: z.object({
+                xxteaKey: z.string().optional(),
+                compressZip: z.boolean().optional(),
+            }).catchall(z.any()).optional(),
+        }).optional(),
     })
     .describe('Windows Platform Build Options'); // Windows平台构建选项
 

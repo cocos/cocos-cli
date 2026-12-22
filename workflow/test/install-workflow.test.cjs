@@ -490,6 +490,19 @@ test('explicit engine install uses local path and refuses prepared SDKs', async 
     assert.equal(calls.length, 1);
 });
 
+test('release excludes packaging rules and PinK validation but keeps platform entries and translations', async t => {
+    const root = fixture(t);
+    const rules = fs.readFileSync(path.resolve(__dirname, '../../.vscodeignore'), 'utf8');
+    const ignore = rules.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+    const runtimeFiles = ['packages/platforms/demo/loader/pink-2.cjs', 'packages/platforms/demo/package.nls.zh.json'];
+    write(root, '.vscodeignore', rules);
+    write(root, 'workflow/pink-build-entries.cjs');
+    for (const file of runtimeFiles) write(root, file);
+
+    const { files } = await collectReleaseFiles(root, ignore);
+    assert.deepEqual(files.sort(), runtimeFiles);
+});
+
 test('release copies only matching host tools and keeps shared tools and target plugins', async t => {
     const root = fixture(t);
     const windowsFiles = ['static/tools/PVRTexTool_win32/PVRTexToolCLI.exe', 'static/tools/unzip.exe/unzip.exe'];

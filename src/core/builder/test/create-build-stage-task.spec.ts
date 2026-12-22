@@ -6,6 +6,7 @@ const mockReadJSONSync = jest.fn();
 const mockRecord = jest.fn();
 const mockCreateLogSinkRestorer = jest.fn(() => jest.fn());
 const mockRequireFile = jest.fn();
+const mockEnsurePlatform = jest.fn(async () => true);
 const mockEnsureEnginePlatform = jest.fn(async (_platform: string, _options?: { enginePath?: string }) => [] as string[]);
 
 jest.mock('../../engine/parts', () => ({ ensureEnginePlatform: mockEnsureEnginePlatform }));
@@ -16,7 +17,8 @@ jest.mock('fs-extra', () => ({
 
 jest.mock('../manager/plugin', () => ({
     pluginManager: {
-        ensurePlatform: jest.fn(async () => true),
+        ensurePlatform: mockEnsurePlatform,
+        usePlatformKey: jest.fn(async () => undefined),
         getBuildStageWithHookTasks: mockGetBuildStageWithHookTasks,
         getHooksInfo: mockGetHooksInfo,
     },
@@ -94,42 +96,82 @@ describe('createBuildStageTask', () => {
         jest.restoreAllMocks();
     });
 
-    it('synthesizes build options for registered web stage tasks without reading the compile config', async () => {
+    it('loads saved options for a Web stage that requires them', async () => {
+        const { createBuildStageTask } = await import('../../../lib/builder/builder');
+        mockGetBuildStageWithHookTasks.mockReturnValue({ name: 'publish', hook: 'publish', requiredBuildOptions: true });
+        mockReadJSONSync.mockReturnValue({ packages: { 'web-desktop': { mode: 'saved', retained: true } } });
+        const task = await createBuildStageTask('task-id', 'publish', {
+            dest: 'build/web-desktop', platform: 'web-desktop',
+            packages: { 'web-desktop': { mode: 'explicit' } },
+        });
+        expect(mockReadJSONSync).toHaveBeenCalledWith(join('raw:build/web-desktop', 'cocos.compile.config.json'));
+        expect(task.options.packages).toEqual({ 'web-desktop': { mode: 'explicit', retained: true } });
+    });
+
+    it('rejects missing or malformed saved options when a stage requires them by default', async () => {
         const { createBuildStageTask } = await import('../index');
+        const missing = Object.assign(new Error('Build options missing'), { code: 'ENOENT' });
+        mockReadJSONSync.mockImplementation(() => { throw missing; });
+        const options = { dest: 'build/windows', platform: 'windows' };
+        await expect(createBuildStageTask('task-id', 'run', { ...options })).rejects.toBe(missing);
+        mockReadJSONSync.mockReturnValue([]);
+        await expect(createBuildStageTask('task-id', 'run', { ...options })).rejects.toThrow('Build options must be an object.');
+    });
+
+    it('uses the stage requirements registered by a lazily loaded platform', async () => {
+        const { createBuildStageTask } = await import('../index');
+        mockGetBuildStageWithHookTasks.mockReturnValue(undefined);
+        mockEnsurePlatform.mockImplementationOnce(async () => {
+            mockGetBuildStageWithHookTasks.mockReturnValue({ ...stageConfig, requiredBuildOptions: false });
+            return true;
+        });
+        await expect(createBuildStageTask('task-id', 'run', { dest: 'build/windows', platform: 'windows' }))
+            .resolves.toMatchObject({ options: { platform: 'windows', packages: {} } });
+        expect(mockReadJSONSync).not.toHaveBeenCalled();
+    });
+
+    it.each(['web-desktop', 'web-mobile'])('runs the %s SDK preview without reading saved options', async (platform) => {
+        const { createBuildStageTask } = await import('../../../lib/builder/builder');
+        const dest = `build/${platform}`;
+        mockGetBuildStageWithHookTasks.mockReturnValue({ ...stageConfig, requiredBuildOptions: false });
         const persistedBuildOptions = {
-            platform: 'web-desktop',
+            platform,
             packages: {
-                'web-desktop': {
+                [platform]: {
                     versionName: '1.0.0',
                     bridgeLink: 'https://example.com/bridge.js',
                 },
             },
         };
         mockReadJSONSync.mockReturnValue(persistedBuildOptions);
+        const run = jest.fn();
+        mockRequireFile.mockReturnValue({ run });
 
         const task = await createBuildStageTask('task-id', 'run', {
-            dest: 'build/web-desktop',
-            platform: 'web-desktop',
+            dest,
+            platform,
+            packages: { [platform]: { mode: 'explicit' } },
         });
 
-        // web 平台不再读取 cocos.compile.config.json，而是合成一份最小构建选项
+        expect(await task.run()).toBe(true);
         expect(mockReadJSONSync).not.toHaveBeenCalled();
-        expect(mockGetBuildStageWithHookTasks).toHaveBeenCalledWith('web-desktop', 'run');
-        expect(mockGetHooksInfo).toHaveBeenCalledWith('web-desktop');
+        expect(mockGetBuildStageWithHookTasks).toHaveBeenCalledWith(platform, 'run');
+        expect(mockGetHooksInfo).toHaveBeenCalledWith(platform);
+        expect(run).toHaveBeenCalledWith(`raw:${dest}`, task.options);
         expect(task.id).toBe('task-id');
         expect(task.name).toBe('run');
         expect(task.hooksInfo).toBe(hooksInfo);
         expect(task.options).toEqual({
-            platform: 'web-desktop',
-            packages: {},
-            dest: 'raw:build/web-desktop',
+            platform,
+            packages: { [platform]: { mode: 'explicit' } },
+            dest: `raw:${dest}`,
         });
         expect(task.hookMap).toEqual({
             onBeforeRun: 'onBeforeRun',
             run: 'run',
             onAfterRun: 'onAfterRun',
         });
-        expect(task.buildExitRes.dest).toBe('raw:build/web-desktop');
+        expect(task.buildExitRes.dest).toBe(`raw:${dest}`);
     });
 
     it('installs engine parts where the stage task is created, for the engine the saved build configuration names', async () => {
@@ -143,6 +185,7 @@ describe('createBuildStageTask', () => {
         expect(mockEnsureEnginePlatform).not.toHaveBeenCalled();
 
         await createBuildStageTask('task-id', 'make', { dest: 'build/android', platform: 'android' as any });
+        mockGetBuildStageWithHookTasks.mockReturnValueOnce({ name: 'make', hook: 'make', requiredBuildOptions: false });
         await createBuildStageTask('task-id', 'make', { dest: 'build/web-desktop', platform: 'web-desktop' });
         expect(mockEnsureEnginePlatform.mock.calls).toEqual([
             ['android', { enginePath: '/engines/native-make' }],

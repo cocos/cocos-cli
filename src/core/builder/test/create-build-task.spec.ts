@@ -10,7 +10,9 @@ jest.mock('fs-extra', () => ({}));
 
 jest.mock('../manager/plugin', () => ({
     pluginManager: {
+        platformConfig: { 'web-mobile': { name: 'Web Mobile' } },
         ensurePlatform: jest.fn(async () => true),
+        usePlatformKey: jest.fn(async () => undefined),
         getOptionsByPlatform: jest.fn(async () => ({})),
         checkPlatform: mockCheckPlatform,
         checkOptions: jest.fn(async (options: object) => options),
@@ -63,11 +65,14 @@ describe('createBuildTask', () => {
     it('exposes the actual prepared options before running the build, including the skipCheck path', async () => {
         const { build } = await import('../index');
         const { pluginManager } = await import('../manager/plugin');
+        const { newConsole } = await import('../../base/console');
         const merged = { platform: 'web-mobile', engineInfo: { typescript: { path: '/compiler' } } };
         (pluginManager.checkOptions as jest.Mock).mockResolvedValueOnce(merged);
         const seen = jest.fn(async () => {});
         await build('web-mobile', withBuildObserver({}, seen));
         expect(seen).toHaveBeenCalledWith(merged);
+        expect(newConsole.buildStart).toHaveBeenCalledWith('Web Mobile (web-mobile)');
+        expect(seen.mock.invocationCallOrder[0]).toBeLessThan(jest.mocked(newConsole.buildStart).mock.invocationCallOrder[0]);
         expect(mockBuildTask.mock.calls[0][1]).toBe(merged);
         const raw = withBuildObserver({ skipCheck: true }, seen);
         await build('web-mobile', raw);

@@ -8,12 +8,17 @@ import { BuildStageTask } from './stage-task-manager';
 import { workerManager } from '../worker-pools/sub-process-manager';
 import { BundleManager } from './asset-handler/bundle';
 import { BuildTaskCore } from './task-core';
-import { getBuildPath } from '../../share/utils';
+import { getBuildPath, getServerUrl } from '../../share/utils';
+import { registerBuildPath } from '../../build.middleware';
+import builderConfig from '../../share/builder-config';
+import { cloneDeep } from 'lodash';
 import { BuildTemplate } from './manager/build-template';
 import { newConsole } from '../../../base/console';
 import { IInternalBuildOptions, IBuildHooksInfo, IBuildTask, IBuildOptionBase, ISubTaskBuildOutput } from '../../@types/protected';
 import { assetDBManager } from '../../../assets';
 import { pluginManager } from '../../manager/plugin';
+import { checkBuildCommonOptionsByKey } from '../../share/common-options-validator';
+import utils from '../../../base/utils';
 
 /**
  * 产出文件的构建任务。整理参数、初始化分包、生成 settings 这些和预览共用的步骤在 BuildTaskCore 里
@@ -37,7 +42,7 @@ export class BuildTask extends BuildTaskCore {
     public pipeline: (string | Function | IBuildTask[])[] = [];
 
     constructor(id: string, options: IBuildOptionBase) {
-        super(id, options);
+        super(id, cloneDeep(options));
         this.taskManager = new TaskManager();
         this.taskManager.activeTask('dataTasks');
         this.taskManager.activeTask('settingTasks');
@@ -519,6 +524,25 @@ export class BuildTask extends BuildTaskCore {
         await super.initOptions();
         if (this.options.preview) {
             return;
+        }
+        if (this.options.useBuiltinServer) {
+            const rawPath = utils.Path.resolveToRaw(this.result.paths.dir);
+            const outputName = this.options.outputName;
+            if (!outputName || /[/\\]/.test(outputName) || outputName === '.' || outputName === '..'
+                || rawPath !== join(builderConfig.projectRoot, 'build', outputName)) {
+                throw new Error('useBuiltinServer requires the output directory <project>/build/<outputName>');
+            }
+            const { serverService } = await import('../../../../server/server');
+            if (!serverService.isRunning) {
+                throw new Error('useBuiltinServer requires a persistent host started with Launcher.startup(); one-shot builds cannot serve resources');
+            }
+            // Bundle-only builds do not create the output before initOptions.
+            await ensureDir(rawPath);
+            registerBuildPath(this.options.platform, outputName, rawPath);
+            const server = await getServerUrl(rawPath);
+            const checked = await checkBuildCommonOptionsByKey('server', server, { ...this.options, useBuiltinServer: false });
+            if (checked && !checked.valid) throw new Error(checked.message || 'Invalid built-in resource URL');
+            this.options.server = server;
         }
         const resolution = this.options.resolution;
         this.options.appTemplateData = {

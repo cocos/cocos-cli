@@ -10,7 +10,8 @@ export type EngineArtifact = RegistryArtifact;
 export interface EngineIndex {
     schemaVersion: 1;
     engineVersion: string;
-    revision: string;
+    revision?: string;
+    standalone?: true;
     /** 这个版本是从哪个引擎提交、按哪一份 engine-parts.json 切出来的 */
     builtFrom?: { engineCommit?: string; catalog?: string };
     parts: Record<string, { deps: string[]; artifacts: Record<string, EngineArtifact> }>;
@@ -20,7 +21,7 @@ export interface EngineIndex {
 export interface EngineRegistryIndex {
     schemaVersion: 1;
     default: string;
-    engines: Record<string, { revision: string; index: string }>;
+    engines: Record<string, { revision?: string; standalone?: true; index: string }>;
 }
 
 /** 下载和读索引的实现在 entry 里，CLI 组件用的是同一套 */
@@ -32,7 +33,10 @@ export async function readEngineIndex(registry: string, version: string, root?: 
     const entry = Object.hasOwn(root.engines, version) ? root.engines[version] : undefined;
     if (!entry) throw new Error(`Engine registry ${registry} has no engine ${version}. Available: ${Object.keys(root.engines).join(', ') || 'none'}`);
     const index = await readRegistryJson<EngineIndex>(registry, entry.index);
-    if (index?.schemaVersion !== 1 || index.engineVersion !== version || typeof index.revision !== 'string' || !index.parts || typeof index.parts !== 'object') {
+    const validIdentity = entry.standalone === true
+        ? index?.standalone === true && entry.revision === undefined && index.revision === undefined
+        : index?.standalone === undefined && typeof index?.revision === 'string' && !!index.revision;
+    if (index?.schemaVersion !== 1 || index.engineVersion !== version || !validIdentity || !index.parts || typeof index.parts !== 'object') {
         throw new Error(`Engine registry ${registry} has an invalid index for engine ${version}: ${entry.index}`);
     }
     return index;

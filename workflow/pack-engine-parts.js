@@ -24,9 +24,7 @@ const { PORTABLE_PUBLISHER, publishesPortable } = require('./publish-portable');
 const { resolveEnginePath } = require('./engine-path');
 const { readGitCommit, hasGitChanges } = require('./utils');
 
-// What native/gulpfile.js requires. The simulator is compiled with them when no prebuilt part is published, so build-tools carries them
-// although the engine lists them as development dependencies.
-const SIMULATOR_BUILD_DEPENDENCIES = ['gulp', 'del', 'which', 'fs-extra'];
+const { SIMULATOR_BUILD_DEPENDENCIES, missingSimulatorDependencies, supplementSimulatorDependencies, planSdk, validateEngineOutputs } = require('./pack-sdk');
 
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 /** Replace the file in one step: a reader sees the old content or the new, never half of it. */
@@ -114,9 +112,12 @@ async function portableSourceMaps(files) {
 }
 
 /** Every file of the engine, grouped by the part that owns it. A file no part claims is an error, not a default. */
-async function planEngineParts({ root, source }) {
+async function planEngineParts({ root, source, dependencySource }) {
     const catalog = readEngineParts(root);
-    const plan = await require('./pack-sdk').planSdk({ kind: 'engine', source, extraDependencies: SIMULATOR_BUILD_DEPENDENCIES });
+    const plan = await planSdk({ kind: 'engine', source, extraDependencies: SIMULATOR_BUILD_DEPENDENCIES });
+    if (dependencySource && missingSimulatorDependencies(plan).length) {
+        await supplementSimulatorDependencies(plan, await dependencySource());
+    }
     await portableSourceMaps(plan.files);
     const groups = new Map(Object.keys(catalog.parts).map(name => [name, []]));
     const unassigned = [];
@@ -232,7 +233,7 @@ function checkSimulatorOutput(root, files, { commit, version }) {
  * One gzipped tar of plain files, paths relative to the engine directory, written under a name made of its content hash.
  * Nothing that exists is overwritten, so the archive an index already lists stays whole while a new one is written.
  */
-async function writeArchive(files, root, directory, baseName) {
+async function writeArchive(files, root, directory, baseName, { standalone = false } = {}) {
     const tar = require('tar');
     const archive = path.join(directory, `.${baseName}-${crypto.randomUUID()}.tgz.tmp`);
     const unpacked = `${archive}.tar`;
@@ -243,6 +244,8 @@ async function writeArchive(files, root, directory, baseName) {
     const overlaid = files.filter(file => !direct.includes(file));
     // Links are stored as the files they point to, like the Engine SDK snapshot does.
     const options = { file: unpacked, portable: true, follow: true };
+    // The standalone installer compares archive hashes when adding parts to an existing engine.
+    if (standalone) options.mtime = new Date('1985-10-26T08:15:00.000Z');
     const hash = crypto.createHash('sha256');
     let bytes = 0;
     try {
@@ -284,10 +287,31 @@ async function writeArchive(files, root, directory, baseName) {
     return { file, sha256, bytes };
 }
 
+function assertEnginePartsSource(source) {
+    if (fs.existsSync(path.join(source, 'engine-sdk.json')) || fs.existsSync(path.join(source, '.engine-parts', 'engine.json'))) {
+        throw new Error('Engine npm parts require an engine source checkout. Configure enginePath in config.local.json: ' + source);
+    }
+}
+
+// Only release snapshots that have passed SDK verification may take this path.
+async function planVerifiedSdkParts({ root, snapshot, receipt, dependencySource }) {
+    const commit = engineCommit(snapshot);
+    if (!commit || commit !== receipt.commitId) throw new Error('Engine SDK has no matching source commit');
+    const planned = await planEngineParts({ root, source: snapshot, dependencySource });
+    checkSimulatorOutput(snapshot, planned.plan.files, { commit, version: receipt.version });
+    return planned;
+}
+
 async function packEngineParts(options) {
     const root = options.root || path.join(__dirname, '..');
-    const planned = await planEngineParts({ root, source: options.source });
+    const standalone = options.standalone === true;
+    if (standalone && !options.sdkParts) assertEnginePartsSource(options.source);
+    const planned = options.sdkParts ?? await planEngineParts({ root, source: options.source });
     const { catalog, plan, groups } = planned;
+    if (standalone) {
+        const missing = missingSimulatorDependencies(plan);
+        if (missing.length) throw new Error(`Missing simulator build dependencies: ${missing.join(', ')}. Run npm run install:engine.`);
+    }
     const requested = options.parts?.length ? options.parts : Object.keys(catalog.parts);
     for (const name of requested) if (!groups.has(name)) throw new Error(`Unknown engine part: ${name}`);
     const summary = {
@@ -313,6 +337,7 @@ async function packEngineParts(options) {
     // An engine is installed from its base parts, so a version starts with them: nothing else is published before they are.
     const base = resolvePartOrder(catalog, catalog.base);
     const existing = fs.existsSync(indexFile) ? readJson(indexFile) : undefined;
+    if (existing && (standalone || existing.standalone)) throw new Error(`Standalone engine parts require a fresh output directory: ${directory}`);
     const lacking = base.filter(name => !published(existing, name) && !summary.parts.some(part => part.name === name && willPublish(part)));
     if (lacking.length) {
         const portable = lacking.filter(name => artifactKey(catalog, name) === 'any');
@@ -322,7 +347,14 @@ async function packEngineParts(options) {
                 : `Publish ${lacking.length > 1 ? 'them' : 'it'} first, or in the same run.`));
     }
     const commit = engineCommit(plan.root);
-    summary.revision = existing ? await publishedRevision(planned, existing, directory, { commit, portable }) : await engineRevision(planned);
+    // Skipping the simulator build may leave only the executable or only the runtime.
+    // An absent part is optional, but a published standalone part must be usable as installed.
+    if (standalone && summary.parts.some(part => part.name === 'simulator' && willPublish(part))) {
+        validateEngineOutputs(plan.root, plan.version, false, { files: plan.files, commitId: commit });
+    }
+    // A release ZIP is self-contained and never merges into the multi-publisher registry.
+    if (!standalone) summary.revision = existing ? await publishedRevision(planned, existing, directory, { commit, portable }) : await engineRevision(planned);
+    const identity = standalone ? { standalone: true } : { revision: summary.revision };
     // What the version is held to: what its index records, or what this run records when it is the first to publish the version.
     const builtFrom = existing ? existing.builtFrom ?? {} : buildIdentity(catalog, commit);
     for (const part of summary.parts) {
@@ -333,9 +365,9 @@ async function packEngineParts(options) {
     /** Read, merge and write the version index while no other publisher does the same. */
     const locked = action => withPublishLock(summary.output, action, options.lockTimeoutMs);
     const updateIndex = change => locked(async () => {
-        const index = fs.existsSync(indexFile) ? readJson(indexFile) : { schemaVersion: 1, engineVersion: plan.version, revision: summary.revision, builtFrom, parts: {} };
+        const index = fs.existsSync(indexFile) ? readJson(indexFile) : { schemaVersion: 1, engineVersion: plan.version, ...identity, builtFrom, parts: {} };
         // The checks above read the index before the lock was taken. Another publisher may have created or replaced the version since.
-        if (index.revision !== summary.revision || JSON.stringify(index.builtFrom ?? {}) !== JSON.stringify(builtFrom)) {
+        if (index.standalone !== identity.standalone || index.revision !== summary.revision || JSON.stringify(index.builtFrom ?? {}) !== JSON.stringify(builtFrom)) {
             throw new Error(`${directory} already holds parts of another build of engine ${plan.version} (${index.revision}); this one is ${summary.revision}. Parts of different builds cannot share a version directory: remove it or use another output.`);
         }
         const superseded = change(index);
@@ -356,7 +388,7 @@ async function packEngineParts(options) {
         }
         const baseName = `${part.name}${part.artifact === 'any' ? '' : `-${part.artifact}`}`;
         options.onProgress?.(part);
-        const archive = await writeArchive(groups.get(part.name), plan.root, directory, baseName);
+        const archive = await writeArchive(groups.get(part.name), plan.root, directory, baseName, { standalone });
         Object.assign(part, archive);
         // The index changes only now that the archive is whole, so an interrupted run leaves the index as it was.
         await updateIndex(index => {
@@ -381,7 +413,7 @@ async function packEngineParts(options) {
         const missing = base.filter(name => !published(index, name));
         if (missing.length) throw new Error(`Engine ${plan.version} in ${summary.output} lost its base part ${missing.join(', ')} while this run was publishing; it is not added to the registry index.`);
         const current = fs.existsSync(registryFile) ? readJson(registryFile) : { schemaVersion: 1, default: plan.version, engines: {} };
-        current.engines[plan.version] = { revision: summary.revision, index: `${plan.version}/index.json` };
+        current.engines[plan.version] = { ...identity, index: `${plan.version}/index.json` };
         if (options.makeDefault) current.default = plan.version;
         await writeJson(registryFile, current);
         return current;
@@ -420,4 +452,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { packEngineParts, planEngineParts, writeArchive };
+module.exports = { assertEnginePartsSource, planVerifiedSdkParts, packEngineParts, planEngineParts, writeArchive };
