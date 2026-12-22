@@ -3,9 +3,7 @@
 const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { packCliComponents } = require('./pack-cli-components');
-const { packCliEntry } = require('./pack-cli-entry');
-const { packEngineParts } = require('./pack-engine-parts');
+const { packNpmRegistry } = require('./npm-pack-process.cjs');
 const releaseFiles = require('./release-files');
 const macSign = require('./release-macos-sign.cjs');
 const platformNpm = require('./release-platform-npm.cjs');
@@ -130,13 +128,9 @@ async function packReleaseCliComponents(source, { platformSource, root, outputs,
     try {
         const registry = path.join(staging, 'registry');
         const platformRelease = await stageNpmPlatforms(root, staging, platformSource);
-        const options = { source: source.releaseDir, output: registry, preparedRelease: true, ...platformRelease };
-        // Each release ZIP includes portable components and the variants for its own build host.
-        const components = await packCliComponents({ ...options, profile: 'pink', publishAny: true });
-        const entry = await packCliEntry({ ...options, ...registryUrls });
-        if (entry.revision !== components.revision) {
-            throw new Error('The CLI npm entry and components were packed from different revisions');
-        }
+        await packNpmRegistry('cli', {
+            source: source.releaseDir, output: registry, preparedRelease: true, ...platformRelease, registryUrls,
+        });
 
         const stagedZip = path.join(staging, path.basename(archive));
         // The component .tgz files are already compressed.
@@ -161,7 +155,7 @@ async function packReleaseEngineParts({ root, source, sdkParts, releaseDir, outp
     try {
         const registry = path.join(staging, 'registry');
         // Each ZIP starts with an empty registry and must be installable on its own.
-        const { engineVersion } = await packEngineParts({ root, source, sdkParts, output: registry, publishAny: true, standalone: true });
+        const { engineVersion } = await packNpmRegistry('engine', { root, source, sdkParts, output: registry });
         const filename = enginePartsFilename(path.basename(releaseDir), engineVersion);
         const zipFile = path.join(output, filename);
         const staged = await zipArchive(registry, path.join(staging, filename), { includeRoot: false, compressionLevel: 0 });

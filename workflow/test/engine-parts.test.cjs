@@ -82,6 +82,57 @@ function fixture(t, version = '4.0.0') {
     return { root, engine, output: path.join(root, 'registry') };
 }
 
+test('a success message cannot mask an abnormal npm child exit', async t => {
+    const { packNpmRegistry } = require('../npm-pack-process.cjs');
+    const childProcess = require('node:child_process');
+    const fork = childProcess.fork;
+    const root = temporary(t);
+    write(root, 'early-reply.cjs', "process.once('message', () => process.send({ ok: true }, () => process.exit(7)));");
+    t.mock.method(childProcess, 'fork', (_, args, options) => fork(path.join(root, 'early-reply.cjs'), args, options));
+    await assert.rejects(packNpmRegistry('engine', {}), /engine npm registry: exit code 7/);
+});
+
+test('an unserializable plan does not leave a child waiting for a message', { timeout: 10000 }, async t => {
+    const { packNpmRegistry } = require('../npm-pack-process.cjs');
+    const fork = t.mock.method(require('node:child_process'), 'fork');
+    await assert.rejects(packNpmRegistry('engine', { sdkParts: () => {} }), /could not be cloned/);
+    assert.equal(fork.mock.calls[0].result.killed, true);
+});
+
+test('an engine child failure leaves no staged registry or ZIP', async t => {
+    const { packReleaseEngineParts } = require('../release-cli-components');
+    const { root, engine } = fixture(t);
+    const out = temporary(t);
+    const outputs = [];
+    fs.unlinkSync(path.join(engine, 'cc.config.json'));
+    await assert.rejects(packReleaseEngineParts({ root, source: engine, releaseDir: path.join(out, 'release'), outputs }),
+        /Failed to pack engine npm registry: Missing engine SDK build input: cc.config.json/);
+    assert.deepEqual(outputs, []);
+    assert.deepEqual(fs.readdirSync(out), []);
+});
+
+test('compresses parts concurrently within the limit and preserves serial archive digests', async t => {
+    const { root, engine, output } = fixture(t);
+    await require('./npm-compression-fixture.cjs')(t, async (limit, onProgress) => {
+        const result = await packEngineParts({ root, source: engine, output: output + limit, parts: ['tools', 'source', 'core', 'tools'],
+            onProgress });
+        return result.parts;
+    });
+});
+
+test('a failed part drains in-flight compression without publishing a partial batch', async t => {
+    const { root, engine, output } = fixture(t);
+    await packEngineParts({ root, source: engine, output, parts: ['core'] });
+    const directory = path.join(output, '4.0.0');
+    const before = fs.readFileSync(path.join(directory, 'index.json'), 'utf8');
+    await assert.rejects(packEngineParts({ root, source: engine, output, parts: ['tools', 'source'],
+        onProgress(part) { if (part.name === 'source') throw Error('packing stopped'); },
+    }), /packing stopped/);
+    assert.equal(fs.readFileSync(path.join(directory, 'index.json'), 'utf8'), before);
+    assert.ok(fs.readdirSync(directory).some(file => /^tools-.*\.tgz$/.test(file)));
+    assert.ok(!fs.readdirSync(directory).some(file => file.endsWith('.tmp')));
+});
+
 test('standalone parts cannot advertise a native simulator without its runtime', {
     skip: !['win32', 'darwin'].includes(process.platform),
 }, async t => {

@@ -22,7 +22,7 @@ const { parseArgs } = require('node:util');
 const { readEngineParts, catalogDigest, partOf, artifactKey, resolvePartOrder, withDirectoryLock, lockRecoveryHint } = require('./engine-parts');
 const { PORTABLE_PUBLISHER, publishesPortable } = require('./publish-portable');
 const { resolveEnginePath } = require('./engine-path');
-const { readGitCommit, hasGitChanges } = require('./utils');
+const { readGitCommit, hasGitChanges, mapReleaseItems, npmConcurrency } = require('./utils');
 
 const { SIMULATOR_BUILD_DEPENDENCIES, missingSimulatorDependencies, supplementSimulatorDependencies, planSdk, validateEngineOutputs } = require('./pack-sdk');
 
@@ -322,7 +322,7 @@ async function packEngineParts(options) {
         const missing = missingSimulatorDependencies(plan);
         if (missing.length) throw new Error(`Missing simulator build dependencies: ${missing.join(', ')}. Run npm run install:engine.`);
     }
-    const requested = options.parts?.length ? options.parts : Object.keys(catalog.parts);
+    const requested = options.parts?.length ? [...new Set(options.parts)] : Object.keys(catalog.parts);
     for (const name of requested) if (!groups.has(name)) throw new Error(`Unknown engine part: ${name}`);
     const summary = {
         engineVersion: plan.version, output: path.resolve(options.output),
@@ -336,6 +336,7 @@ async function packEngineParts(options) {
     };
     if (options.dryRun) return summary;
 
+    const concurrency = npmConcurrency('COCOS_NPM_PACK_CONCURRENCY', 4);
     const publishAny = publishesPortable(options);
     const directory = path.join(summary.output, plan.version);
     const indexFile = path.join(directory, 'index.json');
@@ -380,41 +381,37 @@ async function packEngineParts(options) {
         if (index.standalone !== identity.standalone || index.revision !== summary.revision || JSON.stringify(index.builtFrom ?? {}) !== JSON.stringify(builtFrom)) {
             throw new Error(`${directory} already holds parts of another build of engine ${plan.version} (${index.revision}); this one is ${summary.revision}. Parts of different builds cannot share a version directory: remove it or use another output.`);
         }
-        const superseded = change(index);
+        change(index);
         await writeJson(indexFile, index);
-        return superseded;
     });
     await updateIndex(() => undefined); // fail before any archive is written when the directory holds another build
 
-    // Base parts first: a run that stops half way has published what the rest needs, never the other way round.
+    // Compress independently, then publish the complete batch in base-first order under one lock.
     const ordered = [...summary.parts].sort((a, b) => Number(base.includes(b.name)) - Number(base.includes(a.name)));
-    for (const part of ordered) {
-        // A part without files (a simulator that was never built, a platform this engine lacks) is simply not published.
-        if (!part.files) { part.skipped = 'no files'; continue; }
-        // any is published from macOS only; other machines only add host-specific parts.
-        if (part.artifact === 'any' && !publishAny) {
-            part.skipped = `portable archives are published from ${PORTABLE_PUBLISHER} only`;
-            continue;
+    await mapReleaseItems(ordered, concurrency, async part => {
+        if (!willPublish(part)) {
+            part.skipped = !part.files ? 'no files' : `portable archives are published from ${PORTABLE_PUBLISHER} only`;
+            return;
         }
         const baseName = `${part.name}${part.artifact === 'any' ? '' : `-${part.artifact}`}`;
         options.onProgress?.(part);
         const archive = await writeArchive(groups.get(part.name), plan.root, directory, baseName, { standalone });
         Object.assign(part, archive);
-        // The index changes only now that the archive is whole, so an interrupted run leaves the index as it was.
-        await updateIndex(index => {
+    });
+    await updateIndex(index => {
+        for (const part of ordered) {
+            if (part.skipped) continue;
             // The archive was written outside the lock. A version directory that was removed and published again in the meantime
             // passes the check above when it holds the same build, but the archive went with the old directory.
-            if (!fs.existsSync(path.join(directory, archive.file))) {
+            if (!fs.existsSync(path.join(directory, part.file))) {
                 throw new Error(`${directory} was removed while this run was publishing ${part.name}, and the archive went with it. Run again.`);
             }
             const entry = index.parts[part.name] ??= { deps: catalog.parts[part.name].deps, artifacts: {} };
             entry.deps = catalog.parts[part.name].deps;
-            entry.artifacts[part.artifact] = { file: `${plan.version}/${archive.file}`, sha256: archive.sha256, bytes: archive.bytes, files: part.files, unpackedBytes: part.unpackedBytes };
-        });
-        // Keep superseded content-addressed archives on disk. Clients that already read the old
-        // index may still be downloading them, and concurrent publishers must not delete an
-        // archive another publish just put back into the live index. Cleanup is a separate step.
-    }
+            entry.artifacts[part.artifact] = { file: `${plan.version}/${part.file}`, sha256: part.sha256, bytes: part.bytes, files: part.files, unpackedBytes: part.unpackedBytes };
+        }
+    });
+    // Keep superseded archives for readers of older indexes and concurrent publishers.
 
     // Clients find a version through the registry index, so it is listed there, and can become the default, only once its base parts are.
     const registryFile = path.join(summary.output, 'index.json');

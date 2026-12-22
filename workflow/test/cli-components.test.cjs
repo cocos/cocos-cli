@@ -184,6 +184,45 @@ exports.createProgram = () => {
     return { root, output: path.join(root, 'registry') };
 }
 
+test('CLI and Engine npm registries build in distinct child processes and close before returning', async t => {
+    const { packNpmRegistry } = require('../npm-pack-process.cjs');
+    const { root, output } = await fixture(t);
+    const engine = temporary(t);
+    const file = { path: 'package.json', content: Buffer.from('{"version":"4.0.0"}'), bytes: 19, mode: 0o644 };
+    const sdkParts = {
+        catalog: { base: ['core'], parts: { core: { deps: [] } } },
+        plan: { root: engine, version: '4.0.0', files: [file], graph: { warnings: [] } },
+        groups: new Map([['core', [file]]]),
+    };
+    const fork = t.mock.method(require('node:child_process'), 'fork');
+    const cliJob = packNpmRegistry('cli', { source: root, output, preparedRelease: true });
+    const engineOutput = path.join(engine, 'registry');
+    const engineJob = packNpmRegistry('engine', { sdkParts, output: engineOutput });
+    const children = fork.mock.calls.map(call => call.result);
+    const closed = new Set();
+    for (const child of children) child.once('close', () => closed.add(child.pid));
+    const [, result] = await Promise.all([cliJob, engineJob]);
+    assert.equal(children.length, 2);
+    assert.equal(closed.size, 2);
+    assert.ok(!closed.has(process.pid));
+    assert.equal(result.engineVersion, '4.0.0');
+    assert.ok(fs.existsSync(path.join(output, 'npm/cocos-cli-1.2.3.tgz')));
+    const index = read(path.join(engineOutput, '4.0.0/index.json'));
+    const archive = path.join(engineOutput, index.parts.core.artifacts.any.file);
+    const dest = temporary(t);
+    await tar.extract({ file: archive, cwd: dest });
+    assert.deepEqual(fs.readFileSync(path.join(dest, file.path)), file.content);
+});
+
+test('compresses components concurrently within the limit and preserves serial archive digests', async t => {
+    const { root, output } = await fixture(t);
+    await require('./npm-compression-fixture.cjs')(t, async (limit, onProgress) => {
+        const result = await packCliComponents({ source: root, output: output + limit, components: ['base', 'a', 'build', 'a'],
+            onProgress });
+        return result.components;
+    });
+});
+
 const entries = async file => { const names = []; await tar.list({ file, onReadEntry: entry => names.push(entry.path.replace(/^\.\//, '')) }); return names.sort(); };
 
 const platformKey = { environment: 'fat', platformCode: 'openpaas', channelCode: 'cocos-cli', releaseId: 'test' };
