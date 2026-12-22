@@ -11,11 +11,12 @@ const { collectReleaseFiles, copyReleaseFile, refreshSignedToolDigests, removeFo
     withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath } = require('./release-files');
 const { sourceIdentity, prepareReleaseSource, verifyPinnedExternal, downloadEngineSdk, inspectReleaseEngine, verifyEnginePayload, validateReleaseEngine, prepareReleaseEngineArchive,
     publishEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
-const { sdkArchiveUrl, enginePartsFilename } = require('./sdk-archive-url');
+const { sdkArchiveRoot, sdkArchiveUrl, enginePartsFilename } = require('./sdk-archive-url');
 const { resolveEnginePath } = require('./engine-path');
 const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
 const { prepareBuiltReleases, validateManagementEnvironment, sendRequests } = require('./upload-release-info');
 const { uploadReleaseArchives, validateFtpEnvironment, checkEngineRebuild } = require('./release-ftp');
+const { finishNpmLayout, npmLayoutName } = require('./npm-release-layout');
 const { buildEngineSimulator, portableCcDeclarations, validateEngineOutputs } = require('./pack-sdk');
 const { assertEnginePartsSource, planVerifiedSdkParts } = require('./pack-engine-parts');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
@@ -712,7 +713,7 @@ async function uploadArchives() {
             const handle = await fs.promises.open(file, 'wx', 0o600);
             receipts.push({ file, handle, type, info: { zipFilename, zipUrl, zipSha256 } });
         }
-        await uploadReleaseArchives(context.engineArchive, [...releases, ...npmArchives]);
+        await uploadReleaseArchives(context.engineArchive, [...releases, ...npmArchives], undefined, undefined, context.results.npmLayout);
         for (const { handle, info } of receipts) {
             await handle.writeFile(JSON.stringify(info, null, 2) + '\n');
         }
@@ -790,18 +791,30 @@ async function releaseTask() {
         await timeReleaseStep('shared', 'prepareEngineArchive', prepareEngineArchive);
         await timeReleaseStep('shared', 'scanProjectFiles', () => scanProjectFiles(upload));
         context.results = await buildReleaseTargets(outputs);
-        if (context.sdkParts || context.partsSource) {
-            const parts = await timeReleaseStep('shared', 'packReleaseEngineParts', () => packReleaseEngineParts({
-                root: context.rootDir, source: context.partsSource, sdkParts: context.sdkParts, releaseDir, outputs,
-            }));
-            context.results.npmParts = await recordNpmArchive('npm-parts', parts);
-        }
-        const components = await timeReleaseStep('shared', 'packReleaseCliComponents', () =>
-            packReleaseCliComponents(zipTarget && context.results[zipTarget.type], {
-                platformSource, root: context.rootDir, outputs,
-            }));
-        if (components) {
-            context.results.npmComponents = await recordNpmArchive('npm-components', components);
+        const hasParts = Boolean(context.sdkParts || context.partsSource);
+        if (hasParts || platformSource) {
+            const layout = await fs.promises.mkdtemp(path.join(releaseDir, '.npm-layout-'));
+            const name = npmLayoutName(path.basename(releaseDir), context.version);
+            const layoutUrl = upload && new URL(name + '/', sdkArchiveRoot(process.env.DOWNLOAD_BASE_URL, 'npm-components'));
+            const registryUrls = layoutUrl?.protocol === 'https:' ? {
+                registry: new URL('cli-registry/', layoutUrl).href,
+                engineRegistry: hasParts ? new URL('engine-registry/', layoutUrl).href : undefined,
+            } : undefined;
+            const packs = await Promise.allSettled([
+                hasParts && timeReleaseStep('shared', 'packReleaseEngineParts', () => packReleaseEngineParts({
+                    root: context.rootDir, source: context.partsSource, sdkParts: context.sdkParts, releaseDir, outputs, layout,
+                })),
+                platformSource && timeReleaseStep('shared', 'packReleaseCliComponents', () =>
+                    packReleaseCliComponents(context.results[zipTarget.type], { platformSource, root: context.rootDir, outputs, layout, registryUrls })),
+            ]);
+            const failures = packs.filter(result => result.status === 'rejected').map(result => result.reason);
+            if (failures.length === 1) throw failures[0];
+            if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('\n'));
+            const [parts, components] = packs.map(result => result.value);
+            if (parts) context.results.npmParts = await recordNpmArchive('npm-parts', parts);
+            if (components) context.results.npmComponents = await recordNpmArchive('npm-components', components);
+            context.results.npmLayout = await finishNpmLayout(releaseDir, layout, name);
+            console.log('Expanded npm component layout:', context.results.npmLayout.root);
         }
         if (context.engineArchive?.pendingPublish) {
             context.engineArchive.file = await publishEngineArchive(context.engineArchive, context.publishDir);

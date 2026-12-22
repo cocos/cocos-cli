@@ -804,7 +804,7 @@ test('Electron release validates source, protects existing outputs and creates Z
             require('node:assert/strict').equal(npmPlatforms ?? upload, rebuild);
             return rebuild || mode === 'zip' ? { downloadBase: 'https://cdn.example.test/' } : undefined;
         };
-        componentRelease.packReleaseCliComponents = async (sourceRelease, { platformSource, outputs }) => {
+        componentRelease.packReleaseCliComponents = async (sourceRelease, { platformSource, outputs, layout }) => {
             if (!platformSource) return;
             const { zipFile, releaseDir } = sourceRelease;
             const fs = require('node:fs');
@@ -812,6 +812,8 @@ test('Electron release validates source, protects existing outputs and creates Z
             componentsZip = releaseDir + '-npm-components.zip';
             fs.writeFileSync(componentsZip, 'components fixture', { flag: 'wx' });
             outputs.push(componentsZip);
+            fs.mkdirSync(path.join(layout, 'cli-registry'));
+            fs.writeFileSync(path.join(layout, 'cli-registry/index.json'), '{}');
             return { releaseDir, zipFile: componentsZip };
         };
         global.fetch = async url => {

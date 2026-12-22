@@ -62,6 +62,8 @@ npm run release -- --nodejs --zip --zip-level 3
 
 日志按 `[release:nodejs]`、`[release:electron]` 和 `[release:shared]` 记录各阶段的秒数。`pack` 总耗时已包含 `zip (level N)` 压缩和 `hashReleaseZip` 摘要计算。两个目标可能并行执行，各项耗时不宜直接相加。
 
+npm 分包 ZIP 生成后，发布目录内会保留当前宿主的展开版，例如 `win32-x64/{cli-registry,engine-registry,npm}` 或 `darwin-arm64/{cli-registry,engine-registry,npm}`。只构建引擎分包时，目录只包含 `engine-registry`。FTP 同时保留 ZIP 下载，并将展开版发布到 `npm/component/<宿主>-<时间>-<版本>/`，例如 `npm/component/mac-20261220210000-beta.5/`。时间保留到秒，以区分同一小时内的发布。CLI 组件 ZIP 和引擎分包 ZIP 独立构建和上传，展开版校验通过后公开目录。
+
 Actions 发布前会保留最近 6 个已完成的 CLI 发布目录。每个目录及其 ZIP、MD5 校验文件计为一组，仍被保留组引用的 Engine ZIP 会一起保留。
 
 所有发布目标构建和测试成功后，流程会在上传前核对 ZIP 摘要、推荐引擎版本和架构。首次发布先上传独立 Engine ZIP，再写入对应的 CDN 记录，最后上传 CLI 包并登记元数据。CDN 命中时跳过 Engine 文件上传。旧 ZIP 缺少对应记录时，首次发布会从源码重新构建。只打包不上传可执行 `npm run release -- --nodejs --zip` 或 `npm run release -- --electron --zip`。

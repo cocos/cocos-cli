@@ -121,7 +121,7 @@ async function stageNpmPlatforms(root, staging, { repository, downloadBase, part
     return { platforms, platformLockSha256 };
 }
 
-async function packReleaseCliComponents(source, { platformSource, root, outputs } = {}) {
+async function packReleaseCliComponents(source, { platformSource, root, outputs, layout, registryUrls } = {}) {
     if (!source?.zipFile || !platformSource) return;
 
     const output = path.dirname(source.releaseDir);
@@ -133,7 +133,7 @@ async function packReleaseCliComponents(source, { platformSource, root, outputs 
         const options = { source: source.releaseDir, output: registry, preparedRelease: true, ...platformRelease };
         // Each release ZIP includes portable components and the variants for its own build host.
         const components = await packCliComponents({ ...options, profile: 'pink', publishAny: true });
-        const entry = await packCliEntry(options);
+        const entry = await packCliEntry({ ...options, ...registryUrls });
         if (entry.revision !== components.revision) {
             throw new Error('The CLI npm entry and components were packed from different revisions');
         }
@@ -144,13 +144,18 @@ async function packReleaseCliComponents(source, { platformSource, root, outputs 
         await publishArchive(stagedZip, archive);
         // Register ownership before staging cleanup can fail.
         outputs?.push(archive);
+        if (layout) {
+            const cliRegistry = path.join(layout, 'cli-registry');
+            await fs.rename(registry, cliRegistry);
+            await fs.rename(path.join(cliRegistry, 'npm'), path.join(layout, 'npm'));
+        }
     } finally {
         await fs.rm(staging, { recursive: true, force: true, maxRetries: 3 });
     }
     return { releaseDir: source.releaseDir, zipFile: archive };
 }
 
-async function packReleaseEngineParts({ root, source, sdkParts, releaseDir, outputs }) {
+async function packReleaseEngineParts({ root, source, sdkParts, releaseDir, outputs, layout }) {
     const output = path.dirname(releaseDir);
     const staging = await fs.mkdtemp(path.join(output, '.engine-parts-'));
     try {
@@ -162,6 +167,7 @@ async function packReleaseEngineParts({ root, source, sdkParts, releaseDir, outp
         const staged = await zipArchive(registry, path.join(staging, filename), { includeRoot: false, compressionLevel: 0 });
         await publishArchive(staged, zipFile);
         outputs?.push(zipFile);
+        if (layout) await fs.rename(registry, path.join(layout, 'engine-registry'));
         return { releaseDir, zipFile };
     } finally {
         await fs.rm(staging, { recursive: true, force: true, maxRetries: 3 });

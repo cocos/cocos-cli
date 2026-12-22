@@ -435,3 +435,102 @@ test('CLI ZIP names are immutable across retries and competing uploads', async (
     assert.equal(files.get(name), first);
     assert.equal(locks.size, 0);
 });
+
+test('publishes the expanded npm layout atomically and verifies it on retry', async t => {
+    const { finishNpmLayout, npmLayoutName, readNpmLayout } = require('../npm-release-layout');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-layout-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const source = path.join(root, 'staging');
+    const files = ['cli-registry/index.json', 'engine-registry/index.json', 'npm/cocos-cli.tgz'];
+    for (const name of files) {
+        const file = path.join(source, name);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, name);
+    }
+    assert.equal(npmLayoutName('cocos-cli-mac-261220210000-0.2.0-beta.5', '0.2.0-beta.5', 'darwin'), 'mac-20261220210000-beta.5');
+    const name = 'win-20261220210000-beta.5';
+    const layout = await finishNpmLayout(root, source, name);
+    assert.deepEqual(await readNpmLayout(root), layout);
+
+    const base = '/releases/npm/component';
+    const remote = new Map();
+    const dirs = new Set([base]);
+    let failFile, active = 0, peak = 0, renamed = 0;
+    function client() {
+        let cwd;
+        const resolve = name => path.posix.resolve(cwd, name);
+        return {
+            async access() { cwd = '/'; },
+            async ensureDir(dir) {
+                cwd = resolve(dir);
+                for (let parent = cwd; parent !== '/'; parent = path.posix.dirname(parent)) dirs.add(parent);
+            },
+            async cd(dir) { cwd = resolve(dir); },
+            async list() {
+                return [...dirs, ...remote.keys()].filter(entry => path.posix.dirname(entry) === cwd)
+                    .map(entry => ({ name: path.posix.basename(entry) }));
+            },
+            async send(command) {
+                if (command.startsWith('MKD ')) {
+                    const dir = resolve(command.slice(4));
+                    assert(!dirs.has(dir));
+                    dirs.add(dir);
+                } else if (command.startsWith('HASH ')) {
+                    const contents = remote.get(resolve(command.slice(5)));
+                    return { message: '213 ' + createHash('sha256').update(contents).digest('hex') };
+                }
+            },
+            async uploadFrom(sourceFile, file) {
+                active++;
+                peak = Math.max(peak, active);
+                try {
+                    assert(!dirs.has(base + '/' + name));
+                    await new Promise(resolve => setImmediate(resolve));
+                    if (file === failFile) throw Error('transfer failed');
+                    remote.set(resolve(file), fs.readFileSync(sourceFile));
+                } finally { active--; }
+            },
+            async rename(from, to) {
+                assert.equal(active, 0);
+                assert(to === name);
+                assert.equal(remote.size, files.length);
+                const prefix = resolve(from);
+                for (const store of [dirs, remote]) {
+                    for (const key of [...store.keys()]) {
+                        if (key !== prefix && !key.startsWith(prefix + '/')) continue;
+                        const target = resolve(to) + key.slice(prefix.length);
+                        if (store === dirs) store.add(target);
+                        else store.set(target, store.get(key));
+                        store.delete(key);
+                    }
+                }
+                renamed++;
+            },
+            async removeDir(dir) {
+                assert.equal(active, 0);
+                for (const store of [dirs, remote]) {
+                    for (const key of store.keys()) if (key === dir || key.startsWith(dir + '/')) store.delete(key);
+                }
+            },
+            async removeEmptyDir(dir) { assert(dirs.delete(resolve(dir))); },
+            close() {},
+        };
+    }
+    const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/releases/', ORG_UPLOAD_URL: 'ftp.example.test',
+        ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };
+    const upload = () => uploadReleaseArchives({ reused: true }, [], env, client(), layout, client);
+    failFile = 'cocos-cli.tgz';
+    await assert.rejects(upload(), /transfer failed/);
+    assert.equal(remote.size, 0);
+    assert.deepEqual([...dirs].filter(dir => dir.includes('.upload-') || dir.includes('.lock-')), []);
+    failFile = undefined;
+    await upload();
+    await upload();
+    assert.equal(renamed, 1);
+    assert.equal(peak, 3);
+    assert.deepEqual([...remote.keys()].sort(), files.map(file => base + '/' + name + '/' + file).sort());
+    remote.set(base + '/' + name + '/' + files[0], Buffer.from('changed'));
+    await assert.rejects(upload(), /already exists with different contents/);
+    fs.writeFileSync(path.join(layout.root, files[0]), 'changed');
+    await assert.rejects(readNpmLayout(root), /contents changed/);
+});

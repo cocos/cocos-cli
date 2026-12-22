@@ -10,6 +10,7 @@ const { sdkArchiveUrl, enginePartsFilename } = require('./sdk-archive-url');
 const engineSdk = require('./release-engine-sdk');
 const ftp = require('./release-ftp');
 const management = require('./upload-release-info');
+const { readNpmLayout } = require('./npm-release-layout');
 
 const usage = 'npm run release:resume -- <YYMMDDhhmmss> [--electron <timestamp> | --node-only | --electron-only] [--publish-dir <dir>] [--upload]';
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -110,6 +111,7 @@ async function resume(args) {
     }
     const requests = management.prepareBuiltReleases(releases, receipt);
     const { archives, receipts } = await npmArchives(dir, primary, receipt.version, base);
+    const layout = await readNpmLayout(primary);
     const archive = receipt.downloadSource === 'cdn'
         ? { receipt, reused: true }
         : await engineSdk.prepareReleaseEngineArchive({ archiveDir: dir, receipt });
@@ -118,7 +120,7 @@ async function resume(args) {
         console.log('Management targets: DEV, FAT, RELEASE');
         for (const request of requests) console.log(request.method, request.route);
         if (!values.upload) return console.log('Preview only. Add --upload to publish.');
-        await ftp.uploadReleaseArchives(archive, [...releases, ...archives], process.env, new Client(300_000));
+        await ftp.uploadReleaseArchives(archive, [...releases, ...archives], process.env, new Client(300_000), layout);
         for (const { file, data } of receipts) {
             fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
         }

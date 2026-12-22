@@ -198,7 +198,75 @@ async function checkEngineRebuild(identity, env = process.env, client = new Clie
     }
 }
 
-async function uploadReleaseArchives(archive, cliReleases, env = process.env, client = new Client()) {
+function validateNpmLayout({ name, files }) {
+    if (!/^(?:mac|win)-\d{14}-[\w.+-]+$/.test(name) || !files.length ||
+        files.some(file => !/^(?:[\w+-][\w.+-]*\/)+[\w+-][\w.+-]*$/.test(file.name) || !/^[a-f0-9]{64}$/.test(file.sha256))) {
+        throw new Error('Invalid npm layout upload');
+    }
+}
+
+async function uploadNpmLayout(session, layout, createClient) {
+    const { client, directory, connect, reconnect } = session;
+    await withUploadLock(session, layout.name, async () => {
+        if ((await client.list()).some(entry => entry.name === layout.name)) {
+            for (const { name, sha256 } of layout.files) {
+                if (await remoteSha256(client, layout.name + '/' + name) !== sha256) {
+                    throw new Error('Npm layout already exists with different contents: ' + layout.name + '/' + name);
+                }
+            }
+            return;
+        }
+
+        const staging = '.upload-' + randomUUID();
+        await client.send('MKD ' + staging);
+        try {
+            const pending = layout.files.values();
+            let failed = false;
+            async function worker() {
+                const workerClient = createClient();
+                try {
+                    await connect(workerClient);
+                    let current;
+                    while (!failed) {
+                        const next = pending.next();
+                        if (next.done) return;
+                        const { name, sha256 } = next.value;
+                        const parent = path.posix.join(directory, staging, path.posix.dirname(name));
+                        if (parent !== current) {
+                            await workerClient.ensureDir(parent);
+                            current = parent;
+                        }
+                        const file = path.posix.basename(name);
+                        await workerClient.uploadFrom(path.join(layout.root, ...name.split('/')), file);
+                        if (await remoteSha256(workerClient, file) !== sha256) throw new Error('Uploaded npm layout SHA-256 mismatch: ' + name);
+                    }
+                } catch (error) {
+                    failed = true;
+                    throw error;
+                } finally { workerClient.close(); }
+            }
+            const results = await Promise.allSettled(Array.from({ length: Math.min(3, layout.files.length) }, worker));
+            const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
+            if (failures.length === 1) throw failures[0];
+            if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('\n'));
+            await client.rename(staging, layout.name);
+        } catch (error) {
+            try {
+                if (client.closed) await reconnect();
+                if ((await client.list()).some(entry => entry.name === staging)) {
+                    await client.removeDir(path.posix.join(directory, staging));
+                    await client.cd(directory);
+                }
+            } catch (cleanupError) {
+                throw new AggregateError([error, cleanupError], 'Npm layout upload failed: ' + error.message + '. FTP staging cleanup failed: ' + cleanupError.message);
+            }
+            throw error;
+        }
+    });
+}
+
+async function uploadReleaseArchives(archive, cliReleases, env = process.env, client = new Client(), layout,
+    createClient = () => new Client(300_000)) {
     try {
         validateFtpEnvironment(env);
         const connect = () => connectFtp(client, env);
@@ -207,8 +275,11 @@ async function uploadReleaseArchives(archive, cliReleases, env = process.env, cl
             sdkArchiveUrl(env.DOWNLOAD_BASE_URL, release.type, path.basename(release.zipFile));
             if (!/^[a-f0-9]{64}$/.test(release.zipSha256)) throw new Error('Missing CLI ZIP SHA-256: ' + release.zipFile);
         }
+        if (layout) validateNpmLayout(layout);
         await connect();
-        const targets = archive.reused ? cliReleases : [{ type: 'engine', zipFile: archive.file }, ...cliReleases];
+        const npmZips = layout ? cliReleases.filter(release => release.type === 'npm-components' || release.type === 'npm-parts') : [];
+        const mainZips = layout ? cliReleases.filter(release => !npmZips.includes(release)) : cliReleases;
+        const targets = archive.reused ? mainZips : [{ type: 'engine', zipFile: archive.file }, ...mainZips];
         for (const { type: kind, zipFile: file, zipSha256 } of targets) {
             const root = sdkArchiveRoot(env.DOWNLOAD_BASE_URL, kind);
             const directory = decodeURIComponent(root.pathname);
@@ -231,6 +302,22 @@ async function uploadReleaseArchives(archive, cliReleases, env = process.env, cl
             if (kind !== 'npm-components' && kind !== 'npm-parts') {
                 console.log(`Uploaded ${kind} SDK: ${sdkArchiveUrl(env.DOWNLOAD_BASE_URL, kind, name)}`);
             }
+        }
+        if (layout) {
+            const uploads = await Promise.allSettled(npmZips.map(release =>
+                uploadReleaseArchives({ reused: true }, [release], env, createClient())));
+            const failures = uploads.filter(result => result.status === 'rejected').map(result => result.reason);
+            if (failures.length === 1) throw failures[0];
+            if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('\n'));
+            const root = sdkArchiveRoot(env.DOWNLOAD_BASE_URL, 'npm-components');
+            const directory = decodeURIComponent(root.pathname);
+            await client.ensureDir(directory);
+            const reconnect = async () => {
+                await connect();
+                await client.cd(directory);
+            };
+            await uploadNpmLayout({ client, directory, reconnect, connect: worker => connectFtp(worker, env) }, layout, createClient);
+            console.log('Uploaded npm component registries:', new URL(layout.name + '/', root).href);
         }
     } finally {
         client.close();
