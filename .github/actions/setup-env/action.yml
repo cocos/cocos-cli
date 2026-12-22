@@ -52,17 +52,29 @@ runs:
         path: ${{ steps.npm-config.outputs.path }}
         key: ${{ steps.npm-cache.outputs.cache-primary-key }}
 
-    - name: Test SDK install and packaging workflows
+    - name: Test SDK workflows and fetch PR engine source
       shell: bash
+      env:
+        FETCH_IN_PARALLEL: ${{ inputs.prepare-engine-source == 'true' && github.event_name == 'pull_request' }}
       run: |
-        npm run test:install-workflow
-        npm run test:pack-sdk
-        npm run test:engine-compatibility
-        npm run test:pack-boundaries
-        npm run test:engine-parts
+        # These suites use isolated fixtures. Do not install engine dependencies until both finish.
+        if [[ "$FETCH_IN_PARALLEL" == true ]]; then
+          npm run update:repos &
+          fetch_pid=$!
+        fi
+        tests=0
+        npm run test:install-workflow &&
+          npm run test:pack-sdk &&
+          npm run test:engine-compatibility &&
+          npm run test:pack-boundaries &&
+          npm run test:engine-parts || tests=$?
+        if [[ "$FETCH_IN_PARALLEL" == true ]]; then
+          wait "$fetch_pid" || exit $?
+        fi
+        exit "$tests"
 
     - name: Fetch engine source explicitly
-      if: inputs.prepare-engine-source == 'true'
+      if: inputs.prepare-engine-source == 'true' && github.event_name != 'pull_request'
       shell: bash
       run: npm run update:repos
 

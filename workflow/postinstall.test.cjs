@@ -104,10 +104,14 @@ test('shared CI setup prepares the SDK explicitly after installing dependencies'
     assert.equal(preparations.length, 1);
     const prepare = steps.indexOf(preparations[0]);
     assert.ok(steps.indexOf(installs[0]) < prepare);
-    for (const command of ['npm run update:repos', 'npm run install:engine']) {
-        const index = steps.findIndex(step => step.run === command);
-        assert.ok(index > steps.indexOf(installs[0]) && index < prepare);
-    }
+    const checks = steps.find(step => step.run?.includes('npm run test:install-workflow'));
+    const sequential = steps.find(step => step.run === 'npm run update:repos');
+    const engine = steps.findIndex(step => step.run === 'npm run install:engine');
+    assert.ok(steps.indexOf(installs[0]) < steps.indexOf(checks) && steps.indexOf(checks) < steps.indexOf(sequential));
+    assert.ok(steps.indexOf(sequential) < engine && engine < prepare);
+    assert.equal(checks.env.FETCH_IN_PARALLEL, "${{ inputs.prepare-engine-source == 'true' && github.event_name == 'pull_request' }}");
+    assert.equal(sequential.if, "inputs.prepare-engine-source == 'true' && github.event_name != 'pull_request'");
+    assert.match(checks.run, /npm run update:repos &[\s\S]*test:install-workflow[\s\S]*wait "\$fetch_pid"/);
     assert.ok(!steps.some(step => step.run === 'npm run build'));
 });
 
