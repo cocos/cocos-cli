@@ -5,7 +5,7 @@ const { execFileSync } = require('child_process');
 const { convertPathToPattern } = require('globby');
 const { Command } = require('commander');
 const gulp = require('gulp');
-const { runCommand, runTscCommand, resolveReleaseZipLevel, zipArchive, publishArchive } = require('./utils');
+const { runCommand, runTscCommand, mapReleaseItems, resolveReleaseZipLevel, zipArchive, publishArchive } = require('./utils');
 const { materializeAssetDbWorkspace } = require('./materialize-asset-db-workspace');
 const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath } = require('./release-files');
 const { sourceIdentity, prepareReleaseSource, verifyPinnedExternal, downloadEngineSdk, inspectReleaseEngine, verifyEnginePayload, validateReleaseEngine, prepareReleaseEngineArchive,
@@ -529,8 +529,7 @@ async function buildRelease(config, outputs) {
     const copyFiles = async () => {
         console.log('Copying files into release directory...');
         const dir = extensionDir();
-        let copiedCount = 0;
-        for (const { path: file, content, mode } of context.allFiles) {
+        await mapReleaseItems(context.allFiles, 8, async ({ path: file, content, mode }) => {
             const srcPath = path.join(context.rootDir, file);
             const destPath = path.join(dir, file);
             await fs.ensureDir(path.dirname(destPath));
@@ -541,10 +540,9 @@ async function buildRelease(config, outputs) {
             } else {
                 await copyReleaseFile(srcPath, destPath, file);
             }
-            copiedCount++;
-        }
+        });
         await fs.writeFile(path.join(dir, 'packages/cc-module/cc.d.ts'), portableCcDeclarations);
-        console.log(`Successfully copied ${copiedCount} files`);
+        console.log(`Successfully copied ${context.allFiles.length} files`);
     };
 
     const installProd = async () => {

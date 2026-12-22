@@ -271,6 +271,27 @@ async function createMacZipArchive(sourceDir, outputPath, options = {}) {
     return resolvedOutputPath;
 }
 
+// Preserve input order and drain in-flight writes before a failed release removes staging directories.
+async function mapReleaseItems(items, limit, action) {
+    if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Invalid release concurrency');
+    const results = new Array(items.length);
+    let next = 0;
+    let failure;
+    async function worker() {
+        while (!failure && next < items.length) {
+            const index = next++;
+            try {
+                results[index] = await action(items[index]);
+            } catch (error) {
+                failure ??= { error };
+            }
+        }
+    }
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+    if (failure) throw failure.error;
+    return results;
+}
+
 // Only the final Node.js and Electron archives use this policy.
 function resolveReleaseZipLevel(value, platform = process.platform) {
     if (value === undefined) return platform === 'win32' ? 5 : 9;
@@ -334,6 +355,7 @@ module.exports = {
     logTitle,
     hasDevelopmentEnvironment,
     readGitCommit, hasGitChanges,
+    mapReleaseItems,
     resolveReleaseZipLevel,
     create7ZipArchive,
     createMacZipArchive,
