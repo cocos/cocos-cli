@@ -53,6 +53,23 @@ test('direct part streaming preserves the standalone archive and cleans up read 
     assert.deepEqual(fs.readdirSync(output), [result.file]);
 });
 
+test('staged entries use a stable timestamp while direct entries keep their source time', async t => {
+    const { writeArchive } = require('../pack-engine-parts');
+    const root = temporary(t);
+    write(root, 'original.txt');
+    const direct = { path: 'original.txt', source: path.join(root, 'original.txt') };
+    const generated = { path: 'package.json', content: '{}' };
+    const sourceTime = new Date('2020-01-01T00:00:00.000Z');
+    fs.utimesSync(direct.source, sourceTime, sourceTime);
+    for (const files of [[generated], [direct, generated]]) {
+        const archive = await writeArchive(files, root, root, 'fixture');
+        const times = new Map();
+        await tar.list({ file: path.join(root, archive.file), onReadEntry: entry => times.set(entry.path, entry.mtime) });
+        assert.equal(times.get('./package.json').toISOString(), '1985-10-26T08:15:00.000Z');
+        if (files.includes(direct)) assert.deepEqual(times.get('./original.txt'), sourceTime);
+    }
+});
+
 const catalog = {
     schemaVersion: 1, base: ['core'],
     parts: {

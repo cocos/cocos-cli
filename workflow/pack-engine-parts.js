@@ -250,7 +250,8 @@ async function writeArchive(files, root, directory, baseName, { standalone = fal
     // Links are stored as the files they point to, like the Engine SDK snapshot does.
     const options = { portable: true, follow: true };
     // The standalone installer compares archive hashes when adding parts to an existing engine.
-    if (standalone) options.mtime = new Date('1985-10-26T08:15:00.000Z');
+    const archiveTime = new Date('1985-10-26T08:15:00.000Z');
+    if (standalone) options.mtime = archiveTime;
     const hash = crypto.createHash('sha256');
     let bytes = 0;
     try {
@@ -269,7 +270,9 @@ async function writeArchive(files, root, directory, baseName, { standalone = fal
                     if (file.content) await fsp.writeFile(destination, file.content, { mode: file.mode });
                     else await fsp.copyFile(file.source, destination);
                 }
-                await (direct.length ? tar.replace : tar.create)({ ...options, file: unpacked, cwd: overlay }, names(overlaid));
+                // Staging time depends on worker scheduling and must not change the archive digest.
+                const staged = { ...options, file: unpacked, cwd: overlay, mtime: archiveTime };
+                await (direct.length ? tar.replace : tar.create)(staged, names(overlaid));
             } finally {
                 await fsp.rm(overlay, { recursive: true, force: true });
             }
