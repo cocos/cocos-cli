@@ -5,7 +5,8 @@ const { execFileSync } = require('child_process');
 const { convertPathToPattern } = require('globby');
 const { Command } = require('commander');
 const gulp = require('gulp');
-const { runCommand, runTscCommand, mapReleaseItems, resolveReleaseZipLevel, zipArchive, publishArchive } = require('./utils');
+const { runCommand, runTscCommand, mapReleaseItems, npmPackConcurrency, npmUploadConcurrency,
+    resolveReleaseZipLevel, zipArchive, publishArchive } = require('./utils');
 const { materializeAssetDbWorkspace } = require('./materialize-asset-db-workspace');
 const { collectReleaseFiles, copyReleaseFile, refreshSignedToolDigests, removeForeignDependencyTools, removePrivateReleaseFiles,
     withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath } = require('./release-files');
@@ -13,7 +14,7 @@ const { sourceIdentity, prepareReleaseSource, verifyPinnedExternal, downloadEngi
     publishEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
 const { sdkArchiveUrl, enginePartsFilename } = require('./sdk-archive-url');
 const { resolveEnginePath } = require('./engine-path');
-const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
+const { hashReleaseZip, writeReleaseInfo, publishNpmReceipt } = require('./release-info');
 const { prepareBuiltReleases, validateManagementEnvironment, sendRequests } = require('./upload-release-info');
 const { uploadReleaseArchives, validateFtpEnvironment, checkEngineRebuild } = require('./release-ftp');
 const { finishNpmLayout, npmLayoutName, npmRegistryUrls } = require('./npm-release-layout');
@@ -703,28 +704,16 @@ async function uploadArchives() {
     // Validate and freeze the registration payloads before the first remote write.
     context.requests = prepareBuiltReleases(targets, context.engineArchive.receipt);
     const npmArchives = [context.results.npmComponents, context.results.npmParts].filter(Boolean);
-    const receipts = [];
-    let complete = false;
-    try {
-        for (const { type, zipFile, zipSha256 } of npmArchives) {
-            const zipFilename = path.basename(zipFile);
-            const zipUrl = sdkArchiveUrl(process.env.DOWNLOAD_BASE_URL, type, zipFilename);
-            const file = zipFile.replace(/\.zip$/, '.json');
-            const handle = await fs.promises.open(file, 'wx', 0o600);
-            receipts.push({ file, handle, type, info: { zipFilename, zipUrl, zipSha256 } });
-        }
-        await uploadReleaseArchives(context.engineArchive, [...releases, ...npmArchives], undefined, undefined, context.results.npmLayout);
-        for (const { handle, info } of receipts) {
-            await handle.writeFile(JSON.stringify(info, null, 2) + '\n');
-        }
-        complete = true;
-    } finally {
-        await Promise.all(receipts.map(async ({ handle, file }) => {
-            await handle.close();
-            if (!complete) await fs.remove(file);
-        }));
-    }
-    for (const { type, info } of receipts) {
+    const receipts = npmArchives.map(({ type, zipFile, zipSha256 }) => {
+        const zipFilename = path.basename(zipFile);
+        const zipUrl = sdkArchiveUrl(process.env.DOWNLOAD_BASE_URL, type, zipFilename);
+        const file = zipFile.replace(/\.zip$/, '.json');
+        checkReleaseOutput(file);
+        return { file, type, info: { zipFilename, zipUrl, zipSha256 } };
+    });
+    await uploadReleaseArchives(context.engineArchive, [...releases, ...npmArchives], undefined, undefined, context.results.npmLayout);
+    for (const { file, type, info } of receipts) {
+        await publishNpmReceipt(file, info);
         const label = type === 'npm-components' ? 'Uploaded npm components ZIP' : 'Uploaded engine npm parts ZIP';
         console.log(process.env.GITHUB_ACTIONS === 'true' ? label : `${label}: ${info.zipUrl}`);
     }
@@ -770,6 +759,11 @@ async function releaseTask() {
         if (platformSource) checkNpmOutput(releaseDir + '-npm-components.zip', upload);
         else if (zipTarget) console.log('Skipping npm components ZIP; no separate platform package source was selected');
         const packParts = Boolean(releaseDir) && context.args.engineParts !== false;
+        // Check before building SDKs or publishing platform packages for the CLI registry.
+        if (platformSource || packParts) {
+            npmPackConcurrency();
+            if (upload) npmUploadConcurrency();
+        }
         if (packParts && context.args.publishName) checkNpmOutput(releaseDir + '-npm-parts.zip', upload);
         await selectPreparedEngine();
         await clean();

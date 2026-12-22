@@ -34,7 +34,7 @@ const { platformRuntimePath, platformRuntimeContent } = require('./release-files
 const { foreignHostTool, hostToolArchive } = require('./host-tools');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { writeArchive } = require('./pack-engine-parts');
-const { mapReleaseItems, npmConcurrency } = require('./utils');
+const { mapReleaseItems, npmPackConcurrency } = require('./utils');
 const { partnerName } = require('./platform-npm-record.cjs');
 const { withDirectoryLock, lockRecoveryHint } = require('./engine-parts');
 const { getToolsForPlatform } = require('./download-tools');
@@ -731,7 +731,7 @@ async function packCliComponents(options) {
         throw new Error(`Tools of this machine are not installed: ${missingTools.join(', ')}. Their components would be published without them, under the same revision. Run: npm run download-tools`);
     }
 
-    const concurrency = npmConcurrency('COCOS_NPM_PACK_CONCURRENCY', 4);
+    const concurrency = npmPackConcurrency();
     summary.revision = await cliRevision(planned, options.platformLockSha256);
     const tag = summary.revision.replace(/^sha256:/, '').slice(0, 12);
     const relative = `${planned.version}/${tag}`;

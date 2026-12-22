@@ -3,7 +3,7 @@ const { engineRecordName } = require('./release-engine-sdk');
 const { Readable, Writable } = require('node:stream');
 const { createHash, randomUUID } = require('node:crypto');
 const { Client } = require('basic-ftp');
-const { npmConcurrency } = require('./utils');
+const { npmUploadConcurrency } = require('./utils');
 const { downloadRoot, sdkArchiveRoot, sdkArchiveUrl } = require('./sdk-archive-url');
 const { receiptName, platformNpmRoot, platformReleaseLockUrl, parsePlatformReleaseLock,
     validatePlatformNpmRecord, platformNpmFilename } = require('./platform-npm-record.cjs');
@@ -289,7 +289,7 @@ async function uploadReleaseArchives(archive, cliReleases, env = process.env, cl
         if (layout) validateNpmLayout(layout);
         const npmZips = cliReleases.filter(release => release.type === 'npm-components' || release.type === 'npm-parts');
         const mainZips = cliReleases.filter(release => !npmZips.includes(release));
-        const concurrency = (layout || npmZips.length) && npmConcurrency('COCOS_NPM_UPLOAD_CONCURRENCY', 3, env);
+        const concurrency = (layout || npmZips.length) && npmUploadConcurrency(env);
         await connect();
         const targets = archive.reused ? mainZips : [{ type: 'engine', zipFile: archive.file }, ...mainZips];
         for (const { type: kind, zipFile: file, zipSha256 } of targets) {

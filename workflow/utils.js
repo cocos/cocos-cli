@@ -278,6 +278,9 @@ function npmConcurrency(variable, fallback, env = process.env) {
     return Number(value);
 }
 
+const npmPackConcurrency = () => npmConcurrency('COCOS_NPM_PACK_CONCURRENCY', 4);
+const npmUploadConcurrency = (env = process.env) => npmConcurrency('COCOS_NPM_UPLOAD_CONCURRENCY', 3, env);
+
 // Preserve input order and drain in-flight writes before a failed release removes staging directories.
 async function mapReleaseItems(items, limit, action) {
     if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Invalid release concurrency');
@@ -363,7 +366,7 @@ module.exports = {
     logTitle,
     hasDevelopmentEnvironment,
     readGitCommit, hasGitChanges,
-    npmConcurrency, mapReleaseItems,
+    npmPackConcurrency, npmUploadConcurrency, mapReleaseItems,
     resolveReleaseZipLevel,
     create7ZipArchive,
     createMacZipArchive,

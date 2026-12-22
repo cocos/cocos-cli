@@ -22,7 +22,7 @@ const { parseArgs } = require('node:util');
 const { readEngineParts, catalogDigest, partOf, artifactKey, resolvePartOrder, withDirectoryLock, lockRecoveryHint } = require('./engine-parts');
 const { PORTABLE_PUBLISHER, publishesPortable } = require('./publish-portable');
 const { resolveEnginePath } = require('./engine-path');
-const { readGitCommit, hasGitChanges, mapReleaseItems, npmConcurrency } = require('./utils');
+const { readGitCommit, hasGitChanges, mapReleaseItems, npmPackConcurrency } = require('./utils');
 
 const { SIMULATOR_BUILD_DEPENDENCIES, missingSimulatorDependencies, supplementSimulatorDependencies, planSdk, validateEngineOutputs } = require('./pack-sdk');
 
@@ -336,7 +336,7 @@ async function packEngineParts(options) {
     };
     if (options.dryRun) return summary;
 
-    const concurrency = npmConcurrency('COCOS_NPM_PACK_CONCURRENCY', 4);
+    const concurrency = npmPackConcurrency();
     const publishAny = publishesPortable(options);
     const directory = path.join(summary.output, plan.version);
     const indexFile = path.join(directory, 'index.json');

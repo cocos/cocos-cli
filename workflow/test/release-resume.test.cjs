@@ -170,6 +170,36 @@ test('FTP must finish before npm receipts and registration, matching receipts su
     assert.equal(upload.mock.callCount(), 3);
 });
 
+test('resume repairs empty receipts left by an interrupted upload only after FTP succeeds', async t => {
+    const { run, upload, send, node, components } = fixture(t);
+    await addLayout(node);
+    const file = node + '-npm-components.json';
+    fs.writeFileSync(file, '');
+    await run();
+    assert.equal(upload.mock.callCount(), 0);
+    upload.mock.mockImplementationOnce(async () => { throw new Error('FTP timeout'); });
+    await assert.rejects(run('--upload'), /FTP timeout/);
+    assert.equal(fs.statSync(file).size, 0);
+    assert.equal(send.mock.callCount(), 0);
+    await run('--upload');
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), {
+        zipFilename: components, zipUrl: sdkArchiveUrl(base, 'npm-components', components), zipSha256: hash('npm-components'),
+    });
+    assert.equal(send.mock.callCount(), 1);
+});
+
+test('resume preserves a conflicting receipt written during FTP', async t => {
+    const { run, upload, send, node } = fixture(t);
+    const file = node + '-npm-components.json';
+    for (const empty of [false, true]) {
+        if (empty) fs.writeFileSync(file, '');
+        upload.mock.mockImplementationOnce(async () => save(file, { zipFilename: 'other.zip' }));
+        await assert.rejects(run('--upload'), /EEXIST|Conflicting upload receipt/);
+        assert.deepEqual(JSON.parse(fs.readFileSync(file)), { zipFilename: 'other.zip' });
+    }
+    assert.equal(send.mock.callCount(), 0);
+});
+
 test('different engines, missing records and modified ZIPs stop before any upload', async t => {
     const { run, upload, send, node, sdk, dir, parts, receipt } = fixture(t);
     const selection = path.join(sdk, 'engine-sdk-selection.json');

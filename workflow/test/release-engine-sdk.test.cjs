@@ -827,6 +827,10 @@ test('Electron release validates source, protects existing outputs and creates Z
             if (mode === 'conflicting-sdk') throw Error('Conflicting Engine SDK record at origin');
         };
         require('./workflow/release-ftp').uploadReleaseArchives = async (archive, releases) => {
+            for (const release of releases.filter(item => item.type.startsWith('npm-'))) {
+                const receipt = release.zipFile.slice(0, -4) + '.json';
+                if (require('node:fs').existsSync(receipt)) throw Error('Receipt visible before FTP completed');
+            }
             if (mode === 'upload-fails') throw Error('FTP is unavailable');
             const fs = require('node:fs'), path = require('node:path');
             const uploadedComponents = releases.find(release => release.type === 'npm-components');
@@ -1275,6 +1279,27 @@ test('invalid ZIP configuration stops before release preparation', () => {
         assert.notEqual(result.status, 0);
         assert.match(result.stdout + result.stderr, message);
         assert.doesNotMatch(result.stdout, /Project Version:|Using publish directory/);
+    }
+});
+
+test('validate only enabled npm concurrency settings before engine preparation', () => {
+    const env = {
+        ...process.env, DOWNLOAD_BASE_URL: 'https://cdn.example.test/', ORG_UPLOAD_URL: 'ftp.invalid',
+        ORG_FTP_USER: 'test', ORG_FTP_PASS: 'test', ORG_FTP_PORT: '21', SUD_AUTH_CLIENT_SECRET: 'test',
+        MANAGEMENT_URL_DEV: 'https://dev.invalid', MANAGEMENT_URL_FAT: 'https://fat.invalid', MANAGEMENT_URL_RELEASE: 'https://release.invalid',
+    };
+    for (const [options, pack, upload, message] of [
+        [['--zip'], '0', '', /COCOS_NPM_PACK_CONCURRENCY/],
+        [['--upload'], '', '9', /COCOS_NPM_UPLOAD_CONCURRENCY/],
+        [['--zip'], '4', '9', /--engine-commit requires --engine-sdk/],
+        [['--upload', '--no-engine-parts'], '0', '9', /--engine-commit requires --engine-sdk/],
+    ]) {
+        const result = spawnSync(process.execPath, [path.join(root, 'node_modules/gulp/bin/gulp.js'), 'release',
+            '--gulpfile', 'workflow/release.js', '--nodejs', '--no-npm-platforms', ...options, '--engine-commit', 'invalid'],
+        { cwd: root, encoding: 'utf8', timeout: 30000, env: { ...env, COCOS_NPM_PACK_CONCURRENCY: pack, COCOS_NPM_UPLOAD_CONCURRENCY: upload } });
+        assert.ifError(result.error);
+        assert.notEqual(result.status, 0);
+        assert.match(result.stdout + result.stderr, message);
     }
 });
 
