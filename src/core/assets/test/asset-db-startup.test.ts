@@ -43,7 +43,11 @@ jest.mock('../../base/utils', () => ({
 jest.mock('../asset-config', () => ({ __esModule: true, default: { data: { globList: [] } } }));
 jest.mock('../../scripting', () => ({
     __esModule: true,
-    default: { updateDatabases: (...args: unknown[]) => mockUpdateDatabases(...args) },
+    default: {
+        updateDatabases: (...args: unknown[]) => mockUpdateDatabases(...args),
+        setInitialScriptBuildDeferral: jest.fn(),
+        compileScripts: jest.fn(),
+    },
 }));
 jest.mock('../utils', () => ({}));
 

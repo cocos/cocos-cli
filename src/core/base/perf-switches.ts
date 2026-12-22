@@ -1,0 +1,40 @@
+/**
+ * 冷启动性能优化开关集中治理模块。
+ * 所有开关统一通过 `COCOS_PERF_*` 环境变量控制（默认开启）：
+ * - 设为 '0' / 'false' / 'off' / 'no' 时关闭对应优化；设为 '1' / 'true' / 'on' / 'yes' 或缺省时开启。
+ * 每次冷启动会在日志中输出一次 `[perf-switches]` JSON 快照，便于按轮追溯实际生效配置。
+ */
+export interface PerfSwitchDescriptor {
+    readonly key: string;
+    readonly defaultEnabled: boolean;
+    readonly description: string;
+}
+
+export const PERF_SWITCH_DEFINITIONS = {
+    scriptBuildDefer: {
+        key: 'COCOS_PERF_SCRIPT_BUILD_DEFER',
+        defaultEnabled: true,
+        description: '初始资源库导入期间合并脚本编译变更，由 afterStartDB 一次性全量构建',
+    },
+} as const satisfies Record<string, PerfSwitchDescriptor>;
+
+export type PerfSwitchName = keyof typeof PERF_SWITCH_DEFINITIONS;
+
+const FALSY_VALUES = new Set(['0', 'false', 'off', 'no']);
+
+export function isPerfSwitchEnabled(name: PerfSwitchName): boolean {
+    const def = PERF_SWITCH_DEFINITIONS[name];
+    const raw = process.env[def.key];
+    if (raw === undefined || raw === '') {
+        return def.defaultEnabled;
+    }
+    return !FALSY_VALUES.has(raw.trim().toLowerCase());
+}
+
+export function getPerfSwitchSnapshot(): Record<string, boolean> {
+    const snapshot: Record<string, boolean> = {};
+    for (const name of Object.keys(PERF_SWITCH_DEFINITIONS) as PerfSwitchName[]) {
+        snapshot[PERF_SWITCH_DEFINITIONS[name].key] = isPerfSwitchEnabled(name);
+    }
+    return snapshot;
+}

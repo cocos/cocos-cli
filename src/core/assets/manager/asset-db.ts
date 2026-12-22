@@ -136,10 +136,15 @@ class AssetDBManager extends EventEmitter {
         await this._retryStartupCleanup();
         const assetDBNames = await this._prepareStartupDatabases();
         try {
-            if (AssetDBManager.useCache) {
-                await this._startFromCache(assetDBNames);
-            } else {
-                await this._startDirectly(assetDBNames);
+            scripting.setInitialScriptBuildDeferral(true);
+            try {
+                if (AssetDBManager.useCache) {
+                    await this._startFromCache(assetDBNames);
+                } else {
+                    await this._startDirectly(assetDBNames);
+                }
+            } finally {
+                scripting.setInitialScriptBuildDeferral(false);
             }
             await afterStartDB(this.assetDBInfo);
         } catch (error) {
@@ -943,6 +948,9 @@ async function afterStartDB(dbInfoMap: Record<string, IAssetDBInfo>) {
             } catch (error) {
                 console.error(error);
             }
+        } else {
+            // Flush any changes deferred during initial database startup even if no script assets matched the query.
+            await scripting.compileScripts();
         }
     }
 }

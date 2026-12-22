@@ -1,6 +1,7 @@
 import { join } from 'path';
 import type { IBuildCommandOption, Platform } from './builder/@types/protected';
 import utils from './base/utils';
+import { getPerfSwitchSnapshot } from './base/perf-switches';
 import { newConsole } from './base/console';
 import { startServer } from '../server';
 import { GlobalConfig, GlobalPaths } from '../global';
@@ -117,6 +118,7 @@ export default class Launcher {
     }
 
     private async startupOwned(port?: number, options: { allowedOrigins?: string[]; publishReady?: boolean } = {}) {
+        console.log(`[perf-switches] ${JSON.stringify(getPerfSwitchSnapshot())}`);
         await this.import();
         try {
             this.serverStarted = true;

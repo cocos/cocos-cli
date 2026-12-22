@@ -13,6 +13,7 @@ export const title = 'i18n:builder.tasks.load_script';
 let executor: Executor | null = null;
 
 import { GlobalEnv } from '../base/global-env';
+import { isPerfSwitchEnabled } from '../base/perf-switches';
 
 const globalEnv = new GlobalEnv();
 
@@ -107,6 +108,15 @@ class ScriptManager {
      */
     async compileScripts(assetChanges?: AssetChangeInfo[]): Promise<void> {
         await PackerDriver.getInstance().build(assetChanges);
+    }
+
+    /**
+     * 初始资源库导入期间只累计脚本变更并同步语言服务缓存，推迟 QuickPack 构建，
+     * 由 afterStartDB 的全量脚本同步一次性构建，避免逐脚本反复全图增量打包。
+     */
+    setInitialScriptBuildDeferral(enabled: boolean): void {
+        const active = enabled && isPerfSwitchEnabled('scriptBuildDefer');
+        PackerDriver.getInstance().setDeferBuilds(active);
     }
 
     /**

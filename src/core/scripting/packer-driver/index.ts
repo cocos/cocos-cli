@@ -395,7 +395,16 @@ export class PackerDriver {
 
         logger.debug(`Fetch asset-db cost: ${t2 - t1}ms.`);
 
+        if (this._deferBuilds) {
+            logger.debug(`Build deferred during initial database startup (queued changes: ${this._assetChangeQueue.length}).`);
+            return;
+        }
+
         await this._startBuild(taskId);
+    }
+
+    public setDeferBuilds(defer: boolean): void {
+        this._deferBuilds = defer;
     }
 
     public async clearCache() {
@@ -472,6 +481,7 @@ export class PackerDriver {
     private _statsQuery: StatsQuery;
     private readonly _assetDbInterop: AssetDbInterop;
     private _assetChangeQueue: AssetChange[] = [];
+    private _deferBuilds = false;
     private _building = false;
     private _featureChanged = false;
     private _beforeBuildTasks: (() => void)[] = [];
