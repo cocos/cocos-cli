@@ -100,7 +100,9 @@ IPC 桥须原样传递下列字段，包括 `false`、`0` 和缺省值。漏传 
 | 请求 | `expectedCanvas` 的 `runtimeId`、`uuid`、`generation`、`editRevision`，以及 `expectedDigest`、`discardDirty`、`checkConflict`、`save` 和目标标识 |
 | 画布状态 | `runtimeId`、`uuid`、`path`、`generation`、`editRevision`、`busy`、`dirty`、`inPreview`、`implicitSaveCheckConflict`、`sourceDigest` 和 `dependencies[].{uuid,path,sourceDigest}` |
 | 重载结果 | `ok`、`code`、`reason`、`editedDuringSwap` |
-| 异常 | `code` 或 `errorCode`（`STALE_SNAPSHOT`、`SAVE_CONFLICT`），以及原始消息和前缀 `Stale canvas snapshot: ` |
+| 异常 | `code` 或 `errorCode`（`STALE_SNAPSHOT`、`SAVE_CONFLICT`、`SAVE_AS_REOPEN_REFUSED`、`SAVE_AS_REOPEN_FAILED`）、`errorDetails`（纯 JSON 对象），以及原始消息和前缀 `Stale canvas snapshot: ` |
+
+宿主自建的 WebView 或 `postMessage` 桥须显式拷贝 `code`、`errorCode` 和 `errorDetails`，因为 `structuredClone(Error)` 会丢失自定义属性。只有 `SAVE_AS_REOPEN_REFUSED` 表示 `sourceBound: true`。只转发 `code` 的旧桥也能据此决定保留 A 还是重开 B。
 
 `dependencies` 须递归覆盖当前画布实际加载的所有嵌套 `.tprefab`，按稳定 UUID 和路径去重。根及依赖的 `sourceDigest` 均取加载时记录的 UTF-8 文本 SHA-256。查询时重读磁盘作为基线会漏报外部编辑。磁盘端口单独读取最新摘要，文件已删除时返回 `null`，其他读取错误向上传递。
 
@@ -121,6 +123,10 @@ IPC 桥须原样传递下列字段，包括 `false`、`0` 和缺省值。漏传 
 | `conflict` | 本地画布和磁盘闭包均有改动 | 用返回的 `conflict` 展示解决选项 |
 | `reconcile-failed` | 同步失败或端口抛出异常 | 记录错误并核实 worker 与文件状态 |
 
+`handoff()` 在首次保存草稿前再次检查画布。同步结束后，它以最新画布为准，复核根文档、原有和新增的依赖文档以及磁盘闭包，并在复核前后比对画布状态。交接开始时未打开的文档，随后以干净状态打开，不算变化。磁盘版本不可加载时跳过摘要比对，旧协议未提供加载摘要的文件也跳过比对。
+
+脏画布丢失源路径时返回 `save-refused`。运行时预览即使没有源路径，也会返回 `deferred_preview` 警告。重载期间发生编辑时，交接返回 `canvas-changed`，重载回滚失败时返回 `reconcile-failed`。直接调用 `reconcile()` 时，若 `LOAD_FAILED` 且 `rolledBack: false`，结果为 `failed`。若交换期间发生编辑且回滚成功，`stale_invalid` 结果带有 `dirty: true`。
+
 成功时也要展示 `stale_invalid`（磁盘版本不可加载）或 `deferred_preview`（预览期间延后）的警告。禁止循环重试交接，尤其是写操作已进入回调（`ran: true`）或副作用不明时。
 
 ## 7. 跨目标另存为
@@ -133,7 +139,12 @@ IPC 桥须原样传递下列字段，包括 `false`、`0` 和缺省值。漏传 
 await Editor.saveAs({ urlOrUUID: targetB, expectedDigest, expectedCanvas, reopen: true });
 ```
 
-目标摘要预检通过后才保存地形。写入 B 后，切换前再次核对 A 的画布版本和 B 的写后摘要。校验通过则关闭 A（不回写），以干净状态打开 B。若写入期间编辑了 A 或切换前改动了 B，错误会注明已写入的目标和 `reopen refused`。此时 A 仍打开，B 的写入不会回滚，宿主应重新读取状态再请用户确认。目标与当前 UUID 相同时按普通保存处理。
+目标摘要预检通过后才保存地形。写入 B 后，切换前再次核对 A 的画布版本和 B 的写后摘要。校验通过则关闭 A（不回写），以干净状态打开 B。目标与当前 UUID 相同时按普通保存处理。
+
+写入 B 后重开失败会抛出带 `code` 的错误。用 `readSaveAsReopenFailure(err)` 读取 `{ code, targetUuid, targetUrl, sourceUuid, sourceBound, causeCode }`。删除源后通过普通 `save()` 恢复时使用相同的错误码。两种情况都禁止重复写入 B。
+
+- `SAVE_AS_REOPEN_REFUSED` 表示 A 仍打开，例如写入期间编辑了 A 或切换前改动了 B。B 已写入，不会回滚。保留 A，重新读取状态后请用户确认。
+- `SAVE_AS_REOPEN_FAILED` 表示 A 已关闭，提示用户重新打开 B。
 
 ## 8. 解决冲突与丢弃关闭
 

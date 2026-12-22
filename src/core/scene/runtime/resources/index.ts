@@ -6,4 +6,7 @@ import { sceneResourceRoutes } from './scene-routes';
 export const sceneRuntimeResources = {
     get: [...sceneResourceRoutes, ...scriptingRoutes],
 } as IMiddlewareContribution;
-export { invalidatePreviewSettings, getCachedSceneEditorSettings, PreviewNotReadyError } from './settings';
+export {
+    invalidatePreviewSettings, getCachedSceneEditorSettings, PreviewNotReadyError, PreviewStartSceneError,
+    type PreviewStartSceneErrorCode, type PreviewSettingsOptions,
+} from './settings';

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { assetDBManager, assetManager, planAssetImportRemap, type AssetImportSelection } from '../index';
 import { assetFragment } from '../../tscene/common';
@@ -218,6 +218,67 @@ describe('host batch import', () => {
         expect(bytes(root)).toEqual(before);
     });
 
+    it.each(['New', 'Edited scene', 'deleted', 'directory'])('rejects a changed overwrite target (%s) before staging', async change => {
+        const target = 'Scenes/Main.tscene';
+        put(assetsRoot, target, 'Old', { uuid: 'existing' });
+        const batch = await ready(selections, true);
+        if (change === 'deleted' || change === 'directory') {
+            rmSync(join(assetsRoot, target));
+            if (change === 'directory') mkdirSync(join(assetsRoot, target));
+        } else {
+            put(assetsRoot, target, change);
+        }
+        const before = bytes(root);
+        await expect(batch.apply()).resolves.toMatchObject({ ok: false, conflicts: [{ code: 'STALE_PLAN' }] });
+        expect(bytes(root)).toEqual(before);
+    });
+
+    it('ignores edits to unrelated siblings when merging into an existing directory', async () => {
+        put(assetsRoot, 'Art/image.png', 'old', texture('original', 'old'));
+        put(assetsRoot, 'Art/keep.txt', 'unrelated');
+        const batch = await ready(selections, true);
+        put(assetsRoot, 'Art/keep.txt', 'edited');
+        await expect(batch.apply()).resolves.toMatchObject({ ok: true });
+        expect(read('Art/keep.txt')).toBe('edited');
+        expect(read('Art/image.png')).toBe('pixels');
+    });
+
+    it.each(['before', 'after'])('preserves a concurrent write immediately %s the backup rename', async phase => {
+        const target = 'Scenes/Main.tscene';
+        put(assetsRoot, target, 'Old', { uuid: 'existing' });
+        const batch = await ready(selections, true);
+        const before = readdirSync(assetsRoot);
+        const scenes = join(assetsRoot, 'Scenes');
+        const original = readdirSync(scenes);
+        const fs = require('node:fs/promises');
+        const rename = fs.rename;
+        // The installer resolves mount aliases (including macOS /var) and uses native Windows separators.
+        const canonicalRoot = realpathSync.native(assetsRoot);
+        let backup = '';
+        jest.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+            const member = relative(canonicalRoot, String(from)).split(sep).join('/');
+            if (member !== target || !basename(String(to)).startsWith('.import-backup-')) {
+                return rename(from, to);
+            }
+            backup = String(to);
+            if (phase === 'before') writeFileSync(String(from), 'concurrent');
+            await rename(from, to);
+            if (phase === 'after') writeFileSync(String(from), 'concurrent', { flag: 'wx' });
+        });
+        if (phase === 'before') {
+            await expect(batch.apply()).resolves.toMatchObject({ ok: false, conflicts: [{ code: 'STALE_PLAN' }] });
+            expect(readdirSync(scenes)).toEqual(original);
+        } else {
+            const result = batch.apply();
+            await expect(result).rejects.toThrow('rollback incomplete');
+            await expect(result).rejects.toThrow(backup);
+            expect(readFileSync(backup, 'utf8')).toBe('Old');
+            expect(readdirSync(scenes).sort()).toEqual([...original, basename(backup)].sort());
+        }
+        expect(read(target)).toBe('concurrent');
+        expect(readdirSync(assetsRoot)).toEqual(before);
+    });
+
     it.each([true, false])('restores bytes and directories on install failure (overwrite %s)', async overwrite => {
         if (overwrite) put(assetsRoot, 'Scenes/Main.tscene', 'old', { uuid: 'existing' });
         const batch = await ready(selections, overwrite);
@@ -283,15 +344,33 @@ describe('host batch import', () => {
         expect(refresh.mock.calls).toEqual(selections.map(item => [join(mounted, item.target)]));
     });
 
+    it('reports committed files and continues refreshing other roots after a refresh failure', async () => {
+        const batch = await ready();
+        jest.replaceProperty(assetDBManager, 'ready', true);
+        jest.replaceProperty(assetDBManager, 'assetDBInfo', { assets: { target: assetsRoot } } as any);
+        const refresh = jest.spyOn(assetManager, 'refreshAsset')
+            .mockRejectedValueOnce(new Error('dirty document')).mockResolvedValueOnce(0);
+        await expect(batch.apply({ refresh: true })).resolves.toEqual({
+            ok: true, writtenFiles: batch.files.map(f => f.target), refreshed: false,
+            refreshFailures: [{ target: 'Scenes', path: join(assetsRoot, 'Scenes'), message: 'dirty document' }],
+        });
+        expect(refresh.mock.calls).toEqual(selections.map(item => [join(assetsRoot, item.target)]));
+        expect(read('Scenes/Main.tscene')).toContain('format: tscene');
+        expect(read('Art/image.png')).toBe('pixels');
+        await expect(batch.apply()).resolves.toMatchObject({ ok: false, conflicts: [{ code: 'STALE_PLAN' }] });
+    });
+
     it.each([true, false])('refreshes only selected roots for the mounted project (matching %s)', async matching => {
         const batch = await ready();
         const old = assetDBManager.assetDBInfo.assets;
         const readyBefore = assetDBManager.ready;
-        const refresh = jest.spyOn(assetManager, 'refreshAsset').mockResolvedValue(1);
+        const refresh = jest.spyOn(assetManager, 'refreshAsset').mockResolvedValue(0);
         try {
             assetDBManager.ready = true;
             assetDBManager.assetDBInfo.assets = { target: matching ? assetsRoot : root } as any;
-            expect(await batch.apply({ refresh: true })).toMatchObject({ ok: true, refreshed: matching });
+            const result = await batch.apply({ refresh: true });
+            expect(result).toMatchObject({ ok: true, refreshed: matching });
+            expect(result).not.toHaveProperty('refreshFailures');
             expect(refresh.mock.calls).toEqual(matching ? selections.map(item => [join(assetsRoot, item.target)]) : []);
         } finally {
             assetDBManager.ready = readyBefore;

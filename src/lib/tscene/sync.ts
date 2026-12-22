@@ -342,10 +342,28 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
     let baselineAttempt: string | undefined;
     let tail: Promise<unknown> = Promise.resolve();
 
+    /** A canvas still belongs to this instance if it has lost its source path. */
+    function targetsThisCanvas(state: LoadedState): boolean {
+        return Boolean(state.uuid) && (options.canvasUuid === undefined || state.uuid === options.canvasUuid);
+    }
+
     function isOpen(state: LoadedState): state is OpenState {
-        if (!state.uuid || !state.path) return false;
-        if (options.canvasUuid !== undefined && state.uuid !== options.canvasUuid) return false;
-        return true;
+        return targetsThisCanvas(state) && Boolean(state.path);
+    }
+
+    function documentPaths(state: LoadedState): string[] {
+        const paths = new Set<string>();
+        if (state.path) paths.add(state.path);
+        for (const dep of state.dependencies) {
+            if (dep.path) paths.add(dep.path);
+        }
+        return [...paths];
+    }
+
+    function sameSettledState(a: LoadedState, b: LoadedState): boolean {
+        return sameCanvas(a, b) && a.editRevision === b.editRevision
+            && a.dirty === b.dirty && Boolean(a.busy) === Boolean(b.busy)
+            && a.inPreview === b.inPreview && sameDependencies(a, b);
     }
 
     /** Public methods run one at a time in call order. Internal steps never call this. */
@@ -454,13 +472,23 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
         return raiseConflict(origin, state, closure, fresh, staleCode);
     }
 
-    /** Maps a failed `reloadFromDisk`. Only `NO_EDITOR` ends an active conflict; the other failures leave the canvas as it was. */
+    /** Maps a failed `reloadFromDisk`, including edits during the swap and a failed rollback. */
     async function reloadFailure(res: IReloadFromDiskResult, origin: SyncOrigin, fresh = false, staleCode = false): Promise<SyncResult> {
         const effectiveStale = staleCode || (res.code === 'DIRTY' && isStaleReloadResult(res));
         switch (res.code) {
             case 'DIRTY': return conflictFromFreshState(origin, fresh, effectiveStale, res.message);
             case 'IMPORT_FAILED':
-            case 'LOAD_FAILED': return withStale({ status: 'stale_invalid', diagnostics: res.diagnostics, message: res.message }, staleCode);
+            case 'LOAD_FAILED':
+                if (res.rolledBack === false) {
+                    return withStale({
+                        status: 'failed',
+                        message: `reload failed and the canvas could not be restored: ${res.message ?? res.code}`,
+                    }, staleCode);
+                }
+                return withStale({
+                    status: 'stale_invalid', diagnostics: res.diagnostics, message: res.message,
+                    ...(wasEditedDuringSwap(res) ? { dirty: true } : {}),
+                }, staleCode);
             case 'RUNTIME_SCENE': return withStale({ status: 'deferred_preview' }, staleCode);
             case 'NO_EDITOR': return settle(withStale({ status: 'no_editor' }, staleCode));
             default: return withStale({ status: 'failed', message: res.message ?? `reloadFromDisk failed: ${res.code}` }, staleCode);
@@ -717,41 +745,79 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
         return doc ? { dirty: Boolean(doc.dirty), version: doc.version } : null;
     }
 
+    /** A reload can replace the canvas generation. Compare samples taken after it, around the final I/O. */
+    async function verifyHandoffExit(
+        observed: ReadonlyMap<string, DocumentState | null>,
+        checkDocuments: (paths: Iterable<string>) => Promise<HandoffResult | undefined>,
+        skipClosure: boolean,
+    ): Promise<HandoffResult | undefined> {
+        const pre = await queryState();
+        if (!targetsThisCanvas(pre)) return undefined;
+        if (pre.busy) return { ok: false, reason: 'busy' };
+        if (pre.inPreview) return { ok: true, warning: 'deferred_preview' };
+        if (pre.dirty) return { ok: false, reason: 'canvas-changed', message: 'canvas has unsaved changes after handoff' };
+        if (documents) {
+            const changed = await checkDocuments(new Set([...observed.keys(), ...documentPaths(pre)]));
+            if (changed) return changed;
+        }
+        if (isOpen(pre) && !skipClosure) {
+            const closure = await readClosure(pre);
+            // Legacy workers may not have recorded a digest even after a successful reload.
+            if (closure.some(file => file.loadedDigest !== undefined && file.diskDigest !== file.loadedDigest)) {
+                return { ok: false, reason: 'reconcile-failed', message: 'disk changed again during handoff' };
+            }
+        }
+        const post = await queryState();
+        if (post.busy) return { ok: false, reason: 'busy' };
+        if (!sameSettledState(pre, post)) {
+            return { ok: false, reason: 'canvas-changed', message: 'canvas changed during handoff verification' };
+        }
+    }
+
     async function handoffInternal(): Promise<HandoffResult> {
         const state = await queryState();
-        if (isOpen(state)) {
+        const observed = new Map<string, DocumentState | null>();
+        const checkDocuments = async (paths: Iterable<string> = observed.keys()): Promise<HandoffResult | undefined> => {
+            for (const path of paths) {
+                const doc = await readDocument(path);
+                if (!doc) continue;
+                const expected = observed.get(path);
+                if (doc.dirty || (expected && doc.version !== expected.version)) {
+                    return { ok: false, reason: 'document-changed', paths: [path] };
+                }
+            }
+        };
+
+        if (targetsThisCanvas(state)) {
             if (state.busy) return { ok: false, reason: 'busy', message: 'canvas has an edit in progress' };
-            const observed = new Map<string, DocumentState | null>();
             const drafts: string[] = [];
             if (documents) {
-                for (const { path } of closurePaths(state)) {
+                for (const path of documentPaths(state)) {
                     const doc = await readDocument(path);
                     observed.set(path, doc);
                     if (doc?.dirty) drafts.push(path);
                 }
             }
-            const checkDocuments = async (): Promise<HandoffResult | undefined> => {
-                for (const [path, expected] of observed) {
-                    const doc = await readDocument(path);
-                    if (doc && (doc.dirty || doc.version !== expected?.version)) {
-                        return { ok: false, reason: 'document-changed', paths: [path] };
-                    }
-                }
-            };
             if (state.dirty && drafts.length) return { ok: false, reason: 'dual-dirty', paths: drafts };
-            for (const path of drafts) {
-                const { saved, version } = await documents!.save(path, observed.get(path)!.version);
-                if (!saved) return { ok: false, reason: 'doc-save-failed', paths: [path] };
-                observed.set(path, { dirty: false, version });
-            }
             if (drafts.length) {
+                // The canvas may have changed while the host was reading the documents.
+                const pre = await queryState();
+                if (pre.busy) return { ok: false, reason: 'busy' };
+                if (!targetsThisCanvas(pre) || !sameCanvas(state, pre)) return { ok: false, reason: 'canvas-changed' };
+                if (pre.dirty) return { ok: false, reason: 'dual-dirty', paths: drafts };
+                for (const path of drafts) {
+                    const { saved, version } = await documents!.save(path, observed.get(path)!.version);
+                    if (!saved) return { ok: false, reason: 'doc-save-failed', paths: [path] };
+                    observed.set(path, { dirty: false, version });
+                }
                 const changed = await checkDocuments();
                 if (changed) return changed;
-                const next = await queryState();
-                if (next.busy) return { ok: false, reason: 'busy' };
-                if (!isOpen(next) || !sameCanvas(state, next) || next.dirty) return { ok: false, reason: 'canvas-changed' };
             }
-            if (state.dirty && !state.inPreview) {
+            if (state.inPreview) return { ok: true, warning: 'deferred_preview' };
+            if (state.dirty) {
+                if (!isOpen(state)) {
+                    return { ok: false, reason: 'save-refused', message: 'canvas has unsaved changes but its source asset path is missing' };
+                }
                 const closure = await readClosure(state);
                 const refused = closure.some(isChanged)
                     ? raiseConflict('handoff', state, closure)
@@ -771,18 +837,25 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
                     || !sameDependencies(state, after) || (await readClosure(after)).some(isChanged)) {
                     return { ok: false, reason: 'canvas-changed' };
                 }
+                const final = await queryState();
+                if (final.busy) return { ok: false, reason: 'busy' };
+                if (!sameSettledState(after, final)) return { ok: false, reason: 'canvas-changed' };
                 settle({ status: 'unchanged' });
                 return { ok: true };
             }
+            const gate = await queryState();
+            if (gate.busy) return { ok: false, reason: 'busy' };
+            if (!targetsThisCanvas(gate) || !sameCanvas(state, gate) || gate.dirty) return { ok: false, reason: 'canvas-changed' };
         }
         const result = await reconcileInternal('handoff');
-        switch (result.status) {
-            case 'stale_invalid': return { ok: true, warning: 'stale_invalid' };
-            case 'deferred_preview': return { ok: true, warning: 'deferred_preview' };
-            case 'conflict': return { ok: false, reason: 'conflict', conflict: result.conflict };
-            case 'failed': return { ok: false, reason: 'reconcile-failed', message: result.message };
-            default: return { ok: true };
-        }
+        if (result.status === 'conflict') return { ok: false, reason: 'conflict', conflict: result.conflict };
+        if (result.status === 'failed') return { ok: false, reason: 'reconcile-failed', message: result.message };
+        if (result.status === 'deferred_preview') return { ok: true, warning: 'deferred_preview' };
+        if (result.dirty) return { ok: false, reason: 'canvas-changed', message: result.message ?? 'canvas was edited during reload' };
+
+        const exit = await verifyHandoffExit(observed, checkDocuments, result.status === 'stale_invalid');
+        if (exit) return exit;
+        return result.status === 'stale_invalid' ? { ok: true, warning: 'stale_invalid' } : { ok: true };
     }
 
     async function discardAndCloseInternal(conflictId: string): Promise<DiscardAndCloseResult> {

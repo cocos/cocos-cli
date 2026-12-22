@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, createReadStream } from 'node:fs';
 import { copyFile, link, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, sep, win32 } from 'node:path';
 
@@ -59,9 +59,45 @@ export async function inventory(root: string, paths: string[]): Promise<ImportIn
     return { entries, payloads, digest: hash.digest('hex') };
 }
 
+/** Stream the digest of a regular file only, rejecting symbolic links. */
+export async function hashImportFile(path: string): Promise<string> {
+    const st = await lstat(path);
+    if (!st.isFile()) throw new Error('Not a regular file: ' + path);
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(path)) hash.update(chunk);
+    return hash.digest('hex');
+}
+
+export class ImportTargetChangedError extends Error {
+    constructor(readonly path: string) {
+        super('Import target changed before install: ' + path);
+        this.name = 'ImportTargetChangedError';
+    }
+}
+
+/** Never overwrite a file claimed by a concurrent writer during install or rollback. */
+async function installExclusive(from: string, to: string) {
+    try {
+        await link(from, to);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+        await copyFile(from, to, constants.COPYFILE_EXCL);
+    }
+}
+
+async function restoreExclusive(backup: string, path: string) {
+    try {
+        await installExclusive(backup, path);
+    } catch (cause) {
+        throw new Error('Cannot restore ' + path + '. Backup retained at ' + backup, { cause });
+    }
+    await rm(backup);
+}
+
 /** Install individual members so merging a directory never removes unrelated project files. */
 export async function installImport(
     root: string, directories: Set<string>, files: Map<string, Buffer>, occupied: ImportInventory['entries'],
+    expected?: ReadonlyMap<string, string>,
 ): Promise<void> {
     const undo: Array<() => Promise<void>> = [];
     const backups: string[] = [];
@@ -89,26 +125,21 @@ export async function installImport(
             if (occupied.has(target)) {
                 await rename(path, backup);
                 backups.push(backup);
-                undo.push(() => rename(backup, path));
-                await rename(staged, path);
-                undo.push(() => rm(path, { force: true }));
-            } else {
-                // A concurrent writer may have claimed this path since the stamp check.
-                try {
-                    await link(staged, path);
-                } catch (error) {
-                    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
-                    await copyFile(staged, path, constants.COPYFILE_EXCL);
+                undo.push(() => restoreExclusive(backup, path));
+                if (expected?.has(target) && (await hashImportFile(backup)) !== expected.get(target)) {
+                    throw new ImportTargetChangedError(target);
                 }
-                undo.push(() => rm(path, { force: true }));
-                await unlink(staged);
             }
+            await installExclusive(staged, path);
+            undo.push(() => rm(path, { force: true }));
+            await unlink(staged);
         }
     } catch (cause) {
         const errors: unknown[] = [];
         for (const restore of undo.reverse()) {
             try { await restore(); } catch (error) { errors.push(error); }
         }
+        if (cause instanceof ImportTargetChangedError && !errors.length) throw cause;
         const detail = errors.length ? ' (rollback incomplete: ' + errors.join(', ') + ')' : '';
         throw new Error('Failed to install ' + current + detail, { cause });
     }

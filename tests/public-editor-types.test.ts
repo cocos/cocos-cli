@@ -103,6 +103,13 @@ capabilities.modules['engine/overwrite']['export='];
         expect(fixtureDiagnostics(program)).toEqual([]);
     });
 
+    it('keeps private worker helpers and host-only import receipts out of the editor declarations', () => {
+        const scene = fs.readFileSync(path.join(packageRoot, 'scene.d.ts'), 'utf8');
+        const assets = fs.readFileSync(path.join(packageRoot, 'assets.d.ts'), 'utf8');
+        expect(scene).not.toMatch(/\b(saveAsReopenError|reopenWrittenTarget)\b/);
+        expect(assets).not.toMatch(/\b(pendingAutoRefreshWaiters|AssetImportRefreshFailure)\b/);
+    });
+
     it('detects fixture type errors on every platform', () => {
         const invalid = createFixtureProgram(code + '\nconst invalid: number = "not a number";');
         expect(fixtureDiagnostics(invalid)).toEqual(["Type 'string' is not assignable to type 'number'."]);

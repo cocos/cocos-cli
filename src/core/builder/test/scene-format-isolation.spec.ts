@@ -3,12 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const mockProject = { path: '' };
-const mockDB = { ready: true };
+const mockDB = { ready: true, isBusy: jest.fn() };
 const mockAssets = {
     queryUrl: jest.fn(), queryAsset: jest.fn(), queryAssets: jest.fn(), queryAssetInfos: jest.fn(), queryAssetInfo: jest.fn(),
 };
 const mockLibrary = { assets: [] as any[], getAsset: jest.fn(), getAssetProperty: (asset: any) => asset.type, getDependUuids: jest.fn() };
 const mockPreview = jest.fn();
+const mockBuildConfig = jest.fn();
 const mockGate = jest.fn();
 jest.mock('../../project', () => ({ __esModule: true, default: mockProject }));
 jest.mock('../../assets', () => ({ assetManager: mockAssets, assetDBManager: mockDB }));
@@ -17,7 +18,7 @@ jest.mock('../../assets/manager/query', () => ({}));
 jest.mock('../../engine', () => ({}));
 jest.mock('../../scripting', () => ({}));
 jest.mock('../core', () => ({
-    queryDefaultBuildConfigByPlatform: async () => ({ includeModules: ['base'] }),
+    queryDefaultBuildConfigByPlatform: mockBuildConfig,
     getPreviewSettings: mockPreview,
 }));
 jest.mock('../tscene-gate', () => ({
@@ -43,7 +44,10 @@ jest.mock('../worker/builder/asset-handler/bundle/bin-group', () => ({}));
 jest.mock('../worker/builder/asset-handler/bundle/pac', () => ({}));
 jest.mock('../worker/builder/asset-handler/script', () => ({}));
 
-import { getCachedPreviewSettings, getCachedSceneEditorSettings, invalidatePreviewSettings, PreviewNotReadyError } from '../../scene/runtime/resources/settings';
+import {
+    getCachedPreviewSettings, getCachedSceneEditorSettings, invalidatePreviewSettings, isPreviewSettingsReady,
+    PreviewNotReadyError, PreviewStartSceneError,
+} from '../../scene/runtime/resources/settings';
 import { checkBuildCommonOptionsByKey, getDefaultScenes } from '../share/common-options-validator';
 import { BundleManager } from '../worker/builder/asset-handler/bundle';
 import { BuildTask } from '../worker/builder';
@@ -54,6 +58,7 @@ function asset(uuid: string, name: string, type = 'cc.SceneAsset', parent = fals
 }
 const old = asset('old', 'pack/Old.scene');
 const current = asset('new', 'Main.tscene');
+const template = { ...asset('template', '2d.scene'), url: 'db://internal/default_file_content/scene/2d.scene' };
 const scenes = [old, current];
 const mode = (sceneFormat: string) => writeFileSync(
     join(mockProject.path, 'settings/cocos.config.json'),
@@ -67,9 +72,11 @@ describe('scene format at preview and build entry points', () => {
         mkdirSync(join(mockProject.path, 'settings'));
         mode('text');
         mockDB.ready = true;
+        mockDB.isBusy.mockReturnValue(false);
+        mockBuildConfig.mockResolvedValue({ includeModules: ['base'] });
         mockPreview.mockResolvedValue({ settings: { engine: { builtinAssets: ['builtin'] } } });
         mockAssets.queryAssetInfos.mockReturnValue(scenes);
-        mockAssets.queryAssetInfo.mockImplementation(uuid => scenes.find(scene => scene.uuid === uuid));
+        mockAssets.queryAssetInfo.mockImplementation(id => [...scenes, template].find(scene => scene.uuid === id || scene.url === id));
         mockAssets.queryAsset.mockImplementation(mockAssets.queryAssetInfo);
         mockAssets.queryUrl.mockImplementation(uuid => mockAssets.queryAssetInfo(uuid)?.url);
         mockAssets.queryAssets.mockImplementation(filter => filter.isBundle ? [{ url: 'db://assets/pack' }] : scenes);
@@ -82,20 +89,154 @@ describe('scene format at preview and build entry points', () => {
 
     it('warns and falls back, checks readiness on hits, and switches caches with the configured format', async () => {
         const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-        await getCachedPreviewSettings('old');
+        await getCachedPreviewSettings('old', { strictStartScene: false });
         expect(warn).toHaveBeenCalled();
         expect(mockPreview.mock.calls[0][0]).toMatchObject({ startScene: 'new', scenes: [{ uuid: 'new' }] });
         const read = jest.spyOn(require('node:fs'), 'readFileSync');
-        await getCachedPreviewSettings('old');
+        await getCachedPreviewSettings('old', { strictStartScene: false });
         expect(read).not.toHaveBeenCalled();
         mockDB.ready = false;
-        await expect(getCachedPreviewSettings('old')).rejects.toBeInstanceOf(PreviewNotReadyError);
+        await expect(getCachedPreviewSettings('old', { strictStartScene: false })).rejects.toBeInstanceOf(PreviewNotReadyError);
         mockDB.ready = true;
         mode('json');
-        await getCachedPreviewSettings('old');
+        await getCachedPreviewSettings('old', { strictStartScene: false });
         expect(mockPreview.mock.calls[1][0]).toMatchObject({ startScene: 'old', scenes: [{ uuid: 'old' }] });
         await getCachedSceneEditorSettings();
         expect(mockPreview.mock.calls[2][0].scenes).toHaveLength(2);
+    });
+
+    it('rejects explicit incompatible scenes before generation and reports the same error in readiness checks', async () => {
+        for (const check of [getCachedPreviewSettings, isPreviewSettingsReady]) {
+            const result = check('old');
+            await expect(result).rejects.toBeInstanceOf(PreviewStartSceneError);
+            await expect(result).rejects.toMatchObject({
+                code: 'ASSET_FORMAT_MISMATCH', startScene: 'old', message: expect.stringMatching(/^\[ASSET_FORMAT_MISMATCH\]/),
+            });
+        }
+        expect(mockPreview).not.toHaveBeenCalled();
+        jest.spyOn(console, 'warn').mockImplementation(() => {});
+        await expect(isPreviewSettingsReady('old', { strictStartScene: false })).resolves.toBe(true);
+        expect(mockPreview.mock.calls[0][0].startScene).toBe('new');
+    });
+
+    it.each(['C:\\Project\\assets\\', '/private/var/tmp/Project/assets/'])(
+        'resolves native paths under %s using the project asset URL and format', async prefix => {
+            const legacy = { ...old, file: prefix + 'Old.scene' };
+            const text = { ...current, file: prefix + 'Main.tscene' };
+            mockAssets.queryAssetInfo.mockImplementation(id => id === legacy.url ? legacy : id === text.url ? text : null);
+            mockAssets.queryAssetInfos.mockReturnValue([legacy, text]);
+            await expect(getCachedPreviewSettings(legacy.url)).rejects.toMatchObject({ code: 'ASSET_FORMAT_MISMATCH' });
+            await getCachedPreviewSettings(text.url);
+            expect(mockPreview.mock.calls[0][0]).toMatchObject({ startScene: 'new', scenes: [{ uuid: 'new' }] });
+        });
+
+    it('distinguishes a missing scene from an unavailable or busy database', async () => {
+        await expect(getCachedPreviewSettings('missing')).rejects.toMatchObject({ code: 'START_SCENE_NOT_FOUND', startScene: 'missing' });
+        mockDB.isBusy.mockReturnValue(true);
+        await expect(getCachedPreviewSettings('missing')).rejects.toBeInstanceOf(PreviewNotReadyError);
+        await expect(isPreviewSettingsReady('missing')).resolves.toBe(false);
+        mockDB.ready = false;
+        await expect(getCachedPreviewSettings('old')).rejects.toBeInstanceOf(PreviewNotReadyError);
+        expect(mockPreview).not.toHaveBeenCalled();
+    });
+
+    it('distinguishes import failure, ongoing import and wrong type, checking format first', async () => {
+        const broken = asset('broken', 'Broken.tscene');
+        mockAssets.queryAssetInfo.mockReturnValue({ ...broken, invalid: true });
+        await expect(getCachedPreviewSettings('broken')).rejects.toMatchObject({
+            code: 'START_SCENE_NOT_FOUND', message: expect.stringContaining('import failed'),
+        });
+        mockAssets.queryAssetInfo.mockReturnValue({ ...broken, imported: false });
+        await expect(getCachedPreviewSettings('broken')).rejects.toBeInstanceOf(PreviewNotReadyError);
+        mockAssets.queryAssetInfo.mockReturnValue({ ...broken, type: 'cc.Prefab' });
+        await expect(getCachedPreviewSettings('broken')).rejects.toMatchObject({
+            code: 'START_SCENE_NOT_FOUND', message: expect.stringContaining('cc.Prefab'),
+        });
+        mockAssets.queryAssetInfo.mockReturnValue({ ...old, invalid: true });
+        await expect(getCachedPreviewSettings('old')).rejects.toMatchObject({ code: 'ASSET_FORMAT_MISMATCH' });
+        expect(mockPreview).not.toHaveBeenCalled();
+    });
+
+    it('rejects an explicit built-in template and excludes it from default game preview, even as the only scene', async () => {
+        mockAssets.queryAssetInfos.mockReturnValue([template, current]);
+        await expect(getCachedPreviewSettings(template.url)).rejects.toMatchObject({
+            code: 'START_SCENE_NOT_FOUND', startScene: template.url,
+        });
+        await getCachedPreviewSettings();
+        expect(mockPreview.mock.calls[0][0]).toMatchObject({ startScene: 'new', scenes: [{ uuid: 'new' }] });
+        invalidatePreviewSettings();
+        mockAssets.queryAssetInfos.mockReturnValue([template]);
+        await getCachedPreviewSettings();
+        expect(mockPreview.mock.calls[1][0]).toMatchObject({ startScene: '', scenes: [] });
+    });
+
+    it('skips configured templates in game preview but preserves the editor candidate and scene list', async () => {
+        jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const other = asset('other', 'Other.tscene');
+        mockAssets.queryAssetInfos.mockReturnValue([template, other, current]);
+        mockBuildConfig.mockResolvedValue({
+            includeModules: ['base'], startScene: template.url, packages: { 'web-desktop': { startScene: current.url } },
+        });
+        await getCachedPreviewSettings();
+        expect(mockPreview.mock.calls[0][0]).toMatchObject({ startScene: 'new', scenes: [{ uuid: 'other' }, { uuid: 'new' }] });
+        await getCachedSceneEditorSettings();
+        expect(mockPreview.mock.calls[1][0]).toMatchObject({
+            startScene: template.url, scenes: [{ uuid: 'template' }, { uuid: 'other' }, { uuid: 'new' }],
+        });
+    });
+
+    it('never launches an invalid, importing or internal scene by default', async () => {
+        const builtin = { ...asset('builtin', 'Builtin.scene'), url: 'db://internal/Builtin.scene' };
+        mockAssets.queryAssetInfos.mockReturnValue([
+            builtin, { ...asset('broken', 'Broken.tscene'), invalid: true },
+            { ...asset('pending', 'Pending.tscene'), imported: false }, current,
+        ]);
+        await getCachedPreviewSettings();
+        expect(mockPreview.mock.calls[0][0]).toMatchObject({
+            startScene: 'new', scenes: [{ uuid: 'builtin' }, { uuid: 'pending' }, { uuid: 'new' }],
+        });
+    });
+
+    it('requires an explicit scene to be included in the preview build', async () => {
+        mockAssets.queryAssetInfos.mockReturnValue([old]);
+        await expect(getCachedPreviewSettings('new')).rejects.toMatchObject({ code: 'START_SCENE_NOT_FOUND' });
+        expect(mockPreview).not.toHaveBeenCalled();
+    });
+
+    it('revalidates explicit selections during generation and before serving cache hits', async () => {
+        mockAssets.queryAssetInfo.mockReturnValueOnce(current).mockReturnValueOnce(null);
+        await expect(getCachedPreviewSettings('new')).rejects.toMatchObject({ code: 'START_SCENE_NOT_FOUND' });
+        expect(mockPreview).not.toHaveBeenCalled();
+        await getCachedPreviewSettings('new');
+        mockAssets.queryAssetInfo.mockReturnValue(null);
+        await expect(getCachedPreviewSettings('new')).rejects.toMatchObject({ code: 'START_SCENE_NOT_FOUND' });
+        expect(mockPreview).toHaveBeenCalledTimes(1);
+    });
+
+    it('isolates caches by selection policy and project, normalizing surrounding whitespace', async () => {
+        await getCachedPreviewSettings('new');
+        await getCachedPreviewSettings(' new ');
+        expect(mockPreview).toHaveBeenCalledTimes(1);
+        await getCachedPreviewSettings('new', { strictStartScene: false });
+        await getCachedPreviewSettings('new', { strictStartScene: false });
+        expect(mockPreview).toHaveBeenCalledTimes(2);
+        const first = mockProject.path;
+        try {
+            mockProject.path = join(first, 'second');
+            mkdirSync(join(mockProject.path, 'settings'), { recursive: true });
+            mode('text');
+            await getCachedPreviewSettings('new');
+            expect(mockPreview).toHaveBeenCalledTimes(3);
+        } finally {
+            mockProject.path = first;
+        }
+    });
+
+    it('shares one default cache entry for blank and omitted start scenes', async () => {
+        const settings = await getCachedPreviewSettings('   ');
+        await expect(getCachedPreviewSettings()).resolves.toBe(settings);
+        expect(mockPreview).toHaveBeenCalledTimes(1);
+        expect(mockPreview.mock.calls[0][0].startScene).toBe('new');
     });
 
     it('prioritizes format failures over missing UUIDs and bundle placement without automatic corrections', async () => {

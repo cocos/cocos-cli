@@ -13479,6 +13479,14 @@ export declare interface IResolvedCustomJointTextureLayout {
     textureLength: number;
     contents: IResolvedChunkContent[];
 }
+export declare interface ISaveAsReopenFailure {
+    code: TSaveAsReopenErrorCode;
+    targetUuid: string;
+    targetUrl: string;
+    sourceUuid: string;
+    sourceBound: boolean;
+    causeCode?: string;
+}
 export declare const isBuilt: (enginePath?: string) => Promise<boolean>;
 export declare interface ISceneCommandProvider {
     request(module: string, method: string, args?: any[], options?: SceneCommandRequestOptions): Promise<any>;
@@ -14038,6 +14046,7 @@ export declare function queryThumbnailHandlers(): string[];
 export declare function queryUrl(uuidOrPath: string): Promise<string>;
 export declare function queryUUID(urlOrPath: string): Promise<string | null>;
 export declare function readExplicitProjectFormatMode(projectPath: string): ProjectFormatMode | undefined;
+export declare function readSaveAsReopenFailure(error: unknown): ISaveAsReopenFailure | null;
 export declare function reconcileLocalizationRuntimeMount(): Promise<void>;
 export declare function refresh(dir: string): Promise<number>;
 export declare function register(): Promise<string>;
@@ -14106,6 +14115,7 @@ export declare namespace Scene {
         SceneSessionClient,
         SceneSessionServerOptions,
         SceneSessionServer,
+        readSaveAsReopenFailure,
         SceneVersion,
         SceneCommand,
         SceneSessionCommand,
@@ -14116,6 +14126,8 @@ export declare namespace Scene {
         SceneSessionDescriptor,
         SceneCommandResult,
         SceneEventBatch,
+        TSaveAsReopenErrorCode,
+        ISaveAsReopenFailure,
         SceneSessionError
     }
 }
@@ -14174,7 +14186,8 @@ export declare interface SceneSessionDescriptor {
 export declare class SceneSessionError extends Error {
     readonly code: string;
     readonly errorCode?: string | undefined;
-    constructor(code: string, message: string, errorCode?: string | undefined);
+    readonly errorDetails?: Record<string, unknown> | undefined;
+    constructor(code: string, message: string, errorCode?: string | undefined, errorDetails?: Record<string, unknown> | undefined);
 }
 export declare interface SceneSessionEvent {
     sequence: number;
@@ -14402,6 +14415,7 @@ export declare interface ThumbnailInfo {
     value: string;
 }
 export declare type ThumbnailSize = 'large' | 'small' | 'middle' | 'origin';
+export declare type TSaveAsReopenErrorCode = 'SAVE_AS_REOPEN_REFUSED' | 'SAVE_AS_REOPEN_FAILED';
 export declare namespace TScene {
     export {
         prepareTsceneMetadata,
@@ -14856,6 +14870,7 @@ import { IRemoveComponentOptions } from './cli';
 import { IRemovedComponentInfo } from './cli';
 import { IReorderParams } from './cli';
 import { IRevertToPrefabParams } from './cli';
+import { ISaveAsReopenFailure as ISaveAsReopenFailure_2 } from './scene';
 import { ISaveOptions } from './cli';
 import { IScene } from './cli';
 import { ISceneCommandProvider as ISceneCommandProvider_2 } from './scene';
@@ -14924,6 +14939,7 @@ import { PreviewPlayState } from './cli';
 import { ProjectFormatMode } from './tscene';
 import { QueryAssetsOption } from './assets';
 import { QueryAssetType } from './assets';
+import { readSaveAsReopenFailure as readSaveAsReopenFailure_2 } from './scene';
 import { ReferenceImageVisibilityReason } from './cli';
 import { ReloadAnimationGraphOptions } from './assets';
 import { ReloadResult } from './cli';
@@ -14965,6 +14981,7 @@ import { Texture2D } from 'cc';
 import { ThumbnailInfo } from './assets';
 import { ThumbnailSize } from './assets';
 import { TReloadFromDiskCode } from './cli';
+import { TSaveAsReopenErrorCode as TSaveAsReopenErrorCode_2 } from './scene';
 import { TSceneTemplateType } from './cli';
 import { UIAlignType } from './cli';
 import { UpdateCreateDragResult } from './cli';
@@ -16374,7 +16391,10 @@ export declare namespace CoreSceneRuntimeResourcesSettings {
         getCachedSceneEditorSettings,
         isPreviewSettingsReady,
         invalidatePreviewSettings,
-        PreviewNotReadyError
+        PreviewNotReadyError,
+        PreviewStartSceneErrorCode,
+        PreviewStartSceneError,
+        PreviewSettingsOptions
     }
 }
 declare function createNodeByAsset(info: {
@@ -16664,7 +16684,7 @@ declare class GeometryRenderer {
     removeData(method: string): void;
     removeDataAll(): void;
 }
-declare function getCachedPreviewSettings(startScene?: string): Promise<IPreviewSettingsResult>;
+declare function getCachedPreviewSettings(startScene?: string, options?: PreviewSettingsOptions): Promise<IPreviewSettingsResult>;
 declare function getCachedSceneEditorSettings(): Promise<IPreviewSettingsResult>;
 declare function getDefaultValueByType(type: string, data?: any): any;
 declare function getEditorNodeByPath(path: string): Node_2 | null;
@@ -17429,6 +17449,14 @@ declare interface IRunLightFXBakeResult {
     result: ILightFXResult;
     textureUrls: string[];
 }
+export declare interface ISaveAsReopenFailure {
+    code: TSaveAsReopenErrorCode;
+    targetUuid: string;
+    targetUrl: string;
+    sourceUuid: string;
+    sourceBound: boolean;
+    causeCode?: string;
+}
 export declare interface ISceneCommandProvider {
     request(module: string, method: string, args?: any[], options?: SceneCommandRequestOptions): Promise<any>;
     notify?(module: string, method: string, args?: any[]): void;
@@ -17536,7 +17564,7 @@ declare interface ISpinePreviewInstance extends IPreviewInstance {
     setAnimationIndex(index: number): void;
     close(): void;
 }
-declare function isPreviewSettingsReady(startScene?: string): Promise<boolean>;
+declare function isPreviewSettingsReady(startScene?: string, options?: PreviewSettingsOptions): Promise<boolean>;
 declare interface IState {
     fromState?: IState;
     enter(opts: any): Promise<void>;
@@ -18078,6 +18106,15 @@ declare class PrefabService extends BaseService<IPrefabEvents> implements IPrefa
 declare class PreviewNotReadyError extends Error {
     constructor(message?: string);
 }
+declare interface PreviewSettingsOptions {
+    strictStartScene?: boolean;
+}
+declare class PreviewStartSceneError extends Error {
+    readonly code: PreviewStartSceneErrorCode;
+    readonly startScene: string;
+    constructor(code: PreviewStartSceneErrorCode, startScene: string, message: string);
+}
+declare type PreviewStartSceneErrorCode = 'START_SCENE_NOT_FOUND' | 'ASSET_FORMAT_MISMATCH';
 declare class ProcessRPC<TModules extends Record<string, any>> {
     private handlers;
     private callbacks;
@@ -18110,6 +18147,7 @@ declare function queryMaterial(uuidOrUrlOrPath: string): Promise<MaterialDump>;
 declare function queryPropertyObjectOperationCapabilities(instance: any, rootDump?: IProperty): Record<string, EncodedPropertyOperationCapabilities>;
 declare function queryRegisteredService<T = any>(name: string): T | null;
 declare function querySerializedData(uuidOrUrlOrPath: string): Promise<SerializedAssetQueryResult>;
+export declare function readSaveAsReopenFailure(error: unknown): ISaveAsReopenFailure | null;
 declare class RedoService extends BaseService<Record<string, never[]>> implements IRedoService {
     redo(options?: IUndoOperationOptions): Promise<IUndoRedoResult>;
     canRedo(options?: IUndoOperationOptions): boolean;
@@ -19059,7 +19097,8 @@ export declare interface SceneSessionDescriptor {
 export declare class SceneSessionError extends Error {
     readonly code: string;
     readonly errorCode?: string | undefined;
-    constructor(code: string, message: string, errorCode?: string | undefined);
+    readonly errorDetails?: Record<string, unknown> | undefined;
+    constructor(code: string, message: string, errorCode?: string | undefined, errorDetails?: Record<string, unknown> | undefined);
 }
 export declare interface SceneSessionEvent {
     sequence: number;
@@ -19076,6 +19115,7 @@ export declare namespace SceneSessionMethods {
 declare const sceneSessionMethods: Record<string, readonly string[]>;
 export declare namespace SceneSessionProtocol {
     export {
+        readSaveAsReopenFailure_2 as readSaveAsReopenFailure,
         SceneVersion_2 as SceneVersion,
         SceneCommand_2 as SceneCommand,
         SceneSessionCommand_2 as SceneSessionCommand,
@@ -19086,6 +19126,8 @@ export declare namespace SceneSessionProtocol {
         SceneSessionDescriptor_2 as SceneSessionDescriptor,
         SceneCommandResult_2 as SceneCommandResult,
         SceneEventBatch_2 as SceneEventBatch,
+        TSaveAsReopenErrorCode_2 as TSaveAsReopenErrorCode,
+        ISaveAsReopenFailure_2 as ISaveAsReopenFailure,
         SceneSessionError_2 as SceneSessionError
     }
 }
@@ -19443,6 +19485,7 @@ declare class Transition<TState extends IState> {
     testCondition(opts?: any): Promise<boolean>;
     Complete(): Promise<void>;
 }
+export declare type TSaveAsReopenErrorCode = 'SAVE_AS_REOPEN_REFUSED' | 'SAVE_AS_REOPEN_FAILED';
 declare interface TypedAssetManager extends EventEmitter {
     on<K extends keyof AssetManagerEvents>(event: K, listener: AssetManagerEvents[K]): this;
     once<K extends keyof AssetManagerEvents>(event: K, listener: AssetManagerEvents[K]): this;

@@ -220,7 +220,8 @@ class AssetQueryManager {
         for (const name in assetDBManager.assetDBMap) {
             const database = assetDBManager.assetDBMap[name];
             allAssets = allAssets.concat(Array.from(database.uuid2asset.values()));
-            dbInfos.push(this.queryDBAssetInfo(name)!);
+            const dbInfo = this.queryDBAssetInfo(name);
+            if (dbInfo) dbInfos.push(dbInfo);
         }
         let filterAssets: IAsset[] = allAssets;
         if (options) {
@@ -242,9 +243,15 @@ class AssetQueryManager {
             filterAssets = searchAssets(filterInfos, allAssets);
         }
         if (options?.compatibleFormat === true) {
-            // Virtual matches can bring the result count back to the root count.
-            // This is still a filtered query, so do not append database pseudo-assets.
-            return filterCompatibleAssets(filterAssets).map(asset => this.encodeAsset(asset, dataKeys));
+            const rows = filterCompatibleAssets(filterAssets).map(asset => this.encodeAsset(asset, dataKeys));
+            // Virtual matches can restore the root count. Inspect defined filters, including isBundle: false.
+            const active = Object.keys(options).filter(key =>
+                key !== 'compatibleFormat' && options[key as keyof QueryAssetsOption] !== undefined);
+            if (active.length === 0) return rows.concat(dbInfos);
+            if (active.length === 1 && active[0] === 'pattern' && typeof options.pattern === 'string') {
+                return dbInfos.filter(db => minimatch(db.url, options.pattern!)).concat(rows);
+            }
+            return rows;
         }
         const result = filterAssets.map((asset) => this.encodeAsset(asset, dataKeys));
         if (!options || (allAssets.length && allAssets.length === result.length)) {

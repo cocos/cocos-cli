@@ -1,7 +1,7 @@
 import { SceneSessionCoordinator } from '../src/core/scene/session/coordinator';
 import { createSceneSessionServer, type SceneSessionServer } from '../src/core/scene/session/server';
 import { SceneSessionClient } from '../src/core/scene/session/client';
-import { SceneSessionError } from '../src/core/scene/session/protocol';
+import { readSaveAsReopenFailure, SceneSessionError } from '../src/core/scene/session/protocol';
 import type { ISceneCommandProvider } from '../src/core/scene/main-process/scene-command-provider';
 import { isSaveConflictError, SAVE_CONFLICT, TsceneSaveConflictError } from '../src/core/tscene/errors';
 
@@ -234,6 +234,47 @@ describe('shared scene ownership', () => {
         const pending = client.events(owner.version, owner.cursor, abort.signal);
         abort.abort();
         await expect(pending).rejects.toThrow();
+    });
+
+    it('forwards the written target and refusal through HTTP 400 and the session client', async () => {
+        const details = {
+            code: 'SAVE_AS_REOPEN_REFUSED', targetUuid: 'dest', targetUrl: 'db://assets/B.tscene',
+            sourceUuid: 'src', sourceBound: true, causeCode: 'SAVE_CONFLICT',
+        };
+        const provider = { request: async () => {
+            throw Object.assign(new Error('B was written but reopen refused'), { code: details.code, errorDetails: details });
+        } };
+        const owner = new SceneSessionCoordinator(() => provider);
+        server = await createSceneSessionServer(owner, { project: 'project-A' });
+        const command = { module: 'Editor', method: 'saveAs', source: 'editor', operationId: 'http', expected: owner.version };
+        const response = await fetch(`${server.descriptor.url}/command`, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${server.descriptor.token}`, 'content-type': 'application/json' },
+            body: JSON.stringify(command),
+        });
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ code: 'COMMAND_FAILED', errorCode: details.code, errorDetails: details });
+        const client = new SceneSessionClient(server.descriptor);
+        const error = await client.command({ ...command, operationId: 'client', expected: owner.version }).catch(err => err);
+        expect(error).toBeInstanceOf(SceneSessionError);
+        expect(error).toMatchObject({ code: 'COMMAND_FAILED', errorCode: details.code, errorDetails: details });
+        expect(readSaveAsReopenFailure(error)).toStrictEqual(details);
+        expect(isSaveConflictError(error)).toBe(false);
+    });
+
+    it('reads only consistent recovery details and returns a fresh object with the documented fields', () => {
+        const code = 'SAVE_AS_REOPEN_FAILED';
+        const details = { code, targetUuid: 'dest', targetUrl: 'db://assets/B.tscene', sourceUuid: 'src', sourceBound: false };
+        const raw = { ...details, extra: true, causeCode: undefined };
+        const result = readSaveAsReopenFailure({ code, errorDetails: raw });
+        expect(result).toStrictEqual(details);
+        expect(result).not.toBe(raw);
+        for (const invalid of [null, 'bad', {}, { code }, { errorDetails: details },
+            { code: 'SAVE_AS_REOPEN_REFUSED', errorCode: code, errorDetails: details },
+            ...[{ sourceBound: true }, { sourceBound: 0 }, { targetUuid: '' }, { targetUrl: null },
+                { sourceUuid: 12 }, { causeCode: false }].map(overrides => ({ code, errorDetails: { ...details, ...overrides } }))]) {
+            expect(readSaveAsReopenFailure(invalid)).toBeNull();
+        }
     });
 
     it.each([true, false])('maps save conflicts to HTTP 409 (structured code present: %s)', async structured => {

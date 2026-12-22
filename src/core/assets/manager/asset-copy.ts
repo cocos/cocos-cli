@@ -7,7 +7,9 @@ export { assertTargetTreeFormat } from './asset-tree';
 import type { AssetOperationOption } from '../@types/public';
 import utils from '../../base/utils';
 import { allocateFreshCopyAlias, isValidAlias, parseAssetAliasRef, readMetaAlias } from '../../tscene/alias';
-import { importRoots, installImport, inventory, validImportPath, within, type ImportInventory } from './import-transaction';
+import {
+    hashImportFile, importRoots, ImportTargetChangedError, installImport, inventory, validImportPath, within, type ImportInventory,
+} from './import-transaction';
 import { fragmentUuid, splitAssetFragment } from '../../tscene/common';
 import { parseYamlSubset } from '../../tscene/yaml-subset';
 import { editTsceneAssets, normalizeTsceneText, remapTsceneUuidValues, textYamlAssetOccurrences } from '../../tscene/asset-paths';
@@ -569,8 +571,23 @@ export interface AssetImportApplyOptions {
     refresh?: boolean;
 }
 
+export interface AssetImportRefreshFailure {
+    /** `AssetImportSelection.target`. */
+    target: string;
+    /** Absolute path passed to `assetManager.refreshAsset`. */
+    path: string;
+    message: string;
+}
+
 export type AssetImportApplyResult =
-    | { ok: true; writtenFiles: string[]; refreshed: boolean }
+    | {
+        ok: true;
+        writtenFiles: string[];
+        /** True only when every refresh call for the selected roots resolved. Task counts, including 0, are not interpreted. */
+        refreshed: boolean;
+        /** Present only when at least one refresh failed after the files were committed. */
+        refreshFailures?: AssetImportRefreshFailure[];
+    }
     | { ok: false; conflicts: AssetImportConflict[] };
 
 export interface AssetImportRemapPlan {
@@ -925,6 +942,17 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
     }
     if (conflicts.length) return { ok: false, conflicts };
 
+    // Only stream files this plan will replace, including their destination sidecars.
+    const overwrittenFiles = [...writes.keys()].filter(path => target.entries.get(path) === 'file').sort();
+    const expectedDigests = new Map<string, string>();
+    for (const path of overwrittenFiles) {
+        try {
+            expectedDigests.set(path, await hashImportFile(join(dst, path)));
+        } catch (error) {
+            return { ok: false, conflicts: [{ code: 'INVALID_PATH', path, message: 'Cannot read destination: ' + String(error) }] };
+        }
+    }
+
     let consumed = false;
     const stale = (): AssetImportApplyResult => ({
         ok: false, conflicts: [{ code: 'STALE_PLAN', path: assetsRoot, message: 'Import plan expired or already applied' }],
@@ -938,18 +966,50 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
             consumed = true;
             try {
                 if ((await snapshot()).stamp !== stamp) return stale();
+                for (const [path, digest] of expectedDigests) {
+                    if ((await hashImportFile(join(dst, path))) !== digest) return stale();
+                }
             } catch {
                 return stale();
             }
-            await installImport(dst, directories, writes, target.entries);
-            const mounted = assetDBManager.assetDBInfo?.assets?.target;
-            const refreshed = Boolean(applyOptions?.refresh && assetDBManager.ready && mounted
-                && sameFsPath(await realpath(mounted).catch(() => resolve(mounted)), dst));
-            if (refreshed) {
-                const { default: assetManager } = await import('./asset');
-                for (const item of selections) await assetManager.refreshAsset(join(resolve(mounted), item.target));
+            try {
+                await installImport(dst, directories, writes, target.entries, expectedDigests);
+            } catch (error) {
+                if (error instanceof ImportTargetChangedError) return stale();
+                throw error;
             }
-            return { ok: true, writtenFiles: [...writes.keys()], refreshed };
+
+            // Files are committed. Even a failure loading AssetDB must preserve the receipt.
+            const writtenFiles = [...writes.keys()];
+            if (!applyOptions?.refresh) return { ok: true, writtenFiles, refreshed: false };
+            const refreshFailures: AssetImportRefreshFailure[] = [];
+            let attempted = false;
+            try {
+                const mounted = assetDBManager.assetDBInfo?.assets?.target;
+                if (assetDBManager.ready && mounted && sameFsPath(await realpath(mounted).catch(() => resolve(mounted)), dst)) {
+                    attempted = true;
+                    const { default: assetManager } = await import('./asset');
+                    for (const { target } of selections) {
+                        const path = join(resolve(mounted), target);
+                        try {
+                            await assetManager.refreshAsset(path);
+                        } catch (error) {
+                            refreshFailures.push({ target, path, message: error instanceof Error ? error.message : String(error) });
+                        }
+                    }
+                }
+            } catch (error) {
+                attempted = true;
+                const message = error instanceof Error ? error.message : String(error);
+                for (const { target } of selections) {
+                    if (!refreshFailures.some(failure => failure.target === target)) {
+                        refreshFailures.push({ target, path: join(dst, target), message });
+                    }
+                }
+            }
+            return refreshFailures.length
+                ? { ok: true, writtenFiles, refreshed: false, refreshFailures }
+                : { ok: true, writtenFiles, refreshed: attempted };
         },
     } };
 }

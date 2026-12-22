@@ -52,6 +52,8 @@ jest.mock('../scene-process/service/editors', () => ({
 
 import { canvasRevision, runtimeIdOf } from '../scene-process/service/core/canvas-revision';
 import { TsceneSaveConflictError } from '../../tscene/errors';
+import { expectCommittedWrite } from '../../../../tests/helpers/scene-reopen';
+import { readSaveAsReopenFailure } from '../session/protocol';
 import { globalEventEmitter } from '../scene-process/service/core/global-events';
 
 const { EditorService } = require('../scene-process/service/editor');
@@ -147,6 +149,7 @@ describe('EditorService Save As', () => {
             let dir: string;
             let file: string;
             let close: jest.Mock;
+            let open: jest.Mock;
             let afterWrite: () => void;
             let onImport: () => void;
             const recover = (expectedDigest = 'destination', reopen = true) =>
@@ -158,9 +161,10 @@ describe('EditorService Save As', () => {
                 writeFileSync(file, 'destination');
                 afterWrite = onImport = () => {};
                 const original = editorService.editorMap.get('src');
+                editorService.isOpen = true;
                 close = original.close = jest.fn().mockResolvedValue(true);
                 const dest = type === 'scene' ? new SceneEditor() : new PrefabEditor();
-                dest.open = jest.fn(async () => {
+                open = dest.open = jest.fn(async () => {
                     dest.setCurrentOpen({ identifier: { assetUuid: target.uuid }, instance: {} });
                     return {};
                 });
@@ -210,10 +214,63 @@ describe('EditorService Save As', () => {
                 if (phase === 'write') beforeWrite = () => canvasRevision.bump();
                 if (phase === 'import') onImport = () => canvasRevision.bump();
                 if (phase === 'disk') afterWrite = () => writeFileSync(file, 'external');
-                await expect(recover()).rejects.toThrow(target.url + ' was written but reopen refused');
+                const attempt = recover();
+                await expect(attempt).rejects.toThrow(target.url + ' was written but reopen refused');
+                const err = await attempt.catch((error: unknown) => error);
+                expect(err.code).toBe('SAVE_AS_REOPEN_REFUSED');
+                expect(readSaveAsReopenFailure(err)).toStrictEqual({
+                    code: 'SAVE_AS_REOPEN_REFUSED', targetUuid: 'dest', targetUrl: target.url,
+                    sourceUuid: 'src', sourceBound: true, causeCode: phase === 'disk' ? 'SAVE_CONFLICT' : 'STALE_SNAPSHOT',
+                });
+                expectCommittedWrite(err);
                 expect(write).toHaveBeenCalledTimes(1);
                 expect(readFileSync(file, 'utf8')).toBe(phase === 'disk' ? 'external' : write.mock.calls[0][1]);
                 await expectSourcePreserved();
+            });
+
+            it('reports the written target when opening it fails after detaching the source', async () => {
+                const cause = new Error('cannot load B');
+                open.mockRejectedValueOnce(cause);
+                const err = await recover().catch((error: unknown) => error);
+                expect(err).toMatchObject({ code: 'SAVE_AS_REOPEN_FAILED', cause });
+                expect(readSaveAsReopenFailure(err)).toStrictEqual({
+                    code: 'SAVE_AS_REOPEN_FAILED', targetUuid: 'dest', targetUrl: target.url,
+                    sourceUuid: 'src', sourceBound: false,
+                });
+                expect(write).toHaveBeenCalledTimes(1);
+                expect(editorService.getCurrentEditorUuid()).toBeNull();
+                expect(editorService.isOpen).toBe(false);
+                expect(canvasRevision.swapGate()).toBeUndefined();
+            });
+
+            it('preserves edits during a deleted-source recovery write', async () => {
+                beforeWrite = () => canvasRevision.bump();
+                const err = await editorService.save({ urlOrUUID: target.url, checkConflict: false }).catch((error: unknown) => error);
+                expect(readSaveAsReopenFailure(err)).toMatchObject({
+                    code: 'SAVE_AS_REOPEN_REFUSED', sourceBound: true, causeCode: 'STALE_SNAPSHOT',
+                });
+                expect(write).toHaveBeenCalledTimes(1);
+                await expectSourcePreserved();
+            });
+
+            it('recovers to a JSON target without implicitly saving the dirty deleted source', async () => {
+                const json = { ...target, url: 'db://assets/copy.' + type, file: join(dir, 'copy.' + type) };
+                const rpc = mockRpcRequest.getMockImplementation()!;
+                mockRpcRequest.mockImplementation(async (module, method, args) => {
+                    if (method === 'queryAssetInfo') return args[0] === 'src' ? null : json;
+                    if (method === 'saveAsset') {
+                        write(...args);
+                        return json;
+                    }
+                    return rpc(module, method, args);
+                });
+                expect(editorService.implicitSaveCheckConflict).toBe(true);
+                expect(editorService._isUndoDirty()).toBe(true);
+                await expect(editorService.save({ urlOrUUID: json.url })).resolves.toEqual(json);
+                expect(write).toHaveBeenCalledTimes(1);
+                expect(close).toHaveBeenCalledWith({ save: false });
+                expect(editorService.getCurrentEditorUuid()).toBe('dest');
+                expect(editorService._isUndoDirty()).toBe(false);
             });
 
             it('checks the target digest before terrain or write', async () => {
@@ -350,7 +407,7 @@ describe('EditorService Save As', () => {
             await editorService.save({ urlOrUUID: target.url });
 
             expect(editor.saveAs).toHaveBeenCalledWith(target);
-            expect(openUnlocked).toHaveBeenCalledWith({ urlOrUUID: target.uuid });
+            expect(openUnlocked).toHaveBeenCalledWith({ urlOrUUID: target.uuid, saveCurrent: false }, expect.any(Function));
         } finally {
             openUnlocked.mockRestore();
         }

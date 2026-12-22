@@ -1,5 +1,6 @@
 // process-rpc.ts
 import { ChildProcess } from 'child_process';
+import { toWireErrorDetails } from './wire-error';
 
 /**
  * RPC 消息类型
@@ -18,6 +19,7 @@ interface RpcResponse {
     result?: any;
     error?: string;
     errorCode?: string;
+    errorDetails?: Record<string, unknown>;
 }
 
 interface RpcNotify {
@@ -166,7 +168,12 @@ export class ProcessRPC<TModules extends Record<string, any>> {
                 this.reply({ id, type: 'response', result });
             } catch (e: any) {
                 const errorCode = typeof e?.code === 'string' ? e.code : undefined;
-                this.reply({ id, type: 'response', error: e?.message || String(e), ...(errorCode ? { errorCode } : {}) });
+                const errorDetails = toWireErrorDetails(e?.errorDetails);
+                this.reply({
+                    id, type: 'response', error: e?.message || String(e),
+                    ...(errorCode ? { errorCode } : {}),
+                    ...(errorDetails ? { errorDetails } : {}),
+                });
             }
         }
 
@@ -265,6 +272,8 @@ export class ProcessRPC<TModules extends Record<string, any>> {
                     if (typeof res.errorCode === 'string' && res.errorCode) {
                         Object.assign(err, { code: res.errorCode });
                     }
+                    const errorDetails = toWireErrorDetails(res.errorDetails);
+                    if (errorDetails) Object.assign(err, { errorDetails });
                     reject(err);
                 } else {
                     resolve(res.result);

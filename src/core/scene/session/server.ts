@@ -1,6 +1,7 @@
 import { isSaveConflictError, SAVE_CONFLICT } from '../../tscene/errors';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { toWireErrorDetails } from '../process-rpc/wire-error';
 import { SceneSessionCoordinator } from './coordinator';
 import { sceneSessionMethods } from './methods';
 import { SceneSessionError, type SceneSessionDescriptor, type SceneSessionSnapshot, type SceneSessionCommand } from './protocol';
@@ -106,8 +107,11 @@ export async function createSceneSessionServer(session: SceneSessionCoordinator,
         } catch (error) {
             if (response.destroyed) return;
             const code = error instanceof SceneSessionError ? error.code : 'COMMAND_FAILED';
+            const rawCode = (error as { code?: unknown } | null)?.code;
             const errorCode = isSaveConflictError(error) ? SAVE_CONFLICT
-                : error instanceof SceneSessionError ? error.errorCode || undefined : undefined;
+                : error instanceof SceneSessionError ? error.errorCode || undefined
+                : typeof rawCode === 'string' && rawCode.length > 0 && rawCode.length <= 64 ? rawCode : undefined;
+            const errorDetails = toWireErrorDetails((error as { errorDetails?: unknown } | null)?.errorDetails);
             const status = code === 'CONFLICT' || code === 'SESSION_REPLACED' || errorCode === 'SAVE_CONFLICT'
                 ? 409
                 : code === 'UNAVAILABLE' ? 503 : 400;
@@ -115,6 +119,7 @@ export async function createSceneSessionServer(session: SceneSessionCoordinator,
                 code,
                 message: error instanceof Error ? error.message : String(error),
                 ...(errorCode ? { errorCode } : {}),
+                ...(errorDetails ? { errorDetails } : {}),
             });
         }
     });

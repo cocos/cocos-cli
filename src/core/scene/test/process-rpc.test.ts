@@ -1,8 +1,11 @@
 import { fork } from 'child_process';
 import { ProcessRPC } from '../process-rpc';
+import { toWireErrorDetails } from '../process-rpc/wire-error';
+import { readSaveAsReopenFailure } from '../session/protocol';
 import * as path from 'path';
 
 interface INodeService {
+    failReopen(kind: string): Promise<never>;
     createNode(name: string): Promise<string>;
     longTask(): Promise<void>;
 }
@@ -43,6 +46,33 @@ describe('ProcessRPC 双向调用测试', () => {
     test('主进程调用子进程方法', async () => {
         const result = await rpc.request('node', 'createNode', ['Player']);
         expect(result).toBe('Node:Player');
+    });
+
+    test('preserves a worker reopen refusal and the recovery details over IPC', async () => {
+        const details = {
+            code: 'SAVE_AS_REOPEN_REFUSED', targetUuid: 'dest', targetUrl: 'db://assets/B.tscene',
+            sourceUuid: 'src', sourceBound: true, causeCode: 'STALE_SNAPSHOT',
+        };
+        const error = await rpc.request('node', 'failReopen', ['valid'], { timeout: 2000 }).catch(err => err);
+        expect(error).toMatchObject({ code: details.code, errorDetails: details });
+        expect(readSaveAsReopenFailure(error)).toStrictEqual(details);
+    });
+
+    test.each(['cycle', 'bigint'])('still rejects with the original code for %s details', async kind => {
+        const error = await rpc.request('node', 'failReopen', [kind], { timeout: 2000 }).catch(err => err);
+        expect(error.code).toBe('SAVE_AS_REOPEN_REFUSED');
+        expect(error).not.toHaveProperty('errorDetails');
+    });
+
+    test('snapshots bounded plain objects only and does not throw on invalid input', () => {
+        const raw = Object.assign(Object.create(null), { nested: { value: 1 } });
+        const snapshot = toWireErrorDetails(raw);
+        raw.nested.value++;
+        expect(snapshot).toStrictEqual({ nested: { value: 1 } });
+        for (const invalid of [null, 42, [], new Error(), { text: 'a'.repeat(16 * 1024) },
+            new Proxy({}, { getPrototypeOf() { throw new Error('unavailable'); } })]) {
+            expect(toWireErrorDetails(invalid)).toBeUndefined();
+        }
     });
 
     test('子进程调用主进程方法', async () => {

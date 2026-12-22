@@ -598,6 +598,39 @@ describe('createSceneSync', () => {
             expect(editor.count('save')).toBe(0);
         });
 
+        it('refuses to hand off a dirty canvas whose source path was deleted', async () => {
+            const sync = await attached();
+            editor.state = { ...editor.state, path: null, dirty: true };
+            expect(await sync.handoff()).toMatchObject({ ok: false, reason: 'save-refused' });
+            expect(editor.count('save')).toBe(0);
+            expect(editor.count('reloadFromDisk')).toBe(0);
+        });
+
+        it('defers handoff of a runtime preview even when it has no source path', async () => {
+            const sync = await attached();
+            editor.state = { ...editor.state, uuid: 'runtime', path: null, inPreview: true, dirty: true };
+            expect(await sync.handoff()).toEqual({ ok: true, warning: 'deferred_preview' });
+            expect(documents.saved).toEqual([]);
+            expect(editor.count('save')).toBe(0);
+            expect(editor.count('reloadFromDisk')).toBe(0);
+        });
+
+        it('ignores a different dirty canvas without a source path when canvasUuid is bound', async () => {
+            const sync = await attached({ canvasUuid: ROOT_UUID });
+            editor.state = { ...editor.state, uuid: SIBLING_UUID, path: null, dirty: true };
+            expect(await sync.handoff()).toEqual({ ok: true });
+            expect(editor.count('save')).toBe(0);
+            expect(editor.count('reloadFromDisk')).toBe(0);
+        });
+
+        it('allows a legacy reload that cannot supply a source digest', async () => {
+            const sync = await attached();
+            editor.state.sourceDigest = undefined;
+            editor.reloadOverride = { ok: true, code: 'OK' };
+            expect(await sync.handoff()).toEqual({ ok: true });
+            expect(editor.count('reloadFromDisk')).toBe(1);
+        });
+
         it('stops the message when the final reconcile fails for another reason', async () => {
             const sync = await attached();
             agentWrites(rootFile, 'format: tscene\n.: {name: Agent}\n');
@@ -929,6 +962,125 @@ describe('createSceneSync', () => {
             expect(get).not.toHaveBeenCalled();
             expect(documents.saved).toEqual([]);
             expect(enhEditor.count('save') + enhEditor.count('reloadFromDisk')).toBe(0);
+        });
+
+        it.each(['clean tab', 'dirty tab', 'switched canvas'])(
+            'rechecks the canvas before writing or reloading after an asynchronous document read (%s)', async change => {
+                const reading = deferred();
+                const resume = deferred();
+                const sync = createSceneSync({ editor: enhEditor, documents: {
+                    async get(path) {
+                        if (path === childFile) {
+                            reading.resolve();
+                            await resume.promise;
+                        }
+                        return documents.get(path);
+                    },
+                    save: documents.save.bind(documents),
+                } });
+                await sync.attach();
+                if (change === 'dirty tab') documents.drafts.set(childFile, { text: 'draft', version: 1 });
+                if (change === 'switched canvas') agentWrites(rootFile, 'changed');
+
+                const handoff = sync.handoff();
+                await reading.promise;
+                if (change === 'switched canvas') enhEditor.state.generation++;
+                else enhEditor.edit('concurrent');
+                resume.resolve();
+
+                expect(await handoff).toEqual(change === 'dirty tab'
+                    ? { ok: false, reason: 'dual-dirty', paths: [childFile] }
+                    : { ok: false, reason: 'canvas-changed' });
+                expect(documents.saved).toEqual([]);
+                expect(enhEditor.count('save')).toBe(0);
+                expect(enhEditor.count('reloadFromDisk')).toBe(0);
+            });
+
+        it('detects a canvas edit during handoff reconciliation even if the disk is unchanged', async () => {
+            const sync = await attachedEnhanced();
+            enhEditor.beforeQuery = n => {
+                if (n === 3) enhEditor.edit('after the pre-reconcile check');
+            };
+            expect(await sync.handoff()).toMatchObject({ ok: false, reason: 'canvas-changed' });
+            expect(enhEditor.count('save')).toBe(0);
+            expect(enhEditor.count('reloadFromDisk')).toBe(0);
+        });
+
+        it.each(['reconcile', 'save'])('detects edits during the final disk read after handoff %s', async branch => {
+            const disk = createDefaultDiskPort();
+            let rootReads = 0;
+            const sync = createSceneSync({ editor: enhEditor, disk: {
+                async revision(path) {
+                    const digest = await disk.revision(path);
+                    if (path === rootFile && ++rootReads === 2) enhEditor.edit('concurrent');
+                    return digest;
+                },
+            } });
+            await sync.attach();
+            if (branch === 'save') enhEditor.edit('initial');
+            expect(await sync.handoff()).toMatchObject({ ok: false, reason: 'canvas-changed' });
+            expect(enhEditor.count('save')).toBe(branch === 'save' ? 1 : 0);
+        });
+
+        it.each(['success', 'rollback'])('blocks handoff after a reload swap edit on %s', async outcome => {
+            const sync = await attachedEnhanced();
+            agentWrites(rootFile, 'changed');
+            const response: IReloadFromDiskResult & { editedDuringSwap: boolean } = outcome === 'success'
+                ? { ok: true, code: 'OK', editedDuringSwap: true }
+                : { ok: false, code: 'LOAD_FAILED', editedDuringSwap: true, rolledBack: true };
+            enhEditor.reloadOverride = response;
+            expect(await sync.handoff()).toMatchObject({ ok: false, reason: 'canvas-changed' });
+            if (outcome === 'rollback') {
+                expect(await sync.reconcile()).toMatchObject({ status: 'stale_invalid', dirty: true });
+            }
+        });
+
+        it('blocks handoff when a failed reload cannot restore the canvas', async () => {
+            const sync = await attachedEnhanced();
+            agentWrites(rootFile, 'changed');
+            enhEditor.reloadOverride = { ok: false, code: 'LOAD_FAILED', rolledBack: false };
+            expect(await sync.handoff()).toMatchObject({
+                ok: false, reason: 'reconcile-failed', message: expect.stringContaining('could not be restored'),
+            });
+            expect(await sync.reconcile()).toMatchObject({ status: 'failed' });
+        });
+
+        it('detects a saved draft edited again while the canvas reloads', async () => {
+            const sync = await attachedEnhanced();
+            documents.drafts.set(childFile, { text: 'draft', version: 1 });
+            enhEditor.afterReload = () => documents.drafts.set(childFile, { text: 'again', version: 3 });
+            expect(await sync.handoff()).toEqual({ ok: false, reason: 'document-changed', paths: [childFile] });
+            expect(documents.saved).toEqual([[childFile, 1]]);
+        });
+
+        it('checks dirty documents of dependencies first loaded during handoff', async () => {
+            const sync = await attachedEnhanced();
+            enhEditor.state.dependencies = enhEditor.state.dependencies.filter(dep => dep.uuid !== SIBLING_UUID);
+            documents.drafts.set(siblingFile, { text: 'new dependency draft', version: 1 });
+            agentWrites(rootFile, 'include sibling');
+            expect(await sync.handoff()).toEqual({ ok: false, reason: 'document-changed', paths: [siblingFile] });
+            expect(documents.saved).toEqual([]);
+            expect(enhEditor.count('reloadFromDisk')).toBe(1);
+        });
+
+        it('allows clean documents opened during handoff reload', async () => {
+            const sync = await attachedEnhanced();
+            agentWrites(rootFile, 'changed');
+            enhEditor.afterReload = () => {
+                documents.get = path => path === childFile ? { dirty: false, version: 1 } : null;
+            };
+            expect(await sync.handoff()).toEqual({ ok: true });
+            expect(enhEditor.count('reloadFromDisk')).toBe(1);
+        });
+
+        it('refuses handoff when disk keeps changing through all reload attempts', async () => {
+            const sync = await attachedEnhanced();
+            agentWrites(rootFile, 'changed');
+            enhEditor.afterReload = () => agentWrites(rootFile, 'changed again ' + enhEditor.state.generation);
+            expect(await sync.handoff()).toEqual({
+                ok: false, reason: 'reconcile-failed', message: 'disk changed again during handoff',
+            });
+            expect(enhEditor.count('reloadFromDisk')).toBe(2);
         });
 
         it.each(['runtime', 'generation', 'edit', 'dirty', 'busy', 'member', 'disk', 'root', 'stale', 'refused', 'success'])(
@@ -1463,6 +1615,16 @@ describe('createSceneSync', () => {
             expect(writeFail).toEqual({ ok: false, ran: true, code: 'CALLBACK_FAILED', error: boom });
             expect(sideEffectCount).toBe(1);
             expect(await sync.reconcile()).toEqual({ status: 'unchanged' });
+        });
+
+        it('keeps a save-as reopen refusal as the original write callback error', async () => {
+            const sync = await attachedEnhanced();
+            const error = Object.assign(new Error('db://assets/B.tscene was written but reopen refused: Stale canvas snapshot: x'), {
+                code: 'SAVE_AS_REOPEN_REFUSED',
+            });
+            const result = await sync.runSynced(() => { throw error; }, { mode: 'write' });
+            expect(result).toEqual({ ok: false, ran: true, code: 'CALLBACK_FAILED', error });
+            expect('error' in result && result.error).toBe(error);
         });
 
         it('reports worker commit-point STALE_SNAPSHOT honestly with ran: true', async () => {

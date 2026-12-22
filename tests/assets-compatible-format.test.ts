@@ -12,9 +12,10 @@ import * as registry from '../src/core/tscene/format-registry';
 describe('project format discovery and property assignment', () => {
     const project = mkdtempSync(join(tmpdir(), 'asset-format-'));
     const config = join(project, 'settings', 'cocos.config.json');
-    const asset = (uuid: string, path: string, type = 'cc.Prefab', mount = 'assets') => ({
-        uuid, type, url: 'db://' + mount + '/' + path, source: join(project, mount, path),
-    });
+    const asset = (uuid: string, path: string, type = 'cc.Prefab', mount = 'assets') => {
+        const url = 'db://' + mount + '/' + path;
+        return { uuid, type, url, loadUrl: url, source: join(project, mount, path) };
+    };
     const models = ['fbx', 'gltf'].map(ext => {
         const model = asset(ext, 'Hero@lod.' + ext, 'cc.Model');
         const prefab = {
@@ -33,18 +34,28 @@ describe('project format discovery and property assignment', () => {
     const query = (id: string) => infos.find(info => info.uuid === id || info.url === id) ?? null;
     const setMode = (sceneFormat: string) => writeFileSync(config, JSON.stringify({ sceneFormat }));
     const virtual = models.map(model => model.subAssets.prefab.uuid);
-    const originalMap = assetDBManager.assetDBMap;
+    const databases = ['db://assets', 'db://internal', 'db://example-kit'];
+    const databaseUrls = (rows: ReturnType<typeof assetManager.queryAssetInfos>) =>
+        rows.filter(info => info.type === 'cce.Database').map(info => info.url);
 
     beforeAll(() => mkdirSync(join(project, 'settings')));
     beforeEach(() => {
         setMode('text');
         jest.spyOn(assetConfig, 'data', 'get').mockReturnValue({ root: project } as typeof assetConfig.data);
-        assetDBManager.assetDBMap = { assets: { uuid2asset: new Map(roots.map(a => [a.uuid, a])) } } as any;
+        jest.replaceProperty(assetDBManager, 'assetDBInfo', {
+            assets: { target: join(project, 'assets') },
+            internal: { target: join(project, 'internal') },
+            'example-kit': { target: join(project, 'example-kit') },
+        } as any);
+        jest.replaceProperty(assetDBManager, 'assetDBMap', {
+            assets: { uuid2asset: new Map(roots.map(a => [a.uuid, a])) },
+            internal: { uuid2asset: new Map() },
+            'example-kit': { uuid2asset: new Map() },
+        } as any);
         jest.spyOn(assetQuery, 'queryAssetProperty').mockImplementation((item: any, key) => item[key]);
         jest.spyOn(assetQuery, 'encodeAsset').mockImplementation((item: any) => item);
     });
     afterEach(() => {
-        assetDBManager.assetDBMap = originalMap;
         jest.restoreAllMocks();
     });
     afterAll(() => {
@@ -68,6 +79,44 @@ describe('project format discovery and property assignment', () => {
         setMode('json');
         expect(ids(options)).toEqual(['json', 'internal', ...virtual]);
         expect(resolveMode).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps every database root in a compatible tree while filtering incompatible scenes and prefabs', () => {
+        const tree = assetManager.queryAssetInfos({ compatibleFormat: true });
+        expect(databaseUrls(tree)).toEqual(databases);
+        expect(tree.map(info => info.uuid)).toEqual(['text', 'internal', 'newScene', 'fbx', 'gltf', ...databases]);
+        expect(assetManager.queryAssetInfos({ ccType: undefined, compatibleFormat: true })).toEqual(tree);
+    });
+
+    it('keeps database roots even when every database is empty', () => {
+        for (const db of Object.values(assetDBManager.assetDBMap)) db.uuid2asset.clear();
+        const tree = assetManager.queryAssetInfos({ compatibleFormat: true });
+        expect(tree).toHaveLength(3);
+        expect(databaseUrls(tree)).toEqual(databases);
+    });
+
+    it('treats isBundle false as a filter and matches database roots only for matching patterns', () => {
+        const nonBundles = assetManager.queryAssetInfos({ isBundle: false, compatibleFormat: true });
+        expect(nonBundles.length).toBeGreaterThan(0);
+        expect(databaseUrls(nonBundles)).toEqual([]);
+        const children = assetManager.queryAssetInfos({ pattern: 'db://assets/**/*', compatibleFormat: true });
+        expect(children.length).toBeGreaterThan(0);
+        expect(databaseUrls(children)).toEqual([]);
+        const root = assetManager.queryAssetInfos({ pattern: 'db://assets', compatibleFormat: true });
+        expect(root).toMatchObject([{ type: 'cce.Database', url: 'db://assets' }]);
+    });
+
+    it('skips missing mount metadata in compatible and raw queries', () => {
+        delete assetDBManager.assetDBInfo['example-kit'];
+        for (const rows of [assetManager.queryAssetInfos({ compatibleFormat: true }), assetManager.queryAssetInfos()]) {
+            expect(rows).not.toContain(null);
+            expect(databaseUrls(rows)).toEqual(['db://assets', 'db://internal']);
+        }
+    });
+
+    it('preserves the unfiltered tree and the raw ccType query without format filtering', () => {
+        expect(assetManager.queryAssetInfos().map(info => info.uuid)).toEqual([...roots.map(item => item.uuid), ...databases]);
+        expect(assetManager.queryAssetInfos({ ccType: 'cc.SceneAsset' }).map(info => info.uuid)).toEqual(['oldScene', 'newScene']);
     });
 
     it('excludes database pseudo-assets even when the filtered and root counts match', () => {

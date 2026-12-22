@@ -36,7 +36,7 @@ import { Rpc } from '../rpc';
 import { enrichMissingDependencyError } from './error-utils';
 import type { IEditorSessionService, IEditorSessionSnapshot } from './core/editor-session';
 import type { ITerrainService } from '../../common/terrain';
-import type { SceneRenderSnapshot, SceneRecordedChange } from '../../session/protocol';
+import type { ISaveAsReopenFailure, SceneRenderSnapshot, SceneRecordedChange, TSaveAsReopenErrorCode } from '../../session/protocol';
 import { sceneUtils } from './scene/utils';
 import { editorPrefabUtils } from './prefab/prefab-editor-utils';
 import dumpUtil from './dump';
@@ -689,10 +689,60 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             throw new Error(`不能保存到非当前资源 ${assetInfo.url}，请使用另存为`);
         }
 
+        const expected: ExpectedCanvas = {
+            uuid: currentEditorUuid, generation: this.editorSessionGeneration,
+            runtimeId: runtimeIdOf(this), editRevision: canvasRevision.value,
+        };
+        const assertSource = () => {
+            const current = this.currentEditorUuid === currentEditorUuid && this.editorMap.get(currentEditorUuid) === editor;
+            assertExpectedCanvas(this, expected, current, isCanvasBusy(this.lockCount), 'save');
+        };
         const result = await editor.saveAs(assetInfo);
         this.assertSavedTarget(result, assetInfo);
-        await this.openUnlocked({ urlOrUUID: result.uuid });
+        await this.reopenWrittenTarget(result, isTextSceneFile(result.file || result.url), currentEditorUuid, editor, assertSource);
         return result;
+    }
+
+    /** @internal */
+    private saveAsReopenError(
+        error: unknown, result: IAssetInfo, source: string, original: SceneEditor | PrefabEditor | undefined,
+    ): Error {
+        const sourceBound = Boolean(source && original && this.currentEditorUuid === source
+            && this.editorMap.get(source) === original && original.getRootNode() !== null);
+        const code: TSaveAsReopenErrorCode = sourceBound ? 'SAVE_AS_REOPEN_REFUSED' : 'SAVE_AS_REOPEN_FAILED';
+        const status = sourceBound ? 'reopen refused' : 'reopen failed';
+        const raw = error as { code?: unknown; errorCode?: unknown } | null;
+        const causeCode = typeof raw?.code === 'string' && raw.code ? raw.code
+            : typeof raw?.errorCode === 'string' && raw.errorCode ? raw.errorCode : undefined;
+        const details: ISaveAsReopenFailure = {
+            code, targetUuid: result.uuid, targetUrl: result.url, sourceUuid: source, sourceBound,
+            ...(causeCode ? { causeCode } : {}),
+        };
+        const message = `${result.url} was written but ${status}: ${error instanceof Error ? error.message : String(error)}`;
+        return Object.assign(new Error(message, { cause: error }), { code, errorDetails: details });
+    }
+
+    /** @internal */
+    private async reopenWrittenTarget(
+        result: IAssetInfo, text: boolean, source: string, original: SceneEditor | PrefabEditor | undefined, assertSource: () => void,
+    ): Promise<void> {
+        let releaseSwap: (() => void) | undefined;
+        try {
+            assertSource();
+            await this.openUnlocked({ urlOrUUID: result.uuid, saveCurrent: false }, async target => {
+                this.assertSavedTarget(target, result);
+                if (text && result.sourceDigest) {
+                    await assertTextSourceFresh(result, result.sourceDigest);
+                }
+                // Import and digest checks can both yield to new edits.
+                assertSource();
+                releaseSwap = canvasRevision.holdSwap();
+            });
+        } catch (error) {
+            throw this.saveAsReopenError(error, result, source, original);
+        } finally {
+            releaseSwap?.();
+        }
     }
 
     private async saveAsUnlocked(params: ISaveOptions): Promise<IAssetInfo> {
@@ -707,7 +757,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
                 uuid: source, generation: this.editorSessionGeneration,
                 runtimeId: runtimeIdOf(this), editRevision: canvasRevision.value,
             } : undefined);
-            const original = source && this.editorMap.get(source);
+            const original = source ? this.editorMap.get(source) : undefined;
             const assertSource = () => {
                 if (expected === undefined) return;
                 const current = !!source && !!original && this.currentEditorUuid === source && this.editorMap.get(source) === original;
@@ -736,26 +786,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             const result = options ? await editor.saveAs(assetInfo, options) : await editor.saveAs(assetInfo);
             this.assertSavedTarget(result, assetInfo);
             if (reopen) {
-                let releaseSwap: (() => void) | undefined;
-                try {
-                    assertSource();
-                    await this.openUnlocked({ urlOrUUID: result.uuid, saveCurrent: false }, async target => {
-                        this.assertSavedTarget(target, result);
-                        if (text && result.sourceDigest) {
-                            await assertTextSourceFresh(result, result.sourceDigest);
-                        }
-                        // Import and digest checks can both yield to new edits.
-                        assertSource();
-                        releaseSwap = canvasRevision.holdSwap();
-                    });
-                } catch (error) {
-                    const failure = error instanceof Error ? error : new Error(String(error));
-                    const status = this.currentEditorUuid === source ? 'reopen refused' : 'reopen failed';
-                    failure.message += ` ${result.url} was written but ${status}.`;
-                    throw failure;
-                } finally {
-                    releaseSwap?.();
-                }
+                await this.reopenWrittenTarget(result, text, source!, original, assertSource);
             }
             console.log(`另存为 ${assetInfo.url}`);
             return result;

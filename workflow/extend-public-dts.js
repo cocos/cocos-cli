@@ -246,8 +246,10 @@ async function extendPublicDts() {
             return true;
         }
         function visit(node) {
-            // Worker-only methods stay in dist, outside the public editor namespaces.
-            if (isCore && ts.isMethodDeclaration(node)
+            // TypeScript emits private methods as properties in .d.ts files.
+            // Keep @internal worker members in dist, outside the public editor namespaces.
+            if (isCore && (ts.isMethodDeclaration(node) || (ts.isPropertyDeclaration(node)
+                && node.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.PrivateKeyword)))
                 && ts.getJSDocTags(node).some(tag => tag.tagName.text === 'internal')) {
                 edits.push({ start: node.getFullStart(), end: node.end, text: '' });
                 return;

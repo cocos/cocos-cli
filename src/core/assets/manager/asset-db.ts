@@ -86,7 +86,10 @@ class AssetDBManager extends EventEmitter {
     public assetDBInfo: Record<string, IAssetDBInfo> = {};
     private waitingTaskQueue: IWaitingTaskInfo[] = [];
     private waitingRefreshAsset: string[] = [];
-    private pendingAutoRefreshResolves: Function[] = [];
+    // Preserve the published private member in declarations without allocating the old queue.
+    private declare pendingAutoRefreshResolves: never;
+    /** @internal */
+    private pendingAutoRefreshWaiters: Array<{ resolve: (value: boolean) => void; reject: (error: unknown) => void }> = [];
     private autoRefreshTimer?: NodeJS.Timeout;
     private get assetBusy() {
         return this.assetBusyTask.size > 0;
@@ -653,18 +656,30 @@ class AssetDBManager extends EventEmitter {
         }
 
         this.autoRefreshTimer && clearTimeout(this.autoRefreshTimer);
-        return new Promise((resolve) => {
-            this.pendingAutoRefreshResolves.push(resolve);
+        return new Promise((resolve, reject) => {
+            this.pendingAutoRefreshWaiters.push({ resolve, reject });
             this.autoRefreshTimer = setTimeout(async () => {
                 const taskId = 'autoRefreshAssetLazy' + Date.now();
                 this.assetBusyTask.add(taskId);
-                const files = JSON.parse(JSON.stringify(this.waitingRefreshAsset));
-                this.waitingRefreshAsset.length = 0;
-                await Promise.all(files.map((file: string) => assetdb.refresh(file)));
-                this.assetBusyTask.delete(taskId);
-                this.step();
-                this.pendingAutoRefreshResolves.forEach((resolve) => resolve(true));
-                this.pendingAutoRefreshResolves.length = 0;
+                const files = this.waitingRefreshAsset.splice(0);
+                const waiters = this.pendingAutoRefreshWaiters.splice(0);
+                let failure: unknown;
+                let failed = false;
+                try {
+                    const results = await Promise.allSettled(files.map(file => assetdb.refresh(file)));
+                    const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+                    if (rejected) {
+                        failed = true;
+                        failure = rejected.reason;
+                    }
+                } finally {
+                    this.assetBusyTask.delete(taskId);
+                    this.step();
+                }
+                for (const waiter of waiters) {
+                    if (failed) waiter.reject(failure);
+                    else waiter.resolve(true);
+                }
             }, 100);
         });
     }
