@@ -49,7 +49,7 @@ export const PERF_SWITCH_DEFINITIONS = {
     highImportConcurrency: {
         key: 'COCOS_PERF_HIGH_IMPORT_CONCURRENCY',
         defaultEnabled: false,
-        description: '将 asset-db 导入并发从默认 5 提高到 12，以填充原生子进程与异步 I/O 等待窗口',
+        description: '（实验，默认关闭）将 asset-db 导入并发从 5 提高到 12；Wave 23 复测正式 4 对 A/B 与最低耗时均未优于默认 5，保留开关溯源',
     },
     assetDbPathKeyMemo: {
         key: 'COCOS_PERF_PATH_KEY_MEMO',
