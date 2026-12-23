@@ -24,3 +24,18 @@ export function waitForPrewarmGate(proc: GateProcessLike, timeoutMs = 10000, res
         if (proc.send) proc.send('scene-process:prewarm-waiting');
     });
 }
+
+/**
+ * 资产预热闸门与纯本地模块预加载并行执行：两者都完成后才 resolve。
+ * 闸门未放行绝不提前继续；enabled 为 false 时不触发 preload，严格保持原惰性语义。
+ */
+export function runPrewarmGateWithPreload(
+    gate: Promise<unknown>,
+    preload: () => Promise<unknown>,
+    enabled: boolean,
+): Promise<void> {
+    if (!enabled) {
+        return gate.then(() => undefined);
+    }
+    return Promise.all([gate, Promise.resolve().then(preload)]).then(() => undefined);
+}

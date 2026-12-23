@@ -11,6 +11,11 @@ export interface PerfSwitchDescriptor {
 }
 
 export const PERF_SWITCH_DEFINITIONS = {
+    scenePrewarmPreloadServices: {
+        key: 'COCOS_PERF_SCENE_PREWARM_PRELOAD_SERVICES',
+        defaultEnabled: true,
+        description: 'Scene 子进程在 beforeAssetsGate 等待父进程资产闸门期间，并行预加载纯本地 ./service 模块树（CJS 模块编译与装饰器注册），藏进父进程 importP 的约 10s 空闲窗口；闸门未放行绝不继续，且 RPC attach 与 initLocalI18n 仍留在闸门后原回调中（主->Scene 未就绪 RPC 忽略行为与 i18n 快照时机不变）。设 0 恢复原闸门后串行 import',
+    },
     scriptBuildDefer: {
         key: 'COCOS_PERF_SCRIPT_BUILD_DEFER',
         defaultEnabled: true,
