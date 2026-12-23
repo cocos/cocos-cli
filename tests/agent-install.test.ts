@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 const root = resolve(__dirname, '..');
 const toolDir = 'tools/cocos-game-development';
@@ -563,16 +563,12 @@ describe('cocos agent install', () => {
         expect(JSON.parse(bind.stdout)).toMatchObject({ request: requestId, requirements: [submit.prompt] });
     }, 30_000);
 
-    it('discovers the running CLI and project engine without an installation or PATH shim', () => {
-        rmSync(sdk, { recursive: true });
+    function unpackedCli() {
         const running = join(dir, 'unpacked CLI');
-        const engine = join(dir, 'custom engine');
-        writeEngine(engine);
-        mkdirSync(join(game, 'settings'));
-        writeFileSync(join(game, 'settings/cocos.config.json'), JSON.stringify({ engineSdk: { path: relative(game, engine) } }));
         copyEngineResolver(running);
-        const scripts = 'static/game-tools/cocos-game-development/scripts';
-        cpSync(join(root, scripts), join(running, scripts), { recursive: true });
+        for (const folder of ['static/game-tools/cocos-game-development', 'static/game-agent/cocos-game-development']) {
+            cpSync(join(root, folder), join(running, folder), { recursive: true });
+        }
         writeFileSync(join(running, 'package.json'), '{"name":"cocos-cli","version":"0.0.0-test"}');
         mkdirSync(join(running, 'dist'));
         const entry = join(running, 'dist/cli.js');
@@ -581,10 +577,21 @@ describe('cocos agent install', () => {
             require(${JSON.stringify(join(root, 'src/global.ts'))}).GlobalPaths.workspace = require('node:path').resolve(__dirname, '..');
             require(${JSON.stringify(join(root, 'src/cli.ts'))});
         `);
+        const invoke = (...args: string[]) => spawnSync(process.execPath, ['--require', require.resolve('tsx/cjs'), entry, ...args], {
+            cwd: game, env: { ...testEnvironment(), PATH: '' }, encoding: 'utf8',
+        });
+        return { running, invoke };
+    }
+
+    it('discovers the running CLI and project engine without an installation or PATH shim', () => {
+        rmSync(sdk, { recursive: true });
+        const { running, invoke } = unpackedCli();
+        const engine = join(dir, 'custom engine');
+        writeEngine(engine);
+        mkdirSync(join(game, 'settings'));
+        writeFileSync(join(game, 'settings/cocos.config.json'), JSON.stringify({ engineSdk: { path: relative(game, engine) } }));
         function inspect(...args: string[]) {
-            const result = spawnSync(process.execPath, ['--require', require.resolve('tsx/cjs'), entry, 'tools', ...args], {
-                cwd: game, env: { ...testEnvironment(), PATH: '' }, encoding: 'utf8',
-            });
+            const result = invoke('tools', ...args);
             if (result.status !== 0) throw new Error(result.stderr + result.stdout);
             return JSON.parse(result.stdout);
         }
@@ -594,6 +601,58 @@ describe('cocos agent install', () => {
         expectSamePath(sources.engine.root, engine);
         expectSamePath(roots.cli, running);
         expectSamePath(roots.engine, engine);
+    }, 30_000);
+
+    it('honors engineSdk.version over stale generated declarations during install, inspection and playtest', () => {
+        const { running, invoke } = unpackedCli();
+        const current = join(running, 'packages/engine');
+        writeEngine(current);
+        writeFileSync(join(current, 'package.json'), '{"name":"fixture-engine","version":"4.0.0-beta.4"}');
+        const legacy = join(dir, 'old all-in-one CLI');
+        renameSync(sdk, legacy);
+        const old = join(legacy, 'packages/engine/bin/.declarations/cc.d.ts');
+        mkdirSync(dirname(old), { recursive: true });
+        writeFileSync(old, 'declare module "cc" {}');
+        const wrapper = join(game, 'temp/declarations');
+        mkdirSync(wrapper, { recursive: true });
+        writeFileSync(join(wrapper, 'cc.d.ts'), `/// <reference path="${relative(wrapper, old).split(sep).join('/')}"/>`);
+        const config = join(game, 'settings/cocos.config.json');
+        mkdirSync(join(game, 'settings'));
+        const version = '4.0.0-beta.4';
+        writeFileSync(config, JSON.stringify({ engineSdk: { version } }));
+        const { resolveEngineSelection } = require(join(running, 'workflow/engine-path.js'));
+        const expected = resolveEngineSelection(running, { projectRoot: game, projectConfig: { version } });
+        expectSamePath(expected.path, current);
+
+        const inspect = () => invoke('tools', 'engine-update', 'sources');
+        const initial = inspect();
+        if (initial.status !== 0) throw new Error(initial.stderr + initial.stdout);
+        expectSamePath(JSON.parse(initial.stdout).observed.sources.engine.root, expected.path);
+        const install = invoke('agent', 'install');
+        if (install.status !== 0) throw new Error(install.stderr + install.stdout);
+        const sources = inspect();
+        if (sources.status !== 0) throw new Error(sources.stderr + sources.stdout);
+        const observed = JSON.parse(sources.stdout).observed.sources;
+        expectSamePath(observed.cli.root, running);
+        expectSamePath(observed.engine.root, expected.path);
+        expect(observed.declarations.inside_engine).toBe(false);
+        const preview = () => runNode('-e', { args: [`
+            const { resolvePlaytestEngine } = require('./${toolDir}/scripts/engine-selection.cjs');
+            console.log(JSON.stringify(resolvePlaytestEngine(process.cwd())));
+        `] });
+        const selected = preview();
+        if (selected.status !== 0) throw new Error(selected.stderr + selected.stdout);
+        const resolved = JSON.parse(selected.stdout);
+        expectSamePath(resolved.sdk, running);
+        expectSamePath(resolved.engine, expected.path);
+        expect(resolved.selection.version).toBe(version);
+
+        // A bad project pin must reach the CLI resolver, even when the stale declaration is usable.
+        writeFileSync(config, JSON.stringify({ engineSdk: { version: '4.0.0-beta.3' } }));
+        for (const result of [preview(), invoke('agent', 'install', '--upgrade')]) {
+            expect(result.status).not.toBe(0);
+            expect(result.stderr).toContain('engineSdk.version requires 4.0.0-beta.3');
+        }
     }, 30_000);
 
     it('uses the project Engine SDK path with a split SDK and keeps explicit tool choices across upgrades', () => {

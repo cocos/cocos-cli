@@ -129,7 +129,9 @@ function selectCliSdk(project, { sdk, fallback, profile = readToolProfile(projec
         candidate && splitEngineSelection(candidate));
     if (split) {
         const config = projectEngineConfig(project);
-        if (!config || typeof config !== 'object' || Array.isArray(config) || 'path' in config) return split;
+        // Both path and version are project bindings. Let the split CLI resolve
+        // and validate them before consulting a possibly stale generated wrapper.
+        if (!config || typeof config !== 'object' || Array.isArray(config) || 'path' in config || 'version' in config) return split;
     }
     const wrapper = path.join(project, 'temp/declarations/cc.d.ts');
     if (statIfPresent(wrapper)?.isFile()) {
