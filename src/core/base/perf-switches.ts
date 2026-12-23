@@ -106,6 +106,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'Scene 子进程预热重叠：HTTP 服务与资产导入并行提前启动并 fork Scene 子进程跑完引擎包预载/离屏 WebGL 上下文，在 IPC 闸门处等资产与脚本导入完成后放行，减少主进程纯等子进程启动的 idle',
     },
+    scenePrewarmGateTimer: {
+        key: 'COCOS_PERF_SCENE_PREWARM_GATE_TIMER',
+        defaultEnabled: true,
+        description: '预热闸门未放行期间不消耗 Scene 子进程 30s 启动超时预算，放行时才起算，且启动超时主动取消不触发崩溃自动重启；设 0 恢复原从 fork 起算 30s 行为',
+    },
     uvThreadpool16: {
         key: 'COCOS_PERF_UV_THREADPOOL_16',
         defaultEnabled: true,

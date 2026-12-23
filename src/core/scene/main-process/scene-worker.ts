@@ -7,6 +7,7 @@ import type { SceneCommandProviderRegistration } from './rpc';
 import { getServerUrl } from '../../../server';
 import { disposeModuleMessages, listenModuleMessages } from './messages';
 import { getAvailablePort } from '../../../server/utils';
+import { isPerfSwitchEnabled } from '../../base/perf-switches';
 
 export interface ISceneWorkerEvents {
     'restart': boolean,
@@ -33,6 +34,7 @@ export class SceneWorker {
     private projectPath: string = ''; // 项目路径
     private isRestarting = false; // 是否正在重启中
     private isManualStop = false; // 是否手动停止
+    private prewarmStartupTimerArmer: (() => void) | null = null; // 预热闸门放行后才启动 30s 超时的武装回调
     private commandProviderRegistration: SceneCommandProviderRegistration | null = null;
 
     async start(enginePath: string, projectPath: string, options?: { prewarmGate?: boolean }): Promise<boolean> {
@@ -53,12 +55,36 @@ export class SceneWorker {
         return new Promise(async (resolve) => {
             let isResolved = false;
             let startupTimer: NodeJS.Timeout | null = null;
+            let onReady: (msg: any) => void;
+            let onError: (error: Error) => void;
+            let onEarlyExit: (code: number, signal: string | null) => void;
             let registration: SceneCommandProviderRegistration | null = null;
+
+            const armStartupTimer = () => {
+                if (startupTimer || isResolved) return;
+                this.prewarmStartupTimerArmer = null;
+                startupTimer = setTimeout(() => {
+                    console.error('场景进程启动超时');
+                    this.isManualStop = true;
+                    this._process?.off('message', onReady);
+                    this._process?.off('error', onError);
+                    this._process?.off('exit', onEarlyExit);
+                    if (this._process) {
+                        this._process.kill('SIGTERM');
+                        this._process = null;
+                    }
+                    releaseRegistration();
+                    resolveOnce(false);
+                }, 30000);
+            };
 
             const cleanup = () => {
                 if (startupTimer) {
                     clearTimeout(startupTimer);
                     startupTimer = null;
+                }
+                if (this.prewarmStartupTimerArmer === armStartupTimer) {
+                    this.prewarmStartupTimerArmer = null;
                 }
             };
 
@@ -93,7 +119,7 @@ export class SceneWorker {
                 });
 
                 // 监听进程启动错误
-                const onError = (error: Error) => {
+                onError = (error: Error) => {
                     console.error('场景进程启动失败:', error);
                     this._process?.off('error', onError);
                     this._process?.off('exit', onEarlyExit);
@@ -103,7 +129,7 @@ export class SceneWorker {
                 };
 
                 // 监听进程早期退出（启动失败）
-                const onEarlyExit = (code: number, signal: string | null) => {
+                onEarlyExit = (code: number, signal: string | null) => {
                     console.error(`场景进程启动时退出 code:${code}, signal:${signal}`);
                     this._process?.off('error', onError);
                     this._process?.off('exit', onEarlyExit);
@@ -127,7 +153,7 @@ export class SceneWorker {
                     resolveOnce(false);
                 };
 
-                const onReady = (msg: any) => {
+                onReady = (msg: any) => {
                     if (msg === SceneReadyChannel) {
                         console.log('Scene process start.');
                         this._process?.off('message', onReady);
@@ -140,19 +166,12 @@ export class SceneWorker {
                     }
                 };
 
-                // 设置启动超时（30秒）
-                startupTimer = setTimeout(() => {
-                    console.error('场景进程启动超时');
-                    this._process?.off('message', onReady);
-                    this._process?.off('error', onError);
-                    this._process?.off('exit', onEarlyExit);
-                    if (this._process) {
-                        this._process.kill('SIGTERM');
-                        this._process = null;
-                    }
-                    releaseRegistration();
-                    resolveOnce(false);
-                }, 30000);
+                // 设置启动超时（30秒）；预热模式下等闸门放行后再起算，避免父进程导入慢时把停在闸门里的子进程误杀
+                if (options?.prewarmGate && isPerfSwitchEnabled('scenePrewarmGateTimer')) {
+                    this.prewarmStartupTimerArmer = armStartupTimer;
+                } else {
+                    armStartupTimer();
+                }
 
                 // 注册事件监听器
                 this._process.on('error', onError);
@@ -175,16 +194,21 @@ export class SceneWorker {
     }
 
     releasePrewarmGate(): void {
+        const arm = this.prewarmStartupTimerArmer;
+        if (arm) {
+            arm();
+        }
         if (!this._process) return;
         try {
             const ok = this._process.send('scene-process:resume-prewarm');
-            if (ok === false) console.warn('[Scene] failed to deliver prewarm resume IPC (channel closing), child timeout guard will apply');
+            if (ok === false) console.warn('[Scene] failed to deliver prewarm resume IPC (channel closing)');
         } catch (err) {
-            console.error('[Scene] send prewarm resume failed, child timeout guard will apply:', err);
+            console.error('[Scene] send prewarm resume failed:', err);
         }
     }
 
     async stop() {
+        this.prewarmStartupTimerArmer = null;
         const process = this._process;
         if (!process) {
             this.releaseCommandProvider();
@@ -479,6 +503,7 @@ export class SceneWorker {
         if (event) {
             this.eventEmitter.removeAllListeners(event);
         } else {
+            this.prewarmStartupTimerArmer = null;
             disposeModuleMessages();
             this.releaseCommandProvider();
             this.eventEmitter.removeAllListeners();
