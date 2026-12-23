@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isPerfSwitchEnabled, refreshPerfSwitchCache } from '../../base/perf-switches';
@@ -40,8 +40,12 @@ describe('statsQueryLeafImport switch', () => {
         const helperJs = path.join(cliRoot, 'dist', 'core', 'engine', 'stats-query.js');
         expect(fs.existsSync(helperJs)).toBe(true);
 
-        const runChild = (val: string) => {
+        const runChild = (val: string, simulateBuildArgv = false) => {
+            const argvSetup = simulateBuildArgv
+                ? `process.argv = [process.execPath, ${JSON.stringify(path.join(cliRoot, 'dist', 'cli.js'))}, 'build', '--project', 'dummy'];`
+                : '';
             const script = `
+                ${argvSetup}
                 const helper = require(${JSON.stringify(helperJs)});
                 const leafStats = helper.StatsQuery;
                 const cacheFiles = Object.keys(require.cache);
@@ -57,8 +61,11 @@ describe('statsQueryLeafImport switch', () => {
             `;
             const env: NodeJS.ProcessEnv = { ...process.env, [key]: val };
             delete env.NODE_OPTIONS;
-            const out = execFileSync(process.execPath, ['-e', script], { cwd: cliRoot, env, encoding: 'utf8' });
-            return JSON.parse(out.trim());
+            const res = spawnSync(process.execPath, ['-e', script], { cwd: cliRoot, env, encoding: 'utf8' });
+            if (res.status !== 0) {
+                throw new Error(`child failed: ${res.stderr}`);
+            }
+            return { ...JSON.parse(res.stdout.trim()), stderr: res.stderr };
         };
 
         const onRes = runChild('1');
@@ -71,5 +78,10 @@ describe('statsQueryLeafImport switch', () => {
         expect(offRes.sameRef).toBe(true);
         expect(offRes.hasCreate).toBe(true);
         expect(offRes.loadedCcbuildRootBeforeRootRequire).toBe(true);
+
+        const buildRes = runChild('1', true);
+        expect(buildRes.sameRef).toBe(true);
+        expect(buildRes.loadedCcbuildRootBeforeRootRequire).toBe(true);
+        expect(buildRes.stderr).toContain('statsQueryLeafImport');
     });
 });

@@ -29,7 +29,7 @@ export const PERF_SWITCH_DEFINITIONS = {
     statsQueryLeafImport: {
         key: 'COCOS_PERF_STATS_QUERY_LEAF_IMPORT',
         defaultEnabled: true,
-        description: 'StatsQuery 从 @cocos/ccbuild 包内叶子模块路径加载，避免主线程冷启动顶层 import @cocos/ccbuild 根 barrel 连带加载 dts-bundler/tfig/额外 TS 副本；两者导出同一 StatsQuery 类对象。设 0 恢复原根 barrel 导入',
+        description: 'StatsQuery 从 @cocos/ccbuild 包内叶子模块路径加载，避免主线程冷启动顶层 import @cocos/ccbuild 根 barrel 连带加载 dts-bundler/tfig/额外 TS 副本；两者导出同一 StatsQuery 类对象。设 0 恢复原根 barrel 导入；build 命令下自动回退根 barrel 以避免构建原生模块加载冲突',
     },
     gltfAccessorFastpath: {
         key: 'COCOS_PERF_GLTF_ACCESSOR_FASTPATH',
