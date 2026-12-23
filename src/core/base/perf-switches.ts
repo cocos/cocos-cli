@@ -88,8 +88,8 @@ export const PERF_SWITCH_DEFINITIONS = {
     },
     fastMurmurImul: {
         key: 'COCOS_PERF_FAST_MURMUR_IMUL',
-        defaultEnabled: true,
-        description: 'MurmurHash2 内层乘法改用原生 Math.imul（与 16 位分段模拟在 int32 下逐位一致），消除浮点分段乘法模拟开销',
+        defaultEnabled: false,
+        description: '（实验，默认关）MurmurHash2 内层乘法改用原生 Math.imul：profile self 降约 145ms，但独立 4 对墙钟均值 +1.68% 未证实正向；设 1 显式开启',
     },
     sentryLazyInit: {
         key: 'COCOS_PERF_SENTRY_LAZY_INIT',

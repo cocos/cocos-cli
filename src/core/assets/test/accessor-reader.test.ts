@@ -150,4 +150,24 @@ describe('readAccessorComponents byte-identical copy', () => {
             refreshPerfSwitchCache();
         }
     });
+    it('defaults: row copy enabled and fastMurmurImul disabled when env unset', () => {
+        const savedA = process.env.COCOS_PERF_ACCESSOR_ROW_COPY;
+        const savedM = process.env.COCOS_PERF_FAST_MURMUR_IMUL;
+        try {
+            delete process.env.COCOS_PERF_ACCESSOR_ROW_COPY;
+            delete process.env.COCOS_PERF_FAST_MURMUR_IMUL;
+            jest.isolateModules(() => {
+                const ps = require('../../base/perf-switches');
+                ps.refreshPerfSwitchCache();
+                expect(ps.isPerfSwitchEnabled('accessorRowCopy')).toBe(true);
+                expect(ps.isPerfSwitchEnabled('fastMurmurImul')).toBe(false);
+            });
+        } finally {
+            if (savedA === undefined) delete process.env.COCOS_PERF_ACCESSOR_ROW_COPY;
+            else process.env.COCOS_PERF_ACCESSOR_ROW_COPY = savedA;
+            if (savedM === undefined) delete process.env.COCOS_PERF_FAST_MURMUR_IMUL;
+            else process.env.COCOS_PERF_FAST_MURMUR_IMUL = savedM;
+            refreshPerfSwitchCache();
+        }
+    });
 });
