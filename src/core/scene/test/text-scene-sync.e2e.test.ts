@@ -1,10 +1,11 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NodeType } from '../common';
 import { TestGlobalEnv } from '../../../tests/global-env';
 import { EditorProxy } from '../main-process/proxy/editor-proxy';
 import { Rpc } from '../main-process/rpc';
+import { TsceneSaveConflictError } from '../../tscene/errors';
 import { computeSourceDigest } from '../../assets/asset-handler/assets/scene/tscene';
 
 const pathKey = (p: string | null) => process.platform === 'win32' && p !== null ? p.toLowerCase() : p;
@@ -58,6 +59,44 @@ describe('text scene sync through the host and scene worker', () => {
         const result = await EditorProxy.reloadFromDisk({ expectedUuid });
         if (!result.ok) throw new Error(result.code + ' ' + result.message);
     }
+
+    it('binds a renamed prefab to its confirmed URL and leaves the existing aligned target untouched', async () => {
+        const { assetManager } = await import('../../assets');
+        const rpc = Rpc.getInstance();
+        const dbURL = 'db://assets/Hero.prefab';
+        const targetUrl = 'db://assets/Hero.tprefab';
+        const availableUrl = 'db://assets/Hero-001.tprefab';
+        const availableFile = join(assets, 'Hero-001.tprefab');
+        await EditorProxy.open({ urlOrUUID: 'db://assets/Main.tscene' });
+        const create = jest.spyOn(assetManager, 'createAsset');
+        try {
+            // Dismissing the overwrite prompt stops after read-only resolution.
+            expect(assetManager.resolveCreateTarget(dbURL)).toEqual({ targetUrl, exists: true, availableUrl });
+            expect(existsSync(availableFile)).toBe(false);
+            expect(create).not.toHaveBeenCalled();
+            await rpc.request('Node', 'createByType', [{ path: '/', name: 'Source', nodeType: NodeType.EMPTY }]);
+            await rpc.request('Undo', 'clearHistory', []);
+            for (const expectedTargetUrl of [undefined, dbURL, availableUrl]) {
+                await expect(rpc.request('Prefab', 'createPrefabFromNode', [{
+                    nodePath: 'Source', dbURL, overwrite: true, expectedTargetUrl,
+                }])).rejects.toMatchObject({ code: 'TARGET_MISMATCH' });
+            }
+            expect(create).not.toHaveBeenCalled();
+            expect(await rpc.request('Undo', 'canUndo', [])).toBe(false);
+            const renamed = assetManager.resolveCreateTarget(dbURL, { rename: true });
+            expect(renamed.targetUrl).toBe(availableUrl);
+            const created = await rpc.request('Prefab', 'createPrefabFromNode', [{
+                nodePath: 'Source', dbURL: renamed.targetUrl, expectedTargetUrl: availableUrl, overwrite: false,
+            }]);
+            expect(create).toHaveBeenCalledTimes(1);
+            expect(assetManager.queryAssetInfo(created.__prefab__!.uuid)?.url).toBe(availableUrl);
+            expect(readFileSync(availableFile, 'utf8')).toContain('format: tprefab');
+            expect(readFileSync(prefab, 'utf8')).toBe(hero);
+        } finally {
+            create.mockRestore();
+            await EditorProxy.close({ save: false });
+        }
+    });
 
     it('reloads just a child edit without writing the scene, then rejects a concurrent parent edit', async () => {
         await EditorProxy.open({ urlOrUUID: 'db://assets/Main.tscene' });
@@ -114,14 +153,35 @@ describe('text scene sync through the host and scene worker', () => {
         await EditorProxy.open({ urlOrUUID: 'db://assets/Widgets.tscene' });
         await rpc.request('Node', 'createByType', [{ path: 'Widget', name: 'Mounted', nodeType: NodeType.EMPTY }]);
         await rpc.request('Undo', 'clearHistory', []);
-        expect(await rpc.request('Prefab', 'applyPrefabChanges', [{ nodePath: 'Widget' }])).toBe(true);
+        const apply = () => rpc.request('Prefab', 'applyPrefabChanges', [{ nodePath: 'Widget' }]);
+        const save = jest.spyOn(assetManager, 'saveAsset').mockRejectedValueOnce(new TsceneSaveConflictError(source, 'saving'));
+        try {
+            await expect(apply()).rejects.toMatchObject({ code: 'SAVE_CONFLICT' });
+            expect(save).toHaveBeenCalledTimes(1);
+            expect(readFileSync(source, 'utf8')).toBe(widget);
+            expect(await rpc.request('Undo', 'canUndo', [])).toBe(false);
+            const child = await rpc.request('Node', 'queryNodeTree', [{ path: 'Widget/Mounted' }]);
+            expect(child?.prefab.isAddedChild).toBe(true);
+        } finally {
+            save.mockRestore();
+        }
+        expect(await apply()).toBe(true);
         const applied = readFileSync(source, 'utf8');
         expect(applied).toContain('Mounted');
         expect(await rpc.request('Component', 'remove', [{ path: 'Widget/cc.UITransform' }])).toBe(true);
         const node = await rpc.request('Node', 'queryNodeTree', [{ path: 'Widget' }]);
         // This inspector operation belongs to the local prefab service, outside the session whitelist.
         const local = rpc as { request(module: 'Prefab', method: 'applyRemovedComponent', args: string[]): Promise<void> };
-        await local.request('Prefab', 'applyRemovedComponent', [node!.uuid, 'widget_transform']);
+        const applyRemoval = () => local.request('Prefab', 'applyRemovedComponent', [node!.uuid, 'widget_transform']);
+        const create = jest.spyOn(assetManager, 'createAsset').mockRejectedValueOnce(new TsceneSaveConflictError(source, 'saving'));
+        try {
+            await expect(applyRemoval()).rejects.toMatchObject({ code: 'SAVE_CONFLICT' });
+            expect(create).toHaveBeenCalledTimes(1);
+            expect(readFileSync(source, 'utf8')).toBe(applied);
+        } finally {
+            create.mockRestore();
+        }
+        await applyRemoval();
         const removed = readFileSync(source, 'utf8');
         expect(removed).not.toContain('UITransform');
         writeFileSync(source, removed + '\n');

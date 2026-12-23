@@ -10,6 +10,7 @@ import { workerManager } from '../worker-pools/sub-process-manager';
 import { BundleManager } from './asset-handler/bundle';
 import { BuildTaskCore } from './task-core';
 import { getBuildPath } from '../../share/utils';
+import { checkScenes, resolveBuildStartScene } from '../../share/common-options-validator';
 import { BuildTemplate } from './manager/build-template';
 import { newConsole } from '../../../base/console';
 import { IInternalBuildOptions, IBuildHooksInfo, IBuildTask, IBuildOptionBase, ISubTaskBuildOutput } from '../../@types/protected';
@@ -96,8 +97,21 @@ export class BuildTask extends BuildTaskCore {
      */
     public async run() {
         const options = this.options;
-        const gate = options.preview || (options as any).parentTaskId ? undefined : await runTsceneBuildGate(
-            options.buildMode === 'bundle' || options.buildBundleOnly
+        const bundleOnly = options.buildMode === 'bundle' || options.buildBundleOnly;
+        // A saved task may bypass plugin option validation (skipCheck).
+        if (!options.preview && !bundleOnly) {
+            if (options.scenes?.length) {
+                const checked = checkScenes(options.scenes);
+                if (checked instanceof Error) throw checked;
+            }
+            if (options.startScene) {
+                const start = resolveBuildStartScene(options.startScene, options.scenes);
+                if (start instanceof Error) throw start;
+                if (start !== options.startScene) options.startScene = start;
+            }
+        }
+        const gate = options.preview || options.parentTaskId ? undefined : await runTsceneBuildGate(
+            bundleOnly
                 ? { bundleOnly: true, bundleRoots: resolveConfiguredBundleRoots(options.bundleConfigs) }
                 : { startScene: options.startScene, scenes: options.scenes },
         );

@@ -51,6 +51,7 @@ import {
 import { checkBuildCommonOptionsByKey, getDefaultScenes } from '../share/common-options-validator';
 import { BundleManager } from '../worker/builder/asset-handler/bundle';
 import { BuildTask } from '../worker/builder';
+import { handle as writeAssetSettings } from '../worker/builder/tasks/setting-task/asset';
 
 function asset(uuid: string, name: string, type = 'cc.SceneAsset', parent = false) {
     const url = 'db://assets/' + name;
@@ -251,6 +252,46 @@ describe('scene format at preview and build entry points', () => {
         expect((await check('startScene', 'missing'))?.fixedValue).toBeUndefined();
     });
 
+    it.each(['text', 'json'])('rejects incompatible saved selections without replacing the scene in %s mode', async format => {
+        mode(format);
+        const rejected = format === 'text' ? old : current;
+        const stale = { ...rejected, uuid: 'missing' };
+        const options = { scenes: [stale], startScene: stale.uuid, skipCheck: true };
+        for (const [key, value] of [['scenes', [stale]], ['startScene', stale.uuid], ['startScene', rejected.url]] as const) {
+            const result = await checkBuildCommonOptionsByKey(key, value, options as any);
+            expect(result).toMatchObject({ valid: false, fixedValue: undefined, message: expect.stringContaining(rejected.url) });
+            expect(result?.message).toContain('ASSET_FORMAT_MISMATCH');
+        }
+        const task = Object.assign(Object.create(BuildTask.prototype), { options });
+        await expect(task.run()).rejects.toThrow(rejected.url);
+        task.options = { startScene: rejected.uuid, skipCheck: true };
+        await expect(task.run()).rejects.toThrow(rejected.url);
+        expect(mockGate).not.toHaveBeenCalled();
+    });
+
+    it('keeps the selected UUID for sub-platform validation and emits only the runtime URL in settings', async () => {
+        const options = { scenes: [current], startScene: current.uuid, debug: true } as any;
+        const valid = await checkBuildCommonOptionsByKey('startScene', current.url, options);
+        expect(valid).toMatchObject({ valid: true, fixedValue: current.uuid });
+        const settings = { launch: { launchScene: '' }, assets: {}, engine: {} };
+        const builder = { bundleManager: { bundles: [], bundleMap: { internal: { _rootAssets: [] } } } };
+        mockLibrary.getAsset.mockReturnValue(current);
+        await writeAssetSettings.call(builder as any, options, { settings } as any, {} as any);
+        expect(settings.launch.launchScene).toBe('db://assets/Main.scene');
+        expect(options.startScene).toBe(current.uuid);
+        expect(await checkBuildCommonOptionsByKey('startScene', options.startScene, options)).toEqual({ valid: true });
+    });
+
+    it('only defaults an omitted launch scene and keeps it in the selected list', async () => {
+        const second = asset('second', 'Second.tscene');
+        mockAssets.queryAssets.mockImplementation(filter => filter.isBundle ? [] : [old, current, second]);
+        const options = { scenes: [second] } as any;
+        expect((await checkBuildCommonOptionsByKey('startScene', '', options))?.fixedValue).toBe(second.uuid);
+        for (const value of [current.uuid, 'missing']) {
+            expect(await checkBuildCommonOptionsByKey('startScene', value, options)).toMatchObject({ valid: false, fixedValue: undefined });
+        }
+    });
+
     function manager(options: object) {
         const main = { root: '', addRootAsset: jest.fn() };
         const pack = { root: 'db://assets/pack', addRootAsset: jest.fn() };
@@ -296,6 +337,19 @@ describe('scene format at preview and build entry points', () => {
         expect(task.bundleMap.resources.addRootAsset).not.toHaveBeenCalled();
     });
 
+    it.each(['text', 'json'])('filters only implicit formal roots for resources and custom bundles in %s mode', async format => {
+        mode(format);
+        const suffix = format === 'text' ? '' : 't';
+        const incompatible = asset('other', 'resources/Other.' + suffix + 'scene');
+        const explicit = asset('explicit', 'pack/Selected.' + suffix + 'scene');
+        const virtual = asset('virtual', 'pack/model.fbx/Node.prefab', 'cc.Prefab', true);
+        mockLibrary.assets = [incompatible, explicit, virtual, asset('unused', 'pack/Unused.' + suffix + 'prefab', 'cc.Prefab')];
+        const task = manager({ scenes: [explicit] });
+        await task.initBundleRootAssets();
+        expect(task.bundleMap.pack.addRootAsset.mock.calls).toEqual([[explicit], [virtual]]);
+        expect(task.bundleMap.resources.addRootAsset).not.toHaveBeenCalled();
+    });
+
     it('skips implicit residual scenes and rejects indirect incompatible prefabs in the output closure', async () => {
         const task = manager({ skipCheck: true });
         const prefab = asset('prefab', 'Nested.prefab', 'cc.Prefab');
@@ -306,7 +360,7 @@ describe('scene format at preview and build entry points', () => {
         task._bundleGroupInPriority = [];
         mockLibrary.getAsset.mockImplementation(id => id === 'prefab' ? prefab : current);
         mockLibrary.getDependUuids.mockImplementation(async id => id === 'new' ? ['child'] : ['new', 'prefab']);
-        await expect(task.initBundleShareAssets()).rejects.toThrow(/ASSET_FORMAT_MISMATCH.*Nested.prefab/);
+        await expect(task.initBundleShareAssets()).rejects.toThrow(/ASSET_FORMAT_MISMATCH.*Nested.prefab.*Main.tscene/);
         task.bundles[0].output = false;
         await expect(task.initBundleShareAssets()).resolves.toBeUndefined();
     });

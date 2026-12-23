@@ -732,8 +732,14 @@ class AssetDBManager extends EventEmitter {
             return;
         }
 
-        // 不一样的任务添加进队列
-        if (last.func.name !== curTask.func.name || curTask.args.toString() !== last.args.toString()) {
+        // Only identical, adjacent refresh requests are idempotent. In particular,
+        // stringifying write options would collapse different payloads to [object Object].
+        const coalescible = /^bound (_refresh|_refreshAsset|autoRefreshAssetLazy)$/.test(task.func.name)
+            && last.func.name === task.func.name && last.args.length === task.args.length
+            && task.args.every((arg, i) => (arg === null || !['object', 'function', 'symbol'].includes(typeof arg))
+                && Object.is(arg, last.args[i]))
+            && task.args.join('\0') === last.args.join('\0');
+        if (!coalescible) {
             this.waitingTaskQueue.push(curTask);
             this.step();
             return;
@@ -785,7 +791,7 @@ class AssetDBManager extends EventEmitter {
                 }
                 const res = await task.func(...task.args);
                 if (!task.resolves) {
-                    return;
+                    continue;
                 }
                 task.resolves.forEach((resolve) => resolve(res));
             } catch (error) {

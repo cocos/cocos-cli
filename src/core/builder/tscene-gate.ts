@@ -3,6 +3,7 @@ import path, { dirname, resolve } from 'node:path';
 import assetManager from '../assets/manager/asset';
 import { reconcileStaleTsceneAssets } from '../assets/manager/asset-db';
 import {
+    type ConsumedFacts,
     resolveLiveProjectPaths,
     setLiveRuntimeMetadataOverlay,
 } from '../assets/asset-handler/assets/scene/tscene';
@@ -13,11 +14,15 @@ import {
     type RuntimeCompilationContext,
 } from '../metadata';
 import scripting from '../scripting';
+import { assertCompatibleBuildAsset, isCompatibleBuildAsset } from './share/scene-format';
 import { BUILD_BLOCKING_WARNING_CODES, DiagnosticCode } from '../tscene/codes';
 import {
+    CONSUMED_FACTS_KEY,
     detectFormatCollisionsInDirectory,
     detectProjectFormatCollisions,
     isTextSceneFile,
+    type ProjectFormatMode,
+    resolveFreshProjectFormatMode,
     sceneKindOfAny,
 } from '../tscene/format-registry';
 import {
@@ -65,7 +70,7 @@ export function resolveConfiguredBundleRoots(configs?: readonly { root?: string 
     return configs?.length ? configs.flatMap(config => config.root ? [config.root] : []) : undefined;
 }
 
-function collectDynamicRuntimeSeeds(projectPath: string, options?: TsceneBuildGateOptions): string[] {
+function collectDynamicRuntimeSeeds(projectPath: string, mode: ProjectFormatMode, options?: TsceneBuildGateOptions): string[] {
     const dynamicRoots: string[] = [];
     if (options?.bundleRoots) {
         for (const root of options.bundleRoots) {
@@ -95,14 +100,15 @@ function collectDynamicRuntimeSeeds(projectPath: string, options?: TsceneBuildGa
     try {
         for (const asset of assetManager.queryAssets()) {
             if (!asset?.source || asset.url?.startsWith('db://internal/') || sceneKindOfAny(asset.source) === undefined) continue;
-            if (dynamicRoots.some((root) => isUnderDirectory(root, asset.source))) {
+            if (isCompatibleBuildAsset(mode, projectPath, asset) && dynamicRoots.some((root) => isUnderDirectory(root, asset.source))) {
                 seeds.push(asset.uuid);
             }
         }
     } catch {
         // Fallback to disk scan when AssetDB queryAssets is unavailable.
         for (const file of projectValidatableFiles(projectPath)) {
-            if (sceneKindOfAny(file) !== undefined && dynamicRoots.some((root) => isUnderDirectory(root, file))) {
+            if (sceneKindOfAny(file) !== undefined && isCompatibleBuildAsset(mode, projectPath, { source: file })
+                && dynamicRoots.some((root) => isUnderDirectory(root, file))) {
                 seeds.push(file);
             }
         }
@@ -126,23 +132,27 @@ export function collectBuildClosureFiles(projectPath: string, options?: TsceneBu
         }
     }
 
-    // Always include scenes/prefabs under `resources/` and Asset Bundles loaded dynamically at runtime.
-    seeds.push(...collectDynamicRuntimeSeeds(projectPath, options));
+    const mode = resolveFreshProjectFormatMode(projectPath);
+    // Filter implicit roots only. Explicit selections and their dependencies must still be checked.
+    seeds.push(...collectDynamicRuntimeSeeds(projectPath, mode, options));
 
     if (seeds.length === 0) {
-        if (options?.bundleOnly && options.bundleRoots) return [];
-        return projectValidatableFiles(projectPath).filter((file) => sceneKindOfAny(file) !== undefined);
+        if (options?.bundleOnly) return [];
+        return projectValidatableFiles(projectPath).filter(file =>
+            sceneKindOfAny(file) !== undefined && isCompatibleBuildAsset(mode, projectPath, { source: file }));
     }
 
     const visitedUuids = new Set<string>();
     const files = new Set<string>();
-    const queue: string[] = [...seeds];
+    // Finish selected scenes first, even if an intermediate prefab is also a dynamic root.
+    const pending: Array<{ ref: string; root?: string }> = seeds.reverse().map(ref => ({ ref }));
 
-    while (queue.length > 0) {
-        const ref = queue.shift()!;
+    while (pending.length > 0) {
+        const { ref, root } = pending.pop()!;
         const asset = assetManager.queryAsset(ref);
         if (!asset) {
             if (existsSync(ref) && sceneKindOfAny(ref) !== undefined) {
+                assertCompatibleBuildAsset(mode, projectPath, { source: ref }, root);
                 files.add(ref);
             }
             continue;
@@ -151,16 +161,25 @@ export function collectBuildClosureFiles(projectPath: string, options?: TsceneBu
         visitedUuids.add(asset.uuid);
         if (asset.url?.startsWith('db://internal/')) continue;
 
+        assertCompatibleBuildAsset(mode, projectPath, asset, root);
         if (asset.source && existsSync(asset.source) && sceneKindOfAny(asset.source) !== undefined) {
             files.add(asset.source);
         }
 
         const depends = asset.getData?.('depends') as string[] | undefined;
-        if (Array.isArray(depends)) {
-            for (const depUuid of depends) {
-                if (typeof depUuid === 'string' && !visitedUuids.has(depUuid)) {
-                    queue.push(depUuid);
-                }
+        const dependencies = new Set(Array.isArray(depends) ? depends : []);
+        if (asset.source && isTextSceneFile(asset.source)) {
+            // Unpacked prefab instances no longer carry a UUID in the compiled Library JSON.
+            // The compiler records their resolved UUID and digest, including transitive aliases.
+            const facts = asset.getData?.(CONSUMED_FACTS_KEY) as ConsumedFacts | undefined;
+            for (const { state } of facts?.observedPrefabs ?? []) {
+                const separator = state.indexOf(':');
+                if (separator > 0) dependencies.add(state.slice(0, separator));
+            }
+        }
+        for (const depUuid of dependencies) {
+            if (typeof depUuid === 'string' && !visitedUuids.has(depUuid)) {
+                pending.push({ ref: depUuid, root: root || asset.url || asset.source });
             }
         }
     }
@@ -265,7 +284,7 @@ export async function runTsceneBuildGate(options?: TsceneBuildGateOptions): Prom
     }
 
     const closureFiles = collectBuildClosureFiles(projectPath, options);
-    if (options?.bundleOnly && options.bundleRoots && !closureFiles.length) return NOOP_HANDLE;
+    if (options?.bundleOnly && !closureFiles.length) return NOOP_HANDLE;
     const textFilesInClosure = closureFiles.filter(isTextSceneFile);
     const collisions = closureFiles.length > 0
         ? [...new Set(closureFiles.map((file) => dirname(file)))].flatMap((dir) => detectFormatCollisionsInDirectory(dir))

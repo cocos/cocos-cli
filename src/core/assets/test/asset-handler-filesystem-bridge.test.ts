@@ -87,7 +87,7 @@ describe('asset handler filesystem bridge', () => {
         });
 
         expect(mockCopyPath).toHaveBeenCalledWith(template, targetFile, { overwrite: true });
-        expect(mockCreateDirectoryPath).toHaveBeenCalledWith(targetDir);
+        expect(mockCreateDirectoryPath).toHaveBeenCalledWith(targetDir, { overwrite: false });
     });
 
     it('createAsset and saveAsset should delegate source writes to filesystem bridge', async () => {
@@ -132,6 +132,6 @@ describe('asset handler filesystem bridge', () => {
 
         await assetHandlerManager.createAsset({ target, content });
 
-        expect(mockWritePath).toHaveBeenCalledWith(target, content);
+        expect(mockWritePath).toHaveBeenCalledWith(target, content, { create: true, overwrite: false });
     });
 });

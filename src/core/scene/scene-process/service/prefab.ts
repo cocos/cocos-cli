@@ -20,9 +20,8 @@ import type {
     IUnlinkPrefabParams,
     IUnpackPrefabInstanceParams,
 } from '../../common';
-import { alignPrefabDbUrl, validateCreatePrefabParams, validateNodePathParams } from './prefab/validate-params';
+import { validateCreatePrefabParams, validateNodePathParams } from './prefab/validate-params';
 import { sceneUtils } from './scene/utils';
-import { Rpc } from '../rpc';
 import { PrefabUndoHelper } from './prefab/prefab-undo';
 import { captureUnwrapSideEffects } from './undo/commands/prefab-unwrap-command';
 import { PrefabSoftReloadScheduler } from './prefab/soft-reload';
@@ -66,27 +65,12 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
 
             validateCreatePrefabParams(params);
 
-            let targetUrl = params.dbURL;
-            try {
-                const mode = await Rpc.getInstance().request('assetManager', 'queryProjectFormatMode', []);
-                if (mode === 'text' || mode === 'json') {
-                    targetUrl = alignPrefabDbUrl(params.dbURL, mode);
-                }
-            } catch {
-                // Keep caller-supplied URL when host mock does not implement queryProjectFormatMode.
-            }
-
             const nodeUuid = EditorExtends.Node.getNodeUuidByPathOrThrow(params.nodePath);
-
-            const assetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [targetUrl]);
-            if (!params.overwrite && assetInfo && assetInfo.type === 'cc.Prefab') {
-                throw new Error(`已有同名 ${assetInfo.url} 预制体。操作冲突，禁止重试相同命令。请尝试重命名或检查目录。`);
-            }
-
             const sourceNode = EditorExtends.Node.getNode(nodeUuid) as Node | null;
             const before = this._undo.captureSnapshot(sourceNode);
-            const node: Node | null = await this.createPrefabAssetFromNode(nodeUuid, targetUrl, {
+            const node: Node | null = await this.createPrefabAssetFromNode(nodeUuid, params.dbURL, {
                 overwrite: !!params.overwrite,
+                expectedTargetUrl: params.expectedTargetUrl,
                 expectedDigest: params.expectedDigest,
             });
 
@@ -356,7 +340,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * @param url
      * @param options
      */
-    public async createPrefabAssetFromNode(nodeUUID: string, url: string, options: { overwrite: boolean; expectedDigest?: string } = { overwrite: true }): Promise<Node | null> {
+    public async createPrefabAssetFromNode(nodeUUID: string, url: string, options: { overwrite: boolean; expectedDigest?: string; expectedTargetUrl?: string } = { overwrite: true }): Promise<Node | null> {
         return await nodeOperation.createPrefabAssetFromNode(nodeUUID, url, options);
     }
 

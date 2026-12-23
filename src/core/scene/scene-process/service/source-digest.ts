@@ -31,9 +31,13 @@ export async function preflightLoadedPrefab(asset: Prefab) {
 }
 
 export async function assertPrefabTargetFresh(asset: Prefab | undefined, info: IAssetInfo, confirmed?: string): Promise<string | undefined> {
-    if (!protectsPrefabWrites() || !/\.tprefab$/i.test(info.file || info.url || info.source)) return undefined;
+    const text = /\.tprefab$/i.test(info.file || info.url || info.source);
+    if (confirmed !== undefined) {
+        if (!text) throw new Error('expectedDigest is only supported for text prefab targets');
+        return assertTextSourceFresh(info, confirmed);
+    }
+    if (!protectsPrefabWrites() || !text) return undefined;
     if (asset) return assertTextSourceFresh(info, getRootSourceDigest(asset.data));
-    if (confirmed !== undefined) return assertTextSourceFresh(info, confirmed);
     // No loaded baseline for a new overwrite. Guard the window from preflight to write.
     const digest = await Rpc.getInstance().request('textAssetHost', 'queryTextSourceDigest', [info.uuid]);
     if (!digest) throw new TsceneSaveConflictError(info.url, 'missing');

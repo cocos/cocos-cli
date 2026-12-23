@@ -89,7 +89,7 @@ describe('reload from the newly imported root', () => {
                 onQueryAssetInfo(uuid);
                 return { uuid, file: file(uuid), url: 'db:/' + file(uuid), type: 'cc.SceneAsset', imported: true, invalid: invalid === uuid };
             }
-            if (method === 'refreshAssetOnly') { onRefresh(); return 0; }
+            if (method === 'refreshAssetOnly' || method === 'refreshAsset') { onRefresh(); return 0; }
             if (method === 'queryTextPrefabDependencies') return dependencies;
             if (method === 'saveAsset') throw new Error('reload must not write');
         });
@@ -432,6 +432,45 @@ describe('reload from the newly imported root', () => {
             }
         });
 
+        it.each([false, true])('guards an explicit snapshot during refresh with implicit checks off and discardDirty=%s', async discardDirty => {
+            editor.setImplicitSaveCheckConflict(false);
+            mockUndo.isDirty.mockReturnValue(discardDirty);
+            const session = editor.getEditorSession();
+            const expectedCanvas = expectedFrom(await editor.querySyncState() as IGuardedSyncState);
+            onRefresh = () => {
+                canvasRevision.bump();
+                mockUndo.isDirty.mockReturnValue(true);
+            };
+            await expect(editor.reloadFromDisk({ expectedCanvas, discardDirty })).resolves.toMatchObject({
+                ok: false, code: 'DIRTY', reason: STALE_SNAPSHOT,
+            });
+            expect(editor.getRootNode()).toBe(old);
+            expect(editor.getEditorSession()).toEqual(session);
+            expect(mockUndo.clearHistory).not.toHaveBeenCalled();
+            expect(mockUndo.markSaved).not.toHaveBeenCalled();
+            expect(canvasRevision.swapGate()).toBeUndefined();
+        });
+
+        it('pins the explicit undo cursor and gates the retry even when discarding existing edits with implicit checks off', async () => {
+            editor.setImplicitSaveCheckConflict(false);
+            mockUndo.isDirty.mockReturnValue(true);
+            const expectedCanvas = expectedFrom(await editor.querySyncState() as IGuardedSyncState);
+            onRefresh = () => mockUndo.createCheckpoint.mockReturnValue({ commandId: 'later', generation: 1 });
+            await expect(editor.reloadFromDisk({ expectedCanvas, discardDirty: true })).resolves.toMatchObject({
+                code: 'DIRTY', reason: STALE_SNAPSHOT,
+            });
+            expect(editor.getRootNode()).toBe(old);
+            expect(mockUndo.clearHistory).not.toHaveBeenCalled();
+
+            onRefresh = () => {};
+            mockRun.mockImplementationOnce((asset: any) => {
+                expect(canvasRevision.swapGate()).toBeDefined();
+                return asset.scene;
+            });
+            await expect(editor.reloadFromDisk({ expectedCanvas, discardDirty: true })).resolves.toMatchObject({ ok: true });
+            expect(canvasRevision.swapGate()).toBeUndefined();
+        });
+
         it('keeps unprotected reloadFromDisk behavior unchanged without waiting on locks or holding swap gate', async () => {
             const plain = new EditorService();
             mockLoad.mockResolvedValueOnce({ scene: old }).mockResolvedValue({ scene: { name: 'fresh', ...extras('new-root') } });
@@ -451,12 +490,6 @@ describe('reload from the newly imported root', () => {
                     void plain.lock();
                 }
             };
-            // Unprotected mode uses refreshAsset instead of refreshAssetOnly.
-            const prevImpl = mockRequest.getMockImplementation()!;
-            mockRequest.mockImplementation(async (mod, method, args) => {
-                if (method === 'refreshAsset') { onRefresh(); return 0; }
-                return prevImpl(mod, method, args);
-            });
             try {
                 const res = await plain.reloadFromDisk({ discardDirty: true }) as any;
                 expect(res).toMatchObject({ ok: true, code: 'OK' });

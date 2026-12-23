@@ -164,7 +164,8 @@ export async function queryCreateMap(): Promise<ICreateMenuInfo[]> {
  * Batch Query Asset Info // 批量查询资源信息
  */
 export async function queryAssetInfos(options?: QueryAssetsOption, dataKeys?: (keyof IAssetInfo)[]): Promise<IAssetInfo[]> {
-    return await assetManager.queryAssetInfos(options, dataKeys);
+    const query = options?.compatibleFormat === undefined ? { ...options, compatibleFormat: true } : options;
+    return await assetManager.queryAssetInfos(query, dataKeys);
 }
 
 /**
@@ -172,6 +173,18 @@ export async function queryAssetInfos(options?: QueryAssetsOption, dataKeys?: (k
  */
 export async function queryAssetDBInfos(): Promise<Record<string, IAssetDBInfo>> {
     return assetDBManager.assetDBInfo;
+}
+
+/**
+ * Resolve a db:// target without writing or reserving it. With rename, targetUrl
+ * is the available name. exists always describes the original aligned name.
+ */
+export async function resolveCreateTarget(url: string, options?: { rename?: boolean }): Promise<{
+    targetUrl: string;
+    exists: boolean;
+    availableUrl: string;
+}> {
+    return assetManager.resolveCreateTarget(url, options);
 }
 
 /**
@@ -784,4 +797,9 @@ export function onAssetChanged(listener: (info: IAssetInfo) => void): () => void
  */
 export function onAssetRemoved(listener: (info: IAssetInfo) => void): () => void {
     return assetManager.onAssetRemoved(listener);
+}
+
+/** Alias for onAssetRemoved. Includes assets that leave the compatible project tree. */
+export function onAssetDeleted(listener: (info: IAssetInfo) => void): () => void {
+    return assetManager.onAssetDeleted(listener);
 }

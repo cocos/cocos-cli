@@ -3,7 +3,7 @@
 import { Asset, queryUrl, VirtualAsset } from '@cocos/asset-db';
 import { AssetHandler } from '../../@types/protected';
 import { DirectoryAssetUserData } from '../../@types/userDatas';
-import { ensureDirSync } from 'fs-extra';
+import { createDirectoryPath } from '../../manager/filesystem';
 
 const InternalBundleName = ['internal', 'resources', 'main'];
 
@@ -42,7 +42,7 @@ const DirectoryHandler: AssetHandler = {
         },
 
         async create(option) {
-            ensureDirSync(option.target);
+            await createDirectoryPath(option.target, { overwrite: !!option.overwrite });
             return option.target;
         },
     },

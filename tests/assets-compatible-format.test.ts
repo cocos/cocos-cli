@@ -1,6 +1,12 @@
+jest.mock('../src/api/decorator/decorator.js', () => jest.requireActual('../src/api/decorator/decorator'), { virtual: true });
+
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { AssetsApi } from '../src/api/assets/assets';
+import * as Assets from '../src/lib/assets/assets';
+import { SceneHandler } from '../src/core/assets/asset-handler/assets/scene';
+import { PrefabHandler } from '../src/core/assets/asset-handler/assets/scene/prefab';
 import AssetsMcpContribution from '../src/api/assets/mcp';
 import { SchemaQueryAssetsOption } from '../src/api/assets/schema';
 import { assetDBManager, assetManager } from '../src/core/assets';
@@ -41,7 +47,9 @@ describe('project format discovery and property assignment', () => {
     beforeAll(() => mkdirSync(join(project, 'settings')));
     beforeEach(() => {
         setMode('text');
-        jest.spyOn(assetConfig, 'data', 'get').mockReturnValue({ root: project } as typeof assetConfig.data);
+        jest.spyOn(assetConfig, 'data', 'get').mockReturnValue({
+            root: project, assetDBList: [{ name: 'internal', target: join(project, 'internal') }],
+        } as typeof assetConfig.data);
         jest.replaceProperty(assetDBManager, 'assetDBInfo', {
             assets: { target: join(project, 'assets') },
             internal: { target: join(project, 'internal') },
@@ -61,6 +69,43 @@ describe('project format discovery and property assignment', () => {
     afterAll(() => {
         registry.clearProjectFormatModeCache(project);
         rmSync(project, { recursive: true, force: true });
+    });
+
+    it.each(['legacy', 'json', 'text'])('defaults both public queries and create menus to the active format (%s)', async mode => {
+        if (mode === 'legacy') rmSync(config);
+        else setMode(mode);
+        const text = mode === 'text';
+        const api = new AssetsApi();
+        const extension = asset('extension', text ? 'Kit.prefab' : 'Kit.tprefab', 'cc.Prefab', 'example-kit');
+        assetDBManager.assetDBMap['example-kit'].uuid2asset.set(extension.uuid, extension as any);
+        const tree = [text ? 'text' : 'json', 'internal', text ? 'newScene' : 'oldScene', 'fbx', 'gltf', 'extension', ...databases];
+        const ids = (rows: { uuid: string }[]) => rows.map(row => row.uuid);
+        const all = [...roots.map(row => row.uuid), 'extension', ...databases];
+        const scenes = [text ? 'newScene' : 'oldScene'];
+        const prefabs = [text ? 'text' : 'json', 'internal', ...virtual, 'extension'];
+        expect(ids(await Assets.queryAssetInfos())).toEqual(tree);
+        expect(ids((await api.queryAssetInfos()).data!)).toEqual(tree);
+        for (const [options, expected] of [
+            [{}, tree],
+            [{ compatibleFormat: undefined }, tree],
+            [{ ccType: 'cc.SceneAsset' }, scenes],
+            [{ ccType: 'cc.Prefab' }, prefabs],
+            [{ compatibleFormat: false }, all],
+            [{ ccType: 'cc.SceneAsset', compatibleFormat: false }, ['oldScene', 'newScene']],
+        ] as const) {
+            expect(ids(await Assets.queryAssetInfos(options))).toEqual(expected);
+            expect(ids((await api.queryAssetInfos(options)).data!)).toEqual(expected);
+        }
+        expect(ids(assetManager.queryAssetInfos())).toEqual(all);
+        const fresh = jest.spyOn(registry, 'resolveFreshProjectFormatMode');
+        expect(assetManager.queryProjectFormatMode()).toBe(text ? 'text' : 'json');
+        for (const handler of [SceneHandler, PrefabHandler]) {
+            const menu = await handler.createInfo!.generateMenuInfo!();
+            const suffix = '.' + (text ? 't' : '') + handler.name;
+            expect(menu.length).toBeGreaterThan(0);
+            for (const item of menu) expect(item.fullFileName.endsWith(suffix)).toBe(true);
+        }
+        expect(fresh).toHaveBeenCalledTimes(3);
     });
 
     it('keeps raw queries unfiltered and checks each owner before encoding with one fresh mode per query', () => {

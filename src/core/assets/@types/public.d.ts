@@ -557,7 +557,7 @@ export interface IRedirectInfo {
 }
 
 export interface QueryAssetsOption {
-    /** Only include project scenes and prefabs compatible with the active sceneFormat. Defaults to false. */
+    /** Public queryAssetInfos defaults to the active sceneFormat. Pass false to include all project scenes and prefabs. */
     compatibleFormat?: boolean;
     ccType?: string | string[], // 'cc.ImageAsset' 这类，多个用数组
     isBundle?: boolean, // 筛选 asset bundle 信息，搜索子包只能与 pattern 选项共存

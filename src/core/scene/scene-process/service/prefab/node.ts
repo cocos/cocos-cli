@@ -18,11 +18,12 @@ import {
 import { prefabUtils } from './utils';
 import { isSaveConflictError, TsceneSaveConflictError } from '../../../../tscene/errors';
 import { assertPrefabTargetFresh, preflightLoadedPrefab, protectsPrefabWrites } from '../source-digest';
-import { setRootSourceDigest } from '../component/explicit-state';
-import { alignPrefabDbUrl } from './validate-params';
+import { getRootSourceDigest, setRootSourceDigest } from '../component/explicit-state';
+import type { ICreatePrefabFromNodeParams } from '../../../common';
 import { componentOperation } from './component';
 import { isEditorNode, isPartOfNode } from '../node/node-utils';
 import { Service } from '../core';
+import { canvasRevision } from '../core/canvas-revision';
 import { IChangeNodeOptions, NodeEventType } from '../../../common';
 import { Rpc } from '../../rpc';
 import { TimerUtil } from '../utils/timer-util';
@@ -42,7 +43,6 @@ const CompPrefabInfo = Prefab._utils.CompPrefabInfo;
 type TargetInfo = Prefab._utils.TargetInfo;
 const TargetInfo = Prefab._utils.TargetInfo;
 type TargetOverrideInfo = Prefab._utils.TargetOverrideInfo;
-const TargetOverrideInfo = Prefab._utils.TargetOverrideInfo;
 const MountedChildrenInfo = Prefab._utils.MountedChildrenInfo;
 const MountedComponentsInfo = Prefab._utils.MountedComponentsInfo;
 
@@ -86,6 +86,20 @@ interface IApplyPrefabInfo {
     newPrefabContent: string;
 }
 
+
+// instantiate() allocates fresh UUIDs. Mounted children and components use their
+// original UUID as a file ID when promoted, so the staged and live passes must agree.
+function indexPrefabCopy(node: Node, copy: Node, copies = new Map<Node | Component, Node | Component>()) {
+    copies.set(node, copy);
+    copy['_id'] = node.uuid;
+    node.components.forEach((comp, i) => {
+        const cloned = copy.components[i];
+        cloned._id = comp.uuid;
+        copies.set(comp, cloned);
+    });
+    node.children.forEach((child, i) => indexPrefabCopy(child, copy.children[i], copies));
+    return copies;
+}
 
 class NodeOperation {
     public assetToNodesMap: Map<string, Node[]> = new Map(); // 存储 prefab 资源和场景节点的关系表
@@ -273,7 +287,7 @@ class NodeOperation {
      * @param root 根节点
      * @returns
      */
-    public checkToAddTargetOverride(target: Component, diffInfo: IDiffPropertyInfo, root: Node | null): boolean {
+    public checkToAddTargetOverride(target: Component, diffInfo: IDiffPropertyInfo, root: Node | null, notify = true): boolean {
         if (!(target instanceof Component)) {
             return false;
         }
@@ -364,12 +378,12 @@ class NodeOperation {
             const rootPrefabInfo = root['_prefab']!;
             const targetOverride = prefabUtils.getTargetOverride(rootPrefabInfo, target, diffInfo.pathKeys);
             if (targetOverride) {
-                prefabUtils.fireBeforeChangeMsg(root);
+                if (notify) prefabUtils.fireBeforeChangeMsg(root);
                 targetOverride.target = outMostPrefabInstanceNode;
                 const targetInfo = new TargetInfo();
                 targetInfo.localID = targetPath;
                 targetOverride.targetInfo = targetInfo;
-                prefabUtils.fireChangeMsg(root);
+                if (notify) prefabUtils.fireChangeMsg(root);
                 return true;
             }
         }
@@ -882,7 +896,7 @@ class NodeOperation {
     }
 
     // 更新脚本中预制体 child 引用的值到预制体资源
-    public applyTargetOverrides(node: Node) {
+    public applyTargetOverrides(node: Node, copies?: Map<Node | Component, Node | Component>) {
         const appliedTargetOverrides: TargetOverrideInfo[] = [];
         // 场景节点或 prefab 资源中的根节点
         const sceneRootNode = Service.Editor.getRootNode();
@@ -907,7 +921,12 @@ class NodeOperation {
         if (sceneRootNodePrefabInfo.targetOverrides) {
             for (let i = sceneRootNodePrefabInfo.targetOverrides.length - 1; i >= 0; i--) {
                 const targetOverride = sceneRootNodePrefabInfo.targetOverrides[i];
-                let source = targetOverride.source;
+                // The outer scene is never cloned or edited during staging. Resolve
+                // both endpoints inside the detached subtree, ignoring external links.
+                const sourceRoot = copies ? copies.get(targetOverride.source!) : targetOverride.source;
+                const targetRoot = copies ? copies.get(targetOverride.target!) as Node | undefined : targetOverride.target;
+                if (!sourceRoot || !targetRoot) continue;
+                let source = sourceRoot;
                 const sourceNode = source instanceof Component ? source.node : source;
                 const sourceInfo = targetOverride.sourceInfo;
                 if (sourceInfo) {
@@ -922,12 +941,11 @@ class NodeOperation {
                     continue;
                 }
 
-                const targetInstance = targetOverride.target?.['_prefab']?.instance;
+                const targetInstance = targetRoot['_prefab']?.instance;
                 if (!targetInstance) {
                     continue;
                 }
-                const t = targetOverride.target;
-                const target = t ? prefabUtils.getTarget(targetInfo.localID, t as Node) : null;
+                const target = prefabUtils.getTarget(targetInfo.localID, targetRoot);
                 if (!target) {
                     // Can't find target
                     continue;
@@ -944,48 +962,18 @@ class NodeOperation {
                         prefabInfo.targetOverrides = [];
                     }
 
-                    let sourceInAsset = source;
-
-                    const assetTargetOverride = new TargetOverrideInfo();
-                    assetTargetOverride.propertyPath = targetOverride.propertyPath;
-
-                    // 更新 source 相关数据
-                    const sourceLocalID = sourceInfo?.localID;
-                    if (sourceLocalID) {
-                        if (targetOverride.source instanceof Node) {
-                            const sourceComp = prefabUtils.getTarget(sourceLocalID, targetOverride.source) as Component;
-                            if (sourceComp) {
-                                sourceInAsset = sourceComp;
-                            }
-                        }
-                    }
-
-                    let targetInAsset = targetOverride.target;
-                    // 更新 target 相关数据
-                    const assetTargetLocalID = targetInfo.localID;
-                    if (assetTargetLocalID) {
-                        // 这里和 source 不同的地方是，对 target 的索引是通过 PrefabInstance 的 FileId + 节点/组件的 FileId
-                        // source 的索引可以没有 source 所在节点的 PrefabInstance 的 FileId
-                        if (targetOverride.target instanceof Node) {
-                            const target = prefabUtils.getTarget(assetTargetLocalID, targetOverride.target) as Node;
-                            if (target) {
-                                targetInAsset = target;
-                            }
-                        }
-                    }
-
                     prefabInfo.instance = undefined;
                     this.checkToAddTargetOverride(
-                        sourceInAsset as Component,
+                        source as Component,
                         {
                             pathKeys: targetOverride.propertyPath,
-                            value: targetInAsset,
+                            value: target,
                         },
                         node,
+                        !copies,
                     );
                     prefabInfo.instance = prefabInstance;
-                    // 清理掉 targetOverride 数据
-                    sceneRootNodePrefabInfo.targetOverrides.splice(i, 1);
+                    if (!copies) sceneRootNodePrefabInfo.targetOverrides.splice(i, 1);
                 }
 
                 appliedTargetOverrides.push(targetOverride);
@@ -1088,6 +1076,14 @@ class NodeOperation {
         return await this.doApplyPrefab(nodeUUID);
     }
 
+    private applyInstanceOverrides(node: Node, copies?: Map<Node | Component, Node | Component>) {
+        this.applyMountedChildren(node);
+        componentOperation.applyMountedComponents(node);
+        this.applyPropertyOverrides(node);
+        this.applyRemovedComponents(node);
+        this.applyTargetOverrides(node, copies);
+    }
+
     public async doApplyPrefab(nodeUUID: string): Promise<IApplyPrefabInfo | null> {
         const node = nodeMgr.getNode(nodeUUID);
         if (!node) return null;
@@ -1110,22 +1106,11 @@ class NodeOperation {
         const { info, expectedDigest } = target;
         const oldPrefabContent = target.originalText ?? EditorExtends.serialize(asset) as string;
 
-        // 把非预制体内的节点，更新到预制体信息中
-        const mountedChildrenInfoMap = this.applyMountedChildren(node);
-        if (!mountedChildrenInfoMap) return null;
-
-        // 把非预制体内的组件，更新到预制体信息中
-        const mountedComponentsInfoMap = componentOperation.applyMountedComponents(node);
-        if (!mountedComponentsInfoMap) return null;
-
-        this.applyPropertyOverrides(node);
-        this.applyRemovedComponents(node);
-        this.applyTargetOverrides(node);
-        const ret = prefabUtils.generatePrefabDataFromNode(node);
+        const revision = canvasRevision.value;
+        const ret = prefabUtils.generatePrefabDataFromNode(node, copy => {
+            this.applyInstanceOverrides(copy, indexPrefabCopy(node, copy));
+        });
         if (!ret) return null;
-        if (ret.clearedReference) {
-            this.restoreClearedReference(node, ret.clearedReference);
-        }
 
         let sourceDigest: string | undefined;
         try {
@@ -1136,12 +1121,19 @@ class NodeOperation {
                 sourceDigest = saved.sourceDigest;
                 setRootSourceDigest(asset.data, sourceDigest);
             }
-            prefabUtils.removePrefabAssetNodeInstanceCache(prefabInfo);
         } catch (error) {
             if (isSaveConflictError(error)) throw error;
             console.error(error);
             return null;
         }
+
+        // Never consume overrides added during the async write, or touch an instance
+        // already replaced by a reload. The normal asset reload will reconcile it.
+        if (canvasRevision.value === revision && nodeMgr.getNode(nodeUUID) === node && prefabInfo.instance === prefabInstance) {
+            this.applyInstanceOverrides(node);
+            if (ret.clearedReference) this.restoreClearedReference(node, ret.clearedReference);
+        }
+        prefabUtils.removePrefabAssetNodeInstanceCache(prefabInfo);
 
         return {
             nodeUUID,
@@ -1346,32 +1338,39 @@ class NodeOperation {
      * @param url
      * @param options
      */
-    public async createPrefabAssetFromNode(nodeUUID: string, url: string, options: { overwrite: boolean; expectedDigest?: string } = { overwrite: true }) {
+    public async createPrefabAssetFromNode(nodeUUID: string, url: string, options: Omit<ICreatePrefabFromNodeParams, 'nodePath' | 'dbURL'> = { overwrite: true }) {
         const node = nodeMgr.getNode(nodeUUID);
         if (!node) {
             return null;
         }
         const prefabInfo = prefabUtils.getPrefab(node);
 
-        let targetUrl = url;
-        try {
-            const mode = await Rpc.getInstance().request('assetManager', 'queryProjectFormatMode', []);
-            if (mode === 'text' || mode === 'json') {
-                targetUrl = alignPrefabDbUrl(url, mode);
-            }
-        } catch {
-            // Keep caller-supplied URL when host mock does not implement queryProjectFormatMode.
+        const rpc = Rpc.getInstance();
+        const { targetUrl, exists } = await rpc.request('assetManager', 'resolveCreateTarget', [url]);
+        const { expectedTargetUrl, expectedDigest: confirmed } = options;
+        const aligned = targetUrl !== url;
+        if (expectedTargetUrl !== undefined ? expectedTargetUrl !== targetUrl : options.overwrite && aligned && exists) {
+            throw Object.assign(new Error(`TARGET_MISMATCH: confirmed ${expectedTargetUrl ?? url}, resolved ${targetUrl}`),
+                { code: 'TARGET_MISMATCH' });
+        }
+        if (!options.overwrite && exists) {
+            throw new Error(`已有同名 ${targetUrl} 预制体。操作冲突，禁止重试相同命令。请尝试重命名或检查目录。`);
         }
 
+        // A newly aligned URL is only safe for exclusive creation until explicitly confirmed.
+        let overwrite = !!options.overwrite && (!aligned || expectedTargetUrl !== undefined);
         let expectedDigest: string | undefined;
-        let overwrite = options.overwrite;
-        if (overwrite && protectsPrefabWrites() && /\.tprefab$/i.test(targetUrl)) {
-            const info = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [targetUrl]);
+        if (confirmed !== undefined || (overwrite && protectsPrefabWrites() && /\.tprefab$/i.test(targetUrl))) {
+            const info = await rpc.request('assetManager', 'queryAssetInfo', [targetUrl]);
             if (info) {
-                const loaded = prefabInfo?.asset?._uuid === info.uuid ? prefabInfo.asset : assetManager.assets.get(info.uuid) as Prefab | undefined;
-                expectedDigest = await assertPrefabTargetFresh(loaded, info, options.expectedDigest);
+                const ownAsset = prefabInfo?.asset?._uuid === info.uuid ? prefabInfo.asset : undefined;
+                if (confirmed !== undefined && ownAsset && getRootSourceDigest(ownAsset.data) !== confirmed) {
+                    throw new TsceneSaveConflictError(targetUrl, 'opened');
+                }
+                const loaded = ownAsset ?? (confirmed === undefined ? assetManager.assets.get(info.uuid) as Prefab | undefined : undefined);
+                expectedDigest = await assertPrefabTargetFresh(loaded, info, confirmed);
             } else {
-                if (options.expectedDigest !== undefined) throw new TsceneSaveConflictError(targetUrl, 'missing');
+                if (confirmed !== undefined) throw new TsceneSaveConflictError(targetUrl, 'missing');
                 // A new target must not overwrite a file that appears after the preflight.
                 overwrite = false;
             }
@@ -1384,24 +1383,17 @@ class NodeOperation {
                 console.warn('can\'t create prefabAsset from a prefabNode inside a prefabInstance');
                 return null;
             }
-            // 拖拽预制体时，需要更新所有的 propertyOverrides #17622
-            const prefabInstance = prefabInfo.instance;
-            if (prefabInstance) {
-                this.applyPropertyOverrides(node);
-            }
         }
 
         if (!this.canBeMadeToPrefabAsset(node)) {
             return null;
         }
 
-        const ret = prefabUtils.generatePrefabDataFromNode(node);
+        // The source will be replaced only after the host acknowledges creation.
+        const ret = prefabUtils.generatePrefabDataFromNode(node, prefabInfo?.instance
+            ? copy => this.applyPropertyOverrides(copy)
+            : undefined);
         if (!ret) return null;
-
-        // 如果本身就是一个 prefab了，那就先从自动监听变动的列表删除，等后面 link 完再 softReload
-        if (prefabInfo && prefabInfo.asset) {
-            this.assetToNodesMap.delete(prefabInfo.asset._uuid);
-        }
 
         const asset = await Rpc.getInstance().request('assetManager', 'createAsset', [{
             target: targetUrl,
@@ -1409,12 +1401,13 @@ class NodeOperation {
             overwrite,
             ...(expectedDigest ? { expectedDigest } : {}),
         }]);
-        let assetRootNode: Node | null = null;
-        if (asset) {
-            assetRootNode = await this.replaceNewPrefabAssetWithClearedReference(node, asset.uuid, ret.clearedReference);
+        if (!asset) return null;
+        const replacement = await this.replaceNewPrefabAssetWithClearedReference(node, asset.uuid, ret.clearedReference);
+        if (replacement) {
+            this.onNodeRemoved(node);
+            this.checkToAddPrefabAssetMap(replacement);
         }
-
-        return assetRootNode;
+        return replacement;
     }
 
     /**

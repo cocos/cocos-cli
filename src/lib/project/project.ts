@@ -1,6 +1,10 @@
-import type { ProjectType } from '../../core/project/@types/public';
+import { resolveFreshProjectFormatMode } from '../../core/tscene/format-registry';
+import type { ProjectInfo, ProjectType } from '../../core/project/@types/public';
 
-export type { ProjectType } from '../../core/project/@types/public';
+export type { ProjectInfo, ProjectType } from '../../core/project/@types/public';
+
+/** Project metadata with the effective scene format from project settings. */
+export type ProjectInfoResult = ProjectInfo & { readonly sceneFormat: 'text' | 'json' };
 
 export async function init(projectPath: string): Promise<void> {
     const { ensureProjectOwnership } = await import('../../core/project-backend/ownership');
@@ -38,9 +42,9 @@ export async function close(): Promise<void> {
     return await projectManager.close();
 }
 
-export async function getInfo() {
+export async function getInfo(): Promise<ProjectInfoResult> {
     const { default: Project } = await import('../../core/project');
-    return await Project.getInfo();
+    return { ...Project.getInfo(), sceneFormat: resolveFreshProjectFormatMode(Project.path) };
 }
 
 export async function get() {

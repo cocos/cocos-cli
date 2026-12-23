@@ -26,7 +26,10 @@ for (let i = 0; i <= 19; i++) {
  * @param settings 
  */
 export async function patchOptionsToSettings(options: IInternalBuildOptions, settings: ISettings) {
-    settings.launch.launchScene = options.startScene && toRuntimeSceneUrl(options.startScene);
+    // Formal builds resolve the source UUID in the asset task. Preview can supply a URL directly.
+    if (!settings.launch.launchScene || options.preview) {
+        settings.launch.launchScene = options.startScene && toRuntimeSceneUrl(options.startScene);
+    }
     settings.engine.debug = options.debug;
     settings.screen.designResolution = options.resolution;
     settings.engine.platform = options.platform || settings.engine.platform;

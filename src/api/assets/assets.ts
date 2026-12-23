@@ -277,7 +277,8 @@ export class AssetsApi {
         };
 
         try {
-            ret.data = await assetManager.queryAssetInfos(options);
+            const query = options?.compatibleFormat === undefined ? { ...options, compatibleFormat: true } : options;
+            ret.data = await assetManager.queryAssetInfos(query);
         } catch (e) {
             ret.code = COMMON_STATUS.FAIL;
             console.error('query asset infos fail:', e instanceof Error ? e.message : String(e));

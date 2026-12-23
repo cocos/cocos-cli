@@ -268,6 +268,51 @@ InstOuter/InstInner/Leaf:
         expect(mockReconcileStaleTsceneAssets).not.toHaveBeenCalled();
     });
 
+    test.each(['text', 'json'])('checks selected dependencies before implicit roots in %s mode', format => {
+        const projectPath = makeProject();
+        writeFileSync(join(projectPath, 'settings/cocos.config.json'), JSON.stringify({ sceneFormat: format }));
+        mkdirSync(join(projectPath, 'assets/resources'));
+        mkdirSync(join(projectPath, 'assets/pack'));
+        const active = format === 'text' ? 't' : '';
+        const other = format === 'text' ? '' : 't';
+        function item(uuid: string, file: string, depends: string[] = []) {
+            const source = join(projectPath, 'assets', file);
+            writeFileSync(source, '');
+            return { uuid, url: 'db://assets/' + file, source, getData: () => depends };
+        }
+        const indirect: string[] = [];
+        const selected = item('selected', 'Selected.' + active + 'scene', ['branch']);
+        const branch = item('branch', 'resources/Branch.' + active + 'prefab', indirect);
+        const bad = item('bad', 'pack/Bad.' + other + 'prefab');
+        const old = item('old', 'resources/Old.' + other + 'scene');
+        const assets = [branch, bad, old, selected, {
+            uuid: 'pack', source: join(projectPath, 'assets/pack'), meta: { userData: { isBundle: true } },
+        }];
+        mockQueryAssets.mockReturnValue(assets);
+        mockQueryAsset.mockImplementation(key => assets.find(asset => asset.uuid === key));
+        const options = { startScene: selected.uuid };
+        expect(collectBuildClosureFiles(projectPath, options)).toEqual([branch.source, selected.source].sort());
+        expect(() => collectBuildClosureFiles(projectPath, { scenes: [old] })).toThrow(old.url);
+        indirect.push('selected', 'bad');
+        expect(() => collectBuildClosureFiles(projectPath, options)).toThrow(/ASSET_FORMAT_MISMATCH.*pack\/Bad.*Selected/);
+        mockQueryAssets.mockImplementation(() => { throw new Error('standalone'); });
+        expect(collectBuildClosureFiles(projectPath, { bundleOnly: true, bundleRoots: [join(projectPath, 'assets/pack')] })).toEqual([]);
+    });
+
+    test('checks unpacked dependencies recorded only in compiler facts, including alias resolutions', () => {
+        const projectPath = makeProject();
+        const selected = {
+            uuid: UUID_MAIN, url: 'db://assets/B.tscene', source: join(projectPath, 'assets/B.tscene'),
+            getData: (key: string) => key === 'tsceneConsumedFacts' ? {
+                observedPrefabs: [{ key: 'asset://legacy', state: UUID_INNER + ':digest' }],
+            } : [],
+        };
+        const legacy = { uuid: UUID_INNER, url: 'db://assets/Old.prefab', source: join(projectPath, 'assets/Old.prefab') };
+        mockQueryAsset.mockImplementation(key => [selected, legacy].find(item => item.uuid === key));
+        expect(() => collectBuildClosureFiles(projectPath, { startScene: UUID_MAIN }))
+            .toThrow(/ASSET_FORMAT_MISMATCH.*Old\.prefab.*B\.tscene/);
+    });
+
     test('Windows cross-drive isUnderDirectory and db://internal exclusion in collectBuildClosureFiles', () => {
         // Cross-drive paths on Windows must NOT be treated as under parentDir.
         expect(isUnderDirectory('C:\\proj\\assets\\resources', 'D:\\other\\a.tscene', path.win32)).toBe(false);

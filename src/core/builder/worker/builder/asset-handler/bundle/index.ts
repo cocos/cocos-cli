@@ -1,5 +1,5 @@
 import project from '../../../../../project';
-import { isPathAllowedByProjectFormat, resolveFreshProjectFormatMode } from '../../../../../tscene/format-registry';
+import { resolveFreshProjectFormatMode } from '../../../../../tscene/format-registry';
 import { readJSON, existsSync, copy, emptyDirSync } from 'fs-extra';
 import { dirname, join, relative } from 'path';
 
@@ -32,6 +32,7 @@ import builderConfig from '../../../../share/builder-config';
 import { IPluginScriptInfo } from '../../../../../scripting/interface';
 import assetQuery from '../../../../../assets/manager/query';
 import { BuildGlobalInfo } from '../../../../share/global';
+import { assertCompatibleBuildAsset, isCompatibleBuildAsset } from '../../../../share/scene-format';
 
 const { MAIN, START_SCENE, INTERNAL, RESOURCES } = BuiltinBundleName;
 const scriptAssetConstructors = new Map([
@@ -517,10 +518,11 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
             });
         }
         const launchBundle = this.bundleMap[START_SCENE] || this.bundleMap[MAIN];
-        const gamePreview = this.options.preview && !(this.options as any).sceneEditor;
-        const previewSceneUuids = new Set(this.options.scenes?.map(scene => scene.uuid));
+        const sceneEditor = this.options.preview && (this.options as any).sceneEditor;
+        const selected = new Set(this.options.scenes?.map(scene => scene.uuid));
+        if (this.options.startScene) selected.add(this.options.startScene);
         const projectPath = project.path;
-        const mode = projectPath && (!this.options.preview || gamePreview) ? resolveFreshProjectFormatMode(projectPath) : 'json';
+        const mode = projectPath && !sceneEditor ? resolveFreshProjectFormatMode(projectPath) : 'json';
         const assets = buildAssetLibrary.assets;
         for (let i = 0; i < assets.length; i++) {
             const assetInfo = assets[i];
@@ -544,10 +546,10 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
             }
 
             // 场景作为特殊资源管理: 只要包含在 bundle 内默认参与构建 > 没有指定 scenes 的情况下默认参与 > 指定 scenes 按照此名单
-            if (assetType === 'cc.SceneAsset' && (bundleWithAsset || !this.options.scenes || this.options.scenes.find(item => item.uuid === assetInfo.uuid))) {
-                if (gamePreview && !previewSceneUuids.has(assetInfo.uuid)) continue;
-                if (!this.options.preview && !bundleWithAsset && !this.options.scenes && this.options.startScene !== assetInfo.uuid
-                    && !isPathAllowedByProjectFormat(mode, projectPath, assetInfo.source || assetInfo.url, assetInfo.url)) continue;
+            const explicit = selected.has(assetInfo.uuid);
+            if (!sceneEditor && !explicit && !isCompatibleBuildAsset(mode, projectPath, assetInfo)) continue;
+            if (assetType === 'cc.SceneAsset' && (bundleWithAsset || !this.options.scenes || explicit)) {
+                if (this.options.preview && !sceneEditor && !explicit) continue;
                 // 初始场景加入到初始场景 bundle 内
                 if (launchBundle && this.options.startScene === assetInfo.uuid) {
                     launchBundle.addRootAsset(assetInfo);
@@ -568,8 +570,6 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
             }
 
             if (bundleWithAsset && assetType !== 'cc.SceneAsset') {
-                if (gamePreview && !assetInfo._parent
-                    && !isPathAllowedByProjectFormat(mode, projectPath, assetInfo.source || assetInfo.url, assetInfo.url)) continue;
                 bundleWithAsset.addRootAsset(assetInfo);
                 continue;
             }
@@ -686,22 +686,25 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
                 });
             });
         }
-        if (!this.options.preview) {
-            // A redirect can cross bundle boundaries. Check the actual transitive closure of output roots.
-            const projectPath = project.path;
-            const mode = projectPath ? resolveFreshProjectFormatMode(projectPath) : 'json';
-            const queue = new Set(this.bundles.filter(bundle => bundle.output).flatMap(bundle => bundle.rootAssets));
-            const incompatible: string[] = [];
-            for (const uuid of queue) {
+        // Redirects can cross bundle boundaries. Recheck actual output dependencies after deserialization,
+        // visiting selected scenes before shared dynamic roots so diagnostics keep the referring scene.
+        const projectPath = project.path;
+        const mode = projectPath ? resolveFreshProjectFormatMode(projectPath) : 'json';
+        const roots = new Set(this.bundles.filter(bundle => bundle.output).flatMap(bundle => bundle.rootAssets));
+        const selected = this.options.scenes?.map(scene => scene.uuid).filter(uuid => roots.has(uuid)) || [];
+        const visited = new Set<string>();
+        for (const root of [...selected, ...roots]) {
+            if (visited.has(root)) continue;
+            const rootUrl = buildAssetLibrary.getAsset(root)?.url;
+            const pending = [root];
+            while (pending.length) {
+                const uuid = pending.pop()!;
+                if (visited.has(uuid)) continue;
+                visited.add(uuid);
                 const asset = buildAssetLibrary.getAsset(uuid);
                 if (!asset) continue;
-                if (!asset._parent && !isPathAllowedByProjectFormat(mode, projectPath, asset.source || asset.url, asset.url)) {
-                    incompatible.push(asset.url || asset.source);
-                }
-                for (const dependency of await buildAssetLibrary.getDependUuids(uuid)) queue.add(dependency);
-            }
-            if (incompatible.length) {
-                throw new Error('[ASSET_FORMAT_MISMATCH] Build contains assets incompatible with sceneFormat=' + mode + ': ' + incompatible.sort().join(', '));
+                assertCompatibleBuildAsset(mode, projectPath, asset, rootUrl);
+                for (const dependency of await buildAssetLibrary.getDependUuids(uuid)) pending.push(dependency);
             }
         }
         this.updateProcess('Init bundle share assets success...');

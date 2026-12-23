@@ -9,7 +9,8 @@ import { writePath } from '../../../manager/filesystem';
 import { getDependList, removeNull } from '../../utils';
 import { resolveAssetReferencesForImporter } from '../../utils/resolve-asset-references';
 import {
-    resolveProjectFormatMode,
+    ALL_SCENE_EXTS,
+    resolveFreshProjectFormatMode,
     TEXT_SCENE_EXT,
 } from '../../../../tscene/format-registry';
 import {
@@ -17,6 +18,7 @@ import {
     CONSUMED_FACTS_KEY,
     findImportSibling,
     isTsceneSource,
+    liveProjectFormatMode,
     resolveLiveProjectPaths,
     SOURCE_DIGEST_KEY,
     UNKNOWN_FIELDS_KEY,
@@ -35,7 +37,7 @@ export const SceneHandler: AssetHandler = {
             let useText = false;
             try {
                 const { projectPath } = resolveLiveProjectPaths();
-                useText = resolveProjectFormatMode(projectPath) === 'text';
+                useText = resolveFreshProjectFormatMode(projectPath) === 'text';
             } catch {
                 useText = false;
             }
@@ -55,6 +57,9 @@ export const SceneHandler: AssetHandler = {
         versionCode,
 
         async import(asset: Asset) {
+            if (asset instanceof Asset && !ALL_SCENE_EXTS.includes(asset.extname)) {
+                throw new Error(`Invalid scene source extension: ${asset.source}`);
+            }
             const sibling = findImportSibling(asset.source, 'scene');
             if (sibling) {
                 asset.depend(sibling);
@@ -87,7 +92,7 @@ export const SceneHandler: AssetHandler = {
                     console.debug(error);
                 }
                 dirty = changeSceneUuid(source, asset.uuid) || dirty;
-                if (dirty) {
+                if (dirty && !asset._assetDB?.options?.readonly && liveProjectFormatMode() !== 'text') {
                     const content = JSON.stringify(source, undefined, 2);
                     await writePath(asset.source, content);
                 }

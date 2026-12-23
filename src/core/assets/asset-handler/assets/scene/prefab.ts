@@ -9,7 +9,8 @@ import { writePath } from '../../../manager/filesystem';
 import { getDependList, removeNull } from '../../utils';
 import { resolveAssetReferencesForImporter } from '../../utils/resolve-asset-references';
 import {
-    resolveProjectFormatMode,
+    ALL_PREFAB_EXTS,
+    resolveFreshProjectFormatMode,
     TEXT_PREFAB_EXT,
 } from '../../../../tscene/format-registry';
 import { version, versionCode } from './index';
@@ -18,6 +19,7 @@ import {
     CONSUMED_FACTS_KEY,
     findImportSibling,
     isTsceneSource,
+    liveProjectFormatMode,
     resolveLiveProjectPaths,
     SOURCE_DIGEST_KEY,
     UNKNOWN_FIELDS_KEY,
@@ -35,7 +37,7 @@ export const PrefabHandler: AssetHandler = {
             let useText = false;
             try {
                 const { projectPath } = resolveLiveProjectPaths();
-                useText = resolveProjectFormatMode(projectPath) === 'text';
+                useText = resolveFreshProjectFormatMode(projectPath) === 'text';
             } catch {
                 useText = false;
             }
@@ -57,6 +59,9 @@ export const PrefabHandler: AssetHandler = {
         versionCode,
 
         async import(asset: Asset) {
+            if (asset instanceof Asset && !ALL_PREFAB_EXTS.includes(asset.extname)) {
+                throw new Error(`Invalid prefab source extension: ${asset.source}`);
+            }
             const sibling = findImportSibling(asset.source, 'prefab');
             if (sibling) {
                 asset.depend(sibling);
@@ -89,7 +94,7 @@ export const PrefabHandler: AssetHandler = {
                 } catch (error) {
                     console.debug(error);
                 }
-                if (dirty) {
+                if (dirty && !asset._assetDB?.options?.readonly && liveProjectFormatMode() !== 'text') {
                     try {
                         await writePath(asset.source, JSON.stringify(source, undefined, 2));
                     } catch {

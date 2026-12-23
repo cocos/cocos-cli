@@ -10,7 +10,8 @@ import script from '../../scripting';
 import i18n from '../../base/i18n';
 import assetConfig from '../asset-config';
 import { assetOwner } from './asset-owner';
-import { isPathAllowedByProjectFormat, resolveFreshProjectFormatMode } from '../../tscene/format-registry';
+import { isCreateTargetOccupied } from './create-target';
+import { extensionForKind, isPathAllowedByProjectFormat, type ProjectFormatMode, resolveFreshProjectFormatMode, sceneKindOfAny } from '../../tscene/format-registry';
 import minimatch from 'minimatch';
 import utils from '../../base/utils';
 import { existsSync, readJSONSync, readdirSync } from 'fs-extra';
@@ -242,8 +243,9 @@ class AssetQueryManager {
             });
             filterAssets = searchAssets(filterInfos, allAssets);
         }
-        if (options?.compatibleFormat === true) {
-            const rows = filterCompatibleAssets(filterAssets).map(asset => this.encodeAsset(asset, dataKeys));
+        if (options?.compatibleFormat !== undefined) {
+            const assets = options.compatibleFormat ? filterCompatibleAssets(filterAssets) : filterAssets;
+            const rows = assets.map(asset => this.encodeAsset(asset, dataKeys));
             // Virtual matches can restore the root count. Inspect defined filters, including isBundle: false.
             const active = Object.keys(options).filter(key =>
                 key !== 'compatibleFormat' && options[key as keyof QueryAssetsOption] !== undefined);
@@ -860,6 +862,26 @@ class AssetQueryManager {
         return queryPath(urlOrUuid);
     }
 
+    resolveCreateTarget(url: string, options?: { rename?: boolean }) {
+        if (!/^db:\/\/[^/]+\/.+/.test(url) || url.endsWith('/') || url.includes('\\')
+            || url.split('/').some(part => part === '..' || part === '.')) {
+            throw new Error(`Invalid asset URL: ${url}`);
+        }
+        const kind = sceneKindOfAny(url);
+        if (kind && !extname(url)) throw new Error(`Invalid asset name: ${url}`);
+        const aligned = kind
+            ? url.slice(0, -extname(url).length) + extensionForKind(kind, resolveFreshProjectFormatMode(assetConfig.data.root))
+            : url;
+        const target = url2path(aligned);
+        if (!target) {
+            throw new Error(`Invalid asset URL: ${url}`);
+        }
+        const exists = isCreateTargetOccupied(target);
+        const available = exists ? utils.File.getName(target, isCreateTargetOccupied) : target;
+        const availableUrl = aligned.slice(0, aligned.lastIndexOf('/') + 1) + basename(available);
+        return { targetUrl: options?.rename ? availableUrl : aligned, exists, availableUrl };
+    }
+
     generateAvailableURL(url: string): string {
         if (!url || typeof url !== 'string') {
             return '';
@@ -892,13 +914,28 @@ const TYPES: Record<string, string[]> = {
     image: ['.jpg', '.png', '.jpeg', '.webp', '.tga'],
 };
 
+function activeProjectPath(): string | undefined {
+    try {
+        return assetConfig.data.root;
+    } catch {
+        // Standalone databases can be used without an initialized project.
+        return undefined;
+    }
+}
+
+export function isAssetFormatCompatible(asset: IAsset, projectPath = activeProjectPath(), mode?: ProjectFormatMode): boolean {
+    if (!projectPath) return true;
+    const owner = assetOwner(asset);
+    const file = owner.source || owner.url;
+    if (!file || !sceneKindOfAny(file)) return true;
+    return isPathAllowedByProjectFormat(mode ?? resolveFreshProjectFormatMode(projectPath), projectPath, owner.source, owner.url);
+}
+
 function filterCompatibleAssets(assets: IAsset[]): IAsset[] {
-    const projectPath = assetConfig.data.root;
+    const projectPath = activeProjectPath();
+    if (!projectPath) return assets;
     const mode = resolveFreshProjectFormatMode(projectPath);
-    return assets.filter(asset => {
-        const owner = assetOwner(asset);
-        return isPathAllowedByProjectFormat(mode, projectPath, owner.source, owner.url);
-    });
+    return assets.filter(asset => isAssetFormatCompatible(asset, projectPath, mode));
 }
 
 export function searchAssets(filterHandlerInfos: FilterHandlerInfo[], assets: IAsset[], resultAssets: IAsset[] = []) {

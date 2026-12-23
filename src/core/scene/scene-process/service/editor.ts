@@ -66,6 +66,7 @@ interface ReloadGuard {
     generation: number;
     editRevision: number;
     stale: boolean;
+    discardInitialEdits: boolean;
 }
 
 function undoHasActiveRecordingOrGroup(): boolean {
@@ -950,7 +951,9 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             return stale;
         }
         const protectedReload = this.implicitSaveCheckConflict;
-        if (!params?.discardDirty && (protectedReload ? !this._isCanvasPristine() : this._isUndoDirty())) {
+        const guarded = protectedReload || expected !== undefined;
+        const dirtyAtEntry = guarded ? !this._isCanvasPristine() : this._isUndoDirty();
+        if (!params?.discardDirty && dirtyAtEntry) {
             return {
                 ok: false,
                 code: 'DIRTY',
@@ -959,12 +962,14 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             };
         }
 
-        const checkpoint = protectedReload && !params?.discardDirty ? Service.Undo.createCheckpoint() : undefined;
-        const guard: ReloadGuard | undefined = protectedReload
+        // An explicit snapshot pins the undo cursor even when the caller discards entry-time edits.
+        const checkpoint = guarded && (!params?.discardDirty || expected !== undefined) ? Service.Undo.createCheckpoint() : undefined;
+        const guard: ReloadGuard | undefined = guarded
             ? {
                 generation: this.editorSessionGeneration,
                 editRevision: expected !== undefined ? expected.editRevision : canvasRevision.value,
                 stale: expected !== undefined,
+                discardInitialEdits: !!params?.discardDirty && dirtyAtEntry,
             }
             : undefined;
         const load = () => this.reloadCandidate(editor, currentEditorUuid, protectedReload, checkpoint, guard);
@@ -1143,7 +1148,8 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             }
             if (checkpoint) {
                 const current = Service.Undo.createCheckpoint();
-                if (!this._isCanvasPristine() || current.generation !== checkpoint.generation || current.commandId !== checkpoint.commandId) {
+                if ((!guard.discardInitialEdits && !this._isCanvasPristine())
+                    || current.generation !== checkpoint.generation || current.commandId !== checkpoint.commandId) {
                     return rejectDirty('重载期间画布发生变化');
                 }
             }

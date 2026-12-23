@@ -118,7 +118,7 @@ function liveFoldChainLimit(): number {
     return resolveProjectMaxUnpackedFoldChainLength(resolveLiveProjectPaths().projectPath);
 }
 
-function liveProjectFormatMode(): ProjectFormatMode | undefined {
+export function liveProjectFormatMode(): ProjectFormatMode | undefined {
     try {
         const projectPath: string | undefined = require('../../../asset-config').default.data.root;
         return projectPath ? resolveProjectFormatMode(projectPath) : undefined;
@@ -667,11 +667,10 @@ export function tsceneTextToSave(
         }
         return savedText;
     };
-    const metadata = getLiveMetadata();
-    const maxUnpackedFoldChainLength = liveFoldChainLimit();
-    const { lookup, assetClass, resolveAlias } = liveAssetClassLookup();
-
     if (isJsonPayload) {
+        const metadata = getLiveMetadata();
+        const maxUnpackedFoldChainLength = liveFoldChainLimit();
+        const { lookup, assetClass, resolveAlias } = liveAssetClassLookup();
         const error = checkJson(text);
         if (error) throw new Error(`Invalid scene/prefab asset content: ${error}`);
         const parsedObjects = incomingObjects ?? (JSON.parse(text) as any[]);
@@ -793,6 +792,16 @@ export function tsceneTextToSave(
         return finish(finalCandidateText);
     }
 
+    decodeSceneText(asset, kind, text);
+    return finish(text);
+}
+
+/** Decode text templates with the same metadata and reference lookup used by live saves. */
+export function decodeSceneText(asset: SceneAssetIdentity, kind: SceneKind, text: string) {
+    const metadata = getLiveMetadata();
+    const maxUnpackedFoldChainLength = liveFoldChainLimit();
+    const { lookup, assetClass, resolveAlias } = liveAssetClassLookup();
+
     const tracked = makeTrackedMetadataCallbacks(metadata);
     const compiled = tsceneToSceneJson(text, {
         kind,
@@ -816,7 +825,8 @@ export function tsceneTextToSave(
         throw new Error(`Invalid ${kind === 'scene' ? '.tscene' : '.tprefab'} content: ${describeErrors(text, compiled.diagnostics)}`);
     }
     for (const item of compiled.diagnostics) console.warn(`[tscene] ${asset.url}: ${item.code} ${item.message}`);
-    return finish(text);
+    backfillAssetUuids(compiled.objects, lookup, { mode: 'compile' });
+    return compiled.objects;
 }
 
 function describeErrors(text: string, diagnostics: DecodeDiagnostic[]): string {

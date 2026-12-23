@@ -5,14 +5,15 @@
 import { refresh, reimport, queryUrl, Asset, type AssetDBRefreshOptions } from '@cocos/asset-db';
 import { copy as fsCopy, move, remove, existsSync, readFile } from 'fs-extra';
 import { isAbsolute, basename, dirname, join, relative, extname, resolve } from 'path';
-import { lstatSync, realpathSync, statSync } from 'fs';
+import { realpathSync, statSync } from 'fs';
 import { IMoveOptions } from '../@types/private';
-import { IAsset, CreateAssetOptions, IExportOptions, IExportData, CreateAssetByTypeOptions, ICreateMenuInfo } from '../@types/protected';
+import { IAsset, CreateAssetOptions, IExportOptions, IExportData, CreateAssetByTypeOptions } from '../@types/protected';
 import { AssetOperationOption, AssetMoveOptions, IAssetMovePreflightResult, AssetUserDataMap, DeleteAssetOptions, IAssetInfo, IAssetMeta, ISupportCreateType, SaveAssetOptions } from '../@types/public';
 import assetConfig from '../asset-config';
 import { url2path, ensureOutputData, url2uuid, pathToDbUrlIfAssetDBPath, dirnameForDbUrlOrPath } from '../utils';
 import assetDBManager from './asset-db';
 import assetHandlerManager from './asset-handler';
+import { hasPathEntrySync, isCreateTargetOccupied } from './create-target';
 import { assertTargetTreeFormat } from './asset-tree';
 import { copyAssetSource } from './asset-copy';
 import { AssetMovePreflights, type ResolvedAssetMove } from './asset-move/preflight';
@@ -25,7 +26,7 @@ import EventEmitter from 'events';
 import { mergeMeta } from '../asset-handler/utils';
 import { TsceneSaveConflictError } from '../../tscene/errors';
 import { ALL_PREFAB_EXTS, ALL_SCENE_EXTS, assertProjectFormatAllowsPath, findConflictingSiblings, isTextSceneFile, sceneKindOfAny } from '../../tscene/format-registry';
-import { computeSourceDigest, isTsceneSource, readExpectedSource, tsceneTextToSave, withoutTsceneExtras } from '../asset-handler/assets/scene/tscene';
+import { computeSourceDigest, decodeSceneText, isTsceneSource, readExpectedSource, tsceneTextToSave, withoutTsceneExtras } from '../asset-handler/assets/scene/tscene';
 import * as lodash from 'lodash';
 
 const REIMPORT_BUSY_TIMEOUT_MS = 10_000;
@@ -34,19 +35,6 @@ export type AssetChangeOrigin = 'build-gate';
 
 export interface ReimportAssetOptions {
     origin?: AssetChangeOrigin;
-}
-
-/** A symlink occupies its name even when the referenced path does not exist. */
-function hasPathEntrySync(path: string): boolean {
-    try {
-        lstatSync(path);
-        return true;
-    } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-            return false;
-        }
-        throw error;
-    }
 }
 
 /** Resolve parent aliases while retaining the entry being moved or replaced. */
@@ -470,7 +458,8 @@ class AssetOperation extends EventEmitter {
     private readonly _tsceneSaveQueues = new Map<string, Promise<unknown>>();
 
     private async _withTsceneSaveLock<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
-        const key = resolve(filePath);
+        const absolute = resolve(filePath);
+        const key = process.platform === 'win32' || process.platform === 'darwin' ? absolute.toLowerCase() : absolute;
         const prev = this._tsceneSaveQueues.get(key) ?? Promise.resolve();
         let release!: () => void;
         const gate = new Promise<void>(r => { release = r; });
@@ -572,69 +561,93 @@ class AssetOperation extends EventEmitter {
         return true;
     }
 
-    async createAsset(options: CreateAssetOptions) {
+    async createAsset(options: CreateAssetOptions): Promise<IAssetInfo> {
         if (!options.target || typeof options.target !== 'string') {
             throw new Error(`Cannot create asset because options.target is required.`);
         }
-        // 判断目标路径是否为只读
         this.checkValidUrl(options.target);
-        if (!isAbsolute(options.target)) {
-            options.target = url2path(options.target);
+        let target = url2path(options.target);
+        if (!target) throw new Error(`Invalid asset target: ${options.target}`);
+        const templateKind = options.content == null && options.template && sceneKindOfAny(options.template);
+        const handlerKind = options.handler === 'scene' || options.handler === 'prefab' ? options.handler : undefined;
+        const kind = sceneKindOfAny(target);
+        if ((handlerKind && handlerKind !== kind) || (templateKind && templateKind !== kind) || (kind && !extname(target))) {
+            throw new Error(`Invalid scene/prefab target extension: ${target}`);
         }
-        options.target = this._checkOverwrite(options.target, options);
-        assertTargetFormat(options.target);
-        assertNoConflictingSceneSibling(options.target);
-        const affectedGraphs = this._queryAnimationGraphAssetsAt(options.target);
-        const executeCreate = async () => {
-            let createOptions = options;
-            let sourceDigest: string | undefined;
-            const expectedDigest = options.overwrite && isTsceneSource(options.target) ? options.expectedDigest : undefined;
-            const kind = sceneKindOfAny(options.target);
-            if (kind && isTsceneSource(options.target) && options.content !== undefined) {
-                const existing = assetQuery.queryAsset(options.target);
-                const rawContent: string | Buffer = typeof options.content === 'string' || Buffer.isBuffer(options.content)
-                    ? options.content
-                    : JSON.stringify(options.content);
-                const contentToWrite = tsceneTextToSave(
-                    {
-                        uuid: existing?.uuid ?? '',
-                        source: expectedDigest !== undefined ? options.target : undefined,
-                        url: this._pathToDbUrlIfInsideAssetDB(options.target),
-                        basename: basename(options.target, extname(options.target)),
-                    },
-                    kind,
-                    rawContent,
-                    () => null,
-                    { expectedDigest },
-                );
-                sourceDigest = computeSourceDigest(contentToWrite);
-                createOptions = { ...options, content: contentToWrite };
-            } else if (expectedDigest !== undefined) {
-                readExpectedSource({ source: options.target, url: this._pathToDbUrlIfInsideAssetDB(options.target) }, expectedDigest);
-            } else if (kind && (typeof options.content === 'string' || Buffer.isBuffer(options.content))) {
-                const content = withoutTsceneExtras(options.content);
-                if (content !== options.content) {
-                    createOptions = { ...options, content };
-                }
-            }
-            const assetPath = await assetHandlerManager.createAsset(createOptions);
-            await assetDBManager.addTask(this._refreshAsset.bind(this), [assetPath]);
-            const asset = assetQuery.queryAsset(assetPath);
-            if (!asset) {
-                throw new Error(`Create asset in ${options.target} failed`);
-            }
-            if (!asset.imported || asset.invalid) {
-                throw asset.importError || new Error(`Create asset in ${options.target} failed`);
-            }
-            const encoded = assetQuery.encodeAsset(asset);
-            return sourceDigest ? { ...encoded, sourceDigest } : encoded;
-        };
-        return this._runAnimationGraphExternalWrites(affectedGraphs, () => {
-            if (isTsceneSource(options.target) && (options.content !== undefined || options.expectedDigest !== undefined)) {
-                return this._withTsceneSaveLock(options.target, executeCreate);
-            }
-            return executeCreate();
-        });
+
+        // Release the old lock before queuing for a numbered path. Another caller
+        // can request that path directly, so repeat every check under its own lock.
+        for (;;) {
+            const result = await this._withTsceneSaveLock(target, async (): Promise<IAssetInfo | string> => {
+                const candidate = this._checkOverwrite(target, options, options.rename ? isCreateTargetOccupied : hasPathEntrySync);
+                if (candidate !== target) return candidate;
+                assertTargetFormat(target);
+                assertNoConflictingSceneSibling(target);
+                const affectedGraphs = this._queryAnimationGraphAssetsAt(target);
+                return this._runAnimationGraphExternalWrites(affectedGraphs, () =>
+                    this._createAtTarget({ ...options, target }));
+            });
+            if (typeof result !== 'string') return result;
+            target = result;
+        }
+    }
+
+    /** @internal */
+    private async _createAtTarget(options: CreateAssetOptions): Promise<IAssetInfo | string> {
+        const { target, template } = options;
+        const kind = sceneKindOfAny(target);
+        const expectedDigest = options.overwrite && isTsceneSource(target) ? options.expectedDigest : undefined;
+        let sourceDigest: string | undefined;
+        const fromTemplate = options.content == null && template !== undefined;
+        if (kind && fromTemplate && (isTsceneSource(target) || isTsceneSource(template))) {
+            const path = url2path(template);
+            if (!path) throw new Error(`Cannot find template: ${template}`);
+            const raw = await readFile(path, 'utf8');
+            options.content = isTsceneSource(target) ? raw : JSON.stringify(decodeSceneText({
+                uuid: '', url: this._pathToDbUrlIfInsideAssetDB(target), basename: basename(target, extname(target)),
+            }, kind, raw), null, 2);
+            options.template = undefined;
+        }
+        if (kind && isTsceneSource(target) && options.content != null) {
+            const existing = assetQuery.queryAsset(target);
+            const rawContent = typeof options.content === 'string' || Buffer.isBuffer(options.content)
+                ? options.content : JSON.stringify(options.content);
+            const contentToWrite = tsceneTextToSave(
+                {
+                    uuid: existing?.uuid ?? '',
+                    source: expectedDigest !== undefined ? target : undefined,
+                    url: this._pathToDbUrlIfInsideAssetDB(target),
+                    basename: basename(target, extname(target)),
+                },
+                kind,
+                rawContent,
+                () => null,
+                { expectedDigest, rekey: fromTemplate },
+            );
+            sourceDigest = computeSourceDigest(contentToWrite);
+            options.content = contentToWrite;
+        } else if (expectedDigest !== undefined) {
+            readExpectedSource({ source: target, url: this._pathToDbUrlIfInsideAssetDB(target) }, expectedDigest);
+        } else if (kind && (typeof options.content === 'string' || Buffer.isBuffer(options.content))) {
+            options.content = withoutTsceneExtras(options.content);
+        }
+        let assetPath: string;
+        try {
+            assetPath = await assetHandlerManager.createAsset(options);
+        } catch (error) {
+            const err = error as NodeJS.ErrnoException & { dest?: string };
+            const occupied = err.dest || err.path;
+            if (options.overwrite || err.code !== 'EEXIST' || (occupied && resolve(occupied) !== resolve(target))) throw error;
+            // The OS, or a provider, can observe a competing creator after preflight.
+            return this._checkOverwrite(target, options, path => path === target || isCreateTargetOccupied(path));
+        }
+        await assetDBManager.addTask(this._refreshAsset.bind(this), [assetPath]);
+        const asset = assetQuery.queryAsset(assetPath);
+        if (!asset?.imported || asset.invalid) {
+            throw asset?.importError || new Error(`Create asset in ${target} failed`);
+        }
+        const encoded = assetQuery.encodeAsset(asset);
+        return sourceDigest ? { ...encoded, sourceDigest } : encoded;
     }
 
     /**
@@ -651,16 +664,22 @@ class AssetOperation extends EventEmitter {
             throw new Error(`Can not support create type: ${type}`);
         }
         const dir = this._resolveCreateAssetDir(dirOrUrl);
-        let createInfo: undefined | ICreateMenuInfo = createMenus[0];
-        if (createMenus.length > 1 && options?.templateName) {
-            createInfo = createMenus.find((menu) => menu.name === options.templateName);
-            if (!createInfo) {
-                throw new Error(`Can not find template: ${options.templateName}`);
-            }
+        let createInfo = createMenus[0];
+        const templateName = options?.templateName;
+        if (templateName !== undefined) {
+            const matches = createMenus.filter(menu => menu.name === templateName ||
+                ((type === 'scene' || type === 'prefab') && basename(menu.name) === templateName));
+            if (!templateName || !matches.length) throw new Error(`Can not find template: ${templateName}`);
+            if (matches.length !== 1) throw new Error(`Ambiguous template: ${templateName}`);
+            createInfo = matches[0];
         }
         const extName = extname(createInfo.fullFileName);
+        if ((type === 'scene' || type === 'prefab') && (!extName || sceneKindOfAny(createInfo.fullFileName) !== type)) {
+            throw new Error(`Invalid ${type} target extension: ${createInfo.fullFileName}`);
+        }
         let normalizedBaseName = baseName;
-        if (extName && (type === 'scene' || type === 'prefab')) {
+        if (type === 'scene' || type === 'prefab') {
+            if (options?.content == null && !createInfo.template) throw new Error(`Missing ${type} template: ${createInfo.name}`);
             const knownExts = type === 'scene' ? ALL_SCENE_EXTS : ALL_PREFAB_EXTS;
             const baseExt = extname(normalizedBaseName);
             if (baseExt && knownExts.includes(baseExt.toLowerCase())) {
@@ -669,38 +688,13 @@ class AssetOperation extends EventEmitter {
         }
         const fileName = extName && normalizedBaseName.endsWith(extName) ? normalizedBaseName : normalizedBaseName + extName;
         const target = join(dir, fileName);
-        // Check format collisions BEFORE encoding templates so failed creates never mutate referenced `.meta` aliases.
-        assertNoConflictingSceneSibling(target);
-
-        let content = options?.content;
-        let template = createInfo.template;
-        if (isTsceneSource(target) && content === undefined && template) {
-            const templatePath = url2path(template);
-            if (existsSync(templatePath)) {
-                const rawTemplate = await readFile(templatePath, 'utf8');
-                const kind = type === 'scene' ? 'scene' : 'prefab';
-                content = tsceneTextToSave(
-                    {
-                        uuid: '',
-                        url: this._pathToDbUrlIfInsideAssetDB(target),
-                        basename: basename(target, extname(target)),
-                    },
-                    kind,
-                    rawTemplate,
-                    () => null,
-                    { rekey: true },
-                );
-                template = undefined;
-            }
-        }
-
         const assetInfo = await this.createAsset({
             handler: createInfo.handler,
             target,
             overwrite: options?.overwrite ?? false,
             rename: options?.rename ?? false,
-            template,
-            content,
+            template: createInfo.template,
+            content: options?.content,
         });
         if (type === 'scene' && ['2d', '3d', 'quality'].includes(createInfo.name || '') && options?.content === undefined) {
             await notifySceneCreatedFromTemplate(assetInfo.uuid, createInfo.name!);

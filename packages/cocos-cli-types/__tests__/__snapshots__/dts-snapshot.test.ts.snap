@@ -842,6 +842,13 @@ declare class AssetManager extends EventEmitter {
     queryUUID: (urlOrPath: string) => string | null;
     queryPath: (urlOrUuid: string) => string;
     queryUrl: (uuidOrPath: string) => string;
+    resolveCreateTarget: (url: string, options?: {
+        rename?: boolean;
+    }) => {
+        targetUrl: string;
+        exists: boolean;
+        availableUrl: string;
+    };
     generateAvailableURL: (url: string) => string;
     queryDBAssetInfo: (name: string) => IAssetInfo_2 | null;
     encodeAsset: (asset: IAsset, dataKeys?: readonly (keyof IAssetInfo_2)[], invalid?: boolean) => IAssetInfo_2;
@@ -907,7 +914,9 @@ declare class AssetManager extends EventEmitter {
     onAssetAdded(listener: (info: IAssetInfo_2) => void): () => void;
     onAssetChanged(listener: (info: IAssetInfo_2) => void): () => void;
     onAssetRemoved(listener: (info: IAssetInfo_2) => void): () => void;
+    onAssetDeleted(listener: (info: IAssetInfo_2) => void): () => void;
     private _initialized;
+    private _visibleAssets;
     init(): Promise<void>;
     destroyed(): void;
     private _extractAssetChangeInfo;
@@ -915,6 +924,9 @@ declare class AssetManager extends EventEmitter {
     _onAssetDBCreated(db: AssetDB): void;
     _onAssetDBRemoved(db: AssetDB): void;
     private _removeProgressListeners;
+    private _onAssetsRefreshed;
+    private _syncVisibleAssets;
+    private _publishAsset;
     private _getImportState;
     private _emitProgress;
     _onAssetAdd: (asset: IAsset) => Promise<void>;
@@ -1039,6 +1051,13 @@ declare class AssetQueryManager {
     queryDBAssetInfo(name: string): IAssetInfo_2 | null;
     queryUrl(uuidOrPath: string): string;
     queryPath(urlOrUuid: string): string;
+    resolveCreateTarget(url: string, options?: {
+        rename?: boolean;
+    }): {
+        targetUrl: string;
+        exists: boolean;
+        availableUrl: string;
+    };
     generateAvailableURL(url: string): string;
 }
 export declare interface AssetUserDataMap {
@@ -1853,6 +1872,7 @@ export declare enum NormalImportSetting {
 }
 export declare function onAssetAdded(listener: (info: IAssetInfo) => void): () => void;
 export declare function onAssetChanged(listener: (info: IAssetInfo) => void): () => void;
+export declare function onAssetDeleted(listener: (info: IAssetInfo) => void): () => void;
 export declare function onAssetRemoved(listener: (info: IAssetInfo) => void): () => void;
 export declare function onDBReady(listener: (dbInfo: IAssetDBInfo) => void): () => void;
 export declare function onProgress(listener: (current: number, total: number, url: string, state: 'processing' | 'success' | 'failed') => void): () => void;
@@ -1977,6 +1997,13 @@ export declare interface RenderTextureAssetUserData extends TextureBaseAssetUser
     height: number;
 }
 declare function resetFileSystemProvider(): void;
+export declare function resolveCreateTarget(url: string, options?: {
+    rename?: boolean;
+}): Promise<{
+    targetUrl: string;
+    exists: boolean;
+    availableUrl: string;
+}>;
 export declare interface RtSpriteFrameAssetUserData {
     imageUuidOrDatabaseUri: string;
     width?: number;
@@ -2154,6 +2181,7 @@ declare interface TypedAssetManager extends EventEmitter {
     onAssetAdded(listener: (info: IAssetInfo_2) => void): () => void;
     onAssetChanged(listener: (info: IAssetInfo_2) => void): () => void;
     onAssetRemoved(listener: (info: IAssetInfo_2) => void): () => void;
+    onAssetDeleted(listener: (info: IAssetInfo_2) => void): () => void;
     queryAssets: typeof assetQuery_2.queryAssets;
     queryAssetDependencies: typeof assetQuery_2.queryAssetDependencies;
     queryAssetUsers: typeof assetQuery_2.queryAssetUsers;
@@ -2165,6 +2193,7 @@ declare interface TypedAssetManager extends EventEmitter {
     queryUUID: typeof assetQuery_2.queryUUID;
     queryPath: typeof assetQuery_2.queryPath;
     queryUrl: typeof assetQuery_2.queryUrl;
+    resolveCreateTarget: typeof assetQuery_2.resolveCreateTarget;
     generateAvailableURL: typeof assetQuery_2.generateAvailableURL;
     queryDBAssetInfo: typeof assetQuery_2.queryDBAssetInfo;
     encodeAsset: typeof assetQuery_2.encodeAsset;
@@ -3676,6 +3705,7 @@ export declare namespace CoreBuilderPlatformsWebCommonUtils {
 export declare namespace CoreBuilderShareCommonOptionsValidator {
     export {
         checkScenes,
+        resolveBuildStartScene,
         checkStartScene,
         calcValidOutputName,
         checkConflict,
@@ -6887,6 +6917,7 @@ export declare type ResolveAssetUrlHook = (
             relativeAssetPath: string;
         }
 ) => string | null | void;
+declare function resolveBuildStartScene(uuidOrUrl: string, scenes?: IBuildSceneItem_2[]): string | Error;
 export declare interface ResolvedId extends ModuleOptions {
         external: boolean | 'absolute';
         id: string;
@@ -8958,6 +8989,7 @@ export declare interface ICreatePrefabFromNodeParams {
     nodePath: string;
     dbURL: string;
     overwrite?: boolean;
+    expectedTargetUrl?: string;
     expectedDigest?: string;
 }
 export declare type ICreateType = typeof CREATE_TYPES[number];
@@ -12305,6 +12337,7 @@ export declare namespace Assets {
         queryCreateMap,
         queryAssetInfos,
         queryAssetDBInfos,
+        resolveCreateTarget,
         createAssetByType,
         createAsset,
         importAsset,
@@ -12338,6 +12371,7 @@ export declare namespace Assets {
         onAssetAdded,
         onAssetChanged,
         onAssetRemoved,
+        onAssetDeleted,
         CreateAssetOptions,
         IAssetConfig,
         IAssetDBInfo,
@@ -12911,7 +12945,7 @@ export declare function getConfigPath(scope?: ConfigurationScope): Promise<strin
 export declare function getCurrentToolCallContext(): Readonly<McpToolCallContext> | undefined;
 export declare const getExecutablePath: (enginePath?: string) => Promise<string | null>;
 export declare function getInfo(): Promise<EngineInfo>;
-export declare function getInfo_2(): Promise<ProjectInfo>;
+export declare function getInfo_2(): Promise<ProjectInfoResult>;
 export declare const getManifest: (enginePath?: string) => Promise<ISimulatorManifest | null>;
 export declare function getMetadata(): Promise<ICocosConfigurationNode[]>;
 export declare function getProgrammingFacet(): Promise<ProgrammingFacet>;
@@ -13788,6 +13822,7 @@ export declare enum NormalImportSetting {
 }
 export declare function onAssetAdded(listener: (info: IAssetInfo) => void): () => void;
 export declare function onAssetChanged(listener: (info: IAssetInfo) => void): () => void;
+export declare function onAssetDeleted(listener: (info: IAssetInfo) => void): () => void;
 export declare function onAssetRemoved(listener: (info: IAssetInfo) => void): () => void;
 export declare function onCompiled(listener: (e: {
     scope: string;
@@ -13918,7 +13953,9 @@ export declare namespace Project {
         close_2 as close,
         getInfo_2 as getInfo,
         get_2 as get,
+        ProjectInfo,
         ProjectType,
+        ProjectInfoResult,
         discoverProjectBackend,
         ProjectBackendError,
         ProjectBackendDescriptor,
@@ -13932,9 +13969,7 @@ export declare class Project_2 implements IProject {
     static readonly version = "4.0.0";
     private _projectPath;
     private _type;
-    private _pkgPath;
-    private _tmpDir;
-    private _libraryDir;
+    private _savedInfoJson?;
     private _info;
     get path(): string;
     get type(): '2d' | '3d';
@@ -14004,6 +14039,9 @@ export declare interface ProjectInfo {
     creator: ProjectCreatorInfo;
     [key: string]: any;
 }
+export declare type ProjectInfoResult = ProjectInfo & {
+    readonly sceneFormat: 'text' | 'json';
+};
 export declare type ProjectType = '2d' | '3d';
 export declare interface QuantizeReport {
     changedFields: number;
@@ -14069,6 +14107,13 @@ export declare interface RenderTextureAssetUserData extends TextureBaseAssetUser
     height: number;
 }
 export declare function resetCommandProvider(): void;
+export declare function resolveCreateTarget(url: string, options?: {
+    rename?: boolean;
+}): Promise<{
+    targetUrl: string;
+    exists: boolean;
+    availableUrl: string;
+}>;
 export declare function resolveProjectFormatMode(projectPath: string): ProjectFormatMode;
 export declare interface RtSpriteFrameAssetUserData {
     imageUuidOrDatabaseUri: string;
@@ -14557,7 +14602,7 @@ export declare namespace Editor {
 }
 export declare function ensureProjectBackend(project: string, options?: StartProjectBackendOptions): Promise<ProjectBackendDescriptor>;
 export declare function get(): Promise<Project>;
-export declare function getInfo(): Promise<ProjectInfo>;
+export declare function getInfo(): Promise<ProjectInfoResult>;
 export declare namespace Host {
     export {
         CoreProjectIndex
@@ -14584,9 +14629,7 @@ export declare class Project implements IProject {
     static readonly version = "4.0.0";
     private _projectPath;
     private _type;
-    private _pkgPath;
-    private _tmpDir;
-    private _libraryDir;
+    private _savedInfoJson?;
     private _info;
     get path(): string;
     get type(): '2d' | '3d';
@@ -14639,6 +14682,9 @@ export declare interface ProjectInfo {
     creator: ProjectCreatorInfo;
     [key: string]: any;
 }
+export declare type ProjectInfoResult = ProjectInfo & {
+    readonly sceneFormat: 'text' | 'json';
+};
 export declare type ProjectType = '2d' | '3d';
 export declare interface SceneSessionDescriptor {
     protocol: 1;
@@ -15327,6 +15373,13 @@ declare class AssetManager extends EventEmitter {
     queryUUID: (urlOrPath: string) => string | null;
     queryPath: (urlOrUuid: string) => string;
     queryUrl: (uuidOrPath: string) => string;
+    resolveCreateTarget: (url: string, options?: {
+        rename?: boolean;
+    }) => {
+        targetUrl: string;
+        exists: boolean;
+        availableUrl: string;
+    };
     generateAvailableURL: (url: string) => string;
     queryDBAssetInfo: (name: string) => IAssetInfo | null;
     encodeAsset: (asset: IAsset, dataKeys?: readonly (keyof IAssetInfo)[], invalid?: boolean) => IAssetInfo;
@@ -15392,7 +15445,9 @@ declare class AssetManager extends EventEmitter {
     onAssetAdded(listener: (info: IAssetInfo) => void): () => void;
     onAssetChanged(listener: (info: IAssetInfo) => void): () => void;
     onAssetRemoved(listener: (info: IAssetInfo) => void): () => void;
+    onAssetDeleted(listener: (info: IAssetInfo) => void): () => void;
     private _initialized;
+    private _visibleAssets;
     init(): Promise<void>;
     destroyed(): void;
     private _extractAssetChangeInfo;
@@ -15400,6 +15455,9 @@ declare class AssetManager extends EventEmitter {
     _onAssetDBCreated(db: AssetDB): void;
     _onAssetDBRemoved(db: AssetDB): void;
     private _removeProgressListeners;
+    private _onAssetsRefreshed;
+    private _syncVisibleAssets;
+    private _publishAsset;
     private _getImportState;
     private _emitProgress;
     _onAssetAdd: (asset: IAsset) => Promise<void>;
@@ -15512,6 +15570,13 @@ declare class AssetQueryManager {
     queryDBAssetInfo(name: string): IAssetInfo | null;
     queryUrl(uuidOrPath: string): string;
     queryPath(urlOrUuid: string): string;
+    resolveCreateTarget(url: string, options?: {
+        rename?: boolean;
+    }): {
+        targetUrl: string;
+        exists: boolean;
+        availableUrl: string;
+    };
     generateAvailableURL(url: string): string;
 }
 declare class AssetService extends BaseService<IAssetEvents> implements IAssetService {
@@ -18142,6 +18207,7 @@ declare class PrefabService extends BaseService<IPrefabEvents> implements IPrefa
     createPrefabAssetFromNode(nodeUUID: string, url: string, options?: {
         overwrite: boolean;
         expectedDigest?: string;
+        expectedTargetUrl?: string;
     }): Promise<Node_2 | null>;
     linkNodeWithPrefabAsset(nodeUUID: string | Node_2, assetUuid: string | any): Promise<void>;
     generatePrefabDataFromNode(nodeUUID: string | Node_2): {
@@ -19622,6 +19688,7 @@ declare interface TypedAssetManager extends EventEmitter {
     onAssetAdded(listener: (info: IAssetInfo) => void): () => void;
     onAssetChanged(listener: (info: IAssetInfo) => void): () => void;
     onAssetRemoved(listener: (info: IAssetInfo) => void): () => void;
+    onAssetDeleted(listener: (info: IAssetInfo) => void): () => void;
     queryAssets: typeof assetQuery_2.queryAssets;
     queryAssetDependencies: typeof assetQuery_2.queryAssetDependencies;
     queryAssetUsers: typeof assetQuery_2.queryAssetUsers;
@@ -19633,6 +19700,7 @@ declare interface TypedAssetManager extends EventEmitter {
     queryUUID: typeof assetQuery_2.queryUUID;
     queryPath: typeof assetQuery_2.queryPath;
     queryUrl: typeof assetQuery_2.queryUrl;
+    resolveCreateTarget: typeof assetQuery_2.resolveCreateTarget;
     generateAvailableURL: typeof assetQuery_2.generateAvailableURL;
     queryDBAssetInfo: typeof assetQuery_2.queryDBAssetInfo;
     encodeAsset: typeof assetQuery_2.encodeAsset;
