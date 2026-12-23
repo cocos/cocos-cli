@@ -11,6 +11,8 @@ function text(kind: 'scene' | 'prefab', marker: string) {
     return `format: t${kind}\n\n.:\n  name: Root\n\n${marker}:\n  position: [1, 2, 3]\n`;
 }
 
+const normPath = (file: string) => (process.platform === 'win32' ? file.toLowerCase() : file);
+
 describe('asset creation in a temporary project', () => {
     const original = { ...TestGlobalEnv };
     const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'cocos-create-target-')));
@@ -90,11 +92,12 @@ describe('asset creation in a temporary project', () => {
 
     it('handles an external writer winning after the check for both conflict policies', async () => {
         const local = getFileSystemProvider();
-        const taken = new Set(['Blocked.txt', 'Retry.txt'].map(name => join(assets, name)));
+        const takenFiles = ['Blocked.txt', 'Retry.txt'].map(name => join(assets, name));
+        const taken = new Set(takenFiles.map(normPath));
         setFileSystemProvider({
             async writeFile(path, content, options) {
                 expect(options?.overwrite).toBe(false);
-                if (taken.has(path)) writeFileSync(path, 'external');
+                if (taken.has(normPath(path))) writeFileSync(path, 'external');
                 await local.writeFile!(path, content, options);
             },
         });
@@ -102,7 +105,7 @@ describe('asset creation in a temporary project', () => {
             await expect(Assets.createAsset({ target: url + '/Blocked.txt', content: 'new' })).rejects.toThrow(/already exists/);
             await expect(Assets.createAsset({ target: url + '/Retry.txt', content: 'new', rename: true }))
                 .resolves.toMatchObject({ url: url + '/Retry-001.txt' });
-            for (const file of taken) expect(readFileSync(file, 'utf8')).toBe('external');
+            for (const file of takenFiles) expect(readFileSync(file, 'utf8')).toBe('external');
         } finally {
             setFileSystemProvider(local);
         }
@@ -156,7 +159,9 @@ describe('asset creation in a temporary project', () => {
             writeFileSync(path, isText ? text(kind, 'FromText') : JSON.stringify(json.objects));
             return path;
         };
-        const menu = async () => (await Assets.queryCreateMap()).filter(row => row.handler === kind);
+        const menu = async () => (await Assets.queryCreateMap())
+            .filter(row => row.handler === kind)
+            .map(row => ({ ...row, template: row.template ? normPath(row.template) : row.template }));
         for (const mode of ['text', 'json']) {
             setMode(mode);
             rmSync(root, { recursive: true, force: true });
@@ -186,7 +191,7 @@ describe('asset creation in a temporary project', () => {
             await reject('', /find template/);
             await reject('Missing', /find template/);
             const solo = put('Solo.' + kind.toUpperCase(), false);
-            expect(await menu()).toContainEqual(expect.objectContaining({ name: 'Solo', template: solo, fullFileName: 'Solo' + ext }));
+            expect(await menu()).toContainEqual(expect.objectContaining({ name: 'Solo', template: normPath(solo), fullFileName: 'Solo' + ext }));
             await verify('Solo', 'FromJson');
             const textOnly = put('Only.t' + kind, true);
             const jsonBoss = put('Boss.' + kind, false);
@@ -197,10 +202,10 @@ describe('asset creation in a temporary project', () => {
             put('two/Clash.' + kind, false);
             const rows = await menu();
             expect(rows.filter(row => row.name === 'Boss')).toEqual([expect.objectContaining({
-                template: mode === 'text' ? textBoss : jsonBoss, fullFileName: 'Boss' + ext,
+                template: normPath(mode === 'text' ? textBoss : jsonBoss), fullFileName: 'Boss' + ext,
             })]);
             expect(rows.filter(row => row.name === builtin)).toEqual([expect.objectContaining({
-                template: mode === 'text' ? textBuiltin : jsonBuiltin,
+                template: normPath(mode === 'text' ? textBuiltin : jsonBuiltin),
                 fullFileName: (kind === 'scene' ? 'scene' : 'Node') + ext,
             })]);
             expect(rows.some(row => row.name === 'Only')).toBe(mode === 'text');

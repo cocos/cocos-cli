@@ -20,7 +20,7 @@ import {
     findConflictingSiblings,
     isTextSceneFile,
     ProjectFormatMode,
-    resolveProjectFormatMode,
+    resolveFreshProjectFormatMode,
     resolveProjectMaxUnpackedFoldChainLength,
     SceneKind,
     TEXT_EXTRAS_KEY,
@@ -121,7 +121,7 @@ function liveFoldChainLimit(): number {
 export function liveProjectFormatMode(): ProjectFormatMode | undefined {
     try {
         const projectPath: string | undefined = require('../../../asset-config').default.data.root;
-        return projectPath ? resolveProjectFormatMode(projectPath) : undefined;
+        return projectPath ? resolveFreshProjectFormatMode(projectPath) : undefined;
     } catch {
         return undefined;
     }
