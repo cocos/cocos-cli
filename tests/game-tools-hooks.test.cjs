@@ -719,6 +719,79 @@ test('Web snapshots select each template and static file separately and keep exp
     assert.throws(() => projectSnapshot(root), { code: 'PLAYTEST_MODULE_INPUT' });
 });
 
+test('Web template overrides keep the selected spelling on the current filesystem', t => {
+    const { copyProject } = require(`${tools}/web-playtest/client.cjs`);
+    const { projectSnapshot } = require(`${tools}/scripts/project-files.cjs`);
+    const root = fixture(t);
+    const folder = join(root, 'build-templates');
+    const shadow = join(fixture(t), 'copy');
+    for (const dir of ['common', 'web-mobile']) fs.mkdirSync(join(folder, dir), { recursive: true });
+    const fallback = join(folder, 'common/Style.css');
+    const selected = join(folder, 'web-mobile/style.css');
+    fs.writeFileSync(fallback, 'common');
+    fs.writeFileSync(selected, 'mobile');
+    const overrides = fs.existsSync(join(folder, 'web-mobile/Style.css'));
+    const snapshot = projectSnapshot(root);
+    copyProject(root, shadow, snapshot.files, snapshot.rewrites);
+    assert.equal(projectSnapshot(shadow, { project: root }).source, snapshot.source);
+    assert.deepEqual(fs.readdirSync(join(shadow, 'build-templates/web-mobile')), ['style.css']);
+    assert.equal(fs.readFileSync(join(shadow, relative(root, selected)), 'utf8'), 'mobile');
+    assert.equal(fs.existsSync(join(shadow, relative(root, fallback))), !overrides);
+    fs.appendFileSync(fallback, ' changed');
+    assert.equal(projectSnapshot(root).source === snapshot.source, overrides);
+    const before = projectSnapshot(root).source;
+    fs.appendFileSync(selected, ' changed');
+    assert.notEqual(projectSnapshot(root).source, before);
+});
+
+test('Web template task, version, entry and EJS references use actual directory entries', async t => {
+    const { copyProject } = require(`${tools}/web-playtest/client.cjs`);
+    const { projectSnapshot } = require(`${tools}/scripts/project-files.cjs`);
+    const root = fixture(t);
+    const shadow = join(fixture(t), 'copy');
+    const folder = join(root, 'build-templates');
+    fs.mkdirSync(join(folder, 'Release'), { recursive: true });
+    const folded = fs.existsSync(join(folder, 'release'));
+    const templates = { taskName: folded ? 'release' : 'Release' };
+    const entry = join(folder, 'Release', folded ? 'Index.EJS' : 'index.ejs');
+    const version = join(folder, folded ? 'Templates-Version.json' : 'templates-version.json');
+    const partial = join(root, 'Shared', folded ? 'Text.ejs' : 'text.ejs');
+    fs.mkdirSync(dirname(partial));
+    fs.writeFileSync(partial, 'active');
+    fs.writeFileSync(version, '{}');
+    fs.writeFileSync(entry, '<% include ../../Shared/text.ejs %><%- include("../../Shared/text") %>');
+    const snapshot = projectSnapshot(root, { templates });
+    for (const file of [entry, version, partial]) assert(snapshot.files.includes(relative(root, file)), file);
+    copyProject(root, shadow, snapshot.files, snapshot.rewrites);
+    assert.equal(projectSnapshot(shadow, { project: root, templates }).source, snapshot.source);
+    assert.equal(await require('ejs').renderFile(join(shadow, 'build-templates', templates.taskName, 'index.ejs'), {}), 'activeactive');
+    fs.writeFileSync(partial, 'changed');
+    assert.notEqual(projectSnapshot(root, { templates }).source, snapshot.source);
+});
+
+test('Web template paths reject links before resolving directory or include spelling', t => {
+    const { projectSnapshot } = require(`${tools}/scripts/project-files.cjs`);
+    const root = fixture(t);
+    const folder = join(root, 'build-templates');
+    const shared = join(root, 'shared');
+    fs.mkdirSync(join(shared, 'nested'), { recursive: true });
+    fs.mkdirSync(join(folder, 'web-mobile'), { recursive: true });
+    fs.writeFileSync(join(shared, 'nested/partial.ejs'), 'content');
+    const link = join(folder, 'alias');
+    fs.symlinkSync(shared, link, process.platform === 'win32' ? 'junction' : 'dir');
+    for (const taskName of ['alias', 'alias/nested']) {
+        assert.throws(() => projectSnapshot(root, { templates: { taskName } }), /链接/);
+    }
+    const entry = join(folder, 'web-mobile/index.ejs');
+    fs.writeFileSync(entry, '<%- include("../alias/nested/partial") %>');
+    assert.throws(() => projectSnapshot(root), /链接/);
+    if (process.platform !== 'win32') {
+        fs.writeFileSync(entry, 'valid');
+        fs.symlinkSync(join(root, 'package.json'), join(folder, 'templates-version.json'));
+        assert.throws(() => projectSnapshot(root), /链接/);
+    }
+});
+
 test('only unmodified built-in EJS paths can bypass static include checks', t => {
     const { projectSnapshot } = require(`${tools}/scripts/project-files.cjs`);
     const root = fixture(t);

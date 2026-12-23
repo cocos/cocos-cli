@@ -77,7 +77,33 @@ function collectTemplates(root, project, include, selection, digest) {
     const modulePath = 'core/base/build-template-paths.js';
     const built = path.join(path.dirname(cli.resolve('./package.json')), 'dist', modulePath);
     const { buildTemplateDirs, findTemplateFile } = cli(fs.existsSync(built) ? built : './src/' + modulePath);
-    const dirs = [...new Set(buildTemplateDirs(folder, context.platform, context.taskName, context.dirname))];
+    // findTemplateFile may return a lower-priority file's spelling for the
+    // winner (common/Style.css vs web-mobile/style.css). Check links before
+    // resolving names, then let the filesystem determine case sensitivity.
+    const checkedDirs = new Set();
+    function canonical(file, directory = false) {
+        const name = path.relative(root, file);
+        const parts = name.split(path.sep);
+        if (!name || path.isAbsolute(name) || parts[0] === '..') throw new Error('构建模板必须位于工程内：' + file);
+        if (!directory) parts.pop();
+        let dir = root;
+        for (const part of parts) {
+            dir = path.join(dir, part);
+            if (checkedDirs.has(dir)) continue;
+            if (!fs.lstatSync(dir).isDirectory()) throw new Error('构建模板需要实际目录，不能使用链接：' + name);
+            checkedDirs.add(dir);
+        }
+        if (!directory && !fs.lstatSync(file).isFile()) throw new Error('构建模板不能包含链接或特殊文件：' + name);
+        return fs.realpathSync.native(file);
+    }
+    function record(file) {
+        const actual = canonical(file);
+        if (!include(actual)) throw new Error('无法核对构建模板文件：' + file);
+        return actual;
+    }
+
+    const candidates = buildTemplateDirs(folder, context.platform, context.taskName, context.dirname);
+    const dirs = [...new Set(candidates.map(dir => canonical(dir, true)))];
     const files = new Set();
     function visit(dir, prefix) {
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -88,12 +114,9 @@ function collectTemplates(root, project, include, selection, digest) {
             else files.add(name);
         }
     }
-    for (const dir of dirs) {
-        if (fs.realpathSync.native(dir) !== dir) throw new Error('构建模板目录不能是链接：' + dir);
-        visit(dir, '');
-    }
+    for (const dir of dirs) visit(dir, '');
     const version = path.join(folder, 'templates-version.json');
-    if (fs.existsSync(version) && !include(version)) throw new Error('无法核对构建模板版本。');
+    if (fs.existsSync(version)) record(version);
 
     const queue = new Map();
     function enqueue(file, builtin) {
@@ -104,12 +127,13 @@ function collectTemplates(root, project, include, selection, digest) {
     ]);
     for (const [name, builtin] of entries) {
         const file = findTemplateFile(dirs, name);
-        if (file) enqueue(file, builtin);
+        if (file) enqueue(record(file), builtin);
         files.delete(name);
     }
     for (const name of files) {
         const file = findTemplateFile(dirs, name);
-        if (!file || !include(file)) throw new Error('无法核对构建模板文件：' + name);
+        if (!file) throw new Error('找不到构建模板文件：' + name);
+        record(file);
     }
 
     let parser;
@@ -117,9 +141,7 @@ function collectTemplates(root, project, include, selection, digest) {
     let count = 0;
     function resolve(name, from) {
         if (!name || path.isAbsolute(name)) throw new Error('EJS include 必须使用工程内的相对路径。');
-        const target = parser.ejs.resolveInclude(name, from);
-        if (!include(target)) throw new Error('找不到可隔离的 EJS 文件：' + name);
-        return target;
+        return record(parser.ejs.resolveInclude(name, from));
     }
 
     // EJS 2 inlines legacy directives at compile time. Their own paths use
@@ -127,9 +149,7 @@ function collectTemplates(root, project, include, selection, digest) {
     // rendering file. Expand only syntax, keeping EJS's file loader disabled.
     function syntax(file, depth = 0) {
         const info = fs.lstatSync(file);
-        if (!info.isFile() || fs.realpathSync.native(file) !== file || !include(file)) {
-            throw new Error('EJS 模板需要项目内的普通文件。');
-        }
+        if (!info.isFile()) throw new Error('EJS 模板需要项目内的普通文件。');
         if (++count > 4096 || depth > 64 || (remaining -= info.size) < 0) throw new Error('EJS 依赖超出核对上限。');
         const source = fs.readFileSync(file, 'utf8');
         if (!source.includes('<%')) return '';
