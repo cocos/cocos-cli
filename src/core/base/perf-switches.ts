@@ -21,6 +21,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'glTF accessor 读取消除逐元素 DataView 分配（整数紧打包直接内存拷贝）',
     },
+    cubemapPowLut: {
+        key: 'COCOS_PERF_CUBEMAP_POW_LUT',
+        defaultEnabled: true,
+        description: '全景转立方体像素循环中的 srgbToLinear(byte/255) 与 RGBE pow(1.1, byte-128) 使用由 V8 原函数预计算的 256 项精确查找表（逐位一致，消除内层海量 Math.pow 调用）；设 0 恢复原计算',
+    },
     accessorRowCopy: {
         key: 'COCOS_PERF_ACCESSOR_ROW_COPY',
         defaultEnabled: true,

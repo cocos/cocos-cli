@@ -1,6 +1,7 @@
 'use strict';
 
 import sharp, { Sharp } from 'sharp';
+import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
 
 interface IData {
     height: number;
@@ -48,11 +49,17 @@ const DEFAULT_OPTIONS = {
 };
 
 const rgbe_base = 1.1;
-function floatToRGBE(r: number, g: number, b: number, out: Uint8Array, offset: number) {
+const SRGB_LINEAR_LUT = new Float64Array(256);
+const RGBE_POW_LUT = new Float64Array(256);
+for (let b = 0; b < 256; ++b) {
+    SRGB_LINEAR_LUT[b] = srgbToLinear(betweenZeroAndOne(b));
+    RGBE_POW_LUT[b] = Math.pow(rgbe_base, b - 128.0);
+}
+function floatToRGBE(r: number, g: number, b: number, out: Uint8Array, offset: number, usePowLut = false) {
     const v = Math.max(Math.max(r, g), b);
     const e = Math.ceil(Math.log(v) / Math.log(rgbe_base));
     const e_store = Math.min(Math.max(e + 128.0, 0.0), 255.0);
-    const s = Math.pow(rgbe_base, e_store - 128);
+    const s = usePowLut ? (RGBE_POW_LUT[e_store] ?? Math.pow(rgbe_base, e_store - 128)) : Math.pow(rgbe_base, e_store - 128);
     out[offset + 0] = ((r / s) * 255.0) | 0;
     out[offset + 1] = ((g / s) * 255.0) | 0;
     out[offset + 2] = ((b / s) * 255.0) | 0;
@@ -69,6 +76,7 @@ function transformSingleFace(inPixels: IData, faceIdx: number, facePixels: IData
 
     const smoothNearest = opts.interpolation === InterpolationType.NEAREST;
     const rgbe = opts.isRGBE;
+    const usePowLut = isPerfSwitchEnabled('cubemapPowLut');
 
     const faceData = facePixels.data;
     const faceWidth = facePixels.width | 0;
@@ -153,6 +161,34 @@ function transformSingleFace(inPixels: IData, faceIdx: number, facePixels: IData
                 const cFactor = (1.0 - mu) * nu;
                 const dFactor = mu * nu;
                 if (!rgbe) {
+                    if (usePowLut) {
+                        const aA = betweenZeroAndOne(inData[pA + 3] | 0);
+                        const aB = betweenZeroAndOne(inData[pB + 3] | 0);
+                        const aC = betweenZeroAndOne(inData[pC + 3] | 0);
+                        const aD = betweenZeroAndOne(inData[pD + 3] | 0);
+                        const rA = SRGB_LINEAR_LUT[inData[pA + 0]] * aA;
+                        const gA = SRGB_LINEAR_LUT[inData[pA + 1]] * aA;
+                        const bA = SRGB_LINEAR_LUT[inData[pA + 2]] * aA;
+                        const rB = SRGB_LINEAR_LUT[inData[pB + 0]] * aB;
+                        const gB = SRGB_LINEAR_LUT[inData[pB + 1]] * aB;
+                        const bB = SRGB_LINEAR_LUT[inData[pB + 2]] * aB;
+                        const rC = SRGB_LINEAR_LUT[inData[pC + 0]] * aC;
+                        const gC = SRGB_LINEAR_LUT[inData[pC + 1]] * aC;
+                        const bC = SRGB_LINEAR_LUT[inData[pC + 2]] * aC;
+                        const rD = SRGB_LINEAR_LUT[inData[pD + 0]] * aD;
+                        const gD = SRGB_LINEAR_LUT[inData[pD + 1]] * aD;
+                        const bD = SRGB_LINEAR_LUT[inData[pD + 2]] * aD;
+                        const r = rA * aFactor + rB * bFactor + rC * cFactor + rD * dFactor;
+                        const g = gA * aFactor + gB * bFactor + gC * cFactor + gD * dFactor;
+                        const b = bA * aFactor + bB * bFactor + bC * cFactor + bD * dFactor;
+                        const a = aA * aFactor + aB * bFactor + aC * cFactor + aD * dFactor;
+                        const ia = 1.0 / a;
+                        faceData[outPos + 3] = (a * 255.0) | 0;
+                        faceData[outPos + 0] = (linearToSRGB(r * ia) * 255.0) | 0;
+                        faceData[outPos + 1] = (linearToSRGB(g * ia) * 255.0) | 0;
+                        faceData[outPos + 2] = (linearToSRGB(b * ia) * 255.0) | 0;
+                        continue;
+                    }
                     const aA = betweenZeroAndOne(inData[pA + 3] | 0);
                     const aB = betweenZeroAndOne(inData[pB + 3] | 0);
                     const aC = betweenZeroAndOne(inData[pC + 3] | 0);
@@ -179,10 +215,10 @@ function transformSingleFace(inPixels: IData, faceIdx: number, facePixels: IData
                     faceData[outPos + 1] = (linearToSRGB(g * ia) * 255.0) | 0;
                     faceData[outPos + 2] = (linearToSRGB(b * ia) * 255.0) | 0;
                 } else {
-                    const aA = Math.pow(rgbe_base, (inData[pA + 3] | 0) - 128.0);
-                    const aB = Math.pow(rgbe_base, (inData[pB + 3] | 0) - 128.0);
-                    const aC = Math.pow(rgbe_base, (inData[pC + 3] | 0) - 128.0);
-                    const aD = Math.pow(rgbe_base, (inData[pD + 3] | 0) - 128.0);
+                    const aA = usePowLut ? RGBE_POW_LUT[inData[pA + 3]] : Math.pow(rgbe_base, (inData[pA + 3] | 0) - 128.0);
+                    const aB = usePowLut ? RGBE_POW_LUT[inData[pB + 3]] : Math.pow(rgbe_base, (inData[pB + 3] | 0) - 128.0);
+                    const aC = usePowLut ? RGBE_POW_LUT[inData[pC + 3]] : Math.pow(rgbe_base, (inData[pC + 3] | 0) - 128.0);
+                    const aD = usePowLut ? RGBE_POW_LUT[inData[pD + 3]] : Math.pow(rgbe_base, (inData[pD + 3] | 0) - 128.0);
                     const rA = betweenZeroAndOne(inData[pA + 0] | 0) * aA;
                     const gA = betweenZeroAndOne(inData[pA + 1] | 0) * aA;
                     const bA = betweenZeroAndOne(inData[pA + 2] | 0) * aA;
@@ -198,7 +234,7 @@ function transformSingleFace(inPixels: IData, faceIdx: number, facePixels: IData
                     const r = rA * aFactor + rB * bFactor + rC * cFactor + rD * dFactor;
                     const g = gA * aFactor + gB * bFactor + gC * cFactor + gD * dFactor;
                     const b = bA * aFactor + bB * bFactor + bC * cFactor + bD * dFactor;
-                    floatToRGBE(r, g, b, faceData, outPos);
+                    floatToRGBE(r, g, b, faceData, outPos, usePowLut);
                 }
             }
         }
