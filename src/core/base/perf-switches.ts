@@ -131,6 +131,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '使用 Rust+WASM 实现的 FBX-glTF-conv 替代原生 FBX-glTF-conv 子进程进行模型转换与动画烘焙（进程内 WebAssembly 执行，失败自动回退原生程序）',
     },
+    animationHashWorkers: {
+        key: 'COCOS_PERF_ANIMATION_HASH_WORKERS',
+        defaultEnabled: true,
+        description: 'glTF 动画 clip 的 _hash 预计算（原 animation.ts 同步 void animationClip.hash 在导入任务内跑 toHashString+murmur，profile inclusive ~550ms）卸载到轻量 worker_threads 池（最多 2 个、纯整数/字符串计算不加载引擎与 Babel、空闲 2s 自动销毁）；worker 内逐字执行原 toPrecision(2)/map/join/toHashString 模板与原版 murmurhash2_32_gc 公式返回相同 uint32 写入 _hash；非量化形状不支持或异常回退原主线程 getter。设 0 恢复原主线程同步计算',
+    },
     fsAsyncExists: {
         key: 'COCOS_PERF_ASYNC_FS_EXISTS',
         defaultEnabled: true,
