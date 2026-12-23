@@ -103,8 +103,8 @@ export const PERF_SWITCH_DEFINITIONS = {
     },
     highImportConcurrency: {
         key: 'COCOS_PERF_HIGH_IMPORT_CONCURRENCY',
-        defaultEnabled: false,
-        description: '（实验，默认关闭）将 asset-db 导入并发从 5 提高到 12；Wave 23 复测正式 4 对 A/B 与最低耗时均未优于默认 5，保留开关溯源',
+        defaultEnabled: true,
+        description: '将 asset-db 导入并发从 5 提高到 12（patchAssetDBInfo importConcurrency）；Wave 45 在 Windows 24 核/大内存干净窗口、且 Wave 39（meta 异步预读）/40（FBX worker）/43（存在性异步探测）已移除主线程同步 IO/WASM 瓶颈后重新验证：预验证 w45ic 8/8 对正向、均值省 750ms、t=15.39 默认开启（历史 Wave 23 默认关在旧瓶颈环境下测得，已不适应当前路径）。设 0 恢复导入并发 5',
     },
     assetDbPathKeyMemo: {
         key: 'COCOS_PERF_PATH_KEY_MEMO',
