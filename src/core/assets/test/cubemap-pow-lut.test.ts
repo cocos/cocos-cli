@@ -16,14 +16,14 @@ describe('equirectToCubemapFaces power LUT bit-exact fast path', () => {
         refreshPerfSwitchCache();
     });
 
-    it('defaults to enabled when env is unset', () => {
+    it('defaults to disabled (opt-in) when env is unset', () => {
         delete process.env[key];
         refreshPerfSwitchCache();
         let enabled = false;
         jest.isolateModules(() => {
             enabled = require('../../base/perf-switches').isPerfSwitchEnabled('cubemapPowLut');
         });
-        expect(enabled).toBe(true);
+        expect(enabled).toBe(false);
     });
 
     it('matches legacy non-LUT output byte-for-byte across RGB/RGBA, RGBE, interpolation and flipTheta', async () => {

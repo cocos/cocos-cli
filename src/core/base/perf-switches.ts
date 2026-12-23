@@ -23,8 +23,8 @@ export const PERF_SWITCH_DEFINITIONS = {
     },
     cubemapPowLut: {
         key: 'COCOS_PERF_CUBEMAP_POW_LUT',
-        defaultEnabled: true,
-        description: '全景转立方体像素循环中的 srgbToLinear(byte/255) 与 RGBE pow(1.1, byte-128) 使用由 V8 原函数预计算的 256 项精确查找表（逐位一致，消除内层海量 Math.pow 调用）；设 0 恢复原计算',
+        defaultEnabled: false,
+        description: '（实验，默认关）全景转立方体 pow 使用 V8 原函数预算的 256 项精确 LUT：逐位一致，transformSingleFace+floatToRGBE self 合计省约 161ms，但非 profile A/B 墙钟未证实正向；设 1 显式开启',
     },
     accessorRowCopy: {
         key: 'COCOS_PERF_ACCESSOR_ROW_COPY',
