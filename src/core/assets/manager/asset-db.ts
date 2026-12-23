@@ -860,7 +860,7 @@ export function patchAssetDBInfo(config: AssetDBRegisterInfo): IAssetDBInfo {
         visible: config.visible,
         state: 'none',
         preImportExtList: config.preImportExtList || [],
-        importConcurrency: isPerfSwitchEnabled('distributedImport') ? 128 : (isPerfSwitchEnabled('highImportConcurrency') ? 12 : 5),
+        importConcurrency: isPerfSwitchEnabled('distributedImport') ? 128 : (isPerfSwitchEnabled('highImportConcurrency') ? (isPerfSwitchEnabled('importConcurrency16') ? 16 : 12) : 5),
     };
 }
 

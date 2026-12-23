@@ -501,13 +501,36 @@ describe('AssetDB startup scripting domains', () => {
         afterEach(() => { delete process.env.COCOS_PERF_PARALLEL_DB_STARTUP; delete process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY; });
         refreshPerfSwitchCache();
 
-        it('sets importConcurrency from highImportConcurrency switch', () => {
-            process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY = '1';
-            refreshPerfSwitchCache();
-            expect(patchAssetDBInfo({ name: 'x', target: '/tmp/x', temp: '/tmp/x-temp', library: '/tmp/x-lib', readonly: false, visible: true }).importConcurrency).toBe(12);
-            process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY = '0';
-            refreshPerfSwitchCache();
-            expect(patchAssetDBInfo({ name: 'x', target: '/tmp/x', temp: '/tmp/x-temp', library: '/tmp/x-lib', readonly: false, visible: true }).importConcurrency).toBe(5);
+        it('sets importConcurrency from highImportConcurrency and importConcurrency16 switches', () => {
+            const savedHigh = process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY;
+            const savedIc16 = process.env.COCOS_PERF_IMPORT_CONCURRENCY_16;
+            const info = { name: 'x', target: '/tmp/x', temp: '/tmp/x-temp', library: '/tmp/x-lib', readonly: false, visible: true };
+            try {
+                process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY = '1';
+                process.env.COCOS_PERF_IMPORT_CONCURRENCY_16 = '0';
+                refreshPerfSwitchCache();
+                expect(patchAssetDBInfo(info).importConcurrency).toBe(12);
+
+                process.env.COCOS_PERF_IMPORT_CONCURRENCY_16 = '1';
+                refreshPerfSwitchCache();
+                expect(patchAssetDBInfo(info).importConcurrency).toBe(16);
+
+                process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY = '0';
+                process.env.COCOS_PERF_IMPORT_CONCURRENCY_16 = '1';
+                refreshPerfSwitchCache();
+                expect(patchAssetDBInfo(info).importConcurrency).toBe(5);
+
+                delete process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY;
+                delete process.env.COCOS_PERF_IMPORT_CONCURRENCY_16;
+                refreshPerfSwitchCache();
+                expect(isPerfSwitchEnabled('importConcurrency16')).toBe(true);
+            } finally {
+                if (savedHigh === undefined) delete process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY;
+                else process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY = savedHigh;
+                if (savedIc16 === undefined) delete process.env.COCOS_PERF_IMPORT_CONCURRENCY_16;
+                else process.env.COCOS_PERF_IMPORT_CONCURRENCY_16 = savedIc16;
+                refreshPerfSwitchCache();
+            }
         });
 
         it('defaults to on in central governance (re-verified in Wave 46)', () => {

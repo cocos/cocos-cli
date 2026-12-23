@@ -16,6 +16,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '初始资源库导入期间合并脚本编译变更，由 afterStartDB 一次性全量构建',
     },
+    importConcurrency16: {
+        key: 'COCOS_PERF_IMPORT_CONCURRENCY_16',
+        defaultEnabled: true,
+        description: '在 highImportConcurrency（并发 12）开启且 distributedImport 关闭时，将资产导入 importConcurrency 由 12 提高到 16；highImportConcurrency 设 0 仍回退 5，distributedImport 设 1 仍为 128。本开关设 0 回到并发 12',
+    },
     uvThreadpool32: {
         key: 'COCOS_PERF_UV_THREADPOOL_32',
         defaultEnabled: false,
