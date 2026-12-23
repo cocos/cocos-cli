@@ -148,8 +148,8 @@ export const PERF_SWITCH_DEFINITIONS = {
     },
     shaderLazyTypeCheckGL: {
         key: 'COCOS_PERF_SHADER_LAZY_TYPECHECK_GL',
-        defaultEnabled: false,
-        description: 'shdc-lib 的 finalTypeCheck 懒创建 node-gl 上下文：原顶层 IIFE 在 require shdc-lib 时立即创建 GL 上下文并开启全部扩展（约 590ms 主线程开销），但子进程链接池默认开时主线程 GL 上下文常被闲置；开启后改为首次主线程实际执行 finalTypeCheck 时才以相同参数 (300,150,{preserveDrawingBuffer:true}) 与相同扩展顺序初始化一次。设 0 恢复原顶层立即创建',
+        defaultEnabled: true,
+        description: 'shdc-lib 的 finalTypeCheck 懒创建 node-gl 上下文（默认开）：原顶层 IIFE 在 require shdc-lib 时立即创建 GL 上下文并开启全部扩展，子进程链接池默认开时主线程通常不执行 finalTypeCheck，Wave 46 基线 profile 中该同步 initGL 阻塞主线程 566ms；开启后改为首次主线程实际执行 finalTypeCheck 时才以相同参数 (300,150,{preserveDrawingBuffer:true}) 与相同扩展顺序初始化一次。Wave 41 因当轮 OFF 上下文创建仅 72ms 默认关，Wave 47 在干净窗口与最新默认栈上预验证 8/8 正、均值省 389ms 后翻默认开；设 0 恢复原顶层立即创建',
     },
     fbxWasmWorkers: {
         key: 'COCOS_PERF_FBX_WASM_WORKERS',
