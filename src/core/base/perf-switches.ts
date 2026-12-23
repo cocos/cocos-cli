@@ -21,6 +21,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'glTF accessor 读取消除逐元素 DataView 分配（整数紧打包直接内存拷贝）',
     },
+    accessorRowCopy: {
+        key: 'COCOS_PERF_ACCESSOR_ROW_COPY',
+        defaultEnabled: true,
+        description: 'glTF 整数 accessor 跨步读取按行用 Uint8Array.set 原生拷贝（跳过逐分量 DataView 回调），float32 跨步保持原回调循环',
+    },
     asyncMediaDuration: {
         key: 'COCOS_PERF_ASYNC_MEDIA_DURATION',
         defaultEnabled: true,
@@ -80,6 +85,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         key: 'COCOS_PERF_FAST_MESH_HASH',
         defaultEnabled: true,
         description: '在 createMesh 序列化前用直接下标等价实现预计算 mesh._hash（与引擎 murmurhash2_32_gc 结果逐位一致），消除逐字节 .call 间接调用开销',
+    },
+    fastMurmurImul: {
+        key: 'COCOS_PERF_FAST_MURMUR_IMUL',
+        defaultEnabled: true,
+        description: 'MurmurHash2 内层乘法改用原生 Math.imul（与 16 位分段模拟在 int32 下逐位一致），消除浮点分段乘法模拟开销',
     },
     sentryLazyInit: {
         key: 'COCOS_PERF_SENTRY_LAZY_INIT',

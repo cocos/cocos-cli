@@ -1,4 +1,5 @@
 import { readAccessorComponents } from '../asset-handler/assets/utils/accessor-reader';
+import { refreshPerfSwitchCache } from '../../base/perf-switches';
 
 describe('readAccessorComponents byte-identical copy', () => {
     const readers = {
@@ -71,6 +72,82 @@ describe('readAccessorComponents byte-identical copy', () => {
                 count, comps, bpe, readers[kind], writers[kind], kind === 'float32', true,
             );
             expect(new Uint8Array(outFastBuf)).toEqual(new Uint8Array(outLegacyBuf));
+        }
+    });
+
+
+    it('strided integer row copy skips component callbacks and matches legacy bytes', () => {
+        const key = 'COCOS_PERF_ACCESSOR_ROW_COPY';
+        const saved = process.env[key];
+        const typedReaders: Record<string, (b: DataView, o: number) => number> = readers;
+        const typedWriters: Record<string, (b: DataView, o: number, v: number) => void> = writers;
+        try {
+            const intPairs: Array<[keyof typeof readers, number]> = [
+                ['int8', 1], ['uint8', 1], ['int16', 2], ['uint16', 2], ['uint32', 4],
+            ];
+            for (const [kind, bpe] of intPairs) {
+                for (const [inStrideMul, outStrideMul] of [[2, 1], [1, 3], [3, 2]]) {
+                    const comps = 3;
+                    const elementBytes = comps * bpe;
+                    const inStride = elementBytes * inStrideMul + (inStrideMul === 2 ? 1 : 0);
+                    const count = 37;
+                    const srcBuf = new ArrayBuffer(4096);
+                    for (let i = 0; i < srcBuf.byteLength; i++) new Uint8Array(srcBuf)[i] = (i * 73 + 19) & 255;
+                    const outRefBuf = new ArrayBuffer(4096);
+                    const outRowBuf = new ArrayBuffer(4096);
+                    new Uint8Array(outRefBuf).fill(0x66);
+                    new Uint8Array(outRowBuf).fill(0x66);
+                    const input = new DataView(srcBuf, 5);
+                    const outStride = elementBytes * outStrideMul + 2;
+
+                    process.env[key] = '0';
+                    refreshPerfSwitchCache();
+                    readAccessorComponents(input, new DataView(outRefBuf, 7), inStride, outStride, count, comps, bpe, typedReaders[kind], typedWriters[kind], false, true);
+
+                    process.env[key] = '1';
+                    refreshPerfSwitchCache();
+                    let readCalls = 0;
+                    let writeCalls = 0;
+                    const rowReader = (b: DataView, o: number): number => { readCalls++; return typedReaders[kind](b, o); };
+                    const rowWriter = (b: DataView, o: number, v: number): void => { writeCalls++; typedWriters[kind](b, o, v); };
+                    readAccessorComponents(input, new DataView(outRowBuf, 7), inStride, outStride, count, comps, bpe, rowReader, rowWriter, false, true);
+
+                    expect(readCalls).toBe(0);
+                    expect(writeCalls).toBe(0);
+                    expect(new Uint8Array(outRowBuf)).toEqual(new Uint8Array(outRefBuf));
+                }
+            }
+        } finally {
+            if (saved === undefined) delete process.env[key];
+            else process.env[key] = saved;
+            refreshPerfSwitchCache();
+        }
+    });
+
+    it('float32 strided path still uses component callbacks bit-for-bit', () => {
+        const key = 'COCOS_PERF_ACCESSOR_ROW_COPY';
+        const saved = process.env[key];
+        try {
+            process.env[key] = '1';
+            refreshPerfSwitchCache();
+            const srcBuf = new ArrayBuffer(2048);
+            for (let i = 0; i < srcBuf.byteLength; i++) new Uint8Array(srcBuf)[i] = (i * 29 + 3) & 255;
+            const a = new ArrayBuffer(1024);
+            const b = new ArrayBuffer(1024);
+            const input = new DataView(srcBuf, 2);
+            let readCalls = 0;
+            let writeCalls = 0;
+            const floatReader = (dv: DataView, o: number): number => { readCalls++; return readers.float32(dv, o); };
+            const floatWriter = (dv: DataView, o: number, v: number): void => { writeCalls++; writers.float32(dv, o, v); };
+            readAccessorComponents(input, new DataView(a, 1), 20, 12, 20, 3, 4, floatReader, floatWriter, true, true);
+            expect(readCalls).toBe(60);
+            expect(writeCalls).toBe(60);
+            readAccessorComponents(input, new DataView(b, 1), 20, 12, 20, 3, 4, readers.float32, writers.float32, true, true);
+            expect(new Uint8Array(a)).toEqual(new Uint8Array(b));
+        } finally {
+            if (saved === undefined) delete process.env[key];
+            else process.env[key] = saved;
+            refreshPerfSwitchCache();
         }
     });
 });

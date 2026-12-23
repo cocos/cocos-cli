@@ -25,6 +25,17 @@ export function readAccessorComponents(
             );
             return;
         }
+        if (!isFloat32 && count > 0 && isPerfSwitchEnabled('accessorRowCopy') && inputBuffer.buffer !== outputBuffer.buffer && inputStride >= elementBytes && outputStride >= elementBytes) {
+            const inputBytes = new Uint8Array(inputBuffer.buffer);
+            const outputBytes = new Uint8Array(outputBuffer.buffer);
+            const inputStart = inputBuffer.byteOffset;
+            const outputStart = outputBuffer.byteOffset;
+            for (let iAttribute = 0; iAttribute < count; ++iAttribute) {
+                const srcOffset = inputStart + iAttribute * inputStride;
+                outputBytes.set(inputBytes.subarray(srcOffset, srcOffset + elementBytes), outputStart + iAttribute * outputStride);
+            }
+            return;
+        }
         for (let iAttribute = 0; iAttribute < count; ++iAttribute) {
             const inBase = inputStride * iAttribute;
             const outBase = outputStride * iAttribute;
