@@ -91,6 +91,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '用纯整数 Rust WASM 替代 pngjs 行 filter 计算（结果字节完全一致，最终 PNG 压缩字节一致）',
     },
+    uvThreadpool16: {
+        key: 'COCOS_PERF_UV_THREADPOOL_16',
+        defaultEnabled: true,
+        description: '启动早期将 libuv 线程池 UV_THREADPOOL_SIZE 从默认 4 提高到 16（sharp PNG 编码等 native 任务在 4 线程池排队导致主进程 idle 等待；设 0 恢复默认）',
+    },
     mp3FastDuration: {
         key: 'COCOS_PERF_MP3_FAST_DURATION',
         defaultEnabled: true,

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 require('./core/base/perf-compile-cache').enablePerfCompileCache();
+require('./core/base/uv-pool-bootstrap').applyUvPoolBootstrap();
 require('./core/base/heap-size-bootstrap').applyMaxOldSpaceSizeBootstrap();
 /**
  * 运行时的命令行：加载这个模块就解析并执行 process.argv 里的命令。
