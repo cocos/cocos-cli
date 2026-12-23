@@ -5,7 +5,7 @@ import fs from 'fs-extra';
 import type { QuickPackLoader } from '@cocos/creator-programming-quick-pack/lib/loader';
 
 import type { ImportMap } from '../../builder/@types/protected';
-import { StatsQuery } from '@cocos/ccbuild';
+import { StatsQuery } from '../../engine/stats-query';
 import * as moduleSystem from '@cocos/module-system';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { buildSystemJsInWorker } from './systemjs-build';

@@ -26,6 +26,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'SystemJS 预览运行时包（@cocos/module-system 固定产物）在后台 worker_threads 中构建，不阻塞资产导入前的主线程串行初始化；消费方读取前等待就绪 Promise。设 0 恢复原主线程同步串行 await 构建',
     },
+    statsQueryLeafImport: {
+        key: 'COCOS_PERF_STATS_QUERY_LEAF_IMPORT',
+        defaultEnabled: true,
+        description: 'StatsQuery 从 @cocos/ccbuild 包内叶子模块路径加载，避免主线程冷启动顶层 import @cocos/ccbuild 根 barrel 连带加载 dts-bundler/tfig/额外 TS 副本；两者导出同一 StatsQuery 类对象。设 0 恢复原根 barrel 导入',
+    },
     gltfAccessorFastpath: {
         key: 'COCOS_PERF_GLTF_ACCESSOR_FASTPATH',
         defaultEnabled: true,
