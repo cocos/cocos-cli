@@ -16,6 +16,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '初始资源库导入期间合并脚本编译变更，由 afterStartDB 一次性全量构建',
     },
+    quickPackAsyncChunkWrite: {
+        key: 'COCOS_PERF_QUICK_PACK_ASYNC_CHUNK_WRITE',
+        defaultEnabled: true,
+        description: 'QuickPack build 期间 ChunkWriter.addChunk 将 chunk .js/.map 磁盘写入放入按目录合并 mkdir、限流 32 并发的 fs.promises 异步队列（内存 this._build.chunks 记录、chunkId 与 codeWithMap 字节保持原样），并在 QuickPack.build finally 中统一 await 落盘后再返回/抛错；build 外部调用与设 0 均完全走原 outputFileSync 同步写',
+    },
     serializeRawNoAlloc: {
         key: 'COCOS_PERF_SERIALIZE_RAW_NO_ALLOC',
         defaultEnabled: false,

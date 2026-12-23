@@ -28,6 +28,7 @@ import { existsSync } from 'fs';
 import { url2path } from '../utils/url2path';
 import Utils from '../../base/utils';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
+import { installQuickPackAsyncChunkWrite } from './quick-pack-async-write';
 import { ScriptTransformPool } from '../transform-pool';
 import { ModLoWorkerInitConfig, PrecompiledModuleItem } from '../transform-worker';
 import { clearEarlyPrecompilePromises, collectScriptCandidateUrls, getEarlyPrecompilePromise, startEarlyPrecompile } from '../early-precompile';
@@ -147,6 +148,7 @@ export class PackerDriver {
      * 创建 Packer 驱动器。
      */
     public static async create(projectPath: string, engineTsPath: string) {
+        installQuickPackAsyncChunkWrite();
         await scriptConfig.init();
         const tsBuilder = new TypeScriptConfigBuilder(projectPath, engineTsPath);
         PackerDriver._cceModuleMap = PackerDriver.queryCCEModuleMap();
