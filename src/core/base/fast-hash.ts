@@ -1,4 +1,5 @@
 import { isPerfSwitchEnabled } from './perf-switches';
+import { tryWasmMurmurHash2 } from './wasm-mesh-byte-ops';
 
 /**
  * 与引擎 `murmurhash2_32_gc` 在 `Uint8Array` 输入下完全等价的直接下标实现。
@@ -6,6 +7,12 @@ import { isPerfSwitchEnabled } from './perf-switches';
  * 本实现保持完全相同的乘法/移位/掩码运算，保证返回的 32 位哈希值逐位一致。
  */
 export function murmurHash2Uint8(input: Uint8Array, seed: number): number {
+    if (isPerfSwitchEnabled('wasmMeshByteOps')) {
+        const wh = tryWasmMurmurHash2(input, seed);
+        if (wh !== null) {
+            return wh;
+        }
+    }
     if (!isPerfSwitchEnabled('fastMurmurImul')) {
         return murmurHash2Uint8Legacy(input, seed);
     }

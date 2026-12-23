@@ -36,10 +36,15 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'glTF accessor 读取消除逐元素 DataView 分配（整数紧打包直接内存拷贝）',
     },
+    wasmMeshByteOps: {
+        key: 'COCOS_PERF_WASM_MESH_BYTE_OPS',
+        defaultEnabled: true,
+        description: '网格/顶点字节快路径组合：① mummer 哈希 murmurHash2Uint8 走 Rust WASM 原生 u32 wrapping_mul 循环（与 Legacy/Imul 30,000 组 fuzz 逐位 0 差异）；② accessor-reader 紧排 float32（inputStride===outputStride===elementBytes）用原生 Uint8Array.set 批量字节拷贝替代逐分量 getFloat32/setFloat32 循环（cyberpunk 6,681 个真实 accessor 共 117.8MiB 回放 0 字节差异）。设 0 恢复原 JS 哈希与 float32 分量循环路径',
+    },
     accessorWasmRowPack: {
         key: 'COCOS_PERF_ACCESSOR_WASM_ROW_PACK',
-        defaultEnabled: true,
-        description: 'accessor-reader 非 float 顶点行拷贝（accessorRowCopy 分支）改用 Rust+SIMD WASM 批量跨 stride 字节行搬运（复用预分配 WASM 线性内存、保留行间 padding，消除每行 subarray 视图对象分配）；WASM 缺失或异常时带 console.warn 回退原 subarray 循环；设 0 恢复原路径',
+        defaultEnabled: false,
+        description: '（实验默认关，设 1 显式开启）非 float 跨 stride rowCopy 分支的 Rust+SIMD WASM 行拷贝；字节 fuzz 全等但实测 cyberpunk 1,021 个 glTF 中非 float 跨 stride rowCopy 触发 0 次（全走紧排 .set），故后续独立 commit 设为默认关保留溯源；开启后 WASM 缺失或异常带 console.warn 回退原 subarray 循环',
     },
     effectLinkChildPool: {
         key: 'COCOS_PERF_EFFECT_LINK_CHILD_POOL',

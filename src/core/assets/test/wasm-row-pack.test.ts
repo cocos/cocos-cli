@@ -22,10 +22,10 @@ describe('WASM accessor row pack', () => {
         refreshPerfSwitchCache();
     });
 
-    it('is enabled by default and honors COCOS_PERF_* falsy values', () => {
+    it('defaults to off (opt-in; cold-start rowCopy branch has zero calls on cyberpunk) and honors falsy values', () => {
         delete process.env[key];
         refreshPerfSwitchCache();
-        expect(isPerfSwitchEnabled('accessorWasmRowPack')).toBe(true);
+        expect(isPerfSwitchEnabled('accessorWasmRowPack')).toBe(false);
         for (const v of ['0', 'false', 'off', 'no']) {
             process.env[key] = v;
             refreshPerfSwitchCache();
@@ -113,6 +113,8 @@ describe('WASM accessor row pack', () => {
     });
 
     it('falls back cleanly with a logged warning when span or switch requires JS path', () => {
+        process.env[key] = '1';
+        refreshPerfSwitchCache();
         const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
         try {
             const small = new Uint8Array(64);
