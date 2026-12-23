@@ -22,6 +22,23 @@ exports.convertFbxWithWasm = function(options) {
 `;
 
 describe('FbxWasmWorkerPool', () => {
+    it('worker offload switch defaults to false (opt-in) when env unset', () => {
+        const key = 'COCOS_PERF_FBX_WASM_WORKERS';
+        const saved = process.env[key];
+        try {
+            delete process.env[key];
+            let val = true;
+            jest.isolateModules(() => {
+                const ps = require('../../base/perf-switches');
+                ps.refreshPerfSwitchCache();
+                val = ps.isPerfSwitchEnabled('fbxWasmWorkers');
+            });
+            expect(val).toBe(false);
+        } finally {
+            if (saved !== undefined) process.env[key] = saved;
+        }
+    });
+
     let tmpDir: string;
     let mockModulePath: string;
     let pools: FbxWasmWorkerPool[];

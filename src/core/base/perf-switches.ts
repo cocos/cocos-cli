@@ -83,8 +83,8 @@ export const PERF_SWITCH_DEFINITIONS = {
     },
     fbxWasmWorkers: {
         key: 'COCOS_PERF_FBX_WASM_WORKERS',
-        defaultEnabled: true,
-        description: '将 FBX WASM 转换放入 worker_threads 线程池并行执行（每个 FBX 独立 outputDir，WASM 实例线程内独立），消除主线程同步阻塞；设 0 恢复原主线程同步 WASM 调用',
+        defaultEnabled: false,
+        description: '（实验，默认关）将 FBX WASM 转换放入 worker_threads 线程池并行执行：主线程 convertFbxWithWasm self 归零且输出字节一致，但 4 个额外线程在内存/swap 紧张环境推高 GC 与抖动，A/B 墙钟未正向；设 1 显式开启',
     },
     sharpTgaEncode: {
         key: 'COCOS_PERF_SHARP_TGA_ENCODE',
