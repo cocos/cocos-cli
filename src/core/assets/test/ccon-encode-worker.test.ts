@@ -90,10 +90,10 @@ describe('cconEncodeWorkers CCON binary worker pool', () => {
         (global as any).EditorExtends = savedEditorExtends;
     });
 
-    it('is defaultEnabled: true in central governance and honors falsy env values', () => {
+    it('is defaultEnabled: false after Wave 50 main A/B and honors falsy env values', () => {
         delete process.env[switchKey];
         refreshPerfSwitchCache();
-        expect(isPerfSwitchEnabled('cconEncodeWorkers')).toBe(true);
+        expect(isPerfSwitchEnabled('cconEncodeWorkers')).toBe(false);
         for (const falsy of ['0', 'false', 'off', 'no', ' OFF ']) {
             process.env[switchKey] = falsy;
             refreshPerfSwitchCache();
