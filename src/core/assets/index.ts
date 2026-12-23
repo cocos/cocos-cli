@@ -58,6 +58,7 @@ export {
     type AssetImportConflictCode,
     type AssetImportConflict,
     type AssetImportPlannedFile,
+    type AssetImportExternalRef,
     type AssetImportApplyOptions,
     type AssetImportRefreshFailure,
     type AssetImportApplyResult,

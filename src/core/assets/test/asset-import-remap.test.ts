@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { assetDBManager, assetManager, planAssetImportRemap, type AssetImportSelection } from '../index';
@@ -108,6 +108,57 @@ describe('host batch import', () => {
         expect(await batch.apply()).toMatchObject({ ok: false, conflicts: [{ code: 'STALE_PLAN' }] });
     });
 
+    it.each([false, true])('remaps compressed sub-assets and undeclared suffixes in JSON (overwrite %s)', async overwrite => {
+        const image = (uuid: string, suffix: string) => {
+            const meta = texture(uuid, 'hero', suffix);
+            return { ...meta, subMetas: { ...meta.subMetas, f9941: { uuid: uuid + '@f9941' } } };
+        };
+        const references = (uuid: string, nested: string) => [false, true].flatMap(min => {
+            const compressed = utils.UUID.compressUUID(uuid, min);
+            expect(compressed).toHaveLength(min ? 22 : 23);
+            return [compressed + '@f9941', compressed + nested, compressed + '@spriteFrame', uuid + '@fallback'];
+        });
+        put(sourceRoot, 'B/image.png', 'pixels', image(hero, '@a@b'));
+        put(sourceRoot, 'A/old.prefab', JSON.stringify(references(hero, '@a@b')));
+        if (overwrite) put(assetsRoot, 'Art/image.png', 'old', image(dest, '@existing'));
+        const batch = await ready(selections, overwrite);
+        await expect(batch.apply()).resolves.toMatchObject({ ok: true });
+        expect(JSON.parse(read('Scenes/old.prefab'))).toEqual(references(batch.uuidMap[hero], overwrite ? '@existing' : '@a@b'));
+    });
+
+    it('sniffs JSON in custom assets while preserving BOM, whitespace, and unrelated text', async () => {
+        const data = (uuid: string) => '\uFEFF \r\n\t{"__uuid__": "' + uuid + '"}\r\n';
+        put(sourceRoot, 'A/config.custom', data(hero), { uuid: 'custom', importer: 'custom' });
+        put(sourceRoot, 'A/array.custom', ' [' + JSON.stringify(hero) + ']');
+        put(sourceRoot, 'A/unrelated.custom', JSON.stringify({ text: 'literal ' + hero }));
+        const batch = await ready();
+        expect(batch.unremappedRefs).toEqual([]);
+        await expect(batch.apply()).resolves.toMatchObject({ ok: true });
+        expect(read('Scenes/config.custom')).toBe(data(batch.uuidMap[hero]));
+        expect(read('Scenes/array.custom')).toBe(' [' + JSON.stringify(batch.uuidMap[hero]) + ']');
+        expect(read('Scenes/unrelated.custom')).toBe(JSON.stringify({ text: 'literal ' + hero }));
+    });
+
+    it('reports internal UUIDs in opaque payloads and copies the bytes unchanged', async () => {
+        const text = 'export const ref = "' + hero + '@a@b"; // unrelated ' + dest;
+        const invalid = '{"ref":"' + hero + '",}';
+        // UTF-8 replacement decoding would incorrectly turn this into valid, rewritable JSON.
+        const binary = Buffer.from('{"data":"\xff","ref":"' + hero + '"}', 'latin1');
+        put(sourceRoot, 'A/data.ts', text);
+        put(sourceRoot, 'A/invalid.custom', invalid);
+        writeFileSync(join(sourceRoot, 'A/raw.bin'), binary);
+        const batch = await ready();
+        expect(batch.unremappedRefs).toEqual([
+            { target: 'Scenes/data.ts', ref: hero + '@a@b' },
+            { target: 'Scenes/invalid.custom', ref: hero },
+            { target: 'Scenes/raw.bin', ref: hero },
+        ]);
+        await expect(batch.apply()).resolves.toMatchObject({ ok: true });
+        expect(read('Scenes/data.ts')).toBe(text);
+        expect(read('Scenes/invalid.custom')).toBe(invalid);
+        expect(readFileSync(join(assetsRoot, 'Scenes/raw.bin'))).toEqual(binary);
+    });
+
     it('preserves anchors, comments and opaque fields while remapping selected scalars', async () => {
         const original = '\uFEFFformat: tscene\r\none: &ref {image: asset://hero@a@b} # keep\r\ntwo: *ref\r\n$raw: {image: asset://hero}\r\n';
         put(sourceRoot, 'A/Main.tscene', original);
@@ -188,6 +239,25 @@ describe('host batch import', () => {
         expect(read('Scenes/Main.tscene')).toBe(scene);
     });
 
+    it.each([true, false])('distinguishes omitted dependencies from external refs (same UUID %s)', async same => {
+        const target = 'Scenes/Main.tscene';
+        const conflict = same ? {} : { conflictingTargetUuid: dest };
+        put(sourceRoot, 'A/Main.tscene', scene + 'external: asset://outside\n');
+        put(assetsRoot, 'existing.png', 'target', { uuid: same ? hero : dest, userData: { alias: 'hero' } });
+        put(assetsRoot, 'b/child.tprefab', 'target', { uuid: same ? child : dest });
+        put(assetsRoot, 'B/image.png', 'target', { uuid: same ? hero : dest });
+        const batch = await ready([selections[0]]);
+        expect(batch.externalRefs).toEqual([
+            { target, ref: 'asset://hero@a@b', sourceOwner: 'B/image.png', sourceUuid: hero, ...conflict },
+            { target, ref: dbRef, sourceOwner: 'B/child.tprefab', sourceUuid: child, ...conflict },
+            { target, ref: 'uuid://' + script, sourceOwner: 'B/user.ts', sourceUuid: script },
+            { target, ref: 'uuid://' + hero + '@a@b', sourceOwner: 'B/image.png', sourceUuid: hero },
+            { target, ref: 'uuid://' + hero + '@spriteFrame', sourceOwner: 'B/image.png', sourceUuid: hero },
+            { target, ref: 'db://assets/B/image.png@spriteFrame', sourceOwner: 'B/image.png', sourceUuid: hero, ...conflict },
+            { target, ref: 'asset://outside' },
+        ]);
+    });
+
     it('merges directories and preserves existing main, nested and prefab identities and aliases', async () => {
         put(sourceRoot, 'B.meta', JSON.stringify({ uuid: 'source-folder', importer: 'directory' }));
         put(assetsRoot, 'Art.meta', JSON.stringify({ uuid: 'target-folder', importer: 'directory' }));
@@ -224,6 +294,38 @@ describe('host batch import', () => {
         });
     });
 
+    it.each([
+        ['text', 'A', 'old.prefab'],
+        ['json', 'B', 'child.tprefab'],
+    ])('checks expanded members against a %s project only when requested', async (mode, source, name) => {
+        put(root, 'settings/cocos.config.json', JSON.stringify({ sceneFormat: mode }));
+        const items = [{ source, target: 'Group' }];
+        const before = bytes(root);
+        await expect(plan(items)).resolves.toMatchObject({ ok: true });
+        await expect(planAssetImportRemap({ sourceRoot, assetsRoot, selections: items, checkProjectFormat: true })).resolves.toMatchObject({
+            ok: false, conflicts: [{ code: 'FORMAT_MISMATCH', path: 'Group/' + name, relatedPath: source + '/' + name }],
+        });
+        expect(bytes(root)).toEqual(before);
+    });
+
+    it.each([true, false])('rechecks project format for a mounted assets directory (logical project %s)', async logical => {
+        const project = logical ? join(root, 'linked') : root;
+        const mount = logical ? join(project, 'assets') : join(root, 'alias');
+        if (logical) {
+            put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+            put(root, 'settings/cocos.config.json', '{"sceneFormat":"json"}');
+        }
+        symlinkSync(assetsRoot, mount, 'junction');
+        const result = await planAssetImportRemap({
+            sourceRoot, assetsRoot: mount, selections: [selections[1]], checkProjectFormat: true,
+        });
+        if (!result.ok) throw new Error(JSON.stringify(result.conflicts));
+        put(project, 'settings/cocos.config.json', '{"sceneFormat":"json"}');
+        const before = bytes(assetsRoot);
+        await expect(result.plan.apply()).resolves.toMatchObject({ ok: false, conflicts: [{ code: 'STALE_PLAN' }] });
+        expect(bytes(assetsRoot)).toEqual(before);
+    });
+
     describe.each([false, true])('scene import format checks (overwrite %s)', overwrite => {
         const incoming = { uuid: '60000000-0000-4000-8000-000000000006' };
         const previous = { uuid: '70000000-0000-4000-8000-000000000007' };
@@ -255,6 +357,33 @@ describe('host batch import', () => {
             expect(read('Main.scene')).toBe('[]');
         });
     });
+
+    it.each([
+        ['item.custom', 'custom-a', 'custom-b'],
+        ['item.plist', 'particle', 'sprite-atlas'],
+    ])('rejects incompatible importers for %s before writing', async (name, incoming, previous) => {
+        put(sourceRoot, name, 'incoming', { uuid: main, importer: incoming });
+        put(assetsRoot, name, 'existing', { uuid: dest, importer: previous });
+        const before = bytes(root);
+        await expect(plan([{ source: name, target: name }], true)).resolves.toMatchObject({
+            ok: false, conflicts: [{
+                code: 'TARGET_COLLISION', path: name, relatedPath: name,
+                message: `Incompatible asset importer (${previous} -> ${incoming})`,
+            }],
+        });
+        expect(bytes(root)).toEqual(before);
+    });
+
+    it.each([['custom', 'custom'], ['*', 'custom'], ['custom', '*'], [undefined, 'custom'], ['custom', undefined]])(
+        'allows compatible or unspecified importers (%s, %s)', async (incoming, previous) => {
+            const name = 'item.custom';
+            put(sourceRoot, name, 'incoming', { uuid: main, importer: incoming });
+            put(assetsRoot, name, 'existing', { uuid: dest, importer: previous });
+            const batch = await ready([{ source: name, target: name }], true);
+            await expect(batch.apply()).resolves.toMatchObject({ ok: true });
+            expect(read(name)).toBe('incoming');
+            expect(JSON.parse(read(name + '.meta')).uuid).toBe(dest);
+        });
 
     it('refuses to overwrite an asset with a file missing source metadata', async () => {
         put(sourceRoot, 'flat.png', 'new');
@@ -377,6 +506,103 @@ describe('host batch import', () => {
         }
         expect(read(target)).toBe('concurrent');
         expect(readdirSync(assetsRoot)).toEqual(before);
+    });
+
+    describe.each([false, true])('rollback after a concurrent change (overwrite %s)', overwrite => {
+        async function failAfterImage(change: (path: string) => void) {
+            if (overwrite) put(assetsRoot, 'image.png', 'original', texture(dest, 'kept'));
+            const batch = await ready([
+                { source: 'B/image.png', target: 'image.png' },
+                { source: 'A/old.prefab', target: 'fail.prefab' },
+            ], overwrite);
+            const fs = require('node:fs/promises');
+            const link = fs.link;
+            const canonicalRoot = realpathSync.native(assetsRoot);
+            const path = join(canonicalRoot, 'image.png');
+            jest.spyOn(fs, 'link').mockImplementation((from, to) => {
+                if (basename(String(to)) === 'fail.prefab') {
+                    change(path);
+                    throw new Error('install failed');
+                }
+                return link(from, to);
+            });
+            const failure = await batch.apply().catch((error: Error) => error);
+            if (!(failure instanceof Error)) throw new Error('Expected rollback failure');
+            expect(failure.message).toContain('rollback incomplete');
+            expect(failure.message).toContain(path);
+            const backups = readdirSync(assetsRoot).filter(name => name.startsWith('.import-backup-'));
+            expect(backups).toHaveLength(overwrite ? 1 : 0);
+            if (overwrite) {
+                expect(read(backups[0])).toBe('original');
+                expect(failure.message).toContain(join(canonicalRoot, backups[0]));
+            }
+            expect(readdirSync(assetsRoot).filter(name => name.startsWith('.import-stage-'))).toEqual([]);
+            return failure.message;
+        }
+
+        it.each(['rename', 'in-place'])('preserves a same-size %s edit', async kind => {
+            await failAfterImage(path => {
+                // Both "writer" and the installed "pixels" are six bytes.
+                if (kind === 'in-place') writeFileSync(path, 'writer');
+                else {
+                    writeFileSync(path + '.new', 'writer');
+                    renameSync(path + '.new', path);
+                }
+            });
+            expect(read('image.png')).toBe('writer');
+            expect(readdirSync(assetsRoot).filter(name => name.startsWith('.import-undo-'))).toEqual([]);
+        });
+
+        it('distinguishes identical replacements by full 64-bit file index', async () => {
+            const fs = require('node:fs/promises');
+            const lstat = fs.lstat;
+            jest.spyOn(fs, 'lstat').mockImplementation(async (path, options) => {
+                const stat = await lstat(path, options);
+                // These two values are indistinguishable after conversion to Number.
+                const index = (value: bigint) => typeof stat.ino === 'bigint' ? value : Number(value);
+                const name = basename(String(path));
+                if (name === 'image.png') stat.ino = index(2n ** 53n);
+                if (name.startsWith('.import-undo-') && Number(stat.size) === 6) stat.ino = index(2n ** 53n + 1n);
+                // The unchanged sidecar still rolls back on a volume lacking an inode.
+                if (name === 'image.png.meta') stat.ino = index(0n);
+                return stat;
+            });
+            await failAfterImage(path => {
+                writeFileSync(path + '.new', 'pixels');
+                renameSync(path + '.new', path);
+            });
+            expect(read('image.png')).toBe('pixels');
+        });
+
+        it.each(['EPERM', 'EBUSY'])('leaves a locked file in place on %s', async code => {
+            const fs = require('node:fs/promises');
+            const rename = fs.rename;
+            jest.spyOn(fs, 'rename').mockImplementation((from, to) => {
+                if (basename(String(from)) === 'image.png' && basename(String(to)).startsWith('.import-undo-')) {
+                    throw Object.assign(new Error('locked'), { code });
+                }
+                return rename(from, to);
+            });
+            await failAfterImage(path => writeFileSync(path, 'writer'));
+            expect(read('image.png')).toBe('writer');
+        });
+
+        it('keeps both versions if another writer reclaims the original path during verification', async () => {
+            const fs = require('node:fs/promises');
+            const rename = fs.rename;
+            let retained = '';
+            jest.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+                await rename(from, to);
+                if (basename(String(from)) === 'image.png' && basename(String(to)).startsWith('.import-undo-')) {
+                    retained = String(to);
+                    writeFileSync(String(from), 'second', { flag: 'wx' });
+                }
+            });
+            const message = await failAfterImage(path => writeFileSync(path, 'first'));
+            expect(read('image.png')).toBe('second');
+            expect(readFileSync(retained, 'utf8')).toBe('first');
+            expect(message).toContain(retained);
+        });
     });
 
     it.each([true, false])('restores bytes and directories on install failure (overwrite %s)', async overwrite => {

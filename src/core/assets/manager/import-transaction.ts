@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, createReadStream } from 'node:fs';
+import { constants, createReadStream, type BigIntStats } from 'node:fs';
 import { copyFile, link, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, sep, win32 } from 'node:path';
 
@@ -94,6 +94,37 @@ async function restoreExclusive(backup: string, path: string) {
     await rm(backup);
 }
 
+/** Claim the path before checking it so a replacement cannot slip between verification and removal. */
+async function removeOwned(
+    path: string, quarantine: string, ownedStat: BigIntStats, size: bigint, expectedSha256: string,
+) {
+    try {
+        await rename(path, quarantine);
+    } catch (cause) {
+        if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return;
+        // In particular, a Windows writer can keep the file open (EPERM / EBUSY).
+        throw new Error(`Cannot verify ownership of ${path} during rollback: ${cause}`, { cause });
+    }
+    let owned = false;
+    try {
+        const current = await lstat(quarantine, { bigint: true });
+        owned = current.isFile() && current.size === size && current.dev === ownedStat.dev
+            && (ownedStat.ino === 0n || current.ino === ownedStat.ino)
+            && await hashImportFile(quarantine) === expectedSha256;
+    } catch {
+        // An unreadable file must be preserved just like a changed file.
+    }
+    if (!owned) {
+        try {
+            await installExclusive(quarantine, path);
+        } catch (cause) {
+            throw new Error(`Cannot restore ${path}. Concurrent change preserved at ${quarantine}`, { cause });
+        }
+    }
+    await rm(quarantine, { force: true });
+    if (!owned) throw new Error('Preserved concurrent change at ' + path);
+}
+
 /** Install individual members so merging a directory never removes unrelated project files. */
 export async function installImport(
     root: string, directories: Set<string>, files: Map<string, Buffer>, occupied: ImportInventory['entries'],
@@ -122,16 +153,27 @@ export async function installImport(
             } finally {
                 await handle.close();
             }
+            let rollbackConflict = false;
             if (occupied.has(target)) {
                 await rename(path, backup);
                 backups.push(backup);
-                undo.push(() => restoreExclusive(backup, path));
+                undo.push(async () => {
+                    if (rollbackConflict) throw new Error('Backup retained at ' + backup);
+                    await restoreExclusive(backup, path);
+                });
                 if (expected?.has(target) && (await hashImportFile(backup)) !== expected.get(target)) {
                     throw new ImportTargetChangedError(target);
                 }
             }
             await installExclusive(staged, path);
-            undo.push(() => rm(path, { force: true }));
+            const ownedStat = await lstat(path, { bigint: true });
+            const expectedSha256 = createHash('sha256').update(bytes).digest('hex');
+            const quarantine = join(dirname(path), '.import-undo-' + id + '-' + undo.length);
+            undo.push(async () => {
+                rollbackConflict = true;
+                await removeOwned(path, quarantine, ownedStat, BigInt(bytes.byteLength), expectedSha256);
+                rollbackConflict = false;
+            });
             await unlink(staged);
         }
     } catch (cause) {
