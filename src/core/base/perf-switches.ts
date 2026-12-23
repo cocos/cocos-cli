@@ -81,6 +81,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '使用 Rust+WASM 实现的 FBX-glTF-conv 替代原生 FBX-glTF-conv 子进程进行模型转换与动画烘焙（进程内 WebAssembly 执行，失败自动回退原生程序）',
     },
+    fbxWasmWorkers: {
+        key: 'COCOS_PERF_FBX_WASM_WORKERS',
+        defaultEnabled: true,
+        description: '将 FBX WASM 转换放入 worker_threads 线程池并行执行（每个 FBX 独立 outputDir，WASM 实例线程内独立），消除主线程同步阻塞；设 0 恢复原主线程同步 WASM 调用',
+    },
     sharpTgaEncode: {
         key: 'COCOS_PERF_SHARP_TGA_ENCODE',
         defaultEnabled: false,

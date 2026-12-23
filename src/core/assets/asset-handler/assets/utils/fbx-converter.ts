@@ -5,6 +5,7 @@ import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
 import fs, { pathExists } from 'fs-extra';
 import cp from 'child_process';
 import { i18nTranslate, linkToAssetTarget } from '../../utils';
+import { runFbxWasmInWorker } from './fbx-wasm-pool';
 import { I18nKeys } from '../../../../../i18n/types/generated';
 
 interface FbxWasmStats { wasmRuns: number; wasmOk: number; wasmFallback: number; wasmTotalMs: number }
@@ -22,6 +23,7 @@ interface FbxWasmModule {
 }
 
 let cachedWasmModule: FbxWasmModule | null | undefined;
+let cachedWasmModulePath: string | null = null;
 
 function resolveWasmConverter(): FbxWasmModule | null {
     if (cachedWasmModule !== undefined) return cachedWasmModule;
@@ -35,9 +37,11 @@ function resolveWasmConverter(): FbxWasmModule | null {
     candidates.push(ps.resolve(__dirname, '../../../../../../../fbx-gltf-conv-wasm'));
     for (const candidate of candidates) {
         try {
-            const mod = require(candidate);
+            const resolvedFile = require.resolve(candidate);
+            const mod = require(resolvedFile);
             if (mod && typeof mod.convertFbxWithWasm === 'function') {
                 cachedWasmModule = mod as FbxWasmModule;
+                cachedWasmModulePath = resolvedFile;
                 return cachedWasmModule;
             }
         } catch (err) {
@@ -78,12 +82,15 @@ export function createFbxConverter(options: {
                     fbxWasmStats.wasmRuns++;
                     const t0 = Date.now();
                     try {
-                        const wasmOk = await wasmMod.convertFbxWithWasm({
+                        const convOptions = {
                             source: asset.source,
                             outputDir,
                             preferLocalTimeSpan: options.preferLocalTimeSpan ?? true,
-                            unitConversion: options.unitConversion ?? 'geometry-level',
-                        });
+                            unitConversion: options.unitConversion ?? ('geometry-level' as const),
+                        };
+                        const wasmOk = (isPerfSwitchEnabled('fbxWasmWorkers') && cachedWasmModulePath)
+                            ? await runFbxWasmInWorker(cachedWasmModulePath, convOptions)
+                            : await wasmMod.convertFbxWithWasm(convOptions);
                         fbxWasmStats.wasmTotalMs += Date.now() - t0;
                         const outWasm = ps.join(outputDir, outFileName);
                         if (wasmOk && await pathExists(outWasm)) {
