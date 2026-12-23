@@ -91,6 +91,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '用纯整数 Rust WASM 替代 pngjs 行 filter 计算（结果字节完全一致，最终 PNG 压缩字节一致）',
     },
+    wasmAsciiRegexScan: {
+        key: 'COCOS_PERF_WASM_ASCII_REGEX_SCAN',
+        defaultEnabled: true,
+        description: '用 Rust WASM 字节级等价扫描器替代 UUID 字符串正则与 effect 死代码消除 sigRE 回溯匹配（sigRE 非 ASCII 自动回退原正则，失败 warn 回退）',
+    },
     wasmImageByteOps: {
         key: 'COCOS_PERF_WASM_IMAGE_BYTE_OPS',
         defaultEnabled: true,

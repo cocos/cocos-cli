@@ -3,6 +3,7 @@
 import type { CCON } from 'cc/editor/serialization';
 import i18n from '../../base/i18n';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
+import { tryGetDependUuidStringsWasm } from './assets/utils/wasm-ascii-scan';
 import Utils from '../../base/utils';
 import { MissingClass } from '../../engine/editor-extends/missing-reporter/missing-class-reporter';
 import { Asset } from '@cocos/asset-db';
@@ -31,6 +32,8 @@ export function i18nTranslate<Key extends I18nKeys>(
 }
 export function getDependUUIDList(content: string | CCON | Object, uuid?: string) {
     if (typeof content === 'string') {
+        const fastArr = tryGetDependUuidStringsWasm(content, uuid);
+        if (fastArr !== null) return fastArr;
         // 注意：此方法无法匹配出脚本引用的 uuid
         let arr = content.match(/[a-z0-9]{8}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{12}(@[a-z0-9]+){0,}/g);
         if (arr) {

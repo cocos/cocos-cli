@@ -4,6 +4,7 @@ const tokenizer = require('glsl-tokenizer/string');
 const parser = require('glsl-parser/direct');
 const mappings = require('./offline-mappings');
 const yaml = require('js-yaml');
+const { trySigMatchWasm } = require('../asset-handler/assets/utils/wasm-ascii-scan');
 
 const tabAsSpaces = 2;
 const plainDefineRE = /#define\s+(\w+)\s+(\w+)/g;
@@ -600,7 +601,9 @@ const eliminateDeadCode = (() => {
     let beg = 0;
     let end = 0;
     const recordBegin = (code, leftParen) => {
-        const cap = code.substring(end, leftParen).match(sigRE) || ['', ''];
+        const sub = code.substring(end, leftParen);
+        const fast = trySigMatchWasm(sub);
+        const cap = fast === undefined ? (sub.match(sigRE) || ['', '']) : (fast || ['', '']);
         name = cap[1];
         beg = leftParen - cap[0].length;
     };
