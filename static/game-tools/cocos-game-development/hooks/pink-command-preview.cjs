@@ -15,15 +15,51 @@ const gameplay = [
 ];
 const discussion = /解释|说明|介绍|如何|怎么|为什么|只读|讲解|讲讲|\b(?:explain|describe|how|why|what|read[- ]only)\b/i;
 
-// Inspect the action immediately following each negation. "Do not run unit
-// tests" and "no game changes" do not cancel a request to playtest.
-function skipsPlaytest(fragment) {
-    const action = fragment.trim().replace(/^(?:再|实际|自动|直接|去|actually\b)*/i, '').trimStart();
-    const verb = /^(?:运行|启动|执行|跑|测试|进行|做|(?:run(?:ning)?|launch(?:ing)?|test(?:ing)?|perform(?:ing)?|start(?:ing)?)\b)/i.exec(action);
+// Check the verb's direct target in both requests and opt-outs. Running or
+// skipping unit tests for a playtest report says nothing about launching it.
+function actionTarget(fragment) {
+    const action = fragment.trim().replace(/^(?:再|实际|自动|直接|亲自|帮我|先|去|在当前版本中?|actually\b)*/i, '').trimStart();
+    const verb = /^(?:运行|启动|执行|跑|测试|进行|做|(?:run(?:ning)?|launch(?:ing)?|test(?:ing)?|perform(?:ing)?|start(?:ing)?|conduct|execute|do)\b)/i.exec(action);
     const target = action.slice(verb?.[0].length ?? 0).trimStart()
-        .replace(/^(?:or|and)\s+/i, '').replace(/^(?:本轮|本次|这次|当前|这个|这款|(?:the|a|this)\s+)/i, '');
+        .replace(/^(?:or|and)\s+/i, '').replace(/^(?:一次|本轮|本次|这次|当前|这个|这款|(?:the|a|this|one)\s+)/i, '')
+        .replace(/^(?:quick|actual)\s+/i, '');
+    return { action, verb, target };
+}
+
+function skipsPlaytest(fragment) {
+    const { verb, target } = actionTarget(fragment);
     if (/^(?:试玩|玩通|验收|play[- ]?test(?:ing)?\b)/i.test(target)) return true;
     return Boolean(verb) && /^(?:$|游戏|项目|预览|(?:game|project|preview|it)\b)/i.test(target);
+}
+
+function joinedPlaytest(fragment) {
+    const { action, verb, target } = actionTarget(fragment);
+    if (verb) return /^(?:试玩|玩通|play[- ]?test\b)/i.test(target);
+    // A bare "playtest" can be a verb or a modifier in "playtest results".
+    return /^(?:试玩|玩通|play[- ]?test\b(?!\s+(?:results?|reports?|plans?|logs?|data|coverage)\b))/i.test(action);
+}
+
+// Preserve a coordinated instruction after a discussion, without turning
+// "explain how to build and run a playtest" into a request to execute it.
+const howTo = /如何|怎么|\bhow\s+(?:to|(?:do|can|should|would)\s+(?:I|we|you))\b/i;
+function discussionPlaytest(text) {
+    const [topic, ...joined] = text.split(/\band\b|并且?/i);
+    let instructions = howTo.test(topic);
+    let requested;
+    for (const clause of joined) {
+        const next = clause.search(discussion);
+        const request = (next < 0 ? clause : clause.slice(0, next)).trim();
+        const action = request.replace(/^(?:please\b|请)\s*/i, '');
+        const explaining = instructions && action === request;
+        if (next >= 0) instructions = howTo.test(clause);
+        if (explaining) continue;
+
+        // A negated verb can govern both actions ("don't run and playtest").
+        const [positive, ...excluded] = action.split(negation);
+        if (excluded.some(skipsPlaytest)) return false;
+        if (joinedPlaytest(positive)) requested = true;
+    }
+    return requested;
 }
 
 // This only decides whether an unchanged game needs a run. Edits and bound plans have their own checks.
@@ -38,6 +74,7 @@ function requiresPlaytest(prompt) {
         if (excluded.some(skipsPlaytest)) explicit = false;
         else if (playtest.test(request)) explicit = true;
         else if (gameplay.some(pattern => pattern.test(positive))) implied = true;
+        if (explanation >= 0) explicit = discussionPlaytest(part.slice(explanation)) ?? explicit;
     }
     return explicit ?? implied;
 }
