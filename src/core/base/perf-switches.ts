@@ -83,8 +83,8 @@ export const PERF_SWITCH_DEFINITIONS = {
     },
     sentryLazyInit: {
         key: 'COCOS_PERF_SENTRY_LAZY_INIT',
-        defaultEnabled: false,
-        description: '延迟初始化 Sentry：正常冷启动仅注册全局异常/拒绝日志监听，首次报错时才加载 @sentry/node，避免启动期 OTel require 钩子与网络开销',
+        defaultEnabled: true,
+        description: '延迟初始化 Sentry（默认开）：正常冷启动仅注册全局异常/拒绝日志监听，首次报错时才加载 @sentry/node，避免启动期 OTel require/fs/http 钩子与网络开销；设 0 恢复原立即初始化',
     },
     wasmPngFilter: {
         key: 'COCOS_PERF_WASM_PNG_FILTER',
