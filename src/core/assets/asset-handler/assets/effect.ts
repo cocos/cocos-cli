@@ -14,7 +14,8 @@ import {
 } from 'cc/editor/custom-pipeline';
 import { existsSync, readFileSync, readdirSync, writeFileSync, ensureDir, readJSON, writeFile } from 'fs-extra';
 import { basename, dirname, extname, join, relative, resolve } from 'path';
-import { buildEffect, options, addChunk } from '../../effect-compiler';
+import { buildEffect, buildEffectWithLinkPool, options, addChunk } from '../../effect-compiler';
+import { isPerfSwitchEnabled } from '../../../base/perf-switches';
 
 import { getDependUUIDList, openCode } from '../utils';
 import zlib from 'zlib';
@@ -106,6 +107,9 @@ export const EffectHandler: AssetHandler = {
         'build-effect': {
             async operator(name: string, effectContent: string) {
                 try {
+                    if (isPerfSwitchEnabled('effectLinkChildPool')) {
+                        return await buildEffectWithLinkPool(name, effectContent);
+                    }
                     return buildEffect(name, effectContent);
                 } catch (e) {
                     console.error(e);
@@ -166,7 +170,9 @@ async function generateEffectAsset(asset: IAsset, assetSourceFile: string, effec
     const name = path + (path.length ? '/' : '') + basename(effectSourceFile, extname(effectSourceFile));
 
     const content = readFileSync(effectSourceFile, { encoding: 'utf-8' });
-    const effect = buildEffect(name, content);
+    const effect = isPerfSwitchEnabled('effectLinkChildPool')
+        ? await buildEffectWithLinkPool(name, content)
+        : buildEffect(name, content);
 
     // 记录 effect 的头文件依赖
     forEach((db: AssetDB) => {

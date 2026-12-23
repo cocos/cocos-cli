@@ -27,6 +27,7 @@ export interface IEffectInfo {
 }
 
 export function buildEffect(name: string, content: string): IEffectInfo;
+export function buildEffectWithLinkPool(name: string, content: string): Promise<IEffectInfo>;
 
 export interface IEffectStripOptions {
     glsl1: boolean;

@@ -36,6 +36,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'glTF accessor 读取消除逐元素 DataView 分配（整数紧打包直接内存拷贝）',
     },
+    effectLinkChildPool: {
+        key: 'COCOS_PERF_EFFECT_LINK_CHILD_POOL',
+        defaultEnabled: true,
+        description: 'effect 导入器（effect.ts 两处 async 调用点）的 finalTypeCheck GL 编译/链接校验委派给最多 4 个短生命周期独立子进程并行执行（原版 stock gl.linkProgram，不改 gl 原型），主线程并行做其它导入工作，在写 library 前 await 本批校验结果；任何子进程异常/超时/失败项都回主线程原样跑原版同步 finalTypeCheck 兜底（失败日志与 throw 行为完全一致）；空闲 2s 自动 kill 子进程不残留内存；设 0 恢复原同步 buildEffect 内联校验',
+    },
     shaderNativeLink: {
         key: 'COCOS_PERF_SHADER_NATIVE_LINK',
         defaultEnabled: true,
