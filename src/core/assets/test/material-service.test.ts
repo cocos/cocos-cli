@@ -94,7 +94,11 @@ describe('material asset service', function () {
         const effect = new (globalThis as any).cc.EffectAsset();
         effect.techniques = [{ passes: [{
             program: 'custom',
-            properties: { TEST_FALLBACK: { type: 'boolean', value: [true] } },
+            properties: {
+                TEST_FALLBACK: { type: 'boolean', value: [true] },
+                TEST_EMPTY: { type: 'boolean', value: [false], editor: { tooltip: '' } },
+                TEST_EXPLICIT: { type: 'boolean', value: [true], editor: { tooltip: `i18n:${prefix}.TEST_FEATURE` } },
+            },
         }] }];
         effect.shaders = [{
             name: 'custom',
@@ -113,7 +117,11 @@ describe('material asset service', function () {
             const { defines, props } = encodeEffect(effect)[0].passes[0];
             expect(defines[0]).toMatchObject({ name: 'TEST_FEATURE', value: false, default: false });
             expect(defines.map(item => item.tooltip)).toEqual([expected, '', 'Custom hint', expected, undefined, undefined]);
-            expect(props[0]).toMatchObject({ name: 'TEST_FALLBACK', value: true, tooltip: 'English only' });
+            expect(props).toEqual(expect.arrayContaining([
+                expect.objectContaining({ name: 'TEST_FALLBACK', value: true, tooltip: 'English only' }),
+                expect.objectContaining({ name: 'TEST_EMPTY', tooltip: '' }),
+                expect.objectContaining({ name: 'TEST_EXPLICIT', tooltip: expected }),
+            ]));
         } finally {
             await i18n.setLanguage(previous);
         }
