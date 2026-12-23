@@ -12,7 +12,7 @@ import { AssetIndex, buildAssetIndex } from './asset-index';
 import { backfillAssetUuids } from './backfill';
 import { DiagnosticCode } from './codes';
 import { HEAD_FIELD, isObject, JsonObject } from './common';
-import { DecodeOptions, tsceneToSceneJson } from './decode';
+import { DecodeOptions, tsceneToSceneJson, UserField } from './decode';
 import { ensureFormatDefaults, FieldKind, loadFormatDefaults } from './defaults';
 import {
     DocumentError,
@@ -25,6 +25,8 @@ import {
 import { isTextSceneFile, resolveProjectMaxUnpackedFoldChainLength, textSceneKindOf } from './format-registry';
 import type { PrefabLoader } from './prefab-tree';
 import { closest } from './suggest';
+
+type UserFieldInfo = { public: string; kind: FieldKind; serialized?: string; alias?: string };
 
 export interface ProjectLookups {
     readonly projectPath: string;
@@ -40,8 +42,8 @@ export interface ProjectLookups {
     typeCidCandidates(name: string): string[] | undefined;
     fieldClass(cid: string, field: string): TriStateFieldClass;
     fieldIsPrimitive(cid: string, field: string): boolean;
-    resolveUserField(cid: string, field: string): { serialized: string; public: string; kind: FieldKind; isPrimitive: boolean } | undefined;
-    userFieldInfo(cid: string, serializedName: string): { public: string; kind: FieldKind } | undefined;
+    resolveUserField(cid: string, field: string): UserField | undefined;
+    userFieldInfo(cid: string, serializedName: string): UserFieldInfo | undefined;
     assetClass(url: string): string | undefined;
     typeNames(): string[];
     readonly layers: Readonly<Record<string, number>>;
@@ -80,6 +82,13 @@ function resolveScriptSourcePath(dbUrl: string, projectPath: string, enginePath:
     if (dbUrl.startsWith('db://assets/')) return join(resolve(projectPath), 'assets', dbUrl.slice('db://assets/'.length));
     if (dbUrl.startsWith('db://internal/')) return join(resolve(enginePath), 'editor', 'assets', dbUrl.slice('db://internal/'.length));
     return undefined;
+}
+
+function isPrimitiveField({ type, tsTypeHint }: FieldInfo): boolean {
+    if (type.kind === 'primitive' || type.kind === 'enum' || type.kind === 'bitmask') return true;
+    if (type.kind === 'array' && type.element.kind === 'primitive') return true;
+    // A bare @property with an empty array initializer has no runtime element type.
+    return tsTypeHint === 'string[]' && (type.kind === 'unknown' || (type.kind === 'array' && type.element.kind === 'unknown'));
 }
 
 export function createUserFieldResolver(
@@ -149,8 +158,6 @@ export function createUserFieldResolver(
         }
         return null;
     };
-    const isPrimitiveType = (type: FieldType): boolean =>
-        type.kind === 'primitive' || type.kind === 'enum' || type.kind === 'bitmask';
     const resolvePublicFieldLabel = (cid: string, serialized: string, field: FieldInfo): string => {
         if (field.public && field.public !== serialized) return field.public;
         if (serialized.startsWith('_') && serialized.length > 1) {
@@ -174,38 +181,34 @@ export function createUserFieldResolver(
     const resolveUserField = (
         cid: string,
         field: string,
-    ): { serialized: string; public: string; kind: FieldKind; isPrimitive: boolean } | undefined => {
+    ): UserField | undefined => {
         const md = getMetadata();
         let res = md.getField(cid, { public: field });
         if (res.status !== 'ok') res = md.getField(cid, { serialized: field });
         if (res.status !== 'ok') res = md.getField(cid, { alias: field });
-        if (res.status !== 'ok' && !field.startsWith('_')) {
-            const underscored = md.getField(cid, { serialized: `_${field}` });
-            if (underscored.status === 'ok') {
-                const f = underscored.value.field;
-                return {
-                    serialized: underscored.value.serialized,
-                    public: field,
-                    kind: fieldTypeToKind(f.type),
-                    isPrimitive: isPrimitiveType(f.type),
-                };
-            }
-        }
+        const underscored = res.status !== 'ok' && !field.startsWith('_');
+        if (underscored) res = md.getField(cid, { serialized: `_${field}` });
         if (res.status !== 'ok') return undefined;
         const { serialized, field: info } = res.value;
+        const fieldDefault = info.default.kind === 'static' ? info.default.value
+            : info.type.kind === 'primitive' ? { string: '', number: 0, boolean: false }[info.type.name] : undefined;
         return {
             serialized,
-            public: resolvePublicFieldLabel(cid, serialized, info),
+            public: underscored ? field : resolvePublicFieldLabel(cid, serialized, info),
             kind: fieldTypeToKind(info.type),
-            isPrimitive: isPrimitiveType(info.type),
+            isPrimitive: isPrimitiveField(info),
+            alias: info.aliases[0],
+            fieldDefault,
         };
     };
-    const userFieldInfo = (cid: string, serializedName: string): { public: string; kind: FieldKind } | undefined => {
+    const userFieldInfo = (cid: string, serializedName: string): UserFieldInfo | undefined => {
         const md = getMetadata();
         let res = md.getField(cid, { serialized: serializedName });
         if (res.status !== 'ok') res = md.getField(cid, { alias: serializedName });
         if (res.status !== 'ok') return undefined;
         return {
+            serialized: res.value.serialized,
+            alias: res.value.field.aliases[0],
             public: resolvePublicFieldLabel(cid, res.value.serialized, res.value.field),
             kind: fieldTypeToKind(res.value.field.type),
         };
@@ -277,8 +280,7 @@ export function createProjectLookups(options: {
         },
         fieldIsPrimitive(cid, field) {
             const found = getMetadata().getField(cid, { serialized: field });
-            const type = found.status === 'ok' ? found.value.field.type : undefined;
-            return type?.kind === 'primitive' || type?.kind === 'enum' || type?.kind === 'bitmask';
+            return found.status === 'ok' && isPrimitiveField(found.value.field);
         },
         resolveUserField: userFields.resolveUserField,
         userFieldInfo: userFields.userFieldInfo,

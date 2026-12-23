@@ -40,7 +40,7 @@ export interface EncodeOptions {
     assetUuid?: (url: string) => string | undefined;
     assetAlias?: (uuid: string) => string | undefined;
     typeName?: (cid: string) => string | undefined;
-    userField?: (cid: string, serializedName: string) => { public?: string; kind?: FieldKind } | undefined;
+    userField?: (cid: string, serializedName: string) => { public?: string; kind?: FieldKind; serialized?: string; alias?: string } | undefined;
     layers?: Readonly<Record<string, number>>;
     prefabLoader?: PrefabLoader;
     rekey?: boolean;
@@ -1210,6 +1210,14 @@ class Encoder {
         return info.fileId;
     }
 
+    private redundantAlias(object: JsonObject, key: string, serialized?: string, explicit?: Set<string>): boolean {
+        if (!serialized || serialized === key || !(serialized in object) || (explicit && !explicit.has(serialized))) return false;
+        if (!sameJson(object[key], object[serialized])) {
+            throw new EncodeError(`Conflicting values for ${object.__type__}.${serialized} and its former name ${key}`);
+        }
+        return true;
+    }
+
     private componentBlock(index: number, node: PlacedNode): WValue {
         const object = this.objects[index];
         const cid = String(object.__type__);
@@ -1257,6 +1265,7 @@ class Encoder {
                 if (name === '__scriptAsset' && !builtin) continue;
                 if (explicit && !explicit.has(name)) continue;
                 const resolved = this.options.userField?.(cid, name);
+                if (this.redundantAlias(object, name, resolved?.serialized, explicit)) continue;
                 const outName = (resolved?.public && resolved.public !== name ? resolved.public : undefined)
                     ?? tsceneFieldNames?.[name]
                     ?? name;
@@ -1569,6 +1578,7 @@ class Encoder {
         } else {
             for (const key of Object.keys(value)) {
                 if (key === '__type__') continue;
+                if (this.redundantAlias(value, key, this.options.userField?.(type, key)?.serialized)) continue;
                 if (key.startsWith('$')) extra.set(key, this.encodeValue(value[key], null));
                 else map.set(key, this.encodeValue(value[key], null));
             }

@@ -1,4 +1,5 @@
 import { DiagnosticCode } from '../codes';
+import { loadFormatDefaults } from '../defaults';
 import { JsonObject, JsonValue } from '../document';
 import { buildInstanceLayout, hasPrefabInstances } from '../instances';
 import { deref, getTarget, isLiveObject, LiveObject, LiveValue, PrefabLoader } from '../prefab-tree';
@@ -89,7 +90,7 @@ export function checkInstanceOverrides(
             if (record && !resolve(ref)) missing(record, indexOf(ref), 'removed component');
         }
     }
-    if (options.targets) {
+    if (options.targets || checker) {
         const rootPrefab = deref(layout.root._prefab);
         for (const ref of list(rootPrefab?.targetOverrides)) {
             const entry = deref(ref);
@@ -100,10 +101,11 @@ export function checkInstanceOverrides(
             if (sourceInfo) {
                 const sourceInstance = deref(deref(source?._prefab)?.instance);
                 const sourceMap = sourceInstance ? layout.expander.targetMapOf(sourceInstance) : undefined;
-                if (sourceMap) {
+                if (!sourceMap) source = undefined;
+                else {
                     const found = getTarget(list(sourceInfo.localID) as string[], sourceMap);
                     source = found instanceof Map ? undefined : found;
-                    if (!source) {
+                    if (!source && options.targets) {
                         reporter.report(
                             DiagnosticCode.REF_BROKEN,
                             `The target override source ${JSON.stringify(list(sourceInfo.localID))} does not exist in the source prefab`,
@@ -113,20 +115,21 @@ export function checkInstanceOverrides(
                         );
                     }
                 }
-            } else if (!source) {
+            } else if (!source && options.targets) {
                 reporter.report(DiagnosticCode.REF_BROKEN, 'The target override source does not exist', [index, 'source']);
             }
             const targetRoot = deref(entry.target);
             const targetInfo = deref(entry.targetInfo);
             const targetInstance = deref(deref(targetRoot?._prefab)?.instance);
             const targetMap = targetInstance ? layout.expander.targetMapOf(targetInstance) : undefined;
-            if (!targetRoot) {
+            if (options.targets && !targetRoot) {
                 reporter.report(DiagnosticCode.REF_BROKEN, 'The target override target does not exist', [index, 'target']);
-            } else if (!targetInfo) {
+            } else if (options.targets && !targetInfo) {
                 reporter.report(DiagnosticCode.REF_BROKEN, 'The target override targetInfo is missing', [index, 'targetInfo']);
-            } else if (targetMap) {
+            } else if (targetMap && targetInfo) {
                 const found = getTarget(list(targetInfo.localID) as string[], targetMap);
                 if (!found || found instanceof Map) {
+                    if (!options.targets) continue;
                     reporter.report(
                         DiagnosticCode.REF_BROKEN,
                         `The target override target ${JSON.stringify(list(targetInfo.localID))} does not exist in the source prefab`,
@@ -134,6 +137,15 @@ export function checkInstanceOverrides(
                         'value',
                         { prefabInternal: true },
                     );
+                } else if (checker && typeof source?.__type__ === 'string' && typeof found.__type__ === 'string') {
+                    // TargetOverrideInfo replaces a null placeholder at runtime. Validate
+                    // the referenced class without copying the expanded prefab graph.
+                    const fields = list(entry.propertyPath).map(String);
+                    if (!fields.length) continue;
+                    // Runtime property paths use public names, unlike serialized fields.
+                    const table = loadFormatDefaults().classes.get(source.__type__);
+                    fields[0] = table?.byPublic.get(fields[0])?.name ?? fields[0];
+                    checker.checkOverride(source.__type__, fields, { __type__: found.__type__ }, [index, 'targetInfo']);
                 }
             }
         }

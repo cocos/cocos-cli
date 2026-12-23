@@ -178,6 +178,7 @@ function extractTsAnnotationHint(member: any): string | undefined {
     if (ann.type === 'TSTypeReference' && ann.typeName?.type === 'Identifier') return ann.typeName.name;
     if (ann.type === 'TSArrayType') {
         const inner = ann.elementType;
+        if (inner?.type === 'TSStringKeyword') return 'string[]';
         if (inner?.type === 'TSTypeReference' && inner.typeName?.type === 'Identifier') return `${inner.typeName.name}[]`;
     }
     if (ann.type === 'TSUnionType') {

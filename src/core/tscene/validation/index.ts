@@ -204,6 +204,13 @@ function fromCompiler(
         ...(item.candidates?.length ? { candidates: item.candidates } : {}),
         ...(item.prefabInternal ? { prefabInternal: true } : {}),
     };
+    const pointer = pointerAt(item.offset);
+    // A repaired or unused $types entry has no unresolved component in the document.
+    if (item.code === DiagnosticCode.TYPE_UNKNOWN && item.severity === 'warning' && pointer?.startsWith('/$types/')) {
+        return diagnostic(DiagnosticCode.TYPE_UNKNOWN, message, displayFile, source, item.offset, pointer, {
+            objectIndex: null, severity: 'warning', ...extra,
+        });
+    }
     if (item.code === DiagnosticCode.TYPE_UNKNOWN && (metadata.info.tier0Status !== 'ok' || metadata.info.rosterOpen)) {
         const reason = metadata.info.tier0Status !== 'ok' ? 'tier0-missing' as const : 'roster-open' as const;
         return diagnostic(
@@ -216,7 +223,6 @@ function fromCompiler(
             { objectIndex: null, coverageReason: reason, byteAffecting: false },
         );
     }
-    const pointer = pointerAt(item.offset);
     const segments = pointer ? pointer.slice(1).split('/').map(p => p.replace(/~1/g, '/').replace(/~0/g, '~')) : [];
     const leafField = ([
         DiagnosticCode.FIELD_UNKNOWN,
@@ -725,9 +731,24 @@ export function validateTsceneFile(
         ? strictLoaded
         : loadTsceneDocument(file, text, project, { sceneUuid: metaUuidOf(file), tolerantOverrides: true });
     const pointerAt = pointersOf(text);
+    const mergedCompilerDiags = [...strictDiagnostics];
+    if (!strictLoaded.ok) {
+        const seen = new Set(strictDiagnostics.map(d => `${d.code}\0${d.offset ?? ''}\0${d.message}`));
+        // The tolerant pass can reach typed fields even when an earlier override
+        // stopped strict decoding. Keep those diagnostics even if both passes fail.
+        const additional = loaded.ok ? loaded.document.tscene!.diagnostics : loaded.diagnostics;
+        for (const item of additional) {
+            const key = `${item.code}\0${item.offset ?? ''}\0${item.message}`;
+            if (!seen.has(key)) {
+                seen.add(key);
+                // fromCompiler restores the strict severity for tolerated overrides.
+                mergedCompilerDiags.push(item);
+            }
+        }
+    }
     if (!loaded.ok) {
         const diagnostics = sortDiagnostics(
-            strictDiagnostics.map(item => fromCompiler(item, displayFile, loaded.source, metadata, pointerAt)),
+            mergedCompilerDiags.map(item => fromCompiler(item, displayFile, loaded.source, metadata, pointerAt)),
         );
         const checked: Rule[] = diagnostics.some(item => item.code === DiagnosticCode.JSON_SYNTAX) ? [] : ['json'];
         const coverage = {
@@ -741,22 +762,6 @@ export function validateTsceneFile(
     const tree = buildSceneTree(document);
     const reporter = new Reporter(displayFile, document, tree);
     const compiled = document.tscene!;
-    const mergedCompilerDiags = [...strictDiagnostics];
-    if (!strictLoaded.ok) {
-        const seen = new Set(strictDiagnostics.map(d => `${d.code}\0${d.offset ?? ''}\0${d.message}`));
-        for (const item of compiled.diagnostics) {
-            const key = `${item.code}\0${item.offset ?? ''}\0${item.message}`;
-            if (!seen.has(key)) {
-                seen.add(key);
-                // Restore canonical strict severity (fromCompiler maps via DIAGNOSTICS[code].severity)
-                // so tolerant-only discoveries (e.g. local REF_BROKEN or inherited FILE_ID_DUPLICATE) never leak as warnings.
-                mergedCompilerDiags.push({
-                    ...item,
-                    severity: item.code in DIAGNOSTICS ? DIAGNOSTICS[item.code as DiagnosticCode].severity : item.severity,
-                });
-            }
-        }
-    }
     reporter.diagnostics.push(...mergedCompilerDiags.map(item => fromCompiler(item, displayFile, source, metadata, pointerAt)));
     for (const range of compiled.raw) {
         reporter.diagnostics.push(

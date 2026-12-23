@@ -1,7 +1,8 @@
 import { isObject, isReference, Json, JsonObject } from './common';
 import { TEXT_EXTRAS_KEY } from './format-registry';
 import { loadFormatDefaults } from './defaults';
-import { readField, withFill } from './encode';
+import { EncodeOptions, readField, withFill } from './encode';
+import { isValueTypeObject, sameJson } from './values';
 import {
     children,
     components,
@@ -35,6 +36,8 @@ import {
  * (a whole-project migration regenerates them).
  */
 export interface EquivalenceOptions {
+    /** User field aliases for comparing old single-key saves with dual-written fields. */
+    userField?: EncodeOptions['userField'];
     /** UUID of a `db://` path, for references that only carry `__path__`. */
     assetUuid?: (url: string) => string | undefined;
     limit?: number;
@@ -392,8 +395,17 @@ function compareDocuments(a: JsonObject[], b: JsonObject[], options: Equivalence
             for (const field of known.fields) {
                 if (ignored.has(field.name)) continue;
                 const fill = 'value' in field.default ? field.default.value as Json : undefined;
-                const vx = withFill(readBuiltin(x, field), fill);
-                const vy = withFill(readBuiltin(y, field), fill);
+                // Older Creator JSON can omit the marker on a complete value object.
+                // Only infer it for an exact numeric shape in a declared value field.
+                const normalize = (value: Json | undefined) => {
+                    if (field.kind && 'value' in field.kind && isObject(value) && !('__type__' in value)) {
+                        const typed = { __type__: field.kind.value, ...value };
+                        if (isValueTypeObject(typed, field.kind.value, defaults)) return typed;
+                    }
+                    return value;
+                };
+                const vx = normalize(withFill(readBuiltin(x, field), fill));
+                const vy = normalize(withFill(readBuiltin(y, field), fill));
                 if (vx === undefined && vy === undefined) continue;
                 // A reference that a fresh instance leaves unset loads as no object whether it is saved as `null` or
                 // not at all (Creator saves a scene instance's `prefabRootNode: null`; `.tscene` does not write it).
@@ -421,7 +433,15 @@ function compareDocuments(a: JsonObject[], b: JsonObject[], options: Equivalence
             const fill = fallback && 'value' in fallback ? fallback.value as Json : undefined;
             const vx = key in x ? x[key] : fill;
             const vy = key in y ? y[key] : fill;
-            if (vx === undefined || vy === undefined) { differ(`${path}.${key}`, vx === undefined ? 'missing on the left' : 'missing on the right'); continue; }
+            if (vx === undefined || vy === undefined) {
+                const field = type ? options.userField?.(type, key) : undefined;
+                const other = field?.serialized === key ? field.alias : field?.alias === key ? field.serialized : undefined;
+                const both = vx === undefined ? y : x;
+                // Only skip a redundant copy. The common key still goes through full graph comparison.
+                if (other && other in x && other in y && sameJson(both[key], both[other])) continue;
+                differ(`${path}.${key}`, vx === undefined ? 'missing on the left' : 'missing on the right');
+                continue;
+            }
             if (addedPrefabInfo(key, vx, vy)) continue;
             if (key === '__editorExtras__') { compareValues(stripExtras(vx), stripExtras(vy), `${path}.${key}`); continue; }
             const keyQuantifiable = quantifiable || (type === 'CCPropertyOverrideInfo' && key === 'value' && Array.isArray(x.propertyPath) && QUANTIFIABLE.has(String(x.propertyPath[0])));

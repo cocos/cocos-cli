@@ -6,6 +6,7 @@ import { JsonDocument, JsonObject, JsonValue, jsonPointer } from '../document';
 import { createAssetIndexLookup, isAssetReferenceObject, ReferenceDiagnostic, resolveAssetReferences } from '../ref-resolver';
 import { parseYamlSubset, YEntry, YValue } from '../yaml-subset';
 import { intendedFields } from '../suggest';
+import { isValueTypeObject } from '../values';
 import { Diagnostic, diagnostic, locateInJson, Path, Reporter } from './diagnostic';
 
 const MAX_ARRAY_LENGTH = 0xffffffff;
@@ -70,11 +71,8 @@ function resolveAssetEntry(value: JsonObject, assets: AssetIndex): AssetEntry | 
     return undefined;
 }
 
-export function checkReferences(reporter: Reporter, assets: AssetIndex): ReferenceDiagnostic[] {
+export function checkObjectReferences(reporter: Reporter) {
     const objects = reporter.document.objects;
-    const lookup = createAssetIndexLookup(assets);
-    const text = reporter.document.format === 'tscene';
-    const options = { preferProjectAlias: text, allowBareInternalPath: text };
     const path: Path = [];
     const visitIdRefs = (value: JsonValue) => {
         if (Array.isArray(value)) {
@@ -113,7 +111,14 @@ export function checkReferences(reporter: Reporter, assets: AssetIndex): Referen
         }
         path.pop();
     });
+}
 
+export function checkReferences(reporter: Reporter, assets: AssetIndex): ReferenceDiagnostic[] {
+    checkObjectReferences(reporter);
+    const objects = reporter.document.objects;
+    const lookup = createAssetIndexLookup(assets);
+    const text = reporter.document.format === 'tscene';
+    const options = { preferProjectAlias: text, allowBareInternalPath: text };
     const defaults = text ? loadFormatDefaults() : undefined;
     const resolved = resolveAssetReferences(objects as unknown as JsonValue, lookup, options);
     for (const refDiag of resolved.diagnostics) {
@@ -321,6 +326,20 @@ export class FieldChecker {
         const path: Path = [];
         this.reporter.document.objects.forEach((object, index) => {
             if (index === 0 || skipTypes.has(object.__type__ as string)) return;
+            if (object.__type__ === 'cc.Node' || object.__type__ === 'cc.Scene' || object.__type__ === 'cc.MountedComponentsInfo') {
+                const key = object.__type__ === 'cc.MountedComponentsInfo' ? 'components' : '_components';
+                const refs = object[key];
+                if (Array.isArray(refs)) refs.forEach((ref, item) => {
+                    const target = isObject(ref) && typeof ref.__id__ === 'number' ? this.reporter.document.objects[ref.__id__] : undefined;
+                    const cid = target?.__type__;
+                    if (typeof cid !== 'string') return;
+                    const cls = this.lineage(cid);
+                    if (cls && cls.kind !== 'component' && !cls.cids.has('cc.Component')) {
+                        this.reporter.report(DiagnosticCode.TYPE_MISMATCH, `${cid} is not a Component`, [index, key, item]);
+                    }
+                });
+            }
+            if (typeof object.__type__ !== 'string') return;
             if (this.reporter.document.tscene && !this.reporter.document.json.rangeOf(object)) return;
             path.push(index);
             this.checkObject(object.__type__ as string, object, path, true);
@@ -618,7 +637,9 @@ export class FieldChecker {
                 }
             }
             path.push(key);
-            this.checkValue(effectiveType, value, path);
+            if (!(value === null && effectiveType.kind === 'class' && field.default.kind === 'static' && field.default.value === null)) {
+                this.checkValue(effectiveType, value, path);
+            }
             path.pop();
         }
     }
@@ -667,7 +688,7 @@ export class FieldChecker {
                 }
                 const symbols = Object.values(type.symbols);
                 if (symbols.includes(value)) return;
-                if (type.dynamic) {
+                if (type.dynamic && typeof value === 'number') {
                     this.reporter.report(
                         DiagnosticCode.METADATA_INSUFFICIENT,
                         `${JSON.stringify(value)} is not a known symbol of a dynamic enum; cannot verify statically`,
@@ -742,6 +763,11 @@ export class FieldChecker {
     }
 
     private checkClass(cid: string, value: JsonValue, path: Path) {
+        const defaults = loadFormatDefaults();
+        if (defaults.valueTypes[cid]) {
+            if (!isValueTypeObject(value, cid, defaults)) this.mismatch(`a complete inline ${cid}`, value, path);
+            return;
+        }
         if (value === null) return;
         if (!isObject(value)) {
             this.mismatch(cid, value, path);
@@ -750,7 +776,11 @@ export class FieldChecker {
         if ('__id__' in value) {
             const target = typeof value.__id__ === 'number' ? this.reporter.document.objects[value.__id__] : undefined;
             if (!target) return;
-            const ok = this.compatible(target.__type__ as string, cid);
+            if (typeof target.__type__ !== 'string') {
+                this.mismatch(cid, value, path);
+                return;
+            }
+            const ok = this.compatible(target.__type__, cid);
             if (ok === false) {
                 this.reporter.report(DiagnosticCode.TYPE_MISMATCH, `Expected ${cid}, the reference points to ${target.__type__}`, path);
             } else if (ok === undefined) {
