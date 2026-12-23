@@ -16,6 +16,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '初始资源库导入期间合并脚本编译变更，由 afterStartDB 一次性全量构建',
     },
+    fsExistsAsyncStat: {
+        key: 'COCOS_PERF_FS_EXISTS_ASYNC_STAT',
+        defaultEnabled: true,
+        description: '在 fsAsyncExists 开启时，fsExists 由 fs.promises.access（不存在时 reject Error 走 handleErrorFromBinding 抛异常）改为 fs.promises.stat(path, { throwIfNoEntry: false })（C++ 层对 ENOENT/ENOTDIR 直接 resolve undefined 不抛异常），返回 st !== undefined；消除 reset/deleteFromLibrary 冷启动上万次失败 access 探测的 Error 构造与异常开销。设 0 回到原 access 路径',
+    },
     shaderPoolPrewarm: {
         key: 'COCOS_PERF_SHADER_POOL_PREWARM',
         defaultEnabled: true,

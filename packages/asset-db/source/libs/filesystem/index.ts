@@ -1,7 +1,7 @@
 'use strict';
 
 import { normalize } from 'path';
-import { promises as fsPromises } from 'fs';
+import { promises as fsPromises, Stats } from 'fs';
 import { LocalAssetFileSystemProvider } from './local-provider';
 import {
     IAssetDeleteOptions,
@@ -138,8 +138,33 @@ export function isFsAsyncExistsEnabled(): boolean {
     return !FS_EXISTS_FALSY.includes(raw.trim().toLowerCase());
 }
 
+export const FS_EXISTS_ASYNC_STAT_DEFAULT = true;
+const FS_EXISTS_ASYNC_STAT_KEY = 'COCOS_PERF_FS_EXISTS_ASYNC_STAT';
+
+export function isFsExistsAsyncStatEnabled(): boolean {
+    const raw = process.env[FS_EXISTS_ASYNC_STAT_KEY];
+    if (raw === undefined || raw === '') {
+        return FS_EXISTS_ASYNC_STAT_DEFAULT;
+    }
+    return !FS_EXISTS_FALSY.includes(raw.trim().toLowerCase());
+}
+
 export async function fsExists(path: string) {
     if (isFsAsyncExistsEnabled()) {
+        if (isFsExistsAsyncStatEnabled()) {
+            try {
+                // stat({ throwIfNoEntry: false }) 在 C++ 绑定层对 ENOENT/ENOTDIR 直接 resolve undefined，
+                // 不构造 Error、不经 handleErrorFromBinding/ErrorCaptureStackTrace 抛异常，避免大量失败探测的异常开销。
+                const st = await (fsPromises.stat as unknown as (target: string, options: { throwIfNoEntry: boolean }) => Promise<Stats | undefined>)(path, { throwIfNoEntry: false });
+                return st !== undefined;
+            } catch (error) {
+                // 非 ENOENT/ENOTDIR 错误（如权限错误）仍 reject 进此分支：与原 access 一致返回 false 并打 debug 日志
+                if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+                    console.debug(`[fs-async-exists] stat failed on ${path}, fallback to false:`, (error as Error)?.message || String(error));
+                }
+                return false;
+            }
+        }
         try {
             await fsPromises.access(path);
             return true;
