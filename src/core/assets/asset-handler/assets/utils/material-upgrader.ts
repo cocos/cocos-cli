@@ -1,6 +1,8 @@
 import { queryAsset, Asset } from '@cocos/asset-db';
 import { EffectAsset } from 'cc';
 import { readJSONSync, existsSync } from 'fs-extra';
+import { statSync, Stats } from 'node:fs';
+import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
 
 const auxMap: Record<string, string> = { x: 'r', y: 'g', z: 'b', w: 'a', r: 'x', g: 'y', b: 'z', a: 'w' };
 function getVectorComponent(v: Record<string, number>, c: string) {
@@ -91,6 +93,51 @@ interface IPassInfo extends CCPassInfo {
     };
 }
 
+const MAX_EFFECT_MIGRATION_CACHE_ENTRIES = 256;
+const effectLibraryCache = new Map<string, { mtimeMs: number; size: number; effect: EffectAsset }>();
+
+export function clearEffectMigrationCache(): void {
+    effectLibraryCache.clear();
+}
+
+function readEffectLibraryOriginal(effectPath: string, effectSource: string): EffectAsset | null {
+    if (!existsSync(effectPath)) {
+        console.error(`upgradeProperties: the library json of effect(${effectSource}) not found, upgrade skipped`);
+        return null;
+    }
+    return readJSONSync(effectPath) as EffectAsset;
+}
+
+function statEffectLibrary(filePath: string): Stats | null {
+    try {
+        return statSync(filePath, { throwIfNoEntry: false }) || null;
+    } catch (err) {
+        console.debug(`[effect-migration-cache] stat failed for ${filePath}: ${(err as Error)?.message || err}`);
+        return null;
+    }
+}
+
+function readEffectLibraryCached(effectPath: string, effectSource: string): EffectAsset | null {
+    const st = statEffectLibrary(effectPath);
+    if (!st) {
+        console.error(`upgradeProperties: the library json of effect(${effectSource}) not found, upgrade skipped`);
+        return null;
+    }
+    const cached = effectLibraryCache.get(effectPath);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        return cached.effect;
+    }
+    const effect = readJSONSync(effectPath) as EffectAsset;
+    if (effectLibraryCache.size >= MAX_EFFECT_MIGRATION_CACHE_ENTRIES) {
+        const oldestKey = effectLibraryCache.keys().next().value;
+        if (oldestKey !== undefined) {
+            effectLibraryCache.delete(oldestKey);
+        }
+    }
+    effectLibraryCache.set(effectPath, { mtimeMs: st.mtimeMs, size: st.size, effect });
+    return effect;
+}
+
 export async function upgradeProperties(material: any, asset: Asset) {
     const uuid = asset.uuid;
     const effectID = material._effectAsset && material._effectAsset.__uuid__;
@@ -103,11 +150,12 @@ export async function upgradeProperties(material: any, asset: Asset) {
         return false;
     }
     const effectPath = effectInfo.library + '.json';
-    if (!existsSync(effectPath)) {
-        console.error(`upgradeProperties: the library json of effect(${effectInfo.source}) not found, upgrade skipped`);
+    const effect = isPerfSwitchEnabled('effectMigrationCache')
+        ? readEffectLibraryCached(effectPath, effectInfo.source)
+        : readEffectLibraryOriginal(effectPath, effectInfo.source);
+    if (!effect) {
         return false;
     }
-    const effect = readJSONSync(effectPath) as EffectAsset;
     const passes = effect.techniques[material._techIdx].passes;
     // user defined migration support
     for (let i = 0; i < passes.length; i++) {

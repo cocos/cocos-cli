@@ -16,6 +16,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '初始资源库导入期间合并脚本编译变更，由 afterStartDB 一次性全量构建',
     },
+    effectMigrationCache: {
+        key: 'COCOS_PERF_EFFECT_MIGRATION_CACHE',
+        defaultEnabled: true,
+        description: '材质升级 upgradeProperties 按 effect library json 路径+mtimeMs+size 缓存已解析 EffectAsset（上限 256 条 FIFO，只读不改写），替代每个材质重复 existsSync+readJSONSync 同步读同一 effect 库 JSON；设 0 恢复原每材质同步重读路径',
+    },
     quickPackAsyncChunkWrite: {
         key: 'COCOS_PERF_QUICK_PACK_ASYNC_CHUNK_WRITE',
         defaultEnabled: true,
