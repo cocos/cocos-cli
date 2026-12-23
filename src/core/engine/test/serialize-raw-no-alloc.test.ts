@@ -133,16 +133,16 @@ describe('serialize raw fast path without per-field options allocation', () => {
         refreshPerfSwitchCache();
     });
 
-    it('defaults to enabled when env unset', () => {
+    it('defaults to disabled when env unset after Wave 31 wall-clock A/B', () => {
         delete process.env[key];
         refreshPerfSwitchCache();
-        let v = false;
+        let v = true;
         jest.isolateModules(() => {
             const ps = require('../../base/perf-switches');
             ps.refreshPerfSwitchCache();
             v = ps.isPerfSwitchEnabled('serializeRawNoAlloc');
         });
-        expect(v).toBe(true);
+        expect(v).toBe(false);
     });
 
     it('produces byte-identical JSON to legacy path across exporting/compression/minify combinations', () => {
