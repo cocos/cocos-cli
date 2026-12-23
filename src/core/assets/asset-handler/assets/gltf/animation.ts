@@ -8,7 +8,7 @@ import {
 } from 'cc/editor/embedded-player';
 import { additiveSettingsTag } from 'cc/editor/exotic-animation';
 import { pathToFileURL } from 'url';
-import { serializeForLibrary } from '../utils/serialize-library';
+import { serializeForLibraryAsync } from '../utils/serialize-library';
 import { splitAnimation } from '../utils/split-animation';
 import { loadAssetSync } from '../utils/load-asset-sync';
 import { getOriginalAnimationLibraryPath } from './original-animation';
@@ -156,7 +156,7 @@ export const GltfAnimationHandler: AssetHandler = {
                 void animationClip.hash;
             }
 
-            const { extension, data } = serializeForLibrary(animationClip);
+            const { extension, data } = await serializeForLibraryAsync(animationClip);
             await asset.saveToLibrary(extension, data as any);
 
             const depends = getDependUUIDList(data as string);

@@ -16,6 +16,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '初始资源库导入期间合并脚本编译变更，由 afterStartDB 一次性全量构建',
     },
+    cconEncodeWorkers: {
+        key: 'COCOS_PERF_CCON_ENCODE_WORKERS',
+        defaultEnabled: true,
+        description: '动画剪辑序列化为 CCON 后把纯数据 document 的 notepack 编码与二进制 chunk 拼装（encodeCCONBinary 等价逻辑）卸载到 4 个轻量 worker_threads（不加载引擎运行时，空闲 2s 自动销毁），结果 ArrayBuffer 零拷贝 transfer 回主线程；worker 异常/超时/不可克隆数据一律 console.warn 回退本地 encodeCCONBinary，主线程 EditorExtends.serialize 与序列化选项完全不变。设 0 恢复原主线程同步 encodeCCONBinary',
+    },
     effectMigrationCache: {
         key: 'COCOS_PERF_EFFECT_MIGRATION_CACHE',
         defaultEnabled: true,
