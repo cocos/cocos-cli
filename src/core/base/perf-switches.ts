@@ -91,6 +91,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '用纯整数 Rust WASM 替代 pngjs 行 filter 计算（结果字节完全一致，最终 PNG 压缩字节一致）',
     },
+    pluginSyncBabel: {
+        key: 'COCOS_PERF_PLUGIN_SYNC_BABEL',
+        defaultEnabled: true,
+        description: '插件脚本 transformPluginScript 仅含同步 Program visitor 且 Program 不嵌套，改用 transformSync + Program 末尾 path.skip() 跳过无意义的全子树遍历（产物 code 与原 transformAsync 完全一致）',
+    },
     maxOldSpace3072: {
         key: 'COCOS_PERF_MAX_OLD_SPACE_3072',
         defaultEnabled: true,

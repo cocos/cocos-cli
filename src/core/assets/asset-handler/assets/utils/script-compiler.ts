@@ -1,13 +1,18 @@
 import * as babel from '@babel/core';
+import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
 
 export async function transformPluginScript(code: string, options: transformPluginScript.Options) {
     // 模拟 babel 的 auto compact 行为，超过 500kb 不开启 compact 选项
     // babel compact 选项默认传入 'auto'，当脚本超过 500 kb 时，会有报错提示，影响用户体验
     const autoCompact = code.length > 500000 ? false : true;
-    const babelResult = await babel.transformAsync(code, {
+    const useSyncFastPath = isPerfSwitchEnabled('pluginSyncBabel');
+    const babelOpts = {
         compact: autoCompact,
-        plugins: [[wrapPluginScript(options)]],
-    });
+        plugins: [[wrapPluginScript(options, useSyncFastPath)]],
+    };
+    const babelResult = useSyncFastPath
+        ? babel.transformSync(code, babelOpts)
+        : await babel.transformAsync(code, babelOpts);
     if (!babelResult) {
         return {
             code,
@@ -18,7 +23,7 @@ export async function transformPluginScript(code: string, options: transformPlug
     };
 }
 
-const wrapPluginScript = (options: transformPluginScript.Options): babel.PluginObj => {
+const wrapPluginScript = (options: transformPluginScript.Options, skipSubtree = false): babel.PluginObj => {
     const programBodyTemplate = babel.template.statements(
         `(function(root) {
     %%HIDE_COMMONJS%%;
@@ -85,6 +90,7 @@ const wrapPluginScript = (options: transformPluginScript.Options): babel.PluginO
                     HIDE_COMMONJS,
                     HIDE_AMD,
                 });
+                if (skipSubtree) path.skip();
             },
         },
     };
