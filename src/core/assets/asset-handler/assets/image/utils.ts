@@ -15,6 +15,7 @@ import {
 import { getDependUUIDList } from '../../utils';
 import { applyContourBleed } from '../utils/algorithm/bleeding';
 import { makeDefaultSpriteFrameBaseAssetUserData, makeDefaultTextureBaseAssetUserData } from '../texture-base';
+import { tryHasPurelyTransparentPixelWasm, tryInvertGreenChannelWasm } from './wasm-image-byte-ops';
 
 const enum Color {
     Red = 0,
@@ -140,12 +141,15 @@ export async function handleImageUserData(asset: Asset | VirtualAsset, imageData
          * 因此将通道数强制设置为 4
          */
 
-        let hasPurelyTransparentPixel = false;
-        for (let index = 0; index < img.length; index += RGBAChannels) {
-            const alpha = img[index + Color.Alpha];
-            if (alpha === 0) {
-                hasPurelyTransparentPixel = true;
-                break;
+        let hasPurelyTransparentPixel = tryHasPurelyTransparentPixelWasm(img);
+        if (hasPurelyTransparentPixel === null) {
+            hasPurelyTransparentPixel = false;
+            for (let index = 0; index < img.length; index += RGBAChannels) {
+                const alpha = img[index + Color.Alpha];
+                if (alpha === 0) {
+                    hasPurelyTransparentPixel = true;
+                    break;
+                }
             }
         }
         if (hasPurelyTransparentPixel) {
@@ -188,9 +192,11 @@ export async function handleImageUserData(asset: Asset | VirtualAsset, imageData
         const { width, height } = await sharpResult.metadata();
         const buffer = await sharpResult.raw().toBuffer();
         const channels = (buffer.length / width! / height!) as Sharp.Channels;
-        const startIndex = Color.Green;
-        for (let index = startIndex; index < buffer.length; index = channels! + index) {
-            buffer[index] = 255 - buffer[index];
+        if (!tryInvertGreenChannelWasm(buffer, channels)) {
+            const startIndex = Color.Green;
+            for (let index = startIndex; index < buffer.length; index = channels! + index) {
+                buffer[index] = 255 - buffer[index];
+            }
         }
         const opts = { raw: { width: width!, height: height!, channels: channels! } };
         imageDataBufferOrimagePath = await Sharp(buffer, opts).toFormat('png').toBuffer();
