@@ -81,6 +81,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '在 createMesh 序列化前用直接下标等价实现预计算 mesh._hash（与引擎 murmurhash2_32_gc 结果逐位一致），消除逐字节 .call 间接调用开销',
     },
+    sentryLazyInit: {
+        key: 'COCOS_PERF_SENTRY_LAZY_INIT',
+        defaultEnabled: false,
+        description: '延迟初始化 Sentry：正常冷启动仅注册全局异常/拒绝日志监听，首次报错时才加载 @sentry/node，避免启动期 OTel require 钩子与网络开销',
+    },
 } as const satisfies Record<string, PerfSwitchDescriptor>;
 
 export type PerfSwitchName = keyof typeof PERF_SWITCH_DEFINITIONS;
