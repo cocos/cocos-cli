@@ -7,13 +7,29 @@ const EXIT = Object.freeze({ PASS: 0, FAIL: 1, UNVERIFIED: 2 });
 const ROLE_RECEIPTS = true;
 
 const negation = /不要|不用|无需|不必|禁止|(?<![分特区个])别|不需要|跳过|\b(?:do not|don['’]t|never|skip|without|no(?: need to)?)\b/i;
-const playtest = /试玩|玩通|\bplay[- ]?test\b/i;
 const gameplay = [
     /(?:制作|开发|做|创建|修复?|完成|修改|实现|交付|验收|验证|实测|测试).{0,35}(?:游戏|玩法|关卡|跳跃|射击|碰撞|可玩|可交付|点击|获胜|重开)/,
     /(?:游戏|玩法|关卡).{0,30}(?:修复|交付|验收)/,
     /\b(?:make|create|build|fix|finish|test|verify)\b.{0,50}\b(?:game|gameplay|level|playable|clicks?|jumping|shooting|restart)\b/i,
 ];
 const discussion = /解释|说明|介绍|如何|怎么|为什么|只读|讲解|讲讲|\b(?:explain|describe|how|why|what|read[- ]only)\b/i;
+
+// An imperative can name any game. In a discussion or as the object of
+// another verb, require a complete event ("run a playtest on ...") or an
+// explicit object ("playtest it"). "Playtest" can also modify another noun.
+const imperative = /^(?:please\s+)?play[- ]?test\b(?!\s+(?:status|reports?|results?|plans?|logs?|data|coverage|(?:\w+\s+)?(?:tests?|suites?))\b)/i;
+const eventTail = /^(?:and|or|on|in|of|for|with|without|to|using|against|before|after|now|again|once|please)\b/i;
+const directObject = /^(?:it|them|this|that|these|those|the|a|an|my|our|your|\d+|\w+ing)\b/i;
+function playtestRequest(text, anchored = false) {
+    if (!anchored && imperative.test(text.trimStart())) return true;
+    for (const match of text.matchAll(/(玩通|试玩(?!状态|报告|结果|(?:单元|回归|集成)?测试))|\bplay[- ]?test(?:ing)?\b/ig)) {
+        if (anchored && match.index !== 0) return false;
+        if (match[1]) return true;
+        const tail = text.slice(match.index + match[0].length).trimStart();
+        if (!tail || eventTail.test(tail) || directObject.test(tail)) return true;
+    }
+    return false;
+}
 
 // Check the verb's direct target in both requests and opt-outs. Running or
 // skipping unit tests for a playtest report says nothing about launching it.
@@ -27,31 +43,33 @@ function actionTarget(fragment) {
 }
 
 function skipsPlaytest(fragment) {
-    const { verb, target } = actionTarget(fragment);
-    if (/^(?:试玩|玩通|验收|play[- ]?test(?:ing)?\b)/i.test(target)) return true;
+    const { action, verb, target } = actionTarget(fragment);
+    if (imperative.test(action) || playtestRequest(target, true) || target.startsWith('验收')) return true;
     return Boolean(verb) && /^(?:$|游戏|项目|预览|(?:game|project|preview|it)\b)/i.test(target);
 }
 
 function joinedPlaytest(fragment) {
     const { action, verb, target } = actionTarget(fragment);
-    if (verb) return /^(?:试玩|玩通|play[- ]?test\b)/i.test(target);
-    // A bare "playtest" can be a verb or a modifier in "playtest results".
-    return /^(?:试玩|玩通|play[- ]?test\b(?!\s+(?:results?|reports?|plans?|logs?|data|coverage)\b))/i.test(action);
+    return imperative.test(action) || playtestRequest(verb ? target : action, true);
 }
 
 // Preserve a coordinated instruction after a discussion, without turning
 // "explain how to build and run a playtest" into a request to execute it.
-const howTo = /如何|怎么|\bhow\s+(?:to|(?:do|can|should|would)\s+(?:I|we|you))\b/i;
+function explainsSteps(topic) {
+    if (/如何|怎么|是否|\bwhether\b/i.test(topic)) return true;
+    return /\b(?:how|why|when|where)\b/i.test(topic) && /\b(?:to|do|can|could|should|would|must|might)\b/i.test(topic);
+}
+
 function discussionPlaytest(text) {
     const [topic, ...joined] = text.split(/\band\b|并且?/i);
-    let instructions = howTo.test(topic);
+    let instructions = explainsSteps(topic);
     let requested;
     for (const clause of joined) {
         const next = clause.search(discussion);
         const request = (next < 0 ? clause : clause.slice(0, next)).trim();
         const action = request.replace(/^(?:please\b|请)\s*/i, '');
         const explaining = instructions && action === request;
-        if (next >= 0) instructions = howTo.test(clause);
+        if (next >= 0 || /是否|\bwhether\b/i.test(clause)) instructions = explainsSteps(clause);
         if (explaining) continue;
 
         // A negated verb can govern both actions ("don't run and playtest").
@@ -72,7 +90,7 @@ function requiresPlaytest(prompt) {
         const request = explanation < 0 ? part : part.slice(0, explanation);
         const [positive, ...excluded] = request.split(negation);
         if (excluded.some(skipsPlaytest)) explicit = false;
-        else if (playtest.test(request)) explicit = true;
+        else if (playtestRequest(request)) explicit = true;
         else if (gameplay.some(pattern => pattern.test(positive))) implied = true;
         if (explanation >= 0) explicit = discussionPlaytest(part.slice(explanation)) ?? explicit;
     }
