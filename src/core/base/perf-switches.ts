@@ -16,6 +16,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '初始资源库导入期间合并脚本编译变更，由 afterStartDB 一次性全量构建',
     },
+    shaderPoolPrewarm: {
+        key: 'COCOS_PERF_SHADER_POOL_PREWARM',
+        defaultEnabled: true,
+        description: '在 effectLinkChildPool 开启时，于 afterScan 阶段提前非阻塞预热 shader 链接子进程池（预 fork 空闲槽位，子进程在后台提前完成 require(gl) 建 WebGL 上下文与全扩展开启），首次真实任务前以 prewarmHold（20s 兜底上限）防 2s 空闲回收；设 0 恢复原首批任务时懒 fork',
+    },
     importConcurrency16: {
         key: 'COCOS_PERF_IMPORT_CONCURRENCY_16',
         defaultEnabled: true,

@@ -40,6 +40,17 @@ let nextSlotId = 1;
 let nextJobSeq = 1;
 let idleTimer: NodeJS.Timeout | null = null;
 let exitHookInstalled = false;
+let prewarmHold = false;
+let prewarmHoldTimer: NodeJS.Timeout | null = null;
+const PREWARM_HOLD_MAX_MS = 20000;
+
+function releasePrewarmHold(): void {
+    prewarmHold = false;
+    if (prewarmHoldTimer) {
+        clearTimeout(prewarmHoldTimer);
+        prewarmHoldTimer = null;
+    }
+}
 
 const poolStats = {
     createdChildren: 0,
@@ -106,6 +117,7 @@ function killSlotAndCleanRegistry(slot: PoolSlot, reason: string): void {
 }
 
 export function disposeShaderTypeCheckPool(): void {
+    releasePrewarmHold();
     if (idleTimer) {
         clearTimeout(idleTimer);
         idleTimer = null;
@@ -119,6 +131,9 @@ export function disposeShaderTypeCheckPool(): void {
 }
 
 function scheduleIdleDispose(): void {
+    if (prewarmHold) {
+        return;
+    }
     const hasLiveWork = slots.some(s => !s.failed && (s.busy || s.queue.length > 0));
     if (hasLiveWork || slots.length === 0) {
         return;
@@ -257,8 +272,50 @@ function pickSlotForJob(): PoolSlot | null {
     return live.slice().sort((a, b) => (a.queue.length + (a.busy ? 1 : 0)) - (b.queue.length + (b.busy ? 1 : 0)))[0];
 }
 
+/**
+ * 预创建池子进程（子进程在各自进程内提前建 GL 上下文与开启扩展），并通过 prewarmHold 防止 2s 空闲回收，
+ * 直到首次真实 runTypeChecksInPool 任务或最长 20s 兜底超时后恢复常规空闲回收。返回本次新创建的子进程数。
+ */
+export function prewarmShaderTypeCheckPool(): number {
+    installExitHook();
+    const live = slots.filter(s => !s.failed);
+    const toCreate = Math.max(0, MAX_POOL_CHILDREN - live.length);
+    if (toCreate === 0) {
+        return 0;
+    }
+    prewarmHold = true;
+    if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+    }
+    if (prewarmHoldTimer) {
+        clearTimeout(prewarmHoldTimer);
+        prewarmHoldTimer = null;
+    }
+    let createdCount = 0;
+    for (let i = 0; i < toCreate; i++) {
+        const slot = spawnSlot();
+        if (slot) {
+            slots.push(slot);
+            createdCount++;
+        }
+    }
+    if (slots.some(s => !s.failed)) {
+        prewarmHoldTimer = setTimeout(() => {
+            prewarmHoldTimer = null;
+            prewarmHold = false;
+            scheduleIdleDispose();
+        }, PREWARM_HOLD_MAX_MS);
+        prewarmHoldTimer.unref?.();
+    } else {
+        releasePrewarmHold();
+    }
+    return createdCount;
+}
+
 export function runTypeChecksInPool(jobs: ShaderTypeCheckJobInput[]): Promise<Array<ShaderTypeCheckJobResult | null>> {
     installExitHook();
+    releasePrewarmHold();
     if (idleTimer) {
         clearTimeout(idleTimer);
         idleTimer = null;
