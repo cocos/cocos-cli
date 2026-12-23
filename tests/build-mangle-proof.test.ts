@@ -122,6 +122,25 @@ describe('Web playtest proof with effective builder options', () => {
         await expect(run(() => appendFileSync(selected, ' '))).rejects.toThrow('构建期间游戏输入已改变');
     });
 
+    it.each([false, true])('preserves a build label with punctuation (platform templates: %s)', async (custom) => {
+        const { deliveryFingerprint } = require('../static/game-tools/cocos-game-development/scripts/playtest-gate.cjs');
+        const taskName = 'Release: Web';
+        const templates = join(project, 'build-templates');
+        const platform = join(templates, 'web-mobile');
+        const entry = join(platform, 'index.ejs');
+        if (custom) {
+            mkdirSync(platform, { recursive: true });
+            writeFileSync(entry, 'mobile');
+        }
+        await build({ taskName });
+        const proof = JSON.parse(readFileSync(join(project, '.cocos-agent/playtests/standalone-build-v5.json'), 'utf8'));
+        expect(proof.toolchain.templates.taskName).toBe(taskName);
+        const snapshot = deliveryFingerprint(project);
+        mkdirSync(platform, { recursive: true });
+        writeFileSync(entry, 'updated');
+        expect(deliveryFingerprint(project)).not.toBe(snapshot);
+    });
+
     it('tracks the actual inherited compiler when the profile clears a whole Web key', async () => {
         const { BaseConfiguration } = await import('../src/core/configuration/script/config');
         const { PluginManager } = await import('../src/core/builder/manager/plugin');

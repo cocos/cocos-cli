@@ -56,9 +56,11 @@ function includeCalls(source, { parse, babel }, builtin) {
 // build task's platform, template directory override and task name.
 function templateContext(value = {}) {
     const { platform = 'web-mobile', taskName = platform, dirname = platform } = value;
-    const valid = name => typeof name === 'string' && !/[:\0]/.test(name) &&
-        name.split(/[\\/]/).every(part => part && part !== '.' && part !== '..');
-    if (!['web-mobile', 'web-desktop'].includes(platform) || !valid(taskName) || !valid(dirname)) {
+    // taskName is a display label. Only dirname is an explicit directory.
+    const validDir = typeof dirname === 'string' && !/[:\0]/.test(dirname) &&
+        dirname.split(/[\\/]/).every(part => part && part !== '.' && part !== '..');
+    if (!['web-mobile', 'web-desktop'].includes(platform) || !validDir ||
+        typeof taskName !== 'string' || !taskName || taskName.includes('\0')) {
         throw new Error('Web 构建模板需要有效的平台和项目内相对目录。');
     }
     return { platform, taskName, dirname };
@@ -71,6 +73,12 @@ function collectTemplates(root, project, include, selection, digest) {
     const context = templateContext(selection);
     digest?.update('templates\0' + JSON.stringify(context) + '\0');
     const folder = path.join(root, 'build-templates');
+    // BuildTemplate joins the label before checking existence. Even without
+    // build-templates, "../assets" would otherwise select the project's assets.
+    const task = path.relative(folder, path.join(folder, context.taskName));
+    if (!task || path.isAbsolute(task) || task.split(path.sep)[0] === '..') {
+        throw new Error('构建任务对应的模板目录必须位于 build-templates 内。');
+    }
     if (!fs.existsSync(folder)) return;
     const cli = cliRequire(project);
     // Source-only checkouts can run the Node tests before the first tsc build.

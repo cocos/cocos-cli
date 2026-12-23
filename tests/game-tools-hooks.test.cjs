@@ -792,6 +792,29 @@ test('Web template paths reject links before resolving directory or include spel
     }
 });
 
+test('Web task labels only select existing template directories inside build-templates', t => {
+    const { projectSnapshot } = require(`${tools}/scripts/project-files.cjs`);
+    const root = fixture(t);
+    const snapshot = taskName => projectSnapshot(root, { templates: { taskName } });
+    const folder = join(root, 'build-templates');
+    const platform = join(folder, 'web-mobile');
+    for (const taskName of ['..', '../assets']) assert.throws(() => snapshot(taskName), { code: 'PLAYTEST_MODULE_INPUT' });
+    fs.mkdirSync(platform, { recursive: true });
+    fs.writeFileSync(join(platform, 'index.ejs'), 'mobile');
+    for (const invalid of ['..', '../../', '../assets', 'bad\0task', 42]) {
+        assert.throws(() => snapshot(invalid), { code: 'PLAYTEST_MODULE_INPUT' });
+    }
+    const label = process.platform === 'win32' ? 'Review//Web' : 'Release: Web';
+    const original = snapshot(label);
+    const selected = join(folder, label);
+    fs.mkdirSync(selected, { recursive: true });
+    fs.writeFileSync(join(selected, 'index.ejs'), 'custom');
+    const current = snapshot(label);
+    assert.notEqual(current.source, original.source);
+    fs.appendFileSync(join(platform, 'index.ejs'), 'changed');
+    assert.equal(snapshot(label).source, current.source);
+});
+
 test('only unmodified built-in EJS paths can bypass static include checks', t => {
     const { projectSnapshot } = require(`${tools}/scripts/project-files.cjs`);
     const root = fixture(t);
