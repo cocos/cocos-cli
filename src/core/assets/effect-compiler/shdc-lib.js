@@ -5,6 +5,7 @@ const parser = require('glsl-parser/direct');
 const mappings = require('./offline-mappings');
 const yaml = require('js-yaml');
 const { trySigMatchWasm } = require('../asset-handler/assets/utils/wasm-ascii-scan');
+const { isPerfSwitchEnabled } = require('../../base/perf-switches');
 
 const tabAsSpaces = 2;
 const plainDefineRE = /#define\s+(\w+)\s+(\w+)/g;
@@ -1276,10 +1277,54 @@ const finalTypeCheck = (() => {
         }
         return shader;
     };
+    let nativeLinkHelpers = null;
+    const getNativeLinkHelpers = () => {
+        if (nativeLinkHelpers) {
+            return nativeLinkHelpers;
+        }
+        let nativeProto = null;
+        let fixupProto = null;
+        try {
+            nativeProto = require('gl/src/javascript/native-gl').gl;
+            let p = Object.getPrototypeOf(gl);
+            while (p && !Object.prototype.hasOwnProperty.call(p, '_fixupLink')) {
+                p = Object.getPrototypeOf(p);
+            }
+            fixupProto = p || null;
+        } catch (e) {
+            console.warn('[shdc-lib] failed to init native link helpers, falling back to standard gl.linkProgram:', e);
+        }
+        nativeLinkHelpers = { nativeProto, fixupProto };
+        return nativeLinkHelpers;
+    };
     const link = (...args) => {
         let prog = gl.createProgram();
         args.forEach((s) => gl.attachShader(prog, s));
-        gl.linkProgram(prog);
+        if (isPerfSwitchEnabled('shaderNativeLink')) {
+            const helpers = getNativeLinkHelpers();
+            if (helpers.fixupProto && helpers.nativeProto) {
+                const origFixup = helpers.fixupProto._fixupLink;
+                // finalTypeCheck only consumes LINK_STATUS and failure log; skip _fixupLink's redundant 2nd link and uniform introspection.
+                helpers.fixupProto._fixupLink = function fastTypeCheckFixup(p) {
+                    const ok = !!helpers.nativeProto.getProgramParameter.call(this, p._, this.LINK_STATUS);
+                    if (!ok) {
+                        p._linkInfoLog = helpers.nativeProto.getProgramInfoLog.call(this, p._) || '';
+                        return false;
+                    }
+                    p._linkInfoLog = '';
+                    return true;
+                };
+                try {
+                    gl.linkProgram(prog);
+                } finally {
+                    helpers.fixupProto._fixupLink = origFixup;
+                }
+            } else {
+                gl.linkProgram(prog);
+            }
+        } else {
+            gl.linkProgram(prog);
+        }
         if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
             const err = gl.getProgramInfoLog(prog);
             gl.deleteProgram(prog);

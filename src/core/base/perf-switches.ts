@@ -36,6 +36,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'glTF accessor 读取消除逐元素 DataView 分配（整数紧打包直接内存拷贝）',
     },
+    shaderNativeLink: {
+        key: 'COCOS_PERF_SHADER_NATIVE_LINK',
+        defaultEnabled: true,
+        description: 'effect shdc-lib finalTypeCheck 编译链接校验跳过 gl 包装层 _fixupLink 的 attribute 重绑与第二次冗余原生 link 及全量 uniform 反射枚举（仅在单次同步 link 内临时替换原型 _fixupLink 为原生 LINK_STATUS 直查并在 finally 恢复，原生失败 info log 保持一致）；设 0 恢复原 linkProgram 双链接流程',
+    },
     cubemapFaceWorkers: {
         key: 'COCOS_PERF_CUBEMAP_FACE_WORKERS',
         defaultEnabled: true,
