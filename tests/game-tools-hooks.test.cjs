@@ -159,6 +159,52 @@ test('staged asset checks cover CLI importers and Spine atlas companions without
     assert.equal(check().status, 1);
 });
 
+test('staged Asset Bundle directory metadata follows nested moves and deletions inside a Git subproject', t => {
+    const repo = fixture(t);
+    const root = join(repo, 'game with spaces');
+    const git = (...args) => {
+        const job = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+            '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=unused-hooks', ...args], { cwd: root, encoding: 'utf8' });
+        assert.equal(job.status, 0, job.stderr);
+    };
+    const check = (status, problem) => {
+        const job = spawnSync(process.execPath, ['check-assets.cjs'], { cwd: root, encoding: 'utf8' });
+        assert.equal(job.status, status, job.stderr || job.stdout);
+        if (problem) assert.match(job.stderr, problem);
+    };
+    const put = (name, data) => {
+        fs.mkdirSync(dirname(join(root, name)), { recursive: true });
+        fs.writeFileSync(join(root, name), JSON.stringify(data));
+    };
+    const levels = 'assets/Levels';
+    const chapters = 'assets/Chapters';
+    const sidecar = levels + '.meta';
+    put(sidecar, { uuid: 'bundle', importer: 'directory', userData: { isBundle: true, bundleName: 'levels' } });
+    put(levels + '/maps/one.scene', []);
+    put(levels + '/maps/one.scene.meta', { uuid: 'one' });
+    put('assets/Levels Extra/readme', {});
+    put('assets/Levels Extra.meta', { uuid: 'folder', importer: 'directory', userData: { isBundle: false } });
+    fs.copyFileSync(require.resolve(`${tools}/scripts/check-assets.cjs`), join(root, 'check-assets.cjs'));
+    git('init', '-q', repo);
+    git('add', '-f', '--', 'assets');
+    check(0); // No HEAD yet.
+    git('commit', '-qm', 'Fixture');
+
+    git('rm', '-q', '--cached', '--', sidecar);
+    check(1, /Levels\.meta/); // Still present in the working tree.
+    git('add', '--', sidecar);
+    git('rm', '-q', '--cached', '--', 'assets/Levels Extra.meta');
+    check(0); // Ordinary directory metadata is optional.
+    git('mv', levels, chapters);
+    fs.renameSync(join(root, sidecar), join(root, chapters + '.meta'));
+    check(1, /Levels\.meta/); // Only the working tree has the new sidecar.
+    git('add', '-A', '--', sidecar, chapters + '.meta');
+    check(0);
+    git('commit', '-qm', 'Move the whole bundle');
+    git('rm', '-qr', '--', chapters, chapters + '.meta');
+    check(0);
+});
+
 test('a broken module can be submitted for repair but never counts as an unchanged delivery', t => {
     const root = fixture(t);
     const file = join(root, 'assets/game.ts');
