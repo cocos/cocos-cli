@@ -95,7 +95,7 @@ PinK 的开工 Hook 与独立 CLI 都复用 `cocos tools engine-update check` �
 | `scripts/cocos-mcp.cjs` | `cocos tools mcp` 连接已就绪的本地 MCP，查询、读取 schema 或按显式请求调用工具。 |
 | `scripts/project-files.cjs` | 为独立验收、内置试玩和构建副本提供共享清单和源码摘要。按 `asset-db.mount` 声明和开关解析资源目录，合并重叠路径。同步核对 `engine-mangle-config.json`、自定义启动图和脚本映射。仅在副本内重定位工程内的绝对 `script.importMap`、映射键、目标和作用域。 |
 | `scripts/playtest-modules.cjs` | 复用 Cocos 的 Babel 预设和 ModLo，按导入文件的模块类型解析依赖，区分 ESM 局部函数与 CommonJS 包装器生成的加载。追踪 `data:text/javascript` 转发的静态引用。副本无法隔离引用或选中不同模块时停止验收。 |
-| `scripts/playtest-templates.cjs` | 从 `index.ejs`、`index.js.ejs` 和 `application.ejs` 追踪嵌套的相对路径 include。用 CLI 的 EJS 解析模板和路径，检查时不执行项目代码。共享文件纳入源码摘要和试玩副本，无法确认的动态路径会提示待验。 |
+| `scripts/playtest-templates.cjs` | 复用 CLI `BuildTemplate` 的文件查找逻辑，逐个选择任务目录、平台目录或 `common` 的模板和静态文件。只从选中的 `index.ejs`、`index.js.ejs` 和 `application.ejs` 追踪相对路径 include。明确引用的片段即使位于其他平台目录也会纳入摘要和副本。检查时不执行模板，无法确认的动态路径会提示待验。 |
 | `scripts/playtest-inputs.cjs` | 核对 CLI、导入引擎、编译引擎、内置扩展和依赖。每次重新解析链接，跟踪实际目录上层的 `node_modules`，相同目录只扫描一次。托管试玩与独立构建共用同一规则。构建期间允许编译器在所选引擎的 `bin/temp` 生成缓存，其他文件仍参与源码核对。回放和回执复用都核对构建后的完整指纹。 |
 | `src/commands/build.ts` | 独立 Web 门禁使用 `cocos build --playtest-proof`。解析 `--build-config` 时保留路径和同一份字节的 SHA-256。完成导入和必要分包准备后登记导入引擎和 `engineInfo.typescript.path` 使用的编译引擎，构建结束时复核输入并保存产物摘要。普通构建无需启用。 |
 | `scripts/playtest-gate.cjs` | `cocos tools playtest-gate` 核对最近一次试玩的配置、游戏指纹、预览构建、四项验收、无输入对照和独立截图。每次重建分配新 ID。旧版构建记录需要重新构建和验收。 |

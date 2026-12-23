@@ -11,12 +11,16 @@ const { installedDependencies } = require('./playtest-inputs.cjs');
 // Load the distributor's existing compiler dependencies, never game code,
 // Babel configuration or a path read from a playtest receipt. An installed
 // client also uses the original project's registration for its temporary copy.
-function compiler(project) {
+function cliRequire(project) {
     const here = path.resolve(__dirname, '..');
     const tools = path.basename(path.dirname(here)) === 'game-tools' ? here : readToolProfile(project).agentRoot;
     if (!tools || !path.isAbsolute(tools)) throw new Error('未登记 CLI，请用 cocos agent install 接入工具。');
     const manifest = path.resolve(tools, '../../../package.json');
-    const cli = createRequire(manifest);
+    return createRequire(manifest);
+}
+
+function compiler(project) {
+    const cli = cliRequire(project);
     const plugin = cli.resolve('@cocos/creator-programming-rollup-plugin-mod-lo');
     const modLo = createRequire(plugin).resolve('@cocos/creator-programming-mod-lo');
     const load = createRequire(modLo);
@@ -232,4 +236,4 @@ function collectModules({ root, project, databases, script, map, mapFile, entrie
     for (const edge of [...edges].sort()) digest.update('module\0' + edge + '\0');
 }
 
-module.exports = { collectModules, compiler };
+module.exports = { cliRequire, collectModules, compiler };

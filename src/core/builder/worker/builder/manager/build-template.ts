@@ -1,13 +1,14 @@
 import { existsSync, copy, remove, readJSON } from 'fs-extra';
 import { basename, join } from 'path';
 import i18n from '../../../../base/i18n';
+import { buildTemplateDirs, findTemplateFile } from '../../../../base/build-template-paths';
 import { Platform } from '../../../@types';
 import { IBuildTemplate, BuildTemplateConfig } from '../../../@types/protected';
 import utils from '../../../../base/utils';
 import builderConfig from '../../../share/builder-config';
 
 export class BuildTemplate implements IBuildTemplate {
-    _buildTemplateDirs: string[] = [];
+    _buildTemplateDirs: string[];
     map: Record<string, {
         url: string;
         path: string;
@@ -20,20 +21,7 @@ export class BuildTemplate implements IBuildTemplate {
 
     constructor(platform: Platform | string, taskName: string, config?: BuildTemplateConfig) {
         this.config = config;
-        const buildTemplateDir  = builderConfig.buildTemplateDir;
-        // 初始化不同层级的构建模板地址，按照使用优先级从大到小排布
-        const commonDir = join(buildTemplateDir, 'common');
-        const platformDir = join(buildTemplateDir, this.config?.dirname || platform);
-        const taskDir = join(buildTemplateDir, taskName);
-        if (existsSync(taskDir)) {
-            this._buildTemplateDirs.push(taskDir);
-        }
-        if (existsSync(platformDir)) {
-            this._buildTemplateDirs.push(platformDir);
-        }
-        if (existsSync(commonDir)) {
-            this._buildTemplateDirs.push(commonDir);
-        }
+        this._buildTemplateDirs = buildTemplateDirs(builderConfig.buildTemplateDir, platform, taskName, config?.dirname);
         const internalTemplate: Record<string, string> = {
             application: 'application.ejs',
         };
@@ -75,14 +63,7 @@ export class BuildTemplate implements IBuildTemplate {
     }
 
     findFile(relativeUrl: string): string {
-        for (let i = 0; i < this._buildTemplateDirs.length; i++) {
-            const dir = this._buildTemplateDirs[i];
-            const path = join(dir, relativeUrl);
-            if (existsSync(path)) {
-                return path;
-            }
-        }
-        return '';
+        return findTemplateFile(this._buildTemplateDirs, relativeUrl);
     }
 
     initUrl(relativeUrl: string, name?: string) {

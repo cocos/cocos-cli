@@ -19,7 +19,7 @@ interface BuildConfigProof {
 
 // Keep lookup paths, not just their current targets. The importer resolves
 // symlinks, while the Web compiler and templates honor engineInfo overrides.
-function webBuildInputs(project: string, options: IBuildCommandOption) {
+function webBuildInputs(project: string, options: IBuildCommandOption, templateDirname?: string) {
     const sdk = GlobalPaths.workspace;
     const { locateEngine } = require('../../workflow/engine-path');
     const { projectEngineSettings } = require('../../workflow/engine-diagnostics');
@@ -49,7 +49,9 @@ function webBuildInputs(project: string, options: IBuildCommandOption) {
             if (layer?.type === 'custom' && layer.image) splashFiles.push(resolve(resolveToRaw(layer.image)));
         }
     }
-    return { sdk, engine, compileEngine, extensions: resolveBuiltinExtensionsRoot(), splashFiles };
+    // A platform can register a template folder under another name.
+    const templates = { platform: options.platform, taskName: options.taskName, dirname: templateDirname || options.platform };
+    return { sdk, engine, compileEngine, extensions: resolveBuiltinExtensionsRoot(), splashFiles, templates };
 }
 
 type WebBuildOptions = IBuildCommandOption & { platform: 'web-mobile' | 'web-desktop' };
@@ -65,8 +67,8 @@ async function buildForPlaytest(
     const launcher = new Launcher(project);
     try {
         let finish: ((dest: string) => void) | undefined;
-        const request = withBuildObserver(options, async effective => {
-            const inputs = webBuildInputs(realpathSync.native(project), effective);
+        const request = withBuildObserver(options, async (effective, templateDirname) => {
+            const inputs = webBuildInputs(realpathSync.native(project), effective, templateDirname);
             if (effective.mangleProperties) await ensureMangleConfig(project);
             finish = require(gameToolPath('scripts/playtest-gate.cjs')).beginBuild(project, inputs, buildConfig);
         });

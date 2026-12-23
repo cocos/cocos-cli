@@ -57,17 +57,18 @@ describe('Web playtest proof with effective builder options', () => {
 
     // Keep the command's option merge and the gate's actual before/after hashes.
     // Stand in for the compiler so the test needs no engine install or browser.
-    async function build(options: object, during?: () => void) {
+    async function build(options: object, during?: () => void, platform = 'web-mobile', templateDirname?: string) {
         const config = join(dir, 'build.json');
         writeFileSync(config, JSON.stringify(options));
         const output = join(project, 'build');
-        mockBuild.mockImplementation(async (_platform, raw) => {
+        mockBuild.mockImplementation(async (targetPlatform, raw) => {
             const beforeRun = takeBuildObserver(raw);
             if (!beforeRun) throw new Error('Missing build observer');
             const { PluginManager } = await import('../src/core/builder/manager/plugin');
             const manager = new PluginManager();
             jest.spyOn(manager, 'checkCommonOptionByKey').mockResolvedValue({ valid: true });
-            await beforeRun(raw.skipCheck ? raw : await manager.checkOptions(raw));
+            raw.taskName ||= targetPlatform;
+            await beforeRun(raw.skipCheck ? raw : await manager.checkOptions(raw), templateDirname);
             during?.();
             mkdirSync(output, { recursive: true });
             writeFileSync(join(output, 'index.html'), '<html></html>');
@@ -77,10 +78,49 @@ describe('Web playtest proof with effective builder options', () => {
         const error = jest.spyOn(console, 'error').mockClear().mockImplementation(() => {});
         const cli = new Command();
         new BuildCommand(cli).register();
-        await cli.parseAsync(['build', '--project', project, '--platform', 'web-mobile', '--build-config', config, '--playtest-proof'], { from: 'user' });
+        await cli.parseAsync(['build', '--project', project, '--platform', platform, '--build-config', config, '--playtest-proof'], { from: 'user' });
         if (error.mock.calls.length) throw error.mock.calls[0][1];
         expect(exit).toHaveBeenCalledWith(0);
     }
+
+    it.each([
+        { platform: 'web-desktop', dirname: undefined, skipCheck: false },
+        { platform: 'web-mobile', dirname: 'shared-web', skipCheck: true },
+    ])('rechecks the selected task and platform templates for $platform', async ({ platform, dirname, skipCheck }) => {
+        const { deliveryFingerprint } = require('../static/game-tools/cocos-game-development/scripts/playtest-gate.cjs');
+        const templates = join(project, 'build-templates');
+        const taskName = 'challenge';
+        const platformDir = dirname || platform;
+        for (const name of [taskName, platformDir, 'web-mobile']) mkdirSync(join(templates, name), { recursive: true });
+        const unused = join(templates, 'web-mobile', 'index.ejs');
+        const overridden = join(templates, platformDir, 'index.ejs');
+        const selected = join(templates, platformDir, 'index.js.ejs');
+        const partial = join(project, 'controls.ejs');
+        for (const entry of [unused, overridden]) writeFileSync(entry, '<%- include(dynamicPath) %>');
+        writeFileSync(join(templates, taskName, 'index.ejs'), '<%- include("../../controls") %>');
+        writeFileSync(partial, 'enabled');
+        writeFileSync(selected, 'start();');
+
+        const run = (during?: () => void) => build({ taskName, skipCheck }, during, platform, dirname);
+        await run(() => appendFileSync(unused, ' '));
+        const path = join(project, '.cocos-agent/playtests/standalone-build-v5.json');
+        const proof = JSON.parse(readFileSync(path, 'utf8'));
+        expect(proof.toolchain.templates).toEqual({ platform, taskName, dirname: platformDir });
+        const original = deliveryFingerprint(project);
+        appendFileSync(overridden, ' ');
+        expect(deliveryFingerprint(project)).toBe(original);
+        writeFileSync(partial, 'disabled');
+        expect(deliveryFingerprint(project)).not.toBe(original);
+        writeFileSync(partial, 'enabled');
+        expect(deliveryFingerprint(project)).toBe(original);
+        proof.toolchain.templates.dirname = '../outside';
+        writeFileSync(path, JSON.stringify(proof));
+        expect(() => deliveryFingerprint(project)).toThrow();
+        delete proof.toolchain.templates;
+        writeFileSync(path, JSON.stringify(proof));
+        expect(() => deliveryFingerprint(project)).toThrow('缺少 Web 构建模板选择记录');
+        await expect(run(() => appendFileSync(selected, ' '))).rejects.toThrow('构建期间游戏输入已改变');
+    });
 
     it('tracks the actual inherited compiler when the profile clears a whole Web key', async () => {
         const { BaseConfiguration } = await import('../src/core/configuration/script/config');
@@ -157,7 +197,7 @@ describe('Web playtest proof with effective builder options', () => {
         mockProject.mockImplementation(async name => name === key
             ? { engineInfo: { typescript: { path: compiler } } } : {});
         await expect(build({}, () => appendFileSync(input, ' '))).rejects.toThrow('构建期间游戏输入已改变');
-        const proof = join(project, '.cocos-agent/playtests/standalone-build-v4.json');
+        const proof = join(project, '.cocos-agent/playtests/standalone-build-v5.json');
         expect(JSON.parse(readFileSync(proof, 'utf8')).inputs).toBeUndefined();
         await build({});
         expect(JSON.parse(readFileSync(proof, 'utf8')).toolchain).toMatchObject({

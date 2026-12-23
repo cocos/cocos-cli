@@ -404,7 +404,7 @@ function verifyWorkspaceClosure({ root, write, put, hashes }) {
     const web = path.join(root, 'build/web');
     write('build/web/index.html', '<!DOCTYPE html>');
     beginBuild(root)(web);
-    const proof = path.join(root, '.cocos-agent/playtests/standalone-build-v4.json');
+    const proof = path.join(root, '.cocos-agent/playtests/standalone-build-v5.json');
     const record = fs.readFileSync(proof);
     const values = () => [...hashes(), deliveryFingerprint(root)];
     const before = values();

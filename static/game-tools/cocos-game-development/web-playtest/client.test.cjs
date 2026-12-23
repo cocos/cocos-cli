@@ -40,7 +40,7 @@ async function collect(child) {
     return { exitCode, output, errors };
 }
 
-test('direct installers register the CLI compiler for local dependencies outside assets', t => {
+test('direct installers resolve the CLI compiler and template selector for inputs outside assets', t => {
     const { root: sdk, put: sdkFile } = fixture(t);
     sdkFile('dist/cli.js', '');
     sdkFile('packages/engine/package.json', '{}');
@@ -51,6 +51,9 @@ test('direct installers register the CLI compiler for local dependencies outside
         const { root, put } = fixture(t);
         put('assets/game.ts', "export * from '../rules.mjs';");
         put('rules.mjs', 'export const start = true;');
+        put('build-templates/web-mobile/index.ejs', '<%- include("../../controls") %>');
+        put('build-templates/android/index.ejs', '<%- include(choice) %>');
+        put('controls.ejs', 'ready');
         const home = fixture(t).root;
         const env = { ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home };
         const run = args => spawnSync(process.execPath, args, { cwd: root, env, encoding: 'utf8' });
@@ -59,7 +62,11 @@ test('direct installers register the CLI compiler for local dependencies outside
         const files = run(['-e', 'const { projectFiles } = require("./tools/cocos-game-development/scripts/project-files.cjs");'
             + 'console.log(JSON.stringify(projectFiles(process.cwd())))']);
         assert.equal(files.status, 0, files.stderr);
-        assert.ok(JSON.parse(files.stdout).includes('rules.mjs'));
+        const inputs = JSON.parse(files.stdout);
+        assert.ok(inputs.includes('rules.mjs'));
+        assert.ok(inputs.includes('controls.ejs'));
+        assert.ok(inputs.includes(path.join('build-templates', 'web-mobile', 'index.ejs')));
+        assert.ok(!inputs.some(name => name.includes('android')));
     }
 });
 

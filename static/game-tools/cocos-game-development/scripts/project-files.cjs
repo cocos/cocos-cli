@@ -10,7 +10,7 @@ const { collectTemplates } = require('./playtest-templates.cjs');
 
 // Keep the gate, managed replay and its disposable build copy on the same set of project inputs.
 const baseFiles = [
-    'assets', 'settings', 'build-templates', 'package.json', 'tsconfig.json', 'profiles', 'extensions',
+    'assets', 'settings', 'package.json', 'tsconfig.json', 'profiles', 'extensions',
     'preview-template', 'project.json', 'cocos.config.json', 'package-lock.json', 'pnpm-lock.yaml',
     'yarn.lock', 'node_modules/.package-lock.json', 'engine-mangle-config.json',
 ];
@@ -105,9 +105,10 @@ function managedWebOptions(project) {
 }
 
 // Both the shadow and the proof use the same local module closure.
-function configuredInputs(root, files, digest, databases, project, rewrites) {
+function configuredInputs(root, files, digest, databases, project, rewrites, templates) {
     const config = section => projectConfigSection(root, section, { local: true }).value;
     const extra = new Set();
+    const prefixes = new Set();
     function include(file, { prefix = false, packageDependency = false } = {}) {
         const name = path.relative(root, file);
         const first = name.split(path.sep)[0];
@@ -129,6 +130,7 @@ function configuredInputs(root, files, digest, databases, project, rewrites) {
         if (info.isDirectory()) {
             checkMount(root, file);
             checkContents(file);
+            prefixes.add(name);
         } else if (!contains(root, fs.realpathSync.native(file))) {
             throw new Error(`试玩输入需指向项目内的普通文件：${name}`);
         }
@@ -203,18 +205,22 @@ function configuredInputs(root, files, digest, databases, project, rewrites) {
         }
     }
     try {
-        collectTemplates(root, project, include);
+        collectTemplates(root, project, include, templates, digest);
         collectModules({ root, project, databases, script, map, mapFile: absolute ? location : mapFile, entries, include, digest });
     } catch (error) {
         error.code = 'PLAYTEST_MODULE_INPUT';
         throw error;
     }
-    for (const name of [...extra].sort((a, b) => a.length - b.length || compareNames(a, b))) {
-        if (!files.some(parent => contains(path.join(root, parent), path.join(root, name)))) files.push(name);
+    // A template directory can contain thousands of files. Only mapped
+    // directories can cover another extra input. Do not compare every pair.
+    for (const name of [...extra].sort(compareNames)) {
+        let parent = path.dirname(name);
+        while (parent !== '.' && !prefixes.has(parent)) parent = path.dirname(parent);
+        if (parent === '.') files.push(name);
     }
 }
 
-function projectPlan(root, digest, project = root) {
+function projectPlan(root, digest, project = root, templates) {
     root = fs.realpathSync.native(root);
     const extensions = path.join(root, 'extensions');
     const databases = new Map([['assets', path.join(root, 'assets')]]);
@@ -250,12 +256,12 @@ function projectPlan(root, digest, project = root) {
         files.push(name);
     }
     const rewrites = new Map();
-    configuredInputs(root, files, digest, databases, project, rewrites);
+    configuredInputs(root, files, digest, databases, project, rewrites, templates);
     return { files, rewrites };
 }
 
-function projectFiles(root, digest, project) {
-    return projectPlan(root, digest, project).files;
+function projectFiles(root, digest, project, templates) {
+    return projectPlan(root, digest, project, templates).files;
 }
 
 function fileHash(file, chunk = Buffer.allocUnsafe(1024 * 1024)) {
@@ -279,7 +285,7 @@ function compareNames(left, right) {
 
 // This digest describes the files copied to the shadow project. Dependencies
 // and SDK contents are checked separately and never added to the copy list.
-function projectSnapshot(root, { followDirectories = false, project = root } = {}) {
+function projectSnapshot(root, { followDirectories = false, project = root, templates } = {}) {
     const hash = createHash('sha256');
     const chunk = Buffer.allocUnsafe(1024 * 1024);
     const realRoot = fs.realpathSync.native(root);
@@ -312,7 +318,7 @@ function projectSnapshot(root, { followDirectories = false, project = root } = {
             hash.update(`${name}\0`).update(bytes === undefined ? fileHash(file, chunk) : createHash('sha256').update(bytes).digest());
         }
     }
-    const { files, rewrites } = projectPlan(root, hash, project);
+    const { files, rewrites } = projectPlan(root, hash, project, templates);
     for (const name of files) visit(path.join(root, name));
     return { files, rewrites, source: hash.digest('hex') };
 }

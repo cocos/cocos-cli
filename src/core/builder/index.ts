@@ -184,7 +184,11 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
         const builder = await createBuildTask(platform, options);
         // The task owns the validated, merged options. Observe them once, after
         // platform preparation and before any build steps can write output.
-        if (beforeRun) await beforeRun(builder.options);
+        if (beforeRun) {
+            const dirname = builder.buildTemplate?.config?.dirname;
+            if (dirname) await beforeRun(builder.options, dirname);
+            else await beforeRun(builder.options);
+        }
         newConsole.buildStart(platformLabel);
 
         // 监听构建进度

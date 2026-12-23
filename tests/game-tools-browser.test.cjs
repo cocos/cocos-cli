@@ -280,7 +280,7 @@ async function cliWebFixture(t) {
 async function assertProofExpiresAfter({ build, invoke }, change) {
     assert.equal((await build()).report.status, 'PASS');
     assert.match((await invoke('status')).stdout, /^PASS /);
-    change();
+    await change();
     const status = await invoke('status');
     const stale = await invoke('run');
     const { report } = await build();
@@ -291,7 +291,7 @@ async function assertProofExpiresAfter({ build, invoke }, change) {
     assert.match(stale.stdout, /^UNVERIFIED/);
 }
 
-test('an EJS partial outside build-templates controls the Web output and expires the previous pass', browser, async t => {
+test('an EJS partial outside build-templates expires the pass while unused templates do not', browser, async t => {
     const { root, web, page, check, invoke } = await fixture(t);
     const template = join(root, 'build-templates/web-mobile/index.ejs');
     const partial = join(root, 'shared/controls.ejs');
@@ -300,6 +300,13 @@ test('an EJS partial outside build-templates controls the Web output and expires
     fs.writeFileSync(template, '<%- include("../../shared/controls.ejs") %>' + page());
     const enable = flag => fs.writeFileSync(partial, '<script>window.canFire=' + flag + ';</script>');
     enable(true);
+    const unused = ['android', 'common'].map(platform => {
+        const dir = join(root, 'build-templates', platform);
+        fs.mkdirSync(dir);
+        const file = join(dir, 'index.ejs');
+        fs.writeFileSync(file, '<% const partial = "../../shared/controls.ejs"; %><%- include(partial) %>');
+        return file;
+    });
     async function build() {
         const finish = require(gate).beginBuild(root);
         fs.writeFileSync(join(web, 'index.html'), await require('ejs').renderFile(template, {}));
@@ -307,7 +314,13 @@ test('an EJS partial outside build-templates controls the Web output and expires
         finish(web);
         return check();
     }
-    await assertProofExpiresAfter({ build, invoke }, () => enable(false));
+    await assertProofExpiresAfter({ build, invoke }, async () => {
+        for (const file of unused) {
+            fs.appendFileSync(file, 'changed');
+            assert.match((await invoke('status')).stdout, /^PASS /, file);
+        }
+        enable(false);
+    });
 });
 
 test('standalone proof expires when only the external build config selects a different start scene', browser, async t => {

@@ -1,6 +1,6 @@
 import type { IBuildCommandOption, IBuildTaskOption } from '../builder/@types/private';
 
-type BuildObserver = (options: Readonly<IBuildTaskOption>) => Promise<void>;
+type BuildObserver = (options: Readonly<IBuildTaskOption>, templateDirname?: string) => Promise<void>;
 
 // Launcher passes this request object unchanged to the in-process builder.
 // Keep callbacks out of serializable build options and public API signatures.

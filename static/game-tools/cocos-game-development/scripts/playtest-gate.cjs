@@ -9,6 +9,7 @@ const { parseArgs } = require('node:util');
 
 const { sourceFingerprint, fileHash } = require('./project-files.cjs');
 const { verifyBuild } = require('./playtest-build.cjs');
+const { templateContext } = require('./playtest-templates.cjs');
 const { inputFingerprint, inputSnapshot, sameBuildSources } = require('./playtest-inputs.cjs');
 const actions = new Set(['visual', 'move', 'jump', 'fire']);
 const screenshots = ['fire', 'jump', 'move', 'ready'];
@@ -19,7 +20,8 @@ function hash(bytes) {
 }
 
 function gameFingerprint(project, toolchain) {
-    return inputFingerprint(project, sourceFingerprint(project, { followDirectories: true }), toolchain);
+    const source = sourceFingerprint(project, { followDirectories: true, templates: toolchain?.templates });
+    return inputFingerprint(project, source, toolchain);
 }
 
 function readJSON(path) {
@@ -112,7 +114,7 @@ function prepareRoot(project) {
 
 // Only the builder can associate the source it consumed with the bytes it
 // produced. Never mint this association when serving or testing an existing URL.
-const proofName = 'standalone-build-v4.json';
+const proofName = 'standalone-build-v5.json';
 const retry = '请用 cocos build --playtest-proof 构建当前游戏并预览对应产物';
 
 function toolchainRoots(toolchain) {
@@ -131,13 +133,13 @@ function toolchainRoots(toolchain) {
     if (!Array.isArray(splashFiles) || splashFiles.length > 2 || !splashFiles.every(absolute)) {
         throw new Error('缺少有效的启动图记录，' + retry);
     }
-    return { sdk, engine, compileEngine, extensions, splashFiles };
+    return { sdk, engine, compileEngine, extensions, splashFiles, templates: templateContext(toolchain.templates) };
 }
 
 // --build-config is a separate input from the browser's --config. Keep the
 // original absolute lookup path so a replaced file or link is checked again.
 function proofInputs(project, roots, buildConfig, { observeOnly = false } = {}) {
-    const source = sourceFingerprint(project, { followDirectories: true });
+    const source = sourceFingerprint(project, { followDirectories: true, templates: roots?.templates });
     const splash = roots?.splashFiles.map(file => {
         if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
             if (!observeOnly) throw new Error('自定义启动图不可用，' + retry);
@@ -198,6 +200,12 @@ function readProof(root) {
     if (!fs.lstatSync(target, { throwIfNoEntry: false })?.isFile()) return null;
     const proof = readJSON(target);
     if (proof?.kind !== proofName || typeof proof.id !== 'string' || !proof.id) throw new Error('试玩构建记录无效，' + retry);
+    if (proof.inputs && proof.toolchain !== null) {
+        const templates = proof.toolchain?.templates;
+        if (!templates?.platform || !templates.taskName || !templates.dirname) {
+            throw new Error('缺少 Web 构建模板选择记录，' + retry);
+        }
+    }
     return proof;
 }
 

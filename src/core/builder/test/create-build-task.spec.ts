@@ -46,8 +46,8 @@ jest.mock('../../assets/manager/asset', () => ({ __esModule: true, default: { qu
 
 jest.mock('../worker/builder', () => ({
     BuildTask: jest.fn().mockImplementation((id: string, options: object) => {
-        mockBuildTask(id, options);
-        return { id, options, on: jest.fn(), run: jest.fn(async () => true), error: undefined, buildExitRes: { code: 0, dest: 'build/android', custom: {} } };
+        const buildTemplate = mockBuildTask(id, options);
+        return { id, options, buildTemplate, on: jest.fn(), run: jest.fn(async () => true), error: undefined, buildExitRes: { code: 0, dest: 'build/android', custom: {} } };
     }),
 }));
 
@@ -78,6 +78,15 @@ describe('createBuildTask', () => {
         await build('web-mobile', raw);
         expect(seen).toHaveBeenLastCalledWith(raw);
         expect(pluginManager.checkOptions).toHaveBeenCalledTimes(1);
+    });
+
+    it('observes the template directory registered on the prepared build task', async () => {
+        const { build } = await import('../index');
+        mockBuildTask.mockReturnValueOnce({ config: { dirname: 'shared-web' } });
+        const seen = jest.fn(async () => {});
+        const request = withBuildObserver({ skipCheck: true }, seen);
+        await build('web-mobile', request);
+        expect(seen).toHaveBeenCalledWith(request, 'shared-web');
     });
 
     it('observes only the requested build, once, without serializing the callback', async () => {

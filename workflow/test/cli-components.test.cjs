@@ -87,6 +87,7 @@ test('public profile dry-run selects only the public components of the built CLI
         'static/game-tools/cocos-game-development/setup.cjs',
         'static/game-tools/cocos-game-development/scripts/playtest-modules.cjs',
         'static/game-tools/cocos-game-development/scripts/playtest-templates.cjs',
+        'dist/core/base/build-template-paths.js',
         'static/game-tools/cocos-game-development/web-playtest/client.cjs',
     ]) assert.ok(projectFiles.has(file), file);
     // The prompt hook resolves scripts before a Web build has installed the assets component.

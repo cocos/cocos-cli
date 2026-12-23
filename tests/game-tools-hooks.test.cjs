@@ -6,7 +6,7 @@ const { EventEmitter, once } = require('node:events');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const { tmpdir } = require('node:os');
-const { basename, dirname, join } = require('node:path');
+const { basename, dirname, join, relative } = require('node:path');
 const { test } = require('node:test');
 const { DatabaseSync } = require('node:sqlite');
 const tools = '../static/game-tools/cocos-game-development';
@@ -672,6 +672,125 @@ test('playtest gate checks both pages for conflicting or unverified resources', 
     for (const page of [player, control]) assert.equal(page.listenerCount('response'), 0);
 });
 
+test('Web snapshots select each template and static file separately and keep explicitly included files', async t => {
+    const { copyProject } = require(`${tools}/web-playtest/client.cjs`);
+    const { projectSnapshot } = require(`${tools}/scripts/project-files.cjs`);
+    const root = fixture(t);
+    const put = (name, data) => {
+        const file = join(root, 'build-templates', name);
+        fs.mkdirSync(dirname(file), { recursive: true });
+        fs.writeFileSync(file, data);
+        return file;
+    };
+    const mobile = put('web-mobile/index.ejs', 'mobile');
+    const style = put('web-mobile/css/style.css', 'body { color: red }');
+    put('common/index.js.ejs', '<%- include("../android/index") %>');
+    put('common/application.ejs', 'launcher');
+    const shared = put('android/index.ejs', 'controls');
+    const fallback = put('common/css/style.css', 'body { color: blue }');
+    const ignored = [
+        put('common/index.ejs', '<%- include(choice) %>'),
+        fallback,
+        put('old-task/index.ejs', '<%- include(choice) %>'),
+    ];
+    const original = projectSnapshot(root);
+    const shadow = join(fixture(t), 'copy');
+    copyProject(root, shadow, original.files, original.rewrites);
+    assert.equal(projectSnapshot(shadow, { project: root }).source, original.source);
+    const copy = name => join(shadow, 'build-templates', name);
+    assert.equal(fs.readFileSync(copy('web-mobile/index.ejs'), 'utf8'), 'mobile');
+    assert.equal(fs.readFileSync(copy('web-mobile/css/style.css'), 'utf8'), fs.readFileSync(style, 'utf8'));
+    assert.equal(fs.readFileSync(copy('common/application.ejs'), 'utf8'), 'launcher');
+    assert.equal(await require('ejs').renderFile(copy('common/index.js.ejs'), {}), 'controls');
+    for (const file of ignored) {
+        assert(!fs.existsSync(join(shadow, relative(root, file))), file);
+        fs.appendFileSync(file, 'changed');
+    }
+    assert.equal(projectSnapshot(root).source, original.source);
+    fs.appendFileSync(shared, 'changed');
+    const updated = projectSnapshot(root).source;
+    assert.notEqual(updated, original.source);
+    fs.unlinkSync(style);
+    const inherited = projectSnapshot(root).source;
+    assert.notEqual(inherited, updated);
+    fs.appendFileSync(fallback, 'body { color: green }');
+    assert.notEqual(projectSnapshot(root).source, inherited);
+    fs.unlinkSync(mobile);
+    assert.throws(() => projectSnapshot(root), { code: 'PLAYTEST_MODULE_INPUT' });
+});
+
+test('only unmodified built-in EJS paths can bypass static include checks', t => {
+    const { projectSnapshot } = require(`${tools}/scripts/project-files.cjs`);
+    const root = fixture(t);
+    const dir = join(root, 'build-templates/web-mobile');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(join(root, 'shared'));
+    fs.writeFileSync(join(root, 'shared/controls.ejs'), 'controls');
+    for (const [file, name] of [['index.ejs', 'cocosTemplate'], ['application.ejs', 'versionCheckTemplate']]) {
+        const entry = join(dir, file);
+        const call = `<%- include(${name}, {}) %>`;
+        fs.writeFileSync(entry, call);
+        assert.doesNotThrow(() => projectSnapshot(root));
+        for (const change of [
+            `${name} = "../../shared/controls";`,
+            `locals.${name} = "../../shared/controls";`,
+            `const data = locals; data.${name} = "../../shared/controls";`,
+            `Object.assign(locals, { ${name}: "../../shared/controls" });`,
+        ]) {
+            fs.writeFileSync(entry, '<% ' + change + ' %>' + call);
+            assert.throws(() => projectSnapshot(root), { code: 'PLAYTEST_MODULE_INPUT' });
+        }
+        fs.writeFileSync(join(root, 'shared/outer.ejs'), call);
+        fs.writeFileSync(entry, '<%- include("../../shared/outer", {title:"hello"}) %>');
+        assert.doesNotThrow(() => projectSnapshot(root));
+        fs.appendFileSync(entry, `<%- include("../../shared/outer", { ${name}: choice }) %>`);
+        assert.throws(() => projectSnapshot(root), { code: 'PLAYTEST_MODULE_INPUT' });
+        fs.unlinkSync(entry);
+    }
+});
+
+test('Web templates resolve mixed legacy and runtime includes from the same files as EJS', async t => {
+    const { copyProject } = require(`${tools}/web-playtest/client.cjs`);
+    const { projectSnapshot } = require(`${tools}/scripts/project-files.cjs`);
+    const root = fixture(t);
+    const shadow = join(fixture(t), 'copy');
+    function put(name, text) {
+        const file = join(root, name);
+        fs.mkdirSync(dirname(file), { recursive: true });
+        fs.writeFileSync(file, text);
+        return file;
+    }
+    const index = 'build-templates/web-mobile/index.ejs';
+    put(index, '<% include ../../shared/controls.ejs %>');
+    put('shared/controls.ejs', '<%- include("../shared/rule") %>');
+    const unused = put('shared/rule.ejs', 'unused');
+    const active = put('build-templates/shared/rule.ejs', 'enabled');
+    const render = dir => require('ejs').renderFile(join(dir, index), {});
+    const original = projectSnapshot(root);
+    copyProject(root, shadow, original.files, original.rewrites);
+    assert.equal(await render(root), 'enabled');
+    assert.equal(await render(shadow), 'enabled');
+    assert.equal(projectSnapshot(shadow, { project: root }).source, original.source);
+    assert.equal(fs.existsSync(join(shadow, 'shared/rule.ejs')), false);
+    fs.appendFileSync(unused, ' changed');
+    assert.equal(projectSnapshot(root).source, original.source);
+    fs.writeFileSync(active, 'disabled');
+    assert.equal(await render(root), 'disabled');
+    assert.notEqual(projectSnapshot(root).source, original.source);
+});
+
+test('Web snapshots preserve template metadata when no entry overrides the engine', t => {
+    const { projectSnapshot } = require(`${tools}/scripts/project-files.cjs`);
+    const { copyProject } = require(`${tools}/web-playtest/client.cjs`);
+    const root = fixture(t);
+    const shadow = join(fixture(t), 'copy');
+    fs.mkdirSync(join(root, 'build-templates/web-mobile'), { recursive: true });
+    fs.writeFileSync(join(root, 'build-templates/templates-version.json'), '{}');
+    const original = projectSnapshot(root);
+    copyProject(root, shadow, original.files, original.rewrites);
+    assert.equal(projectSnapshot(shadow, { project: root }).source, original.source);
+});
+
 test('Web template includes belong to the same snapshot, copy and proof without executing the template', async t => {
     const { copyProject } = require(`${tools}/web-playtest/client.cjs`);
     const { projectSnapshot } = require(`${tools}/scripts/project-files.cjs`);
@@ -707,7 +826,7 @@ test('Web template includes belong to the same snapshot, copy and proof without 
     const previous = deliveryFingerprint(root);
     fs.writeFileSync(controls, 'disabled');
     assert.notEqual(deliveryFingerprint(root), previous);
-    fs.writeFileSync(controls, '<% throw Error("not executed") %><%- include(cocosTemplate, {}) %>');
+    fs.writeFileSync(controls, '<% throw Error("not executed") %>');
     assert.doesNotThrow(() => projectSnapshot(root));
     fs.writeFileSync(template, '<% const cocosTemplate = getTemplate(); %><%- include(cocosTemplate) %>');
     assert.throws(() => projectSnapshot(root), { code: 'PLAYTEST_MODULE_INPUT' });
@@ -886,8 +1005,8 @@ test('a proof is valid only for one completed build with stable dependencies', a
         assert.match(result.stdout, /^UNVERIFIED/);
         assert(!status(root).report);
     }
-    fs.renameSync(join(root, '.cocos-agent/playtests/standalone-build-v4.json'),
-        join(root, '.cocos-agent/playtests/standalone-build-v3.json'));
+    fs.renameSync(join(root, '.cocos-agent/playtests/standalone-build-v5.json'),
+        join(root, '.cocos-agent/playtests/standalone-build-v4.json'));
     assert.match(invoke('run', '--config', 'pass.json').stdout, /^UNVERIFIED.*构建记录/);
 });
 
