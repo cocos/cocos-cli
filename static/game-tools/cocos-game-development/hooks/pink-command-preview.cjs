@@ -18,6 +18,8 @@ const discussion = /解释|说明|介绍|如何|怎么|为什么|只读|讲解|�
 // another verb, require a complete event ("run a playtest on ...") or an
 // explicit object ("playtest it"). "Playtest" can also modify another noun.
 const imperative = /^(?:please\s+)?play[- ]?test\b(?!\s+(?:status|reports?|results?|plans?|logs?|data|coverage|(?:\w+\s+)?(?:tests?|suites?))\b)/i;
+// Keep acceptance steps in the same clause as their verb, including opt-outs.
+const steps = /^(?:[:：(（—–]|-\s)/;
 const eventTail = /^(?:and|or|on|in|of|for|with|without|to|using|against|before|after|now|again|once|please)\b/i;
 const directObject = /^(?:it|them|this|that|these|those|the|a|an|my|our|your|\d+|\w+ing)\b/i;
 function playtestRequest(text, anchored = false) {
@@ -26,7 +28,7 @@ function playtestRequest(text, anchored = false) {
         if (anchored && match.index !== 0) return false;
         if (match[1]) return true;
         const tail = text.slice(match.index + match[0].length).trimStart();
-        if (!tail || eventTail.test(tail) || directObject.test(tail)) return true;
+        if (!tail || steps.test(tail) || eventTail.test(tail) || directObject.test(tail)) return true;
     }
     return false;
 }
@@ -57,7 +59,13 @@ function joinedPlaytest(fragment) {
 // "explain how to build and run a playtest" into a request to execute it.
 function explainsSteps(topic) {
     if (/如何|怎么|是否|\bwhether\b/i.test(topic)) return true;
-    return /\b(?:how|why|when|where)\b/i.test(topic) && /\b(?:to|do|can|could|should|would|must|might)\b/i.test(topic);
+    const question = /\b(?:how|why|when|where)\b/i.exec(topic);
+    if (!question) return false;
+    // Scope "to" to the question or an auxiliary. A preposition in "sent to
+    // the server" or a complement in "hard to control" does not govern "run".
+    const rest = topic.slice(question.index + question[0].length).trimStart();
+    return /^(?:best\s+)?to\b/i.test(rest)
+        || /\b(?:do|can|could|should|would|must|might|(?:needs?|have|has|ought)\s+to)\b/i.test(rest);
 }
 
 function discussionPlaytest(text) {
