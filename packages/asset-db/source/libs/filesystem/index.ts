@@ -1,6 +1,7 @@
 'use strict';
 
 import { normalize } from 'path';
+import { promises as fsPromises } from 'fs';
 import { LocalAssetFileSystemProvider } from './local-provider';
 import {
     IAssetDeleteOptions,
@@ -125,7 +126,31 @@ function getMethodOwner<K extends keyof IAssetFileSystemProvider>(name: K) {
     return provider[name] ? provider : localProvider;
 }
 
+export const FS_ASYNC_EXISTS_DEFAULT = true;
+const FS_ASYNC_EXISTS_KEY = 'COCOS_PERF_ASYNC_FS_EXISTS';
+const FS_EXISTS_FALSY = ['0', 'false', 'off', 'no'];
+
+export function isFsAsyncExistsEnabled(): boolean {
+    const raw = process.env[FS_ASYNC_EXISTS_KEY];
+    if (raw === undefined || raw === '') {
+        return FS_ASYNC_EXISTS_DEFAULT;
+    }
+    return !FS_EXISTS_FALSY.includes(raw.trim().toLowerCase());
+}
+
 export async function fsExists(path: string) {
+    if (isFsAsyncExistsEnabled()) {
+        try {
+            await fsPromises.access(path);
+            return true;
+        } catch (error) {
+            // 与原 existsSync 语义一致：任何访问失败均返回 false；非 ENOENT 记录 debug 日志以便追踪
+            if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+                console.debug(`[fs-async-exists] access failed on ${path}, fallback to false:`, (error as Error)?.message || String(error));
+            }
+            return false;
+        }
+    }
     return await Promise.resolve(localProvider.exists(path));
 }
 

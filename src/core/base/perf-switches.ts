@@ -131,6 +131,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '使用 Rust+WASM 实现的 FBX-glTF-conv 替代原生 FBX-glTF-conv 子进程进行模型转换与动画烘焙（进程内 WebAssembly 执行，失败自动回退原生程序）',
     },
+    fsAsyncExists: {
+        key: 'COCOS_PERF_ASYNC_FS_EXISTS',
+        defaultEnabled: true,
+        description: 'asset-db 的 fsExists（Asset.save 源文件探测、deleteFromLibrary 清理前探测、meta.write 探测等）与 Asset.reset 的临时目录探测改由 fs.promises.access 在 libuv 线程池异步执行，在并发导入任务间重叠以消除主线程逐文件同步 existsSync 阻塞（profile self ~980ms 的最大 self 项）；错误语义与原 existsSync 一致（任何访问失败均视为不存在，非 ENOENT 记录 debug 日志）。设 0 完全恢复原同步 existsSync/localProvider.exists',
+    },
     pluginBabelWorkerPrefetch: {
         key: 'COCOS_PERF_PLUGIN_BABEL_WORKER_PREFETCH',
         defaultEnabled: true,

@@ -3,7 +3,7 @@
 import { extname, basename, relative, isAbsolute, sep, join } from 'path';
 import { existsSync, outputFile, remove, copy, ensureDir, statSync, removeSync } from 'fs-extra';
 import { AssetDB } from './asset-db';
-import { fsCopy, fsCreateDirectory, fsDelete, fsExists, fsStat, fsWriteFile, IAssetOperationContext, IAssetOperationKind } from './filesystem';
+import { fsCopy, fsCreateDirectory, fsDelete, fsExists, fsStat, fsWriteFile, isFsAsyncExistsEnabled, IAssetOperationContext, IAssetOperationKind } from './filesystem';
 
 import { Meta, completionMeta } from './meta';
 import { nameToId } from './utils';
@@ -328,7 +328,7 @@ export class VirtualAsset {
         this.invalid = false;
         this.importError = null;
         // 检查并删除临时缓存
-        if (existsSync(this.temp)) {
+        if (isFsAsyncExistsEnabled() ? await fsExists(this.temp) : existsSync(this.temp)) {
             try {
                 removeSync(this.temp);
             } catch (error) {
