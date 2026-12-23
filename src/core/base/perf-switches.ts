@@ -86,6 +86,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: false,
         description: '延迟初始化 Sentry：正常冷启动仅注册全局异常/拒绝日志监听，首次报错时才加载 @sentry/node，避免启动期 OTel require 钩子与网络开销',
     },
+    wasmPngFilter: {
+        key: 'COCOS_PERF_WASM_PNG_FILTER',
+        defaultEnabled: true,
+        description: '用纯整数 Rust WASM 替代 pngjs 行 filter 计算（结果字节完全一致，最终 PNG 压缩字节一致）',
+    },
 } as const satisfies Record<string, PerfSwitchDescriptor>;
 
 export type PerfSwitchName = keyof typeof PERF_SWITCH_DEFINITIONS;

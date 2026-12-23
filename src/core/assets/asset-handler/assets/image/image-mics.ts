@@ -10,6 +10,9 @@ import Sharp from 'sharp';
 import { GlobalPaths } from '../../../../../global';
 import utils from '../../../../base/utils';
 import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
+import { installWasmPngFilter } from '../utils/wasm-png-filter';
+
+installWasmPngFilter();
 
 export async function convertTGA(data: Buffer): Promise<{ extName: string; data: Buffer }> {
     const tga = new TGA() as unknown as {
