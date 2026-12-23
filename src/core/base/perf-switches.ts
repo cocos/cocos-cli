@@ -21,6 +21,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: false,
         description: '（实验，默认关）序列化 enumerateClass 非对象字段直接走 builder.setProperty_Raw（复用单 scratch 传别名，无别名传 null），减少 options 对象分配；Wave 31 Windows A/B 墙钟未稳定正向故默认关，设 1 显式开启，设 0 恢复原每属性分配',
     },
+    systemJsBuildWorker: {
+        key: 'COCOS_PERF_SYSTEMJS_BUILD_WORKER',
+        defaultEnabled: true,
+        description: 'SystemJS 预览运行时包（@cocos/module-system 固定产物）在后台 worker_threads 中构建，不阻塞资产导入前的主线程串行初始化；消费方读取前等待就绪 Promise。设 0 恢复原主线程同步串行 await 构建',
+    },
     gltfAccessorFastpath: {
         key: 'COCOS_PERF_GLTF_ACCESSOR_FASTPATH',
         defaultEnabled: true,

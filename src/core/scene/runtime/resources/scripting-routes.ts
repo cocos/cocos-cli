@@ -701,6 +701,12 @@ export const scriptingRoutes = [
                     return res.sendFile(extraPath, { dotfiles: 'allow' });
                 }
             }
+            try {
+                await facet.whenSystemJsReady();
+            } catch (err) {
+                console.error('[Preview Server] SystemJS bundle preparation failed:', err);
+                return next(err as Error);
+            }
             const resourcePath = join(facet.systemJsHomeDir, relPath);
             if (await pathExists(resourcePath) && (await stat(resourcePath)).isFile()) {
                 // Project roots may live under hidden directories, e.g. PinK's .agent workspace.

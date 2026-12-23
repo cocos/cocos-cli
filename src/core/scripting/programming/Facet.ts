@@ -7,6 +7,8 @@ import type { QuickPackLoader } from '@cocos/creator-programming-quick-pack/lib/
 import type { ImportMap } from '../../builder/@types/protected';
 import { StatsQuery } from '@cocos/ccbuild';
 import * as moduleSystem from '@cocos/module-system';
+import { isPerfSwitchEnabled } from '../../base/perf-switches';
+import { buildSystemJsInWorker } from './systemjs-build';
 
 /**
  * 异步迭代。有以下特点：
@@ -103,6 +105,10 @@ export class ProgrammingFacet {
         return this._systemJsBundleFileName;
     }
 
+    public whenSystemJsReady(): Promise<void> {
+        return this._systemJsReadyPromise ?? Promise.resolve();
+    }
+
     get engineImportMapURL() {
         return '/scripting/engine/import-map.json';
     }
@@ -167,6 +173,8 @@ export class ProgrammingFacet {
 
     private _systemJsHomeDir: string;
 
+    private _systemJsReadyPromise: Promise<void> | null = null;
+
     private _systemJsBundleFileName = 'system.js';
 
     private declare _engineStatsQuery: StatsQuery;
@@ -210,7 +218,17 @@ export class ProgrammingFacet {
 
         console.debug(`Preview import map: ${JSON.stringify(this._staticImportMap, undefined, 2)}`);
 
-        await this._buildSystemJs();
+        if (isPerfSwitchEnabled('systemJsBuildWorker')) {
+            const outFile = ps.join(this._systemJsHomeDir, this._systemJsBundleFileName);
+            const readyPromise = buildSystemJsInWorker(outFile);
+            this._systemJsReadyPromise = readyPromise;
+            readyPromise.catch((err: unknown) => {
+                console.error('[ProgrammingFacet] background SystemJS worker build failed:', err);
+            });
+        } else {
+            this._systemJsReadyPromise = this._buildSystemJs();
+            await this._systemJsReadyPromise;
+        }
 
         await this._resetQuickPackLoader();
     }
