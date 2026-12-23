@@ -936,6 +936,10 @@ async function afterPreImport(db: assetdb.AssetDB) {
 }
 
 async function afterStartDB(dbInfoMap: Record<string, IAssetDBInfo>) {
+    if (isPerfSwitchEnabled('fbxWasmConverter')) {
+        const { getFbxWasmStats } = await import('../asset-handler/assets/utils/fbx-converter');
+        console.log('[fbx-wasm-conv] ' + JSON.stringify(getFbxWasmStats()));
+    }
     await assetHandlerManager.compileEffect(true);
     // 启动数据库后，打开 effect 导入后的自动重新生成 effect.bin 开关
     await assetHandlerManager.startAutoGenEffectBin();

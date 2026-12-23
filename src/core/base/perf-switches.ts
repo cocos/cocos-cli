@@ -66,6 +66,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: false,
         description: '（多进程分布式导入架构，默认关闭，开关溯源对照）非脚本类 importer 委派给子进程池并行执行，主进程保留 DB 账本并合并结果；受单个超大 FBX 原生转换关键路径约束',
     },
+    fbxWasmConverter: {
+        key: 'COCOS_PERF_FBX_WASM_CONVERTER',
+        defaultEnabled: true,
+        description: '使用 Rust+WASM 实现的 FBX-glTF-conv 替代原生 FBX-glTF-conv 子进程进行模型转换与动画烘焙（进程内 WebAssembly 执行，失败自动回退原生程序）',
+    },
 } as const satisfies Record<string, PerfSwitchDescriptor>;
 
 export type PerfSwitchName = keyof typeof PERF_SWITCH_DEFINITIONS;

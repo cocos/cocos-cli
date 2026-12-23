@@ -1,10 +1,51 @@
 import { Asset } from '@cocos/asset-db';
 import { IAbstractConverter } from './model-convert-routine';
 import ps from 'path';
+import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
 import fs, { pathExists } from 'fs-extra';
 import cp from 'child_process';
 import { i18nTranslate, linkToAssetTarget } from '../../utils';
 import { I18nKeys } from '../../../../../i18n/types/generated';
+
+interface FbxWasmStats { wasmRuns: number; wasmOk: number; wasmFallback: number; wasmTotalMs: number }
+const fbxWasmStats: FbxWasmStats = { wasmRuns: 0, wasmOk: 0, wasmFallback: 0, wasmTotalMs: 0 };
+export function getFbxWasmStats(): FbxWasmStats { return { ...fbxWasmStats }; }
+
+interface FbxWasmModule {
+    convertFbxWithWasm(options: {
+        source: string;
+        outputDir: string;
+        preferLocalTimeSpan?: boolean;
+        unitConversion?: 'geometry-level' | 'hierarchy-level' | 'disabled';
+        noFlipV?: boolean;
+    }): boolean;
+}
+
+let cachedWasmModule: FbxWasmModule | null | undefined;
+
+function resolveWasmConverter(): FbxWasmModule | null {
+    if (cachedWasmModule !== undefined) return cachedWasmModule;
+    cachedWasmModule = null;
+    const candidates: string[] = [];
+    try {
+        candidates.push(require.resolve('@cocos/fbx-gltf-conv-wasm'));
+    } catch (err) {
+        console.warn(`[fbx-wasm-conv] require.resolve('@cocos/fbx-gltf-conv-wasm') failed, trying workspace sibling path: ${(err as Error)?.message || err}`);
+    }
+    candidates.push(ps.resolve(__dirname, '../../../../../../../fbx-gltf-conv-wasm'));
+    for (const candidate of candidates) {
+        try {
+            const mod = require(candidate);
+            if (mod && typeof mod.convertFbxWithWasm === 'function') {
+                cachedWasmModule = mod as FbxWasmModule;
+                return cachedWasmModule;
+            }
+        } catch (err) {
+            console.warn(`[fbx-wasm-conv] failed to load converter module from ${candidate}: ${(err as Error)?.message || err}`);
+        }
+    }
+    return null;
+}
 
 export function createFbxConverter(options: {
     unitConversion?: 'geometry-level' | 'hierarchy-level' | 'disabled';
@@ -31,6 +72,32 @@ export function createFbxConverter(options: {
         },
 
         async convert(asset: Asset, outputDir: string) {
+            if (isPerfSwitchEnabled('fbxWasmConverter')) {
+                const wasmMod = resolveWasmConverter();
+                if (wasmMod) {
+                    fbxWasmStats.wasmRuns++;
+                    const t0 = Date.now();
+                    try {
+                        const wasmOk = await wasmMod.convertFbxWithWasm({
+                            source: asset.source,
+                            outputDir,
+                            preferLocalTimeSpan: options.preferLocalTimeSpan ?? true,
+                            unitConversion: options.unitConversion ?? 'geometry-level',
+                        });
+                        fbxWasmStats.wasmTotalMs += Date.now() - t0;
+                        const outWasm = ps.join(outputDir, outFileName);
+                        if (wasmOk && await pathExists(outWasm)) {
+                            fbxWasmStats.wasmOk++;
+                            return true;
+                        }
+                        console.warn(`[fbx-wasm-conv] WASM converter returned incomplete output (ok=${wasmOk}), fallback to native for ${asset.source}`);
+                    } catch (err) {
+                        fbxWasmStats.wasmTotalMs += Date.now() - t0;
+                        console.warn(`fbx-gltf-conv-wasm fallback to native for ${asset.source}: ${(err as Error)?.message || err}`);
+                    }
+                    fbxWasmStats.wasmFallback++;
+                }
+            }
             const cliArgs: string[] = [];
 
             // <input file>

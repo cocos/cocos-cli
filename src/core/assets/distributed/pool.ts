@@ -194,13 +194,14 @@ export class DistributedImportPool {
             }
             slot.active.clear();
             const timer = setTimeout(() => {
-                try { slot.child.kill('SIGKILL'); } catch { /* ignore */ }
+                try { slot.child.kill('SIGKILL'); } catch (killErr) { console.warn('[distributed-import] failed to kill worker process: ' + String(killErr)); }
                 resolve();
             }, 200);
             slot.child.once('exit', () => { clearTimeout(timer); resolve(); });
             try {
                 slot.child.kill('SIGKILL');
-            } catch {
+            } catch (killErr) {
+                console.warn('[distributed-import] error disposing worker child: ' + String(killErr));
                 clearTimeout(timer);
                 resolve();
             }

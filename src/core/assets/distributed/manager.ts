@@ -114,7 +114,7 @@ export function startDistributedImport(assetDBManager: unknown): void {
                 init: Boolean((asset as unknown as { init?: boolean }).init),
                 action: Number(asset.action),
                 dirty,
-                size: (() => { try { return fs.statSync(asset.source).size; } catch { return 0; } })(),
+                size: (() => { try { return fs.statSync(asset.source).size; } catch (err) { console.warn(`[distributed-import] statSync failed for ${asset.source}: ${(err as Error)?.message || err}`); return 0; } })(),
             };
             distStats.dispatched++;
             const r0 = Date.now();
@@ -122,7 +122,8 @@ export function startDistributedImport(assetDBManager: unknown): void {
             let result: DistributedImportResult;
             try {
                 result = await pool.runJob(job);
-            } catch {
+            } catch (jobErr) {
+                console.warn(`[distributed-import] pool job failed, fallback to local import for ${asset.source}: ${(jobErr as Error)?.message || jobErr}`);
                 distStats.failedFallback++;
                 return undefined;
             }
@@ -130,6 +131,7 @@ export function startDistributedImport(assetDBManager: unknown): void {
             timingStats.runJobMsSum += r1 - r0;
             timingStats.ipcMsSum += result.ipcMs || 0;
             if (!result.ok || !result.root) {
+                console.warn(`[distributed-import] worker reported error for ${asset.source}, fallback to local import: ${result.error || 'empty result'}`);
                 distStats.failedFallback++;
                 return undefined;
             }
@@ -171,7 +173,7 @@ export function startDistributedImport(assetDBManager: unknown): void {
 
             return typeof result.dirty === 'boolean' ? result.dirty : dirty;
         } catch (error) {
-            if (process.env.COCOS_DIST_DEBUG === '1') console.error('[distributed-import] handler fallback:', error);
+            console.warn(`[distributed-import] handler error, fallback to local import for ${asset.source}: ${(error as Error)?.message || error}`);
             return undefined;
         }
     });

@@ -99,8 +99,8 @@ function prescanDbIndex(db: WorkerDB): void {
             const asset = new Asset(source, meta, db);
             (db.path2asset as Map<string, Asset>).set(source, asset);
             db.uuid2asset.set(asset.uuid, asset);
-        } catch {
-            // Ignore unreadable meta files in pre-scan; job payloads carry authoritative meta.
+        } catch (metaErr) {
+            console.warn(`[distributed-import] worker pre-scan skipped unreadable meta ${metaPath}: ${(metaErr as Error)?.message || metaErr}`);
         }
     }
 }
