@@ -30,13 +30,13 @@ describe('wasm PNG filter equivalence', () => {
             process.env.COCOS_PERF_WASM_PNG_FILTER = '0';
             refreshPerfSwitchCache();
             const offPng = new PNG({ width: c.w, height: c.h, colorType: c.colorType, bitDepth: c.bitDepth, filterType: c.filterType });
-            offPng.data = Buffer.from(data);
+            offPng.data = Buffer.from(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
             const offBuf = await new Promise<Buffer>((res, rej) => { const ch: Buffer[] = []; offPng.on('data', (d: Buffer) => ch.push(d)); offPng.on('end', () => res(Buffer.concat(ch))); offPng.on('error', rej); offPng.pack(); });
 
             process.env.COCOS_PERF_WASM_PNG_FILTER = '1';
             refreshPerfSwitchCache();
             const onPng = new PNG({ width: c.w, height: c.h, colorType: c.colorType, bitDepth: c.bitDepth, filterType: c.filterType });
-            onPng.data = Buffer.from(data);
+            onPng.data = Buffer.from(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
             const onBuf = await new Promise<Buffer>((res, rej) => { const ch: Buffer[] = []; onPng.on('data', (d: Buffer) => ch.push(d)); onPng.on('end', () => res(Buffer.concat(ch))); onPng.on('error', rej); onPng.pack(); });
 
             expect(onBuf.equals(offBuf)).toBe(true);

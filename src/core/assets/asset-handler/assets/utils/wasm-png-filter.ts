@@ -10,9 +10,11 @@ const bitPacker = require('pngjs/lib/bitpacker');
 
 let installed = false;
 let originalFilterData: (data: Buffer, width: number, height: number) => Buffer;
-let cachedWasmModule: { pngFilterBuffer: (data: Buffer, w: number, h: number, ft: number, bd: number, bpp: number) => Buffer } | null | undefined;
+type PngFilterFn = (data: Buffer, w: number, h: number, ft: number, bd: number, bpp: number) => Buffer;
+interface PngFilterWasmModule { pngFilterBuffer: PngFilterFn; pngFilterFastBuffer?: PngFilterFn }
+let cachedWasmModule: PngFilterWasmModule | null | undefined;
 
-function resolvePngFilterWasm(): { pngFilterBuffer: (data: Buffer, w: number, h: number, ft: number, bd: number, bpp: number) => Buffer } | null {
+function resolvePngFilterWasm(): PngFilterWasmModule | null {
     if (cachedWasmModule !== undefined) return cachedWasmModule;
     cachedWasmModule = null;
     const candidates: string[] = [];
@@ -43,7 +45,14 @@ export function installWasmPngFilter(): void {
                 const mod = resolvePngFilterWasm();
                 if (mod) {
                     const packedData = bitPacker(data, width, height, opts);
-                    return mod.pngFilterBuffer(packedData, width, height, ft, opts.bitDepth || 8, bpp);
+                    const bitDepth = opts.bitDepth || 8;
+                    if (isPerfSwitchEnabled('wasmPngFilterV2')) {
+                        if (typeof mod.pngFilterFastBuffer === 'function') {
+                            return mod.pngFilterFastBuffer(packedData, width, height, ft, bitDepth, bpp);
+                        }
+                        console.warn('[wasm-png-filter] pngFilterFastBuffer unavailable, falling back to V1 WASM');
+                    }
+                    return mod.pngFilterBuffer(packedData, width, height, ft, bitDepth, bpp);
                 }
                 console.warn('[wasm-png-filter] module unavailable, falling back to original filterData');
             } catch (err) {

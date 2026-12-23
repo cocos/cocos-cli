@@ -91,6 +91,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '用纯整数 Rust WASM 替代 pngjs 行 filter 计算（结果字节完全一致，最终 PNG 压缩字节一致）',
     },
+    wasmPngFilterV2: {
+        key: 'COCOS_PERF_WASM_PNG_FILTER_V2',
+        defaultEnabled: true,
+        description: 'PNG 行过滤使用单遍融合 + WASM SIMD128 快速内核（输出与 Wave 14 V1 WASM/pngjs 逐字节一致；关闭则回退 V1 WASM）',
+    },
     u8DependListFastpath: {
         key: 'COCOS_PERF_U8_DEPEND_LIST_FASTPATH',
         defaultEnabled: true,
