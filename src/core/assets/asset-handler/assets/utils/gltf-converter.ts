@@ -25,6 +25,8 @@ import { NormalImportSetting, TangentImportSetting } from '../../../@types/inter
 import { defaultMagFilter, defaultMinFilter } from '../texture-base';
 import { decodeBase64ToArrayBuffer } from './base64';
 import { readAccessorComponents } from './accessor-reader';
+import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
+import { murmurHash2Uint8 } from '../../../../base/fast-hash';
 import {
     getGltfAccessorTypeComponents,
     GltfAccessorComponentType,
@@ -677,6 +679,12 @@ export class GltfConverter {
         const mesh = new cc.Mesh();
         mesh.name = this._getGltfXXName(GltfAssetKind.Mesh, iGltfMesh);
         mesh.assign(meshStruct, bufferBlob.getCombined());
+        if (isPerfSwitchEnabled('fastMeshHash')) {
+            const meshData = (mesh as unknown as { data?: Uint8Array }).data;
+            if (meshData && meshData.byteLength > 0) {
+                (mesh as unknown as { _hash: number })._hash = murmurHash2Uint8(meshData, 666);
+            }
+        }
         mesh.hash; // serialize hashes
         return mesh;
     }

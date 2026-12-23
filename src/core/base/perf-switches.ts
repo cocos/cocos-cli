@@ -76,6 +76,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: false,
         description: '（实验，默认关闭）TGA 转 PNG 使用 sharp 原生编码替代 pngjs：实测主线程 pngjs CPU 从 765ms 降为 0，但配对墙钟受负载噪声干扰未稳定正向，保留开关溯源',
     },
+    fastMeshHash: {
+        key: 'COCOS_PERF_FAST_MESH_HASH',
+        defaultEnabled: true,
+        description: '在 createMesh 序列化前用直接下标等价实现预计算 mesh._hash（与引擎 murmurhash2_32_gc 结果逐位一致），消除逐字节 .call 间接调用开销',
+    },
 } as const satisfies Record<string, PerfSwitchDescriptor>;
 
 export type PerfSwitchName = keyof typeof PERF_SWITCH_DEFINITIONS;
