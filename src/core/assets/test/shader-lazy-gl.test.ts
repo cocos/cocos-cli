@@ -148,13 +148,13 @@ describe('shaderLazyTypeCheckGL lazy node-gl context init', () => {
     });
 
     it('defaults to enabled and honors falsy values consistently with central switch', () => {
-        expect(isPerfSwitchEnabled('shaderLazyTypeCheckGL')).toBe(true);
+        expect(isPerfSwitchEnabled('shaderLazyTypeCheckGL')).toBe(false);
         const cases: Array<string | undefined> = [undefined, '', '0', 'false', 'off', 'no', ' OFF ', '1', 'true', 'yes'];
         for (const raw of cases) {
             if (raw === undefined) delete process.env[lazyKey];
             else process.env[lazyKey] = raw;
             refreshPerfSwitchCache();
-            expect(isPerfSwitchEnabled('shaderLazyTypeCheckGL')).toBe(raw === undefined || raw === '' ? true : !['0', 'false', 'off', 'no'].includes(raw.trim().toLowerCase()));
+            expect(isPerfSwitchEnabled('shaderLazyTypeCheckGL')).toBe(raw === undefined || raw === '' ? false : !['0', 'false', 'off', 'no'].includes(raw.trim().toLowerCase()));
         }
     });
 

@@ -133,7 +133,7 @@ export const PERF_SWITCH_DEFINITIONS = {
     },
     shaderLazyTypeCheckGL: {
         key: 'COCOS_PERF_SHADER_LAZY_TYPECHECK_GL',
-        defaultEnabled: true,
+        defaultEnabled: false,
         description: 'shdc-lib 的 finalTypeCheck 懒创建 node-gl 上下文：原顶层 IIFE 在 require shdc-lib 时立即创建 GL 上下文并开启全部扩展（约 590ms 主线程开销），但子进程链接池默认开时主线程 GL 上下文常被闲置；开启后改为首次主线程实际执行 finalTypeCheck 时才以相同参数 (300,150,{preserveDrawingBuffer:true}) 与相同扩展顺序初始化一次。设 0 恢复原顶层立即创建',
     },
     fbxWasmWorkers: {
