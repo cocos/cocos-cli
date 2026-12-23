@@ -91,6 +91,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '用纯整数 Rust WASM 替代 pngjs 行 filter 计算（结果字节完全一致，最终 PNG 压缩字节一致）',
     },
+    wasmVertexInterleave: {
+        key: 'COCOS_PERF_WASM_VERTEX_INTERLEAVE',
+        defaultEnabled: true,
+        description: 'interleaveVertices 顶点属性交错写入用 Rust WASM 定长块字节拷贝替代逐分量 DataView 回调写入（纯字节搬运结果位模式一致；失败 warn 回退原循环）',
+    },
     wasmPngFilterV2: {
         key: 'COCOS_PERF_WASM_PNG_FILTER_V2',
         defaultEnabled: true,
