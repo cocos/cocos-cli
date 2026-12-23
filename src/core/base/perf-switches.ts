@@ -71,6 +71,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '使用 Rust+WASM 实现的 FBX-glTF-conv 替代原生 FBX-glTF-conv 子进程进行模型转换与动画烘焙（进程内 WebAssembly 执行，失败自动回退原生程序）',
     },
+    sharpTgaEncode: {
+        key: 'COCOS_PERF_SHARP_TGA_ENCODE',
+        defaultEnabled: false,
+        description: '（实验，默认关闭）TGA 转 PNG 使用 sharp 原生编码替代 pngjs：实测主线程 pngjs CPU 从 765ms 降为 0，但配对墙钟受负载噪声干扰未稳定正向，保留开关溯源',
+    },
 } as const satisfies Record<string, PerfSwitchDescriptor>;
 
 export type PerfSwitchName = keyof typeof PERF_SWITCH_DEFINITIONS;
