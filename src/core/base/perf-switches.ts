@@ -131,6 +131,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '使用 Rust+WASM 实现的 FBX-glTF-conv 替代原生 FBX-glTF-conv 子进程进行模型转换与动画烘焙（进程内 WebAssembly 执行，失败自动回退原生程序）',
     },
+    pluginBabelWorkerPrefetch: {
+        key: 'COCOS_PERF_PLUGIN_BABEL_WORKER_PREFETCH',
+        defaultEnabled: true,
+        description: '在 asset-db afterScan 钩子非阻塞触发插件脚本（userData.isPlugin 且非 global scope）Babel 包装转换预取：临时 worker_threads（最多 2 个、批次结束即销毁）内调用同一个 transformPluginScript 提前并行计算，_importPluginScript 消费时核对转换参数与源码 SHA-256 一致才复用结果，未命中/源码变化/失败一律回退原主线程 transformPluginScript。产物写入 library 的 .js 字符串与主线程逐字节一致。设 0 关闭预取完全走原主线程转换',
+    },
     shaderLazyTypeCheckGL: {
         key: 'COCOS_PERF_SHADER_LAZY_TYPECHECK_GL',
         defaultEnabled: false,

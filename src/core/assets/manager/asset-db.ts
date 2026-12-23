@@ -17,6 +17,7 @@ import assetConfig from '../asset-config';
 import scripting from '../../scripting';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { startDistributedImport, stopDistributedImport } from '../distributed/manager';
+import { schedulePluginScriptPrefetches } from '../asset-handler/assets/utils/plugin-babel-prefetch';
 import { AssetChangeInfo, DBChangeType } from '../../scripting/packer-driver/asset-db-interop';
 import { AssetActionEnum } from '@cocos/asset-db';
 
@@ -906,6 +907,7 @@ function getPreImporterHandler(preImportExtList?: string[]) {
 }
 
 const afterScan = async function (files: string[]) {
+    schedulePluginScriptPrefetches([...files]);
     let dirIndex = 0;
     let chunkIndex = 0;
     let effectIndex = 0;

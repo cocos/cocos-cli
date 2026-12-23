@@ -1,7 +1,7 @@
 import { Asset, VirtualAsset } from '@cocos/asset-db';
 import { JavaScript, TypeScript } from 'cc';
 import { readFile } from 'fs-extra';
-import { transformPluginScript } from './utils/script-compiler';
+import { consumePluginScriptPrefetch } from './utils/plugin-babel-prefetch';
 import { resolveSimulatedGlobals } from './utils/plugin-script-globals';
 import { openCode } from '../utils';
 import { AssetHandlerBase } from '../../@types/protected';
@@ -111,11 +111,11 @@ async function _importPluginScript(asset: Asset) {
 
     const simulateGlobalNames = resolveSimulatedGlobals(simulateGlobals);
 
-    const transformed = await transformPluginScript(code, {
+    const transformed = await consumePluginScriptPrefetch(asset.source, {
         simulateGlobals: simulateGlobalNames,
         hideCommonJs: experimentalHideCommonJs ?? true,
         hideAmd: experimentalHideAmd ?? true,
-    });
+    }, code);
 
     await asset.saveToLibrary('.js', transformed.code);
     return true;
