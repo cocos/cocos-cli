@@ -120,39 +120,22 @@ function installClient(project, tools = null, { upgrade = false, cleanupLegacy =
     if (markerHash && (!managed || !installer.matchesRelease(marker, markerHash, expectedMarker, upgrade))) {
         throw new Error(`上次 Web 安装尚未完成，请先使用原分发版本恢复。已保留 ${marker}。`);
     }
-    installer.install(project, upgrade, pinkDocs);
-    if (managed && oldReceipt === null && legacyFiles) {
-        // Record the verified old files before changing the first one so an interrupted upgrade can resume.
-        const baseline = installer.jsonBytes(previous);
-        installer.writeFile(file, baseline, 0o644, null);
-        oldReceipt = installer.digest(baseline);
-    }
-    if (managed && targets.length && !oldReceipt && !markerHash) {
-        installer.writeFile(marker, manifest, 0o644, null);
-        markerHash = expectedMarker;
-    }
-    const created = [];
-    try {
-        for (const [destination, data, previousHash] of targets) {
-            installer.writeFile(destination, data, 0o644, previousHash);
-            if (previousHash === null) created.push([destination, data]);
+    installer.withInstallRollback(project, (write, remove) => {
+        installer.install(project, upgrade, pinkDocs, write);
+        if (managed && oldReceipt === null && legacyFiles) {
+            // Record the verified old files before changing the first one so an interrupted upgrade can resume.
+            const baseline = installer.jsonBytes(previous);
+            installer.writeFile(file, baseline, 0o644, null);
+            oldReceipt = installer.digest(baseline);
         }
-        for (const name of retired) {
-            const target = installer.checkedPath(project, name);
-            const current = installer.fileHash(target);
-            if (current === null) continue;
-            if (current !== previous[name]) throw new Error(`旧试玩工具在升级过程中发生变化，已保留：${target}`);
-            fs.unlinkSync(target);
+        if (managed && targets.length && !oldReceipt && !markerHash) {
+            write(marker, manifest, 0o644, null);
+            markerHash = expectedMarker;
         }
-        if (managed && expectedMarker !== oldReceipt) installer.writeFile(file, manifest, 0o644, oldReceipt);
-    } catch (error) {
-        if (!managed) {
-            for (const [filename, data] of created.reverse()) {
-                if (installer.lstat(filename)?.isFile() && installer.fileHash(filename) === installer.digest(data)) fs.unlinkSync(filename);
-            }
-        }
-        throw error;
-    }
+        for (const [destination, data, previousHash] of targets) write(destination, data, 0o644, previousHash);
+        for (const name of retired) remove(installer.checkedPath(project, name), previous[name]);
+        if (managed && expectedMarker !== oldReceipt) write(file, manifest, 0o644, oldReceipt);
+    });
     if (markerHash && installer.fileHash(marker) === markerHash) fs.unlinkSync(marker);
     installer.projectEntry(project, pinkDocs, upgrade);
     installer.pinkStartupHook(project, pinkDocs, upgrade);

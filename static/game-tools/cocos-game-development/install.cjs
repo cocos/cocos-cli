@@ -116,11 +116,16 @@ function checkedPath(root, relative) {
     return target;
 }
 
-function fileHash(filename) {
+function fileState(filename) {
     const stats = lstat(filename);
-    if (!stats) return null;
+    if (!stats) return { hash: null };
     if (!stats.isFile()) throw new Error(`目标路径已被其他类型占用：${filename}`);
-    return digest(fs.readFileSync(filename));
+    const data = fs.readFileSync(filename);
+    return { data, mode: stats.mode & 0o777, hash: digest(data) };
+}
+
+function fileHash(filename) {
+    return fileState(filename).hash;
 }
 
 // Only an explicit upgrade may repair Git's LF/CRLF conversion of distributed text.
@@ -134,14 +139,15 @@ function matchesRelease(filename, current, expected, upgrade) {
     return digest(lf) === expected || digest(lf.replaceAll('\n', '\r\n')) === expected;
 }
 
-function writeFile(filename, data, mode, previous) {
+function writeFile(filename, data, mode, previous, journal) {
     const parent = path.dirname(filename);
     fs.mkdirSync(parent, { recursive: true });
     const stage = fs.mkdtempSync(path.join(parent, '.cocos-install-'));
     const temporary = path.join(stage, 'file');
     try {
         fs.writeFileSync(temporary, data, { mode });
-        if (fileHash(filename) !== previous) {
+        const before = fileState(filename);
+        if (before.hash !== previous) {
             throw new Error(`文件在安装期间发生变化，保留现场；请重试：${filename}`);
         }
         if (previous !== null) {
@@ -155,8 +161,45 @@ function writeFile(filename, data, mode, previous) {
                 fs.copyFileSync(temporary, filename, fs.constants.COPYFILE_EXCL);
             }
         }
+        journal?.push({ filename, before, published: digest(data) });
     } finally {
         fs.rmSync(stage, { recursive: true, force: true });
+    }
+}
+
+// A launcher, its pin and the ownership receipts must move together. Record
+// only completed writes, so a locked destination never needs to be replaced
+// during rollback. Check ownership again before undoing each change.
+function withInstallRollback(project, apply) {
+    const journal = [];
+    function check(filename) {
+        return checkedPath(project, path.relative(project, filename).split(path.sep).join('/'));
+    }
+    function write(filename, data, mode, previous) {
+        writeFile(check(filename), data, mode, previous, journal);
+    }
+    function remove(filename, expected, changes) {
+        const before = fileState(filename);
+        if (before.hash === null) return;
+        if (before.hash !== expected) throw new Error(`文件在安装期间发生变化，已保留：${filename}`);
+        fs.unlinkSync(filename);
+        changes?.push({ filename, before, published: null });
+    }
+    try {
+        return apply(write, (filename, expected) => remove(filename, expected, journal));
+    } catch (error) {
+        const failures = [];
+        for (const { filename, before, published } of journal.reverse()) {
+            try {
+                check(filename);
+                if (before.hash === null) remove(filename, published);
+                else writeFile(filename, before.data, before.mode, published);
+            } catch (failure) {
+                failures.push(failure.message);
+            }
+        }
+        if (failures.length) throw new Error(`${error.message}\n部分文件未能恢复：${failures.join('\n')}`, { cause: error });
+        throw error;
     }
 }
 
@@ -279,14 +322,14 @@ function planFiles(project, { target, layout, files, receipt, receiptHash, previ
     };
 }
 
-function applyTree({ receipt, receiptHash, baseline, writes, latest }) {
+function applyTree({ receipt, receiptHash, baseline, writes, latest }, write) {
     let old = receiptHash;
     if (baseline) {
-        writeFile(receipt, baseline, 0o644, old);
+        write(receipt, baseline, 0o644, old);
         old = digest(baseline);
     }
-    for (const entry of writes) writeFile(entry.dest, entry.data, entry.mode, entry.old);
-    if (digest(latest) !== old) writeFile(receipt, latest, 0o644, old);
+    for (const entry of writes) write(entry.dest, entry.data, entry.mode, entry.old);
+    if (digest(latest) !== old) write(receipt, latest, 0o644, old);
 }
 
 // Updating an existing installation must never repeat workspace setup, opt
@@ -315,16 +358,16 @@ function planUpdate(project, { pinkDocs, web }) {
         const files = new Map(Object.entries(generated).map(([name, data]) => [name, { data, mode: 0o644 }]));
         plans.push(planFiles(project, { target: project, files, receipt, receiptHash, previous, upgrade: true, automatic: true }));
     }
-    return () => {
-        for (const plan of plans) applyTree(plan);
+    return () => withInstallRollback(project, write => {
+        for (const plan of plans) applyTree(plan, write);
         return {
             count: plans.reduce((count, plan) => count + plan.writes.length, 0),
             kept: plans.reduce((count, plan) => count + plan.kept, 0),
         };
-    };
+    });
 }
 
-function install(project, upgrade = false, pinkDocs = false) {
+function install(project, upgrade = false, pinkDocs = false, write = writeFile) {
     validateNodeRuntime();
     validateProject(project);
     if (pinkDocs && lstat(path.join(project, SKILL_PATH))) {
@@ -349,8 +392,8 @@ function install(project, upgrade = false, pinkDocs = false) {
     }
     const docs = planTree(project, layout, docsFiles(pinkDocs), SKILL_RECEIPT, { upgrade, legacy });
     const tools = planTree(project, TOOLS_PATH, toolFiles(), TOOLS_RECEIPT, { upgrade });
-    applyTree(tools);
-    applyTree(docs);
+    applyTree(tools, write);
+    applyTree(docs, write);
     installHookRuntime(project);
     console.log(`已核对 Markdown 技能：${target}，CLI 工具：${path.join(project, TOOLS_PATH)}`);
     return created;
@@ -730,7 +773,7 @@ if (require.main === module) {
 
 module.exports = {
     PACKAGE, HERE, MARKDOWN, DOCS_PATH, SKILL_PATH, TOOLS_PATH, PREVIEW_PIN, PREVIEW_HOOK, previewHookTarget,
-    digest, jsonBytes, readJSON, isRecord, lstat, validateHashes, checkedPath, fileHash, matchesRelease, writeFile,
+    digest, jsonBytes, readJSON, isRecord, lstat, validateHashes, checkedPath, fileHash, matchesRelease, writeFile, withInstallRollback,
     validateProject, validateNodeRuntime, hasDocsInstall, install, planUpdate, finishMigration, projectEntry, installHookRuntime,
     migrationOptions, automationReferences,
     progressHook, pinkStartupHook, pinkFeedback, planPinkPlaytest, hookAction, hookConfig, legacyAction, writeHookConfig,

@@ -212,6 +212,34 @@ test('migrates only unmodified legacy preview scripts and reuses the project sta
     assert.equal(fs.readFileSync(path.join(root, pin), 'utf8').trim(), sha(fs.readFileSync(launcher)));
 });
 
+test('manual Web upgrades restore the launcher and pin on receipt failure and keep concurrent edits', t => {
+    const { root, put } = fixture(t);
+    installClient(root);
+    const client = path.join(root, 'tools/cocos-game-development/web-playtest/bench-preview.cjs');
+    const pin = path.join(root, installer.PREVIEW_PIN);
+    const receipt = path.join(root, '.cocos-agent/web-install.json');
+    const guide = '.cocos-agent/web-playtest.md';
+    // The local guide still matches the previous distribution at preflight.
+    put(guide, 'Previous guide');
+    const files = installer.readJSON(receipt);
+    files[guide] = sha('Previous guide');
+    fs.writeFileSync(receipt, installer.jsonBytes(files));
+    const read = file => fs.readFileSync(file, 'utf8');
+    const before = [client, pin, receipt].map(read);
+    const rename = fs.renameSync;
+    t.mock.method(fs, 'renameSync', (from, to) => {
+        if (to !== receipt) return rename(from, to);
+        assert.notEqual(read(pin), before[1]);
+        assert.equal(read(pin).trim(), sha(read(client)));
+        put(guide, 'Edited during upgrade');
+        throw new Error('receipt locked');
+    });
+    assert.throws(() => installClient(root, { node: process.execPath }, { upgrade: true }), error =>
+        /receipt locked/.test(error.message) && /web-playtest\.md/.test(error.message));
+    assert.deepEqual([client, pin, receipt].map(read), before);
+    assert.equal(read(path.join(root, guide)), 'Edited during upgrade');
+});
+
 test('resumes upgrading a verified legacy installer with no previous Web receipt', t => {
     const { root, put } = fixture(t);
     const old = 'bench-preview.py';
@@ -222,15 +250,17 @@ test('resumes upgrading a verified legacy installer with no previous Web receipt
     put(old, contents);
     put(pin, pinned);
     const legacyFiles = { [old]: sha(contents), [pin]: sha(pinned) };
-    const write = installer.writeFile;
-    const interrupted = t.mock.method(installer, 'writeFile', (filename, ...args) => {
-        if (filename === path.join(root, pin)) throw new Error('test interruption');
-        return write(filename, ...args);
+    const rename = fs.renameSync;
+    const interrupted = t.mock.method(fs, 'renameSync', (from, to) => {
+        if (to === path.join(root, pin)) throw new Error('test interruption');
+        return rename(from, to);
     });
     assert.throws(() => installClient(root, null, { upgrade: true, legacyFiles }), /--cleanup-legacy/);
     assert(!fs.existsSync(manifest));
     assert.throws(() => installClient(root, null, { upgrade: true, cleanupLegacy: true, legacyFiles }), /test interruption/);
     assert.deepEqual(JSON.parse(fs.readFileSync(manifest, 'utf8')), legacyFiles);
+    assert.equal(fs.readFileSync(path.join(root, pin), 'utf8'), pinned);
+    assert.equal(fs.existsSync(path.join(root, 'tools/cocos-game-development/web-playtest/bench-preview.cjs')), false);
     interrupted.mock.restore();
     assert.throws(() => installClient(root, null, { upgrade: true }), /--cleanup-legacy/);
     installClient(root, null, { upgrade: true, cleanupLegacy: true });

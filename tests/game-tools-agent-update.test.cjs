@@ -186,6 +186,57 @@ test('a Web client update checks the entire group and publishes the matching pin
     assert.equal(read(guide), 'My own playtest instructions');
 });
 
+test('a failed pin replacement leaves the previous launcher usable and upgradable to a later release', t => {
+    const { cli, game, docs, tools, release, run, update, startup } = fixture(t);
+    const client = join(tools, 'web-playtest/bench-preview.cjs');
+    const source = join(cli, bundle, 'web-playtest/replay.cjs');
+    const pin = join(game, '.cocos-agent/preview-client.sha256');
+    const guide = join(game, '.cocos-agent/web-playtest.md');
+    fs.writeFileSync(guide, 'My own playtest instructions');
+    const hook = 'hooks/pink-project-preview.cjs';
+    const reference = 'references/web-playtest.md';
+    const files = [client, pin, release, guide, join(tools, hook), join(docs, reference),
+        ...['skill', 'tools', 'web'].map(name => join(game, '.cocos-agent', name + '-install.json'))];
+    const digest = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    const before = new Map(files.map(file => [file, digest(file)]));
+
+    // Simulate a Windows reader denying delete sharing on the old pin.
+    const locked = join(game, 'locked-pin.cjs');
+    fs.writeFileSync(locked, `
+        const fs = require('node:fs');
+        const rename = fs.renameSync;
+        fs.renameSync = (from, to) => {
+            if (to !== ${JSON.stringify(pin)}) return rename(from, to);
+            const hash = require('node:crypto').createHash('sha256').update(fs.readFileSync(${JSON.stringify(client)})).digest('hex');
+            const assert = require('node:assert/strict');
+            assert.notEqual(hash, fs.readFileSync(to, 'utf8').trim());
+            assert.equal(hash, fs.readFileSync(from, 'utf8').trim());
+            throw Object.assign(new Error('EPERM: pin locked after launcher replacement'), { code: 'EPERM' });
+        };
+    `);
+    fs.appendFileSync(source, '\n// Interrupted preview release\n');
+    fs.appendFileSync(join(cli, bundle, hook), '\n// Updated preview hook\n');
+    fs.appendFileSync(join(cli, knowledge, reference), '\nUpdated guide\n');
+    const first = notice(startup());
+    const failure = run('--require', [locked, update, '--confirm', first], { reject: true });
+    assert.match(failure, /EPERM: pin locked after launcher replacement/);
+    for (const [file, hash] of before) assert.equal(digest(file), hash, file);
+    // This game has no plan. Reaching plan validation proves the pinned client ran.
+    const preview = run(join(tools, hook), [], { reject: true });
+    assert.match(preview, /"stage":\s*"plan"/, preview);
+
+    fs.appendFileSync(source, '\n// Later preview release\n');
+    const next = notice(startup());
+    assert.notEqual(next, first);
+    assert.match(run(update, ['--confirm', next]), /\bAGENT_UPDATED\b/);
+    assert.ok(read(client).includes('Later preview release'));
+    assert.notEqual(digest(release), before.get(release));
+    assert.equal(read(pin).trim(), digest(client));
+    assert.match(read(join(tools, hook)), /Updated preview hook/);
+    assert.match(read(join(docs, reference)), /Updated guide/);
+    assert.equal(read(guide), 'My own playtest instructions');
+});
+
 test('a CLI version bump alone, test edits and a downgrade do not prompt or execute candidate code', t => {
     const { cli, game, startup, run, update } = fixture(t);
     const version = value => fs.writeFileSync(join(cli, 'package.json'), JSON.stringify({ version: value }));
