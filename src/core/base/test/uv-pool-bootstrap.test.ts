@@ -47,15 +47,15 @@ describe('uv threadpool bootstrap', () => {
         expect(process.env.UV_THREADPOOL_SIZE).toBeUndefined();
     });
 
-    it('defaults to enabled in central governance and sets UV_THREADPOOL_SIZE to 32 when base switch on', () => {
-        expect(isPerfSwitchEnabled('uvThreadpool32')).toBe(true);
+    it('is defaultEnabled: false after Wave 52 main A/B', () => {
+        expect(isPerfSwitchEnabled('uvThreadpool32')).toBe(false);
         delete process.env.UV_THREADPOOL_SIZE;
         process.env.COCOS_PERF_UV_THREADPOOL_16 = '1';
         delete process.env.COCOS_PERF_UV_THREADPOOL_32;
         refreshPerfSwitchCache();
         expect(UV_POOL_THREADS_WIDE).toBe(32);
         applyUvPoolBootstrap();
-        expect(process.env.UV_THREADPOOL_SIZE).toBe('32');
+        expect(process.env.UV_THREADPOOL_SIZE).toBe('16');
     });
 
     it('explicit COCOS_PERF_UV_THREADPOOL_32=0 keeps 16 and respects user preset UV_THREADPOOL_SIZE', () => {
