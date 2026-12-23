@@ -4,6 +4,7 @@ import type { CCON } from 'cc/editor/serialization';
 import i18n from '../../base/i18n';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { tryGetDependUuidStringsWasm } from './assets/utils/wasm-ascii-scan';
+import { computeMp3DurationFromHeader } from './assets/utils/mp3-duration';
 import Utils from '../../base/utils';
 import { MissingClass } from '../../engine/editor-extends/missing-reporter/missing-class-reporter';
 import { Asset } from '@cocos/asset-db';
@@ -373,7 +374,7 @@ export async function getMediaDuration(filePath: string) {
         return cached;
     }
     const { execFile } = require('child_process');
-    const promise = runLimitedFfprobe(() => new Promise<number>((resolve, reject) => {
+    const runFfprobe = () => runLimitedFfprobe(() => new Promise<number>((resolve, reject) => {
         execFile(ffprobePath, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', filePath], {
             encoding: 'utf8',
             maxBuffer: 4 * 1024 * 1024,
@@ -385,6 +386,20 @@ export async function getMediaDuration(filePath: string) {
             resolve(parseFloat(String(stdout).trim()));
         });
     }));
+    let task: () => Promise<number> = runFfprobe;
+    if (isPerfSwitchEnabled('mp3FastDuration') && /\.mp3$/i.test(filePath)) {
+        task = async () => {
+            try {
+                const { readFile } = require('fs-extra');
+                const buf = await readFile(filePath);
+                return computeMp3DurationFromHeader(buf);
+            } catch (err) {
+                console.warn(`[mp3-duration] fast header parse failed for ${filePath}, falling back to ffprobe: ${(err as Error)?.message || err}`);
+                return runFfprobe();
+            }
+        };
+    }
+    const promise = task();
     mediaDurationCache.set(filePath, promise);
     try {
         return await promise;

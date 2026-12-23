@@ -91,6 +91,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '用纯整数 Rust WASM 替代 pngjs 行 filter 计算（结果字节完全一致，最终 PNG 压缩字节一致）',
     },
+    mp3FastDuration: {
+        key: 'COCOS_PERF_MP3_FAST_DURATION',
+        defaultEnabled: true,
+        description: 'MP3 时长直接读取 Xing/Info 帧数与采样率精确计算（与 ffprobe format=duration 六位小数结果一致），免去外部 ffprobe 子进程 spawn 与主进程空等；非 MP3/非 Xing 头或解析异常 warn 回退原 ffprobe',
+    },
     pluginSyncBabel: {
         key: 'COCOS_PERF_PLUGIN_SYNC_BABEL',
         defaultEnabled: true,
