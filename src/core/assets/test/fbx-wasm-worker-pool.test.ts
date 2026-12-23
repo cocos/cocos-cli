@@ -2,6 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { FbxWasmWorkerPool } from '../asset-handler/assets/utils/fbx-wasm-pool';
+import { refreshPerfSwitchCache } from '../../base/perf-switches';
 
 const MOCK_CONVERTER = `
 const fs = require('fs');
@@ -22,20 +23,22 @@ exports.convertFbxWithWasm = function(options) {
 `;
 
 describe('FbxWasmWorkerPool', () => {
-    it('worker offload switch defaults to false (opt-in) when env unset', () => {
+    it('worker offload switch defaults to true (opt-out via 0) when env unset', () => {
         const key = 'COCOS_PERF_FBX_WASM_WORKERS';
         const saved = process.env[key];
         try {
             delete process.env[key];
-            let val = true;
+            let val = false;
             jest.isolateModules(() => {
                 const ps = require('../../base/perf-switches');
                 ps.refreshPerfSwitchCache();
                 val = ps.isPerfSwitchEnabled('fbxWasmWorkers');
             });
-            expect(val).toBe(false);
+            expect(val).toBe(true);
         } finally {
             if (saved !== undefined) process.env[key] = saved;
+            else delete process.env[key];
+            refreshPerfSwitchCache();
         }
     });
 
