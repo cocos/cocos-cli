@@ -93,8 +93,8 @@ export const PERF_SWITCH_DEFINITIONS = {
     },
     parallelDbStartup: {
         key: 'COCOS_PERF_PARALLEL_DB_STARTUP',
-        defaultEnabled: false,
-        description: '（实验，默认关闭）直接冷启动模式下并发启动多个 asset-db 实例；A/B 显示墙钟收益约 0%，保留作溯源对照',
+        defaultEnabled: true,
+        description: '直接冷启动模式下用 Promise.all 并发启动多个 asset-db 实例（internal/assets/pipeline 预导入与扫描阶段重叠）；Wave 46 在 Wave 39/40/43/45 移除主线程串行 IO/WASM 瓶颈且导入并发已为 12 的环境下单独复验默认开启（预验证批 6/8 正、t=2.62，主表在其上叠加并发 12 新默认单独测 0/1）。设 0 恢复按库优先级顺序串行启动',
     },
     nodeCompileCache: {
         key: 'COCOS_PERF_NODE_COMPILE_CACHE',

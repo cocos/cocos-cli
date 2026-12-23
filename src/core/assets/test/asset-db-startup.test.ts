@@ -510,10 +510,10 @@ describe('AssetDB startup scripting domains', () => {
             expect(patchAssetDBInfo({ name: 'x', target: '/tmp/x', temp: '/tmp/x-temp', library: '/tmp/x-lib', readonly: false, visible: true }).importConcurrency).toBe(5);
         });
 
-        it('defaults to off in central governance', () => {
+        it('defaults to on in central governance (re-verified in Wave 46)', () => {
             delete process.env.COCOS_PERF_PARALLEL_DB_STARTUP;
             refreshPerfSwitchCache();
-            expect(isPerfSwitchEnabled('parallelDbStartup')).toBe(false);
+            expect(isPerfSwitchEnabled('parallelDbStartup')).toBe(true);
         });
 
         it('starts databases sequentially when switch is off', async () => {
