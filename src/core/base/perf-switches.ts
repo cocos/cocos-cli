@@ -16,6 +16,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '初始资源库导入期间合并脚本编译变更，由 afterStartDB 一次性全量构建',
     },
+    uvThreadpool32: {
+        key: 'COCOS_PERF_UV_THREADPOOL_32',
+        defaultEnabled: true,
+        description: '在 uvThreadpool16 总开关开启且用户未显式预设 UV_THREADPOOL_SIZE 的前提下，将 libuv 线程池 UV_THREADPOOL_SIZE 由 16 提高为 32（叠加导入并发 12、.meta 16 并发预读、QuickPack 32 并发 chunk 写后缓解 libuv fs 任务池饱和排队）；设 0 回到 16，设 UV_THREADPOOL_16=0 或显式 UV_THREADPOOL_SIZE 环境变量仍优先生效',
+    },
     assetDbAsyncStat: {
         key: 'COCOS_PERF_ASSET_DB_ASYNC_STAT',
         defaultEnabled: true,

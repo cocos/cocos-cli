@@ -1,15 +1,18 @@
-import { applyUvPoolEnv, applyUvPoolBootstrap, UV_POOL_THREADS } from '../uv-pool-bootstrap';
-import { refreshPerfSwitchCache } from '../perf-switches';
+import { applyUvPoolEnv, applyUvPoolBootstrap, UV_POOL_THREADS, UV_POOL_THREADS_WIDE } from '../uv-pool-bootstrap';
+import { isPerfSwitchEnabled, refreshPerfSwitchCache } from '../perf-switches';
 
 describe('uv threadpool bootstrap', () => {
     const origVal = process.env.UV_THREADPOOL_SIZE;
     const origSwitch = process.env.COCOS_PERF_UV_THREADPOOL_16;
+    const origWideSwitch = process.env.COCOS_PERF_UV_THREADPOOL_32;
 
     afterEach(() => {
         if (origVal === undefined) delete process.env.UV_THREADPOOL_SIZE;
         else process.env.UV_THREADPOOL_SIZE = origVal;
         if (origSwitch === undefined) delete process.env.COCOS_PERF_UV_THREADPOOL_16;
         else process.env.COCOS_PERF_UV_THREADPOOL_16 = origSwitch;
+        if (origWideSwitch === undefined) delete process.env.COCOS_PERF_UV_THREADPOOL_32;
+        else process.env.COCOS_PERF_UV_THREADPOOL_32 = origWideSwitch;
         refreshPerfSwitchCache();
     });
 
@@ -29,6 +32,8 @@ describe('uv threadpool bootstrap', () => {
     });
 
     it('bootstrap reads unified switch', () => {
+        process.env.COCOS_PERF_UV_THREADPOOL_32 = '0';
+        refreshPerfSwitchCache();
         delete process.env.UV_THREADPOOL_SIZE;
         process.env.COCOS_PERF_UV_THREADPOOL_16 = '1';
         refreshPerfSwitchCache();
@@ -40,5 +45,31 @@ describe('uv threadpool bootstrap', () => {
         refreshPerfSwitchCache();
         applyUvPoolBootstrap();
         expect(process.env.UV_THREADPOOL_SIZE).toBeUndefined();
+    });
+
+    it('defaults to enabled in central governance and sets UV_THREADPOOL_SIZE to 32 when base switch on', () => {
+        expect(isPerfSwitchEnabled('uvThreadpool32')).toBe(true);
+        delete process.env.UV_THREADPOOL_SIZE;
+        process.env.COCOS_PERF_UV_THREADPOOL_16 = '1';
+        delete process.env.COCOS_PERF_UV_THREADPOOL_32;
+        refreshPerfSwitchCache();
+        expect(UV_POOL_THREADS_WIDE).toBe(32);
+        applyUvPoolBootstrap();
+        expect(process.env.UV_THREADPOOL_SIZE).toBe('32');
+    });
+
+    it('explicit COCOS_PERF_UV_THREADPOOL_32=0 keeps 16 and respects user preset UV_THREADPOOL_SIZE', () => {
+        process.env.COCOS_PERF_UV_THREADPOOL_32 = '0';
+        process.env.COCOS_PERF_UV_THREADPOOL_16 = '1';
+        refreshPerfSwitchCache();
+        delete process.env.UV_THREADPOOL_SIZE;
+        applyUvPoolBootstrap();
+        expect(process.env.UV_THREADPOOL_SIZE).toBe('16');
+
+        process.env.COCOS_PERF_UV_THREADPOOL_32 = '1';
+        process.env.UV_THREADPOOL_SIZE = '24';
+        refreshPerfSwitchCache();
+        applyUvPoolBootstrap();
+        expect(process.env.UV_THREADPOOL_SIZE).toBe('24');
     });
 });
