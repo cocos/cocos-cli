@@ -91,6 +91,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'asset-db 操作上下文全表过期扫描限频，读取端按单条精确判断 TTL',
     },
+    assetFsWriteFastpath: {
+        key: 'COCOS_PERF_ASSET_FS_WRITE_FASTPATH',
+        defaultEnabled: true,
+        description: 'asset-db 本地 writeFile 先用 fs.promises.writeFile 直写（已存在目录仅 1 次打开写系统调用，免去 ensureDir 的 mkdir+EEXIST/stat 与 outputFile 的 access 共 3 次多余探测），仅 ENOENT 时 fs.promises.mkdir(recursive) 建父目录后重试一次（重试失败与非 ENOENT 错误均抛给调用方）；设 0 恢复原 ensureDir+outputFile 串行流程',
+    },
     distributedImport: {
         key: 'COCOS_PERF_DISTRIBUTED_IMPORT',
         defaultEnabled: false,

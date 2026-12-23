@@ -1,8 +1,21 @@
 'use strict';
 
 import { dirname } from 'path';
+import { promises as fsPromises } from 'fs';
 import { copy, ensureDir, existsSync, move, outputFile, readFile, remove, stat } from 'fs-extra';
 import { IAssetDeleteOptions, IAssetFileSystemProvider, IAssetRenameOptions, IAssetWriteFileOptions } from './provider';
+
+export const ASSET_FS_WRITE_FASTPATH_DEFAULT = true;
+const ASSET_FS_WRITE_FASTPATH_KEY = 'COCOS_PERF_ASSET_FS_WRITE_FASTPATH';
+const FALSY_VALUES = ['0', 'false', 'off', 'no'];
+
+export function isAssetFsWriteFastpathEnabled(): boolean {
+    const raw = process.env[ASSET_FS_WRITE_FASTPATH_KEY];
+    if (raw === undefined || raw === '') {
+        return ASSET_FS_WRITE_FASTPATH_DEFAULT;
+    }
+    return !FALSY_VALUES.includes(raw.trim().toLowerCase());
+}
 
 export class LocalAssetFileSystemProvider implements IAssetFileSystemProvider {
     exists(path: string) {
@@ -21,6 +34,21 @@ export class LocalAssetFileSystemProvider implements IAssetFileSystemProvider {
     }
 
     async writeFile(path: string, content: Buffer | string | Uint8Array, _options?: IAssetWriteFileOptions) {
+        if (isAssetFsWriteFastpathEnabled()) {
+            try {
+                await fsPromises.writeFile(path, content as any);
+                return;
+            } catch (err) {
+                const code = err && (err as NodeJS.ErrnoException).code;
+                if (code !== 'ENOENT') {
+                    throw err;
+                }
+                // 首次写入新目录时 ENOENT 是预期路径：在下方创建缺失父目录并重试，非预期错误已在上面抛出
+            }
+            await fsPromises.mkdir(dirname(path), { recursive: true });
+            await fsPromises.writeFile(path, content as any);
+            return;
+        }
         await ensureDir(dirname(path));
         await outputFile(path, content as any);
     }
