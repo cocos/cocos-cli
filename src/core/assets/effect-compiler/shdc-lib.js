@@ -1241,10 +1241,20 @@ const miscChecks = (() => {
 })();
 
 const finalTypeCheck = (() => {
-    let gl = require('gl')(300, 150, { preserveDrawingBuffer: true });
-    const supportedExtensions = gl.getSupportedExtensions();
-    for (let i = 0; i !== supportedExtensions.length; ++i) {
-        gl.getExtension(supportedExtensions[i]);
+    const lazyGL = isPerfSwitchEnabled('shaderLazyTypeCheckGL');
+    let gl = null;
+    const initGL = () => {
+        if (gl) {
+            return;
+        }
+        gl = require('gl')(300, 150, { preserveDrawingBuffer: true });
+        const supportedExtensions = gl.getSupportedExtensions();
+        for (let i = 0; i !== supportedExtensions.length; ++i) {
+            gl.getExtension(supportedExtensions[i]);
+        }
+    };
+    if (!lazyGL) {
+        initGL();
     }
     const compile = (source, type) => {
         let shader = gl.createShader(type);
@@ -1317,6 +1327,7 @@ const finalTypeCheck = (() => {
         return prog;
     };
     return (vert, frag, defines, vertName, fragName) => {
+        initGL();
         const prefix = '#version 100\n' + getDefineString(defines);
         shaderName = vertName;
         const vs = compile(prefix + vert, gl.VERTEX_SHADER);

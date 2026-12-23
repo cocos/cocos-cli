@@ -131,6 +131,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '使用 Rust+WASM 实现的 FBX-glTF-conv 替代原生 FBX-glTF-conv 子进程进行模型转换与动画烘焙（进程内 WebAssembly 执行，失败自动回退原生程序）',
     },
+    shaderLazyTypeCheckGL: {
+        key: 'COCOS_PERF_SHADER_LAZY_TYPECHECK_GL',
+        defaultEnabled: true,
+        description: 'shdc-lib 的 finalTypeCheck 懒创建 node-gl 上下文：原顶层 IIFE 在 require shdc-lib 时立即创建 GL 上下文并开启全部扩展（约 590ms 主线程开销），但子进程链接池默认开时主线程 GL 上下文常被闲置；开启后改为首次主线程实际执行 finalTypeCheck 时才以相同参数 (300,150,{preserveDrawingBuffer:true}) 与相同扩展顺序初始化一次。设 0 恢复原顶层立即创建',
+    },
     fbxWasmWorkers: {
         key: 'COCOS_PERF_FBX_WASM_WORKERS',
         defaultEnabled: true,
