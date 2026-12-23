@@ -6,6 +6,7 @@ import { join } from 'path';
 import { serviceManager } from './service/service-manager';
 import { installSceneEditorShim } from './editor-shim';
 import { initLocalI18n } from './i18n';
+import { waitForPrewarmGate } from '../common/prewarm-gate';
 
 async function startup() {
     // 监听进程退出事件
@@ -46,6 +47,7 @@ async function startup() {
         enableCustomPipeline: false,
         enableOffscreenRendering: true,
         editorMode: true,
+        beforeAssetsGate: process.env.COCOS_SCENE_PREWARM_GATE === '1' ? () => waitForPrewarmGate(process) : undefined,
         // Keep existing CLI component execution/setter behavior while enabling
         // editor-only probe generation and cubemap rendering inside the engine.
         previewMode: true,

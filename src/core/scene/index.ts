@@ -26,11 +26,20 @@ export async function loadSceneI18n() {
 }
 
 // 场景配置初始化
-export async function init() {
-    await loadSceneI18n();
+let sceneInitPromise: Promise<void> | null = null;
 
-    middlewareService.register('Scene', SceneMiddleware);
-    await sceneConfigInstance.init();
+export function init(): Promise<void> {
+    if (!sceneInitPromise) {
+        sceneInitPromise = (async () => {
+            await loadSceneI18n();
+            middlewareService.register('Scene', SceneMiddleware);
+            await sceneConfigInstance.init();
+        })().catch((err) => {
+            sceneInitPromise = null;
+            throw err;
+        });
+    }
+    return sceneInitPromise;
 }
 
 /**
@@ -38,8 +47,29 @@ export async function init() {
  * @param enginePath 引擎目录
  * @param projectPath 项目目录
  */
+let scenePrewarmPromise: Promise<boolean> | null = null;
+
+export function startScenePrewarm(enginePath: string, projectPath: string): void {
+    if (scenePrewarmPromise) return;
+    scenePrewarmPromise = import('./main-process/scene-worker')
+        .then(({ sceneWorker }) => sceneWorker.start(enginePath, projectPath, { prewarmGate: true }));
+}
+
+export async function releaseScenePrewarm(): Promise<void> {
+    const { sceneWorker } = await import('./main-process/scene-worker');
+    sceneWorker.releasePrewarmGate();
+}
+
 export async function startupScene(enginePath: string, projectPath: string) {
     await init();
+    if (scenePrewarmPromise) {
+        const ok = await scenePrewarmPromise;
+        if (!ok) {
+            scenePrewarmPromise = null;
+            throw new Error('Scene worker startup failed');
+        }
+        return;
+    }
     // 启动场景进程
     const { sceneWorker } = await import('./main-process/scene-worker');
     if (!await sceneWorker.start(enginePath, projectPath)) throw new Error('Scene worker startup failed');

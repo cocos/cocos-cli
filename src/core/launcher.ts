@@ -1,7 +1,7 @@
 import { join } from 'path';
 import type { IBuildCommandOption, Platform } from './builder/@types/protected';
 import utils from './base/utils';
-import { getPerfSwitchSnapshot } from './base/perf-switches';
+import { getPerfSwitchSnapshot, isPerfSwitchEnabled } from './base/perf-switches';
 import { newConsole } from './base/console';
 import { startServer } from '../server';
 import { GlobalConfig, GlobalPaths } from '../global';
@@ -119,6 +119,10 @@ export default class Launcher {
 
     private async startupOwned(port?: number, options: { allowedOrigins?: string[]; publishReady?: boolean } = {}) {
         console.log(`[perf-switches] ${JSON.stringify(getPerfSwitchSnapshot())}`);
+        if (isPerfSwitchEnabled('scenePrewarm')) {
+            await this.startupWithScenePrewarm(port, options);
+            return;
+        }
         await this.import();
         try {
             this.serverStarted = true;
@@ -127,6 +131,36 @@ export default class Launcher {
             await this.startPacks(SERVICE_PACKS, { scene: { allowedOrigins: options.allowedOrigins } });
             if (options.publishReady !== false) await this.ownership!.publish({ state: 'ready' });
         } catch (error) {
+            await this.cleanup().catch(cleanupError => console.error('[Backend] Startup cleanup failed; ownership retained:', cleanupError));
+            throw error;
+        }
+    }
+
+    private async startupWithScenePrewarm(port?: number, options: { allowedOrigins?: string[]; publishReady?: boolean } = {}) {
+        const importP = this.import();
+        importP.catch(err => console.error('[Scene prewarm] asset import rejected:', err));
+        let released = false;
+        const { startScenePrewarm, releaseScenePrewarm, init: initScene } = await import('./scene/index');
+        const releaseOnce = async (): Promise<void> => {
+            if (released) return;
+            released = true;
+            await releaseScenePrewarm();
+        };
+        try {
+            this.serverStarted = true;
+            await startServer(port);
+            startScenePrewarm(GlobalPaths.enginePath, this.projectPath);
+
+            await importP;
+            const preScenePacks = resolvePackOrder(SERVICE_PACKS).filter(name => name !== 'scene');
+            await this.startPacks(preScenePacks, { scene: { allowedOrigins: options.allowedOrigins } });
+            await initScene();
+
+            await releaseOnce();
+            await this.startPacks(SERVICE_PACKS, { scene: { allowedOrigins: options.allowedOrigins } });
+            if (options.publishReady !== false) await this.ownership!.publish({ state: 'ready' });
+        } catch (error) {
+            await releaseOnce().catch(re => console.error('[Scene prewarm] release on error failed:', re));
             await this.cleanup().catch(cleanupError => console.error('[Backend] Startup cleanup failed; ownership retained:', cleanupError));
             throw error;
         }

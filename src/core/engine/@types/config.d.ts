@@ -176,6 +176,8 @@ export interface IInitEngineInfo {
     writablePath: string;
     serverURL?: string;
     enableCustomPipeline?: boolean;
+    /** Optional async gate awaited after offscreen context setup and before querying builtin assets / game init. */
+    beforeAssetsGate?: () => Promise<void>;
 }
 
 interface CCEModuleConfig {

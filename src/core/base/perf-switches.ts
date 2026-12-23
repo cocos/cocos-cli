@@ -91,6 +91,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '用纯整数 Rust WASM 替代 pngjs 行 filter 计算（结果字节完全一致，最终 PNG 压缩字节一致）',
     },
+    scenePrewarm: {
+        key: 'COCOS_PERF_SCENE_PREWARM',
+        defaultEnabled: true,
+        description: 'Scene 子进程预热重叠：HTTP 服务与资产导入并行提前启动并 fork Scene 子进程跑完引擎包预载/离屏 WebGL 上下文，在 IPC 闸门处等资产与脚本导入完成后放行，减少主进程纯等子进程启动的 idle',
+    },
     uvThreadpool16: {
         key: 'COCOS_PERF_UV_THREADPOOL_16',
         defaultEnabled: true,

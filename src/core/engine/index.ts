@@ -546,6 +546,9 @@ class EngineManager implements IEngine {
         const { physicsConfig, macroConfig, customLayers, sortingLayers, highQuality, renderPipeline, customPipeline, customJointTextureLayouts } = this.getConfig();
         const enableCustomPipeline = info.enableCustomPipeline ?? customPipeline;
         const bundles = getEngineAssetSource().queryBundleNames();
+        if (info.beforeAssetsGate) {
+            await info.beforeAssetsGate();
+        }
         const builtinAssets = info.serverURL && await this.queryInternalAssetList(this.getInfo().typescript.path);
         const resolvedCustomJointTextureLayouts = await resolveCustomJointTextureLayouts(customJointTextureLayouts);
         const defaultConfig = {

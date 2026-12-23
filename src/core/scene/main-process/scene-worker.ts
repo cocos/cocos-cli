@@ -35,7 +35,7 @@ export class SceneWorker {
     private isManualStop = false; // 是否手动停止
     private commandProviderRegistration: SceneCommandProviderRegistration | null = null;
 
-    async start(enginePath: string, projectPath: string): Promise<boolean> {
+    async start(enginePath: string, projectPath: string, options?: { prewarmGate?: boolean }): Promise<boolean> {
         if (this._process) {
             console.warn('重复启动场景进程，请 stop 进程在 start');
             return false;
@@ -89,6 +89,7 @@ export class SceneWorker {
                     detached: false,
                     stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
                     execArgv: [`--inspect=${inspectPort}`],
+                    env: { ...process.env, COCOS_SCENE_PREWARM_GATE: options?.prewarmGate ? '1' : '0' },
                 });
 
                 // 监听进程启动错误
@@ -171,6 +172,16 @@ export class SceneWorker {
                 resolveOnce(false);
             }
         });
+    }
+
+    releasePrewarmGate(): void {
+        if (!this._process) return;
+        try {
+            const ok = this._process.send('scene-process:resume-prewarm');
+            if (ok === false) console.warn('[Scene] failed to deliver prewarm resume IPC (channel closing), child timeout guard will apply');
+        } catch (err) {
+            console.error('[Scene] send prewarm resume failed, child timeout guard will apply:', err);
+        }
     }
 
     async stop() {
