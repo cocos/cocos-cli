@@ -6,7 +6,8 @@ const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { isUtf8 } = require('node:buffer');
 const { parseArgs } = require('node:util');
-const { registerDistribution, releaseFiles, toolFile } = require('./scripts/agent-release.cjs');
+const { record, registerDistribution, release, releaseFiles, toolFile } = require('./scripts/agent-release.cjs');
+const { realPath, toolProfile } = require('./scripts/engine-selection.cjs');
 const { ensureStateIgnore } = require('./scripts/engine-state.cjs');
 
 const PACKAGE = 'cocos-game-development';
@@ -141,7 +142,9 @@ function matchesRelease(filename, current, expected, upgrade) {
 
 function writeFile(filename, data, mode, previous, journal) {
     const parent = path.dirname(filename);
-    fs.mkdirSync(parent, { recursive: true });
+    const created = fs.mkdirSync(parent, { recursive: true });
+    // Layout detection distinguishes an absent target from an existing directory.
+    if (created) journal?.push({ filename, created });
     const stage = fs.mkdtempSync(path.join(parent, '.cocos-install-'));
     const temporary = path.join(stage, 'file');
     try {
@@ -172,7 +175,12 @@ function writeFile(filename, data, mode, previous, journal) {
 // during rollback. Check ownership again before undoing each change.
 function withInstallRollback(project, apply) {
     const journal = [];
+    // The local binding is the only destination outside this project. A failed
+    // update must not redirect the next startup check to a different CLI.
+    const profile = toolProfile(project);
+    const profilePath = realPath(profile);
     function check(filename) {
+        if (filename === profile && realPath(filename) === profilePath) return filename;
         return checkedPath(project, path.relative(project, filename).split(path.sep).join('/'));
     }
     function write(filename, data, mode, previous) {
@@ -186,13 +194,15 @@ function withInstallRollback(project, apply) {
         changes?.push({ filename, before, published: null });
     }
     try {
-        return apply(write, (filename, expected) => remove(filename, expected, journal));
+        return apply({ write, remove: (filename, expected) => remove(check(filename), expected, journal) });
     } catch (error) {
         const failures = [];
-        for (const { filename, before, published } of journal.reverse()) {
+        for (const { filename, before, published, created } of journal.reverse()) {
             try {
                 check(filename);
-                if (before.hash === null) remove(filename, published);
+                if (created) {
+                    if (filename !== profile) pruneEmptyParents(filename, path.dirname(created));
+                } else if (before.hash === null) remove(filename, published);
                 else writeFile(filename, before.data, before.mode, published);
             } catch (failure) {
                 failures.push(failure.message);
@@ -334,7 +344,8 @@ function applyTree({ receipt, receiptHash, baseline, writes, latest }, write) {
 
 // Updating an existing installation must never repeat workspace setup, opt
 // into new hooks, reprovision browsers, or re-authorize a custom preview.
-function planUpdate(project, { pinkDocs, web }) {
+function planReleaseUpdate(project, previous, target) {
+    const { pinkDocs, web } = previous;
     validateNodeRuntime();
     validateProject(project);
     const layout = pinkDocs ? DOCS_PATH : SKILL_PATH;
@@ -352,19 +363,32 @@ function planUpdate(project, { pinkDocs, web }) {
         throw new Error('Web 试玩安装记录不一致，请核对后重试。');
     }
     if (web) {
-        const previous = validateHashes(readJSON(receipt));
-        checkLegacyWeb(project, previous);
+        const webHashes = validateHashes(readJSON(receipt));
+        checkLegacyWeb(project, webHashes);
         const generated = nextFiles(null, pinkDocs);
         const files = new Map(Object.entries(generated).map(([name, data]) => [name, { data, mode: 0o644 }]));
-        plans.push(planFiles(project, { target: project, files, receipt, receiptHash, previous, upgrade: true, automatic: true }));
+        plans.push(planFiles(project, { target: project, files, receipt, receiptHash, previous: webHashes, upgrade: true, automatic: true }));
     }
-    return () => withInstallRollback(project, write => {
+    return () => withInstallRollback(project, ({ write }) => {
         for (const plan of plans) applyTree(plan, write);
+        const hash = record(module.exports, project, previous, target, previous, write);
         return {
+            hash,
             count: plans.reduce((count, plan) => count + plan.writes.length, 0),
             kept: plans.reduce((count, plan) => count + plan.kept, 0),
         };
     });
+}
+
+// Older embedded updaters call plan() followed by record() with the same
+// object. Publish here too, then let their redundant hash check be a no-op.
+function planUpdate(project, previous) {
+    const apply = planReleaseUpdate(project, previous, release(HERE));
+    return () => {
+        const result = apply();
+        previous.hash = result.hash;
+        return result;
+    };
 }
 
 function install(project, upgrade = false, pinkDocs = false, write = writeFile) {
@@ -394,12 +418,12 @@ function install(project, upgrade = false, pinkDocs = false, write = writeFile) 
     const tools = planTree(project, TOOLS_PATH, toolFiles(), TOOLS_RECEIPT, { upgrade });
     applyTree(tools, write);
     applyTree(docs, write);
-    installHookRuntime(project);
+    installHookRuntime(project, write);
     console.log(`已核对 Markdown 技能：${target}，CLI 工具：${path.join(project, TOOLS_PATH)}`);
     return created;
 }
 
-function projectEntry(project, pinkDocs = false, upgrade = false) {
+function projectEntry(project, pinkDocs = false, upgrade = false, write = writeFile) {
     const filename = path.join(project, 'AGENTS.md');
     const present = lstat(filename);
     const old = present?.isFile() ? fs.readFileSync(filename) : null;
@@ -408,9 +432,9 @@ function projectEntry(project, pinkDocs = false, upgrade = false) {
     const data = render(projectRule);
     if (old?.equals(data)) return;
     if (!present) {
-        writeFile(filename, data, 0o644, null);
+        write(filename, data, 0o644, null);
     } else if (upgrade && old && [ruleTemplate, priorRule].some(rule => old.equals(render(rule)))) {
-        writeFile(filename, data, present.mode & 0o777, digest(old));
+        write(filename, data, present.mode & 0o777, digest(old));
     } else {
         console.log(`已有项目入口，保留原文件或链接：${filename}\n需维护者另行同意，方可加入以下路由：\n${data.toString('utf8')}`);
     }
@@ -422,7 +446,7 @@ function validateNodeRuntime() {
     if (/[\r\n]/.test(process.execPath)) throw new Error('Node.js 路径包含换行，请改用其他 Node.js 安装路径。');
 }
 
-function installHookRuntime(project) {
+function installHookRuntime(project, write = writeFile) {
     validateNodeRuntime();
     const folder = checkedPath(project, '.cocos-agent');
     fs.mkdirSync(folder, { recursive: true });
@@ -430,7 +454,7 @@ function installHookRuntime(project) {
     const filename = checkedPath(project, HOOK_NODE);
     const oldNode = fileHash(filename);
     const node = `${process.execPath}\n`;
-    if (oldNode !== digest(node)) writeFile(filename, node, 0o600, oldNode);
+    if (oldNode !== digest(node)) write(filename, node, 0o600, oldNode);
 }
 
 const shellQuote = value => `'${value.replaceAll("'", "'\\''")}'`;
@@ -459,16 +483,16 @@ function planHookConfig(target, data, legacy, upgrade) {
     const candidates = [data, ...(Array.isArray(legacy) ? legacy : [legacy])];
     if (current !== null && (!upgrade || !candidates.some(value =>
         value && matchesRelease(target, current, digest(value), upgrade)))) return;
-    return beforeWrite => {
+    return (write = writeFile, beforeWrite) => {
         beforeWrite?.();
-        writeFile(target, data, 0o644, current);
+        write(target, data, 0o644, current);
     };
 }
 
-function writeHookConfig(target, data, legacy, upgrade, beforeWrite) {
+function writeHookConfig(target, data, legacy, upgrade, beforeWrite, write) {
     const apply = planHookConfig(target, data, legacy, upgrade);
     if (!apply) return false;
-    apply(beforeWrite);
+    apply(write, beforeWrite);
     return true;
 }
 
@@ -493,7 +517,7 @@ function requireHook(project, entry) {
     if (!lstat(file)?.isFile()) throw new Error(`保留本地修改，无法登记缺失的 Hook 入口：${file}`);
 }
 
-function installHook(project, filename, events, entry, legacyEntry, { pinkDocs, upgrade, pattern, flags, omitLegacyNewline }) {
+function installHook(project, filename, events, entry, legacyEntry, { pinkDocs, upgrade, pattern, flags, omitLegacyNewline, write }) {
     const folder = checkedPath(project, '.github/hooks');
     const target = path.join(folder, filename);
     const data = hookConfig(events, timeout => hookAction(`${TOOLS_PATH}/${entry}`, timeout));
@@ -508,29 +532,29 @@ function installHook(project, filename, events, entry, legacyEntry, { pinkDocs, 
             return;
         }
     }
-    if (!writeHookConfig(target, data, legacy, upgrade, () => requireHook(project, entry))) {
+    if (!writeHookConfig(target, data, legacy, upgrade, () => requireHook(project, entry), write)) {
         console.log(`保留已有自定义 Hook：${target}。`);
     }
 }
 
-function progressHook(project, pinkDocs, upgrade) {
+function progressHook(project, pinkDocs, upgrade, write) {
     installHook(project, 'cocos-game-progress.json', [['UserPromptSubmit', 5], ['PreToolUse', 5], ['PostToolUse', 5]],
         'hooks/pink-progress-guard.cjs', 'hooks/pink_progress_guard.py', {
-            pinkDocs, upgrade, pattern: /pink[_-]progress[_-]guard\.(?:py|cjs)/,
+            pinkDocs, upgrade, write, pattern: /pink[_-]progress[_-]guard\.(?:py|cjs)/,
         });
 }
 
-function pinkStartupHook(project, pinkDocs = true, upgrade = false) {
+function pinkStartupHook(project, pinkDocs = true, upgrade = false, write) {
     installHook(project, 'cocos-game-development-startup.json', [['UserPromptSubmit', 50]],
         'hooks/pink-startup-check.cjs', 'hooks/pink_startup_check.py', {
-            pinkDocs, upgrade, pattern: /pink[_-]startup[_-]check\.(?:py|cjs)/, flags: '', omitLegacyNewline: true,
+            pinkDocs, upgrade, write, pattern: /pink[_-]startup[_-]check\.(?:py|cjs)/, flags: '', omitLegacyNewline: true,
         });
 }
 
-function pinkFeedback(project, pinkDocs = true, upgrade = false) {
+function pinkFeedback(project, pinkDocs = true, upgrade = false, write) {
     installHook(project, 'cocos-game-preview-feedback.json', [['PreToolUse', 5], ['PostToolUse', 5]],
         'hooks/pink-preview-feedback.cjs', 'hooks/pink_preview_feedback.py', {
-            pinkDocs, upgrade, pattern: /pink[_-]preview[_-]feedback\.(?:py|cjs)/,
+            pinkDocs, upgrade, write, pattern: /pink[_-]preview[_-]feedback\.(?:py|cjs)/,
         });
 }
 
@@ -563,12 +587,12 @@ function planPinkPlaytest(project, pinkDocs = true, upgrade = false, approveEdit
     if (!apply) {
         throw new Error(`保留已有的试玩 Hook ${target}。请由维护者核对并合并配置。`);
     }
-    return () => {
+    return (write = writeFile) => {
         requireHook(project, 'hooks/pink-delivery-stop.cjs');
         if (fileHash(client) !== clientHash) throw new Error(`试玩客户端在安装期间发生变化，请重新核对：${client}`);
-        apply();
-        if (priorPin !== digest(pinData)) writeFile(pin, pinData, 0o644, priorPin);
-        pinkFeedback(project, pinkDocs, upgrade);
+        apply(write);
+        if (priorPin !== digest(pinData)) write(pin, pinData, 0o644, priorPin);
+        pinkFeedback(project, pinkDocs, upgrade, write);
         console.log(`已登记 ${path.basename(client)} 并接入项目试玩 Hook，PinK 工作区启用 chat.useHooks 后生效。`);
     };
 }
@@ -695,7 +719,8 @@ function migrationOptions(values) {
     return { upgrade: Boolean(values.upgrade), cleanupLegacy: Boolean(values['cleanup-legacy']) };
 }
 
-function finishMigration(project, pinkDocs, { upgrade, cleanupLegacy }) {
+function finishMigration(project, pinkDocs, { upgrade, cleanupLegacy }, transaction) {
+    const { write = writeFile, remove = filename => fs.unlinkSync(filename) } = transaction ?? {};
     if (!upgrade || !cleanupLegacy) return;
     const docs = pinkDocs ? DOCS_PATH : SKILL_PATH;
     const layouts = [
@@ -722,17 +747,18 @@ function finishMigration(project, pinkDocs, { upgrade, cleanupLegacy }) {
         for (const name of retired) {
             const filename = checkedPath(target, name);
             if (localHash(target, name) === previous[name]) {
-                fs.unlinkSync(filename);
+                remove(filename, previous[name]);
                 pruneEmptyParents(filename, target);
             } else if (lstat(filename)) throw new Error(`旧工具在清理期间发生变化，已保留：${filename}`);
             // A file recreated by the project after cleanup is not ours.
             delete previous[name];
         }
         if (oldReceipt && lstat(oldReceipt)?.isFile()) {
+            const expected = fileHash(oldReceipt);
             readReceipt(oldReceipt, layout, true);
-            fs.unlinkSync(oldReceipt);
+            remove(oldReceipt, expected);
         }
-        if (retired.length) writeFile(manifest, receiptBytes(previous, layout), 0o644, original);
+        if (retired.length) write(manifest, receiptBytes(previous, layout), 0o644, original);
     }
 }
 
@@ -774,7 +800,7 @@ if (require.main === module) {
 module.exports = {
     PACKAGE, HERE, MARKDOWN, DOCS_PATH, SKILL_PATH, TOOLS_PATH, PREVIEW_PIN, PREVIEW_HOOK, previewHookTarget,
     digest, jsonBytes, readJSON, isRecord, lstat, validateHashes, checkedPath, fileHash, matchesRelease, writeFile, withInstallRollback,
-    validateProject, validateNodeRuntime, hasDocsInstall, install, planUpdate, finishMigration, projectEntry, installHookRuntime,
+    validateProject, validateNodeRuntime, hasDocsInstall, install, planUpdate, planReleaseUpdate, finishMigration, projectEntry, installHookRuntime,
     migrationOptions, automationReferences,
     progressHook, pinkStartupHook, pinkFeedback, planPinkPlaytest, hookAction, hookConfig, legacyAction, writeHookConfig,
 };

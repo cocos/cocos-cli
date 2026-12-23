@@ -95,22 +95,24 @@ function installed(project, allowLegacy = false) {
 }
 
 // Keep the compiler location outside the game and any portable launcher.
-function registerDistribution(base, project) {
+function registerDistribution(base, project, write = base.writeFile) {
     const root = base.HERE;
     const profile = toolProfile(project);
     const old = base.fileHash(profile);
     const saved = readToolProfile(project);
-    if (saved.agentRoot !== root) base.writeFile(profile, base.jsonBytes({ ...saved, agentRoot: root }), 0o600, old);
+    if (saved.agentRoot !== root) write(profile, base.jsonBytes({ ...saved, agentRoot: root }), 0o600, old);
 }
 
 // The accepted distribution is independent of per-file ownership. A retained
 // local edit must neither become a shipped file nor trigger the next prompt.
-function record(base, project, previous, { version, digest }, { pinkDocs, web }) {
-    registerDistribution(base, project);
+function record(base, project, previous, { version, digest }, { pinkDocs, web }, write) {
+    registerDistribution(base, project, write);
     const data = base.jsonBytes({ format: 1, version, digest, pinkDocs, web });
-    if (previous?.hash !== sha(data)) {
-        base.writeFile(base.checkedPath(project, RECORD), data, 0o644, previous?.hash ?? null);
+    const hash = sha(data);
+    if (previous?.hash !== hash) {
+        write(base.checkedPath(project, RECORD), data, 0o644, previous?.hash ?? null);
     }
+    return hash;
 }
 
 module.exports = { installed, record, registerDistribution, release, releaseFiles, toolFile };

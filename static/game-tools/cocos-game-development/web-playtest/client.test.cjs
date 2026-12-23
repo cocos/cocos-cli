@@ -257,7 +257,17 @@ test('resumes upgrading a verified legacy installer with no previous Web receipt
     });
     assert.throws(() => installClient(root, null, { upgrade: true, legacyFiles }), /--cleanup-legacy/);
     assert(!fs.existsSync(manifest));
-    assert.throws(() => installClient(root, null, { upgrade: true, cleanupLegacy: true, legacyFiles }), /test interruption/);
+    // Setup also rolls back the machine profile. It must rediscover the legacy
+    // SDK binding on retry rather than treating the old client as a managed one.
+    const options = { upgrade: true, cleanupLegacy: true, legacyFiles };
+    assert.throws(() => installer.withInstallRollback(root, transaction =>
+        installClient(root, null, options, transaction)), /test interruption/);
+    assert.equal(fs.existsSync(manifest), false);
+    assert.equal(fs.existsSync(path.join(root, installer.DOCS_PATH)), false);
+    assert.equal(fs.readFileSync(path.join(root, pin), 'utf8'), pinned);
+
+    // Direct installs have no outer profile transaction and keep their recovery receipt.
+    assert.throws(() => installClient(root, null, options), /test interruption/);
     assert.deepEqual(JSON.parse(fs.readFileSync(manifest, 'utf8')), legacyFiles);
     assert.equal(fs.readFileSync(path.join(root, pin), 'utf8'), pinned);
     assert.equal(fs.existsSync(path.join(root, 'tools/cocos-game-development/web-playtest/bench-preview.cjs')), false);

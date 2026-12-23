@@ -237,6 +237,75 @@ test('a failed pin replacement leaves the previous launcher usable and upgradabl
     assert.equal(read(guide), 'My own playtest instructions');
 });
 
+test('a locked final Agent release restores the installed bundle and CLI selection on both upgrade paths', t => {
+    const { cli, game, docs, tools, release, update, run } = fixture(t);
+    const next = cli + ' next';
+    fs.cpSync(cli, next, { recursive: true });
+    const root = join(next, bundle);
+    const hook = 'hooks/pink-project-preview.cjs';
+    const reference = 'references/cli.md';
+    fs.appendFileSync(join(root, 'web-playtest/replay.cjs'), '\n// New preview\n');
+    fs.appendFileSync(join(root, hook), '\n// New hook\n');
+    fs.appendFileSync(join(next, knowledge, reference), '\nNew guidance\n');
+    const profile = run('-p', [`require(${JSON.stringify(join(root, 'scripts/engine-selection.cjs'))}).toolProfile(process.cwd())`]).trim();
+    const client = join(tools, 'web-playtest/bench-preview.cjs');
+    const pin = join(game, '.cocos-agent/preview-client.sha256');
+    const payload = [client, pin, join(tools, hook), join(docs, reference),
+        ...['skill', 'tools', 'web'].map(name => join(game, '.cocos-agent', name + '-install.json'))];
+    const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    const snapshot = () => Object.fromEntries([...payload, profile, release].map(file => [file, hash(file)]));
+    const before = snapshot();
+
+    // Deny only the last replacement, once the new bundle and all ownership receipts are on disk.
+    const locked = join(game, 'locked-release.cjs');
+    fs.writeFileSync(locked, `
+        const fs = require('node:fs');
+        const assert = require('node:assert/strict');
+        const hash = file => require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+        const rename = fs.renameSync;
+        fs.renameSync = (from, to) => {
+            if (to !== ${JSON.stringify(release)}) return rename(from, to);
+            const before = ${JSON.stringify(before)};
+            for (const file of ${JSON.stringify(payload)}) assert.notEqual(hash(file), before[file], file);
+            assert.equal(hash(${JSON.stringify(client)}), fs.readFileSync(${JSON.stringify(pin)}, 'utf8').trim());
+            assert.notEqual(hash(from), before[to]);
+            throw Object.assign(new Error('EPERM: release locked'), { code: 'EPERM' });
+        };
+    `);
+    const candidate = join(root, 'scripts/agent-update.cjs');
+    const id = notice(run(candidate));
+    for (const args of [[candidate, '--confirm', id], [join(root, 'setup.cjs'), game, '--upgrade']]) {
+        assert.match(run('--require', [locked, ...args], { reject: true }), /EPERM: release locked/);
+        assert.deepEqual(snapshot(), before);
+        assert.match(run(update), /AGENT_CURRENT/);
+        assert.equal(notice(run(candidate)), id);
+    }
+    assert.match(run(candidate, ['--confirm', id]), /AGENT_UPDATED/);
+    assert.equal(JSON.parse(read(profile)).agentRoot, root);
+    assert.notEqual(hash(release), before[release]);
+    assert.equal(read(pin).trim(), hash(client));
+    assert.match(run(candidate), /AGENT_CURRENT/);
+});
+
+test('the previous embedded updater can still call plan followed by record without a second publication', t => {
+    const { cli, docs, run } = fixture(t);
+    const root = join(cli, bundle);
+    fs.appendFileSync(join(cli, knowledge, 'references/cli.md'), '\nNew release\n');
+    run('-e', [`
+        const assert = require('node:assert/strict');
+        const base = require(${JSON.stringify(join(root, 'install.cjs'))});
+        const agent = require(${JSON.stringify(join(root, 'scripts/agent-release.cjs'))});
+        const project = process.cwd();
+        const before = agent.installed(project);
+        const target = agent.release(base.HERE);
+        const plan = base.planUpdate(project, before);
+        plan();
+        assert.equal(agent.installed(project).digest, target.digest);
+        agent.record(base, project, before, target, before, () => assert.fail('duplicate publication'));
+    `]);
+    assert.match(read(join(docs, 'references/cli.md')), /New release/);
+});
+
 test('a CLI version bump alone, test edits and a downgrade do not prompt or execute candidate code', t => {
     const { cli, game, startup, run, update } = fixture(t);
     const version = value => fs.writeFileSync(join(cli, 'package.json'), JSON.stringify({ version: value }));

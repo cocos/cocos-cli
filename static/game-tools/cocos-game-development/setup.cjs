@@ -149,12 +149,12 @@ function prepareBrowser(project, chosen, saved) {
     Object.assign(chosen, { node, playwright: module, chrome: fs.realpathSync.native(executable) });
 }
 
-function saveProfile(project, chosen, saved) {
+function saveProfile(project, chosen, saved, write) {
     const filename = engines.toolProfile(project);
     const old = base.fileHash(filename);
     const profile = { node: process.execPath, ...saved, ...chosen, agentRoot: __dirname };
     const data = base.jsonBytes(profile);
-    if (old !== base.digest(data)) base.writeFile(filename, data, 0o600, old);
+    if (old !== base.digest(data)) write(filename, data, 0o600, old);
 }
 
 function setup(project, values) {
@@ -236,42 +236,45 @@ function setup(project, values) {
 
     if (values['with-browser']) prepareBrowser(project, chosen, saved);
     const saveTools = (!custom && !standaloneWeb) || requestedTools;
-    if (custom || standaloneWeb) {
-        base.install(project, upgrade, pinkDocs);
-        base.projectEntry(project, pinkDocs, upgrade);
-        base.pinkStartupHook(project, pinkDocs, upgrade);
-        if (standaloneWeb) {
-            base.pinkFeedback(project, pinkDocs, upgrade);
-            console.log('沿用本工程已登记的 Web 试玩客户端。');
+    base.withInstallRollback(project, transaction => {
+        const { write } = transaction;
+        if (custom || standaloneWeb) {
+            base.install(project, upgrade, pinkDocs, write);
+            base.projectEntry(project, pinkDocs, upgrade, write);
+            base.pinkStartupHook(project, pinkDocs, upgrade, write);
+            if (standaloneWeb) {
+                base.pinkFeedback(project, pinkDocs, upgrade, write);
+                console.log('沿用本工程已登记的 Web 试玩客户端。');
+            } else {
+                registerPreview(write);
+            }
         } else {
-            registerPreview();
+            const { installClient } = require('./web-playtest/install.cjs');
+            if (legacy) saveProfile(project, chosen, saved, write);
+            installClient(project, null, { ...migration, pinkDocs, legacyFiles: legacy?.files }, transaction);
         }
-    } else {
-        const { installClient } = require('./web-playtest/install.cjs');
-        if (legacy) saveProfile(project, chosen, saved);
-        installClient(project, null, { ...migration, pinkDocs, legacyFiles: legacy?.files });
-    }
-    if (!legacy && saveTools) saveProfile(project, chosen, saved);
-    if (custom && requestedTools) {
-        console.log(`工具配置已登记到 ${engines.toolProfile(project)}。现有试玩客户端需自行读取这些配置。`);
-    }
-    base.progressHook(project, pinkDocs, upgrade);
-    if (workspace.data) {
-        const mode = workspace.old === null ? 0o644 : fs.statSync(workspace.filename).mode & 0o777;
-        base.writeFile(workspace.filename, workspace.data, mode, workspace.old);
-    }
-    if (chosen.sdk) {
-        const args = ['--disable-warning=ExperimentalWarning', path.join(__dirname, 'scripts/engine-update.cjs'),
-            '--project', project];
-        if (!saveTools) {
-            args.push('--cli', chosen.sdk);
-            if (explicitEngine) args.push('--engine', explicitEngine);
+        if (!legacy && saveTools) saveProfile(project, chosen, saved, write);
+        if (custom && requestedTools) {
+            console.log(`工具配置已登记到 ${engines.toolProfile(project)}。现有试玩客户端需自行读取这些配置。`);
         }
-        args.push('check');
-        runChecked(process.execPath, args, { stdio: 'inherit', env: { ...process.env, COCOS_AGENT_INSTALLING: '1' } });
-    }
-    base.finishMigration(project, pinkDocs, migration);
-    agent.record(base, project, previous, release, { pinkDocs, web: !custom && !standaloneWeb });
+        base.progressHook(project, pinkDocs, upgrade, write);
+        if (workspace.data) {
+            const mode = workspace.old === null ? 0o644 : fs.statSync(workspace.filename).mode & 0o777;
+            write(workspace.filename, workspace.data, mode, workspace.old);
+        }
+        if (chosen.sdk) {
+            const args = ['--disable-warning=ExperimentalWarning', path.join(__dirname, 'scripts/engine-update.cjs'),
+                '--project', project];
+            if (!saveTools) {
+                args.push('--cli', chosen.sdk);
+                if (explicitEngine) args.push('--engine', explicitEngine);
+            }
+            args.push('check');
+            runChecked(process.execPath, args, { stdio: 'inherit', env: { ...process.env, COCOS_AGENT_INSTALLING: '1' } });
+        }
+        base.finishMigration(project, pinkDocs, migration, transaction);
+        agent.record(base, project, previous, release, { pinkDocs, web: !custom && !standaloneWeb }, write);
+    });
     console.log(`Cocos 游戏开发 Agent 已安装到 ${project}`);
     if (!custom && !standaloneWeb) console.log('本地试玩宿主：从游戏根运行 cocos tools playtest --serve。');
 }

@@ -7,7 +7,7 @@ const { createHash } = require('node:crypto');
 const { parseArgs } = require('node:util');
 const { get, put, STATE_FILE } = require('./engine-state.cjs');
 const { readToolProfile, realPath } = require('./engine-selection.cjs');
-const { installed, record, release } = require('./agent-release.cjs');
+const { installed, release } = require('./agent-release.cjs');
 const NOTICE = 'agent-update';
 const fingerprint = input => createHash('sha256').update(JSON.stringify(input)).digest('hex');
 const stale = '升级确认与当前版本不符，请重新运行 cocos agent update 并征得开发者确认。';
@@ -55,7 +55,10 @@ function check(project, db, { automatic = false, confirm } = {}) {
     if (confirm !== undefined) {
         if (!available || id !== confirm) throw new Error(stale);
         const base = require(path.join(root, 'install.cjs'));
-        const plan = base.planUpdate(project, before);
+        if (typeof base.planReleaseUpdate !== 'function') {
+            throw new Error('所选分发 CLI 不支持升级失败回滚，请先更新该 CLI 并重新检查。');
+        }
+        const plan = base.planReleaseUpdate(project, before, target);
         // No project writes until the entire dependency group has passed
         // preflight and the proposed release has been verified a second time.
         const current = release(root);
@@ -65,7 +68,6 @@ function check(project, db, { automatic = false, confirm } = {}) {
             throw new Error('升级检查期间版本发生变化，请重新检查。');
         }
         const { count, kept } = plan();
-        record(base, project, before, target, before);
         put(db, NOTICE, null);
         return 'AGENT_UPDATED ' + target.version + ' ' + target.digest.slice(0, 8) + ' 写入 ' + count + ' 个文件，保留 ' + kept + ' 处定制';
     }

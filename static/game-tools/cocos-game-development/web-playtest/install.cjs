@@ -91,7 +91,7 @@ function checkLegacyWeb(project, previous, { upgrade, cleanupLegacy } = {}) {
     return retired;
 }
 
-function installClient(project, tools = null, { upgrade = false, cleanupLegacy = false, pinkDocs = true, legacyFiles } = {}) {
+function installClient(project, tools = null, { upgrade = false, cleanupLegacy = false, pinkDocs = true, legacyFiles } = {}, transaction) {
     project = fs.realpathSync.native(project);
     installer.previewHookTarget(project);
     const file = installer.checkedPath(project, webInstall);
@@ -120,12 +120,14 @@ function installClient(project, tools = null, { upgrade = false, cleanupLegacy =
     if (markerHash && (!managed || !installer.matchesRelease(marker, markerHash, expectedMarker, upgrade))) {
         throw new Error(`上次 Web 安装尚未完成，请先使用原分发版本恢复。已保留 ${marker}。`);
     }
-    installer.withInstallRollback(project, (write, remove) => {
+    function apply({ write, remove }) {
         installer.install(project, upgrade, pinkDocs, write);
         if (managed && oldReceipt === null && legacyFiles) {
-            // Record the verified old files before changing the first one so an interrupted upgrade can resume.
+            // Standalone recovery needs the baseline. Setup rolls the profile
+            // back too, so it must rediscover the legacy bindings on retry.
             const baseline = installer.jsonBytes(previous);
-            installer.writeFile(file, baseline, 0o644, null);
+            const saveBaseline = transaction ? write : installer.writeFile;
+            saveBaseline(file, baseline, 0o644, null);
             oldReceipt = installer.digest(baseline);
         }
         if (managed && targets.length && !oldReceipt && !markerHash) {
@@ -135,11 +137,13 @@ function installClient(project, tools = null, { upgrade = false, cleanupLegacy =
         for (const [destination, data, previousHash] of targets) write(destination, data, 0o644, previousHash);
         for (const name of retired) remove(installer.checkedPath(project, name), previous[name]);
         if (managed && expectedMarker !== oldReceipt) write(file, manifest, 0o644, oldReceipt);
-    });
-    if (markerHash && installer.fileHash(marker) === markerHash) fs.unlinkSync(marker);
-    installer.projectEntry(project, pinkDocs, upgrade);
-    installer.pinkStartupHook(project, pinkDocs, upgrade);
-    installer.pinkFeedback(project, pinkDocs, upgrade);
+        if (markerHash) remove(marker, markerHash);
+        installer.projectEntry(project, pinkDocs, upgrade, write);
+        installer.pinkStartupHook(project, pinkDocs, upgrade, write);
+        installer.pinkFeedback(project, pinkDocs, upgrade, write);
+    }
+    if (transaction) apply(transaction);
+    else installer.withInstallRollback(project, apply);
     console.log('已接入普通 Web 游戏试玩。');
 }
 
