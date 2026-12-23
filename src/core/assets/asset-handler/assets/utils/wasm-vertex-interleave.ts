@@ -36,6 +36,7 @@ function resolveVertexPackWasm(): VertexPackWasmModule | null {
  */
 export function tryInterleaveAttributesWasm(
     attributeDataList: ReadonlyArray<ArrayBufferView>,
+    elemBytesList: ReadonlyArray<number>,
     vertexCount: number,
     vertexStride: number,
     outArrayBuffer: ArrayBuffer,
@@ -53,7 +54,17 @@ export function tryInterleaveAttributesWasm(
             console.warn('[wasm-vertex-pack] module unavailable, falling back to DataView loop');
             return false;
         }
-        mod.interleaveAttributeBuffers(attributeDataList as ArrayBufferView[], vertexCount, vertexStride, outArrayBuffer);
+        const exactViews: Uint8Array[] = new Array(attributeDataList.length);
+        for (let i = 0; i < attributeDataList.length; i++) {
+            const v = attributeDataList[i];
+            const neededBytes = elemBytesList[i] * vertexCount;
+            if (v.byteLength < neededBytes || neededBytes <= 0) {
+                console.warn(`[wasm-vertex-pack] attribute ${i} byteLength ${v.byteLength} smaller than needed ${neededBytes}, falling back to DataView loop`);
+                return false;
+            }
+            exactViews[i] = new Uint8Array(v.buffer, v.byteOffset, neededBytes);
+        }
+        mod.interleaveAttributeBuffers(exactViews, vertexCount, vertexStride, outArrayBuffer);
         return true;
     } catch (err) {
         console.warn(`[wasm-vertex-pack] interleave failed, falling back to DataView loop: ${(err as Error)?.message || err}`);

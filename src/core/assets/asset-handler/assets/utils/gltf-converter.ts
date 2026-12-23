@@ -3320,6 +3320,7 @@ export function interleaveVertices(ppGeometry: PPGeometry, bGenerateUV = false, 
     const formats: any[] = [];
     const packedByWasm = tryInterleaveAttributesWasm(
         validAttributes.map(([, attribute]) => attribute.data as ArrayBufferView),
+        validAttributes.map(([, attribute]) => attribute.data.BYTES_PER_ELEMENT * attribute.components),
         vertexCount,
         vertexStride,
         vertexBuffer,

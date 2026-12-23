@@ -40,8 +40,9 @@ describe('wasm vertex interleave byte packing', () => {
                 for (let a = 0; a < list.length; a++) {
                     const { Ctor, comps, bpe } = list[a];
                     const totalBytes = count * comps * bpe + 64;
-                    const backing = new ArrayBuffer(totalBytes);
-                    const ta = new Ctor(backing, 16, count * comps);
+                    const backing = new ArrayBuffer(16 + (count * comps + (a % 2 === 0 ? 40 : 0)) * bpe + 16);
+                    const extra = a % 2 === 0 ? 40 : 0; // oversized backing TypedArray (more elements than vertexCount * components)
+                    const ta = new Ctor(backing, 16, count * comps + extra);
                     for (let i = 0; i < ta.length; i++) ta[i] = ((i * 37 + a * 11 + count) % 200) - 50 + i * 0.25;
                     attrs.push(ta);
                     elemBytesList.push(comps * bpe);
@@ -52,13 +53,13 @@ describe('wasm vertex interleave byte packing', () => {
                 process.env.COCOS_PERF_WASM_VERTEX_INTERLEAVE = '1';
                 refreshPerfSwitchCache();
                 const got = new ArrayBuffer(count * stride);
-                const used = tryInterleaveAttributesWasm(attrs, count, stride, got);
+                const used = tryInterleaveAttributesWasm(attrs, elemBytesList, count, stride, got);
                 expect(used).toBe(true);
                 expect(Buffer.from(got).equals(Buffer.from(expected))).toBe(true);
 
                 process.env.COCOS_PERF_WASM_VERTEX_INTERLEAVE = '0';
                 refreshPerfSwitchCache();
-                expect(tryInterleaveAttributesWasm(attrs, count, stride, new ArrayBuffer(count * stride))).toBe(false);
+                expect(tryInterleaveAttributesWasm(attrs, elemBytesList, count, stride, new ArrayBuffer(count * stride))).toBe(false);
             }
         }
     });
