@@ -36,6 +36,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'glTF accessor 读取消除逐元素 DataView 分配（整数紧打包直接内存拷贝）',
     },
+    accessorWasmRowPack: {
+        key: 'COCOS_PERF_ACCESSOR_WASM_ROW_PACK',
+        defaultEnabled: true,
+        description: 'accessor-reader 非 float 顶点行拷贝（accessorRowCopy 分支）改用 Rust+SIMD WASM 批量跨 stride 字节行搬运（复用预分配 WASM 线性内存、保留行间 padding，消除每行 subarray 视图对象分配）；WASM 缺失或异常时带 console.warn 回退原 subarray 循环；设 0 恢复原路径',
+    },
     effectLinkChildPool: {
         key: 'COCOS_PERF_EFFECT_LINK_CHILD_POOL',
         defaultEnabled: true,

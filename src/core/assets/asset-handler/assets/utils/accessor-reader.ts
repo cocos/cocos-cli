@@ -1,4 +1,5 @@
 import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
+import { tryCopyAccessorRowsWasm } from './wasm-row-pack';
 
 export type AccessorComponentReader = (buffer: DataView, offset: number) => number;
 export type AccessorComponentWriter = (buffer: DataView, offset: number, value: number) => void;
@@ -26,6 +27,9 @@ export function readAccessorComponents(
             return;
         }
         if (!isFloat32 && count > 0 && isPerfSwitchEnabled('accessorRowCopy') && inputBuffer.buffer !== outputBuffer.buffer && inputStride >= elementBytes && outputStride >= elementBytes) {
+            if (tryCopyAccessorRowsWasm(inputBuffer, outputBuffer, inputStride, outputStride, count, elementBytes)) {
+                return;
+            }
             const inputBytes = new Uint8Array(inputBuffer.buffer);
             const outputBytes = new Uint8Array(outputBuffer.buffer);
             const inputStart = inputBuffer.byteOffset;
