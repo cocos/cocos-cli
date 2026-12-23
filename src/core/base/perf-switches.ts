@@ -36,6 +36,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'glTF accessor 读取消除逐元素 DataView 分配（整数紧打包直接内存拷贝）',
     },
+    cubemapFaceWorkers: {
+        key: 'COCOS_PERF_CUBEMAP_FACE_WORKERS',
+        defaultEnabled: true,
+        description: '全景转立方体贴图的 6 个面在按需创建的 worker_threads 池中并行计算（纯 JS 像素循环同一份实现、结果 ArrayBuffer 零拷贝回传，空闲 3s 自动销毁不残留内存；异常带日志回退主线程串行）。设 0 恢复原主线程串行计算',
+    },
     cubemapPowLut: {
         key: 'COCOS_PERF_CUBEMAP_POW_LUT',
         defaultEnabled: false,
