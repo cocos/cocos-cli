@@ -16,6 +16,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '初始资源库导入期间合并脚本编译变更，由 afterStartDB 一次性全量构建',
     },
+    serializeRawNoAlloc: {
+        key: 'COCOS_PERF_SERIALIZE_RAW_NO_ALLOC',
+        defaultEnabled: true,
+        description: '序列化 enumerateClass 非对象字段直接走 builder.setProperty_Raw（复用单 scratch 传别名，无别名传 null），消除海量 options 对象分配；设 0 恢复原每属性分配',
+    },
     gltfAccessorFastpath: {
         key: 'COCOS_PERF_GLTF_ACCESSOR_FASTPATH',
         defaultEnabled: true,

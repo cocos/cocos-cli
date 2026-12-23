@@ -15,6 +15,7 @@ import {
 } from 'cc';
 import * as cc from 'cc';
 import Utils from '../../../../base/utils';
+import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
 // @ts-ignore
 import { SERVER_MODE } from 'cc/editor/populate-internal-constants';
 
@@ -162,6 +163,8 @@ export class Parser {
     private customExportingCtxCache: any;
     private _serializationContext: cc.SerializationContext;
     private assetDepends?: Set<string>;
+    private readonly rawOptionsScratch: IPropertyOptions = { formerlySerializedAs: undefined };
+    private readonly fastRawNoAlloc: boolean;
 
     constructor(builder: Builder, options: IParserOptions) {
         options = options || {};
@@ -183,6 +186,7 @@ export class Parser {
 
         this.builder = builder;
         this.keepNodeUuid = !!options.keepNodeUuid;
+        this.fastRawNoAlloc = isPerfSwitchEnabled('serializeRawNoAlloc');
         this.assetExists = this.missingObjectReporter && Object.create(null);
         this.customExportingCtxCache = this.exporting ? {
             _depends: [] as string[],
@@ -384,6 +388,19 @@ export class Parser {
                 continue;
             }
 
+            if (this.fastRawNoAlloc) {
+                const valType = typeof val;
+                if (valType !== 'object' || val === null) {
+                    const rawVal = valType === 'function' ? null : val;
+                    if (formerlySerializedAs) {
+                        this.rawOptionsScratch.formerlySerializedAs = formerlySerializedAs;
+                        this.builder.setProperty_Raw(owner, ownerInfo, propName, rawVal, this.rawOptionsScratch);
+                    } else {
+                        this.builder.setProperty_Raw(owner, ownerInfo, propName, rawVal, null);
+                    }
+                    continue;
+                }
+            }
             this.parseField(owner, ownerInfo, propName, val, { formerlySerializedAs, defaultValue });
         }
 
@@ -554,7 +571,7 @@ export class Parser {
                         } else {
                             // TODO: verifyNotParsedValue
                         }
-                        this.parseField(val, valueInfo, propertyName, propertyValue, {});
+                        this.parseField(val, valueInfo, propertyName, propertyValue, this.fastRawNoAlloc ? null : {});
                     },
                     writeThis: () => {
                         return defaultSerialize(valueInfo);
