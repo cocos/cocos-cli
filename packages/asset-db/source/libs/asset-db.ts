@@ -124,6 +124,18 @@ export interface AssetDBOptions {
     importConcurrency?: number;
 }
 
+export const ASSET_DB_ASYNC_STAT_DEFAULT = true;
+const ASSET_DB_ASYNC_STAT_KEY = 'COCOS_PERF_ASSET_DB_ASYNC_STAT';
+const ASSET_DB_ASYNC_STAT_FALSY = ['0', 'false', 'off', 'no'];
+
+export function isAssetDbAsyncStatEnabled(): boolean {
+    const raw = process.env[ASSET_DB_ASYNC_STAT_KEY];
+    if (raw === undefined || raw === '') {
+        return ASSET_DB_ASYNC_STAT_DEFAULT;
+    }
+    return !ASSET_DB_ASYNC_STAT_FALSY.includes(raw.trim().toLowerCase());
+}
+
 const deprecatedFlag = false;
 
 export const version = '2.0.0';
@@ -277,7 +289,7 @@ export class AssetDB extends EventEmitter {
                     }
 
                     if (asset instanceof Asset) {
-                        const assetStats = statSync(asset.source);
+                        const assetStats = isAssetDbAsyncStatEnabled() ? await stat(asset.source) : statSync(asset.source);
                         this.infoManager.add(asset.source, assetStats.mtimeMs, asset.uuid);
                     }
                     importAssociatedAssets(this, asset);
@@ -292,7 +304,7 @@ export class AssetDB extends EventEmitter {
                     }
 
                     if (asset instanceof Asset) {
-                        const assetStats = statSync(asset.source);
+                        const assetStats = isAssetDbAsyncStatEnabled() ? await stat(asset.source) : statSync(asset.source);
                         this.infoManager.add(asset.source, assetStats.mtimeMs, asset.uuid);
                     }
                     importAssociatedAssets(this, asset);
@@ -933,6 +945,58 @@ export class AssetDB extends EventEmitter {
             // 线程池并发预读并填充内存缓存，消除下方逐文件 get 内的主线程串行同步 open 阻塞；未命中项走原 get 回退
             await this.metaManager.prefetch(addFiles.map((file) => file + '.meta'), 16);
         }
+
+        const useAsyncStat = isAssetDbAsyncStatEnabled() && addFiles.length > 0;
+        type PreStatEntry = { ok: true; stat: Stats } | { ok: false; error: unknown };
+        const preStatMap = new Map<string, PreStatEntry>();
+        const readPreStat = (p: string): Stats => {
+            const entry = preStatMap.get(p);
+            if (!entry) {
+                return statSync(p);
+            }
+            if (!entry.ok) {
+                throw entry.error;
+            }
+            return entry.stat;
+        };
+        if (useAsyncStat) {
+            // 批量并发 stat 预取源文件与 .meta 的 mtime，消除下方循环内 statSync 串行阻塞主线程；
+            // 结果在原读取点同步消费，遇失败抛出预存的同一错误对象（未到达的读取点不抛错，保持原有惰性语义）
+            const statPaths: string[] = [];
+            const statSeen = new Set<string>();
+            for (const file of addFiles) {
+                for (const p of [file, file + '.meta']) {
+                    if (!statSeen.has(p)) {
+                        statSeen.add(p);
+                        statPaths.push(p);
+                    }
+                }
+            }
+            let cursor = 0;
+            const workerCount = Math.max(1, Math.min(64, statPaths.length));
+            const workers: Promise<void>[] = [];
+            for (let w = 0; w < workerCount; w++) {
+                workers.push((async () => {
+                    while (true) {
+                        const i = cursor++;
+                        if (i >= statPaths.length) {
+                            return;
+                        }
+                        const p = statPaths[i];
+                        try {
+                            const st = await stat(p);
+                            preStatMap.set(p, { ok: true, stat: st as Stats });
+                        } catch (error) {
+                            if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+                                console.debug(`[asset-db-async-stat] prefetched stat failed on ${p}:`, (error as Error)?.message || String(error));
+                            }
+                            preStatMap.set(p, { ok: false, error });
+                        }
+                    }
+                })());
+            }
+            await Promise.all(workers);
+        }
         for (const file of addFiles) {
             // 获取 meta，没有的话直接生成
             const metaFile = file + '.meta';
@@ -974,11 +1038,11 @@ export class AssetDB extends EventEmitter {
             }
             // 启动数据库，还原以前的资源
             else if (this.flag.starting) {
-                const fileStat = statSync(file);
+                const fileStat = useAsyncStat ? readPreStat(file) : statSync(file);
                 const asset = new Asset(file, metaInfo.json, this);
 
                 if (this.infoManager.compare(file, fileStat.mtimeMs)) {
-                    const metaStat = statSync(metaFile);
+                    const metaStat = useAsyncStat ? readPreStat(metaFile) : statSync(metaFile);
                     if (this.infoManager.compare(metaFile, metaStat.mtimeMs)) {
                         if (this.dataManager.has(asset)) {
                             asset.action = AssetActionEnum.none;
@@ -1021,7 +1085,7 @@ export class AssetDB extends EventEmitter {
                     this._replaceUUID(asset, oAsset);
                     await asset.save();
                 }
-                const metaStat = statSync(metaFile);
+                const metaStat = useAsyncStat ? readPreStat(metaFile) : statSync(metaFile);
 
                 // 如果 metaFile 的缓存不存在，则添加进缓存
                 if (!this.infoManager.get(metaFile)) {

@@ -16,6 +16,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '初始资源库导入期间合并脚本编译变更，由 afterStartDB 一次性全量构建',
     },
+    assetDbAsyncStat: {
+        key: 'COCOS_PERF_ASSET_DB_ASYNC_STAT',
+        defaultEnabled: true,
+        description: 'AssetDB _checkAssetsStatSync 前用 64 并发 fs-extra.stat 批量预取源文件与 .meta 的 mtime（原读取点同步消费预取结果、失败在原读取点抛同一错误对象保持惰性语义），并将导入任务完成后的 statSync(asset.source) 改为 await stat；消除 DB 并发启动与导入并发下的主线程同步 stat 串行化。设 0 恢复原 statSync 路径',
+    },
     cconEncodeWorkers: {
         key: 'COCOS_PERF_CCON_ENCODE_WORKERS',
         defaultEnabled: false,
