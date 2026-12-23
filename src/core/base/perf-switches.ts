@@ -16,6 +16,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '初始资源库导入期间合并脚本编译变更，由 afterStartDB 一次性全量构建',
     },
+    effectLayoutReuse: {
+        key: 'COCOS_PERF_EFFECT_LAYOUT_REUSE',
+        defaultEnabled: true,
+        description: 'effect.ts buildCustomLayout 复用第一遍 readJSON + cc.deserialize 得到的 EffectAsset 实例供第二遍 lgInfo.addEffect 使用（引擎 mergeEffect 与 addEffect 对 asset 均只读），保持先全部 mergeEffect、再 new LayoutGraphInfo、最后按原顺序 addEffect 顺序不变；消除第二遍全量 effect 库 JSON 读盘解析（实测 70 次共 32.9MB）与 70 次重复反序列化。设 0 恢复原两遍循环各自重读重反序列化',
+    },
     fsExistsAsyncStat: {
         key: 'COCOS_PERF_FS_EXISTS_ASYNC_STAT',
         defaultEnabled: true,

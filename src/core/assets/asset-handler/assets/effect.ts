@@ -235,30 +235,49 @@ function _rebuildDescriptorHierarchy(effectArray: Asset[]) {
     return effects;
 }
 
-async function buildCustomLayout(currEffectArray: Asset[], lgData: LayoutGraphData) {
+export async function buildCustomLayout(currEffectArray: Asset[], lgData: LayoutGraphData) {
     // 收集所有 Descriptor 的 Visibility 信息
     const visg = new VisibilityGraph();
-    for (const effectAsset of currEffectArray) {
-        const libraryFile = effectAsset.library + '.json';
-        const json = await readJSON(libraryFile);
-        // @ts-ignore TS2339
-        const effect = cc.deserialize(json) as EffectAsset;
-        // 合并所有 effect 的 visibility 信息
-        visg.mergeEffect(effect);
-    }
+    let lgInfo: LayoutGraphInfo;
+    if (isPerfSwitchEnabled('effectLayoutReuse')) {
+        // mergeEffect 与 addEffect 对传入 effect 均只读：第一遍反序列化后的实例直接留给第二遍 addEffect 复用，
+        // 省掉第二遍 readJSON + JSON.parse + cc.deserialize。保持先全部 mergeEffect、再构造 LayoutGraphInfo、最后按序 addEffect 的原顺序。
+        const deserializedEffects: EffectAsset[] = [];
+        for (const effectAsset of currEffectArray) {
+            const libraryFile = effectAsset.library + '.json';
+            const json = await readJSON(libraryFile);
+            // @ts-ignore TS2339
+            const effect = cc.deserialize(json) as EffectAsset;
+            visg.mergeEffect(effect);
+            deserializedEffects.push(effect);
+        }
+        lgInfo = new LayoutGraphInfo(visg);
+        for (const effect of deserializedEffects) {
+            lgInfo.addEffect(effect);
+        }
+    } else {
+        for (const effectAsset of currEffectArray) {
+            const libraryFile = effectAsset.library + '.json';
+            const json = await readJSON(libraryFile);
+            // @ts-ignore TS2339
+            const effect = cc.deserialize(json) as EffectAsset;
+            // 合并所有 effect 的 visibility 信息
+            visg.mergeEffect(effect);
+        }
 
-    const lgInfo = new LayoutGraphInfo(visg);
-    for (const effectAsset of currEffectArray) {
-        // 导入后的 effectAsset json，引擎类型序列化后的数据
-        const libraryFile = effectAsset.library + '.json';
+        lgInfo = new LayoutGraphInfo(visg);
+        for (const effectAsset of currEffectArray) {
+            // 导入后的 effectAsset json，引擎类型序列化后的数据
+            const libraryFile = effectAsset.library + '.json';
 
-        const json = await readJSON(libraryFile);
+            const json = await readJSON(libraryFile);
 
-        // @ts-ignore TS2339
-        const effect = cc.deserialize(json) as EffectAsset;
+            // @ts-ignore TS2339
+            const effect = cc.deserialize(json) as EffectAsset;
 
-        // 添加 effect
-        lgInfo.addEffect(effect);
+            // 添加 effect
+            lgInfo.addEffect(effect);
+        }
     }
     if (lgInfo.build()) {
         console.error('build failed');
