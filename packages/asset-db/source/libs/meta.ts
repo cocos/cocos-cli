@@ -1,6 +1,7 @@
 'use strict';
 
 import { existsSync, readFileSync } from 'fs-extra';
+import { promises as fsPromises } from 'fs';
 import { v1, v4 } from 'node-uuid';
 import { CustomConsole } from './console';
 import { fsDelete, fsExists, fsWriteFile, IAssetDeleteOptions, IAssetWriteFileOptions } from './filesystem';
@@ -27,6 +28,18 @@ export interface MetaInfo {
     json: Meta;
     backup: string;
     EOL: '\n' | '\r\n';
+}
+
+export const META_ASYNC_BATCH_READ_DEFAULT = true;
+const META_ASYNC_BATCH_READ_KEY = 'COCOS_PERF_META_ASYNC_BATCH_READ';
+const META_SWITCH_FALSY_VALUES = ['0', 'false', 'off', 'no'];
+
+export function isMetaAsyncBatchReadEnabled(): boolean {
+    const raw = process.env[META_ASYNC_BATCH_READ_KEY];
+    if (raw === undefined || raw === '') {
+        return META_ASYNC_BATCH_READ_DEFAULT;
+    }
+    return !META_SWITCH_FALSY_VALUES.includes(raw.trim().toLowerCase());
 }
 
 /**
@@ -162,7 +175,6 @@ export class MetaManager {
      * @param path
      */
     read(path: string) {
-        let metaInfo: MetaInfo;
         let string: string;
         try {
             string = readFileSync(path, 'utf8');
@@ -170,6 +182,79 @@ export class MetaManager {
             this.console.debug(`read meta file failed: ${path}`);
             return false;
         }
+        return this.applyContent(path, string);
+    }
+
+    /**
+     * 用线程池并发异步预读一批 .meta 并按输入顺序填充内存缓存。
+     * 读取失败的项不写缓存，留给后续 get() 走原同步回退（含缺失 meta 的默认生成与落盘），保证副作用顺序一致。
+     */
+    async prefetch(metaPaths: string[], concurrency = 16): Promise<{ readCount: number; failedCount: number }> {
+        if (!isMetaAsyncBatchReadEnabled() || metaPaths.length === 0) {
+            return { readCount: 0, failedCount: 0 };
+        }
+        const todo: string[] = [];
+        const seen = new Set<string>();
+        for (const p of metaPaths) {
+            if (!this.path2meta[p] && !seen.has(p)) {
+                seen.add(p);
+                todo.push(p);
+            }
+        }
+        if (todo.length === 0) {
+            return { readCount: 0, failedCount: 0 };
+        }
+
+        const strings: Array<string | null> = new Array(todo.length).fill(null);
+        const failedSamples: string[] = [];
+        let failedCount = 0;
+        let enoentCount = 0;
+        let cursor = 0;
+        const workerCount = Math.max(1, Math.min(concurrency, todo.length));
+        const workers: Promise<void>[] = [];
+        for (let w = 0; w < workerCount; w++) {
+            workers.push((async () => {
+                while (true) {
+                    const i = cursor++;
+                    if (i >= todo.length) {
+                        return;
+                    }
+                    try {
+                        strings[i] = await fsPromises.readFile(todo[i], 'utf8');
+                    } catch (error) {
+                        failedCount++;
+                        const code = (error as NodeJS.ErrnoException)?.code;
+                        if (code === 'ENOENT') {
+                            enoentCount++;
+                        } else if (failedSamples.length < 3) {
+                            failedSamples.push(`${todo[i]} (${code || String(error)})`);
+                        }
+                    }
+                }
+            })());
+        }
+        await Promise.all(workers);
+
+        if (failedCount > 0) {
+            this.console.debug(`async meta prefetch skipped ${failedCount}/${todo.length} unreadable meta files (ENOENT=${enoentCount}), fallback to on-demand get`);
+            if (failedSamples.length > 0) {
+                this.console.warn(`async meta prefetch non-ENOENT read errors, fallback to on-demand get: ${failedSamples.join('; ')}`);
+            }
+        }
+
+        let readCount = 0;
+        for (let i = 0; i < todo.length; i++) {
+            const content = strings[i];
+            if (content !== null) {
+                this.applyContent(todo[i], content);
+                readCount++;
+            }
+        }
+        return { readCount, failedCount };
+    }
+
+    private applyContent(path: string, string: string) {
+        let metaInfo: MetaInfo;
         try {
 
             if (this.path2meta[path]) {

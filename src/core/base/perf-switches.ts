@@ -36,6 +36,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'glTF accessor 读取消除逐元素 DataView 分配（整数紧打包直接内存拷贝）',
     },
+    metaAsyncBatchRead: {
+        key: 'COCOS_PERF_META_ASYNC_BATCH_READ',
+        defaultEnabled: true,
+        description: 'AssetDB _checkAssetsStatSync 处理本批 addFiles 前，先由 libuv 线程池以 16 并发异步 fs.promises.readFile 并发读取 .meta，再按原数组顺序同步解析填入 path2meta 缓存，消除主线程逐文件串行 openSync 阻塞；读不到或解析失败的项保留原 get 回退路径，解析与 copyMeta 逻辑完全共用。设 0 恢复原串行同步 readFileSync',
+    },
     wasmMeshByteOps: {
         key: 'COCOS_PERF_WASM_MESH_BYTE_OPS',
         defaultEnabled: true,

@@ -9,7 +9,7 @@ import { v4 } from 'node-uuid';
 import { ImporterManager, DefaultImporter } from './importer';
 import { Asset, VirtualAsset, AssetActionEnum } from './asset';
 import { absolutePath, isSubPath, compareVersion } from './utils';
-import { MetaManager } from './meta';
+import { MetaManager, isMetaAsyncBatchReadEnabled } from './meta';
 import { InfoManager, SimpleInfo } from './info';
 import { TASK_MAP } from './task';
 import { DependencyManager } from './dependency';
@@ -928,6 +928,10 @@ export class AssetDB extends EventEmitter {
                 this.infoManager.remove(asset.source);
                 this.infoManager.remove(metaFile);
             }
+        }
+        if (isMetaAsyncBatchReadEnabled() && addFiles.length > 0) {
+            // 线程池并发预读并填充内存缓存，消除下方逐文件 get 内的主线程串行同步 open 阻塞；未命中项走原 get 回退
+            await this.metaManager.prefetch(addFiles.map((file) => file + '.meta'), 16);
         }
         for (const file of addFiles) {
             // 获取 meta，没有的话直接生成
