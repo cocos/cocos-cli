@@ -91,6 +91,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '用纯整数 Rust WASM 替代 pngjs 行 filter 计算（结果字节完全一致，最终 PNG 压缩字节一致）',
     },
+    maxOldSpace3072: {
+        key: 'COCOS_PERF_MAX_OLD_SPACE_3072',
+        defaultEnabled: true,
+        description: '以 --max-old-space-size=3072 限制老生代堆上限（实测配对 GC 时长不增且就绪墙钟稳定改善，峰值常驻堆降低约 30MB）：子进程经 NODE_OPTIONS 继承，CLI 主入口启动期一次自重执行生效；设 0 保持 Node 默认 4288MB 限制',
+    },
     wasmAsciiRegexScan: {
         key: 'COCOS_PERF_WASM_ASCII_REGEX_SCAN',
         defaultEnabled: true,
