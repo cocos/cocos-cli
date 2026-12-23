@@ -40,7 +40,11 @@ export function getDependUUIDList(content: string | CCON | Object, uuid?: string
         // const arr = content.match(/"__uuid__":( )?"[^"]+/g);
         return arr || [];
     }
-    // console.warn('Unable to extract dependencies properly');
+    if (isPerfSwitchEnabled('u8DependListFastpath') && isPlainUint8ArrayWithoutType(content)) {
+        MissingClass.reset();
+        MissingClass.hasMissingClass = false;
+        return [];
+    }
 
     return getDeserializeResult(content).uuids;
 }
@@ -58,6 +62,11 @@ export function getDependList(content: string | CCON | Object) {
             dependScriptUuids: Array.from(new Set(dependScriptUuids.map((classId) => Utils.UUID.decompressUUID(classId)))),
         };
     }
+    if (isPerfSwitchEnabled('u8DependListFastpath') && isPlainUint8ArrayWithoutType(content)) {
+        MissingClass.reset();
+        MissingClass.hasMissingClass = false;
+        return { uuids: [], dependScriptUuids: [] };
+    }
     const info = getDeserializeResult(content);
 
     return {
@@ -68,6 +77,10 @@ export function getDependList(content: string | CCON | Object) {
 
 export function deserialize(json: CCON | Object) {
     return getDeserializeResult(json).instance;
+}
+
+function isPlainUint8ArrayWithoutType(content: unknown): content is Uint8Array {
+    return content instanceof Uint8Array && !(content as Uint8Array & { __type__?: unknown }).__type__;
 }
 
 export function getDeserializeResult(json: CCON | Object) {

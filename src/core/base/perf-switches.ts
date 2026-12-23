@@ -91,6 +91,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '用纯整数 Rust WASM 替代 pngjs 行 filter 计算（结果字节完全一致，最终 PNG 压缩字节一致）',
     },
+    u8DependListFastpath: {
+        key: 'COCOS_PERF_U8_DEPEND_LIST_FASTPATH',
+        defaultEnabled: true,
+        description: '依赖 UUID 提取遇到无 __type__ 的 Uint8Array 时直接返回空列表，跳过 cc.deserialize 把 CCON 二进制逐字节当普通对象属性遍历的纯浪费',
+    },
 } as const satisfies Record<string, PerfSwitchDescriptor>;
 
 export type PerfSwitchName = keyof typeof PERF_SWITCH_DEFINITIONS;
