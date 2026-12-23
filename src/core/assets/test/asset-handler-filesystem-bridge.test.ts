@@ -7,6 +7,7 @@ const mockCreateDirectoryPath = jest.fn();
 const mockWritePath = jest.fn();
 
 jest.mock('@cocos/asset-db', () => ({
+    setDistributedImportExecHandler: jest.fn(),
     Importer: class {},
     Asset: class {},
     setDefaultUserData: jest.fn(),

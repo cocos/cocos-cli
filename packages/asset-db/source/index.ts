@@ -110,3 +110,6 @@ if (!global.AssetDB) {
 } else {
     module.exports = global.AssetDB;
 }
+
+export { setDistributedImportExecHandler } from './libs/task';
+export type { DistributedImportExecHandler } from './libs/task';

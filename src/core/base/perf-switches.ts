@@ -61,19 +61,33 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'asset-db 操作上下文全表过期扫描限频，读取端按单条精确判断 TTL',
     },
+    distributedImport: {
+        key: 'COCOS_PERF_DISTRIBUTED_IMPORT',
+        defaultEnabled: false,
+        description: '（多进程分布式导入架构，默认关闭，开关溯源对照）非脚本类 importer 委派给子进程池并行执行，主进程保留 DB 账本并合并结果；受单个超大 FBX 原生转换关键路径约束',
+    },
 } as const satisfies Record<string, PerfSwitchDescriptor>;
 
 export type PerfSwitchName = keyof typeof PERF_SWITCH_DEFINITIONS;
 
 const FALSY_VALUES = new Set(['0', 'false', 'off', 'no']);
+let cachedSwitchValues: Record<string, boolean> | null = null;
+
+export function refreshPerfSwitchCache(): void {
+    cachedSwitchValues = null;
+}
 
 export function isPerfSwitchEnabled(name: PerfSwitchName): boolean {
-    const def = PERF_SWITCH_DEFINITIONS[name];
-    const raw = process.env[def.key];
-    if (raw === undefined || raw === '') {
-        return def.defaultEnabled;
+    if (!cachedSwitchValues) {
+        const values: Record<string, boolean> = {};
+        for (const key of Object.keys(PERF_SWITCH_DEFINITIONS) as PerfSwitchName[]) {
+            const def = PERF_SWITCH_DEFINITIONS[key];
+            const raw = process.env[def.key];
+            values[key] = (raw === undefined || raw === '') ? def.defaultEnabled : !FALSY_VALUES.has(raw.trim().toLowerCase());
+        }
+        cachedSwitchValues = values;
     }
-    return !FALSY_VALUES.has(raw.trim().toLowerCase());
+    return cachedSwitchValues[name];
 }
 
 export function getPerfSwitchSnapshot(): Record<string, boolean> {

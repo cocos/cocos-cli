@@ -1,0 +1,250 @@
+import os from 'node:os';
+import fs from 'node:fs';
+import { Asset, AssetActionEnum, VirtualAsset } from '@cocos/asset-db';
+import { setDistributedImportExecHandler } from '@cocos/asset-db';
+import Project from '../../project';
+import { GlobalPaths } from '../../../global';
+import { isPerfSwitchEnabled } from '../../base/perf-switches';
+import { DistributedImportPool } from './pool';
+import {
+    DistributedImportJob,
+    DistributedImportResult,
+    WorkerTimingSnapshot,
+    DistributedWorkerInitPayload,
+    SerializedAssetNode,
+} from './types';
+
+const EXCLUDED_IMPORTERS = new Set(['javascript', 'typescript', 'effect', 'effect-header']);
+
+interface DataManagerInternal {
+    dataMap: Record<string, Record<string, unknown>>;
+}
+
+let activePool: DistributedImportPool | null = null;
+let nextJobId = 1;
+const distStats = { dispatched: 0, succeeded: 0, failedFallback: 0, skipped: 0 };
+const timingStats = {
+    firstDispatchAtMs: -1,
+    lastFinishAtMs: 0,
+    runJobMsSum: 0,
+    ipcMsSum: 0,
+    applyMsSum: 0,
+    replayMsSum: 0,
+    workers: {} as Record<number, unknown>,
+    slowestJobs: [] as Array<{ ms: number; importer: string; file: string }>,
+};
+const tPoolStart = Date.now();
+let poolLogged = false;
+let lagTimer: ReturnType<typeof setInterval> | null = null;
+const loopLag = { maxMs: 0, over100MsSum: 0, samples: 0 };
+
+
+function getDistributedWorkerCount(): number {
+    const cpus = typeof os.cpus === 'function' ? os.cpus().length : 4;
+    return Math.min(4, Math.max(2, cpus - 4));
+}
+
+function findNodeByUuid(root: VirtualAsset, uuid: string): VirtualAsset | null {
+    if (root.uuid === uuid) return root;
+    const subs = (root.subAssets || {}) as Record<string, VirtualAsset>;
+    for (const k of Object.keys(subs)) {
+        const found = findNodeByUuid(subs[k], uuid);
+        if (found) return found;
+    }
+    return null;
+}
+
+function createMissingSubAsset(meta: Record<string, unknown>, db: unknown): VirtualAsset {
+    return new VirtualAsset(meta as never, String(meta.name || ''), String(meta.id || ''), db as never);
+}
+
+export function startDistributedImport(assetDBManager: unknown): void {
+    if (!isPerfSwitchEnabled('distributedImport') || activePool) {
+        return;
+    }
+    distStats.dispatched = 0; distStats.succeeded = 0; distStats.failedFallback = 0; distStats.skipped = 0;
+    timingStats.workers = {}; timingStats.slowestJobs = []; timingStats.runJobMsSum = 0; timingStats.ipcMsSum = 0; timingStats.applyMsSum = 0; timingStats.replayMsSum = 0; timingStats.lastFinishAtMs = 0; timingStats.firstDispatchAtMs = -1;
+    poolLogged = false;
+    const mgr = assetDBManager as { assetDBMap: Record<string, { options: Record<string, unknown> }> };
+    const dbs = Object.entries(mgr.assetDBMap).map(([name, db]) => ({
+        name,
+        options: JSON.parse(JSON.stringify(db.options)) as Record<string, unknown>,
+    }));
+    if (dbs.length === 0) return;
+
+    const payload: DistributedWorkerInitPayload = {
+        projectPath: Project.path,
+        enginePath: GlobalPaths.enginePath,
+        dbs,
+    };
+    loopLag.maxMs = 0; loopLag.over100MsSum = 0; loopLag.samples = 0;
+    let lastTick = Date.now();
+    lagTimer = setInterval(() => {
+        const now = Date.now();
+        const drift = now - lastTick - 100;
+        lastTick = now;
+        loopLag.samples++;
+        if (drift > loopLag.maxMs) loopLag.maxMs = drift;
+        if (drift > 100) loopLag.over100MsSum += drift - 100;
+    }, 100);
+    lagTimer.unref?.();
+    const pool = new DistributedImportPool(getDistributedWorkerCount());
+    pool.start(payload);
+    activePool = pool;
+
+    setDistributedImportExecHandler(async (database, asset, importer, dirty) => {
+        try {
+            if (!(asset instanceof Asset)) {
+                return undefined;
+            }
+            if (asset.action !== AssetActionEnum.add) { distStats.skipped++; return undefined; }
+            if (EXCLUDED_IMPORTERS.has(importer.name)) { distStats.skipped++; return undefined; }
+            if (asset.userData && (asset.userData as { isPlugin?: boolean }).isPlugin) { distStats.skipped++; return undefined; }
+            if (!isPerfSwitchEnabled('distributedImport')) { distStats.skipped++; return undefined; }
+
+            const job: DistributedImportJob = {
+                id: nextJobId++,
+                dbName: database.options.name,
+                source: asset.source,
+                importerName: importer.name,
+                meta: JSON.parse(JSON.stringify(asset.meta)) as Record<string, unknown>,
+                imported: asset.imported,
+                invalid: asset.invalid,
+                versionCode: asset.versionCode || 0,
+                init: Boolean((asset as unknown as { init?: boolean }).init),
+                action: Number(asset.action),
+                dirty,
+                size: (() => { try { return fs.statSync(asset.source).size; } catch { return 0; } })(),
+            };
+            distStats.dispatched++;
+            const r0 = Date.now();
+            if (timingStats.firstDispatchAtMs < 0) timingStats.firstDispatchAtMs = r0 - tPoolStart;
+            let result: DistributedImportResult;
+            try {
+                result = await pool.runJob(job);
+            } catch {
+                distStats.failedFallback++;
+                return undefined;
+            }
+            const r1 = Date.now();
+            timingStats.runJobMsSum += r1 - r0;
+            timingStats.ipcMsSum += result.ipcMs || 0;
+            if (!result.ok || !result.root) {
+                distStats.failedFallback++;
+                return undefined;
+            }
+            distStats.succeeded++;
+
+            const rootData = result.root;
+            await applyTreeToMain(database, asset, rootData);
+            const r2 = Date.now();
+            timingStats.applyMsSum += r2 - r1;
+
+            for (const call of result.depCalls || []) {
+                const dmgr = database.dependencyManager as unknown as {
+                    add: (type: string, key: string, dep: string | string[]) => void;
+                    remove: (type: string, key: string) => void;
+                };
+                if (call.method === 'add' && call.args.length >= 3) {
+                    dmgr.add(String(call.args[0]), String(call.args[1]), call.args[2] as string | string[]);
+                } else if (call.method === 'remove' && call.args.length >= 2) {
+                    dmgr.remove(String(call.args[0]), String(call.args[1]));
+                }
+            }
+
+            for (const ev of result.events || []) {
+                const target = (ev.targetUuid && findNodeByUuid(asset, ev.targetUuid)) || asset;
+                database.emit(ev.event, target);
+            }
+            const r3 = Date.now();
+            timingStats.replayMsSum += r3 - r2;
+            timingStats.lastFinishAtMs = r3 - tPoolStart;
+            if (result.workerTiming && typeof result.workerIndex === 'number') {
+                timingStats.workers[result.workerIndex] = result.workerTiming;
+            }
+            const totalMs = r1 - r0;
+            if (timingStats.slowestJobs.length < 12 || totalMs > timingStats.slowestJobs[timingStats.slowestJobs.length - 1].ms) {
+                timingStats.slowestJobs.push({ ms: totalMs, importer: job.importerName, file: String(asset.source || '').slice(-48) });
+                timingStats.slowestJobs.sort((a, b) => b.ms - a.ms);
+                if (timingStats.slowestJobs.length > 12) timingStats.slowestJobs.length = 12;
+            }
+
+            return typeof result.dirty === 'boolean' ? result.dirty : dirty;
+        } catch (error) {
+            if (process.env.COCOS_DIST_DEBUG === '1') console.error('[distributed-import] handler fallback:', error);
+            return undefined;
+        }
+    });
+}
+
+export async function applyTreeToMain(database: unknown, node: VirtualAsset, data: SerializedAssetNode): Promise<void> {
+    Object.assign(node.meta, data.meta);
+    node.imported = data.imported;
+    node.invalid = data.invalid;
+    node.versionCode = data.versionCode;
+    (node as unknown as { _init: boolean })._init = data.init;
+    node.action = data.action as never;
+    node.importError = data.importError ? new Error(data.importError) : null;
+
+    if (data.dataEntry) {
+        const dm = (database as { dataManager: DataManagerInternal }).dataManager;
+        dm.dataMap[node.uuid] = data.dataEntry;
+    }
+
+    const subs = (node.subAssets || {}) as Record<string, VirtualAsset>;
+    node.meta.subMetas = node.meta.subMetas || {};
+    const seen = new Set<string>();
+    for (const [key, childData] of data.children) {
+        seen.add(key);
+        let child = subs[key];
+        if (!child) {
+            child = createMissingSubAsset(childData.meta, database);
+            (child as unknown as { _parent: VirtualAsset })._parent = node;
+            subs[key] = child;
+        }
+        await applyTreeToMain(database, child, childData);
+        node.meta.subMetas[key] = child.meta;
+    }
+    for (const key of Object.keys(subs)) {
+        if (!seen.has(key)) {
+            delete subs[key];
+            delete node.meta.subMetas[key];
+        }
+    }
+}
+
+export async function stopDistributedImport(): Promise<void> {
+    if (lagTimer) { clearInterval(lagTimer); lagTimer = null; }
+    setDistributedImportExecHandler(null);
+    const pool = activePool;
+    activePool = null;
+    if (pool) {
+        await pool.dispose();
+        if (!poolLogged) {
+            poolLogged = true;
+            const wts = Object.values(timingStats.workers) as WorkerTimingSnapshot[];
+            const importerAgg: Record<string, { n: number; ms: number }> = {};
+            for (const w of wts) {
+                for (const [k, v] of Object.entries(w.byImporter || {})) {
+                    const a = importerAgg[k] || (importerAgg[k] = { n: 0, ms: 0 });
+                    a.n += v.n; a.ms += v.ms;
+                }
+            }
+            const topImporters = Object.entries(importerAgg).sort((a, b) => b[1].ms - a[1].ms).slice(0, 20).map(([k, v]) => ({ importer: k, n: v.n, ms: v.ms }));
+                        console.log('[distributed-import] ' + JSON.stringify(distStats));
+            console.log('[distributed-timing] ' + JSON.stringify({
+                spanMs: timingStats.lastFinishAtMs - timingStats.firstDispatchAtMs,
+                firstDispatchAtMs: timingStats.firstDispatchAtMs,
+                runJobMsSum: timingStats.runJobMsSum,
+                ipcMsSum: timingStats.ipcMsSum,
+                applyMsSum: timingStats.applyMsSum,
+                replayMsSum: timingStats.replayMsSum,
+                workers: wts.map(w => ({ bootMs: w.bootMs, jobs: w.jobs, execMs: w.execMs, serializeMs: w.serializeMs, setupMs: w.setupMs, firstJobAtMs: w.firstJobAtMs, lastJobAtMs: w.lastJobAtMs, maxRssMb: w.maxRssMb })),
+                topImporters,
+                loopLag,
+                slowestJobs: timingStats.slowestJobs,
+                slowestExec: wts.flatMap(w => w.slowestExec || []).sort((a, b) => b.ms - a.ms).slice(0, 15),
+            }));
+        }
+    }
+}

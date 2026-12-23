@@ -16,6 +16,7 @@ import Utils from '../../base/utils';
 import assetConfig from '../asset-config';
 import scripting from '../../scripting';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
+import { startDistributedImport, stopDistributedImport } from '../distributed/manager';
 import { AssetChangeInfo, DBChangeType } from '../../scripting/packer-driver/asset-db-interop';
 import { AssetActionEnum } from '@cocos/asset-db';
 
@@ -139,19 +140,24 @@ class AssetDBManager extends EventEmitter {
         try {
             scripting.setInitialScriptBuildDeferral(true);
             scripting.startEarlyScriptPrecompile();
+            startDistributedImport(this);
             try {
-                if (AssetDBManager.useCache) {
-                    await this._startFromCache(assetDBNames);
-                } else {
-                    await this._startDirectly(assetDBNames);
+                try {
+                    if (AssetDBManager.useCache) {
+                        await this._startFromCache(assetDBNames);
+                    } else {
+                        await this._startDirectly(assetDBNames);
+                    }
+                } finally {
+                    scripting.setInitialScriptBuildDeferral(false);
+                }
+                try {
+                    await afterStartDB(this.assetDBInfo);
+                } finally {
+                    scripting.clearEarlyScriptPrecompile();
                 }
             } finally {
-                scripting.setInitialScriptBuildDeferral(false);
-            }
-            try {
-                await afterStartDB(this.assetDBInfo);
-            } finally {
-                scripting.clearEarlyScriptPrecompile();
+                await stopDistributedImport();
             }
         } catch (error) {
             await this._rollbackStartupDatabases(assetDBNames);
@@ -853,7 +859,7 @@ export function patchAssetDBInfo(config: AssetDBRegisterInfo): IAssetDBInfo {
         visible: config.visible,
         state: 'none',
         preImportExtList: config.preImportExtList || [],
-        importConcurrency: isPerfSwitchEnabled('highImportConcurrency') ? 12 : 5,
+        importConcurrency: isPerfSwitchEnabled('distributedImport') ? 128 : (isPerfSwitchEnabled('highImportConcurrency') ? 12 : 5),
     };
 }
 

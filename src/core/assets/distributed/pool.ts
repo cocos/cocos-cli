@@ -1,0 +1,209 @@
+import { ChildProcess, fork } from 'node:child_process';
+import path from 'node:path';
+import { existsSync } from 'node:fs';
+import { DistributedImportJob, DistributedImportResult, DistributedWorkerInitPayload } from './types';
+
+interface PendingJob {
+    job: DistributedImportJob;
+    resolve: (value: DistributedImportResult) => void;
+    reject: (reason: Error) => void;
+}
+
+interface ActiveJob extends PendingJob {
+    timer: NodeJS.Timeout;
+    sentAt: number;
+}
+
+interface WorkerSlot {
+    index: number;
+    child: ChildProcess;
+    ready: Promise<void>;
+    active: Map<number, ActiveJob>;
+    broken: boolean;
+}
+
+const JOB_TIMEOUT_MS = 240000;
+
+export class DistributedImportPool {
+    private slots: WorkerSlot[] = [];
+    private queue: PendingJob[] = [];
+    private pumpCursor = 0;
+
+    constructor(
+        private readonly workerCount: number,
+        private readonly maxInFlightPerWorker = 4,
+    ) {}
+
+    start(payload: DistributedWorkerInitPayload): void {
+        if (this.slots.length > 0) return;
+        const localWorker = path.join(__dirname, 'worker-entry.js');
+        const distWorker = path.resolve(__dirname, '../../../dist/core/assets/distributed/worker-entry.js');
+        const workerPath = existsSync(localWorker) ? localWorker : distWorker;
+        const execArgv = process.execArgv.filter(a => !a.startsWith('--cpu-prof'));
+        for (let i = 0; i < this.workerCount; i++) {
+            const child = fork(workerPath, [], {
+                execArgv,
+                stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+                serialization: 'advanced',
+                env: { ...process.env, COCOS_DISTRIBUTED_IMPORT_WORKER: '1' },
+            });
+            const slot: WorkerSlot = {
+                index: i,
+                child,
+                ready: Promise.resolve(),
+                active: new Map(),
+                broken: false,
+            };
+            slot.ready = new Promise<void>((resolve, reject) => {
+                child.on('message', (msg: { type?: string; id?: number; error?: string; result?: DistributedImportResult }) => {
+                    if (msg.type === 'ready') {
+                        resolve();
+                        this.pump();
+                    } else if (msg.type === 'boot-error') {
+                        slot.broken = true;
+                        reject(new Error('Worker boot error: ' + msg.error));
+                        this.failSlotActive(slot, new Error('Worker boot error: ' + msg.error));
+                    } else if (msg.type === 'result' && typeof msg.id === 'number') {
+                        const active = slot.active.get(msg.id);
+                        if (active) {
+                            clearTimeout(active.timer);
+                            slot.active.delete(msg.id);
+                            const r = msg.result || { ok: false, error: 'empty result' };
+                            r.ipcMs = Date.now() - active.sentAt;
+                            r.workerIndex = slot.index;
+                            active.resolve(r);
+                            this.pump();
+                        }
+                    }
+                });
+                child.on('exit', (code) => {
+                    slot.broken = true;
+                    const err = new Error(`Import worker exited with code ${code}`);
+                    reject(err);
+                    this.failSlotActive(slot, err);
+                    this.failAllIfExhausted(err);
+                });
+            });
+            slot.child.on('error', () => {
+                slot.broken = true;
+            });
+            child.send({ type: 'init', payload }, (err) => {
+                if (err) {
+                    slot.broken = true;
+                    this.failAllIfExhausted(new Error('Failed to send init payload to import worker'));
+                }
+            });
+            this.slots.push(slot);
+        }
+    }
+
+    runJob(job: DistributedImportJob): Promise<DistributedImportResult> {
+        if (this.slots.every(s => s.broken)) {
+            return Promise.reject(new Error('No healthy distributed import workers available'));
+        }
+        return new Promise<DistributedImportResult>((resolve, reject) => {
+            const item: PendingJob = { job, resolve, reject };
+            let lo = 0;
+            let hi = this.queue.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                if (this.queue[mid].job.size >= job.size) lo = mid + 1;
+                else hi = mid;
+            }
+            this.queue.splice(lo, 0, item);
+            this.pump();
+        });
+    }
+
+    private pump(): void {
+        if (this.queue.length === 0) return;
+        const n = this.slots.length;
+        for (let k = 0; k < n; k++) {
+            if (this.queue.length === 0) break;
+            const idx = (this.pumpCursor + k) % n;
+            const slot = this.slots[idx];
+            if (slot.broken) continue;
+            while (slot.active.size < this.maxInFlightPerWorker && this.queue.length > 0) {
+                const next = this.queue.shift()!;
+                this.sendToSlot(slot, next);
+                this.pumpCursor = (idx + 1) % n;
+            }
+        }
+    }
+
+    private sendToSlot(slot: WorkerSlot, pending: PendingJob): void {
+        const timer = setTimeout(() => {
+            const active = slot.active.get(pending.job.id);
+            if (active) {
+                slot.active.delete(pending.job.id);
+                active.reject(new Error(`Import worker job ${active.job.id} timed out`));
+                this.pump();
+            }
+        }, JOB_TIMEOUT_MS);
+        const active: ActiveJob = { ...pending, timer, sentAt: Date.now() };
+        slot.active.set(pending.job.id, active);
+        slot.ready.then(() => {
+            if (slot.broken) {
+                throw new Error('Assigned worker is broken');
+            }
+            active.sentAt = Date.now();
+            slot.child.send({ type: 'job', job: pending.job }, (err) => {
+                if (err) {
+                    clearTimeout(timer);
+                    if (slot.active.delete(pending.job.id)) {
+                        this.pump();
+                    }
+                    active.reject(err);
+                }
+            });
+        }).catch((error) => {
+            slot.broken = true;
+            this.failSlotActive(slot, error instanceof Error ? error : new Error(String(error)));
+            this.failAllIfExhausted(error instanceof Error ? error : new Error(String(error)));
+        });
+    }
+
+    private failSlotActive(slot: WorkerSlot, error: Error): void {
+        for (const [, active] of slot.active) {
+            clearTimeout(active.timer);
+            active.reject(error);
+        }
+        slot.active.clear();
+    }
+
+    private failAllIfExhausted(error: Error): void {
+        if (!this.slots.every(s => s.broken)) return;
+        const remaining = this.queue.splice(0);
+        for (const pending of remaining) {
+            pending.reject(error);
+        }
+    }
+
+    async dispose(): Promise<void> {
+        const slots = this.slots;
+        this.slots = [];
+        const remaining = this.queue.splice(0);
+        for (const pending of remaining) {
+            pending.reject(new Error('pool disposed'));
+        }
+        await Promise.all(slots.map(slot => new Promise<void>((resolve) => {
+            slot.broken = true;
+            for (const [, active] of slot.active) {
+                clearTimeout(active.timer);
+                active.resolve({ ok: false, error: 'pool disposed' });
+            }
+            slot.active.clear();
+            const timer = setTimeout(() => {
+                try { slot.child.kill('SIGKILL'); } catch { /* ignore */ }
+                resolve();
+            }, 200);
+            slot.child.once('exit', () => { clearTimeout(timer); resolve(); });
+            try {
+                slot.child.kill('SIGKILL');
+            } catch {
+                clearTimeout(timer);
+                resolve();
+            }
+        })));
+    }
+}

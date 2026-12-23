@@ -30,10 +30,15 @@ function normalizeAbsolutePath(value: string): string {
 const pathKeyMemo = new Map<string, string>();
 const PATH_KEY_MEMO_MAX = 50000;
 
+let cachedPathKeyMemoEnabled: boolean | undefined;
+export function refreshPathKeyMemoEnvCache(): void {
+    cachedPathKeyMemoEnabled = undefined;
+}
 function isPathKeyMemoEnabled(): boolean {
+    if (cachedPathKeyMemoEnabled !== undefined) return cachedPathKeyMemoEnabled;
     const raw = process.env['COCOS_PERF_PATH_KEY_MEMO'];
-    if (raw === undefined || raw === '') return true;
-    return !['0', 'false', 'off', 'no'].includes(raw.trim().toLowerCase());
+    cachedPathKeyMemoEnabled = (raw === undefined || raw === '') ? true : !['0', 'false', 'off', 'no'].includes(raw.trim().toLowerCase());
+    return cachedPathKeyMemoEnabled;
 }
 
 function computePathKey(value: string): string {

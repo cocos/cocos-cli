@@ -1,3 +1,4 @@
+import { refreshPerfSwitchCache } from '../../base/perf-switches';
 import { PackerDriver } from '../packer-driver';
 import scriptManager from '../index';
 
@@ -38,19 +39,26 @@ describe('PackerDriver initial build deferral', () => {
         const prev = process.env.COCOS_PERF_SCRIPT_BUILD_DEFER;
         try {
             delete process.env.COCOS_PERF_SCRIPT_BUILD_DEFER;
+            refreshPerfSwitchCache();
             scriptManager.setInitialScriptBuildDeferral(true);
             expect(fakeDriver.setDeferBuilds).toHaveBeenLastCalledWith(true);
 
             process.env.COCOS_PERF_SCRIPT_BUILD_DEFER = '0';
+            refreshPerfSwitchCache();
             scriptManager.setInitialScriptBuildDeferral(true);
             expect(fakeDriver.setDeferBuilds).toHaveBeenLastCalledWith(false);
 
             delete process.env.COCOS_PERF_SCRIPT_BUILD_DEFER;
+            refreshPerfSwitchCache();
             scriptManager.setInitialScriptBuildDeferral(false);
             expect(fakeDriver.setDeferBuilds).toHaveBeenLastCalledWith(false);
         } finally {
-            if (prev === undefined) delete process.env.COCOS_PERF_SCRIPT_BUILD_DEFER;
-            else process.env.COCOS_PERF_SCRIPT_BUILD_DEFER = prev;
+            if (prev === undefined) {
+                delete process.env.COCOS_PERF_SCRIPT_BUILD_DEFER;
+            } else {
+                process.env.COCOS_PERF_SCRIPT_BUILD_DEFER = prev;
+            }
+            refreshPerfSwitchCache();
             spy.mockRestore();
         }
     });

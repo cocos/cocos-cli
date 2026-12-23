@@ -1,3 +1,4 @@
+import { refreshPerfSwitchCache } from '../../base/perf-switches';
 const mockExecFile = jest.fn();
 const mockExecSync = jest.fn();
 
@@ -9,7 +10,8 @@ jest.mock('@ffprobe-installer/ffprobe', () => ({ path: '/fake/ffprobe' }), { vir
 jest.mock('../../base/i18n', () => ({ __esModule: true, default: { t: (k: string) => k } }));
 jest.mock('../../base/utils', () => ({ __esModule: true, default: {} }));
 jest.mock('../../engine/editor-extends/missing-reporter/missing-class-reporter', () => ({ MissingClass: class {} }));
-jest.mock('@cocos/asset-db', () => ({ Asset: class {} }));
+jest.mock('@cocos/asset-db', () => ({
+    setDistributedImportExecHandler: jest.fn(), Asset: class {} }));
 
 import { getMediaDuration } from '../asset-handler/utils';
 
@@ -18,6 +20,7 @@ describe('getMediaDuration', () => {
         mockExecFile.mockReset();
         mockExecSync.mockReset();
         delete process.env.COCOS_PERF_ASYNC_MEDIA_DURATION;
+        refreshPerfSwitchCache();
     });
 
     it('uses execFile with argument array without shell and returns parsed duration', async () => {
@@ -54,12 +57,14 @@ describe('getMediaDuration', () => {
 
     it('falls back to execSync when disabled via env and wraps errors', async () => {
         process.env.COCOS_PERF_ASYNC_MEDIA_DURATION = '0';
+        refreshPerfSwitchCache();
         mockExecSync.mockReturnValue(Buffer.from('2.5\n'));
         const d = await getMediaDuration('/tmp/sync-test.wav');
         expect(d).toBe(2.5);
         expect(mockExecFile).not.toHaveBeenCalled();
 
         delete process.env.COCOS_PERF_ASYNC_MEDIA_DURATION;
+        refreshPerfSwitchCache();
         mockExecFile.mockImplementation((bin: string, args: string[], opts: unknown, cb: (e: Error | null, out: string) => void) => {
             cb(new Error('bad file'), '');
             return {} as any;

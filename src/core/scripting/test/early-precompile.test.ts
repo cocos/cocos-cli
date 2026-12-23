@@ -1,3 +1,4 @@
+import { refreshPerfSwitchCache } from '../../base/perf-switches';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -64,10 +65,13 @@ describe('early script precompile during asset import', () => {
         expect(urls.some(u => u.includes('node_modules'))).toBe(false);
 
         delete process.env.COCOS_PERF_SCRIPT_EARLY_PRECOMPILE;
+        refreshPerfSwitchCache();
         expect(isPerfSwitchEnabled('scriptEarlyPrecompile')).toBe(true);
         process.env.COCOS_PERF_SCRIPT_EARLY_PRECOMPILE = '0';
+        refreshPerfSwitchCache();
         expect(isPerfSwitchEnabled('scriptEarlyPrecompile')).toBe(false);
         delete process.env.COCOS_PERF_SCRIPT_EARLY_PRECOMPILE;
+        refreshPerfSwitchCache();
     });
 
     it('worker resolveMetaUuid compiles only non-plugin scripts with identical annotated output', () => {

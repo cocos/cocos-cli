@@ -5,6 +5,7 @@ const mockQueryAsset = jest.fn();
 const mockNameToId = jest.fn((name: string) => `${name}-hash`);
 
 jest.mock('@cocos/asset-db', () => ({
+    setDistributedImportExecHandler: jest.fn(),
     Asset: class {},
     VirtualAsset: class {},
     queryUUID: (...args: any[]) => mockQueryUUID(...args),

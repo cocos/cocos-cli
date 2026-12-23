@@ -1,3 +1,4 @@
+import { refreshPerfSwitchCache } from '../../base/perf-switches';
 import EventEmitter from 'events';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -20,6 +21,7 @@ jest.mock('fs-extra', () => ({
     existsSync: (...args: unknown[]) => mockExistsSync(...args),
 }));
 jest.mock('@cocos/asset-db', () => ({
+    setDistributedImportExecHandler: jest.fn(),
     AssetActionEnum: { add: 0 },
     create: (...args: unknown[]) => mockCreate(...args),
 }));
@@ -88,6 +90,8 @@ describe('AssetDB startup scripting domains', () => {
     });
 
     beforeEach(() => {
+        process.env.COCOS_PERF_DISTRIBUTED_IMPORT = '0';
+        refreshPerfSwitchCache();
         jest.spyOn(console, 'debug').mockImplementation(() => {});
         jest.spyOn(console, 'error').mockImplementation(() => {});
         jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -173,6 +177,7 @@ describe('AssetDB startup scripting domains', () => {
         jest.clearAllMocks();
     });
 
+    afterEach(() => { delete process.env.COCOS_PERF_DISTRIBUTED_IMPORT; refreshPerfSwitchCache(); });
     afterAll(() => {
         expect(dirname(fixture)).toBe(realpathSync(tmpdir()));
         expect(basename(fixture)).toMatch(/^asset-db-startup-/);
@@ -474,6 +479,7 @@ describe('AssetDB startup scripting domains', () => {
     describe('parallel initial DB startup switch', () => {
         function runWithSwitch(enabled: boolean) {
             process.env.COCOS_PERF_PARALLEL_DB_STARTUP = enabled ? '1' : '0';
+            refreshPerfSwitchCache();
             expect(isPerfSwitchEnabled('parallelDbStartup')).toBe(enabled);
             const proto = Object.getPrototypeOf(manager);
             const inst: any = Object.create(proto);
@@ -493,16 +499,20 @@ describe('AssetDB startup scripting domains', () => {
         }
 
         afterEach(() => { delete process.env.COCOS_PERF_PARALLEL_DB_STARTUP; delete process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY; });
+        refreshPerfSwitchCache();
 
         it('sets importConcurrency from highImportConcurrency switch', () => {
             process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY = '1';
+            refreshPerfSwitchCache();
             expect(patchAssetDBInfo({ name: 'x', target: '/tmp/x', temp: '/tmp/x-temp', library: '/tmp/x-lib', readonly: false, visible: true }).importConcurrency).toBe(12);
             process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY = '0';
+            refreshPerfSwitchCache();
             expect(patchAssetDBInfo({ name: 'x', target: '/tmp/x', temp: '/tmp/x-temp', library: '/tmp/x-lib', readonly: false, visible: true }).importConcurrency).toBe(5);
         });
 
         it('defaults to off in central governance', () => {
             delete process.env.COCOS_PERF_PARALLEL_DB_STARTUP;
+            refreshPerfSwitchCache();
             expect(isPerfSwitchEnabled('parallelDbStartup')).toBe(false);
         });
 

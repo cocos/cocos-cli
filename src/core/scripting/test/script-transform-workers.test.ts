@@ -1,3 +1,4 @@
+import { refreshPerfSwitchCache } from '../../base/perf-switches';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -55,12 +56,16 @@ describe('script transform worker pool', () => {
 
     it('respects COCOS_PERF_SCRIPT_WORKER_TRANSFORM switch governance', () => {
         delete process.env.COCOS_PERF_SCRIPT_WORKER_TRANSFORM;
+        refreshPerfSwitchCache();
         expect(isPerfSwitchEnabled('scriptTransformWorkers')).toBe(true);
         process.env.COCOS_PERF_SCRIPT_WORKER_TRANSFORM = '0';
+        refreshPerfSwitchCache();
         expect(isPerfSwitchEnabled('scriptTransformWorkers')).toBe(false);
         process.env.COCOS_PERF_SCRIPT_WORKER_TRANSFORM = 'off';
+        refreshPerfSwitchCache();
         expect(isPerfSwitchEnabled('scriptTransformWorkers')).toBe(false);
         delete process.env.COCOS_PERF_SCRIPT_WORKER_TRANSFORM;
+        refreshPerfSwitchCache();
     });
 
     it('produces byte-identical module code and specifiers to main-thread ModLo', () => {

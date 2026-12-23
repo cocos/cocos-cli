@@ -1,0 +1,63 @@
+export interface DistributedDBInfoPayload {
+    name: string;
+    options: Record<string, unknown>;
+}
+
+export interface DistributedWorkerInitPayload {
+    projectPath: string;
+    enginePath?: string;
+    dbs: DistributedDBInfoPayload[];
+}
+
+export interface DistributedImportJob {
+    id: number;
+    dbName: string;
+    source: string;
+    importerName: string;
+    meta: Record<string, unknown>;
+    imported: boolean;
+    invalid: boolean;
+    versionCode: number;
+    init: boolean;
+    action: number;
+    dirty: boolean;
+    size: number;
+}
+
+export interface SerializedAssetNode {
+    uuid: string;
+    meta: Record<string, unknown>;
+    imported: boolean;
+    invalid: boolean;
+    versionCode: number;
+    init: boolean;
+    action: number;
+    importError: string | null;
+    dataEntry: Record<string, unknown> | undefined;
+    children: Array<[string, SerializedAssetNode]>;
+}
+
+export interface WorkerTimingSnapshot {
+    bootMs: number;
+    jobs: number;
+    execMs: number;
+    serializeMs: number;
+    setupMs: number;
+    firstJobAtMs: number;
+    lastJobAtMs: number;
+    maxRssMb: number;
+    byImporter: Record<string, { n: number; ms: number }>;
+    slowestExec: Array<{ ms: number; importer: string; file: string }>;
+}
+
+export interface DistributedImportResult {
+    ok: boolean;
+    error?: string;
+    dirty?: boolean;
+    root?: SerializedAssetNode;
+    depCalls?: Array<{ method: string; args: unknown[] }>;
+    events?: Array<{ event: string; targetUuid: string | null }>;
+    workerTiming?: WorkerTimingSnapshot;
+    ipcMs?: number;
+    workerIndex?: number;
+}
