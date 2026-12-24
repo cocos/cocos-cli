@@ -26,9 +26,9 @@ describe('fsExistsSyncStat switch and asset-db existence equivalence', () => {
         }
     });
 
-    it('defaults to disabled and honors falsy values 0/false/off/no', () => {
-        expect(isPerfSwitchEnabled('fsExistsSyncStat')).toBe(false);
-        expect(fsMod.isFsExistsSyncStatEnabled()).toBe(false);
+    it('defaults to enabled and honors falsy values 0/false/off/no', () => {
+        expect(isPerfSwitchEnabled('fsExistsSyncStat')).toBe(true);
+        expect(fsMod.isFsExistsSyncStatEnabled()).toBe(true);
         for (const falsy of ['0', 'false', 'OFF', 'No']) {
             process.env[envKey] = falsy;
             refreshPerfSwitchCache();

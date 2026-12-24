@@ -233,8 +233,8 @@ export const PERF_SWITCH_DEFINITIONS = {
     },
     fsExistsSyncStat: {
         key: 'COCOS_PERF_FS_EXISTS_SYNC_STAT',
-        defaultEnabled: false,
-        description: 'asset-db fsExists 与 Asset.reset/deleteFromLibrary/save/copyToLibrary/existsInLibrary 的存在性探测改用原生同步 fs.statSync(path, { throwIfNoEntry: false }) 直接返回 boolean（不创建 Promise、不调度 libuv 线程池、不因 ENOENT/ENOTDIR 构造异常）。实测冷启动 19,645 次 fs.promises.stat 中 15,858 次（80.7%）返回不存在，微基准 20,000 次（80% 不存在）串行 await fs.promises.stat 墙钟 800ms/CPU 1218ms，而 statSync(throwIfNoEntry:false) 墙钟 282~285ms/CPU 282ms 且零事件循环让出。返回 true/false 与原路径完全一致；非 ENOENT/ENOTDIR 异常 console.warn 后按不存在返回 false。设 0/false/off/no 恢复原 fs.promises.stat 异步路径',
+        defaultEnabled: true,
+        description: '（默认开启，Wave 67 交叉 A/B 6/7 完整对正向、完整对均值 -3.10% 支持）asset-db fsExists 与 Asset.reset/deleteFromLibrary/save/copyToLibrary/existsInLibrary 的存在性探测改用原生同步 fs.statSync(path, { throwIfNoEntry: false }) 直接返回 boolean（不创建 Promise、不调度 libuv 线程池、不因 ENOENT/ENOTDIR 构造异常）。实测冷启动 19,645 次 fs.promises.stat 中 15,858 次（80.7%）返回不存在，微基准 20,000 次（80% 不存在）串行 await fs.promises.stat 墙钟 800ms/CPU 1218ms，而 statSync(throwIfNoEntry:false) 墙钟 282~285ms/CPU 282ms 且零事件循环让出。返回 true/false 与原路径完全一致；非 ENOENT/ENOTDIR 异常 console.warn 后按不存在返回 false。设 0/false/off/no 恢复原 fs.promises.stat 异步路径',
     },
     fsAsyncExists: {
         key: 'COCOS_PERF_ASYNC_FS_EXISTS',

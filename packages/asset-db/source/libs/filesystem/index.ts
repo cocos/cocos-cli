@@ -149,7 +149,7 @@ export function isFsExistsAsyncStatEnabled(): boolean {
     return !FS_EXISTS_FALSY.includes(raw.trim().toLowerCase());
 }
 
-export const FS_EXISTS_SYNC_STAT_DEFAULT = false;
+export const FS_EXISTS_SYNC_STAT_DEFAULT = true;
 const FS_EXISTS_SYNC_STAT_KEY = 'COCOS_PERF_FS_EXISTS_SYNC_STAT';
 
 export function isFsExistsSyncStatEnabled(): boolean {
