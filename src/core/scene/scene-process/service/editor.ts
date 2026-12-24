@@ -272,8 +272,12 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
         const loaded = this.loadedPrefabs(root);
         const rpc = Rpc.getInstance();
         const paths = await Promise.all([session.uuid, ...loaded.keys()].map(uuid => rpc.request('assetManager', 'queryPath', [uuid])));
-        // The fields above were read before the await; an edit or swap since then makes them inconsistent.
-        snapshot.busy = this.isSyncBusy();
+        // The fields above were read before the await; an edit, save, or swap since then makes them inconsistent.
+        const dirtyNow = !!root && !this._isCanvasPristine();
+        const digestNow = getRootSourceDigest(root);
+        snapshot.busy = snapshot.busy || this.isSyncBusy()
+            || dirtyNow !== snapshot.dirty
+            || digestNow !== snapshot.sourceDigest;
         if (canvasRevision.value !== snapshot.editRevision
             || this.editorSessionGeneration !== session.generation
             || this.currentEditorUuid !== session.uuid) {
@@ -675,13 +679,13 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
                 if (shouldSave) await this.saveBeforeClose(expected);
                 result = await this.closeProtected(editor, shouldSave);
             } else {
-                this.invalidateEditorSession();
                 if (shouldSave) {
                     await this.saveTerrainAssets();
                     if (expected !== undefined) {
                         assertExpectedCanvas(this, expected, true, this.isCommitBusy(), 'close (terrain assets may have been saved)');
                     }
                 }
+                this.invalidateEditorSession();
                 result = await editor.close({ save: shouldSave });
             }
 
@@ -734,6 +738,10 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             };
             assertExpected('save');
             let options: SaveAssetOptions | undefined = params.checkConflict ? { checkConflict: true } : undefined;
+            if (params.expectedDigest !== undefined && !isTextSceneFile(assetInfo.file || assetInfo.url)) {
+                if (params.checkConflict === false) throw new Error('expectedDigest cannot be combined with checkConflict: false');
+                throw new Error('expectedDigest is only supported for text scene/prefab targets');
+            }
             if (strict && isTextSceneFile(assetInfo.file || assetInfo.url)) {
                 if (params.checkConflict === false) throw new Error('expectedDigest cannot be combined with checkConflict: false');
                 if (assetInfo.uuid !== currentEditorUuid) {

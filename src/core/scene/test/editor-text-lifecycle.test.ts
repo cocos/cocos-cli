@@ -1101,4 +1101,99 @@ describe('Editor lifecycle: saveCurrent, SAVE_CONFLICT RPC, reloadFromDisk, save
 
         mockUndo.hasActiveRecording.mockReturnValue(false);
     });
+
+    it('close({ save: true, expectedCanvas }) succeeds when implicitSaveCheckConflict is false and no concurrent edits occur', async () => {
+        resetCanvasRevisionForTesting();
+        const scene: any = { __editorExtras__: { tscene: { sourceDigest: 'digest-1' } }, name: 'CloseScene' };
+        mockLoadAny.mockResolvedValueOnce({ scene });
+        const saveCalls: any[][] = [];
+        mockRpcRequest.mockImplementation(async (_mod: string, method: string, args: any[]) => {
+            if (method === 'queryAssetInfo' && args[0] === 'uuid-close-guarded') {
+                return { uuid: 'uuid-close-guarded', url: 'db://assets/Close.tscene', type: 'cc.SceneAsset', name: 'Close', file: '/nonexistent/Close.tscene', imported: true, invalid: false };
+            }
+            if (method === 'queryPath' && args[0] === 'uuid-close-guarded') {
+                return '/nonexistent/Close.tscene';
+            }
+            if (method === 'saveAsset') {
+                saveCalls.push(args);
+                return { uuid: args[0], url: 'db://assets/Close.tscene', file: '/nonexistent/Close.tscene', sourceDigest: 'digest-2' };
+            }
+            return undefined;
+        });
+
+        const editorService = new EditorService();
+        editorService.setImplicitSaveCheckConflict(false);
+        await editorService.open({ urlOrUUID: 'uuid-close-guarded' });
+        const sync = await editorService.querySyncState();
+        const expectedCanvas = {
+            runtimeId: sync.runtimeId!,
+            uuid: sync.uuid!,
+            generation: sync.generation,
+            editRevision: sync.editRevision!,
+        };
+
+        await expect(editorService.close({ save: true, expectedCanvas })).resolves.toBe(true);
+        expect(saveCalls).toHaveLength(1);
+        expect(await editorService.hasOpen()).toBe(false);
+    });
+
+    it('querySyncState keeps busy=true when a save completes or mutates dirty/digest during await queryPath', async () => {
+        resetCanvasRevisionForTesting();
+        const scene: any = { __editorExtras__: { tscene: { sourceDigest: 'digest-old' } }, name: 'SyncBusyScene' };
+        mockLoadAny.mockResolvedValueOnce({ scene });
+        let onQueryPath: (() => void) | undefined;
+        mockRpcRequest.mockImplementation(async (_mod: string, method: string, args: any[]) => {
+            if (method === 'queryAssetInfo' && args[0] === 'uuid-sync-busy') {
+                return { uuid: 'uuid-sync-busy', url: 'db://assets/SyncBusy.tscene', type: 'cc.SceneAsset', name: 'SyncBusy', file: '/nonexistent/SyncBusy.tscene', imported: true, invalid: false };
+            }
+            if (method === 'queryPath' && args[0] === 'uuid-sync-busy') {
+                onQueryPath?.();
+                return '/nonexistent/SyncBusy.tscene';
+            }
+            return undefined;
+        });
+
+        const editorService = new EditorService();
+        await editorService.open({ urlOrUUID: 'uuid-sync-busy' });
+
+        // Case 1: busy before await, finishes during await without bumping canvasRevision/generation
+        mockUndo.isDirty.mockReturnValue(true);
+        mockUndo.hasActiveRecording.mockReturnValue(true);
+        onQueryPath = () => {
+            mockUndo.hasActiveRecording.mockReturnValue(false);
+        };
+        const state1 = await editorService.querySyncState();
+        expect(state1.busy).toBe(true);
+
+        // Case 2: idle before await, save completes entirely during await (dirty/digest change)
+        mockUndo.hasActiveRecording.mockReturnValue(false);
+        mockUndo.isDirty.mockReturnValue(true);
+        onQueryPath = () => {
+            mockUndo.isDirty.mockReturnValue(false);
+            scene.__editorExtras__.tscene.sourceDigest = 'digest-new';
+        };
+        const state2 = await editorService.querySyncState();
+        expect(state2.busy).toBe(true);
+        onQueryPath = undefined;
+        mockUndo.isDirty.mockReturnValue(false);
+    });
+
+    it('save({ expectedDigest }) rejects non-text scene targets consistently with saveAs', async () => {
+        resetCanvasRevisionForTesting();
+        const scene: any = { name: 'JsonScene' };
+        mockLoadAny.mockResolvedValueOnce({ scene });
+        mockRpcRequest.mockImplementation(async (_mod: string, method: string, args: any[]) => {
+            if (method === 'queryAssetInfo' && args[0] === 'uuid-json-scene') {
+                return { uuid: 'uuid-json-scene', url: 'db://assets/Json.scene', type: 'cc.SceneAsset', name: 'Json', file: '/nonexistent/Json.scene', imported: true, invalid: false };
+            }
+            return undefined;
+        });
+
+        const editorService = new EditorService();
+        await editorService.open({ urlOrUUID: 'uuid-json-scene' });
+        mockTerrain.saveAsset.mockClear();
+
+        await expect(editorService.save({ expectedDigest: 'abc' })).rejects.toThrow(/expectedDigest is only supported for text scene\/prefab targets/);
+        expect(mockTerrain.saveAsset).not.toHaveBeenCalled();
+    });
 });

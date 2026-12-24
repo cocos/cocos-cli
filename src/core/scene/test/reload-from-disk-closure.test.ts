@@ -232,6 +232,8 @@ describe('reload from the newly imported root', () => {
                 onQueryPath = () => { mockModes[flag] = true; };
                 expect(await editor.querySyncState()).toMatchObject({ busy: true, dirty: false });
                 onQueryPath = () => { mockModes[flag] = false; };
+                expect((await editor.querySyncState()).busy).toBe(true);
+                onQueryPath = () => {};
                 expect((await editor.querySyncState()).busy).toBe(false);
             },
         );

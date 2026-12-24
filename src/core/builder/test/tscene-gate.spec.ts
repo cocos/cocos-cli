@@ -416,4 +416,41 @@ InstPending:
 `, 'utf8');
         await expect(runTsceneBuildGate()).rejects.toThrow(/PENDING_IMPORT|PREFAB_UNEXPANDED/);
     });
+
+    test('recomputes build closure after reconcileStaleTsceneAssets so newly resolved dependencies are checked', async () => {
+        const projectPath = makeProject();
+        const mainFile = join(projectPath, 'assets/Main.tscene');
+        const badPrefabFile = join(projectPath, 'assets/BadLegacy.prefab');
+        writeFileSync(mainFile, 'format: tscene\n\n.:\n  name: Main\n', 'utf8');
+        writeFileSync(badPrefabFile, '[]', 'utf8');
+        writeMeta(mainFile, UUID_MAIN, 'scene', 'scene_main');
+        writeMeta(badPrefabFile, UUID_INNER, 'prefab', 'prefab_bad');
+
+        let reconciled = false;
+        const mainAsset = {
+            uuid: UUID_MAIN,
+            url: 'db://assets/Main.tscene',
+            source: mainFile,
+            getData: (key: string) => {
+                if (key === 'depends') return reconciled ? [UUID_INNER] : [];
+                return undefined;
+            },
+        };
+        const badPrefabAsset = {
+            uuid: UUID_INNER,
+            url: 'db://assets/BadLegacy.prefab',
+            source: badPrefabFile,
+            getData: () => [],
+        };
+        const assets = [mainAsset, badPrefabAsset];
+        mockQueryAssets.mockReturnValue(assets);
+        mockQueryAsset.mockImplementation((key: string) => assets.find((a) => a.uuid === key));
+        mockResolveLiveProjectPaths.mockReturnValue({ projectPath, enginePath: ENGINE_PATH });
+        mockReconcileStaleTsceneAssets.mockImplementationOnce(async () => {
+            reconciled = true;
+            return { checked: 1, reimported: 1, failed: 0 };
+        });
+
+        await expect(runTsceneBuildGate({ startScene: UUID_MAIN })).rejects.toThrow(/ASSET_FORMAT_MISMATCH.*BadLegacy\.prefab.*Main\.tscene/);
+    });
 });

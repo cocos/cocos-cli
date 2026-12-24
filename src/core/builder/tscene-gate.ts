@@ -283,21 +283,28 @@ export async function runTsceneBuildGate(options?: TsceneBuildGateOptions): Prom
         return NOOP_HANDLE;
     }
 
-    const closureFiles = collectBuildClosureFiles(projectPath, options);
-    if (options?.bundleOnly && !closureFiles.length) return NOOP_HANDLE;
-    const textFilesInClosure = closureFiles.filter(isTextSceneFile);
-    const collisions = closureFiles.length > 0
-        ? [...new Set(closureFiles.map((file) => dirname(file)))].flatMap((dir) => detectFormatCollisionsInDirectory(dir))
-        : detectProjectFormatCollisions(projectPath);
-    const hasTextCollision = collisions.some((c) => c.involvesTextFormat);
+    const collectSnapshot = () => {
+        const files = collectBuildClosureFiles(projectPath, options);
+        const textFiles = files.filter(isTextSceneFile);
+        const collisions = files.length > 0
+            ? [...new Set(files.map((file) => dirname(file)))].flatMap((dir) => detectFormatCollisionsInDirectory(dir))
+            : detectProjectFormatCollisions(projectPath);
+        return { files, textFiles, hasTextCollision: collisions.some((c) => c.involvesTextFormat) };
+    };
 
-    if (textFilesInClosure.length === 0 && !hasTextCollision) {
+    let snapshot = collectSnapshot();
+    if (options?.bundleOnly && !snapshot.files.length) return NOOP_HANDLE;
+
+    if (snapshot.textFiles.length === 0 && !snapshot.hasTextCollision) {
         return NOOP_HANDLE;
     }
 
     await reconcileStaleTsceneAssets();
 
-    const filesToCheck = textFilesInClosure.length > 0 ? textFilesInClosure : closureFiles;
+    // Recompute closure after reconciliation so newly resolved dependencies are checked and validated.
+    snapshot = collectSnapshot();
+    const textFilesInClosure = snapshot.textFiles;
+    const filesToCheck = textFilesInClosure.length > 0 ? textFilesInClosure : snapshot.files;
     let result = validate({
         projectPath,
         enginePath,
