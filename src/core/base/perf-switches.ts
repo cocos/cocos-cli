@@ -11,6 +11,11 @@ export interface PerfSwitchDescriptor {
 }
 
 export const PERF_SWITCH_DEFINITIONS = {
+    jsonWorkDedup: {
+        key: 'COCOS_PERF_JSON_WORK_DEDUP',
+        defaultEnabled: true,
+        description: '消除导入链两处确定性冗余 JSON/字符串往返：1) MetaManager.applyContent 中 json 来自刚执行的私有 JSON.parse(string)，改用同序同规则的内部 applyParsedMeta 直接接管 userData 与新 subMetas[id] 子树所有权，省去 copyMeta 内 generateJSON 约 1.4 万次 JSON.stringify/JSON.parse 深拷贝往返（公共 copyMeta 与键插入顺序、字段默认值、二次合并规则完全不变）；2) getDependList 字符串分支直接由 classTypes 各项 slice 提取 classId，省去 .toString() 拼接与第二次正则扫描（结果与 Set 顺序逐项相等）。设 0 恢复原路径',
+    },
     metaIoOverlap: {
         key: 'COCOS_PERF_META_IO_OVERLAP',
         defaultEnabled: false,

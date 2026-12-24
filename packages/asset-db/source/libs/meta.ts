@@ -86,6 +86,45 @@ export function copyMeta(target: Meta, origin: Meta) {
     target.name = origin.name || '';
 }
 
+export const JSON_WORK_DEDUP_DEFAULT = true;
+const JSON_WORK_DEDUP_KEY = 'COCOS_PERF_JSON_WORK_DEDUP';
+const JSON_WORK_DEDUP_FALSY = ['0', 'false', 'off', 'no'];
+
+export function isJsonWorkDedupEnabled(): boolean {
+    const raw = process.env[JSON_WORK_DEDUP_KEY];
+    if (raw === undefined || raw === '') {
+        return JSON_WORK_DEDUP_DEFAULT;
+    }
+    return !JSON_WORK_DEDUP_FALSY.includes(raw.trim().toLowerCase());
+}
+
+/**
+ * 与 copyMeta 字段赋值顺序、默认值和 subMetas 合并规则完全一致的私有 JSON 应用函数。
+ * 仅用于 origin 刚由 JSON.parse 产生且函数返回后不再被其他持有者引用的场景：
+ * 其 userData 与新建 subMetas[id] 子树所有权直接移交 target，省去 JSON.stringify/parse 往返深拷贝。
+ */
+function applyParsedMeta(target: Meta, origin: Meta): void {
+    target.ver = origin.ver || target.ver || '0.0.0';
+    target.importer = origin.importer || '*';
+    target.imported = origin.imported || false;
+    target.uuid = origin.uuid || v4();
+    target.files = origin.files || [];
+
+    target.subMetas = target.subMetas || {};
+    origin.subMetas && Object.keys(origin.subMetas).forEach((id: string) => {
+        if (!target.subMetas[id]) {
+            target.subMetas[id] = origin.subMetas[id];
+        } else {
+            applyParsedMeta(target.subMetas[id], origin.subMetas[id]);
+        }
+    });
+    target.userData = origin.userData || {};
+
+    target.displayName = origin.displayName || '';
+    target.id = origin.id || '';
+    target.name = origin.name || '';
+}
+
 
 /**
  * 补全 meta 数据
@@ -273,7 +312,11 @@ export class MetaManager {
             // if (metaInfo.json.uuid && metaInfo.json.uuid !== json.uuid) {
             // }
 
-            copyMeta(metaInfo.json, json);
+            if (isJsonWorkDedupEnabled()) {
+                applyParsedMeta(metaInfo.json, json);
+            } else {
+                copyMeta(metaInfo.json, json);
+            }
             metaInfo.EOL = string ? (/\r\n/.test(string) ? '\r\n' : '\n') : '\n';
 
             // 如果备份存在，读取后就需要删除了

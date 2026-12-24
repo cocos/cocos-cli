@@ -58,12 +58,26 @@ export function getDependList(content: string | CCON | Object) {
         // TODO 此方式依赖了目前的字符串格式，有风险，但由于目前脚本加载无法在导入之前完成，无法正常反序列化
         const uuids = getDependUUIDList(content);
         const classTypes = content.match(/"__type__":\s*"([0-9a-zA-Z+/]{22,23})"/g);
-        const dependScriptUuids = classTypes ? classTypes.toString().match(/[0-9a-zA-Z+/]{22,23}/g) || [] : [];
+        if (!isPerfSwitchEnabled('jsonWorkDedup')) {
+            const dependScriptUuids = classTypes ? classTypes.toString().match(/[0-9a-zA-Z+/]{22,23}/g) || [] : [];
 
-        // https://stackoverflow.com/questions/32813720/nodejs-profiling-parent-in-sliced-string
+            // https://stackoverflow.com/questions/32813720/nodejs-profiling-parent-in-sliced-string
+            return {
+                uuids,
+                dependScriptUuids: Array.from(new Set(dependScriptUuids.map((classId) => Utils.UUID.decompressUUID(classId)))),
+            };
+        }
+        const scriptClassIds: string[] = [];
+        if (classTypes) {
+            for (let i = 0; i < classTypes.length; i++) {
+                const item = classTypes[i];
+                const openQuote = item.lastIndexOf('"', item.length - 2);
+                scriptClassIds.push(item.slice(openQuote + 1, -1));
+            }
+        }
         return {
             uuids,
-            dependScriptUuids: Array.from(new Set(dependScriptUuids.map((classId) => Utils.UUID.decompressUUID(classId)))),
+            dependScriptUuids: Array.from(new Set(scriptClassIds.map((classId) => Utils.UUID.decompressUUID(classId)))),
         };
     }
     if (isPerfSwitchEnabled('u8DependListFastpath') && isPlainUint8ArrayWithoutType(content)) {
