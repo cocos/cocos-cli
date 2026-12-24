@@ -737,6 +737,20 @@ export interface ParallelFbxConvertResult {
     totalMs?: number;
 }
 
+export function applyGroupExeHighPriority(pid: number | undefined): void {
+    if (!isPerfSwitchEnabled('fbxGroupExeHighPriority')) return;
+    if (typeof pid !== 'number') {
+        console.warn('[fbx-group-exe-high-priority] child.pid undefined on group EXE spawn, cannot apply priority');
+        return;
+    }
+    try {
+        os.setPriority(pid, os.constants.priority.PRIORITY_HIGH);
+        console.log(`[fbx-group-exe-high-priority] applied pid=${pid}`);
+    } catch (prioErr) {
+        console.warn(`[fbx-group-exe-high-priority] setPriority HIGH failed on pid ${pid}, continuing at current priority: ${(prioErr as Error)?.message || String(prioErr)}`);
+    }
+}
+
 function runGroupProcess(tool: string, args: string[], cwd: string, timeoutMs: number): Promise<{ code: number | null; ms: number; errorMsg?: string }> {
     return new Promise(resolve => {
         const t0 = Date.now();
@@ -745,6 +759,7 @@ function runGroupProcess(tool: string, args: string[], cwd: string, timeoutMs: n
         let timer: NodeJS.Timeout | undefined;
         try {
             child = cp.spawn(tool, args, { cwd, shell: false });
+            applyGroupExeHighPriority(child.pid);
         } catch (err) {
             resolve({ code: -1, ms: Date.now() - t0, errorMsg: `spawn threw: ${(err as Error)?.message || String(err)}` });
             return;
