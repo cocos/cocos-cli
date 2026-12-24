@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('node:path');
-const { statIfPresent } = require('./engine-selection.cjs');
+const { projectSceneFormat, statIfPresent } = require('./engine-selection.cjs');
 const { sceneHint } = require('./scene-hint.cjs');
 
 const TASKS = {
@@ -122,20 +122,48 @@ const TASKS = {
     ]
 };
 
-function guide(project, example) {
+const TEXT_TASKS = {
+    ...TASKS,
+    'text-scene': [
+        ['Node', 'Component', 'Prefab'],
+        'references/tscene.md',
+        '直接编辑 .tscene 或 .tprefab 的 YAML。用节点路径挂载组件，以 $ref 指向节点或组件，修改后运行 tscene-validate。',
+        '检查诊断和资源引用，构建并试玩目标场景，核对组件启动和预制体实例覆盖。'
+    ],
+    'post-process': [
+        ['Camera', 'BuiltinPipelineSettings'],
+        'references/tscene.md',
+        '在 Camera 同节点的 BuiltinPipelineSettings 直接配置各效果及材质。HDR 和 Bloom 需启用 ENABLE_FLOAT_OUTPUT。',
+        '运行 tscene-validate，构建后在目标相机上对比效果开关前后的画面。'
+    ],
+};
+
+function taskFor(project, task) {
+    const text = projectSceneFormat(project) === 'text';
+    const tasks = text ? TEXT_TASKS : TASKS;
+    if (!Object.hasOwn(tasks, task)) throw new Error('未知任务');
+    return { text, definition: tasks[task] };
+}
+
+function guide(project, example, text) {
     if (!example.startsWith('references/')) return path.join(__dirname, '..', example);
     const locations = ['docs/game-agent/cocos-game-development', '.agents/skills/cocos-game-development'];
     for (const root of locations) {
         const candidate = path.join(project, root, example);
         if (statIfPresent(candidate)?.isFile()) return candidate;
     }
-    const bundled = path.join(__dirname, '../../../game-agent/cocos-game-development', example);
+    const root = path.join(__dirname, '../../../game-agent/cocos-game-development');
+    if (text) {
+        const variant = path.join(root, 'variants/text', example);
+        if (statIfPresent(variant)?.isFile()) return variant;
+    }
+    const bundled = path.join(root, example);
     return statIfPresent(bundled)?.isFile() ? bundled : example;
 }
 
 function showTask(project, task, options = {}) {
     const { queryApi } = require('./capabilities.cjs');
-    const [symbols, example, usage, verification] = TASKS[task];
+    const { text, definition: [symbols, example, usage, verification] } = taskFor(project, task);
     const evidence = queryApi(project, symbols, options);
     console.log('TASK', task);
     console.log('USE', usage);
@@ -151,10 +179,11 @@ function showTask(project, task, options = {}) {
     if (!Object.values(evidence.results).some(rows => rows.length)) {
         console.log('API_SOURCE', evidence.warnings.slice(0, 2).join(' / ') || '用实际 SDK 初始化游戏声明，再查询对应 API。');
     }
-    console.log('EXAMPLE', guide(project, example));
+    console.log('EXAMPLE', guide(project, example, text));
     console.log('PREFLIGHT', '首次构建前用 cocos tools check-script "<实际 cocos-cli 根>" 核对本轮修改的 .ts 路径。',
-        '新入口保存后重开回读，复用入口则确认生命周期会启动新玩法。');
+        text ? '场景或预制体改动后运行 tscene-validate {fix:true}，复查引用与入口挂载。'
+            : '新入口保存后重开回读，复用入口则确认生命周期会启动新玩法。');
     console.log('VERIFY', verification);
 }
 
-module.exports = { TASKS, showTask };
+module.exports = { TASKS, taskFor, showTask };

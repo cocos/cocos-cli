@@ -6,7 +6,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { parseArgs } = require('node:util');
 const { get, put, STATE_FILE } = require('./engine-state.cjs');
-const { readToolProfile, realPath } = require('./engine-selection.cjs');
+const { projectSceneFormat, readToolProfile, realPath } = require('./engine-selection.cjs');
 const { installed, release } = require('./agent-release.cjs');
 const NOTICE = 'agent-update';
 const fingerprint = input => createHash('sha256').update(JSON.stringify(input)).digest('hex');
@@ -50,20 +50,22 @@ function check(project, db, { automatic = false, confirm } = {}) {
     const root = distribution(project, confirm === undefined ? undefined : pending.origin);
     const origin = fingerprint(root);
     const target = release(root);
-    const id = fingerprint([project, origin, before.digest, before.hash, target]).slice(0, 16);
-    const available = target.digest !== before.digest && !older(before.version, target.version);
+    const currentFormat = projectSceneFormat(project);
+    const formatChanged = currentFormat !== before.sceneFormat;
+    const id = fingerprint([project, origin, before.digest, before.hash, target, currentFormat]).slice(0, 16);
+    const available = formatChanged || (target.digest !== before.digest && !older(before.version, target.version));
     if (confirm !== undefined) {
         if (!available || id !== confirm) throw new Error(stale);
         const base = require(path.join(root, 'install.cjs'));
         if (typeof base.planReleaseUpdate !== 'function') {
             throw new Error('所选分发 CLI 不支持升级失败回滚，请先更新该 CLI 并重新检查。');
         }
-        const plan = base.planReleaseUpdate(project, before, target);
+        const plan = base.planReleaseUpdate(project, before, target, currentFormat);
         // No project writes until the entire dependency group has passed
         // preflight and the proposed release has been verified a second time.
         const current = release(root);
         const previous = installed(project, true);
-        if (current.digest !== target.digest || current.version !== target.version ||
+        if (projectSceneFormat(project) !== currentFormat || current.digest !== target.digest || current.version !== target.version ||
             previous?.hash !== before.hash || previous?.digest !== before.digest) {
             throw new Error('升级检查期间版本发生变化，请重新检查。');
         }
@@ -80,6 +82,7 @@ function check(project, db, { automatic = false, confirm } = {}) {
     put(db, NOTICE, { origin, id });
     const label = item => item.version + '@' + item.digest.slice(0, 8);
     return 'AGENT_UPDATE ' + label(before) + ' → ' + label(target)
+        + (formatChanged ? ` (sceneFormat: ${before.sceneFormat} → ${currentFormat})` : '')
         + ' 询问开发者是否升级 Agent，未同意沿用当前版。仅明确同意本版后由你执行 cocos agent update --confirm ' + id;
 }
 

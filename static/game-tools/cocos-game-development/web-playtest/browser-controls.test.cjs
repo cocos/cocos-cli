@@ -13,7 +13,8 @@ const chrome = process.env.CHROME_PATH ?? '';
 const runner = path.join(__dirname, 'replay.cjs');
 const exitCodes = { PASS: 0, FAIL: 1, UNVERIFIED: 2 };
 
-function runCase(expected, { init = '', read = '', repeat = false, profilerHud, meshEffect, inputs = [{ key: 'Space' }], timeoutMs = 2400, planSteps } = {}) {
+function runCase(expected, { init = '', read = '', repeat = false, profilerHud, meshEffect, inputs = [{ key: 'Space' }], timeoutMs = 2400,
+    planSteps, scenePath = 'assets/Main.scene' } = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cocos-browser-controls-'));
     try {
         const scene = path.join(root, 'scene.html');
@@ -31,7 +32,7 @@ function runCase(expected, { init = '', read = '', repeat = false, profilerHud, 
         if (repeat) steps.push({ ...step, requirement: '再关闭', before: true, after: false });
         const plan = path.join(root, 'plan.json');
         const selected = planSteps || steps;
-        fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/Main.scene', intent: selected.map(s => s.requirement).join('，'),
+        fs.writeFileSync(plan, JSON.stringify({ scene: scenePath, intent: selected.map(s => s.requirement).join('，'),
             steps: selected, profilerHud, meshEffect }));
 
         const job = spawnSync(process.execPath, [runner, plan, pathToFileURL(scene).href, root, playwright, chrome, 'expected'],
@@ -63,10 +64,13 @@ test('reports the minimum observation and input time when validating a plan', ()
         assert.equal(minimum({ afterStep: 2, targets: [{ name: 'Title', rect: [0, 0, 0.2, 0.3] }] }), 2500 + 15000 + (300 + 60) * 2);
         steps.push(step, step);
         assert.equal(minimum(), 4 * 2500 + 15000 + (300 + 60) * 5);
-        const validate = (sequence = [step]) => {
-            fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/Main.scene', intent: '打开门', steps: sequence }));
+        const validate = (sequence = [step], options = {}) => {
+            fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/Main.scene', intent: '打开门', steps: sequence, ...options }));
             return spawnSync(process.execPath, [runner, plan], { encoding: 'utf8' });
         };
+        assert.equal(validate([step], { scene: 'assets/Main.tscene', extraScenes: ['assets/maps/B.tscene'] }).status, 0);
+        assert.match(validate([step], { scene: 'assets/Main.tprefab' }).stderr, /scene must be/);
+        assert.match(validate([step], { extraScenes: ['assets/../B.tscene'] }).stderr, /Invalid extraScenes/);
         step.unchanged = true;
         assert.match(validate().stderr, /before only/);
         delete step.after;
@@ -87,6 +91,12 @@ test('reports the minimum observation and input time when validating a plan', ()
 });
 
 describe('real Chromium browser controls', { skip: !playwright && 'Set PLAYWRIGHT_MODULE to run the browser checks' }, () => {
+    test('matches a text scene path against the runtime scene name', () => {
+        const scenePath = 'assets/maps/Main.tscene';
+        const result = runCase('PASS', { scenePath, timeoutMs: 500, init: 'onkeydown = () => { state = true; };' });
+        assert.equal(result.scene, scenePath);
+    });
+
     for (const [mode, hide] of [
         ['transparent', "canvas.style.opacity = '0'"],
         ['transparent ancestor', "canvas.parentElement.style.opacity = '0'"],

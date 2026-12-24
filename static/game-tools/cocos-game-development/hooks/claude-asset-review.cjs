@@ -7,6 +7,8 @@ const { readHook, emitHook } = require('./hook-io.cjs');
 const hints = new Map([
     ['.scene', '重新打开场景，按稳定 ID 读回改动节点的父子关系、组件与资源引用。'],
     ['.prefab', '重新加载 Prefab，并用一个实例核对根节点、组件和实例覆盖。'],
+    ['.tscene', '对修改的 .tscene 运行 tscene-validate，核对节点路径、组件挂载和资源引用。'],
+    ['.tprefab', '对修改的 .tprefab 运行 tscene-validate，核对根节点和场景中的实例覆盖。'],
     ['.meta', '核对资源与 .meta 成对存在或成对移除；移动资源时保留 UUID，并复查引用方。'],
 ]);
 

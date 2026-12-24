@@ -8,7 +8,7 @@ const specialists = new Map([
     ['render-engine', '图形或引擎工程师'],
 ]);
 const sha = /^[0-9a-f]{64}$/;
-const fileLine = /(\.(?:effect|[cm]?[jt]sx?|glsl|chunk|scene))(?::\d+(?::\d+)?|\(\d+,\s*\d+\))(?=\W|$)/g;
+const fileLine = /(\.(?:effect|[cm]?[jt]sx?|glsl|chunk|t?scene|t?prefab))(?::\d+(?::\d+)?|\(\d+,\s*\d+\))(?=\W|$)/g;
 const shadow = /[^\s"']*[/\\]game-agent-web[/\\]work-[^/\\\s]+[/\\]game[/\\]/g;
 const environment = /permission denied|(?:EACCES|EPERM|ENOSPC)\b|NODE_MODULE_VERSION|Cannot find module|\bauthentication failed\b|\bbrowserType\.launch\b|\bexecutable doesn.t exist\b/i;
 

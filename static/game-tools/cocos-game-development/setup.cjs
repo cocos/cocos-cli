@@ -162,6 +162,7 @@ function setup(project, values) {
     base.validateProject(project);
     const previous = agent.installed(project);
     const release = agent.release(__dirname);
+    const sceneFormat = engines.projectSceneFormat(project);
     const docs = base.checkedPath(project, base.DOCS_PATH);
     const skill = base.checkedPath(project, base.SKILL_PATH);
     const pinkDocs = !(base.lstat(skill) || (base.lstat(docs)?.isDirectory() && !base.hasDocsInstall(project)));
@@ -239,7 +240,7 @@ function setup(project, values) {
     base.withInstallRollback(project, transaction => {
         const { write } = transaction;
         if (custom || standaloneWeb) {
-            base.install(project, upgrade, pinkDocs, write);
+            base.install(project, upgrade, pinkDocs, transaction, sceneFormat);
             base.projectEntry(project, pinkDocs, upgrade, write);
             base.pinkStartupHook(project, pinkDocs, upgrade, write);
             if (standaloneWeb) {
@@ -251,7 +252,7 @@ function setup(project, values) {
         } else {
             const { installClient } = require('./web-playtest/install.cjs');
             if (legacy) saveProfile(project, chosen, saved, write);
-            installClient(project, null, { ...migration, pinkDocs, legacyFiles: legacy?.files }, transaction);
+            installClient(project, null, { ...migration, pinkDocs, sceneFormat, legacyFiles: legacy?.files }, transaction);
         }
         if (!legacy && saveTools) saveProfile(project, chosen, saved, write);
         if (custom && requestedTools) {
@@ -273,7 +274,7 @@ function setup(project, values) {
             runChecked(process.execPath, args, { stdio: 'inherit', env: { ...process.env, COCOS_AGENT_INSTALLING: '1' } });
         }
         base.finishMigration(project, pinkDocs, migration, transaction);
-        agent.record(base, project, previous, release, { pinkDocs, web: !custom && !standaloneWeb }, write);
+        agent.record(base, project, previous, release, { pinkDocs, sceneFormat, web: !custom && !standaloneWeb }, write);
     });
     console.log(`Cocos 游戏开发 Agent 已安装到 ${project}`);
     if (!custom && !standaloneWeb) console.log('本地试玩宿主：从游戏根运行 cocos tools playtest --serve。');

@@ -5,7 +5,7 @@ const { lstatSync, realpathSync, statSync } = require('node:fs');
 const { isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { readHook, emitHook, nodeToolCommand } = require('./hook-io.cjs');
 const { clientPin, projectClient } = require('./pink-project-preview.cjs');
-const { resolveExecutable } = require('../scripts/engine-selection.cjs');
+const { projectSceneFormat, resolveExecutable } = require('../scripts/engine-selection.cjs');
 
 const routesByTask = new Map([
     ['spine-animation', [/(?<![a-z0-9_])spine(?![a-z0-9_])|sp\.skeleton/i]],
@@ -28,10 +28,17 @@ const routesByTask = new Map([
     ['dynamic-mesh', [/动态网格|动态\s*mesh|dynamic\s+mesh|(?<![a-z0-9_])createDynamicMesh(?![a-z0-9_])|(?:更新|修改|改变).{0,6}顶点(?:位置|高度|坐标)|dynamic\s+(?:vertex|mesh)/i]],
 ]);
 
-function routes(prompt) {
+const textRoutes = new Map([
+    ['post-process', [/(?<![a-z0-9_])(?:Bloom|Tone[ -]?Mapping|FXAA|BuiltinPipelineSettings)(?![a-z0-9_])/i]],
+    ['text-scene', [/\.t(?:scene|prefab)(?![a-z0-9_])/i]],
+    ...routesByTask,
+]);
+
+function routes(prompt, project) {
+    const available = project && projectSceneFormat(project) === 'text' ? textRoutes : routesByTask;
     const explicit = [...prompt.matchAll(/(?<!\S)--task(?:\s+|=)([\w-]+)/g)].map(match => match[1]);
-    if (explicit.length) return explicit.every(name => routesByTask.has(name)) ? [...new Set(explicit)] : [];
-    return [...routesByTask].filter(([, patterns]) => patterns.some(pattern => pattern.test(prompt))).map(([name]) => name);
+    if (explicit.length) return explicit.every(name => available.has(name)) ? [...new Set(explicit)] : [];
+    return [...available].filter(([, patterns]) => patterns.some(pattern => pattern.test(prompt))).map(([name]) => name);
 }
 
 function message(additionalContext) {
@@ -49,7 +56,7 @@ function handle(event, project) {
         + `\n直接运行：\n${nodeToolCommand(script, ['check'])}`;
     if (!statSync(script, { throwIfNoEntry: false })?.isFile()) return message(unavailable);
     const prompt = typeof event.prompt === 'string' ? event.prompt : '';
-    const [task, ...other] = routes(prompt);
+    const [task, ...other] = routes(prompt, project);
     const args = [script, 'check', '--dates'];
     if (task) args.push('--task', task);
     const result = spawnSync(process.execPath, args, { cwd: project, timeout: 40000, encoding: 'utf8', windowsHide: true,

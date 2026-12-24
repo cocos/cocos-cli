@@ -5,7 +5,7 @@ const path = require('node:path');
 const { parseArgs } = require('node:util');
 const installer = require('../install.cjs');
 const { checkPreviewScripts } = require('../legacy-web.cjs');
-const { resolveExecutable } = require('../scripts/engine-selection.cjs');
+const { projectSceneFormat, resolveExecutable } = require('../scripts/engine-selection.cjs');
 const { resolvePlaywright } = require('./portable-tools.cjs');
 
 const webTools = `${installer.TOOLS_PATH}/web-playtest`;
@@ -54,10 +54,11 @@ function clientSource(tools) {
 });`));
 }
 
-function nextFiles(tools, pinkDocs) {
+function nextFiles(tools, pinkDocs, sceneFormat) {
     const client = clientSource(tools);
     const entry = `${webTools}/web-request.cjs`;
-    const guide = fs.readFileSync(path.join(installer.MARKDOWN, 'references/web-playtest.md'), 'utf8');
+    const docs = sceneFormat === 'text' ? path.join(installer.MARKDOWN, 'variants/text') : installer.MARKDOWN;
+    const guide = fs.readFileSync(path.join(docs, 'references/web-playtest.md'), 'utf8');
     const hook = installer.hookConfig([['UserPromptSubmit', 75], ['Stop', 570]], timeout => installer.hookAction(entry, timeout));
     return {
         [`${webTools}/bench-preview.cjs`]: client,
@@ -91,7 +92,8 @@ function checkLegacyWeb(project, previous, { upgrade, cleanupLegacy } = {}) {
     return retired;
 }
 
-function installClient(project, tools = null, { upgrade = false, cleanupLegacy = false, pinkDocs = true, legacyFiles } = {}, transaction) {
+function installClient(project, tools = null, { upgrade = false, cleanupLegacy = false, pinkDocs = true,
+    sceneFormat = projectSceneFormat(project), legacyFiles } = {}, transaction) {
     project = fs.realpathSync.native(project);
     installer.previewHookTarget(project);
     const file = installer.checkedPath(project, webInstall);
@@ -100,7 +102,7 @@ function installClient(project, tools = null, { upgrade = false, cleanupLegacy =
     const previous = oldReceipt ? installer.validateHashes(installer.readJSON(file)) :
         legacyFiles ? installer.validateHashes(legacyFiles) : {};
     const retired = checkLegacyWeb(project, previous, { upgrade, cleanupLegacy });
-    const generated = nextFiles(tools, pinkDocs);
+    const generated = nextFiles(tools, pinkDocs, sceneFormat);
     const targets = [];
     for (const [name, data] of Object.entries(generated)) {
         const destination = installer.checkedPath(project, name);
@@ -121,7 +123,7 @@ function installClient(project, tools = null, { upgrade = false, cleanupLegacy =
         throw new Error(`上次 Web 安装尚未完成，请先使用原分发版本恢复。已保留 ${marker}。`);
     }
     function apply({ write, remove }) {
-        installer.install(project, upgrade, pinkDocs, write);
+        installer.install(project, upgrade, pinkDocs, { write, remove }, sceneFormat);
         if (managed && oldReceipt === null && legacyFiles) {
             // Standalone recovery needs the baseline. Setup rolls the profile
             // back too, so it must rediscover the legacy bindings on retry.

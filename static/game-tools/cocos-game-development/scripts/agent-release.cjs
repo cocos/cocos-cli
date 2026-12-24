@@ -56,6 +56,11 @@ function release(root) {
     return { version, digest: sha(JSON.stringify(files.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))) };
 }
 
+function receiptSceneFormat({ sceneFormat = 'json' }) {
+    if (sceneFormat !== 'json' && sceneFormat !== 'text') throw new Error('安装记录中的 sceneFormat 无效');
+    return sceneFormat;
+}
+
 // A CLI check can onboard a project from the preceding Node installer, even
 // though that project's own startup script predates the version check.
 function unversioned(project) {
@@ -77,7 +82,7 @@ function unversioned(project) {
     const pinkDocs = docs.layout === 'docs/game-agent/' + PACKAGE;
     if (!pinkDocs && docs.layout !== '.agents/skills/' + PACKAGE) return;
     const web = Boolean(receipt('web'));
-    return { pinkDocs, web, version: 'legacy', digest: sha(JSON.stringify(hashes)), hash: null };
+    return { pinkDocs, web, sceneFormat: receiptSceneFormat(docs), version: 'legacy', digest: sha(JSON.stringify(hashes)), hash: null };
 }
 
 function installed(project, allowLegacy = false) {
@@ -91,7 +96,7 @@ function installed(project, allowLegacy = false) {
     if (data?.format !== 1 || typeof data.web !== 'boolean' || typeof data.pinkDocs !== 'boolean'
         || typeof data.version !== 'string' || !/^[a-zA-Z0-9.+-]{1,64}$/.test(data.version)
         || typeof data.digest !== 'string' || !/^[a-f0-9]{64}$/.test(data.digest)) throw new Error('保留无法识别的 Agent 安装记录');
-    return { ...data, hash: sha(bytes) };
+    return { ...data, sceneFormat: receiptSceneFormat(data), hash: sha(bytes) };
 }
 
 // Keep the compiler location outside the game and any portable launcher.
@@ -105,9 +110,9 @@ function registerDistribution(base, project, write = base.writeFile) {
 
 // The accepted distribution is independent of per-file ownership. A retained
 // local edit must neither become a shipped file nor trigger the next prompt.
-function record(base, project, previous, { version, digest }, { pinkDocs, web }, write) {
+function record(base, project, previous, { version, digest }, { pinkDocs, web, sceneFormat }, write) {
     registerDistribution(base, project, write);
-    const data = base.jsonBytes({ format: 1, version, digest, pinkDocs, web });
+    const data = base.jsonBytes({ format: 1, version, digest, pinkDocs, web, sceneFormat });
     const hash = sha(data);
     if (previous?.hash !== hash) {
         write(base.checkedPath(project, RECORD), data, 0o644, previous?.hash ?? null);
@@ -115,4 +120,4 @@ function record(base, project, previous, { version, digest }, { pinkDocs, web },
     return hash;
 }
 
-module.exports = { installed, record, registerDistribution, release, releaseFiles, toolFile };
+module.exports = { installed, receiptSceneFormat, record, registerDistribution, release, releaseFiles, toolFile };

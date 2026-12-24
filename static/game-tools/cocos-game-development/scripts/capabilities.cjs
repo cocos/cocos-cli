@@ -8,7 +8,7 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { parseArgs } = require('node:util');
 const { STATE_FILE, learningBindings } = require('./engine-state.cjs');
-const { environmentCliSdk, readJson, readToolProfile, realPath, resolveExecutable, statIfPresent } = require('./engine-selection.cjs');
+const { environmentCliSdk, projectSceneFormat, readJson, readToolProfile, realPath, resolveExecutable, statIfPresent } = require('./engine-selection.cjs');
 const { discover, gameMetadata, selectLearningBindings } = require('./engine-sources.cjs');
 
 const ROUTES = {
@@ -32,6 +32,28 @@ const TOPICS = {
     地形: ['Terrain', 'terrain'], 地图: ['tiled-map', 'TiledMap'], 输入: ['Input', 'input'], 补间: ['Tween', 'tween'],
     微信: ['wechatgame'], 小游戏: ['pal/minigame', 'wechatgame', 'bytedance-mini-game'],
 };
+const TEXT_TOPICS = {
+    ...TOPICS,
+    场景: ['tscene-validate', 'Scene'], 节点: ['tscene-validate', 'Node'],
+    组件: ['tscene-validate', 'Component', 'Node.addComponent'], 预制体: ['tscene-validate', 'Prefab'],
+    后处理: ['BuiltinPipelineSettings', 'tscene-validate'],
+};
+const TEXT_ALIASES = { scene: '场景', node: '节点', component: '组件', prefab: '预制体', postprocess: '后处理', 'post-process': '后处理' };
+// Installed tools run independently of the CLI. Mirror LIVE_SCENE_AUTHORING_TOOLS in src/mcp/project-mode.ts.
+const HIDDEN_IN_TEXT = new Set([
+    'scene-query-current', 'scene-open', 'scene-close', 'scene-save', 'scene-create', 'scene-reload',
+    'scene-serialize-nodes', 'scene-create-nodes-by-serialized-data', 'scene-create-node-by-type',
+    'scene-create-node-by-asset', 'scene-delete-node', 'scene-update-node', 'scene-query-node',
+    'scene-add-component', 'scene-delete-component', 'scene-query-component', 'scene-set-component-property',
+    'create-prefab-from-node', 'apply-prefab-changes', 'revert-prefab', 'unpack-prefab', 'is-prefab-instance',
+]);
+
+function visibleTool(name, format) {
+    if (!format) return true;
+    if (name === 'tscene-convert') return false;
+    return format === 'text' ? !HIDDEN_IN_TEXT.has(name) : name !== 'tscene-validate';
+}
+
 const ID = '[A-Za-z_$][\\w$]*';
 const IDENTIFIER = new RegExp(`^${ID}$`);
 const MODULE = /^declare\s+(?:module\s+["']([^"']+)["']|namespace\s+([\w$]+))\s*\{/;
@@ -165,7 +187,7 @@ function quotedKey(name) {
     return new RegExp('^\\s*' + JSON.stringify(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*:');
 }
 
-function inventory(engine, cli, project, warnings, apiOnly = false) {
+function inventory(engine, cli, project, warnings, apiOnly = false, format) {
     const rows = [];
     const seen = new Set();
     function readDeclaration(filename, kind, origin, fileModule) {
@@ -277,7 +299,20 @@ function inventory(engine, cli, project, warnings, apiOnly = false) {
                     }
                 }
                 const match = pattern.exec(line);
-                if (match) rows.push(entry(kind, match[1], filename, lineNo, line.trim(), 'cli'));
+                if (match && (kind !== 'mcp' || visibleTool(match[1], format))) {
+                    rows.push(entry(kind, match[1], filename, lineNo, line.trim(), 'cli'));
+                }
+            }
+        }
+    }
+    // The validator is a custom MCP registration, not an @tool decorator.
+    if (format === 'text') {
+        const filename = path.join(cli, tree, 'mcp', source ? 'tscene-tools.ts' : 'tscene-tools.js');
+        if (isFile(filename)) {
+            for (const [lineNo, line] of codeLines(text(filename))) {
+                if (/^\s*name:\s*['"]tscene-validate['"]/.test(line)) {
+                    rows.push(entry('mcp', 'tscene-validate', filename, lineNo, line.trim(), 'cli'));
+                }
             }
         }
     }
@@ -467,13 +502,16 @@ function main(argv = process.argv.slice(2)) {
         engine = boundRoot('engine', roots, warnings);
         cli = boundRoot('cli', roots, warnings);
     }
-    const index = kind === 'source' ? [] : inventory(engine, cli, project, warnings, boundApi);
+    const format = project && projectSceneFormat(project);
+    const index = kind === 'source' ? [] : inventory(engine, cli, project, warnings, boundApi, format);
     const counts = {};
     for (const row of index) counts[row.kind] = (counts[row.kind] || 0) + 1;
     let selected = index.filter(row => kind === 'all' || kind === row.kind);
     if (query) {
-        const topic = query.toLowerCase();
-        const terms = [query, ...(!values.exact && Object.hasOwn(TOPICS, topic) ? TOPICS[topic] : [])];
+        const topics = format === 'text' ? TEXT_TOPICS : TOPICS;
+        let topic = query.toLowerCase();
+        if (format === 'text' && Object.hasOwn(TEXT_ALIASES, topic)) topic = TEXT_ALIASES[topic];
+        const terms = [query, ...(!values.exact && Object.hasOwn(topics, topic) ? topics[topic] : [])];
         const ranked = [];
         for (const row of selected) {
             const scores = terms.map(term => rank(row, term));
@@ -484,7 +522,9 @@ function main(argv = process.argv.slice(2)) {
             || (boundApi ? compare(a.row.origin !== 'project', b.row.origin !== 'project') : 0)
             || compare(a.row.name.length, b.row.name.length) || compare(a.row.name, b.row.name)
             || compare(a.row.origin !== 'project', b.row.origin !== 'project') || compareEntries(a.row, b.row)).map(value => value.row);
-        if (kind === 'source' || (kind === 'all' && !selected.length && !values.exact)) selected = sourceHits(query, engine, cli, project);
+        if (kind === 'source' || (kind === 'all' && !selected.length && !values.exact && visibleTool(query.toLowerCase(), format))) {
+            selected = sourceHits(query, engine, cli, project);
+        }
     } else if (kind === 'all') {
         selected = selected.filter(row => ['feature', 'module', 'command', 'platform'].includes(row.kind));
     }

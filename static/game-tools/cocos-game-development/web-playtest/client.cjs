@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { Worker } = require('node:worker_threads');
-const { matchesPlaytestEngine, realPath, resolvePlaytestEngine, sdkComponentManagerPath } = require('../scripts/engine-selection.cjs');
+const { matchesPlaytestEngine, projectSceneFormat, realPath, resolvePlaytestEngine, sdkComponentManagerPath } = require('../scripts/engine-selection.cjs');
 const { buildPlatform, projectPlan, projectSnapshot } = require('../scripts/project-files.cjs');
 const { inputFingerprint, sameBuildSources } = require('../scripts/playtest-inputs.cjs');
 const { serveFiles } = require('../scripts/serve-web.cjs');
@@ -293,16 +293,34 @@ function replayTimeout(minimumMs, remainingMs) {
     return Math.min(available, Math.max(110000, 45000 + 2 * minimumMs));
 }
 
+// Check both sides of the host queue before selecting or preparing an SDK.
+function readPlan({ root, planPath }) {
+    const info = fs.statSync(planPath, { throwIfNoEntry: false });
+    if (!info?.isFile()) return {};
+    const invalid = message => ({ error: receipt('UNVERIFIED', 'plan', message) });
+    if (info.size > 128000) return invalid('验收方案超过 128 KB');
+    const planBytes = fs.readFileSync(planPath);
+    let plan;
+    try { plan = JSON.parse(planBytes.toString('utf8')); }
+    catch { return invalid(`请核对 ${path.relative(root, planPath)} 的 JSON 格式。`); }
+    const format = projectSceneFormat(root);
+    const extension = format === 'text' ? '.tscene' : '.scene';
+    const matches = name => typeof name === 'string' && path.extname(name) === extension;
+    if (!matches(plan?.scene) || (plan.extraScenes !== undefined &&
+        (!Array.isArray(plan.extraScenes) || !plan.extraScenes.every(matches)))) {
+        return invalid(`sceneFormat=${format}，scene 和 extraScenes 必须使用 ${extension} 场景路径。`);
+    }
+    return { plan, planBytes };
+}
+
 async function run(context, signal) {
     const deadline = context.deadline ?? performance.now() + requestTimeoutMs;
     const { root, planPath, artifacts, clientFile } = context;
-    const info = fs.statSync(planPath, { throwIfNoEntry: false });
-    if (!info?.isFile()) {
+    const { plan, planBytes, error } = readPlan(context);
+    if (error) return error;
+    if (!plan) {
         return receipt('UNVERIFIED', 'plan', `请根据用户原需求编写 ${path.relative(root, planPath)}，逐项核对玩家输入和可观察变化。格式见 ${GUIDE}。`);
     }
-    if (info.size > 128000) throw new Error('验收方案超过 128 KB');
-    const planBytes = fs.readFileSync(planPath);
-    const plan = JSON.parse(planBytes.toString('utf8'));
     const planDigest = sha(planBytes);
     let resolved;
     try { resolved = resolvePlaytestEngine(root, context, { prepare: context.prepareEngine }); }
@@ -605,7 +623,9 @@ async function requestOrRun(context) {
         // Check the effective SDK as well as the option. The two processes can
         // see different profiles, COCOS_ENGINE_ROOT values or CLI installations.
         const deadline = performance.now() + requestTimeoutMs;
-        const selected = fileInfo(context.planPath)
+        const { plan, error } = readPlan(context);
+        if (error) return error;
+        const selected = plan
             ? resolvePlaytestEngine(context.root, context, { prepare: context.prepareEngine }) : undefined;
         request = (selected?.engineKey ?? '') + ':' + randomUUID();
         db.prepare('INSERT INTO requests VALUES (?,?,?,NULL)').run(request, owner.owner, now());

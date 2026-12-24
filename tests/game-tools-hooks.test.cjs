@@ -12,6 +12,7 @@ const { DatabaseSync } = require('node:sqlite');
 const tools = '../static/game-tools/cocos-game-development';
 const { assetGuidance } = require(`${tools}/hooks/claude-asset-review.cjs`);
 const { handle: progress } = require(`${tools}/hooks/pink-progress-guard.cjs`);
+const { failureObservation } = require(`${tools}/hooks/project-role.cjs`);
 const { commandTurn, requiresPlaytest } = require(`${tools}/hooks/pink-command-preview.cjs`);
 const { handle: delivery } = require(`${tools}/hooks/pink-delivery-stop.cjs`);
 const { feedback, observedPass } = require(`${tools}/hooks/pink-preview-feedback.cjs`);
@@ -128,6 +129,42 @@ test('Claude asset review deduplicates scoped hints and ignores files outside th
         tool_response: { bashEditDiff: { changedFiles: [join(root, 'assets/A.scene'), join(root, 'assets/B.scene'), join(root, 'Fake.meta')] } } };
     assert.match(assetGuidance(input, root), /^重新打开场景[^。]+。$/);
     assert.equal(assetGuidance({ ...input, tool_name: 'Write', tool_input: { file_path: join(root, 'outside.prefab') } }, root), '');
+    for (const ext of ['.tscene', '.tprefab']) {
+        const edit = { ...input, tool_name: 'Edit', tool_input: { file_path: join(root, 'assets/Stage' + ext) } };
+        const hint = assetGuidance(edit, root);
+        assert(hint.includes(ext));
+        assert.match(hint, /tscene-validate/);
+        assert.doesNotMatch(hint, /重新打开|重新加载/);
+    }
+});
+
+test('repeat read guard tracks text scenes and prefabs independently', t => {
+    const root = fixture(t);
+    const event = { cwd: root, session_id: 'text-reads' };
+    progress({ ...event, hook_event_name: 'UserPromptSubmit' }, root);
+    for (const ext of ['.tscene', '.tprefab']) {
+        const filePath = join(root, 'assets/Stage' + ext);
+        fs.writeFileSync(filePath, 'Stage: {}\n');
+        for (let i = 1; i <= 3; i++) {
+            const read = { ...event, tool_name: 'read_file', tool_use_id: ext + i, tool_input: { filePath } };
+            const pre = progress({ ...read, hook_event_name: 'PreToolUse' }, root);
+            assert.equal(pre.hookSpecificOutput?.permissionDecision, i === 3 ? 'deny' : undefined);
+            if (i < 3) progress({ ...read, hook_event_name: 'PostToolUse', tool_response: '' }, root);
+        }
+    }
+});
+
+test('role guidance normalizes scene and prefab locations without merging distinct files', () => {
+    const signature = diagnostic => failureObservation({
+        status: 'FAIL', reused: false, engine_topic: 'render-engine', stage: 'build', execution: 'FAILED',
+        build_exit_code: 1, source: 'a'.repeat(64), plan_sha256: 'b'.repeat(64), diagnostic,
+        sdk_initialization: { cli: { path: '/cli', version: '1' }, engine: { path: '/engine', version: '2' } },
+    })[1];
+    for (const ext of ['.scene', '.prefab', '.tscene', '.tprefab']) {
+        const first = signature('assets/A' + ext + ':5:3 missing reference');
+        assert.equal(first, signature('assets/A' + ext + '(10, 1) missing reference'));
+        assert.notEqual(first, signature('assets/B' + ext + ':5:3 missing reference'));
+    }
 });
 
 test('staged asset checks cover CLI importers and Spine atlas companions without an installed SDK', t => {

@@ -59,6 +59,9 @@ test('direct installers resolve the CLI compiler and template selector for input
         const run = args => spawnSync(process.execPath, args, { cwd: root, env, encoding: 'utf8' });
         const installed = run([path.resolve(__dirname, entry), root, ...args]);
         assert.equal(installed.status, 0, installed.stderr);
+        const release = JSON.parse(fs.readFileSync(path.join(root, '.cocos-agent/agent-release.json'), 'utf8'));
+        assert.equal(release.sceneFormat, 'json');
+        assert.equal(release.web, entry === './install.cjs');
         const files = run(['-e', 'const { projectFiles } = require("./tools/cocos-game-development/scripts/project-files.cjs");'
             + 'console.log(JSON.stringify(projectFiles(process.cwd())))']);
         assert.equal(files.status, 0, files.stderr);
@@ -106,6 +109,28 @@ test('a direct Web install and a later SDK switch use the same portable client b
     assert.equal(receipt.sdk, b.root);
     assert.equal(receipt.engine, path.join(b.root, 'packages/engine'));
     assert(receipt.diagnostic.includes('build from ' + b.root), receipt.diagnostic);
+});
+
+test('the pinned client rejects mixed scene formats before loading an SDK', async t => {
+    const { root, put } = fixture(t);
+    installClient(root);
+    const launcher = path.join(root, installer.TOOLS_PATH, 'web-playtest/bench-preview.cjs');
+    for (const [sceneFormat, good, bad] of [['json', 'scene', 'tscene'], ['text', 'tscene', 'scene']]) {
+        put('settings/cocos.config.json', JSON.stringify({ sceneFormat }));
+        for (const plan of [
+            { scene: `assets/Main.${bad}` },
+            { scene: `assets/Main.${good}`, extraScenes: [`assets/Other.${good}`, `assets/Last.${bad}`] },
+        ]) {
+            put('settings/game-agent-playtest.json', JSON.stringify(plan));
+            const result = await collect(launch(root, launcher, ['--prepare-engine']));
+            const receipt = JSON.parse(result.output);
+            assert.equal(result.exitCode, 2);
+            assert.equal(receipt.status, 'UNVERIFIED');
+            assert.equal(receipt.stage, 'plan');
+            assert.match(receipt.diagnostic, new RegExp('sceneFormat=' + sceneFormat));
+            assert.equal(receipt.execution, 'NOT_STARTED');
+        }
+    }
 });
 
 test('an old embedded launcher without an ownership receipt blocks rebinding before any writes', t => {
@@ -555,6 +580,38 @@ function splitFixture(t, { nested = false } = {}) {
     }
     return { root, workspace, sdkFile, cli, driver, rules, engineA, engineB, explicit, client, run, withHost };
 }
+
+test('a text plan looks up its original file and checks extra scene metadata before building', async t => {
+    const { root, engineA, client } = splitFixture(t);
+    fs.writeFileSync(path.join(root, 'settings/cocos.config.json'), JSON.stringify({ engineSdk: { path: engineA }, sceneFormat: 'text' }));
+    fs.writeFileSync(path.join(root, 'settings/game-agent-playtest.json'),
+        JSON.stringify({ scene: 'assets/Main.tscene', extraScenes: ['assets/Next.tscene'] }));
+    fs.writeFileSync(path.join(root, 'assets/Main.tscene'), 'format: tscene\n.: {}\n');
+    fs.writeFileSync(path.join(root, 'assets/Main.tscene.meta'), '{"uuid":"main-text"}');
+    const receipt = JSON.parse((await collect(client())).output);
+    assert.equal(receipt.stage, 'plan');
+    assert.match(receipt.diagnostic, /\.meta.*Next\.tscene/);
+});
+
+test('direct and hosted Web builds accept text scenes and reject a mismatched extra scene', async t => {
+    const { root, engineA, run, client, withHost } = splitFixture(t);
+    fs.writeFileSync(path.join(root, 'settings/cocos.config.json'), JSON.stringify({ engineSdk: { path: engineA }, sceneFormat: 'text' }));
+    const plan = { scene: 'assets/Main.tscene', extraScenes: ['assets/Next.tscene'] };
+    const file = path.join(root, 'settings/game-agent-playtest.json');
+    for (const name of [plan.scene, ...plan.extraScenes]) {
+        fs.writeFileSync(path.join(root, name), 'format: tscene\n.: {}\n');
+        fs.writeFileSync(path.join(root, name + '.meta'), JSON.stringify({ uuid: path.basename(name) }));
+    }
+    fs.writeFileSync(file, JSON.stringify(plan));
+    await run(engineA);
+    await withHost({}, async () => {
+        assert.equal((await run(engineA)).transport, 'project-host');
+        fs.writeFileSync(file, JSON.stringify({ ...plan, extraScenes: ['assets/Main.scene'] }));
+        const receipt = JSON.parse((await collect(client())).output);
+        assert.equal(receipt.stage, 'plan');
+        assert.equal(receipt.status, 'UNVERIFIED');
+    });
+});
 
 test('managed replay checks the inherited compiler, its inputs and splash files separately from the importer', async t => {
     const { cli, engineA, engineB, root, client, run } = splitFixture(t);
