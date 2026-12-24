@@ -1017,8 +1017,9 @@ function resetEarlyScriptPackTracking(assetDBNames: readonly string[]) {
     stopIdleWatch();
     earlyScriptPackPromise = null;
     earlyScriptPackStarted = false;
+    // 只重置本轮运行状态，不清空外部订阅者列表：launcher 提前放行等订阅可能早于 assetDBManager.start() 注册；
+    // 已触发的订阅会在 settle 时通过 splice(0) 移除，不会跨轮重复回调。
     earlyScriptPackSettled = false;
-    earlyScriptPackSettledListeners.length = 0;
     earlyPreImportDoneDbNames.clear();
     earlyExpectedPreImportDbNames = assetDBNames.slice();
 }

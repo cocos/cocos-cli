@@ -35,7 +35,10 @@ export class SceneWorker {
     private isRestarting = false; // 是否正在重启中
     private isManualStop = false; // 是否手动停止
     private prewarmStartupTimerArmer: (() => void) | null = null; // 预热闸门放行后才启动 30s 超时的武装回调
-    private gameRunGateReleased = false; // 两段式预热第二闸门（cc.game.run 前）是否已放行
+    private gameRunGateArrived = false; // 场景子进程已停在第二闸门并挂好监听（收到 scene-process:game-run-gate-waiting）
+    private gameRunGateReleaseRequested = false; // 父进程已请求放行第二闸门
+    private gameRunGateReleased = false; // 第二闸门 resume 消息已实际投递给子进程
+    private prewarmGateWaiting = false; // 场景子进程已停在第一闸门并挂好监听（收到 scene-process:prewarm-waiting）
     private commandProviderRegistration: SceneCommandProviderRegistration | null = null;
 
     async start(enginePath: string, projectPath: string, options?: { prewarmGate?: boolean }): Promise<boolean> {
@@ -52,12 +55,16 @@ export class SceneWorker {
         // 保存启动参数以便重启时使用
         this.enginePath = enginePath;
         this.projectPath = projectPath;
+        this.gameRunGateArrived = false;
+        this.gameRunGateReleaseRequested = false;
         this.gameRunGateReleased = false;
+        this.prewarmGateWaiting = false;
 
         return new Promise(async (resolve) => {
             let isResolved = false;
             let startupTimer: NodeJS.Timeout | null = null;
             let onReady: (msg: any) => void;
+            let onGateSignal: (msg: unknown) => void = () => {};
             let onError: (error: Error) => void;
             let onEarlyExit: (code: number, signal: string | null) => void;
             let registration: SceneCommandProviderRegistration | null = null;
@@ -81,6 +88,9 @@ export class SceneWorker {
             };
 
             const cleanup = () => {
+                if (this._process) {
+                    this._process.off('message', onGateSignal);
+                }
                 if (startupTimer) {
                     clearTimeout(startupTimer);
                     startupTimer = null;
@@ -179,6 +189,16 @@ export class SceneWorker {
                 this._process.on('error', onError);
                 this._process.on('exit', onEarlyExit);
                 this._process.on('message', onReady);
+                onGateSignal = (msg: unknown) => {
+                    if (msg === 'scene-process:prewarm-waiting') {
+                        this.prewarmGateWaiting = true;
+                        this.eventEmitter.emit('prewarm-gate-waiting');
+                    } else if (msg === 'scene-process:game-run-gate-waiting') {
+                        this.gameRunGateArrived = true;
+                        this.tryDeliverGameRunGateResume();
+                    }
+                };
+                this._process.on('message', onGateSignal);
 
                 // 启动RPC和注册监听器
                 registration = Rpc.startup(this._process);
@@ -209,18 +229,40 @@ export class SceneWorker {
         }
     }
 
-    releaseGameRunGate(): boolean {
-        if (this.gameRunGateReleased) return true;
-        if (!this._process) return false;
+    releaseGameRunGate(): void {
+        this.gameRunGateReleaseRequested = true;
+        this.tryDeliverGameRunGateResume();
+    }
+
+    private tryDeliverGameRunGateResume(): void {
+        if (!this.gameRunGateReleaseRequested || !this.gameRunGateArrived || this.gameRunGateReleased) return;
+        if (!this._process) return;
         try {
             const ok = this._process.send('scene-process:resume-game-run');
             this.gameRunGateReleased = true;
             if (ok === false) console.warn('[Scene] failed to deliver game-run resume IPC (channel closing)');
-            return true;
         } catch (err) {
             console.error('[Scene] send game-run resume failed:', err);
-            return false;
         }
+    }
+
+    isPrewarmGateWaiting(): boolean {
+        return this.prewarmGateWaiting;
+    }
+
+    waitForPrewarmGateWaiting(timeoutMs: number): Promise<boolean> {
+        if (this.prewarmGateWaiting) return Promise.resolve(true);
+        return new Promise<boolean>(resolve => {
+            const onWaiting = () => {
+                clearTimeout(timer);
+                resolve(true);
+            };
+            const timer = setTimeout(() => {
+                this.eventEmitter.off('prewarm-gate-waiting', onWaiting);
+                resolve(false);
+            }, timeoutMs);
+            this.eventEmitter.once('prewarm-gate-waiting', onWaiting);
+        });
     }
 
     async stop() {

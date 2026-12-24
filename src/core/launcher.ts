@@ -150,8 +150,9 @@ export default class Launcher {
         };
         const releaseGameRunOnce = async (): Promise<void> => {
             if (gameRunReleased) return;
+            gameRunReleased = true;
             const { sceneWorker } = await import('./scene/main-process/scene-worker');
-            if (sceneWorker.releaseGameRunGate()) gameRunReleased = true;
+            sceneWorker.releaseGameRunGate();
         };
         try {
             this.serverStarted = true;
@@ -162,6 +163,7 @@ export default class Launcher {
                 const stageOneStartedAt = Date.now();
                 void (async () => {
                     const { default: assetDBManager, onEarlyScriptPackSettled } = await import('./assets/manager/asset-db');
+                    const { sceneWorker } = await import('./scene/main-process/scene-worker');
                     const scriptsReady = new Promise<'scripts' | 'timeout'>(resolve => {
                         const t = setTimeout(() => resolve('timeout'), 8000);
                         onEarlyScriptPackSettled(() => {
@@ -187,9 +189,11 @@ export default class Launcher {
                         };
                         assetDBManager.on('db-started', onDbStarted);
                     });
-                    const [s, i] = await Promise.all([scriptsReady, internalReady]);
-                    if (s !== 'scripts' || i !== 'internal') {
-                        console.warn(`[Scene two-stage gate] skip early stage-1 release (scripts=${s}, internal=${i}); fallback to normal release after importP`);
+                    const remainingBudgetMs = Math.max(1, 8000 - (Date.now() - stageOneStartedAt));
+                    const gateReady = sceneWorker.waitForPrewarmGateWaiting(remainingBudgetMs);
+                    const [s, i, g] = await Promise.all([scriptsReady, internalReady, gateReady]);
+                    if (s !== 'scripts' || i !== 'internal' || !g) {
+                        console.warn(`[Scene two-stage gate] skip early stage-1 release (scripts=${s}, internal=${i}, sceneAtGate1=${g}); fallback to normal release after importP`);
                         return;
                     }
                     if (released) return;

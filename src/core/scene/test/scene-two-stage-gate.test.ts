@@ -29,7 +29,9 @@ jest.mock('../main-process/scene-worker', () => {
     return {
         ...actual,
         sceneWorker: {
-            releaseGameRunGate: jest.fn().mockReturnValue(true),
+            releaseGameRunGate: jest.fn(),
+            waitForPrewarmGateWaiting: jest.fn().mockResolvedValue(true),
+            isPrewarmGateWaiting: jest.fn(() => true),
             releasePrewarmGate: jest.fn(),
         },
     };
@@ -87,7 +89,8 @@ describe('sceneTwoStageGate switch and two-stage scene prewarm orchestration', (
         (require('../index').startScenePrewarm as jest.Mock).mockClear();
         (require('../index').releaseScenePrewarm as jest.Mock).mockClear();
         (require('../index').init as jest.Mock).mockClear();
-        (require('../main-process/scene-worker').sceneWorker.releaseGameRunGate as jest.Mock).mockReset().mockReturnValue(true);
+        (require('../main-process/scene-worker').sceneWorker.releaseGameRunGate as jest.Mock).mockReset();
+        (require('../main-process/scene-worker').sceneWorker.waitForPrewarmGateWaiting as jest.Mock).mockReset().mockResolvedValue(true);
         jest.spyOn(console, 'log').mockImplementation(() => {});
         jest.spyOn(console, 'warn').mockImplementation(() => {});
     });
@@ -127,15 +130,75 @@ describe('sceneTwoStageGate switch and two-stage scene prewarm orchestration', (
         expect(proc.listenerCount('message')).toBe(0);
     });
 
-    it('sceneWorker.releaseGameRunGate sends resume-game-run once, handles null process safely and retries after spawn', () => {
-        const w = new SceneWorker();
-        expect(w.releaseGameRunGate()).toBe(false);
-        const send = jest.fn(() => true);
-        (w as unknown as { _process: { send: jest.Mock } })._process = { send };
-        expect(w.releaseGameRunGate()).toBe(true);
-        expect(w.releaseGameRunGate()).toBe(true);
-        expect(send).toHaveBeenCalledTimes(1);
-        expect(send).toHaveBeenCalledWith('scene-process:resume-game-run');
+    it('sceneWorker.releaseGameRunGate handshake delivery is lossless in both arrival orders and idempotent', () => {
+        const setupWorker = () => {
+            const w = new SceneWorker();
+            const send = jest.fn(() => true);
+            const child = new EventEmitter() as EventEmitter & { send: jest.Mock };
+            child.send = send;
+            (w as unknown as { _process: unknown })._process = child;
+            // mirror the exact message dispatch registered in SceneWorker.start's onGateSignal
+            child.on('message', (msg: unknown) => {
+                if (msg === 'scene-process:prewarm-waiting') {
+                    (w as unknown as { prewarmGateWaiting: boolean }).prewarmGateWaiting = true;
+                    (w as unknown as { eventEmitter: EventEmitter }).eventEmitter.emit('prewarm-gate-waiting');
+                } else if (msg === 'scene-process:game-run-gate-waiting') {
+                    (w as unknown as { gameRunGateArrived: boolean }).gameRunGateArrived = true;
+                    (w as unknown as { tryDeliverGameRunGateResume: () => void }).tryDeliverGameRunGateResume();
+                }
+            });
+            return { w, send, child };
+        };
+
+        // Order A: parent release request arrives before child reaches gate 2
+        const a = setupWorker();
+        a.w.releaseGameRunGate();
+        expect(a.send).not.toHaveBeenCalled();
+        a.child.emit('message', 'scene-process:game-run-gate-waiting');
+        expect(a.send).toHaveBeenCalledTimes(1);
+        expect(a.send).toHaveBeenCalledWith('scene-process:resume-game-run');
+        a.w.releaseGameRunGate();
+        expect(a.send).toHaveBeenCalledTimes(1);
+
+        // Order B: child reaches gate 2 before parent release request
+        const b = setupWorker();
+        b.child.emit('message', 'scene-process:game-run-gate-waiting');
+        expect(b.send).not.toHaveBeenCalled();
+        b.w.releaseGameRunGate();
+        expect(b.send).toHaveBeenCalledTimes(1);
+
+        // Gate 1 waiting signal works via the same handler and waitForPrewarmGateWaiting
+        const c = setupWorker();
+        expect(c.w.isPrewarmGateWaiting()).toBe(false);
+        c.child.emit('message', 'scene-process:prewarm-waiting');
+        expect(c.w.isPrewarmGateWaiting()).toBe(true);
+    });
+
+    it('waitForPrewarmGateWaiting resolves true on prewarm-waiting handshake and false on timeout without leaking listeners', async () => {
+        jest.useFakeTimers();
+        try {
+            const w = new SceneWorker();
+            const child = new EventEmitter();
+            (w as unknown as { _process: unknown })._process = child;
+            child.on('message', (msg: unknown) => {
+                if (msg === 'scene-process:prewarm-waiting') {
+                    (w as unknown as { prewarmGateWaiting: boolean }).prewarmGateWaiting = true;
+                    (w as unknown as { eventEmitter: EventEmitter }).eventEmitter.emit('prewarm-gate-waiting');
+                }
+            });
+            const pTrue = w.waitForPrewarmGateWaiting(5000);
+            child.emit('message', 'scene-process:prewarm-waiting');
+            await expect(pTrue).resolves.toBe(true);
+            await expect(w.waitForPrewarmGateWaiting(1)).resolves.toBe(true);
+
+            const w2 = new SceneWorker();
+            const pTimeout = w2.waitForPrewarmGateWaiting(100);
+            jest.advanceTimersByTime(150);
+            await expect(pTimeout).resolves.toBe(false);
+            expect((w2 as unknown as { eventEmitter: EventEmitter }).eventEmitter.listenerCount('prewarm-gate-waiting')).toBe(0);
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('OFF keeps single-gate behavior: no early release and no game-run gate messages', async () => {

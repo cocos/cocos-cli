@@ -56,7 +56,11 @@ async function startup() {
             )
             : undefined,
         beforeGameRunGate: process.env.COCOS_SCENE_TWO_STAGE_GATE === '1'
-            ? () => waitForPrewarmGate(process, 10000, 'scene-process:resume-game-run')
+            ? () => {
+                const gatePromise = waitForPrewarmGate(process, 10000, 'scene-process:resume-game-run');
+                process.send?.('scene-process:game-run-gate-waiting');
+                return gatePromise;
+            }
             : undefined,
         // Keep existing CLI component execution/setter behavior while enabling
         // editor-only probe generation and cubemap rendering inside the engine.
