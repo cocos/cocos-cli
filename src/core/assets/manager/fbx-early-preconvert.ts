@@ -13,10 +13,18 @@ export function sortFbxBySizeDesc(files: string[], sizeOf: (file: string) => num
 }
 
 /**
+ * distributedImport 开启时子进程池也会并发导入同一批 FBX，与主进程早跑预转换跨进程争抢同一 temp workspace
+ * （全开实测复现 wasmRuns=98、wasmFallback=1 与 library 缺文件），因此两者互斥。
+ */
+export function shouldRunEarlyFbxPreconvert(): boolean {
+    return isPerfSwitchEnabled('fbxEarlyPreconvert') && !isPerfSwitchEnabled('distributedImport');
+}
+
+/**
  * 与正常 asset-db refresh 的 afterScan/afterPreImport 挂钩并行触发 FBX 提前转换（fire-and-forget，不阻塞预导入批次）。
  */
 export function attachEarlyFbxPreconvertHooks(hooks: Record<string, Function>, db: assetdb.AssetDB): void {
-    if (!isPerfSwitchEnabled('fbxEarlyPreconvert')) {
+    if (!shouldRunEarlyFbxPreconvert()) {
         return;
     }
     const originalAfterScan = hooks.afterScan;

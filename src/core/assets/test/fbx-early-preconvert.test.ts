@@ -2,7 +2,7 @@ import fs from 'fs-extra';
 import os from 'os';
 import ps from 'path';
 import { modelConvertRoutine, getInflightModelConversionCount } from '../asset-handler/assets/utils/model-convert-routine';
-import { sortFbxBySizeDesc } from '../manager/fbx-early-preconvert';
+import { sortFbxBySizeDesc, shouldRunEarlyFbxPreconvert } from '../manager/fbx-early-preconvert';
 import { isPerfSwitchEnabled, refreshPerfSwitchCache } from '../../base/perf-switches';
 
 describe('fbxEarlyPreconvert switch and modelConvertRoutine inflight dedup', () => {
@@ -36,6 +36,30 @@ describe('fbxEarlyPreconvert switch and modelConvertRoutine inflight dedup', () 
         process.env[envKey] = '1';
         refreshPerfSwitchCache();
         expect(isPerfSwitchEnabled('fbxEarlyPreconvert')).toBe(true);
+    });
+
+    it('skips early preconvert when distributedImport is enabled (mutex guard)', () => {
+        const distKey = 'COCOS_PERF_DISTRIBUTED_IMPORT';
+        const savedDist = process.env[distKey];
+        try {
+            process.env[envKey] = '1';
+            process.env[distKey] = '0';
+            refreshPerfSwitchCache();
+            expect(shouldRunEarlyFbxPreconvert()).toBe(true);
+
+            process.env[distKey] = '1';
+            refreshPerfSwitchCache();
+            expect(shouldRunEarlyFbxPreconvert()).toBe(false);
+
+            process.env[envKey] = '0';
+            process.env[distKey] = '0';
+            refreshPerfSwitchCache();
+            expect(shouldRunEarlyFbxPreconvert()).toBe(false);
+        } finally {
+            if (savedDist === undefined) delete process.env[distKey];
+            else process.env[distKey] = savedDist;
+            refreshPerfSwitchCache();
+        }
     });
 
     it('deduplicates concurrent conversions, runs printLogs once for normal caller, and writes byte-stable status cache', async () => {
