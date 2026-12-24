@@ -75,12 +75,24 @@ function sceneFields(source) {
         }
         if (nesting !== 0) throw new SyntaxError('incomplete flow map');
     }
+    let blockIndent = -1;
     for (const line of source.split(/\r?\n/)) {
         const trimmed = line.trimStart();
-        if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('- ')) continue;
+        if (!trimmed) continue;
         const indent = line.length - trimmed.length;
+        if (blockIndent >= 0) {
+            if (indent > blockIndent) continue;
+            blockIndent = -1;
+        }
+        if (trimmed.startsWith('#') || trimmed.startsWith('- ')) continue;
         while (stack.at(-1).indent >= indent) stack.pop();
         const pair = trimmed.replace(/("(?:[^"\\]|\\.)*"|'[^']*')|\s#.*/g, '$1');
+        const colon = pair.indexOf(':');
+        const rawVal = colon >= 1 ? pair.slice(colon + 1).trim() : '';
+        if (/^[|>][+-]?\d*$/.test(rawVal)) {
+            blockIndent = indent;
+            continue;
+        }
         const fields = add(stack.at(-1).fields, pair, stack.length);
         if (fields) stack.push({ indent, fields });
     }
@@ -92,24 +104,26 @@ function textBinding(scene, scripts) {
     if (nodes.get('format')?.replace(/^(['"])(.*)\1$/, '$2') !== 'tscene') return;
     const root = nodes.get('.')?.get('name')?.replace(/^(['"])(.*)\1$/, '$2') ?? path.basename(scene, '.tscene');
     function inactive(address) {
+        let cur = address.replace(/^\+/, '');
         for (;;) {
-            if (/^false$/i.test(nodes.get(address)?.get('active'))) return true;
-            const slash = address.lastIndexOf('/');
+            if (/^false$/i.test((nodes.get(cur) ?? nodes.get('+' + cur))?.get('active'))) return true;
+            const slash = cur.lastIndexOf('/');
             if (slash < 0) return false;
-            address = address.slice(0, slash);
+            cur = cur.slice(0, slash);
         }
     }
     if (inactive('.')) return;
     let match;
     for (const [address, fields] of nodes) {
         if (!(fields instanceof Map) || address.startsWith('$') || address.startsWith('-')) continue;
-        if (address.length > 140) return;
-        if (inactive(address)) continue;
+        const clean = address.replace(/^\+/, '');
+        if (clean.length > 140) return;
+        if (inactive(clean)) continue;
         for (const [key, properties] of fields) {
             const script = scripts.get(key.replace(/^\+/, '').split('~')[0]);
             if (!script || !(properties instanceof Map) || /^false$/i.test(properties.get('enabled'))) continue;
             if (match) return;
-            match = { script, location: address === '.' ? root : root + '/' + address };
+            match = { script, location: clean === '.' ? root : root + '/' + clean };
         }
     }
     return match;

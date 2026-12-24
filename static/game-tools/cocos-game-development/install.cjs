@@ -313,7 +313,7 @@ function planFiles(project, { target, layout, files, receipt, receiptHash, previ
         if (Object.hasOwn(previous, name) && !files.has(name)) {
             const dest = checkedPath(target, name);
             const old = localHash(target, name);
-            if (old === previous[name]) removals.push({ dest, old });
+            if (old !== null && matchesRelease(dest, old, previous[name], upgrade)) removals.push({ dest, old });
             else if (old !== null) {
                 kept++;
                 console.log(`场景格式已切换，保留本地修改的旧指南：${dest}`);
