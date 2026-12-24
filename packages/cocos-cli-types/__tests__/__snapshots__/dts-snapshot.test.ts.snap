@@ -649,6 +649,11 @@ declare class AssetDBManager extends EventEmitter {
     private pendingAutoRefreshResolves;
     private autoRefreshTimer?;
     private get assetBusy();
+    private activeTaskCount;
+    private exclusiveCount;
+    private exclusiveTail;
+    private idleResolvers;
+    private readonly taskContext;
     private reimportCheck;
     private assetBusyTask;
     private pluginManager;
@@ -681,7 +686,12 @@ declare class AssetDBManager extends EventEmitter {
     refresh(): Promise<unknown>;
     private _refresh;
     autoRefreshAssetLazy(pathOrUrlOrUUID: string): Promise<unknown>;
+    private _refreshLazyBatch;
     resume(): Promise<boolean>;
+    private _notifyIdleIfDrained;
+    private _waitForActiveWork;
+    runExclusive<T>(fn: () => Promise<T>): Promise<T>;
+    private _runTask;
     addTask(func: Function, args: any[]): Promise<any>;
     private _addTaskToQueue;
     step(): Promise<void>;
@@ -18359,8 +18369,13 @@ declare class PrefabService extends BaseService<IPrefabEvents> implements IPrefa
     onEditorOpened(): void;
     onEditorDisposed(): void;
     private diskReloadActive;
+    private _diskReloadWaiters;
+    private _deferredDiskReloadEvents;
+    private _writeBlocked;
+    private _awaitWriteReady;
     get reloadPending(): boolean;
     setDiskReloadActive(active: boolean): void;
+    private _flushDeferredDiskReloadEvents;
     invalidateSoftReload(): void;
     onNodeRemoved(node: Node_2): void;
     onNodeChangedInGeneralMode(node: Node_2, opts: IChangeNodeOptions, root: Node_2 | Scene | null): void;
@@ -18394,6 +18409,8 @@ declare class PrefabService extends BaseService<IPrefabEvents> implements IPrefa
     revertRemovedComponent(nodeUUID: string, fileID: string): Promise<void>;
     applyRemovedComponent(nodeUUID: string, fileID: string): Promise<void>;
     private _shouldSkipExternalSoftReload;
+    private _scheduleAssetEvent;
+    private _deferOrSchedule;
     onAssetChanged(uuid: string): Promise<void>;
     onAssetDeleted(uuid: string): Promise<void>;
     revert(nodeUuid: string): void;
