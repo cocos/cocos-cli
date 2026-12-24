@@ -54,7 +54,7 @@ export default class Launcher {
         return this.lastPendingConversionResult;
     }
 
-    private async init(hooks: LauncherConversionHooks) {
+    private async init(hooks: LauncherConversionHooks, launcherToken: symbol) {
         if (this._init) {
             return;
         }
@@ -75,24 +75,38 @@ export default class Launcher {
         checkEngineCompatibility(selectedEngine, GlobalPaths.workspace, describeEngineParts(selectedEngine.path).managed ? 'runtime' : 'web');
 
         // Only an explicit request can migrate assets. Project.open and the import packs must see the final format.
-        const { getPendingProjectFormatConversion } =
+        const pending =
             await importPackModule<typeof import('./tscene/pending-conversion')>('tscene', 'core/tscene/pending-conversion');
-        if (getPendingProjectFormatConversion(this.projectPath)) {
+        let request;
+        let result: PendingProjectFormatConversionResult | null = null;
+        try {
+            request = pending.getPendingProjectFormatConversion(this.projectPath);
+        } catch (error) {
+            result = pending.pendingConversionFailure(error);
+        }
+        if (request) {
             const { consumePendingProjectFormatConversion } =
                 await importPackModule<typeof import('../lib/tscene/tscene')>('tscene', 'lib/tscene/tscene');
-            const result = await consumePendingProjectFormatConversion(this.projectPath, {
+            const options = {
+                launcherToken,
                 enginePath: selectedEngine.path,
                 onProgress: hooks.onConversionProgress ?? this.options.onConversionProgress,
-            });
-            this.lastPendingConversionResult = result;
-            if (result) {
-                const report = hooks.onPendingConversionResult ?? this.options.onPendingConversionResult;
-                await report?.(result);
+            };
+            result = await consumePendingProjectFormatConversion(this.projectPath, options);
+        }
+        this.lastPendingConversionResult = result;
+        if (result) {
+            const report = hooks.onPendingConversionResult ?? this.options.onPendingConversionResult;
+            await report?.(result);
+            // AssetDB could regenerate missing .meta files and invalidate journal recovery.
+            if (result.outcome === 'failed' && pending.hasConversionRecovery(result.result)) {
+                throw new ProjectBackendError('CONVERSION_RECOVERY_REQUIRED',
+                    'Recover the interrupted scene format conversion before opening the project');
             }
         }
 
         // 初始化项目信息
-        this.ownership!.useProject('write');
+        this.ownership!.useProject('write', launcherToken);
         const { default: Project } = await import('./project');
         await Project.open(this.projectPath);
         this.projectOpened = true;
@@ -125,13 +139,14 @@ export default class Launcher {
         if (Launcher.active && Launcher.active !== this) throw new ProjectBackendError('PROCESS_PROJECT_CONFLICT', 'Another Launcher already owns this CLI process');
         Launcher.active = this;
         try {
-            this.ownership = await ensureProjectOwnership(this.projectPath, 'initialize');
+            const launcherToken = Symbol('Launcher.init');
+            this.ownership = await ensureProjectOwnership(this.projectPath, 'initialize', launcherToken);
             this.projectPath = this.ownership.descriptor.project;
             this.ownership.onShutdown(() => this.close());
             // Logging also writes project files, so initialize it only after ownership is acquired.
             newConsole.init(join(this.projectPath, 'temp', 'logs', 'cocos.log'), true);
             newConsole.record();
-            await this.init(options);
+            await this.init(options, launcherToken);
             // 引擎、脚本、资源数据库
             await this.startPacks(IMPORT_PACKS);
             this._import = true;

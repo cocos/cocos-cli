@@ -1,16 +1,19 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { newConsole } from '../src/core/base/console';
 import utils from '../src/core/base/utils';
-import { configurationManager } from '../src/core/configuration';
+import { configurationManager, configurationRegistry } from '../src/core/configuration';
+import { MessageType } from '../src/core/configuration/script/interface';
 import { ensureEngineParts } from '../src/core/engine/parts';
 import { selectProjectEngine } from '../src/core/engine/selection';
 import Launcher from '../src/core/launcher';
 import * as packs from '../src/core/packs';
 import project from '../src/core/project';
 import * as ownership from '../src/core/project-backend/ownership';
+import * as conversion from '../src/core/tscene/convert';
+import * as pending from '../src/core/tscene/pending-conversion';
 import * as Configuration from '../src/lib/configuration/configuration';
 import * as Project from '../src/lib/project/project';
 import * as TScene from '../src/lib/tscene/tscene';
@@ -63,6 +66,9 @@ describe('Launcher pending scene format conversion', () => {
         await launcher.close();
         jest.restoreAllMocks();
         utils.Path.unregister('project');
+        // reset() clears configuration values but leaves initialize()'s listeners registered.
+        configurationRegistry.off(MessageType.Registry, configurationManager['onRegistryConfigurationBind']);
+        configurationRegistry.off(MessageType.UnRegistry, configurationManager['onUnRegistryConfigurationBind']);
         configurationManager.reset();
         TScene.clearProjectFormatModeCache(root);
         rmSync(root, { recursive: true, force: true });
@@ -87,7 +93,7 @@ describe('Launcher pending scene format conversion', () => {
         ];
         const order = stages.map(spy => spy.mock.invocationCallOrder[0]);
         expect(order).toEqual([...order].sort((a, b) => a - b));
-        expect(acquire).toHaveBeenCalledWith(root, 'initialize');
+        expect(acquire).toHaveBeenCalledWith(root, 'initialize', expect.any(Symbol));
         expect(progress).toHaveBeenCalledWith(expect.objectContaining({ phase: 'complete' }));
         expect(hostReady).toHaveBeenCalledWith(launcher.pendingConversionResult, true, null);
         expect(launcher.pendingConversionResult).toMatchObject({ outcome: 'committed', request, requestCleared: true });
@@ -106,15 +112,93 @@ describe('Launcher pending scene format conversion', () => {
         expect(startAssets).not.toHaveBeenCalled();
     });
 
+    it('reports an unresolved journal and releases ownership before opening the project or starting AssetDB', async () => {
+        const request = TScene.requestProjectFormatConversion(root, { to: 'text' });
+        const journal = join(root, 'temp/tscene-convert-journal-interrupted.json');
+        writeFileSync(journal, '{}');
+        const open = jest.spyOn(project, 'open');
+        const report = jest.fn();
+        await expect(launcher.startup(undefined, { onPendingConversionResult: report })).rejects.toMatchObject({
+            code: 'CONVERSION_RECOVERY_REQUIRED',
+        });
+        expect(report).toHaveBeenCalledWith(expect.objectContaining({
+            request, outcome: 'failed', requestCleared: true,
+            result: expect.objectContaining({ journalPath: journal }),
+        }));
+        expect(open).not.toHaveBeenCalled();
+        expect(startAssets).not.toHaveBeenCalled();
+        expect(readFileSync(journal, 'utf8')).toBe('{}');
+        expect(await ownership.currentProjectOwnership()).toBeUndefined();
+        expect(readdirSync(join(root, 'temp/.cocos-cli-project-access'))).toEqual([]);
+    });
+
+    it.each([
+        { backupDir: 'temp/backup' },
+        { writtenFiles: ['assets/Main.tscene'] },
+        { migration: { scope: 'project' as const, dryRun: false, rekeyed: false, updatedFiles: [], writtenFiles: ['assets/Main.tscene'] } },
+    ])('blocks import after a failed commit with surviving recovery data %j', async recovery => {
+        TScene.requestProjectFormatConversion(root, { to: 'text' });
+        jest.spyOn(conversion, 'convertAssets').mockImplementationOnce((_target, args) => {
+            args.onProgress?.({ phase: 'committing' });
+            return { committed: false, status: 'error', files: [], diagnostics: [], ...recovery };
+        });
+        await expect(launcher.import()).rejects.toMatchObject({ code: 'CONVERSION_RECOVERY_REQUIRED' });
+        expect(startAssets).not.toHaveBeenCalled();
+        expect(await ownership.currentProjectOwnership()).toBeUndefined();
+    });
+
+    it.each(['getPendingProjectFormatConversion', 'claimPendingConversion'] as const)(
+        'reports a failure in %s without clearing the request or aborting startup', async operation => {
+            const request = TScene.requestProjectFormatConversion(root, { to: 'text' });
+            jest.spyOn(pending, operation).mockImplementationOnce(() => { throw new Error('request unavailable'); });
+            const report = jest.fn();
+            await launcher.startup(undefined, { onPendingConversionResult: report });
+            expect(report).toHaveBeenCalledWith(expect.objectContaining({
+                outcome: 'failed', requestCleared: false,
+                result: expect.objectContaining({ committed: false, message: expect.stringContaining('request unavailable') }),
+            }));
+            expect(launcher.pendingConversionResult).toBe(report.mock.calls[0][0]);
+            expect(TScene.getPendingProjectFormatConversion(root)).toEqual(request);
+            expect(startAssets).toHaveBeenCalledTimes(1);
+            expect(progress).not.toHaveBeenCalled();
+        },
+    );
+
+    it('keeps the launcher lease reserved while awaiting the host before Project.open', async () => {
+        TScene.requestProjectFormatConversion(root, { to: 'text' });
+        const attempts: TScene.ConvertResult[] = [];
+        const report = jest.fn(async () => {
+            const replacement = TScene.requestProjectFormatConversion(root, { to: 'json' });
+            attempts.push(TScene.convertProject(root, { enginePath, to: 'json' }));
+            await expect(TScene.consumePendingProjectFormatConversion(root, { enginePath })).resolves.toMatchObject({
+                outcome: 'blocked-preflight', requestCleared: false, result: { committed: false },
+            });
+            expect(TScene.getPendingProjectFormatConversion(root)).toEqual(replacement);
+        });
+        await launcher.import({
+            onConversionProgress(event) {
+                if (event.phase === 'complete') attempts.push(TScene.convertProject(root, { enginePath, to: 'json' }));
+            },
+            onPendingConversionResult: report,
+        });
+        expect(report).toHaveBeenCalledTimes(1);
+        expect(attempts).toHaveLength(2);
+        for (const attempt of attempts) {
+            expect(attempt).toMatchObject({ committed: false, status: 'error', message: expect.stringContaining('PROJECT_BUSY') });
+        }
+        expect((await Project.getInfo()).sceneFormat).toBe('text');
+    });
+
     it('does not rewrite a project while another backend can write to it', async () => {
         const peer = await ownership.ProjectBackendLease.acquire(root);
         try {
-            TScene.requestProjectFormatConversion(root, { to: 'text' });
+            const request = TScene.requestProjectFormatConversion(root, { to: 'text' });
             await launcher.import();
             expect(launcher.pendingConversionResult).toMatchObject({
-                outcome: 'blocked-preflight', requestCleared: true,
+                outcome: 'blocked-preflight', requestCleared: false,
                 result: { committed: false, message: expect.stringContaining('exclusive access') },
             });
+            expect(TScene.getPendingProjectFormatConversion(root)).toEqual(request);
             expect(readFileSync(join(root, 'assets/Main.scene'), 'utf8')).toBe(source);
             expect((await Project.getInfo()).sceneFormat).toBe('json');
         } finally {
@@ -124,7 +208,7 @@ describe('Launcher pending scene format conversion', () => {
 
     it('excludes new backend writers for the duration of offline conversion', async () => {
         await ownership.withProjectConversionAccess(root, async () => {
-            await expect(ownership.ProjectBackendLease.acquire(root)).rejects.toMatchObject({ code: 'PROJECT_BUSY' });
+            await expect(ownership.ProjectBackendLease.acquire(root)).rejects.toMatchObject({ code: 'PROJECT_CONVERTING' });
         });
         await launcher.import();
         expect(startAssets).toHaveBeenCalledTimes(1);
@@ -132,13 +216,18 @@ describe('Launcher pending scene format conversion', () => {
 
     it('allows conversion after Configuration.init but blocks it once import has started writers', async () => {
         await Configuration.init(root);
+        expect(TScene.convertProject(root, { enginePath, to: 'json' })).toMatchObject({ alreadySatisfied: true, status: 'ok' });
         TScene.requestProjectFormatConversion(root, { to: 'text' });
         await expect(TScene.consumePendingProjectFormatConversion(root, { enginePath })).resolves.toMatchObject({ outcome: 'committed' });
         await launcher.import();
-        TScene.requestProjectFormatConversion(root, { to: 'json' });
-        await expect(TScene.consumePendingProjectFormatConversion(root, { enginePath })).resolves.toMatchObject({
-            outcome: 'blocked-preflight', requestCleared: true, result: { committed: false },
+        expect(TScene.convertProject(root, { enginePath, to: 'json' })).toMatchObject({
+            committed: false, status: 'error', message: expect.stringContaining('PROJECT_BUSY'),
         });
+        const request = TScene.requestProjectFormatConversion(root, { to: 'json' });
+        await expect(TScene.consumePendingProjectFormatConversion(root, { enginePath })).resolves.toMatchObject({
+            outcome: 'blocked-preflight', requestCleared: false, result: { committed: false },
+        });
+        expect(TScene.getPendingProjectFormatConversion(root)).toEqual(request);
         expect((await Project.getInfo()).sceneFormat).toBe('text');
         expect(existsSync(join(root, 'assets/Main.tscene'))).toBe(true);
     });

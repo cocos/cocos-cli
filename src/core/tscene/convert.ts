@@ -15,6 +15,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { MetadataView } from '../metadata';
+import { acquireProjectConversionAccessSync, ProjectBackendError } from '../project-backend/ownership';
 import { backfillAssetUuids } from './backfill';
 import { DiagnosticCode } from './codes';
 import type { JsonObject, SceneKind } from './common';
@@ -95,6 +96,8 @@ export interface ConvertResult {
         dryRun: boolean;
         rekeyed: boolean;
         updatedFiles: string[];
+        /** Files still on disk after an incomplete rollback, if reported by the migration. */
+        writtenFiles?: string[];
     };
 }
 
@@ -1230,15 +1233,35 @@ function convertInPlace(target: ConvertTarget, args: ConvertArgs): ConvertResult
     }
     const blocked = checkJournals(projectPath);
     if (blocked) return blocked;
-    const lock = args.dryRun ? undefined : takeConversionLock(projectPath);
-    if (typeof lock === 'string') {
-        return { committed: false, status: 'error', message: lock, files: [], diagnostics: [] };
-    }
+    let access: ReturnType<typeof acquireProjectConversionAccessSync> | undefined;
+    let lock: ReturnType<typeof takeConversionLock> | undefined;
     try {
-        return (lock && checkJournals(projectPath)) ?? runInPlaceConversion(target, args);
+        if (args.dryRun) return runInPlaceConversion(target, args);
+        access = acquireProjectConversionAccessSync(projectPath);
+        lock = takeConversionLock(projectPath);
+        if (typeof lock === 'string') {
+            return { committed: false, status: 'error', message: lock, files: [], diagnostics: [] };
+        }
+        // Synchronous work can keep the timer from running. Renew between files as well.
+        const { refresh } = access;
+        return checkJournals(projectPath) ?? runInPlaceConversion(target, {
+            ...args,
+            onProgress(event) {
+                refresh();
+                args.onProgress?.(event);
+                // A blocking host callback may itself outlast the marker lease.
+                refresh();
+            },
+        });
+    } catch (error) {
+        const message = error instanceof ProjectBackendError
+            ? `Project is busy (PROJECT_BUSY): ${error.message}`
+            : error instanceof Error ? error.message : String(error);
+        return { committed: false, status: 'error', message, files: [], diagnostics: [] };
     } finally {
         clearProjectFormatModeCache();
-        lock?.release();
+        if (typeof lock !== 'string') lock?.release();
+        access?.release();
     }
 }
 
@@ -1806,7 +1829,7 @@ function commitMigration(
         if (rollbackFailures.length === 0) {
             try { if (plan.length) rmSync(backup, { recursive: true, force: true }); } catch { /* ignore */ }
             try { rmSync(journalPath, { force: true }); } catch { /* ignore */ }
-            return { ...result, status: 'error', message: 'Nothing was changed: ' + String(error) };
+            return { ...result, ...recovery(), status: 'error', message: 'Nothing was changed: ' + String(error) };
         }
         return {
             ...result, ...recovery(), status: 'error',

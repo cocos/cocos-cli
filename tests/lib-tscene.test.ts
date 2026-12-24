@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { assetDBManager, assetManager } from '../src/core/assets';
 import { assertProjectFormatAllowsPath, resolveFreshProjectFormatMode } from '../src/core/tscene/format-registry';
 import { DiagnosticCode } from '../src/core/tscene/codes';
 import { convertAssets } from '../src/core/tscene/convert';
+import { withProjectConversionAccess } from '../src/core/project-backend/ownership';
 import * as runtimeHost from '../src/core/metadata/runtime/host';
 import { getEngineSelection } from '../src/global';
 import { Configuration, TScene } from '../src/lib/index';
@@ -249,6 +250,74 @@ describe('TScene SDK facade (src/lib/tscene)', () => {
         expect(existsSync(join(projectPath, 'assets/Enemy.prefab'))).toBe(true);
         expect(existsSync(join(projectPath, 'assets/Enemy.tprefab'))).toBe(false);
         expect(TScene.readExplicitProjectFormatMode(projectPath)).toBeUndefined();
+    });
+
+    it.each(['backend', 'conversion'])('rejects synchronous writes beside a live %s marker but allows dry runs', mode => {
+        const root = createTempProject({ sceneFormat: 'json' });
+        tempDirs.push(root);
+        writeJsonSceneAndPrefab(root);
+        const dir = join(root, 'temp/.cocos-cli-project-access');
+        mkdirSync(dir, { recursive: true });
+        const peer = `${mode}-${process.pid}-deadbeef`;
+        writeFileSync(join(dir, peer), '');
+        expect(TScene.convertProject(root)).toMatchObject({
+            committed: false, status: 'error', message: expect.stringContaining('Project is busy (PROJECT_BUSY)'),
+        });
+        expect(TScene.convert(root, { inPlace: true, dryRun: true })).toMatchObject({ status: 'ok', committed: false });
+        expect(readdirSync(dir)).toEqual([peer]);
+        expect(existsSync(join(root, 'assets/Main.scene'))).toBe(true);
+        expect(TScene.readExplicitProjectFormatMode(root)).toBe('json');
+    });
+
+    it('publishes a synchronous conversion marker during writes and releases it afterwards', () => {
+        const root = createTempProject({ sceneFormat: 'json' });
+        tempDirs.push(root);
+        const dir = join(root, 'temp/.cocos-cli-project-access');
+        mkdirSync(dir, { recursive: true });
+        const markers: string[] = [];
+        const result = TScene.convert(root, {
+            inPlace: true,
+            onProgress(event) {
+                if (event.phase === 'committing' && event.completed === 0) markers.push(...readdirSync(dir));
+            },
+        });
+        expect(result.committed).toBe(true);
+        expect(markers).toEqual([expect.stringMatching(new RegExp(`^conversion-${process.pid}-`))]);
+        expect(readdirSync(dir)).toEqual([]);
+    });
+
+    it('only lets the caller holding async conversion access reuse it synchronously', async () => {
+        const root = createTempProject({ sceneFormat: 'json' });
+        tempDirs.push(root);
+        const applying = withProjectConversionAccess(root, async () => {
+            await Promise.resolve();
+            return TScene.convertProject(root);
+        });
+        expect(TScene.convertProject(root)).toMatchObject({
+            committed: false, status: 'error', message: expect.stringContaining('PROJECT_BUSY'),
+        });
+        await expect(applying).resolves.toMatchObject({ committed: true, status: 'ok' });
+    });
+
+    it('stops before writing if a long progress callback loses the conversion marker', () => {
+        const root = createTempProject({ sceneFormat: 'json' });
+        tempDirs.push(root);
+        const dir = join(root, 'temp/.cocos-cli-project-access');
+        jest.useFakeTimers();
+        try {
+            const result = TScene.convertProject(root, {
+                onProgress(event) {
+                    if (event.phase !== 'committing' || event.completed !== 0) return;
+                    // Simulate a blocked event loop and a peer reclaiming the expired marker.
+                    jest.setSystemTime(Date.now() + 31_000);
+                    rmSync(join(dir, readdirSync(dir)[0]));
+                },
+            });
+            expect(result).toMatchObject({ committed: false, status: 'error' });
+            expect(TScene.readExplicitProjectFormatMode(root)).toBe('json');
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it.each([true, false])('reports ordered project conversion progress (dryRun=%s)', dryRun => {

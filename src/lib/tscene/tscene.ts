@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { EngineSdkConfiguration } from '../../core/engine/selection';
@@ -12,8 +13,8 @@ import {
 import { convertAssets } from '../../core/tscene/convert';
 import { ProjectBackendError, withProjectConversionAccess } from '../../core/project-backend/ownership';
 import {
-    claimPendingConversion, conversionOutcome,
-    type ConsumePendingConversionOptions, type PendingProjectFormatConversionResult,
+    claimPendingConversion, conversionOutcome, getPendingProjectFormatConversion, pendingConversionFailure,
+    type ConsumePendingConversionOptions, type PendingProjectFormatConversionRequest, type PendingProjectFormatConversionResult,
 } from '../../core/tscene/pending-conversion';
 import type {
     ConvertArgs,
@@ -251,29 +252,39 @@ export function convertProject(projectPath: string, options: ConvertProjectOptio
 export async function consumePendingProjectFormatConversion(
     projectPath: string, options: ConsumePendingConversionOptions = {},
 ): Promise<PendingProjectFormatConversionResult | null> {
-    const request = claimPendingConversion(projectPath);
-    if (!request) return null;
-    const claimed = { request, requestCleared: true };
+    let request: PendingProjectFormatConversionRequest | null = null;
+    let requestCleared = false;
     try {
-        let commitStarted = false;
-        const result = await withProjectConversionAccess(projectPath, async () => {
-            const { enginePath, onProgress } = options;
+        request = getPendingProjectFormatConversion(projectPath);
+        if (!request) return null;
+        // Only Launcher supplies the private token for its reserved initialization lease.
+        const { enginePath, launcherToken }: ConsumePendingConversionOptions & { launcherToken?: symbol } = options;
+        // Host callbacks must not inherit permission to start another synchronous migration.
+        const onProgress = options.onProgress && AsyncLocalStorage.bind(options.onProgress);
+        return await withProjectConversionAccess(projectPath, async () => {
+            // A competing converter may have queued a replacement while preparing metadata.
+            const claimed = claimPendingConversion(projectPath);
+            if (!claimed) return null;
+            request = claimed;
+            requestCleared = true;
             await prepareTsceneMetadata(projectPath, { enginePath });
-            return convertProject(projectPath, {
-                to: request.to, quantize: request.quantize, requireComplete: true, enginePath,
+            let commitStarted = false;
+            const result = convertProject(projectPath, {
+                to: claimed.to, quantize: claimed.quantize, requireComplete: true, enginePath,
                 onProgress(event) {
                     if (event.phase === 'committing') commitStarted = true;
                     return onProgress?.(event);
                 },
             });
-        });
-        return { ...claimed, result, outcome: conversionOutcome(result, commitStarted) };
+            return { request: claimed, requestCleared, result, outcome: conversionOutcome(result, commitStarted) };
+        }, launcherToken);
     } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return {
-            ...claimed, outcome: error instanceof ProjectBackendError && error.code === 'PROJECT_BUSY' ? 'blocked-preflight' : 'failed',
-            result: { committed: false, status: 'error', files: [], diagnostics: [], message },
-        };
+        const failure = pendingConversionFailure(error, request, requestCleared);
+        if (error instanceof ProjectBackendError && (error.code === 'PROJECT_BUSY' || error.code === 'PROJECT_CONVERTING')) {
+            failure.outcome = 'blocked-preflight';
+            failure.result.message = `${error.code}: ${error.message}`;
+        }
+        return failure;
     }
 }
 

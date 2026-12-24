@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { configurationManager } from '../src/core/configuration';
+import { withProjectConversionAccess } from '../src/core/project-backend/ownership';
 import { Configuration, TScene } from '../src/lib/index';
 
 const enginePath = resolve(__dirname, '../packages/engine');
@@ -85,7 +86,6 @@ describe('pending project format conversion', () => {
 
     it('keeps the previous request if atomic replacement fails', () => {
         const original = TScene.requestProjectFormatConversion(root, { to: 'text' });
-        const fs: typeof import('node:fs') = require('node:fs');
         const rename = fs.renameSync;
         jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
             if (String(to).endsWith('pending-scene-format-conversion.json')) throw new Error('failed replacement');
@@ -93,6 +93,65 @@ describe('pending project format conversion', () => {
         });
         expect(() => TScene.requestProjectFormatConversion(root, { to: 'json' })).toThrow(/failed replacement/);
         expect(TScene.getPendingProjectFormatConversion(root)).toEqual(original);
+    });
+
+    it('retries transient file locks when publishing, claiming and reading a request', async () => {
+        const { renameSync, readFileSync } = fs;
+        let publishes = 0, claims = 0, reads = 0;
+        jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+            if (to === pending && ++publishes === 1) throw Object.assign(new Error('locked'), { code: 'EPERM' });
+            if (from === pending && ++claims === 1) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+            renameSync(from, to);
+        });
+        jest.spyOn(fs, 'readFileSync').mockImplementation((...args) => {
+            if (String(args[0]).endsWith('.claimed') && ++reads === 1) {
+                throw Object.assign(new Error('locked'), { code: 'EACCES' });
+            }
+            return readFileSync(...args);
+        });
+        const request = TScene.requestProjectFormatConversion(root, { to: 'json' });
+        await expect(TScene.consumePendingProjectFormatConversion(root, { enginePath })).resolves.toMatchObject({
+            request, outcome: 'already-satisfied', requestCleared: true,
+        });
+        expect({ publishes, claims, reads }).toEqual({ publishes: 2, claims: 2, reads: 2 });
+    });
+
+    it('returns a failed result and leaves the request queued when a claim stays locked', async () => {
+        const request = TScene.requestProjectFormatConversion(root, { to: 'text' });
+        const rename = fs.renameSync;
+        let attempts = 0;
+        jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+            if (from === pending) {
+                attempts++;
+                throw Object.assign(new Error('claim locked'), { code: 'EBUSY' });
+            }
+            rename(from, to);
+        });
+        await expect(TScene.consumePendingProjectFormatConversion(root)).resolves.toMatchObject({
+            outcome: 'failed', requestCleared: false,
+            result: { committed: false, status: 'error', message: expect.stringContaining('claim locked') },
+        });
+        expect(attempts).toBe(4);
+        expect(TScene.getPendingProjectFormatConversion(root)).toEqual(request);
+    });
+
+    it.each([false, true])('preserves the queue after a claimed read fails (replacement %s)', async replace => {
+        let queued = TScene.requestProjectFormatConversion(root, { to: 'text' });
+        const read = fs.readFileSync;
+        let attempts = 0;
+        jest.spyOn(fs, 'readFileSync').mockImplementation((...args) => {
+            if (String(args[0]).endsWith('.claimed')) {
+                attempts++;
+                if (replace) queued = TScene.requestProjectFormatConversion(root, { to: 'json' });
+                throw Object.assign(new Error('cannot read claim'), { code: 'EIO' });
+            }
+            return read(...args);
+        });
+        await expect(TScene.consumePendingProjectFormatConversion(root)).resolves.toMatchObject({
+            outcome: 'failed', requestCleared: false, result: { message: expect.stringContaining('cannot read claim') },
+        });
+        expect(attempts).toBe(1);
+        expect(TScene.getPendingProjectFormatConversion(root)).toEqual(queued);
     });
 
     it('does not execute malformed or unsupported requests', async () => {
@@ -145,8 +204,14 @@ describe('pending project format conversion', () => {
         const first = TScene.requestProjectFormatConversion(root, { to: 'text' });
         const applying = TScene.consumePendingProjectFormatConversion(root, { enginePath });
         expect(existsSync(pending)).toBe(false);
-        await expect(TScene.consumePendingProjectFormatConversion(root)).resolves.toBeNull();
+        const whileEmpty = TScene.consumePendingProjectFormatConversion(root);
         const replacement = TScene.requestProjectFormatConversion(root, { to: 'json' });
+        const competing = TScene.consumePendingProjectFormatConversion(root, { enginePath });
+        await expect(whileEmpty).resolves.toBeNull();
+        await expect(competing).resolves.toMatchObject({
+            request: replacement, outcome: 'blocked-preflight', requestCleared: false,
+            result: { committed: false, message: expect.stringContaining('PROJECT_CONVERTING') },
+        });
         await expect(applying).resolves.toMatchObject({ request: first, outcome: 'committed', requestCleared: true });
         expect(TScene.getPendingProjectFormatConversion(root)).toEqual(replacement);
         await expect(TScene.consumePendingProjectFormatConversion(root, { enginePath })).resolves.toMatchObject({
@@ -155,6 +220,34 @@ describe('pending project format conversion', () => {
         expect(existsSync(source)).toBe(true);
         expect(TScene.resolveProjectFormatMode(root)).toBe('json');
         await expectCleared();
+    });
+
+    it('renews the marker, reclaims an expired marker with a live PID and releases the timer', async () => {
+        const dir = join(root, 'temp/.cocos-cli-project-access');
+        mkdirSync(dir, { recursive: true });
+        const peer = join(dir, `conversion-${process.ppid}-deadbeef`);
+        jest.useFakeTimers();
+        try {
+            const createdAt = Date.now();
+            writeFileSync(peer, JSON.stringify({ pid: process.ppid, createdAt, updatedAt: createdAt, ttlMs: 30_000 }));
+            await expect(withProjectConversionAccess(root, async () => undefined)).rejects.toMatchObject({ code: 'PROJECT_CONVERTING' });
+            expect(fs.readdirSync(dir)).toHaveLength(1);
+            jest.advanceTimersByTime(30_001);
+            await withProjectConversionAccess(root, async () => {
+                expect(existsSync(peer)).toBe(false);
+                const [name] = fs.readdirSync(dir);
+                expect(name).toMatch(new RegExp(`^conversion-${process.pid}-`));
+                const marker = () => JSON.parse(readFileSync(join(dir, name), 'utf8'));
+                const initial = { pid: process.pid, createdAt: Date.now(), updatedAt: Date.now(), ttlMs: 30_000 };
+                expect(marker()).toEqual(initial);
+                jest.advanceTimersByTime(40_000);
+                expect(marker()).toEqual({ ...initial, updatedAt: Date.now() });
+            });
+            expect(fs.readdirSync(dir)).toEqual([]);
+            expect(jest.getTimerCount()).toBe(0);
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('reports unresolved recovery journals as a failure without discarding recovery information', async () => {
@@ -201,7 +294,6 @@ describe('pending project format conversion', () => {
     it.each([false, true])('reports a commit failure even after rollback (rollback failed %s)', async failRollback => {
         writeScene();
         const request = TScene.requestProjectFormatConversion(root, { to: 'text' });
-        const fs: typeof import('node:fs') = require('node:fs');
         const rename = fs.renameSync;
         jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
             // The source is set aside only after new assets, metadata and settings have been written.

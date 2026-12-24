@@ -12898,6 +12898,7 @@ export declare interface ConvertResult {
         dryRun: boolean;
         rekeyed: boolean;
         updatedFiles: string[];
+        writtenFiles?: string[];
     };
 }
 export declare interface ConvertTarget {
@@ -14132,7 +14133,7 @@ export declare interface PendingProjectFormatConversionRequest {
 }
 export declare interface PendingProjectFormatConversionResult {
     outcome: PendingConversionOutcome;
-    request: PendingProjectFormatConversionRequest;
+    request: PendingProjectFormatConversionRequest | null;
     result: ConvertResult;
     requestCleared: boolean;
 }
@@ -20664,6 +20665,7 @@ export declare interface ConvertResult {
         dryRun: boolean;
         rekeyed: boolean;
         updatedFiles: string[];
+        writtenFiles?: string[];
     };
 }
 export declare interface ConvertTarget {
@@ -20795,7 +20797,7 @@ export declare interface PendingProjectFormatConversionRequest {
 }
 export declare interface PendingProjectFormatConversionResult {
     outcome: PendingConversionOutcome;
-    request: PendingProjectFormatConversionRequest;
+    request: PendingProjectFormatConversionRequest | null;
     result: ConvertResult;
     requestCleared: boolean;
 }

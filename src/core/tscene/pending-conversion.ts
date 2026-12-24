@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { ConvertFormat, ConvertProgressEvent, ConvertResult } from './convert';
 
@@ -20,10 +20,21 @@ export type PendingConversionOutcome = 'committed' | 'already-satisfied' | 'bloc
 
 export interface PendingProjectFormatConversionResult {
     outcome: PendingConversionOutcome;
-    request: PendingProjectFormatConversionRequest;
+    /** Null if the pending request could not be read. */
+    request: PendingProjectFormatConversionRequest | null;
     result: ConvertResult;
     /** The consumed request cannot run again on the next startup. */
     requestCleared: boolean;
+}
+
+export function pendingConversionFailure(
+    error: unknown, request: PendingProjectFormatConversionRequest | null = null, requestCleared = false,
+): PendingProjectFormatConversionResult {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+        request, requestCleared, outcome: 'failed',
+        result: { committed: false, status: 'error', files: [], diagnostics: [], message },
+    };
 }
 
 function requestPath(projectPath: string): string {
@@ -34,6 +45,19 @@ function requestPath(projectPath: string): string {
 function validOptions(options: { to?: unknown; quantize?: unknown }): boolean {
     return (options?.to === 'text' || options?.to === 'json')
         && (options.quantize === undefined || typeof options.quantize === 'boolean');
+}
+
+// Windows can briefly lock a request during a scan. Bound the synchronous wait to 70 ms.
+function retryFileOperation<T>(operation: () => T): T {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return operation();
+        } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code;
+            if (attempt >= 3 || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) throw error;
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * 2 ** attempt);
+        }
+    }
 }
 
 function remove(file: string): boolean {
@@ -61,7 +85,7 @@ export function requestProjectFormatConversion(
     const temporary = `${file}.${request.requestId}.tmp`;
     try {
         writeFileSync(temporary, JSON.stringify(request), { flag: 'wx', mode: 0o600 });
-        renameSync(temporary, file);
+        retryFileOperation(() => renameSync(temporary, file));
     } finally {
         remove(temporary);
     }
@@ -70,7 +94,7 @@ export function requestProjectFormatConversion(
 
 function readRequest(file: string): PendingProjectFormatConversionRequest | null {
     try {
-        const value = JSON.parse(readFileSync(file, 'utf8'));
+        const value = JSON.parse(retryFileOperation(() => readFileSync(file, 'utf8')));
         if (value?.version !== 1 || !validOptions(value)
             || typeof value.requestId !== 'string' || !value.requestId.trim()
             || typeof value.requestedAt !== 'string' || !Number.isFinite(Date.parse(value.requestedAt))) return null;
@@ -94,16 +118,29 @@ export function claimPendingConversion(projectPath: string): PendingProjectForma
     const file = requestPath(projectPath);
     const claimed = `${file}.${randomUUID()}.claimed`;
     try {
-        renameSync(file, claimed);
+        retryFileOperation(() => renameSync(file, claimed));
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
         throw error;
     }
     try {
-        return readRequest(claimed);
-    } finally {
+        const request = readRequest(claimed);
         remove(claimed);
+        return request;
+    } catch (error) {
+        // Restore an unreadable claim atomically without overwriting a newly queued request.
+        try {
+            linkSync(claimed, file);
+        } catch (restoreError) {
+            if ((restoreError as NodeJS.ErrnoException).code !== 'EEXIST') throw restoreError;
+        }
+        remove(claimed);
+        throw error;
     }
+}
+
+export function hasConversionRecovery(result: ConvertResult): boolean {
+    return Boolean(result.journalPath || result.backupDir || result.writtenFiles?.length || result.migration?.writtenFiles?.length);
 }
 
 export function conversionOutcome(result: ConvertResult, commitStarted: boolean): PendingConversionOutcome {
@@ -111,7 +148,7 @@ export function conversionOutcome(result: ConvertResult, commitStarted: boolean)
     if (result.status === 'ok' && result.alreadySatisfied) return 'already-satisfied';
     // A successful rollback removes its journal and backup. The write boundary,
     // not the presence of recovery files or the wording of an error, distinguishes it.
-    if (!commitStarted && !result.backupDir && !result.journalPath && !result.writtenFiles?.length
+    if (!commitStarted && !hasConversionRecovery(result)
         && (result.status === 'incomplete' || result.status === 'error')) return 'blocked-preflight';
     return 'failed';
 }
