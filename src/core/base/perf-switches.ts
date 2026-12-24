@@ -13,7 +13,7 @@ export interface PerfSwitchDescriptor {
 export const PERF_SWITCH_DEFINITIONS = {
     assetResetFastDelete: {
         key: 'COCOS_PERF_ASSET_RESET_FAST_DELETE',
-        defaultEnabled: true,
+        defaultEnabled: false,
         description: '资产删除快路径：1) VirtualAsset.reset 对 isExtname 项跳过 fsExists 预检直接经 fsDelete 删除（meta.files 循环后统一置空，消除冷启动对 library 不存在旧文件的上万次异步 stat 预检往返），公共 deleteFromLibrary 与 provider 分发保持不变；2) LocalAssetFileSystemProvider.delete 用原生 fs.promises.rm({force:true, recursive:true, maxRetries:3, retryDelay:100}) 替代 fs-extra 老版 rimraf（消除 defaults 12 项绑定、assert、graceful-fs 与 universalify 多层包装，保留 ENOENT 幂等与 Windows 重试语义）。设 0 恢复原预检与 rimraf 路径',
     },
     scenePrewarmPreloadServices: {

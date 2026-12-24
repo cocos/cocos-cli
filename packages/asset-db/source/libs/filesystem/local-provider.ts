@@ -7,7 +7,7 @@ import { IAssetDeleteOptions, IAssetFileSystemProvider, IAssetRenameOptions, IAs
 
 export const ASSET_FS_WRITE_FASTPATH_DEFAULT = true;
 const ASSET_FS_WRITE_FASTPATH_KEY = 'COCOS_PERF_ASSET_FS_WRITE_FASTPATH';
-export const ASSET_RESET_FAST_DELETE_DEFAULT = true;
+export const ASSET_RESET_FAST_DELETE_DEFAULT = false;
 const ASSET_RESET_FAST_DELETE_KEY = 'COCOS_PERF_ASSET_RESET_FAST_DELETE';
 const FALSY_VALUES = ['0', 'false', 'off', 'no'];
 const rmFileOrDir = (fsPromises as unknown as {

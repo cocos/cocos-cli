@@ -77,7 +77,7 @@ describe('assetResetFastDelete delete fastpath', () => {
     });
 
     it('is defaultEnabled: true in central governance and local helper stays in sync', () => {
-        expect(ASSET_RESET_FAST_DELETE_DEFAULT).toBe(true);
+        expect(ASSET_RESET_FAST_DELETE_DEFAULT).toBe(false);
         for (const raw of [undefined, '', '0', 'false', 'off', 'no', ' Off ', '1', 'true']) {
             if (raw === undefined) delete process.env[switchKey];
             else process.env[switchKey] = raw;
@@ -86,7 +86,7 @@ describe('assetResetFastDelete delete fastpath', () => {
         }
         delete process.env[switchKey];
         refreshPerfSwitchCache();
-        expect(isPerfSwitchEnabled('assetResetFastDelete')).toBe(true);
+        expect(isPerfSwitchEnabled('assetResetFastDelete')).toBe(false);
     });
 
     it('provider.delete removes files and nested dirs and resolves for missing paths in both modes', async () => {
