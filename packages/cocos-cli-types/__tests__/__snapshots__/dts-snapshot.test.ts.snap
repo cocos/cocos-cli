@@ -8828,6 +8828,7 @@ export declare type IAnimationValue = string | number | boolean | null | undefin
 };
 export declare interface IApplyPrefabChangesParams {
     nodePath: string;
+    expectedCanvas?: IExpectedCanvas;
 }
 export declare interface IAssetInfo {
     name: string;
@@ -9104,6 +9105,7 @@ export declare interface ICreatePrefabFromNodeParams {
     overwrite?: boolean;
     expectedTargetUrl?: string;
     expectedDigest?: string;
+    expectedCanvas?: IExpectedCanvas;
 }
 export declare type ICreateType = typeof CREATE_TYPES[number];
 export declare interface ICustomLayerConfig {
@@ -9995,6 +9997,7 @@ export declare interface IReorderParams {
 }
 export declare interface IRevertToPrefabParams {
     nodePath: string;
+    expectedCanvas?: IExpectedCanvas;
 }
 export declare interface ISaveOptions {
     reopen?: boolean;
@@ -10384,10 +10387,12 @@ export declare interface IUndoService {
 export declare interface IUnlinkPrefabParams {
     nodePath: string;
     removeNested?: boolean;
+    expectedCanvas?: IExpectedCanvas;
 }
 export declare interface IUnpackPrefabInstanceParams {
     nodePath: string;
     recursive?: boolean;
+    expectedCanvas?: IExpectedCanvas;
 }
 export declare interface IUpdateCreateDragParams {
     sessionId: string;
@@ -18408,6 +18413,7 @@ declare class PrefabService extends BaseService<IPrefabEvents> implements IPrefa
     private _deferredDiskReloadEvents;
     private _writeBlocked;
     private _awaitWriteReady;
+    private _withWrite;
     get reloadPending(): boolean;
     setDiskReloadActive(active: boolean): void;
     private _flushDeferredDiskReloadEvents;

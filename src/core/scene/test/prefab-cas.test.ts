@@ -56,7 +56,7 @@ jest.mock('../scene-process/service/undo/commands/prefab-command-utils', () => (
     replacePrefabNodeSnapshot: jest.fn(async () => ({ success: true })),
 }));
 import { ReloadResult } from '../common';
-import { canvasRevision } from '../scene-process/service/core/canvas-revision';
+import { canvasRevision, runtimeIdOf } from '../scene-process/service/core/canvas-revision';
 import { Service } from '../scene-process/service/core';
 import { EditorService } from '../scene-process/service/editor';
 import { PrefabService } from '../scene-process/service/prefab';
@@ -113,7 +113,7 @@ describe('text prefab writes', () => {
                 return 'source-' + disk;
             }
             if (method === 'queryTextSourceDigest') return disk;
-            if (method === 'resolveCreateTarget') return { targetUrl: source, exists: true };
+            if (method === 'resolveCreateTarget') return { targetUrl: source, exists: !!disk };
             if (method === 'saveAsset' || method === 'createAsset') await beforeWrite();
             if (method === 'saveAsset') {
                 saved(...args);
@@ -147,6 +147,164 @@ describe('text prefab writes', () => {
     });
     afterEach(() => jest.restoreAllMocks());
     afterAll(() => { (global as any).EditorExtends = previousEditor; });
+
+    describe('source canvas binding', () => {
+        const stale = { code: 'STALE_SNAPSHOT', message: expect.stringMatching(/^Stale canvas snapshot:/) };
+        const expectedCanvas = () => ({
+            ...mockEditor.getEditorSession(), runtimeId: runtimeIdOf(mockEditor), editRevision: canvasRevision.value,
+        });
+
+        beforeEach(() => {
+            jest.spyOn(console, 'error').mockImplementation(() => {});
+        });
+
+        it.each([false, true])('rejects a create queued during a successful disk reload (overwrite=%s)', async overwrite => {
+            const service = mockPrefabService = new PrefabService();
+            const editor = new EditorService();
+            editor.setImplicitSaveCheckConflict(true);
+            editor.seedSessionGeneration(1);
+            editor['currentEditorUuid'] = 'scene';
+            Object.assign(editor, { emitInternal: jest.fn(), broadcast: jest.fn() });
+            jest.spyOn(mockEditor, 'getEditorSession').mockImplementation(() => ({
+                uuid: 'scene', generation: editor.getEditorSession().generation,
+            }));
+            const scene = { uuid: 'scene', file: 'Main.tscene', url: 'db://assets/Main.tscene', imported: true };
+            mockRequest.mockResolvedValueOnce(scene);
+            const target = overwrite ? 'opened' : '';
+            disk = target;
+            mockNode.children[0].name = 'OriginalOnly';
+            const replacement = structuredClone(mockNode);
+            replacement.children[0].name = 'ReplacementOnly';
+            const nodes = (global as any).EditorExtends.Node;
+            const lookup = jest.spyOn(nodes, 'getNodeUuidByPathOrThrow');
+            const getNode = jest.spyOn(nodes, 'getNode');
+            editor['editorMap'].set('scene', {
+                prepareReloadFromDisk: async () => replacement,
+                commitReloadFromDisk: async () => {
+                    getNode.mockReturnValue(replacement);
+                    return { entity: replacement };
+                },
+            } as any);
+            let started!: () => void;
+            let resume!: () => void;
+            const paused = new Promise<void>(resolve => { started = resolve; });
+            const importing = new Promise<void>(resolve => { resume = resolve; });
+            jest.spyOn(editor as any, 'refreshImported').mockImplementation(async () => {
+                started();
+                await importing;
+                return scene;
+            });
+            jest.spyOn(editor as any, 'refreshTextClosure').mockImplementation(async root => root);
+            try {
+                const reload = editor.reloadFromDisk({ discardDirty: true });
+                await paused;
+                expect(editor.getEditorSession().generation).toBe(1);
+                const write = service.createPrefabFromNode({
+                    nodePath: 'Source', dbURL: source, overwrite, expectedTargetUrl: source,
+                    expectedDigest: overwrite ? target : undefined,
+                });
+                expect(canvasRevision.busy).toBe(false);
+                resume();
+                await expect(reload).resolves.toMatchObject({ ok: true });
+                expect(editor.getEditorSession().generation).toBe(2);
+                await expect(write).rejects.toMatchObject(stale);
+                expect(lookup).not.toHaveBeenCalled();
+                expect(created).not.toHaveBeenCalled();
+                expect(disk).toBe(target);
+                expect(undo.canUndo()).toBe(false);
+            } finally {
+                resume();
+                mockPrefabService = undefined;
+            }
+        });
+
+        it.each([
+            ['create', (s: PrefabService) => s.createPrefabFromNode({ nodePath: 'Source', dbURL: source })],
+            ['apply', (s: PrefabService) => s.applyPrefabChanges({ nodePath: 'Source' })],
+            ['revert', (s: PrefabService) => s.revertToPrefab({ nodePath: 'Source' })],
+            ['unpack', (s: PrefabService) => s.unpackPrefabInstance({ nodePath: 'Source' })],
+            ['unlink', (s: PrefabService) => s.unlinkPrefab({ nodePath: 'Source' })],
+            ['apply component', (s: PrefabService) => s.applyRemovedComponent('n', 'component')],
+            ['revert component', (s: PrefabService) => s.revertRemovedComponent('n', 'component')],
+        ] as const)('checks the source before %s can touch a replacement node', async (_, write) => {
+            const service = new PrefabService();
+            const current = jest.spyOn(mockEditor, 'getEditorSession');
+            const nodes = (global as any).EditorExtends.Node;
+            const lookups = ['getNode', 'getNodeByPathOrThrow', 'getNodeUuidByPathOrThrow'].map(key => jest.spyOn(nodes, key));
+            for (const next of [{ uuid: 'scene', generation: 1 }, { uuid: 'other', generation: 0 }]) {
+                current.mockReturnValue({ uuid: 'scene', generation: 0 });
+                service.setDiskReloadActive(true);
+                const pending = write(service);
+                current.mockReturnValue(next);
+                service.setDiskReloadActive(false);
+                await expect(pending).rejects.toMatchObject(stale);
+            }
+            for (const lookup of lookups) expect(lookup).not.toHaveBeenCalled();
+            expect(mockRequest).not.toHaveBeenCalled();
+            expect(canvasRevision.busy).toBe(false);
+        });
+
+        it('checks explicit guards before waiting, even in a headless session', async () => {
+            mockEditor.checksImplicitSaves = false;
+            const service = new PrefabService();
+            const snapshot = expectedCanvas();
+            const gate = jest.spyOn(canvasRevision, 'swapGate');
+            for (const mismatch of [{ runtimeId: 'another' }, { uuid: 'another' }, { generation: 2 }, { generation: NaN }]) {
+                await expect(service.applyPrefabChanges({ nodePath: 'Source', expectedCanvas: { ...snapshot, ...mismatch } }))
+                    .rejects.toMatchObject(stale);
+            }
+            expect(gate).not.toHaveBeenCalled();
+        });
+
+        it('rechecks an explicit guard after a swap before waiting on a second gate', async () => {
+            const service = new PrefabService();
+            const release = canvasRevision.holdSwap();
+            const pending = service.unlinkPrefab({ nodePath: 'Source', expectedCanvas: expectedCanvas() });
+            jest.spyOn(mockEditor, 'getEditorSession').mockReturnValue({ uuid: 'scene', generation: 1 });
+            service.setDiskReloadActive(true);
+            release();
+            try {
+                await expect(pending).rejects.toMatchObject(stale);
+            } finally {
+                service.setDiskReloadActive(false);
+            }
+        });
+
+        it.each([true, false])('checks the session after the soft reload becomes idle (explicit=%s)', async explicit => {
+            mockEditor.checksImplicitSaves = !explicit;
+            const service = new PrefabService();
+            const lookup = jest.spyOn((global as any).EditorExtends.Node, 'getNodeUuidByPathOrThrow');
+            const write = service.createPrefabFromNode({
+                nodePath: 'Source', dbURL: source, expectedCanvas: explicit ? expectedCanvas() : undefined,
+            });
+            expect(canvasRevision.busy).toBe(true);
+            jest.spyOn(mockEditor, 'getEditorSession').mockReturnValue({ uuid: 'other', generation: 0 });
+            await expect(write).rejects.toMatchObject(stale);
+            expect(lookup).not.toHaveBeenCalled();
+            expect(canvasRevision.busy).toBe(false);
+        });
+
+        it('allows a same-session revision change while an explicit write waits', async () => {
+            const service = new PrefabService();
+            service.setDiskReloadActive(true);
+            disk = 'opened';
+            const write = service.applyPrefabChanges({ nodePath: 'Hero', expectedCanvas: expectedCanvas() });
+            canvasRevision.bump();
+            service.setDiskReloadActive(false);
+            await expect(write).resolves.toBe(true);
+            expect(saved).toHaveBeenCalledTimes(1);
+        });
+
+        it('leaves an unguarded headless write unbound across a swap', async () => {
+            mockEditor.checksImplicitSaves = false;
+            const release = canvasRevision.holdSwap();
+            const write = new PrefabService().createPrefabFromNode({ nodePath: 'Hero', dbURL: source, overwrite: true });
+            jest.spyOn(mockEditor, 'getEditorSession').mockReturnValue({ uuid: 'other', generation: 1 });
+            release();
+            await write;
+            expect(created).toHaveBeenCalledWith({ target: source, content: 'after', overwrite: true });
+        });
+    });
 
     it.each([
         ['Apply', () => nodeOperation.doApplyPrefab('n')],
