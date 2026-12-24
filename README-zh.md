@@ -90,6 +90,8 @@ cocos --help
 
 ## Cocos 游戏开发 Agent
 
+第一次使用可跟着[三击获胜示例](docs/zh/game-agent.md)在 PinK 中开发和验收游戏，也可以直接查阅 [CLI 命令](docs/zh/commands.md#cocos-agent)。
+
 已配置引擎分包源时，`cocos agent install` 会通过所选 CLI 补齐缺少的基础分包，再核对项目引擎。需要提前准备 Web 构建分包时，可运行 `cocos engine install --project . --platform web-mobile`。运行 `cocos engine list --project .` 可查看本地分包状态，不会触发下载。
 
 在已有游戏的仓库根目录执行以下命令，沿用 Cocos CLI 的 Node.js 22.17.0 或以上。Playwright 和 Chromium 只在 Web 自动试玩需要时准备。

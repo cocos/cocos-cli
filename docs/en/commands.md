@@ -11,6 +11,8 @@
 | [`start-mcp-server`](#cocos-start-mcp-server) | Start the MCP server |
 | [`doctor`](#cocos-doctor) | Check that the CLI and the engine are complete |
 | [`engine`](#cocos-engine) | Show or pre-download engine parts |
+| [`agent`](#cocos-agent) | Install or update project guidance, hooks and tools |
+| [`tools`](#cocos-tools) | Inspect SDK capabilities, check assets and run Web playtests |
 | [`component`](#cocos-component) | Show or pre-download CLI components |
 
 ## Available Commands
@@ -167,6 +169,31 @@ cocos component install -p web-mobile android
 ```
 
 Installing a component also installs the components it depends on. The registry is set with the `COCOS_CLI_REGISTRY` environment variable; when it is not set, the address the entry package carries is used, or the one recorded by the last install. Components are installed under `~/.cocos/cli`; set `COCOS_CLI_STORE` to put them elsewhere. When `-p` names a platform the registry does not provide, the command fails and installs nothing. While another process is installing into the same directory the command waits for it, for up to 60 minutes; set `COCOS_CLI_LOCK_TIMEOUT_MS` (milliseconds) to change that. How components are divided and packed is described in [SDK packaging](../dev/sdk-packaging.md).
+
+### `cocos agent`
+
+Run from the game root or pass `--project <path>`. See [Develop and playtest a game with Cocos Agent](game-agent.md) for a PinK walkthrough and CLI-only checks.
+
+```bash
+cocos agent install [--with-browser] [--sdk <cli-directory>]
+cocos agent update
+cocos agent update --confirm <id>
+```
+
+`install` adds guidance and tools to an existing project. `--sdk` selects the CLI distribution for builds. Use the global `--engine-path` option for a separate engine. `update` checks the local bundle. Use the returned ID only after approving that specific update. For a manual migration, see `cocos agent install --help` and `--upgrade`.
+
+### `cocos tools`
+
+Use `cocos tools --help` for the full list and `cocos tools <command> --help` for arguments.
+
+| Command | Purpose |
+| --- | --- |
+| `engine-update check` / `engine-update sources` | Check for SDK changes or inspect the selected CLI, engine and declarations. |
+| `capabilities` / `mcp` | Look up APIs and features or query a running local MCP backend. |
+| `check-assets` | Check staged asset and bundle metadata, nonempty UUIDs and local object references. |
+| `check-script` / `check-effect` | Parse TypeScript syntax or compile an Effect with the selected SDK. |
+| `playtest` / `playtest --serve` | Run an installed Web plan or start the optional playtest host. |
+| `serve-web` / `playtest-gate` | Serve an existing Web build or exercise the standalone shooter checks with a build proof. |
 
 ## Global Options
 

@@ -90,6 +90,8 @@ For detailed command documentation, see [Commands Documentation](docs/en/command
 
 ## Cocos game development Agent
 
+[Try a three-hit game in PinK](docs/en/game-agent.md) or go straight to the [CLI commands](docs/en/commands.md#cocos-agent).
+
 With a configured engine registry, `cocos agent install` uses the selected CLI to prepare missing base engine parts before validating the project binding. To prefetch the remaining Web parts, run `cocos engine install --project . --platform web-mobile`. Use `cocos engine list --project .` to inspect installed parts without downloading anything.
 
 Run this command in an existing game repository using the Cocos CLI Node.js runtime, version 22.17.0 or later. Playwright and Chromium are only needed for automated Web playtests.
