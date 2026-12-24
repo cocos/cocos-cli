@@ -356,6 +356,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '预热闸门未放行期间不消耗 Scene 子进程 30s 启动超时预算，放行时才起算，且启动超时主动取消不触发崩溃自动重启；设 0 恢复原从 fork 起算 30s 行为',
     },
+    wideDistributedAdmission: {
+        key: 'COCOS_PERF_WIDE_DISTRIBUTED_ADMISSION',
+        defaultEnabled: false,
+        description: '（实验开关，默认关，Wave 83 供同 dist A/B）放宽 fast 分布式模式下主进程 taskManager（ParallelQueue）准入并发上限 importConcurrency，消除两级队列车龙。依据 Wave 83 对当前默认栈 [distributed-timing] 与 main.cpuprofile 的联合分析：1) worker 内真实 execMs 总和仅约 39,600ms（平均每任务 ~13.6ms），但 pool.runJobMsSum 高达 ~1,853,166ms（平均每任务在 pool.runJob 内墙钟 ~640ms，前 12 个最慢任务全部是 material、耗时 6,167～6,224ms 挤在不到 60ms 的同一窗口内起止），而全部 240 个 material 在 worker 内的 execMs 总和仅 763ms（平均 ~3.2ms）；2) estimateDistributedJobMs 给 material 固定 ~8 分，低于 image（20+）与 gltf/fbx（40+），静态 LPT 使先准入的 material 沉到 pool.queue 底部长时间排队；3) 上游 taskManager 是 workflow-extra 的 ParallelQueue（严格按 _execID FIFO 准入，最多 _thread = importConcurrency = 256 个并发 _generate 在途），material 在 pool.runJob 内等 6.2s 期间持续占着 ParallelQueue 槽位（240 个 material 可占掉 256 槽中的 240 个），导致后续高 LPT 分的 image/gltf 任务无法及时进入 pool.queue，pool.queue 供养不足——于是出现主进程在 4.3～5.3s 与 6.05～7.3s 合计约 2 秒 85～98% idle 与 8 个 worker 在各自 2.18s～9.13s 活跃窗口内约 33% 空闲并存。本开关在 fastDistributedImport 开启且 wideDistributedAdmission 开启时把 patchAssetDBInfo 的 importConcurrency 从 256 改为数值环境变量 COCOS_PERF_WIDE_DISTRIBUTED_IMPORT_CONCURRENCY 指定值（默认 1024，最小 32，>4096 截断到 4096，非数字或 <32 打 warn 回退 1024），并在首次应用时打印一次结构化日志 [wide-distributed-admission] {importConcurrency} 供核对。ParallelQueue 仍严格按原 _execID FIFO 顺序准入、任务处理代码与执行顺序不变，仅允许更多 execHandler/pool.runJob 提前进入中央 LPT 池队列，让中央池始终有充足高分任务可供 worker 拉取；worker 侧 maxInFlightPerWorker（poolConcurrency 默认 1，严格空闲拉取）完全不变。设 0/false/off/no 恢复 importConcurrency=256 原值',
+    },
     modLoResolveCache: {
         key: 'COCOS_PERF_MODLO_RESOLVE_CACHE',
         defaultEnabled: false,

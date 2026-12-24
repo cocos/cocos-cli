@@ -870,7 +870,31 @@ const assetDBManager = new AssetDBManager();
 export default assetDBManager;
 (globalThis as any).assetDBManager = assetDBManager;
 
+export const DEFAULT_WIDE_DISTRIBUTED_IMPORT_CONCURRENCY = 1024;
+let wideAdmissionLogged = false;
+
+export function getWideDistributedImportConcurrency(raw: string | undefined = process.env.COCOS_PERF_WIDE_DISTRIBUTED_IMPORT_CONCURRENCY): number {
+    if (raw === undefined || raw.trim() === '') {
+        return DEFAULT_WIDE_DISTRIBUTED_IMPORT_CONCURRENCY;
+    }
+    const n = Number.parseInt(raw, 10);
+    if (!Number.isFinite(n) || n < 32) {
+        console.warn(`[wide-distributed-admission] invalid COCOS_PERF_WIDE_DISTRIBUTED_IMPORT_CONCURRENCY='${raw}', fallback to ${DEFAULT_WIDE_DISTRIBUTED_IMPORT_CONCURRENCY}`);
+        return DEFAULT_WIDE_DISTRIBUTED_IMPORT_CONCURRENCY;
+    }
+    return Math.min(4096, n);
+}
+
 export function patchAssetDBInfo(config: AssetDBRegisterInfo): IAssetDBInfo {
+    const fastMode = isPerfSwitchEnabled('fastDistributedImport');
+    const wideMode = fastMode && isPerfSwitchEnabled('wideDistributedAdmission');
+    const importConcurrency = fastMode
+        ? (wideMode ? getWideDistributedImportConcurrency() : 256)
+        : (isPerfSwitchEnabled('distributedImport') ? 128 : (isPerfSwitchEnabled('highImportConcurrency') ? (isPerfSwitchEnabled('importConcurrency16') ? 16 : 12) : 5));
+    if (wideMode && !wideAdmissionLogged) {
+        wideAdmissionLogged = true;
+        console.log(`[wide-distributed-admission] ${JSON.stringify({ importConcurrency })}`);
+    }
     return {
         name: config.name,
         target: Utils.Path.normalize(config.target),
@@ -885,7 +909,7 @@ export function patchAssetDBInfo(config: AssetDBRegisterInfo): IAssetDBInfo {
         visible: config.visible,
         state: 'none',
         preImportExtList: config.preImportExtList || [],
-        importConcurrency: isPerfSwitchEnabled('fastDistributedImport') ? 256 : (isPerfSwitchEnabled('distributedImport') ? 128 : (isPerfSwitchEnabled('highImportConcurrency') ? (isPerfSwitchEnabled('importConcurrency16') ? 16 : 12) : 5)),
+        importConcurrency,
     };
 }
 
