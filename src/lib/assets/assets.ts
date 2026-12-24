@@ -8,19 +8,30 @@ import { dirname, extname, isAbsolute, normalize, relative, resolve, sep } from 
 import { pipeline } from 'stream/promises';
 import { randomUUID } from 'crypto';
 import JsZip from 'jszip';
+import type { AssetInitializationOptions, AssetRegistration } from '../../core/assets/registration';
+export type { AssetInitializationOptions, AssetRegistration, AssetHookName, AssetHookContext, AssetModuleReference } from '../../core/assets/registration';
+
+/** Explicit resource registration protocol, independent of Builder registration. */
+export const registrationVersion = 1;
 
 export type * from '../../core/assets/@types/public';
 export type { CreateAssetOptions, IAssetConfig, IAssetDBInfo, ICreateMenuInfo, IUerDataConfigItem, QueryAssetType } from '../../core/assets/@types/protected';
 export type { FilterPluginOptions, IPluginScriptInfo } from '../../core/scripting/interface';
 export type { AnimGraphVariantDump } from '../../core/assets/animation-graph-variant';
 
-export async function init(): Promise<void> {
+export async function init(options?: AssetInitializationOptions): Promise<void> {
     const { default: project } = await import('../../core/project');
     const { ensureProjectOwnership } = await import('../../core/project-backend/ownership');
     await ensureProjectOwnership(project.path);
     // 初始化资源数据库
     const { initAssetDB } = await import('../../core/assets');
-    await initAssetDB();
+    await initAssetDB(options);
+}
+
+/** Supply a declaration selected and authorized by the embedding host. */
+export async function register(input: AssetRegistration): Promise<void> {
+    const { registerAssetExtension } = await import('../../core/assets');
+    await registerAssetExtension(input);
 }
 
 /**

@@ -3,6 +3,8 @@ export interface AssetHandlerInfo {
     name: string;
     extensions: string[];
     load: () => AssetHandler | Promise<AssetHandler>;
+    /** Explicit extension registrations fail the import instead of silently falling back. */
+    strict?: boolean;
 }
 
 export const assetHandlerInfos: AssetHandlerInfo[] = [

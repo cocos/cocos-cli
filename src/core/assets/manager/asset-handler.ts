@@ -177,6 +177,9 @@ class AssetHandlerManager {
                 return this.name2importer[name] = new CustomImporter(extensions, this.name2handler[name]);
             }
         } catch (error) {
+            if (registerInfos.strict) {
+                throw error;
+            }
             delete this.name2registerInfo[name];
             console.error(error);
             console.error(`register asset-handler ${name} failed!`);
@@ -309,8 +312,13 @@ class AssetHandlerManager {
             ...Object.keys(this.name2handler),
         ]));
         for (const importer of importers) {
-            const createMenu = await this.getCreateMenuByName(importer);
-            result.push(...createMenu);
+            try {
+                const createMenu = await this.getCreateMenuByName(importer);
+                result.push(...createMenu);
+            } catch (error) {
+                // An unused broken factory must not hide other importers' menus.
+                console.error(`Query create menu for importer '${importer}' failed.`, error);
+            }
         }
         return result.map(translateCreateMenuInfo);
     }
