@@ -75,8 +75,8 @@ describe('fastDistributedImport switch, worker sizing, read-only boot and routin
         return a;
     }
 
-    it('switch defaults to off and honors 0/false/off/no and 1', () => {
-        expect(isPerfSwitchEnabled('fastDistributedImport')).toBe(false);
+    it('switch defaults to enabled after Wave 72 and honors 0/false/off/no', () => {
+        expect(isPerfSwitchEnabled('fastDistributedImport')).toBe(true);
         for (const falsy of ['0', 'false', 'OFF', 'No']) {
             process.env[envKey] = falsy;
             refreshPerfSwitchCache();
@@ -167,6 +167,7 @@ describe('fastDistributedImport switch, worker sizing, read-only boot and routin
     });
 
     it('legacy distributedImport mode is unchanged when fast switch is off (fbx allowed, readOnlyBoot false)', async () => {
+        process.env[envKey] = '0';
         process.env.COCOS_PERF_DISTRIBUTED_IMPORT = '1';
         refreshPerfSwitchCache();
         let handler: any = null;

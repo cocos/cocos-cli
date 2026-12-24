@@ -37,9 +37,15 @@ export class DistributedImportPool {
 
     start(payload: DistributedWorkerInitPayload): void {
         if (this.slots.length > 0) return;
-        const localWorker = path.join(__dirname, 'worker-entry.js');
-        const distWorker = path.resolve(__dirname, '../../../dist/core/assets/distributed/worker-entry.js');
-        const workerPath = existsSync(localWorker) ? localWorker : distWorker;
+        const workerCandidates = [
+            path.join(__dirname, 'worker-entry.js'),
+            path.resolve(__dirname, '../../../../dist/core/assets/distributed/worker-entry.js'),
+            path.resolve(process.cwd(), 'dist/core/assets/distributed/worker-entry.js'),
+        ];
+        const workerPath = workerCandidates.find(p => existsSync(p)) || workerCandidates[0];
+        if (!existsSync(workerPath)) {
+            console.warn(`[distributed-import] worker entry not found at expected candidates, attempting path ${workerPath}`);
+        }
         const execArgv = process.execArgv.filter(a => !a.startsWith('--cpu-prof'));
         for (let i = 0; i < this.workerCount; i++) {
             const child = fork(workerPath, [], {
@@ -61,9 +67,14 @@ export class DistributedImportPool {
                         resolve();
                         this.pump();
                     } else if (msg.type === 'boot-error') {
+                        const firstBroken = !slot.broken;
                         slot.broken = true;
-                        reject(new Error('Worker boot error: ' + msg.error));
-                        this.failSlotActive(slot, new Error('Worker boot error: ' + msg.error));
+                        if (firstBroken) {
+                            const err = new Error('Worker boot error: ' + msg.error);
+                            console.warn(`[distributed-import] worker ${slot.index} boot failed: ${msg.error}`);
+                            reject(err);
+                            this.failSlotActive(slot, err);
+                        }
                     } else if (msg.type === 'result' && typeof msg.id === 'number') {
                         const active = slot.active.get(msg.id);
                         if (active) {
@@ -78,15 +89,28 @@ export class DistributedImportPool {
                     }
                 });
                 child.on('exit', (code) => {
+                    const wasBroken = slot.broken;
                     slot.broken = true;
-                    const err = new Error(`Import worker exited with code ${code}`);
-                    reject(err);
-                    this.failSlotActive(slot, err);
-                    this.failAllIfExhausted(err);
+                    if (!wasBroken) {
+                        const err = new Error(`Import worker exited with code ${code}`);
+                        reject(err);
+                        this.failSlotActive(slot, err);
+                        this.failAllIfExhausted(err);
+                    }
                 });
             });
-            slot.child.on('error', () => {
+            // Mark lifecycle promise rejection as handled even when no job is ever dispatched to this slot;
+            // individual callers in sendToSlot still attach their own .catch handler on slot.ready.
+            slot.ready.catch(() => {});
+            slot.child.on('error', (err) => {
+                const wasBroken = slot.broken;
                 slot.broken = true;
+                if (!wasBroken) {
+                    console.warn(`[distributed-import] worker ${slot.index} child process error: ${err.message || String(err)}`);
+                    const e = err instanceof Error ? err : new Error(String(err));
+                    this.failSlotActive(slot, e);
+                    this.failAllIfExhausted(e);
+                }
             });
             child.send({ type: 'init', payload }, (err) => {
                 if (err) {

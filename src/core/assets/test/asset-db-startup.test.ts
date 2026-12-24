@@ -91,6 +91,7 @@ describe('AssetDB startup scripting domains', () => {
 
     beforeEach(() => {
         process.env.COCOS_PERF_DISTRIBUTED_IMPORT = '0';
+        process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT = '0';
         refreshPerfSwitchCache();
         jest.spyOn(console, 'debug').mockImplementation(() => {});
         jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -177,7 +178,7 @@ describe('AssetDB startup scripting domains', () => {
         jest.clearAllMocks();
     });
 
-    afterEach(() => { delete process.env.COCOS_PERF_DISTRIBUTED_IMPORT; refreshPerfSwitchCache(); });
+    afterEach(() => { delete process.env.COCOS_PERF_DISTRIBUTED_IMPORT; delete process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT; refreshPerfSwitchCache(); });
     afterAll(() => {
         expect(dirname(fixture)).toBe(realpathSync(tmpdir()));
         expect(basename(fixture)).toMatch(/^asset-db-startup-/);
@@ -504,6 +505,8 @@ describe('AssetDB startup scripting domains', () => {
         it('sets importConcurrency from highImportConcurrency and importConcurrency16 switches', () => {
             const savedHigh = process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY;
             const savedIc16 = process.env.COCOS_PERF_IMPORT_CONCURRENCY_16;
+            const savedFastDist = process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT;
+            process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT = '0';
             const info = { name: 'x', target: '/tmp/x', temp: '/tmp/x-temp', library: '/tmp/x-lib', readonly: false, visible: true };
             try {
                 process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY = '1';
@@ -524,11 +527,19 @@ describe('AssetDB startup scripting domains', () => {
                 delete process.env.COCOS_PERF_IMPORT_CONCURRENCY_16;
                 refreshPerfSwitchCache();
                 expect(isPerfSwitchEnabled('importConcurrency16')).toBe(true);
+
+                process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT = '1';
+                refreshPerfSwitchCache();
+                expect(patchAssetDBInfo(info).importConcurrency).toBe(256);
+                process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT = '0';
+                refreshPerfSwitchCache();
             } finally {
                 if (savedHigh === undefined) delete process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY;
                 else process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY = savedHigh;
                 if (savedIc16 === undefined) delete process.env.COCOS_PERF_IMPORT_CONCURRENCY_16;
                 else process.env.COCOS_PERF_IMPORT_CONCURRENCY_16 = savedIc16;
+                if (savedFastDist === undefined) delete process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT;
+                else process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT = savedFastDist;
                 refreshPerfSwitchCache();
             }
         });
