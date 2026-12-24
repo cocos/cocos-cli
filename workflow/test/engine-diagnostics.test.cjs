@@ -159,11 +159,121 @@ test('a CLI with a registry and no engine yet says the engine is downloaded on f
     fs.rmSync(engine, { recursive: true });
     let report = diagnose(root);
     assert.equal(report.ok, false);
+    assert.equal(report.enginePending, false);
     assert.deepEqual(report.warnings, []);
     write(root, 'config.local.json', { enginePath: './custom engine', engineRegistry: 'https://example.invalid/engines' });
     report = diagnose(root);
     assert.equal(report.ok, false);
+    assert.equal(report.enginePending, false);
     assert.deepEqual(report.warnings, ['No engine is installed yet. It is downloaded from https://example.invalid/engines when a project is first opened.']);
+});
+test('doctor treats a missing default engine as pending, and still fails a named missing path', t => {
+    const { root, engine, project } = fixture(t);
+    const previousStore = process.env.COCOS_ENGINE_STORE;
+    const previousRegistry = process.env.COCOS_ENGINE_REGISTRY;
+    t.after(() => {
+        if (previousStore === undefined) delete process.env.COCOS_ENGINE_STORE; else process.env.COCOS_ENGINE_STORE = previousStore;
+        if (previousRegistry === undefined) delete process.env.COCOS_ENGINE_REGISTRY; else process.env.COCOS_ENGINE_REGISTRY = previousRegistry;
+    });
+    delete process.env.COCOS_ENGINE_REGISTRY;
+    process.env.COCOS_ENGINE_STORE = fs.mkdtempSync(path.join(os.tmpdir(), 'engine store '));
+    t.after(() => fs.rmSync(process.env.COCOS_ENGINE_STORE, { recursive: true, force: true }));
+    fs.rmSync(engine, { recursive: true });
+    fs.unlinkSync(path.join(root, 'config.local.json'));
+    fs.writeFileSync(path.join(root, 'engine-parts.json'), fs.readFileSync(path.join(cli, 'engine-parts.json')));
+    write(root, 'config.local.json', { engineRegistry: 'https://example.invalid/engines' });
+
+    const pending = diagnose(root, { projectRoot: project });
+    assert.equal(pending.ok, true);
+    assert.equal(pending.engine, null);
+    assert.equal(pending.enginePending, true);
+    assert.deepEqual(pending.errors, []);
+    assert.deepEqual(pending.warnings, ['No engine is installed yet. It is downloaded from https://example.invalid/engines when a project is first opened.']);
+    assert.equal(fs.readdirSync(process.env.COCOS_ENGINE_STORE).length, 0);
+
+    const missing = diagnose(root, { explicitPath: path.join(root, 'missing-engine') });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.enginePending, false);
+    assert.match(missing.errors[0], /Cannot use Engine SDK/);
+
+    write(project, 'settings/cocos.config.json', { engineSdk: { version: '4.0.0-beta.5' } });
+    const pinned = diagnose(root, { projectRoot: project });
+    assert.equal(pinned.ok, false);
+    assert.equal(pinned.enginePending, false);
+
+    const invoke = (args, env = process.env) => spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), '-e',
+        "require('./src/core/base/sentry').initSentry = () => {}; process.argv = [process.execPath, 'cocos', ...process.argv.slice(1)]; require('./src/cli');", '--', ...args],
+    { cwd: cli, encoding: 'utf8', timeout: 45000, env });
+    const env = { ...process.env, COCOS_ENGINE_STORE: process.env.COCOS_ENGINE_STORE, COCOS_ENGINE_REGISTRY: 'https://example.invalid/engines' };
+    const pendingDoctor = invoke(['doctor', '--json'], env);
+    assert.equal(pendingDoctor.status, 0, pendingDoctor.stderr);
+    const pendingReport = JSON.parse(pendingDoctor.stdout);
+    assert.equal(pendingReport.ok, true);
+    assert.equal(pendingReport.engine, null);
+    assert.equal(pendingReport.enginePending, true);
+    assert.deepEqual(pendingReport.errors, []);
+    const pendingList = invoke(['engine', 'list', '--json'], env);
+    assert.equal(pendingList.status, 0, pendingList.stderr);
+    assert.equal(JSON.parse(pendingList.stdout).enginePending, true);
+    const named = invoke(['doctor', '--json', '--engine-path', path.join(cli, 'missing-engine')], env);
+    assert.equal(named.status, 1, named.stderr);
+    assert.equal(JSON.parse(named.stdout).ok, false);
+    assert.equal(JSON.parse(named.stdout).enginePending, false);
+    assert.equal(fs.readdirSync(process.env.COCOS_ENGINE_STORE).length, 0);
+});
+test('a downloaded engine older than the registry default is kept, and the newer default is reported', async t => {
+    const { newerDefaultEngine, engineUpdateMessage } = require('../engine-update');
+    const { root, engine } = fixture(t);
+    const previousStore = process.env.COCOS_ENGINE_STORE;
+    const previousRegistry = process.env.COCOS_ENGINE_REGISTRY;
+    t.after(() => {
+        if (previousStore === undefined) delete process.env.COCOS_ENGINE_STORE; else process.env.COCOS_ENGINE_STORE = previousStore;
+        if (previousRegistry === undefined) delete process.env.COCOS_ENGINE_REGISTRY; else process.env.COCOS_ENGINE_REGISTRY = previousRegistry;
+    });
+    fs.rmSync(engine, { recursive: true });
+    fs.unlinkSync(path.join(root, 'config.local.json'));
+    fs.writeFileSync(path.join(root, 'engine-parts.json'), fs.readFileSync(path.join(cli, 'engine-parts.json')));
+    const store = fs.mkdtempSync(path.join(os.tmpdir(), 'engine store '));
+    const registry = fs.mkdtempSync(path.join(os.tmpdir(), 'engine registry '));
+    t.after(() => { fs.rmSync(store, { recursive: true, force: true }); fs.rmSync(registry, { recursive: true, force: true }); });
+    process.env.COCOS_ENGINE_STORE = store;
+    process.env.COCOS_ENGINE_REGISTRY = registry;
+    const installed = path.join(store, '4.0.0-beta.4');
+    write(installed, 'package.json', { version: '4.0.0-beta.4' });
+    for (const file of [...policy.requiredFiles.source, ...policy.requiredFiles.runtime]) write(installed, file, file.endsWith('.json') ? {} : '');
+    write(installed, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: '4.0.0-beta.4', revision: 'sha256:parts', registry });
+    write(installed, '.engine-parts/parts/core.json', { name: 'core' });
+    write(registry, 'index.json', { schemaVersion: 1, default: '4.0.0-beta.5', engines: { '4.0.0-beta.4': { index: '4.0.0-beta.4/index.json' }, '4.0.0-beta.5': { index: '4.0.0-beta.5/index.json' } } });
+
+    const report = diagnose(root);
+    assert.equal(report.ok, true, report.errors.join('\n'));
+    assert.equal(report.engine.version, '4.0.0-beta.4');
+    const update = await newerDefaultEngine(root, { engine: report.engine, defaultRegistry: registry });
+    assert.deepEqual(update, { current: '4.0.0-beta.4', available: '4.0.0-beta.5', registry });
+    assert.equal(engineUpdateMessage(update.current, update.available), 'Engine 4.0.0-beta.4 is in use. The engine registry default is 4.0.0-beta.5.');
+    assert.equal(await newerDefaultEngine(root, { engine: { ...report.engine, source: 'explicit' }, explicitPath: installed }), null);
+    write(root, 'game/settings/cocos.config.json', { engineSdk: { version: '4.0.0-beta.4' } });
+    assert.equal(await newerDefaultEngine(root, {
+        engine: report.engine, projectRoot: path.join(root, 'game'), projectConfig: { version: '4.0.0-beta.4' },
+    }), null);
+    fs.rmSync(path.join(registry, 'index.json'));
+    assert.equal(await newerDefaultEngine(root, { engine: report.engine }), null);
+    assert.equal(fs.existsSync(path.join(store, '4.0.0-beta.5')), false);
+
+    write(registry, 'index.json', { schemaVersion: 1, default: '4.0.0-beta.5', engines: {} });
+    const invoke = args => spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), '-e',
+        "require('./src/core/base/sentry').initSentry = () => {}; process.argv = [process.execPath, 'cocos', ...process.argv.slice(1)]; require('./src/cli');", '--', ...args],
+    { cwd: cli, encoding: 'utf8', timeout: 45000, env: { ...process.env, COCOS_ENGINE_STORE: store, COCOS_ENGINE_REGISTRY: registry } });
+    const doctor = invoke(['doctor', '--json']);
+    assert.equal(doctor.status, 0, doctor.stderr);
+    const doctorReport = JSON.parse(doctor.stdout);
+    assert.equal(doctorReport.engine.version, '4.0.0-beta.4');
+    assert.deepEqual(doctorReport.engineUpdate, { current: '4.0.0-beta.4', available: '4.0.0-beta.5' });
+    assert.match(doctorReport.warnings.join('\n'), /Engine 4\.0\.0-beta\.4 is in use\. The engine registry default is 4\.0\.0-beta\.5\./);
+    const listed = invoke(['engine', 'list', '--json']);
+    assert.equal(listed.status, 0, listed.stderr);
+    assert.deepEqual(JSON.parse(listed.stdout).engineUpdate, { current: '4.0.0-beta.4', available: '4.0.0-beta.5' });
+    assert.equal(fs.readdirSync(store).join(','), '4.0.0-beta.4');
 });
 test('a failed inspection of the engine parts is reported, not taken for a complete engine', t => {
     const { root, engine } = fixture(t);

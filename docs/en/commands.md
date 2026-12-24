@@ -123,6 +123,10 @@ cocos doctor [options]
 - `-j, --project <path>` - Read the engine configuration and the last initialization record of this project
 - `--json` - Print one JSON report, for scripts
 
+If no engine directory was named and the default engine is not installed yet, `doctor` exits 0 and says the engine is downloaded when a project is first opened. It does not download the engine. A named engine path that is missing still fails.
+
+A downloaded engine that is older than the registry default stays in use. `doctor`, `engine list` and the commands that open a project warn that the registry default is newer.
+
 ### `cocos engine`
 
 Show or pre-download engine parts. Normally there is no need to run it: missing parts are downloaded when a project is opened or a platform is built. Use it to prepare a machine that will be offline later. It only applies to an engine directory that cocos-cli assembled from parts; nothing is downloaded into an engine source checkout or a full Engine SDK.

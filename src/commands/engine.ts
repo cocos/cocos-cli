@@ -17,23 +17,44 @@ export class EngineCommand extends BaseCommand {
             .description('Show which engine parts are installed, without downloading anything')
             .option('-j, --project <path>', 'Use the engine this project selects')
             .option('--json', 'Print one JSON report for automation')
-            .action((options: { project?: string; json?: boolean }) => {
-                const { diagnose } = require('../../workflow/engine-diagnostics');
+            .action(async (options: { project?: string; json?: boolean }) => {
+                const { diagnose, projectEngineSettings } = require('../../workflow/engine-diagnostics');
+                const { newerDefaultEngine, engineUpdateMessage } = require('../../workflow/engine-update');
+                const explicitPath = this.program.opts().enginePath;
                 const report = diagnose(GlobalPaths.workspace, {
-                    projectRoot: options.project, explicitPath: this.program.opts().enginePath, defaultRegistry: cliInstall().engineRegistry,
+                    projectRoot: options.project, explicitPath, defaultRegistry: cliInstall().engineRegistry,
                 });
+                if (report.engine) {
+                    let projectConfig;
+                    try { projectConfig = options.project ? projectEngineSettings(options.project) : undefined; }
+                    catch { projectConfig = undefined; }
+                    const update = await newerDefaultEngine(GlobalPaths.workspace, {
+                        engine: report.engine, projectRoot: options.project, projectConfig, explicitPath,
+                        defaultRegistry: cliInstall().engineRegistry,
+                    });
+                    if (update) {
+                        report.engineUpdate = { current: update.current, available: update.available };
+                        report.warnings.push(engineUpdateMessage(update.current, update.available));
+                    }
+                }
                 // 引擎在、但没能读出分包的状态：这是错误，不能当成“完整的引擎”
-                const failed = !report.engine || !!report.partsError;
+                // 还没装默认引擎时列表成功返回：引擎会在第一次打开工程时下载
+                const pending = !report.engine && !!report.enginePending && !!report.ok;
+                const failed = !!report.partsError || (!report.engine && !pending);
                 if (options.json) {
                     console.log(JSON.stringify({
-                        engine: report.engine, parts: report.parts, partsError: report.partsError, warnings: report.warnings,
-                        errors: report.partsError ? [report.partsError] : report.engine ? [] : report.errors,
+                        engine: report.engine, enginePending: !!report.enginePending, engineUpdate: report.engineUpdate ?? null,
+                        parts: report.parts, partsError: report.partsError, warnings: report.warnings,
+                        errors: report.partsError ? [report.partsError] : report.engine || pending ? [] : report.errors,
                     }, null, 2));
                 } else if (!report.engine) {
-                    for (const message of [...report.errors, ...report.warnings]) console.log(message);
+                    const messages = pending ? report.warnings : [...report.errors, ...report.warnings];
+                    if (pending && !messages.length) console.log('No engine is installed yet. It is downloaded when a project is first opened.');
+                    else for (const message of messages) console.log(message);
                 } else if (report.partsError) {
                     console.log(`Engine: ${report.engine.version} (${report.engine.path})`);
                     console.log(`Cannot inspect the engine parts: ${report.partsError}`);
+                    for (const warning of report.warnings) console.log(`Warning: ${warning}`);
                 } else {
                     console.log(`Engine: ${report.engine.version} (${report.engine.path})`);
                     if (!report.parts) {
@@ -43,6 +64,7 @@ export class EngineCommand extends BaseCommand {
                         for (const name of report.parts.installed) console.log(`  ${chalk.green('installed')}      ${name}`);
                         for (const name of report.parts.notInstalled) console.log(`  ${chalk.gray('not installed')}  ${name}`);
                     }
+                    for (const warning of report.warnings) console.log(`Warning: ${warning}`);
                 }
                 process.exitCode = failed ? 1 : 0;
             });

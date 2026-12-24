@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { resolveEngineSelection } = require('./engine-path');
+const { resolveEngineSelection, locateEngine } = require('./engine-path');
 const { readPolicy, describePolicy, checkEngineCompatibility } = require('./engine-compatibility');
 const { readEngineParts, readManagedEngine, readInstalledPart, engineRegistry } = require('./engine-parts');
 
@@ -32,6 +32,20 @@ function cliIdentity(root) {
     return { version: readJson(path.join(root, 'package.json')).version, path: path.resolve(root) };
 }
 
+/**
+ * Nobody named an engine directory, the project did not pin a version, and the default directory is not there yet.
+ * A fresh CLI is in this state until a project is opened. A named path that is missing is a different failure.
+ */
+function defaultEnginePending(root, options = {}) {
+    try {
+        const located = locateEngine(root, options);
+        if (located.configured || options.projectConfig?.version) return false;
+        return !fs.existsSync(located.path);
+    } catch {
+        return false;
+    }
+}
+
 function projectEngineSettings(projectRoot) {
     if (!projectRoot) return undefined;
     if (!fs.statSync(projectRoot, { throwIfNoEntry: false })?.isDirectory()) {
@@ -52,14 +66,16 @@ function diagnose(root, { projectRoot, explicitPath, defaultRegistry } = {}) {
         schemaVersion: 1, ok: false, cli: cliIdentity(root),
         environment: { node: process.version, platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules },
         project: projectRoot ? path.resolve(projectRoot) : null,
-        engine: null, compatibility: null, runtimeInterfaces: 'not-tested',
+        engine: null, enginePending: false, engineUpdate: null, compatibility: null, runtimeInterfaces: 'not-tested',
         parts: null, partsError: null, lastInitialization: null, warnings: [], errors: [],
     };
     try {
         const policy = readPolicy(root);
         report.compatibility = { supported: describePolicy(policy), profile: 'web', passed: false };
         const projectConfig = projectEngineSettings(report.project);
-        const selection = resolveEngineSelection(root, { explicitPath, projectRoot: report.project, projectConfig });
+        const request = { explicitPath, projectRoot: report.project, projectConfig };
+        report.enginePending = defaultEnginePending(root, request);
+        const selection = resolveEngineSelection(root, request);
         report.engine = engineIdentity(selection);
         // The engine built for the browser is a part of its own; a downloaded engine has it only once preview or scene was used.
         // A failed inspection must not turn into "a complete engine": keep the error where callers can tell it from the engine's own.
@@ -73,11 +89,13 @@ function diagnose(root, { projectRoot, explicitPath, defaultRegistry } = {}) {
         if (!selection.revision) report.warnings.push('Engine revision is unrecorded; the version alone does not identify source changes.');
         report.ok = true;
     } catch (error) {
-        report.errors.push(error.message);
-        try {
-            const registry = !report.engine && resolveRegistry(root, defaultRegistry);
-            if (registry) report.warnings.push(`No engine is installed yet. It is downloaded from ${registry} when a project is first opened.`);
-        } catch { /* the registry setting is reported where it is used */ }
+        let registry;
+        try { registry = !report.engine && resolveRegistry(root, defaultRegistry); }
+        catch { /* the registry setting is reported where it is used */ }
+        if (registry) report.warnings.push(`No engine is installed yet. It is downloaded from ${registry} when a project is first opened.`);
+        // The default engine is downloaded when a project is first opened. Checking the CLI before that is not a failure.
+        if (report.enginePending && registry) report.ok = true;
+        else report.errors.push(error.message);
     }
     if (report.project) {
         const file = path.join(report.project, 'temp/engine-sdk.json');
@@ -114,4 +132,4 @@ function recordInitialization(root, projectRoot, selection) {
     return record;
 }
 
-module.exports = { diagnose, recordInitialization, projectEngineSettings };
+module.exports = { diagnose, recordInitialization, projectEngineSettings, defaultEnginePending };
