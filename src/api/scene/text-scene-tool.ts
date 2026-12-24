@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { COMMON_STATUS, type CommonResultType, getCommonErrorCode, getCommonErrorStatus } from '../base/schema-base';
 import { liveProjectFormatMode } from '../../core/assets/asset-handler/assets/scene/tscene';
-import type { ITextSceneToolOptions } from '../../core/scene/main-process/text-scene-session';
+import type { ITextSceneToolOptions, ITextSceneSession } from '../../core/scene/main-process/text-scene-session';
 
 const importSession = () => import('../../core/scene/main-process/text-scene-session');
 
@@ -61,7 +61,7 @@ export async function runSceneTool<O extends { scenePath?: string; saveScene?: b
     options: O,
     spec: Omit<ITextSceneToolOptions, 'scenePath'>,
     onOpenScene: (options: Omit<O, 'scenePath'>) => Promise<T>,
-    onSceneFile: (options: Omit<O, 'scenePath'>) => Promise<T> = onOpenScene,
+    onSceneFile: (options: Omit<O, 'scenePath'>, session: ITextSceneSession) => Promise<T> = onOpenScene,
 ): Promise<T> {
     const { scenePath, ...rest } = options;
     if (!isTextSceneProject()) {
@@ -71,6 +71,6 @@ export async function runSceneTool<O extends { scenePath?: string; saveScene?: b
     const path = requireScenePath(scenePath, spec.tool);
     if (spec.write) assertSavesScene(options.saveScene);
     const { runTextSceneTool } = await importSession();
-    const { data, change } = await runTextSceneTool({ ...spec, scenePath: path }, () => onSceneFile(rest));
+    const { data, change } = await runTextSceneTool({ ...spec, scenePath: path }, session => onSceneFile({ ...rest, ...session.writeOptions }, session));
     return spec.write ? { ...data, sourceChange: change } : data;
 }

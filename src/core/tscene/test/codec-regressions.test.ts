@@ -501,9 +501,10 @@ describe('Codec regressions', () => {
         expect(shouldExposeDecoratorTool('scene-create-node-by-type', 'json')).toBe(true);
         expect(shouldExposeDecoratorTool('scene-bake-lightmap', 'text')).toBe(true);
 
-        // Read-only query tools remain exposed in text mode; 21 live write/authoring tools stay hidden.
+        // Only an attached editor has a current scene to query.
         expect(LIVE_SCENE_AUTHORING_TOOLS.size).toBe(21);
-        expect(shouldExposeDecoratorTool('scene-query-current', 'text')).toBe(true);
+        expect(shouldExposeDecoratorTool('scene-query-current', 'text')).toBe(false);
+        expect(shouldExposeDecoratorTool('scene-query-current', 'text', true)).toBe(true);
         expect(shouldExposeDecoratorTool('scene-query-all-component', 'text')).toBe(true);
 
         // `tscene-validate` is exposed in `text` mode; `tscene-convert` is hidden from daily agents in both modes.

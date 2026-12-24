@@ -2,23 +2,36 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const mockEditor = { uuid: null as string | null, dirty: false, digest: '', failClose: false, failReload: false, calls: [] as string[] };
+const mockEditor = {
+    runtimeId: 'worker', generation: 0, editRevision: 0, dependencies: [] as { path: string; sourceDigest: string }[],
+    uuid: null as string | null, dirty: false, digest: '', failClose: false, failReload: false, calls: [] as string[] };
 const mockConfig = { data: { root: '' } };
 const mockWrites: any[] = [];
+const mockRequests = jest.fn();
+const mockScene = {
+    Component: { insertLOD: jest.fn() }, save: jest.fn(),
+    ReflectionProbe: { startBake: jest.fn(), getTaskState: jest.fn(), bakeAll: jest.fn() },
+};
+jest.mock('../index', () => ({ Scene: mockScene }));
+jest.mock('../../../api/decorator/decorator.js', () => jest.requireActual('../../../api/decorator/decorator'), { virtual: true });
+const mockReconcile = jest.fn();
+jest.mock('../../assets/manager/asset-db', () => ({ reconcileStaleTsceneAssets: () => mockReconcile() }));
 const mockFile = () => join(mockConfig.data.root, 'assets/Main.tscene');
 
 jest.mock('../../assets', () => ({
     assetManager: {
+        refreshAssetOnly: jest.fn(async () => undefined),
         refreshAsset: jest.fn(async () => undefined),
         queryAsset: jest.fn(() => ({ uuid: 'main', url: 'db://assets/Main.tscene' })),
     },
 }));
 jest.mock('../../assets/asset-config', () => ({ __esModule: true, default: mockConfig }));
 jest.mock('../../assets/asset-handler/assets/scene/tscene', () => ({
+    liveProjectFormatMode: () => 'text',
     computeSourceDigest: (text: string) => `digest:${text}`,
     decodeSceneText: jest.fn(),
-    beginTextToolWrite: (uuid: string, sourceText: string) => {
-        const write = { uuid, sourceText, changed: new Set<string>() };
+    beginTextToolWrite: (canvas: object, sourceText: string, scope: object) => {
+        const write = { authorization: { ...canvas, token: 'id' }, scope, sourceText, changed: new Set<string>() };
         mockWrites.push(write);
         return write;
     },
@@ -27,16 +40,24 @@ jest.mock('../../assets/asset-handler/assets/scene/tscene', () => ({
 jest.mock('../main-process/lifecycle-registry', () => ({ getSceneWorkerLifecycle: () => null }));
 jest.mock('../main-process/rpc', () => ({
     Rpc: {
-        requestHostEditor: async () => ({ uuid: mockEditor.uuid, dirty: mockEditor.dirty, sourceDigest: mockEditor.digest }),
+        requestHostEditor: async (_method: string, _args: unknown[], timeout: object) => {
+            mockRequests('querySyncState', {}, timeout);
+            return { ...mockEditor, sourceDigest: mockEditor.digest };
+        },
         getInstance: () => ({
-            request: async (_module: string, method: string, [options]: any[] = []) => {
+            request: async (_module: string, method: string, [options]: any[] = [], timeout: object) => {
+                mockRequests(method, options, timeout);
+                if (method === 'query') return { component_path: 'Box/cc.LODGroup' };
                 mockEditor.calls.push(method === 'close' ? `close save=${options.save}` : method);
                 if (method === 'open') {
+                    mockEditor.generation++;
                     mockEditor.uuid = options.urlOrUUID;
                     mockEditor.digest = `digest:${jest.requireActual('node:fs').readFileSync(mockFile(), 'utf8')}`;
                 }
                 if (method === 'reloadFromDisk') {
                     if (mockEditor.failReload) return { ok: false, message: 'busy' };
+                    mockEditor.dirty = false;
+                    for (const dep of mockEditor.dependencies) dep.sourceDigest = 'digest:' + jest.requireActual('node:fs').readFileSync(dep.path, 'utf8');
                     mockEditor.digest = `digest:${jest.requireActual('node:fs').readFileSync(mockFile(), 'utf8')}`;
                     return { ok: true };
                 }
@@ -50,6 +71,7 @@ jest.mock('../main-process/rpc', () => ({
     },
 }));
 
+import { assetManager } from '../../assets';
 import { TsceneSaveConflictError } from '../../tscene/errors';
 import { cancelLoadingTextSceneTool, isTextSceneToolRunning, runTextSceneTool, startTextSceneTask } from '../main-process/text-scene-session';
 
@@ -60,7 +82,8 @@ describe('text scene tool session', () => {
         mockConfig.data.root = mkdtempSync(join(tmpdir(), 'text-scene-session-'));
         mkdirSync(join(mockConfig.data.root, 'assets'));
         writeFileSync(mockFile(), 'format: tscene\n');
-        Object.assign(mockEditor, { uuid: null, dirty: false, digest: '', failClose: false, failReload: false, calls: [] });
+        jest.clearAllMocks();
+        Object.assign(mockEditor, { runtimeId: 'worker', generation: 0, editRevision: 0, dependencies: [], uuid: null, dirty: false, digest: '', failClose: false, failReload: false, calls: [] });
         mockWrites.length = 0;
     });
     afterEach(() => rmSync(mockConfig.data.root, { recursive: true, force: true }));
@@ -121,7 +144,7 @@ describe('text scene tool session', () => {
         Object.assign(mockEditor, { uuid: 'main', digest: 'digest:format: tscene\n' });
         await expect(runTextSceneTool(options, async () => {
             mockWrites.at(-1).failure = new TsceneSaveConflictError('db://assets/Main.tscene', 'saving');
-        })).rejects.toMatchObject({ code: 'SAVE_CONFLICT', message: expect.stringContaining('Reload the scene in the editor') });
+        })).rejects.toMatchObject({ code: 'SAVE_CONFLICT', message: expect.stringContaining('reload the scene in the editor') });
     });
 
     it('cancels a tool that is still loading its scene, before it does anything', async () => {
@@ -155,11 +178,144 @@ describe('text scene tool session', () => {
         jest.spyOn(console, 'warn').mockImplementation(() => undefined);
         mockEditor.failClose = true;
         await runTextSceneTool(options, async () => undefined);
-        expect(mockWrites[0]).toMatchObject({ revoked: true });
-        expect(mockWrites[0].ended).toBeUndefined();
+        expect(mockWrites[0].ended).toBe(true);
         mockEditor.failClose = false;
         await runTextSceneTool(options, async () => undefined);
         expect(mockEditor.uuid).toBeNull();
+    });
+
+    it.each(['generation', 'runtimeId'])('never discards a reopened dirty canvas after a failed close (%s)', async key => {
+        mockEditor.failClose = true;
+        await runTextSceneTool(options, async () => undefined);
+        Object.assign(mockEditor, { failClose: false, dirty: true, [key]: key === 'generation' ? 2 : 'other' });
+        await expect(runTextSceneTool(options, async () => undefined)).rejects.toMatchObject({ code: 'SCENE_IN_USE' });
+        expect(mockEditor.uuid).toBe('main');
+        expect(mockEditor.calls.filter(c => c.startsWith('close'))).toHaveLength(1);
+    });
+
+    it('does not close a different generation and binds the operation to its loaded canvas', async () => {
+        await runTextSceneTool({ ...options, write: { ...options.write, componentPath: 'id' } }, async session => {
+            expect(session.writeOptions.textToolWrite).toMatchObject({ uuid: 'main', runtimeId: 'worker', generation: 1, token: 'id' });
+            expect(mockWrites[0].scope.componentPath).toBe('Box/cc.LODGroup');
+            mockEditor.generation++;
+        });
+        expect(mockEditor.uuid).toBe('main');
+        expect(mockEditor.calls).not.toContain('close save=false');
+    });
+
+    it('checks every loaded dependency, reloads with a revision guard and refuses long tools', async () => {
+        const path = join(mockConfig.data.root, 'assets/Child.tprefab');
+        writeFileSync(path, 'edited');
+        Object.assign(mockEditor, { uuid: 'main', digest: 'digest:format: tscene\n', dependencies: [{ path, sourceDigest: 'digest:old' }] });
+        await runTextSceneTool(options, async () => 1);
+        expect(mockRequests).toHaveBeenCalledWith('reloadFromDisk', {
+            expectedUuid: 'main', expectedCanvas: { uuid: 'main', runtimeId: 'worker', generation: 0, editRevision: 0 },
+        }, { timeout: expect.any(Number) });
+        await expect(runTextSceneTool({ ...options, long: true }, async () => 1))
+            .rejects.toMatchObject({ code: 'SCENE_IN_USE', message: expect.stringContaining('Close') });
+    });
+
+    it.each(['SAVE_CONFLICT', 'TEXT_PATCH_UNSUPPORTED', 'failure', 'cancelled'])('restores just the failed tool edit (%s)', async code => {
+        Object.assign(mockEditor, { uuid: 'main', digest: 'digest:format: tscene\n' });
+        const run = runTextSceneTool(options, async session => {
+            mockEditor.editRevision = mockWrites[0].editedRevision = 3;
+            mockEditor.dirty = true;
+            expect(session.expectedCanvas.editRevision).toBe(3);
+            if (code === 'cancelled') return { status: code };
+            if (code === 'failure') throw new Error(code);
+            mockWrites[0].failure = Object.assign(new Error(code), { code });
+        });
+        if (code === 'cancelled') await run;
+        else await expect(run).rejects.toThrow();
+        expect(mockEditor.dirty).toBe(false);
+        expect(mockRequests).toHaveBeenCalledWith('reloadFromDisk', expect.objectContaining({
+            discardDirty: true, expectedCanvas: expect.objectContaining({ editRevision: 3 }),
+        }), { timeout: expect.any(Number) });
+        await runTextSceneTool(options, async () => 1);
+    });
+
+    it('retains a later user edit when the tool fails', async () => {
+        Object.assign(mockEditor, { uuid: 'main', digest: 'digest:format: tscene\n' });
+        await expect(runTextSceneTool(options, async () => {
+            mockWrites[0].editedRevision = 3;
+            Object.assign(mockEditor, { dirty: true, editRevision: 4 });
+            throw new Error('failed');
+        })).rejects.toThrow('failed');
+        expect(mockEditor.dirty).toBe(true);
+        expect(mockEditor.calls).toEqual(['querySaveData']);
+    });
+
+    it('uses targeted refresh, reconciles dependencies, bounds requests and guards close', async () => {
+        await runTextSceneTool(options, async () => 1);
+        expect(assetManager.refreshAssetOnly).toHaveBeenCalledWith(mockFile());
+        expect(assetManager.refreshAsset).not.toHaveBeenCalled();
+        expect(mockReconcile).toHaveBeenCalledTimes(1);
+        expect(mockRequests).toHaveBeenCalledWith('close', expect.objectContaining({
+            expectedCanvas: { uuid: 'main', runtimeId: 'worker', generation: 1, editRevision: 0 },
+        }), { timeout: expect.any(Number) });
+        for (const [, , request] of mockRequests.mock.calls) expect(request.timeout).toBeGreaterThan(0);
+        jest.mocked(assetManager.queryAsset).mockReturnValueOnce(null);
+        await runTextSceneTool(options, async () => 2);
+        expect(assetManager.refreshAsset).toHaveBeenCalledWith('db://assets');
+    });
+
+    it('passes the same operation token through the component call and its revision-guarded save', async () => {
+        const { ComponentApi } = await import('../../../api/scene/component');
+        mockScene.Component.insertLOD.mockImplementationOnce(async () => {
+            mockEditor.editRevision = mockWrites[0].editedRevision = 3;
+            return { lodCount: 2, screenUsagePercentages: [1, 0.5] };
+        });
+        mockScene.save.mockImplementationOnce(async () => { mockWrites[0].changed.add('Box/LODGroup/LODs'); });
+        await expect(new ComponentApi().insertLOD({ scenePath: options.scenePath, path: 'Box/cc.LODGroup', index: 1 }))
+            .resolves.toMatchObject({ code: 200, data: { sourceChange: { changedFieldCount: 1 } } });
+        const textToolWrite = mockWrites[0].authorization;
+        expect(mockScene.Component.insertLOD).toHaveBeenCalledWith({ textToolWrite, path: 'Box/cc.LODGroup', index: 1 });
+        expect(mockScene.save).toHaveBeenCalledWith({ textToolWrite, expectedCanvas: expect.objectContaining({ editRevision: 3 }) });
+    });
+
+    it('keeps cancelled task results in their original project and targets only the selected probes', async () => {
+        const { ReflectionProbeApi } = await import('../../../api/scene/reflection-probe');
+        const api = new ReflectionProbeApi();
+        const request = { scenePath: options.scenePath, saveScene: true, timeoutMs: 1000, nodePaths: ['Box'] as [string] };
+        const cancelled = { status: 'cancelled', taskId: 'task-a' };
+        mockScene.ReflectionProbe.startBake.mockResolvedValueOnce(cancelled);
+        await expect(api.startBake(request)).resolves.toMatchObject({ code: 200, data: cancelled });
+        expect(mockScene.ReflectionProbe.startBake).toHaveBeenCalledWith(expect.objectContaining({ textToolWrite: mockWrites[0].authorization }));
+        expect(mockWrites[0].scope.targetNodePaths).toEqual(['Box']);
+        await expect(api.getTaskState({})).resolves.toMatchObject({ code: 200, data: cancelled });
+        const original = mockConfig.data.root;
+        try {
+            mockConfig.data.root = join(original, 'other');
+            await expect(api.getTaskState({})).resolves.toMatchObject({ code: 200, data: { status: 'idle', taskId: null } });
+        } finally {
+            mockConfig.data.root = original;
+        }
+        mockScene.ReflectionProbe.bakeAll.mockResolvedValueOnce({ status: 'cancelled', bakedCount: 1 });
+        await expect(api.bakeAll(request)).resolves.toMatchObject({ code: 200, data: { status: 'cancelled', bakedCount: 1 } });
+        expect(mockScene.ReflectionProbe.bakeAll).toHaveBeenCalledWith(expect.objectContaining({ textToolWrite: mockWrites[1].authorization }));
+    });
+
+    it('projects the cancelled status in the text result schema only', async () => {
+        await import('../../../api/scene/reflection-probe');
+        const { toolRegistry } = await import('../../../api/decorator/decorator');
+        const { meta } = toolRegistry.get('scene-bake-reflection-probes')!;
+        const result = { code: 200, data: {
+            status: 'cancelled', sceneUrl: options.scenePath, totalCount: 2, bakedCount: 1,
+            failedCount: 0, results: [], failures: [], durationMs: 1,
+        } };
+        expect(meta.textReturnSchema!.parse(result).data.status).toBe('cancelled');
+        expect(meta.returnSchema!.parse(result).data.status).toBeUndefined();
+    });
+
+    it('stops polling an unresponsive task and releases its canvas and turn', async () => {
+        const handle = await startTextSceneTask<{ status: string }>(options, {
+            start: async () => ({ status: 'baking' }), query: () => new Promise(() => {}),
+            isFinished: () => false, fail: () => ({ status: 'failed' }), pollMs: 1, timeoutMs: 30,
+        });
+        await handle.finished;
+        expect(await handle.query()).toEqual({ status: 'failed' });
+        expect(mockEditor.uuid).toBeNull();
+        expect(isTextSceneToolRunning()).toBe(false);
     });
 
     it.each(['', '/etc/passwd', '../Main.tscene', 'db://assets/../x.tscene', 'db://assets/Main.scene', 'db://assets/None.tscene', 'db://assets/A.tprefab'])(

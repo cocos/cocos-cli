@@ -293,6 +293,17 @@ describe('Editor lifecycle: saveCurrent, SAVE_CONFLICT RPC, reloadFromDisk, save
             mockUndo.markSaved.mockReset();
         });
 
+        test('only a matching tool canvas forwards its token, alongside the checked digest', async () => {
+            const { uuid, runtimeId, generation } = await editor.querySyncState();
+            const textToolWrite = { token: 'active', uuid: uuid!, runtimeId: runtimeId!, generation };
+            const options = { textToolWrite, expectedDigest: 'initial' };
+            const stale = { ...options, textToolWrite: { ...textToolWrite, generation: generation + 1 } };
+            await expect(editor.save(stale)).rejects.toMatchObject({ code: STALE_SNAPSHOT });
+            expect(save).not.toHaveBeenCalled();
+            await editor.save(options);
+            expect(save).toHaveBeenCalledWith({ checkConflict: true, expectedDigest: 'initial', textToolWrite });
+        });
+
         test('same-file Save As and repeated saves advance the loaded digest from receipts', async () => {
             await editor.saveAs({ urlOrUUID: 'a' });
             await editor.save({});

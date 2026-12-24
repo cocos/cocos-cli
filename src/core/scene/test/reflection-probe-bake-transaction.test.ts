@@ -603,6 +603,47 @@ describe('ReflectionProbeService bake output transaction', () => {
         expect(mockRpcRequest).not.toHaveBeenCalledWith('reflectionProbeBakeHost', 'rollback', expect.anything());
     });
 
+    it.each(['bakeAll', 'startBake'])('never saves a partial batch cancelled during probe two (%s)', async method => {
+        service.listBakeableProbes = () => [
+            { nodePath: 'First', componentUuid: 'a' }, { nodePath: 'Second', componentUuid: 'b' },
+        ];
+        mockRpcRequest.mockResolvedValue(undefined);
+        let entered!: () => void;
+        let release!: () => void;
+        const second = new Promise<void>(resolve => { entered = resolve; });
+        const resume = new Promise<void>(resolve => { release = resolve; });
+        service._bakeOne = jest.fn().mockResolvedValueOnce({ componentUuid: 'a' }).mockImplementationOnce(async () => {
+            entered();
+            await resume;
+            throw new Error('cancelled');
+        });
+        const result = service[method]({ saveScene: true });
+        await second;
+        const { taskId } = await service.getTaskState();
+        await service.cancelBake({ taskId });
+        release();
+        if (method === 'bakeAll') await expect(result).resolves.toMatchObject({ status: 'cancelled', bakedCount: 1 });
+        else {
+            await result;
+            await new Promise(resolve => setImmediate(resolve));
+        }
+        expect(await service.getTaskState()).toMatchObject({ status: 'cancelled', completed: 1 });
+        expect(mockSave).not.toHaveBeenCalled();
+    });
+
+    it('does not acknowledge cancellation after a batch has entered persistence', async () => {
+        service.listBakeableProbes = () => [{ nodePath: 'First', componentUuid: 'a' }];
+        service._bakeOne = jest.fn().mockResolvedValue({ componentUuid: 'a' });
+        mockSave.mockImplementationOnce(async () => {
+            const { taskId } = await service.getTaskState();
+            await expect(service.cancelBake({ taskId })).resolves.toMatchObject({ status: 'baking' });
+        });
+        const textToolWrite = { token: 'batch', uuid: 'main', generation: 1, runtimeId: 'runtime' };
+        await service.bakeAll({ saveScene: true, textToolWrite });
+        expect(mockSave).toHaveBeenCalledWith({ textToolWrite, checkConflict: true });
+        expect(await service.getTaskState()).toMatchObject({ status: 'completed' });
+    });
+
     it('bakes a probe batch serially on one renderer and saves successful results once', async () => {
         const probes = [
             { nodePath: 'Probe', componentUuid: 'Comp.1' },

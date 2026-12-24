@@ -43,20 +43,20 @@ import { runSceneTool, toFailure } from './text-scene-tool';
 export { flushLiveSceneMutation, type FlushLiveMutationDeps } from './live-mutation';
 
 /** One component operation and its save: on the open document, or on the scene file a text project names. */
-function mutateComponent<O extends { scenePath?: string; saveScene?: boolean }, T>(
+function mutateComponent<O extends { path: string; scenePath?: string; saveScene?: boolean }, T>(
     tool: string, options: O, operation: (options: Omit<O, 'scenePath' | 'saveScene'>) => Promise<T>,
 ): Promise<T> {
     const write = tool === 'scene-regenerate-polygon-2d-points' ? TEXT_TOOL_SCOPES.polygonCollider : TEXT_TOOL_SCOPES.lodGroup;
     // Adding or removing a level always changes the list, so a save without a change means the result was lost.
     const mustChange = tool === 'scene-insert-lod' || tool === 'scene-erase-lod';
-    return runSceneTool(options, { tool, allowPrefab: true, write, mustChange }, async ({ saveScene, ...rest }) => {
+    return runSceneTool(options, { tool, allowPrefab: true, write: { ...write, componentPath: options.path }, mustChange }, async ({ saveScene, ...rest }) => {
         assertLiveSceneOpen();
         const result = await operation(rest as Omit<O, 'scenePath' | 'saveScene'>);
         await flushLiveSceneMutation(saveScene);
         return result;
-    }, async ({ saveScene: _saveScene, ...rest }) => {
+    }, async ({ saveScene: _saveScene, ...rest }, session) => {
         const result = await operation(rest as Omit<O, 'scenePath' | 'saveScene'>);
-        await Scene.save({});
+        await Scene.save({ ...session.writeOptions, expectedCanvas: session.expectedCanvas });
         return result;
     });
 }

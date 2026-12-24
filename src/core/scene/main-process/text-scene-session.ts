@@ -1,5 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { reconcileStaleTsceneAssets } from '../../assets/manager/asset-db';
+import type { IEditorSyncState, IExpectedCanvas } from '../common';
+import type { TextToolOptions } from '../../tscene/tool-write';
 import { assetManager } from '../../assets';
 import assetConfig from '../../assets/asset-config';
 import {
@@ -10,7 +13,7 @@ import { isSaveConflictError, SAVE_CONFLICT, TsceneSaveConflictError } from '../
 import { getSceneWorkerLifecycle } from './lifecycle-registry';
 import { Rpc } from './rpc';
 
-const CLOSE_TIMEOUT_MS = 30_000;
+const RPC_OPTIONS = { timeout: 30_000 };
 const MAX_REPORTED_FIELDS = 50;
 
 export interface ITextSceneToolOptions {
@@ -22,6 +25,7 @@ export interface ITextSceneToolOptions {
     allowPrefab?: boolean;
     /** What the tool may write, for a tool that saves the document. Its saves are written as in-place patches. */
     write?: TextToolScope;
+    componentUuids?: readonly string[];
     /** A successful run always changes the document. */
     mustChange?: boolean;
     /** The tool may run for minutes: callers are refused instead of queued behind it. */
@@ -41,7 +45,9 @@ export interface ITextSceneSession {
     /** Set once a save of this session was refused; the worker only reports it wrapped in its own error. */
     readonly failure: unknown;
     change(): ITextSceneChange;
-    close(): Promise<void>;
+    readonly writeOptions: TextToolOptions;
+    readonly expectedCanvas: IExpectedCanvas;
+    close(failed?: boolean): Promise<void>;
 }
 
 export class TextSceneToolError extends Error {
@@ -54,26 +60,25 @@ export class TextSceneToolError extends Error {
 /** The save error talks about an open document. Here the remedy is to run the tool again on the new file. */
 function describeFailure(error: unknown, tool: string, scenePath: string, inPlace: boolean): unknown {
     if (!isSaveConflictError(error)) return error;
-    // An editor's document is never discarded for the user, so it may still show what the tool changed.
-    const remedy = inPlace ? `Reload the scene in the editor, which may still show the unsaved result, then call "${tool}" again.` : `Call "${tool}" again.`;
+    const remedy = inPlace ? `If it still shows the tool edit, preserve your changes and reload the scene in the editor. Call "${tool}" again.` : `Call "${tool}" again.`;
     return Object.assign(
         new Error(`${scenePath} was edited while "${tool}" was running, so the result was not written and the file keeps your edit. ${remedy}`),
         { code: SAVE_CONFLICT, cause: error },
     );
 }
 
-interface Turn { tool: string; long: boolean; loading: boolean; cancelled: boolean }
+interface Turn { projectPath: string; tool: string; long: boolean; loading: boolean; cancelled: boolean }
 const turns: Turn[] = [];
 let tail: Promise<void> = Promise.resolve();
 /** A document a previous session could not close. It belongs to no user, so the next session may replace it. */
-let abandonedUuid: string | null = null;
+let abandoned: IExpectedCanvas | undefined;
 
 async function takeTurn(tool: string, long: boolean): Promise<{ turn: Turn; release: () => void }> {
     const blocking = turns.find(turn => turn.long) ?? (long ? turns[0] : undefined);
     if (blocking) {
         throw new TextSceneToolError('SCENE_TOOL_BUSY', `"${blocking.tool}" is still running. Wait for it to finish or cancel it, then call "${tool}" again.`);
     }
-    const turn: Turn = { tool, long, loading: true, cancelled: false };
+    const turn: Turn = { projectPath: assetConfig.data.root, tool, long, loading: true, cancelled: false };
     turns.push(turn);
     const previous = tail;
     let done!: () => void;
@@ -107,12 +112,30 @@ function resolveSceneFile(scenePath: string, allowPrefab: boolean): string {
     return file;
 }
 
-const queryEditor = () => Rpc.requestHostEditor('querySyncState', []);
+function deadline<T>(action: Promise<T>, timeout = RPC_OPTIONS.timeout): Promise<T> {
+    let timer: NodeJS.Timeout;
+    const expired = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Text scene operation timed out. Retry after the scene worker responds.')), timeout);
+    });
+    return Promise.race([action, expired]).finally(() => clearTimeout(timer));
+}
 
-/** An open document the user is working on is never saved, switched or closed on their behalf. */
-async function assertDocumentAvailable(uuid: string | null, url: string): Promise<boolean> {
-    const state = await queryEditor();
-    if (!state.uuid || state.uuid === abandonedUuid) return false;
+const queryEditor = () => deadline(Rpc.requestHostEditor('querySyncState', [], RPC_OPTIONS));
+
+function sameCanvas(a: IEditorSyncState, b: IExpectedCanvas): boolean {
+    return a.uuid === b.uuid && a.runtimeId === b.runtimeId && a.generation === b.generation;
+}
+
+function snapshot(state: IEditorSyncState): IExpectedCanvas {
+    const { runtimeId, uuid, generation, editRevision } = state;
+    if (!runtimeId || !uuid || editRevision === undefined || !Number.isInteger(generation)) {
+        throw new TextSceneToolError('SCENE_IN_USE', 'The editor cannot identify this canvas. Close it and retry with an updated scene worker.');
+    }
+    return { runtimeId, uuid, generation, editRevision };
+}
+
+function assertAvailable(state: IEditorSyncState, uuid: string, url: string, long: boolean): void {
+    if (!state.uuid) return;
     if (state.uuid !== uuid) {
         throw new TextSceneToolError('SCENE_IN_USE', `Another scene or prefab is open in the editor (${state.path ?? state.uuid}). Close it before running this tool on ${url}.`);
     }
@@ -120,37 +143,83 @@ async function assertDocumentAvailable(uuid: string | null, url: string): Promis
         const reason = state.dirty ? 'has unsaved changes' : state.inPreview ? 'is being previewed' : 'is being edited';
         throw new TextSceneToolError('SCENE_IN_USE', `${url} is open in the editor and ${reason}. Save or finish there first, then retry.`);
     }
-    return true;
+    if (long) {
+        throw new TextSceneToolError('SCENE_IN_USE', `The editor cannot lock ${url} throughout this bake or clear. Close it in the editor and retry.`);
+    }
 }
 
-/**
- * Loads one text scene for one tool. The caller never manages an open document: the session reads the latest file,
- * refuses to write when the file changes meanwhile, and closes what it opened.
- */
+function isCurrent(state: IEditorSyncState, digest: string): boolean {
+    return state.sourceDigest === digest && state.dependencies.every(dep => {
+        if (dep.missing || !dep.sourceDigest || !dep.path) return false;
+        try {
+            return computeSourceDigest(readFileSync(dep.path, 'utf8')) === dep.sourceDigest;
+        } catch {
+            return false;
+        }
+    });
+}
+
+async function resolveScope(scope: TextToolScope, componentUuids?: readonly string[]): Promise<TextToolScope> {
+    if (scope.componentPath) {
+        const component = await deadline(Rpc.getInstance().request('Component', 'query', [{ path: scope.componentPath }], RPC_OPTIONS));
+        if (!component?.component_path) throw new Error(`Cannot resolve component: ${scope.componentPath}`);
+        return { ...scope, componentPath: component.component_path };
+    }
+    if (componentUuids) {
+        const paths = await deadline(Promise.all(componentUuids.map(uuid =>
+            Rpc.getInstance().request('Component', 'getPathByUuid', [uuid.trim()], RPC_OPTIONS))));
+        if (!paths.some(Boolean)) throw new Error('No matching reflection probe components were found.');
+        return { ...scope, componentPaths: paths.filter(Boolean) };
+    }
+    return scope;
+}
+
+async function closeCanvas(expectedCanvas: IExpectedCanvas): Promise<void> {
+    const closed = await deadline(Rpc.getInstance().request('Editor', 'close', [
+        { urlOrUUID: expectedCanvas.uuid, expectedCanvas, save: false },
+    ], RPC_OPTIONS));
+    if (!closed) throw new Error('The scene worker refused to close the tool canvas.');
+}
+
+/** Own a temporary canvas or borrow a clean editor for one guarded component edit. */
 export async function openTextSceneSession(options: ITextSceneToolOptions): Promise<ITextSceneSession> {
     const file = resolveSceneFile(options.scenePath, options.allowPrefab === true);
     const { turn, release } = await takeTurn(options.tool, options.long === true);
     const letGo = getSceneWorkerLifecycle()?.hold();
     let write: TextToolWrite | undefined;
-    let opened: string | undefined;
+    let canvas: IExpectedCanvas | undefined;
     let inPlace = false;
-
-    const finish = async () => {
+    let finished = false;
+    const finish = async (failed = false) => {
+        if (finished) return;
+        finished = true;
+        if (write) endTextToolWrite(write);
         try {
-            if (opened) {
-                const uuid = opened;
-                opened = undefined;
-                try {
-                    await Rpc.getInstance().request('Editor', 'close', [{ urlOrUUID: uuid, save: false }], { timeout: CLOSE_TIMEOUT_MS });
-                    if (abandonedUuid === uuid) abandonedUuid = null;
-                } catch (error) {
-                    // The worker may still be saving. Its write stays refused until a later session replaces the document.
-                    abandonedUuid = uuid;
-                    if (write) write.revoked = true;
-                    console.warn(`[Scene] ${options.tool} could not close ${options.scenePath}:`, error);
-                }
+            if (!canvas) return;
+            if (inPlace) {
+                if (!failed || !write) return;
+                // Only the component transaction can advance this revision. A user edit invalidates the guard.
+                const expectedCanvas = { ...canvas, editRevision: write.editedRevision ?? canvas.editRevision };
+                const state = await queryEditor();
+                if (!sameCanvas(state, canvas) || state.editRevision !== expectedCanvas.editRevision || state.busy
+                    || (!state.dirty && write.editedRevision === undefined)) return;
+                const result = await deadline(Rpc.getInstance().request('Editor', 'reloadFromDisk', [
+                    { expectedUuid: canvas.uuid, expectedCanvas, discardDirty: true },
+                ], RPC_OPTIONS));
+                if (!result.ok) throw new Error(result.message);
+                return;
             }
-            if (write && !write.revoked) endTextToolWrite(write);
+            const current = await queryEditor();
+            if (!sameCanvas(current, canvas)) return;
+            const expected = snapshot(current);
+            try {
+                await closeCanvas(expected);
+            } catch (error) {
+                abandoned = expected;
+                throw error;
+            }
+        } catch (error) {
+            console.warn(`[Scene] ${options.tool} could not restore or close ${options.scenePath}:`, error);
         } finally {
             letGo?.();
             release();
@@ -158,36 +227,54 @@ export async function openTextSceneSession(options: ITextSceneToolOptions): Prom
     };
 
     try {
-        // Prefabs, materials and scripts the scene uses may have been edited together with it.
-        await assetManager.refreshAsset('db://assets');
+        if (assetManager.queryAsset(file)) await assetManager.refreshAssetOnly(file);
+        else await assetManager.refreshAsset('db://assets');
+        await reconcileStaleTsceneAssets();
         const asset = assetManager.queryAsset(file);
         if (!asset) throw new TextSceneToolError('INVALID_SCENE_PATH', `${options.scenePath} is not an imported asset.`);
         const { uuid, url } = asset;
-        inPlace = await assertDocumentAvailable(uuid, url);
-        const text = readFileSync(file, 'utf8');
-        // Reports the line that is wrong, instead of a failed load.
-        decodeSceneText({ uuid, url, basename: basename(file, extname(file)), source: file }, /\.tprefab$/i.test(file) ? 'prefab' : 'scene', text);
-        if (options.write) write = beginTextToolWrite(uuid, text, options.write);
-        if (!inPlace) {
-            opened = uuid;
-            await Rpc.getInstance().request('Editor', 'open', [{ urlOrUUID: uuid, saveCurrent: false }]);
-        }
         let loaded = await queryEditor();
-        if (inPlace && loaded.sourceDigest !== computeSourceDigest(text)) {
-            // The file was edited outside the editor, whose document has nothing unsaved to lose.
-            const reloaded = await Rpc.getInstance().request('Editor', 'reloadFromDisk', [{ expectedUuid: uuid }]);
+        if (abandoned) {
+            if (sameCanvas(loaded, abandoned) && loaded.editRevision === abandoned.editRevision && !loaded.busy) {
+                await closeCanvas(abandoned);
+                loaded = await queryEditor();
+            }
+            abandoned = undefined;
+        }
+        assertAvailable(loaded, uuid, url, turn.long);
+        inPlace = !!loaded.uuid;
+        const text = readFileSync(file, 'utf8');
+        const digest = computeSourceDigest(text);
+        decodeSceneText({ uuid, url, basename: basename(file, extname(file)), source: file }, /\.tprefab$/i.test(file) ? 'prefab' : 'scene', text);
+        if (!inPlace) {
+            const open = { urlOrUUID: uuid, saveCurrent: false, requireEmpty: true };
+            await deadline(Rpc.getInstance().request('Editor', 'open', [open], RPC_OPTIONS));
+            loaded = await queryEditor();
+        } else if (!isCurrent(loaded, digest)) {
+            const reloaded = await deadline(Rpc.getInstance().request('Editor', 'reloadFromDisk', [
+                { expectedUuid: uuid, expectedCanvas: snapshot(loaded) },
+            ], RPC_OPTIONS));
             if (!reloaded.ok) {
                 throw new TextSceneToolError('SCENE_IN_USE', `The editor still shows an older version of ${url} and could not reload it (${reloaded.message}). Reload it there, then retry.`);
             }
             loaded = await queryEditor();
         }
-        if (loaded.uuid !== uuid || loaded.sourceDigest !== computeSourceDigest(text)) throw new TsceneSaveConflictError(url, 'opened');
-        if (write) write.liveJson = await Rpc.getInstance().request('Editor', 'querySaveData' as never, [] as never) as unknown as string;
+        assertAvailable(loaded, uuid, url, false);
+        const initial = snapshot(loaded);
+        canvas = initial;
+        if (!isCurrent(loaded, digest)) throw new TsceneSaveConflictError(url, 'opened');
+        if (options.write) {
+            const scope = await resolveScope(options.write, options.componentUuids);
+            write = beginTextToolWrite(initial, text, scope, options.mustChange);
+            write.liveJson = await deadline(Rpc.getInstance().request('Editor', 'querySaveData' as never, [] as never, RPC_OPTIONS)) as unknown as string;
+        }
         if (turn.cancelled) throw new Error(`"${options.tool}" was cancelled.`);
         turn.loading = false;
         return {
             url,
             uuid,
+            get writeOptions() { return write ? { textToolWrite: write.authorization } : {}; },
+            get expectedCanvas() { return { ...initial, editRevision: write?.editedRevision ?? initial.editRevision }; },
             get failure() { return write?.failure && describeFailure(write.failure, options.tool, url, inPlace); },
             change: () => {
                 const fields = [...write?.changed ?? []];
@@ -206,6 +293,7 @@ export async function runTextSceneTool<T>(
     options: ITextSceneToolOptions, operation: (session: ITextSceneSession) => Promise<T>,
 ): Promise<{ data: T; change: ITextSceneChange }> {
     const session = await openTextSceneSession(options);
+    let failed = true;
     try {
         const data = await operation(session);
         if (session.failure) throw session.failure;
@@ -213,17 +301,18 @@ export async function runTextSceneTool<T>(
         if (options.mustChange && !change.changedFieldCount) {
             throw new Error(`"${options.tool}" ran, but its result did not reach ${session.url}. The file was not modified.`);
         }
+        failed = (data as { status?: string } | undefined)?.status === 'cancelled';
         return { data, change };
     } catch (error) {
         throw session.failure ?? error;
     } finally {
-        await session.close();
+        await session.close(failed);
     }
 }
 
 /** True while a tool holds a text scene. */
-export function isTextSceneToolRunning(): boolean {
-    return turns.length > 0;
+export function isTextSceneToolRunning(projectPath?: string): boolean {
+    return turns.some(turn => !projectPath || turn.projectPath === projectPath);
 }
 
 /** Cancels one of `tools` that has not finished loading its scene, where the worker has nothing to cancel yet. */
@@ -235,12 +324,13 @@ export function cancelLoadingTextSceneTool(tools: readonly string[]): string | u
 
 export interface ITextSceneTask<S> {
     /** Starts the work and answers as soon as the worker accepted it. */
-    start(): Promise<S>;
+    start(writeOptions: TextToolOptions): Promise<S>;
     query(): Promise<S>;
     isFinished(state: S): boolean;
     /** The final state when the task could not be followed to its end, or its save was refused. */
     fail(state: S, error: unknown): S;
     pollMs?: number;
+    timeoutMs?: number;
 }
 
 export interface ITextSceneTaskHandle<S> {
@@ -256,9 +346,19 @@ export async function startTextSceneTask<S extends object>(
     options: ITextSceneToolOptions, task: ITextSceneTask<S>,
 ): Promise<ITextSceneTaskHandle<S>> {
     const session = await openTextSceneSession({ ...options, long: true });
+    const expires = Date.now() + (task.timeoutMs ?? 630_000);
+    const remaining = () => {
+        const ms = expires - Date.now();
+        if (ms <= 0) throw new Error(`"${options.tool}" timed out while waiting for the scene worker.`);
+        return Math.min(ms, RPC_OPTIONS.timeout);
+    };
+    const query = async () => {
+        const timeout = remaining();
+        return deadline(task.query(), timeout);
+    };
     let latest: S & { sourceChange?: ITextSceneChange };
     try {
-        latest = await task.start();
+        latest = await deadline(task.start(session.writeOptions), remaining());
     } catch (error) {
         await session.close();
         throw session.failure ?? error;
@@ -268,8 +368,8 @@ export async function startTextSceneTask<S extends object>(
     const follow = async () => {
         try {
             while (!task.isFinished(latest)) {
-                await new Promise(next => setTimeout(next, task.pollMs ?? 500));
-                latest = await task.query();
+                await new Promise(next => setTimeout(next, Math.min(task.pollMs ?? 500, remaining())));
+                latest = await query();
             }
             latest = session.failure ? task.fail(latest, session.failure) : { ...latest, sourceChange: session.change() };
         } catch (error) {
@@ -286,7 +386,7 @@ export async function startTextSceneTask<S extends object>(
         finished,
         async query() {
             if (ended) return latest;
-            const state = await task.query().catch(error => {
+            const state = await query().catch(error => {
                 console.warn(`[Scene] Could not query ${options.tool}:`, error);
                 return latest;
             });

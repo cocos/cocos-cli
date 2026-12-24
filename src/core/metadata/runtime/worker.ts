@@ -16,7 +16,9 @@ import { installMemoryStorage } from './storage';
 export interface RuntimeCompilationContext {
     loaderContext: unknown;
     cceModuleMap: Record<string, unknown>;
+    /** Source identities for all scripts, including transitive internal dependencies. */
     modules: RuntimeModuleSource[];
+    /** Scripts to import explicitly. Defaults to the user scripts in modules. */
     entryUrls?: string[];
     customLayers?: { name: string; value: number }[];
 }
@@ -142,7 +144,7 @@ export async function runWorkerExtraction(request: RuntimeExtractRequest): Promi
         const onRegistered = (ctor: any) => {
             const file = activeSource.getStore();
             const source = file ? moduleMap.get(normalizeSourceKey(file)) : undefined;
-            if (source) {
+            if (source && !source.path?.startsWith('db://internal/')) {
                 sources.set(ctor, source);
             }
         };
@@ -202,7 +204,9 @@ export async function runWorkerExtraction(request: RuntimeExtractRequest): Promi
         });
 
         await executor.reload();
-        const entryList = context.entryUrls ?? context.modules.map(m => pathToFileURL(m.file).href);
+        const entryList = context.entryUrls ?? context.modules
+            .filter(m => !m.path?.startsWith('db://internal/'))
+            .map(m => pathToFileURL(m.file).href);
         for (const entryUrl of entryList) {
             try {
                 await executor.import(entryUrl);

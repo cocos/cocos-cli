@@ -197,7 +197,7 @@ describe('MCP tscene tool surface & tscene-convert dirty-scene guard', () => {
         });
     });
 
-    test('project-mode keeps query-current and query-all-component exposed in text mode and restricts custom tools to tscene-validate', () => {
+    test('project-mode classifies scene queries separately from authoring and restricts custom tools to tscene-validate', () => {
         expect(LIVE_SCENE_AUTHORING_TOOLS.has('scene-query-current')).toBe(false);
         expect(LIVE_SCENE_AUTHORING_TOOLS.has('scene-query-all-component')).toBe(false);
         expect(LIVE_SCENE_AUTHORING_TOOLS.size).toBe(21);

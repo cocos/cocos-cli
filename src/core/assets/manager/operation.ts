@@ -480,6 +480,7 @@ class AssetOperation extends EventEmitter {
         const kind = getSceneOrPrefabAssetKind(asset);
         if (kind && isTsceneSource(asset.source)) {
             return this._withTsceneSaveLock(asset.source, async () => {
+                let commit: (() => void) | undefined;
                 const contentToWrite = tsceneTextToSave(
                     {
                         uuid: asset.uuid,
@@ -492,11 +493,12 @@ class AssetOperation extends EventEmitter {
                     content,
                     (jsonText) => getSceneOrPrefabJsonError(asset, jsonText),
                     options,
+                    onSaved => { commit = onSaved; },
                 );
                 const res = await assetHandlerManager.saveAsset(asset, contentToWrite);
-                if (res) {
-                    await asset._assetDB.reimport(asset.uuid);
-                }
+                if (!res) throw new Error(`Save asset ${asset.source} failed`);
+                commit?.();
+                await asset._assetDB.reimport(asset.uuid);
                 if (asset && (!asset.imported || asset.invalid)) {
                     throw asset.importError || new Error(`Save asset ${asset.source} failed`);
                 }

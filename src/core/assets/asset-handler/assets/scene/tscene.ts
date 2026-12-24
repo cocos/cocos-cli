@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
 import { Asset, queryAsset } from '@cocos/asset-db';
@@ -29,6 +29,7 @@ import {
 } from '../../../../tscene/format-registry';
 import type { PrefabLoader } from '../../../../tscene/prefab-tree';
 import { checkTextEdit, patchTextDocument, TextPatchError } from '../../../../tscene/text-patch';
+import type { TextToolOptions, TextToolToken } from '../../../../tscene/tool-write';
 import { limitToScope, type TextToolScope } from '../../../../tscene/text-tool-scope';
 import { MAX_UNPACKED_FOLD_CHAIN_LENGTH } from '../../../../tscene/unpacked-id';
 import {
@@ -668,44 +669,51 @@ function encodeSceneObjects(asset: SceneAssetIdentity, kind: SceneKind, objects:
     return { encoded, prefabLoader };
 }
 
-/**
- * One tool's exclusive write access to a text scene/prefab. While it is registered, every save of that asset is
- * checked against the text the tool started from and written as an in-place patch.
- */
+/** The committed baseline of a single worker operation. */
 export interface TextToolWrite {
-    readonly uuid: string;
+    readonly authorization: TextToolToken;
     readonly scope: TextToolScope;
-    /** The file as the tool last read or wrote it. */
+    readonly mustChange: boolean;
     sourceText: string;
-    /** The live document as the worker serialized it right after loading `sourceText`. */
     liveJson?: string;
-    /** The refusal of the last save, kept because the worker wraps the errors it receives. */
+    /** Last revision attributable to this component mutation, excluding any concurrent edits. */
+    editedRevision?: number;
     failure?: unknown;
-    /** The tool ended without the worker confirming it closed the document: a late save must not reach the file. */
-    revoked?: boolean;
     readonly changed: Set<string>;
 }
 
 const textToolWrites = new Map<string, TextToolWrite>();
 
-export function beginTextToolWrite(uuid: string, sourceText: string, scope: TextToolScope): TextToolWrite {
-    const active = textToolWrites.get(uuid);
-    if (active && !active.revoked) throw new Error(`Another tool is already writing ${uuid}`);
-    const write: TextToolWrite = { uuid, scope, sourceText, changed: new Set() };
-    textToolWrites.set(uuid, write);
+export function beginTextToolWrite(canvas: Omit<TextToolToken, 'token'>, sourceText: string, scope: TextToolScope, mustChange = false): TextToolWrite {
+    const authorization = { ...canvas, token: randomUUID() };
+    const write = { authorization, scope, mustChange, sourceText, changed: new Set<string>() };
+    textToolWrites.set(authorization.token, write);
     return write;
 }
 
 export function endTextToolWrite(write: TextToolWrite): void {
-    if (textToolWrites.get(write.uuid) === write) textToolWrites.delete(write.uuid);
+    textToolWrites.delete(write.authorization.token);
 }
 
-/** Lets an operation stop before it publishes files, when its save is already known to be refused. */
-export function assertTextToolWriteFresh(asset: { uuid: string; source?: string; url: string }): void {
-    const write = textToolWrites.get(asset.uuid);
-    if (!write) return;
+function authorizedWrite(uuid: string, auth: TextToolToken): TextToolWrite {
+    const write = textToolWrites.get(auth.token);
+    const active = write?.authorization;
+    if (!write || !active || active.uuid !== uuid || auth.uuid !== uuid
+        || active.runtimeId !== auth.runtimeId || active.generation !== auth.generation) {
+        throw Object.assign(new Error('The text tool no longer owns this canvas.'), { code: 'SCENE_TOOL_BUSY' });
+    }
+    return write;
+}
+
+export function recordTextToolEdit(auth: TextToolToken, revision: number): void {
+    authorizedWrite(auth.uuid, auth).editedRevision = revision;
+}
+
+/** Refuse a stale result before the native baker publishes files. */
+export function assertTextToolWriteFresh(asset: Pick<SceneAssetIdentity, 'uuid' | 'url' | 'source'>, auth?: TextToolToken): void {
+    if (!auth) return;
+    const write = authorizedWrite(asset.uuid, auth);
     try {
-        if (write.revoked) throw new Error(`The tool that opened ${asset.url} has already ended`);
         readExpectedSource(asset, computeSourceDigest(write.sourceText));
     } catch (error) {
         write.failure = error;
@@ -713,8 +721,10 @@ export function assertTextToolWriteFresh(asset: { uuid: string; source?: string;
     }
 }
 
-function patchToolWrite(write: TextToolWrite, asset: SceneAssetIdentity, kind: SceneKind, json: string): string {
-    assertTextToolWriteFresh(asset);
+type AfterPersist = (commit: () => void) => void;
+
+function patchToolWrite(write: TextToolWrite, asset: SceneAssetIdentity, kind: SceneKind, json: string, afterPersist: AfterPersist, strict: boolean): string {
+    assertTextToolWriteFresh(asset, write.authorization);
     try {
         if (write.liveJson === undefined) throw new Error(`No loaded state was recorded for ${asset.url}`);
         const encode = (objects: any[]) => encodeSceneObjects(asset, kind, objects).encoded.text;
@@ -722,17 +732,23 @@ function patchToolWrite(write: TextToolWrite, asset: SceneAssetIdentity, kind: S
         const source = canonical(write.sourceText);
         const live = limitToScope({ before: encode(JSON.parse(write.liveJson)), after: encode(JSON.parse(json)) }, source, write.scope);
         const patched = patchTextDocument(write.sourceText, live.before, live.after);
-        if (patched !== write.sourceText) {
-            const check = checkTextEdit(live, { before: source, after: canonical(patched) });
-            if (check.mismatches.length) {
-                throw new TextPatchError(`The change to ${asset.url} cannot be written in place without affecting other content (${check.mismatches.slice(0, 5).join(', ')}). The file was not modified.`);
-            }
-            for (const field of check.changed) write.changed.add(field);
+        const check = checkTextEdit(live, { before: source, after: patched === write.sourceText ? source : canonical(patched) });
+        if (check.mismatches.length) {
+            throw new TextPatchError(`The change to ${asset.url} cannot be written in place without affecting other content (${check.mismatches.slice(0, 5).join(', ')}). The file was not modified.`);
+        }
+        const fields = patched === write.sourceText ? [] : check.changed;
+        if (write.mustChange && !fields.length) {
+            throw new TextPatchError(`The tool's change did not reach ${asset.url}. The file was not modified.`);
         }
         // Encoding a large scene takes time: look again right before handing the text to the writer.
-        readExpectedSource(asset, computeSourceDigest(write.sourceText));
-        write.sourceText = patched;
-        write.liveJson = json;
+        const previous = computeSourceDigest(write.sourceText);
+        readExpectedSource(asset, previous);
+        afterPersist(() => {
+            if (!strict) recordSavedDigest(asset.uuid, previous, previous, patched);
+            write.sourceText = patched;
+            write.liveJson = json;
+            for (const field of fields) write.changed.add(field);
+        });
         return patched;
     } catch (error) {
         write.failure = error;
@@ -745,7 +761,8 @@ export function tsceneTextToSave(
     kind: SceneKind,
     content: string | Buffer,
     checkJson: (content: string) => string | null,
-    options?: { rekey?: boolean; checkConflict?: boolean; expectedDigest?: string },
+    options?: TextToolOptions & { rekey?: boolean; checkConflict?: boolean; expectedDigest?: string },
+    afterPersist?: AfterPersist,
 ): string {
     const strictDigest = options?.expectedDigest;
     if (strictDigest !== undefined && options?.checkConflict === false) {
@@ -754,17 +771,26 @@ export function tsceneTextToSave(
     const checkConflict = options?.checkConflict === true;
     const text = typeof content === 'string' ? content : content.toString('utf8');
     const isJsonPayload = text.trimStart().startsWith('[');
-    const toolWrite = textToolWrites.get(asset.uuid);
-    if (toolWrite && isJsonPayload) {
-        const error = checkJson(text);
-        if (error) throw new Error(`Invalid scene/prefab asset content: ${error}`);
-        const previousDigest = computeSourceDigest(toolWrite.sourceText);
-        const patched = patchToolWrite(toolWrite, asset, kind, text);
-        recordSavedDigest(asset.uuid, previousDigest, previousDigest, patched);
-        return patched;
+    const auth = options?.textToolWrite;
+    const write = auth && authorizedWrite(asset.uuid, auth);
+    let baselineText: string | undefined;
+    try {
+        if (strictDigest !== undefined) baselineText = readExpectedSource(asset, strictDigest);
+        if (write) {
+            if (!isJsonPayload || !afterPersist) throw new Error('A text tool must save serialized JSON through the asset writer.');
+            const error = checkJson(text);
+            if (error) throw new Error(`Invalid scene/prefab asset content: ${error}`);
+            return patchToolWrite(write, asset, kind, text, afterPersist, strictDigest !== undefined);
+        }
+    } catch (error) {
+        if (write) write.failure = error;
+        throw error;
+    }
+    // An unrelated editor save must never consume a tool's scoped patch or mark its pending edits saved.
+    if (isJsonPayload && [...textToolWrites.values()].some(active => active.authorization.uuid === asset.uuid)) {
+        throw Object.assign(new Error(`A tool is editing ${asset.url}. Retry after it finishes.`), { code: 'SCENE_TOOL_BUSY' });
     }
     let incomingObjects: any[] | undefined;
-    let baselineText = strictDigest === undefined ? undefined : readExpectedSource(asset, strictDigest);
     let expectedDigest: string | undefined;
     let initialDiskDigest: string | undefined;
 
@@ -800,7 +826,9 @@ export function tsceneTextToSave(
                     throw new TsceneSaveConflictError(asset.url, 'saving');
                 }
             }
-            recordSavedDigest(asset.uuid, expectedDigest, initialDiskDigest, savedText, incomingObjects);
+            const record = () => recordSavedDigest(asset.uuid, expectedDigest, initialDiskDigest, savedText, incomingObjects);
+            if (afterPersist) afterPersist(record);
+            else record();
         }
         return savedText;
     };

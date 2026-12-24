@@ -1,3 +1,4 @@
+import { toolWriteOptions } from '../../../tscene/tool-write';
 import { CCClass, director, js, SH, Vec3 } from 'cc';
 import type {
     ILightFXBakeEvents,
@@ -83,7 +84,7 @@ export class LightProbeBakeService extends BaseService<ILightFXBakeEvents> imple
     }
 
     async bake(options: ILightProbeBakeOptions = {}): Promise<ILightProbeBakeResult> {
-        return runLightFXSceneOperation('light-probe', 'bake', context => this.bakeExclusive(options, context));
+        return runLightFXSceneOperation('light-probe', 'bake', context => this.bakeExclusive(options, context), toolWriteOptions(options));
     }
 
     private async bakeExclusive(options: ILightProbeBakeOptions, context: LightFXSceneContext): Promise<ILightProbeBakeResult> {
@@ -159,7 +160,7 @@ export class LightProbeBakeService extends BaseService<ILightFXBakeEvents> imple
     }
 
     async clearBake(options: { saveScene?: boolean } = {}): Promise<{ probeCount: number }> {
-        return runLightFXSceneOperation('light-probe', 'clear', context => this.clearBakeExclusive(options, context));
+        return runLightFXSceneOperation('light-probe', 'clear', context => this.clearBakeExclusive(options, context), toolWriteOptions(options));
     }
 
     private async clearBakeExclusive(options: { saveScene?: boolean }, context: LightFXSceneContext): Promise<{ probeCount: number }> {

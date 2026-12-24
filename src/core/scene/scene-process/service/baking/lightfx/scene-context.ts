@@ -1,3 +1,4 @@
+import type { TextToolOptions } from '../../../../../tscene/tool-write';
 import { director, type Scene } from 'cc';
 import { Service } from '../../core';
 import type { IEditorSessionService } from '../../core/editor-session';
@@ -8,7 +9,7 @@ import { isLightProbeTransformInProgress } from '../../scene/light-probe-transfo
 export type LightFXSceneContext = ReturnType<typeof captureLightFXScene>;
 
 /** Capture the caller's scene before reserving the host; never retarget an accepted request. */
-export function runLightFXSceneOperation<T>(target: LightFXBakeTarget, action: 'bake' | 'clear', operation: (context: LightFXSceneContext) => Promise<T>): Promise<T> {
+export function runLightFXSceneOperation<T>(target: LightFXBakeTarget, action: 'bake' | 'clear', operation: (context: LightFXSceneContext) => Promise<T>, options?: TextToolOptions): Promise<T> {
     let context: LightFXSceneContext;
     return lightFXSceneOperation.run(target, action, () => {
         // Inside the reservation's cleanup scope so rejection releases this exact token.
@@ -19,7 +20,7 @@ export function runLightFXSceneOperation<T>(target: LightFXBakeTarget, action: '
         const scene = director.getScene();
         if (!scene) throw new Error('No scene is currently open.');
         assertProbeTransformIdle(scene);
-        context = captureLightFXScene(scene);
+        context = captureLightFXScene(scene, options);
     });
 }
 
@@ -30,7 +31,7 @@ function assertProbeTransformIdle(scene: Scene): void {
 }
 
 /** Pin both the saved editor session and the actual Scene, including same-URL reloads. */
-export function captureLightFXScene(scene: Scene) {
+export function captureLightFXScene(scene: Scene, options?: TextToolOptions) {
     const editor = Service.Editor as unknown as IEditorSessionService;
     const session = editor.getEditorSession();
     const assertCurrent = () => {
@@ -46,7 +47,7 @@ export function captureLightFXScene(scene: Scene) {
         run<T>(operation: (save: () => Promise<unknown>) => Promise<T>): Promise<T> {
             return editor.runForSession(session, async save => {
                 assertCurrent();
-                return operation(async () => { assertCurrent(); return save(); });
+                return operation(async () => { assertCurrent(); return options?.textToolWrite ? save(options) : save(); });
             });
         },
     };

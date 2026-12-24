@@ -1,10 +1,13 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path, { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const ENGINE_PATH = resolve(__dirname, '../../../../packages/engine');
 const mockQueryAssets = jest.fn();
 const mockQueryAsset = jest.fn();
+const mockQueryAssetInfos = jest.fn();
+const mockFlushCompilation = jest.fn();
 const mockReimportAsset = jest.fn();
 const mockReconcileStaleTsceneAssets = jest.fn();
 const mockResolveLiveProjectPaths = jest.fn();
@@ -15,7 +18,7 @@ jest.mock('../../assets/manager/asset', () => ({
     default: {
         queryAssets: (...args: unknown[]) => mockQueryAssets(...args),
         queryAsset: (...args: unknown[]) => mockQueryAsset(...args),
-        queryAssetInfos: () => [],
+        queryAssetInfos: (...args: unknown[]) => mockQueryAssetInfos(...args),
         reimportAsset: (...args: unknown[]) => mockReimportAsset(...args),
     },
 }));
@@ -32,11 +35,13 @@ jest.mock('../../assets/asset-handler/assets/scene/tscene', () => ({
 jest.mock('../../scripting', () => ({
     __esModule: true,
     default: {
-        flushCompilation: jest.fn(async () => ({ loaderContext: null, cceModuleMap: {} })),
+        flushCompilation: () => mockFlushCompilation(),
     },
 }));
 
 import { DiagnosticCode } from '../../tscene/codes';
+import * as runtimeHost from '../../metadata/runtime/host';
+import * as validation from '../../tscene/validation';
 import { validate } from '../../tscene/validation';
 import {
     collectBuildClosureFiles,
@@ -72,8 +77,43 @@ describe('tscene build gate diagnostics alignment & path closure', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         mockQueryAssets.mockReturnValue([]);
+        mockQueryAssetInfos.mockReturnValue([]);
+        mockFlushCompilation.mockResolvedValue({ loaderContext: null, cceModuleMap: {} });
         mockQueryAsset.mockReturnValue(undefined);
         mockReconcileStaleTsceneAssets.mockResolvedValue(undefined);
+    });
+
+    test('the build gate sends internal pipeline identity to the runtime worker without making it an entry', async () => {
+        const projectPath = makeProject();
+        const scene = join(projectPath, 'assets/Main.tscene');
+        writeFileSync(scene, 'format: tscene\n\n.:\n  name: Main\n\nCamera:\n  Camera: {}\n');
+        writeMeta(scene, UUID_MAIN, 'scene', 'scene_main');
+        mockResolveLiveProjectPaths.mockReturnValue({ projectPath, enginePath: ENGINE_PATH });
+        const pipeline = {
+            file: join(projectPath, 'internal/default_renderpipeline/builtin-pipeline.ts'),
+            url: 'db://internal/default_renderpipeline/builtin-pipeline.ts', uuid: 'pipeline',
+        };
+        const user = { file: join(projectPath, 'assets/User Script.ts'), url: 'db://assets/User Script.ts', uuid: 'user' };
+        mockQueryAssetInfos.mockReturnValue([pipeline, user]);
+        const needsRuntime = jest.spyOn(validation, 'needsRuntimeResolution').mockReturnValue(true);
+        const extract = jest.spyOn(runtimeHost, 'runIsolatedRuntimeExtraction').mockResolvedValue({
+            builtinClasses: {}, userClasses: {}, semanticsDigest: '', failedModules: [], peakMemoryBytes: 0,
+        });
+        try {
+            mockFlushCompilation.mockResolvedValue({ loaderContext: {}, cceModuleMap: {} });
+            (await runTsceneBuildGate()).releaseOverlay();
+            expect(extract).toHaveBeenCalledTimes(1);
+            expect(extract.mock.calls[0][0].context).toMatchObject({
+                modules: [pipeline, user].map(({ file, url, uuid }) => ({ file, path: url, uuid })),
+                entryUrls: [pathToFileURL(user.file).href],
+            });
+            mockQueryAssetInfos.mockReturnValue([pipeline]);
+            (await runTsceneBuildGate()).releaseOverlay();
+            expect(extract).toHaveBeenCalledTimes(1);
+        } finally {
+            needsRuntime.mockRestore();
+            extract.mockRestore();
+        }
     });
 
     afterAll(() => {

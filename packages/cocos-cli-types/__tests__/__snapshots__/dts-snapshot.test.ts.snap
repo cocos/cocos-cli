@@ -9854,6 +9854,7 @@ export declare interface IReflectionProbeBakeAllOptions {
     timeoutMs?: number;
 }
 export declare interface IReflectionProbeBakeAllResult {
+    status?: 'cancelled';
     sceneUrl: string;
     totalCount: number;
     bakedCount: number;
@@ -16895,12 +16896,14 @@ declare class EditorService extends BaseService<IEditorEvents> implements IEdito
     querySyncState(): Promise<IEditorSyncState>;
     private loadedPrefabs;
     isCurrentEditorSession(session: IEditorSessionSnapshot): boolean;
-    runForSession<T>(session: IEditorSessionSnapshot, operation: (save: () => Promise<unknown>) => Promise<T>): Promise<T>;
+    runForSession<T>(session: IEditorSessionSnapshot, operation: (save: (options?: TextToolOptions) => Promise<unknown>) => Promise<T>): Promise<T>;
     private invalidateEditorSession;
     hasOpen(): Promise<boolean>;
     private createEditor;
     queryCurrent(): Promise<TEditorEntity | null>;
     querySceneSerializedData(): Promise<string>;
+    private flushPendingOverrides;
+    querySaveData(): Promise<string>;
     queryRenderSnapshot(): SceneRenderSnapshot_2 | null;
     applyRecordedChanges(changes: SceneRecordedChange_2[], label?: string): Promise<void>;
     queryReclaimBlockers(): Promise<ISceneReclaimBlockers>;
@@ -17277,12 +17280,13 @@ declare interface IEditorEvents {
 declare interface IEditorHostService {
     queryReclaimBlockers(): Promise<ISceneReclaimBlockers>;
     seedSessionGeneration(generation: number): void;
+    querySaveData(): Promise<string>;
 }
 declare interface IEditorSessionService {
     getEditorSession(): IEditorSessionSnapshot;
     isCurrentEditorSession(session: IEditorSessionSnapshot): boolean;
     reloadForSession(params: IReloadOptions, session: IEditorSessionSnapshot): Promise<ReloadResult>;
-    runForSession<T>(session: IEditorSessionSnapshot, operation: (save: () => Promise<unknown>) => Promise<T>): Promise<T>;
+    runForSession<T>(session: IEditorSessionSnapshot, operation: (save: (options?: TextToolOptions) => Promise<unknown>) => Promise<T>): Promise<T>;
 }
 declare interface IEditorSessionSnapshot {
     readonly uuid: string | null;
@@ -18083,6 +18087,7 @@ declare class LightmapBakeService extends BaseService<ILightFXBakeEvents> implem
     private snapshotSceneBindings;
     private snapshotTerrainBindings;
     private clearBindings;
+    private recordModelBinding;
     private restoreBindings;
     private updateTerrainBinding;
     private waitForAsset;
@@ -18463,6 +18468,7 @@ declare class PrefabService extends BaseService<IPrefabEvents> implements IPrefa
     unlinkPrefab(params: IUnlinkPrefabParams): Promise<boolean>;
     getPrefabInfo(params: IGetPrefabInfoParams): Promise<IPrefab | null>;
     onEditorOpened(): void;
+    flushPendingOverrides(): void;
     onEditorDisposed(): void;
     private diskReloadActive;
     private _diskReloadWaiters;
@@ -18573,6 +18579,7 @@ declare function queryPropertyObjectOperationCapabilities(instance: any, rootDum
 declare function queryRegisteredService<T = any>(name: string): T | null;
 declare function querySerializedData(uuidOrUrlOrPath: string): Promise<SerializedAssetQueryResult>;
 export declare function readSaveAsReopenFailure(error: unknown): ISaveAsReopenFailure | null;
+declare function recordTextToolEdit(auth: TextToolToken, revision: number): void;
 declare class RedoService extends BaseService<Record<string, never[]>> implements IRedoService {
     redo(options?: IUndoOperationOptions): Promise<IUndoRedoResult>;
     canRedo(options?: IUndoOperationOptions): boolean;
@@ -18694,6 +18701,8 @@ declare class ReflectionProbeService extends BaseService<IReflectionProbeEvents>
     private _task;
     private _baking;
     private _cancelRequested;
+    private _committingBatch;
+    private _sceneFileStale;
     private _taskReady?;
     private _batchProbes?;
     private _batchSelection?;
@@ -18714,6 +18723,7 @@ declare class ReflectionProbeService extends BaseService<IReflectionProbeEvents>
     bakeAll(options?: IReflectionProbeBakeAllOptions): Promise<IReflectionProbeBakeAllResult>;
     clearAll(options?: IReflectionProbeClearOptions): Promise<IReflectionProbeClearResult>;
     private _bakeOne;
+    private _assertSceneFileFresh;
     private _bakeAll;
     private _clearAll;
     listBakeableProbes(): IReflectionProbeDescriptor[];
@@ -18799,7 +18809,7 @@ declare class RpcProxy implements SceneRpcClient {
     resetCommandProvider(): void;
     private releaseIdleModuleMessages;
     private clearCommandProvider;
-    requestHostEditor<M extends keyof HostEditorMethods>(method: M, args: Parameters<HostEditorMethods[M]>): Promise<Awaited<ReturnType<HostEditorMethods[M]>>>;
+    requestHostEditor<M extends keyof HostEditorMethods>(method: M, args: Parameters<HostEditorMethods[M]>, options?: SceneCommandRequestOptions_2): Promise<Awaited<ReturnType<HostEditorMethods[M]>>>;
     request<K extends keyof IPublicServiceManager, M extends keyof IPublicServiceManager[K]>(module: K, method: M, ...rest: Parameters<SceneServiceMethod<K, M>> extends [] ? [args?: [], options?: SceneCommandRequestOptions_2] : [args: Parameters<SceneServiceMethod<K, M>>, options?: SceneCommandRequestOptions_2]): Promise<Awaited<ReturnType<SceneServiceMethod<K, M>>>>;
     notify<K extends keyof IPublicServiceManager, M extends keyof IPublicServiceManager[K]>(module: K, method: M, args?: Parameters<SceneServiceMethod<K, M>>): void;
     executeLocal(module: string, method: string, args?: any[]): Promise<any>;
@@ -19942,8 +19952,10 @@ declare interface TerrainSession {
 }
 declare const textAssetHost: {
     waitForTextAssetImport: typeof waitForTextAssetImport;
+    recordTextToolEdit: typeof recordTextToolEdit;
     assertAssetFormatAllowed(uuid: string): void;
     assertSceneOpenTarget(uuid: string, requireSource: boolean): void;
+    assertToolWriteFresh(uuid: string, auth?: TextToolToken): void;
     queryTextSourceDigest(uuid: string): string | null;
     readTextPrefabSource(uuid: string, expectedDigest: string): string;
     queryTextPrefabDependencies(uuid: string): {
@@ -19953,6 +19965,16 @@ declare const textAssetHost: {
         importedDigest?: string;
     }[];
 };
+declare interface TextToolOptions {
+    textToolWrite?: TextToolToken;
+}
+declare interface TextToolToken {
+    token: string;
+    uuid: string;
+    runtimeId: string;
+    generation: number;
+    editRevision?: number;
+}
 declare class Transition<TState extends IState> {
     fromState: TState;
     toState: TState;

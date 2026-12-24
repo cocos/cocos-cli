@@ -54,6 +54,10 @@ export const SchemaReflectionProbeBakeAllResult = z.object({
     sourceChange: SchemaSourceChange,
 }).describe('Bake-all reflection probe result');
 
+export const SchemaTextReflectionProbeBakeAllResult = SchemaReflectionProbeBakeAllResult.extend({
+    status: z.literal('cancelled').optional(),
+});
+
 export const SchemaReflectionProbeClearOptions = z.object({
     scenePath: SchemaScenePath,
     source: SchemaReflectionProbeSceneIdentity.optional(),
@@ -86,7 +90,7 @@ export const SchemaReflectionProbeClearResult = z.object({
 export type TReflectionProbeBakeOptions = z.infer<typeof SchemaReflectionProbeBakeOptions>;
 export type TReflectionProbeBakeResult = z.infer<typeof SchemaReflectionProbeBakeResult>;
 export type TReflectionProbeBakeAllOptions = z.infer<typeof SchemaReflectionProbeBakeAllOptions>;
-export type TReflectionProbeBakeAllResult = z.infer<typeof SchemaReflectionProbeBakeAllResult>;
+export type TReflectionProbeBakeAllResult = z.infer<typeof SchemaTextReflectionProbeBakeAllResult>;
 export type TReflectionProbeClearOptions = z.infer<typeof SchemaReflectionProbeClearOptions>;
 export type TReflectionProbeClearResult = z.infer<typeof SchemaReflectionProbeClearResult>;
 

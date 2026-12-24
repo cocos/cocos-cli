@@ -31,6 +31,7 @@ import {
 import { PrefabEditor, SceneEditor } from './editors';
 import { lightFXSceneOperation } from './baking/lightfx/scene-operation';
 import { IAssetInfo, SaveAssetOptions } from '../../../assets/@types/public';
+import { toolWriteOptions, type TextToolOptions } from '../../../tscene/tool-write';
 import { TsceneSaveConflictError } from '../../../tscene/errors';
 import { assertTextSourceFresh } from './source-digest';
 import { getRootSourceDigest, isTextSceneFile } from './component/explicit-state';
@@ -325,7 +326,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             && this.isOpen;
     }
 
-    public runForSession<T>(session: IEditorSessionSnapshot, operation: (save: () => Promise<unknown>) => Promise<T>): Promise<T> {
+    public runForSession<T>(session: IEditorSessionSnapshot, operation: (save: (options?: TextToolOptions) => Promise<unknown>) => Promise<T>): Promise<T> {
         return this.runLifecycle(async () => {
             const assertCurrent = () => {
                 if (!session.uuid || !this.isCurrentEditorSession(session)) {
@@ -333,10 +334,10 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
                 }
             };
             assertCurrent();
-            return operation(async () => {
+            return operation(async options => {
                 assertCurrent();
                 // Already inside the lifecycle queue. Re-entering save() would deadlock.
-                return this.saveUnlocked({ urlOrUUID: session.uuid! });
+                return this.saveUnlocked({ urlOrUUID: session.uuid!, ...options });
             });
         });
     }
@@ -553,6 +554,9 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
         // Both format and existence checks run on the host before disposing the old canvas.
         await Rpc.getInstance().request('textAssetHost', 'assertSceneOpenTarget', [assetInfo.uuid, this.implicitSaveCheckConflict]);
         const currentEditorUuid = this.currentEditorUuid;
+        if (currentEditorUuid && (params as IOpenOptions & { requireEmpty?: boolean }).requireEmpty) {
+            throw staleSnapshotError('a document was opened before the tool could start');
+        }
         const currentEditor = currentEditorUuid ? this.editorMap.get(currentEditorUuid) : undefined;
         const protectCurrent = !this.isRuntimeSceneAdopted && this.implicitSaveCheckConflict && params.saveCurrent !== false;
         if (currentEditor && protectCurrent) {
@@ -741,10 +745,17 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             }
             this.flushPendingOverrides();
             const expected = readExpectedCanvas(params);
+            const auth = toolWriteOptions(params).textToolWrite;
             const checkConflict = params.checkConflict ?? this.implicitSaveCheckConflict;
             const strict = (this.implicitSaveCheckConflict && checkConflict) || params.expectedDigest !== undefined;
             const { assetInfo, currentEditorUuid, editor } = await this.resolveSaveTarget(urlOrUUID, strict);
             const assertExpected = (action: string) => {
+                // A bake can own the editor's busy flag. It still has to own the very same canvas.
+                if (auth && (auth.uuid !== currentEditorUuid || auth.uuid !== assetInfo.uuid
+                    || auth.runtimeId !== runtimeIdOf(this) || auth.generation !== this.editorSessionGeneration
+                    || this.currentEditorUuid !== currentEditorUuid || !isTextSceneFile(assetInfo.file || assetInfo.url))) {
+                    throw staleSnapshotError('the text tool lost its canvas before save');
+                }
                 if (expected !== undefined) {
                     assertExpectedCanvas(this, expected, assetInfo.uuid === currentEditorUuid, this.isCommitBusy(), action);
                 }
@@ -766,6 +777,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
                 options = { checkConflict: true, expectedDigest };
                 assertExpected('save');
             }
+            if (auth) options = { ...options, ...toolWriteOptions(params) };
             // Taken before the terrain write, so edits made while it is pending stay unsaved.
             const checkpoint = createSaveCheckpoint();
             await this.saveTerrainAssets();

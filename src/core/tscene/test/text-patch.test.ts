@@ -119,6 +119,41 @@ describe('checkTextEdit', () => {
         expect(checkTextEdit(live, { before: file, after: file }).mismatches).toEqual(['/LOD/position/2']);
         expect(checkTextEdit(live, { before: file, after: 'LOD:\n  position: [1, 9, 4]\n' }).mismatches).toEqual(['/LOD/position/1']);
     });
+
+    test('rejects collateral normalization even when it matches the live value', () => {
+        const initial = 'A: {value: 1}\nB: {drift: 1.0000001, normalized: true}\n';
+        const written = initial.replace('value: 1', 'value: 2');
+        const before = initial.replace('1.0000001', '1').replace('true', 'false');
+        expect(checkTextEdit({ before: initial, after: written }, { before, after: written }).mismatches)
+            .toEqual(['/B/drift', '/B/normalized']);
+    });
+
+    test('opening or emptying a map reports its children only, even with different loader defaults', () => {
+        const empty = 'A: {}\n';
+        const full = 'A: {x: 1}\n';
+        for (const [before, after] of [[empty, full], [full, empty]]) {
+            const loaded = (text: string) => text.replace('{', '{default: true, ');
+            expect(checkTextEdit({ before: loaded(before), after: loaded(after) }, { before, after }))
+                .toEqual({ mismatches: [], changed: ['A/x'] });
+        }
+    });
+
+    test('an empty component is a real edit, as is a literal key named "{}"', () => {
+        const before = 'Box: {}\n';
+        const after = 'Box: {LODGroup: {}}\n';
+        expect(checkTextEdit({ before, after }, { before, after })).toEqual({ mismatches: [], changed: ['Box/LODGroup'] });
+        expect(checkTextEdit({ before, after }, { before, after: before }).mismatches).toEqual(['/Box/LODGroup']);
+        expect(checkTextEdit({ before, after: before }, { before, after }).mismatches).toEqual(['/Box/LODGroup']);
+        expect(checkTextEdit({ before, after: before }, { before, after: 'Box: {"{}": true}\n' }).mismatches).toEqual(['/Box/{}']);
+    });
+
+    test('clearing the last component field cannot remove the component or vice versa', () => {
+        const before = 'Box: {LODGroup: {size: 1}}\n';
+        const empty = 'Box: {LODGroup: {}}\n';
+        const removed = 'Box: {}\n';
+        expect(checkTextEdit({ before, after: empty }, { before, after: removed }).mismatches).toEqual(['/Box/LODGroup']);
+        expect(checkTextEdit({ before, after: removed }, { before, after: empty }).mismatches).toEqual(['/Box/LODGroup']);
+    });
 });
 
 describe('lists that grow and shrink', () => {
@@ -172,6 +207,63 @@ describe('limitToScope', () => {
         expect(value(limited.after)).toEqual({ ...(value(live.before) as object), Inst: { instance: 'asset://B', LODGroup: { id: 'x', 'LODs[1].size': 1 } } });
     });
 
+    test.each([
+        ['LODGroup', TEXT_TOOL_SCOPES.lodGroup],
+        ['ReflectionProbe', TEXT_TOOL_SCOPES.reflectionProbes],
+        ['PolygonCollider2D', TEXT_TOOL_SCOPES.polygonCollider],
+    ] as const)('never treats a node named %s or nested script data as a component', (type, scope) => {
+        const before = `${type}:\n  Label: {string: old}\n  Script:\n    ${type}: {value: old}\n${type}/Label:\n  Label: {string: old}\n$objects:\n  ${type}: {value: old}\nBox:\n  ${type}: {value: 1}\n`;
+        const after = before.replaceAll('old', 'new').replace('value: 1', 'value: 2');
+        const limited = limitToScope({ before, after }, before, scope);
+        expect(value(limited.after)).toEqual(value(before.replace('value: 1', 'value: 2')));
+    });
+
+    test('writes only the requested node and component even when another LODGroup also changes', () => {
+        const before = 'Other:\n  LODGroup: {size: 1}\nRoot/Box:\n  LODGroup: {size: 2}\n  LODGroup~2: {size: 3}\n';
+        const after = before.replace(/size: \d/g, 'size: 8');
+        const edit = (componentPath: string) => {
+            const limited = limitToScope({ before, after }, before, { ...TEXT_TOOL_SCOPES.lodGroup, componentPath });
+            return patchTextDocument(before, limited.before, limited.after);
+        };
+        expect(edit('/Root/Box/cc.LODGroup')).toBe(before.replace('size: 2', 'size: 8'));
+        expect(edit('Root/Box/LODGroup_001')).toBe(before.replace('size: 3', 'size: 8'));
+        expect(edit('Unknown/cc.LODGroup')).toBe(before);
+    });
+
+    test('a prefab path includes its preview root while text addresses are root-relative', () => {
+        const before = 'format: tprefab\n.:\n  name: Panel\n  PolygonCollider2D: {x: 1}\nButton:\n  PolygonCollider2D: {x: 2}\n';
+        const after = before.replace(/x: \d/g, 'x: 9');
+        const scope = { ...TEXT_TOOL_SCOPES.polygonCollider, componentPath: 'should_hide_in_hierarchy/Panel/Button/cc.PolygonCollider2D' };
+        expect(value(limitToScope({ before, after }, before, scope).after)).toEqual(value(before.replace('x: 2', 'x: 9')));
+    });
+
+    test('duplicate node names use distinct editor paths while the text keeps sticky tags', () => {
+        const before = 'Box~front:\n  LODGroup: {size: 1}\nBox~back:\n  LODGroup: {size: 2}\n';
+        const after = before.replace(/size: \d/g, 'size: 9');
+        const scope = { ...TEXT_TOOL_SCOPES.lodGroup, componentPath: 'Box_001/cc.LODGroup' };
+        expect(value(limitToScope({ before, after }, before, scope).after)).toEqual(value(before.replace('size: 2', 'size: 9')));
+    });
+
+    test('probe dependencies follow the selected nodes and never an unrelated id or probe', () => {
+        const before = 'probeId: {Label: {string: old}}\nA:\n  ReflectionProbe: {_probeId: 1}\nB:\n  ReflectionProbe: {_probeId: 2}\n';
+        const file = before.replace(/\{_probeId: \d\}/g, '{}');
+        const after = before.replace(/_probeId: \d/g, '$&, cubemap: baked').replace('old', 'new');
+        for (const target of [{ targetNodePath: 'B' }, { targetNodePaths: ['B'] }, { componentPaths: ['B/cc.ReflectionProbe'] }]) {
+            const limited = limitToScope({ before, after }, file, { ...TEXT_TOOL_SCOPES.reflectionProbes, ...target });
+            const patched = patchTextDocument(file, limited.before, limited.after);
+            expect(value(patched)).toEqual(value(file.replace('B:\n  ReflectionProbe: {}', 'B:\n  ReflectionProbe: {_probeId: 2, cubemap: baked}')));
+            expect(checkTextEdit(limited, { before: file, after: patched }).mismatches).toEqual([]);
+        }
+        expect(value(limitToScope({ before, after }, file, { ...TEXT_TOOL_SCOPES.reflectionProbes, componentPaths: [] }).after)).toEqual(value(before));
+    });
+
+    test('bake fields are scoped to scene globals and the correct renderer', () => {
+        const before = '.:\n  _globals: {bakedWithHighpLightmap: false}\nMesh:\n  MeshRenderer: {bakeSettings: {texture: old}}\n  Script: {bakeSettings: {texture: old}, bakedWithHighpLightmap: false}\n';
+        const after = before.replaceAll('old', 'new').replaceAll('false', 'true');
+        const limited = limitToScope({ before, after }, before, TEXT_TOOL_SCOPES.lightmap);
+        expect(value(limited.after)).toEqual(value(before.replace('old', 'new').replace('false', 'true')));
+    });
+
     test('writes and removes a whole block of an instance child together with its identity', () => {
         const block = 'Inst/Mesh:\n  id: n\n  MeshRenderer:\n    id: c\n    bakeSettings.texture: t\n';
         const other = 'Inst/Other:\n  id: o\n  active: false\n';
@@ -179,11 +271,13 @@ describe('limitToScope', () => {
         expect(value(limitToScope({ before: `a: 1\n${block}${other}`, after: 'a: 1\n' }, '', TEXT_TOOL_SCOPES.lightmap).after)).toEqual(value(`a: 1\n${other}`));
     });
 
-    test('writes tetrahedrons that loading computed but the file lacks', () => {
-        const data = (coefficient: number) => `.:\n  _globals:\n    lightProbeInfo:\n      data:\n        _probes: [${coefficient}]\n        _tetrahedrons: [1, 2]\n`;
+    test('writes probe positions and tetrahedrons that loading computed but the file lacks', () => {
+        const data = (coefficient: number) => `.:\n  _globals:\n    lightProbeInfo:\n      data:\n        _probes: [{position: [1, 2, 3], coefficient: ${coefficient}}]\n        _tetrahedrons: [1, 2]\n`;
         const file = '.:\n  name: Main\n';
         const live = limitToScope({ before: `${data(0)}  name: Main\n`, after: `${data(1)}  name: Main\n` }, file, TEXT_TOOL_SCOPES.lightProbes);
-        expect(value(patchTextDocument(file, live.before, live.after))).toEqual(value(`${data(1)}  name: Main\n`));
+        const patched = patchTextDocument(file, live.before, live.after);
+        expect(value(patched)).toEqual(value(`${data(1)}  name: Main\n`));
+        expect(checkTextEdit(live, { before: file, after: patched }).mismatches).toEqual([]);
         const same = limitToScope({ before: data(1), after: data(1) }, file, TEXT_TOOL_SCOPES.lightProbes);
         expect(value(same.before)).toEqual(value(same.after));
     });

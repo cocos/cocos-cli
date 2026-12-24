@@ -157,6 +157,17 @@ describe.each(['probe', 'lightmap'] as const)('%s result failure consistency', t
             expect(mockSave).toHaveBeenCalledTimes(1);
         });
     }
+    it('forwards only the text-tool authorization to the session save for bake and clear', async () => {
+        const f = fixture(target);
+        const textToolWrite = { token: 'active', uuid: 'scene', generation: 0, runtimeId: 'worker' };
+        const options = { textToolWrite, saveScene: true, giScale: 2 };
+        await f.service.bake(options);
+        await f.service.clearBake(options);
+        expect(mockSave.mock.calls).toEqual([
+            [{ textToolWrite, checkConflict: true }], [{ textToolWrite, checkConflict: true }],
+        ]);
+    });
+
     it('confirms asset retention before recording or saving', async () => {
         const f = fixture(target);
         await f.bake();

@@ -1,3 +1,4 @@
+import { toolWriteOptions } from '../../../tscene/tool-write';
 import { director, MeshRenderer, Scene, Terrain, Texture2D } from 'cc';
 import type {
     ILightFXBakeEvents, ILightFXCancelResult, ILightmapBakeOptions,
@@ -42,7 +43,7 @@ export class LightmapBakeService extends BaseService<ILightFXBakeEvents> impleme
     async bake(options: ILightmapBakeOptions = {}): Promise<ILightmapBakeResult> {
         // Scene callers (including PinK) do not necessarily pass through the public API schema.
         if (options.giSamples !== undefined) validateLightmapGISamples(options.giSamples);
-        return runLightFXSceneOperation('lightmap', 'bake', context => this.bakeExclusive(options, context));
+        return runLightFXSceneOperation('lightmap', 'bake', context => this.bakeExclusive(options, context), toolWriteOptions(options));
     }
 
     private async bakeExclusive(options: ILightmapBakeOptions, context: LightFXSceneContext): Promise<ILightmapBakeResult> {
@@ -89,7 +90,7 @@ export class LightmapBakeService extends BaseService<ILightFXBakeEvents> impleme
             return await context.run(async save => {
                 const output = completed;
                 // After the native commit a refused save would leave the new textures behind.
-                if (/\.tscene$/i.test(sceneUrl)) await Rpc.getInstance().request('textAssetHost', 'assertToolWriteFresh', [scene.uuid]);
+                if (/\.tscene$/i.test(sceneUrl)) await Rpc.getInstance().request('textAssetHost', 'assertToolWriteFresh', [scene.uuid, toolWriteOptions(options).textToolWrite]);
                 // No scene/history/disk reference may precede the host's decision to retain assets.
                 // An unconfirmed commit can leave an orphan version, never a dangling scene binding.
                 await lightFXCoordinator.commit(output.operationId);
@@ -232,7 +233,7 @@ export class LightmapBakeService extends BaseService<ILightFXBakeEvents> impleme
     }
 
     async clearBake(options: { saveScene?: boolean; deleteAssets?: boolean } = {}): Promise<ILightmapClearResult> {
-        return runLightFXSceneOperation('lightmap', 'clear', context => this.clearBakeExclusive(options, context));
+        return runLightFXSceneOperation('lightmap', 'clear', context => this.clearBakeExclusive(options, context), toolWriteOptions(options));
     }
 
     private async clearBakeExclusive(options: { saveScene?: boolean; deleteAssets?: boolean }, context: LightFXSceneContext): Promise<ILightmapClearResult> {

@@ -2,11 +2,12 @@ import type { IReflectionProbeTaskState, IReflectionProbeCancelOptions, IReflect
 import { description, param, result, title, tool } from '../decorator/decorator';
 import { COMMON_STATUS, CommonResultType } from '../base/schema-base';
 import { TEXT_TOOL_SCOPES } from '../../core/tscene/text-tool-scope';
+import assetConfig from '../../core/assets/asset-config';
 import { Scene } from '../../core/scene';
 import {
     SchemaReflectionProbeBakeAllOptions,
     SchemaReflectionProbeTaskState, SchemaReflectionProbeTaskQuery, SchemaReflectionProbeCancelOptions,
-    SchemaReflectionProbeBakeAllResult,
+    SchemaReflectionProbeBakeAllResult, SchemaTextReflectionProbeBakeAllResult,
     SchemaReflectionProbeBakeOptions,
     SchemaReflectionProbeBakeResult,
     SchemaReflectionProbeClearOptions,
@@ -34,17 +35,26 @@ function failure(error: unknown): CommonResultType<never> {
 }
 
 /** The probe task of a text project. It holds the scene itself, so queries never need one to be open. */
-let textTask: ITextSceneTaskHandle<IReflectionProbeTaskState> | undefined;
+let textTask: { projectPath: string; handle: ITextSceneTaskHandle<IReflectionProbeTaskState> } | undefined;
+
+function batchScope(options: TReflectionProbeBakeAllOptions) {
+    return {
+        write: { ...TEXT_TOOL_SCOPES.reflectionProbes, targetNodePaths: options.nodePaths?.map(path => path.trim()) },
+        componentUuids: options.componentUuids,
+    };
+}
 
 async function startTextTask(scenePath: string | undefined, options: TReflectionProbeBakeAllOptions): Promise<IReflectionProbeTaskState> {
     const tool = 'scene-start-reflection-probe-bake';
     const path = requireScenePath(scenePath, tool);
     assertSavesScene(options.saveScene);
+    const projectPath = assetConfig.data.root;
     const { startTextSceneTask } = await import('../../core/scene/main-process/text-scene-session');
     let taskId: string | null = null;
-    textTask = await startTextSceneTask({ scenePath: path, tool, write: TEXT_TOOL_SCOPES.reflectionProbes }, {
-        start: async () => {
-            const accepted = await Scene.ReflectionProbe.startBake(options);
+    const handle = await startTextSceneTask<IReflectionProbeTaskState>({ scenePath: path, tool, ...batchScope(options) }, {
+        timeoutMs: (options.timeoutMs ?? 600_000) + 30_000,
+        start: async writeOptions => {
+            const accepted = await Scene.ReflectionProbe.startBake({ ...options, ...writeOptions });
             taskId = accepted.taskId;
             return accepted;
         },
@@ -57,17 +67,19 @@ async function startTextTask(scenePath: string | undefined, options: TReflection
         isFinished,
         fail: failedTask,
     });
-    return textTask.accepted;
+    textTask = { projectPath, handle };
+    return handle.accepted;
 }
 
 async function queryTextTask(): Promise<IReflectionProbeTaskState> {
+    if (textTask && textTask.projectPath !== assetConfig.data.root) textTask = undefined;
     const { isTextSceneToolRunning } = await import('../../core/scene/main-process/text-scene-session');
     // A bake or clear that answers when it is done is only known to the scene process while it runs.
-    if (isTextSceneToolRunning() && !textTask?.running) {
+    if (isTextSceneToolRunning(assetConfig.data.root) && !textTask?.handle.running) {
         const state = await Scene.ReflectionProbe.getTaskState();
         if (!isFinished(state)) return state;
     }
-    return await textTask?.query() ?? IDLE_TASK;
+    return await textTask?.handle.query() ?? IDLE_TASK;
 }
 
 const IDLE_TASK: IReflectionProbeTaskState = {
@@ -117,7 +129,7 @@ export class ReflectionProbeApi {
         @param(SchemaReflectionProbeBakeOptions) options: TReflectionProbeBakeOptions,
     ): Promise<CommonResultType<TReflectionProbeBakeResult>> {
         try {
-            const data = await runSceneTool(options, { tool: 'scene-bake-reflection-probe', write: TEXT_TOOL_SCOPES.reflectionProbes, long: true }, rest => Scene.ReflectionProbe.bake(rest));
+            const data = await runSceneTool(options, { tool: 'scene-bake-reflection-probe', write: { ...TEXT_TOOL_SCOPES.reflectionProbes, targetNodePath: options.nodePath.trim() }, long: true }, rest => Scene.ReflectionProbe.bake(rest));
             return { code: COMMON_STATUS.SUCCESS, data };
         } catch (error) {
             console.error(error);
@@ -128,12 +140,12 @@ export class ReflectionProbeApi {
     @tool('scene-bake-reflection-probes')
     @title('Bake all reflection probes')
     @description('Bake all active cube reflection probes, or the requested node paths, in the active Pink/browser scene. The scene is saved once after all successful probes are applied; no scene-open call is required.')
-    @result(SchemaReflectionProbeBakeAllResult)
+    @result(SchemaReflectionProbeBakeAllResult, SchemaTextReflectionProbeBakeAllResult)
     async bakeAll(
         @param(SchemaReflectionProbeBakeAllOptions) options: TReflectionProbeBakeAllOptions,
     ): Promise<CommonResultType<TReflectionProbeBakeAllResult>> {
         try {
-            const data = await runSceneTool(options, { tool: 'scene-bake-reflection-probes', write: TEXT_TOOL_SCOPES.reflectionProbes, long: true }, rest => Scene.ReflectionProbe.bakeAll(rest));
+            const data = await runSceneTool(options, { tool: 'scene-bake-reflection-probes', ...batchScope(options), long: true }, rest => Scene.ReflectionProbe.bakeAll(rest));
             return { code: COMMON_STATUS.SUCCESS, data };
         } catch (error) {
             console.error(error);

@@ -2,7 +2,9 @@ import { backendView } from './core/backend-view';
 import { Component, Constructor, animation, Animation, Node, RigidBody, Collider, ERigidBodyType, EColliderType, MeshCollider, UITransform, director, Canvas, Scene, PolygonCollider2D } from 'cc';
 import { Rpc } from '../rpc';
 import { register, Service, BaseService } from './core';
-import { canvasRevision } from './core/canvas-revision';
+import { canvasRevision, runtimeIdOf, staleSnapshotError } from './core/canvas-revision';
+import type { IEditorSessionService } from './core/editor-session';
+import { toolWriteOptions } from '../../../tscene/tool-write';
 import {
     IComponentEvents,
     IAddComponentOptions,
@@ -66,6 +68,32 @@ import {
 } from './component/explicit-state';
 
 const NodeMgr = EditorExtends.Node;
+
+/** A short text tool may discard only its own edit. A concurrent edit invalidates both save and rollback. */
+function beginComponentWrite(options: object) {
+    const auth = toolWriteOptions(options).textToolWrite;
+    if (auth) {
+        const editor = Service.Editor as unknown as IEditorSessionService;
+        if (auth.runtimeId !== runtimeIdOf(editor) || !editor.isCurrentEditorSession(auth)
+            || auth.editRevision !== canvasRevision.value || canvasRevision.busy) {
+            throw staleSnapshotError('canvas changed before component edit');
+        }
+    }
+    const end = canvasRevision.beginWrite();
+    const started = canvasRevision.value;
+    let beforeUndo: number | undefined;
+    return {
+        // Pushing our command synchronously advances the undo revision.
+        beforePush() { beforeUndo = canvasRevision.value; },
+        finish() {
+            const isolated = (beforeUndo ?? canvasRevision.value) === started;
+            end();
+            if (auth && isolated) {
+                return Rpc.getInstance().request('textAssetHost', 'recordTextToolEdit', [auth, canvasRevision.value]);
+            }
+        },
+    };
+}
 
 function isCurrentComponent(component: Component): boolean {
     if (!component?.isValid) return false;
@@ -475,6 +503,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
             }
 
             const committed = await this.setProperty({
+                ...toolWriteOptions(options),
                 nodePath,
                 path: `__comps__.${componentIndex}.points`,
                 dump: pointsDump,
@@ -531,6 +560,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
         }
 
         const result = await this._recordComponentPropertySnapshot(node, {
+            ...toolWriteOptions(options),
             label: `Set ${options.path}`,
             type: 'component:set-property',
             nodePath: options.nodePath,
@@ -624,7 +654,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
             console.warn(`${options.label} skipped: component ${component.uuid} is no longer in the open canvas`);
             return false;
         }
-        const endWrite = canvasRevision.beginWrite();
+        const edit = beginComponentWrite(options);
         try {
             if (
                 options.record === false ||
@@ -657,6 +687,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
                 return result;
             }
 
+            edit.beforePush();
             Service.Undo?.push(new SnapshotCommand({
                 id: this._createUndoSnapshotId(options.type),
                 label: options.label,
@@ -666,7 +697,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
             }, before, after, this._createComponentPropertySnapshotAdapter()));
             return result;
         } finally {
-            endWrite();
+            await edit.finish();
         }
     }
 
@@ -681,7 +712,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
             console.warn(`${options.label} skipped: node ${node.uuid} is no longer in the open canvas`);
             return false;
         }
-        const endWrite = canvasRevision.beginWrite();
+        const edit = beginComponentWrite(options);
         try {
             if (options.record === false || Service.Undo?.isApplying?.()) {
                 return await mutate();
@@ -711,6 +742,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
                 return result;
             }
 
+            edit.beforePush();
             Service.Undo?.push(new SnapshotCommand({
                 id: this._createUndoSnapshotId(options.type),
                 label: options.label,
@@ -724,7 +756,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
             }, before, after, this._createComponentPropertySnapshotAdapter()));
             return result;
         } finally {
-            endWrite();
+            await edit.finish();
         }
     }
 
@@ -1077,6 +1109,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
 
         const componentIndex = comp.node.components.indexOf(comp);
         const applied = await this._recordComponentSnapshot(comp, {
+            ...toolWriteOptions(options),
             label: 'Recalculate LODGroup Bounds',
             type: 'component:recalculate-lod-group-bounds',
             path: componentIndex >= 0 ? `__comps__.${componentIndex}` : undefined,
@@ -1096,6 +1129,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
 
         const componentIndex = comp.node.components.indexOf(comp);
         const applied = await this._recordComponentSnapshot(comp, {
+            ...toolWriteOptions(options),
             label: 'Insert LOD',
             type: 'component:insert-lod',
             path: componentIndex >= 0 ? `__comps__.${componentIndex}` : undefined,
@@ -1115,6 +1149,7 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
 
         const componentIndex = comp.node.components.indexOf(comp);
         const applied = await this._recordComponentSnapshot(comp, {
+            ...toolWriteOptions(options),
             label: 'Erase LOD',
             type: 'component:erase-lod',
             path: componentIndex >= 0 ? `__comps__.${componentIndex}` : undefined,

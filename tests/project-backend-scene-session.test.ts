@@ -28,8 +28,8 @@ jest.mock('../src/core/project', () => ({ __esModule: true, default: { path: '',
 jest.mock('../src/lib/mcp/mcp', () => ({ unregister: jest.fn(async () => undefined) }));
 
 import { shutdownProjectResources } from '../src/core/project-backend/runtime';
-import { closeOwnedSceneSession, ensureOwnedSceneSession } from '../src/core/scene/session/owned-session';
-import { getSceneWorkerLifecycle, setSceneWorkerLifecycle } from '../src/core/scene/main-process/lifecycle-registry';
+import { closeOwnedSceneSession, ensureOwnedSceneSession, hasAttachedSceneEditor } from '../src/core/scene/session/owned-session';
+import { getSceneWorkerLifecycle, SCENE_SESSION_LEASE_MS, setSceneWorkerLifecycle } from '../src/core/scene/main-process/lifecycle-registry';
 import type { SceneSessionServerHooks } from '../src/core/scene/session/server';
 
 describe('owned scene session with an on-demand worker', () => {
@@ -69,6 +69,28 @@ describe('owned scene session with an on-demand worker', () => {
         await ensureOwnedSceneSession({ project: '/project' });
         expect(mockRpc.canStartWorker).not.toHaveBeenCalled();
         expect(mockCreateServer).toHaveBeenCalledTimes(1);
+    });
+
+    it('counts a client as attached only during an authenticated lease on the current endpoint', async () => {
+        mockRpc.canStartWorker.mockReturnValue(true);
+        const now = jest.spyOn(Date, 'now').mockReturnValue(100);
+        try {
+            const server = await ensureOwnedSceneSession({ project: '/project' });
+            const hooks: SceneSessionServerHooks = mockCreateServer.mock.calls[0][2];
+            expect(hasAttachedSceneEditor()).toBe(false);
+            hooks.renewLease!();
+            expect(hasAttachedSceneEditor()).toBe(true);
+            now.mockReturnValue(100 + SCENE_SESSION_LEASE_MS);
+            expect(hasAttachedSceneEditor()).toBe(false);
+            hooks.renewLease!();
+            await server.close();
+            expect(hasAttachedSceneEditor()).toBe(false);
+            await ensureOwnedSceneSession({ project: '/project' });
+            hooks.renewLease!();
+            expect(hasAttachedSceneEditor()).toBe(false);
+        } finally {
+            now.mockRestore();
+        }
     });
 
     it('binds the lease hooks to whichever lifecycle exists when a request arrives', async () => {

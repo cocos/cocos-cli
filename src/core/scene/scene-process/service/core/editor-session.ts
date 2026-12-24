@@ -1,3 +1,4 @@
+import type { TextToolOptions } from '../../../../tscene/tool-write';
 import type { IReloadOptions, ReloadResult } from '../../../common';
 
 export interface IEditorSessionSnapshot {
@@ -11,5 +12,5 @@ export interface IEditorSessionService {
     isCurrentEditorSession(session: IEditorSessionSnapshot): boolean;
     reloadForSession(params: IReloadOptions, session: IEditorSessionSnapshot): Promise<ReloadResult>;
     /** Serialize a short result transaction with open/close/reload. Use the supplied save, not Editor.save. */
-    runForSession<T>(session: IEditorSessionSnapshot, operation: (save: () => Promise<unknown>) => Promise<T>): Promise<T>;
+    runForSession<T>(session: IEditorSessionSnapshot, operation: (save: (options?: TextToolOptions) => Promise<unknown>) => Promise<T>): Promise<T>;
 }

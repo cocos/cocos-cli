@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { toolRegistry } from '../src/api/decorator/decorator';
 import { assetManager } from '../src/core/assets';
+import { Rpc } from '../src/core/scene/main-process/rpc';
+import * as ownedSession from '../src/core/scene/session/owned-session';
 import { McpMiddleware } from '../src/mcp/mcp.middleware';
 import { z } from 'zod';
 import {
@@ -99,7 +101,7 @@ describe('MCP format-mode isolation and tscene-* tools', () => {
         'scene-insert-lod',
         'scene-regenerate-polygon-2d-points',
     ];
-    const seededPreview = ['particle-play', 'reference-image-query', 'scene-query-lod-group-relative-height'];
+    const seededPreview = ['scene-query-current', 'particle-play', 'reference-image-query', 'scene-query-lod-group-relative-height'];
     const seededNonScene = ['assets-query-asset-info', 'builder-build'];
 
     beforeAll(() => {
@@ -156,6 +158,13 @@ describe('MCP format-mode isolation and tscene-* tools', () => {
 
         // Nothing to preview without an editor
         for (const previewTool of seededPreview) expect(tools.has(previewTool)).toBe(false);
+        const attached = jest.spyOn(ownedSession, 'hasAttachedSceneEditor').mockReturnValue(true);
+        const withEditor = middleware.getExposedToolNames();
+        for (const previewTool of seededPreview) expect(withEditor).toContain(previewTool);
+        attached.mockReturnValue(false);
+        expect(middleware.getExposedToolNames()).not.toContain('scene-query-current');
+        jest.spyOn(Rpc, 'hasCustomProvider').mockReturnValue(true);
+        expect(middleware.getExposedToolNames()).toContain('scene-query-current');
 
         // Seeded runtime utilities under src/api/scene/ and non-scene tools MUST stay exposed
         for (const keptTool of [...seededRetainedRuntime, ...seededNonScene]) {
@@ -196,7 +205,7 @@ describe('MCP format-mode isolation and tscene-* tools', () => {
         expect(shouldExposeDecoratorTool('scene-add-component', 'text')).toBe(false);
         expect(shouldExposeDecoratorTool('scene-add-component', 'json')).toBe(true);
         expect(shouldExposeDecoratorTool('scene-bake-lightmap', 'text')).toBe(true);
-        expect(shouldExposeDecoratorTool('scene-query-current', 'text')).toBe(true);
+        expect(shouldExposeDecoratorTool('scene-query-current', 'text')).toBe(false);
         expect(shouldExposeDecoratorTool('scene-query-all-component', 'text')).toBe(true);
     });
 
@@ -217,6 +226,49 @@ describe('MCP format-mode isolation and tscene-* tools', () => {
         expect(listedParamSchema('scene-query-light-probe-settings', z.object({ scenePath: z.string().optional() }).optional(), 'json')).toBeUndefined();
         expect(listedParamSchema('assets-query-asset-info', schema, 'text')).toBe(schema);
         for (const tool of Object.keys(TEXT_SCENE_FILE_TOOLS)) expect(EXPECTED_RETAINED_SCENE_RUNTIME_TOOLS.has(tool)).toBe(true);
+    });
+
+    test('tools/call validates the currently listed text schema and keeps live parameters in JSON mode', async () => {
+        const textProject = makeProject(dir => writeFileSync(join(dir, 'settings/cocos.config.json'), '{"sceneFormat":"text"}'));
+        tempDirs.push(textProject);
+        const name = 'scene-insert-lod';
+        const original = toolRegistry.get(name)!;
+        const execute = jest.fn(async () => ({ code: 200 }));
+        const schema = z.object({
+            path: z.string(), scenePath: z.string().optional(), record: z.boolean().optional(),
+            saveScene: z.boolean().default(true),
+        });
+        toolRegistry.set(name, {
+            target: { execute },
+            meta: { ...original.meta, methodName: 'execute', paramSchemas: [{ index: 0, name: 'options', schema }] },
+        });
+        let project: string | undefined;
+        const middleware = new McpMiddleware(() => project);
+        const server = (middleware as unknown as { server: McpServer }).server;
+        const client = new Client({ name: 'schema-projection', version: '1.0.0' });
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        const call = (options: object) => client.callTool({ name, arguments: { options } });
+        try {
+            await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+            project = textProject;
+            const listed = (await client.listTools()).tools.find(tool => tool.name === name)!;
+            expect(listed.inputSchema.properties?.options).toMatchObject({ required: ['path', 'scenePath'] });
+            const path = 'Root/cc.LODGroup';
+            const options = { path, scenePath: 'db://assets/Main.tscene' };
+            await expect(call({ path })).rejects.toThrow('scenePath');
+            await expect(call({ ...options, record: false })).rejects.toThrow('record');
+            await expect(call({ ...options, saveScene: false })).rejects.toThrow('saveScene');
+            expect(execute).not.toHaveBeenCalled();
+            await call(options);
+            expect(execute).toHaveBeenLastCalledWith(options);
+            project = undefined;
+            await call({ path, record: false });
+            expect(execute).toHaveBeenLastCalledWith({ path, record: false, saveScene: true });
+        } finally {
+            toolRegistry.set(name, original);
+            await client.close();
+            await server.close();
+        }
     });
 
     test('tscene-validate and tscene-convert work end-to-end and switch middleware mode on whole-project text->json migration', async () => {

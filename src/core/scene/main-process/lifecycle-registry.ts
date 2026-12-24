@@ -1,5 +1,8 @@
 import type { SceneWorkerLifecycle } from './lifecycle';
 
+/** Authenticated session requests renew this lease, including between editor event polls. */
+export const SCENE_SESSION_LEASE_MS = 60_000;
+
 /** Process-wide scene worker lifecycle. Free of runtime imports, so any module can ask for it without loading the worker. */
 let current: SceneWorkerLifecycle | null = null;
 

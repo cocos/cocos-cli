@@ -5,7 +5,7 @@ import assetConfig from '../../assets/asset-config';
 import operation from '../../assets/manager/operation';
 import query from '../../assets/manager/query';
 import handler from '../../assets/manager/asset-handler';
-import { clearAllLiveMetadataCaches, clearSavedDigestChains, compileTsceneSource, computeSourceDigest } from '../../assets/asset-handler/assets/scene/tscene';
+import { beginTextToolWrite, endTextToolWrite, clearAllLiveMetadataCaches, clearSavedDigestChains, compileTsceneSource, computeSourceDigest } from '../../assets/asset-handler/assets/scene/tscene';
 
 describe('strict text asset writes', () => {
     const root = mkdtempSync(join(tmpdir(), 'strict-save-'));
@@ -62,6 +62,79 @@ describe('strict text asset writes', () => {
         expect(second).toMatchObject({ status: 'rejected', reason: { code: 'SAVE_CONFLICT', phase: 'opened' } });
         expect(handler.saveAsset).toHaveBeenCalledTimes(1);
         expect(asset.getData).not.toHaveBeenCalled();
+    });
+
+    const canvas = { uuid: asset.uuid, runtimeId: 'worker', generation: 2 };
+    test('only the active token and matching canvas may patch, and no caller can bypass a strict digest', async () => {
+        const json = JSON.stringify(compileTsceneSource(asset as any, 'scene').objects);
+        const write = beginTextToolWrite(canvas, original, { fields: ['LODGroup'] });
+        write.liveJson = json;
+        const auth = write.authorization;
+        try {
+            await expect(operation.saveAsset(asset.uuid, json, { expectedDigest: 'stale' })).rejects.toMatchObject({ code: 'SAVE_CONFLICT' });
+            await expect(operation.saveAsset(asset.uuid, json)).rejects.toMatchObject({ code: 'SCENE_TOOL_BUSY' });
+            for (const invalid of [{ token: 'stale' }, { generation: 1 }, { runtimeId: 'other' }, { uuid: 'other' }]) {
+                const options = { textToolWrite: { ...auth, ...invalid }, expectedDigest };
+                await expect(operation.saveAsset(asset.uuid, json, options)).rejects.toMatchObject({ code: 'SCENE_TOOL_BUSY' });
+            }
+            expect(write.failure).toBeUndefined();
+            const stale = { textToolWrite: auth, expectedDigest: 'stale' };
+            await expect(operation.saveAsset(asset.uuid, json, stale)).rejects.toMatchObject({ code: 'SAVE_CONFLICT' });
+            expect(write.failure).toMatchObject({ code: 'SAVE_CONFLICT' });
+        } finally {
+            endTextToolWrite(write);
+        }
+        const expired = { textToolWrite: auth, expectedDigest };
+        await expect(operation.saveAsset(asset.uuid, json, expired)).rejects.toMatchObject({ code: 'SCENE_TOOL_BUSY' });
+        expect(handler.saveAsset).not.toHaveBeenCalled();
+        await expect(operation.saveAsset(asset.uuid, json, { expectedDigest })).resolves.toBeDefined();
+    });
+
+    test('the live baseline, source and report only advance after a successful scoped file write', async () => {
+        const text = original + '  LODGroup: {objectSize: 2}\n\nOther:\n  LODGroup: {objectSize: 4}\n';
+        writeFileSync(source, text);
+        const graph = compileTsceneSource(asset as any, 'scene').objects;
+        const before = JSON.stringify(graph);
+        const groups = graph.filter(o => o.__type__ === 'cc.LODGroup');
+        expect(groups).toHaveLength(2);
+        for (const group of groups) group._objectSize = 8;
+        const after = JSON.stringify(graph);
+        const write = beginTextToolWrite(canvas, text, { fields: ['LODGroup'], componentPath: 'Hero/cc.LODGroup' });
+        write.liveJson = before;
+        const options = { textToolWrite: write.authorization, expectedDigest: computeSourceDigest(text) };
+        try {
+            jest.mocked(handler.saveAsset).mockRejectedValueOnce(new Error('disk full')).mockResolvedValueOnce(false);
+            for (const reason of ['disk full', 'Save asset']) {
+                await expect(operation.saveAsset(asset.uuid, after, options)).rejects.toThrow(reason);
+                expect(write.sourceText).toBe(text);
+                expect(write.liveJson).toBe(before);
+                expect(write.changed.size).toBe(0);
+                expect(readFileSync(source, 'utf8')).toBe(text);
+            }
+            await operation.saveAsset(asset.uuid, after, options);
+            const saved = text.replace('objectSize: 2', 'objectSize: 8');
+            expect(readFileSync(source, 'utf8')).toBe(saved);
+            expect(write.sourceText).toBe(saved);
+            expect(write.liveJson).toBe(after);
+            expect([...write.changed]).toEqual(['Hero/LODGroup/objectSize']);
+        } finally {
+            endTextToolWrite(write);
+        }
+    });
+
+    test('a required edit missing from its target is rejected before the canvas can be marked saved', async () => {
+        const graph = compileTsceneSource(asset as any, 'scene').objects;
+        const write = beginTextToolWrite(canvas, original, { fields: ['LODGroup'], componentPath: 'Hero/cc.LODGroup' }, true);
+        write.liveJson = JSON.stringify(graph);
+        const options = { textToolWrite: write.authorization, expectedDigest };
+        try {
+            graph.find(o => o._name === 'Hero')._lpos.x = 8;
+            await expect(operation.saveAsset(asset.uuid, JSON.stringify(graph), options))
+                .rejects.toMatchObject({ code: 'TEXT_PATCH_UNSUPPORTED' });
+            expect(handler.saveAsset).not.toHaveBeenCalled();
+        } finally {
+            endTextToolWrite(write);
+        }
     });
 
     test('missing file and conflicting flags reject before any write', async () => {

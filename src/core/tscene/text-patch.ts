@@ -334,7 +334,9 @@ export function patchTextDocument(source: string, before: string, after: string)
     return patcher.apply();
 }
 
-type Leaves = Map<string, null | boolean | number | string>;
+const EMPTY_MAP = Symbol('empty map');
+const POPULATED_MAP = Symbol('populated map');
+type Leaves = Map<string, null | boolean | number | string | typeof EMPTY_MAP | typeof POPULATED_MAP>;
 
 const pointerPart = (key: string) => key.replace(/~/g, '~0').replace(/\//g, '~1');
 
@@ -344,7 +346,8 @@ function collectLeaves(node: YValue, path: string, out: Leaves): Leaves {
         out.set(`${path}/#length`, node.items.length);
         node.items.forEach((item, i) => collectLeaves(item, `${path}/${i}`, out));
     } else {
-        if (!node.entries.length) out.set(`${path}/{}`, true);
+        // Keep the marker distinct from a real YAML key named "{}".
+        out.set(path, node.entries.length ? POPULATED_MAP : EMPTY_MAP);
         for (const entry of node.entries) collectLeaves(entry.value, `${path}/${pointerPart(entry.key)}`, out);
     }
     return out;
@@ -357,8 +360,16 @@ function sameLeaf(a: Leaves, b: Leaves, path: string): boolean {
     return typeof x === 'number' && typeof y === 'number' ? sameNumberWithin(x, y, DEFAULT_FLOAT_TOLERANCE) : x === y;
 }
 
-function changedLeaves(a: Leaves, b: Leaves): string[] {
-    return [...new Set([...a.keys(), ...b.keys()])].filter(path => !path.endsWith('/{}') && !sameLeaf(a, b, path));
+function changedLeaves(a: Leaves, b: Leaves, exact = false): string[] {
+    return [...new Set([...a.keys(), ...b.keys()])].filter(path => {
+        const x = a.get(path);
+        const y = b.get(path);
+        // Filling or emptying a map is already covered by its children. Adding or deleting an
+        // empty map, on the other hand, is a real edit even though it has no children.
+        if (x === POPULATED_MAP && (y === undefined || y === EMPTY_MAP)) return false;
+        if (y === POPULATED_MAP && (x === undefined || x === EMPTY_MAP)) return false;
+        return exact ? x !== y : !sameLeaf(a, b, path);
+    });
 }
 
 export interface TextEditCheck {
@@ -379,10 +390,21 @@ export function checkTextEdit(live: { before: string; after: string }, file: { b
     const liveAfter = leaves(live.after, 'state after the operation');
     const fileBefore = leaves(file.before, 'source file');
     const fileAfter = leaves(file.after, 'patched file');
-    const wanted = changedLeaves(liveBefore, liveAfter);
-    const touched = new Set([...wanted, ...changedLeaves(fileBefore, fileAfter)]);
+    const wanted = new Set(changedLeaves(liveBefore, liveAfter));
+    const actual = changedLeaves(fileBefore, fileAfter, true);
+    // An unrelated normalization can give a file leaf exactly the live value. It still
+    // must not be written, even for drift smaller than the live float tolerance.
+    const mismatches = new Set([...wanted].filter(path => !sameLeaf(fileAfter, liveAfter, path)));
+    for (const path of actual) if (!wanted.has(path)) mismatches.add(path);
+    // Clearing the last field must not drop the component itself (or leave an empty
+    // component when it was removed). Both actions have identical child edits.
+    for (const [path, original] of fileBefore) {
+        if (original !== POPULATED_MAP) continue;
+        if ((fileAfter.get(path) === EMPTY_MAP && !liveAfter.has(path))
+            || (liveAfter.get(path) === EMPTY_MAP && !fileAfter.has(path))) mismatches.add(path);
+    }
     return {
-        mismatches: [...touched].filter(path => !sameLeaf(fileAfter, liveAfter, path)),
-        changed: [...new Set(wanted.map(path => path.slice(1).replace(/\/(?:#length|\d+)(?:\/.*)?$/, '').replace(/~1/g, '/').replace(/~0/g, '~')))],
+        mismatches: [...mismatches],
+        changed: [...new Set([...wanted].map(path => path.slice(1).replace(/\/(?:#length|\d+)(?:\/.*)?$/, '').replace(/~1/g, '/').replace(/~0/g, '~')))],
     };
 }

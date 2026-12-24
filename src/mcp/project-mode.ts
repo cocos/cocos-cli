@@ -38,6 +38,7 @@ export const LIVE_SCENE_AUTHORING_TOOLS: ReadonlySet<string> = new Set([
 
 /** They act on the view of an editor. Without one, a text project has no document they could work on. */
 export const EDITOR_PREVIEW_TOOLS: ReadonlySet<string> = new Set([
+    'scene-query-current',
     'scene-query-lod-group-relative-height',
     'particle-query-play-info',
     'particle-set-play-speed',
@@ -84,7 +85,7 @@ export function describeTool(toolName: string, description: string, mode: Projec
     return tool ? `${tool.description} ${tool.writes ? TEXT_SCENE_WRITE_NOTE : TEXT_SCENE_NOTE}` : description;
 }
 
-/** The parameter as `tools/list` shows it for this format, or `undefined` when the format leaves nothing to pass. */
+/** Project a parameter for tools/list and for validating file tool calls in text mode. */
 export function listedParamSchema(toolName: string, schema: z.ZodTypeAny, mode: ProjectFormatMode): z.ZodTypeAny | undefined {
     if (!Object.hasOwn(TEXT_SCENE_FILE_TOOLS, toolName)) return schema;
     let object = schema;
@@ -101,7 +102,8 @@ export function listedParamSchema(toolName: string, schema: z.ZodTypeAny, mode: 
         delete shape.scenePath;
         if (!Object.keys(shape).length) return undefined;
     }
-    const listed = z.object(shape);
+    // Reject a live selection rather than silently turning it into a bake of every probe.
+    const listed = mode === 'text' ? z.object(shape).strict() : z.object(shape);
     return schema.description ? listed.describe(schema.description) : listed;
 }
 

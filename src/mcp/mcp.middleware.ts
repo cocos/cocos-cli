@@ -21,7 +21,7 @@ import {
 import type { McpRequestHeaders } from './tool-call-context';
 import { type ProjectFormatMode } from '../core/tscene/format-registry';
 import {
-    describeTool, listedParamSchema, resolveMcpFormatMode, shouldExposeDecoratorTool, shouldExposeTsceneCustomTool,
+    describeTool, EDITOR_PREVIEW_TOOLS, listedParamSchema, resolveMcpFormatMode, shouldExposeDecoratorTool, shouldExposeTsceneCustomTool,
 } from './project-mode';
 import {
     createTsceneMcpTools,
@@ -36,7 +36,8 @@ export function isToolErrorCode(code: unknown): boolean {
 /** An editor drives the scene itself, so its view is there for the preview tools to act on. */
 function hasHostEditor(): boolean {
     try {
-        return requirePackModule<typeof import('../core/scene/main-process/rpc')>('scene', 'core/scene/main-process/rpc').Rpc.hasCustomProvider();
+        return requirePackModule<typeof import('../core/scene/session/owned-session')>('scene', 'core/scene/session/owned-session').hasAttachedSceneEditor()
+            || requirePackModule<typeof import('../core/scene/main-process/rpc')>('scene', 'core/scene/main-process/rpc').Rpc.hasCustomProvider();
     } catch {
         return false;
     }
@@ -119,7 +120,7 @@ export class McpMiddleware {
     }
 
     private exposes(toolName: string, mode: ProjectFormatMode): boolean {
-        return shouldExposeDecoratorTool(toolName, mode, mode === 'text' && hasHostEditor());
+        return shouldExposeDecoratorTool(toolName, mode, mode === 'text' && EDITOR_PREVIEW_TOOLS.has(toolName) && hasHostEditor());
     }
 
     public getExposedToolNames(): string[] {
@@ -168,13 +169,21 @@ export class McpMiddleware {
             try {
                 // --- 步骤 A: 构建 Zod Shape ---
                 const inputSchemaFields: Record<string, z.ZodTypeAny> = {};
+                const textParams = new Map<number, z.ZodTypeAny>();
                 meta.paramSchemas
                     .sort((a, b) => a.index - b.index)
                     .forEach(param => {
                         if (param.name) {
                             for (const contribution of this.contributions) contribution.onRegisterParam?.(toolName, param, inputSchemaFields);
                             if (!inputSchemaFields[param.name]) {
-                                inputSchemaFields[param.name] = param.schema;
+                                const text = listedParamSchema(toolName, param.schema, 'text');
+                                if (text && text !== param.schema) {
+                                    // One server can switch projects. Resolve the SDK validator at invocation time.
+                                    textParams.set(param.index, text);
+                                    inputSchemaFields[param.name] = z.lazy(() => this.getFormatMode() === 'text' ? text : param.schema);
+                                } else {
+                                    inputSchemaFields[param.name] = param.schema;
+                                }
                             }
                         }
                     });
@@ -203,15 +212,16 @@ export class McpMiddleware {
                             for (const contribution of this.contributions) contribution.onBeforeExecute?.(toolName, args);
                             // 这里的 prepareMethodArguments 主要是为了按顺序排列参数给 apply 使用
                             // 注意：args 是对象，prepareMethodArguments 需要处理对象
-                            const methodArgs = this.prepareMethodArguments(meta, args, toolName);
+                            const methodArgs = this.prepareMethodArguments(meta, args, toolName, mode === 'text' ? textParams : undefined);
                             const result = await this.callToolMethod(target, meta, methodArgs);
 
-                            const formattedResult = this.formatToolResult(meta, result);
+                            const schema = mode === 'text' ? meta.textReturnSchema ?? meta.returnSchema : meta.returnSchema;
+                            const formattedResult = this.formatToolResult(schema, result);
 
                             let structuredContent: any;
-                            if (meta.returnSchema) {
+                            if (schema) {
                                 try {
-                                    const validatedResult = meta.returnSchema.parse(result);
+                                    const validatedResult = schema.parse(result);
                                     structuredContent = { result: validatedResult };
                                 } catch {
                                     structuredContent = { result: result };
@@ -328,7 +338,8 @@ export class McpMiddleware {
                 const geminiInputSchema = this.zodToJSONSchema7(fullInputZodSchema);
 
                 // 构建输出 schema
-                const outputSchemaFields = meta.returnSchema ? { result: meta.returnSchema } : { result: z.any() };
+                const schema = mode === 'text' ? meta.textReturnSchema ?? meta.returnSchema : meta.returnSchema;
+                const outputSchemaFields = { result: schema ?? z.any() };
                 const fullOutputZodSchema = z.object(outputSchemaFields);
                 const geminiOutputSchema = this.zodToJSONSchema7(fullOutputZodSchema);
 
@@ -358,7 +369,7 @@ export class McpMiddleware {
     /**
      * 准备方法参数
      */
-    private prepareMethodArguments(meta: any, args: any, toolName: string): any[] {
+    private prepareMethodArguments(meta: any, args: any, toolName: string, textParams?: ReadonlyMap<number, z.ZodTypeAny>): any[] {
         if (!meta.paramSchemas || meta.paramSchemas.length === 0) {
             return [];
         }
@@ -369,6 +380,13 @@ export class McpMiddleware {
         for (const param of sortedParams) {
             const paramName = param.name || `param${param.index}`;
             const value = args[paramName];
+
+            // Do not reapply live defaults or fall back to raw input for a projected parameter.
+            const projected = textParams?.get(param.index);
+            if (projected) {
+                methodArgs[param.index] = projected.parse(value);
+                continue;
+            }
 
             try {
                 // 使用 Zod schema 验证和转换参数
@@ -431,15 +449,15 @@ export class McpMiddleware {
     /**
      * 格式化工具结果
      */
-    private formatToolResult(meta: any, result: any): string {
+    private formatToolResult(schema: z.ZodTypeAny | undefined, result: any): string {
         // 构建符合 schema 的结果结构，用 result 字段包装
-        if (meta.returnSchema) {
+        if (schema) {
             // 验证结果是否符合预期的 schema
             try {
                 if (result.reason) {
                     result.reason = stripAnsi(result.reason);
                 }
-                const validatedResult = meta.returnSchema.parse(result);
+                const validatedResult = schema.parse(result);
                 return JSON.stringify({ result: validatedResult }, null, 2);
             } catch (error) {
                 throw new Error(`Tool result validation failed: ${error instanceof Error ? error.message : String(error)}`);
