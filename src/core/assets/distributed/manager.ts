@@ -127,6 +127,17 @@ export function startDistributedImport(assetDBManager: unknown): void {
         sharpConcurrency: fast ? Math.max(1, Math.min(8, Math.floor(cpusCount / Math.max(1, workerCount)))) : undefined,
         poolConcurrency: fast ? poolConcurrency : undefined,
     };
+    if (fast && isPerfSwitchEnabled('macroPrecomputedForWorkers')) {
+        try {
+            const { getOrCollectMacroDescriptors } = require('../../engine/dynamic-metadata') as typeof import('../../engine/dynamic-metadata');
+            payload.macroDescriptors = getOrCollectMacroDescriptors(GlobalPaths.enginePath);
+            if (payload.macroDescriptors) {
+                console.log(`[macro-precomputed] main attached macroDescriptors count=${payload.macroDescriptors.length}`);
+            }
+        } catch (err) {
+            console.warn(`[macro-precomputed] main failed to prepare macro descriptors, workers will compute locally: ${(err as Error)?.message || String(err)}`);
+        }
+    }
     loopLag.maxMs = 0; loopLag.over100MsSum = 0; loopLag.samples = 0;
     prescanSnapshotFileToCleanup = null;
     prescanSnapshotWritePromise = null;

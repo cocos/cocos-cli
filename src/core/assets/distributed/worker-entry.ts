@@ -134,6 +134,15 @@ async function prescanDbIndex(db: WorkerDB): Promise<void> {
 
 async function bootWorker(payload: DistributedWorkerInitPayload): Promise<void> {
     (globalThis as unknown as { Build: boolean }).Build = true;
+    if (isPerfSwitchEnabled('macroPrecomputedForWorkers') && payload.macroDescriptors) {
+        try {
+            const { setPrecomputedMacroDescriptors } = await import('../../engine/dynamic-metadata');
+            setPrecomputedMacroDescriptors(payload.enginePath || GlobalPaths.enginePath, payload.macroDescriptors);
+            console.log(`[macro-precomputed] worker pid=${process.pid} injected macro descriptors count=${payload.macroDescriptors.length}`);
+        } catch (err) {
+            console.warn(`[macro-precomputed] worker pid=${process.pid} failed to inject precomputed macro descriptors, fallback to local parse: ${(err as Error)?.message || String(err)}`);
+        }
+    }
     const readOnlyBoot = Boolean(payload.readOnlyBoot);
     const { configurationManager } = await import('../../configuration');
     await configurationManager.initialize(payload.projectPath, { readOnly: readOnlyBoot });

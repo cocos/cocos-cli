@@ -11,6 +11,7 @@ export interface DistributedWorkerInitPayload {
     sharpConcurrency?: number;
     poolConcurrency?: number;
     usePrescanSnapshot?: boolean;
+    macroDescriptors?: Array<{ key: string; descriptions: { en?: string; zh?: string }; default: string | number | boolean }>;
 }
 
 export interface DistributedImportJob {
