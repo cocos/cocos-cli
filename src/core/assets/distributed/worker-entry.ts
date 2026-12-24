@@ -4,6 +4,7 @@ import { create as createAssetDB, Asset } from '@cocos/asset-db';
 import { TASK_MAP } from '@cocos/asset-db/dist/libs/task';
 import { map as assetDbGlobalMap } from '@cocos/asset-db/dist/libs/manager';
 import { GlobalPaths } from '../../../global';
+import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import assetDBManager from '../manager/asset-db';
 import assetHandlerManager from '../manager/asset-handler';
 import { initAssetDB } from '../index';
@@ -144,6 +145,44 @@ async function bootWorker(payload: DistributedWorkerInitPayload): Promise<void> 
     }
     const { default: Project } = await import('../../project');
     await Project.open(payload.projectPath, { readOnly: readOnlyBoot });
+    if (isPerfSwitchEnabled('workerPrescanOverlap')) {
+        const runPrescan = async () => {
+            for (const rec of payload.dbs) {
+                setupWorkerDB(rec);
+            }
+            const tPre0 = Date.now();
+            if (payload.usePrescanSnapshot) {
+                await prescanAllDbsWithSnapshot();
+            } else {
+                await Promise.all([...workerDbs.values()].map(db => prescanDbIndex(db)));
+            }
+            workerTiming.prescanMs = Date.now() - tPre0;
+        };
+        const runEngine = async () => {
+            const { initEngine } = await import('../../engine');
+            const tEng0 = Date.now();
+            await initEngine(payload.enginePath || GlobalPaths.enginePath, payload.projectPath, undefined, { readOnly: readOnlyBoot });
+            workerTiming.engineMs = Date.now() - tEng0;
+        };
+        await Promise.all([runEngine(), runPrescan()]);
+        if (payload.sharpConcurrency && payload.sharpConcurrency > 0) {
+            try {
+                const sharpMod = await import('sharp');
+                const sharpFn = (sharpMod.default || sharpMod) as unknown as { concurrency: (n?: number) => number };
+                sharpFn.concurrency(payload.sharpConcurrency);
+                console.log(`[distributed-import] worker pid=${process.pid} sharp.concurrency set to ${sharpFn.concurrency()}`);
+            } catch (err) {
+                console.warn(`[distributed-import] worker pid=${process.pid} set sharp.concurrency failed, keep default: ${(err as Error)?.message || String(err)}`);
+            }
+        }
+        await initAssetDB();
+        await import('../asset-handler/assets/fbx');
+        await import('../asset-handler/assets/gltf');
+        bootDoneAt = Date.now();
+        workerTiming.bootMs = bootDoneAt - tStart;
+        console.log(`[worker-prescan-overlap] pid=${process.pid} engineMs=${workerTiming.engineMs} prescanMs=${workerTiming.prescanMs} bootMs=${workerTiming.bootMs}`);
+        return;
+    }
     const { initEngine } = await import('../../engine');
     const tEng0 = Date.now();
     await initEngine(payload.enginePath || GlobalPaths.enginePath, payload.projectPath, undefined, { readOnly: readOnlyBoot });
