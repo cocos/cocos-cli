@@ -6,7 +6,7 @@ import {
     TYPE_SHORTHAND_DECORATORS,
 } from '../constants';
 import { applyAccessorTypeFallback } from '../projection';
-import { DefaultValue, FieldInfo, FieldType, ScriptDiagnostic } from '../types';
+import { DefaultValue, EditorAccessorInfo, FieldInfo, FieldType, ScriptDiagnostic } from '../types';
 import { classifyInitializerDefault, ConstScope, evalConstNode } from './eval-const';
 import { astPropertyKey, unwrapTypeExpressions } from './parser';
 import { ModuleBindings, resolveDecoratorBindingName } from './resolver';
@@ -43,6 +43,7 @@ interface StashState {
 
 export interface ExtractedClassMembers {
     fields: Record<string, FieldInfo>;
+    editorAccessors: Record<string, EditorAccessorInfo>;
     inheritedUnserializedOverrides: Set<string>;
     unknownMembers: Map<string, string>;
     diagnostics: ScriptDiagnostic[];
@@ -343,6 +344,7 @@ export function extractClassMembersFromAst(
 ): ExtractedClassMembers {
     const body: any[] = classNode.body?.body ?? [];
     const fields: Record<string, FieldInfo> = Object.create(null);
+    const editorAccessors: Record<string, EditorAccessorInfo> = Object.create(null);
     const inheritedUnserializedOverrides = new Set<string>(inheritedUnserialized);
     const unknownMembers = new Map<string, string>();
     const diagnostics: ScriptDiagnostic[] = [];
@@ -351,7 +353,6 @@ export function extractClassMembersFromAst(
     const constructorAssigned = collectConstructorAssignedFields(body);
     const accessorTypes = new Map<string, FieldType>();
     const getters = new Set<string>();
-    const settersOnly = new Set<string>();
 
     // First pass: detect custom _serialize and inspect getters/setters
     for (const member of body) {
@@ -362,21 +363,16 @@ export function extractClassMembersFromAst(
             classHasOpaqueSerializer = true;
         }
         if (member.type === 'ClassMethod' && (member.kind === 'get' || member.kind === 'set')) {
-            if (member.kind === 'get') {
-                getters.add(name);
-                if (member.decorators?.length) {
-                    const stash = applyDecoratorsToStash(member.decorators, bindings, ctx, diagnostics, name);
-                    if (stash.declaredType) {
-                        accessorTypes.set(name, stash.declaredType);
-                    }
-                }
-            } else if (member.kind === 'set') {
-                settersOnly.add(name);
+            if (member.kind === 'get') getters.add(name);
+            // Legacy decorators can be attached to either half of a pair.
+            if (member.decorators?.length && !member.computed) {
+                const stash = applyDecoratorsToStash(member.decorators, bindings, ctx, diagnostics, name);
+                if (stash.hasPropertyDecorator || stash.standalone) editorAccessors[name] = {};
+                if (member.kind === 'get' && stash.declaredType) accessorTypes.set(name, stash.declaredType);
             }
         }
     }
     for (const getter of getters) {
-        settersOnly.delete(getter);
         // Getters always force serializable = false in class.ts:98-125
         inheritedUnserializedOverrides.add(getter);
     }
@@ -384,6 +380,7 @@ export function extractClassMembersFromAst(
     if (classHasOpaqueSerializer) {
         return {
             fields,
+            editorAccessors,
             inheritedUnserializedOverrides,
             unknownMembers,
             diagnostics,
@@ -404,6 +401,7 @@ export function extractClassMembersFromAst(
         if (member.computed) {
             return {
                 fields,
+                editorAccessors,
                 inheritedUnserializedOverrides,
                 unknownMembers,
                 diagnostics,
@@ -564,6 +562,7 @@ export function extractClassMembersFromAst(
 
     return {
         fields,
+        editorAccessors,
         inheritedUnserializedOverrides,
         unknownMembers,
         diagnostics,

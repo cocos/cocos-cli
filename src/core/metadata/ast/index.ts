@@ -5,7 +5,7 @@ import { EXTRACTOR_VERSION, RACY_CLEAN_WINDOW_MS } from '../constants';
 import { metadataRulesPath } from '../identity';
 import { pipelineSettingsCacheKey, readPipelineSettings } from '../pipeline-settings';
 import { isSubclassOf } from '../projection';
-import { readMetadataRules } from '../rules';
+import { readMetadataRules, resolveEditorAccessors } from '../rules';
 import { sha256 } from '../stable-json';
 import { ClassInfo, ComponentEditorInfo, FieldInfo, ScriptDiagnostic } from '../types';
 import { FileStatToken, sameStatToken, statTokenOf } from './cache';
@@ -280,6 +280,7 @@ export function extractLayerSMetadata(
         visiting.add(record.cid);
 
         let inheritedFields: Record<string, FieldInfo> = Object.create(null);
+        let inheritedAccessors: ClassInfo['editorAccessors'];
         let inheritedUnserialized = new Set<string>();
         let inheritedEditor: ComponentEditorInfo = {};
         let inheritedOpenReason: string | undefined;
@@ -289,6 +290,7 @@ export function extractLayerSMetadata(
             if (parentUser) {
                 const parentInfo = buildClassInfo(parentUser, visiting);
                 inheritedFields = parentInfo.fields;
+                inheritedAccessors = parentInfo.editorAccessors;
                 inheritedUnserialized = unserializedByCid.get(parentUser.cid) ?? new Set<string>();
                 if (parentInfo.editor) inheritedEditor = { ...parentInfo.editor };
                 if (parentInfo.fieldCoverage !== 'complete') {
@@ -296,6 +298,7 @@ export function extractLayerSMetadata(
                 }
             } else if (builtinClasses[record.baseCid]) {
                 inheritedFields = builtinClasses[record.baseCid].fields;
+                inheritedAccessors = builtinClasses[record.baseCid].editorAccessors;
             }
         }
 
@@ -417,6 +420,9 @@ export function extractLayerSMetadata(
                 field.type = descriptor.type;
                 field.default = { kind: 'static', value: descriptor.defaults };
                 field.ranges = descriptor.ranges;
+                for (const [name, target] of Object.entries(descriptor.accessors)) {
+                    if (extracted.editorAccessors[name]) extracted.editorAccessors[name] = { target };
+                }
                 for (const [name, entry] of Object.entries(descriptor.passthrough ?? {})) {
                     const target = extracted.fields[entry.field];
                     if (target) target.public = name;
@@ -467,6 +473,8 @@ export function extractLayerSMetadata(
             coverageReason = `Unrecognized member decorators on: ${[...extracted.unknownMembers.keys()].join(', ')}`;
         }
 
+        const editorAccessors = resolveEditorAccessors(extracted.fields,
+            { ...inheritedAccessors, ...extracted.editorAccessors }, classRule?.editorAccessors);
         const finalClass: ClassInfo = {
             cid: record.cid,
             cidAliases: record.cidAliases,
@@ -479,6 +487,7 @@ export function extractLayerSMetadata(
             fieldCoverage,
             ...(coverageReason ? { coverageReason } : {}),
             fields: extracted.classHasOpaqueSerializer ? Object.create(null) : extracted.fields,
+            ...(editorAccessors ? { editorAccessors } : {}),
             ...(editor ? { editor } : {}),
         };
 

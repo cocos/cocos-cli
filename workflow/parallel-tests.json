@@ -27,6 +27,7 @@
     "src/core/scene/test/enrich-missing-dependency-error.test.ts",
     "src/core/scene/test/scene-worker-policy.test.ts",
     "src/core/scene/test/service-core/timer-util.test.ts",
+    "src/core/tscene/test/metadata-parity-ci.test.ts",
     "tests/asset-db-url-normalization-schema.test.ts",
     "tests/asset-reference-tool-guidance.test.ts",
     "tests/assets-create-asset-tool-description.test.ts",

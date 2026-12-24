@@ -134,7 +134,8 @@ export function createUserFieldResolver(
         if (serialized.startsWith('_') && serialized.length > 1) {
             const stripped = serialized.slice(1);
             const clsRes = getMetadata().getClass({ cid });
-            if (clsRes.status === 'ok' && !clsRes.value.fields[stripped] && classGetters(cid).has(stripped)) {
+            if (clsRes.status === 'ok' && !clsRes.value.fields[stripped]
+                && !clsRes.value.editorAccessors?.[stripped] && classGetters(cid).has(stripped)) {
                 return stripped;
             }
         }
@@ -174,7 +175,11 @@ export function createUserFieldResolver(
         if (res.status !== 'ok') res = md.getField(cid, { serialized: field });
         if (res.status !== 'ok') res = md.getField(cid, { alias: field });
         const underscored = res.status !== 'ok' && !field.startsWith('_');
-        if (underscored) res = md.getField(cid, { serialized: `_${field}` });
+        if (underscored) {
+            const cls = md.getClass({ cid });
+            if (cls.status === 'ok' && cls.value.editorAccessors?.[field]) return undefined;
+            res = md.getField(cid, { serialized: `_${field}` });
+        }
         if (res.status !== 'ok') return undefined;
         return describeUserField(cid, res.value.serialized, res.value.field, underscored ? field : undefined);
     };

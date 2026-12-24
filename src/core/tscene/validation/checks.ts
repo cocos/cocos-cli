@@ -231,6 +231,21 @@ function pipelineFields(cls: ClassInfo) {
         && cls.fields._settings?.type.kind === 'object' ? cls.fields._settings.type.fields : undefined;
 }
 
+function accessorMessage(cls: ClassInfo, key: string): string | undefined {
+    const accessor = cls.editorAccessors?.[key];
+    if (!accessor || !Object.prototype.hasOwnProperty.call(cls.editorAccessors, key)) return undefined;
+    const groups = pipelineFields(cls);
+    const table = loadFormatDefaults().classes.get(cls.cid);
+    const writable = Object.entries(cls.fields).flatMap(([name, info]) => {
+        if (groups && name === '_settings') return Object.keys(groups);
+        if (name.startsWith('__') || name === 'node' || name === '_id' || info.serialization === 'divergent') return [];
+        return [table?.byName.get(name)?.public ?? info.public];
+    });
+    const { target, hint } = accessor;
+    const guidance = [target && `Use "${target}".`, hint].filter(Boolean).join(' ') || 'Configure this property in a script.';
+    return `In ${cls.name || cls.cid}, "${key}" is an editor/accessor property and is not serialized directly. ${guidance} (writable fields: ${[...new Set(writable)].join(', ') || 'none'})`;
+}
+
 function coverageReasonForClass(cls: ClassInfo, semanticsMatched: boolean): CoverageReason {
     if (cls.fieldCoverage === 'opaque') return 'class-opaque';
     if (cls.fieldCoverage === 'reference-only') return 'class-reference-only';
@@ -416,7 +431,8 @@ export class FieldChecker {
         if (!first) {
             this.reporter.report(
                 DiagnosticCode.OVERRIDE_FIELD_INVALID,
-                `${cid} has no serialized field "${names[0]}"; loading ignores the override`,
+                (this.reporter.document.tscene && accessorMessage(cls, names[0]))
+                    || `${cid} has no serialized field "${names[0]}"; loading ignores the override`,
                 path,
             );
             return;
@@ -588,7 +604,12 @@ export class FieldChecker {
             const value = object[key];
             const field = this.fieldFor(cls, key);
             if (!field) {
-                if (cls.fieldCoverage === 'complete' && this.reporter.document.tscene) {
+                const guidance = document.tscene && accessorMessage(cls, key);
+                if (guidance) {
+                    const fieldPath = [...path, key];
+                    this.reporter.report(DiagnosticCode.FIELD_UNKNOWN, guidance, fieldPath, 'key',
+                        !topLevel ? this.locateText(fieldPath, 'key') : {});
+                } else if (cls.fieldCoverage === 'complete' && this.reporter.document.tscene) {
                     const candidates = [...new Set([
                         ...closest(key, Object.keys(pipelineFields(cls) ?? {})),
                         ...intendedFields(cls, key).map(name => cls.fields[name]?.public ?? name),

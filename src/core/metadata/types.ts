@@ -78,6 +78,12 @@ export interface ClassSourceInfo {
     isPlugin?: true;
 }
 
+/** Diagnostic guidance only. Accessors are never aliases for serialized fields. */
+export interface EditorAccessorInfo {
+    target?: string;
+    hint?: string;
+}
+
 export interface ClassInfo {
     cid: string;
     cidAliases: string[];
@@ -90,6 +96,7 @@ export interface ClassInfo {
     fieldCoverage: FieldCoverage;
     coverageReason?: string;
     fields: Record<string, FieldInfo>;
+    editorAccessors?: Record<string, EditorAccessorInfo>;
     instance?: ClassInstanceInfo;
     editor?: ComponentEditorInfo;
 }
@@ -277,6 +284,10 @@ export const classInfoSchema = z.object({
     fieldCoverage: z.enum(['complete', 'partial', 'opaque', 'reference-only']),
     coverageReason: nonEmpty.optional(),
     fields: z.record(fieldInfoSchema),
+    editorAccessors: z.record(z.object({
+        target: nonEmpty.optional(),
+        hint: nonEmpty.optional(),
+    }).strict()).optional(),
     instance: classInstanceInfoSchema.optional(),
     editor: z.object({
         requireComponent: z.array(nonEmpty).optional(),

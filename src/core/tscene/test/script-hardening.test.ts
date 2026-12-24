@@ -42,6 +42,8 @@ export class Stats extends Component {
     @formerlySerializedAs('health') hp = 3;
     @property({ formerlySerializedAs: 'shield' }) _armor = 4;
     get armor() { return this._armor; }
+    @property _rating = 0;
+    @property(Number) get rating() { return this._rating; }
     @property(Vec3) offset = new Vec3();
     @property([Vec3]) trail: Vec3[] = [];
     @property({ type: MoveMode }) mode = MoveMode.Walk;
@@ -83,6 +85,25 @@ export class Stats extends Component {
             });
         },
     );
+
+    test('a decorated accessor never aliases the underscored field during load, validation or save', () => {
+        const body = 'N: {Stats: {rating: 9}}';
+        const invalid = compile(body).objects.find(o => o.__type__ === cid)!;
+        expect(invalid.rating).toBe(9);
+        expect(invalid).not.toHaveProperty('_rating');
+        const file = join(projectPath, 'assets/Accessor.tscene');
+        writeFileSync(file, 'format: tscene\n.: {name: Main}\nCam: {Camera: {}}\n' + body + '\n');
+        const report = validate({ projectPath, enginePath, files: [file] });
+        if (report.status === 'error') throw new Error(report.message);
+        expect(report.files[0].diagnostics).toContainEqual(expect.objectContaining({
+            code: 'FIELD_UNKNOWN', severity: 'error', line: 4, message: expect.stringMatching(/"rating".*accessor.*"_rating"/),
+        }));
+        const { typeName, userFieldInfo } = project.lookups;
+        const { text } = sceneJsonToTscene([...compile('N: {Stats: {_rating: 7}}').objects], {
+            kind: 'scene', typeName, userField: userFieldInfo,
+        });
+        expect(text).toContain('_rating: 7');
+    });
 
     test('exports literal string arrays and a repaired class ID through the project converter', () => {
         const scene = join(projectPath, 'assets/Main.tscene');

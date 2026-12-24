@@ -6,10 +6,10 @@ import {
     projectRuntimeDefault,
     resolvePublicFieldName,
 } from '../projection';
-import { MetadataRules, resolveInheritedRules } from '../rules';
+import { MetadataRules, resolveEditorAccessors, resolveInheritedRules } from '../rules';
 import { sha256 } from '../stable-json';
 import { captureInstanceSnapshots, InstanceCaptureEntry, RuntimeSerialize } from './instance';
-import { ClassInfo, ClassKind, ComponentEditorInfo, FieldInfo, FieldType } from '../types';
+import { ClassInfo, ClassKind, ComponentEditorInfo, EditorAccessorInfo, FieldInfo, FieldType } from '../types';
 
 export interface RuntimeModuleSource {
     uuid: string;
@@ -164,6 +164,17 @@ export function extractPureRuntimeMetadata(
         }
 
         const attrs = cc.CCClass.Attr.getClassAttrs(ctor);
+        const accessors: Record<string, EditorAccessorInfo> = Object.create(null);
+        // The engine links class attributes through prototypes. Include inherited
+        // getters/setters without reading the properties or creating instances.
+        for (const key in attrs) {
+            const separator = key.lastIndexOf(ATTR_DELIMITER);
+            if (separator <= 0 || attrs[key] !== true) continue;
+            const tag = key.slice(separator + ATTR_DELIMITER.length);
+            if (tag !== 'hasGetter' && tag !== 'hasSetter') continue;
+            const name = key.slice(0, separator);
+            if (!fieldSet.has(name)) accessors[name] = {};
+        }
         for (const fieldName of fieldSet) {
             const fieldRule = rule.fields[fieldName] ?? {};
             const metaKey = fieldRule.metadataFrom ?? fieldName;
@@ -193,13 +204,15 @@ export function extractPureRuntimeMetadata(
                 public: resolvePublicFieldName(fieldName, fieldRule.public),
                 aliases: typeof alias === 'string' ? [alias] : [],
                 editorOnly: attrs[`${fieldName}${ATTR_DELIMITER}editorOnly`] === true,
-                type: fieldType,
+                type: fieldRule.textType ?? fieldType,
+                ...(fieldRule.textType ? { jsonType: fieldType } : {}),
                 default: fieldRule.defaultUnknown
                     ? { kind: 'unknown', reason: fieldRule.defaultUnknown }
                     : projectRuntimeDefault(cc, attrs[defaultAttrKey], hasDefaultAttr, cidOf),
             };
             cls.fields[fieldName] = fieldInfo;
         }
+        cls.editorAccessors = resolveEditorAccessors(cls.fields, accessors, rule.editorAccessors);
     }
 
     if (options.captureInstances) {
