@@ -21,9 +21,10 @@ import {
 const EXCLUDED_IMPORTERS = new Set(['javascript', 'typescript', 'effect', 'effect-header']);
 
 const FAST_MAIN_FBX_EXCLUDED = new Set(['fbx']);
-export function isImporterExcludedFromDistributed(importerName: string, fast: boolean): boolean {
+export function isImporterExcludedFromDistributed(importerName: string, fast: boolean, localDirectory = false): boolean {
     if (EXCLUDED_IMPORTERS.has(importerName)) return true;
     if (fast && FAST_MAIN_FBX_EXCLUDED.has(importerName)) return true;
+    if (localDirectory && importerName === 'directory') return true;
     return false;
 }
 
@@ -166,7 +167,8 @@ export function startDistributedImport(assetDBManager: unknown): void {
             }
             if (asset.action !== AssetActionEnum.add) { distStats.skipped++; return undefined; }
             const smallFbxMode = activeMode === 'fast' && isSmallFbxPreconvertEnabled();
-            if (isImporterExcludedFromDistributed(importer.name, activeMode === 'fast' && !smallFbxMode)) { distStats.skipped++; return undefined; }
+            const localDir = activeMode === 'fast' && isPerfSwitchEnabled('localDirectoryImport');
+            if (isImporterExcludedFromDistributed(importer.name, activeMode === 'fast' && !smallFbxMode, localDir)) { distStats.skipped++; return undefined; }
             if (asset.userData && (asset.userData as { isPlugin?: boolean }).isPlugin) { distStats.skipped++; return undefined; }
             const modeStillOn = activeMode === 'fast' ? isPerfSwitchEnabled('fastDistributedImport') : isPerfSwitchEnabled('distributedImport');
             if (!activeMode || !modeStillOn) { distStats.skipped++; return undefined; }

@@ -216,6 +216,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: false,
         description: '（多进程分布式导入架构，默认关闭，开关溯源对照）非脚本类 importer 委派给子进程池并行执行，主进程保留 DB 账本并合并结果；受单个超大 FBX 原生转换关键路径约束',
     },
+    localDirectoryImport: {
+        key: 'COCOS_PERF_LOCAL_DIRECTORY_IMPORT',
+        defaultEnabled: false,
+        description: '（实验开关，默认关，Wave 79 供同 dist A/B）fastDistributedImport 开启时把 directory（目录）微任务从 worker 委派集合中排除、留在主进程走原 TASK_MAP.import.exec 本地导入（保持 preImport 原结构不变，与 typescript/effect/fbx 同等待遇）。实测依据（Wave 78 两段计时分解 wave78-gen-diag）：本地主进程执行的 93 个 directory 任务 _generate 平均仅 2.0ms（最大 2ms），而被委派进 worker 的 664 个 directory 任务在 pool.runJob 里平均等 ~570ms（最大 4.9s），而它们在 worker 内的真实 execMs 均值只有 0.24ms——平均 2ms 的微任务走跨进程 IPC（单次往返 ~20ms + 中央队列等待 + 主进程 applyTreeToMain/asset.save 收尾）造成约 300 倍槽位时间放大，合计吃掉数百个 ParallelQueue 槽位秒，既拖慢 preImport 闸门（preImport 因 directory 与目录同列 preImportExtList 而需等全部 directory 完成才放行 addFiles）又产生 664 次无意义的 IPC 往返、结果树合并与 worker context 切换。将 directory 列为本地导入后：1) 664 次 directory 委派/IPC/merge 全部消除，主进程以 ~2ms/个的本地开销完成目录导入；2) preImport 不再被 664 个低优先级 directory 池任务拖住，真实资产 addFiles 更早放行给 worker 拉取；3) directory 导入器代码、参数、写盘内容完全未改，只是执行进程从子进程改回主进程。设 0/false/off/no 恢复 directory 委派进 worker 的原 fast 行为',
+    },
     poolAging: {
         key: 'COCOS_PERF_POOL_AGING',
         defaultEnabled: false,
