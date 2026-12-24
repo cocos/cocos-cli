@@ -150,6 +150,26 @@ export function createFbxConverter(options: {
             await fs.ensureDir(ps.dirname(logFile));
             cliArgs.push('--log-file', quotPathArg(logFile));
 
+            if (isPerfSwitchEnabled('fbxParallelAnimStacks')) {
+                try {
+                    const { convertFbxWithParallelAnimStacks } = await import('./fbx-parallel-stack-converter');
+                    const directTool = normalizeDirectSpawnArgs(toolPath, []).tool;
+                    const directCommonArgs = cliArgs.slice(1, -6).map(a => normalizeDirectSpawnArgs('', [a]).args[0]);
+                    const par = await convertFbxWithParallelAnimStacks({
+                        tool: directTool,
+                        commonArgs: directCommonArgs,
+                        source: asset.source,
+                        outputDir,
+                    });
+                    if (par.ok) {
+                        console.log(`[fbx-parallel-stacks] ${ps.basename(asset.source)} converted in ${par.groups} parallel native stack groups (stacks=${par.stackCount}, splitMs=${par.splitMs}, convMs=${par.convMs}, mergeMs=${par.mergeMs}, totalMs=${par.totalMs})`);
+                        return true;
+                    }
+                    console.warn(`[fbx-parallel-stacks] parallel path not used for ${asset.source}, fallback to single native conversion: ${par.reason}`);
+                } catch (err) {
+                    console.warn(`[fbx-parallel-stacks] unexpected error for ${asset.source}, fallback to single native conversion: ${(err as Error)?.message || String(err)}`);
+                }
+            }
             let callOk = await callFbxGLTFConv(toolPath, cliArgs, outputDir, isPerfSwitchEnabled('fbxNativeHighPriority'));
             if (callOk && !(await pathExists(outFile))) {
                 callOk = false;

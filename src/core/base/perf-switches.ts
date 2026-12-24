@@ -236,6 +236,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '启动冷导入时，在 afterScan 的 addFiles 段内把 .fbx 稳定前置并按源文件大小降序排布（脚本/.chunk/.effect 预导入批次与非 .fbx 相对顺序不变），使单个超大原生 FBX 转换子进程从冷启动导入批次一开始便与贴图/材质/动画导入重叠执行；转换参数、workspace 与产物内容不变。设 0/false/off/no 恢复原顺序',
     },
+    fbxParallelAnimStacks: {
+        key: 'COCOS_PERF_FBX_PARALLEL_ANIM_STACKS',
+        defaultEnabled: false,
+        description: '（默认关闭，待交叉 A/B 验证后按规则 5 决定是否默认开启）针对多动画栈超大 FBX（源文件 >=4MB 且 AnimationStack 数 >=2 的二进制 FBX）的纯原生并行转换：不修改 FBX-glTF-conv.exe 二进制与任何转换参数，按 AnimationStack 将 FBX 二进制做原始字节切片（重算节点绝对 EndOffset，多遍扫描建立 Layer/CurveNode/Curve 到 Stack 归属以消除连接顺序依赖，保留 pid/cid=0 根连接与 Takes/Current），按各栈曲线字节权重连续均衡切成最多 8 组，并行运行未修改的原生转换器到独立系统临时目录，再对 out.gltf 做原始 JSON 文本切片拼接（仅对组 g>0 的整数 input/output/bufferView/byteOffset 下标偏移做重映射，不重新序列化任何浮点文本，保留 -0 符号位）并校验各组非动画 accessor/bufferView 原文一致、out.bin 按 BV 原字节拼接，产出与单次原生运行逐字节相同的 out.gltf/out.bin 及合并 log.json；任何解析/切分/子进程非零退出/超时/合并校验失败均 console.warn 并回退原单次原生转换（临时目录在 finally 清理，不写入 project temp）。设 0/false/off/no 关闭',
+    },
     fbxWasmConverter: {
         key: 'COCOS_PERF_FBX_WASM_CONVERTER',
         defaultEnabled: false,
