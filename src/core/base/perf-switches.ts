@@ -231,6 +231,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'glTF 动画 clip 的 _hash 预计算（原 animation.ts 同步 void animationClip.hash 在导入任务内跑 toHashString+murmur，profile inclusive ~550ms）卸载到轻量 worker_threads 池（最多 2 个、纯整数/字符串计算不加载引擎与 Babel、空闲 2s 自动销毁）；worker 内逐字执行原 toPrecision(2)/map/join/toHashString 模板与原版 murmurhash2_32_gc 公式返回相同 uint32 写入 _hash；非量化形状不支持或异常回退原主线程 getter。设 0 恢复原主线程同步计算',
     },
+    fsExistsSyncStat: {
+        key: 'COCOS_PERF_FS_EXISTS_SYNC_STAT',
+        defaultEnabled: false,
+        description: 'asset-db fsExists 与 Asset.reset/deleteFromLibrary/save/copyToLibrary/existsInLibrary 的存在性探测改用原生同步 fs.statSync(path, { throwIfNoEntry: false }) 直接返回 boolean（不创建 Promise、不调度 libuv 线程池、不因 ENOENT/ENOTDIR 构造异常）。实测冷启动 19,645 次 fs.promises.stat 中 15,858 次（80.7%）返回不存在，微基准 20,000 次（80% 不存在）串行 await fs.promises.stat 墙钟 800ms/CPU 1218ms，而 statSync(throwIfNoEntry:false) 墙钟 282~285ms/CPU 282ms 且零事件循环让出。返回 true/false 与原路径完全一致；非 ENOENT/ENOTDIR 异常 console.warn 后按不存在返回 false。设 0/false/off/no 恢复原 fs.promises.stat 异步路径',
+    },
     fsAsyncExists: {
         key: 'COCOS_PERF_ASYNC_FS_EXISTS',
         defaultEnabled: true,

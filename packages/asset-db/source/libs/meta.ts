@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'fs-extra';
 import { promises as fsPromises } from 'fs';
 import { v1, v4 } from 'node-uuid';
 import { CustomConsole } from './console';
-import { fsDelete, fsExists, fsWriteFile, IAssetDeleteOptions, IAssetWriteFileOptions } from './filesystem';
+import { fsDelete, fsExists, fsExistsSyncStatPath, fsWriteFile, isFsExistsSyncStatEnabled, IAssetDeleteOptions, IAssetWriteFileOptions } from './filesystem';
 import { createPathRecord, isSamePath, replacePathRecordKey } from './path-identity';
 
 // Meta json 文件的格式
@@ -349,7 +349,7 @@ export class MetaManager {
         delete item.json.name;
 
         const str = JSON.stringify(item.json);
-        if (str === item.backup && await fsExists(path)) {
+        if (str === item.backup && (isFsExistsSyncStatEnabled() ? fsExistsSyncStatPath(path) : await fsExists(path))) {
             return;
         }
 

@@ -1,7 +1,7 @@
 'use strict';
 
 import { normalize } from 'path';
-import { promises as fsPromises, Stats } from 'fs';
+import { promises as fsPromises, statSync as nativeStatSync, Stats } from 'fs';
 import { LocalAssetFileSystemProvider } from './local-provider';
 import {
     IAssetDeleteOptions,
@@ -149,7 +149,34 @@ export function isFsExistsAsyncStatEnabled(): boolean {
     return !FS_EXISTS_FALSY.includes(raw.trim().toLowerCase());
 }
 
+export const FS_EXISTS_SYNC_STAT_DEFAULT = false;
+const FS_EXISTS_SYNC_STAT_KEY = 'COCOS_PERF_FS_EXISTS_SYNC_STAT';
+
+export function isFsExistsSyncStatEnabled(): boolean {
+    const raw = process.env[FS_EXISTS_SYNC_STAT_KEY];
+    if (raw === undefined || raw === '') {
+        return FS_EXISTS_SYNC_STAT_DEFAULT;
+    }
+    return !['0', 'false', 'off', 'no'].includes(raw.trim().toLowerCase());
+}
+
+export function fsExistsSyncStatPath(path: string): boolean {
+    try {
+        const st = (nativeStatSync as unknown as (target: string, options: { throwIfNoEntry: boolean }) => Stats | undefined)(path, { throwIfNoEntry: false });
+        return st !== undefined;
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+            console.warn(`[fs-exists-sync-stat] statSync failed on ${path} (code=${code || 'unknown'}), fallback to false:`, (error as Error)?.message || String(error));
+        }
+        return false;
+    }
+}
+
 export async function fsExists(path: string) {
+    if (isFsExistsSyncStatEnabled()) {
+        return fsExistsSyncStatPath(path);
+    }
     if (isFsAsyncExistsEnabled()) {
         if (isFsExistsAsyncStatEnabled()) {
             try {

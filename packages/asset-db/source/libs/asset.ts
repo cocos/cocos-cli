@@ -3,7 +3,7 @@
 import { extname, basename, relative, isAbsolute, sep, join } from 'path';
 import { existsSync, outputFile, remove, copy, ensureDir, statSync, removeSync } from 'fs-extra';
 import { AssetDB } from './asset-db';
-import { fsCopy, fsCreateDirectory, fsDelete, fsExists, fsStat, fsWriteFile, isFsAsyncExistsEnabled, IAssetOperationContext, IAssetOperationKind } from './filesystem';
+import { fsCopy, fsCreateDirectory, fsDelete, fsExists, fsExistsSyncStatPath, fsStat, fsWriteFile, isFsAsyncExistsEnabled, isFsExistsSyncStatEnabled, IAssetOperationContext, IAssetOperationKind } from './filesystem';
 import { isAssetResetFastDeleteEnabled } from './filesystem/local-provider';
 
 import { Meta, completionMeta } from './meta';
@@ -329,7 +329,7 @@ export class VirtualAsset {
         this.invalid = false;
         this.importError = null;
         // 检查并删除临时缓存
-        if (isFsAsyncExistsEnabled() ? await fsExists(this.temp) : existsSync(this.temp)) {
+        if (isFsExistsSyncStatEnabled() ? fsExistsSyncStatPath(this.temp) : (isFsAsyncExistsEnabled() ? await fsExists(this.temp) : existsSync(this.temp))) {
             try {
                 removeSync(this.temp);
             } catch (error) {
@@ -455,7 +455,7 @@ export class VirtualAsset {
                 this.meta.files.sort();
             }
             const context = createOperationContext('copy', this.source, [target, file]);
-            if (await fsExists(file)) {
+            if (isFsExistsSyncStatEnabled() ? fsExistsSyncStatPath(file) : await fsExists(file)) {
                 await fsDelete(file, { context, useTrash: false });
             }
             await fsCopy(target, file, { context });
@@ -485,7 +485,7 @@ export class VirtualAsset {
     async deleteFromLibrary(extOrFile: string) {
         if (isExtname(extOrFile)) {
             let file = `${this.library}${extOrFile}`;
-            if (!await fsExists(file)) {
+            if (!(isFsExistsSyncStatEnabled() ? fsExistsSyncStatPath(file) : await fsExists(file))) {
                 return false;
             }
             const context = createOperationContext('delete', this.source, [file]);
@@ -525,7 +525,7 @@ export class VirtualAsset {
         } else {
             file = join(this.library, extOrFile);
         }
-        return await fsExists(file);
+        return isFsExistsSyncStatEnabled() ? fsExistsSyncStatPath(file) : await fsExists(file);
     }
 
     /**
@@ -675,7 +675,7 @@ export class Asset extends VirtualAsset {
      */
     async save() {
         if (
-            !await fsExists(this.source) // 如果源文件被删除了，则不需要继续保存
+            !(isFsExistsSyncStatEnabled() ? fsExistsSyncStatPath(this.source) : await fsExists(this.source)) // 如果源文件被删除了，则不需要继续保存
         ) {
             return false;
         }
