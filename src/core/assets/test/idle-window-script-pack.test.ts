@@ -18,8 +18,8 @@ describe('idleWindowScriptPack switch and continuous idle streak watch', () => {
         refreshPerfSwitchCache();
     });
 
-    it('defaults to disabled in implementation commit and honors 0/false/off/no', () => {
-        expect(isPerfSwitchEnabled('idleWindowScriptPack')).toBe(false);
+    it('defaults to enabled after Wave 70 and honors 0/false/off/no', () => {
+        expect(isPerfSwitchEnabled('idleWindowScriptPack')).toBe(true);
         for (const falsy of ['0', 'false', 'OFF', 'No']) {
             process.env[envKey] = falsy;
             refreshPerfSwitchCache();
