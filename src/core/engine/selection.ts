@@ -56,5 +56,20 @@ export async function selectProjectEngine(projectPath?: string, enginePath?: str
     // 引擎目录里还没有引擎、又配置了下载源时，先装好基础分包
     const { prepareEngine } = await import('./parts');
     await prepareEngine(request);
-    return checkSelection(resolveEngineSelection(GlobalPaths.workspace, request));
+    const selection = checkSelection(resolveEngineSelection(GlobalPaths.workspace, request));
+    const { newerDefaultEngine, engineUpdateMessage } = require('../../../workflow/engine-update') as {
+        newerDefaultEngine(root: string, options: {
+            engine: EngineSelection; projectRoot?: string; projectConfig?: EngineSdkConfiguration; explicitPath?: string; defaultRegistry?: string;
+        }): Promise<{ current: string; available: string } | null>;
+        engineUpdateMessage(current: string, available: string): string;
+    };
+    const { cliInstall } = await import('../../entry/components');
+    const update = await newerDefaultEngine(GlobalPaths.workspace, {
+        engine: selection, projectRoot, projectConfig, explicitPath: request.explicitPath, defaultRegistry: cliInstall().engineRegistry,
+    });
+    if (update && !warned.has(`update:${selection.path}`)) {
+        console.warn(engineUpdateMessage(update.current, update.available));
+        warned.add(`update:${selection.path}`);
+    }
+    return selection;
 }
