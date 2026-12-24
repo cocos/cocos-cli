@@ -194,16 +194,18 @@ describe('giantFbxWorkerImport switch and giant fbx worker delegation after prec
         expect(smallRes).toBeUndefined();
         expect(poolInstance.runJob).toHaveBeenCalledTimes(1);
 
-        await stopDistributedImport();
-        const giantLogs = logSpy.mock.calls.map(c => String(c[0])).filter(s => s.startsWith('[giant-fbx-worker] {'));
-        expect(giantLogs.length).toBe(1);
-        expect(JSON.parse(giantLogs[0].slice('[giant-fbx-worker] '.length)).delegated).toBe(1);
-
-        // Now with switch off, giant stays local
+        // With switch off (before stopping pool so handler stays registered), giant stays local
         process.env[envKey] = '0';
         refreshPerfSwitchCache();
         const offGiant = await handler(db, fakeAsset(giantPath, 'u-giant'), { name: 'fbx' }, true);
         expect(offGiant).toBeUndefined();
         expect(poolInstance.runJob).toHaveBeenCalledTimes(1);
+
+        process.env[envKey] = '1';
+        refreshPerfSwitchCache();
+        await stopDistributedImport();
+        const giantLogs = logSpy.mock.calls.map(c => String(c[0])).filter(s => s.startsWith('[giant-fbx-worker] {'));
+        expect(giantLogs.length).toBe(1);
+        expect(JSON.parse(giantLogs[0].slice('[giant-fbx-worker] '.length)).delegated).toBe(1);
     });
 });
