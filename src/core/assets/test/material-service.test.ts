@@ -28,7 +28,9 @@ jest.mock('gl', () => {
 import { readJSON, remove } from 'fs-extra';
 import { globalSetup } from '../../test/global-setup';
 import { TestGlobalEnv } from '../../../tests/global-env';
+import i18n from '../../base/i18n';
 import { assetManager } from '..';
+import { encodeEffect } from '../material-service';
 import type { IProperty, MaterialDump, MaterialPassDump } from '../@types/public';
 
 describe('material asset service', function () {
@@ -78,6 +80,51 @@ describe('material asset service', function () {
             props: expect.any(Array),
             defines: expect.any(Array),
         });
+    });
+
+    it.each([
+        ['zh', '测试提示'],
+        ['en', 'Test hint'],
+    ])('resolves effect tooltips from the active catalog in %s', async (language, expected) => {
+        const prefix = 'ENGINE.assets.effect.propertyTips';
+        i18n.registerLanguagePatch('zh', prefix, { TEST_FEATURE: '测试提示' });
+        i18n.registerLanguagePatch('en', prefix, {
+            TEST_FEATURE: 'Test hint', TEST_FALLBACK: 'English only', TEST_EMPTY: 'Overridden',
+        });
+        const effect = new (globalThis as any).cc.EffectAsset();
+        effect.techniques = [{ passes: [{
+            program: 'custom',
+            properties: {
+                TEST_FALLBACK: { type: 'boolean', value: [true] },
+                TEST_EMPTY: { type: 'boolean', value: [false], editor: { tooltip: '' } },
+                TEST_EXPLICIT: { type: 'boolean', value: [true], editor: { tooltip: `i18n:${prefix}.TEST_FEATURE` } },
+            },
+        }] }];
+        effect.shaders = [{
+            name: 'custom',
+            defines: [
+                { name: 'TEST_FEATURE', type: 'boolean' },
+                { name: 'TEST_EMPTY', type: 'boolean', editor: { tooltip: '' } },
+                { name: 'TEST_LITERAL', type: 'boolean', editor: { tooltip: 'Custom hint' } },
+                { name: 'TEST_EXPLICIT', type: 'boolean', editor: { tooltip: `i18n:${prefix}.TEST_FEATURE` } },
+                { name: 'TEST_MISSING', type: 'boolean', editor: { tooltip: `i18n:${prefix}.TEST_UNKNOWN` } },
+                { name: 'TEST_NO_HINT', type: 'boolean' },
+            ],
+        }];
+        const previous = i18n._lang;
+        try {
+            await i18n.setLanguage(language);
+            const { defines, props } = encodeEffect(effect)[0].passes[0];
+            expect(defines[0]).toMatchObject({ name: 'TEST_FEATURE', value: false, default: false });
+            expect(defines.map(item => item.tooltip)).toEqual([expected, '', 'Custom hint', expected, undefined, undefined]);
+            expect(props).toEqual(expect.arrayContaining([
+                expect.objectContaining({ name: 'TEST_FALLBACK', value: true, tooltip: 'English only' }),
+                expect.objectContaining({ name: 'TEST_EMPTY', tooltip: '' }),
+                expect.objectContaining({ name: 'TEST_EXPLICIT', tooltip: expected }),
+            ]));
+        } finally {
+            await i18n.setLanguage(previous);
+        }
     });
 
     it('queries a material by merging effect defaults and .mtl overrides', async () => {
