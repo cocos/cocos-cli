@@ -1,12 +1,19 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { basename, isAbsolute, relative, resolve } from 'node:path';
-import { MetadataProvider, MetadataView, TriStateFieldClass } from '../metadata';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import {
+    FieldInfo,
+    FieldType,
+    MetadataProvider,
+    MetadataView,
+    TriStateFieldClass,
+} from '../metadata';
+import { astPropertyKey, parseModule } from '../metadata/ast/parser';
 import { AssetIndex, buildAssetIndex } from './asset-index';
 import { backfillAssetUuids } from './backfill';
 import { DiagnosticCode } from './codes';
-import { HEAD_FIELD, isObject, JsonObject } from './common';
-import { DecodeOptions, tsceneToSceneJson } from './decode';
-import { ensureFormatDefaults } from './defaults';
+import { HEAD_FIELD, isObject, Json, JsonObject } from './common';
+import { DecodeOptions, tsceneToSceneJson, UserField } from './decode';
+import { ensureFormatDefaults, FieldKind, loadFormatDefaults } from './defaults';
 import {
     DocumentError,
     jsonPointer,
@@ -19,6 +26,8 @@ import { isTextSceneFile, resolveProjectMaxUnpackedFoldChainLength, textSceneKin
 import type { PrefabLoader } from './prefab-tree';
 import { closest } from './suggest';
 
+type UserFieldInfo = { public: string; kind: FieldKind; serialized?: string; alias?: string; isPrimitive?: boolean; fieldDefault?: Json };
+
 export interface ProjectLookups {
     readonly projectPath: string;
     readonly assets: AssetIndex;
@@ -30,8 +39,11 @@ export interface ProjectLookups {
     resolveAlias(ref: string): string | undefined;
     typeName(cid: string): string | undefined;
     typeCid(name: string): string | 'ambiguous' | undefined;
+    typeCidCandidates(name: string): string[] | undefined;
     fieldClass(cid: string, field: string): TriStateFieldClass;
     fieldIsPrimitive(cid: string, field: string): boolean;
+    resolveUserField(cid: string, field: string): UserField | undefined;
+    userFieldInfo(cid: string, serializedName: string): UserFieldInfo | undefined;
     assetClass(url: string): string | undefined;
     typeNames(): string[];
     readonly layers: Readonly<Record<string, number>>;
@@ -66,16 +78,153 @@ function resolveSafeLibraryJson(projectPath: string, uuid: string): string | und
     return candidate;
 }
 
+function resolveScriptSourcePath(dbUrl: string, projectPath: string, enginePath: string): string | undefined {
+    if (dbUrl.startsWith('db://assets/')) return join(resolve(projectPath), 'assets', dbUrl.slice('db://assets/'.length));
+    if (dbUrl.startsWith('db://internal/')) return join(resolve(enginePath), 'editor', 'assets', dbUrl.slice('db://internal/'.length));
+    return undefined;
+}
+
+function isPrimitiveField({ type, tsTypeHint }: FieldInfo): boolean {
+    if (type.kind === 'primitive' || type.kind === 'enum' || type.kind === 'bitmask') return true;
+    if (type.kind === 'array' && type.element.kind === 'primitive') return true;
+    // A bare @property with an empty array initializer has no runtime element type.
+    return tsTypeHint === 'string[]' && (type.kind === 'unknown' || (type.kind === 'array' && type.element.kind === 'unknown'));
+}
+
+export function createUserFieldResolver(
+    getMetadata: () => MetadataView,
+    options: { projectPath?: string; enginePath?: string } = {},
+) {
+    const getterCache = new Map<string, ReadonlySet<string>>();
+    const classGetters = (cid: string): ReadonlySet<string> => {
+        const hit = getterCache.get(cid);
+        if (hit) return hit;
+        const md = getMetadata();
+        const getters = new Set<string>();
+        const found = md.getClass({ cid });
+        if (found.status === 'ok' && found.value.source?.path && options.projectPath && options.enginePath) {
+            const filePath = resolveScriptSourcePath(found.value.source.path, options.projectPath, options.enginePath);
+            if (filePath) {
+                try {
+                    const parsed = parseModule(readFileSync(filePath, 'utf8'), filePath);
+                    const visit = (node: any): void => {
+                        if (!node || typeof node !== 'object') return;
+                        if (node.type === 'ClassDeclaration' && (!found.value.name || node.id?.name === found.value.name)) {
+                            for (const m of node.body?.body ?? []) {
+                                if (m.type === 'ClassMethod' && m.kind === 'get' && !m.static) {
+                                    const k = astPropertyKey(m.key);
+                                    if (k) getters.add(k);
+                                }
+                            }
+                        }
+                        if (Array.isArray(node.body)) node.body.forEach(visit);
+                        else if (node.declaration) visit(node.declaration);
+                    };
+                    if (parsed.ast && !parsed.hasErrors) {
+                        for (const stmt of parsed.ast.program?.body ?? []) visit(stmt);
+                    }
+                } catch { /* ignore unreadable */ }
+            }
+        }
+        getterCache.set(cid, getters);
+        return getters;
+    };
+    const fieldTypeToKind = (type: FieldType): FieldKind => {
+        const defaults = loadFormatDefaults();
+        if (type.kind === 'enum') {
+            const numericSymbols: Record<string, number> = Object.create(null);
+            for (const [k, v] of Object.entries(type.symbols)) {
+                if (typeof v === 'number') numericSymbols[k] = v;
+            }
+            if (Object.keys(numericSymbols).length > 0) {
+                return { enum: numericSymbols, open: type.dynamic };
+            }
+            return null;
+        }
+        if (type.kind === 'bitmask') {
+            return { bitmask: { ...type.symbols }, open: type.dynamic };
+        }
+        if (type.kind === 'class') {
+            if (defaults.valueTypes[type.cid]) return { value: type.cid };
+            const clsTable = defaults.classes.get(type.cid);
+            if (clsTable && clsTable.kind !== 'asset') return null;
+            return { object: type.cid };
+        }
+        if (type.kind === 'array' && type.element.kind === 'class') {
+            if (defaults.valueTypes[type.element.cid]) return { arrayOf: type.element.cid };
+            const clsTable = defaults.classes.get(type.element.cid);
+            if (clsTable && clsTable.kind !== 'asset') return null;
+            return { arrayOfObject: type.element.cid };
+        }
+        return null;
+    };
+    const resolvePublicFieldLabel = (cid: string, serialized: string, field: FieldInfo): string => {
+        if (field.public && field.public !== serialized) return field.public;
+        if (serialized.startsWith('_') && serialized.length > 1) {
+            const stripped = serialized.slice(1);
+            const clsRes = getMetadata().getClass({ cid });
+            if (clsRes.status === 'ok' && !clsRes.value.fields[stripped] && classGetters(cid).has(stripped)) {
+                return stripped;
+            }
+        }
+        return field.public || serialized;
+    };
+    const typeCidCandidates = (name: string): string[] | undefined => {
+        const md = getMetadata();
+        const found = md.typeCid(name);
+        if (found.status !== 'ambiguous') return undefined;
+        return found.candidates.map(cid => {
+            const c = md.getClass({ cid });
+            return c.status === 'ok' && c.value.source?.path ? `${cid} (${c.value.source.path})` : cid;
+        });
+    };
+    function describeUserField(cid: string, serialized: string, info: FieldInfo, label?: string): UserField {
+        const fieldDefault = info.default.kind === 'static' ? info.default.value
+            : info.type.kind === 'primitive' ? { string: '', number: 0, boolean: false }[info.type.name] : undefined;
+        return {
+            serialized,
+            public: label ?? resolvePublicFieldLabel(cid, serialized, info),
+            kind: fieldTypeToKind(info.type),
+            isPrimitive: isPrimitiveField(info),
+            alias: info.aliases[0],
+            fieldDefault,
+        };
+    }
+    const resolveUserField = (
+        cid: string,
+        field: string,
+    ): UserField | undefined => {
+        const md = getMetadata();
+        let res = md.getField(cid, { public: field });
+        if (res.status !== 'ok') res = md.getField(cid, { serialized: field });
+        if (res.status !== 'ok') res = md.getField(cid, { alias: field });
+        const underscored = res.status !== 'ok' && !field.startsWith('_');
+        if (underscored) res = md.getField(cid, { serialized: `_${field}` });
+        if (res.status !== 'ok') return undefined;
+        return describeUserField(cid, res.value.serialized, res.value.field, underscored ? field : undefined);
+    };
+    const userFieldInfo = (cid: string, serializedName: string): UserFieldInfo | undefined => {
+        const md = getMetadata();
+        let res = md.getField(cid, { serialized: serializedName });
+        if (res.status !== 'ok') res = md.getField(cid, { alias: serializedName });
+        if (res.status !== 'ok') return undefined;
+        return describeUserField(cid, res.value.serialized, res.value.field);
+    };
+    return { typeCidCandidates, resolveUserField, userFieldInfo };
+}
+
 export function createProjectLookups(options: {
     projectPath: string;
     enginePath: string;
     metadata?: MetadataView;
     assets?: AssetIndex;
+    useCache?: boolean;
 }): ProjectLookups {
     let assetSnapshot: AssetIndex | undefined = options.assets;
-    const getAssets = () => assetSnapshot ??= buildAssetIndex({ projectPath: options.projectPath, enginePath: options.enginePath });
+    const getAssets = () => assetSnapshot ??= buildAssetIndex({ projectPath: options.projectPath, enginePath: options.enginePath, useCache: options.useCache });
     let metaSnapshot: MetadataView | undefined = options.metadata;
-    const getMetadata = () => metaSnapshot ??= MetadataProvider.open({ projectPath: options.projectPath, enginePath: options.enginePath });
+    const getMetadata = () => metaSnapshot ??= MetadataProvider.open({ projectPath: options.projectPath, enginePath: options.enginePath, useCache: options.useCache });
+    const userFields = createUserFieldResolver(getMetadata, { projectPath: options.projectPath, enginePath: options.enginePath });
 
     return {
         projectPath: options.projectPath,
@@ -122,19 +271,31 @@ export function createProjectLookups(options: {
             if (found.status === 'ambiguous') return 'ambiguous';
             return found.status === 'ok' ? found.cid : undefined;
         },
+        typeCidCandidates: userFields.typeCidCandidates,
         fieldClass(cid, field) {
             return getMetadata().fieldClass(cid, field);
         },
         fieldIsPrimitive(cid, field) {
             const found = getMetadata().getField(cid, { serialized: field });
-            const type = found.status === 'ok' ? found.value.field.type : undefined;
-            return type?.kind === 'primitive' || type?.kind === 'enum' || type?.kind === 'bitmask';
+            return found.status === 'ok' && isPrimitiveField(found.value.field);
         },
+        resolveUserField: userFields.resolveUserField,
+        userFieldInfo: userFields.userFieldInfo,
         assetClass(url) {
             if (url.startsWith('asset://')) {
                 const found = getAssets().lookupAlias(url);
                 return found.status === 'found' ? found.entry.type ?? undefined : undefined;
             }
+            if (url.startsWith('uuid://')) {
+                const found = getAssets().lookup(url.slice('uuid://'.length));
+                return found.status === 'found' ? found.entry.type ?? undefined : undefined;
+            }
+            if (url.startsWith('db://')) {
+                const found = getAssets().lookupPath(url);
+                return found.status === 'found' ? found.entry.type ?? undefined : undefined;
+            }
+            const byUuid = getAssets().lookup(url);
+            if (byUuid.status === 'found') return byUuid.entry.type ?? undefined;
             const found = getAssets().lookupPath(url);
             return found.status === 'found' ? found.entry.type ?? undefined : undefined;
         },
@@ -222,6 +383,7 @@ export function openTsceneProject(options: {
     enginePath: string;
     metadata?: MetadataView;
     assets?: AssetIndex;
+    useCache?: boolean;
 }): TsceneProject {
     ensureFormatDefaults({ projectPath: options.projectPath, enginePath: options.enginePath });
     const lookups = createProjectLookups(options);
@@ -233,9 +395,11 @@ export function openTsceneProject(options: {
             sceneUuid: uuid,
             assetName: assetNameOf(file),
             typeCid: lookups.typeCid,
+            typeCidCandidates: lookups.typeCidCandidates,
             typeName: lookups.typeName,
             fieldClass: lookups.fieldClass,
             fieldIsPrimitive: lookups.fieldIsPrimitive,
+            userField: lookups.resolveUserField,
             assetClass: lookups.assetClass,
             resolveAlias: lookups.resolveAlias,
             layers: lookups.layers,
@@ -287,9 +451,11 @@ export function loadTsceneDocument(
         sceneUuid: options.sceneUuid,
         assetName: assetNameOf(file),
         typeCid: project.lookups.typeCid,
+        typeCidCandidates: project.lookups.typeCidCandidates,
         typeName: project.lookups.typeName,
         fieldClass: project.lookups.fieldClass,
         fieldIsPrimitive: project.lookups.fieldIsPrimitive,
+        userField: project.lookups.resolveUserField,
         assetClass: project.lookups.assetClass,
         resolveAlias: project.lookups.resolveAlias,
         layers: project.lookups.layers,

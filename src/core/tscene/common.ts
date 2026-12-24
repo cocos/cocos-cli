@@ -28,6 +28,11 @@ export const RESERVED_BLOCK_KEYS = new Set([
 ]);
 
 export const TAIL_KEYS = ['$types', '$objects'] as const;
+export const TOP_LEVEL_RESERVED_KEYS: ReadonlySet<string> = new Set(['format', 'version', ...TAIL_KEYS]);
+
+export function blockAddressKey(address: string): string {
+    return TOP_LEVEL_RESERVED_KEYS.has(address) ? `"${address}"` : address;
+}
 
 export const DEFAULT_LAYER = 1073741824;
 export const ASSET_PREFIXES: readonly string[] = ['db://', 'uuid://', 'asset://'];

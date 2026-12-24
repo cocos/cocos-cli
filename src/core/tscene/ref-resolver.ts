@@ -188,10 +188,19 @@ function checkPairedUuid(
     return { status: 'stale' };
 }
 
+export interface DecidePathReferenceOptions {
+    preferProjectAlias?: boolean;
+    allowBareInternalPath?: boolean;
+}
+
+export interface ResolveReferencesOptions extends DecidePathReferenceOptions {
+    preserveUnresolvedLegacyUuid?: boolean;
+}
+
 export function decidePathReference(
     ref: Record<string, unknown>,
     lookup: ReferenceLookup,
-    options: { preferProjectAlias?: boolean } = {},
+    options: DecidePathReferenceOptions = {},
 ): ReferenceDecision {
     const hasUuid = '__uuid__' in ref && ref.__uuid__ !== undefined;
     const rawPath = ref.__path__;
@@ -406,6 +415,24 @@ export function decidePathReference(
             };
         }
 
+        if (options.allowBareInternalPath && target.mainUrl.startsWith('db://internal/')) {
+            const uuidRes = lookup.resolveUuid(target.uuid);
+            if (uuidRes.status === 'conflict') {
+                return {
+                    kind: 'unresolved',
+                    mainUrl,
+                    issue: {
+                        code: DiagnosticCode.UUID_CONFLICT,
+                        severity: 'error',
+                        message: `UUID ${target.uuid} is claimed by multiple assets`,
+                        candidates: uuidRes.urls,
+                    },
+                };
+            }
+            return { kind: 'resolved', target, mainUrl };
+        }
+
+        const projectPath = options.preferProjectAlias && target.mainUrl.startsWith('db://assets/');
         return {
             kind: 'resolved',
             target,
@@ -413,8 +440,10 @@ export function decidePathReference(
             issue: {
                 code: DiagnosticCode.UUID_UNPINNED,
                 severity: 'warning',
-                message: `Asset reference "${rawPath}" is not anchored to an active alias or UUID (${target.uuid})`,
-                candidates: [target.aliasRef ?? target.uuid],
+                message: projectPath && !target.aliasRef
+                    ? `Asset reference "${rawPath}" is unpinned. Run cocos validate --fix to register an alias and rewrite the reference.`
+                    : `Asset reference "${rawPath}" is not anchored to an active alias or UUID (${target.uuid})`,
+                candidates: target.aliasRef ? [target.aliasRef] : projectPath ? undefined : [target.uuid],
                 fix: {
                     kind: 'update-uuid',
                     oldUuid: undefined,
@@ -520,7 +549,7 @@ export function decidePathReference(
 export function resolveAssetReferences<T = JsonValue>(
     input: T,
     lookup: ReferenceLookup,
-    options: { preserveUnresolvedLegacyUuid?: boolean; preferProjectAlias?: boolean } = {},
+    options: ResolveReferencesOptions = {},
 ): ResolveReferencesResult<T> {
     const diagnostics: ReferenceDiagnostic[] = [];
     const urlDeps = new Set<string>();
@@ -563,7 +592,10 @@ export function resolveAssetReferences<T = JsonValue>(
 
     const resolveReferenceNode = (ref: Record<string, unknown>): Record<string, unknown> | null => {
         if ('__path__' in ref && ref.__path__ !== undefined) {
-            const decision = decidePathReference(ref, lookup, { preferProjectAlias: options.preferProjectAlias });
+            const decision = decidePathReference(ref, lookup, {
+                preferProjectAlias: options.preferProjectAlias,
+                allowBareInternalPath: options.allowBareInternalPath,
+            });
             if (decision.mainUrl) urlDeps.add(decision.mainUrl);
             if (decision.kind === 'unresolved' && typeof ref.__path__ === 'string' && ref.__path__.startsWith('asset://')) {
                 const parsed = parseAssetAliasRef(ref.__path__);

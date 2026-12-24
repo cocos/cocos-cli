@@ -106,18 +106,32 @@ export default class Launcher {
     /**
      * 启动项目
      */
-    async startup(port?: number, options: { allowedOrigins?: string[]; publishReady?: boolean } = {}) {
+    async startup(port?: number, options: {
+        allowedOrigins?: string[];
+        publishReady?: boolean;
+        /** Scene worker policy: auto (default), eager or lazy. */
+        sceneWorker?: string;
+        /** Idle time in milliseconds before an on-demand scene worker is stopped. */
+        sceneIdleMs?: number | string;
+        /** The backend serves a shared scene session from the start. Implied by `allowedOrigins`. */
+        sharedSession?: boolean;
+    } = {}) {
         if (this.closePromise) throw new Error('Launcher is closed; create a new Launcher');
         return this.startupPromise ??= this.startupOwned(port, options);
     }
 
-    private async startupOwned(port?: number, options: { allowedOrigins?: string[]; publishReady?: boolean } = {}) {
+    private async startupOwned(port?: number, options: Parameters<Launcher['startup']>[1] = {}) {
         await this.import();
         try {
             this.serverStarted = true;
             await startServer(port);
             // 构建、场景
-            await this.startPacks(SERVICE_PACKS, { scene: { allowedOrigins: options.allowedOrigins } });
+            await this.startPacks(SERVICE_PACKS, { scene: {
+                allowedOrigins: options.allowedOrigins,
+                mode: options.sceneWorker,
+                idleMs: options.sceneIdleMs,
+                sharedSession: options.sharedSession,
+            } });
             if (options.publishReady !== false) await this.ownership!.publish({ state: 'ready' });
         } catch (error) {
             await this.cleanup().catch(cleanupError => console.error('[Backend] Startup cleanup failed; ownership retained:', cleanupError));

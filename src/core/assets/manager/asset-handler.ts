@@ -1,6 +1,6 @@
 import { Importer as AssetDBImporter, Asset, setDefaultUserData, get } from '@cocos/asset-db';
 import { existsSync, outputJSON } from 'fs-extra';
-import { basename, extname, isAbsolute, join } from 'path';
+import { basename, extname, isAbsolute, join, posix, resolve } from 'path';
 import { url2path } from '../utils';
 import lodash from 'lodash';
 import fg from 'fast-glob';
@@ -11,6 +11,7 @@ import { AssetHandler, CustomHandler, CustomAssetHandler, ICreateMenuInfo, Creat
 import type { AssetHandlerInfo } from '../asset-handler/config';
 import assetConfig from '../asset-config';
 import { copyPath, createDirectoryPath, writePath } from './filesystem';
+import { extensionForKind, isTextSceneFile, sceneKindOfAny, type SceneKind } from '../../tscene/format-registry';
 import eol from 'eol';
 import { createAssetPropertySchemaMap } from '../property-schema';
 import type { AssetPropertySchemaMap } from '../@types/public';
@@ -327,9 +328,13 @@ class AssetHandlerManager {
         try {
             const defaultMenuInfo = await generateMenuInfo();
             const templateDir = getUserTemplateDir(importer);
-            let templates = preventDefaultTemplateMenu ? [] : await queryUserTemplates(templateDir);
+            const sceneTemplate = importer === 'scene' || importer === 'prefab';
+            let templates = preventDefaultTemplateMenu ? [] : await queryUserTemplates(templateDir, !sceneTemplate);
             // TODO 统一命名为 extensions
             const extensions = this.name2importer[importer].extnames;
+            if (sceneTemplate) {
+                return sceneTemplateMenu(importer, templateDir, defaultMenuInfo, templates, extensions);
+            }
             // 如果存在后缀则过滤不合法后缀的模板数据，无后缀作为正常模板处理（主要兼容旧版本无后缀的资源模板放置方式）
             templates = templates.filter((file) => {
                 const extName = extname(file);
@@ -396,7 +401,6 @@ class AssetHandlerManager {
      * @returns 返回资源创建地址
      */
     async createAsset(options: CreateAssetOptions): Promise<string> {
-        options.rename = options.rename ?? true;
         if (!options.handler) {
             const registerInfos = this.extname2registerInfo[extname(options.target)];
             options.handler = registerInfos && registerInfos.length ? registerInfos[0].name : undefined;
@@ -414,16 +418,13 @@ class AssetHandlerManager {
 
         if (options.content === undefined || options.content === null) {
             // 如果给定了模板信息，使用 db 默认的创建拷贝方式
-            if (options.template) {
+            if (options.template !== undefined) {
                 const path = url2path(options.template);
-                if (existsSync(path)) {
-                    await copyPath(path, options.target, { overwrite: options.overwrite });
-                    await afterCreateAsset(options.target, options);
-                    return options.target;
-                }
+                if (!path || !existsSync(path)) throw new Error(`Cannot find template: ${options.template}`);
+                await copyPath(path, options.target, { overwrite: !!options.overwrite });
+            } else {
+                await createDirectoryPath(options.target, { overwrite: !!options.overwrite });
             }
-            // content 不存在，新建一个文件夹
-            await createDirectoryPath(options.target);
         } else {
             // Buffers are already a filesystem write type; serializing one would corrupt binary assets.
             if (typeof options.content === 'object' && !Buffer.isBuffer(options.content)) {
@@ -434,7 +435,7 @@ class AssetHandlerManager {
                 options.content = eol.auto(options.content);
             }
             // 部分自定义创建资源没有模板，内容为空，只需要一个空文件即可完成创建
-            await writePath(options.target, options.content);
+            await writePath(options.target, options.content, { create: true, overwrite: !!options.overwrite });
         }
         await afterCreateAsset(options.target, options);
         return options.target;
@@ -791,11 +792,45 @@ function patchHandler(info: ICreateMenuInfo, handler: string, extensions: string
     return res;
 }
 
-async function queryUserTemplates(templateDir: string) {
+function sceneTemplateMenu(
+    kind: SceneKind, root: string, defaults: ICreateMenuInfo[], templates: string[], extensions: string[],
+): ICreateMenuInfo[] {
+    // The built-in rows have already resolved the live mode. Use that same snapshot
+    // for the whole menu, even if settings change during the directory scan.
+    const mode = isTextSceneFile(defaults[0].fullFileName) ? 'text' : 'json';
+    const suffix = extensionForKind(kind, mode);
+    const selected = new Map<string, string>();
+    for (const file of templates.sort()) {
+        const relative = posix.normalize(file.replace(/\\/g, '/'));
+        const ext = posix.extname(relative);
+        if (isAbsolute(relative) || relative.startsWith('../') || !ext || sceneKindOfAny(relative) !== kind) continue;
+        if (mode === 'json' && isTextSceneFile(relative)) {
+            console.warn(`Skipping text template ${relative} in a JSON project`);
+            continue;
+        }
+        const stem = relative.slice(0, -ext.length);
+        const path = resolve(root, relative);
+        if (!selected.has(stem) || ext.toLowerCase() === suffix) selected.set(stem, path);
+    }
+
+    const menu = defaults.map(info => {
+        const template = selected.get(info.name);
+        selected.delete(info.name);
+        return patchHandler(template ? { ...info, template } : info, kind, extensions);
+    });
+    for (const [name, template] of selected) {
+        const label = posix.basename(name);
+        menu.push(patchHandler({ name, label, template, fullFileName: label + suffix }, kind, extensions));
+    }
+    return menu;
+}
+
+async function queryUserTemplates(templateDir: string, followSymbolicLinks: boolean) {
     try {
         if (existsSync(templateDir)) {
             return (await fg(['**/*', '!*.meta'], {
                 onlyFiles: true,
+                followSymbolicLinks,
                 cwd: templateDir,
             }));
         }

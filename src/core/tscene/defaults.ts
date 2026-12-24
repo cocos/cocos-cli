@@ -23,6 +23,12 @@ export interface FormatField {
     default: FieldDefault;
     kind: FieldKind;
     alias?: string;
+    projection?: InstanceFieldInfo['projection'];
+    ldr?: FormatField;
+}
+
+export function fieldDefaultValue(field: FormatField): DefaultJson | undefined {
+    return 'value' in field.default ? field.default.value : undefined;
 }
 
 export interface FormatClass {
@@ -85,7 +91,8 @@ function deriveFieldKind(
     valueTypes: Record<string, string[]>,
     classKinds: BuiltinManifest['classes'],
 ): FieldKind {
-    const isValueType = (cid: string) => Object.prototype.hasOwnProperty.call(valueTypes, cid);
+    const isValueType = (cid: string) => Object.prototype.hasOwnProperty.call(valueTypes, cid)
+        || classKinds[cid]?.kind === 'value' && !!classKinds[cid].instance?.fields.length;
     const valueTypeOf = (item: DefaultJson | undefined) =>
         item && typeof item === 'object' && !Array.isArray(item) && typeof item.__type__ === 'string' && isValueType(item.__type__)
             ? item.__type__
@@ -139,6 +146,7 @@ export function deriveDefaultsTable(manifest: BuiltinManifest): DefaultsTable {
                 public: field.public,
                 default: fieldDefault,
                 kind: deriveFieldKind('value' in fieldDefault ? fieldDefault.value : undefined, info.fields[field.name]?.type, field, valueTypes, manifest.classes),
+                ...(field.projection ? { projection: field.projection } : {}),
                 ...(field.alias ? { alias: field.alias } : {}),
             };
         });
@@ -158,18 +166,32 @@ export function deriveDefaultsTable(manifest: BuiltinManifest): DefaultsTable {
 export function buildFormatDefaults(table: DefaultsTable): FormatDefaults {
     const classes = new Map<string, ClassTable>();
     const byShort = new Map<string, string>();
+    // Additional numeric value types (e.g. matrices) depend on the engine manifest.
+    // Keep the mandatory tuple list and the serialized defaults table unchanged.
+    const valueTypes = { ...table.valueTypes };
     for (const info of Object.values(table.classes)) {
+        if (info.kind === 'value' && info.fields.length && !valueTypes[info.cid]
+            && info.fields.every(f => typeof fieldDefaultValue(f) === 'number')) {
+            valueTypes[info.cid] = info.fields.map(field => field.name);
+        }
+        const byPublic = new Map(info.fields.filter(field => field.projection !== 'ldr').map(field => [field.public, field]));
+        for (const field of info.fields) {
+            if (field.projection !== 'ldr') continue;
+            const primary = byPublic.get(field.public);
+            if (primary?.projection !== 'hdr') throw new Error(`Missing HDR field for ${info.cid}.${field.public}`);
+            primary.ldr = field;
+        }
         classes.set(info.cid, {
             ...info,
             byName: new Map(info.fields.map(field => [field.name, field])),
-            byPublic: new Map(info.fields.map(field => [field.public, field])),
+            byPublic,
             byAlias: new Map(info.fields.flatMap(field => (field.alias ? [[field.alias, field] as const] : []))),
         });
         if (info.kind === 'component') {
             byShort.set(info.short, info.cid);
         }
     }
-    return { version: table.format, hash: sha256(stableJson(table)), classes, byShort, valueTypes: table.valueTypes };
+    return { version: table.format, hash: sha256(stableJson(table)), classes, byShort, valueTypes };
 }
 
 const derivedByManifest = new WeakMap<BuiltinManifest, FormatDefaults>();

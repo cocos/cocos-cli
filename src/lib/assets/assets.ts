@@ -1,7 +1,13 @@
-import type { AnimationGraphChangedEvent, AnimationGraphExpectedVersion, AnimationGraphInspectorPropertyOperationRequest, AnimationGraphInspectorSnapshot, AnimationGraphMotionPreviewData, AnimationGraphPoseGraphAssetDragHandlersEntry, AnimationGraphSnapshot, AnimationGraphTarget, AssetOperationOption, AssetMoveOptions, IAssetMovePreflightResult, AssetPropertySchemaMap, CreateAssetByTypeOptions, DeleteAssetOptions, ExecuteAnimationGraphCommandRequest, IAssetFileSystemProvider, IAssetInfo, IAssetMeta, ISupportCreateType, MaterialDump, MaterialEffectInfo, MaterialTechniqueDump, QueryAssetsOption, ReloadAnimationGraphOptions, SerializedAssetPatch, SerializedAssetQueryResult, SetAnimationGraphInspectorPropertyRequest, AnimationMaskChange, AnimationMaskDump } from '../../core/assets/@types/public';
+import type { AnimationGraphChangedEvent, AnimationGraphExpectedVersion, AnimationGraphInspectorPropertyOperationRequest, AnimationGraphInspectorSnapshot, AnimationGraphMotionPreviewData, AnimationGraphPoseGraphAssetDragHandlersEntry, AnimationGraphSnapshot, AnimationGraphTarget, AssetOperationOption, AssetMoveOptions, IAssetMovePreflightResult, AssetPropertySchemaMap, CreateAssetByTypeOptions, DeleteAssetOptions, ExecuteAnimationGraphCommandRequest, IAssetFileSystemProvider, IAssetInfo, IAssetMeta, ISupportCreateType, MaterialDump, MaterialEffectInfo, MaterialTechniqueDump, QueryAssetsOption, ReloadAnimationGraphOptions, SaveAssetOptions, SerializedAssetPatch, SerializedAssetQueryResult, SetAnimationGraphInspectorPropertyRequest, AnimationMaskChange, AnimationMaskDump } from '../../core/assets/@types/public';
 import type { CreateAssetOptions, IAssetConfig, IAssetDBInfo, ICreateMenuInfo, IUerDataConfigItem, QueryAssetType, ThumbnailInfo, ThumbnailSize } from '../../core/assets/@types/protected';
 import type { FilterPluginOptions, IPluginScriptInfo } from '../../core/scripting/interface';
-import { assetDBManager, assetManager } from '../../core/assets';
+import {
+    assetDBManager, assetManager, planAssetImportRemap as planImport, applyAssetImportRemap as applyImport,
+} from '../../core/assets';
+import type {
+    AssetImportRemapOptions, AssetImportPlanResult, AssetImportApplyOptions, AssetImportApplyResult,
+} from '../../core/assets/@types/public';
+import { isPathAllowedByProjectFormat, resolveFreshProjectFormatMode } from '../../core/tscene/format-registry';
 import type { AnimGraphVariantDump } from '../../core/assets/animation-graph-variant';
 import { createReadStream, createWriteStream, existsSync, promises as fs, realpathSync } from 'fs';
 import { dirname, extname, isAbsolute, normalize, relative, resolve, sep } from 'path';
@@ -164,7 +170,8 @@ export async function queryCreateMap(): Promise<ICreateMenuInfo[]> {
  * Batch Query Asset Info // 批量查询资源信息
  */
 export async function queryAssetInfos(options?: QueryAssetsOption, dataKeys?: (keyof IAssetInfo)[]): Promise<IAssetInfo[]> {
-    return await assetManager.queryAssetInfos(options, dataKeys);
+    const query = options?.compatibleFormat === undefined ? { ...options, compatibleFormat: true } : options;
+    return await assetManager.queryAssetInfos(query, dataKeys);
 }
 
 /**
@@ -172,6 +179,18 @@ export async function queryAssetInfos(options?: QueryAssetsOption, dataKeys?: (k
  */
 export async function queryAssetDBInfos(): Promise<Record<string, IAssetDBInfo>> {
     return assetDBManager.assetDBInfo;
+}
+
+/**
+ * Resolve a db:// target without writing or reserving it. With rename, targetUrl
+ * is the available name. exists always describes the original aligned name.
+ */
+export async function resolveCreateTarget(url: string, options?: { rename?: boolean }): Promise<{
+    targetUrl: string;
+    exists: boolean;
+    availableUrl: string;
+}> {
+    return assetManager.resolveCreateTarget(url, options);
 }
 
 /**
@@ -204,6 +223,19 @@ export async function importAsset(
     options?: AssetOperationOption
 ): Promise<IAssetInfo[]> {
     return await assetManager.importAsset(source, target, options);
+}
+
+/** Stage a remapped import on the host and return a serializable, single-use plan. */
+export async function planAssetImportRemap(options: AssetImportRemapOptions): Promise<AssetImportPlanResult> {
+    const result = await planImport(options);
+    if (!result.ok) return result;
+    const { apply: _apply, ...plan } = result.plan;
+    return { ok: true, planToken: plan.planToken, plan };
+}
+
+/** Apply a plan in the same host session before it expires. */
+export function applyAssetImportRemap(planToken: string, options?: AssetImportApplyOptions): Promise<AssetImportApplyResult> {
+    return applyImport(planToken, options);
 }
 
 /**
@@ -251,7 +283,9 @@ export async function exportAssetPackage(urls: string[], destination: string, in
         throw new Error('Export the ZIP outside the project assets directory.');
     }
 
-    const allAssets = assetManager.queryAssetInfos().filter(info => info.url.startsWith('db://assets/'));
+    const projectPath = dirname(root);
+    const mode = resolveFreshProjectFormatMode(projectPath);
+    const allAssets = assetManager.queryAssetInfos({ compatibleFormat: true }).filter(info => info.url.startsWith('db://assets/'));
     const children = new Map<string, IAssetInfo[]>();
     for (const info of allAssets) {
         const parent = info.url.slice(0, info.url.lastIndexOf('/'));
@@ -261,10 +295,9 @@ export async function exportAssetPackage(urls: string[], destination: string, in
     }
 
     const resolveMainAsset = (info: IAssetInfo | null): IAssetInfo | null => {
-        if (info?.file) {
-            return info;
-        }
-        return info?.uuid.includes('@') ? assetManager.queryAssetInfo(info.uuid.split('@')[0]) : null;
+        const main = info?.uuid.includes('@') ? assetManager.queryAssetInfo(info.uuid.split('@')[0]) : info;
+        if (!main?.file) return null;
+        return main.isDirectory || isPathAllowedByProjectFormat(mode, projectPath, main.file, main.url) ? main : null;
     };
     const pending: IAssetInfo[] = [];
     for (const url of urls) {
@@ -390,9 +423,10 @@ export async function reimportAsset(pathOrUrlOrUUID: string): Promise<IAssetInfo
  */
 export async function saveAsset(
     pathOrUrlOrUUID: string,
-    data: string | Buffer
+    data: string | Buffer,
+    options?: SaveAssetOptions,
 ): Promise<IAssetInfo> {
-    return await assetManager.saveAsset(pathOrUrlOrUUID, data);
+    return await assetManager.saveAsset(pathOrUrlOrUUID, data, options);
 }
 
 export const animationGraphVariant = {
@@ -783,4 +817,9 @@ export function onAssetChanged(listener: (info: IAssetInfo) => void): () => void
  */
 export function onAssetRemoved(listener: (info: IAssetInfo) => void): () => void {
     return assetManager.onAssetRemoved(listener);
+}
+
+/** Alias for onAssetRemoved. Includes assets that leave the compatible project tree. */
+export function onAssetDeleted(listener: (info: IAssetInfo) => void): () => void {
+    return assetManager.onAssetDeleted(listener);
 }

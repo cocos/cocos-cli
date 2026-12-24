@@ -2,6 +2,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { ISceneCommandProvider, SceneCommandRequestOptions } from '../main-process/scene-command-provider';
 import { SceneSessionError, type SceneVersion, type SceneSessionCommand, type SceneSessionEvent, type SceneEventBatch, type SceneCommandResult } from './protocol';
 
+/** What the owner of a scene worker that is started on demand tells its shared session about it. */
+export interface SceneSessionWorkerHooks {
+    /** The stop in progress, if any. It ends the session, so commands and reads that arrive meanwhile wait for it. */
+    stopping?(): Promise<void> | null;
+    /** Where a state probe reads: the running worker itself, past its gate, so the probe is no use of it and never starts it. */
+    probeProvider?(): ISceneCommandProvider | null;
+}
+
 /** One queue for MCP, SDK and editor commands. Only the owner holds an engine instance. */
 export class SceneSessionCoordinator {
     private epoch = randomUUID();
@@ -13,7 +21,19 @@ export class SceneSessionCoordinator {
     private operations = new Map<string, { fingerprint: string; promise: Promise<SceneCommandResult>; settled: boolean }>();
     private listeners = new Set<() => void>();
     private resourceNotifications = new Set<Promise<void>>();
-    constructor(private readonly provider: () => ISceneCommandProvider | null) {}
+    constructor(provider: () => ISceneCommandProvider | null);
+    /**
+     * `workerIdle` reports an on-demand worker that is not running, so state probes can answer without starting it.
+     * `worker` is what else the owner of such a worker tells the session about it.
+     */
+    constructor(provider: () => ISceneCommandProvider | null, workerIdle?: () => boolean, worker?: SceneSessionWorkerHooks);
+    constructor(
+        private readonly provider: () => ISceneCommandProvider | null,
+        private readonly workerIdle: () => boolean = () => false,
+        private readonly worker: SceneSessionWorkerHooks = {},
+    ) {}
+    /** True when reading editor state would start a stopped worker. Such a worker holds no unsaved changes. */
+    isWorkerIdle(): boolean { return this.workerIdle(); }
     get version(): SceneVersion { return { epoch: this.epoch, revision: this.revision }; }
     get cursor(): number { return this.sequence; }
 
@@ -46,13 +66,30 @@ export class SceneSessionCoordinator {
     }
 
     /** Reads share the queue so a snapshot cannot observe half of an editor command. */
-    read<T>(read: (provider: ISceneCommandProvider) => Promise<T>): Promise<T> {
+    read<T>(read: (provider: ISceneCommandProvider) => Promise<T>): Promise<T>;
+    /**
+     * `prepare` runs in the queue before the read captures its revision.
+     * A `probe` skips preparation, leaves a stopped worker alone and does not count as worker use.
+     */
+    read<T>(read: (provider: ISceneCommandProvider) => Promise<T>, options?: { probe?: boolean; prepare?: () => Promise<void> }): Promise<T>;
+    read<T>(read: (provider: ISceneCommandProvider) => Promise<T>, options: { probe?: boolean; prepare?: () => Promise<void> } = {}): Promise<T> {
+        const stopping = this.worker.stopping?.();
+        if (stopping) return stopping.then(() => this.read(read, options));
         const epoch = this.epoch;
         return this.enqueue(async () => {
+            const stopped = this.worker.stopping?.();
+            if (stopped) await stopped;
             this.assertEpoch(epoch);
+            // Reopening can publish events. Serialize it with commands before capturing the read revision.
+            if (!options.probe && options.prepare) {
+                await options.prepare();
+                const stoppedDuringPrepare = this.worker.stopping?.();
+                if (stoppedDuringPrepare) await stoppedDuringPrepare;
+                this.assertEpoch(epoch);
+            }
             if (this.resourceNotifications.size) await this.waitForResourceNotifications(epoch);
             const revision = this.revision;
-            const value = await read(this.getProvider());
+            const value = await read(this.getProvider(options.probe));
             if (this.resourceNotifications.size) await this.waitForResourceNotifications(epoch);
             this.assertEpoch(epoch);
             if (revision !== this.revision) throw new SceneSessionError('CONFLICT', 'Scene changed during the read; request a fresh snapshot');
@@ -99,8 +136,15 @@ export class SceneSessionCoordinator {
     }
 
     private execute(module: string, method: string, args: any[], options?: SceneCommandRequestOptions, command?: SceneSessionCommand): Promise<SceneCommandResult> {
+        // A worker stop in progress ends this session. The command waits and runs in the session that follows;
+        // sent now, it would run on the next worker and then be rejected for the session it was captured in.
+        const stopping = this.worker.stopping?.();
+        if (stopping) return stopping.then(() => this.execute(module, method, args, options, command));
         const epoch = this.epoch;
         return this.enqueue(async () => {
+            // The stop may also begin while the command is queued: its session is over before the provider is reached.
+            const stopped = this.worker.stopping?.();
+            if (stopped) await stopped;
             this.assertEpoch(epoch);
             if (this.resourceNotifications.size) await this.waitForResourceNotifications(epoch);
             if (command && (command.expected?.epoch !== this.epoch || command.expected?.revision !== this.revision)) {
@@ -167,8 +211,8 @@ export class SceneSessionCoordinator {
         this.tail = result.catch(() => undefined);
         return result;
     }
-    private getProvider(): ISceneCommandProvider {
-        const provider = this.provider();
+    private getProvider(probe = false): ISceneCommandProvider {
+        const provider = probe && this.worker.probeProvider ? this.worker.probeProvider() : this.provider();
         if (!provider) throw new SceneSessionError('UNAVAILABLE', 'Scene backend is not running');
         return provider;
     }

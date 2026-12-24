@@ -12,6 +12,107 @@ export type {
     IAssetWriteFileOptions,
 } from '@cocos/asset-db';
 
+export interface AssetImportSelection {
+    /** Relative path under `sourceRoot` (file or directory; must NOT be a standalone `.meta` path). */
+    source: string;
+    /** Relative path under `assetsRoot` (file or directory). */
+    target: string;
+}
+
+export interface AssetImportRemapOptions {
+    /** Absolute path to the extracted disposable staging root. Never mutated by planning or `apply()`. */
+    sourceRoot: string;
+    /** Absolute path to the target project's `assets/` directory. */
+    assetsRoot: string;
+    selections: readonly AssetImportSelection[];
+    /** When false (default), any occupied destination asset or orphan `.meta` produces `TARGET_EXISTS`. When true, compatible destinations are replaced while preserving destination UUIDs/aliases/compatible sub-asset UUIDs. */
+    overwrite?: boolean;
+    /** Reject scene and prefab formats incompatible with the target project. Defaults to false. */
+    checkProjectFormat?: boolean;
+}
+
+export type AssetImportConflictCode =
+    | 'INVALID_PATH'
+    | 'OVERLAPPING_SELECTION'
+    | 'TARGET_EXISTS'
+    | 'TARGET_COLLISION'
+    | 'FORMAT_MISMATCH'
+    | 'INVALID_META'
+    | 'DUPLICATE_UUID'
+    | 'DUPLICATE_ALIAS'
+    | 'AMBIGUOUS_REFERENCE'
+    | 'INVALID_TEXT'
+    | 'STALE_PLAN';
+
+export interface AssetImportConflict {
+    code: AssetImportConflictCode;
+    path: string;
+    relatedPath?: string;
+    message: string;
+}
+
+export interface AssetImportPlannedFile {
+    /** Relative path under `sourceRoot`. */
+    source: string;
+    /** Relative path under `assetsRoot`. */
+    target: string;
+    /** True when the asset or `.meta` payload was rewritten during remapping. */
+    rewritten: boolean;
+}
+
+export interface AssetImportExternalRef {
+    target: string;
+    ref: string;
+    /** Relative path of an unselected package member when uniquely identified. */
+    sourceOwner?: string;
+    /** Main UUID from the reference or its source metadata. */
+    sourceUuid?: string;
+    /** A different main UUID currently bound to the same destination alias or path. */
+    conflictingTargetUuid?: string;
+}
+
+export interface AssetImportApplyOptions {
+    /** When true and `assetDBManager` is ready with `assets` mounted at `assetsRoot`, refreshes installed top-level target roots via `assetManager.refreshAsset`. Defaults to false. */
+    refresh?: boolean;
+}
+
+export interface AssetImportRefreshFailure {
+    /** `AssetImportSelection.target`. */
+    target: string;
+    /** Absolute path passed to `assetManager.refreshAsset`. */
+    path: string;
+    message: string;
+}
+
+export type AssetImportApplyResult =
+    | {
+        ok: true;
+        writtenFiles: string[];
+        /** True only when every refresh call for the selected roots resolved. Task counts, including 0, are not interpreted. */
+        refreshed: boolean;
+        /** Present only when at least one refresh failed after the files were committed. */
+        refreshFailures?: AssetImportRefreshFailure[];
+    }
+    | { ok: false; conflicts: AssetImportConflict[] };
+
+export interface AssetImportPlanSnapshot {
+    readonly planToken: string;
+    /** Detached read-only sourceUuid -> targetUuid map (includes `main@subId` entries; JSON-serializable across IPC). */
+    readonly uuidMap: Readonly<Record<string, string>>;
+    /** Detached read-only sourceAlias -> targetAlias map (JSON-serializable across IPC). */
+    readonly aliasMap: Readonly<Record<string, string>>;
+    /** Planned asset & `.meta` writes in deterministic order. */
+    readonly files: readonly AssetImportPlannedFile[];
+    /** Unselected external references preserved verbatim (`asset://`, `db://`, `uuid://`). */
+    readonly externalRefs: readonly AssetImportExternalRef[];
+    /** Internal UUIDs detected in opaque payloads. These files are copied unchanged. */
+    readonly unremappedRefs: readonly { target: string; ref: string }[];
+}
+
+export type AssetImportPlanResult =
+    | { ok: true; planToken: string; plan: AssetImportPlanSnapshot }
+    | { ok: false; conflicts: AssetImportConflict[] };
+
 export interface IAssetMeta<T extends ISupportCreateType | 'unknown' = 'unknown'> {
     ver: string;
     importer: AssetHandlerType;
@@ -444,6 +545,7 @@ export interface IAssetInfo {
     depends?: string[]; // 依赖的资源 uuid 信息
     dependeds?: string[]; // 被依赖的资源 uuid 信息
     temp?: string; // 资源临时文件目录
+    sourceDigest?: string; // 文本场景/预制体源文件摘要
 }
 
 export interface AssetOperationOption {
@@ -451,6 +553,13 @@ export interface AssetOperationOption {
     overwrite?: boolean;
     // 是否自动重命名冲突文件，默认 false ，传递后会以内部规则自动重命名冲突文件，新的文件名可以在返回值中获取
     rename?: boolean;
+}
+
+export interface SaveAssetOptions {
+    /** Require an exact source digest for text scene/prefab writes. */
+    expectedDigest?: string;
+    /** Whether to check for external disk modifications before saving `.tscene`/`.tprefab` assets. Defaults to false (last-write-wins). */
+    checkConflict?: boolean;
 }
 
 /** Options specific to moving an existing asset. */
@@ -549,6 +658,8 @@ export interface IRedirectInfo {
 }
 
 export interface QueryAssetsOption {
+    /** Public queryAssetInfos defaults to the active sceneFormat. Pass false to include all project scenes and prefabs. */
+    compatibleFormat?: boolean;
     ccType?: string | string[], // 'cc.ImageAsset' 这类，多个用数组
     isBundle?: boolean, // 筛选 asset bundle 信息，搜索子包只能与 pattern 选项共存
     importer?: string | string[], // 导入名称，多个用数组

@@ -17,7 +17,7 @@ import {
     TSaveResult,
 } from './schema';
 import { description, param, result, title, tool } from '../decorator/decorator.js';
-import { COMMON_STATUS, CommonResultType, getCommonErrorStatus } from '../base/schema-base';
+import { COMMON_STATUS, CommonResultType, getCommonErrorCode, getCommonErrorStatus } from '../base/schema-base';
 import { Scene } from '../../core/scene';
 import { assetManager } from '../../core/assets';
 import { ComponentApi } from './component';
@@ -27,6 +27,7 @@ import { ReflectionProbeApi } from './reflection-probe';
 import { ReferenceImageApi } from './reference-image';
 import { LightFXBakeApi } from './lightfx-bake';
 import { ParticleApi } from './particle';
+import { hasNoLiveScene, NO_SCENE_OPEN } from './live-mutation';
 
 export class SceneApi {
     public component: ComponentApi;
@@ -52,6 +53,8 @@ export class SceneApi {
     @description('Get current opened scene/prefab info, if no scene is opened, the data is not returned.') // 获取当前打开场景/预制体信息，如果没有打开，返回 null
     @result(SchemaCurrentResult)
     async queryCurrent(): Promise<CommonResultType<TCurrentResult>> {
+        // A stopped scene worker with nothing to reopen is not started to report that nothing is open.
+        if (hasNoLiveScene()) return { code: COMMON_STATUS.SUCCESS, reason: NO_SCENE_OPEN };
         try {
             const data = await Scene.queryCurrent();
             const result = {
@@ -60,7 +63,7 @@ export class SceneApi {
             };
             if (!data) {
                 delete (result as any).data;
-                (result as any).reason = 'No scene is currently open.';
+                (result as any).reason = NO_SCENE_OPEN;
             }
             return result;
         } catch (e) {
@@ -85,9 +88,11 @@ export class SceneApi {
             };
         } catch (e) {
             console.error(e);
+            const errorCode = getCommonErrorCode(e);
             return {
                 code: getCommonErrorStatus(e),
-                reason: e instanceof Error ? e.message : String(e)
+                reason: e instanceof Error ? e.message : String(e),
+                ...(errorCode ? { errorCode } : {}),
             };
         }
     }
@@ -105,9 +110,11 @@ export class SceneApi {
             };
         } catch (e) {
             console.error(e);
+            const errorCode = getCommonErrorCode(e);
             return {
                 code: COMMON_STATUS.FAIL,
-                reason: e instanceof Error ? e.message : String(e)
+                reason: e instanceof Error ? e.message : String(e),
+                ...(errorCode ? { errorCode } : {}),
             };
         }
     }
@@ -125,9 +132,11 @@ export class SceneApi {
             };
         } catch (e) {
             console.error(e);
+            const errorCode = getCommonErrorCode(e);
             return {
                 code: COMMON_STATUS.FAIL,
-                reason: e instanceof Error ? e.message : String(e)
+                reason: e instanceof Error ? e.message : String(e),
+                ...(errorCode ? { errorCode } : {}),
             };
         }
     }

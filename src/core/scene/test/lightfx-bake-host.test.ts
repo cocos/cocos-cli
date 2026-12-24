@@ -206,6 +206,21 @@ describe('LightFXBakeHost', () => {
         await expect(host.begin({ ...opts, ...token })).rejects.toThrow('ownership');
     });
 
+    it.each([false, true])('frees an abandoned scene reservation on disposal (native bake started: %s)', async started => {
+        const options = { target: 'lightmap', action: 'bake' } as const;
+        const abandoned = await host.reserveSceneOperation(options);
+        if (started) {
+            await host.begin({ ...abandoned, target: 'lightmap', sceneName: 'Scene', textureSources: [], timeoutMs: 120_000 });
+        }
+        await host.dispose();
+        const next = await host.reserveSceneOperation(options);
+        expect(next.transactionId).toEqual(expect.any(String));
+        expect(next.transactionId).not.toBe(abandoned.transactionId);
+        await host.releaseSceneOperation(abandoned);
+        await expect(host.reserveSceneOperation(options)).rejects.toThrow('already in progress');
+        await host.releaseSceneOperation(next);
+    });
+
     it('keeps a reservation after native rollback until scene recovery has finished', async () => {
         const token = await host.reserveSceneOperation({ target: 'light-probe', action: 'bake' });
         const operationId = await finishLightProbe(token.transactionId);
@@ -236,6 +251,7 @@ describe('LightFXBakeHost', () => {
         const token = legacy ? undefined : await host.reserveSceneOperation({ target: 'lightmap', action: 'clear' });
         const removing = host.removeLightmapAssets({ sceneUuid, textureUuids: [uuid], ...token });
         await enteredRemoval;
+        await host.dispose();
         await expect(host.reserveSceneOperation({ target: 'light-probe', action: 'bake' })).rejects.toThrow('already in progress');
         if (token) {
             await expect(host.releaseSceneOperation(token)).rejects.toThrow('cleanup has not finished');

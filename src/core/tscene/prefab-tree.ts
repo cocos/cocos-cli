@@ -34,9 +34,27 @@ export function toLive(json: JsonObject[]): LiveObject[] {
     return objects;
 }
 
+/** Moving or adding objects can turn a formerly dangling index into a live reference. */
+export function finalizeDanglingRefs(refs: { __id__: number }[], count: number): void {
+    if (!refs.length) return;
+    const reserved = new Set(refs.map(ref => ref.__id__));
+    const moved = new Map<number, number>();
+    let next = count;
+    for (const ref of refs) {
+        const id = ref.__id__;
+        if (Number.isSafeInteger(id) && id >= count) continue;
+        if (!moved.has(id)) {
+            while (reserved.has(next)) next++;
+            moved.set(id, next++);
+        }
+        ref.__id__ = moved.get(id)!;
+    }
+}
+
 /** A flat document of a live graph: objects get indices in depth-first order of first reference from `roots`. */
 export function flattenLive(roots: LiveObject[]): JsonObject[] {
     const objects: JsonObject[] = [];
+    const dangling: { __id__: number }[] = [];
     const indexOf = new Map<LiveObject, number>();
     const assign = (live: LiveObject): number => {
         const known = indexOf.get(live);
@@ -49,7 +67,11 @@ export function flattenLive(roots: LiveObject[]): JsonObject[] {
     };
     const convert = (value: LiveValue): Json => {
         if (value instanceof LiveRef) return { __id__: assign(value.target) };
-        if (value instanceof LiveDangling) return { __id__: value.index };
+        if (value instanceof LiveDangling) {
+            const ref = { __id__: value.index };
+            dangling.push(ref);
+            return ref;
+        }
         if (Array.isArray(value)) return value.map(convert);
         if (isLiveObject(value)) {
             const out: JsonObject = {};
@@ -59,6 +81,7 @@ export function flattenLive(roots: LiveObject[]): JsonObject[] {
         return value;
     };
     for (const root of roots) assign(root);
+    finalizeDanglingRefs(dangling, objects.length);
     return objects;
 }
 

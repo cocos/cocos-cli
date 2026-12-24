@@ -4,6 +4,11 @@ import type { AssetHandlerType, AssetDBOptions, IAssetInfo, IAssetType, IAssetMe
 describe('cocos-cli-types: assets', () => {
     it('should be able to import api functions', () => {
         let _init: AssetsModule['init'] | undefined = undefined;
+        const target: Awaited<ReturnType<AssetsModule['resolveCreateTarget']>> = {
+            targetUrl: 'db://assets/Hero.tprefab', exists: true, availableUrl: 'db://assets/Hero-001.tprefab',
+        };
+        expect(target.exists).toBe(true);
+        let _onAssetDeleted: AssetsModule['onAssetDeleted'] | undefined = undefined;
         let _createAsset: AssetsModule['createAsset'] | undefined = undefined;
         let _createAssetByType: AssetsModule['createAssetByType'] | undefined = undefined;
         let _deleteAsset: AssetsModule['deleteAsset'] | undefined = undefined;
@@ -45,6 +50,7 @@ describe('cocos-cli-types: assets', () => {
         expect(_generateThumbnail).toBeUndefined();
         expect(_onAssetAdded).toBeUndefined();
         expect(_onAssetChanged).toBeUndefined();
+        expect(_onAssetDeleted).toBeUndefined();
         expect(_onAssetRemoved).toBeUndefined();
         expect(_onReady).toBeUndefined();
         expect(_onDBReady).toBeUndefined();

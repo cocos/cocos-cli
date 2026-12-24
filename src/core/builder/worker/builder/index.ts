@@ -1,5 +1,6 @@
 'use strict';
 
+import { resolveConfiguredBundleRoots, runTsceneBuildGate } from '../../tscene-gate';
 import { emptyDirSync, ensureDir, outputFileSync, outputJSONSync } from 'fs-extra';
 import { join } from 'path';
 import { BuildResult } from './manager/build-result';
@@ -9,6 +10,7 @@ import { workerManager } from '../worker-pools/sub-process-manager';
 import { BundleManager } from './asset-handler/bundle';
 import { BuildTaskCore } from './task-core';
 import { getBuildPath } from '../../share/utils';
+import { checkScenes, resolveBuildStartScene } from '../../share/common-options-validator';
 import { BuildTemplate } from './manager/build-template';
 import { newConsole } from '../../../base/console';
 import { IInternalBuildOptions, IBuildHooksInfo, IBuildTask, IBuildOptionBase, ISubTaskBuildOutput } from '../../@types/protected';
@@ -94,7 +96,30 @@ export class BuildTask extends BuildTaskCore {
      * 执行具体的构建任务
      */
     public async run() {
-        return this.withHookLifecycle(() => this.runTask());
+        const options = this.options;
+        const bundleOnly = options.buildMode === 'bundle' || options.buildBundleOnly;
+        // A saved task may bypass plugin option validation (skipCheck).
+        if (!options.preview && !bundleOnly) {
+            if (options.scenes?.length) {
+                const checked = checkScenes(options.scenes);
+                if (checked instanceof Error) throw checked;
+            }
+            if (options.startScene) {
+                const start = resolveBuildStartScene(options.startScene, options.scenes);
+                if (start instanceof Error) throw start;
+                if (start !== options.startScene) options.startScene = start;
+            }
+        }
+        const gate = options.preview || options.parentTaskId ? undefined : await runTsceneBuildGate(
+            bundleOnly
+                ? { bundleOnly: true, bundleRoots: resolveConfiguredBundleRoots(options.bundleConfigs) }
+                : { startScene: options.startScene, scenes: options.scenes },
+        );
+        try {
+            return await this.withHookLifecycle(() => this.runTask());
+        } finally {
+            gate?.releaseOverlay();
+        }
     }
 
     private async runTask() {

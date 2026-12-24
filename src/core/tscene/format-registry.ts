@@ -118,6 +118,118 @@ export function clearProjectFormatModeCache(projectPath?: string): void {
     projectFormatModeCache.delete(resolve(projectPath));
 }
 
+export type ProjectFormatSource =
+    | 'settings/cocos.config.json'
+    | 'settings/v2/packages/project.json'
+    | 'cocos.config.json'
+    | 'none';
+
+export type ProjectFormatHealth =
+    | 'ok'
+    | 'missing'
+    | 'corrupt'
+    | 'invalid'
+    | 'conflict';
+
+export type ProjectFormatDiagnosticCode =
+    | 'READ_FAILED'
+    | 'INVALID_JSON'
+    | 'INVALID_ROOT'
+    | 'INVALID_MODE'
+    | 'CONFLICTING_MODE'
+    | 'LEGACY_ROOT_PENDING';
+
+export interface ProjectFormatDiagnostic {
+    code: ProjectFormatDiagnosticCode;
+    severity: 'warning' | 'error';
+    file: Exclude<ProjectFormatSource, 'none'>;
+    field?: 'sceneFormat' | 'project.sceneFormat';
+    message: string;
+}
+
+export interface ProjectFormatInspection {
+    /** Effective runtime mode right now — MUST always equal `resolveFreshProjectFormatMode(projectPath)`. */
+    mode: ProjectFormatMode;
+    /** Winning valid explicit declaration across the 3 candidates (`null` if none; includes legacy root `cocos.config.json` when neither `settings/*` declares a valid mode). */
+    explicitMode: ProjectFormatMode | null;
+    /** Candidate file that supplied `explicitMode`, or `'none'`. */
+    source: ProjectFormatSource;
+    /** Deterministic aggregate health: `corrupt > invalid > conflict > missing > ok`. */
+    health: ProjectFormatHealth;
+    diagnostics: ProjectFormatDiagnostic[];
+}
+
+type ConfigFile = Exclude<ProjectFormatSource, 'none'>;
+
+function stripUtf8Bom(text: string): { text: string; hasBom: boolean } {
+    const hasBom = text.startsWith('\uFEFF');
+    return { text: hasBom ? text.slice(1) : text, hasBom };
+}
+
+function readFormatCandidate(projectPath: string, file: ConfigFile, diagnostics: ProjectFormatDiagnostic[] = []) {
+    const modes: { field: 'sceneFormat' | 'project.sceneFormat'; value: ProjectFormatMode }[] = [];
+    let limit = MAX_UNPACKED_FOLD_CHAIN_LENGTH;
+    let body: string;
+    try {
+        body = stripUtf8Bom(readFileSync(join(projectPath, file), 'utf8')).text;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+        diagnostics.push({ code: 'READ_FAILED', file, severity: 'error', message: 'Cannot read project configuration' });
+        return { modes, limit };
+    }
+    let parsed;
+    try {
+        parsed = JSON.parse(body);
+    } catch {
+        diagnostics.push({ code: 'INVALID_JSON', file, severity: 'error', message: 'Invalid JSON configuration' });
+        return { modes, limit };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        diagnostics.push({ code: 'INVALID_ROOT', file, severity: 'error', message: 'Expected a configuration object' });
+        return { modes, limit };
+    }
+    limit = normalizeMaxUnpackedFoldChainLength(parsed.tscene?.maxUnpackedFoldChainLength);
+    for (const field of ['sceneFormat', 'project.sceneFormat'] as const) {
+        const value = field === 'sceneFormat' ? parsed.sceneFormat : parsed.project?.sceneFormat;
+        if (value === 'json' || value === 'text') modes.push({ field, value });
+        else if (value !== undefined) {
+            diagnostics.push({ code: 'INVALID_MODE', file, field, severity: 'error', message: 'Expected text or json' });
+        }
+    }
+    return { modes, limit };
+}
+
+/** Inspect all declarations without populating the runtime cache or migrating legacy settings. */
+export function inspectProjectFormatConfig(projectPath: string): ProjectFormatInspection {
+    const diagnostics: ProjectFormatDiagnostic[] = [];
+    let source: ProjectFormatSource = 'none';
+    let explicitMode: ProjectFormatMode | null = null;
+    for (const file of [...FORMAT_CONFIG_PATHS, 'cocos.config.json'] as const) {
+        const candidate = readFormatCandidate(projectPath, file, diagnostics);
+        if (!candidate) continue;
+        if (file === 'cocos.config.json') {
+            diagnostics.push({
+                code: 'LEGACY_ROOT_PENDING', file, severity: 'warning',
+                message: 'ConfigurationManager will migrate this file to settings/cocos.config.json and profiles/cocos.config.json',
+            });
+        }
+        for (const { field, value } of candidate.modes) {
+            if (!explicitMode) {
+                explicitMode = value;
+                source = file;
+            } else if (explicitMode !== value) {
+                diagnostics.push({ code: 'CONFLICTING_MODE', file, field, severity: 'warning', message: 'Conflicts with sceneFormat in ' + source });
+            }
+        }
+    }
+    const codes = new Set(diagnostics.map(d => d.code));
+    const health = codes.has('READ_FAILED') || codes.has('INVALID_JSON') ? 'corrupt'
+        : codes.has('INVALID_ROOT') || codes.has('INVALID_MODE') ? 'invalid'
+            : codes.has('CONFLICTING_MODE') ? 'conflict' : explicitMode ? 'ok' : 'missing';
+    const mode = source === 'cocos.config.json' ? 'json' : explicitMode ?? 'json';
+    return { mode, explicitMode, source, health, diagnostics };
+}
+
 function readProjectFormatConfig(projectPath: string): ProjectFormatConfig {
     const key = resolve(projectPath);
     const files = FORMAT_CONFIG_PATHS.map((rel) => join(key, rel));
@@ -130,28 +242,11 @@ function readProjectFormatConfig(projectPath: string): ProjectFormatConfig {
     let maxUnpackedFoldChainLength = MAX_UNPACKED_FOLD_CHAIN_LENGTH;
     for (let i = 0; i < files.length; i++) {
         if (!stamps[i].exists) continue;
-        try {
-            const parsed = JSON.parse(readFileSync(files[i], 'utf8')) as {
-                sceneFormat?: unknown;
-                project?: { sceneFormat?: unknown };
-                tscene?: { maxUnpackedFoldChainLength?: unknown };
-            };
-            if (i === 0) {
-                maxUnpackedFoldChainLength = normalizeMaxUnpackedFoldChainLength(parsed.tscene?.maxUnpackedFoldChainLength);
-            }
-            const direct = parsed.sceneFormat;
-            if (direct === 'text' || direct === 'json') {
-                explicit = direct;
-                break;
-            }
-            const nested = parsed.project?.sceneFormat;
-            if (nested === 'text' || nested === 'json') {
-                explicit = nested;
-                break;
-            }
-        } catch {
-            continue;
-        }
+        const candidate = readFormatCandidate(key, FORMAT_CONFIG_PATHS[i]);
+        if (!candidate) continue;
+        if (i === 0) maxUnpackedFoldChainLength = candidate.limit;
+        explicit = candidate.modes[0]?.value;
+        if (explicit) break;
     }
     const config = { stamps, explicit, maxUnpackedFoldChainLength };
     projectFormatModeCache.set(key, config);
@@ -182,18 +277,28 @@ export function resolveFreshProjectFormatMode(projectPath: string): ProjectForma
     return resolveProjectFormatMode(projectPath);
 }
 
+function isScenePathUnderProjectAssets(projectPath: string, filePath?: string, dbUrl?: string): boolean {
+    const path = filePath || dbUrl;
+    if (!path || !sceneKindOfAny(path)) return false;
+    const url = dbUrl?.startsWith('db://') ? dbUrl : path;
+    if (url.startsWith('db://')) return url.startsWith('db://assets/');
+    if (!projectPath) return false;
+    const local = relative(resolve(projectPath, 'assets'), resolve(projectPath, path));
+    return !isAbsolute(local) && local !== '..' && !local.startsWith('..' + sep);
+}
+
+export function isPathAllowedByProjectFormat(
+    mode: ProjectFormatMode, projectPath: string, filePath?: string, dbUrl?: string,
+): boolean {
+    return !isScenePathUnderProjectAssets(projectPath, filePath, dbUrl)
+        || isTextSceneFile(filePath || dbUrl!) === (mode === 'text');
+}
+
 export function assertProjectFormatAllowsPath(projectPath: string, filePath: string, dbUrl?: string): void {
-    if (!sceneKindOfAny(filePath)) return;
-    const url = dbUrl?.startsWith('db://') ? dbUrl : filePath.startsWith('db://') ? filePath : undefined;
-    if (url) {
-        if (!url.startsWith('db://assets/')) return;
-    } else {
-        const local = relative(resolve(projectPath, 'assets'), resolve(projectPath, filePath));
-        if (isAbsolute(local) || local === '..' || local.startsWith('..' + sep)) return;
-    }
+    if (!isScenePathUnderProjectAssets(projectPath, filePath, dbUrl)) return;
     const mode = resolveFreshProjectFormatMode(projectPath);
     if (isTextSceneFile(filePath) !== (mode === 'text')) {
-        throw new Error('[ASSET_FORMAT_MISMATCH] ' + (url || filePath) + ' is incompatible with sceneFormat=' + mode);
+        throw new Error('[ASSET_FORMAT_MISMATCH] ' + (dbUrl || filePath) + ' is incompatible with sceneFormat=' + mode);
     }
 }
 
@@ -211,7 +316,7 @@ function readMetaUuidSilent(filePath: string): string | undefined {
     const metaPath = `${filePath}.meta`;
     if (!existsSync(metaPath)) return undefined;
     try {
-        const parsed = JSON.parse(readFileSync(metaPath, 'utf8')) as { uuid?: string };
+        const parsed = JSON.parse(stripUtf8Bom(readFileSync(metaPath, 'utf8')).text) as { uuid?: string };
         return typeof parsed.uuid === 'string' && parsed.uuid.trim() ? parsed.uuid.trim().toLowerCase() : undefined;
     } catch {
         return undefined;

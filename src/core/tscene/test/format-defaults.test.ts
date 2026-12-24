@@ -1,3 +1,5 @@
+import { inspectProjectFormatConfig, resolveFreshProjectFormatMode } from '../format-registry';
+import { ConfigurationManager } from '../../configuration/script/manager';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -192,5 +194,67 @@ describe('FormatDefaults derived from the engine built-in manifest', () => {
 
         const missing = join(engine, 'missing');
         expect(() => ensureFormatDefaults({ enginePath: missing })).toThrow(TSCENE_METADATA_NOT_READY);
+    });
+});
+
+describe('format configuration inspection', () => {
+    let root: string;
+    const paths = ['settings/cocos.config.json', 'settings/v2/packages/project.json', 'cocos.config.json'];
+    beforeEach(() => {
+        root = mkdtempSync(join(tmpdir(), 'format-config-'));
+        mkdirSync(join(root, 'settings/v2/packages'), { recursive: true });
+    });
+    afterEach(() => {
+        jest.restoreAllMocks();
+        rmSync(root, { recursive: true, force: true });
+    });
+
+    function inspect() {
+        const reads = jest.spyOn(require('node:fs'), 'readFileSync');
+        const result = inspectProjectFormatConfig(root);
+        expect(reads.mock.calls.map(([path]) => path)).toEqual(paths.map(path => join(root, path)));
+        reads.mockRestore();
+        expect(result.mode).toBe(resolveFreshProjectFormatMode(root));
+        return result;
+    }
+
+    const text = '\uFEFF{"sceneFormat":"text"}';
+    const json = '\uFEFF{"sceneFormat":"json"}';
+    test.each([
+        [[], 'missing', 'json', null, 'none', []],
+        [[text], 'ok', 'text', 'text', paths[0], []],
+        [['', json], 'ok', 'json', 'json', paths[1], []],
+        [[json, '', text], 'conflict', 'json', 'json', paths[0], ['LEGACY_ROOT_PENDING', 'CONFLICTING_MODE']],
+        [['{"sceneFormat":"text","project":{"sceneFormat":"json"}}'], 'conflict', 'text', 'text', paths[0], ['CONFLICTING_MODE']],
+        [['{', text], 'corrupt', 'text', 'text', paths[1], ['INVALID_JSON']],
+        [['{"sceneFormat":"TEXT"}', '[]'], 'invalid', 'json', null, 'none', ['INVALID_MODE', 'INVALID_ROOT']],
+    ] as const)('reads each candidate once for %j', (contents, health, mode, explicitMode, source, codes) => {
+        contents.forEach((body, i) => body && writeFileSync(join(root, paths[i]), body));
+        const result = inspect();
+        expect(result).toMatchObject({ health, mode, explicitMode, source });
+        expect(result.diagnostics.map(d => d.code)).toEqual(codes);
+    });
+
+    test('reports failed reads and sees equal-stamp changes without polluting the cache', () => {
+        const file = join(root, paths[0]);
+        mkdirSync(file);
+        expect(inspect()).toMatchObject({ health: 'corrupt', diagnostics: [{ code: 'READ_FAILED' }] });
+        rmSync(file, { recursive: true });
+        writeFileSync(file, json);
+        const fs = require('node:fs');
+        const stamp = fs.statSync(file);
+        const stat = fs.statSync;
+        jest.spyOn(fs, 'statSync').mockImplementation((path, ...args) => path === file ? stamp : stat(path, ...args));
+        expect(inspect().mode).toBe('json');
+        writeFileSync(file, text);
+        expect(inspect().mode).toBe('text');
+    });
+
+    test('distinguishes pending legacy migration from the live mode', async () => {
+        writeFileSync(join(root, paths[2]), text.slice(1));
+        expect(inspect()).toMatchObject({ health: 'ok', mode: 'json', explicitMode: 'text', source: paths[2],
+            diagnostics: [{ code: 'LEGACY_ROOT_PENDING' }] });
+        await new ConfigurationManager().initialize(root);
+        expect(inspect()).toMatchObject({ mode: 'text', source: paths[0], health: 'ok' });
     });
 });

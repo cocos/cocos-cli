@@ -37,6 +37,13 @@ const { resolveEngineSelection } = require('../../../workflow/engine-path') as {
 export { DiagnosticCode } from '../../core/tscene/codes';
 export {
     clearProjectFormatModeCache,
+    inspectProjectFormatConfig,
+    isPathAllowedByProjectFormat,
+    type ProjectFormatSource,
+    type ProjectFormatHealth,
+    type ProjectFormatDiagnosticCode,
+    type ProjectFormatDiagnostic,
+    type ProjectFormatInspection,
     readExplicitProjectFormatMode,
     resolveProjectFormatMode,
 } from '../../core/tscene/format-registry';
@@ -60,6 +67,7 @@ export interface ConvertProjectOptions {
     to?: ConvertFormat;
     dryRun?: boolean;
     quantize?: boolean;
+    requireComplete?: boolean;
     enginePath?: string;
 }
 
@@ -122,6 +130,7 @@ function validateProjectDirectory(projectPath: string): { resolvedProjectPath?: 
     if (typeof projectPath !== 'string' || !projectPath.trim()) {
         return {
             error: {
+                committed: false,
                 status: 'not-found',
                 message: 'Project directory path must be a non-empty string',
                 files: [],
@@ -134,6 +143,7 @@ function validateProjectDirectory(projectPath: string): { resolvedProjectPath?: 
         if (!existsSync(resolvedProjectPath) || !statSync(resolvedProjectPath).isDirectory()) {
             return {
                 error: {
+                    committed: false,
                     status: 'not-found',
                     message: `Project directory does not exist: ${resolvedProjectPath}`,
                     files: [],
@@ -144,6 +154,7 @@ function validateProjectDirectory(projectPath: string): { resolvedProjectPath?: 
     } catch (error) {
         return {
             error: {
+                committed: false,
                 status: 'not-found',
                 message: `Cannot access project directory ${resolvedProjectPath}: ${error instanceof Error ? error.message : String(error)}`,
                 files: [],
@@ -157,6 +168,7 @@ function validateProjectDirectory(projectPath: string): { resolvedProjectPath?: 
 function validateConvertFormat(to: unknown): ConvertResult | undefined {
     if (to !== undefined && to !== 'text' && to !== 'json') {
         return {
+            committed: false,
             status: 'error',
             message: `Invalid conversion target format: expected "text" or "json", got ${JSON.stringify(to)}`,
             files: [],
@@ -195,6 +207,7 @@ export function convertProject(projectPath: string, options: ConvertProjectOptio
         enginePath = resolveValidatedEnginePath(resolvedProjectPath, options.enginePath);
     } catch (error) {
         return {
+            committed: false,
             status: 'error',
             message: error instanceof Error ? error.message : String(error),
             files: [],
@@ -202,15 +215,26 @@ export function convertProject(projectPath: string, options: ConvertProjectOptio
         };
     }
 
-    return convertAssets(
+    const mode = options.to ?? 'text';
+    const result = convertAssets(
         { projectPath: resolvedProjectPath, enginePath },
         {
-            to: options.to ?? 'text',
+            to: mode,
             inPlace: true,
             dryRun: options.dryRun,
             quantize: options.quantize,
+            requireComplete: options.requireComplete,
         },
     );
+    if (result.committed && result.migration?.updatedFiles.includes('settings/cocos.config.json')) {
+        try {
+            const { configurationManager } = require('../../core/configuration') as typeof import('../../core/configuration');
+            configurationManager.syncProjectSceneFormat(resolvedProjectPath, mode);
+        } catch {
+            // Standalone conversion can run without the configuration service.
+        }
+    }
+    return result;
 }
 
 /**
@@ -231,6 +255,7 @@ export function convert(projectPath: string, options: ConvertArgs & { enginePath
         enginePath = resolveValidatedEnginePath(resolvedProjectPath, explicitEnginePath);
     } catch (error) {
         return {
+            committed: false,
             status: 'error',
             message: error instanceof Error ? error.message : String(error),
             files: [],

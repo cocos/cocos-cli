@@ -30,6 +30,23 @@ function toReferenceLookup(input: ReferenceLookup | { assets: AssetIndex }): Ref
     return 'resolvePath' in input ? input : createAssetIndexLookup(input.assets);
 }
 
+/** A real file can shadow a sub-asset's name, or even its id. Never emit a conflicting UUID/path pair. */
+function authorPath(target: ResolvedTarget, lookup: ReferenceLookup): string | undefined {
+    if (target.pathUrl === target.mainUrl) return target.pathUrl;
+    const matches = (path: string) => {
+        const result = lookup.resolvePath(path);
+        return result.status === 'found' && result.target.uuid === target.uuid;
+    };
+    if (matches(target.pathUrl)) return target.pathUrl;
+    const at = target.uuid.indexOf('@');
+    if (at >= 0) {
+        const byId = target.mainUrl + target.uuid.slice(at);
+        if (byId !== target.pathUrl && matches(byId)) return byId;
+    }
+    // The UUID alone is sufficient for legacy import.
+    return undefined;
+}
+
 function applyUuid(obj: Record<string, unknown>, target: ResolvedTarget, path: unknown): void {
     const expectedType = typeof obj.__expectedType__ === 'string' && obj.__expectedType__.length > 0
         ? obj.__expectedType__
@@ -96,7 +113,14 @@ export function backfillAssetUuids(
             for (const [k, v] of Object.entries(obj)) visit(v, k);
             return;
         }
-        if (typeof obj.__path__ !== 'string' || !obj.__path__) return;
+        if (typeof obj.__path__ !== 'string' || !obj.__path__) {
+            if (authoring && (typeof obj.__uuid__ !== 'string' || !normalizeAssetUuid(obj.__uuid__))) {
+                const ref = 'uuid://' + String(obj.__uuid__);
+                unresolvedSet.add(ref);
+                report(ref, { code: DiagnosticCode.UUID_MISSING, severity: 'error', message: `Invalid asset UUID in ${ref}` });
+            }
+            return;
+        }
         const rawPath = obj.__path__;
         const decision = decidePathReference(obj, lookup);
         if (decision.kind === 'unresolved' || decision.issue?.severity === 'error') {
@@ -125,13 +149,9 @@ export function backfillAssetUuids(
             }
             return;
         }
-        applyUuid(
-            obj,
-            target,
-            rewriteAliasToUrl || decision.pathFromUuid || decision.issue?.code === DiagnosticCode.ASSET_REF_NONCANONICAL
-                ? target.pathUrl
-                : rawPath,
-        );
+        const canonical = rewriteAliasToUrl || decision.pathFromUuid || decision.issue?.code === DiagnosticCode.ASSET_REF_NONCANONICAL;
+        const path = canonical ? (authoring ? authorPath(target, lookup) : target.pathUrl) : rawPath;
+        applyUuid(obj, target, path);
     };
 
     visit(objects);

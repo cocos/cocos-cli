@@ -51,6 +51,7 @@ export const DiagnosticCode = {
     CAMERA_LAYER_MISMATCH: 'CAMERA_LAYER_MISMATCH',
     START_SCENE_EMPTY_SCAFFOLD: 'START_SCENE_EMPTY_SCAFFOLD',
     CANVAS_DESIGN_RESOLUTION_MISMATCH: 'CANVAS_DESIGN_RESOLUTION_MISMATCH',
+    COMPONENT_REQUIREMENT_MISSING: 'COMPONENT_REQUIREMENT_MISSING',
 } as const;
 
 export type DiagnosticCode = typeof DiagnosticCode[keyof typeof DiagnosticCode];
@@ -108,6 +109,7 @@ export const DIAGNOSTICS: Readonly<Record<DiagnosticCode, { severity: 'error' | 
     [DiagnosticCode.CAMERA_LAYER_MISMATCH]: { severity: 'warning', title: 'Renderable node layer is excluded from all enabled Camera visibility masks' },
     [DiagnosticCode.START_SCENE_EMPTY_SCAFFOLD]: { severity: 'warning', title: 'Configured startScene is still an unmodified scaffold while other scenes exist' },
     [DiagnosticCode.CANVAS_DESIGN_RESOLUTION_MISMATCH]: { severity: 'warning', title: 'Canvas contentSize differs from project designResolution' },
+    [DiagnosticCode.COMPONENT_REQUIREMENT_MISSING]: { severity: 'error', title: 'Missing required sibling component' },
 });
 
 export const BUILD_BLOCKING_WARNING_CODES: ReadonlySet<DiagnosticCode> = new Set([

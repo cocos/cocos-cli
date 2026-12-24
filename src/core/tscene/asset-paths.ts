@@ -1,5 +1,5 @@
-import { ASSET_FRAGMENT, assetFragment, fragmentUuid, splitAssetFragment } from './common';
-import { parseYamlSubset, Range, scalarText, WMap, WValue, writeYamlSubset, YValue } from './yaml-subset';
+import { ASSET_FRAGMENT, assetFragment, componentKey, fragmentUuid, parseComponentKey, RESERVED_BLOCK_KEYS, splitAssetFragment } from './common';
+import { keyText, parseYamlSubset, Range, scalarText, WMap, WValue, writeYamlSubset, YMap, YValue } from './yaml-subset';
 
 function yValueToWValue(node: YValue, seenAssetUuids?: Map<string, string>): WValue {
     if (node.kind === 'scalar') {
@@ -134,6 +134,93 @@ export function remapTsceneUuidValues(text: string, map: (uuid: string) => strin
     return { text: res.text, count: res.replacements.length, ...(res.normalized ? { normalized: true } : {}) };
 }
 
+/** Remap class identifiers at their original YAML ranges, leaving aliases, opaque data and unrelated strings intact. */
+export function remapTsceneClassIds(text: string, cidMap: ReadonlyMap<string, string>): { text: string; count: number } | undefined {
+    if (!cidMap.size) return { text, count: 0 };
+    const parsed = parseYamlSubset(text);
+    if (!parsed.ok || parsed.value.kind !== 'map') return undefined;
+
+    const edits = new Map<string, Range & { text: string }>();
+    const isAliasNode = (range: Range) => text[range.start] === '*';
+    const isFlow = (node: YValue) => text[node.range.start] === '{' || text[node.range.start] === '[';
+    function remapSelector(raw: string): string | undefined {
+        const prefix = raw.startsWith('+') ? '+' : '';
+        const selector = parseComponentKey(raw.slice(prefix.length));
+        if (!selector) return;
+        const type = cidMap.get(selector.type);
+        if (type !== undefined && type !== selector.type) return prefix + componentKey(type, selector.occurrence, selector.tag);
+    }
+    function replace(range: Range, formatted: string) {
+        if (isAliasNode(range)) return;
+        const { start, end } = range;
+        const anchor = text.slice(start, end).match(/^&[^\s[\]{},:]+\s+/)?.[0] ?? '';
+        edits.set(`${start}:${end}`, { start, end, text: anchor + formatted });
+    }
+    function replaceScalar(node: YValue, flow: boolean, selector = false) {
+        if (node.kind !== 'scalar' || typeof node.value !== 'string') return;
+        const next = selector ? remapSelector(node.value) : cidMap.get(node.value);
+        if (next !== undefined && next !== node.value) replace(node.range, scalarText(next, flow));
+    }
+    function visit(node: YValue, flow: boolean) {
+        if (node.kind === 'scalar' || isAliasNode(node.range)) return;
+        const inner = flow || isFlow(node);
+        if (node.kind === 'seq') {
+            for (const item of node.items) visit(item, inner);
+            return;
+        }
+        const asset = node.entries.some(entry => entry.key === '__uuid__' || entry.key === '__path__');
+        for (const { key, value } of node.entries) {
+            if (key === '$raw') continue;
+            if (key === '$type' || key === '$inline' || key === '__expectedType__' || (asset && key === 'type')) {
+                replaceScalar(value, inner);
+            } else if (key === 'component') {
+                replaceScalar(value, inner, true);
+            }
+            visit(value, inner);
+        }
+    }
+    function visitBlock(block: YMap, flow: boolean, removals = false) {
+        for (const { key, keyRange, value } of block.entries) {
+            if (key === '$raw') continue;
+            if (!removals && key === '-Components') {
+                if (isAliasNode(value.range)) continue;
+                const inner = flow || isFlow(value);
+                if (value.kind === 'seq') {
+                    for (const item of value.items) replaceScalar(item, inner, true);
+                } else if (value.kind === 'map') {
+                    visitBlock(value, inner, true);
+                }
+                continue;
+            }
+            if (removals || !RESERVED_BLOCK_KEYS.has(key)) {
+                const next = remapSelector(key);
+                if (next !== undefined) replace(keyRange, keyText(next, flow));
+            }
+            visit(value, flow);
+        }
+    }
+
+    const flow = isFlow(parsed.value);
+    for (const { key, value } of parsed.value.entries) {
+        if (key === 'format' || key === 'version' || key === '$raw' || isAliasNode(value.range)) continue;
+        const inner = flow || isFlow(value);
+        if (key === '$types') {
+            if (value.kind !== 'map') continue;
+            for (const entry of value.entries) {
+                if (entry.key === '$raw') continue;
+                const next = cidMap.get(entry.key);
+                if (next !== undefined && next !== entry.key) replace(entry.keyRange, keyText(next, inner));
+                replaceScalar(entry.value, inner);
+            }
+        } else if (key === '$objects') {
+            visit(value, flow);
+        } else if (value.kind === 'map') {
+            visitBlock(value, inner);
+        }
+    }
+    return { text: spliceText(text, [...edits.values()]), count: edits.size };
+}
+
 /** `text` with non-overlapping ranges replaced, built in one pass (one copy, however many changes). */
 export function spliceText(text: string, changes: readonly { start: number; end: number; text: string }[]): string {
     if (!changes.length) return text;
@@ -184,4 +271,143 @@ export function editTsceneAssets(text: string, edit: (path: string, uuid: string
     }
     if (!changes.length) return { text, edits: [] };
     return { text: spliceText(workingText, changes.map(change => ({ ...change.range, text: change.text }))), edits: [...edits.values()], ...(norm.normalized ? { normalized: true } : {}) };
+}
+
+export interface TextYamlScalarRefOccurrence {
+    range: Range;
+    value: string;
+    scheme: 'asset' | 'db' | 'uuid';
+    flow: boolean;
+    yamlPath: (string | number)[];
+}
+
+export interface TextYamlScalarSpliceTarget {
+    range: Range;
+    newValue: string;
+    flow?: boolean;
+}
+
+export interface TextYamlScalarEdit {
+    range: Range;
+    oldValue: string;
+    newValue: string;
+    yamlPath: (string | number)[];
+}
+
+export function textYamlAssetOccurrences(text: string): TextYamlScalarRefOccurrence[] | undefined {
+    const parsed = parseYamlSubset(text);
+    if (!parsed.ok) return undefined;
+    const out: TextYamlScalarRefOccurrence[] = [];
+    const pathStack: (string | number)[] = [];
+
+    const visit = (value: YValue, flow: boolean, containerAliasRange?: Range) => {
+        if (value.kind === 'scalar') {
+            if (
+                containerAliasRange
+                && value.range.start === containerAliasRange.start
+                && value.range.end === containerAliasRange.end
+            ) {
+                return;
+            }
+            if (typeof value.value === 'string') {
+                let scheme: 'asset' | 'db' | 'uuid' | undefined;
+                if (value.value.startsWith('asset://')) scheme = 'asset';
+                else if (value.value.startsWith('db://')) scheme = 'db';
+                else if (value.value.startsWith('uuid://')) scheme = 'uuid';
+                if (scheme) {
+                    out.push({
+                        range: value.range,
+                        value: value.value,
+                        scheme,
+                        flow,
+                        yamlPath: [...pathStack],
+                    });
+                }
+            }
+            return;
+        }
+        const isContainerAlias = text[value.range.start] === '*';
+        const nextAliasRange = containerAliasRange ?? (isContainerAlias ? value.range : undefined);
+        const inner = flow || text[value.range.start] === '{' || text[value.range.start] === '[';
+        if (value.kind === 'seq') {
+            for (let i = 0; i < value.items.length; i++) {
+                pathStack.push(i);
+                visit(value.items[i], inner, nextAliasRange);
+                pathStack.pop();
+            }
+            return;
+        }
+        for (const entry of value.entries) {
+            if (entry.key === '$raw' || entry.key === '$types') continue;
+            pathStack.push(entry.key);
+            visit(entry.value, inner, nextAliasRange);
+            pathStack.pop();
+        }
+    };
+
+    visit(parsed.value, false);
+    return out;
+}
+
+export function spliceTextYamlScalars(
+    text: string,
+    replacements: readonly TextYamlScalarSpliceTarget[],
+): { text: string; count: number } {
+    if (replacements.length === 0) return { text, count: 0 };
+    const candidates: { start: number; end: number; text: string }[] = [];
+    for (const item of replacements) {
+        const { start, end } = item.range;
+        if (start < 0 || end < start || end > text.length) {
+            throw new RangeError(`Invalid scalar splice range [${start}, ${end}) for text of length ${text.length}`);
+        }
+        const formatted = scalarText(item.newValue, Boolean(item.flow));
+        if (text.slice(start, end) === formatted) continue;
+        candidates.push({ start, end, text: formatted });
+    }
+    if (candidates.length === 0) return { text, count: 0 };
+    candidates.sort((a, b) => a.start - b.start || a.end - b.end);
+
+    const deduped: { start: number; end: number; text: string }[] = [];
+    for (const change of candidates) {
+        const prev = deduped[deduped.length - 1];
+        if (prev) {
+            if (prev.start === change.start && prev.end === change.end && prev.text === change.text) {
+                continue;
+            }
+            if (change.start < prev.end) {
+                throw new Error(
+                    `Overlapping scalar splice ranges [${prev.start}, ${prev.end}) and [${change.start}, ${change.end})`,
+                );
+            }
+        }
+        deduped.push(change);
+    }
+
+    return { text: spliceText(text, deduped), count: deduped.length };
+}
+
+export function editTextYamlAssetScalars(
+    text: string,
+    edit: (occurrence: TextYamlScalarRefOccurrence) => string | undefined,
+): { text: string; edits: TextYamlScalarEdit[] } | undefined {
+    const occurrences = textYamlAssetOccurrences(text);
+    if (!occurrences) return undefined;
+    const targets: TextYamlScalarSpliceTarget[] = [];
+    const edits: TextYamlScalarEdit[] = [];
+    for (const occ of occurrences) {
+        const next = edit(occ);
+        if (next === undefined) continue;
+        const formatted = scalarText(next, occ.flow);
+        if (text.slice(occ.range.start, occ.range.end) === formatted) continue;
+        targets.push({ range: occ.range, newValue: next, flow: occ.flow });
+        edits.push({
+            range: occ.range,
+            oldValue: occ.value,
+            newValue: next,
+            yamlPath: occ.yamlPath,
+        });
+    }
+    if (targets.length === 0) return { text, edits: [] };
+    const spliced = spliceTextYamlScalars(text, targets);
+    return { text: spliced.text, edits };
 }

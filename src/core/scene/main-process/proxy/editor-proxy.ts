@@ -2,7 +2,9 @@ import {
     ICloseOptions,
     ICreateOptions,
     IOpenOptions,
+    IEditorSyncState,
     IPublicEditorService,
+    IReloadFromDiskOptions,
     IReloadOptions,
     ISaveOptions,
     ISceneInfo,
@@ -12,6 +14,8 @@ import { Rpc } from '../rpc';
 import { DumpConverter, IDumpConvertOptions } from './dump-converter';
 
 export interface IEditorProxy extends Omit<IPublicEditorService, 'open' | 'queryCurrent'> {
+    querySyncState(): Promise<IEditorSyncState>;
+    setImplicitSaveCheckConflict(on: boolean): Promise<void>;
     open(params: IOpenOptions): Promise<ISceneInfo | INodeInfo>;
     queryCurrent(): Promise<ISceneInfo | INodeInfo | null>;
 }
@@ -24,6 +28,12 @@ function convertEditorResult(dump: any, options?: IDumpConvertOptions): ISceneIn
 }
 
 export const EditorProxy: IEditorProxy = {
+    querySyncState() {
+        return Rpc.requestHostEditor('querySyncState', []);
+    },
+    setImplicitSaveCheckConflict(on: boolean) {
+        return Rpc.requestHostEditor('setImplicitSaveCheckConflict', [on]);
+    },
     async open(params: IOpenOptions) {
         const result: any = await Rpc.getInstance().request('Editor', 'open', [params]);
         return convertEditorResult(result);
@@ -34,8 +44,14 @@ export const EditorProxy: IEditorProxy = {
     save(params: ISaveOptions) {
         return Rpc.getInstance().request('Editor', 'save', [params]);
     },
+    saveAs(params: ISaveOptions) {
+        return Rpc.getInstance().request('Editor', 'saveAs', [params]);
+    },
     reload(params: IReloadOptions) {
         return Rpc.getInstance().request('Editor', 'reload', [params]);
+    },
+    reloadFromDisk(params?: IReloadFromDiskOptions) {
+        return Rpc.getInstance().request('Editor', 'reloadFromDisk', [params]);
     },
     create(params: ICreateOptions) {
         return Rpc.getInstance().request('Editor', 'create', [params]);

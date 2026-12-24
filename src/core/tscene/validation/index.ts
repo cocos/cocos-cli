@@ -10,7 +10,6 @@ import {
     RuntimeCompilationContext,
     ScriptDiagnostic,
 } from '../../metadata';
-import { decodeAddress, encodeAddress, parseOperationAddress } from '../address';
 import { AssetIndex, buildAssetIndex, IndexSource, normalizeAssetUuid } from '../asset-index';
 import {
     assetOccurrences,
@@ -20,8 +19,8 @@ import {
     spliceText,
 } from '../asset-paths';
 import { COVERAGE_CODES, DiagnosticCode, DIAGNOSTICS } from '../codes';
-import { fragmentUuid, looksLikeCid, parseComponentKey } from '../common';
-import { ensureFormatDefaults, loadFormatDefaults, prepareFormatDefaults } from '../defaults';
+import { fragmentUuid } from '../common';
+import { ensureFormatDefaults, prepareFormatDefaults } from '../defaults';
 import {
     buildSceneTree,
     JsonObject,
@@ -33,20 +32,34 @@ import {
     TextSceneDiagnostic,
 } from '../document';
 import { loadTsceneDocument, metaUuidOf, openTsceneProject, TsceneProject } from '../document-loader';
-import { derivedChainedInstanceFileId, derivedChainedNodeFileId, derivedFileId } from '../encode';
 import {
     detectFormatCollisionsInDirectory,
     detectProjectFormatCollisions,
     isTextSceneFile,
     isValidatableAssetFile,
-    textSceneKindOf,
 } from '../format-registry';
 import { createAssetIndexLookup, resolveAssetReferences } from '../ref-resolver';
-import { parseYamlSubset, WMap, WValue, writeYamlSubset, YMap, YValue, yamlPointerAt } from '../yaml-subset';
+import { parseYamlSubset, YValue, yamlPointerAt } from '../yaml-subset';
 import { checkJsonAssetReferences, checkReferences, FieldChecker } from './checks';
 import { Diagnostic, diagnostic, Reporter, sortDiagnostics } from './diagnostic';
 import { checkInstanceOverrides } from './overrides';
-import { checkSceneSemantics } from './scene-semantics';
+import { checkComponentRequirements, checkSceneSemantics } from './scene-semantics';
+import {
+    __getSurgicalFallbackCountForTest,
+    __resetSurgicalFallbackCountForTest,
+    backfillTsceneAnchors,
+    projectAnchoredAssetScalarEdits,
+    recordSurgicalFallback,
+    SurgicalFixOptions,
+    verifySurgicalSemanticEquivalence,
+} from './surgical-fix';
+
+export {
+    __getSurgicalFallbackCountForTest,
+    __resetSurgicalFallbackCountForTest,
+    backfillTsceneAnchors,
+} from './surgical-fix';
+export type { SurgicalFixOptions } from './surgical-fix';
 
 export type { Diagnostic } from './diagnostic';
 export { sortDiagnostics } from './diagnostic';
@@ -83,7 +96,7 @@ export type ValidationResult =
     | {
         status: 'valid' | 'invalid' | 'incomplete';
         files: FileReport[];
-        summary: { files: number; errors: number; warnings: number };
+        summary: { files: number; errors: number; warnings: number; incomplete: number };
         metadata: MetadataSnapshotInfo;
         assetSources: readonly IndexSource[];
         fixes?: AppliedFix[];
@@ -98,6 +111,7 @@ export interface ValidateOptions {
     enginePath?: string;
     files?: string[];
     fix?: boolean;
+    strictSurgical?: boolean;
     metadata?: MetadataView;
     assets?: AssetIndex;
     onWrite?: (path: string) => void;
@@ -140,9 +154,21 @@ function componentCounts(tree: ReturnType<typeof buildSceneTree>): Record<string
     return counts;
 }
 
-function statusOf(diagnostics: Diagnostic[], coverage: FileCoverage): FileReport['status'] {
+function recordCoverageAndStatus(diagnostics: Diagnostic[], coverage: FileCoverage): FileReport['status'] {
+    const seen = new Set(coverage.unchecked.map(item => item.reason));
+    for (const item of diagnostics) {
+        if (!COVERAGE_CODES.has(item.code)) continue;
+        const rule: Rule = item.code === DiagnosticCode.PREFAB_UNEXPANDED ? 'prefab-overrides'
+            : item.code === DiagnosticCode.REFERENCE_UNDETERMINED ? 'uuid-references' : 'fields';
+        if (rule !== 'fields' && coverage.unchecked.some(entry => entry.rule === rule)) continue;
+        const reason = item.pointer ? `${item.pointer}: ${item.message}` : item.message;
+        if (!seen.has(reason)) {
+            coverage.unchecked.push({ rule, reason });
+            seen.add(reason);
+        }
+    }
     if (diagnostics.some(item => item.severity === 'error')) return 'invalid';
-    return diagnostics.some(item => COVERAGE_CODES.has(item.code)) || coverage.unchecked.length ? 'incomplete' : 'valid';
+    return coverage.unchecked.length ? 'incomplete' : 'valid';
 }
 
 function getValueAtPath(root: JsonValue, path: readonly (string | number)[]): JsonValue | undefined {
@@ -178,6 +204,13 @@ function fromCompiler(
         ...(item.candidates?.length ? { candidates: item.candidates } : {}),
         ...(item.prefabInternal ? { prefabInternal: true } : {}),
     };
+    const pointer = pointerAt(item.offset);
+    // A repaired or unused $types entry has no unresolved component in the document.
+    if (item.code === DiagnosticCode.TYPE_UNKNOWN && item.severity === 'warning' && pointer?.startsWith('/$types/')) {
+        return diagnostic(DiagnosticCode.TYPE_UNKNOWN, message, displayFile, source, item.offset, pointer, {
+            objectIndex: null, severity: 'warning', ...extra,
+        });
+    }
     if (item.code === DiagnosticCode.TYPE_UNKNOWN && (metadata.info.tier0Status !== 'ok' || metadata.info.rosterOpen)) {
         const reason = metadata.info.tier0Status !== 'ok' ? 'tier0-missing' as const : 'roster-open' as const;
         return diagnostic(
@@ -190,7 +223,16 @@ function fromCompiler(
             { objectIndex: null, coverageReason: reason, byteAffecting: false },
         );
     }
-    const pointer = pointerAt(item.offset);
+    const segments = pointer ? pointer.slice(1).split('/').map(p => p.replace(/~1/g, '/').replace(/~0/g, '~')) : [];
+    const leafField = ([
+        DiagnosticCode.FIELD_UNKNOWN,
+        DiagnosticCode.TYPE_MISMATCH,
+        DiagnosticCode.ENUM_OUT_OF_RANGE,
+        DiagnosticCode.OVERRIDE_FIELD_INVALID,
+    ] as readonly string[]).includes(item.code) && segments.length >= 2
+        ? [...segments].reverse().find(seg => seg && !/^\d+$/.test(seg) && seg !== '$fields')
+        : undefined;
+    if (leafField) extra.field = leafField;
     if (item.code in DIAGNOSTICS) {
         return diagnostic(item.code as DiagnosticCode, message, displayFile, source, item.offset, pointer, {
             objectIndex: null,
@@ -299,7 +341,7 @@ function validateNonSceneAssetFile(text: string, displayFile: string, assets: As
     }
     const coverage: FileCoverage = { checked, unchecked };
     const diagnostics = sortDiagnostics(refDiagnostics);
-    return { file: displayFile, status: statusOf(diagnostics, coverage), diagnostics, coverage };
+    return { file: displayFile, status: recordCoverageAndStatus(diagnostics, coverage), diagnostics, coverage };
 }
 
 export function applyJsonReferenceFixes(
@@ -433,246 +475,6 @@ export function applyJsonReferenceFixes(
     return { fixedText: spliceText(text, edits.map(item => ({ start: item.start, end: item.end, text: item.replacement }))), fixes };
 }
 
-const RESERVED_ANCHOR_BLOCK_KEYS = new Set([
-    'id', '_id', 'parentId', 'name', 'rotation', 'instance', '$fields', '$editorExtras', '$objFlags', '$instance', '$asset', '-Components',
-]);
-
-function yToWValue(node: YValue): WValue {
-    if (node.kind === 'scalar') return node.value;
-    if (node.kind === 'seq') return node.items.map(yToWValue);
-    return new WMap(node.entries.map(e => [e.key, yToWValue(e.value)]));
-}
-
-/**
- * Backfills missing `$types:` entries (for Layer S resolved user classes) and missing explicit `id:`
- * lines on `.tprefab` non-root nodes / nested prefab instances. Strictly 0-diff when nothing is missing.
- */
-function backfillTsceneAnchors(
-    file: string,
-    text: string,
-    displayFile: string,
-    metadata?: MetadataView,
-): { text: string; fixes: AppliedFix[] } {
-    const parsed = parseYamlSubset(text);
-    if (!parsed.ok || parsed.value.kind !== 'map') return { text, fixes: [] };
-    const rootMap = parsed.value;
-    const kind = textSceneKindOf(file);
-    const prefabUuid = kind === 'prefab' ? metaUuidOf(file) : undefined;
-    const defaults = loadFormatDefaults();
-    const nodeTable = defaults.classes.get('cc.Node')!;
-    const sceneTable = defaults.classes.get('cc.Scene')!;
-
-    // 1. Collect missing `$types` entries resolved via Layer S.
-    const existingTypes = new Map<string, string>();
-    const typesEntry = rootMap.entries.find(e => e.key === '$types');
-    if (typesEntry && typesEntry.value.kind === 'map') {
-        for (const item of typesEntry.value.entries) {
-            if (item.value.kind === 'scalar' && typeof item.value.value === 'string') {
-                existingTypes.set(item.key, item.value.value);
-            }
-        }
-    }
-    const candidateTypeNames = new Set<string>();
-    const addTypeName = (raw: string) => {
-        const cleaned = raw.replace(/^\+/, '');
-        const parsedComp = parseComponentKey(cleaned);
-        const name = parsedComp ? parsedComp.type : cleaned.replace(/~[^/]+$/, '');
-        if (!name || name.startsWith('$') || name.startsWith('-')) return;
-        candidateTypeNames.add(name);
-    };
-    const scanRemovedComponents = (val: YValue) => {
-        if (val.kind === 'seq') {
-            for (const elem of val.items) {
-                if (elem.kind === 'scalar' && typeof elem.value === 'string') addTypeName(elem.value);
-            }
-        } else if (val.kind === 'map') {
-            for (const item of val.entries) addTypeName(item.key);
-        }
-    };
-    const scanNestedTypes = (val: YValue) => {
-        if (val.kind === 'seq') {
-            val.items.forEach(scanNestedTypes);
-            return;
-        }
-        if (val.kind !== 'map') return;
-        for (const item of val.entries) {
-            if ((item.key === '$type' || item.key === '$inline' || item.key === 'component') && item.value.kind === 'scalar' && typeof item.value.value === 'string') {
-                addTypeName(item.value.value);
-            }
-            if (item.key === '-Components') scanRemovedComponents(item.value);
-            scanNestedTypes(item.value);
-        }
-    };
-    for (const entry of rootMap.entries) {
-        if (entry.key === 'format' || entry.key === 'version' || entry.key === '$types') continue;
-        if (entry.key === '$objects') {
-            scanNestedTypes(entry.value);
-            continue;
-        }
-        if (entry.value.kind !== 'map') continue;
-        const isRoot = entry.key === '.';
-        for (const child of entry.value.entries) {
-            if (child.key === '-Components') scanRemovedComponents(child.value);
-            else scanNestedTypes(child.value);
-            if (RESERVED_ANCHOR_BLOCK_KEYS.has(child.key)) continue;
-            if (nodeTable.byPublic.has(child.key) || nodeTable.byName.has(child.key)) continue;
-            if (isRoot && kind === 'scene' && sceneTable.byPublic.has(child.key)) continue;
-            if (child.key.includes('.')) continue;
-            addTypeName(child.key);
-        }
-    }
-
-    const missingTypes = new Map<string, string>();
-    if (metadata) {
-        for (const name of candidateTypeNames) {
-            if (existingTypes.has(name) || defaults.byShort.has(name) || defaults.classes.has(name) || looksLikeCid(name)) continue;
-            const res = metadata.typeCid(name);
-            if (res.status === 'ok' && res.cid && res.cid !== name) {
-                missingTypes.set(name, res.cid);
-            }
-        }
-    }
-
-    // 2. For `.tprefab` with a known `.meta` UUID, collect missing explicit `id:` on non-root saved nodes & nested instances.
-    const missingBlockIds = new Map<string, string>();
-    if (kind === 'prefab' && prefabUuid) {
-        const blocksByAddr = new Map<string, { key: string; op: string | null; map: YMap }>();
-        const instanceRoots = new Set<string>();
-        const explicitIds = new Set<string>();
-        for (const entry of rootMap.entries) {
-            if (entry.key === 'format' || entry.key === 'version' || entry.key === '$types' || entry.key === '$objects') continue;
-            if (entry.value.kind !== 'map') continue;
-            let op: string | null = null;
-            let addr = entry.key;
-            try {
-                const p = parseOperationAddress(entry.key);
-                op = p.operation;
-                addr = p.address;
-            } catch {
-                continue;
-            }
-            blocksByAddr.set(addr, { key: entry.key, op, map: entry.value });
-            if (entry.value.entries.some(e => e.key === 'instance')) {
-                instanceRoots.add(addr);
-            }
-            const idField = entry.value.entries.find(e => e.key === 'id');
-            if (idField && idField.value.kind === 'scalar' && typeof idField.value.value === 'string') {
-                explicitIds.add(idField.value.value);
-            }
-        }
-
-        const mountedPlainRoots = new Set<string>();
-        for (const [addr, info] of blocksByAddr.entries()) {
-            if (info.op === '+' && !instanceRoots.has(addr)) mountedPlainRoots.add(addr);
-        }
-        const isOverrideInsideInstance = (addr: string, op: string | null): boolean => {
-            if (op === '+') return false;
-            let bestInstLen = -1;
-            for (const inst of instanceRoots) {
-                if (addr !== inst && addr.startsWith(`${inst}/`) && inst.length > bestInstLen) bestInstLen = inst.length;
-            }
-            if (bestInstLen < 0) return false;
-            for (const mounted of mountedPlainRoots) {
-                if (addr !== mounted && addr.startsWith(`${mounted}/`) && mounted.length > bestInstLen) return false;
-            }
-            return true;
-        };
-
-        const effIds = new Map<string, string>();
-        const usedIds = new Set<string>();
-        const rootDerived = derivedChainedNodeFileId(prefabUuid, '.');
-        const rootIdEntry = blocksByAddr.get('.')?.map.entries.find(e => e.key === 'id');
-        const rootEff = rootIdEntry && rootIdEntry.value.kind === 'scalar' && typeof rootIdEntry.value.value === 'string'
-            ? rootIdEntry.value.value
-            : rootDerived;
-        effIds.set('.', rootEff);
-        usedIds.add(rootEff);
-
-        const nonRootAddrs = [...blocksByAddr.keys()]
-            .filter(a => a !== '.')
-            .sort((a, b) => decodeAddress(a).length - decodeAddress(b).length);
-
-        for (const addr of nonRootAddrs) {
-            const info = blocksByAddr.get(addr)!;
-            if (isOverrideInsideInstance(addr, info.op)) continue;
-            const segs = decodeAddress(addr);
-            const parentAddr = segs.length === 1 ? '.' : encodeAddress(segs.slice(0, -1));
-            const parentEff = effIds.get(parentAddr) ?? derivedFileId(prefabUuid, parentAddr);
-            const localSeg = encodeAddress([segs[segs.length - 1]]);
-            const isInst = info.map.entries.some(e => e.key === 'instance');
-            const derived = isInst
-                ? derivedChainedInstanceFileId(parentEff, localSeg)
-                : derivedChainedNodeFileId(parentEff, localSeg);
-            const idEntry = info.map.entries.find(e => e.key === 'id');
-            if (idEntry && idEntry.value.kind === 'scalar' && typeof idEntry.value.value === 'string') {
-                effIds.set(addr, idEntry.value.value);
-                usedIds.add(idEntry.value.value);
-            } else {
-                let candidate = derived;
-                let salt = 1;
-                while (usedIds.has(candidate) || explicitIds.has(candidate)) {
-                    candidate = derivedChainedNodeFileId(derived, `#${salt++}`);
-                }
-                effIds.set(addr, candidate);
-                usedIds.add(candidate);
-                missingBlockIds.set(info.key, candidate);
-            }
-        }
-    }
-
-    if (missingTypes.size === 0 && missingBlockIds.size === 0) {
-        return { text, fixes: [] };
-    }
-
-    const fixes: AppliedFix[] = [];
-    const outRoot = new WMap();
-    let wroteTypes = false;
-    const mergedTypes = new Map<string, string>([...existingTypes, ...missingTypes]);
-    const buildTypesMap = () => new WMap([...mergedTypes.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)));
-
-    for (const entry of rootMap.entries) {
-        if (entry.key === '$types') {
-            outRoot.set('$types', buildTypesMap());
-            wroteTypes = true;
-            continue;
-        }
-        if (entry.key === '$objects' && !wroteTypes && missingTypes.size > 0) {
-            outRoot.set('$types', buildTypesMap());
-            wroteTypes = true;
-        }
-        const val = yToWValue(entry.value);
-        const backfillId = missingBlockIds.get(entry.key);
-        if (backfillId && val instanceof WMap) {
-            const instIdx = val.entries.findIndex(([k]) => k === 'instance');
-            if (instIdx >= 0) val.entries.splice(instIdx + 1, 0, ['id', backfillId]);
-            else val.entries.unshift(['id', backfillId]);
-            fixes.push({
-                file: displayFile,
-                pointer: `/${entry.key}/id`,
-                code: DiagnosticCode.OVERRIDE_ID_STALE,
-                kind: 'backfill-id',
-                before: {},
-                after: { text: `id: ${backfillId}` },
-            });
-        }
-        outRoot.set(entry.key, val);
-    }
-    if (!wroteTypes && missingTypes.size > 0) {
-        outRoot.set('$types', buildTypesMap());
-    }
-    for (const [name, cid] of missingTypes) {
-        fixes.push({
-            file: displayFile,
-            pointer: `/$types/${name}`,
-            code: DiagnosticCode.TYPE_UNKNOWN,
-            kind: 'backfill-types',
-            before: {},
-            after: { text: `${name}: ${cid}` },
-        });
-    }
-    return { text: writeYamlSubset(outRoot), fixes };
-}
-
 export function applyTsceneFixes(
     file: string,
     text: string,
@@ -681,6 +483,7 @@ export function applyTsceneFixes(
     project: TsceneProject,
     metadata?: MetadataView,
     onWrite?: (path: string) => void,
+    surgicalOptions?: SurgicalFixOptions,
 ): { fixedText: string; fixes: AppliedFix[]; normalized?: boolean } {
     const fixes: AppliedFix[] = [];
     const workingBase = text;
@@ -747,6 +550,7 @@ export function applyTsceneFixes(
     const objectsForRefs = postCompiler.document.objects;
     const resolved = resolveAssetReferences(objectsForRefs as unknown as JsonValue, createAssetIndexLookup(assets), {
         preferProjectAlias: true,
+        allowBareInternalPath: true,
     });
     const decisions = new Map<
         string,
@@ -844,7 +648,7 @@ export function applyTsceneFixes(
     const uuidUpgraded = replaceTsceneUuidScalars(fixedText, rawUuid => {
         const found = assets.lookup(rawUuid);
         if (found.status !== 'found' || found.entry.database !== 'assets') return undefined;
-        return assets.ensureAlias(found.entry, { persist: true });
+        return assets.ensureAlias(found.entry, { persist: true, onWrite });
     });
     if (uuidUpgraded && uuidUpgraded.replacements.length > 0) {
         fixedText = uuidUpgraded.text;
@@ -861,10 +665,53 @@ export function applyTsceneFixes(
             });
         }
     }
-    const anchored = backfillTsceneAnchors(file, fixedText, displayFile, metadata);
+
+    const postRefExpandedText = fixedText;
+    const hasCompilerEdits = fixes.some(fix => fix.kind === 'update-address' || fix.kind === 'update-id');
+
+    if (normalized && !hasCompilerEdits) {
+        // When the file contains YAML `&anchor` / `*alias` and no compiler override-ID/address
+        // edits required full anchor expansion, project changed reference scalars directly onto
+        // the original unexpanded `text` and then run surgical backfill on top of it so all
+        // comments, flow `{...}` maps, blank lines, and YAML anchors stay intact.
+        const refBackfill = backfillTsceneAnchors(file, postRefExpandedText, displayFile, metadata, surgicalOptions);
+        const referenceText = refBackfill.fixes.length > 0 ? refBackfill.astReferenceText : postRefExpandedText;
+        const projectedRefs = fixes.length > 0
+            ? projectAnchoredAssetScalarEdits(text, workingText, postRefExpandedText)
+            : text;
+        if (projectedRefs !== undefined) {
+            const surgicalAnchored = backfillTsceneAnchors(file, projectedRefs, displayFile, metadata, surgicalOptions);
+            const candidateSurgical = surgicalAnchored.fixes.length > 0 ? surgicalAnchored.text : projectedRefs;
+            if (candidateSurgical === text && fixes.length === 0 && surgicalAnchored.fixes.length === 0) {
+                return { fixedText: text, fixes };
+            }
+            const verified = verifySurgicalSemanticEquivalence(file, candidateSurgical, referenceText, project);
+            if (verified.ok) {
+                if (surgicalAnchored.fixes.length > 0 && surgicalAnchored.text !== projectedRefs) {
+                    fixes.push(...surgicalAnchored.fixes);
+                }
+                return { fixedText: candidateSurgical, fixes };
+            }
+            recordSurgicalFallback(verified.reason, surgicalOptions);
+        } else {
+            recordSurgicalFallback('failed to project asset reference edits onto anchored YAML source', surgicalOptions);
+        }
+        if (refBackfill.fixes.length > 0) {
+            fixes.push(...refBackfill.fixes);
+        }
+        return { fixedText: referenceText, fixes, normalized: true };
+    }
+
+    const anchored = backfillTsceneAnchors(file, fixedText, displayFile, metadata, surgicalOptions);
     if (anchored.fixes.length > 0 && anchored.text !== fixedText) {
-        fixedText = anchored.text;
         fixes.push(...anchored.fixes);
+        const verified = verifySurgicalSemanticEquivalence(file, anchored.text, anchored.astReferenceText, project);
+        if (verified.ok) {
+            fixedText = anchored.text;
+        } else {
+            recordSurgicalFallback(verified.reason, surgicalOptions);
+            fixedText = anchored.astReferenceText;
+        }
     }
     return { fixedText, fixes, ...(normalized ? { normalized: true } : {}) };
 }
@@ -884,9 +731,24 @@ export function validateTsceneFile(
         ? strictLoaded
         : loadTsceneDocument(file, text, project, { sceneUuid: metaUuidOf(file), tolerantOverrides: true });
     const pointerAt = pointersOf(text);
+    const mergedCompilerDiags = [...strictDiagnostics];
+    if (!strictLoaded.ok) {
+        const seen = new Set(strictDiagnostics.map(d => `${d.code}\0${d.offset ?? ''}\0${d.message}`));
+        // The tolerant pass can reach typed fields even when an earlier override
+        // stopped strict decoding. Keep those diagnostics even if both passes fail.
+        const additional = loaded.ok ? loaded.document.tscene!.diagnostics : loaded.diagnostics;
+        for (const item of additional) {
+            const key = `${item.code}\0${item.offset ?? ''}\0${item.message}`;
+            if (!seen.has(key)) {
+                seen.add(key);
+                // fromCompiler restores the strict severity for tolerated overrides.
+                mergedCompilerDiags.push(item);
+            }
+        }
+    }
     if (!loaded.ok) {
         const diagnostics = sortDiagnostics(
-            strictDiagnostics.map(item => fromCompiler(item, displayFile, loaded.source, metadata, pointerAt)),
+            mergedCompilerDiags.map(item => fromCompiler(item, displayFile, loaded.source, metadata, pointerAt)),
         );
         const checked: Rule[] = diagnostics.some(item => item.code === DiagnosticCode.JSON_SYNTAX) ? [] : ['json'];
         const coverage = {
@@ -900,22 +762,6 @@ export function validateTsceneFile(
     const tree = buildSceneTree(document);
     const reporter = new Reporter(displayFile, document, tree);
     const compiled = document.tscene!;
-    const mergedCompilerDiags = [...strictDiagnostics];
-    if (!strictLoaded.ok) {
-        const seen = new Set(strictDiagnostics.map(d => `${d.code}\0${d.offset ?? ''}\0${d.message}`));
-        for (const item of compiled.diagnostics) {
-            const key = `${item.code}\0${item.offset ?? ''}\0${item.message}`;
-            if (!seen.has(key)) {
-                seen.add(key);
-                // Restore canonical strict severity (fromCompiler maps via DIAGNOSTICS[code].severity)
-                // so tolerant-only discoveries (e.g. local REF_BROKEN or inherited FILE_ID_DUPLICATE) never leak as warnings.
-                mergedCompilerDiags.push({
-                    ...item,
-                    severity: item.code in DIAGNOSTICS ? DIAGNOSTICS[item.code as DiagnosticCode].severity : item.severity,
-                });
-            }
-        }
-    }
     reporter.diagnostics.push(...mergedCompilerDiags.map(item => fromCompiler(item, displayFile, source, metadata, pointerAt)));
     for (const range of compiled.raw) {
         reporter.diagnostics.push(
@@ -952,6 +798,11 @@ export function validateTsceneFile(
     checker.checkAll(new Set(compiled.unresolvedTypes));
     checkInstanceOverrides(reporter, project.prefabLoader, checker, { targets: false });
 
+    // Nested decoded objects can have a source range without a flat object path.
+    for (const item of reporter.diagnostics) {
+        if (item.code === DiagnosticCode.METADATA_INSUFFICIENT && !item.pointer) item.pointer = pointerAt(item.offset);
+    }
+
     const unavailable = compiled.diagnostics.filter(item => item.code === DiagnosticCode.PREFAB_UNEXPANDED).length;
     if (unavailable) {
         coverage.unchecked.push({
@@ -963,10 +814,11 @@ export function validateTsceneFile(
     }
 
     checkSceneSemantics(reporter, tree, projectPath, displayFile);
+    checkComponentRequirements(reporter, tree, metadata, projectPath);
     const diagnostics = sortDiagnostics(reporter.diagnostics);
     return {
         file: displayFile,
-        status: statusOf(diagnostics, coverage),
+        status: recordCoverageAndStatus(diagnostics, coverage),
         diagnostics,
         coverage,
         componentCounts: componentCounts(tree),
@@ -1038,8 +890,15 @@ export function validateJsonSceneFile(
     else coverage.checked.push('prefab-overrides');
 
     checkSceneSemantics(reporter, tree, projectPath, displayFile);
+    checkComponentRequirements(reporter, tree, metadata, projectPath);
     const diagnostics = sortDiagnostics(reporter.diagnostics);
-    return { file: displayFile, status: statusOf(diagnostics, coverage), diagnostics, coverage, componentCounts: componentCounts(tree) };
+    return {
+        file: displayFile,
+        status: recordCoverageAndStatus(diagnostics, coverage),
+        diagnostics,
+        coverage,
+        componentCounts: componentCounts(tree),
+    };
 }
 
 function scriptDiagToDiagnostic(item: ScriptDiagnostic, projectPath: string): Diagnostic {
@@ -1109,7 +968,16 @@ export function validate(options: ValidateOptions): ValidationResult {
         const isText = isTextSceneFile(file);
         if (options.fix) {
             const fixed = isText
-                ? applyTsceneFixes(file, text, displayFile, assets, getProject(), metadata, options.onWrite)
+                ? applyTsceneFixes(
+                    file,
+                    text,
+                    displayFile,
+                    assets,
+                    getProject(),
+                    metadata,
+                    options.onWrite,
+                    options.strictSurgical ? { strictSurgical: true } : undefined,
+                )
                 : applyJsonReferenceFixes(text, displayFile, assets);
             fileFixes = fixed.fixes;
             fileNormalized = 'normalized' in fixed && fixed.normalized === true;
@@ -1156,7 +1024,7 @@ export function validate(options: ValidateOptions): ValidationResult {
             const existing = reportByFile.get(targetFile);
             if (existing) {
                 existing.diagnostics = sortDiagnostics([...existing.diagnostics, diag]);
-                existing.status = statusOf(existing.diagnostics, existing.coverage);
+                existing.status = recordCoverageAndStatus(existing.diagnostics, existing.coverage);
             } else {
                 const report: FileReport = {
                     file: targetFile,
@@ -1252,16 +1120,17 @@ export function validate(options: ValidateOptions): ValidationResult {
 
     const errors = reports.reduce((sum, r) => sum + r.diagnostics.filter(d => d.severity === 'error').length, 0);
     const warnings = reports.reduce((sum, r) => sum + r.diagnostics.filter(d => d.severity === 'warning').length, 0);
+    const incomplete = reports.filter(r => r.status === 'incomplete').length;
     const overallStatus: 'valid' | 'invalid' | 'incomplete' = reports.some(r => r.status === 'invalid')
         ? 'invalid'
-        : reports.some(r => r.status === 'incomplete')
+        : incomplete > 0
             ? 'incomplete'
             : 'valid';
 
     return {
         status: overallStatus,
         files: reports,
-        summary: { files: reports.length, errors, warnings },
+        summary: { files: reports.length, errors, warnings, incomplete },
         metadata: metadata.info,
         assetSources: assets.sources,
         ...(options.fix ? { fixes: allFixes, ...(normalizedFiles.length ? { normalized: true, normalizedFiles } : {}) } : {}),

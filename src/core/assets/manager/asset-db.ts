@@ -3,6 +3,7 @@
 import { AssetDBRegisterInfo, IAsset, IAssetDBInfo, IAssetInfo, QueryAssetsOption } from '../@types/private';
 import * as assetdb from '@cocos/asset-db';
 import type { IAssetFileSystemProvider } from '@cocos/asset-db';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import EventEmitter from 'events';
 import { ensureDirSync, existsSync } from 'fs-extra';
 import { extname, join, relative } from 'path';
@@ -17,6 +18,14 @@ import assetConfig from '../asset-config';
 import scripting from '../../scripting';
 import { AssetChangeInfo, DBChangeType } from '../../scripting/packer-driver/asset-db-interop';
 import { AssetActionEnum } from '@cocos/asset-db';
+import {
+    createTsceneStalenessCache,
+    getLiveMetadata,
+    invalidateLiveMetadata,
+    isTsceneAssetStale,
+    isTsceneSource,
+} from '../asset-handler/assets/scene/tscene';
+import { invalidateMetaAliasCache } from '../asset-handler/utils/resolve-asset-references';
 
 const AssetDBPriority: Record<string, number> = {
     internal: 99,
@@ -36,6 +45,7 @@ interface IStartupDatabaseCleanupInfo {
 }
 
 type RefreshState = 'free' | 'busy' | 'wait';
+interface TaskContext { active: boolean }
 
 interface IWaitingTask {
     func: Function;
@@ -78,11 +88,24 @@ class AssetDBManager extends EventEmitter {
     public assetDBInfo: Record<string, IAssetDBInfo> = {};
     private waitingTaskQueue: IWaitingTaskInfo[] = [];
     private waitingRefreshAsset: string[] = [];
-    private pendingAutoRefreshResolves: Function[] = [];
+    // Preserve the published private member in declarations without allocating the old queue.
+    private declare pendingAutoRefreshResolves: never;
+    /** @internal */
+    private pendingAutoRefreshWaiters: Array<{
+        resolve: (value: boolean) => void;
+        reject: (error: unknown) => void;
+        context?: TaskContext;
+    }> = [];
     private autoRefreshTimer?: NodeJS.Timeout;
     private get assetBusy() {
         return this.assetBusyTask.size > 0;
     }
+    private activeTaskCount = 0;
+    private exclusiveCount = 0;
+    private exclusiveTail: Promise<void> = Promise.resolve();
+    private idleResolvers: Array<() => void> = [];
+    // Already-running operations await nested tasks (notably refreshAsset's directory refresh).
+    private readonly taskContext = new AsyncLocalStorage<TaskContext>();
     private reimportCheck = false;
     private assetBusyTask = new Set();
     private pluginManager = pluginManager;
@@ -561,12 +584,14 @@ class AssetDBManager extends EventEmitter {
         try {
             // @ts-ignore
             const res = await this[name](...args);
-            this.assetBusyTask.delete(taskId);
             return res;
         } catch (error) {
             console.error(`${name} failed with args: ${args.toString()}`);
             console.error(error);
+        } finally {
             this.assetBusyTask.delete(taskId);
+            this._notifyIdleIfDrained();
+            void this.step();
         }
     }
 
@@ -590,7 +615,7 @@ class AssetDBManager extends EventEmitter {
         if (!this.ready) {
             return;
         }
-        if (this.state !== 'free' || this.isPause || this.assetBusy) {
+        if (this.state !== 'free' || this.isPause || this.assetBusy || this.exclusiveCount > 0 || this.activeTaskCount > 0) {
             if (this.isPause) {
                 console.log(i18n.t('assets.asset_d_b_pause_tips',
                     { operate: 'refresh' }
@@ -610,28 +635,33 @@ class AssetDBManager extends EventEmitter {
 
     private async _refresh() {
         this.state = 'busy';
-        newConsole.trackTimeStart('assets:refresh-all-database');
-        for (const name in this.assetDBMap) {
-            if (!this.assetDBMap[name]) {
-                console.debug(`Get assetDB ${name} form manager failed!`);
-                continue;
+        try {
+            newConsole.trackTimeStart('assets:refresh-all-database');
+            for (const name in this.assetDBMap) {
+                if (!this.assetDBMap[name]) {
+                    console.debug(`Get assetDB ${name} form manager failed!`);
+                    continue;
+                }
+                const db = this.assetDBMap[name];
+                await db.refresh(db.options.target, {
+                    ignoreSelf: true,
+                    // 只有 assets 资源库做 effect 编译处理
+                    hooks: name === 'assets' ? {
+                        afterPreImport: async () => {
+                            await afterPreImport(db);
+                        },
+                    } : {},
+                });
+                console.debug(`refresh db ${name} success`);
             }
-            const db = this.assetDBMap[name];
-            await db.refresh(db.options.target, {
-                ignoreSelf: true,
-                // 只有 assets 资源库做 effect 编译处理
-                hooks: name === 'assets' ? {
-                    afterPreImport: async () => {
-                        await afterPreImport(db);
-                    },
-                } : {},
-            });
-            console.debug(`refresh db ${name} success`);
+            await reconcileStaleTsceneAssets();
+            newConsole.trackTimeEnd('asset-db:refresh-all-database', { output: true });
+            this.emit('assets:refresh-finish');
+        } finally {
+            this.state = 'free';
+            this._notifyIdleIfDrained();
+            void this.step();
         }
-        newConsole.trackTimeEnd('asset-db:refresh-all-database', { output: true });
-        this.emit('assets:refresh-finish');
-        this.state = 'free';
-        this.step();
     }
 
     /**
@@ -644,20 +674,36 @@ class AssetDBManager extends EventEmitter {
         }
 
         this.autoRefreshTimer && clearTimeout(this.autoRefreshTimer);
-        return new Promise((resolve) => {
-            this.pendingAutoRefreshResolves.push(resolve);
+        return new Promise((resolve, reject) => {
+            this.pendingAutoRefreshWaiters.push({ resolve, reject, context: this.taskContext.getStore() });
             this.autoRefreshTimer = setTimeout(async () => {
-                const taskId = 'autoRefreshAssetLazy' + Date.now();
-                this.assetBusyTask.add(taskId);
-                const files = JSON.parse(JSON.stringify(this.waitingRefreshAsset));
-                this.waitingRefreshAsset.length = 0;
-                await Promise.all(files.map((file: string) => assetdb.refresh(file)));
-                this.assetBusyTask.delete(taskId);
-                this.step();
-                this.pendingAutoRefreshResolves.forEach((resolve) => resolve(true));
-                this.pendingAutoRefreshResolves.length = 0;
+                const files = this.waitingRefreshAsset.splice(0);
+                const waiters = this.pendingAutoRefreshWaiters.splice(0);
+                // A later caller may have reset the debounce timer outside the original task.
+                // The whole batch must still finish if an active task is waiting for it to drain.
+                const parent = waiters.find(waiter => waiter.context?.active)?.context;
+                const run = () => this.addTask(this._refreshLazyBatch.bind(this), [files]);
+                try {
+                    await (parent ? this.taskContext.run(parent, run) : run());
+                    for (const waiter of waiters) waiter.resolve(true);
+                } catch (error) {
+                    for (const waiter of waiters) waiter.reject(error);
+                }
             }, 100);
         });
+    }
+
+    private async _refreshLazyBatch(files: string[]) {
+        const taskId = Symbol('autoRefreshAssetLazy');
+        this.assetBusyTask.add(taskId);
+        try {
+            const results = await Promise.allSettled(files.map(async file => assetdb.refresh(file)));
+            const rejected = results.find(result => result.status === 'rejected');
+            if (rejected) throw rejected.reason;
+        } finally {
+            this.assetBusyTask.delete(taskId);
+            this._notifyIdleIfDrained();
+        }
     }
 
     /**
@@ -675,8 +721,50 @@ class AssetDBManager extends EventEmitter {
         return true;
     }
 
+    private _notifyIdleIfDrained() {
+        if (this.state === 'free' && !this.assetBusy && this.activeTaskCount === 0) {
+            for (const resolve of this.idleResolvers.splice(0)) resolve();
+        }
+    }
+
+    private _waitForActiveWork(): Promise<void> {
+        if (this.state === 'free' && !this.assetBusy && this.activeTaskCount === 0) return Promise.resolve();
+        return new Promise(resolve => this.idleResolvers.push(resolve));
+    }
+
+    /** Drain existing work and keep refreshes out until the entire import commits or rolls back. */
+    async runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+        const prev = this.exclusiveTail;
+        let releaseTail!: () => void;
+        this.exclusiveTail = new Promise(resolve => { releaseTail = resolve; });
+        this.exclusiveCount++;
+        try {
+            await prev;
+            await this._waitForActiveWork();
+            return await fn();
+        } finally {
+            this.exclusiveCount--;
+            releaseTail();
+            this._notifyIdleIfDrained();
+            void this.step();
+        }
+    }
+
+    private async _runTask(func: Function, args: any[], inStep: boolean) {
+        const context = { active: true };
+        this.activeTaskCount++;
+        try {
+            return await this.taskContext.run(context, () => func(...args));
+        } finally {
+            context.active = false;
+            this.activeTaskCount--;
+            this._notifyIdleIfDrained();
+            if (!inStep) void this.step();
+        }
+    }
+
     async addTask(func: Function, args: any[]): Promise<any> {
-        if (this.isPause || this.state === 'busy') {
+        if (this.isPause || this.state === 'busy' || (this.exclusiveCount > 0 && !this.taskContext.getStore()?.active)) {
             console.log(i18n.t('assets.asset_d_b_pause_tips',
                 { operate: func.name }
             ));
@@ -689,7 +777,7 @@ class AssetDBManager extends EventEmitter {
                 });
             });
         }
-        return await func(...args);
+        return this._runTask(func, args, false);
     }
 
     private _addTaskToQueue(task: IWaitingTask) {
@@ -708,8 +796,14 @@ class AssetDBManager extends EventEmitter {
             return;
         }
 
-        // 不一样的任务添加进队列
-        if (last.func.name !== curTask.func.name || curTask.args.toString() !== last.args.toString()) {
+        // Only identical, adjacent refresh requests are idempotent. In particular,
+        // stringifying write options would collapse different payloads to [object Object].
+        const coalescible = /^bound (_refresh|_refreshAsset|autoRefreshAssetLazy)$/.test(task.func.name)
+            && last.func.name === task.func.name && last.args.length === task.args.length
+            && task.args.every((arg, i) => (arg === null || !['object', 'function', 'symbol'].includes(typeof arg))
+                && Object.is(arg, last.args[i]))
+            && task.args.join('\0') === last.args.join('\0');
+        if (!coalescible) {
             this.waitingTaskQueue.push(curTask);
             this.step();
             return;
@@ -735,33 +829,17 @@ class AssetDBManager extends EventEmitter {
             this.waitPauseHandle(true);
             this.waitPauseHandle = undefined;
         }
-        // db 暂停时，不处理等待任务
-        if (this.isPause || !this.waitingTaskQueue.length || this.state === 'busy') {
-            return;
-        }
-        // 深拷贝以避免在处理的过程中持续收到任务
-        let waitingTaskQueue = Array.from(this.waitingTaskQueue);
-        const lastWaitingQueue: IWaitingTaskInfo[] = [];
-        // 当同时有资源操作与整体的检查刷新任务时，优先执行资源操作任务
-        waitingTaskQueue = waitingTaskQueue.filter((task) => {
-            if (!this.assetBusy || (this.assetBusy && task.func.name !== '_refresh')) {
-                return true;
-            }
-            lastWaitingQueue.push(task);
-            return false;
-        });
-        this.waitingTaskQueue = lastWaitingQueue;
-        for (let index = 0; index < waitingTaskQueue.length; index++) {
-            const task = waitingTaskQueue[index];
+        // Recheck after every await. An exclusive install can start between queued operations.
+        while (!this.isPause && this.waitingTaskQueue.length && this.state !== 'busy' && !this.exclusiveCount) {
+            const index = this.assetBusy || this.activeTaskCount
+                ? this.waitingTaskQueue.findIndex(task => !/^(bound )?_refresh$/.test(task.func.name))
+                : 0;
+            if (index < 0) return;
+            const [task] = this.waitingTaskQueue.splice(index, 1);
             try {
-                if (task.func.name === '_refresh' && this.assetBusy) {
-                    // 没有执行的任务塞回队列
-                    this.waitingTaskQueue.push(task);
-                    continue;
-                }
-                const res = await task.func(...task.args);
+                const res = await this._runTask(task.func, task.args, true);
                 if (!task.resolves) {
-                    return;
+                    continue;
                 }
                 task.resolves.forEach((resolve) => resolve(res));
             } catch (error) {
@@ -771,8 +849,6 @@ class AssetDBManager extends EventEmitter {
                 }
             }
         }
-
-        // 当前 step 的处理任务完成即可结束，剩余任务会在下一次 step 中处理
     }
 
     /**
@@ -945,4 +1021,98 @@ async function afterStartDB(dbInfoMap: Record<string, IAssetDBInfo>) {
             }
         }
     }
+
+    await reconcileStaleTsceneAssets();
+}
+
+let inflightReconcile: Promise<void> | undefined;
+let reconcileDirty = false;
+
+export function reconcileStaleTsceneAssets(): Promise<void> {
+    if (inflightReconcile) {
+        reconcileDirty = true;
+        return inflightReconcile;
+    }
+    let pending: Promise<void> | undefined;
+    pending = (async () => {
+        try {
+            await Promise.resolve();
+            do {
+                reconcileDirty = false;
+                const assetsDb = assetDBManager.assetDBMap.assets;
+                if (!assetsDb || !assetsDb.path2asset) {
+                    return;
+                }
+                invalidateLiveMetadata();
+                invalidateMetaAliasCache();
+                const tsceneAssets: any[] = [];
+                for (const asset of assetsDb.path2asset.values()) {
+                    if (asset && asset.source && isTsceneSource(asset.source)) {
+                        tsceneAssets.push(asset);
+                    }
+                }
+                if (tsceneAssets.length === 0) {
+                    continue;
+                }
+                let metadata;
+                try {
+                    metadata = getLiveMetadata();
+                } catch (error) {
+                    console.warn('[tscene] Skipping stale asset reconciliation:', error);
+                    continue;
+                }
+                const stalenessCache = createTsceneStalenessCache();
+                const staleAssets = new Map<string, { uuid: string; url: string; isPrefab: boolean; depends: string[] }>();
+                for (const asset of tsceneAssets) {
+                    if (isTsceneAssetStale(asset, metadata, stalenessCache)) {
+                        const rawDepends = typeof asset.getData === 'function' ? asset.getData('depends') : undefined;
+                        staleAssets.set(asset.uuid, {
+                            uuid: asset.uuid,
+                            url: asset.url || asset.uuid,
+                            isPrefab: asset.source.toLowerCase().endsWith('.tprefab'),
+                            depends: Array.isArray(rawDepends) ? rawDepends.filter((d: unknown): d is string => typeof d === 'string') : [],
+                        });
+                    }
+                }
+                // Reimport `.tprefab` assets in dependency-first topological order before `.tscene` assets.
+                const orderedUuids: string[] = [];
+                const visited = new Set<string>();
+                const visiting = new Set<string>();
+                const visitPrefab = (uuid: string) => {
+                    if (visited.has(uuid) || visiting.has(uuid)) return;
+                    const entry = staleAssets.get(uuid);
+                    if (!entry || !entry.isPrefab) return;
+                    visiting.add(uuid);
+                    for (const depUuid of entry.depends) {
+                        if (staleAssets.has(depUuid) && staleAssets.get(depUuid)!.isPrefab) {
+                            visitPrefab(depUuid);
+                        }
+                    }
+                    visiting.delete(uuid);
+                    visited.add(uuid);
+                    orderedUuids.push(uuid);
+                };
+                const sortedEntries = [...staleAssets.values()].sort((a, b) => (a.url < b.url ? -1 : a.url > b.url ? 1 : 0));
+                for (const entry of sortedEntries) {
+                    if (entry.isPrefab) visitPrefab(entry.uuid);
+                }
+                for (const entry of sortedEntries) {
+                    if (!entry.isPrefab) orderedUuids.push(entry.uuid);
+                }
+                for (const uuid of orderedUuids) {
+                    try {
+                        await assetsDb.reimport(uuid);
+                    } catch (error) {
+                        console.warn(`[tscene] Failed to reconcile stale asset ${uuid}:`, error);
+                    }
+                }
+            } while (reconcileDirty);
+        } finally {
+            if (inflightReconcile === pending) {
+                inflightReconcile = undefined;
+            }
+        }
+    })();
+    inflightReconcile = pending;
+    return pending;
 }

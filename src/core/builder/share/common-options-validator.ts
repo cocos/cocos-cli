@@ -2,6 +2,8 @@
  * 校验构建通用配置参数
  */
 
+import project from '../../project';
+import { isPathAllowedByProjectFormat, resolveFreshProjectFormatMode, sceneKindOfAny } from '../../tscene/format-registry';
 import { basename, isAbsolute, join } from 'path';
 import { BundleCompressionTypes } from './bundle-utils';
 import { pluginManager } from '../manager/plugin';
@@ -37,6 +39,11 @@ export const overwriteModuleConfig: Record<string, ModuleConfig> = {
     },
 };
 
+function resolveBuilderProjectContext() {
+    const projectPath = project.path;
+    return { projectPath: projectPath || '', mode: projectPath ? resolveFreshProjectFormatMode(projectPath) : 'json' as const };
+}
+
 /**
  * 校验场景数据
  * @returns 校验结果
@@ -46,36 +53,46 @@ export function checkScenes(scenes: IBuildSceneItem[]): boolean | Error {
     if (!Array.isArray(scenes) || !scenes.length) {
         return new Error('Scenes is empty');
     }
-    const validScenes = scenes.filter((scene) => scene && scene.uuid);
-    if (validScenes.length !== scenes.length) {
-        return new Error(i18n.t('builder.error.missing_scenes'));
+    const { projectPath, mode } = resolveBuilderProjectContext();
+    let missing: Error | undefined;
+    for (const scene of scenes) {
+        const liveUrl = scene?.uuid && assetManager.queryUrl(scene.uuid);
+        // Keep the saved path for diagnostics when the UUID no longer resolves after conversion.
+        const url = liveUrl || scene?.url;
+        if (url && !isPathAllowedByProjectFormat(mode, projectPath, url)) {
+            return new Error(`[ASSET_FORMAT_MISMATCH] ${url} is incompatible with sceneFormat=${mode}`);
+        }
+        if (!liveUrl || sceneKindOfAny(liveUrl) !== 'scene') {
+            missing ??= new Error(`Cannot find scene: ${url || scene?.uuid || '(missing UUID)'}`);
+        }
     }
-
-    const res = validScenes.map((scene) => assetManager.queryUrl(scene.uuid));
-    const invalidIndex = res.findIndex((url) => !url);
-    if (invalidIndex !== -1) {
-        return new Error(i18n.t('builder.error.missing_scenes', {
-            url: validScenes[invalidIndex].url,
-        }));
-    }
-    return true;
+    return missing || true;
 }
 
-/**
-  * 确认初始场景对错
-  * @param uuidOrUrl 
-  */
-export function checkStartScene(uuidOrUrl: string): boolean | Error {
-    const asset = assetManager.queryAsset(uuidOrUrl);
-    if (!asset) {
-        return new Error(`can not find asset by uuid or url ${uuidOrUrl}`);
+export function resolveBuildStartScene(uuidOrUrl: string, scenes?: IBuildSceneItem[]): string | Error {
+    const asset = uuidOrUrl ? assetManager.queryAsset(uuidOrUrl) : null;
+    const saved = Array.isArray(scenes) ? scenes.find(scene => scene?.uuid === uuidOrUrl) : undefined;
+    const url = asset?.url || saved?.url || uuidOrUrl;
+    const { projectPath, mode } = resolveBuilderProjectContext();
+    if (!isPathAllowedByProjectFormat(mode, projectPath, url)) {
+        return new Error(`[ASSET_FORMAT_MISMATCH] ${url} is incompatible with sceneFormat=${mode}`);
+    }
+    if (!asset || sceneKindOfAny(url) !== 'scene') {
+        return new Error(`Cannot find start scene: ${url}`);
     }
     const bundleDirInfos = assetManager.queryAssets({ isBundle: true });
     if (bundleDirInfos.find((info) => asset.url.startsWith(info.url + '/'))) {
-        return new Error(`asset ${uuidOrUrl} is in bundle, can not be set as start scene`);
+        return new Error(`asset ${url} is in bundle, can not be set as start scene`);
     }
+    if (scenes?.length && !scenes.some(scene => scene?.uuid === asset.uuid)) {
+        return new Error(`Start scene ${url} is missing from the selected scenes`);
+    }
+    return asset.uuid;
+}
 
-    return true;
+export function checkStartScene(uuidOrUrl: string): boolean | Error {
+    const resolved = resolveBuildStartScene(uuidOrUrl);
+    return resolved instanceof Error ? resolved : true;
 }
 
 /**
@@ -207,7 +224,8 @@ export function getDefaultScenes(): IInternalBuildSceneItem[] {
         return [];
     }
     const directory = assetManager.queryAssets({ isBundle: true });
-    return scenes.map((asset) => {
+    const { projectPath, mode } = resolveBuilderProjectContext();
+    return scenes.filter(asset => isPathAllowedByProjectFormat(mode, projectPath, asset.source || asset.url, asset.url)).map((asset) => {
         return {
             url: asset.url,
             uuid: asset.uuid,
@@ -217,9 +235,14 @@ export function getDefaultScenes(): IInternalBuildSceneItem[] {
 }
 
 export function getDefaultStartScene() {
-    const scenes = getDefaultScenes();
-    const realScenes = scenes.filter((item: any) => !item.bundle);
-    return realScenes[0] && realScenes[0].uuid;
+    const candidates = getDefaultScenes().filter(scene => !scene.bundle);
+    return candidates[0] && candidates[0].uuid;
+}
+
+function defaultLaunchForSelection(selected?: IBuildSceneItem[]) {
+    if (!selected?.length) return getDefaultStartScene();
+    const eligible = new Set(getDefaultScenes().filter(scene => !scene.bundle).map(scene => scene.uuid));
+    return selected.find(scene => eligible.has(scene?.uuid))?.uuid;
 }
 
 function translateCheckMessage(message: string): string {
@@ -253,19 +276,19 @@ export async function checkBuildCommonOptionsByKey(key: string, value: any, opti
     switch (key) {
         case 'scenes':
             {
-                const error = checkScenes(value) || false;
-                if (error instanceof Error) {
-                    res = createInvalidCheckResult(error.message, getDefaultScenes());
-                }
-                return res;
+                const error = checkScenes(value);
+                if (!(error instanceof Error)) return res;
+                if (value?.length) return createInvalidCheckResult(error.message, undefined);
+                const defaults = getDefaultScenes();
+                return createInvalidCheckResult(error.message, defaults.length ? defaults : undefined);
             }
         case 'startScene':
             {
-                const error = checkStartScene(value) || false;
-                if (error instanceof Error) {
-                    res = createInvalidCheckResult(error.message, getDefaultStartScene());
+                const resolved = resolveBuildStartScene(value, options.scenes);
+                if (resolved instanceof Error) {
+                    return createInvalidCheckResult(resolved.message, value ? undefined : defaultLaunchForSelection(options.scenes));
                 }
-                return res;
+                return resolved === value ? res : createValidCheckResult(resolved);
             }
         case 'mainBundleIsRemote':
             if (value && options.mainBundleCompressionType === BundleCompressionTypes.SUBPACKAGE) {

@@ -1,12 +1,16 @@
 import { EventEmitter } from 'events';
 
-const assetManager = new EventEmitter();
+const assetManager: any = new EventEmitter();
+assetManager.changeOriginOf = jest.fn(() => undefined);
 const scriptManager = new EventEmitter();
 const assetChanged = jest.fn();
 const assetDeleted = jest.fn();
 
 jest.mock('../../assets', () => ({ assetManager }));
 jest.mock('../../scripting', () => ({ __esModule: true, default: scriptManager }));
+jest.mock('../scene-configs', () => ({ sceneConfigInstance: {} }));
+jest.mock('../../base/i18n', () => ({ __esModule: true, default: {} }));
+jest.mock('../main-process/scene-worker', () => ({ sceneWorker: {} }));
 jest.mock('../main-process/proxy/asset-proxy', () => ({
     AssetProxy: { assetChanged, assetDeleted },
 }));
@@ -21,6 +25,10 @@ jest.mock('../main-process/proxy/script-proxy', () => ({
 
 import { disposeModuleMessages, listenModuleMessages } from '../main-process/messages';
 import { ScriptProxy } from '../main-process/proxy/script-proxy';
+import { setSceneWorkerLifecycle } from '../main-process/lifecycle-registry';
+import { SceneWorkerLifecycle } from '../main-process/lifecycle';
+import { Rpc } from '../main-process/rpc';
+import { FakeWorker, NOTHING_TO_LOSE, reclaimAfterIdle } from './helpers/fake-scene-worker';
 
 function asset(uuid: string) {
     return { uuid, meta: { importer: 'unknown' } } as any;
@@ -39,10 +47,12 @@ describe('main-process Asset DB notifications', () => {
         scriptManager.removeAllListeners();
         assetChanged.mockReset().mockResolvedValue(undefined);
         assetDeleted.mockReset().mockResolvedValue(undefined);
+        assetManager.changeOriginOf.mockReset().mockReturnValue(undefined);
     });
 
     afterEach(() => {
         disposeModuleMessages();
+        setSceneWorkerLifecycle(null);
     });
 
     it('handles script RPC rejection and drops pending script work after disposal', async () => {
@@ -119,5 +129,125 @@ describe('main-process Asset DB notifications', () => {
         expect(assetManager.listenerCount('asset-add')).toBe(0);
         expect(assetManager.listenerCount('asset-change')).toBe(0);
         expect(assetManager.listenerCount('asset-delete')).toBe(0);
+    });
+
+    it('suppresses AssetProxy.assetChanged for build-gate internal reimports', async () => {
+        await listenModuleMessages();
+        assetManager.changeOriginOf.mockImplementation((uuid: string) => (uuid === 'gate-uuid' ? 'build-gate' : undefined));
+
+        assetManager.emit('asset-change', asset('gate-uuid'));
+        assetManager.emit('asset-change', asset('normal-uuid'));
+        await flushNotifications();
+
+        expect(assetChanged).toHaveBeenCalledTimes(1);
+        expect(assetChanged).toHaveBeenCalledWith('normal-uuid');
+    });
+
+    it('drops AssetDB and script notifications unless the lifecycle has a running or starting worker', async () => {
+        let accepts = false;
+        setSceneWorkerLifecycle({ acceptsNotifications: () => accepts } as any);
+        const scripts = ScriptProxy as unknown as Record<string, jest.Mock>;
+        for (const name of Object.keys(scripts)) scripts[name].mockReset().mockResolvedValue(undefined);
+        await listenModuleMessages();
+
+        const script = { uuid: 'script-uuid', meta: { importer: 'typescript' } };
+        assetManager.emit('asset-add', script);
+        assetManager.emit('asset-change', script);
+        assetManager.emit('asset-change', asset('idle-uuid'));
+        assetManager.emit('asset-delete', asset('idle-uuid'));
+        assetManager.emit('asset-delete', script);
+        scriptManager.emit('pack-build-end', 'editor');
+        await flushNotifications();
+        expect(assetChanged).not.toHaveBeenCalled();
+        expect(assetDeleted).not.toHaveBeenCalled();
+        for (const name of Object.keys(scripts)) expect(scripts[name]).not.toHaveBeenCalled();
+
+        accepts = true;
+        assetManager.emit('asset-change', asset('ready-uuid'));
+        scriptManager.emit('pack-build-end', 'editor');
+        await flushNotifications();
+        expect(assetChanged.mock.calls).toEqual([['ready-uuid']]);
+        expect(scripts.investigatePackerDriver).toHaveBeenCalledTimes(1);
+    });
+
+    it('decides when a queued notification runs, not when it was queued', async () => {
+        let accepts = true;
+        setSceneWorkerLifecycle({ acceptsNotifications: () => accepts } as any);
+        let resolveChanged!: () => void;
+        assetChanged.mockReturnValueOnce(new Promise<void>((resolve) => {
+            resolveChanged = resolve;
+        }));
+        await listenModuleMessages();
+
+        assetManager.emit('asset-change', asset('same-uuid'));
+        assetManager.emit('asset-delete', asset('same-uuid'));
+        await flushNotifications();
+        expect(assetChanged).toHaveBeenCalledTimes(1);
+
+        // The worker starts being reclaimed while the first notification is still in flight.
+        accepts = false;
+        resolveChanged();
+        await flushNotifications();
+        expect(assetDeleted).not.toHaveBeenCalled();
+    });
+
+    it('keeps the build-gate filter in front of the lifecycle check', async () => {
+        const acceptsNotifications = jest.fn(() => true);
+        setSceneWorkerLifecycle({ acceptsNotifications } as any);
+        await listenModuleMessages();
+        assetManager.changeOriginOf.mockReturnValue('build-gate');
+
+        assetManager.emit('asset-change', asset('gate-uuid'));
+        await flushNotifications();
+
+        expect(assetChanged).not.toHaveBeenCalled();
+        expect(acceptsNotifications).not.toHaveBeenCalled();
+    });
+
+    it.each(['before first start', 'after idle reclaim'])('forwards notifications to a host provider %s', async (phase) => {
+        const worker = new FakeWorker(Rpc);
+        const lifecycle = new SceneWorkerLifecycle({
+            enginePath: '/engine', projectPath: '/project', mode: 'lazy', idleMs: 180000,
+        }, worker, Rpc);
+        setSceneWorkerLifecycle(lifecycle);
+        const { AssetProxy } = jest.requireActual<typeof import('../main-process/proxy/asset-proxy')>('../main-process/proxy/asset-proxy');
+        const { ScriptProxy: scripts } = jest.requireActual<typeof import('../main-process/proxy/script-proxy')>('../main-process/proxy/script-proxy');
+        assetChanged.mockImplementation(AssetProxy.assetChanged);
+        const investigate = jest.mocked(ScriptProxy.investigatePackerDriver).mockImplementation(scripts.investigatePackerDriver);
+        try {
+            if (phase === 'after idle reclaim') {
+                worker.handler = () => NOTHING_TO_LOSE;
+                await lifecycle.use(async () => undefined);
+                // FakeWorker handles RPC only. Simulate SceneWorker's listener setup and teardown.
+                await listenModuleMessages();
+                await expect(reclaimAfterIdle(lifecycle)).resolves.toBe(true);
+                disposeModuleMessages();
+            }
+            expect(lifecycle.state).toBe('stopped');
+            const hostProvider = { request: jest.fn(async () => undefined) };
+            const registration = Rpc.setCommandProvider(hostProvider);
+            await flushNotifications();
+            expect(assetManager.listenerCount('asset-change')).toBe(1);
+            expect(scriptManager.listenerCount('pack-build-end')).toBe(1);
+            assetManager.emit('asset-change', asset('host-asset'));
+            scriptManager.emit('pack-build-end', 'editor');
+            await flushNotifications();
+            expect(hostProvider.request).toHaveBeenCalledWith('Asset', 'assetChanged', ['host-asset'], undefined);
+            expect(hostProvider.request).toHaveBeenCalledWith('Script', 'investigatePackerDriver', [], undefined);
+
+            registration.dispose();
+            await flushNotifications();
+            expect(assetManager.listenerCount('asset-change')).toBe(0);
+            expect(scriptManager.listenerCount('pack-build-end')).toBe(0);
+            assetManager.emit('asset-change', asset('later'));
+            scriptManager.emit('pack-build-end', 'editor');
+            await flushNotifications();
+            expect(hostProvider.request).toHaveBeenCalledTimes(2);
+            expect(worker.startCalls).toBe(phase === 'after idle reclaim' ? 1 : 0);
+        } finally {
+            investigate.mockReset();
+            await lifecycle.dispose();
+            Rpc.dispose();
+        }
     });
 });

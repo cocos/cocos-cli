@@ -1,16 +1,34 @@
+import { existsSync, statSync } from 'node:fs';
 import { AssetDB, VirtualAsset } from '@cocos/asset-db';
-import assetDBManager from './asset-db';
+import assetConfig from '../asset-config';
+import assetDBManager, { reconcileStaleTsceneAssets } from './asset-db';
 import { url2path, url2uuid } from '../utils';
 import EventEmitter from 'events';
 import { AssetManagerEvents, IAsset, IAssetInfo, IAssetDBInfo } from '../@types/private';
 import type { ThumbnailInfo, ThumbnailSize } from '../@types/protected/asset-handler';
-import assetQuery, { ASSET_TREE_INFO_DATA_KEYS } from './query';
+import { resetAssetImportPlans } from './asset-copy';
+import assetQuery, { ASSET_TREE_INFO_DATA_KEYS, isAssetFormatCompatible } from './query';
 import assetOperation from './operation';
 import assetHandlerManager from './asset-handler';
 import animationGraphVariant from '../animation-graph-variant';
 import animationGraph from '../animation-graph-service';
 import * as serializedData from '../serialized-data';
 import * as materialService from '../material-service';
+import {
+    allocateFreshCopyAlias,
+    isEligibleAliasAsset,
+    writeMetaAlias,
+} from '../../tscene/alias';
+import { type ProjectFormatMode, resolveFreshProjectFormatMode, resolveProjectFormatMode } from '../../tscene/format-registry';
+import {
+    dropLiveAliasIndex,
+    getUnresolvedAliasDependents,
+    invalidateMetaAliasCache,
+    isLiveAliasReserved,
+    readLiveAssetAlias,
+    syncLiveAliasIndex,
+} from '../asset-handler/utils/resolve-asset-references';
+import { invalidateCompiledPrefabCache, invalidateLiveMetadata, isTsceneSource } from '../asset-handler/assets/scene/tscene';
 import {
     extractImagePixelsFromFile,
     resolveImageSourceFile,
@@ -35,6 +53,7 @@ class AssetManager extends EventEmitter {
     queryUUID = assetQuery.queryUUID.bind(assetQuery);
     queryPath = assetQuery.queryPath.bind(assetQuery);
     queryUrl = assetQuery.queryUrl.bind(assetQuery);
+    resolveCreateTarget = assetQuery.resolveCreateTarget.bind(assetQuery);
     generateAvailableURL = assetQuery.generateAvailableURL.bind(assetQuery);
     queryDBAssetInfo = assetQuery.queryDBAssetInfo.bind(assetQuery);
     encodeAsset = assetQuery.encodeAsset.bind(assetQuery);
@@ -42,6 +61,15 @@ class AssetManager extends EventEmitter {
     queryAssetMeta = assetQuery.queryAssetMeta.bind(assetQuery);
     querySubAssetName = assetQuery.querySubAssetName.bind(assetQuery);
     queryAssetMtime = assetQuery.queryAssetMtime.bind(assetQuery);
+
+    queryProjectFormatMode(): ProjectFormatMode {
+        try {
+            const projectPath = assetConfig.data?.root;
+            return projectPath ? resolveFreshProjectFormatMode(projectPath) : 'json';
+        } catch {
+            return 'json';
+        }
+    }
     // ---------- operation ---------
     importAsset = assetOperation.importAsset.bind(assetOperation);
     copyAsset = assetOperation.copyAsset.bind(assetOperation);
@@ -51,6 +79,7 @@ class AssetManager extends EventEmitter {
     refreshAsset = assetOperation.refreshAsset.bind(assetOperation);
     refreshAssetOnly = assetOperation.refreshAssetOnly.bind(assetOperation);
     reimportAsset = assetOperation.reimportAsset.bind(assetOperation);
+    changeOriginOf = assetOperation.changeOriginOf.bind(assetOperation);
     renameAsset = assetOperation.renameAsset.bind(assetOperation);
     removeAsset = assetOperation.removeAsset.bind(assetOperation);
     moveAsset = assetOperation.moveAsset.bind(assetOperation);
@@ -167,8 +196,13 @@ class AssetManager extends EventEmitter {
         };
     }
 
+    onAssetDeleted(listener: (info: IAssetInfo) => void): () => void {
+        return this.onAssetRemoved(listener);
+    }
+
     // ------------- 实例化方法 ------------
     private _initialized = false;
+    private _visibleAssets = new Map<string, IAssetInfo>();
 
     async init() {
         if (this._initialized) {
@@ -178,14 +212,19 @@ class AssetManager extends EventEmitter {
         assetDBManager.on('db-removed', this._onAssetDBRemoved);
         // 每轮启动 ready 后都清理进度监听，支持不重新 init 的 stop/start。
         assetDBManager.on('assets:ready', this._removeProgressListeners);
+        assetDBManager.on('assets:refresh-finish', this._onAssetsRefreshed);
+        if (assetDBManager.ready) this._syncVisibleAssets(false);
         this._initialized = true;
     }
 
     destroyed() {
         this.resetMovePreflights();
+        resetAssetImportPlans();
         assetDBManager.removeListener('db-created', this._onAssetDBCreated);
         assetDBManager.removeListener('db-removed', this._onAssetDBRemoved);
         assetDBManager.removeListener('assets:ready', this._removeProgressListeners);
+        assetDBManager.removeListener('assets:refresh-finish', this._onAssetsRefreshed);
+        this._visibleAssets.clear();
         this._initialized = false;
     }
 
@@ -223,6 +262,15 @@ class AssetManager extends EventEmitter {
     }
 
     _onAssetDBRemoved(db: AssetDB) {
+        if (!assetDBManager.ready) {
+            assetManager._visibleAssets.clear();
+        } else {
+            const prefix = `db://${db.options.name}/`;
+            for (const [uuid, info] of assetManager._visibleAssets) {
+                if (info.url.startsWith(prefix)) assetManager._visibleAssets.delete(uuid);
+            }
+        }
+        dropLiveAliasIndex(db);
         db.removeListener('unresponsive', onUnResponsive);
         // 移除启动阶段的进度追踪监听器
         db.removeListener('add', assetManager._onAssetAdd);
@@ -239,6 +287,7 @@ class AssetManager extends EventEmitter {
      * 每轮 ready 后调用，清理不再需要的监听器。
      */
     private _removeProgressListeners = () => {
+        this._syncVisibleAssets(false);
         for (const name in assetDBManager.assetDBMap) {
             const db = assetDBManager.assetDBMap[name];
             if (db) {
@@ -248,6 +297,51 @@ class AssetManager extends EventEmitter {
             }
         }
     };
+
+    private _onAssetsRefreshed = () => this._syncVisibleAssets(true);
+
+    // Cache starts do not replay individual adds. A settings-only refresh can
+    // also change which scenes are visible without a single asset mutation.
+    private _syncVisibleAssets(notify: boolean): void {
+        const previous = this._visibleAssets;
+        const current = new Map<string, IAssetInfo>();
+        // Tree queries nest model-generated assets, but DB events use each
+        // child's own UUID. Index both so a refresh cannot report false deletes.
+        const remember = (info: IAssetInfo) => {
+            current.set(info.uuid, info);
+            if (info.subAssets) Object.values(info.subAssets).forEach(remember);
+        };
+        for (const info of assetQuery.queryAssetInfos({ compatibleFormat: true })) {
+            if (info.type !== 'cce.Database') remember(info);
+        }
+        this._visibleAssets = current;
+        if (!notify) return;
+        for (const [uuid, info] of previous) {
+            if (!current.has(uuid)) this.emit('onAssetRemoved', info);
+        }
+        for (const [uuid, info] of current) {
+            const before = previous.get(uuid);
+            if (!before) this.emit('onAssetAdded', info);
+            else if (before.url !== info.url) this.emit('onAssetChanged', info);
+        }
+    }
+
+    private _publishAsset(asset: IAsset, changed: boolean): void {
+        const previous = this._visibleAssets.get(asset.uuid);
+        if (!isAssetFormatCompatible(asset)) {
+            if (changed && previous) {
+                this._visibleAssets.delete(asset.uuid);
+                this.emit('onAssetRemoved', previous);
+            }
+            return;
+        }
+        const info = this._extractAssetChangeInfo(asset);
+        if (info) {
+            this._visibleAssets.set(asset.uuid, info);
+            if (changed && previous && previous.url === info.url && this.changeOriginOf(asset.uuid) === 'build-gate') return;
+            this.emit(changed && previous ? 'onAssetChanged' : 'onAssetAdded', info);
+        }
+    }
 
     private _getImportState(asset: IAsset, defaultState: 'processing' | 'success' | 'failed') {
         if (asset.invalid || asset.importError) {
@@ -282,30 +376,127 @@ class AssetManager extends EventEmitter {
         this._emitProgress(asset, 'processing');
     };
 
+    private _isMetadataScriptAsset(asset: IAsset): boolean {
+        const importer = asset.meta?.importer;
+        return importer === 'typescript'
+            || importer === 'javascript'
+            || /\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/i.test(asset.source || '');
+    }
+
+    private _reconcileAfterAssetMutation(asset: IAsset): void {
+        if (asset.source) {
+            invalidateMetaAliasCache(`${asset.source}.meta`);
+        }
+        if (this._isMetadataScriptAsset(asset)) {
+            invalidateLiveMetadata();
+            void reconcileStaleTsceneAssets();
+            return;
+        }
+        if (asset.source && isTsceneSource(asset.source)) {
+            invalidateCompiledPrefabCache(asset.uuid);
+            return;
+        }
+        const alias = readLiveAssetAlias(asset).alias;
+        if (!alias) {
+            return;
+        }
+        const dependents = getUnresolvedAliasDependents(alias);
+        if (dependents.length === 0) {
+            return;
+        }
+        const assetsDb = assetDBManager.assetDBMap.assets;
+        if (!assetsDb) {
+            return;
+        }
+        for (const depSource of dependents) {
+            const depAsset = assetsDb.path2asset?.get(depSource) ?? assetQuery.queryAsset(depSource);
+            if (depAsset?.uuid) {
+                void assetsDb.reimport(depAsset.uuid).catch((error) => {
+                    console.warn(`[tscene] Failed to reimport alias dependent ${depAsset.url}:`, error);
+                });
+            }
+        }
+    }
+
+    private _ensureEagerAlias(asset: IAsset): void {
+        if (!asset || asset._parent || asset._assetDB?.options?.name !== 'assets') return;
+        if (typeof asset.url !== 'string' || !asset.url.startsWith('db://assets/')) return;
+        if (typeof asset.source !== 'string' || !asset.source) return;
+        if (typeof asset.isDirectory === 'function' && asset.isDirectory()) return;
+        let projectPath: string | undefined;
+        try {
+            projectPath = assetConfig.data?.root;
+        } catch {
+            return;
+        }
+        if (!projectPath || resolveProjectFormatMode(projectPath) !== 'text') return;
+        const importer = asset.meta?.importer || '';
+        if (!isEligibleAliasAsset({ database: 'assets', url: asset.url, importer })) return;
+        const metaFile = `${asset.source}.meta`;
+        if (!existsSync(metaFile)) return;
+        const existing = readLiveAssetAlias(asset);
+        if (existing.alias || existing.invalidAlias !== undefined) return;
+        const allocated = allocateFreshCopyAlias(
+            asset.url,
+            asset.uuid,
+            (cand) => isLiveAliasReserved(asset._assetDB, cand),
+        );
+        try {
+            writeMetaAlias(metaFile, allocated);
+            const db = asset._assetDB as any;
+            if (db?.metaManager?.read && db?.infoManager?.add) {
+                const metaStat = statSync(metaFile);
+                db.metaManager.read(metaFile);
+                db.infoManager.add(metaFile, metaStat.mtimeMs);
+            }
+            if (asset.meta) {
+                if (!asset.meta.userData || typeof asset.meta.userData !== 'object') {
+                    asset.meta.userData = {};
+                }
+                asset.meta.userData.alias = allocated;
+            }
+            invalidateMetaAliasCache(metaFile);
+            syncLiveAliasIndex(asset._assetDB, asset, 'change');
+        } catch (error) {
+            console.warn(`[tscene] Failed to assign eager alias for ${asset.url}:`, error);
+        }
+    }
+
     _onAssetAdded = async (asset: IAsset) => {
         if (assetDBManager.ready) {
+            this._ensureEagerAlias(asset);
+            syncLiveAliasIndex(asset._assetDB, asset, 'add');
+            this._reconcileAfterAssetMutation(asset);
             this.emit('asset-add', asset);
-            this.emit('onAssetAdded', this._extractAssetChangeInfo(asset));
+            this._publishAsset(asset, false);
             console.log(`asset-add ${asset.url}`);
             return;
         }
+        syncLiveAliasIndex(asset._assetDB, asset, 'add');
         this._emitProgress(asset, 'success');
     };
     _onAssetChanged = async (asset: IAsset) => {
+        syncLiveAliasIndex(asset._assetDB, asset, 'change');
         if (assetDBManager.ready) {
+            this._reconcileAfterAssetMutation(asset);
             this.emit('asset-change', asset);
-            this.emit('onAssetChanged', this._extractAssetChangeInfo(asset));
+            this._publishAsset(asset, true);
             console.log(`asset-change ${asset.url}`);
             return;
         }
         this._emitProgress(asset, 'success');
     };
     _onAssetDeleted = async (asset: IAsset) => {
+        syncLiveAliasIndex(asset._assetDB, asset, 'delete');
         if (assetDBManager.ready) {
-            const removedInfo = this._snapshotAssetChangeInfo(asset);
+            this._reconcileAfterAssetMutation(asset);
+            const previous = this._visibleAssets.get(asset.uuid);
+            const removedInfo = isAssetFormatCompatible(asset) ? this._snapshotAssetChangeInfo(asset) ?? previous : previous;
+            this._visibleAssets.delete(asset.uuid);
             await assetHandlerManager.destroyAsset(asset);
             this.emit('asset-delete', asset);
-            this.emit('onAssetRemoved', removedInfo);
+            // A concurrent move may already have re-added the same UUID.
+            if (removedInfo && !this._visibleAssets.has(asset.uuid)) this.emit('onAssetRemoved', removedInfo);
             console.log(`asset-delete ${asset.url}`);
             return;
         }
@@ -382,6 +573,7 @@ export interface TypedAssetManager extends EventEmitter {
     onAssetAdded(listener: (info: IAssetInfo) => void): () => void;
     onAssetChanged(listener: (info: IAssetInfo) => void): () => void;
     onAssetRemoved(listener: (info: IAssetInfo) => void): () => void;
+    onAssetDeleted(listener: (info: IAssetInfo) => void): () => void;
 
     // 原有的方法
     queryAssets: typeof assetQuery.queryAssets;
@@ -395,6 +587,7 @@ export interface TypedAssetManager extends EventEmitter {
     queryUUID: typeof assetQuery.queryUUID;
     queryPath: typeof assetQuery.queryPath;
     queryUrl: typeof assetQuery.queryUrl;
+    resolveCreateTarget: typeof assetQuery.resolveCreateTarget;
     generateAvailableURL: typeof assetQuery.generateAvailableURL;
     queryDBAssetInfo: typeof assetQuery.queryDBAssetInfo;
     encodeAsset: typeof assetQuery.encodeAsset;
@@ -402,6 +595,7 @@ export interface TypedAssetManager extends EventEmitter {
     queryAssetMeta: typeof assetQuery.queryAssetMeta;
     querySubAssetName: typeof assetQuery.querySubAssetName;
     queryAssetMtime: typeof assetQuery.queryAssetMtime;
+    queryProjectFormatMode(): ProjectFormatMode;
 
     importAsset: typeof assetOperation.importAsset;
     copyAsset: typeof assetOperation.copyAsset;
@@ -411,6 +605,7 @@ export interface TypedAssetManager extends EventEmitter {
     refreshAsset: typeof assetOperation.refreshAsset;
     refreshAssetOnly: typeof assetOperation.refreshAssetOnly;
     reimportAsset: typeof assetOperation.reimportAsset;
+    changeOriginOf: typeof assetOperation.changeOriginOf;
     renameAsset: typeof assetOperation.renameAsset;
     removeAsset: typeof assetOperation.removeAsset;
     moveAsset: typeof assetOperation.moveAsset;

@@ -1,5 +1,5 @@
 export const METADATA_SCHEMA_VERSION = 2;
-export const EXTRACTOR_VERSION = '2.0.0';
+export const EXTRACTOR_VERSION = '2.1.0';
 export const PROBE_VERSION = '1.0.0';
 
 export const BUILTIN_MANIFEST_RELATIVE_PATH = 'bin/components.builtin.manifest.json';

@@ -1,7 +1,10 @@
 import { BaseService, queryRegisteredService, register, Service, ServiceEvents } from './core';
+import { canvasRevision } from './core/canvas-revision';
 import { Component, instantiate, Node, Scene } from 'cc';
 import { componentOperation } from './prefab/component';
-import { nodeOperation } from './prefab/node';
+import { protectsPrefabWrites } from './source-digest';
+import { getRootSourceDigest } from './component/explicit-state';
+import { nodeOperation, type IApplyPrefabInfo } from './prefab/node';
 import { prefabUtils } from './prefab/utils';
 import type {
     IApplyPrefabChangesParams,
@@ -19,13 +22,19 @@ import type {
 } from '../../common';
 import { validateCreatePrefabParams, validateNodePathParams } from './prefab/validate-params';
 import { sceneUtils } from './scene/utils';
-import { Rpc } from '../rpc';
-import { PrefabUndoHelper } from './prefab/prefab-undo';
+import { PrefabUndoHelper, type IPrefabReloadPreserveState } from './prefab/prefab-undo';
+import { captureUnwrapSideEffects } from './undo/commands/prefab-unwrap-command';
 import { PrefabSoftReloadScheduler } from './prefab/soft-reload';
 import type { IEditorSessionService, IEditorSessionSnapshot } from './core/editor-session';
 
 function getCurrentEditorSession(): IEditorSessionSnapshot {
     return queryRegisteredService<IEditorSessionService>('Editor')?.getEditorSession() ?? { uuid: null, generation: 0 };
+}
+
+interface DeferredDiskReloadEvent {
+    deleted: boolean;
+    preserveUndoHistory: boolean;
+    editorSession: IEditorSessionSnapshot;
 }
 
 @register('Prefab')
@@ -41,6 +50,9 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         },
         (uuid) => ServiceEvents.emit('prefab:asset-reload', uuid),
         getCurrentEditorSession,
+        undefined,
+        undefined,
+        () => this._shouldPreserveUndoHistory(),
     );
     private _undo = new PrefabUndoHelper();
     private _utils = prefabUtils;
@@ -51,22 +63,20 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * 将节点转换为预制体资源
      */
     async createPrefabFromNode(params: ICreatePrefabFromNodeParams): Promise<INode> {
+        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
+        const endWrite = canvasRevision.beginWrite();
         try {
             await this._softReload.waitForIdle();
 
             validateCreatePrefabParams(params);
 
             const nodeUuid = EditorExtends.Node.getNodeUuidByPathOrThrow(params.nodePath);
-
-            const assetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [params.dbURL]);
-            if (!params.overwrite && assetInfo && assetInfo.type === 'cc.Prefab') {
-                throw new Error(`已有同名 ${assetInfo.url} 预制体。操作冲突，禁止重试相同命令。请尝试重命名或检查目录。`);
-            }
-
             const sourceNode = EditorExtends.Node.getNode(nodeUuid) as Node | null;
             const before = this._undo.captureSnapshot(sourceNode);
             const node: Node | null = await this.createPrefabAssetFromNode(nodeUuid, params.dbURL, {
                 overwrite: !!params.overwrite,
+                expectedTargetUrl: params.expectedTargetUrl,
+                expectedDigest: params.expectedDigest,
             });
 
             if (!node) {
@@ -78,6 +88,8 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         } catch (e) {
             console.error(`创建预制体失败: 节点路径: ${params.nodePath} 资源 URL: ${params.dbURL} 错误信息:`, e);
             throw e;
+        } finally {
+            endWrite();
         }
     }
 
@@ -85,6 +97,8 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * 将节点的修改应用回预制体资源
      */
     async applyPrefabChanges(params: IApplyPrefabChangesParams): Promise<boolean> {
+        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
+        const endWrite = canvasRevision.beginWrite();
         try {
             await this._softReload.waitForIdle();
             validateNodePathParams(params);
@@ -95,51 +109,61 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
                 throw new Error(`该节点 '${params.nodePath}' 不是预制体`);
             }
 
-            const before = this._undo.captureSnapshot(node);
-            const prefabAssetUuid = prefabInfo.asset?._uuid;
-            const shouldWaitForReload = !!prefabAssetUuid
-                && nodeOperation.assetToNodesMap.has(prefabAssetUuid)
-                && await Service.Editor.hasOpen();
-            const reloadWaiter = prefabAssetUuid && shouldWaitForReload
-                ? this._softReload.waitForAssetReload(prefabAssetUuid)
-                : null;
-            if (prefabAssetUuid) {
-                this._undo.preserveUndoHistoryForPrefabReload(prefabAssetUuid, getCurrentEditorSession());
-            }
-            try {
-                const applyInfo = await nodeOperation.applyPrefab(node.uuid);
-                if (!applyInfo) {
-                    reloadWaiter?.cancel();
-                    if (prefabAssetUuid) {
-                        this._undo.cancelPreserveUndoHistoryForPrefabReload(prefabAssetUuid);
-                    }
-                    return false;
-                }
+            return await this.applyWithUndo(node, params.nodePath, prefabInfo.asset?._uuid,
+                'prefab:apply', 'Apply Prefab Changes', () => nodeOperation.applyPrefab(node.uuid));
+        } catch (e) {
+            console.error(`应用回预制体资源失败: 节点路径: ${params.nodePath} 错误信息:`, e);
+            throw e;
+        } finally {
+            endWrite();
+        }
+    }
 
-                await reloadWaiter?.promise;
-                const afterNode = this._undo.findNode(params.nodePath, node.uuid);
-                const after = this._undo.captureSnapshot(afterNode);
-                this._undo.pushApplyCommand(
-                    'prefab:apply',
-                    'Apply Prefab Changes',
-                    before,
-                    after,
-                    applyInfo.assetUuid,
-                    applyInfo.assetSource,
-                    applyInfo.oldPrefabContent,
-                    applyInfo.newPrefabContent,
-                );
-                return true;
-            } catch (error) {
+    private async applyWithUndo(
+        node: Node, nodePath: string, prefabAssetUuid: string | undefined,
+        type: string, label: string, apply: () => Promise<IApplyPrefabInfo | null>,
+    ): Promise<boolean> {
+        const before = this._undo.captureSnapshot(node);
+        const shouldWaitForReload = !!prefabAssetUuid
+            && nodeOperation.assetToNodesMap.has(prefabAssetUuid)
+            && await Service.Editor.hasOpen();
+        const reloadWaiter = prefabAssetUuid && shouldWaitForReload
+            ? this._softReload.waitForAssetReload(prefabAssetUuid)
+            : null;
+        if (prefabAssetUuid) {
+            this._undo.preserveUndoHistoryForPrefabReload(prefabAssetUuid, getCurrentEditorSession());
+        }
+        try {
+            const applyInfo = await apply();
+            if (!applyInfo) {
                 reloadWaiter?.cancel();
                 if (prefabAssetUuid) {
                     this._undo.cancelPreserveUndoHistoryForPrefabReload(prefabAssetUuid);
                 }
-                throw error;
+                return false;
             }
-        } catch (e) {
-            console.error(`应用回预制体资源失败: 节点路径: ${params.nodePath} 错误信息:`, e);
-            throw e;
+
+            await reloadWaiter?.promise;
+            const afterNode = this._undo.findNode(nodePath, node.uuid);
+            const after = this._undo.captureSnapshot(afterNode);
+            this._undo.pushApplyCommand(
+                type,
+                label,
+                before,
+                after,
+                applyInfo.assetUuid,
+                applyInfo.assetSource,
+                applyInfo.oldPrefabContent,
+                applyInfo.newPrefabContent,
+                applyInfo.sourceDigest,
+            );
+            return true;
+        } catch (error) {
+            reloadWaiter?.cancel();
+            if (prefabAssetUuid) {
+                this._undo.cancelPreserveUndoHistoryForPrefabReload(prefabAssetUuid);
+            }
+            throw error;
         }
     }
 
@@ -147,6 +171,8 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * 重置节点到预制体原始状态
      */
     async revertToPrefab(params: IRevertToPrefabParams): Promise<boolean> {
+        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
+        const endWrite = canvasRevision.beginWrite();
         try {
             await this._softReload.waitForIdle();
             validateNodePathParams(params);
@@ -160,6 +186,8 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         } catch (e) {
             console.error(`重置节点到预制体原始状态失败：节点路径 ${params.nodePath} 错误信息:`, e);
             throw e;
+        } finally {
+            endWrite();
         }
     }
 
@@ -167,6 +195,8 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * 解耦预制体实例，使其成为普通节点
      */
     async unpackPrefabInstance(params: IUnpackPrefabInstanceParams): Promise<INode> {
+        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
+        const endWrite = canvasRevision.beginWrite();
         try {
             await this._softReload.waitForIdle();
             validateNodePathParams(params);
@@ -177,14 +207,17 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
             }
 
             const before = this._undo.captureSnapshot(node);
+            const sideEffects = captureUnwrapSideEffects(Service.Editor?.getRootNode?.() as Node | null, node);
             this.unWrapPrefabInstance(node.uuid, !!params.recursive);
             const afterNode = this._undo.findNode(params.nodePath, node.uuid);
             const after = this._undo.captureSnapshot(afterNode);
-            this._undo.pushUnwrapCommand('prefab:unpack', 'Unpack Prefab Instance', before, after, !!params.recursive);
+            this._undo.pushUnwrapCommand('prefab:unpack', 'Unpack Prefab Instance', before, after, !!params.recursive, sideEffects);
             return await sceneUtils.generateNodeDump(node) as INode;
         } catch (e) {
             console.error(`解耦为普通节点失败：节点路径 ${params.nodePath} 是否递归: ${params.recursive} 错误信息:`, e);
             throw e;
+        } finally {
+            endWrite();
         }
     }
 
@@ -205,19 +238,24 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * 解绑预制体实例，使其成为普通节点
      */
     async unlinkPrefab(params: IUnlinkPrefabParams): Promise<boolean> {
+        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
+        const endWrite = canvasRevision.beginWrite();
         try {
             await this._softReload.waitForIdle();
             validateNodePathParams(params);
             const node = EditorExtends.Node.getNodeByPathOrThrow(params.nodePath);
             const before = this._undo.captureSnapshot(node);
+            const sideEffects = captureUnwrapSideEffects(Service.Editor?.getRootNode?.() as Node | null, node);
             this.unWrapPrefabInstance(node.uuid, !!params.removeNested);
             const afterNode = this._undo.findNode(params.nodePath, node.uuid);
             const after = this._undo.captureSnapshot(afterNode);
-            this._undo.pushUnwrapCommand('prefab:unlink', 'Unlink Prefab', before, after, !!params.removeNested);
+            this._undo.pushUnwrapCommand('prefab:unlink', 'Unlink Prefab', before, after, !!params.removeNested, sideEffects);
             return true;
         } catch (e) {
             console.error(`解绑预制体失败：节点路径 ${params.nodePath} 是否递归: ${params.removeNested} 错误信息:`, e);
             throw e;
+        } finally {
+            endWrite();
         }
     }
 
@@ -246,7 +284,68 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
     }
 
     public onEditorDisposed() {
+        this._deferredDiskReloadEvents.clear();
         this._softReload.invalidate();
+    }
+
+    private diskReloadActive = false;
+    private _diskReloadWaiters = new Set<() => void>();
+    private _deferredDiskReloadEvents = new Map<string, DeferredDiskReloadEvent>();
+
+    // Keep the uncontended beginWrite synchronous. Recheck both gates after every wait.
+    private _writeBlocked(): boolean {
+        return !!canvasRevision.swapGate() || (this.diskReloadActive && protectsPrefabWrites());
+    }
+
+    private async _awaitWriteReady(waitForDiskReload: boolean): Promise<void> {
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        if (waitForDiskReload && this.diskReloadActive) {
+            await new Promise<void>(resolve => this._diskReloadWaiters.add(resolve));
+        }
+    }
+
+    /** A soft reload is scheduled or running, or the editor is reloading from disk. */
+    public get reloadPending(): boolean {
+        return this.diskReloadActive || this._softReload.pending;
+    }
+
+    public setDiskReloadActive(active: boolean): void {
+        if (active && !protectsPrefabWrites()) return;
+        this.diskReloadActive = active;
+        if (active) {
+            this._softReload.suspend();
+            return;
+        }
+        this._softReload.resume();
+        const waiters = [...this._diskReloadWaiters];
+        this._diskReloadWaiters.clear();
+        for (const resolve of waiters) resolve();
+        if (this._deferredDiskReloadEvents.size) {
+            const pending = [...this._deferredDiskReloadEvents];
+            this._deferredDiskReloadEvents.clear();
+            void this._flushDeferredDiskReloadEvents(pending);
+        }
+    }
+
+    private async _flushDeferredDiskReloadEvents(pending: [string, DeferredDiskReloadEvent][]) {
+        if (!await Service.Editor.hasOpen()) return;
+        const current = getCurrentEditorSession();
+        for (const [uuid, entry] of pending) {
+            const { uuid: owner, generation } = entry.editorSession;
+            if (owner !== current.uuid || generation !== current.generation || !nodeOperation.assetToNodesMap.has(uuid)) continue;
+            if (this.diskReloadActive) {
+                // A second import started while checking the editor. Keep its newer events.
+                if (!this._deferredDiskReloadEvents.has(uuid)) this._deferredDiskReloadEvents.set(uuid, entry);
+            } else {
+                this._scheduleAssetEvent(uuid, entry);
+            }
+        }
+    }
+
+    public invalidateSoftReload() {
+        this._deferredDiskReloadEvents.clear();
+        this._softReload.invalidate('Editor reloaded from disk');
     }
 
     public onNodeRemoved(node: Node) {
@@ -287,7 +386,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * @param url
      * @param options
      */
-    public async createPrefabAssetFromNode(nodeUUID: string, url: string, options = { overwrite: true }): Promise<Node | null> {
+    public async createPrefabAssetFromNode(nodeUUID: string, url: string, options: { overwrite: boolean; expectedDigest?: string; expectedTargetUrl?: string } = { overwrite: true }): Promise<Node | null> {
         return await nodeOperation.createPrefabAssetFromNode(nodeUUID, url, options);
     }
 
@@ -402,43 +501,106 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
     }
 
     public async revertRemovedComponent(nodeUUID: string, fileID: string) {
-        const node = EditorExtends.Node.getNode(nodeUUID) as Node | null;
-        const before = this._undo.captureSnapshot(node);
-        await componentOperation.revertRemovedComponent(nodeUUID, fileID);
-        const after = this._undo.captureSnapshot(EditorExtends.Node.getNode(nodeUUID) as Node | null);
-        this._undo.pushNodeStructureCommand('prefab:revert-removed-component', 'Revert Removed Component', before, after);
+        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
+        const endWrite = canvasRevision.beginWrite();
+        try {
+            const node = EditorExtends.Node.getNode(nodeUUID) as Node | null;
+            const before = this._undo.captureSnapshot(node);
+            await componentOperation.revertRemovedComponent(nodeUUID, fileID);
+            const after = this._undo.captureSnapshot(EditorExtends.Node.getNode(nodeUUID) as Node | null);
+            this._undo.pushNodeStructureCommand('prefab:revert-removed-component', 'Revert Removed Component', before, after);
+        } finally {
+            endWrite();
+        }
     }
 
     public async applyRemovedComponent(nodeUUID: string, fileID: string) {
-        const node = EditorExtends.Node.getNode(nodeUUID) as Node | null;
-        const before = this._undo.captureSnapshot(node);
-        await componentOperation.applyRemovedComponent(nodeUUID, fileID);
-        const after = this._undo.captureSnapshot(EditorExtends.Node.getNode(nodeUUID) as Node | null);
-        this._undo.pushNodeStructureCommand('prefab:apply-removed-component', 'Apply Removed Component', before, after);
+        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
+        const endWrite = canvasRevision.beginWrite();
+        try {
+            const protectedWrite = protectsPrefabWrites();
+            if (protectedWrite) await this._softReload.waitForIdle();
+            const node = EditorExtends.Node.getNode(nodeUUID) as Node | null;
+            if (protectedWrite && node) {
+                // Removed components belong to the outermost instance, including nested overrides.
+                const root = prefabUtils.getOutMostPrefabInstanceInfo(node).outMostPrefabInstanceNode;
+                const asset = root?.['_prefab']?.asset;
+                if (root && asset && getRootSourceDigest(asset.data)) {
+                    await this.applyWithUndo(root, EditorExtends.Node.getNodePath(root), asset._uuid,
+                        'prefab:apply-removed-component', 'Apply Removed Component',
+                        async () => (await componentOperation.doApplyRemovedComponent(nodeUUID, fileID))?.applyInfo ?? null);
+                    return;
+                }
+            }
+            const before = this._undo.captureSnapshot(node);
+            await componentOperation.applyRemovedComponent(nodeUUID, fileID);
+            const after = this._undo.captureSnapshot(EditorExtends.Node.getNode(nodeUUID) as Node | null);
+            this._undo.pushNodeStructureCommand('prefab:apply-removed-component', 'Apply Removed Component', before, after);
+        } finally {
+            endWrite();
+        }
     }
 
-    public async onAssetChanged(uuid: string) {
+    /** @internal */
+    private _shouldPreserveUndoHistory(): boolean {
+        return protectsPrefabWrites() || Boolean(
+            Service.Undo?.isDirty?.() || Service.Undo?.hasActiveRecording?.() || Service.Undo?.isGroupActive?.(),
+        );
+    }
+
+    private _shouldSkipExternalSoftReload(
+        uuid: string, reloadState: IPrefabReloadPreserveState, session: IEditorSessionSnapshot,
+    ): boolean {
+        if (!protectsPrefabWrites()) return false;
+        const owner = reloadState.editorSession;
+        if (reloadState.preserveUndoHistory && (!owner
+            || (owner.uuid === session.uuid && owner.generation === session.generation))) return false;
+        if (uuid.includes('@')) return false;
+
+        // SceneSync owns external text edits. Keep the loaded digest until it can compare it with disk.
+        let hasData = false;
+        for (const node of nodeOperation.assetToNodesMap.get(uuid) ?? []) {
+            if (node.isValid === false) continue;
+            const data = node['_prefab']?.asset?.data;
+            if (!data) continue;
+            if (getRootSourceDigest(data)) return true;
+            hasData = true;
+        }
+        // Loaded JSON prefabs have no digest. Unknown/deleted assets stay protected.
+        return !hasData;
+    }
+
+    private _scheduleAssetEvent(uuid: string, entry: DeferredDiskReloadEvent) {
+        this._softReload.schedule({
+            ...(entry.deleted ? { deletedUuid: uuid } : { changedUuid: uuid }),
+            preserveUndoHistory: entry.preserveUndoHistory,
+            editorSession: entry.editorSession,
+        });
+    }
+
+    private async _deferOrSchedule(uuid: string, deleted: boolean) {
         const reloadState = this._undo.consumePreserveUndoHistoryForPrefabReload(uuid);
         const session = getCurrentEditorSession();
-        // prefab 资源的变动，softReload场景
-        if (nodeOperation.assetToNodesMap.has(uuid) && await Service.Editor.hasOpen()) {
-            this._softReload.schedule({
-                changedUuid: uuid,
-                preserveUndoHistory: reloadState.preserveUndoHistory || !!Service.Undo?.isDirty?.(),
-                editorSession: reloadState.editorSession ?? { uuid: session.uuid, generation: session.generation },
-            });
-        }
+        if (this._shouldSkipExternalSoftReload(uuid, reloadState, session)) return;
+        const open = !this.diskReloadActive && nodeOperation.assetToNodesMap.has(uuid) && await Service.Editor.hasOpen();
+        if (!this.diskReloadActive && !open) return;
+        const previous = this._deferredDiskReloadEvents.get(uuid);
+        const entry = {
+            deleted,
+            preserveUndoHistory: !!previous?.preserveUndoHistory || reloadState.preserveUndoHistory || this._shouldPreserveUndoHistory(),
+            editorSession: reloadState.editorSession ?? previous?.editorSession ?? { uuid: session.uuid, generation: session.generation },
+        };
+        // The import may have started during hasOpen().
+        if (this.diskReloadActive) this._deferredDiskReloadEvents.set(uuid, entry);
+        else if (nodeOperation.assetToNodesMap.has(uuid)) this._scheduleAssetEvent(uuid, entry);
     }
 
-    public async onAssetDeleted(uuid: string) {
-        this._undo.consumePreserveUndoHistoryForPrefabReload(uuid);
-        const session = getCurrentEditorSession();
-        if (nodeOperation.assetToNodesMap.has(uuid) && await Service.Editor.hasOpen()) {
-            this._softReload.schedule({
-                deletedUuid: uuid,
-                editorSession: session,
-            });
-        }
+    public onAssetChanged(uuid: string) {
+        return this._deferOrSchedule(uuid, false);
+    }
+
+    public onAssetDeleted(uuid: string) {
+        return this._deferOrSchedule(uuid, true);
     }
 
     /**

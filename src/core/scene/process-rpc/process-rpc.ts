@@ -1,5 +1,6 @@
 // process-rpc.ts
 import { ChildProcess } from 'child_process';
+import { toWireErrorDetails } from './wire-error';
 
 /**
  * RPC 消息类型
@@ -17,6 +18,8 @@ interface RpcResponse {
     type: 'response';
     result?: any;
     error?: string;
+    errorCode?: string;
+    errorDetails?: Record<string, unknown>;
 }
 
 interface RpcNotify {
@@ -120,8 +123,19 @@ export class ProcessRPC<TModules extends Record<string, any>> {
      * 重置消息注册
      */
     public dispose() {
+        this.close('RPC connection disposed');
+    }
+
+    /**
+     * 断开进程，并以 reason 拒绝所有仍在等待响应的请求
+     */
+    public detach(reason = 'RPC process detached') {
+        this.close(reason);
+    }
+
+    private close(reason: string) {
         // A replaced Worker must reject in-flight calls, otherwise the shared command queue never drains.
-        for (const [id, callback] of this.callbacks) callback({ id, type: 'response', error: 'RPC connection disposed' });
+        for (const [id, callback] of this.callbacks) callback({ id, type: 'response', error: reason });
         this.callbacks.clear();
         this.process?.off('message', this.onMessageBind);
         this.process?.off('disconnect', this.onDisconnectBind);
@@ -153,18 +167,25 @@ export class ProcessRPC<TModules extends Record<string, any>> {
 
         // 远程请求
         if (msg.type === 'request') {
+            const requester = this.process;
             const { id, module, method, args } = msg;
             const target = this.handlers[module];
             if (!target || typeof target[method] !== 'function') {
-                this.reply({ id, type: 'response', error: `Method not found: ${module}.${method}` });
+                this.replyTo(requester, { id, type: 'response', error: `Method not found: ${module}.${method}` });
                 return;
             }
 
             try {
                 const result = await target[method](...(args || []));
-                this.reply({ id, type: 'response', result });
+                this.replyTo(requester, { id, type: 'response', result });
             } catch (e: any) {
-                this.reply({ id, type: 'response', error: e?.message || String(e) });
+                const errorCode = typeof e?.code === 'string' ? e.code : undefined;
+                const errorDetails = toWireErrorDetails(e?.errorDetails);
+                this.replyTo(requester, {
+                    id, type: 'response', error: e?.message || String(e),
+                    ...(errorCode ? { errorCode } : {}),
+                    ...(errorDetails ? { errorDetails } : {}),
+                });
             }
         }
 
@@ -187,16 +208,16 @@ export class ProcessRPC<TModules extends Record<string, any>> {
         }
     }
 
-    /**
-     * 回复
-     * @param msg
-     * @private
-     */
-    private reply(msg: RpcResponse) {
-        if (!this.process) {
-            throw new Error('未挂载进程');
+    /** A reverse request may outlive its worker. Its reply belongs only to the original connection. */
+    private replyTo(requester: ChildProcess | NodeJS.Process | undefined, msg: RpcResponse): void {
+        if (!requester || this.process !== requester || requester.connected === false) {
+            return;
         }
-        this.process.send?.(msg);
+        try {
+            requester.send?.(msg);
+        } catch {
+            // The IPC channel closed between the connection check and the send.
+        }
     }
 
     /**
@@ -226,7 +247,13 @@ export class ProcessRPC<TModules extends Record<string, any>> {
                 if (res.ok) {
                     const rpcRes = (await res.json()) as RpcResponse;
                     if (rpcRes.error) {
-                        throw new Error(rpcRes.error);
+                        const err = new Error(rpcRes.error);
+                        if (typeof rpcRes.errorCode === 'string' && rpcRes.errorCode) {
+                            Object.assign(err, { code: rpcRes.errorCode });
+                        }
+                        const errorDetails = toWireErrorDetails(rpcRes.errorDetails);
+                        if (errorDetails) Object.assign(err, { errorDetails });
+                        throw err;
                     }
                     return rpcRes.result;
                 }
@@ -235,6 +262,11 @@ export class ProcessRPC<TModules extends Record<string, any>> {
         }
 
         return new Promise((resolve, reject) => {
+            // A detached process can never answer: fail now instead of leaving a callback and its timer behind.
+            if (!this.process) {
+                reject(new Error('RPC 尚未挂载进程且未开启 Web 模式'));
+                return;
+            }
             const id = ++this.msgId;
 
             const req: RpcRequest = {
@@ -254,13 +286,19 @@ export class ProcessRPC<TModules extends Record<string, any>> {
 
             this.callbacks.set(id, (res) => {
                 if (timer) clearTimeout(timer);
-                if (res.error) reject(new Error(res.error));
-                else resolve(res.result);
+                if (res.error) {
+                    const err = new Error(res.error);
+                    if (typeof res.errorCode === 'string' && res.errorCode) {
+                        Object.assign(err, { code: res.errorCode });
+                    }
+                    const errorDetails = toWireErrorDetails(res.errorDetails);
+                    if (errorDetails) Object.assign(err, { errorDetails });
+                    reject(err);
+                } else {
+                    resolve(res.result);
+                }
             });
 
-            if (!this.process) {
-                throw new Error('RPC 尚未挂载进程且未开启 Web 模式');
-            }
             this.process.send?.(req);
         });
     }

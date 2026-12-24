@@ -1,8 +1,10 @@
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import * as decode from '../decode';
 import { convertAssets, rewriteAssetUrlReferences } from '../convert';
 import { buildAssetIndex } from '../asset-index';
+import { loadFormatDefaults } from '../defaults';
 import { resolveProjectFormatMode } from '../format-registry';
 
 const ENGINE_PATH = resolve(__dirname, '../../../../packages/engine');
@@ -52,6 +54,211 @@ describe('convertAssets migration regressions and safety invariants', () => {
                 chmodSync(dir, 0o755);
             } catch { /* ignore */ }
             rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    function projectWithScenes(unknown = false) {
+        const projectPath = createTempProject({ sceneFormat: 'json' });
+        tempDirs.push(projectPath);
+        for (const [i, name] of ['Main', 'Other'].entries()) {
+            const scene = JSON.parse(EMPTY_SCENE_JSON(name));
+            if (i && unknown) {
+                scene[1]._components = [{ __id__: 2 }];
+                scene.push({ __type__: 'abCDefghIJKlmnopQrStuvw', node: { __id__: 1 } });
+            }
+            const path = join(projectPath, 'assets', name + '.scene');
+            writeFileSync(path, JSON.stringify(scene));
+            writeFileSync(path + '.meta', JSON.stringify({ uuid: '8f9f621e-600f-4ec4-b854-dfdbaa77e54' + i, importer: 'scene' }));
+        }
+        return { projectPath, enginePath: ENGINE_PATH };
+    }
+
+    function exportWithAlias() {
+        const target = projectWithScenes();
+        const image = join(target.projectPath, 'assets/hero.png');
+        const uuid = '11111111-1111-4111-8111-111111111111';
+        const frame = uuid + '@spriteFrame';
+        writeFileSync(image, 'image');
+        writeFileSync(image + '.meta', JSON.stringify({
+            importer: 'image', uuid, userData: {},
+            subMetas: { spriteFrame: { id: 'spriteFrame', name: 'spriteFrame', importer: 'sprite-frame', uuid: frame } },
+        }));
+        const scene = JSON.parse(EMPTY_SCENE_JSON());
+        scene[1]._components = [{ __id__: 2 }];
+        scene.push({ __type__: 'cc.Sprite', node: { __id__: 1 }, _spriteFrame: { __uuid__: frame } });
+        writeFileSync(join(target.projectPath, 'assets/Main.scene'), JSON.stringify(scene));
+        const out = join(target.projectPath, 'out/scenes');
+        return { target, out, meta: image + '.meta', first: join(out, 'Main.tscene') };
+    }
+
+    test.each([false, true])('--out restores earlier output and leaves aliases untouched on a later write failure (overwrite %s)', overwrite => {
+        const { target, out, meta, first } = exportWithAlias();
+        const before = readFileSync(meta);
+        const oldBytes = Buffer.from([0xff, 0xfe, 0x00, 0x0d, 0x0a]);
+        const blocked = join(out, 'Other.tscene');
+        mkdirSync(blocked, { recursive: true });
+        if (overwrite) writeFileSync(first, oldBytes);
+
+        const result = convertAssets(target, { target: 'assets', out });
+        expect(result).toMatchObject({ status: 'error', committed: false, message: expect.stringMatching(/^Export failed:/) });
+        expect(result).not.toHaveProperty('writtenFiles');
+        if (overwrite) expect(readFileSync(first)).toEqual(oldBytes);
+        else expect(existsSync(first)).toBe(false);
+        expect(readFileSync(meta)).toEqual(before);
+        expect(existsSync(blocked)).toBe(true);
+    });
+
+    test('--out rolls back a partially applied alias and removes only newly created output directories', () => {
+        const { target, out, meta } = exportWithAlias();
+        const before = readFileSync(meta);
+        const fs = require('node:fs');
+        const write = fs.writeFileSync;
+        const spy = jest.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+            write(file, data, options);
+            if (typeof file === 'number' && String(data).includes('"alias"')) throw new Error('alias write failed');
+        });
+        try {
+            const result = convertAssets(target, { target: 'assets', out });
+            expect(result).toMatchObject({ status: 'error', committed: false, message: 'Export failed: alias write failed' });
+            expect(result).not.toHaveProperty('writtenFiles');
+            expect(readFileSync(meta)).toEqual(before);
+            expect(existsSync(join(target.projectPath, 'out'))).toBe(false);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    test.each(['delete', 'ineffective delete', 'restore'])('--out reports only the output left by a failed rollback %s', failure => {
+        const { target, out, meta, first } = exportWithAlias();
+        const before = readFileSync(meta);
+        mkdirSync(join(out, 'Other.tscene'), { recursive: true });
+        const fs = require('node:fs');
+        const remove = fs.rmSync;
+        const write = fs.writeFileSync;
+        if (failure === 'restore') writeFileSync(first, 'original');
+        const spy = failure !== 'restore'
+            ? jest.spyOn(fs, 'rmSync').mockImplementation((file, options) => {
+                if (file === first && failure === 'ineffective delete') return;
+                if (file === first) throw new Error('cannot delete');
+                return remove(file, options);
+            })
+            : jest.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+                if (file === first && Buffer.isBuffer(data)) throw new Error('cannot restore');
+                return write(file, data, options);
+            });
+        try {
+            expect(convertAssets(target, { target: 'assets', out })).toMatchObject({
+                status: 'error', committed: false, message: expect.stringContaining('incomplete rollback'),
+                writtenFiles: [first],
+            });
+            expect(readFileSync(first, 'utf8')).toContain('asset://hero');
+            expect(readFileSync(meta)).toEqual(before);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    test('strict migration and export leave mixed incomplete projects byte-identical and unlocked', () => {
+        const target = projectWithScenes(true);
+        const { projectPath } = target;
+        const bytes = () => ['assets/Main.scene', 'assets/Other.scene', 'assets/Main.scene.meta', 'assets/Other.scene.meta',
+            'settings/cocos.config.json'].map(path => readFileSync(join(projectPath, path)));
+        const before = bytes();
+        const args = { inPlace: true, requireComplete: true, quantize: true };
+        const dry = convertAssets(target, { ...args, dryRun: true });
+        expect(existsSync(join(projectPath, 'temp'))).toBe(false);
+        const strict = convertAssets(target, args);
+        expect(strict).toMatchObject({ status: 'incomplete', committed: false, migration: { dryRun: false }, diagnostics: dry.diagnostics });
+        expect(strict.quantize).toEqual(dry.quantize);
+        expect(strict.files.map(f => f.status).sort()).toEqual(['incomplete', 'ok']);
+        expect(strict.files.map(f => f.from).sort()).toEqual(['assets/Main.scene', 'assets/Other.scene']);
+        const out = join(projectPath, 'out');
+        expect(convertAssets(target, { target: 'assets', out, requireComplete: true })).toMatchObject({ status: 'incomplete', committed: false });
+        for (const path of ['temp', 'out', 'assets/Main.tscene', 'assets/Other.tscene']) expect(existsSync(join(projectPath, path))).toBe(false);
+        expect(bytes()).toEqual(before);
+        expect(convertAssets(target, { inPlace: true })).toMatchObject({ status: 'incomplete', committed: true });
+    });
+
+    test.each([true, false])('preflights every retained header before writing (with sources %s)', mixed => {
+        const projectPath = mixed ? projectWithScenes().projectPath : createTempProject();
+        if (!mixed) tempDirs.push(projectPath);
+        const config = join(projectPath, 'settings/cocos.config.json');
+        const before = existsSync(config) && readFileSync(config);
+        const invalid = ['format: tscene\nx: [', '- item', 'x: 1', 'format: tprefab', 'format: tscene\nversion: 2', 'format: tscene'];
+        const paths = invalid.map((_, i) => 'assets/' + i + '.tscene');
+        invalid.forEach((text, i) => writeFileSync(join(projectPath, paths[i]), text));
+        writeFileSync(join(projectPath, 'assets/valid.tscene'), '\uFEFFformat: tscene\nNode:\n  Unresolved: {}\n');
+        const run = (dryRun: boolean) => convertAssets({ projectPath, enginePath: ENGINE_PATH }, { inPlace: true, requireComplete: true, dryRun });
+        const fs = require('node:fs');
+        const read = fs.readFileSync;
+        const spy = jest.spyOn(fs, 'readFileSync').mockImplementation((file, ...rest) => {
+            if (String(file).replace(/\\/g, '/').endsWith(paths[5])) throw new Error('permission denied');
+            return read(file, ...rest);
+        });
+        try {
+            const dry = run(true);
+            expect(dry).toMatchObject({ committed: false, status: 'error' });
+            expect(run(false)).toEqual(dry);
+            expect(dry.diagnostics.map(d => d.file).sort()).toEqual(paths);
+            expect(dry.files.map(f => f.from).sort()).toEqual(paths);
+            expect(existsSync(join(projectPath, 'temp'))).toBe(false);
+            expect(existsSync(config) && readFileSync(config)).toEqual(before);
+        } finally {
+            spy.mockRestore();
+        }
+        paths.forEach(path => rmSync(join(projectPath, path)));
+        expect(run(false)).toMatchObject({ committed: true, status: 'ok' });
+    });
+
+    test.each(['rollback', 'cleanup', 'config-only'])('reports only surviving recovery paths after %s failure', failure => {
+        const target = projectWithScenes();
+        const fs = require('node:fs');
+        const rename = fs.renameSync;
+        const remove = fs.rmSync;
+        if (failure === 'config-only') {
+            remove(join(target.projectPath, 'assets'), { recursive: true });
+            mkdirSync(join(target.projectPath, 'assets'));
+        }
+        const move = jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+            if (failure === 'rollback' && (/Other\.scene$/.test(String(from)) || String(from).includes('convert-backup'))) throw new Error('rename');
+            return rename(from, to);
+        });
+        const cleanup = jest.spyOn(fs, 'rmSync').mockImplementation((path, opts) => {
+            if (failure !== 'rollback' && /convert-(backup|journal)/.test(String(path))) throw new Error('cleanup');
+            return remove(path, opts);
+        });
+        try {
+            const result = convertAssets(target, { inPlace: true });
+            expect(result.committed).toBe(failure !== 'rollback');
+            expect(result.status).toBe(failure === 'rollback' ? 'error' : 'ok');
+            expect(existsSync(result.journalPath!)).toBe(true);
+            if (failure === 'config-only') expect(result.backupDir).toBeUndefined();
+            else expect(existsSync(result.backupDir!)).toBe(true);
+        } finally {
+            move.mockRestore();
+            cleanup.mockRestore();
+        }
+    });
+
+    test.each(['scene', 'prefab'])('--out checks %s semantics before writing the destination', kind => {
+        const projectPath = createTempProject();
+        tempDirs.push(projectPath);
+        const target = join(projectPath, 'assets', 'Main.' + kind);
+        const out = join(projectPath, 'Main.t' + kind);
+        writeFileSync(target, kind === 'scene' ? EMPTY_SCENE_JSON() : SIMPLE_PREFAB_JSON('Main'));
+        const original = decode.tsceneToSceneJson;
+        const decoder = jest.spyOn(decode, 'tsceneToSceneJson').mockImplementation((text, options) => {
+            const result = original(text, options);
+            if (result.ok) result.objects[1]._name = 'Corrupted';
+            return result;
+        });
+        try {
+            const result = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { target, out });
+            expect(result.status).toBe('error');
+            expect(result.files[0].message).toMatch(/differs semantically.*_name/);
+            expect(existsSync(out)).toBe(false);
+        } finally {
+            decoder.mockRestore();
         }
     });
 
@@ -168,7 +375,13 @@ describe('convertAssets migration regressions and safety invariants', () => {
         const toText = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { to: 'text', inPlace: true });
         expect(toText.status).toBe('ok');
         const text = readFileSync(join(projectPath, 'assets/Level.tscene'), 'utf8');
-        expect(text).toContain('_skyColorLDR: [0.452588, 0.607642, 0.755699, 0]');
+        // Engines that declare @sceneProperty pair the two stored colors under one public field.
+        if (loadFormatDefaults().classes.get('cc.AmbientInfo')?.byName.get('_skyColorLDR')?.projection === 'ldr') {
+            expect(text).toContain('skyColor:');
+            expect(text).toContain('ldr: [0.452588, 0.607642, 0.755699, 0]');
+        } else {
+            expect(text).toContain('_skyColorLDR: [0.452588, 0.607642, 0.755699, 0]');
+        }
         expect(text).not.toContain('_skyColorHDR');
         expect(text).not.toContain('_groundAlbedoHDR');
 
@@ -396,7 +609,7 @@ describe('convertAssets migration regressions and safety invariants', () => {
         const journal = join(projectPath, 'temp/tscene-convert-journal-999-1.json');
         writeFileSync(journal, JSON.stringify({ version: 1, status: 'pending' }), 'utf8');
         const blockedByJournal = convertAssets({ projectPath, enginePath: ENGINE_PATH }, { to: 'json', inPlace: true });
-        expect(blockedByJournal.status).toBe('error');
+        expect(blockedByJournal).toMatchObject({ status: 'error', committed: false, journalPath: journal });
         expect(blockedByJournal.message).toContain('Unresolved conversion journal');
     });
 

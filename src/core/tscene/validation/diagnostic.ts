@@ -1,6 +1,7 @@
 import type { CoverageReason } from '../../metadata';
 import { assetOccurrences } from '../asset-paths';
 import { DiagnosticCode, DIAGNOSTICS } from '../codes';
+import { loadFormatDefaults } from '../defaults';
 import { JsonObject, JsonValue, SceneDocument, SceneTree, SourceMap, SourceText } from '../document';
 import { parseYamlSubset, YValue, yamlPointerAt } from '../yaml-subset';
 
@@ -17,7 +18,10 @@ export interface Diagnostic {
     componentCid?: string;
     objectIndex?: number | null;
     field?: string;
+    detail?: string;
     candidates?: string[];
+    related?: { file: string; line?: number };
+    fixable?: boolean;
     coverageReason?: CoverageReason;
     byteAffecting?: boolean;
     prefabInternal?: true;
@@ -148,7 +152,13 @@ export class Reporter {
     ) {
         const objectIndex = path[0] as number;
         const owner = this.owners.get(objectIndex);
-        const field = path.length > 1 ? String(path[1]) : undefined;
+        const rawField = path.length > 1 ? String(path[1]) : undefined;
+        let field = rawField;
+        if (this.document.format === 'tscene' && rawField !== undefined) {
+            const cid = this.document.objects[objectIndex]?.__type__;
+            const table = typeof cid === 'string' ? loadFormatDefaults().classes.get(cid) : undefined;
+            field = table?.byName.get(rawField)?.public ?? rawField;
+        }
         let offset = this.locate(path, target);
         let pointer = this.document.sourcePointer(path);
         if (offset === null || pointer === null) {
@@ -157,6 +167,13 @@ export class Reporter {
                 offset ??= fallback.offset;
                 pointer ??= fallback.pointer;
             }
+        }
+        if (this.document.format === 'tscene' && offset !== null && pointer === null) {
+            if (this.textYamlRoot === undefined) {
+                const parsed = parseYamlSubset(this.document.json.source.text);
+                this.textYamlRoot = parsed.ok ? parsed.value : null;
+            }
+            pointer = this.textYamlRoot ? yamlPointerAt(this.textYamlRoot, offset) : null;
         }
         this.diagnostics.push(
             diagnostic(code, message, this.file, this.document.json.source, offset, pointer, {

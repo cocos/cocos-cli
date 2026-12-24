@@ -33,6 +33,7 @@ import type {
 } from '../../common';
 import { NodeEventType } from '../../common';
 import { BaseService, register, Service } from './core';
+import type { UndoService } from './undo';
 import type { IEditorSessionService } from './core/editor-session';
 import { ServiceEvents } from './core/global-events';
 import { Rpc } from '../rpc';
@@ -115,6 +116,11 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
 
     private _idleTask(): IReflectionProbeTaskState {
         return { revision: 0, logs: [], taskId: null, status: 'idle', remaining: [], total: 0, completed: 0, results: [], failures: [] };
+    }
+
+    /** A bake or clear task is running. */
+    public get isBaking(): boolean {
+        return this._baking;
     }
 
     private _publish(message?: string, level: 'info' | 'error' = 'info'): void {
@@ -500,8 +506,7 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
             if (results.length && options.saveScene !== false) {
                 this._assertBeforeDeadline(deadline, 'batch scene save');
                 if (source) { this.assertSceneIdentity(source); }
-await Service.Editor.save({});
-Service.Undo.markSaved();
+                await Service.Editor.save({});
             }
 
             this.broadcast('reflection-probe:bake-all-end', results.length, failures.length);
@@ -684,7 +689,6 @@ Service.Undo.markSaved();
                 this._assertClearBeforeDeadline(deadline, 'scene save');
                 await Service.Editor.save({});
                 sceneSaved = true;
-                Service.Undo.markSaved();
             }
             return {
                 sceneUrl: options.sceneUrl,
@@ -823,18 +827,29 @@ Service.Undo.markSaved();
             component.cubemap = textureCube;
             this._notifyCubemapChanged(node, component);
             await Service.Engine.repaintInEditMode();
+            const undo = Service.Undo as UndoService;
+            const before = options.saveScene && undo.hasOnlyActiveRecording(commandId)
+                ? { checkpoint: undo.createCheckpoint(), revision: undo.getHistoryRevision() }
+                : undefined;
             if (options.saveScene) {
                 if (options.source) { this.assertSceneIdentity(options.source); }
                 this._assertBeforeDeadline(deadline, 'scene save');
                 await Service.Editor.save({});
                 sceneSaved = true;
             }
-            await Service.Undo.endRecording(commandId);
-            if (options.saveScene) {
-                // Editor.save marks the command that existed before this
-                // recording was finalized. Advance the saved checkpoint to
-                // the newly committed bake command so Pink is not left dirty.
-                Service.Undo.markSaved();
+            const saved = before && undo.createCheckpoint();
+            const unchanged = before && saved && undo.hasOnlyActiveRecording(commandId)
+                && undo.getHistoryRevision() === before.revision
+                && saved.generation === before.checkpoint.generation && saved.commandId === before.checkpoint.commandId;
+            await undo.endRecording(commandId);
+            // Snapshot capture can yield. Only this recording may have advanced history since serialization.
+            if (before && unchanged && !undo.hasActiveRecording() && !undo.isGroupActive() && !undo.isApplying()) {
+                const after = undo.createCheckpoint();
+                const delta = undo.getHistoryRevision() - before.revision;
+                if (after.generation === before.checkpoint.generation) {
+                    if (delta === 1 && after.commandId === commandId) undo.markSaved(after);
+                    if (delta === 0 && after.commandId === before.checkpoint.commandId) undo.markSaved(before.checkpoint);
+                }
             }
             return { applied: true, saved: options.saveScene };
         } catch (error) {

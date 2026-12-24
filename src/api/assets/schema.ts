@@ -113,6 +113,7 @@ export const SchemaAssetInfo: z.ZodType<any> = z.lazy(() => z.object({
 // Asset query related // 资源查询相关
 export const SchemaDataKeys = z.array(z.string().min(1)).optional().describe('List of asset information fields to query'); // 需要查询的资源信息字段列表
 export const SchemaQueryAssetsOption = z.object({
+    compatibleFormat: z.boolean().optional().describe('Limit project scenes and prefabs to the active sceneFormat (default true). Pass false to include all formats.'),
     ccType: z.union([z.string().min(1), z.array(z.string().min(1))]).optional().describe('Asset type, e.g. "cc.ImageAsset", can be single or array'), // 资源类型，如 "cc.ImageAsset"，可以是单个或数组
     isBundle: z.boolean().optional().describe('Whether to filter asset bundle information'), // 是否筛选 asset bundle 信息
     importer: z.union([z.string().min(1), z.array(z.string().min(1))]).optional().describe('Importer name, can be single or array'), // 导入器名称，可以是单个或数组

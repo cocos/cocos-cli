@@ -166,6 +166,7 @@ export async function createNodeByAsset(info: {
             break;
         case 'cc.Prefab':
             {
+                await Rpc.getInstance().request('textAssetHost', 'assertAssetFormatAllowed', [uuid]);
                 asset = await loadAny<Prefab>(uuid);
                 node = instantiate(asset);
                 newCanvasRequired = newCanvasRequired || Boolean(node && getPrefabCanvasRequired(node));
@@ -335,6 +336,7 @@ export async function queryCanvasRequiredByAsset(info: {
     workMode?: string,
 }): Promise<boolean> {
     if (info.type === 'cc.Prefab') {
+        await Rpc.getInstance().request('textAssetHost', 'assertAssetFormatAllowed', [info.uuid]);
         const prefab = await loadCachedOrAny<Prefab>(info.uuid);
         const node = instantiate(prefab) as Node;
         try {

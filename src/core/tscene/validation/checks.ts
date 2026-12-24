@@ -4,7 +4,9 @@ import { DiagnosticCode } from '../codes';
 import { loadFormatDefaults } from '../defaults';
 import { JsonDocument, JsonObject, JsonValue, jsonPointer } from '../document';
 import { createAssetIndexLookup, isAssetReferenceObject, ReferenceDiagnostic, resolveAssetReferences } from '../ref-resolver';
+import { parseYamlSubset, YEntry, YValue } from '../yaml-subset';
 import { intendedFields } from '../suggest';
+import { isValueTypeObject } from '../values';
 import { Diagnostic, diagnostic, locateInJson, Path, Reporter } from './diagnostic';
 
 const MAX_ARRAY_LENGTH = 0xffffffff;
@@ -69,7 +71,7 @@ function resolveAssetEntry(value: JsonObject, assets: AssetIndex): AssetEntry | 
     return undefined;
 }
 
-export function checkReferences(reporter: Reporter, assets: AssetIndex): ReferenceDiagnostic[] {
+export function checkObjectReferences(reporter: Reporter) {
     const objects = reporter.document.objects;
     const path: Path = [];
     const visitIdRefs = (value: JsonValue) => {
@@ -109,11 +111,26 @@ export function checkReferences(reporter: Reporter, assets: AssetIndex): Referen
         }
         path.pop();
     });
+}
 
-    const resolved = resolveAssetReferences(objects as unknown as JsonValue, createAssetIndexLookup(assets), {
-        preferProjectAlias: reporter.document.format === 'tscene',
-    });
+export function checkReferences(reporter: Reporter, assets: AssetIndex): ReferenceDiagnostic[] {
+    checkObjectReferences(reporter);
+    const objects = reporter.document.objects;
+    const lookup = createAssetIndexLookup(assets);
+    const text = reporter.document.format === 'tscene';
+    const options = { preferProjectAlias: text, allowBareInternalPath: text };
+    const defaults = text ? loadFormatDefaults() : undefined;
+    const resolved = resolveAssetReferences(objects as unknown as JsonValue, lookup, options);
     for (const refDiag of resolved.diagnostics) {
+        if (defaults && typeof refDiag.path[0] === 'number' && typeof refDiag.path[1] === 'string') {
+            const cid = objects[refDiag.path[0]]?.__type__;
+            const table = typeof cid === 'string' ? defaults.classes.get(cid) : undefined;
+            const key = refDiag.path[1];
+            if (table && !table.custom && !reporter.document.written(refDiag.path[0], key)
+                && (table.byAlias.has(key) || table.byName.get(key)?.projection === 'ldr')) {
+                continue;
+            }
+        }
         reporter.report(refDiag.code, refDiag.message, refDiag.path, 'value', {
             severity: refDiag.severity,
             ...(refDiag.candidates?.length ? { candidates: refDiag.candidates } : {}),
@@ -188,6 +205,15 @@ export function checkJsonAssetReferences(
 }
 
 const ROOTS = new Set(['cc.Object', 'cc.ValueType']);
+const STRICT_ASSET_TYPE_CIDS = new Set([
+    'cc.Material',
+    'cc.EffectAsset',
+    'cc.Texture2D',
+    'cc.TextureCube',
+    'cc.RenderTexture',
+    'cc.SpriteFrame',
+    'cc.ImageAsset',
+]);
 const PREFAB_BOOKKEEPING = new Set([
     'cc.PrefabInfo',
     'cc.PrefabInstance',
@@ -206,7 +232,49 @@ function coverageReasonForClass(cls: ClassInfo, semanticsMatched: boolean): Cove
     return !semanticsMatched ? 'semantics-mismatch' : 'class-open';
 }
 
+// Inline values have an author pointer but no entry in the flat scene range table.
+function textLocation(reporter: Reporter) {
+    let root: YValue | undefined;
+    return (path: Path, side: 'key' | 'value') => {
+        const { document } = reporter;
+        const pointer = document.sourcePointer(path);
+        if (!document.tscene || !pointer) return {};
+        const source = document.json.source;
+        if (!root) {
+            const parsed = parseYamlSubset(source.text);
+            if (!parsed.ok) return {};
+            root = parsed.value;
+        }
+        let node: YValue | undefined = root;
+        let keyStart: number | undefined;
+        for (const part of pointer.slice(1).split('/')) {
+            const key = part.replace(/~1/g, '/').replace(/~0/g, '~');
+            if (node?.kind === 'map') {
+                const entry: YEntry | undefined = node.entries.find(e => e.key === key);
+                keyStart = entry?.keyRange.start;
+                node = entry?.value;
+            } else if (node?.kind === 'seq') {
+                node = node.items[Number(key)];
+                keyStart = undefined;
+            } else return {};
+        }
+        if (!node) return {};
+        const offset = side === 'key' && keyStart !== undefined ? keyStart : node.range.start;
+        return { offset, ...source.position(offset) };
+    };
+}
+
+export interface FieldCheckerOptions {
+    userScriptDriftSeverity?: 'error' | 'warning';
+}
+
+export const SCRIPT_DRIFT_CODES: ReadonlySet<DiagnosticCode> = new Set([
+    DiagnosticCode.FIELD_UNKNOWN, DiagnosticCode.TYPE_MISMATCH, DiagnosticCode.ENUM_OUT_OF_RANGE,
+    DiagnosticCode.BITMASK_INVALID, DiagnosticCode.OVERRIDE_FIELD_INVALID,
+]);
+
 export class FieldChecker {
+    private readonly locateText: ReturnType<typeof textLocation>;
     private readonly ancestry = new Map<string, { cids: Set<string>; kind: ClassInfo['kind']; complete: boolean } | null>();
     private readonly intended = new Map<string, Map<string, string[]>>();
 
@@ -214,7 +282,18 @@ export class FieldChecker {
         private readonly reporter: Reporter,
         private readonly metadata: MetadataView,
         private readonly assets: AssetIndex,
-    ) {}
+        private readonly options: FieldCheckerOptions = {},
+    ) {
+        this.locateText = textLocation(reporter);
+    }
+
+    private downgradeUserDriftFrom(start: number, isUserScript: boolean) {
+        if (!isUserScript || this.options.userScriptDriftSeverity !== 'warning') return;
+        for (let i = start; i < this.reporter.diagnostics.length; i++) {
+            const item = this.reporter.diagnostics[i];
+            if (SCRIPT_DRIFT_CODES.has(item.code)) item.severity = 'warning';
+        }
+    }
 
     private lineage(cid: string) {
         if (this.ancestry.has(cid)) return this.ancestry.get(cid)!;
@@ -248,13 +327,38 @@ export class FieldChecker {
         if ([target.value.cid, ...target.value.cidAliases].some(cid => lineage.cids.has(cid))) return true;
         if (lineage.kind !== target.value.kind) return false;
         if (KIND_ROOTS[lineage.kind] === target.value.cid) return true;
-        return lineage.complete ? false : undefined;
+        if (lineage.complete) return false;
+        const targetLineage = this.lineage(target.value.cid);
+        if (
+            (STRICT_ASSET_TYPE_CIDS.has(target.value.cid) || STRICT_ASSET_TYPE_CIDS.has(actual))
+            && actual !== 'cc.Asset'
+            && lineage.cids.has('cc.Asset')
+            && targetLineage?.cids.has('cc.Asset')
+        ) {
+            return false;
+        }
+        return undefined;
     }
 
     checkAll(skipTypes: ReadonlySet<string> = new Set()) {
         const path: Path = [];
         this.reporter.document.objects.forEach((object, index) => {
             if (index === 0 || skipTypes.has(object.__type__ as string)) return;
+            if (object.__type__ === 'cc.Node' || object.__type__ === 'cc.Scene' || object.__type__ === 'cc.MountedComponentsInfo') {
+                const key = object.__type__ === 'cc.MountedComponentsInfo' ? 'components' : '_components';
+                const refs = object[key];
+                if (Array.isArray(refs)) refs.forEach((ref, item) => {
+                    const target = isObject(ref) && typeof ref.__id__ === 'number' ? this.reporter.document.objects[ref.__id__] : undefined;
+                    const cid = target?.__type__;
+                    if (typeof cid !== 'string') return;
+                    const cls = this.lineage(cid);
+                    if (cls && cls.kind !== 'component' && !cls.cids.has('cc.Component')) {
+                        this.reporter.report(DiagnosticCode.TYPE_MISMATCH, `${cid} is not a Component`, [index, key, item]);
+                    }
+                });
+            }
+            if (typeof object.__type__ !== 'string') return;
+            if (this.reporter.document.tscene && !this.reporter.document.json.rangeOf(object)) return;
             path.push(index);
             this.checkObject(object.__type__ as string, object, path, true);
             path.pop();
@@ -296,6 +400,12 @@ export class FieldChecker {
             return;
         }
 
+        const start = this.reporter.diagnostics.length;
+        const malformed = this.checkOverrideField(cls, cid, propertyPath, value, path);
+        if (!malformed) this.downgradeUserDriftFrom(start, Boolean(cls.source));
+    }
+
+    private checkOverrideField(cls: ClassInfo, cid: string, propertyPath: readonly unknown[], value: JsonValue, path: Path) {
         const names = propertyPath.map(String);
         const first = this.fieldFor(cls, names[0]);
         if (!first) {
@@ -332,6 +442,7 @@ export class FieldChecker {
                             `${cid}.${at}.length must be a non-negative integer; found ${describe(value)}`,
                             path,
                         );
+                        return true; // Malformed array lengths cannot be preserved as script drift.
                     }
                     return;
                 }
@@ -417,12 +528,14 @@ export class FieldChecker {
     }
 
     private checkObject(cid: string, object: JsonObject, path: Path, topLevel: boolean) {
+        const { document } = this.reporter;
+        const classPath = topLevel && !document.tscene ? [...path, '__type__'] : path;
         const found = this.metadata.getClass({ cid });
         if (found.status === 'unknown') {
             this.reporter.report(
                 DiagnosticCode.METADATA_INSUFFICIENT,
                 `Class ${cid} metadata is unavailable (${found.detail}); its fields are not checked`,
-                topLevel ? [...path, '__type__'] : path,
+                classPath,
                 'value',
                 { coverageReason: found.reason, byteAffecting: true },
             );
@@ -432,7 +545,7 @@ export class FieldChecker {
             this.reporter.report(
                 DiagnosticCode.METADATA_INSUFFICIENT,
                 `Class ${cid} is not registered (missing or unregistered script); its fields are not checked`,
-                topLevel ? [...path, '__type__'] : path,
+                classPath,
                 'value',
                 { coverageReason: 'roster-open', byteAffecting: false },
             );
@@ -443,7 +556,7 @@ export class FieldChecker {
             this.reporter.report(
                 DiagnosticCode.PENDING_IMPORT,
                 `Component "${cls.name || cid}" (${cls.missingMetaScript}) has no .meta UUID yet; import the project before converting to JSON to avoid runtime Error 3817`,
-                topLevel ? [...path, '__type__'] : path,
+                classPath,
                 'value',
                 { severity: 'warning' },
             );
@@ -452,34 +565,36 @@ export class FieldChecker {
             this.reporter.report(
                 DiagnosticCode.METADATA_INSUFFICIENT,
                 `Fields of ${cid} are not checked: ${cls.coverageReason ?? cls.fieldCoverage}`,
-                topLevel ? [...path, '__type__'] : path,
+                classPath,
                 'value',
                 { coverageReason: coverageReasonForClass(cls, this.metadata.info.semanticsMatched), byteAffecting: false },
             );
             return;
         }
+        const start = this.reporter.diagnostics.length;
         for (const key of Object.keys(object)) {
             if (key === '__type__' || key === '__editorExtras__') continue;
+            // The decoder materializes defaults and bookkeeping that have no authored value.
+            if (topLevel && document.tscene && !document.written(path[0] as number, key)) continue;
             const value = object[key];
             const field = this.fieldFor(cls, key);
             if (!field) {
-                const typo = cls.fieldCoverage === 'complete' && this.reporter.document.tscene && this.reporter.document.json.memberRange(object, key)
-                    ? intendedFields(cls, key).map(name => cls.fields[name]?.public ?? name)
-                    : [];
-                if (typo.length) {
-                    const candidates = [...new Set(typo)];
+                if (cls.fieldCoverage === 'complete' && this.reporter.document.tscene) {
+                    const candidates = [...new Set(intendedFields(cls, key).map(name => cls.fields[name]?.public ?? name))];
+                    const hint = candidates.length ? `; did you mean ${candidates.map(name => `"${name}"`).join(', ')}?` : '';
+                    const fieldPath = [...path, key];
                     this.reporter.report(
                         DiagnosticCode.FIELD_UNKNOWN,
-                        `${cls.name || cid} has no field "${key}", so its value ${clip(value)} is ignored; did you mean ${candidates.map(name => `"${name}"`).join(', ')}?`,
-                        [...path, key],
+                        `${cls.name || cid} has no field "${key}", so its value ${clip(value)} is ignored${hint}`,
+                        fieldPath,
                         'key',
-                        { candidates },
+                        { ...(candidates.length ? { candidates } : {}), ...(!topLevel && this.locateText(fieldPath, 'key')) },
                     );
                 } else if (cls.fieldCoverage === 'complete') {
                     let byKey = this.intended.get(cls.cid);
                     if (!byKey) this.intended.set(cls.cid, (byKey = new Map()));
                     let intended = byKey.get(key);
-                    if (!intended) byKey.set(key, (intended = intendedFields(cls, key)));
+                    if (!intended) byKey.set(key, (intended = intendedFields(cls, key, false)));
                     const saved = intended
                         .map(name => [name, ...cls.fields[name].aliases].find(savedKey => Object.prototype.hasOwnProperty.call(object, savedKey)))
                         .find(Boolean);
@@ -548,9 +663,12 @@ export class FieldChecker {
                 }
             }
             path.push(key);
-            this.checkValue(effectiveType, value, path);
+            if (!(value === null && effectiveType.kind === 'class' && field.default.kind === 'static' && field.default.value === null)) {
+                this.checkValue(effectiveType, value, path);
+            }
             path.pop();
         }
+        this.downgradeUserDriftFrom(start, Boolean(cls.source));
     }
 
     private sameValue(a: JsonValue, b: JsonValue): boolean {
@@ -597,7 +715,7 @@ export class FieldChecker {
                 }
                 const symbols = Object.values(type.symbols);
                 if (symbols.includes(value)) return;
-                if (type.dynamic) {
+                if (type.dynamic && typeof value === 'number') {
                     this.reporter.report(
                         DiagnosticCode.METADATA_INSUFFICIENT,
                         `${JSON.stringify(value)} is not a known symbol of a dynamic enum; cannot verify statically`,
@@ -672,6 +790,11 @@ export class FieldChecker {
     }
 
     private checkClass(cid: string, value: JsonValue, path: Path) {
+        const defaults = loadFormatDefaults();
+        if (defaults.valueTypes[cid]) {
+            if (!isValueTypeObject(value, cid, defaults)) this.mismatch(`a complete inline ${cid}`, value, path);
+            return;
+        }
         if (value === null) return;
         if (!isObject(value)) {
             this.mismatch(cid, value, path);
@@ -680,7 +803,11 @@ export class FieldChecker {
         if ('__id__' in value) {
             const target = typeof value.__id__ === 'number' ? this.reporter.document.objects[value.__id__] : undefined;
             if (!target) return;
-            const ok = this.compatible(target.__type__ as string, cid);
+            if (typeof target.__type__ !== 'string') {
+                this.mismatch(cid, value, path);
+                return;
+            }
+            const ok = this.compatible(target.__type__, cid);
             if (ok === false) {
                 this.reporter.report(DiagnosticCode.TYPE_MISMATCH, `Expected ${cid}, the reference points to ${target.__type__}`, path);
             } else if (ok === undefined) {

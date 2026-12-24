@@ -57,7 +57,7 @@ function resolvePublicNames(ctor: Constructor, values: string[], rule: ClassRule
     const taken = new Set<string>(values);
     const publicNames = new Map<string, string>();
     for (const name of values) {
-        const rulePublic = rule.fields[name]?.public;
+        const rulePublic = ctor[Symbol.for('cc.sceneProperties')]?.[name]?.name ?? rule.fields[name]?.public;
         if (rulePublic && rulePublic !== name) {
             publicNames.set(name, rulePublic);
             taken.add(rulePublic);
@@ -139,9 +139,12 @@ function captureClassInstance(cc: any, entry: InstanceCaptureEntry, serialize: R
 
     const attrs = cc.CCClass.Attr.getClassAttrs(ctor);
     const publicNames = resolvePublicNames(ctor, values, rule);
+    const annotations = ctor[Symbol.for('cc.sceneProperties')];
     const fields: InstanceFieldInfo[] = [];
     for (const name of values) {
         const publicName = publicNames.get(name)!;
+        const projection = annotations && publicName !== name ? annotations[name]?.projection ?? 'direct' : undefined;
+        if (projection && cls.fields[name]) cls.fields[name].public = publicName;
         let fieldDefault: InstanceDefault;
         if (first && second && Object.prototype.hasOwnProperty.call(first[0], name) && first[0][name] !== undefined) {
             const a = expandOwnedObjects(first, first[0][name], new Set([0]));
@@ -164,8 +167,15 @@ function captureClassInstance(cc: any, entry: InstanceCaptureEntry, serialize: R
             || (declaredType.kind === 'array' && declaredType.element.kind === 'class')
         );
         const symbols = typed ? undefined : readDeclaredSymbols(attrs, publicName !== name ? [name, publicName] : [name]);
+        if (projection && symbols?.kind === 'enum' && cls.fields[name]) {
+            cls.fields[name].type = {
+                kind: 'enum', dynamic: false,
+                symbols: Object.fromEntries(symbols.entries.map(item => [item.name, item.value])),
+            };
+        }
         fields.push({
             name,
+            ...(projection ? { projection } : {}),
             public: publicName,
             default: fieldDefault,
             ...(typeof alias === 'string' && alias ? { alias } : {}),

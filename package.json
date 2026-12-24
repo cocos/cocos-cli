@@ -594,6 +594,10 @@
             "types": "./dist/lib/tscene/tscene.d.ts",
             "default": "./dist/lib/tscene/tscene.js"
         },
+        "./host/lib/tscene/sync": {
+            "types": "./dist/lib/tscene/sync.d.ts",
+            "default": "./dist/lib/tscene/sync.js"
+        },
         "./host/lib/simulator/simulator": {
             "types": "./dist/lib/simulator/simulator.d.ts",
             "default": "./dist/lib/simulator/simulator.js"

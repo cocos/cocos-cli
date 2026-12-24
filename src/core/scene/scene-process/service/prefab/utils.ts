@@ -63,8 +63,9 @@ function pushNestedPrefab(nestedPrefabNode: Node, root: Node, paths: string[]) {
 
 class PrefabUtil {
     public static PrefabState = PrefabState;
-    private assetTargetMapCache: Map<Node, {}> = new Map();
-    private prefabAssetNodeInstanceMap: Map<PrefabInfo, Node> = new Map(); // 用于PrefabAsset根节点实例化数据缓存，用于diff对比
+    // Detached serialization copies must not remain reachable through the lookup caches.
+    private assetTargetMapCache = new WeakMap<Node, {}>();
+    private prefabAssetNodeInstanceMap = new WeakMap<PrefabInfo, Node>(); // 用于PrefabAsset根节点实例化数据缓存，用于diff对比
 
     public getPrefab(node: Node): PrefabInfo | null {
         return node['_prefab'];
@@ -105,8 +106,8 @@ class PrefabUtil {
     }
 
     public clearCache() {
-        this.assetTargetMapCache.clear();
-        this.prefabAssetNodeInstanceMap.clear();
+        this.assetTargetMapCache = new WeakMap();
+        this.prefabAssetNodeInstanceMap = new WeakMap();
     }
 
     public removePrefabAssetNodeInstanceCache(prefabInfo: PrefabInfo) {
@@ -260,9 +261,11 @@ class PrefabUtil {
         return null;
     }
 
-    public getPrefabForSerialize(node: Node, quiet: boolean | undefined = undefined) {
+    public getPrefabForSerialize(node: Node, quiet?: boolean, prepare?: (copy: Node) => void) {
         // deep clone, since we don't want the given node changed by codes below
         const cloneNode = instantiate(node);
+        // Prepare overrides on the same detached copy that will be serialized.
+        prepare?.(cloneNode);
         // 在修改节点prefabInfo时先去掉mountedChild的挂载信息
         this.removeMountedRootInfo(cloneNode);
 
@@ -339,8 +342,16 @@ class PrefabUtil {
         };
     }
 
-    public addPrefabInfo(node: Node, rootNode: Node, prefab: Prefab | undefined) {
-        return EditorExtends.PrefabUtils.addPrefabInfo(node, rootNode, prefab);
+    public addPrefabInfo(
+        node: Node,
+        rootNode: Node,
+        prefab: Prefab | undefined,
+        opts?: {
+            nodeFileIdGenerator?: (node: Node) => string;
+            compFileIdGenerator?: (comp: Component, index: number) => string;
+        },
+    ) {
+        return EditorExtends.PrefabUtils.addPrefabInfo(node, rootNode, prefab, opts);
     }
 
     public walkNode(node: Node, handle: (node: Node, isChild: boolean) => boolean | void, isChild = false) {
@@ -364,7 +375,7 @@ class PrefabUtil {
      * 注意这个不会影响现有节点数据，但生成的预制体，会有部分外部引用数据被清理
      * @param {*} nodeUUID
      */
-    public generatePrefabDataFromNode(nodeUUID: string | Node) {
+    public generatePrefabDataFromNode(nodeUUID: string | Node, prepare?: (copy: Node) => void) {
         let node: Node | null = null;
         if (typeof nodeUUID === 'string') {
             node = EditorExtends.Node.getNode(nodeUUID);
@@ -375,7 +386,7 @@ class PrefabUtil {
         if (!node) {
             return null;
         }
-        const { prefab, clearedReference } = this.getPrefabForSerialize(node);
+        const { prefab, clearedReference } = this.getPrefabForSerialize(node, undefined, prepare);
         if (!prefab) {
             return null;
         }

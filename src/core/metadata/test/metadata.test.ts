@@ -10,11 +10,14 @@ import {
     MetadataProvider,
     prepareBuiltinManifest,
     resolveEngineIdentity,
+    resolveFieldOnClass,
     runIsolatedRuntimeExtraction,
     sha256,
     stableJson,
 } from '../index';
 import * as runtimeHost from '../runtime/host';
+import { projectedLdr } from '../scene-property';
+import type { ClassInfo } from '../types';
 import { indexChunkSources, normalizeSourceKey } from '../runtime/worker';
 
 const CLI_ROOT = resolve(__dirname, '../../../..');
@@ -498,5 +501,41 @@ export class Weapon extends Component {
         expect(Object.keys(result.builtinClasses).length).toBeGreaterThanOrEqual(350);
         expect(result.failedModules).toEqual([]);
         expect(result.builtinClasses['cc.Sprite']).toBeDefined();
+    });
+});
+
+describe('@sceneProperty public projection', () => {
+    test('a public name shared by paired HDR and LDR storage resolves to the HDR field', () => {
+        const field = (name: string) => ({
+            public: name, aliases: [], editorOnly: false,
+            type: { kind: 'primitive' as const, name: 'number' as const },
+            default: { kind: 'static' as const, value: 1 },
+        });
+        const cls: ClassInfo = {
+            cid: 'cc.Lamp', cidAliases: [], name: 'cc.Lamp', short: 'Lamp', kind: 'component', base: 'cc.Component',
+            fieldCoverage: 'complete',
+            fields: { _powerLDR: field('power'), _powerHDR: field('power'), _range: field('range') },
+            instance: {
+                constructible: true,
+                fields: [
+                    { name: '_powerLDR', public: 'power', projection: 'ldr', default: { kind: 'static', json: '2' } },
+                    { name: '_powerHDR', public: 'power', projection: 'hdr', default: { kind: 'static', json: '1000' } },
+                    { name: '_range', public: 'range', projection: 'direct', default: { kind: 'static', json: '1' } },
+                ],
+            },
+        };
+        expect(resolveFieldOnClass(cls, { public: 'power' }).map(item => item.serialized)).toEqual(['_powerHDR']);
+        expect(resolveFieldOnClass(cls, { public: 'range' }).map(item => item.serialized)).toEqual(['_range']);
+        expect(resolveFieldOnClass({ ...cls, instance: undefined }, { public: 'power' }).map(item => item.serialized))
+            .toEqual(['_powerLDR', '_powerHDR']);
+    });
+
+    test('an HDR number converts to LDR by the ratio of the two engine defaults', () => {
+        expect(projectedLdr(32500, 65000, 1.5)).toBe(0.75);
+        expect(projectedLdr(21000, 20000, 20000)).toBe(21000);
+        expect(projectedLdr(5, 0, 1)).toBe(5);
+        const color = { x: 0.3, y: 0.4, z: 0.5, w: 1 };
+        expect(projectedLdr(color, color, color)).toBe(color);
+        expect(projectedLdr(null, null, null)).toBeNull();
     });
 });

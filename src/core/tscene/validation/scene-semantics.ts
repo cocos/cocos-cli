@@ -1,11 +1,12 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { MetadataView } from '../../metadata';
 import { DiagnosticCode } from '../codes';
 import { JsonObject, SceneDocument, SceneTree, TreeNode } from '../document';
 import { designResolution } from '../template';
 import { Reporter } from './diagnostic';
 
-const DEFAULT_LAYER = 1073741824;
+export const DEFAULT_LAYER = 1073741824;
 const DEFAULT_CAMERA_VISIBILITY = -325058561;
 
 const LAYER_NAMES: Readonly<Record<number, string>> = {
@@ -348,6 +349,174 @@ export function checkSceneSemantics(
                     DiagnosticCode.CANVAS_DESIGN_RESOLUTION_MISMATCH,
                     `Canvas "${label}" UITransform.contentSize [${cw}, ${ch}] != project designResolution [${dr.width}, ${dr.height}] (${dr.source}).`,
                     reportPath,
+                );
+            }
+        }
+    }
+}
+
+const KNOWN_COMPONENT_ALIASES: Readonly<Record<string, readonly string[]>> = {
+    'cc.Camera': ['cc.Camera', 'Camera'],
+    Camera: ['cc.Camera', 'Camera'],
+};
+
+function collectMetadataRequireComponents(
+    cid: string,
+    metadata?: MetadataView,
+): string[] {
+    const out: string[] = [];
+    const seenClass = new Set<string>();
+    const queue = [cid];
+    while (queue.length > 0) {
+        const cur = queue.shift()!;
+        if (seenClass.has(cur)) continue;
+        seenClass.add(cur);
+
+        if (!metadata) continue;
+        const found = metadata.getClass({ cid: cur });
+        if (found.status !== 'ok') continue;
+        const cls = found.value;
+        const reqs = cls.editor?.requireComponent;
+        if (Array.isArray(reqs)) {
+            for (const req of reqs) {
+                if (typeof req === 'string' && req.trim()) out.push(req.trim());
+            }
+        }
+        if (typeof cls.base === 'string' && cls.base && !seenClass.has(cls.base)) {
+            queue.push(cls.base);
+        }
+    }
+    return out;
+}
+
+function requirementCid(required: string, metadata: MetadataView): string {
+    const found = metadata.getClass({ cid: required });
+    if (found.status === 'ok') return found.value.cid;
+    const byName = metadata.typeCid(required);
+    if (byName.status === 'ok') return byName.cid;
+    return KNOWN_COMPONENT_ALIASES[required]?.[0] ?? required;
+}
+
+function expandTransitiveRequirements(
+    initial: readonly string[],
+    metadata: MetadataView,
+): string[] {
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    const queue = [...initial];
+    while (queue.length > 0) {
+        const req = requirementCid(queue.shift()!, metadata);
+        if (seen.has(req)) continue;
+        seen.add(req);
+        ordered.push(req);
+        for (const next of collectMetadataRequireComponents(req, metadata)) {
+            if (!seen.has(next)) queue.push(next);
+        }
+    }
+    return ordered;
+}
+
+function componentMatchesRequirement(
+    compCid: string,
+    required: string,
+    metadata?: MetadataView,
+): boolean {
+    const candidates = new Set<string>([required]);
+    if (KNOWN_COMPONENT_ALIASES[required]) {
+        for (const alias of KNOWN_COMPONENT_ALIASES[required]) candidates.add(alias);
+    }
+    if (!required.includes('.')) candidates.add(`cc.${required}`);
+    if (metadata) {
+        const resolvedCid = metadata.typeCid(required);
+        if (resolvedCid.status === 'ok') candidates.add(resolvedCid.cid);
+        const resolvedName = metadata.typeName(required);
+        if (resolvedName.status === 'ok') candidates.add(resolvedName.name);
+    }
+
+    const visited = new Set<string>();
+    const queue = [compCid];
+    while (queue.length > 0) {
+        const cur = queue.shift()!;
+        if (visited.has(cur)) continue;
+        visited.add(cur);
+        if (candidates.has(cur)) return true;
+        if (cur.startsWith('cc.') && candidates.has(cur.slice(3))) return true;
+        if (metadata) {
+            const typeName = metadata.typeName(cur);
+            if (typeName.status === 'ok' && candidates.has(typeName.name)) return true;
+            const cls = metadata.getClass({ cid: cur });
+            if (cls.status === 'ok') {
+                if (cls.value.name && candidates.has(cls.value.name)) return true;
+                if (cls.value.cid && candidates.has(cls.value.cid)) return true;
+                if (cls.value.base && !visited.has(cls.value.base)) {
+                    queue.push(cls.value.base);
+                }
+            }
+        }
+    }
+    return false;
+}
+
+function hasUnresolvedBaseChain(compCid: string, metadata: MetadataView): boolean {
+    const visited = new Set<string>();
+    let cur: string | null | undefined = compCid;
+    while (cur) {
+        if (visited.has(cur)) return false;
+        visited.add(cur);
+        if (cur === 'cc.Component' || cur === 'cc.Object' || cur === 'CCObject') return false;
+        let cls = metadata.getClass({ cid: cur });
+        if (cls.status !== 'ok') {
+            cls = metadata.getClass({ name: cur });
+        }
+        if (cls.status !== 'ok') return true;
+        cur = cls.value.base;
+    }
+    return false;
+}
+
+/**
+ * Validates `@requireComponent` declarations (from script/engine metadata) on every authored node.
+ * Skips unexpanded prefab instances and nodes with incomplete metadata or unresolved sibling class chains. Emits `error` by default (including `cocos validate`), while the
+ * build gate passes `{ severity: 'warning' }` for legacy JSON scenes.
+ */
+export function checkComponentRequirements(
+    reporter: Reporter,
+    tree: SceneTree,
+    metadata?: MetadataView,
+    _projectPath?: string,
+    options?: { severity?: 'error' | 'warning' },
+): void {
+    if (!metadata || metadata.info.tier0Status !== 'ok') return;
+    const { document } = reporter;
+    const severity = options?.severity ?? 'error';
+
+    for (const node of tree.nodes.values()) {
+        if (node.index === document.rootIndex) continue;
+        if (isInsidePrefabInstance(node)) continue;
+        const nodeLabel = node.address ?? node.name ?? `node#${node.index}`;
+
+        for (const comp of node.components) {
+            const direct = collectMetadataRequireComponents(comp.cid, metadata);
+            if (direct.length === 0) continue;
+            const requiredList = expandTransitiveRequirements(direct, metadata);
+            const typeName = metadata.typeName(comp.cid);
+            const compName = typeName.status === 'ok' ? typeName.name : comp.cid;
+
+            for (const req of requiredList) {
+                const satisfied = node.components.some(other => componentMatchesRequirement(other.cid, req, metadata));
+                if (satisfied) continue;
+                const hasUnresolvedSibling = node.components.some(
+                    other => other !== comp && hasUnresolvedBaseChain(other.cid, metadata),
+                );
+                if (hasUnresolvedSibling) continue;
+                const found = metadata.getClass({ cid: req });
+                const label = (found.status === 'ok' && found.value.name) || req;
+                reporter.report(
+                    DiagnosticCode.COMPONENT_REQUIREMENT_MISSING,
+                    `Component ${compName} on node "${nodeLabel}" requires sibling component ${label} on the same node.`,
+                    [comp.index],
+                    'value',
+                    { severity },
                 );
             }
         }

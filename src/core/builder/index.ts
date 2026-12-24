@@ -164,6 +164,7 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
         console.debug('Start build task, options:', options);
         newConsole.trackMemoryStart(`builder:build-bundle-total`);
 
+
         const builder = await createBundleBuildTask(bundleOptions);
         builder.on('update', (message: string, progress: number) => {
             newConsole.progress(`${options.platform}: ${message}`, Math.round(progress * 100), 100);

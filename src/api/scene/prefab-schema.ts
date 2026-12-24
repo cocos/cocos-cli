@@ -10,6 +10,8 @@ export const SchemaCreatePrefabFromNodeOptions = z.object({
     dbURL: SchemaAssetDbUrl.describe('Prefab asset save URL. Note: The final node name will change according to the resource name saved at the end of the URL'), // 预制体资源保存 URL，注意：最终节点名会跟着 URL 最后存的资源名进程变更
     /** Whether to force overwrite existing resources */ // 是否强制覆盖现有资源
     overwrite: z.boolean().optional().describe('Whether to force overwrite existing resources'), // 是否强制覆盖现有资源
+    expectedTargetUrl: SchemaAssetDbUrl.optional().describe('Final project-format URL confirmed before creating or overwriting the prefab'),
+    expectedDigest: z.string().min(1).optional().describe('Source digest confirmed before overwriting a text prefab'),
 }).describe('Create Prefab Options'); // 创建预制体参数
 
 // Apply Changes Options // 应用修改参数

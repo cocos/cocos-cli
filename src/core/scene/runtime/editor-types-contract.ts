@@ -1,7 +1,7 @@
 /** Versioned capability contract, published through @cocos/cocos-cli-types/scene. */
 export interface HostModules {
     'commands/base': typeof import('../../../commands/base');
-    'core/assets/index': typeof import('../../assets/index');
+    'core/assets/index': typeof import('../../assets/editor-api');
     'core/base/editor-shim': typeof import('../../base/editor-shim');
     'core/base/i18n': typeof import('../../base/i18n');
     'core/base/utils/uuid': typeof import('../../base/utils/uuid');

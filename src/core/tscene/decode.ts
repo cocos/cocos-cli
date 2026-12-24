@@ -1,3 +1,4 @@
+import { projectedLdr } from '../metadata/scene-property';
 import type { TriStateFieldClass } from '../metadata';
 import {
     AddressSegment,
@@ -10,6 +11,7 @@ import {
 import { DiagnosticCode } from './codes';
 import {
     assetFragment,
+    blockAddressKey,
     componentKey,
     DEFAULT_LAYER,
     derivedObjectId,
@@ -27,7 +29,7 @@ import {
     SceneKind,
     splitAssetFragment,
 } from './common';
-import { ClassTable, FieldKind, FormatField, loadFormatDefaults } from './defaults';
+import { ClassTable, FieldKind, FormatField, fieldDefaultValue, loadFormatDefaults } from './defaults';
 import {
     assignStickyComponentKeys,
     assignStickyNodeSegments,
@@ -45,6 +47,7 @@ import {
     children as liveChildren,
     components as liveComponents,
     deref,
+    finalizeDanglingRefs,
     isLiveObject,
     LiveDangling,
     LiveObject,
@@ -52,6 +55,7 @@ import {
     LiveValue as TreeValue,
     PrefabExpander,
     PrefabLoader,
+    resolveLivePathValue,
     sourceKeyOf,
     sourceUuidOf,
 } from './prefab-tree';
@@ -72,14 +76,25 @@ export interface UnknownFieldFact {
     reason: string;
 }
 
+export interface UserField {
+    serialized: string;
+    public: string;
+    kind: FieldKind;
+    isPrimitive: boolean;
+    alias?: string;
+    fieldDefault?: Json;
+}
+
 export interface DecodeOptions {
     kind: SceneKind;
     sceneUuid?: string;
     assetName?: string;
     typeCid?: (name: string) => string | 'ambiguous' | undefined;
+    typeCidCandidates?: (name: string) => string[] | undefined;
     typeName?: (cid: string) => string | undefined;
     fieldClass?: (cid: string, field: string) => TriStateFieldClass;
     fieldIsPrimitive?: (cid: string, field: string) => boolean;
+    userField?: (cid: string, field: string) => UserField | undefined;
     assetClass?: (url: string) => string | undefined;
     resolveAlias?: (ref: string) => string | undefined;
     layers?: Readonly<Record<string, number>>;
@@ -242,7 +257,8 @@ class VirtualTarget {
 }
 
 const EMPTY_MAP: YMap = { kind: 'map', entries: [], range: { start: 0, end: 0 } };
-const VALUE_MARKER = /^\$(Vec2|Vec3|Vec4|Quat|Size|Rect|Color)$/;
+const VALUE_MARKER = /^\$(Vec2|Vec3|Vec4|Quat|Size|Rect|Color|Mat3|Mat4)$/;
+const HIERARCHY_FIELDS = new Set(['_children', 'children', '_components', 'components', '_parent', 'parent']);
 const REF_KEYS = new Set(['node', 'component', 'occurrence', 'id', 'object', 'missing', 'asset']);
 const DISALLOW_MULTIPLE = new Set([
     'cc.LightProbeGroup', 'cc.UITransform', 'cc.UISkew', 'cc.UIComponent', 'cc.RenderRoot2D',
@@ -256,11 +272,13 @@ class Decoder {
     private readonly kind: SceneKind;
     private readonly diagnostics: DecodeDiagnostic[] = [];
     private readonly types = new Map<string, string>();
+    private readonly unregisteredTypes = new Map<string, number>();
     private readonly assets = new Map<string, string>();
     private readonly nodes = new Map<string, NodeRecord>();
     private readonly order: NodeRecord[] = [];
     private readonly tailObjects: Live[] = [];
     private readonly tailObjectsByKey = new Map<string, Live>();
+    private readonly tailDefinitions = new WeakMap<Live, YMap>();
     private readonly ranges = new Map<Live, ObjectRanges>();
     private readonly unresolvedTypes = new Set<string>();
     private readonly unknownFieldsMap = new Map<string, UnknownFieldFact>();
@@ -332,6 +350,10 @@ class Decoder {
 
     private isFlow(map: YMap) {
         return this.text[map.range.start] === '{';
+    }
+
+    private renameBlockKey(entry: YEntry, address: string): TextEdit[] {
+        return this.renameKey(entry, blockAddressKey(address));
     }
 
     private renameKey(entry: YEntry, key: string): TextEdit[] {
@@ -489,6 +511,10 @@ class Decoder {
             tscene.unresolved = this.kept as unknown as LiveValue;
         }
         const { objects, ranges, indexOf } = this.flatten();
+        if (this.hasErrors()) return { ok: false, diagnostics: this.diagnostics };
+        for (const [name, offset] of this.unregisteredTypes) {
+            this.warn(DiagnosticCode.TYPE_UNKNOWN, `Unused $types entry ${name} refers to unregistered class id ${this.types.get(name)}`, offset);
+        }
         return {
             ok: true,
             objects,
@@ -516,7 +542,27 @@ class Decoder {
                 this.error(DiagnosticCode.STRUCTURE, '$types values must be class id strings', item.value.range.start);
                 continue;
             }
-            this.types.set(item.key, item.value.value);
+            const name = item.key;
+            const cid = item.value.value;
+            const builtin = this.defaults.byShort.get(name) ?? this.defaults.classes.get(name)?.cid;
+            if (builtin && cid !== builtin) {
+                this.error(DiagnosticCode.TYPE_UNKNOWN, `$types cannot override built-in type ${name} (${builtin})`, item.keyRange.start);
+                continue;
+            }
+            // Registered IDs survive @ccclass renames. A standalone codec may not have a registry.
+            if (!this.options.typeName || this.defaults.classes.has(cid) || this.options.typeName(cid) !== undefined) {
+                this.types.set(name, cid);
+                continue;
+            }
+            const resolved = this.options.typeCid?.(name);
+            if (resolved && resolved !== 'ambiguous' && resolved !== cid && !this.defaults.classes.has(resolved)) {
+                this.types.set(name, resolved);
+                this.warn(DiagnosticCode.TYPE_UNKNOWN, `$types entry ${name} refers to unregistered class id ${cid}, using ${resolved}`, item.value.range.start);
+            } else {
+                // Keep unused entries intact for surgical edits. Reject them on first use.
+                this.types.set(name, cid);
+                this.unregisteredTypes.set(name, item.value.range.start);
+            }
         }
     }
 
@@ -751,7 +797,7 @@ class Decoder {
                                 && !this.claimedRenameTargets.has(`+${newAddress}`);
                             if (safeFix) this.claimedRenameTargets.add(`+${newAddress}`);
                             const fix: TextEdit[] = safeFix
-                                ? [...this.renameKey(record.entry!, `+${newAddress}`), this.replaceIdEntry(parentIdEntry, unpackedParentChain)]
+                                ? [...this.renameBlockKey(record.entry!, `+${newAddress}`), this.replaceIdEntry(parentIdEntry, unpackedParentChain)]
                                 : [this.replaceIdEntry(parentIdEntry, unpackedParentChain)];
                             this.warn(
                                 DiagnosticCode.OVERRIDE_TARGET_UNPACKED,
@@ -768,7 +814,7 @@ class Decoder {
                                 DiagnosticCode.OVERRIDE_PATH_STALE,
                                 `${oldAddress} is mounted under a node renamed in the source prefab; it is ${newAddress}`,
                                 record.entry!.keyRange.start,
-                                { fix: this.renameKey(record.entry!, `+${newAddress}`) },
+                                { fix: this.renameBlockKey(record.entry!, `+${newAddress}`) },
                             );
                             this.rekeyRecordAddress(record, oldAddress, newSegments);
                         }
@@ -874,7 +920,7 @@ class Decoder {
                                     && !this.claimedRenameTargets.has(`+${newAddress}`);
                                 if (safeFix) this.claimedRenameTargets.add(`+${newAddress}`);
                                 const fix: TextEdit[] = safeFix
-                                    ? [...this.renameKey(record.entry!, `+${newAddress}`), this.replaceIdEntry(parentIdEntry, unpacked.foldedChain)]
+                                    ? [...this.renameBlockKey(record.entry!, `+${newAddress}`), this.replaceIdEntry(parentIdEntry, unpacked.foldedChain)]
                                     : [this.replaceIdEntry(parentIdEntry, unpacked.foldedChain)];
                                 this.warn(
                                     DiagnosticCode.OVERRIDE_TARGET_UNPACKED,
@@ -928,7 +974,7 @@ class Decoder {
                         DiagnosticCode.OVERRIDE_PATH_STALE,
                         `${oldAddress} is under a node renamed in the source prefab; it is ${newAddress}`,
                         record.entry!.keyRange.start,
-                        { fix: this.renameKey(record.entry!, `${prefix}${newAddress}`) },
+                        { fix: this.renameBlockKey(record.entry!, `${prefix}${newAddress}`) },
                     );
                 }
                 this.rekeyRecordAddress(record, oldAddress, newSegments, fromConflict);
@@ -1079,6 +1125,21 @@ class Decoder {
             list.push(entry);
             record.instance!.byInstanceFileId.set(fileId, list);
         };
+        // A dependency may have been compiled tolerantly or loaded from JSON. Check its
+        // expanded target map here as well, before an ambiguous id can redirect an override.
+        const scopeOwners = new Map<string, string>();
+        const checkSourceId = (chain: string[], owner: string) => {
+            if (!chain.every(Boolean)) return; // Older prefabs may omit fileIds.
+            const key = JSON.stringify(chain);
+            const previous = scopeOwners.get(key);
+            if (previous === undefined) scopeOwners.set(key, owner);
+            else this.reportOverrideError(
+                DiagnosticCode.FILE_ID_DUPLICATE,
+                `Duplicate fileId ${chain.join('/')} in ${displayKey} is shared by ${previous} and ${owner}`,
+                instanceEntry.value.range.start,
+                { candidates: [previous, owner] },
+            );
+        };
         this.instanceRecords.push(record);
         const walk = (
             node: LiveObject,
@@ -1094,6 +1155,7 @@ class Decoder {
             if (!isRoot && nested && typeof nested.fileId === 'string') {
                 if (nested.fileId) indexInstance(nested.fileId, target);
                 prefix = [...prefix, nested.fileId];
+                checkSourceId(prefix, `${target.address} $instance`);
                 const nestedKey = sourceKeyOf(nodeInfo?.asset, this.options.prefabLoader!);
                 sourceUuid = nestedKey ? sourceUuidOf(nestedKey, this.options.prefabLoader!, nodeInfo?.asset) : '';
                 sourceSegments = [];
@@ -1149,8 +1211,10 @@ class Decoder {
                 target.children.push(childRecord);
                 walk(child, childRecord, prefix, false, sourceUuid, [...sourceSegments, seg]);
             });
+            checkSourceId(target.virtual.chain, target.address);
             index(target.virtual.chain[target.virtual.chain.length - 1], target);
             for (const component of target.virtual.components) {
+                checkSourceId(component.chain, `${target.address} ${component.key}`);
                 index(component.chain[component.chain.length - 1], { record: target, component });
             }
         };
@@ -1574,7 +1638,7 @@ class Decoder {
                     DiagnosticCode.OVERRIDE_PATH_STALE,
                     message,
                     record.entry!.keyRange.start,
-                    { ...extra, ...(safeFix ? { fix: this.renameKey(record.entry!, other.address) } : {}) },
+                    { ...extra, ...(safeFix ? { fix: this.renameBlockKey(record.entry!, other.address) } : {}) },
                 );
                 if (!safeFix) {
                     this.conflictRekeyed.add(other);
@@ -1613,7 +1677,7 @@ class Decoder {
                 record.entry!.keyRange.start,
                 {
                     candidates: [target.address, hitNode.address],
-                    ...(safeFix ? { fix: [...this.renameKey(record.entry!, hitNode.address), this.replaceIdEntry(idEntry, unpacked.foldedChain)] } : {}),
+                    ...(safeFix ? { fix: [...this.renameBlockKey(record.entry!, hitNode.address), this.replaceIdEntry(idEntry, unpacked.foldedChain)] } : {}),
                 },
             );
             return hitNode;
@@ -1634,7 +1698,7 @@ class Decoder {
     }
 
     private emittedBlockKey(record: NodeRecord): string {
-        return record.address === '.' ? '.' : `${record.mounted ? '+' : ''}${record.address}`;
+        return record.address === '.' ? '.' : blockAddressKey(`${record.mounted ? '+' : ''}${record.address}`);
     }
 
     private rekeyRecordAddress(record: NodeRecord, oldAddress: string, newSegments: AddressSegment[], fromConflict = false) {
@@ -1756,7 +1820,7 @@ class Decoder {
                         DiagnosticCode.OVERRIDE_PATH_STALE,
                         `${record.address} is not in the source prefab; its id names ${chainHits[0].address}`,
                         record.entry!.keyRange.start,
-                        { fix: this.renameKey(record.entry!, chainHits[0].address) },
+                        { fix: this.renameBlockKey(record.entry!, chainHits[0].address) },
                     );
                 }
                 return chainHits[0];
@@ -1782,7 +1846,7 @@ class Decoder {
                     if (safeFix && needRename) this.claimedRenameTargets.add(hitNode.address);
                     else if (!safeFix && needRename) this.conflictRekeyed.add(hitNode);
                     const fix = safeFix
-                        ? [...(needRename ? this.renameKey(record.entry!, hitNode.address) : []), this.replaceIdEntry(idEntry, unpacked.foldedChain)]
+                        ? [...(needRename ? this.renameBlockKey(record.entry!, hitNode.address) : []), this.replaceIdEntry(idEntry, unpacked.foldedChain)]
                         : undefined;
                     this.warn(
                         DiagnosticCode.OVERRIDE_TARGET_UNPACKED,
@@ -1804,7 +1868,7 @@ class Decoder {
                         DiagnosticCode.OVERRIDE_PATH_STALE,
                         `${record.address} is under a node renamed in the source prefab; it is ${child.address}`,
                         record.entry!.keyRange.start,
-                        { fix: this.renameKey(record.entry!, child.address) },
+                        { fix: this.renameBlockKey(record.entry!, child.address) },
                     );
                 }
                 return child;
@@ -1820,7 +1884,7 @@ class Decoder {
                         DiagnosticCode.OVERRIDE_PATH_STALE,
                         `${record.address} is not in the source prefab; its ${explicitChain ? 'id' : 'old path'} names ${resolved.target.address}`,
                         record.entry!.keyRange.start,
-                        { fix: this.renameKey(record.entry!, resolved.target.address) },
+                        { fix: this.renameBlockKey(record.entry!, resolved.target.address) },
                     );
                     if (resolved.oldSegments) resolved.target.virtual!.oldSegments = resolved.oldSegments;
                 } else {
@@ -1828,7 +1892,7 @@ class Decoder {
                         DiagnosticCode.OVERRIDE_PATH_STALE,
                         `${record.address} is under a node renamed in the source prefab; it is ${resolved.target.address}`,
                         record.entry!.keyRange.start,
-                        { fix: this.renameKey(record.entry!, resolved.target.address) },
+                        { fix: this.renameBlockKey(record.entry!, resolved.target.address) },
                     );
                 }
             }
@@ -1959,6 +2023,15 @@ class Decoder {
             if (explicitChain && this.checkComponentDualHitConflict(`${record.address} ${entry.key}`, virtual, explicitChain, hit, entry.keyRange.start)) {
                 return undefined;
             }
+            if (explicitChain && !this.componentKeyMatchesType(entry.key, hit.type)) {
+                this.error(
+                    DiagnosticCode.OVERRIDE_TARGET_CONFLICT,
+                    `${record.address} requests ${entry.key}, but id ${explicitChain.join('/')} names ${hit.key}`,
+                    entry.keyRange.start,
+                    { candidates: [entry.key, hit.key] },
+                );
+                return undefined;
+            }
             this.warn(
                 DiagnosticCode.OVERRIDE_PATH_STALE,
                 `${record.address} has no inherited component ${entry.key}; its ${explicitChain ? 'id' : 'old key'} names ${hit.key}`,
@@ -2040,6 +2113,7 @@ class Decoder {
                 this.error(DiagnosticCode.STRUCTURE, '$instance is only valid on a prefab instance', metadata.keyRange.start);
             }
             this.blockLives.add(record.live);
+            this.checkStructuralFields(record.map, true, !!record.virtual);
             const inherited = record.virtual?.components;
             if (record.virtual) {
                 const scopePrefix = record.virtual.chain.slice(0, -1);
@@ -2070,7 +2144,13 @@ class Decoder {
                 if (inherited) {
                     if (!entry.key.startsWith('+')) {
                         const component = this.resolveInheritedComponent(record, entry);
-                        if (component) record.virtual!.resolved.set(entry.key, component);
+                        if (component && record.virtual!.removed.has(component)) {
+                            this.error(
+                                DiagnosticCode.OVERRIDE_TARGET_CONFLICT,
+                                `${record.address} ${entry.key} is removed by -Components and cannot be overridden`,
+                                entry.keyRange.start,
+                            );
+                        } else if (component) record.virtual!.resolved.set(entry.key, component);
                         else if (this.keeping) {
                             this.keepEntry(
                                 {
@@ -2111,6 +2191,10 @@ class Decoder {
                     }
                 }
                 const builtin = this.defaults.classes.get(cid);
+                if (builtin && builtin.kind !== 'component') {
+                    this.error(DiagnosticCode.TYPE_MISMATCH, `${cid} is not a Component`, entry.keyRange.start);
+                    continue;
+                }
                 if (inherited) {
                     const dm = this.disallowMultipleOf(cid);
                     if (
@@ -2140,6 +2224,21 @@ class Decoder {
         }
     }
 
+    private checkStructuralFields(block: YMap, node: boolean, override = false) {
+        const hasId = block.entries.some(entry => entry.key === 'id');
+        const check = (entry: YEntry) => {
+            const [key] = splitPath(entry.key);
+            if ((node && HIERARCHY_FIELDS.has(key))
+                || ((key === '_prefab' || key === '__prefab') && (hasId || override))) {
+                this.error(DiagnosticCode.STRUCTURE, `${key} is controlled by the declared hierarchy, components and prefab ids`, entry.keyRange.start);
+            }
+        };
+        for (const entry of block.entries) {
+            if (entry.key === '$fields' && entry.value.kind === 'map') entry.value.entries.forEach(check);
+            else check(entry);
+        }
+    }
+
     private disallowMultipleOf(cid: string): string | undefined {
         let cur: string | null | undefined = cid;
         while (cur) {
@@ -2151,14 +2250,24 @@ class Decoder {
 
     private resolveClassId(name: string): { cid?: string; ambiguous?: boolean } {
         const fromTable = this.types.get(name);
-        if (fromTable) return { cid: fromTable };
+        if (fromTable !== undefined) {
+            const offset = this.unregisteredTypes.get(name);
+            if (offset !== undefined) {
+                this.unregisteredTypes.delete(name);
+                const candidates = this.options.typeCidCandidates?.(name);
+                this.error(DiagnosticCode.TYPE_UNKNOWN, `$types entry ${name} refers to unregistered class id ${fromTable} and has no unique replacement`,
+                    offset, candidates?.length ? { candidates } : {});
+            }
+            return { cid: fromTable };
+        }
         const builtin = this.defaults.byShort.get(name);
         if (builtin) return { cid: builtin };
-        if (this.defaults.classes.has(name) || looksLikeCid(name)) return { cid: name };
+        if (this.defaults.classes.has(name)) return { cid: name };
         if (!this.typeLookups.has(name)) this.typeLookups.set(name, this.options.typeCid?.(name));
         const fromMeta = this.typeLookups.get(name);
         if (fromMeta === 'ambiguous') return { ambiguous: true };
         if (fromMeta) return { cid: fromMeta };
+        if (looksLikeCid(name)) return { cid: name };
         return {};
     }
 
@@ -2167,7 +2276,9 @@ class Decoder {
         const resolved = this.resolveClassId(name);
         if (resolved.ambiguous) {
             this.unresolvedTypes.add(name);
-            this.error(DiagnosticCode.TYPE_UNKNOWN, `Type ${name} is ambiguous`, offset);
+            const candidates = this.options.typeCidCandidates?.(name);
+            const detail = candidates?.length ? ` (${candidates.join(', ')})` : '';
+            this.error(DiagnosticCode.TYPE_UNKNOWN, `Type ${name} is ambiguous${detail}`, offset, candidates?.length ? { candidates } : {});
             return name;
         }
         return resolved.cid ?? name;
@@ -2178,13 +2289,18 @@ class Decoder {
         if (resolved.cid) return resolved.cid;
         this.unresolvedTypes.add(name);
         const builtins = [...this.defaults.byShort.keys()];
-        const suggestion = [...new Set([...closest(name, builtins), ...(this.options.suggestTypes?.(name) ?? [])])].slice(0, 3);
-        this.warn(
-            DiagnosticCode.TYPE_UNKNOWN,
-            resolved.ambiguous ? `Component type ${name} is ambiguous` : `Component type ${name} is not known`,
-            offset,
-            suggestion.length ? { candidates: suggestion } : {},
-        );
+        const cidCandidates = resolved.ambiguous ? this.options.typeCidCandidates?.(name) : undefined;
+        const suggestion = cidCandidates?.length
+            ? cidCandidates
+            : [...new Set([...closest(name, builtins), ...(this.options.suggestTypes?.(name) ?? [])])].slice(0, 3);
+        const msg = resolved.ambiguous
+            ? `Component type ${name} is ambiguous${cidCandidates?.length ? `: ${cidCandidates.join(', ')}` : ''}`
+            : `Component type ${name} is not known`;
+        if (resolved.ambiguous && this.options.unresolved !== 'keep') {
+            this.error(DiagnosticCode.TYPE_UNKNOWN, msg, offset, suggestion.length ? { candidates: suggestion } : {});
+        } else {
+            this.warn(DiagnosticCode.TYPE_UNKNOWN, msg, offset, suggestion.length ? { candidates: suggestion } : {});
+        }
         return name;
     }
 
@@ -2197,12 +2313,17 @@ class Decoder {
                 return { key, entry: EMPTY_MAP, live };
             }
             const type = item.entries.find(e => e.key === '$type');
+            const inner = item.entries.find(e => e.key === '$object');
+            if (inner && (item.entries.length !== 1 || inner.value.kind !== 'map')) {
+                this.error(DiagnosticCode.STRUCTURE, '$object must be the sole key and contain a mapping', inner.keyRange.start);
+            }
             if (type && type.value.kind === 'scalar' && typeof type.value.value === 'string') {
                 live.__type__ = this.resolveOptionalType(type.value.value, type.value.range.start);
             } else if (!item.entries.some(e => e.key === '$object')) {
                 this.error(DiagnosticCode.STRUCTURE, '$objects entries need $type or $object', item.range.start);
             }
             this.tailObjects.push(live);
+            this.tailDefinitions.set(live, item);
             if (typeof key === 'string') this.tailObjectsByKey.set(key, live);
             return { key, entry: item, live };
         };
@@ -2257,16 +2378,75 @@ class Decoder {
             return null;
         }
         const declared = result.cid;
-        if (this.defaults.valueTypes[declared]) return null;
+        if (this.defaults.valueTypes[declared]) return result.isArray ? { arrayOf: declared } : { value: declared };
         const clsTable = this.defaults.classes.get(declared);
         if (clsTable && clsTable.kind !== 'asset') return null;
-        return valueNode.kind === 'seq' ? { arrayOfObject: declared } : { object: declared };
+        return result.isArray || valueNode.kind === 'seq' ? { arrayOfObject: declared } : { object: declared };
     }
 
     private isPrimitiveBuiltinField(field: FormatField | undefined): boolean {
         if (!field || field.kind !== null || !('value' in field.default)) return false;
         const t = typeof field.default.value;
         return t === 'string' || t === 'number' || t === 'boolean';
+    }
+
+    private fieldInput(field: FormatField | undefined, userCid: string | undefined, key: string, node: YValue): Omit<UserField, 'public'> {
+        if (field) return {
+            serialized: field.name,
+            kind: this.applyLayerOverlay(field, fieldKindOf(field)),
+            isPrimitive: this.isPrimitiveBuiltinField(field),
+            fieldDefault: fieldDefaultValue(field),
+        };
+        const user = userCid ? this.options.userField?.(userCid, key) : undefined;
+        const serialized = user?.serialized ?? key;
+        const isPrimitive = user?.isPrimitive ?? Boolean(userCid && this.options.fieldIsPrimitive?.(userCid, key));
+        const kind = user?.kind ?? (userCid && !isPrimitive ? this.userFieldKind(userCid, serialized, node) : null);
+        return { serialized, kind, isPrimitive, alias: user?.alias, fieldDefault: user?.fieldDefault };
+    }
+
+    private rejectPrivate(field: FormatField | undefined, entry: YEntry, name = entry.key): boolean {
+        if (!field?.projection || name === field.public) return false;
+        this.error(DiagnosticCode.FIELD_UNKNOWN, `Use "${field.public}" instead of "${name}" in a text scene.`,
+            entry.keyRange.start, { candidates: [field.public] });
+        return true;
+    }
+
+    private projectedValues(
+        field: FormatField,
+        entry: YEntry,
+        kind: FieldKind,
+        primitive: boolean,
+        override = false,
+    ): [FormatField, LiveValue, { key: { start: number; end: number }; value: { start: number; end: number }; sub?: 'hdr' | 'ldr' }?][] {
+        const node = entry.value;
+        const own = { key: entry.keyRange, value: node.range };
+        if (field.projection === 'square' && node.kind === 'scalar') {
+            if (typeof node.value !== 'number' || node.value <= 0 || !Number.isInteger(node.value)) {
+                this.error(DiagnosticCode.TYPE_MISMATCH, `${field.public} expects a positive integer`, node.range.start);
+                return [];
+            }
+            return [[field, { __type__: 'cc.Vec2', x: node.value, y: node.value }, own]];
+        }
+        const ldr = field.ldr;
+        if (ldr && node.kind === 'map' && node.entries.some(item => item.key === 'hdr' || item.key === 'ldr')) {
+            const pair: [FormatField, LiveValue, { key: { start: number; end: number }; value: { start: number; end: number }; sub?: 'hdr' | 'ldr' }?][] = [];
+            for (const item of node.entries) {
+                if (item.key !== 'hdr' && item.key !== 'ldr') {
+                    this.error(DiagnosticCode.FIELD_UNKNOWN, `${field.public} takes hdr and ldr`, item.keyRange.start, { candidates: ['hdr', 'ldr'] });
+                    continue;
+                }
+                const value = this.decodeValue(item.value, kind, primitive, kind ? fieldDefaultValue(item.key === 'hdr' ? field : ldr) : undefined);
+                if (value !== undefined) pair.push([item.key === 'hdr' ? field : ldr, value, { key: item.keyRange, value: item.value.range, sub: item.key }]);
+            }
+            if (!override && pair.length !== 2) this.error(DiagnosticCode.STRUCTURE, `${field.public} needs both hdr and ldr`, node.range.start);
+            return pair;
+        }
+        // Projected scalar slots are checked together by FieldChecker at their authored locations.
+        const value = this.decodeValue(node, kind, primitive, kind ? fieldDefaultValue(field) : undefined);
+        if (value === undefined) return [];
+        if (!ldr) return [[field, value, own]];
+        const converted = projectedLdr(value, fieldDefaultValue(field), fieldDefaultValue(ldr));
+        return [[field, value, own], [ldr, isLiveObject(converted) ? { ...converted } : converted]];
     }
 
     private readFields(
@@ -2276,6 +2456,7 @@ class Decoder {
         skip: Set<string>,
         extras?: [string, LiveValue][],
         userCid?: string,
+        userFieldNames?: Map<string, string>,
     ): Map<string, LiveValue> {
         const values = new Map<string, LiveValue>();
         const ranges = this.record(live, block.range);
@@ -2284,11 +2465,21 @@ class Decoder {
             ? (where.object !== undefined ? ['$objects', where.object] : [where.block!, ...(where.component !== undefined ? [where.component] : [])])
             : undefined;
         if (path && !ranges.path) ranges.path = path;
-        const put = (name: string, entry: YEntry, kind: FieldKind, container: YMap, fields = false, isPrimitive = false) => {
+        const assigned = new Set<string>();
+        const claim = (name: string, entry: YEntry) => {
+            if (assigned.has(name)) {
+                this.error(DiagnosticCode.DUPLICATE_KEY, `Multiple assignments to serialized field ${name}`, entry.keyRange.start);
+                return false;
+            }
+            assigned.add(name);
+            return true;
+        };
+        const put = (name: string, entry: YEntry, kind: FieldKind, container: YMap, fields = false, isPrimitive = false, fieldDefault?: Json, alias?: string) => {
+            if (!claim(name, entry)) return;
             const failures = this.failures;
             const top = this.fieldDepth === 0 && this.where !== undefined;
             this.fieldDepth++;
-            const value = this.decodeValue(entry.value, kind, isPrimitive);
+            const value = this.decodeValue(entry.value, kind, isPrimitive, fieldDefault);
             this.fieldDepth--;
             const isBrokenRef = value === undefined && entry.value.kind === 'map' && entry.value.entries.some(e => e.key === '$ref');
             if (top && this.failures !== failures) {
@@ -2310,6 +2501,7 @@ class Decoder {
             }
             if (table?.byName.has(name) || !extras) values.set(name, value);
             else extras.push([name, value]);
+            if (alias && alias !== name) values.set(alias, value);
             ranges.members.set(name, {
                 key: entry.keyRange,
                 value: entry.value.range,
@@ -2325,29 +2517,32 @@ class Decoder {
                 }
                 for (const item of entry.value.entries) {
                     const field = table?.byName.get(item.key) ?? table?.byAlias.get(item.key);
-                    const kind = field
-                        ? this.applyLayerOverlay(field, fieldKindOf(field))
-                        : userCid
-                            ? this.userFieldKind(userCid, item.key, item.value)
-                            : null;
-                    const isPrimitive = field
-                        ? this.isPrimitiveBuiltinField(field)
-                        : Boolean(userCid && this.options.fieldIsPrimitive?.(userCid, item.key));
-                    put(item.key, item, kind, entry.value, true, isPrimitive);
+                    if (this.rejectPrivate(field, item)) continue;
+                    const { serialized, kind, isPrimitive, fieldDefault, alias } = this.fieldInput(field, userCid, item.key, item.value);
+                    if (!field && serialized !== item.key) userFieldNames?.set(serialized, item.key);
+                    put(serialized, item, kind, entry.value, true, isPrimitive, fieldDefault, alias);
                 }
                 continue;
             }
             if (entry.key === '$editorExtras') continue;
             const field = table?.byPublic.get(entry.key) ?? table?.byName.get(entry.key) ?? table?.byAlias.get(entry.key);
-            const kind = field
-                ? this.applyLayerOverlay(field, fieldKindOf(field))
-                : userCid
-                    ? this.userFieldKind(userCid, entry.key, entry.value)
-                    : null;
-            const isPrimitive = field
-                ? this.isPrimitiveBuiltinField(field)
-                : Boolean(userCid && this.options.fieldIsPrimitive?.(userCid, entry.key));
-            put(field ? field.name : entry.key, entry, kind, block, false, isPrimitive);
+            if (this.rejectPrivate(field, entry)) continue;
+            const { serialized, kind, isPrimitive, fieldDefault, alias } = this.fieldInput(field, userCid, entry.key, entry.value);
+            if (!field && serialized !== entry.key) userFieldNames?.set(serialized, entry.key);
+            if (field?.ldr || field?.projection === 'square') {
+                this.fieldDepth++;
+                for (const [target, value, authored] of this.projectedValues(field, entry, kind, isPrimitive)) {
+                    if (!claim(target.name, entry)) continue;
+                    values.set(target.name, value);
+                    if (authored) {
+                        ranges.members.set(target.name, {
+                            key: authored.key, value: authored.value,
+                            ...(path ? { path: [...path, entry.key, ...(authored.sub ? [authored.sub] : [])] } : {}),
+                        });
+                    }
+                }
+                this.fieldDepth--;
+            } else put(serialized, entry, kind, block, false, isPrimitive, fieldDefault, alias);
         }
         return values;
     }
@@ -2434,6 +2629,9 @@ class Decoder {
 
         const rotation = block.entries.find(e => e.key === 'rotation');
         if (rotation) {
+            if (values.has('_lrot') || values.has('_euler')) {
+                this.error(DiagnosticCode.DUPLICATE_KEY, 'rotation also assigns _lrot and _euler', rotation.keyRange.start);
+            }
             const fields = this.readRotation(rotation);
             if (fields) {
                 if (!values.has('_lrot')) values.set('_lrot', { __type__: 'cc.Quat', x: fields.quat[0], y: fields.quat[1], z: fields.quat[2], w: fields.quat[3] });
@@ -2498,8 +2696,11 @@ class Decoder {
         while (cur && !cur.mounted) {
             cur = cur.parent;
         }
-        const mountParent = cur?.parent;
-        if (!mountParent) return undefined;
+        return cur?.parent ? this.inheritedIdsInScope(cur.parent) : undefined;
+    }
+
+    // A target map shares one namespace across nodes, components and nested instance roots.
+    private inheritedIdsInScope(mountParent: NodeRecord): ReadonlySet<string> | undefined {
         const owner = mountParent.virtual?.owner ?? (mountParent.instance ? mountParent : undefined);
         if (!owner?.instance) return undefined;
         const scopePrefix = mountParent.virtual ? mountParent.virtual.chain.slice(0, -1) : [];
@@ -2756,10 +2957,13 @@ class Decoder {
             return;
         }
         const live = component.live;
+        this.checkStructuralFields(block, false);
         const table = component.builtin ?? this.defaults.classes.get('cc.Component')!;
         const user = !component.builtin;
         const userFields: [string, LiveValue][] = [];
-        const values = this.readFields(block, table, live, new Set(['id', '_id']), userFields, user ? component.cid : undefined);
+        const userFieldNames = user ? new Map<string, string>() : undefined;
+        const skip = new Set(['id', '_id']);
+        const values = this.readFields(block, table, live, skip, userFields, user ? component.cid : undefined, userFieldNames);
         if (!values.has('node')) values.set('node', component.mounted ? null : new Ref(node.live));
         const id = block.entries.find(e => e.key === 'id');
         if (id && (id.value.kind !== 'scalar' || typeof id.value.value !== 'string')) {
@@ -2768,18 +2972,18 @@ class Decoder {
         if (!values.has('__prefab') && (id || this.kind === 'prefab')) {
             const nodeAnchor = node.effectiveFileId ?? derivedFileId(this.options.sceneUuid ?? '', node.address);
             const derivedCompId = derivedChainedComponentFileId(nodeAnchor, component.key);
-            const inheritedIds = component.mounted && node.virtual
-                ? new Set(node.virtual.components.map(c => c.chain[c.chain.length - 1]).filter(Boolean))
-                : this.inheritedIdsFor(node);
+            const inheritedIds = component.mounted ? this.inheritedIdsInScope(node) : this.inheritedIdsFor(node);
             const fileId = this.ownChainedFileId(id, derivedCompId, node.address, component.key, inheritedIds);
             values.set('__prefab', new Ref({ __type__: 'cc.CompPrefabInfo', fileId }));
         }
         if (user) this.typeUserAssetFields(component.cid, userFields);
-        const explicit = user ? userFields.map(([name]) => name) : undefined;
+        const paired = table.fields.filter(field => field.ldr && values.has(field.name));
+        const explicit = user ? userFields.map(([name]) => name) : paired.length ? paired.map(field => field.name) : undefined;
         const hasExplicitId = block.entries.some(e => e.key === '_id');
         const parsedComp = parseComponentKey(component.key);
         const tsceneMeta: JsonObject = {};
         if (explicit) tsceneMeta.explicitFields = explicit;
+        if (userFieldNames && userFieldNames.size > 0) tsceneMeta.fieldNames = Object.fromEntries(userFieldNames);
         if (hasExplicitId) tsceneMeta.preserveId = true;
         if (parsedComp) {
             tsceneMeta.stickyTag = parsedComp.tag ?? (parsedComp.occurrence > 1 ? String(parsedComp.occurrence) : '');
@@ -2818,7 +3022,7 @@ class Decoder {
         }
         const raw = entry.entries.find(e => e.key === '$raw');
         if (raw) {
-            Object.assign(live, plainValue(raw.value) as Live);
+            this.readTypedRaw(entry, raw, live);
             return;
         }
         this.decodeTypedInto(entry, String(live.__type__), live);
@@ -2955,9 +3159,88 @@ class Decoder {
         return out;
     }
 
-    private decodeValue(node: YValue, kind: FieldKind, isPrimitive = false): LiveValue | undefined {
+    private readTypedRaw(map: YMap, raw: YEntry, live: Live) {
+        // The encoder pairs $type with a raw payload for opaque serialized objects.
+        const payload = plainValue(raw.value);
+        if (map.entries.length !== 2 || !isObject(payload) || !live.__type__
+            || ('__type__' in payload && payload.__type__ !== live.__type__)) {
+            this.error(DiagnosticCode.STRUCTURE, '$raw must contain a mapping matching $type, without other fields', raw.keyRange.start);
+            return;
+        }
+        Object.assign(live, payload);
+    }
+
+    private inlineValue(node: YValue, cid: string, fieldDefault?: Json): LiveValue | undefined {
+        const keys = this.defaults.valueTypes[cid];
+        if (!Array.isArray(keys)) {
+            this.error(DiagnosticCode.TYPE_UNKNOWN, `Unknown value type ${cid}`, node.range.start);
+            return undefined;
+        }
+        const invalid = () => {
+            this.error(DiagnosticCode.TYPE_MISMATCH, `Expected an inline ${cid} with numeric fields ${keys.join(', ')}`, node.range.start);
+            return undefined;
+        };
+        if (node.kind === 'scalar' && node.value === null && fieldDefault === null) return null;
+        if (node.kind !== 'map') return expandValueType(plainValue(node), cid, this.defaults) ?? invalid();
+
+        let map = node;
+        if (map.entries.length === 1) {
+            const [entry] = map.entries;
+            if (entry.key === '$' + cid.slice(3)) return expandValueType(plainValue(entry.value), cid, this.defaults) ?? invalid();
+            if (entry.key === '$ref') {
+                // $objects may be filled later. Read its definition, never its flat index.
+                const target = deref(this.resolveRef(entry.value));
+                const definition = target && this.tailDefinitions.get(target);
+                if (!definition || target?.__type__ !== cid) return invalid();
+                map = definition;
+            }
+        }
+        const table = this.defaults.classes.get(cid);
+        const out: Live = { __type__: cid };
+        let typed = false;
+        for (const entry of map.entries) {
+            if (entry.value.kind !== 'scalar') return invalid();
+            const value = entry.value.value;
+            if (entry.key === '$type' || entry.key === '$inline' || entry.key === '__type__') {
+                if (typed || value !== cid) return invalid();
+                typed = true;
+            } else {
+                if (!keys.includes(entry.key) || typeof value !== 'number' || !Number.isFinite(value)) return invalid();
+                out[entry.key] = value;
+            }
+        }
+        for (const key of keys) {
+            if (key in out) continue;
+            const fallback = table?.byName.get(key);
+            const value = isObject(fieldDefault) && key in fieldDefault ? fieldDefault[key] : fallback && fieldDefaultValue(fallback);
+            if (typeof value !== 'number') return invalid();
+            out[key] = value;
+        }
+        return out;
+    }
+
+    private decodeValue(node: YValue, kind: FieldKind, isPrimitive = false, fieldDefault?: Json): LiveValue | undefined {
+        if (node.kind === 'map' && node.entries.length === 1 && node.entries[0].key === '$raw') {
+            return plainValue(node.entries[0].value) as LiveValue;
+        }
+        if (kind && 'value' in kind) return this.inlineValue(node, kind.value, fieldDefault);
         if (node.kind === 'scalar') {
             const value = node.value;
+            if (isPrimitive && !kind && fieldDefault != null && typeof value !== typeof fieldDefault) {
+                this.error(DiagnosticCode.TYPE_MISMATCH, `Expected a ${typeof fieldDefault}, found ${JSON.stringify(value)}`, node.range.start);
+                return undefined;
+            }
+            if (kind && 'bitmask' in kind) {
+                if (typeof value === 'number' && Number.isInteger(value)) return value;
+                const mask = decodeBitmask(kind, [value]);
+                if (mask !== undefined) return mask;
+                this.error(DiagnosticCode.BITMASK_INVALID, `Invalid bitmask ${JSON.stringify(value)}`, node.range.start);
+                return undefined;
+            }
+            if (kind && 'enum' in kind && typeof value !== 'string' && typeof value !== 'number') {
+                this.error(DiagnosticCode.TYPE_MISMATCH, 'Expected a number or an enum symbol', node.range.start);
+                return undefined;
+            }
             if (typeof value !== 'string') return value;
             if (kind && 'enum' in kind) {
                 if (Object.prototype.hasOwnProperty.call(kind.enum, value)) {
@@ -2968,12 +3251,6 @@ class Decoder {
                     `Unknown enum symbol ${value}; available symbols: ${Object.entries(kind.enum).map(([name, number]) => `${name}=${JSON.stringify(number)}`).join(', ')}`,
                     node.range.start,
                 );
-                return undefined;
-            }
-            if (kind && 'value' in kind && kind.value === 'cc.Color') {
-                const color = expandValueType(value, 'cc.Color', this.defaults);
-                if (color) return color as Live;
-                this.error(DiagnosticCode.TYPE_MISMATCH, `Invalid color ${value}`, node.range.start);
                 return undefined;
             }
             if (!isPrimitive) {
@@ -3005,12 +3282,6 @@ class Decoder {
             return value;
         }
         if (node.kind === 'seq') {
-            if (kind && 'value' in kind) {
-                const value = expandValueType(plainValue(node), kind.value, this.defaults);
-                if (value) return value as Live;
-                this.error(DiagnosticCode.TYPE_MISMATCH, `Expected a ${kind.value} tuple`, node.range.start);
-                return undefined;
-            }
             if (kind && 'bitmask' in kind) {
                 const value = decodeBitmask(kind, plainValue(node) as unknown[]);
                 if (value !== undefined) return value;
@@ -3024,7 +3295,7 @@ class Decoder {
                     : null;
             const items: LiveValue[] = [];
             for (const item of node.items) {
-                const value = this.decodeValue(item, element);
+                const value = this.decodeValue(item, element, isPrimitive);
                 items.push(value === undefined ? null : value);
             }
             return items;
@@ -3040,7 +3311,6 @@ class Decoder {
         const assetMapping = this.decodeAssetMapping(node, kind);
         if (assetMapping !== undefined) return assetMapping;
         if (only('$absent')) return ABSENT;
-        if (only('$raw')) return plainValue(node.entries[0].value) as LiveValue;
         if (keys.length === 1 && VALUE_MARKER.test(keys[0])) {
             const cid = `cc.${keys[0].slice(1)}`;
             const inner = node.entries[0].value;
@@ -3072,10 +3342,17 @@ class Decoder {
         const typeEntry = node.entries.find(e => e.key === '$type');
         if (typeEntry) {
             const cid = typeEntry.value.kind === 'scalar' ? String(typeEntry.value.value) : '';
+            if (keys.includes('$object') || keys.includes('$inline') || !cid) {
+                this.error(DiagnosticCode.STRUCTURE, 'Expected a single object type marker', typeEntry.keyRange.start);
+                return undefined;
+            }
+            if (this.defaults.valueTypes[cid]) return this.inlineValue(node, cid);
             const raw = node.entries.find(e => e.key === '$raw');
-            if (raw) return new Ref(plainValue(raw.value) as Live);
             const live: Live = {};
-            this.decodeTypedInto(node, cid, live, typeEntry.value.range.start);
+            if (raw) {
+                live.__type__ = this.resolveOptionalType(cid, typeEntry.value.range.start);
+                this.readTypedRaw(node, raw, live);
+            } else this.decodeTypedInto(node, cid, live, typeEntry.value.range.start);
             return new Ref(live);
         }
         const inlineEntry = node.entries.find(e => e.key === '$inline');
@@ -3232,8 +3509,19 @@ class Decoder {
             } else {
                 const inheritedLookup = this.findInheritedComponent(record.virtual, String(component), spec.range.start);
                 if (inheritedLookup.ambiguous) return undefined;
-                if (inheritedLookup.component && (!record.virtual.removed.has(inheritedLookup.component) || ids !== undefined)) {
-                    return new VirtualTarget(record, inheritedLookup.component) as unknown as LiveValue;
+                if (inheritedLookup.component) {
+                    if (!record.virtual.removed.has(inheritedLookup.component)) {
+                        return new VirtualTarget(record, inheritedLookup.component) as unknown as LiveValue;
+                    }
+                    // Only an unanchored reference may resolve to a newly mounted replacement.
+                    if (ids !== undefined) {
+                        this.error(
+                            DiagnosticCode.REF_BROKEN,
+                            `$ref ${nodeAddress} ${component} targets id ${ids.join('/')} removed by -Components`,
+                            spec.range.start,
+                        );
+                        return undefined;
+                    }
                 }
             }
         }
@@ -3304,6 +3592,16 @@ class Decoder {
             });
         const label = (found: Candidate) =>
             found.component ? `${found.record.address} ${found.component}` : found.record.address;
+        const typeConflict = (match: Candidate, wanted: string[]) => {
+            if (!match.cid || typeof component !== 'string' || this.componentKeyMatchesType(component, match.cid)) return false;
+            this.error(
+                DiagnosticCode.OVERRIDE_TARGET_CONFLICT,
+                `$ref ${written} requests ${component}, but id ${wanted.join('/')} names ${label(match)}`,
+                offset,
+                { candidates: [`${written} ${component}`, label(match)] },
+            );
+            return true;
+        };
         const tryUnpackedRef = (wantedIds: string[]): { record: NodeRecord; component?: string; unpackedChain: string[] } | 'conflict' | undefined => {
             if (component === undefined) {
                 const unpacked = this.resolveUnpackedNodeChain(owner, wantedIds);
@@ -3320,15 +3618,8 @@ class Decoder {
                 return 'conflict';
             }
             if (unpacked?.kind === 'hit') {
-                if (typeof component === 'string' && !this.componentKeyMatchesType(component, unpacked.component.type)) {
-                    this.error(
-                        DiagnosticCode.OVERRIDE_TARGET_CONFLICT,
-                        `$ref ${written} names one component type by key but unpacked id ${wantedIds.join('/')} names ${unpacked.record.address} ${unpacked.component.key}`,
-                        offset,
-                        { candidates: [written, `${unpacked.record.address} ${unpacked.component.key}`] },
-                    );
-                    return 'conflict';
-                }
+                const match = { record: unpacked.record, component: unpacked.component.key, cid: unpacked.component.type };
+                if (typeConflict(match, wantedIds)) return 'conflict';
                 return { record: unpacked.record, component: unpacked.component.key, unpackedChain: unpacked.foldedChain };
             }
             return undefined;
@@ -3369,6 +3660,7 @@ class Decoder {
             }
             const others = candidates(ids);
             if (others.length) {
+                if (others.length === 1 && typeConflict(others[0], ids)) return 'conflict';
                 const literalComp = literalCompOf(record);
                 if (literalComp && others.length === 1 && others[0].record === record && others[0].cid === literalComp.type) {
                     return { record: others[0].record, component: others[0].component };
@@ -3438,7 +3730,7 @@ class Decoder {
             return 'conflict';
         }
         if (ids && found.length === 1) {
-            if (checkRefDualHit(ids, found[0].record, found[0].component)) {
+            if (typeConflict(found[0], ids) || checkRefDualHit(ids, found[0].record, found[0].component)) {
                 return 'conflict';
             }
         }
@@ -3568,8 +3860,62 @@ class Decoder {
         const block = record.map;
         const nodeTable = this.nodeTable;
         const skip = new Set(['instance', 'id', '_id', '$objFlags', '$editorExtras', '$instance']);
+        const assigned = new Map<string, LiveValue | undefined>();
+        const claim = (chain: string[], path: string[], entry: YEntry) => {
+            const key = JSON.stringify([chain, path]);
+            if (assigned.has(key)) {
+                this.error(DiagnosticCode.DUPLICATE_KEY, `Multiple overrides of ${path.join('.')}`, entry.keyRange.start);
+                return false;
+            }
+            assigned.set(key, undefined);
+            // A later replacement of an array or item would erase earlier indexed edits.
+            if (path.some(part => /^\d+$/.test(part)) || path[path.length - 1] === 'length') {
+                for (let i = 1; i < path.length; i++) {
+                    const parent = JSON.stringify([chain, path.slice(0, i)]);
+                    if (!assigned.has(parent)) assigned.set(parent, undefined);
+                }
+            }
+            return true;
+        };
+        const sourceOf = (chain: string[]) => chain === virtual.chain
+            ? virtual.source : virtual.components.find(c => c.chain === chain)?.source;
+        const currentValue = (chain: string[], path: string[]) => {
+            // An earlier whole-array or item assignment takes precedence over the source.
+            for (let i = path.length; i > 0; i--) {
+                const value = assigned.get(JSON.stringify([chain, path.slice(0, i)]));
+                if (value === undefined) continue;
+                return i === path.length ? value : resolveLivePathValue({ value }, ['value', ...path.slice(i)]);
+            }
+            const source = sourceOf(chain);
+            return source && resolveLivePathValue(source, path);
+        };
+        const arrays = new Map<string, {
+            chain: string[]; path: string[]; required: number; length?: LiveValue;
+        }>();
+        const arrayAt = (chain: string[], path: string[]) => {
+            const key = JSON.stringify([chain, path]);
+            if (!arrays.has(key)) arrays.set(key, { chain, path, required: 0 });
+            return arrays.get(key)!;
+        };
         const overrideValue = (chain: string[], path: string[], targetPath: string[], value: LiveValue | undefined) => {
             if (value === undefined) return;
+            for (let i = 1; i < path.length; i++) {
+                if (!/^\d+$/.test(path[i])) continue;
+                const array = arrayAt(chain, path.slice(0, i));
+                array.required = Math.max(array.required, Number(path[i]) + 1);
+                if (i === path.length - 1) continue;
+                // Growing an array creates holes, not the objects needed for subfield writes.
+                const item = currentValue(chain, path.slice(0, i + 1));
+                if (!isLiveObject(item) && !deref(item) && !Array.isArray(item)) {
+                    this.error(DiagnosticCode.OVERRIDE_FIELD_INVALID,
+                        `${record.address} cannot override ${path.join('.')}: assign ${array.path.join('.')}[${path[i]}] first`, block.range.start);
+                    return;
+                }
+            }
+            if (path.length > 1 && path[path.length - 1] === 'length') {
+                arrayAt(chain, path.slice(0, -1)).length = value;
+            }
+            assigned.set(JSON.stringify([chain, path]), value);
             const holder: Record<string, LiveValue> = { value };
             this.collectTargets(holder, 'value', targetPath, (subPath, target) =>
                 this.targetOverride(new Ref(owner.live), this.targetInfo(owner, chain), subPath, target),
@@ -3593,6 +3939,7 @@ class Decoder {
         const overrideField = (chain: string[], table: ClassTable | undefined, key: string, entry: YEntry, userCid?: string) => {
             const [head, ...rest] = splitPath(key);
             const field = table?.byPublic.get(head) ?? table?.byName.get(head) ?? table?.byAlias.get(head);
+            if (this.rejectPrivate(field, entry, head)) return;
             if (table && !field) {
                 const fieldCandidates = closest(head, [...table.byPublic.keys()]);
                 const hint = fieldCandidates.length ? ` (closest: ${fieldCandidates.join(', ')})` : '';
@@ -3604,25 +3951,34 @@ class Decoder {
                 );
                 return;
             }
-            const path = [field ? field.name : head, ...rest];
+            const input = this.fieldInput(field, userCid, head, entry.value);
+            const path = [input.serialized, ...rest];
+            if (!claim(chain, path, entry)) return;
             const targetPath = field && field.public !== field.name && !table!.byName.has(field.public) ? [field.public, ...rest] : path;
-            const rawKind = field ? this.applyLayerOverlay(field, fieldKindOf(field)) : userCid ? this.userFieldKind(userCid, head, entry.value) : null;
+            const rawKind = input.kind;
+            const indexed = rest.length === 1 && /^\d+$/.test(rest[0]);
             const kind: FieldKind = !rest.length
                 ? rawKind
-                : rest.length === 1 && /^\d+$/.test(rest[0]) && rawKind
+                : indexed && rawKind
                     ? ('arrayOfObject' in rawKind ? { object: rawKind.arrayOfObject } : 'arrayOf' in rawKind ? { value: rawKind.arrayOf } : null)
                     : null;
-            const isPrimitive = !rest.length && (field ? this.isPrimitiveBuiltinField(field) : Boolean(userCid && this.options.fieldIsPrimitive?.(userCid, head)));
-            overrideValue(chain, path, targetPath, this.decodeValue(entry.value, kind, isPrimitive));
+            const isPrimitive = (!rest.length || indexed) && input.isPrimitive;
+            if (!rest.length && (field?.ldr || field?.projection === 'square')) {
+                for (const [target, value] of this.projectedValues(field, entry, kind, isPrimitive, true)) {
+                    overrideValue(chain, [target.name], [target.name], value);
+                }
+            } else overrideValue(chain, path, targetPath, this.decodeValue(entry.value, kind, isPrimitive, rest.length ? undefined : input.fieldDefault));
         };
         const overrideRaw = (chain: string[], table: ClassTable | undefined, key: string, entry: YEntry, userCid?: string) => {
+            if (userCid) return overrideField(chain, table, key, entry, userCid);
+            // Built-in legacy overrides under $fields preserve the literal path, even for old aliases.
             const path = key.split('.');
-            const field = path.length === 1 ? (table?.byName.get(path[0]) ?? table?.byAlias.get(path[0])) : undefined;
-            const kind = path.length === 1
-                ? (field ? this.applyLayerOverlay(field, fieldKindOf(field)) : userCid ? this.userFieldKind(userCid, path[0], entry.value) : null)
-                : null;
-            const isPrimitive = path.length === 1 && (field ? this.isPrimitiveBuiltinField(field) : Boolean(userCid && this.options.fieldIsPrimitive?.(userCid, path[0])));
-            overrideValue(chain, path, path, this.decodeValue(entry.value, kind, isPrimitive));
+            if (!claim(chain, path, entry)) return;
+            const stored = table?.byName.get(path[0]) ?? table?.byAlias.get(path[0]);
+            if (this.rejectPrivate(stored, entry, path[0])) return;
+            const field = path.length === 1 ? stored : undefined;
+            const { kind, isPrimitive, fieldDefault } = this.fieldInput(field, undefined, path[0], entry.value);
+            overrideValue(chain, path, path, this.decodeValue(entry.value, kind, isPrimitive, fieldDefault));
         };
 
         let named = false;
@@ -3630,12 +3986,14 @@ class Decoder {
             const key = entry.key;
             if (key === 'id' || key === 'parentId' || (skip.has(key) && record.instance)) continue;
             if (key === 'name') {
+                if (!claim(virtual.chain, ['_name'], entry)) continue;
                 named = true;
                 const value = this.decodeValue(entry.value, null);
                 if (value !== undefined) this.override(owner, virtual.chain, ['_name'], value);
                 continue;
             }
             if (key === 'rotation') {
+                if (!claim(virtual.chain, ['_lrot'], entry) || !claim(virtual.chain, ['_euler'], entry)) continue;
                 const fields = this.readRotation(entry);
                 if (fields) {
                     this.override(owner, virtual.chain, ['_lrot'], { __type__: 'cc.Quat', x: fields.quat[0], y: fields.quat[1], z: fields.quat[2], w: fields.quat[3] });
@@ -3645,10 +4003,12 @@ class Decoder {
             }
             const blockKey = this.emittedBlockKey(record);
             if (key === '$fields') {
-                if (entry.value.kind === 'map') {
-                    for (const item of entry.value.entries) {
-                        guarded({ block: blockKey, fields: true }, entry.value, item, () => overrideRaw(virtual.chain, nodeTable, item.key, item));
-                    }
+                if (entry.value.kind !== 'map') {
+                    this.error(DiagnosticCode.STRUCTURE, '$fields must be a mapping', entry.value.range.start);
+                    continue;
+                }
+                for (const item of entry.value.entries) {
+                    guarded({ block: blockKey, fields: true }, entry.value, item, () => overrideRaw(virtual.chain, nodeTable, item.key, item));
                 }
                 continue;
             }
@@ -3777,14 +4137,25 @@ class Decoder {
                 continue;
             }
             const component = virtual.resolved.get(key);
-            if (!component || entry.value.kind !== 'map') continue;
+            if (!component) continue;
+            if (entry.value.kind !== 'map') {
+                if (!(entry.value.kind === 'scalar' && entry.value.value === null)) {
+                    this.error(DiagnosticCode.STRUCTURE, `Component ${key} must be a mapping`, entry.value.range.start);
+                }
+                continue;
+            }
             const builtin = this.defaults.classes.get(component.type);
             const table = builtin && builtin.kind === 'component' && !builtin.custom ? builtin : undefined;
             const componentMap = entry.value;
+            this.checkStructuralFields(componentMap, false, true);
             const userCid = !table ? component.type : undefined;
             for (const item of componentMap.entries) {
                 if (item.key === 'id') continue;
-                if (item.key === '$fields' && item.value.kind === 'map') {
+                if (item.key === '$fields') {
+                    if (item.value.kind !== 'map') {
+                        this.error(DiagnosticCode.STRUCTURE, '$fields must be a mapping', item.value.range.start);
+                        continue;
+                    }
                     const fieldsMap = item.value;
                     for (const raw of fieldsMap.entries) {
                         guarded({ block: blockKey, component: key, fields: true }, fieldsMap, raw, () => overrideRaw(component.chain, table, raw.key, raw, userCid));
@@ -3792,6 +4163,22 @@ class Decoder {
                     continue;
                 }
                 guarded({ block: blockKey, component: key }, componentMap, item, () => overrideField(component.chain, table, item.key, item, userCid));
+            }
+        }
+        // The engine ignores out-of-bounds writes. Grow once per array, without truncating inherited entries.
+        for (const { chain, path, required, length } of arrays.values()) {
+            if (!required) continue;
+            const inherited = currentValue(chain, path);
+            const name = `${record.address} ${sourceOf(chain)?.__type__}.${path.join('.')}`;
+            if (required > 0xffffffff || (length !== undefined
+                && (typeof length !== 'number' || !Number.isInteger(length) || length < required || length > 0xffffffff))) {
+                this.error(DiagnosticCode.OVERRIDE_FIELD_INVALID, `${name} needs a valid array length of at least ${required}`, block.range.start);
+            } else if (length === undefined) {
+                if (!Array.isArray(inherited)) {
+                    this.error(DiagnosticCode.OVERRIDE_FIELD_INVALID, `Cannot determine ${name}.length for the indexed override`, block.range.start);
+                } else if (inherited.length < required) {
+                    this.override(owner, chain, [...path, 'length'], required);
+                }
             }
         }
         if (record.instance && !named) {
@@ -3926,6 +4313,7 @@ class Decoder {
 
     private flatten(): { objects: JsonObject[]; ranges: Map<number, ObjectRanges>; indexOf: Map<Live, number> } {
         const objects: JsonObject[] = [];
+        const dangling: { __id__: number }[] = [];
         const indexOf = new Map<Live, number>();
         const ranges = new Map<number, ObjectRanges>();
         const assign = (live: Live): number => {
@@ -3946,7 +4334,11 @@ class Decoder {
                 return null;
             }
             if (value instanceof Ref) return { __id__: assign(value.target) };
-            if (value instanceof Dangling) return { __id__: value.index };
+            if (value instanceof Dangling) {
+                const ref = { __id__: value.index };
+                dangling.push(ref);
+                return ref;
+            }
             if (Array.isArray(value)) return value.map(convert);
             if (isLive(value)) {
                 const out: JsonObject = {};
@@ -3957,6 +4349,7 @@ class Decoder {
         };
         assign(this.head);
         for (const live of this.tailObjects) assign(live);
+        finalizeDanglingRefs(dangling, objects.length);
         return { objects, ranges, indexOf };
     }
 }

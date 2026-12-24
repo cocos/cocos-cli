@@ -803,7 +803,12 @@ export class PluginManager extends EventEmitter {
         }
         await this.completeSupportPlatformOptions(rightOptions);
         // 通用参数的构建校验, 需要使用默认值补全所有的 key
-        for (const key of Object.keys(rightOptions)) {
+        // Check explicit selections before an omitted field can fail to find a default and mask the path.
+        const keys = new Set<string>();
+        if (rightOptions.scenes?.length) keys.add('scenes');
+        if (rightOptions.startScene) keys.add('startScene');
+        for (const key of Object.keys(rightOptions)) keys.add(key);
+        for (const key of keys) {
             if (key === 'packages') {
                 continue;
             }
@@ -812,6 +817,8 @@ export class PluginManager extends EventEmitter {
             if (res && !res.valid && (res.level || 'error') === 'error') {
                 const errMsg = res.message || '';
                 if (!validator.checkWithInternalRule('valid', fixedValue)) {
+                    // Preserve the offending path in the SDK failure reason as well as the CLI log.
+                    if (key === 'scenes' || key === 'startScene') throw new Error(errMsg);
                     checkRes = false;
                     console.error(i18n.t('builder.error.check_failed', {
                         key,
