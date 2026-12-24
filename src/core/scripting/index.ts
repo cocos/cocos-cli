@@ -105,9 +105,10 @@ class ScriptManager {
      * 调用方需要捕获异常，无异常则编译成功
      * 编译脚本文件
      * @param assetChanges 资源变更列表，如果未提供，则编译上一次缓存的资源变更列表
+     * @param forceBuild 为 true 时忽略初始导入延迟窗口立即执行本次构建（供 earlyScriptPack 提前预构建）
      */
-    async compileScripts(assetChanges?: AssetChangeInfo[]): Promise<void> {
-        await PackerDriver.getInstance().build(assetChanges);
+    async compileScripts(assetChanges?: AssetChangeInfo[], forceBuild = false): Promise<void> {
+        await PackerDriver.getInstance().build(assetChanges, undefined, forceBuild);
     }
 
     /**

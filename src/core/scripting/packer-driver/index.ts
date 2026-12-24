@@ -389,8 +389,9 @@ export class PackerDriver {
      *  }
      * @param assetChanges 资源变更列表
      * @param taskId 任务ID，用于跟踪任务状态
+     * @param forceBuild 为 true 时即使仍处于初始导入延迟窗口也执行本次构建（供 earlyScriptPack 提前预构建调用）
      */
-    public async build(changeInfos?: AssetChangeInfo[], taskId?: string) {
+    public async build(changeInfos?: AssetChangeInfo[], taskId?: string, forceBuild = false) {
         const logger = this._logger;
 
         logger.debug('Pulling asset-db.');
@@ -410,7 +411,7 @@ export class PackerDriver {
 
         logger.debug(`Fetch asset-db cost: ${t2 - t1}ms.`);
 
-        if (this._deferBuilds) {
+        if (this._deferBuilds && !forceBuild) {
             logger.debug(`Build deferred during initial database startup (queued changes: ${this._assetChangeQueue.length}).`);
             return;
         }

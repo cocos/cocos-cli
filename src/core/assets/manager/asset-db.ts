@@ -144,6 +144,7 @@ class AssetDBManager extends EventEmitter {
         await this._retryStartupCleanup();
         const assetDBNames = await this._prepareStartupDatabases();
         try {
+            resetEarlyScriptPackTracking(assetDBNames);
             scripting.setInitialScriptBuildDeferral(true);
             scripting.startEarlyScriptPrecompile();
             startDistributedImport(this);
@@ -166,6 +167,14 @@ class AssetDBManager extends EventEmitter {
                 await stopDistributedImport();
             }
         } catch (error) {
+            if (earlyScriptPackPromise) {
+                try {
+                    await earlyScriptPackPromise;
+                } catch (drainError) {
+                    console.warn(`[early-script-pack] drain before rollback failed: ${(drainError as Error)?.message || String(drainError)}`);
+                }
+            }
+            resetEarlyScriptPackTracking([]);
             await this._rollbackStartupDatabases(assetDBNames);
             throw error;
         }
@@ -507,6 +516,7 @@ class AssetDBManager extends EventEmitter {
 
         hooks.afterPreImport = async () => {
             await afterPreImport(db);
+            notifyDbPreImportDoneForEarlyScriptPack(name);
         };
         console.debug(`start asset-db(${name})...`);
         attachEarlyFbxPreconvertHooks(hooks, db);
@@ -963,6 +973,67 @@ async function afterPreImport(db: assetdb.AssetDB) {
     db.taskManager.stop();
 }
 
+let earlyScriptPackPromise: Promise<void> | null = null;
+let earlyScriptPackStarted = false;
+const earlyPreImportDoneDbNames = new Set<string>();
+let earlyExpectedPreImportDbNames: readonly string[] = [];
+
+function resetEarlyScriptPackTracking(assetDBNames: readonly string[]) {
+    earlyScriptPackPromise = null;
+    earlyScriptPackStarted = false;
+    earlyPreImportDoneDbNames.clear();
+    earlyExpectedPreImportDbNames = assetDBNames.slice();
+}
+
+// Sync all script assets to packer-driver and run a script build.
+// Extracted so the early prebuild (forceBuild=true during initial deferral) and the final
+// afterStartDB confirmation (forceBuild=false) use the exact same query and change mapping.
+async function syncScriptsToPacker(forceBuild: boolean): Promise<void> {
+    const options: QueryAssetsOption = {
+        ccType: 'cc.Script',
+    };
+    const assetInfos = globalThis.assetQuery.queryAssetInfos(options, ['meta', 'url', 'file', 'importer', 'type']) as IAssetInfo[];
+    const changes: AssetChangeInfo[] = assetInfos.map(assetInfo => ({
+        type: AssetActionEnum.add,
+        uuid: assetInfo.uuid,
+        filePath: assetInfo.file,
+        importer: assetInfo.importer,
+        userData: assetInfo.meta?.userData || {},
+    }));
+    if (changes.length > 0) {
+        try {
+            await scripting.compileScripts(changes, forceBuild);
+        } catch (error) {
+            console.error(error);
+        }
+    } else {
+        // Flush any changes deferred during initial database startup even if no script assets matched the query.
+        await scripting.compileScripts(undefined, forceBuild);
+    }
+}
+
+function notifyDbPreImportDoneForEarlyScriptPack(name: string) {
+    if (!isPerfSwitchEnabled('earlyScriptPack') || !isPerfSwitchEnabled('scriptBuildDefer') || AssetDBManager.useCache) {
+        return;
+    }
+    earlyPreImportDoneDbNames.add(name);
+    if (earlyScriptPackStarted || earlyExpectedPreImportDbNames.length === 0) {
+        return;
+    }
+    const allDone = earlyExpectedPreImportDbNames.every(dbName => earlyPreImportDoneDbNames.has(dbName));
+    if (!allDone) {
+        return;
+    }
+    earlyScriptPackStarted = true;
+    const startedAt = Date.now();
+    earlyScriptPackPromise = syncScriptsToPacker(true).then(() => {
+        console.log(`[early-script-pack] prebuilt scripts during initial deferral window in ${Date.now() - startedAt}ms`);
+    }).catch((error) => {
+        // Log and continue: afterStartDB below still performs the authoritative syncScriptsToPacker(false).
+        console.warn(`[early-script-pack] early prebuild failed, afterStartDB will run normal build: ${(error as Error)?.message || String(error)}`);
+    });
+}
+
 async function afterStartDB(dbInfoMap: Record<string, IAssetDBInfo>) {
     if (isPerfSwitchEnabled('fbxWasmConverter')) {
         const { getFbxWasmStats } = await import('../asset-handler/assets/utils/fbx-converter');
@@ -982,27 +1053,11 @@ async function afterStartDB(dbInfoMap: Record<string, IAssetDBInfo>) {
     //
     // This batch sync mirrors the Editor's fetchAll() behavior: query all cc.Script assets
     // and notify packer-driver. _prerequisiteAssetMods is a Set, so duplicates are harmless.
-    {
-        const options: QueryAssetsOption = {
-            ccType: 'cc.Script',
-        };
-        const assetInfos = globalThis.assetQuery.queryAssetInfos(options, ['meta', 'url', 'file', 'importer', 'type']) as IAssetInfo[];
-        const changes: AssetChangeInfo[] = assetInfos.map(assetInfo => ({
-            type: AssetActionEnum.add,
-            uuid: assetInfo.uuid,
-            filePath: assetInfo.file,
-            importer: assetInfo.importer,
-            userData: assetInfo.meta?.userData || {},
-        }));
-        if (changes.length > 0) {
-            try {
-                await scripting.compileScripts(changes);
-            } catch (error) {
-                console.error(error);
-            }
-        } else {
-            // Flush any changes deferred during initial database startup even if no script assets matched the query.
-            await scripting.compileScripts();
-        }
+    // When earlyScriptPack prebuild ran during preImport, await it first and then still run this
+    // sync once to cover any later incremental / non-.ts script changes via incremental cache.
+    if (earlyScriptPackPromise) {
+        await earlyScriptPackPromise;
+        earlyScriptPackPromise = null;
     }
+    await syncScriptsToPacker(false);
 }

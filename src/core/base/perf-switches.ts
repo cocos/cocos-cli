@@ -41,6 +41,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'Scene 子进程在 beforeAssetsGate 等待父进程资产闸门期间，并行预加载纯本地 ./service 模块树（CJS 模块编译与装饰器注册），藏进父进程 importP 的约 10s 空闲窗口；闸门未放行绝不继续，且 RPC attach 与 initLocalI18n 仍留在闸门后原回调中（主->Scene 未就绪 RPC 忽略行为与 i18n 快照时机不变）。设 0 恢复原闸门后串行 import',
     },
+    earlyScriptPack: {
+        key: 'COCOS_PERF_EARLY_SCRIPT_PACK',
+        defaultEnabled: false,
+        description: '在冷启动资源预导入阶段全部 DB（assets/internal/pipeline 等本次 start 的库）的 afterPreImport（.ts 预导入批次）都完成后，提前在 scriptBuildDefer 延迟窗口内通过 forceBuild 触发一次全量脚本 QuickPack 构建，把原本被推迟到全部 DB（含超大 FBX）导入完成之后、处于冷启动尾部关键路径上的脚本打包提前藏进巨模型原生转换期间执行；afterStartDB 仍照旧执行原全量同步与 compileScripts 以兜底任何后续增量/JS 脚本变更（实测二次 build 因增量缓存命中从 ~1110ms 降至 ~80ms，targets 脚本 chunk 与 library/.meta 字节一致）。仅非缓存冷导入（!useCache）且 scriptBuildDefer 开启时生效；设 0/false/off/no 完全恢复原只在 afterStartDB 构建的路径',
+    },
     scriptBuildDefer: {
         key: 'COCOS_PERF_SCRIPT_BUILD_DEFER',
         defaultEnabled: true,
