@@ -1017,6 +1017,10 @@ class PackTarget {
     }
 
     private async _build(): Promise<BuildResult> {
+        const clearableModLo = this._modLo as unknown as { clearResolveCache?: () => void };
+        if (typeof clearableModLo.clearResolveCache === 'function') {
+            clearableModLo.clearResolveCache();
+        }
         const prerequisiteAssetMods = await this._getPrerequisiteAssetModsWithFilter();
         const buildEntries = [
             engineIndexModURL,

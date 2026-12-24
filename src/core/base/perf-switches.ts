@@ -356,6 +356,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '预热闸门未放行期间不消耗 Scene 子进程 30s 启动超时预算，放行时才起算，且启动超时主动取消不触发崩溃自动重启；设 0 恢复原从 fork 起算 30s 行为',
     },
+    modLoResolveCache: {
+        key: 'COCOS_PERF_MODLO_RESOLVE_CACHE',
+        defaultEnabled: false,
+        description: '（实验开关，默认关，Wave 82 供同 dist A/B）mod-lo-swc 模块解析的文件系统元数据缓存（按 ModLo 实例持有，PackerDriver._build 开始时统一清空）。依据 Wave 82 对 b24c09ed 默认栈 main.cpuprofile 的归因：module-resolution-diagnostics 包装的 resolver.resolve 子树在主进程累计约 404ms CPU（调用方 _resolve@quick-pack 379.9ms + _resolveEntry 23.9ms），其中 lstat 157.1ms（占全进程 lstat self 75%）、stat 93.4ms、statSync 31.7ms、createNonExistentStats 21.2ms、URL 构造 ~32ms。根因：mod-lo-swc 的 esm-resolve.js 的 readPackageJson（每次 readFileSync+JSON.parse）、readPackageScope（每次从当前文件目录沿父目录逐级向上探测 package.json）、tryStat（每次 statSync 且失败后调 createNonExistentStats 内部再 statSync(\'.\') 做一次额外磁盘 stat 并用 Object.create 建 15 个属性描述符）以及 cjs-resolve.js 的 resolve.sync（每次基于 basedir 遍历 node_modules 大量 lstatSync/statSync/realpathSync）全部零缓存，单次全量 cleanResolution 中同目录数百模块反复探测同一批目录和 package.json（QuickPack 的 moduleRecord.resolutions 缓存只管单模块跨次链接，管不到同次构建内不同模块间的目录级共享开销）。本开关为每个 ModLo 实例提供 5 个有界 Map（每 Map 上限 65,536 条）：packageJson（按 package.json URL href 缓存解析后的只读字段对象，含不存在标记但不缓存抛出的解析异常）、packageScope（按目录 URL href 缓存 scope 结果，键与文件路径无关因此对同目录所有文件等价）、stat（esm-resolve 的 fileExists/dirExists 结果，按 URL href 缓存原始 Stats/模拟 Stats 返回对象）、modLoStat（ModLo._tryStat 按 path 缓存返回值，消除 _tryExtensionLessResolve 与 _doEsmResolve 对同一目标路径的重复 stat 与双 stat 惩罚）、cjsResolve（按 parentURL.href + 分隔符 + specifier 缓存成功解析的 URL 对象；失败抛 ModuleNotFoundError 绝不入缓存，且 resolve 一旦抛出任何异常（如 ModuleNotFoundError 文件未找到）会立即清空整个 resolveFsCache bag，保证调用方在磁盘写入新文件后的第一次重试 resolve 就必定走全新磁盘状态解析，绝不因负 stat 缓存而漏掉新建文件）。失效规则保证产物等价：每次 PackerDriver._build() 开始调用 ModLo.clearResolveCache() 清空全部 5 个 Map（确保两次构建之间磁盘新增/修改脚本或 package.json 永远读到最新状态，不会跨构建残留旧负缓存），且 setImportMap / setLoadMappings / setExtraExportsConditions / setExternals / setAssetPrefixes 也同步清空；构造完成后 ModLo 实例环境固定，_detectImportRestriction 仍在缓存外每次执行。开关 OFF 时 ModLo 不创建缓存 bag（undefined），所有函数走原代码分支、仅多一层可选参数传递，行为与原路径完全一致',
+    },
     sceneTwoStageGate: {
         key: 'COCOS_PERF_SCENE_TWO_STAGE_GATE',
         defaultEnabled: false,
