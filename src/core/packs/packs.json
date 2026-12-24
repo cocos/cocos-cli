@@ -23,7 +23,9 @@
             ],
             "commands": [
                 "commands/doctor",
-                "commands/auth"
+                "commands/auth",
+                "commands/agent",
+                "commands/tools"
             ]
         },
         "backend": {

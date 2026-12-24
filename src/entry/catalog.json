@@ -22,6 +22,8 @@
                 "packages/cocos-cli-types/",
                 "dist/cocos.config.schema.json",
                 "static/i18n/",
+                "static/game-agent/",
+                "static/game-tools/",
                 "static/assets/",
                 "static/logo/",
                 "static/image.png"

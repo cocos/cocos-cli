@@ -19,6 +19,7 @@
         "fetch:engine": "node workflow/update-repo.js",
         "update:repos": "node workflow/update-repo.js --update",
         "test": "node workflow/test.js",
+        "test:playtest": "node workflow/test-playtest.cjs",
         "test:terser": "node --test workflow/terser-regression.test.cjs",
         "test:quiet": "node workflow/test.js --silent",
         "test:parallel": "jest --config jest.parallel.config.ts",
@@ -85,6 +86,7 @@
     },
     "author": "COCOS",
     "files": [
+        "README-zh.md",
         "engine-compatibility.json",
         "engine-parts.json",
         "bin",

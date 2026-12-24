@@ -15,6 +15,7 @@ import BuildMiddleware from './build.middleware';
 import { BuildGlobalInfo } from './share/global';
 import { initBuildCore } from './core';
 import { ensureEnginePlatform } from '../engine/parts';
+import { takeBuildObserver } from '../base/build-observer';
 import type { IBuildStageItem } from './@types/protected';
 import type { BuildStageTask } from './worker/builder/stage-task-manager';
 export { clearCache } from './cache';
@@ -179,7 +180,15 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
     const platformLabel = formatBuildPlatformLabel(platform);
     // 显示构建开始信息
     try {
+        const beforeRun = takeBuildObserver(options);
         const builder = await createBuildTask(platform, options);
+        // The task owns the validated, merged options. Observe them once, after
+        // platform preparation and before any build steps can write output.
+        if (beforeRun) {
+            const dirname = builder.buildTemplate?.config?.dirname;
+            if (dirname) await beforeRun(builder.options, dirname);
+            else await beforeRun(builder.options);
+        }
         newConsole.buildStart(platformLabel);
 
         // 监听构建进度
