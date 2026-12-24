@@ -8,7 +8,7 @@ const { parseArgs } = require('node:util');
 // The installed pre-commit hook runs without an SDK. Cover the concrete
 // extensions in assetHandlerInfos plus Spine's companion atlas, never '*'.
 const paired = new Set([
-    '.scene', '.fire', '.prefab', '.terrain', '.tmx', '.bin',
+    '.scene', '.tscene', '.fire', '.prefab', '.tprefab', '.terrain', '.tmx', '.bin',
     '.ts', '.tsx', '.js', '.cjs', '.mjs', '.json', '.txt', '.html', '.htm', '.xml', '.css', '.less', '.scss',
     '.stylus', '.yaml', '.ini', '.csv', '.proto', '.md', '.markdown',
     '.effect', '.chunk', '.mtl', '.pmtl', '.material', '.rpp', '.stg', '.flow',
