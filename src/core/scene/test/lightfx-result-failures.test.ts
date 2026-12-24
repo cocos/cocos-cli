@@ -36,7 +36,10 @@ jest.mock('../scene-process/service/baking/lightfx/host', () => ({ lightFXBakeHo
 } }));
 jest.mock('../scene-process/service/baking/lightfx/settings', () => ({ createDefaultLightFXSettings: () => ({}) }));
 jest.mock('../scene-process/service/utils/asset-reload', () => ({ loadPreviewAsset: jest.fn() }));
-jest.mock('../scene-process/rpc', () => ({ Rpc: { getInstance: jest.fn() } }));
+const mockRequest = jest.fn();
+jest.mock('../scene-process/rpc', () => ({ Rpc: { getInstance: () => ({ request: mockRequest }) } }));
+
+import { canvasRevision } from '../scene-process/service/core/canvas-revision';
 
 import { LightmapBakeService } from '../scene-process/service/lightmap-bake';
 import { LightProbeBakeService } from '../scene-process/service/light-probe-bake';
@@ -74,7 +77,7 @@ function fixture(target: 'probe' | 'lightmap') {
         assets = assets.filter(uuid => !uuids.includes(uuid));
         return { deletedTextureUuids: uuids, retainedTextureUuids: [], failures: [] };
     });
-    const manager = new SceneUndoManager({ snapshotAdapter: {
+    const manager = new SceneUndoManager({ onChange: () => canvasRevision.bump(), snapshotAdapter: {
         capture: () => new Map([['scene', deletedLightmapAssets.capture(scene, capture())]]),
         equals: (a, b) => JSON.stringify(a.get('scene')) === JSON.stringify(b.get('scene')),
         apply: data => {
@@ -89,7 +92,7 @@ function fixture(target: 'probe' | 'lightmap') {
             return { success: true };
         },
     } });
-    mockUndo.beginRecording.mockImplementation(uuids => manager.beginRecording(uuids));
+    mockUndo.beginRecording.mockImplementation((uuids, options) => manager.beginRecording(uuids, options));
     mockUndo.endRecording.mockImplementation(async id => { events.push('record'); await manager.endRecording(id); });
     mockUndo.cancelRecording.mockImplementation(id => manager.cancelRecording(id));
     mockUndo.createCheckpoint.mockImplementation(() => manager.createCheckpoint());
@@ -159,10 +162,16 @@ describe.each(['probe', 'lightmap'] as const)('%s result failure consistency', t
     }
     it('forwards only the text-tool authorization to the session save for bake and clear', async () => {
         const f = fixture(target);
-        const textToolWrite = { token: 'active', uuid: 'scene', generation: 0, runtimeId: 'worker' };
+        const start = canvasRevision.value;
+        const textToolWrite = { token: 'active', uuid: 'scene', generation: 0, runtimeId: 'worker', editRevision: start };
         const options = { textToolWrite, saveScene: true, giScale: 2 };
         await f.service.bake(options);
+        const baked = canvasRevision.value;
         await f.service.clearBake(options);
+        expect(mockRequest.mock.calls).toEqual([
+            ['textAssetHost', 'recordTextToolEdit', [textToolWrite, baked, start]],
+            ['textAssetHost', 'recordTextToolEdit', [textToolWrite, canvasRevision.value, baked]],
+        ]);
         expect(mockSave.mock.calls).toEqual([
             [{ textToolWrite, checkConflict: true }], [{ textToolWrite, checkConflict: true }],
         ]);

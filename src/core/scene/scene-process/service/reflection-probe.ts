@@ -35,6 +35,7 @@ import { toolWriteOptions, type TextToolToken } from '../../../tscene/tool-write
 import { NodeEventType } from '../../common';
 import { BaseService, register, Service } from './core';
 import type { UndoService } from './undo';
+import { trackBakeRecording } from './baking/text-tool-recording';
 import type { IEditorSessionService } from './core/editor-session';
 import { ServiceEvents } from './core/global-events';
 import { Rpc } from '../rpc';
@@ -111,7 +112,8 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
     private _task: IReflectionProbeTaskState = this._idleTask();
     private _baking = false;
     private _cancelRequested = false;
-    private _committingBatch = false;
+    // Once a scene save starts, cancellation cannot promise that nothing was written.
+    private _committing = false;
     private _sceneFileStale = false;
     private _taskReady?: () => void;
     private _batchProbes?: IReflectionProbeDescriptor[];
@@ -213,7 +215,7 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
         }
         if (!options.taskId || options.taskId !== this._task.taskId) { throw new Error('Unknown reflection-probe bake task.'); }
         if (this._task.status === 'clearing') { throw new Error('Clearing reflection-probe data cannot be cancelled.'); }
-        if (this._task.status !== 'baking' || this._cancelRequested || this._committingBatch) { return structuredClone(this._task); }
+        if (this._task.status !== 'baking' || this._cancelRequested || this._committing) { return structuredClone(this._task); }
         this._cancelRequested = true;
         this._task.status = 'cancelling';
         this._publish('Reflection-probe cancellation requested; waiting for cleanup.');
@@ -525,8 +527,7 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
             if (!this._cancelRequested && results.length && options.saveScene !== false) {
                 this._assertBeforeDeadline(deadline, 'batch scene save');
                 if (source) { this.assertSceneIdentity(source); }
-                // Once persistence starts a cancellation cannot promise that nothing was written.
-                this._committingBatch = true;
+                this._committing = true;
                 await Service.Editor.save(toolWriteOptions(options));
             }
 
@@ -838,7 +839,9 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
 
         const previousCubemap = component.cubemap;
         let sceneSaved = false;
+        const recording = trackBakeRecording(toolWriteOptions(options).textToolWrite);
         const commandId = Service.Undo.beginRecording([component.uuid], {
+            ...recording.options,
             label: 'Bake reflection probe',
             scope: {
                 nodePath: options.nodePath,
@@ -858,6 +861,7 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
                 if (options.source) { this.assertSceneIdentity(options.source); }
                 this._assertBeforeDeadline(deadline, 'scene save');
                 this._assertNotCancelled();
+                this._committing = true;
                 await Service.Editor.save(toolWriteOptions(options));
                 sceneSaved = true;
             }
@@ -896,6 +900,8 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
                 // Preserve the original apply/save failure.
             }
             throw error;
+        } finally {
+            await recording.report();
         }
     }
 
@@ -1015,7 +1021,7 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
             this._task.current = undefined;
             this._task.remaining = [];
             this._baking = false;
-            this._committingBatch = false;
+            this._committing = false;
             this._batchProbes = undefined;
             this._batchSelection = undefined;
             this._taskReady?.();

@@ -1,3 +1,6 @@
+import type { JsonObject } from '../common';
+import { type EncodedNode, sceneJsonToTscene } from '../encode';
+import { compilePrefab, decodeScene, makeLoader, UUID_B, UUID_SCENE } from './prefab-test-helpers';
 import { checkTextEdit, patchTextDocument } from '../text-patch';
 import { limitToScope, TEXT_TOOL_SCOPES } from '../text-tool-scope';
 import { parseYamlSubset, plainValue } from '../yaml-subset';
@@ -218,43 +221,116 @@ describe('limitToScope', () => {
         expect(value(limited.after)).toEqual(value(before.replace('value: 1', 'value: 2')));
     });
 
+    function encodeLive(text: string, store: Record<string, JsonObject[]> = {}) {
+        const nodes: EncodedNode[] = [];
+        const prefab = text.startsWith('format: tprefab');
+        const result = prefab ? { ok: true as const, objects: compilePrefab(text, UUID_SCENE, 'Panel', store) } : decodeScene(text, store);
+        if (!result.ok) throw new Error(result.diagnostics.map(item => item.message).join('\n'));
+        const encoded = sceneJsonToTscene(result.objects, {
+            kind: prefab ? 'prefab' : 'scene', sceneUuid: UUID_SCENE, prefabLoader: makeLoader(store), onNode: node => nodes.push(node),
+        });
+        return { before: encoded.text, nodes, assetName: prefab ? 'Panel' : 'MainScene' };
+    }
+
     test('writes only the requested node and component even when another LODGroup also changes', () => {
-        const before = 'Other:\n  LODGroup: {size: 1}\nRoot/Box:\n  LODGroup: {size: 2}\n  LODGroup~2: {size: 3}\n';
-        const after = before.replace(/size: \d/g, 'size: 8');
+        const live = encodeLive('format: tscene\nOther: {LODGroup: {objectSize: 4}}\nRoot: {}\nRoot/Box:\n  LODGroup: {objectSize: 2}\n  LODGroup~2: {objectSize: 3}\n');
+        const { before } = live;
+        const after = before.replace(/objectSize: \d/g, 'objectSize: 8');
         const edit = (componentPath: string) => {
-            const limited = limitToScope({ before, after }, before, { ...TEXT_TOOL_SCOPES.lodGroup, componentPath });
+            const limited = limitToScope({ ...live, after }, before, { ...TEXT_TOOL_SCOPES.lodGroup, componentPath });
             return patchTextDocument(before, limited.before, limited.after);
         };
-        expect(edit('/Root/Box/cc.LODGroup')).toBe(before.replace('size: 2', 'size: 8'));
-        expect(edit('Root/Box/LODGroup_001')).toBe(before.replace('size: 3', 'size: 8'));
+        expect(edit('/Root/Box/cc.LODGroup')).toBe(before.replace('objectSize: 2', 'objectSize: 8'));
+        expect(edit('Root/Box/LODGroup_001')).toBe(before.replace('objectSize: 3', 'objectSize: 8'));
         expect(edit('Unknown/cc.LODGroup')).toBe(before);
     });
 
     test('a prefab path includes its preview root while text addresses are root-relative', () => {
-        const before = 'format: tprefab\n.:\n  name: Panel\n  PolygonCollider2D: {x: 1}\nButton:\n  PolygonCollider2D: {x: 2}\n';
-        const after = before.replace(/x: \d/g, 'x: 9');
-        const scope = { ...TEXT_TOOL_SCOPES.polygonCollider, componentPath: 'should_hide_in_hierarchy/Panel/Button/cc.PolygonCollider2D' };
-        expect(value(limitToScope({ before, after }, before, scope).after)).toEqual(value(before.replace('x: 2', 'x: 9')));
+        const live = encodeLive('format: tprefab\n.: {name: Menu, PolygonCollider2D: {density: 3}}\nButton: {PolygonCollider2D: {density: 2}}\n');
+        const after = live.before.replace(/density: \d/g, 'density: 9');
+        const scope = { ...TEXT_TOOL_SCOPES.polygonCollider, componentPath: 'should_hide_in_hierarchy/Menu/Button/cc.PolygonCollider2D' };
+        expect(value(limitToScope({ ...live, after }, live.before, scope).after)).toEqual(value(live.before.replace('density: 2', 'density: 9')));
     });
 
     test('duplicate node names use distinct editor paths while the text keeps sticky tags', () => {
-        const before = 'Box~front:\n  LODGroup: {size: 1}\nBox~back:\n  LODGroup: {size: 2}\n';
-        const after = before.replace(/size: \d/g, 'size: 9');
+        const live = encodeLive('format: tscene\nBox~front: {LODGroup: {objectSize: 3}}\nBox~back: {LODGroup: {objectSize: 2}}\n');
+        const after = live.before.replace(/objectSize: \d/g, 'objectSize: 9');
         const scope = { ...TEXT_TOOL_SCOPES.lodGroup, componentPath: 'Box_001/cc.LODGroup' };
-        expect(value(limitToScope({ before, after }, before, scope).after)).toEqual(value(before.replace('size: 2', 'size: 9')));
+        expect(value(limitToScope({ ...live, after }, live.before, scope).after)).toEqual(value(live.before.replace('objectSize: 2', 'objectSize: 9')));
+    });
+
+    test('sparse overrides retain the editor ordinals of unmodified siblings and components', () => {
+        const store = { [UUID_B]: compilePrefab(`format: tprefab
+.: {name: B}
+Box: {LODGroup: {}}
+Box~2: {LODGroup: {}, LODGroup~2: {}}
+`, UUID_B, 'B') };
+        const scene = `format: tscene\nInst: {instance: db://#${UUID_B}}\n`;
+        const empty = encodeLive(scene, store);
+        const edited = encodeLive(scene + 'Inst/Box~2: {LODGroup~2: {objectSize: 8}}\n', store);
+        expect(edited.before).toContain('Inst/Box~2:');
+        expect(edited.before).toContain('LODGroup~2:');
+        expect(edited.before).not.toMatch(/Inst\/Box:|\bLODGroup:/);
+        for (const [live, after] of [[empty, edited.before], [edited, empty.before]] as const) {
+            const edit = (componentPath: string) => value(limitToScope({ ...live, after }, live.before, { ...TEXT_TOOL_SCOPES.lodGroup, componentPath }).after);
+            expect(edit('Inst/Box_001/cc.LODGroup_001')).toEqual(value(after));
+            expect(edit('Inst/Box/cc.LODGroup')).toEqual(value(live.before));
+            expect(edit('Inst/Box_001/cc.LODGroup')).toEqual(value(live.before));
+        }
+    });
+
+    test('renamed instance children match their live component and probe paths under the original address', () => {
+        const store = { [UUID_B]: compilePrefab('format: tprefab\n.: {name: B}\nChild: {ReflectionProbe: {}}\n', UUID_B, 'B') };
+        const text = `format: tscene\nInst: {instance: db://#${UUID_B}}\nInst/Child:\n  name: Renamed\n`;
+        const live = encodeLive(text, store);
+        const after = encodeLive(text + '  ReflectionProbe: {enabled: false}\n', store).before;
+        expect(after).toContain('Inst/Child:');
+        expect(after).toContain('enabled: false');
+        for (const target of [{ componentPaths: ['Inst/Renamed/cc.ReflectionProbe'] }, { targetNodePath: 'Inst/Renamed' }, { targetNodePaths: ['Inst/Renamed'] }]) {
+            const limited = limitToScope({ ...live, after }, live.before, { ...TEXT_TOOL_SCOPES.reflectionProbes, ...target });
+            expect(value(limited.after)).toEqual(value(after));
+        }
+        const old = { ...TEXT_TOOL_SCOPES.reflectionProbes, targetNodePath: 'Inst/Child' };
+        expect(value(limitToScope({ ...live, after }, live.before, old).after)).toEqual(value(live.before));
+    });
+
+    test('a prefab with a nested instance and no explicit root name uses its asset basename', () => {
+        const store = { [UUID_B]: compilePrefab('format: tprefab\n.: {name: B}\nChild: {LODGroup: {}}\n', UUID_B, 'B') };
+        const before = `format: tprefab\nInst: {instance: db://#${UUID_B}}\n`;
+        const { nodes, assetName } = encodeLive(before, store);
+        // The nested hierarchy can expose the source name instead of the preview asset's name.
+        nodes[0].name = 'B';
+        const after = before + 'Inst/Child: {LODGroup: {objectSize: 8}}\n';
+        const scope = { ...TEXT_TOOL_SCOPES.lodGroup, componentPath: 'Panel/Inst/Child/cc.LODGroup' };
+        expect(value(limitToScope({ before, after, nodes, assetName }, before, scope).after)).toEqual(value(after));
+    });
+
+    test('a single probe follows the first matching sibling while a batch matches all display paths', () => {
+        const live = encodeLive(`format: tscene
+Box: {}
+Box~2: {}
+Box~2/Probe: {ReflectionProbe: {}}
+`);
+        const after = live.before.replace('ReflectionProbe: {}', 'ReflectionProbe: {enabled: false}');
+        expect(after).toContain('enabled: false');
+        const single = { ...TEXT_TOOL_SCOPES.reflectionProbes, targetNodePath: '/Box/Probe' };
+        const batch = { ...TEXT_TOOL_SCOPES.reflectionProbes, targetNodePaths: ['Box/Probe'] };
+        expect(value(limitToScope({ ...live, after }, live.before, single).after)).toEqual(value(live.before));
+        expect(value(limitToScope({ ...live, after }, live.before, batch).after)).toEqual(value(after));
     });
 
     test('probe dependencies follow the selected nodes and never an unrelated id or probe', () => {
+        const { nodes } = encodeLive('format: tscene\nprobeId: {Label: {}}\nA: {ReflectionProbe: {}}\nB: {ReflectionProbe: {}}\n');
         const before = 'probeId: {Label: {string: old}}\nA:\n  ReflectionProbe: {_probeId: 1}\nB:\n  ReflectionProbe: {_probeId: 2}\n';
         const file = before.replace(/\{_probeId: \d\}/g, '{}');
         const after = before.replace(/_probeId: \d/g, '$&, cubemap: baked').replace('old', 'new');
         for (const target of [{ targetNodePath: 'B' }, { targetNodePaths: ['B'] }, { componentPaths: ['B/cc.ReflectionProbe'] }]) {
-            const limited = limitToScope({ before, after }, file, { ...TEXT_TOOL_SCOPES.reflectionProbes, ...target });
+            const limited = limitToScope({ before, after, nodes }, file, { ...TEXT_TOOL_SCOPES.reflectionProbes, ...target });
             const patched = patchTextDocument(file, limited.before, limited.after);
             expect(value(patched)).toEqual(value(file.replace('B:\n  ReflectionProbe: {}', 'B:\n  ReflectionProbe: {_probeId: 2, cubemap: baked}')));
             expect(checkTextEdit(limited, { before: file, after: patched }).mismatches).toEqual([]);
         }
-        expect(value(limitToScope({ before, after }, file, { ...TEXT_TOOL_SCOPES.reflectionProbes, componentPaths: [] }).after)).toEqual(value(before));
+        expect(value(limitToScope({ before, after, nodes }, file, { ...TEXT_TOOL_SCOPES.reflectionProbes, componentPaths: [] }).after)).toEqual(value(before));
     });
 
     test('bake fields are scoped to scene globals and the correct renderer', () => {

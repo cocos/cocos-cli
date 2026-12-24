@@ -3,6 +3,7 @@ import { director, type Scene } from 'cc';
 import { Service } from '../../core';
 import type { IEditorSessionService } from '../../core/editor-session';
 import { lightFXSceneOperation } from './scene-operation';
+import { trackBakeRecording } from '../text-tool-recording';
 import type { LightFXBakeTarget } from './types';
 import { isLightProbeTransformInProgress } from '../../scene/light-probe-transform';
 
@@ -40,14 +41,17 @@ export function captureLightFXScene(scene: Scene, options?: TextToolOptions) {
         }
     };
     assertCurrent();
+    const recording = trackBakeRecording(options?.textToolWrite);
     return {
+        recordingOptions: recording.options,
         scene,
         assertCurrent,
         // Only result application/save/cleanup holds the lifecycle queue; native work does not.
         run<T>(operation: (save: () => Promise<unknown>) => Promise<T>): Promise<T> {
             return editor.runForSession(session, async save => {
                 assertCurrent();
-                return operation(async () => { assertCurrent(); return options?.textToolWrite ? save(options) : save(); });
+                return operation(async () => { assertCurrent(); return options?.textToolWrite ? save(options) : save(); })
+                    .finally(recording.report);
             });
         },
     };

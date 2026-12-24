@@ -5,7 +5,7 @@ import assetConfig from '../../assets/asset-config';
 import operation from '../../assets/manager/operation';
 import query from '../../assets/manager/query';
 import handler from '../../assets/manager/asset-handler';
-import { beginTextToolWrite, endTextToolWrite, clearAllLiveMetadataCaches, clearSavedDigestChains, compileTsceneSource, computeSourceDigest } from '../../assets/asset-handler/assets/scene/tscene';
+import { beginTextToolWrite, endTextToolWrite, recordTextToolEdit, clearAllLiveMetadataCaches, clearSavedDigestChains, compileTsceneSource, computeSourceDigest } from '../../assets/asset-handler/assets/scene/tscene';
 
 describe('strict text asset writes', () => {
     const root = mkdtempSync(join(tmpdir(), 'strict-save-'));
@@ -73,6 +73,10 @@ describe('strict text asset writes', () => {
         try {
             await expect(operation.saveAsset(asset.uuid, json, { expectedDigest: 'stale' })).rejects.toMatchObject({ code: 'SAVE_CONFLICT' });
             await expect(operation.saveAsset(asset.uuid, json)).rejects.toMatchObject({ code: 'SCENE_TOOL_BUSY' });
+            const raw = original.replace('Hero', 'Player');
+            await expect(operation.saveAsset(asset.uuid, raw)).rejects.toMatchObject({ code: 'SCENE_TOOL_BUSY' });
+            await expect(operation.saveAsset(asset.uuid, raw, { expectedDigest })).rejects.toMatchObject({ code: 'SCENE_TOOL_BUSY' });
+            expect(readFileSync(source, 'utf8')).toBe(original);
             for (const invalid of [{ token: 'stale' }, { generation: 1 }, { runtimeId: 'other' }, { uuid: 'other' }]) {
                 const options = { textToolWrite: { ...auth, ...invalid }, expectedDigest };
                 await expect(operation.saveAsset(asset.uuid, json, options)).rejects.toMatchObject({ code: 'SCENE_TOOL_BUSY' });
@@ -88,6 +92,19 @@ describe('strict text asset writes', () => {
         await expect(operation.saveAsset(asset.uuid, json, expired)).rejects.toMatchObject({ code: 'SCENE_TOOL_BUSY' });
         expect(handler.saveAsset).not.toHaveBeenCalled();
         await expect(operation.saveAsset(asset.uuid, json, { expectedDigest })).resolves.toBeDefined();
+    });
+
+    test('a batch can advance cleanup only across consecutive tool recordings', () => {
+        const write = beginTextToolWrite({ ...canvas, editRevision: 4 }, original, { fields: ['ReflectionProbe'] });
+        try {
+            recordTextToolEdit(write.authorization, 7, 4);
+            recordTextToolEdit(write.authorization, 9, 7);
+            expect(write.editedRevision).toBe(9);
+            recordTextToolEdit(write.authorization, 13, 10);
+            expect(write.editedRevision).toBe(9);
+        } finally {
+            endTextToolWrite(write);
+        }
     });
 
     test('the live baseline, source and report only advance after a successful scoped file write', async () => {

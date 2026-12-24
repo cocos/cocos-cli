@@ -33,6 +33,14 @@ import { QuatTuple, rotationForm, Vec3Tuple } from './rotation';
 import { compactValueType, encode as encodeCanonicalValue, fieldTypeFromFormatKind, sameJson, withValueDefaults } from './values';
 import { WMap, WValue, writeYamlSubset } from './yaml-subset';
 
+/** One node in the expanded hierarchy, including inherited entries omitted from the text. */
+export interface EncodedNode {
+    key: string;
+    parentKey?: string;
+    name: string;
+    componentKeys: readonly string[];
+}
+
 export interface EncodeOptions {
     kind: SceneKind;
     sceneUuid?: string;
@@ -43,6 +51,8 @@ export interface EncodeOptions {
     userField?: (cid: string, serializedName: string) => { public?: string; kind?: FieldKind; serialized?: string; alias?: string; isPrimitive?: boolean; fieldDefault?: Json } | undefined;
     layers?: Readonly<Record<string, number>>;
     prefabLoader?: PrefabLoader;
+    /** Visits live names and their exact text keys in editor tree order. */
+    onNode?: (node: EncodedNode) => void;
     rekey?: boolean;
     quantize?: boolean;
     /** Only honor `__editorExtras__.tscene.explicitFields` when live runtime `mergeNonDefaultFields` ran right before save. */
@@ -347,22 +357,31 @@ class Encoder {
 
         const root = new WMap().set('format', FORMAT_HEADER[kind]);
         const blocks: [string, WMap][] = [];
-        const visit = (node: PlacedNode) => {
+        const visit = (node: PlacedNode, parentKey?: string) => {
             const block = node.kind === 'instance'
                 ? this.instanceBlock(node)
                 : node.kind === 'inherited'
                     ? this.overrideBlock(node)
                     : this.nodeBlock(node);
             const mounted = node.kind === 'mounted' || (node.kind === 'instance' && !!node.live && !!this.layout?.mountedNodes.has(node.live));
-            if (node.kind !== 'inherited' || block.size) blocks.push([mounted ? `+${node.address}` : node.address, block]);
-            for (const child of node.children) visit(child);
+            const key = blockAddressKey(mounted ? `+${node.address}` : node.address);
+            if (this.options.onNode) {
+                // An inherited child's address keeps the source name even when an override renamed it.
+                const name = (node.live ?? objects[node.index])._name;
+                this.options.onNode({
+                    key, parentKey, name: typeof name === 'string' ? name : this.defaultNodeName,
+                    componentKeys: node.components.map(entry => entry.kind === 'mounted' ? `+${entry.key}` : entry.key),
+                });
+            }
+            if (node.kind !== 'inherited' || block.size) blocks.push([key, block]);
+            for (const child of node.children) visit(child, key);
         };
         visit(rootNode);
         const rootBlock = blocks[0][1];
         const asset = this.assetBlock(head);
         if (asset.size) rootBlock.set('$asset', asset);
         for (const [address, block] of blocks) {
-            root.set(blockAddressKey(address), block);
+            root.set(address, block);
         }
 
         if (!this.layout) {

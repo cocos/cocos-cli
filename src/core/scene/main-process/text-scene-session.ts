@@ -51,7 +51,7 @@ export interface ITextSceneSession {
 }
 
 export class TextSceneToolError extends Error {
-    constructor(readonly code: 'INVALID_SCENE_PATH' | 'SCENE_TOOL_BUSY' | 'SCENE_IN_USE', message: string) {
+    constructor(readonly code: 'INVALID_ARGUMENT' | 'INVALID_SCENE_PATH' | 'SCENE_TOOL_BUSY' | 'SCENE_IN_USE', message: string) {
         super(message);
         this.name = 'TextSceneToolError';
     }
@@ -70,8 +70,9 @@ function describeFailure(error: unknown, tool: string, scenePath: string, inPlac
 interface Turn { projectPath: string; tool: string; long: boolean; loading: boolean; cancelled: boolean }
 const turns: Turn[] = [];
 let tail: Promise<void> = Promise.resolve();
-/** A document a previous session could not close. It belongs to no user, so the next session may replace it. */
-let abandoned: IExpectedCanvas | undefined;
+/** An open may succeed before the worker can return its first revision. */
+type OpeningCanvas = Pick<IExpectedCanvas, 'uuid' | 'generation'>;
+let abandoned: IExpectedCanvas | OpeningCanvas | undefined;
 
 async function takeTurn(tool: string, long: boolean): Promise<{ turn: Turn; release: () => void }> {
     const blocking = turns.find(turn => turn.long) ?? (long ? turns[0] : undefined);
@@ -168,8 +169,11 @@ async function resolveScope(scope: TextToolScope, componentUuids?: readonly stri
     if (componentUuids) {
         const paths = await deadline(Promise.all(componentUuids.map(uuid =>
             Rpc.getInstance().request('Component', 'getPathByUuid', [uuid.trim()], RPC_OPTIONS))));
-        if (!paths.some(Boolean)) throw new Error('No matching reflection probe components were found.');
-        return { ...scope, componentPaths: paths.filter(Boolean) };
+        const missing = componentUuids.filter((_, index) => !paths[index]);
+        if (missing.length || !paths.length) {
+            throw new TextSceneToolError('INVALID_ARGUMENT', `Cannot resolve reflection probe component UUIDs: ${missing.join(', ') || '(none supplied)'}.`);
+        }
+        return { ...scope, componentPaths: paths };
     }
     return scope;
 }
@@ -181,6 +185,16 @@ async function closeCanvas(expectedCanvas: IExpectedCanvas): Promise<void> {
     if (!closed) throw new Error('The scene worker refused to close the tool canvas.');
 }
 
+function cleanupTarget(state: IEditorSyncState, target: IExpectedCanvas | OpeningCanvas): IExpectedCanvas | undefined {
+    if ('runtimeId' in target) return sameCanvas(state, target) ? target : undefined;
+    if (!state.uuid && state.busy) {
+        throw new TextSceneToolError('SCENE_TOOL_BUSY', 'The previous tool canvas is still opening. Wait for it to finish and retry.');
+    }
+    // A requireEmpty open advances the generation once. Never adopt a dirty or replaced canvas on recovery.
+    if (state.uuid !== target.uuid || state.generation !== target.generation || state.dirty || state.inPreview) return;
+    return snapshot(state);
+}
+
 /** Own a temporary canvas or borrow a clean editor for one guarded component edit. */
 export async function openTextSceneSession(options: ITextSceneToolOptions): Promise<ITextSceneSession> {
     const file = resolveSceneFile(options.scenePath, options.allowPrefab === true);
@@ -188,18 +202,22 @@ export async function openTextSceneSession(options: ITextSceneToolOptions): Prom
     const letGo = getSceneWorkerLifecycle()?.hold();
     let write: TextToolWrite | undefined;
     let canvas: IExpectedCanvas | undefined;
+    let opening: OpeningCanvas;
+    let opened = false;
     let inPlace = false;
     let finished = false;
+    const revisionGuard = (initial: IExpectedCanvas): IExpectedCanvas => ({
+        ...initial, editRevision: write?.editedRevision ?? initial.editRevision,
+    });
     const finish = async (failed = false) => {
         if (finished) return;
         finished = true;
         if (write) endTextToolWrite(write);
         try {
-            if (!canvas) return;
             if (inPlace) {
-                if (!failed || !write) return;
+                if (!canvas || !failed || !write) return;
                 // Only the component transaction can advance this revision. A user edit invalidates the guard.
-                const expectedCanvas = { ...canvas, editRevision: write.editedRevision ?? canvas.editRevision };
+                const expectedCanvas = revisionGuard(canvas);
                 const state = await queryEditor();
                 if (!sameCanvas(state, canvas) || state.editRevision !== expectedCanvas.editRevision || state.busy
                     || (!state.dirty && write.editedRevision === undefined)) return;
@@ -209,11 +227,17 @@ export async function openTextSceneSession(options: ITextSceneToolOptions): Prom
                 if (!result.ok) throw new Error(result.message);
                 return;
             }
-            const current = await queryEditor();
-            if (!sameCanvas(current, canvas)) return;
-            const expected = snapshot(current);
+            if (!opened) return;
+            let expected = canvas ? revisionGuard(canvas) : opening;
             try {
-                await closeCanvas(expected);
+                const current = await queryEditor();
+                const guard = cleanupTarget(current, expected);
+                if (!guard) return;
+                expected = guard;
+                if (current.editRevision !== guard.editRevision || current.busy) {
+                    throw new Error('The tool canvas changed or is busy. Leaving it open to preserve edits.');
+                }
+                await closeCanvas(guard);
             } catch (error) {
                 abandoned = expected;
                 throw error;
@@ -235,8 +259,13 @@ export async function openTextSceneSession(options: ITextSceneToolOptions): Prom
         const { uuid, url } = asset;
         let loaded = await queryEditor();
         if (abandoned) {
-            if (sameCanvas(loaded, abandoned) && loaded.editRevision === abandoned.editRevision && !loaded.busy) {
-                await closeCanvas(abandoned);
+            const guard = cleanupTarget(loaded, abandoned);
+            if (guard && loaded.editRevision === guard.editRevision) {
+                abandoned = guard;
+                if (loaded.busy) {
+                    throw new TextSceneToolError('SCENE_TOOL_BUSY', 'The previous tool canvas is still busy. Wait for it to finish and retry.');
+                }
+                await closeCanvas(guard);
                 loaded = await queryEditor();
             }
             abandoned = undefined;
@@ -248,8 +277,17 @@ export async function openTextSceneSession(options: ITextSceneToolOptions): Prom
         decodeSceneText({ uuid, url, basename: basename(file, extname(file)), source: file }, /\.tprefab$/i.test(file) ? 'prefab' : 'scene', text);
         if (!inPlace) {
             const open = { urlOrUUID: uuid, saveCurrent: false, requireEmpty: true };
-            await deadline(Rpc.getInstance().request('Editor', 'open', [open], RPC_OPTIONS));
+            opening = { uuid, generation: loaded.generation + 1 };
+            opened = true;
+            try {
+                await deadline(Rpc.getInstance().request('Editor', 'open', [open], RPC_OPTIONS));
+            } catch (error) {
+                // A requireEmpty refusal means a different caller opened the document, possibly the same UUID.
+                if ((error as { code?: string })?.code === 'STALE_SNAPSHOT') opened = false;
+                throw error;
+            }
             loaded = await queryEditor();
+            canvas = cleanupTarget(loaded, opening);
         } else if (!isCurrent(loaded, digest)) {
             const reloaded = await deadline(Rpc.getInstance().request('Editor', 'reloadFromDisk', [
                 { expectedUuid: uuid, expectedCanvas: snapshot(loaded) },
@@ -260,6 +298,9 @@ export async function openTextSceneSession(options: ITextSceneToolOptions): Prom
             loaded = await queryEditor();
         }
         assertAvailable(loaded, uuid, url, false);
+        if (opened && !canvas) {
+            throw new TextSceneToolError('SCENE_IN_USE', `The canvas changed while opening ${url}. Retry the tool.`);
+        }
         const initial = snapshot(loaded);
         canvas = initial;
         if (!isCurrent(loaded, digest)) throw new TsceneSaveConflictError(url, 'opened');
@@ -274,7 +315,7 @@ export async function openTextSceneSession(options: ITextSceneToolOptions): Prom
             url,
             uuid,
             get writeOptions() { return write ? { textToolWrite: write.authorization } : {}; },
-            get expectedCanvas() { return { ...initial, editRevision: write?.editedRevision ?? initial.editRevision }; },
+            get expectedCanvas() { return revisionGuard(initial); },
             get failure() { return write?.failure && describeFailure(write.failure, options.tool, url, inPlace); },
             change: () => {
                 const fields = [...write?.changed ?? []];

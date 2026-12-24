@@ -12,7 +12,7 @@ import { TsceneSaveConflictError } from '../../../../tscene/errors';
 import { createUserFieldResolver } from '../../../../tscene/document-loader';
 import { DecodeDiagnostic, tsceneToSceneJson, UnknownFieldFact } from '../../../../tscene/decode';
 import { SourceText } from '../../../../tscene/document/json';
-import { sceneJsonToTscene } from '../../../../tscene/encode';
+import { type EncodedNode, type EncodeOptions, sceneJsonToTscene } from '../../../../tscene/encode';
 import { semanticDifferences } from '../../../../tscene/equivalence';
 import {
     CONSUMED_FACTS_KEY,
@@ -620,7 +620,7 @@ export function readExpectedSource(asset: { source?: string; url: string }, expe
 }
 
 /** Encodes a live object graph as canonical text; throws when the graph cannot be represented. */
-function encodeSceneObjects(asset: SceneAssetIdentity, kind: SceneKind, objects: any[], rekey?: boolean) {
+function encodeSceneObjects(asset: SceneAssetIdentity, kind: SceneKind, objects: any[], options?: Pick<EncodeOptions, 'rekey' | 'onNode'>) {
     const metadata = getLiveMetadata();
     const { lookup } = liveAssetClassLookup();
     const prefabLoader = sourcePrefabs(asset, metadata, liveFoldChainLimit());
@@ -637,7 +637,8 @@ function encodeSceneObjects(asset: SceneAssetIdentity, kind: SceneKind, objects:
     const encoded = sceneJsonToTscene(objects, {
         kind,
         sceneUuid: asset.uuid,
-        ...(rekey ? { rekey: true } : {}),
+        rekey: options?.rekey,
+        onNode: options?.onNode,
         assetUrl: uuid => {
             const found = lookup.resolveUuid(uuid);
             return found.status === 'found' ? found.target.pathUrl : undefined;
@@ -676,7 +677,7 @@ export interface TextToolWrite {
     readonly mustChange: boolean;
     sourceText: string;
     liveJson?: string;
-    /** Last revision attributable to this component mutation, excluding any concurrent edits. */
+    /** Last revision attributable to this tool, excluding any concurrent edits. */
     editedRevision?: number;
     failure?: unknown;
     readonly changed: Set<string>;
@@ -705,8 +706,11 @@ function authorizedWrite(uuid: string, auth: TextToolToken): TextToolWrite {
     return write;
 }
 
-export function recordTextToolEdit(auth: TextToolToken, revision: number): void {
-    authorizedWrite(auth.uuid, auth).editedRevision = revision;
+export function recordTextToolEdit(auth: TextToolToken, revision: number, previous?: number): void {
+    const write = authorizedWrite(auth.uuid, auth);
+    // Multiple probes can commit in sequence. A gap between recordings belongs to another editor action.
+    if (previous !== undefined && previous !== (write.editedRevision ?? write.authorization.editRevision)) return;
+    write.editedRevision = revision;
 }
 
 /** Refuse a stale result before the native baker publishes files. */
@@ -727,10 +731,12 @@ function patchToolWrite(write: TextToolWrite, asset: SceneAssetIdentity, kind: S
     assertTextToolWriteFresh(asset, write.authorization);
     try {
         if (write.liveJson === undefined) throw new Error(`No loaded state was recorded for ${asset.url}`);
-        const encode = (objects: any[]) => encodeSceneObjects(asset, kind, objects).encoded.text;
+        const encode = (objects: any[], onNode?: EncodeOptions['onNode']) => encodeSceneObjects(asset, kind, objects, { onNode }).encoded.text;
         const canonical = (text: string) => encode(decodeSceneText(asset, kind, text));
         const source = canonical(write.sourceText);
-        const live = limitToScope({ before: encode(JSON.parse(write.liveJson)), after: encode(JSON.parse(json)) }, source, write.scope);
+        const nodes: EncodedNode[] = [];
+        const before = encode(JSON.parse(write.liveJson), node => nodes.push(node));
+        const live = limitToScope({ before, after: encode(JSON.parse(json)), nodes, assetName: asset.basename }, source, write.scope);
         const patched = patchTextDocument(write.sourceText, live.before, live.after);
         const check = checkTextEdit(live, { before: source, after: patched === write.sourceText ? source : canonical(patched) });
         if (check.mismatches.length) {
@@ -787,7 +793,7 @@ export function tsceneTextToSave(
         throw error;
     }
     // An unrelated editor save must never consume a tool's scoped patch or mark its pending edits saved.
-    if (isJsonPayload && [...textToolWrites.values()].some(active => active.authorization.uuid === asset.uuid)) {
+    if ([...textToolWrites.values()].some(active => active.authorization.uuid === asset.uuid)) {
         throw Object.assign(new Error(`A tool is editing ${asset.url}. Retry after it finishes.`), { code: 'SCENE_TOOL_BUSY' });
     }
     let incomingObjects: any[] | undefined;
@@ -839,7 +845,7 @@ export function tsceneTextToSave(
         const error = checkJson(text);
         if (error) throw new Error(`Invalid scene/prefab asset content: ${error}`);
         const parsedObjects = incomingObjects ?? (JSON.parse(text) as any[]);
-        const { encoded, prefabLoader } = encodeSceneObjects(asset, kind, parsedObjects, options?.rekey);
+        const { encoded, prefabLoader } = encodeSceneObjects(asset, kind, parsedObjects, { rekey: options?.rekey });
 
         const stabilized = baselineText !== undefined
             ? stabilizeAgainstBaseline(encoded.text, baselineText)

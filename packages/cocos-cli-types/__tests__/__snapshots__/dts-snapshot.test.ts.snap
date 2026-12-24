@@ -18579,7 +18579,7 @@ declare function queryPropertyObjectOperationCapabilities(instance: any, rootDum
 declare function queryRegisteredService<T = any>(name: string): T | null;
 declare function querySerializedData(uuidOrUrlOrPath: string): Promise<SerializedAssetQueryResult>;
 export declare function readSaveAsReopenFailure(error: unknown): ISaveAsReopenFailure | null;
-declare function recordTextToolEdit(auth: TextToolToken, revision: number): void;
+declare function recordTextToolEdit(auth: TextToolToken, revision: number, previous?: number): void;
 declare class RedoService extends BaseService<Record<string, never[]>> implements IRedoService {
     redo(options?: IUndoOperationOptions): Promise<IUndoRedoResult>;
     canRedo(options?: IUndoOperationOptions): boolean;
@@ -18701,7 +18701,7 @@ declare class ReflectionProbeService extends BaseService<IReflectionProbeEvents>
     private _task;
     private _baking;
     private _cancelRequested;
-    private _committingBatch;
+    private _committing;
     private _sceneFileStale;
     private _taskReady?;
     private _batchProbes?;

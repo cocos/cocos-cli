@@ -44,6 +44,7 @@ export const SchemaReflectionProbeBakeFailure = z.object({
 });
 
 export const SchemaReflectionProbeBakeAllResult = z.object({
+    status: z.literal('cancelled').optional(),
     sceneUrl: z.string(),
     totalCount: z.number().int().nonnegative(),
     bakedCount: z.number().int().nonnegative(),
@@ -54,9 +55,7 @@ export const SchemaReflectionProbeBakeAllResult = z.object({
     sourceChange: SchemaSourceChange,
 }).describe('Bake-all reflection probe result');
 
-export const SchemaTextReflectionProbeBakeAllResult = SchemaReflectionProbeBakeAllResult.extend({
-    status: z.literal('cancelled').optional(),
-});
+export const SchemaTextReflectionProbeBakeAllResult = SchemaReflectionProbeBakeAllResult;
 
 export const SchemaReflectionProbeClearOptions = z.object({
     scenePath: SchemaScenePath,

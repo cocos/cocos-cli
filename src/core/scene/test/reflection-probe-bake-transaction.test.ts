@@ -70,6 +70,7 @@ jest.mock('../scene-process/service/utils/asset-reload', () => ({
     refreshAssetBundles: jest.fn().mockResolvedValue(undefined),
 }));
 
+import { canvasRevision } from '../scene-process/service/core/canvas-revision';
 import { SceneUndoManager } from '../scene-process/service/undo/scene-undo-manager';
 import { register } from '../scene-process/service/core';
 import { ReflectionProbeService } from '../scene-process/service/reflection-probe';
@@ -336,7 +337,7 @@ describe('ReflectionProbeService bake output transaction', () => {
             component.cubemap = original;
             duringCapture = duringSave = undefined;
             let captures = 0;
-            undo = new SceneUndoManager({ snapshotAdapter: {
+            undo = new SceneUndoManager({ onChange: () => canvasRevision.bump(), snapshotAdapter: {
                 capture: async () => {
                     if (++captures === 2) {
                         await Promise.resolve();
@@ -418,6 +419,30 @@ describe('ReflectionProbeService bake output transaction', () => {
             await service.applyBakedCubemap({ ...options, saveScene: false });
             expect(mark).not.toHaveBeenCalled();
             expect(undo.isDirty()).toBe(true);
+        });
+
+        it.each([true, false])('reports only uninterrupted probe edits for text canvas cleanup (concurrent edit %s)', async concurrent => {
+            const start = canvasRevision.value;
+            const textToolWrite = { token: 'probe', uuid: 'scene-a', runtimeId: 'worker', generation: 1, editRevision: start };
+            mockRpcRequest.mockResolvedValue(undefined);
+            if (concurrent) duringCapture = () => push();
+            await service.applyBakedCubemap({ ...options, textToolWrite });
+            expect(canvasRevision.value).toBeGreaterThan(start);
+            if (concurrent) expect(mockRpcRequest).not.toHaveBeenCalled();
+            else expect(mockRpcRequest).toHaveBeenCalledWith('textAssetHost', 'recordTextToolEdit', [textToolWrite, canvasRevision.value, start]);
+        });
+
+        it('does not acknowledge cancellation while saving a single probe', async () => {
+            service.capturePixels.mockResolvedValueOnce({ ...CAPTURE_RESULT, captureToken: options.captureToken });
+            duringSave = async () => {
+                const { taskId } = await service.getTaskState();
+                await expect(service.cancelBake({ taskId })).resolves.toMatchObject({ status: 'baking' });
+            };
+            await service.bake({ nodePath: options.nodePath });
+            expect(mockSave).toHaveBeenCalledTimes(1);
+            expect(mockRpcRequest).not.toHaveBeenCalledWith('reflectionProbeBakeHost', 'cancel', expect.anything());
+            expect(mockRpcRequest).toHaveBeenCalledWith('reflectionProbeBakeHost', 'commit', [{ operationId: 'operation-1' }]);
+            expect(await service.getTaskState()).toMatchObject({ status: 'completed', completed: 1 });
         });
 
         it('rolls back a failed save but preserves a committed binding if recording fails', async () => {

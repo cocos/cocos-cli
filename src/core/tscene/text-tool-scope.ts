@@ -1,7 +1,7 @@
 import { NodePathManager } from '../engine/editor-extends/manager/node-path-manager';
 import { formatUniqueName, stripLeadingSlashes } from '../engine/editor-extends/manager/path-utils';
-import { decodeAddress, encodeAddress } from './address';
 import { TOP_LEVEL_RESERVED_KEYS } from './common';
+import type { EncodedNode } from './encode';
 import { yToWValue } from './validation/surgical-fix';
 import { parseYamlSubset, WMap, type WValue, writeYamlSubset, type YMap, type YValue } from './yaml-subset';
 
@@ -51,64 +51,80 @@ function parse(text: string): YMap {
 
 type Allows = (parents: readonly string[], key: string) => boolean;
 
-/** A node address is one top-level key, including all of its ancestors. Editor paths instead
- * include the prefab root and number duplicate names in tree order, independently of sticky tags. */
-function selectTargets(before: YMap, after: YMap, scope: TextToolScope) {
+interface LiveEdit {
+    before: string;
+    after: string;
+    /** The full pre-edit hierarchy. Unmodified inherited nodes and components have no YAML entry. */
+    nodes?: readonly EncodedNode[];
+    assetName?: string;
+}
+
+function selectTargets(before: YMap, live: LiveEdit, scope: TextToolScope) {
     const nodes = scope.targetNodePath === undefined ? scope.targetNodePaths : [scope.targetNodePath];
     const components = scope.componentPath === undefined ? scope.componentPaths : [scope.componentPath];
     if (!nodes && !components) return () => true;
+    if (nodes?.length === 0 || components?.length === 0) return () => false;
+    if (!live.nodes) throw new Error('Targeted text edits require the expanded live hierarchy.');
 
     const paths = new NodePathManager();
     const format = entryOf(before, 'format');
-    const root = entryOf(before, '.');
-    const name = root?.kind === 'map' && entryOf(root, 'name');
     const prefab = format?.kind === 'scalar' && format.value === 'tprefab';
-    if (prefab && name && name.kind === 'scalar') paths.generateUniquePath('.', String(name.value), 'virtual');
-    const selectedNodes = nodes && new Set(nodes.map(path => stripLeadingSlashes(path.trim()) || '.'));
     const selectedComponents = components && new Set(components.map(path => {
         const slash = path.lastIndexOf('/');
         const node = stripLeadingSlashes(path.slice(0, Math.max(slash, 0)));
         const type = path.slice(slash + 1).replace(/^cc\./i, '');
         return `${prefab ? node.replace(/^should_hide_in_hierarchy\//, '') : node}/${type}`;
     }));
+    const segments = scope.targetNodePath?.split('/').map(part => part.trim()).filter(Boolean);
+    let matchedParent: string | undefined;
+    let depth = 0;
+    const selectedNodes = scope.targetNodePaths && new Set(scope.targetNodePaths.map(path => path.trim()));
+    const rawPaths = new Map<string, string>();
     const selected = new Map<string, Set<string>>();
-    for (const [key, { old, next }] of pairedEntries(before, after)) {
-        if (TOP_LEVEL_RESERVED_KEYS.has(key)) continue;
-        const address = key.replace(/^\+/, '');
-        const segments = decodeAddress(address);
-        // Reflection probe node selections use the scene's actual names. UUID or
-        // component selections instead use the editor's unique paths.
-        const nodePath = segments.map(segment => segment.name).join('/') || '.';
+    for (const { key, parentKey, name, componentKeys } of live.nodes) {
         let path = '';
         if (selectedComponents) {
-            let parent = '.';
-            for (let i = 0; i < segments.length; i++) {
-                const child = encodeAddress(segments.slice(0, i + 1));
-                if (!paths.getNodePath(child)) paths.generateUniquePath(child, segments[i].name, parent);
-                parent = child;
+            if (parentKey !== undefined) {
+                path = paths.generateUniquePath(key, name, parentKey);
+            } else if (prefab) {
+                // A nested prefab instance may have no explicit preview root name.
+                const root = entryOf(before, '.');
+                const explicit = root?.kind === 'map' && entryOf(root, 'name');
+                const rootName = explicit && explicit.kind === 'scalar' ? String(explicit.value) : live.assetName ?? name;
+                path = paths.generateUniquePath(key, rootName, 'virtual');
             }
-            path = paths.getNodePath(parent);
         }
-        if (selectedNodes && !selectedNodes.has(nodePath)) continue;
-        // The single-node service resolves the first matching sibling. A batch selects
-        // all matching probes in tree order.
-        if (scope.targetNodePath !== undefined) selectedNodes?.delete(nodePath);
+        // Reflection probes use display names. A single lookup takes the first matching sibling,
+        // while a batch includes every node with a requested display path.
+        if (segments) {
+            if (parentKey !== matchedParent || (parentKey !== undefined && name !== segments[depth])) continue;
+            matchedParent = key;
+            if (parentKey !== undefined) depth++;
+            if (depth !== segments.length) continue;
+        } else if (selectedNodes) {
+            const parent = parentKey && rawPaths.get(parentKey);
+            const raw = parentKey === undefined ? '/' : parent === '/' ? name : `${parent}/${name}`;
+            rawPaths.set(key, raw);
+            if (!selectedNodes.has(raw)) continue;
+        }
         const counts = new Map<string, number>();
         const matches = new Set<string>();
-        for (const component of pairedEntries(old, next).keys()) {
+        for (const component of componentKeys) {
             const type = componentName(component);
             if (!scope.fields.includes(type)) continue;
             const index = counts.get(type) ?? 0;
             counts.set(type, index + 1);
+            if (nodes && index > 0) continue; // The probe service calls getComponent on each selected node.
             if (!selectedComponents || selectedComponents.has(`${path}/${formatUniqueName(type, index)}`)) matches.add(component);
         }
-        selected.set(key, matches);
+        if (matches.size) selected.set(key, matches);
+        if (segments) break;
     }
     return (node: string, component: string) => selected.get(node)?.has(component) ?? false;
 }
 
-function allowedEdits(before: YMap, after: YMap, scope: TextToolScope): Allows {
-    const selected = selectTargets(before, after, scope);
+function allowedEdits(before: YMap, live: LiveEdit, scope: TextToolScope): Allows {
+    const selected = selectTargets(before, live, scope);
     return (parents, key) => {
         const [node, owner] = parents;
         if (parents.length === 1) {
@@ -176,11 +192,11 @@ function fromFile(before: YMap, after: YMap, file: YMap | undefined, computed: R
  * also change a loaded document, and none of that belongs in the file. `file` is the canonical form of the source text.
  */
 export function limitToScope(
-    live: { before: string; after: string }, file: string, scope: TextToolScope,
+    live: LiveEdit, file: string, scope: TextToolScope,
 ): { before: string; after: string } {
     const before = parse(live.before);
     const next = parse(live.after);
-    const after = writeYamlSubset(restrict(before, next, allowedEdits(before, next, scope)) ?? new WMap([]));
+    const after = writeYamlSubset(restrict(before, next, allowedEdits(before, live, scope)) ?? new WMap([]));
     if (!scope.computed?.length) return { before: live.before, after };
     return { before: writeYamlSubset(fromFile(before, parse(after), parse(file), new Set(scope.computed))), after };
 }
