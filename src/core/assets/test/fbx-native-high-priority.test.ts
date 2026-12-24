@@ -16,8 +16,8 @@ describe('fbxNativeHighPriority switch and direct spawn arg normalization', () =
         refreshPerfSwitchCache();
     });
 
-    it('defaults to disabled and honors falsy values 0/false/off/no', () => {
-        expect(isPerfSwitchEnabled('fbxNativeHighPriority')).toBe(false);
+    it('defaults to enabled and honors falsy values 0/false/off/no', () => {
+        expect(isPerfSwitchEnabled('fbxNativeHighPriority')).toBe(true);
         for (const falsy of ['0', 'false', 'OFF', 'No']) {
             process.env[envKey] = falsy;
             refreshPerfSwitchCache();
