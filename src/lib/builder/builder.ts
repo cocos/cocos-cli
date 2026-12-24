@@ -32,6 +32,7 @@ export async function build<P extends Platform>(platform: P, options?: IBuildCom
 }
 
 export async function createBuildTask<P extends Platform>(platform: P, options?: IBuildCommandOption) {
+    console.log('createBuildTask3', JSON.stringify(options));
     const builder = await import('../../core/builder');
     return builder.createBuildTask(platform, options);
 }
