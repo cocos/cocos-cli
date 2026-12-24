@@ -1614,7 +1614,6 @@ declare interface ImporterHook {
 }
 export declare function init(options?: AssetInitializationOptions): Promise<void>;
 declare function initAssetDB(options?: AssetInitializationOptions_2): Promise<void>;
-export declare function invalidateRegistrations(reason: string): void;
 export declare interface IPluginScriptInfo extends PluginScriptInfo {
     url: string;
 }
@@ -12274,7 +12273,6 @@ export declare interface AssetRegistration {
 }
 export declare namespace Assets {
     export {
-        invalidateRegistrations,
         init,
         register,
         setFileSystemProvider,
@@ -13193,7 +13191,6 @@ export declare function init_6(): Promise<void>;
 export declare function init_7(projectPath: string): Promise<void>;
 export declare function initEngine(enginePath: string, projectPath: string, serverURL?: string): Promise<void>;
 export declare function initProgrammingFacet(): Promise<ProgrammingFacet>;
-export declare function invalidateRegistrations(reason: string): void;
 export declare interface IPhysicsConfig {
     gravity: IVec3Like;
     allowSleep: boolean;

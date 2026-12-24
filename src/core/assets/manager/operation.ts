@@ -3,7 +3,7 @@
  */
 
 import { refresh, reimport, queryUrl, Asset, type AssetDBRefreshOptions } from '@cocos/asset-db';
-import { assertAssetExtensionsCurrent, assertAssetOperationAllowed, runAssetHook } from '../extension-runtime';
+import { assertAssetOperationAllowed, runAssetHook } from '../extension-runtime';
 import { copy as fsCopy, move, remove, existsSync } from 'fs-extra';
 import { isAbsolute, basename, dirname, join, relative, extname, resolve } from 'path';
 import { lstatSync, realpathSync, statSync } from 'fs';
@@ -318,7 +318,6 @@ class AssetOperation extends EventEmitter {
     }
 
     async saveAssetMeta(uuid: string, meta: IAssetMeta, asset?: IAsset) {
-        assertAssetExtensionsCurrent();
         // 不能为数组
         if (
             typeof meta !== 'object'
@@ -333,7 +332,6 @@ class AssetOperation extends EventEmitter {
     }
 
     async updateUserData<T extends keyof AssetUserDataMap = 'unknown'>(uuidOrURLOrPath: string, userData: AssetUserDataMap[T]): Promise<AssetUserDataMap[T] | undefined> {
-        assertAssetExtensionsCurrent();
         if (!isRecord(userData)) {
             throw new Error('userData must be an object');
         }
@@ -359,7 +357,6 @@ class AssetOperation extends EventEmitter {
     }
 
     async updateUserDataByPath<T extends keyof AssetUserDataMap = 'unknown'>(uuidOrURLOrPath: string, path: string, value: any): Promise<AssetUserDataMap[T] | undefined> {
-        assertAssetExtensionsCurrent();
         if (!path) {
             throw new Error('path must not be empty. Use updateUserData to replace the complete userData object');
         }
@@ -415,7 +412,6 @@ class AssetOperation extends EventEmitter {
     }
 
     private async _saveAssetContent(asset: IAsset, content: string | Buffer) {
-        assertAssetExtensionsCurrent();
         this._validateAssetContentBeforeSave(asset, content);
         const res = await assetHandlerManager.saveAsset(asset, content);
         if (res) {
@@ -748,7 +744,6 @@ class AssetOperation extends EventEmitter {
      * @returns
      */
     async outputExportData(handler: string, src: IExportData, dest: IExportData) {
-        assertAssetExtensionsCurrent();
         const res = await assetHandlerManager.outputExportData(handler, src, dest);
         if (!res) {
             await fsCopy(src.import.path, dest.import.path);
@@ -766,7 +761,6 @@ class AssetOperation extends EventEmitter {
      * @returns boolean
      */
     async refreshAsset(pathOrUrlOrUUID: string): Promise<number> {
-        assertAssetExtensionsCurrent();
         assertAssetOperationAllowed('refresh');
         return this._runAnimationGraphExternalWrites(this._queryAnimationGraphAssetsAt(pathOrUrlOrUUID), async () => {
             // 将实际的刷新任务塞到 db 管理器的队列内等待执行
@@ -787,13 +781,11 @@ class AssetOperation extends EventEmitter {
      * follow-up parent-directory refresh would recursively observe that work.
      */
     async refreshAssetOnly(pathOrUrlOrUUID: string): Promise<number> {
-        assertAssetExtensionsCurrent();
         assertAssetOperationAllowed('refresh');
         return await assetDBManager.addTask(this._refreshAsset.bind(this), [pathOrUrlOrUUID, false]);
     }
 
     private async _refreshAsset(pathOrUrlOrUUID: string, autoRefreshDir = true, options?: AssetDBRefreshOptions): Promise<number> {
-        assertAssetExtensionsCurrent();
         const refreshTarget = this._pathToDbUrlIfInsideAssetDB(pathOrUrlOrUUID);
         const refreshDir = this._dirnameForRefresh(refreshTarget);
         const result = await refresh(refreshTarget, options);
@@ -1253,19 +1245,15 @@ class AssetOperation extends EventEmitter {
     }
 
     private async _runAnimationGraphExternalWrites<T>(assets: IAsset[], write: () => Promise<T>): Promise<T> {
-        const guardedWrite = () => {
-            assertAssetExtensionsCurrent();
-            return write();
-        };
         if (!assets.length) {
-            return guardedWrite();
+            return write();
         }
         // Dynamically require the service to keep the asset operation module independent from
         // the document service during module initialization.
         const animationGraph = require('../animation-graph-service').default as {
             runExternalWrites<TResult>(uuids: string[], task: () => Promise<TResult>): Promise<TResult>;
         };
-        return animationGraph.runExternalWrites(assets.map((asset) => asset.uuid), guardedWrite);
+        return animationGraph.runExternalWrites(assets.map((asset) => asset.uuid), write);
     }
 
     private async _removeAsset(path: string, options: DeleteAssetOptions = { useTrash: true }): Promise<boolean> {

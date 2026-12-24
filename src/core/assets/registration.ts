@@ -75,17 +75,9 @@ export class AssetRegistrationRegistry {
         private readonly loadModule: ModuleLoader = async entry => require(entry) as AssetModule,
     ) { }
 
-    invalidate(reason: string): void {
-        this.failure ??= new Error(`Asset extension registrations changed: ${reason}. Reload the project.`);
-    }
-
-    assertCurrent(): void {
-        if (this.failure) { throw this.failure; }
-    }
-
     register(input: AssetRegistration): Promise<void> {
         if (this.frozen) {
-            return Promise.reject(new Error('Asset registrations are frozen; reload the project to change extensions.'));
+            return Promise.reject(new Error('Asset registrations are frozen.'));
         }
         // Capture at the call boundary; later caller mutations must not change queued data.
         let captured: AssetRegistration;
@@ -102,7 +94,7 @@ export class AssetRegistrationRegistry {
             const existing = this.registrations.get(key);
             if (existing) {
                 if (isDeepStrictEqual(existing.input, prepared.input)) { return; }
-                throw new Error(`Asset registration changed for ${captured.extensionId}; reload the project.`);
+                throw new Error(`Asset registration changed for ${captured.extensionId}.`);
             }
             this.checkConflicts(prepared);
             this.registrations.set(key, prepared);
@@ -144,9 +136,7 @@ export class AssetRegistrationRegistry {
     }
 
     async runHook(phase: AssetHookName, database?: AssetHookContext['database']): Promise<void> {
-        this.assertCurrent();
         for (const { input } of this.ordered) {
-            this.assertCurrent();
             const reference = input.hooks?.[phase];
             if (!reference) { continue; }
             try {
@@ -169,9 +159,8 @@ export class AssetRegistrationRegistry {
         let pending = this.modules.get(entry);
         if (!pending) {
             pending = Promise.resolve().then(async () => {
-                this.assertCurrent();
                 if (await realpath(root) !== root || await realpath(entry) !== entry) {
-                    throw new Error(`Asset extension path changed after registration: ${entry}. Reload the project.`);
+                    throw new Error(`Asset extension path changed after registration: ${entry}.`);
                 }
                 return this.loadModule(entry);
             });
@@ -259,7 +248,6 @@ export class AssetRegistrationRegistry {
                 try {
                     const module = await this.module(handler.entry, input.root);
                     const factory = module[handler.factory];
-                    this.assertCurrent();
                     if (!Object.hasOwn(module, handler.factory) || typeof factory !== 'function') { throw new Error(`Missing factory '${handler.factory}'`); }
                     const result = await factory();
                     if (!result || result.name !== handler.name || typeof result.importer?.import !== 'function') { throw new Error(`Factory must return handler '${handler.name}' with importer.import`); }

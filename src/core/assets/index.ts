@@ -38,7 +38,7 @@ export function initAssetDB(options?: AssetInitializationOptions): Promise<void>
     }
     if (initialization) {
         if (options?.discovery !== initializationOptions?.discovery || options?.restoreAssetDBFromCache !== initializationOptions?.restoreAssetDBFromCache) {
-            return Promise.reject(new Error('Asset initialization options cannot change; reload the project.'));
+            return Promise.reject(new Error('Asset initialization options cannot change.'));
         }
         return initialization;
     }
@@ -110,7 +110,6 @@ export function startAssetDB(): Promise<void> {
 async function startRegisteredAssets(): Promise<void> {
     await initialization;
     if (initializationFailure) { throw initializationFailure; }
-    registrations?.assertCurrent();
     try {
         if (registrations && !prepared) {
             await registrations.freeze();
@@ -129,7 +128,7 @@ async function startRegisteredAssets(): Promise<void> {
         if (registrations) {
             initializationFailure = error instanceof Error ? error : new Error(String(error));
             try { await assetDBManager.stop(); } catch (cleanupError) {
-                throw new AggregateError([error, cleanupError], 'Asset startup and cleanup failed. Reload the project.');
+                throw new AggregateError([error, cleanupError], 'Asset startup and cleanup failed.');
             }
         }
         throw error;

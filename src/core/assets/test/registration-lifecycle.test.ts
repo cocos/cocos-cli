@@ -75,7 +75,7 @@ describe('asset initialization / registration / start boundary', () => {
         await expect(core.registerAssetExtension(input)).rejects.toThrow('frozen');
     });
 
-    it('rejects malformed cache preferences and requires reload when startup options change', async () => {
+    it('rejects malformed cache preferences and changes to startup options', async () => {
         await expect(core.initAssetDB({ discovery: 'external', restoreAssetDBFromCache: 'true' as unknown as boolean })).rejects.toThrow('boolean');
         const options = { discovery: 'external' as const, restoreAssetDBFromCache: false };
         await core.initAssetDB(options);

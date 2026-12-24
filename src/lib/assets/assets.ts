@@ -9,16 +9,10 @@ import { pipeline } from 'stream/promises';
 import { randomUUID } from 'crypto';
 import JsZip from 'jszip';
 import type { AssetInitializationOptions, AssetRegistration } from '../../core/assets/registration';
-import { invalidateAssetExtensions } from '../../core/assets/extension-runtime';
 export type { AssetInitializationOptions, AssetRegistration, AssetHookName, AssetHookContext, AssetModuleReference } from '../../core/assets/registration';
 
 /** Explicit resource registration protocol, independent of Builder registration. */
 export const registrationVersion = 1;
-
-/** Stop admitting imports after the host detects a changed extension set. */
-export function invalidateRegistrations(reason: string): void {
-    invalidateAssetExtensions(reason);
-}
 
 export type * from '../../core/assets/@types/public';
 export type { CreateAssetOptions, IAssetConfig, IAssetDBInfo, ICreateMenuInfo, IUerDataConfigItem, QueryAssetType } from '../../core/assets/@types/protected';

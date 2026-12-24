@@ -9,14 +9,6 @@ export function setAssetExtensionRegistry(value: AssetRegistrationRegistry): voi
     registry = value;
 }
 
-export function invalidateAssetExtensions(reason: string): void {
-    registry?.invalidate(reason);
-}
-
-export function assertAssetExtensionsCurrent(): void {
-    registry?.assertCurrent();
-}
-
 export function assertAssetOperationAllowed(operation: 'start' | 'stop' | 'refresh'): void {
     const phase = activeHook.getStore();
     if (phase) {
@@ -26,10 +18,6 @@ export function assertAssetOperationAllowed(operation: 'start' | 'stop' | 'refre
 
 export async function runAssetHook(phase: AssetHookName, database?: AssetHookContext['database']): Promise<void> {
     if (registry) {
-        // Cleanup must not load new extension code after an invalidation.
-        if (phase === 'beforeStopDB' || phase === 'afterStopDB') {
-            try { registry.assertCurrent(); } catch { return; }
-        }
         await activeHook.run(phase, () => registry!.runHook(phase, database));
     }
 }

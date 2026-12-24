@@ -274,15 +274,15 @@ describe('explicit asset registration', () => {
         expect(loader).not.toHaveBeenCalled();
     });
 
-    it('rejects new lazy loads after invalidation, without executing updated plugin code', async () => {
+    it('keeps the frozen importer available after a rejected late registration', async () => {
         await registry.register(registration({ handlers: [
             { name: 'custom', extensions: ['.custom'], entry: './handler.cjs', factory: 'create' },
         ] }));
         await registry.freeze();
-        registry.invalidate('plugin installed or changed');
-        await expect(registry.handlers[0].handlers[0].load()).rejects.toThrow('example.resources');
-        expect(loader).not.toHaveBeenCalled();
-        expect(() => registry.assertCurrent()).toThrow('Reload the project');
+        await expect(registry.register(registration({ version: '2.0.0' }))).rejects.toThrow('frozen');
+        loader.mockResolvedValue({ create: () => ({ name: 'custom', importer: { import: async () => true } }) });
+        await expect(registry.handlers[0].handlers[0].load()).resolves.toMatchObject({ name: 'custom' });
+        expect(loader).toHaveBeenCalledTimes(1);
     });
 
     it('preserves existing importer names instead of applying database-name restrictions', async () => {

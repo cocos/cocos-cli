@@ -31,6 +31,7 @@ async function register(name, body, factory = 'create') {
     await registry.freeze();
     require('../extension-runtime').setAssetExtensionRegistry(registry);
     for (const item of registry.handlers) handlers.register(item.extensionId, item.handlers, false);
+    return registry;
 }
 
 beforeEach(() => {
@@ -95,27 +96,6 @@ test('standalone init can retry after transient script configuration failure', a
     expect(init).toHaveBeenCalledTimes(2);
 });
 
-test('a stale session rejects writes before copying or saving', async () => {
-    addDB('assets');
-    const source = join(root, 'external.txt');
-    const path = join(root, 'assets', 'original.review-live');
-    fs.writeFileSync(source, 'NEW');
-    fs.writeFileSync(path, 'OLD');
-    await register('review-live',
-        "exports.create = () => ({name:'review-live', importer:{version:'1.0.0', import:async()=>true}})");
-    await dbs.start();
-    expect(dbs.assetDBMap.assets.path2asset.get(path).imported).toBe(true);
-    Assets.invalidateRegistrations('changed');
-    const result = await Assets.importAsset(source, path, { overwrite: true }).then(
-        list => 'resolved ' + list.length, () => 'rejected');
-    const afterCopy = fs.readFileSync(path, 'utf8');
-    const save = await Assets.saveAsset(path, 'saved').then(() => 'resolved', () => 'rejected');
-    const afterSave = fs.readFileSync(path, 'utf8');
-    expect({ result, afterCopy, save, afterSave }).toEqual({
-        result: 'rejected', afterCopy: 'OLD', save: 'rejected', afterSave: 'OLD',
-    });
-});
-
 test.each([
     ['missing export', 'exports.unrelated = 1;', 'missing'],
     ['factory exception', 'exports.create = () => { throw Error("factory failed"); };', 'create'],
@@ -172,82 +152,30 @@ test('an unused importer with a missing export must not break the create menu', 
     }
 });
 
-test.each(['copy', 'refresh'])('a queued %s rechecks invalidation before executing', async operation => {
+test('queued writes and reads keep using the original registration after a late registration attempt', async () => {
     addDB('assets');
     const path = join(root, 'assets', 'original.review-live');
     const target = join(root, 'assets', 'copy.review-live');
     fs.writeFileSync(path, 'OLD');
-    await register('review-live',
+    const registry = await register('review-live',
         "exports.create = () => ({name:'review-live', importer:{version:'1.0.0', import:async()=>true}})");
     await dbs.start();
     let release;
     const blocker = new Promise(resolve => { release = resolve; });
     jest.spyOn(dbs.assetDBMap.assets, 'refresh').mockReturnValueOnce(blocker);
     const full = dbs.refresh();
-    const fullRejected = expect(full).rejects.toThrow('Reload the project');
-    const pending = operation === 'copy' ? Assets.copyAsset(path, target) : Assets.refresh(path);
-    const rejected = expect(pending).rejects.toThrow('Reload the project');
-    expect(dbs.waitingTaskQueue).toHaveLength(1);
-    const refresh = jest.spyOn(operations, '_refreshAsset');
-    Assets.invalidateRegistrations('changed while queued');
-    release(0);
-    await fullRejected;
-    await rejected;
-    expect(refresh).not.toHaveBeenCalled();
-    expect(fs.existsSync(target)).toBe(false);
-    expect(fs.readFileSync(path, 'utf8')).toBe('OLD');
-    await expect(Assets.queryAssetInfo(path)).resolves.toEqual(expect.objectContaining({ file: path }));
-});
-
-test('an import waiting for its target rechecks invalidation before copying', async () => {
-    addDB('assets');
-    const path = join(root, 'assets', 'original.review-live');
-    const source = join(root, 'external.txt');
-    fs.writeFileSync(path, 'OLD');
-    fs.writeFileSync(source, 'NEW');
-    await register('review-live',
-        "exports.create = () => ({name:'review-live', importer:{version:'1.0.0', import:async()=>true}})");
-    await dbs.start();
-    let release;
-    const blocker = new Promise(resolve => { release = resolve; });
-    const previous = operations._queueImportByTargetPath(path, () => blocker);
-    const pending = Assets.importAsset(source, path, { overwrite: true });
-    const rejected = expect(pending).rejects.toThrow('Reload the project');
-    Assets.invalidateRegistrations('changed while target was busy');
-    release();
-    await previous;
-    await rejected;
-    expect(fs.readFileSync(path, 'utf8')).toBe('OLD');
-});
-
-test.each(['saveAssetMeta', 'updateUserData', 'updateUserDataByPath', 'createAsset',
-    'createAssetByType', 'copyAsset', 'reimportAsset', 'moveAsset', 'renameAsset', 'removeAsset'])(
-    'a stale session rejects %s without changing source or meta', async operation => {
-        addDB('assets');
-        const path = join(root, 'assets', 'original.review-live');
-        const target = join(root, 'assets', 'target.review-live');
-        fs.writeFileSync(path, 'OLD');
-        await register('review-live',
-            "exports.create = () => ({name:'review-live', importer:{version:'1.0.0', import:async()=>true}})");
-        await dbs.start();
-        const asset = dbs.assetDBMap.assets.path2asset.get(path);
-        const meta = fs.readFileSync(path + '.meta', 'utf8');
-        const actions = {
-            saveAssetMeta: () => operations.saveAssetMeta(asset.uuid, { userData: { changed: true } }),
-            updateUserData: () => operations.updateUserData(path, { changed: true }),
-            updateUserDataByPath: () => operations.updateUserDataByPath(path, 'changed', true),
-            createAsset: () => operations.createAsset({ target, content: 'NEW' }),
-            createAssetByType: () => operations.createAssetByType('text', dirname(path), 'new'),
-            copyAsset: () => Assets.copyAsset(path, target),
-            reimportAsset: () => Assets.reimportAsset(path),
-            moveAsset: () => operations.moveAsset(path, target),
-            renameAsset: () => operations.renameAsset(path, 'renamed.review-live'),
-            removeAsset: () => operations.removeAsset(path, { useTrash: false }),
-        };
-        Assets.invalidateRegistrations('changed');
-        await expect(actions[operation]()).rejects.toThrow('Reload the project');
-        expect(fs.readFileSync(path, 'utf8')).toBe('OLD');
-        expect(fs.readFileSync(path + '.meta', 'utf8')).toBe(meta);
-        expect(fs.existsSync(target)).toBe(false);
+    const pending = Assets.copyAsset(path, target);
+    try {
+        expect(dbs.waitingTaskQueue).toHaveLength(1);
+        await expect(registry.register({
+            extensionId: 'review.live', name: 'live', version: '2', root,
+        })).rejects.toThrow('frozen');
+    } finally {
+        release(0);
+        await Promise.all([full, pending]);
     }
-);
+    expect(fs.readFileSync(target, 'utf8')).toBe('OLD');
+    await expect(Assets.queryAssetInfo(target)).resolves.toEqual(expect.objectContaining({ file: target }));
+    await Assets.saveAsset(path, 'saved');
+    expect(fs.readFileSync(path, 'utf8')).toBe('saved');
+});

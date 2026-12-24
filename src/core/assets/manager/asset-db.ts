@@ -17,7 +17,7 @@ import assetConfig from '../asset-config';
 import scripting from '../../scripting';
 import { AssetChangeInfo, DBChangeType } from '../../scripting/packer-driver/asset-db-interop';
 import { AssetActionEnum } from '@cocos/asset-db';
-import { assertAssetExtensionsCurrent, assertAssetOperationAllowed, runAssetHook } from '../extension-runtime';
+import { assertAssetOperationAllowed, runAssetHook } from '../extension-runtime';
 
 const AssetDBPriority: Record<string, number> = {
     internal: 99,
@@ -141,7 +141,6 @@ class AssetDBManager extends EventEmitter {
             }
             await finalizeStartup();
             await runAssetHook('beforeReady');
-            assertAssetExtensionsCurrent();
         } catch (error) {
             await this._rollbackStartupDatabases(assetDBNames);
             throw error;
@@ -377,7 +376,6 @@ class AssetDBManager extends EventEmitter {
      * @param name 
      */
     public async _startDB(name: string, useCache = false, notifyHooks = true) {
-        assertAssetExtensionsCurrent();
         const database = { name, target: this.assetDBInfo[name].target };
         if (notifyHooks) { await runAssetHook('beforeStartDB', database); }
         const db = this.assetDBMap[name];
@@ -531,7 +529,6 @@ class AssetDBManager extends EventEmitter {
      * @returns 
      */
     async refresh() {
-        assertAssetExtensionsCurrent();
         assertAssetOperationAllowed('refresh');
         if (!this.ready) {
             return;
@@ -627,7 +624,6 @@ class AssetDBManager extends EventEmitter {
     }
 
     async addTask(func: Function, args: any[]): Promise<any> {
-        assertAssetExtensionsCurrent();
         if (this.isPause || this.state === 'busy') {
             console.log(i18n.t('assets.asset_d_b_pause_tips',
                 { operate: func.name }
@@ -711,8 +707,6 @@ class AssetDBManager extends EventEmitter {
                     this.waitingTaskQueue.push(task);
                     continue;
                 }
-                // The extension set can change while an operation waits in the queue.
-                assertAssetExtensionsCurrent();
                 const res = await task.func(...task.args);
                 if (!task.resolves) {
                     return;
