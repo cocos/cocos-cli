@@ -821,17 +821,23 @@ describe('on-demand scene worker behind a shared session', () => {
         await openScene(client, before.version);
         await until(() => owned.state === 'stopped');
         expect(owned.reopenOnStart).toBe('scene');
-        // A call that does not depend on the document starts the worker; the document still waits to be reopened.
-        await rpc.getInstance().request('Script', 'queryScriptCid', ['uuid']);
-        expect(owned.state).toBe('ready');
-        expect(owned.reopenOnStart).toBe('scene');
-        const restarted = worker.process!;
+        // Prevent the 30ms idle timer from reclaiming the worker between the RPC and HTTP probe under CI load.
+        const release = owned.hold();
+        try {
+            // A call that does not depend on the document starts the worker; the document still waits to be reopened.
+            await rpc.getInstance().request('Script', 'queryScriptCid', ['uuid']);
+            expect(owned.state).toBe('ready');
+            expect(owned.reopenOnStart).toBe('scene');
+            const restarted = worker.process!;
 
-        const probe = await client.snapshot(undefined, { ifRunning: true });
-        expect(probe).toMatchObject({ current: null, dirty: false });
-        expect(probe.idle).toBeUndefined();
-        expect(owned.reopenOnStart).toBe('scene');
-        expect(restarted.requests()).not.toContain('Editor.open');
+            const probe = await client.snapshot(undefined, { ifRunning: true });
+            expect(probe).toMatchObject({ current: null, dirty: false });
+            expect(probe.idle).toBeUndefined();
+            expect(owned.reopenOnStart).toBe('scene');
+            expect(restarted.requests()).not.toContain('Editor.open');
+        } finally {
+            release();
+        }
         // A plain snapshot is a client that wants the document: it comes back first.
         expect(await client.snapshot()).toMatchObject({ current: { name: 'scene' } });
         expect(owned.reopenOnStart).toBeNull();
