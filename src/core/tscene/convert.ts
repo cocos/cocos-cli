@@ -1188,7 +1188,7 @@ function convertInPlace(target: ConvertTarget, args: ConvertArgs): ConvertResult
     try {
         return (lock && checkJournals(projectPath)) ?? runInPlaceConversion(target, args);
     } finally {
-        clearProjectFormatModeCache(projectPath);
+        clearProjectFormatModeCache();
         lock?.release();
     }
 }
@@ -1276,14 +1276,24 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
     // including real filenames containing '@'. Personal profiles are outside the migration.
     const syncCommittedConversion = (result: ConvertResult, rewriteUrl?: RewriteUrl): ConvertResult => {
         if (!result.committed) return result;
-        const mode = isWholeProject && result.migration?.updatedFiles.includes('settings/cocos.config.json')
-            ? targetFormat : undefined;
+        const updatedFiles = result.migration?.updatedFiles ?? [];
+        const mode = isWholeProject && (
+            updatedFiles.includes('settings/cocos.config.json')
+            || updatedFiles.includes('settings/v2/packages/project.json')
+        ) ? targetFormat : undefined;
         if (mode || rewriteUrl) {
+            let configurationManager: (typeof import('../configuration'))['configurationManager'] | undefined;
             try {
-                const { configurationManager } = require('../configuration') as typeof import('../configuration');
-                configurationManager.syncProjectSceneFormat(projectPath, mode, rewriteUrl);
+                ({ configurationManager } = require('../configuration') as typeof import('../configuration'));
             } catch {
                 // Standalone conversion can run without the configuration service.
+            }
+            if (configurationManager) {
+                try {
+                    configurationManager.syncProjectSceneFormat(projectPath, mode, rewriteUrl);
+                } catch (err) {
+                    console.warn('[TScene] Failed to synchronize committed conversion with Configuration:', err);
+                }
             }
         }
         return result;

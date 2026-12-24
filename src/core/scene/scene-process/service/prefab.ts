@@ -520,8 +520,8 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         componentOperation.onComponentRemovedInGeneralMode(comp, rootNode);
     }
 
-    public async revertRemovedComponent(nodeUUID: string, fileID: string) {
-        return this._withWrite(undefined, async () => {
+    public async revertRemovedComponent(nodeUUID: string, fileID: string, options?: { expectedCanvas?: IExpectedCanvas }) {
+        return this._withWrite(options, async () => {
             const node = EditorExtends.Node.getNode(nodeUUID) as Node | null;
             const before = this._undo.captureSnapshot(node);
             await componentOperation.revertRemovedComponent(nodeUUID, fileID);
@@ -530,9 +530,9 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         }, false);
     }
 
-    public async applyRemovedComponent(nodeUUID: string, fileID: string) {
+    public async applyRemovedComponent(nodeUUID: string, fileID: string, options?: { expectedCanvas?: IExpectedCanvas }) {
         const protectedWrite = protectsPrefabWrites();
-        return this._withWrite(undefined, async () => {
+        return this._withWrite(options, async () => {
             const node = EditorExtends.Node.getNode(nodeUUID) as Node | null;
             if (protectedWrite && node) {
                 // Removed components belong to the outermost instance, including nested overrides.

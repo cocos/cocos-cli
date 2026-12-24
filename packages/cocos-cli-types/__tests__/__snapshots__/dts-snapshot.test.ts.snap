@@ -18447,8 +18447,12 @@ declare class PrefabService extends BaseService<IPrefabEvents> implements IPrefa
     onComponentAdded(comp: Component): void;
     onRemoveComponentInGeneralMode(comp: Component, rootNode: Node_2 | Scene | null): void;
     onComponentRemovedInGeneralMode(comp: Component, rootNode: Node_2 | Scene | null): void;
-    revertRemovedComponent(nodeUUID: string, fileID: string): Promise<void>;
-    applyRemovedComponent(nodeUUID: string, fileID: string): Promise<void>;
+    revertRemovedComponent(nodeUUID: string, fileID: string, options?: {
+        expectedCanvas?: IExpectedCanvas;
+    }): Promise<void>;
+    applyRemovedComponent(nodeUUID: string, fileID: string, options?: {
+        expectedCanvas?: IExpectedCanvas;
+    }): Promise<void>;
     private _shouldSkipExternalSoftReload;
     private _scheduleAssetEvent;
     private _deferOrSchedule;

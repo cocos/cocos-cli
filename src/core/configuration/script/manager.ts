@@ -107,10 +107,20 @@ export class ConfigurationManager extends EventEmitter implements IConfiguration
         const rewriteValues = (data: IConfiguration): void => {
             if (!rewriteUrl || seen.has(data)) return;
             seen.add(data);
+            const isArray = Array.isArray(data);
             for (const [key, value] of Object.entries(data)) {
+                let targetKey = key;
+                if (!isArray) {
+                    const nextKey = rewriteUrl(key);
+                    if (nextKey !== undefined && nextKey !== key) {
+                        data[nextKey] = value;
+                        delete data[key];
+                        targetKey = nextKey;
+                    }
+                }
                 if (typeof value === 'string') {
                     const url = rewriteUrl(value);
-                    if (url !== undefined) data[key] = url;
+                    if (url !== undefined) data[targetKey] = url;
                 } else if (value && typeof value === 'object') {
                     rewriteValues(value);
                 }
