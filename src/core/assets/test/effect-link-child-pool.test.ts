@@ -1,5 +1,5 @@
 import { isPerfSwitchEnabled, refreshPerfSwitchCache } from '../../base/perf-switches';
-import { disposeShaderTypeCheckPool, getShaderTypeCheckPoolStats } from '../effect-compiler/shader-type-check-pool';
+import { buildShaderPoolNodeOptions, disposeShaderTypeCheckPool, getShaderTypeCheckPoolStats } from '../effect-compiler/shader-type-check-pool';
 
 jest.mock('../effect-compiler/offline-mappings', () => {
     const typeMap: Record<string | number, string | number> = {};
@@ -226,4 +226,23 @@ describe('effect link child pool', () => {
         disposeShaderTypeCheckPool();
         expect(getShaderTypeCheckPoolStats().liveChildren).toBe(0);
     }, 60000);
+});
+
+describe('buildShaderPoolNodeOptions', () => {
+    it('preserves host bootstrap --import hooks while setting pool heap limit', () => {
+        const hostNodeOptions = '--import=file:///C:/PinK/app/out/bootstrap-cocos.pink.js --max-old-space-size=8192';
+        const result = buildShaderPoolNodeOptions(hostNodeOptions);
+        expect(result).toContain('--import=file:///C:/PinK/app/out/bootstrap-cocos.pink.js');
+        expect(result).toContain('--max-old-space-size=1024');
+        expect(result).not.toContain('--max-old-space-size=8192');
+    });
+
+    it('keeps non-heap NODE_OPTIONS flags intact', () => {
+        expect(buildShaderPoolNodeOptions('--enable-source-maps')).toBe('--enable-source-maps --max-old-space-size=1024');
+    });
+
+    it('handles undefined or blank NODE_OPTIONS without producing leading spaces', () => {
+        expect(buildShaderPoolNodeOptions(undefined)).toBe('--max-old-space-size=1024');
+        expect(buildShaderPoolNodeOptions('   ')).toBe('--max-old-space-size=1024');
+    });
 });

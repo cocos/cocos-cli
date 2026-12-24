@@ -32,6 +32,7 @@ interface PoolSlot {
 }
 
 const MAX_POOL_CHILDREN = 4;
+const HEAP_LIMIT_FLAG = '--max-old-space-size=1024';
 const JOB_TIMEOUT_MS = 30000;
 const IDLE_DISPOSE_MS = 2000;
 
@@ -162,11 +163,16 @@ function installExitHook(): void {
     });
 }
 
+export function buildShaderPoolNodeOptions(existing: string | undefined): string {
+    const preserved = (existing || '').replace(/--max-old-space-size=\S+/g, '').replace(/\s+/g, ' ').trim();
+    return preserved ? `${preserved} ${HEAP_LIMIT_FLAG}` : HEAP_LIMIT_FLAG;
+}
+
 function spawnSlot(): PoolSlot | null {
     try {
         const workerPath = path.join(__dirname, 'shader-type-check-child.js');
         const env: NodeJS.ProcessEnv = { ...process.env };
-        env.NODE_OPTIONS = '--max-old-space-size=1024';
+        env.NODE_OPTIONS = buildShaderPoolNodeOptions(env.NODE_OPTIONS);
         const child = fork(workerPath, [], {
             cwd: process.cwd(),
             env,
