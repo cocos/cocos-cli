@@ -201,6 +201,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: false,
         description: '（多进程分布式导入架构，默认关闭，开关溯源对照）非脚本类 importer 委派给子进程池并行执行，主进程保留 DB 账本并合并结果；受单个超大 FBX 原生转换关键路径约束',
     },
+    fbxLargePreconvert: {
+        key: 'COCOS_PERF_FBX_LARGE_PRECONVERT',
+        defaultEnabled: false,
+        description: '在最早的 afterScan（早于预导入批次放行）只对源文件 >= 4MB 的超大 .fbx 以串行（并发 1）提前运行与正常导入完全相同的 modelConvertRoutine（共享 buildFbxConvertOptions、同一 temp workspace、skipPrintLogs），借助 modelConvertRoutine 的 workspace 在途 Promise 去重让正常导入命中缓存或等待同一在途任务，使唯一超大原生模型单核转换独占干净核心提前完成，而不像全量预跑那样拉起多个 FBX 子进程争抢 CPU；小 .fbx 完全走原路径。与 COCOS_PERF_DISTRIBUTED_IMPORT 互斥。设 0/false/off/no 关闭',
+    },
     fbxEarlyPreconvert: {
         key: 'COCOS_PERF_FBX_EARLY_PRECONVERT',
         defaultEnabled: false,

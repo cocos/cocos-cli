@@ -19,6 +19,7 @@ import scripting from '../../scripting';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { prioritizeFbxInSuffix } from './fbx-import-order';
 import { attachEarlyFbxPreconvertHooks } from './fbx-early-preconvert';
+import { attachLargeFbxPreconvertHooks } from './fbx-large-preconvert';
 import { startDistributedImport, stopDistributedImport } from '../distributed/manager';
 import { schedulePluginScriptPrefetches } from '../asset-handler/assets/utils/plugin-babel-prefetch';
 import { prewarmShaderTypeCheckPool } from '../effect-compiler/shader-type-check-pool';
@@ -455,6 +456,7 @@ class AssetDBManager extends EventEmitter {
                 handleInfo.finish && handleInfo.finish();
             };
             attachEarlyFbxPreconvertHooks(hooks, db);
+            attachLargeFbxPreconvertHooks(hooks, db);
             db.start({
                 hooks,
             }).catch((error) => {
@@ -508,6 +510,7 @@ class AssetDBManager extends EventEmitter {
         };
         console.debug(`start asset-db(${name})...`);
         attachEarlyFbxPreconvertHooks(hooks, db);
+        attachLargeFbxPreconvertHooks(hooks, db);
         await db.start({
             hooks,
         });
