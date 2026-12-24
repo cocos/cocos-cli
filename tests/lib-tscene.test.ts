@@ -251,6 +251,68 @@ describe('TScene SDK facade (src/lib/tscene)', () => {
         expect(TScene.readExplicitProjectFormatMode(projectPath)).toBeUndefined();
     });
 
+    it.each([true, false])('reports ordered project conversion progress (dryRun=%s)', dryRun => {
+        const root = createTempProject({ sceneFormat: 'json' });
+        tempDirs.push(root);
+        writeJsonSceneAndPrefab(root);
+        writeFileSync(join(root, 'assets/Retained.tscene'), 'format: tscene\n');
+        const events: TScene.ConvertProgressEvent[] = [];
+        const result = TScene.convertProject(root, { dryRun, requireComplete: true, onProgress: event => events.push(event) });
+        expect(result.status).toBe('ok');
+        expect(result.committed).toBe(!dryRun);
+        expect(result.alreadySatisfied).not.toBe(true);
+        expect(events[0]).toEqual({ phase: 'scanning' });
+        expect(events.slice(1, 6)).toEqual([
+            { phase: 'preflight', relativePath: 'assets/Retained.tscene', completed: 1, total: 3 },
+            { phase: 'preflight', relativePath: 'assets/Enemy.prefab', completed: 2, total: 3 },
+            { phase: 'preflight', relativePath: 'assets/Main.scene', completed: 3, total: 3 },
+            { phase: 'converting', relativePath: 'assets/Enemy.prefab', completed: 1, total: 2 },
+            { phase: 'converting', relativePath: 'assets/Main.scene', completed: 2, total: 2 },
+        ]);
+        const writes = events.slice(6, -1);
+        if (dryRun) expect(writes).toEqual([]);
+        else {
+            expect(writes.every(event => event.phase === 'committing')).toBe(true);
+            expect(writes.at(-1)).toMatchObject({ relativePath: 'settings/cocos.config.json', completed: 3, total: 3 });
+        }
+        expect(events.at(-1)).toEqual({ phase: 'complete' });
+    });
+
+    it('distinguishes an empty project configuration commit from an already satisfied request', () => {
+        const root = createTempProject({ sceneFormat: 'json' });
+        tempDirs.push(root);
+        const preview = TScene.convertProject(root, { to: 'text', dryRun: true });
+        expect(preview).toMatchObject({ committed: false, alreadySatisfied: false, files: [] });
+        expect(TScene.convertProject(root, { to: 'text' })).toMatchObject({
+            status: 'ok', committed: true, files: [], alreadySatisfied: false,
+            migration: { updatedFiles: ['settings/cocos.config.json'] },
+        });
+        expect(TScene.resolveProjectFormatMode(root)).toBe('text');
+        expect(TScene.convertProject(root, { to: 'text' })).toMatchObject({
+            status: 'ok', committed: false, files: [], alreadySatisfied: true,
+            migration: { updatedFiles: [] },
+        });
+    });
+
+    it('keeps committing and reporting progress if the listener throws during a write', () => {
+        const root = createTempProject();
+        tempDirs.push(root);
+        writeJsonSceneAndPrefab(root);
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const onProgress = jest.fn((event: TScene.ConvertProgressEvent) => {
+            if (event.phase === 'committing' && event.completed === 1) throw new Error('listener failed');
+        });
+        try {
+            expect(TScene.convert(root, { inPlace: true, onProgress })).toMatchObject({ status: 'ok', committed: true });
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('progress'), expect.any(Error));
+            expect(onProgress).toHaveBeenLastCalledWith({ phase: 'complete' });
+            expect(existsSync(join(root, 'assets/Main.tscene'))).toBe(true);
+            expect(TScene.resolveProjectFormatMode(root)).toBe('text');
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
     describe('conversion with an initialized Configuration', () => {
         const originalUrl = 'db://assets/Main.scene';
         let root: string;

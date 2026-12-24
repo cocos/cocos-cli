@@ -14,6 +14,8 @@ import type {
     ConvertArgs,
     ConvertedFile,
     ConvertFormat,
+    ConvertProgressEvent,
+    ConvertProgressPhase,
     ConvertResult,
     ConvertTarget,
 } from '../../core/tscene/convert';
@@ -55,6 +57,8 @@ export type {
     ConvertArgs,
     ConvertedFile,
     ConvertFormat,
+    ConvertProgressEvent,
+    ConvertProgressPhase,
     ConvertResult,
     ConvertTarget,
     DecodeDiagnostic,
@@ -69,6 +73,7 @@ export interface ConvertProjectOptions {
     quantize?: boolean;
     requireComplete?: boolean;
     enginePath?: string;
+    onProgress?: (event: ConvertProgressEvent) => void;
 }
 
 function readProjectEngineSdkConfig(projectPath: string): EngineSdkConfiguration {
@@ -223,6 +228,7 @@ export function convertProject(projectPath: string, options: ConvertProjectOptio
             dryRun: options.dryRun,
             quantize: options.quantize,
             requireComplete: options.requireComplete,
+            onProgress: options.onProgress,
         },
     );
 }

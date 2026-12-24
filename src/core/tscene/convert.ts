@@ -39,6 +39,18 @@ export interface ConvertTarget {
 
 export type ConvertFormat = 'text' | 'json';
 
+export type ConvertProgressPhase = 'scanning' | 'preflight' | 'converting' | 'committing' | 'complete';
+
+export interface ConvertProgressEvent {
+    phase: ConvertProgressPhase;
+    /** Relative path from the project root, with POSIX slashes. */
+    relativePath?: string;
+    /** Completed items in the current phase, when known. */
+    completed?: number;
+    total?: number;
+    message?: string;
+}
+
 export interface ConvertArgs {
     target?: string;
     out?: string;
@@ -48,6 +60,8 @@ export interface ConvertArgs {
     dryRun?: boolean;
     /** Require a complete plan before writing and preflight retained text assets on project migration. */
     requireComplete?: boolean;
+    /** Synchronous notifications. Listener errors do not affect the conversion. */
+    onProgress?: (event: ConvertProgressEvent) => void;
 }
 
 export interface ConvertedFile {
@@ -63,6 +77,8 @@ export interface ConvertedFile {
 export interface ConvertResult {
     /** True only when the export or migration was committed to disk. */
     committed: boolean;
+    /** True only if a whole-project conversion needed neither asset nor configuration changes. */
+    alreadySatisfied?: boolean;
     /** Surviving written or un-restored file paths when an export rollback is incomplete. */
     writtenFiles?: string[];
     /** Surviving recovery paths, when present. */
@@ -105,6 +121,18 @@ function display(projectPath: string, file: string): string {
     const base = isPathInside(file, projectPath) ? projectPath : safeRealpath(projectPath);
     return relative(base, file).replace(/\\/g, '/');
 }
+
+// Report after each item, including checks that short-circuit with `continue`.
+function* trackFiles<T extends string | { file: string }>(
+    items: readonly T[], projectPath: string, onProgress: ConvertArgs['onProgress'],
+    phase: 'preflight' | 'converting' | 'committing', total = items.length, completed = 0,
+): Iterable<T> {
+    for (const item of items) {
+        yield item;
+        onProgress?.({ phase, completed: ++completed, total, relativePath: display(projectPath, typeof item === 'string' ? item : item.file) });
+    }
+}
+
 const overall = (files: ConvertedFile[]): ConvertResult['status'] =>
     files.some(f => f.status === 'error') ? 'error' : files.some(f => f.status === 'incomplete') ? 'incomplete' : 'ok';
 
@@ -987,6 +1015,26 @@ function convertSingleToTextOrJson(
 }
 
 export function convertAssets(target: ConvertTarget, args: ConvertArgs): ConvertResult {
+    const { onProgress } = args;
+    if (!onProgress) return runConversion(target, args);
+    const warn = (error: unknown) => console.warn('[TScene] Conversion progress listener failed:', error);
+    const report = (event: ConvertProgressEvent) => {
+        try {
+            const response: unknown = onProgress(event);
+            if (response instanceof Promise) void response.catch(warn);
+        } catch (error) {
+            warn(error);
+        }
+    };
+    report({ phase: 'scanning' });
+    try {
+        return runConversion(target, { ...args, onProgress: report });
+    } finally {
+        report({ phase: 'complete' });
+    }
+}
+
+function runConversion(target: ConvertTarget, args: ConvertArgs): ConvertResult {
     if (args.inPlace && args.out) {
         return { committed: false, status: 'error', message: '--out and --in-place are mutually exclusive', files: [], diagnostics: [] };
     }
@@ -1033,7 +1081,7 @@ export function convertAssets(target: ConvertTarget, args: ConvertArgs): Convert
         const outIsDir = isDir || (existsSync(outPath) && statSync(outPath).isDirectory());
         const inputSet = new Set(sources.map(f => safeRealpath(f)));
         const seenDestinations = new Map<string, string>();
-        for (const file of sources) {
+        for (const file of trackFiles(sources, target.projectPath, args.onProgress, 'preflight')) {
             const destination = isDir
                 ? resolve(join(outPath, relative(targetPath, file)).replace(/\.[^.\\/]+$/, SOURCE_MAP[extname(file).toLowerCase()].to))
                 : outIsDir
@@ -1074,7 +1122,7 @@ export function convertAssets(target: ConvertTarget, args: ConvertArgs): Convert
     const stageAliases = Boolean(args.out);
     const assetAlias = createStageAliasCallback(context.lookups, stagedMetaEdits, stageAliases);
 
-    for (const { file, destination } of plannedExports) {
+    for (const { file, destination } of trackFiles(plannedExports, target.projectPath, args.onProgress, 'converting')) {
         const converted = convertSingleToTextOrJson(context, file, !!args.quantize, assetAlias);
         const from = display(target.projectPath, file);
         diagnostics.push(...converted.diagnostics.map(d => ({ ...d, file: from })));
@@ -1097,6 +1145,7 @@ export function convertAssets(target: ConvertTarget, args: ConvertArgs): Convert
     const committed = status !== 'error' && !placeholder && !(args.requireComplete && status === 'incomplete')
         && !args.dryRun && pendingWrites.length > 0;
     if (committed) {
+        args.onProgress?.({ phase: 'committing' });
         const appliedMetaEdits: TextFileEdit[] = [];
         const appliedOutputs: Array<{ file: string; before: Buffer | undefined }> = [];
         const createdDirs: string[] = [];
@@ -1206,7 +1255,7 @@ function checkJournals(projectPath: string): ConvertResult | undefined {
     };
 }
 
-function validateRetainedTextAssets(projectPath: string, retained: string[]): ConvertResult | undefined {
+function validateRetainedTextAssets(projectPath: string, retained: Iterable<string>): ConvertResult | undefined {
     const files: ConvertedFile[] = [];
     const diagnostics: ConvertResult['diagnostics'] = [];
     for (const path of retained) {
@@ -1311,6 +1360,7 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
 
     // Check if pre-existing text assets already exist outside `sources` so we don't rekey prefabs they may reference.
     let hasPreexistingTextAssets = false;
+    let retainedCount = 0;
     if (wantForwardRekey) {
         const sourceSet = new Set(sources.map(f => safeRealpath(f)));
         const existingTextErrors: string[] = [];
@@ -1325,7 +1375,9 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
             return { committed: false, status: 'error', message: existingTextErrors.join('; '), files: [], diagnostics: [] };
         }
         if (args.requireComplete) {
-            const invalid = validateRetainedTextAssets(safeRealpath(projectPath), existingText);
+            retainedCount = existingText.length;
+            const retained = trackFiles(existingText, projectPath, args.onProgress, 'preflight', retainedCount + sources.length);
+            const invalid = validateRetainedTextAssets(safeRealpath(projectPath), retained);
             if (invalid) return invalid;
         }
         hasPreexistingTextAssets = existingText.length > 0;
@@ -1345,14 +1397,14 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
             };
             if (configPlan.edits.length > 0) {
                 const result: ConvertResult = {
-                    committed: false, status: 'ok', files: [], diagnostics: [], migration,
+                    committed: false, alreadySatisfied: false, status: 'ok', files: [], diagnostics: [], migration,
                     message: 'Updated project scene format configuration' + (args.dryRun ? ' (dry-run)' : ''),
                 };
                 if (args.dryRun) return result;
-                return syncCommittedConversion(commitMigration(projectPath, result, configPlan.edits, []));
+                return syncCommittedConversion(commitMigration(projectPath, result, configPlan.edits, [], args.onProgress));
             }
             return {
-                committed: false, status: 'ok',
+                committed: false, alreadySatisfied: true, status: 'ok',
                 message: `No files needed conversion to ${targetFormat}`,
                 files: [],
                 diagnostics: [],
@@ -1385,7 +1437,7 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
     const diagnostics: ConvertResult['diagnostics'] = [];
     const plannedDestKeys = new Map<string, string>();
 
-    for (const entry of plan) {
+    for (const entry of trackFiles(plan, projectPath, args.onProgress, 'preflight', retainedCount + plan.length, retainedCount)) {
         const conflicts = findConflictingSiblings(entry.to, entry.file);
         if (conflicts.length > 0) {
             files.push({
@@ -1485,7 +1537,7 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
     const anyRekeyed = plan.some(entry => rekeyForEntry(entry.source.kind));
 
     const texts = new Map<string, string>();
-    for (const entry of plan) {
+    for (const entry of trackFiles(plan, projectPath, args.onProgress, 'converting')) {
         try {
             if (targetFormat === 'text') {
                 const objects = rewriteMigratedPaths(JSON.parse(readFileSync(entry.file, 'utf8'))) as JsonObject[];
@@ -1650,7 +1702,7 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
     }
     const result = { committed: false, status, files, diagnostics, migration, ...extra };
     if (args.dryRun) return result;
-    const committed = commitMigration(projectPath, result, edits, plan, texts, stagedMetaByRealpath);
+    const committed = commitMigration(projectPath, result, edits, plan, args.onProgress, texts, stagedMetaByRealpath);
     return syncCommittedConversion(committed, toNew);
 }
 
@@ -1659,6 +1711,7 @@ function commitMigration(
     result: ConvertResult,
     edits: TextFileEdit[],
     plan: { file: string; to: string; uuid?: string | null }[],
+    onProgress: ConvertArgs['onProgress'],
     texts = new Map<string, string>(),
     stagedMetaByRealpath = new Map<string, TextFileEdit>(),
 ): ConvertResult {
@@ -1676,6 +1729,8 @@ function commitMigration(
     const appliedEdits: TextFileEdit[] = [];
     const setAsideSources: [oldFile: string, aside: string][] = [];
 
+    const total = plan.length + edits.length;
+    onProgress?.({ phase: 'committing', completed: 0, total });
     try {
         mkdirSync(dirname(journalPath), { recursive: true });
         writeFileSync(
@@ -1693,7 +1748,7 @@ function commitMigration(
             ),
             'utf8',
         );
-        for (const entry of plan) {
+        for (const entry of trackFiles(plan, projectPath, onProgress, 'committing', total)) {
             writeFileExclusively(entry.to, texts.get(entry.uuid!)!, () => writtenSources.push(entry.to));
         }
         for (const entry of plan) {
@@ -1704,7 +1759,7 @@ function commitMigration(
             movedMetas.push([oldMeta, newMeta]);
             if (staged) writeFileSync(newMeta, staged.after, 'utf8');
         }
-        for (const edit of edits) {
+        for (const edit of trackFiles(edits, projectPath, onProgress, 'committing', total, plan.length)) {
             writeEditAtomicallyTracked(edit, () => appliedEdits.push(edit));
         }
         if (plan.length) mkdirSync(backup, { recursive: true });

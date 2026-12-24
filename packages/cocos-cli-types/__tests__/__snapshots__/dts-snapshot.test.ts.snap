@@ -12835,6 +12835,7 @@ export declare interface ConvertArgs {
     inPlace?: boolean;
     dryRun?: boolean;
     requireComplete?: boolean;
+    onProgress?: (event: ConvertProgressEvent) => void;
 }
 export declare interface ConvertedFile {
     from: string;
@@ -12846,6 +12847,14 @@ export declare interface ConvertedFile {
     quantize?: QuantizeReport;
 }
 export declare type ConvertFormat = 'text' | 'json';
+export declare interface ConvertProgressEvent {
+    phase: ConvertProgressPhase;
+    relativePath?: string;
+    completed?: number;
+    total?: number;
+    message?: string;
+}
+export declare type ConvertProgressPhase = 'scanning' | 'preflight' | 'converting' | 'committing' | 'complete';
 export declare function convertProject(projectPath: string, options?: ConvertProjectOptions): ConvertResult;
 export declare interface ConvertProjectOptions {
     to?: ConvertFormat;
@@ -12853,9 +12862,11 @@ export declare interface ConvertProjectOptions {
     quantize?: boolean;
     requireComplete?: boolean;
     enginePath?: string;
+    onProgress?: (event: ConvertProgressEvent) => void;
 }
 export declare interface ConvertResult {
     committed: boolean;
+    alreadySatisfied?: boolean;
     writtenFiles?: string[];
     backupDir?: string;
     journalPath?: string;
@@ -14703,6 +14714,8 @@ export declare namespace TScene {
         ConvertArgs,
         ConvertedFile,
         ConvertFormat,
+        ConvertProgressEvent,
+        ConvertProgressPhase,
         ConvertResult,
         ConvertTarget,
         DecodeDiagnostic,
@@ -20555,6 +20568,7 @@ export declare interface ConvertArgs {
     inPlace?: boolean;
     dryRun?: boolean;
     requireComplete?: boolean;
+    onProgress?: (event: ConvertProgressEvent) => void;
 }
 export declare interface ConvertedFile {
     from: string;
@@ -20566,6 +20580,14 @@ export declare interface ConvertedFile {
     quantize?: QuantizeReport;
 }
 export declare type ConvertFormat = 'text' | 'json';
+export declare interface ConvertProgressEvent {
+    phase: ConvertProgressPhase;
+    relativePath?: string;
+    completed?: number;
+    total?: number;
+    message?: string;
+}
+export declare type ConvertProgressPhase = 'scanning' | 'preflight' | 'converting' | 'committing' | 'complete';
 export declare function convertProject(projectPath: string, options?: ConvertProjectOptions): ConvertResult;
 export declare interface ConvertProjectOptions {
     to?: ConvertFormat;
@@ -20573,9 +20595,11 @@ export declare interface ConvertProjectOptions {
     quantize?: boolean;
     requireComplete?: boolean;
     enginePath?: string;
+    onProgress?: (event: ConvertProgressEvent) => void;
 }
 export declare interface ConvertResult {
     committed: boolean;
+    alreadySatisfied?: boolean;
     writtenFiles?: string[];
     backupDir?: string;
     journalPath?: string;
