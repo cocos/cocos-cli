@@ -1169,29 +1169,28 @@ class Encoder {
         };
         const paired = new Map<string, JsonObject>();
         const pipeline = userCid ? this.options.userField?.(userCid, '_settings')?.pipelineSettings : undefined;
-        const settings = new Map<string, WMap>();
+        const settings = new Map<string, Json>();
+        // WMap.set appends. Merge before writing so a group and its leaf overrides
+        // produce one mapping, with later writes winning on overlapping keys.
+        const mergeSetting = (group: string, value: Json) => {
+            const previous = settings.get(group);
+            settings.set(group, isObject(previous) && isObject(value) ? { ...previous, ...value } : value);
+        };
         for (const override of overrides) {
             if (dead(override.path)) continue;
             if (pipeline?.kind === 'object' && override.path[0] === '_settings') {
                 const [, group, key] = override.path;
                 const type = pipeline.fields[group];
                 if (override.path.length === 1 && isObject(override.value)) {
-                    for (const [name, value] of Object.entries(override.value)) {
-                        block.set(name, this.encodeSetting(value, pipeline.fields[name]));
-                    }
+                    for (const [name, value] of Object.entries(override.value)) mergeSetting(name, value);
                     continue;
                 }
-                if (override.path.length === 2 && type) {
-                    block.set(group, this.encodeSetting(override.value, type));
+                if (override.path.length === 2) {
+                    mergeSetting(group, override.value);
                     continue;
                 }
                 if (override.path.length === 3 && type?.kind === 'object') {
-                    let map = settings.get(group);
-                    if (!map) {
-                        settings.set(group, map = new WMap());
-                        block.set(group, map);
-                    }
-                    map.set(key, this.encodeSetting(override.value, type.fields[key]));
+                    mergeSetting(group, { [key]: override.value });
                     continue;
                 }
             }
@@ -1220,6 +1219,7 @@ class Encoder {
             const path = pipeline && userField?.public ? [userField.public, ...override.path.slice(1)] : override.path;
             entries.push({ path, value: encoded });
         }
+        if (pipeline?.kind === 'object') this.writeSettings(block, extra, pipeline.fields, settings);
         for (const [name, pair] of paired) {
             const field = table!.byPublic!.get(name)!;
             block.set(name, this.encodePair(field, pair.hdr, pair.ldr));
@@ -1369,12 +1369,8 @@ class Encoder {
                     ?? name;
                 const value = this.withTargets(object[name], name, references, outName)!;
                 const pipeline = resolved?.pipelineSettings;
-                if (pipeline?.kind === 'object' && isObject(value)
-                    && Object.keys(value).every(group => Object.prototype.hasOwnProperty.call(pipeline.fields, group))) {
-                    for (const [group, settings] of Object.entries(value)) {
-                        if (group in object) throw new EncodeError(`Conflicting BuiltinPipelineSettings group "${group}"`, index);
-                        block.set(group, this.encodeSetting(settings, pipeline.fields[group]));
-                    }
+                if (pipeline?.kind === 'object' && isObject(value)) {
+                    this.writeSettings(block, extra, pipeline.fields, Object.entries(value), index);
                     continue;
                 }
                 if (reserved.has(outName) || outName.startsWith('$') || outName.startsWith('+') || outName.startsWith('-')) {
@@ -1386,6 +1382,24 @@ class Encoder {
         }
         if (extra.size) block.set('$fields', extra);
         return block;
+    }
+
+    private writeSettings(
+        block: WMap, extra: WMap, fields: Record<string, FieldType>, groups: Iterable<[string, Json]>, index?: number,
+    ) {
+        // Keep unrecognized groups in their original storage, away from component keys such as id.
+        const remainder = new WMap();
+        for (const [group, value] of groups) {
+            if (!Object.hasOwn(fields, group)) {
+                remainder.set(group, this.encodeSetting(value));
+                continue;
+            }
+            if (index !== undefined && group in this.objects[index]) {
+                throw new EncodeError(`Conflicting BuiltinPipelineSettings group "${group}"`, index);
+            }
+            block.set(group, this.encodeSetting(value, fields[group]));
+        }
+        if (remainder.size) extra.set('_settings', remainder);
     }
 
     private encodeSetting(value: Json, type?: FieldType): WValue {

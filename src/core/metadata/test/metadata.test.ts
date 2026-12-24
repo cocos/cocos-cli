@@ -23,6 +23,10 @@ import { indexChunkSources, normalizeSourceKey } from '../runtime/worker';
 const CLI_ROOT = resolve(__dirname, '../../../..');
 const ENGINE_PATH = resolve(CLI_ROOT, 'packages/engine');
 
+beforeAll(async () => {
+    await MetadataProvider.prepare({ enginePath: ENGINE_PATH });
+});
+
 function createTempProject(prefix = 'cocos-meta-test-'): string {
     const dir = mkdtempSync(join(tmpdir(), prefix));
     mkdirSync(join(dir, 'assets/scripts'), { recursive: true });

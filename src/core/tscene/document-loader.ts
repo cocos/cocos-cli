@@ -157,7 +157,7 @@ export function createUserFieldResolver(
         const pipeline = owner?.status === 'ok' && owner.value.name === 'BuiltinPipelineSettings'
             && owner.value.source?.path.startsWith('db://internal/');
         return {
-            ...(pipeline ? { pipelineSettings: info.type } : {}),
+            ...(pipeline ? { pipelineSettings: info.type, jsonType: info.jsonType } : {}),
             serialized,
             public: label ?? resolvePublicFieldLabel(cid, serialized, info),
             kind: fieldTypeToKind(info.type),
@@ -469,8 +469,9 @@ export function loadTsceneDocument(
         }
     }
     for (const [index, ranges] of result.ranges) {
-        const settings = ranges.members.get('_settings')?.inline;
-        if (settings) indexInline(objects[index]._settings, settings);
+        for (const [key, member] of ranges.members) {
+            if (member.inline) indexInline(objects[index][key], member.inline);
+        }
     }
     const blockStart = new Map(
         result.blocks.filter(block => block.objectIndex !== undefined).map(block => [block.objectIndex!, block.keyRange.start]),
@@ -497,6 +498,9 @@ export function loadTsceneDocument(
         const [index, key, ...rest] = path;
         const ranges = typeof index === 'number' ? result.ranges.get(index) : undefined;
         const member = key !== undefined ? ranges?.members.get(String(key)) : undefined;
+        if (member?.path && typeof rest[0] === 'string' && member.inlineExtras?.includes(rest[0])) {
+            return jsonPointer([...member.path, '$fields', '_settings', ...rest]);
+        }
         if (member?.path) return jsonPointer([...member.path, ...rest]);
         if (key === undefined && ranges?.path) return jsonPointer(ranges.path);
         return null;

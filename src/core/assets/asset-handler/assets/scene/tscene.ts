@@ -878,6 +878,7 @@ export function tsceneTextToSave(
         backfillAssetUuids(verified.objects, lookup, { mode: 'compile' });
         const diffs = semanticDifferences(parsedObjects, verified.objects, {
             prefabLoader,
+            userField: tracked.userFieldInfo,
             ...(options?.rekey ? { rekeyed: true } : {}),
             ...(stabilized.preservedFloats > 0 ? { tolerance: DEFAULT_FLOAT_TOLERANCE, toleranceAllNumbers: true } : {}),
         });
@@ -904,7 +905,11 @@ export function tsceneTextToSave(
                 });
                 if (rawVerified.ok) {
                     backfillAssetUuids(rawVerified.objects, lookup, { mode: 'compile' });
-                    if (semanticDifferences(parsedObjects, rawVerified.objects, { prefabLoader, ...(options?.rekey ? { rekeyed: true } : {}) }).length === 0) {
+                    if (semanticDifferences(parsedObjects, rawVerified.objects, {
+                        prefabLoader,
+                        userField: tracked.userFieldInfo,
+                        ...(options?.rekey ? { rekeyed: true } : {}),
+                    }).length === 0) {
                         return finish(encoded.text);
                     }
                 }

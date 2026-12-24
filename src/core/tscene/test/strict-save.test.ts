@@ -5,7 +5,11 @@ import assetConfig from '../../assets/asset-config';
 import operation from '../../assets/manager/operation';
 import query from '../../assets/manager/query';
 import handler from '../../assets/manager/asset-handler';
-import { beginTextToolWrite, endTextToolWrite, recordTextToolEdit, clearAllLiveMetadataCaches, clearSavedDigestChains, compileTsceneSource, computeSourceDigest } from '../../assets/asset-handler/assets/scene/tscene';
+import {
+    beginTextToolWrite, endTextToolWrite, recordTextToolEdit, clearAllLiveMetadataCaches,
+    clearSavedDigestChains, compileTsceneSource, computeSourceDigest, getLiveMetadata,
+} from '../../assets/asset-handler/assets/scene/tscene';
+import { MetadataProvider } from '../../metadata';
 
 describe('strict text asset writes', () => {
     const root = mkdtempSync(join(tmpdir(), 'strict-save-'));
@@ -22,12 +26,14 @@ describe('strict text asset writes', () => {
     const oldConfig = config._assetConfig;
     const oldInit = config._init;
 
-    beforeAll(() => {
+    beforeAll(async () => {
+        const enginePath = resolve(__dirname, '../../../../packages/engine');
+        await MetadataProvider.prepare({ enginePath });
         mkdirSync(join(root, 'assets'));
         mkdirSync(join(root, 'settings'));
         writeFileSync(join(root, 'settings/cocos.config.json'), '{"sceneFormat":"text"}');
         config._init = true;
-        config._assetConfig = { root, assetDBList: [{ name: 'internal', target: resolve(__dirname, '../../../../packages/engine/editor/assets') }] };
+        config._assetConfig = { root, assetDBList: [{ name: 'internal', target: join(enginePath, 'editor/assets') }] };
         jest.spyOn(query, 'queryAsset').mockReturnValue(asset as any);
         jest.spyOn(query, 'encodeAsset').mockReturnValue({ uuid: asset.uuid } as any);
         jest.spyOn(handler, 'saveAsset').mockImplementation(async (_, text) => {
@@ -62,6 +68,23 @@ describe('strict text asset writes', () => {
         expect(second).toMatchObject({ status: 'rejected', reason: { code: 'SAVE_CONFLICT', phase: 'opened' } });
         expect(handler.saveAsset).toHaveBeenCalledTimes(1);
         expect(asset.getData).not.toHaveBeenCalled();
+    });
+
+    test('a live save accepts materialized engine defaults for an empty pipeline component', async () => {
+        const text = original + '  Camera: {}\n  BuiltinPipelineSettings: {}\n';
+        writeFileSync(source, text);
+        const graph = compileTsceneSource(asset as any, 'scene').objects;
+        const settings = getLiveMetadata().getClass({ name: 'BuiltinPipelineSettings' });
+        if (settings.status !== 'ok') throw Error('Missing pipeline component');
+        const defaults = settings.value.fields._settings.default;
+        if (defaults.kind !== 'static') throw Error('Missing pipeline defaults');
+        const component = graph.find(o => o.__type__ === settings.value.cid);
+        expect(component).not.toHaveProperty('_settings');
+        component._settings = defaults.value;
+        await operation.saveAsset(asset.uuid, JSON.stringify(graph), { expectedDigest: computeSourceDigest(text) });
+        const saved = readFileSync(source, 'utf8');
+        expect(saved).toContain('BuiltinPipelineSettings: {}');
+        expect(saved).not.toContain('_settings:');
     });
 
     const canvas = { uuid: asset.uuid, runtimeId: 'worker', generation: 2 };

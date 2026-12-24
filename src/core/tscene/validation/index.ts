@@ -236,6 +236,7 @@ function fromCompiler(
     if (item.code in DIAGNOSTICS) {
         return diagnostic(item.code as DiagnosticCode, message, displayFile, source, item.offset, pointer, {
             objectIndex: null,
+            ...(item.code === DiagnosticCode.PIPELINE_SETTINGS_UNAVAILABLE ? { severity: item.severity } : {}),
             ...(item.code === DiagnosticCode.PREFAB_UNEXPANDED ? { byteAffecting: true } : {}),
             ...extra,
         });

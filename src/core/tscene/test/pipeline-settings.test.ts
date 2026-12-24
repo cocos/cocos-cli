@@ -120,6 +120,63 @@ test('prefab overrides retain inherited siblings and can explicitly clear one ma
     expect(check(text).diagnostics.filter(d => d.severity === 'error')).toEqual([]);
 });
 
+test.each([0, 1])('prefab group and leaf overrides merge once with the group at index %i', groupIndex => {
+    const { objects } = decode(header + `Rig:
+  instance: asset://rig
+  BuiltinPipelineSettings:
+    bloom: {type: MipmapFilter, enabled: true}
+`);
+    const changes = objects.filter(o => o.__type__ === 'CCPropertyOverrideInfo' && Array.isArray(o.propertyPath) && o.propertyPath[0] === '_settings');
+    // A live editor can emit both paths even though text syntax only emits leaves for inherited bloom.
+    Object.assign(changes[groupIndex], { propertyPath: ['_settings', 'bloom'], value: { type: 1, intensity: 0.5 } });
+    Object.assign(changes[1 - groupIndex], { propertyPath: ['_settings', 'bloom', 'enabled'], value: true });
+    const saved = encode(objects);
+    expect(saved.match(/bloom:/g)).toHaveLength(1);
+    expect(saved).toContain('type: MipmapFilter');
+    const reopened = decode(saved).objects;
+    expect(reopened).toEqual(expect.arrayContaining([
+        expect.objectContaining({ propertyPath: ['_settings', 'bloom', 'intensity'], value: 0.5 }),
+        expect.objectContaining({ propertyPath: ['_settings', 'bloom', 'enabled'], value: true }),
+    ]));
+    expect(encode(reopened)).toBe(saved);
+});
+
+test.each(['bloom: {type: MipmapFilter}, ', ''])('unknown settings retain their storage alongside "%s"', known => {
+    const legacy = settings + '    _settings: {' + known + 'id: {custom: true}}\n';
+    const { objects } = decode(legacy);
+    const saved = encode(objects);
+    if (known) expect(saved).toMatch(/^    bloom:/m);
+    expect(saved).not.toMatch(/^    _settings:/m);
+    expect(saved).toContain('$fields:');
+    const reopened = decode(saved);
+    expect(semanticDifferences([...objects], [...reopened.objects])).toEqual([]);
+    expect(encode(reopened.objects)).toBe(saved);
+    expect(check(saved).diagnostics).toMatchObject([{
+        code: 'FIELD_UNKNOWN', pointer: '/Cam/BuiltinPipelineSettings/$fields/_settings/id',
+    }]);
+});
+
+test('a prefab override of an unknown group keeps its group path without replacing inherited settings', () => {
+    const text = header + `Rig:
+  instance: asset://rig
+  BuiltinPipelineSettings:
+    _settings: {futureFeature: true}
+`;
+    const saved = encode(decode(text).objects);
+    const reopened = decode(saved);
+    expect(reopened.objects).toContainEqual(expect.objectContaining({ propertyPath: ['_settings', 'futureFeature'], value: true }));
+    expect(check(saved).diagnostics).toMatchObject([{
+        code: 'OVERRIDE_FIELD_INVALID', pointer: '/Rig/BuiltinPipelineSettings/$fields/_settings/futureFeature',
+        line: saved.split('\n').findIndex(line => line.includes('futureFeature:')) + 1,
+    }]);
+    expect(encode(reopened.objects)).toBe(saved);
+});
+
+test('an extra settings group cannot duplicate a flattened group', () => {
+    const text = settings + '    bloom: {enabled: true}\n    $fields:\n      _settings:\n        bloom: {intensity: 2}\n';
+    expect(check(text).diagnostics).toContainEqual(expect.objectContaining({ code: 'DUPLICATE_KEY', line: 9 }));
+});
+
 test('legacy settings warn and flatten on save, and cannot be mixed with flattened groups', () => {
     const legacy = settings + '    _settings: {bloom: {intensity: 3}}\n    editorPreview: false\n';
     expect(check(legacy)).toMatchObject({ status: 'valid', diagnostics: [{ code: 'PIPELINE_SETTINGS_LEGACY', severity: 'warning' }] });
@@ -134,12 +191,51 @@ test('legacy settings warn and flatten on save, and cannot be mixed with flatten
     }));
 });
 
+test('materialized makePipelineSettings defaults match empty and partial settings on save', () => {
+    const { typeCid, userFieldInfo } = project.lookups;
+    const cid = typeCid('BuiltinPipelineSettings')!;
+    const defaults = userFieldInfo(cid, '_settings')!.fieldDefault as JsonObject;
+    expect(defaults.bloom).toMatchObject({ material: null, kawaseFilterMaterial: null });
+    const empty = [...decode(header + '  BuiltinPipelineSettings: {}\n').objects];
+    expect(empty.find(o => o.__type__ === cid)).not.toHaveProperty('_settings');
+    const materialized = empty.map(o => o.__type__ === cid ? { ...o, _settings: defaults } : o);
+    const options = { userField: userFieldInfo };
+    expect(semanticDifferences(materialized, empty, options)).toEqual([]);
+    const partial = [...decode(settings + '    bloom: {threshold: 0.9}\n').objects];
+    const full = partial.map(o => o.__type__ === cid
+        ? { ...o, _settings: { ...defaults, bloom: { ...defaults.bloom as JsonObject, threshold: 0.9 } } } : o);
+    expect(semanticDifferences(partial, full, options)).toEqual([]);
+    expect(semanticDifferences(partial, empty, options)).not.toEqual([]);
+});
+
 test('equivalence fills engine scalar defaults but distinguishes missing and explicitly cleared materials', () => {
     const from = (bloom: string) => [...decode(settings + '    bloom: {' + bloom + '}\n').objects];
     const options = { userField: project.lookups.userFieldInfo };
     const base = from('material: asset://pass');
     expect(semanticDifferences(base, from('material: asset://pass, iterations: 3'), options)).toEqual([]);
     expect(semanticDifferences(base, from('material: asset://pass, kawaseFilterMaterial: null'), options)).not.toEqual([]);
+});
+
+test.each(['asset://pass', '{$ref: {node: Cam}}'])('a reference in place of a settings group is a type error (%s)', value => {
+    expect(check(settings + '    bloom: ' + value + '\n').diagnostics).toMatchObject([{
+        code: 'TYPE_MISMATCH', line: 6, pointer: '/Cam/BuiltinPipelineSettings/bloom',
+        message: expect.stringContaining('Expected an inline object'),
+    }]);
+});
+
+test('nested prefab typos point to the authored line for both inherited and newly assigned groups', () => {
+    const result = check(header + `Rig:
+  instance: asset://rig
+  BuiltinPipelineSettings:
+    bloom:
+      threshlod: 0.9
+    fxaa:
+      enabeld: true
+`);
+    expect(result.diagnostics).toMatchObject([
+        { code: 'OVERRIDE_FIELD_INVALID', line: 9, pointer: '/Rig/BuiltinPipelineSettings/bloom/threshlod' },
+        { code: 'OVERRIDE_FIELD_INVALID', line: 11, pointer: '/Rig/BuiltinPipelineSettings/fxaa/enabeld' },
+    ]);
 });
 
 test('nested diagnostics retain the authored line, pointer, suggestion and selected engine constraints', () => {
@@ -193,7 +289,7 @@ test('DoF asset and focus position are fully typed even after a runtime overlay'
     expect(result.files[0].diagnostics).toEqual([]);
 });
 
-test('a selected engine missing its settings schema only rejects scenes using that component', () => {
+test('a selected engine missing its settings schema only rejects flattened settings', () => {
     const engine = join(projectPath, 'mock-engine');
     const dir = 'editor/assets/default_renderpipeline';
     mkdirSync(join(engine, dir), { recursive: true });
@@ -202,8 +298,20 @@ test('a selected engine missing its settings schema only rejects scenes using th
         copyFileSync(join(enginePath, dir, name), join(engine, dir, name));
     }
     expect(check(header, engine)).toMatchObject({ status: 'valid', diagnostics: [] });
+    const legacy = settings + '    _settings: {bloom: {threshold: 0.8}}\n    editorPreview: true\n';
+    const componentOnly = settings + '    enabled: false\n    editorPreview: true\n';
+    for (const text of [header + '  BuiltinPipelineSettings: {}\n', componentOnly, legacy]) {
+        expect(check(text, engine)).toMatchObject({
+            status: 'valid', diagnostics: [{ code: 'PIPELINE_SETTINGS_UNAVAILABLE', severity: 'warning' }],
+        });
+    }
+    const loaded = loadTsceneDocument(file, legacy, openTsceneProject({ projectPath, enginePath: engine }));
+    expect(loaded.ok && loaded.document.objects.find(o => o._settings)).toMatchObject({
+        _settings: { bloom: { threshold: 0.8 } }, _editorPreview: true,
+    });
     expect(check(settings + '    bloom: {enabled: true}\n', engine)).toMatchObject({
-        status: 'invalid', diagnostics: [{ code: 'PIPELINE_SETTINGS_UNAVAILABLE', message: expect.stringContaining('builtin-pipeline-types.ts') }],
+        status: 'invalid', diagnostics: [{ code: 'PIPELINE_SETTINGS_UNAVAILABLE', severity: 'error',
+            message: expect.stringContaining('builtin-pipeline-types.ts') }],
     });
 });
 

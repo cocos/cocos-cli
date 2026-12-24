@@ -65,11 +65,15 @@ export function resolveEditorAccessors(
     fields: Readonly<Record<string, FieldInfo>>,
     discovered: Readonly<Record<string, EditorAccessorInfo>>,
     curated?: Readonly<Record<string, EditorAccessorInfo>>,
+    additionalPublicNames: readonly string[] = [],
 ): ClassInfo['editorAccessors'] {
+    const writable = new Set(additionalPublicNames);
+    for (const field of Object.values(fields)) writable.add(field.public);
     const result: Record<string, EditorAccessorInfo> = Object.create(null);
     for (const [name, info] of Object.entries(discovered)) {
-        if (Object.prototype.hasOwnProperty.call(fields, name)) continue;
-        const rule = curated?.[name];
+        if (Object.prototype.hasOwnProperty.call(fields, name) || writable.has(name)) continue;
+        const rule = curated && Object.prototype.hasOwnProperty.call(curated, name) ? curated[name] : undefined;
+        if (name.startsWith('__') && !rule) continue;
         if (rule || info.target || info.hint) {
             result[name] = rule ?? info;
         } else {

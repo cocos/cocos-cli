@@ -412,12 +412,14 @@ export function extractLayerSMetadata(
                 ...(rule.type ? { jsonType: field.type, type: rule.type } : {}),
             };
         }
+        let flattenedNames: string[] | undefined;
         if (record.isInternal && record.name === 'BuiltinPipelineSettings' && extracted.fields._settings) {
             const descriptor = readPipelineSettings(enginePath);
             const field = extracted.fields._settings;
             field.jsonType = field.type;
             if (descriptor.status === 'ok') {
                 field.type = descriptor.type;
+                flattenedNames = Object.keys(descriptor.type.fields);
                 field.default = { kind: 'static', value: descriptor.defaults };
                 field.ranges = descriptor.ranges;
                 for (const [name, target] of Object.entries(descriptor.accessors)) {
@@ -474,7 +476,7 @@ export function extractLayerSMetadata(
         }
 
         const editorAccessors = resolveEditorAccessors(extracted.fields,
-            { ...inheritedAccessors, ...extracted.editorAccessors }, classRule?.editorAccessors);
+            { ...inheritedAccessors, ...extracted.editorAccessors }, classRule?.editorAccessors, flattenedNames);
         const finalClass: ClassInfo = {
             cid: record.cid,
             cidAliases: record.cidAliases,

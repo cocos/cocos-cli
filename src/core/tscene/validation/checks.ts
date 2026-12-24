@@ -236,13 +236,14 @@ function accessorMessage(cls: ClassInfo, key: string): string | undefined {
     if (!accessor || !Object.prototype.hasOwnProperty.call(cls.editorAccessors, key)) return undefined;
     const groups = pipelineFields(cls);
     const table = loadFormatDefaults().classes.get(cls.cid);
+    const publicName = (name: string) => table?.byName.get(name)?.public ?? cls.fields[name]?.public ?? name;
     const writable = Object.entries(cls.fields).flatMap(([name, info]) => {
         if (groups && name === '_settings') return Object.keys(groups);
         if (name.startsWith('__') || name === 'node' || name === '_id' || info.serialization === 'divergent') return [];
-        return [table?.byName.get(name)?.public ?? info.public];
+        return [publicName(name)];
     });
     const { target, hint } = accessor;
-    const guidance = [target && `Use "${target}".`, hint].filter(Boolean).join(' ') || 'Configure this property in a script.';
+    const guidance = [target && `Use "${publicName(target)}".`, hint].filter(Boolean).join(' ') || 'Configure this property in a script.';
     return `In ${cls.name || cls.cid}, "${key}" is an editor/accessor property and is not serialized directly. ${guidance} (writable fields: ${[...new Set(writable)].join(', ') || 'none'})`;
 }
 
@@ -440,6 +441,7 @@ export class FieldChecker {
         if (first.serialization === 'divergent') {
             this.reportDivergentField(cid, names[0], first, path);
         }
+        if (this.uncheckedPipelineSettings(cls, names[0], first)) return;
 
         let type: FieldType = first.type;
         for (let i = 1; i < names.length; i++) {
@@ -537,7 +539,14 @@ export class FieldChecker {
 
     private fieldFor(cls: ClassInfo, key: string): FieldInfo | undefined {
         const field = Object.hasOwn(cls.fields, key) ? cls.fields[key] : Object.values(cls.fields).find(f => f.aliases.includes(key));
-        return !this.reporter.document.tscene && field?.jsonType ? { ...field, type: field.jsonType } : field;
+        const useJson = !this.reporter.document.tscene || (key === '_settings' && field?.type.kind === 'unknown');
+        return useJson && field?.jsonType ? { ...field, type: field.jsonType } : field;
+    }
+
+    private uncheckedPipelineSettings(cls: ClassInfo, key: string, field: FieldInfo): boolean {
+        // The decoder already warned. Runtime extraction cannot supply an absent engine schema.
+        return key === '_settings' && field.type.kind === 'unknown' && !!this.reporter.document.tscene
+            && cls.name === 'BuiltinPipelineSettings' && !!cls.source?.path.startsWith('db://internal/');
     }
 
     private reportDivergentField(cid: string, key: string, field: FieldInfo, path: Path) {
@@ -681,6 +690,7 @@ export class FieldChecker {
             if (field.serialization === 'divergent') {
                 this.reportDivergentField(cid, key, field, [...path, key]);
             }
+            if (this.uncheckedPipelineSettings(cls, key, field)) continue;
             let effectiveType: FieldType = field.type;
             if (PREFAB_BOOKKEEPING.has(cid)) {
                 if (value === null && field.default.kind === 'absent') continue;
@@ -707,7 +717,7 @@ export class FieldChecker {
     }
 
     private checkSetting(field: FieldInfo, type: FieldType, value: JsonValue, path: Path, name: string): void {
-        if (type.kind === 'object' && isObject(value)) {
+        if (type.kind === 'object' && isObject(value) && !('__id__' in value || '__uuid__' in value || '__path__' in value)) {
             const materials = Object.entries(type.fields)
                 .filter(([, child]) => child.kind === 'class' && child.cid === 'cc.Material')
                 .map(([key]) => key);

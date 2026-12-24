@@ -55,6 +55,36 @@ describe('pipeline metadata from the selected engine', () => {
         expect(readPipelineSettings(engine)).toMatchObject({ status: 'ok', defaults: { sample: 16 } });
     });
 
+    test('unrecognized legacy members preserve sibling types and only statically known defaults', () => {
+        writeFileSync(typesFile, `
+            enum Mode { Custom = dynamic() }
+            interface Extension { [key: string]: unknown }
+            function makeExtension() { return {}; }
+            interface Bloom { enabled: boolean; mode: Mode; extension: Extra | null; weights: number[] }
+            function makeBloom() { return { enabled: true, mode: Mode.Custom, extension: null, weights: [1, 2] }; }
+            interface PipelineSettings { bloom: Bloom; sample: gfx.SampleCount; extra: Extension; threshold: number }
+            function makePipelineSettings() { return { bloom: makeBloom(), sample: SampleCount.Low, extra: makeExtension(), threshold: 0.8 }; }
+        `);
+        const result = readPipelineSettings(engine);
+        expect(result).toMatchObject({
+            status: 'ok',
+            type: { fields: {
+                bloom: { fields: {
+                    enabled: { kind: 'primitive', name: 'boolean' },
+                    mode: { kind: 'unknown' },
+                    extension: { kind: 'unknown' },
+                    weights: { kind: 'unknown' },
+                } },
+                sample: { kind: 'unknown' },
+                extra: { kind: 'unknown' },
+                threshold: { kind: 'primitive', name: 'number' },
+            } },
+        });
+        expect(result.status === 'ok' && result.defaults).toEqual({
+            bloom: { enabled: true, extension: null, weights: [1, 2] }, threshold: 0.8,
+        });
+    });
+
     test('prefers data-only schema and component exports over generated factories', () => {
         writeFileSync(typesFile, `
             export const pipelineSettingsComponent = {

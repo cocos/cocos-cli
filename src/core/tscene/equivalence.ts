@@ -59,8 +59,9 @@ function withSettingDefaults(value: Json | undefined, defaults: Json): Json {
     if (value !== undefined && !isObject(value)) return value;
     if (!isObject(defaults)) return value ?? defaults;
     const result: JsonObject = { ...value };
+    const hasReference = Object.values(result).some(isObject);
     for (const [name, fallback] of Object.entries(defaults)) {
-        if (fallback === null) continue;
+        if (fallback === null && hasReference) continue;
         if (isObject(fallback) || !(name in result)) result[name] = withSettingDefaults(result[name], fallback);
     }
     return result;

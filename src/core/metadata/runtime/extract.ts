@@ -124,6 +124,11 @@ export function extractPureRuntimeMetadata(
 
     const result: Record<string, ClassInfo> = Object.create(null);
     const instanceEntries: InstanceCaptureEntry[] = [];
+    const pendingAccessors: {
+        cls: ClassInfo;
+        accessors: Record<string, EditorAccessorInfo>;
+        curated: ClassInfo['editorAccessors'];
+    }[] = [];
 
     for (const [ctor] of byConstructor) {
         const cid = cidOf(ctor);
@@ -212,11 +217,15 @@ export function extractPureRuntimeMetadata(
             };
             cls.fields[fieldName] = fieldInfo;
         }
-        cls.editorAccessors = resolveEditorAccessors(cls.fields, accessors, rule.editorAccessors);
+        if (Object.keys(accessors).length) pendingAccessors.push({ cls, accessors, curated: rule.editorAccessors });
     }
 
     if (options.captureInstances) {
         captureInstanceSnapshots(cc, instanceEntries, options.captureInstances);
+    }
+    // Instance snapshots also expose writable names derived from getter/setter pairs.
+    for (const { cls, accessors, curated } of pendingAccessors) {
+        cls.editorAccessors = resolveEditorAccessors(cls.fields, accessors, curated, cls.instance?.fields.map(field => field.public));
     }
 
     return result;

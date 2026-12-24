@@ -135,28 +135,35 @@ function legacyGroup(statements: Statement[], enginePath: string): SettingsGroup
         }
     }
 
-    function enumSymbols(name: string): Record<string, number | string> {
+    function enumSymbols(name: string): Record<string, number | string> | undefined {
         const known = enums.get(name);
         if (known) return known;
         const match = (node: Statement) => node.type === 'TSEnumDeclaration' && node.id.name === name;
-        const decl = statements.find(match) ?? (name === 'SampleCount' && declarations(join(enginePath, gfxFile)).find(match));
-        if (!decl || decl.type !== 'TSEnumDeclaration') throw new Error(`Missing enum ${name}`);
+        let decl = statements.find(match);
+        if (!decl && name === 'SampleCount') {
+            try {
+                decl = declarations(join(enginePath, gfxFile)).find(match);
+            } catch {
+                // Older engine layouts may lack the gfx declarations.
+                return undefined;
+            }
+        }
+        if (decl?.type !== 'TSEnumDeclaration') return undefined;
         const table = evaluateTsEnumMembers(decl.members, {});
-        if (!table.ok) throw new Error(table.reason);
+        if (!table.ok) return undefined;
         enums.set(name, table.symbols);
         return table.symbols;
     }
 
-    function expand(name: string, factory: string, depth: number): SettingsGroup {
+    function expand(name: string, factory: string, depth: number): SettingsGroup | undefined {
         const members = interfaces.get(name);
         const values = factories.get(factory);
-        if (!members || !values || depth > 16) throw new Error(`Invalid ${name} interface or ${factory}() defaults`);
+        if (!members || !values || depth > 16) return undefined;
         const { type, defaults } = emptyGroup();
         for (const prop of members) {
-            if (prop.type === 'TSIndexSignature') continue;
-            if (prop.type !== 'TSPropertySignature' || prop.computed) throw new Error(`Unsupported member of ${name}`);
+            if (prop.type !== 'TSPropertySignature' || prop.computed) continue;
             const key = astPropertyKey(prop.key);
-            if (!key || !values.has(key)) throw new Error(`Missing default for ${name}.${key}`);
+            if (!key) continue;
             const initial = unwrapTypeExpressions(values.get(key));
             let annotation = prop.typeAnnotation?.typeAnnotation;
             if (annotation?.type === 'TSUnionType') {
@@ -170,11 +177,9 @@ function legacyGroup(statements: Statement[], enginePath: string): SettingsGroup
                 case 'TSTypeReference': {
                     const ref = annotation.typeName;
                     const id = ref.type === 'TSQualifiedName' ? ref.right.name : ref.name;
-                    if (interfaces.has(id)) {
-                        if (initial.type !== 'CallExpression' || initial.callee.type !== 'Identifier') {
-                            throw new Error(`Missing factory for ${name}.${key}`);
-                        }
-                        const nested = expand(id, initial.callee.name, depth + 1);
+                    const nested = initial?.type === 'CallExpression' && initial.callee.type === 'Identifier'
+                        ? expand(id, initial.callee.name, depth + 1) : undefined;
+                    if (nested) {
                         type.fields[key] = nested.type;
                         defaults[key] = nested.defaults;
                         continue;
@@ -183,8 +188,12 @@ function legacyGroup(statements: Statement[], enginePath: string): SettingsGroup
                         type.fields[key] = { kind: 'class', cid: `cc.${id}` };
                     } else {
                         const symbols = enumSymbols(id);
+                        if (!symbols) {
+                            type.fields[key] = { kind: 'unknown', reason: `Unresolved ${id} in ${name}.${key}` };
+                            break;
+                        }
                         type.fields[key] = { kind: 'enum', symbols, dynamic: false };
-                        const symbol = initial.type === 'MemberExpression' && !initial.computed && astPropertyKey(initial.property);
+                        const symbol = initial?.type === 'MemberExpression' && !initial.computed && astPropertyKey(initial.property);
                         if (symbol && Object.hasOwn(symbols, symbol)) {
                             defaults[key] = symbols[symbol];
                             continue;
@@ -192,14 +201,17 @@ function legacyGroup(statements: Statement[], enginePath: string): SettingsGroup
                     }
                     break;
                 }
-                default: throw new Error(`Unsupported type for ${name}.${key}`);
+                default: type.fields[key] = { kind: 'unknown', reason: `Unsupported type for ${name}.${key}` };
             }
-            defaults[key] = staticValue(initial);
+            // A dynamic or omitted default cannot be inferred safely. Keep its siblings usable.
+            const value = evalConstNode(initial);
+            if (value.ok) defaults[key] = value.value;
         }
-        if (!Object.keys(type.fields).length) throw new Error(`Empty settings group ${name}`);
-        return { type, defaults };
+        return Object.keys(type.fields).length ? { type, defaults } : undefined;
     }
-    return expand('PipelineSettings', 'makePipelineSettings', 0);
+    const root = expand('PipelineSettings', 'makePipelineSettings', 0);
+    if (!root) throw new Error('Missing or empty PipelineSettings interface or makePipelineSettings() defaults');
+    return root;
 }
 
 function accessorPath(node: unknown): string | undefined {

@@ -140,9 +140,11 @@ function checkProperty(cls: ClassInfo, name: string, view = metadata) {
     const errors = reporter.diagnostics.filter(d => d.severity === 'error');
     if (!field) {
         const guidance = errors.find(d => d.field === name && d.code === 'FIELD_UNKNOWN');
+        const target = hint?.target;
+        const expected = target && (own?.byName.get(target)?.public ?? cls.fields[target]?.public ?? target);
         if (!guidance || !/accessor/i.test(guidance.message) || !guidance.message.includes('writable fields')
             || (!hint?.target && !hint?.hint)
-            || (hint.target && !guidance.message.includes('"' + hint.target + '"'))
+            || (expected && !guidance.message.includes('Use "' + expected + '"'))
             || (hint.hint && !guidance.message.includes(hint.hint))) {
             throw Error('missing actionable hint: ' + errors.map(d => d.message).join(', '));
         }
@@ -171,15 +173,21 @@ function checkProperties(cls: ClassInfo, names: Iterable<string>, view = metadat
     return failed;
 }
 
+function writableNames(cls: ClassInfo) {
+    return [
+        ...Object.values(cls.fields).map(field => field.public),
+        ...Object.keys(pipelineFields(cls)),
+        ...(cls.instance?.fields.map(field => field.public) ?? []),
+    ];
+}
+
 test('every public component property survives a non-default write or explains how to serialize it', () => {
     const failures: string[] = [];
     let probes = 0;
     for (const cls of Object.values(metadata.classes)) {
         if (cls.kind !== 'component') continue;
         const names = new Set([
-            ...Object.values(cls.fields).map(f => f.public),
-            ...Object.keys(pipelineFields(cls)),
-            ...(cls.instance?.fields.map(f => f.public) ?? []),
+            ...writableNames(cls),
             ...Object.keys(cls.editorAccessors ?? {}),
         ].filter(name => !name.startsWith('_') && name !== 'node'));
         probes += names.size;
@@ -189,6 +197,38 @@ test('every public component property survives a non-default write or explains h
     // properties. Fail closed if extraction silently loses that whole surface.
     expect(probes).toBeGreaterThan(1200);
     expect(failures).toEqual([]);
+});
+
+test('editor accessors exclude writable fields, flattened settings and internal getters', () => {
+    const overlaps: string[] = [];
+    for (const cls of Object.values(metadata.classes)) {
+        if (!cls.editorAccessors) continue;
+        const writable = new Set(writableNames(cls));
+        for (const name of Object.keys(cls.editorAccessors)) {
+            if (writable.has(name) || name === '__scriptAsset') overlaps.push(`${cls.name}.${name}`);
+        }
+    }
+    expect(overlaps).toEqual([]);
+    const widget = metadata.classes['cc.Widget'];
+    expect(widget.editorAccessors?.isAlignTop.target).toBe('alignFlags');
+    const pipeline = Object.values(metadata.classes).find(cls => cls.name === 'BuiltinPipelineSettings')!;
+    expect(pipeline.editorAccessors).not.toHaveProperty('editorPreview');
+    expect(pipeline.editorAccessors).not.toHaveProperty('shadingScale');
+    expect(pipeline.editorAccessors?.bloomEnable.target).toBe('bloom.enabled');
+});
+
+test('an accessor hint names the public field even when the rule names its serialized backing field', () => {
+    const widget = metadata.classes['cc.Widget'];
+    const editorAccessors = { ...widget.editorAccessors, isAlignTop: { target: '_alignFlags' } };
+    const view = MetadataProvider.open({ enginePath, projectPath, runtimeOverlay: {
+        [widget.cid]: { ...widget, editorAccessors },
+    } });
+    const doc = decode('format: tscene\n.: {name: Main}\nProbe:\n  Widget: {isAlignTop: true}\n');
+    const reporter = new Reporter(doc.file, doc, buildSceneTree(doc));
+    new FieldChecker(reporter, view, project.lookups.assets).checkAll();
+    const message = reporter.diagnostics.find(d => d.field === 'isAlignTop' && d.code === 'FIELD_UNKNOWN')?.message;
+    expect(message).toMatch(/Use "alignFlags".*writable fields: .*\balignFlags\b/);
+    expect(message).not.toContain('_alignFlags');
 });
 
 test('removing a hint fails the same public coverage check and identifies the property', () => {

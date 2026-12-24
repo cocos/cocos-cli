@@ -16,6 +16,10 @@ const staleCid = '22222EQERFBEYEREREREREQ';
 const prefabUuid = '33333333-3333-4333-8333-333333333333';
 const urls = ['db://assets/missing.png', 'asset://unresolved', 'uuid://literal'];
 
+beforeAll(async () => {
+    await MetadataProvider.prepare({ enginePath });
+});
+
 describe('User script fields and class IDs in text scenes', () => {
     let projectPath: string;
     let project: TsceneProject;

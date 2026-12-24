@@ -40,6 +40,7 @@ jest.mock('../../scripting', () => ({
 }));
 
 import { DiagnosticCode } from '../../tscene/codes';
+import { MetadataProvider } from '../../metadata';
 import * as runtimeHost from '../../metadata/runtime/host';
 import * as validation from '../../tscene/validation';
 import { validate } from '../../tscene/validation';
@@ -64,6 +65,10 @@ function writeMeta(file: string, uuid: string, importer: 'scene' | 'prefab', ali
 
 describe('tscene build gate diagnostics alignment & path closure', () => {
     const tempDirs: string[] = [];
+
+    beforeAll(async () => {
+        await MetadataProvider.prepare({ enginePath: ENGINE_PATH });
+    });
 
     const makeProject = (): string => {
         const dir = mkdtempSync(join(tmpdir(), 'cocos-tscene-gate-'));
