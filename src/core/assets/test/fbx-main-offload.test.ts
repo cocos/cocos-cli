@@ -64,10 +64,10 @@ describe('fbxMainOffload switch and worker offload pool', () => {
         jest.restoreAllMocks();
     });
 
-    it('switch defaults to disabled initially and honors 0/false/off/no and 1', () => {
+    it('switch defaults to enabled after Wave 73 and honors 0/false/off/no', () => {
         delete process.env[envKey];
         refreshPerfSwitchCache();
-        expect(isPerfSwitchEnabled('fbxMainOffload')).toBe(false);
+        expect(isPerfSwitchEnabled('fbxMainOffload')).toBe(true);
         for (const falsy of ['0', 'false', 'OFF', 'No']) {
             process.env[envKey] = falsy;
             refreshPerfSwitchCache();
