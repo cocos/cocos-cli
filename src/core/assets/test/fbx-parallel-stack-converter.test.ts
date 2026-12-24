@@ -195,11 +195,11 @@ describe('fbxParallelAnimStacks switch and helpers', () => {
         return d;
     }
 
-    it('defaults to disabled and honors 0/false/off/no and 1', () => {
+    it('defaults to enabled after Wave 71 and honors 0/false/off/no', () => {
         delete process.env[envKey];
         refreshPerfSwitchCache();
-        expect(isPerfSwitchEnabled('fbxParallelAnimStacks')).toBe(false);
-        expect(isFbxParallelStacksActive()).toBe(false);
+        expect(isPerfSwitchEnabled('fbxParallelAnimStacks')).toBe(true);
+        expect(isFbxParallelStacksActive()).toBe(true);
         for (const falsy of ['0', 'false', 'OFF', 'No']) {
             process.env[envKey] = falsy;
             refreshPerfSwitchCache();
