@@ -19,6 +19,7 @@ interface FbxWasmModule {
         preferLocalTimeSpan?: boolean;
         unitConversion?: 'geometry-level' | 'hierarchy-level' | 'disabled';
         noFlipV?: boolean;
+        animationBakeRate?: number;
     }): boolean;
 }
 
@@ -87,6 +88,7 @@ export function createFbxConverter(options: {
                             outputDir,
                             preferLocalTimeSpan: options.preferLocalTimeSpan ?? true,
                             unitConversion: options.unitConversion ?? ('geometry-level' as const),
+                            animationBakeRate: options.animationBakeRate ?? 0,
                         };
                         const wasmOk = (isPerfSwitchEnabled('fbxWasmWorkers') && cachedWasmModulePath)
                             ? await runFbxWasmInWorker(cachedWasmModulePath, convOptions)

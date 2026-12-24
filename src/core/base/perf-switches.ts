@@ -198,8 +198,8 @@ export const PERF_SWITCH_DEFINITIONS = {
     },
     fbxWasmConverter: {
         key: 'COCOS_PERF_FBX_WASM_CONVERTER',
-        defaultEnabled: true,
-        description: '使用 Rust+WASM 实现的 FBX-glTF-conv 替代原生 FBX-glTF-conv 子进程进行模型转换与动画烘焙（进程内 WebAssembly 执行，失败自动回退原生程序）',
+        defaultEnabled: false,
+        description: '使用 Rust+WASM 转换器（ufbx + Rust 烘焙/焊接/打包）替代原生 FBX-glTF-conv 子进程进行模型转换与动画烘焙，失败打告警日志并回退原生程序。已修复贴图 source 下标错配、内嵌贴图提取丢失、材质贴图 extras 被覆盖、顶点未焊接膨胀、5~8 权重通道丢失与权重错配、索引全 uint32、蒙皮 IBM/骨骼编号与节点 DFS 顺序偏差、材质浮点公式偏差；但 ufbx 扇形三角化与闭源 Autodesk Triangulate 在四边形/n-gon 对角线与起始角点上不同、且曲线求值存在个别 1-ULP 浮点差，开启后仍有部分 library 库文件字节差异（.meta 已一致），按默认产物字节等价红线默认关闭（设 1 显式开启以换取转换提速）',
     },
     animationHashWorkers: {
         key: 'COCOS_PERF_ANIMATION_HASH_WORKERS',
@@ -224,7 +224,7 @@ export const PERF_SWITCH_DEFINITIONS = {
     fbxWasmWorkers: {
         key: 'COCOS_PERF_FBX_WASM_WORKERS',
         defaultEnabled: true,
-        description: '将 FBX WASM 转换放入 worker_threads 线程池（最多 4 个 worker，空闲 unref）执行，卸载主线程 WASM fg_convert 阻塞并允许与其他导入重叠；worker 失败自动回退原生转换。Wave 40 在 Windows 24 核/17.5GB 空闲内存干净窗口重新验证墙钟正向默认开（Wave 30 在 Mac swap 紧张环境曾默认关），设 0 恢复原主线程同步执行',
+        description: '将 FBX WASM 转换放入 worker_threads 线程池（最多 4 个 worker，空闲 unref）执行，卸载主线程 WASM fg_convert 阻塞并允许与其他导入重叠；worker 失败打告警日志并回退。仅在 COCOS_PERF_FBX_WASM_CONVERTER 开启 WASM 转换时生效（该总开关默认已关，本开关不会单独触发 WASM）。Wave 40 在 Windows 干净窗口验证默认开（原与 =0 对比两侧均走 WASM）；设 0 恢复原主线程同步执行',
     },
     sharpTgaEncode: {
         key: 'COCOS_PERF_SHARP_TGA_ENCODE',
