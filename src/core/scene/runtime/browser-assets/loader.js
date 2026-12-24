@@ -77,8 +77,47 @@ export async function loadEngine(options = {}) {
     }
     await import(runtime('editor-extends.bundle.js'));
     await import(backend('scripting/engine-dist/bundled/index.js'));
+    if (env.previewCustomPipelineFallback) {
+        await installForwardPipelineMacroGuard();
+    }
 
     return env;
+}
+
+/**
+ * 预览/场景编辑器回退到非 deferred 自定义管线（如 Builtin）时，工程 3.x 自定义管线脚本仍可能在
+ * EVENT_RENDERER_INITED 或组件回调里把 CC_PIPELINE_TYPE 强制设为 1（deferred G-Buffer 输出），
+ * 导致 opaque 材质向前向 RenderPass 输出 G-Buffer 而整屏发黑。这里在非 deferred WebPipeline 上
+ * 把 CC_PIPELINE_TYPE 纠正回 0（forward），不影响真正的 deferred 管线（usesDeferredPipeline=true）。
+ */
+async function installForwardPipelineMacroGuard() {
+    try {
+        const ccModule = await System.import('cc');
+        const cc = ccModule && ccModule.director ? ccModule : (ccModule && ccModule.default ? ccModule.default : window.cc);
+        if (!cc || !cc.director) return;
+        const director = cc.director;
+        const enforce = () => {
+            try {
+                const root = director.root;
+                const ppl = root && root.pipeline;
+                if (!root || !root.usesCustomPipeline || !ppl) return;
+                if (!ppl.usesDeferredPipeline && ppl.getMacroInt('CC_PIPELINE_TYPE') !== 0) {
+                    ppl.setMacroInt('CC_PIPELINE_TYPE', 0);
+                }
+            } catch (err) {
+                console.warn('[preview-pipeline] enforce CC_PIPELINE_TYPE=0 failed:', err);
+            }
+        };
+        director.on('director_before_draw', enforce);
+        if (cc.game && cc.Game && cc.Game.EVENT_RENDERER_INITED) {
+            cc.game.on(cc.Game.EVENT_RENDERER_INITED, () => {
+                // 等排在后面注册的工程 EVENT_RENDERER_INITED 监听器执行完后再纠正
+                Promise.resolve().then(enforce).catch(err => console.warn('[preview-pipeline] post-init enforce failed:', err));
+            });
+        }
+    } catch (err) {
+        console.warn('[preview-pipeline] installForwardPipelineMacroGuard failed:', err);
+    }
 }
 
 /** Resolve shared implementations before evaluating the private view service classes. */

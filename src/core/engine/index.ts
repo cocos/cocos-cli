@@ -16,6 +16,7 @@ import { translateEngineDisplayText } from './i18n';
 import { createEngineMetadataNodes } from './metadata';
 import i18n from '../base/i18n';
 import {
+    applyPreviewPipelineOverride,
     CUSTOM_PIPELINE_MODULE,
     CUSTOM_PIPELINE_NAME_KEY,
     DEFAULT_CUSTOM_PIPELINE_NAME,
@@ -633,12 +634,12 @@ class EngineManager implements IEngine {
         const bundles = getEngineAssetSource().queryBundleNames();
         const builtinAssets = serverURL && await this.queryInternalAssetList(this.getInfo().typescript.path);
         const resolvedCustomJointTextureLayouts = await resolveCustomJointTextureLayouts(customJointTextureLayouts);
-        return {
+        const result = {
             debugMode: cc.debug.DebugMode.WARN,
             overrideSettings: {
                 engine: {
                     builtinAssets: builtinAssets || [],
-                    macros: macroConfig,
+                    macros: { ...macroConfig },
                     sortingLayers,
                     customLayers: customLayers.map((layer: any) => {
                         const index = layerMask.findIndex((num) => { return layer.value === num; });
@@ -680,6 +681,11 @@ class EngineManager implements IEngine {
             },
             exactFitScreen: true,
         };
+        applyPreviewPipelineOverride(result.overrideSettings);
+        if (result.overrideSettings.rendering.customPipeline && !result.overrideSettings.rendering.effectSettingsPath) {
+            result.overrideSettings.rendering.effectSettingsPath = `${serverURL}/scripting/engine/effect-settings`;
+        }
+        return result;
     }
 
     getModules(): string[] {

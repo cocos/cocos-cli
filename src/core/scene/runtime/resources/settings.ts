@@ -1,4 +1,5 @@
 import type { IPreviewSettingsResult } from '../../../builder/@types/private/index';
+import { applyPreviewPipelineOverride } from '../../../engine/graphics-config';
 import { needsSavedLaunchScene } from './launch-scene';
 
 /**
@@ -192,8 +193,9 @@ async function generatePreviewSettings(startScene: string, sceneEditor: boolean)
     // "RangeError: Offset is outside the bounds of the DataView"。
     // 自定义渲染管线时改指向动态 effect-settings 路由，与场景编辑器（engine/index.ts）一致，
     // 由服务端从 temp/asset-db/effect/effect.bin 提供。
+    applyPreviewPipelineOverride((result as any)?.settings);
     const rendering: any = (result as any)?.settings?.rendering;
-    if (rendering && rendering.effectSettingsPath) {
+    if (rendering && (rendering.effectSettingsPath || rendering.customPipeline)) {
         rendering.effectSettingsPath = '/scripting/engine/effect-settings';
     }
 

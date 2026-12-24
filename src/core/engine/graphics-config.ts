@@ -1,10 +1,15 @@
 import type { IEngineConfig, IEngineGraphicsConfig, IEngineGraphicsPipeline } from './@types/config';
+import { isPerfSwitchEnabled, PERF_SWITCH_DEFINITIONS } from '../base/perf-switches';
 
 export const CUSTOM_PIPELINE_MODULE: IEngineGraphicsPipeline = 'custom-pipeline';
 export const LEGACY_PIPELINE_MODULE: IEngineGraphicsPipeline = 'legacy-pipeline';
 export const CUSTOM_PIPELINE_POST_PROCESS_MODULE = 'custom-pipeline-post-process';
 export const CUSTOM_PIPELINE_NAME_KEY = 'CUSTOM_PIPELINE_NAME';
 export const DEFAULT_CUSTOM_PIPELINE_NAME = 'Builtin';
+export const PREVIEW_CUSTOM_PIPELINE_NAME_ENV = 'COCOS_PREVIEW_CUSTOM_PIPELINE_NAME';
+const LEGACY_DEFERRED_CUSTOM_PIPELINE_NAME = 'Deferred';
+
+const warnedPreviewPipelineOverrides = new Set<string>();
 
 export function hasOwnConfigKey(object: object | undefined, key: string): boolean {
     return !!object && Object.prototype.hasOwnProperty.call(object, key);
@@ -82,4 +87,54 @@ export function normalizeIncludeModulesWithGraphics(
     }
 
     return Array.from(new Set(modules));
+}
+
+/**
+ * 修正浏览器游戏预览与场景编辑器 settings 中的自定义管线配置。
+ * 不修改 Engine._config 与磁盘工程配置，调用方传入的对象需为本次请求独立对象。
+ */
+export function applyPreviewPipelineOverride(
+    target: {
+        rendering?: { customPipeline?: boolean; effectSettingsPath?: string };
+        engine?: { macros?: object };
+    } | undefined,
+): void {
+    if (!target || !target.rendering || !target.engine) {
+        return;
+    }
+    const rendering = target.rendering;
+    const engine = target.engine;
+    const macros: Record<string, unknown> = { ...(engine.macros ?? {}) };
+    engine.macros = macros;
+
+    const explicitName = (process.env[PREVIEW_CUSTOM_PIPELINE_NAME_ENV] ?? '').trim();
+    const guardEnabled = isPerfSwitchEnabled('previewCustomPipelineFallback');
+    const prevName = macros[CUSTOM_PIPELINE_NAME_KEY];
+
+    let nextName: string | undefined;
+    let reason: string | undefined;
+    if (explicitName) {
+        nextName = explicitName;
+        reason = `explicit override via ${PREVIEW_CUSTOM_PIPELINE_NAME_ENV}`;
+    } else if (guardEnabled && rendering.customPipeline && prevName === LEGACY_DEFERRED_CUSTOM_PIPELINE_NAME) {
+        nextName = DEFAULT_CUSTOM_PIPELINE_NAME;
+        reason = `fallback for "${LEGACY_DEFERRED_CUSTOM_PIPELINE_NAME}" (engine 4.0 has no built-in custom-pipeline builder named "${LEGACY_DEFERRED_CUSTOM_PIPELINE_NAME}"; legacy 3.x pipeline scripts calling removed APIs like ppl.addRasterPass throw every frame before endSetup and leave WebPipeline black at totalFrames=0)`;
+    }
+
+    if (!nextName || !reason) {
+        return;
+    }
+
+    if (prevName !== nextName || rendering.customPipeline !== true) {
+        const warnKey = `${String(prevName)}->${nextName}`;
+        if (!warnedPreviewPipelineOverrides.has(warnKey)) {
+            warnedPreviewPipelineOverrides.add(warnKey);
+            console.warn(
+                `[engine] Preview custom pipeline changed from "${String(prevName)}" to "${nextName}" (${reason}). ` +
+                `Set ${PERF_SWITCH_DEFINITIONS.previewCustomPipelineFallback.key}=0 to disable fallback, or ${PREVIEW_CUSTOM_PIPELINE_NAME_ENV} to choose a custom pipeline name.`,
+            );
+        }
+        macros[CUSTOM_PIPELINE_NAME_KEY] = nextName;
+        rendering.customPipeline = true;
+    }
 }

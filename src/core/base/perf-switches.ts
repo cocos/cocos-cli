@@ -11,6 +11,11 @@ export interface PerfSwitchDescriptor {
 }
 
 export const PERF_SWITCH_DEFINITIONS = {
+    previewCustomPipelineFallback: {
+        key: 'COCOS_PERF_PREVIEW_CUSTOM_PIPELINE_FALLBACK',
+        defaultEnabled: true,
+        description: '浏览器游戏预览与场景编辑器内嵌视口中，若工程开启 custom-pipeline 且 CUSTOM_PIPELINE_NAME 为 "Deferred"（4.0 自定义管线框架没有名为 Deferred 的内置 builder，通常命中工程 3.x 自定义管线扩展如 extensions/pipeline，其 stage 调用已移除的 ppl.addRasterPass 导致 WebPipeline 在 endSetup 前每帧抛错、totalFrames 卡 0 黑屏），自动回退到 4.0 内置 "Builtin" 管线并打印一次 console.warn；仅作用于预览/场景编辑器 settings 与 game-config，不改磁盘工程配置，也不影响 Node scene-process（其 enableCustomPipeline 本就为 false）与正式 build。设 0 关闭兜底完全使用工程配置；另支持 COCOS_PREVIEW_CUSTOM_PIPELINE_NAME 显式指定自定义管线名',
+    },
     facetLazyModuleSystem: {
         key: 'COCOS_PERF_FACET_LAZY_MODULE_SYSTEM',
         defaultEnabled: true,
