@@ -25,6 +25,7 @@ import {
     UNRESOLVED_TYPES_KEY,
 } from './tscene';
 
+// Reserve importer versions for common contract changes. Text-only changes bump TSCENE_COMPILER_VERSION.
 export const version = '1.1.50';
 export const versionCode = 2;
 

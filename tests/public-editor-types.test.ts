@@ -33,7 +33,9 @@ describe('editor types integrated into public declarations', () => {
     const fixture = path.join(root, 'tests/.public-editor-types-fixture.ts');
     const code = `
 import type { HostCapabilities, BrowserCapabilities, BrowserHost, Editor } from '../packages/cocos-cli-types/scene';
-import type { IAssetInfo } from '../packages/cocos-cli-types/assets';
+import type { IAssetInfo, AssetImportPlanResult, AssetImportRefreshFailure } from '../packages/cocos-cli-types/assets';
+import { planAssetImportRemap, applyAssetImportRemap } from '../packages/cocos-cli-types/assets';
+import type { IEditorSyncState, IReloadFromDiskResult } from '../packages/cocos-cli-types/cli';
 import type { ConfigInterface, rollup as Rollup } from '../packages/cocos-cli-types/builder';
 import { editorExtrasTag, Node } from 'cc';
 declare const host: HostCapabilities;
@@ -45,6 +47,20 @@ const asset: IAssetInfo | null = queried;
 type IsAny<T> = 0 extends (1 & T) ? true : false;
 type AssertTyped<T extends false> = T;
 type AssetIsTyped = AssertTyped<IsAny<typeof queried>>;
+async function verifyImportPlan(options: Parameters<typeof planAssetImportRemap>[0]) {
+    const result: AssetImportPlanResult = await planAssetImportRemap(options);
+    if (!result.ok) return result.conflicts;
+    // @ts-expect-error Only the host's internal plan has a closure.
+    result.plan.apply();
+    const receipt = await applyAssetImportRemap(result.planToken, { refresh: true });
+    const failures: AssetImportRefreshFailure[] | undefined = receipt.ok ? receipt.refreshFailures : undefined;
+    return failures;
+}
+function verifySync(state: IEditorSyncState, reload: IReloadFromDiskResult) {
+    const session: [string?, number?, boolean?] = [state.runtimeId, state.editRevision, state.busy];
+    const missing: boolean | undefined = state.dependencies[0]?.missing;
+    const detail: [string?, boolean?] = [reload.reason, reload.editedDuringSwap];
+}
 type Session = Editor.Browser.SceneSessionProtocol.SceneSessionDescriptor;
 type BuilderConfigIsTyped = AssertTyped<IsAny<ConfigInterface.Config>>;
 type RollupOptionsIsTyped = AssertTyped<IsAny<Rollup.RollupOptions>>;
@@ -103,11 +119,11 @@ capabilities.modules['engine/overwrite']['export='];
         expect(fixtureDiagnostics(program)).toEqual([]);
     });
 
-    it('keeps private worker helpers and host-only import receipts out of the editor declarations', () => {
+    it('keeps private worker helpers and executable import plans out of the editor declarations', () => {
         const scene = fs.readFileSync(path.join(packageRoot, 'scene.d.ts'), 'utf8');
         const assets = fs.readFileSync(path.join(packageRoot, 'assets.d.ts'), 'utf8');
         expect(scene).not.toMatch(/\b(saveAsReopenError|reopenWrittenTarget)\b/);
-        expect(assets).not.toMatch(/\b(pendingAutoRefreshWaiters|AssetImportRefreshFailure)\b/);
+        expect(assets).not.toMatch(/\b(pendingAutoRefreshWaiters|AssetImportRemapPlan|resetAssetImportPlans)\b/);
     });
 
     it('detects fixture type errors on every platform', () => {

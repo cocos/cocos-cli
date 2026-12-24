@@ -215,16 +215,26 @@ export function convertProject(projectPath: string, options: ConvertProjectOptio
         };
     }
 
-    return convertAssets(
+    const mode = options.to ?? 'text';
+    const result = convertAssets(
         { projectPath: resolvedProjectPath, enginePath },
         {
-            to: options.to ?? 'text',
+            to: mode,
             inPlace: true,
             dryRun: options.dryRun,
             quantize: options.quantize,
             requireComplete: options.requireComplete,
         },
     );
+    if (result.committed && result.migration?.updatedFiles.includes('settings/cocos.config.json')) {
+        try {
+            const { configurationManager } = require('../../core/configuration') as typeof import('../../core/configuration');
+            configurationManager.syncProjectSceneFormat(resolvedProjectPath, mode);
+        } catch {
+            // Standalone conversion can run without the configuration service.
+        }
+    }
+    return result;
 }
 
 /**

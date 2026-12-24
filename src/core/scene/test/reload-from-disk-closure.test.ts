@@ -2,7 +2,9 @@ const mockRequest = jest.fn();
 const mockLoad = jest.fn();
 const mockRun = jest.fn((asset: any) => asset.scene);
 const mockRemove = jest.fn();
-const mockSuppress = jest.fn();
+const mockModes = { hasSession: false, isBaking: false, isActive: false, reloadPending: false };
+const mockSuppress = jest.fn((active: boolean) => { mockModes.reloadPending = active; });
+jest.mock('../scene-process/service/baking/lightfx/scene-operation', () => ({ lightFXSceneOperation: mockModes }));
 const mockUndo = {
     isDirty: jest.fn(() => false), hasActiveRecording: jest.fn(() => false), isGroupActive: jest.fn(() => false),
     createCheckpoint: jest.fn(() => ({ commandId: null as string | null, generation: 1 })),
@@ -13,7 +15,10 @@ jest.mock('../scene-process/service/core', () => ({
     register: () => () => undefined,
     BaseService: class { emit = jest.fn(); emitInternal = jest.fn(); broadcast = jest.fn(); },
     Service: { Undo: mockUndo },
-    queryRegisteredService: (name: string) => name === 'Prefab' ? { setDiskReloadActive: mockSuppress } : undefined,
+    queryRegisteredService: (name: string) => {
+        if (name === 'Prefab') return { setDiskReloadActive: mockSuppress, reloadPending: mockModes.reloadPending };
+        if (name === 'Animation' || name === 'ReflectionProbe') return mockModes;
+    },
 }));
 jest.mock('cc', () => ({
     __esModule: true,
@@ -65,6 +70,7 @@ describe('reload from the newly imported root', () => {
     beforeEach(async () => {
         jest.clearAllMocks();
         resetCanvasRevisionForTesting();
+        Object.assign(mockModes, { hasSession: false, isBaking: false, isActive: false, reloadPending: false });
         mockRun.mockImplementation((asset: any) => asset.scene);
         mockUndo.isDirty.mockReturnValue(false);
         mockUndo.hasActiveRecording.mockReturnValue(false);
@@ -218,6 +224,50 @@ describe('reload from the newly imported root', () => {
             uuid: state.uuid!,
             generation: state.generation,
             editRevision: state.editRevision,
+        });
+
+        it.each(['hasSession', 'isBaking', 'isActive', 'reloadPending'] as const)(
+            'observes %s even when it starts during asynchronous path lookup', async flag => {
+                expect(await editor.querySyncState()).toMatchObject({ busy: false, dirty: false });
+                onQueryPath = () => { mockModes[flag] = true; };
+                expect(await editor.querySyncState()).toMatchObject({ busy: true, dirty: false });
+                onQueryPath = () => { mockModes[flag] = false; };
+                expect((await editor.querySyncState()).busy).toBe(false);
+            },
+        );
+
+        it.each(['save', 'saveAs', 'close'] as const)('blocks guarded %s when animation starts', async action => {
+            const expectedCanvas = expectedFrom(await editor.querySyncState() as IGuardedSyncState);
+            mockModes.hasSession = true;
+            const params = { expectedCanvas, urlOrUUID: action === 'saveAs' ? 'other' : 'root', save: false };
+            await expect(editor[action](params)).rejects.toMatchObject({ code: STALE_SNAPSHOT });
+            expect(editor.getRootNode()).toBe(old);
+            expect(mockRequest.mock.calls.some(([, method]) => method === 'saveAsset')).toBe(false);
+        });
+
+        it('reports a pending lifecycle operation to observers', async () => {
+            const finish = deferred();
+            const operation = (editor as any).runLifecycle(() => finish.promise);
+            try {
+                expect((await editor.querySyncState()).busy).toBe(true);
+            } finally {
+                finish.resolve();
+                await operation;
+            }
+            expect((await editor.querySyncState()).busy).toBe(false);
+        });
+
+        it('keeps an animation session that starts while the protected candidate loads', async () => {
+            const expectedCanvas = expectedFrom(await editor.querySyncState() as IGuardedSyncState);
+            mockLoad.mockImplementationOnce(async () => {
+                mockModes.hasSession = true;
+                return { scene: { name: 'fresh', ...extras('new-root') } };
+            });
+            await expect(editor.reloadFromDisk({ expectedUuid: 'root', expectedCanvas } as IReloadFromDiskOptions))
+                .resolves.toMatchObject({ ok: false, code: 'DIRTY', reason: STALE_SNAPSHOT });
+            expect(mockModes.hasSession).toBe(true);
+            expect(editor.getRootNode()).toBe(old);
+            expect(mockUndo.clearHistory).not.toHaveBeenCalled();
         });
 
         it('reports runtimeId, editRevision and busy on querySyncState and distinguishes runtimes', async () => {

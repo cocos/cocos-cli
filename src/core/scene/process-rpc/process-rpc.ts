@@ -251,6 +251,8 @@ export class ProcessRPC<TModules extends Record<string, any>> {
                         if (typeof rpcRes.errorCode === 'string' && rpcRes.errorCode) {
                             Object.assign(err, { code: rpcRes.errorCode });
                         }
+                        const errorDetails = toWireErrorDetails(rpcRes.errorDetails);
+                        if (errorDetails) Object.assign(err, { errorDetails });
                         throw err;
                     }
                     return rpcRes.result;

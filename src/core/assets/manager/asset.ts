@@ -6,6 +6,7 @@ import { url2path, url2uuid } from '../utils';
 import EventEmitter from 'events';
 import { AssetManagerEvents, IAsset, IAssetInfo, IAssetDBInfo } from '../@types/private';
 import type { ThumbnailInfo, ThumbnailSize } from '../@types/protected/asset-handler';
+import { resetAssetImportPlans } from './asset-copy';
 import assetQuery, { ASSET_TREE_INFO_DATA_KEYS, isAssetFormatCompatible } from './query';
 import assetOperation from './operation';
 import assetHandlerManager from './asset-handler';
@@ -218,6 +219,7 @@ class AssetManager extends EventEmitter {
 
     destroyed() {
         this.resetMovePreflights();
+        resetAssetImportPlans();
         assetDBManager.removeListener('db-created', this._onAssetDBCreated);
         assetDBManager.removeListener('db-removed', this._onAssetDBRemoved);
         assetDBManager.removeListener('assets:ready', this._removeProgressListeners);
@@ -336,6 +338,7 @@ class AssetManager extends EventEmitter {
         const info = this._extractAssetChangeInfo(asset);
         if (info) {
             this._visibleAssets.set(asset.uuid, info);
+            if (changed && previous && previous.url === info.url && this.changeOriginOf(asset.uuid) === 'build-gate') return;
             this.emit(changed && previous ? 'onAssetChanged' : 'onAssetAdded', info);
         }
     }

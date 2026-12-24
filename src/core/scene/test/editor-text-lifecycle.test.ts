@@ -486,6 +486,13 @@ describe('Editor lifecycle: saveCurrent, SAVE_CONFLICT RPC, reloadFromDisk, save
             expect(mockUndo.markSaved).not.toHaveBeenCalled();
         });
 
+        test('guarded Save As can commit inside its own lifecycle operation', async () => {
+            const { runtimeId, uuid, generation, editRevision } = await editor.querySyncState() as IGuardedSyncState;
+            const options = { urlOrUUID: 'copy', expectedCanvas: { runtimeId, uuid: uuid!, generation, editRevision } };
+            await expect(editor.saveAs(options)).resolves.toMatchObject({ uuid: 'copy' });
+            expect(save).toHaveBeenCalledTimes(1);
+        });
+
         test('save with expectedCanvas succeeds when the canvas version still matches', async () => {
             mockUndo.isDirty.mockReturnValue(true);
             const state = await editor.querySyncState() as IGuardedSyncState;

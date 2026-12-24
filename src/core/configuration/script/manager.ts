@@ -83,6 +83,16 @@ export class ConfigurationManager extends EventEmitter implements IConfiguration
         'scene.camera-uuids',
     ];
 
+    /** Mirror a committed conversion without reloading unrelated unsaved settings. */
+    public syncProjectSceneFormat(projectPath: string, mode: 'text' | 'json'): void {
+        if (!this.initialized) return;
+        const current = path.resolve(this.projectPath);
+        const target = path.resolve(projectPath);
+        if (process.platform === 'win32' ? current.toLowerCase() === target.toLowerCase() : current === target) {
+            this.projectConfig.sceneFormat = mode;
+        }
+    }
+
     private initialized: boolean = false;
     private projectPath: string = '';
     private configPath: string = '';        // project(committed): <project>/settings/cocos.config.json

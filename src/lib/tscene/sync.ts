@@ -12,7 +12,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import type { IReloadFromDiskResult } from '../../core/scene/common/editor/type';
+import type { IEditorSyncState, IReloadFromDiskResult } from '../../core/scene/common/editor/type';
 import { isSaveConflictError } from '../../core/tscene/errors';
 
 export type { IReloadFromDiskResult };
@@ -27,20 +27,9 @@ export interface ExpectedCanvas {
     readonly editRevision: number;
 }
 
-/** Structurally matches `IEditorSyncState` returned by the host scene proxy. */
-export interface LoadedState {
-    uuid: string | null;
-    path: string | null;
-    generation: number;
-    dirty: boolean;
-    /** The current worker's setting. A replacement worker starts with protection disabled. */
+/** Older editor ports may omit the worker's implicit-save setting. */
+export interface LoadedState extends Omit<IEditorSyncState, 'implicitSaveCheckConflict'> {
     implicitSaveCheckConflict?: boolean;
-    inPreview: boolean;
-    sourceDigest?: string;
-    dependencies: Array<{ uuid: string; path: string; sourceDigest?: string; missing?: boolean }>;
-    runtimeId?: string;
-    editRevision?: number;
-    busy?: boolean;
 }
 
 export interface EditorPort {
@@ -283,13 +272,12 @@ function fromSnapshot(snapshot: ConflictSnapshot): ExpectedCanvas | undefined {
 }
 
 function isStaleReloadResult(res: IReloadFromDiskResult): boolean {
-    const extra = res as IReloadFromDiskResult & { reason?: unknown };
-    return extra.reason === STALE_SNAPSHOT_CODE
+    return res.reason === STALE_SNAPSHOT_CODE
         || (typeof res.message === 'string' && res.message.startsWith(STALE_SNAPSHOT_PREFIX));
 }
 
 function wasEditedDuringSwap(res: IReloadFromDiskResult): boolean {
-    return (res as IReloadFromDiskResult & { editedDuringSwap?: unknown }).editedDuringSwap === true;
+    return res.editedDuringSwap === true;
 }
 
 function canonicalClosure(files: ClosureFile[]): ClosureFile[] {
@@ -635,6 +623,8 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
             return settle(withStale({ status: 'failed', message: 'reloadFromDisk did not record a source digest for the open asset' }, staleCode));
         }
 
+        if (state.busy) return withStale({ status: 'failed', message: 'canvas has an edit in progress' }, staleCode);
+
         // A JSON root keeps the legacy single reload: its own changes are not tracked by digest.
         if (!enhanced || (state.path && !TEXT_SOURCE.test(state.path))) {
             const res = await editor.reloadFromDisk({ expectedUuid: state.uuid });
@@ -978,6 +968,7 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
         const expectedCanvas = fromSnapshot(snapshot);
         const enhanced = expectedCanvas !== undefined || isEnhanced(state);
         if (targetsThisCanvas(state) && state.inPreview) return { status: 'deferred_preview', conflict: structuredClone(snapshot) };
+        if (state.busy) return withActive({ status: 'failed', message: 'canvas has an edit in progress' });
         const confirmedMissing = isMissingSource(state) && activeRoot?.diskDigest === null;
         const closure = isOpen(state) || confirmedMissing ? await readClosureForState(state) : [];
         // The user decided on what the snapshot showed. Anything else on disk or in the runtime voids that decision.
@@ -1023,6 +1014,7 @@ export function createSceneSync(ports: SceneSyncPorts, options: SceneSyncOptions
         if (!isOpen(postSave) || !sameCanvas(state, postSave) || (expectedCanvas && !isEnhanced(postSave))) {
             return withActive({ status: 'failed', code: 'STALE_SNAPSHOT', message: 'canvas changed after save' });
         }
+        if (postSave.busy) return withActive({ status: 'failed', message: 'canvas has an edit in progress' });
         const reload = { expectedUuid: state.uuid };
         const res = await editor.reloadFromDisk(isEnhanced(postSave) ? withExpectedCanvas(reload, toExpectedCanvas(postSave)) : reload);
         if (!res.ok) return withActive(await reloadFailure(res, snapshot.origin, true));

@@ -188,6 +188,27 @@ describe('AnimationService enter', () => {
         saveAnimationServiceClipMock.mockResolvedValue(true);
     });
 
+    it.each(['onEditorClosed', 'onEditorDisposed'])('broadcasts a single exit for an active session on %s', hook => {
+        const service = new AnimationService() as any;
+        service.broadcast = jest.fn();
+        service[hook]();
+        expect(service.broadcast).not.toHaveBeenCalled();
+        service._session = { clipUuid: 'clip-uuid' };
+        const disposed = () => { throw new Error('disposed'); };
+        mockService.Editor.getCurrentEditorType.mockImplementationOnce(disposed);
+        mockService.Selection.query.mockImplementationOnce(disposed);
+        mockService.Undo.isDirty.mockImplementationOnce(disposed);
+        service[hook]();
+        service.onEditorClosed();
+        service.onEditorDisposed();
+        expect(service.hasSession).toBe(false);
+        expect(service.broadcast).toHaveBeenCalledTimes(1);
+        expect(service.broadcast).toHaveBeenCalledWith('animation:state-changed', {
+            reason: 'exit',
+            state: expect.objectContaining({ active: false, selection: [], sceneDirty: false, editorType: 'unknown' }),
+        });
+    });
+
     it('saving a clip copy preserves the source session dirty state', async () => {
         const { AnimationClip } = require('cc');
         const service = new AnimationService() as any;

@@ -7,7 +7,8 @@ import { DiagnosticCode } from '../src/core/tscene/codes';
 import { convertAssets } from '../src/core/tscene/convert';
 import * as runtimeHost from '../src/core/metadata/runtime/host';
 import { getEngineSelection } from '../src/global';
-import { TScene } from '../src/lib/index';
+import { Configuration, TScene } from '../src/lib/index';
+import { configurationManager } from '../src/core/configuration';
 import * as TSceneDirect from '../src/lib/tscene/tscene';
 
 const ENGINE_PATH = resolve(__dirname, '../packages/engine');
@@ -248,6 +249,31 @@ describe('TScene SDK facade (src/lib/tscene)', () => {
         expect(existsSync(join(projectPath, 'assets/Enemy.prefab'))).toBe(true);
         expect(existsSync(join(projectPath, 'assets/Enemy.tprefab'))).toBe(false);
         expect(TScene.readExplicitProjectFormatMode(projectPath)).toBeUndefined();
+    });
+
+    it('keeps a committed format change across a later Configuration.save for the same project', async () => {
+        const root = createTempProject({ sceneFormat: 'json' });
+        const other = createTempProject({ sceneFormat: 'json' });
+        tempDirs.push(root, other);
+        writeJsonSceneAndPrefab(root);
+        const formatAfterSave = async () => {
+            await Configuration.save(true, 'project');
+            return JSON.parse(readFileSync(join(root, 'settings/cocos.config.json'), 'utf8')).sceneFormat;
+        };
+        try {
+            // Initialize the same singleton without starting a project backend listener.
+            await configurationManager.initialize(root);
+            expect(TScene.convertProject(other, { to: 'text' }).committed).toBe(true);
+            expect(TScene.convertProject(root, { to: 'text', dryRun: true }).committed).toBe(false);
+            expect(await formatAfterSave()).toBe('json');
+            expect(TScene.convertProject(root, { to: 'text' }).committed).toBe(true);
+            expect(existsSync(join(root, 'assets/Main.tscene'))).toBe(true);
+            expect(await formatAfterSave()).toBe('text');
+            expect(TScene.convertProject(root, { to: 'json' }).committed).toBe(true);
+            expect(await formatAfterSave()).toBe('json');
+        } finally {
+            configurationManager.reset();
+        }
     });
 
     it('convertProject converts a JSON project in place using only projectPath', () => {

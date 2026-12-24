@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, readdir, readFileSync, stat } from 'fs-extra';
 import { isUtf8 } from 'node:buffer';
 import { realpathSync } from 'node:fs';
@@ -5,7 +6,11 @@ import { realpath } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve } from 'path';
 import { findAssetsRoot, inspectTargetTree } from './asset-tree';
 export { assertTargetTreeFormat } from './asset-tree';
-import type { AssetOperationOption } from '../@types/public';
+import type {
+    AssetOperationOption, AssetImportSelection, AssetImportRemapOptions, AssetImportConflictCode,
+    AssetImportConflict, AssetImportPlannedFile, AssetImportExternalRef, AssetImportApplyOptions,
+    AssetImportRefreshFailure, AssetImportApplyResult, AssetImportPlanSnapshot,
+} from '../@types/public';
 import utils from '../../base/utils';
 import { allocateFreshCopyAlias, isValidAlias, parseAssetAliasRef, readMetaAlias } from '../../tscene/alias';
 import {
@@ -522,100 +527,21 @@ export async function copyAssetSource(
     };
 }
 
-export interface AssetImportSelection {
-    /** Relative path under `sourceRoot` (file or directory; must NOT be a standalone `.meta` path). */
-    source: string;
-    /** Relative path under `assetsRoot` (file or directory). */
-    target: string;
-}
+export type {
+    AssetImportSelection,
+    AssetImportRemapOptions,
+    AssetImportConflictCode,
+    AssetImportConflict,
+    AssetImportPlannedFile,
+    AssetImportExternalRef,
+    AssetImportApplyOptions,
+    AssetImportRefreshFailure,
+    AssetImportApplyResult,
+    AssetImportPlanSnapshot,
+    AssetImportPlanResult,
+} from '../@types/public';
 
-export interface AssetImportRemapOptions {
-    /** Absolute path to the extracted disposable staging root. Never mutated by planning or `apply()`. */
-    sourceRoot: string;
-    /** Absolute path to the target project's `assets/` directory. */
-    assetsRoot: string;
-    selections: readonly AssetImportSelection[];
-    /** When false (default), any occupied destination asset or orphan `.meta` produces `TARGET_EXISTS`. When true, compatible destinations are replaced while preserving destination UUIDs/aliases/compatible sub-asset UUIDs. */
-    overwrite?: boolean;
-    /** Reject scene and prefab formats incompatible with the target project. Defaults to false. */
-    checkProjectFormat?: boolean;
-}
-
-export type AssetImportConflictCode =
-    | 'INVALID_PATH'
-    | 'OVERLAPPING_SELECTION'
-    | 'TARGET_EXISTS'
-    | 'TARGET_COLLISION'
-    | 'FORMAT_MISMATCH'
-    | 'INVALID_META'
-    | 'DUPLICATE_UUID'
-    | 'DUPLICATE_ALIAS'
-    | 'AMBIGUOUS_REFERENCE'
-    | 'INVALID_TEXT'
-    | 'STALE_PLAN';
-
-export interface AssetImportConflict {
-    code: AssetImportConflictCode;
-    path: string;
-    relatedPath?: string;
-    message: string;
-}
-
-export interface AssetImportPlannedFile {
-    /** Relative path under `sourceRoot`. */
-    source: string;
-    /** Relative path under `assetsRoot`. */
-    target: string;
-    /** True when the asset or `.meta` payload was rewritten during remapping. */
-    rewritten: boolean;
-}
-
-export interface AssetImportExternalRef {
-    target: string;
-    ref: string;
-    /** Relative path of an unselected package member when uniquely identified. */
-    sourceOwner?: string;
-    /** Main UUID from the reference or its source metadata. */
-    sourceUuid?: string;
-    /** A different main UUID currently bound to the same destination alias or path. */
-    conflictingTargetUuid?: string;
-}
-
-export interface AssetImportApplyOptions {
-    /** When true and `assetDBManager` is ready with `assets` mounted at `assetsRoot`, refreshes installed top-level target roots via `assetManager.refreshAsset`. Defaults to false. */
-    refresh?: boolean;
-}
-
-export interface AssetImportRefreshFailure {
-    /** `AssetImportSelection.target`. */
-    target: string;
-    /** Absolute path passed to `assetManager.refreshAsset`. */
-    path: string;
-    message: string;
-}
-
-export type AssetImportApplyResult =
-    | {
-        ok: true;
-        writtenFiles: string[];
-        /** True only when every refresh call for the selected roots resolved. Task counts, including 0, are not interpreted. */
-        refreshed: boolean;
-        /** Present only when at least one refresh failed after the files were committed. */
-        refreshFailures?: AssetImportRefreshFailure[];
-    }
-    | { ok: false; conflicts: AssetImportConflict[] };
-
-export interface AssetImportRemapPlan {
-    /** Detached read-only sourceUuid -> targetUuid map (includes `main@subId` entries; JSON-serializable across IPC). */
-    readonly uuidMap: Readonly<Record<string, string>>;
-    /** Detached read-only sourceAlias -> targetAlias map (JSON-serializable across IPC). */
-    readonly aliasMap: Readonly<Record<string, string>>;
-    /** Planned asset & `.meta` writes in deterministic order. */
-    readonly files: readonly AssetImportPlannedFile[];
-    /** Unselected external references preserved verbatim (`asset://`, `db://`, `uuid://`). */
-    readonly externalRefs: readonly AssetImportExternalRef[];
-    /** Internal UUIDs detected in opaque payloads. These files are copied unchanged. */
-    readonly unremappedRefs: readonly { target: string; ref: string }[];
+export interface AssetImportRemapPlan extends AssetImportPlanSnapshot {
     /** Rechecks plan freshness, installs remapped files + sidecars into `assetsRoot` with reverse rollback on I/O failure, and optionally refreshes AssetDB. Single-use. */
     apply(options?: AssetImportApplyOptions): Promise<AssetImportApplyResult>;
 }
@@ -623,6 +549,51 @@ export interface AssetImportRemapPlan {
 export type AssetImportPreflight =
     | { ok: true; plan: AssetImportRemapPlan }
     | { ok: false; conflicts: AssetImportConflict[] };
+
+const MAX_IMPORT_PLANS = 32;
+const IMPORT_PLAN_TTL_MS = 10 * 60_000;
+let planEpoch = 0;
+const importPlans = new Map<string, {
+    apply: AssetImportRemapPlan['apply'];
+    timer: ReturnType<typeof setTimeout>;
+    expires: number;
+}>();
+
+function takeImportPlan(token: string) {
+    const entry = importPlans.get(token);
+    if (entry) {
+        importPlans.delete(token);
+        clearTimeout(entry.timer);
+    }
+    return entry;
+}
+
+export function resetAssetImportPlans(): void {
+    planEpoch++;
+    for (const token of importPlans.keys()) takeImportPlan(token);
+}
+
+function staleToken(): { ok: false; conflicts: AssetImportConflict[] } {
+    return { ok: false, conflicts: [{
+        code: 'STALE_PLAN', path: '', message: 'Import plan token is invalid, expired, or already applied',
+    }] };
+}
+
+export async function applyAssetImportRemap(planToken: string, options?: AssetImportApplyOptions): Promise<AssetImportApplyResult> {
+    // Consume before any asynchronous work, even when validation or installation fails.
+    const entry = takeImportPlan(planToken);
+    if (!entry || Date.now() >= entry.expires) return staleToken();
+    return entry.apply(options);
+}
+
+function registerImportPlan(apply: AssetImportRemapPlan['apply']): string {
+    if (importPlans.size >= MAX_IMPORT_PLANS) takeImportPlan(importPlans.keys().next().value!);
+    const token = randomUUID();
+    const timer = setTimeout(() => takeImportPlan(token), IMPORT_PLAN_TTL_MS);
+    timer.unref?.();
+    importPlans.set(token, { apply, timer, expires: Date.now() + IMPORT_PLAN_TTL_MS });
+    return token;
+}
 
 function selectedPath<T>(url: string, paths: ReadonlyMap<string, T>) {
     const path = url.slice('db://assets/'.length);
@@ -776,6 +747,7 @@ function checkImportTargets(
 }
 
 export async function planAssetImportRemap(options: AssetImportRemapOptions): Promise<AssetImportPreflight> {
+    const epoch = planEpoch;
     const conflicts: AssetImportConflict[] = [];
     const report: ReportConflict = (code, path, message, relatedPath) => {
         conflicts.push({ code, path, message, ...(relatedPath ? { relatedPath } : {}) });
@@ -1076,63 +1048,65 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
         }
     }
 
-    let consumed = false;
+    if (epoch !== planEpoch) return staleToken();
     const stale = (): AssetImportApplyResult => ({
         ok: false, conflicts: [{ code: 'STALE_PLAN', path: assetsRoot, message: 'Import plan expired or already applied' }],
+    });
+    const planToken = registerImportPlan(async applyOptions => {
+        try {
+            if ((await snapshot()).stamp !== stamp) return stale();
+            for (const [path, digest] of expectedDigests) {
+                if ((await hashImportFile(join(dst, path))) !== digest) return stale();
+            }
+        } catch {
+            return stale();
+        }
+        if (epoch !== planEpoch) return staleToken();
+        try {
+            await installImport(dst, directories, writes, target.entries, expectedDigests);
+        } catch (error) {
+            if (error instanceof ImportTargetChangedError) return stale();
+            throw error;
+        }
+
+        // Files are committed. Even a failure loading AssetDB must preserve the receipt.
+        const writtenFiles = [...writes.keys()];
+        if (!applyOptions?.refresh) return { ok: true, writtenFiles, refreshed: false };
+        const refreshFailures: AssetImportRefreshFailure[] = [];
+        let attempted = false;
+        try {
+            const mounted = assetDBManager.assetDBInfo?.assets?.target;
+            if (assetDBManager.ready && mounted && sameFsPath(await realpath(mounted).catch(() => resolve(mounted)), dst)) {
+                attempted = true;
+                const { default: assetManager } = await import('./asset');
+                for (const { target } of selections) {
+                    const path = join(resolve(mounted), target);
+                    try {
+                        await assetManager.refreshAsset(path);
+                    } catch (error) {
+                        refreshFailures.push({ target, path, message: error instanceof Error ? error.message : String(error) });
+                    }
+                }
+            }
+        } catch (error) {
+            attempted = true;
+            const message = error instanceof Error ? error.message : String(error);
+            for (const { target } of selections) {
+                if (!refreshFailures.some(failure => failure.target === target)) {
+                    refreshFailures.push({ target, path: join(dst, target), message });
+                }
+            }
+        }
+        return refreshFailures.length
+            ? { ok: true, writtenFiles, refreshed: false, refreshFailures }
+            : { ok: true, writtenFiles, refreshed: attempted };
     });
     return { ok: true, plan: {
         uuidMap: Object.freeze(Object.fromEntries(uuidMap)),
         aliasMap: Object.freeze(Object.fromEntries(aliasMap)),
         files, externalRefs, unremappedRefs,
-        async apply(applyOptions) {
-            if (consumed) return stale();
-            consumed = true;
-            try {
-                if ((await snapshot()).stamp !== stamp) return stale();
-                for (const [path, digest] of expectedDigests) {
-                    if ((await hashImportFile(join(dst, path))) !== digest) return stale();
-                }
-            } catch {
-                return stale();
-            }
-            try {
-                await installImport(dst, directories, writes, target.entries, expectedDigests);
-            } catch (error) {
-                if (error instanceof ImportTargetChangedError) return stale();
-                throw error;
-            }
-
-            // Files are committed. Even a failure loading AssetDB must preserve the receipt.
-            const writtenFiles = [...writes.keys()];
-            if (!applyOptions?.refresh) return { ok: true, writtenFiles, refreshed: false };
-            const refreshFailures: AssetImportRefreshFailure[] = [];
-            let attempted = false;
-            try {
-                const mounted = assetDBManager.assetDBInfo?.assets?.target;
-                if (assetDBManager.ready && mounted && sameFsPath(await realpath(mounted).catch(() => resolve(mounted)), dst)) {
-                    attempted = true;
-                    const { default: assetManager } = await import('./asset');
-                    for (const { target } of selections) {
-                        const path = join(resolve(mounted), target);
-                        try {
-                            await assetManager.refreshAsset(path);
-                        } catch (error) {
-                            refreshFailures.push({ target, path, message: error instanceof Error ? error.message : String(error) });
-                        }
-                    }
-                }
-            } catch (error) {
-                attempted = true;
-                const message = error instanceof Error ? error.message : String(error);
-                for (const { target } of selections) {
-                    if (!refreshFailures.some(failure => failure.target === target)) {
-                        refreshFailures.push({ target, path: join(dst, target), message });
-                    }
-                }
-            }
-            return refreshFailures.length
-                ? { ok: true, writtenFiles, refreshed: false, refreshFailures }
-                : { ok: true, writtenFiles, refreshed: attempted };
-        },
+        planToken,
+        // A retained snapshot must never keep staged buffers alive after eviction or consumption.
+        apply: applyAssetImportRemap.bind(null, planToken),
     } };
 }

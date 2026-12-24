@@ -522,6 +522,7 @@ export declare interface AnimGraphVariantDump {
     clips: Record<string, string>;
     invalids?: Record<string, string>;
 }
+export declare function applyAssetImportRemap(planToken: string, options?: AssetImportApplyOptions): Promise<AssetImportApplyResult>;
 declare function applyEncodedPropertyOperation(owner: any, key: string, current: IProperty_2, attributes: any, operation: EncodedPropertyOperation): void;
 declare function applyEncodedPropertyPatch(owner: any, key: string, current: IProperty_2, patch: IProperty_2 | unknown): Promise<void>;
 declare function applyPropertyObjectOperation(instance: any, path: string, operation: EncodedPropertyOperation): void;
@@ -809,6 +810,74 @@ declare const assetHandlerManager: AssetHandlerManager;
 export declare type AssetHandlerType =
 | typeof ASSET_HANDLER_TYPES[number]
 | (string & {});
+export declare interface AssetImportApplyOptions {
+    refresh?: boolean;
+}
+export declare type AssetImportApplyResult =
+| {
+    ok: true;
+    writtenFiles: string[];
+    refreshed: boolean;
+    refreshFailures?: AssetImportRefreshFailure[];
+}
+| { ok: false; conflicts: AssetImportConflict[] };
+export declare interface AssetImportConflict {
+    code: AssetImportConflictCode;
+    path: string;
+    relatedPath?: string;
+    message: string;
+}
+export declare type AssetImportConflictCode =
+| 'INVALID_PATH'
+| 'OVERLAPPING_SELECTION'
+| 'TARGET_EXISTS'
+| 'TARGET_COLLISION'
+| 'FORMAT_MISMATCH'
+| 'INVALID_META'
+| 'DUPLICATE_UUID'
+| 'DUPLICATE_ALIAS'
+| 'AMBIGUOUS_REFERENCE'
+| 'INVALID_TEXT'
+| 'STALE_PLAN';
+export declare interface AssetImportExternalRef {
+    target: string;
+    ref: string;
+    sourceOwner?: string;
+    sourceUuid?: string;
+    conflictingTargetUuid?: string;
+}
+export declare interface AssetImportPlannedFile {
+    source: string;
+    target: string;
+    rewritten: boolean;
+}
+export declare type AssetImportPlanResult =
+| { ok: true; planToken: string; plan: AssetImportPlanSnapshot }
+| { ok: false; conflicts: AssetImportConflict[] };
+export declare interface AssetImportPlanSnapshot {
+    readonly planToken: string;
+    readonly uuidMap: Readonly<Record<string, string>>;
+    readonly aliasMap: Readonly<Record<string, string>>;
+    readonly files: readonly AssetImportPlannedFile[];
+    readonly externalRefs: readonly AssetImportExternalRef[];
+    readonly unremappedRefs: readonly { target: string; ref: string }[];
+}
+export declare interface AssetImportRefreshFailure {
+    target: string;
+    path: string;
+    message: string;
+}
+export declare interface AssetImportRemapOptions {
+    sourceRoot: string;
+    assetsRoot: string;
+    selections: readonly AssetImportSelection[];
+    overwrite?: boolean;
+    checkProjectFormat?: boolean;
+}
+export declare interface AssetImportSelection {
+    source: string;
+    target: string;
+}
 export declare interface AssetInfo extends IAssetInfo {
     name: string;
     displayName: string;
@@ -1919,6 +1988,7 @@ export declare interface ParticleAssetUserData {
     rotatePerSVar: number;
     spriteFrameUuid: string;
 }
+export declare function planAssetImportRemap(options: AssetImportRemapOptions): Promise<AssetImportPlanResult>;
 export declare interface PluginScriptInfo {
     file: string;
     uuid: string;
@@ -9033,11 +9103,15 @@ export declare interface IEditorService extends IServiceEvents {
     unlock(): void;
 }
 export declare interface IEditorSyncDependency {
+    missing?: boolean;
     uuid: string;
     path: string;
     sourceDigest?: string;
 }
 export declare interface IEditorSyncState {
+    runtimeId?: string;
+    editRevision?: number;
+    busy?: boolean;
     uuid: string | null;
     path: string | null;
     generation: number;
@@ -9843,6 +9917,8 @@ export declare interface IReloadFromDiskOptions {
     discardDirty?: boolean;
 }
 export declare interface IReloadFromDiskResult {
+    reason?: string;
+    editedDuringSwap?: boolean;
     ok: boolean;
     code: TReloadFromDiskCode;
     uuid?: string;
@@ -10820,6 +10896,7 @@ declare class ConfigurationManager extends EventEmitter implements IConfiguratio
     static relativeSchemaPath: string;
     static schemaRef: string;
     private static readonly legacyLocalConfigPaths;
+    syncProjectSceneFormat(projectPath: string, mode: 'text' | 'json'): void;
     private initialized;
     private projectPath;
     private configPath;
@@ -12243,6 +12320,7 @@ export declare interface AppliedFix {
         text?: string;
     };
 }
+export declare function applyAssetImportRemap(planToken: string, options?: AssetImportApplyOptions): Promise<AssetImportApplyResult>;
 export declare const ASSET_HANDLER_TYPES: readonly ["directory", "unknown", "text", "json", "spine-data", "dragonbones", "dragonbones-atlas", "terrain", "javascript", "typescript", "scene", "prefab", "sprite-frame", "tiled-map", "buffer", "image", "sign-image", "alpha-image", "texture", "texture-cube", "erp-texture-cube", "render-texture", "texture-cube-face", "rt-sprite-frame", "gltf", "gltf-mesh", "gltf-animation", "gltf-skeleton", "gltf-material", "gltf-scene", "gltf-embeded-image", "fbx", "material", "physics-material", "effect", "effect-header", "audio-clip", "animation-clip", "animation-graph", "animation-graph-variant", "animation-mask", "ttf-font", "bitmap-font", "particle", "sprite-atlas", "auto-atlas", "label-atlas", "render-pipeline", "render-stage", "render-flow", "instantiation-material", "instantiation-mesh", "instantiation-skeleton", "instantiation-animation", "video-clip", "*", "database"];
 export declare enum AssetActionEnum {
     'add' = 0,
@@ -12288,6 +12366,74 @@ export declare interface AssetDBOptions_2 {
 export declare type AssetHandlerType =
 | typeof ASSET_HANDLER_TYPES[number]
 | (string & {});
+export declare interface AssetImportApplyOptions {
+    refresh?: boolean;
+}
+export declare type AssetImportApplyResult =
+| {
+    ok: true;
+    writtenFiles: string[];
+    refreshed: boolean;
+    refreshFailures?: AssetImportRefreshFailure[];
+}
+| { ok: false; conflicts: AssetImportConflict[] };
+export declare interface AssetImportConflict {
+    code: AssetImportConflictCode;
+    path: string;
+    relatedPath?: string;
+    message: string;
+}
+export declare type AssetImportConflictCode =
+| 'INVALID_PATH'
+| 'OVERLAPPING_SELECTION'
+| 'TARGET_EXISTS'
+| 'TARGET_COLLISION'
+| 'FORMAT_MISMATCH'
+| 'INVALID_META'
+| 'DUPLICATE_UUID'
+| 'DUPLICATE_ALIAS'
+| 'AMBIGUOUS_REFERENCE'
+| 'INVALID_TEXT'
+| 'STALE_PLAN';
+export declare interface AssetImportExternalRef {
+    target: string;
+    ref: string;
+    sourceOwner?: string;
+    sourceUuid?: string;
+    conflictingTargetUuid?: string;
+}
+export declare interface AssetImportPlannedFile {
+    source: string;
+    target: string;
+    rewritten: boolean;
+}
+export declare type AssetImportPlanResult =
+| { ok: true; planToken: string; plan: AssetImportPlanSnapshot }
+| { ok: false; conflicts: AssetImportConflict[] };
+export declare interface AssetImportPlanSnapshot {
+    readonly planToken: string;
+    readonly uuidMap: Readonly<Record<string, string>>;
+    readonly aliasMap: Readonly<Record<string, string>>;
+    readonly files: readonly AssetImportPlannedFile[];
+    readonly externalRefs: readonly AssetImportExternalRef[];
+    readonly unremappedRefs: readonly { target: string; ref: string }[];
+}
+export declare interface AssetImportRefreshFailure {
+    target: string;
+    path: string;
+    message: string;
+}
+export declare interface AssetImportRemapOptions {
+    sourceRoot: string;
+    assetsRoot: string;
+    selections: readonly AssetImportSelection[];
+    overwrite?: boolean;
+    checkProjectFormat?: boolean;
+}
+export declare interface AssetImportSelection {
+    source: string;
+    target: string;
+}
 export declare interface AssetInfo extends IAssetInfo {
     name: string;
     displayName: string;
@@ -12341,6 +12487,8 @@ export declare namespace Assets {
         createAssetByType,
         createAsset,
         importAsset,
+        planAssetImportRemap,
+        applyAssetImportRemap,
         copyAsset,
         exportAssetPackage,
         reimportAsset,
@@ -12394,6 +12542,17 @@ export declare namespace Assets {
         IAssetOperationOrigin,
         IAssetRenameOptions,
         IAssetWriteFileOptions,
+        AssetImportSelection,
+        AssetImportRemapOptions,
+        AssetImportConflictCode,
+        AssetImportConflict,
+        AssetImportPlannedFile,
+        AssetImportExternalRef,
+        AssetImportApplyOptions,
+        AssetImportRefreshFailure,
+        AssetImportApplyResult,
+        AssetImportPlanSnapshot,
+        AssetImportPlanResult,
         IAssetMeta,
         SerializedAssetDump,
         SerializedAssetPatch,
@@ -13886,6 +14045,7 @@ export declare interface ParticleAssetUserData {
     rotatePerSVar: number;
     spriteFrameUuid: string;
 }
+export declare function planAssetImportRemap(options: AssetImportRemapOptions): Promise<AssetImportPlanResult>;
 export declare interface PluginScriptInfo {
     file: string;
     uuid: string;
@@ -15178,6 +15338,7 @@ declare class AnimationService extends BaseService<Record<string, any>> implemen
     preserveCurrentClipAssetForChange(uuid: string): boolean;
     onAssetDeleted(uuid: string): void;
     onEditorClosed(): void;
+    onEditorDisposed(): void;
     private _resolveRootNode;
     private _resolveNode;
     private _resolveClipForQuery;
@@ -15190,6 +15351,8 @@ declare class AnimationService extends BaseService<Record<string, any>> implemen
     private _restoreClipSnapshotWithStateRecreation;
     private _refreshCurrentClipAsset;
     private _rebindCurrentAnimationStateClip;
+    private _inactiveState;
+    private _disposeSessionAndBroadcast;
     private _disposeSession;
     private _restoreSelection;
     private _emitNodeChanged;
@@ -16620,6 +16783,9 @@ declare class EditorService extends BaseService<IEditorEvents> implements IEdito
     getCurrentEditorType(): 'scene' | 'prefab' | 'unknown';
     getCurrentEditorUuid(): string | null;
     getEditorSession(): IEditorSessionSnapshot;
+    private isModeOrBakeBusy;
+    private isCommitBusy;
+    private isSyncBusy;
     querySyncState(): Promise<IEditorSyncState>;
     private loadedPrefabs;
     isCurrentEditorSession(session: IEditorSessionSnapshot): boolean;
@@ -18227,6 +18393,7 @@ declare class PrefabService extends BaseService<IPrefabEvents> implements IPrefa
     onComponentRemovedInGeneralMode(comp: Component, rootNode: Node_2 | Scene | null): void;
     revertRemovedComponent(nodeUUID: string, fileID: string): Promise<void>;
     applyRemovedComponent(nodeUUID: string, fileID: string): Promise<void>;
+    private _shouldSkipExternalSoftReload;
     onAssetChanged(uuid: string): Promise<void>;
     onAssetDeleted(uuid: string): Promise<void>;
     revert(nodeUuid: string): void;

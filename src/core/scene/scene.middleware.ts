@@ -2,6 +2,7 @@ import type { IMiddlewareContribution } from '../../server/interfaces';
 import { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import fse from 'fs-extra';
+import { toWireErrorDetails } from './process-rpc/wire-error';
 import { createAssetBinaryRoutes } from './asset-binary-routes';
 
 /**
@@ -283,7 +284,12 @@ export default {
                 } catch (e: any) {
                     console.error(`[Scene] RPC Error (${module}.${method}):`, e);
                     const errorCode = typeof e?.code === 'string' ? e.code : undefined;
-                    res.status(200).json({ type: 'response', error: e?.message || String(e), ...(errorCode ? { errorCode } : {}) });
+                    const errorDetails = toWireErrorDetails(e?.errorDetails);
+                    res.status(200).json({
+                        type: 'response', error: e?.message || String(e),
+                        ...(errorCode ? { errorCode } : {}),
+                        ...(errorDetails ? { errorDetails } : {}),
+                    });
                 }
             }
         }

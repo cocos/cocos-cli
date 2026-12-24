@@ -254,6 +254,32 @@ describe('createSceneSync', () => {
         rmSync(dir, { recursive: true, force: true });
     });
 
+    it('defers legacy automatic reloads while busy', async () => {
+        const sync = await attached();
+        editor.state.busy = true;
+        agentWrites(rootFile, 'changed');
+        expect(await sync.reconcile()).toMatchObject({ status: 'failed' });
+        expect(editor.count('reloadFromDisk')).toBe(0);
+    });
+
+    it.each(['take-disk', 'keep-local'] as const)('keeps the conflict actionable while busy on %s', async choice => {
+        const { sync, conflict } = await conflicted();
+        editor.state.busy = true;
+        expect(await sync.resolve(conflict.id, choice)).toMatchObject({ status: 'failed', conflict: { id: conflict.id } });
+        expect(editor.count('save')).toBe(0);
+        expect(editor.count('reloadFromDisk')).toBe(0);
+        editor.state.busy = false;
+        expect((await sync.resolve(conflict.id, choice)).status).toBe(choice === 'take-disk' ? 'reloaded' : 'unchanged');
+    });
+
+    it('does not refresh children if a session starts during keep-local save', async () => {
+        const { sync, conflict } = await conflicted(childFile);
+        editor.afterSave = () => { editor.state.busy = true; };
+        expect(await sync.resolve(conflict.id, 'keep-local')).toMatchObject({ status: 'failed' });
+        expect(editor.count('save')).toBe(1);
+        expect(editor.count('reloadFromDisk')).toBe(0);
+    });
+
     describe('default disk port', () => {
         it('hashes the UTF-8 text exactly like the importer source digest', async () => {
             const disk = createDefaultDiskPort();

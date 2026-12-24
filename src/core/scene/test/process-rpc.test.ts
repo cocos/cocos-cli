@@ -1,9 +1,13 @@
 import { fork } from 'child_process';
 import { EventEmitter } from 'events';
+import middleware from '../scene.middleware';
 import { ProcessRPC } from '../process-rpc';
 import { toWireErrorDetails } from '../process-rpc/wire-error';
 import { readSaveAsReopenFailure } from '../session/protocol';
 import * as path from 'path';
+
+const mockExecuteLocal = jest.fn();
+jest.mock('../main-process/rpc', () => ({ Rpc: { getInstance: () => ({ executeLocal: mockExecuteLocal }) } }));
 
 interface INodeService {
     failReopen(kind: string): Promise<never>;
@@ -50,6 +54,41 @@ test.each(['resolve', 'reject', 'replace'])('drops late reverse RPC replies afte
     rpc.dispose();
 });
 
+describe('Web RPC error details', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    test.each(['valid', 'absent', 'cycle', 'oversized'])('sanitizes %s details on both sides', async kind => {
+        const details: Record<string, unknown> = { nested: { path: 'db://assets/B.tscene' } };
+        if (kind === 'cycle') details.self = details;
+        if (kind === 'oversized') details.text = 'x'.repeat(16 * 1024);
+        const errorDetails = kind === 'absent' ? undefined : details;
+        const code = 'SAVE_AS_REOPEN_REFUSED';
+        mockExecuteLocal.mockRejectedValueOnce(Object.assign(new Error('refused'), { code, errorDetails }));
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+        const route = middleware.post!.find(item => item.url === '/rpc/:module/:method')!;
+        const json = jest.fn();
+        await route.handler({ params: { module: 'node', method: 'failReopen' }, body: [kind] } as any,
+            { status: () => ({ json }) } as any, jest.fn());
+        const payload = json.mock.calls[0][0];
+        expect(payload).toMatchObject({ error: 'refused', errorCode: code });
+        if (kind === 'valid') expect(payload.errorDetails).toEqual(details);
+        else expect(payload).not.toHaveProperty('errorDetails');
+
+        const rpc = new ProcessRPC<{ node: INodeService }>();
+        rpc.setWebTransport('http://localhost');
+        // Also exercise untrusted servers that did not run the sanitizer.
+        const fetch = jest.spyOn(globalThis, 'fetch');
+        for (const response of [JSON.parse(JSON.stringify(payload)), { ...payload, errorDetails }]) {
+            fetch.mockResolvedValueOnce({ ok: true, json: async () => response } as Response);
+            const error = await rpc.request('node', 'failReopen', [kind]).catch(err => err);
+            expect(error).toMatchObject({ code, message: 'refused' });
+            if (kind === 'valid') expect(error.errorDetails).toEqual(details);
+            else expect(error).not.toHaveProperty('errorDetails');
+        }
+        rpc.dispose();
+    });
+});
+
 describe('ProcessRPC 双向调用测试', () => {
     let child: ReturnType<typeof fork>;
     let rpc: ProcessRPC<{ node: INodeService; scene: ISceneService; referenceImageFiles: IReferenceImageFiles }>;
@@ -86,7 +125,7 @@ describe('ProcessRPC 双向调用测试', () => {
         expect(readSaveAsReopenFailure(error)).toStrictEqual(details);
     });
 
-    test.each(['cycle', 'bigint'])('still rejects with the original code for %s details', async kind => {
+    test.each(['cycle', 'bigint', 'absent', 'oversized'])('still rejects with the original code for %s details', async kind => {
         const error = await rpc.request('node', 'failReopen', [kind], { timeout: 2000 }).catch(err => err);
         expect(error.code).toBe('SAVE_AS_REOPEN_REFUSED');
         expect(error).not.toHaveProperty('errorDetails');

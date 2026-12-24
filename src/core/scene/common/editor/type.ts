@@ -41,6 +41,8 @@ export interface IReloadFromDiskDiagnostic {
 }
 
 export interface IReloadFromDiskResult {
+    reason?: string;
+    editedDuringSwap?: boolean;
     ok: boolean;
     code: TReloadFromDiskCode;
     uuid?: string;
@@ -53,12 +55,16 @@ export interface IReloadFromDiskResult {
 }
 
 export interface IEditorSyncDependency {
+    missing?: boolean;
     uuid: string;
     path: string;
     sourceDigest?: string;
 }
 
 export interface IEditorSyncState {
+    runtimeId?: string;
+    editRevision?: number;
+    busy?: boolean;
     uuid: string | null;
     path: string | null;
     generation: number;

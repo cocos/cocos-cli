@@ -13,6 +13,7 @@ const mockNode = {
 };
 const mockScene = { _prefab: { targetOverrides: [] as unknown[] } };
 const mockEditor = {
+    reloadForSession: jest.fn(),
     checksImplicitSaves: true, getRootNode: () => mockScene, hasOpen: async () => false,
     getEditorSession: () => ({ uuid: 'scene', generation: 0 }),
 };
@@ -49,6 +50,7 @@ jest.mock('../scene-process/service/undo/commands/node-structure-command-utils',
 jest.mock('../scene-process/service/undo/commands/prefab-command-utils', () => ({
     replacePrefabNodeSnapshot: jest.fn(async () => ({ success: true })),
 }));
+import { ReloadResult } from '../common';
 import { Service } from '../scene-process/service/core';
 import { PrefabService } from '../scene-process/service/prefab';
 import { nodeOperation } from '../scene-process/service/prefab/node';
@@ -289,6 +291,50 @@ describe('text prefab writes', () => {
         await expect(undo.undo()).resolves.toMatchObject({ success: true });
         expect(mockAsset.data.__editorExtras__.tscene.sourceDigest).toBe('opened+++');
         expect(saved).toHaveBeenLastCalledWith('prefab', 'before', { checkConflict: true, expectedDigest: 'opened++' });
+    });
+
+    it.each(['apply', 'overwrite'])('refreshes siblings after protected self-initiated %s', async operation => {
+        jest.useFakeTimers();
+        const service = new PrefabService();
+        const previous = Service.Prefab;
+        Object.assign(Service, { Prefab: service });
+        jest.spyOn(mockEditor, 'hasOpen').mockResolvedValue(true);
+        mockEditor.reloadForSession.mockResolvedValue(ReloadResult.SUCCESS);
+        disk = 'opened';
+        nodeOperation.assetToNodesMap.get('prefab')!.push({ ...mockNode, uuid: 'sibling' } as any);
+        try {
+            beforeWrite = () => { void service.onAssetChanged('prefab'); };
+            const write = operation === 'apply'
+                ? service.applyPrefabChanges({ nodePath: 'Hero' })
+                : service.createPrefabFromNode({ nodePath: 'Hero', dbURL: source, overwrite: true });
+            await jest.advanceTimersByTimeAsync(500);
+            await write;
+            expect(mockEditor.reloadForSession).toHaveBeenCalledWith(
+                { urlOrUUID: 'scene', preserveUndoHistory: true }, mockEditor.getEditorSession(),
+            );
+            await service.onAssetChanged('prefab');
+            expect(service.reloadPending).toBe(false);
+        } finally {
+            Object.assign(Service, { Prefab: previous });
+            jest.useRealTimers();
+        }
+    });
+
+    it('cancels the self-refresh marker if an overwrite fails', async () => {
+        const service = new PrefabService();
+        const previous = Service.Prefab;
+        Object.assign(Service, { Prefab: service });
+        jest.spyOn(mockEditor, 'hasOpen').mockResolvedValue(true);
+        disk = 'opened';
+        beforeWrite = () => { throw new TsceneSaveConflictError(source, 'saving'); };
+        try {
+            await expect(service.createPrefabFromNode({ nodePath: 'Hero', dbURL: source, overwrite: true }))
+                .rejects.toMatchObject({ code: 'SAVE_CONFLICT' });
+            await service.onAssetChanged('prefab');
+            expect(service.reloadPending).toBe(false);
+        } finally {
+            Object.assign(Service, { Prefab: previous });
+        }
     });
 
     it('passes expectedDigest on overwrite create and component Apply success, and advances digest', async () => {

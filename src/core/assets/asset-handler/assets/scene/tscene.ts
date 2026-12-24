@@ -38,6 +38,7 @@ import {
 } from '../../utils/resolve-asset-references';
 
 export { CONSUMED_FACTS_KEY, UNKNOWN_FIELDS_KEY, UNRESOLVED_TYPES_KEY };
+export const TSCENE_COMPILER_VERSION = 1;
 export const SOURCE_DIGEST_KEY = 'tsceneSourceDigest';
 
 export const isTsceneSource = (source: string): boolean => isTextSceneFile(source);
@@ -48,6 +49,7 @@ export interface ObservedPrefabFact {
 }
 
 export interface ConsumedFacts {
+    compilerVersion?: number;
     cids: Record<string, string>;
     names: Record<string, string>;
     layersHash: string;
@@ -243,7 +245,8 @@ export function isTsceneAssetStale(
     const facts = asset.getData(CONSUMED_FACTS_KEY) as ConsumedFacts | undefined;
     if (!facts) return true;
     if (
-        facts.extractorVersion !== metadata.info.extractorVersion
+        facts.compilerVersion !== TSCENE_COMPILER_VERSION
+        || facts.extractorVersion !== metadata.info.extractorVersion
         || facts.tier0Hash !== metadata.info.tier0Hash
         || facts.layersHash !== metadata.layers.hash
         || (facts.maxUnpackedFoldChainLength ?? MAX_UNPACKED_FOLD_CHAIN_LENGTH)
@@ -387,6 +390,7 @@ function makeTrackedMetadataCallbacks(metadata: MetadataView): TrackedMetadataCa
         const names: Record<string, string> = {};
         for (const name of consumedNames) names[name] = metadata.nameLookupHash(name);
         return {
+            compilerVersion: TSCENE_COMPILER_VERSION,
             cids,
             names,
             layersHash: metadata.layers.hash,

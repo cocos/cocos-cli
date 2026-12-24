@@ -85,6 +85,14 @@ function matchesCanvas(service: EditorService, expected: ExpectedCanvas, uuid: s
         && expected.editRevision === canvasRevision.value;
 }
 
+function readServiceFlag(read: () => unknown): boolean {
+    try {
+        return Boolean(read());
+    } catch {
+        return true;
+    }
+}
+
 /** Edits that have started but not finished. A guarded save or close must not interleave with them. */
 function isCanvasBusy(lockCount: number): boolean {
     return canvasRevision.busy
@@ -229,6 +237,23 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
         };
     }
 
+    private isModeOrBakeBusy(): boolean {
+        return readServiceFlag(() => lightFXSceneOperation.isActive)
+            || readServiceFlag(() => queryRegisteredService<{ hasSession: boolean }>('Animation')?.hasSession)
+            || readServiceFlag(() => queryRegisteredService<{ isBaking: boolean }>('ReflectionProbe')?.isBaking);
+    }
+
+    private isCommitBusy(): boolean {
+        return isCanvasBusy(this.lockCount) || this.isModeOrBakeBusy();
+    }
+
+    // Lifecycle and reload flags block outside observers, never the operation that owns them.
+    private isSyncBusy(): boolean {
+        return this.isCommitBusy() || this.lifecycleOperations > 0 || this._isReloading
+            || !!this.reloadPromise || !!this.needReloadAgain
+            || readServiceFlag(() => queryRegisteredService<{ reloadPending: boolean }>('Prefab')?.reloadPending);
+    }
+
     /** Capture digests from loaded objects. Only paths are resolved through AssetDB's in-memory map. */
     async querySyncState(): Promise<IEditorSyncState> {
         const session = this.getEditorSession();
@@ -237,7 +262,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             ...session,
             runtimeId: runtimeIdOf(this),
             editRevision: canvasRevision.value,
-            busy: isCanvasBusy(this.lockCount),
+            busy: this.isSyncBusy(),
             dirty: !!root && !this._isCanvasPristine(),
             implicitSaveCheckConflict: this.implicitSaveCheckConflict,
             inPreview: this.isRuntimeSceneAdopted,
@@ -248,12 +273,13 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
         const rpc = Rpc.getInstance();
         const paths = await Promise.all([session.uuid, ...loaded.keys()].map(uuid => rpc.request('assetManager', 'queryPath', [uuid])));
         // The fields above were read before the await; an edit or swap since then makes them inconsistent.
+        snapshot.busy = this.isSyncBusy();
         if (canvasRevision.value !== snapshot.editRevision
             || this.editorSessionGeneration !== session.generation
             || this.currentEditorUuid !== session.uuid) {
             snapshot.busy = true;
         }
-        const dependencies: Array<{ uuid: string; path: string; sourceDigest?: string; missing?: boolean }> = [];
+        const dependencies: IEditorSyncState['dependencies'] = [];
         let idx = 1;
         for (const [uuid, sourceDigest] of loaded) {
             const resolvedPath = paths[idx++] || '';
@@ -418,26 +444,19 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
      * read counts as a blocker.
      */
     async queryReclaimBlockers(): Promise<ISceneReclaimBlockers> {
-        const blocked = (read: () => unknown): boolean => {
-            try {
-                return Boolean(read());
-            } catch {
-                return true;
-            }
-        };
         const inPreview = this.isRuntimeSceneAdopted;
         return {
             dirty: this.isOpen ? !this._isCanvasPristine() : false,
-            history: blocked(() => Service.Undo.canUndo() || Service.Undo.canRedo()),
+            history: readServiceFlag(() => Service.Undo.canUndo() || Service.Undo.canRedo()),
             busy: this.lifecycleOperations > 0 || this._isReloading || this.lockCount > 0
                 || canvasRevision.busy || canvasRevision.swapGate() !== undefined
                 || !!this.reloadPromise || !!this.needReloadAgain
-                || blocked(() => queryRegisteredService<{ reloadPending: boolean }>('Prefab')?.reloadPending),
+                || readServiceFlag(() => queryRegisteredService<{ reloadPending: boolean }>('Prefab')?.reloadPending),
             inPreview,
-            particlesPlaying: blocked(() => queryRegisteredService<{ isPlaying: boolean }>('Particle')?.isPlaying),
-            animationSession: blocked(() => queryRegisteredService<{ hasSession: boolean }>('Animation')?.hasSession),
+            particlesPlaying: readServiceFlag(() => queryRegisteredService<{ isPlaying: boolean }>('Particle')?.isPlaying),
+            animationSession: readServiceFlag(() => queryRegisteredService<{ hasSession: boolean }>('Animation')?.hasSession),
             bakeRunning: lightFXSceneOperation.isActive
-                || blocked(() => queryRegisteredService<{ isBaking: boolean }>('ReflectionProbe')?.isBaking),
+                || readServiceFlag(() => queryRegisteredService<{ isBaking: boolean }>('ReflectionProbe')?.isBaking),
             // A preview runtime scene is not an asset the next worker could open.
             current: this.isOpen && !inPreview ? this.currentEditorUuid : null,
             generation: this.editorSessionGeneration,
@@ -641,7 +660,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             if (expected !== undefined) {
                 // A guarded close must close the canvas the caller observed, not report success for another asset.
                 const targetsCurrent = !!editor && editor === this.editorMap.get(currentEditorUuid);
-                assertExpectedCanvas(this, expected, targetsCurrent, isCanvasBusy(this.lockCount), 'close');
+                assertExpectedCanvas(this, expected, targetsCurrent, this.isCommitBusy(), 'close');
             }
             if (!editor) {
                 if (!assetInfo) {
@@ -660,7 +679,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
                 if (shouldSave) {
                     await this.saveTerrainAssets();
                     if (expected !== undefined) {
-                        assertExpectedCanvas(this, expected, true, isCanvasBusy(this.lockCount), 'close (terrain assets may have been saved)');
+                        assertExpectedCanvas(this, expected, true, this.isCommitBusy(), 'close (terrain assets may have been saved)');
                     }
                 }
                 result = await editor.close({ save: shouldSave });
@@ -710,7 +729,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             const { assetInfo, currentEditorUuid, editor } = await this.resolveSaveTarget(urlOrUUID, strict);
             const assertExpected = (action: string) => {
                 if (expected !== undefined) {
-                    assertExpectedCanvas(this, expected, assetInfo.uuid === currentEditorUuid, isCanvasBusy(this.lockCount), action);
+                    assertExpectedCanvas(this, expected, assetInfo.uuid === currentEditorUuid, this.isCommitBusy(), action);
                 }
             };
             assertExpected('save');
@@ -769,7 +788,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
         };
         const assertSource = () => {
             const current = this.currentEditorUuid === currentEditorUuid && this.editorMap.get(currentEditorUuid) === editor;
-            assertExpectedCanvas(this, expected, current, isCanvasBusy(this.lockCount), 'save');
+            assertExpectedCanvas(this, expected, current, this.isCommitBusy(), 'save');
         };
         const result = await editor.saveAs(assetInfo);
         this.assertSavedTarget(result, assetInfo);
@@ -838,7 +857,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             const assertSource = () => {
                 if (expected === undefined) return;
                 const current = !!source && !!original && this.currentEditorUuid === source && this.editorMap.get(source) === original;
-                assertExpectedCanvas(this, expected, current, isCanvasBusy(this.lockCount), 'saveAs');
+                assertExpectedCanvas(this, expected, current, this.isCommitBusy(), 'saveAs');
             };
             assertSource();
             const strict = (this.implicitSaveCheckConflict && params.checkConflict !== false) || params.expectedDigest !== undefined;
@@ -1152,6 +1171,9 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
                     || current.generation !== checkpoint.generation || current.commandId !== checkpoint.commandId) {
                     return rejectDirty('重载期间画布发生变化');
                 }
+            }
+            if (this.isModeOrBakeBusy()) {
+                return rejectDirty('An animation or bake session is active');
             }
             releaseSwap = canvasRevision.holdSwap();
         }

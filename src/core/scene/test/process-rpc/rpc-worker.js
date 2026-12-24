@@ -7,6 +7,8 @@ class NodeService {
             code, targetUuid: 'dest', targetUrl: 'db://assets/B.tscene',
             sourceUuid: 'src', sourceBound: true, causeCode: 'STALE_SNAPSHOT',
         };
+        if (kind === 'absent') throw Object.assign(new Error('no details'), { code });
+        if (kind === 'oversized') errorDetails.extra = 'x'.repeat(16 * 1024);
         if (kind === 'cycle') errorDetails.extra = errorDetails;
         if (kind === 'bigint') errorDetails.extra = 1n;
         throw Object.assign(new Error('B was written but reopen refused'), { code, errorDetails });

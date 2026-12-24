@@ -13,7 +13,6 @@ import {
     resolveFreshProjectFormatMode,
     TEXT_PREFAB_EXT,
 } from '../../../../tscene/format-registry';
-import { version, versionCode } from './index';
 import {
     compileTsceneSource,
     CONSUMED_FACTS_KEY,
@@ -25,6 +24,10 @@ import {
     UNKNOWN_FIELDS_KEY,
     UNRESOLVED_TYPES_KEY,
 } from './tscene';
+
+// Reserve importer versions for common contract changes. Text-only changes bump TSCENE_COMPILER_VERSION.
+const version = '1.1.50';
+const versionCode = 2;
 
 export const PrefabHandler: AssetHandler = {
     name: 'prefab',

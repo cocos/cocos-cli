@@ -6,6 +6,7 @@ import * as assetDbManagerModule from '@cocos/asset-db/dist/libs/manager';
 import assetConfig from '../../assets/asset-config';
 import {
     CONSUMED_FACTS_KEY,
+    TSCENE_COMPILER_VERSION,
     compileTsceneSource,
     createTsceneStalenessCache,
     invalidateCompiledPrefabCache,
@@ -208,7 +209,11 @@ Hero/Leaf:
             const original = compileTsceneSource(main as any, 'scene');
             const saved = { getData: (key: string) => key === CONSUMED_FACTS_KEY ? original.consumedFacts : undefined };
             expect(original.consumedFacts.maxUnpackedFoldChainLength).toBeUndefined();
+            expect(original.consumedFacts.compilerVersion).toBe(TSCENE_COMPILER_VERSION);
             expect(isTsceneAssetStale(saved)).toBe(false);
+            const { compilerVersion, ...legacy } = original.consumedFacts;
+            expect(isTsceneAssetStale({ getData: () => legacy })).toBe(true);
+            expect(isTsceneAssetStale({ getData: () => ({ ...legacy, compilerVersion: compilerVersion! + 1 }) })).toBe(true);
             writeFileSync(join(root, 'settings/cocos.config.json'), JSON.stringify({
                 sceneFormat: 'text', tscene: { maxUnpackedFoldChainLength: 10 },
             }));

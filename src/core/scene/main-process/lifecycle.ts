@@ -649,7 +649,7 @@ export class SceneWorkerLifecycle implements IRpcWorkerGate {
             implicitSaveCheckConflict: this.checkConflict ?? false,
             inPreview: false,
             dependencies: [],
-        } as IEditorSyncState;
+        };
     }
 
     private observeGeneration(generation: unknown): void {

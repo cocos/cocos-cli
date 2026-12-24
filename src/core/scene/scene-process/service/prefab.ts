@@ -22,7 +22,7 @@ import type {
 } from '../../common';
 import { validateCreatePrefabParams, validateNodePathParams } from './prefab/validate-params';
 import { sceneUtils } from './scene/utils';
-import { PrefabUndoHelper } from './prefab/prefab-undo';
+import { PrefabUndoHelper, type IPrefabReloadPreserveState } from './prefab/prefab-undo';
 import { captureUnwrapSideEffects } from './undo/commands/prefab-unwrap-command';
 import { PrefabSoftReloadScheduler } from './prefab/soft-reload';
 import type { IEditorSessionService, IEditorSessionSnapshot } from './core/editor-session';
@@ -504,9 +504,32 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         );
     }
 
+    private _shouldSkipExternalSoftReload(
+        uuid: string, reloadState: IPrefabReloadPreserveState, session: IEditorSessionSnapshot,
+    ): boolean {
+        if (!protectsPrefabWrites()) return false;
+        const owner = reloadState.editorSession;
+        if (reloadState.preserveUndoHistory && (!owner
+            || (owner.uuid === session.uuid && owner.generation === session.generation))) return false;
+        if (uuid.includes('@')) return false;
+
+        // SceneSync owns external text edits. Keep the loaded digest until it can compare it with disk.
+        let hasData = false;
+        for (const node of nodeOperation.assetToNodesMap.get(uuid) ?? []) {
+            if (node.isValid === false) continue;
+            const data = node['_prefab']?.asset?.data;
+            if (!data) continue;
+            if (getRootSourceDigest(data)) return true;
+            hasData = true;
+        }
+        // Loaded JSON prefabs have no digest. Unknown/deleted assets stay protected.
+        return !hasData;
+    }
+
     public async onAssetChanged(uuid: string) {
         const reloadState = this._undo.consumePreserveUndoHistoryForPrefabReload(uuid);
         const session = getCurrentEditorSession();
+        if (this._shouldSkipExternalSoftReload(uuid, reloadState, session)) return;
         // prefab 资源的变动，softReload场景
         if (!this.diskReloadActive && nodeOperation.assetToNodesMap.has(uuid) && await Service.Editor.hasOpen() && !this.diskReloadActive) {
             this._softReload.schedule({
@@ -520,6 +543,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
     public async onAssetDeleted(uuid: string) {
         const reloadState = this._undo.consumePreserveUndoHistoryForPrefabReload(uuid);
         const session = getCurrentEditorSession();
+        if (this._shouldSkipExternalSoftReload(uuid, reloadState, session)) return;
         if (!this.diskReloadActive && nodeOperation.assetToNodesMap.has(uuid) && await Service.Editor.hasOpen() && !this.diskReloadActive) {
             this._softReload.schedule({
                 deletedUuid: uuid,

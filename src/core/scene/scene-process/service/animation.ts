@@ -113,7 +113,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
     });
     private readonly _onAssetRefreshed = (uuid: string) => {
         void this._refreshCurrentClipAsset(uuid).catch((error) => {
-            this._disposeSession();
+            this._disposeSessionAndBroadcast();
             console.error('[Animation] refresh animation clip failed:', error);
         });
     };
@@ -202,25 +202,9 @@ export class AnimationService extends BaseService<Record<string, any>> implement
     }
 
     async queryState(): Promise<IAnimationStateInfo> {
+        if (!this._session) return this._inactiveState();
         const editorType = Service.Editor.getCurrentEditorType();
         const selection = Service.Selection.query();
-        if (!this._session) {
-            return {
-                active: false,
-                editorType,
-                mode: getAnimationMode(editorType),
-                rootUuid: '',
-                rootPath: '',
-                clipUuid: '',
-                time: 0,
-                playState: 'stop',
-                dirty: false,
-                sceneDirty: Service.Undo.isDirty(),
-                selection,
-                restoreSelectionOnExit: true,
-            };
-        }
-
         this._refreshSessionRootPath(this._session);
 
         return {
@@ -667,13 +651,17 @@ export class AnimationService extends BaseService<Record<string, any>> implement
             return;
         }
         void this.exit({ restoreSelection: false, restoreSampledSceneState: true }).catch((error) => {
-            this._disposeSession();
+            this._disposeSessionAndBroadcast();
             console.error('[Animation] exit after animation clip deletion failed:', error);
         });
     }
 
     onEditorClosed(): void {
-        this._disposeSession();
+        this._disposeSessionAndBroadcast();
+    }
+
+    onEditorDisposed(): void {
+        this._disposeSessionAndBroadcast();
     }
 
     private _resolveRootNode(options: IAnimationTargetOptions): Node {
@@ -830,6 +818,29 @@ export class AnimationService extends BaseService<Record<string, any>> implement
         const animComp = queryAnimationComponent(rootNode);
         if (animComp instanceof Animation) {
             rebindAnimationComponentClip(animComp, currentState.clip);
+        }
+    }
+
+    private _inactiveState(): IAnimationStateInfo {
+        // During teardown any of these services may already be gone.
+        let editorType: IAnimationStateInfo['editorType'] = 'unknown';
+        let selection: string[] = [];
+        let sceneDirty = false;
+        try { editorType = Service.Editor.getCurrentEditorType(); } catch { /* disposed */ }
+        try { selection = Service.Selection.query(); } catch { /* disposed */ }
+        try { sceneDirty = Service.Undo.isDirty(); } catch { /* disposed */ }
+        return {
+            active: false, editorType, mode: getAnimationMode(editorType),
+            rootUuid: '', rootPath: '', clipUuid: '', time: 0, playState: 'stop',
+            dirty: false, sceneDirty, selection, restoreSelectionOnExit: true,
+        };
+    }
+
+    private _disposeSessionAndBroadcast(): void {
+        const hadSession = this._session !== null;
+        this._disposeSession();
+        if (hadSession) {
+            this.broadcast?.('animation:state-changed', { reason: 'exit', state: this._inactiveState() });
         }
     }
 

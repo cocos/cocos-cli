@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import JsZip from 'jszip';
 import * as assetdb from '@cocos/asset-db';
 import * as Assets from '../../../lib/assets/assets';
 import { assetDBManager, assetManager } from '..';
@@ -39,7 +40,7 @@ describe('scene format boundaries on a temporary database', () => {
             name: 'assets', target, library: join(root, 'library'), temp: join(root, 'temp'),
             readonly: false, level: 0, ignoreFiles: [],
         });
-        database.importerManager.add(EventImporter, ['.tscene', '.scene', '.fbx']);
+        database.importerManager.add(EventImporter, ['.tscene', '.scene', '.fbx', '.prefab', '.tprefab']);
         jest.replaceProperty(assetDBManager, 'assetDBMap', { assets: database });
         jest.replaceProperty(assetDBManager, 'assetDBInfo', {
             assets: { ...database.options, state: 'startup', visible: true, preImportExtList: [] },
@@ -152,6 +153,60 @@ describe('scene format boundaries on a temporary database', () => {
         }
     });
 
+    it('suppresses only same-URL public build reimports, preserving raw events and visibility flips', async () => {
+        const uuid = database.path2asset.get(join(target, 'Start.tscene'))!.uuid;
+        const changed = jest.fn(), added = jest.fn(), removed = jest.fn(), raw = jest.fn();
+        const off = [Assets.onAssetChanged(changed), Assets.onAssetAdded(added), Assets.onAssetRemoved(removed)];
+        assetManager.on('asset-change', raw);
+        try {
+            const build = () => assetManager.reimportAsset(uuid, { origin: 'build-gate' });
+            await build();
+            expect(raw).toHaveBeenCalledWith(expect.objectContaining({ uuid }));
+            expect(changed).not.toHaveBeenCalled();
+            setMode('json');
+            await build();
+            expect(removed).toHaveBeenCalledWith(expect.objectContaining({ uuid }));
+            setMode('text');
+            await build();
+            expect(added).toHaveBeenCalledWith(expect.objectContaining({ uuid }));
+            expect(changed).not.toHaveBeenCalled();
+            await assetManager.reimportAsset(uuid);
+            expect(changed).toHaveBeenCalledWith(expect.objectContaining({ uuid }));
+        } finally {
+            off.forEach(stop => stop());
+            assetManager.removeListener('asset-change', raw);
+        }
+    });
+
+    it('exports only compatible folder members and dependencies, resolving FBX prefabs to their owner', async () => {
+        const folder = join(target, 'Group');
+        mkdirSync(folder);
+        for (const name of ['Map.tscene', 'Unit.tprefab', 'Old.scene', 'Other.prefab', 'Hero.fbx']) {
+            writeFileSync(join(folder, name), name);
+        }
+        await database.refresh(target, { ignoreSelf: true });
+        const info = (name: string) => assetManager.queryAssetInfo(join(folder, name))!;
+        const child = Object.values(info('Hero.fbx').subAssets!)[0];
+        const hidden = [info('Old.scene'), info('Other.prefab')];
+        jest.spyOn(assetManager, 'queryAssetDependencies').mockImplementation(async uuid =>
+            uuid === info('Map.tscene').uuid ? [...hidden.map(item => item.uuid), child.uuid] : []);
+        const output = join(root, 'export.zip');
+        const files = async (url: string, deps: boolean) => {
+            await Assets.exportAssetPackage([url], output, deps);
+            return Object.keys((await JsZip.loadAsync(readFileSync(output))).files);
+        };
+        const model = ['Group/Hero.fbx', 'Group/Hero.fbx.meta'];
+        const map = ['Group/Map.tscene', 'Group/Map.tscene.meta'];
+        const members = await files('db://assets/Group', false);
+        expect(members).toEqual(expect.arrayContaining([...model, ...map, 'Group/Unit.tprefab', 'Group/Unit.tprefab.meta']));
+        expect(members.join(' ')).not.toMatch(/Old|Other/);
+        for (const item of hidden) await expect(files(item.url, false)).rejects.toThrow();
+        const closure = await files(info('Map.tscene').url, true);
+        expect(closure).toEqual(expect.arrayContaining([...map, ...model]));
+        expect(closure.join(' ')).not.toMatch(/Old|Other/);
+        expect(await files(child.url, false)).toEqual(expect.arrayContaining(model));
+    });
+
     it('keeps a generated prefab under its model across refresh and reimport', async () => {
         const modelFile = join(target, 'Hero.fbx');
         writeFileSync(modelFile, 'model');
@@ -176,6 +231,7 @@ describe('scene format boundaries on a temporary database', () => {
 
     it.each([SceneHandler, PrefabHandler])('keeps $name source bytes intact in text mode and read-only databases', async handler => {
         const importer = handler.importer as Importer;
+        expect(importer).toMatchObject({ version: '1.1.50', versionCode: 2 });
         const isScene = handler === SceneHandler;
         const source = JSON.stringify([{ _name: 'before' }, { __type__: isScene ? 'cc.Scene' : 'cc.Node', _name: 'before' }]);
         for (const [mode, readonly] of [['text', false], ['json', true], ['json', false]] as const) {

@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
-import { assetDBManager, assetManager, planAssetImportRemap, type AssetImportSelection } from '../index';
+import * as Assets from '../../../lib/assets/assets';
+import { assetDBManager, assetManager, planAssetImportRemap, resetAssetImportPlans, type AssetImportSelection } from '../index';
 import { remapTsceneClassIds } from '../../tscene/asset-paths';
 import { assetFragment } from '../../tscene/common';
 import { tsceneToSceneJson } from '../../tscene/decode';
@@ -75,7 +76,60 @@ describe('host batch import', () => {
         put(sourceRoot, 'A/old.prefab', JSON.stringify([hero, ...[true, false].map(min => utils.UUID.compressUUID(script, min))]));
         put(assetsRoot, 'existing.png', 'target', { uuid: dest, userData: { alias: 'hero' } });
     });
+    it('returns only cloneable import data and checks the requested project format', async () => {
+        const options = { sourceRoot, assetsRoot, selections };
+        const failure = await Assets.planAssetImportRemap({ ...options, checkProjectFormat: true });
+        expect(structuredClone(failure)).toMatchObject({ ok: false, conflicts: [{ code: 'FORMAT_MISMATCH' }] });
+        const result = await Assets.planAssetImportRemap(options);
+        if (!result.ok) throw new Error(JSON.stringify(result.conflicts));
+        const clone = structuredClone(result);
+        expect(clone.plan).not.toHaveProperty('apply');
+        expect(clone.planToken).toEqual(clone.plan.planToken);
+        expect(clone.plan.uuidMap[main]).toBeTruthy();
+        await expect(Assets.applyAssetImportRemap(clone.planToken)).resolves.toMatchObject({ ok: true });
+        expect(read('Art/image.png')).toBe('pixels');
+        await expect(Assets.applyAssetImportRemap(clone.planToken)).resolves.toEqual(invalidToken);
+    });
+
+    const invalidToken = { ok: false, conflicts: [{
+        code: 'STALE_PLAN', path: '', message: 'Import plan token is invalid, expired, or already applied',
+    }] };
+
+    it.each([true, false])('consumes before freshness checks, even on failure (internal first: %s)', async internal => {
+        const entry = await ready();
+        const apply = () => Assets.applyAssetImportRemap(entry.planToken);
+        const pending = internal ? entry.apply() : apply();
+        await expect(internal ? apply() : entry.apply()).resolves.toEqual(invalidToken);
+        resetAssetImportPlans();
+        await expect(pending).resolves.toEqual(invalidToken);
+        expect(readdirSync(assetsRoot)).toHaveLength(2);
+        await expect(apply()).resolves.toEqual(invalidToken);
+    });
+
+    it('evicts the oldest plan at capacity and invalidates retained handles on reset', async () => {
+        const entries = [];
+        for (let i = 0; i < 33; i++) entries.push(await ready([{ source: 'B/image.png', target: 'new.png' }]));
+        await expect(entries[0].apply()).resolves.toEqual(invalidToken);
+        await expect(entries[1].apply()).resolves.toMatchObject({ ok: true });
+        resetAssetImportPlans();
+        await expect(entries[32].apply()).resolves.toEqual(invalidToken);
+        await expect(Assets.applyAssetImportRemap('unknown')).resolves.toEqual(invalidToken);
+    });
+
+    it('expires both forms of the plan after ten minutes', async () => {
+        jest.useFakeTimers();
+        try {
+            const entry = await ready();
+            jest.advanceTimersByTime(10 * 60_000);
+            await expect(entry.apply()).resolves.toEqual(invalidToken);
+            await expect(Assets.applyAssetImportRemap(entry.planToken)).resolves.toEqual(invalidToken);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     afterEach(() => {
+        resetAssetImportPlans();
         jest.restoreAllMocks();
         rmSync(root, { recursive: true, force: true });
     });

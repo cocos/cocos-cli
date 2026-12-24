@@ -30,12 +30,15 @@ jest.mock('../scene-process/service/undo/commands/prefab-unwrap-command', () => 
 jest.mock('../scene-process/service/prefab/prefab-undo', () => ({
     PrefabUndoHelper: class { consumePreserveUndoHistoryForPrefabReload = mockConsumeReloadState; },
 }));
+import { nodeOperation } from '../scene-process/service/prefab/node';
 import { PrefabService } from '../scene-process/service/prefab';
 
 describe('PrefabService soft reload', () => {
     beforeEach(() => {
         jest.useFakeTimers();
         jest.clearAllMocks();
+        nodeOperation.assetToNodesMap.clear();
+        nodeOperation.assetToNodesMap.set('prefab-a', []);
         mockEditor.checksImplicitSaves = false;
         mockUndo.isDirty.mockReturnValue(false);
         mockUndo.hasActiveRecording.mockReturnValue(false);
@@ -47,6 +50,28 @@ describe('PrefabService soft reload', () => {
     });
 
     describe.each(['onAssetChanged', 'onAssetDeleted'] as const)('%s', (event) => {
+        it('leaves a protected text dependency and its original digest available for reconciliation', async () => {
+            mockEditor.checksImplicitSaves = true;
+            mockUndo.isDirty.mockReturnValue(true);
+            const data = { __editorExtras__: { tscene: { sourceDigest: 'loaded' } } };
+            nodeOperation.assetToNodesMap.set('prefab-a', [{ _prefab: { asset: { data } } } as any]);
+            const service = new PrefabService();
+            await service[event]('prefab-a');
+            expect(service.reloadPending).toBe(false);
+            await jest.advanceTimersByTimeAsync(500);
+            expect(mockEditor.reloadForSession).not.toHaveBeenCalled();
+            expect(data.__editorExtras__.tscene.sourceDigest).toBe('loaded');
+        });
+
+        it.each(['model@sub', 'json'])('still reloads untracked %s assets in protected mode', async uuid => {
+            mockEditor.checksImplicitSaves = true;
+            const data = uuid === 'json' ? {} : { __editorExtras__: { tscene: { sourceDigest: 'model' } } };
+            nodeOperation.assetToNodesMap.set(uuid, [{ _prefab: { asset: { data } } } as any]);
+            await new PrefabService()[event](uuid);
+            await jest.advanceTimersByTimeAsync(500);
+            expect(mockEditor.reloadForSession).toHaveBeenCalledTimes(1);
+        });
+
         it('keeps a dirty flag sampled when the reload was scheduled', async () => {
             mockUndo.isDirty.mockReturnValue(true);
             await new PrefabService()[event]('prefab-a');
@@ -82,6 +107,14 @@ describe('PrefabService soft reload', () => {
         expect(mockEditor.reloadForSession).toHaveBeenCalledWith(
             { preserveUndoHistory: true, urlOrUUID: 'scene-a' }, mockEditor.getEditorSession(),
         );
+    });
+
+    it('defers a stale self-write marker in a new protected session', async () => {
+        mockEditor.checksImplicitSaves = true;
+        mockConsumeReloadState.mockReturnValueOnce({ preserveUndoHistory: true, editorSession: { uuid: 'scene-a', generation: 0 } });
+        const service = new PrefabService();
+        await service.onAssetChanged('prefab-a');
+        expect(service.reloadPending).toBe(false);
     });
 
     it('discards a deletion originating in a stale editor session', async () => {

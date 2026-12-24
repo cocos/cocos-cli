@@ -1359,10 +1359,12 @@ class NodeOperation {
 
         // A newly aligned URL is only safe for exclusive creation until explicitly confirmed.
         let overwrite = !!options.overwrite && (!aligned || expectedTargetUrl !== undefined);
+        let existingUuid: string | undefined;
         let expectedDigest: string | undefined;
         if (confirmed !== undefined || (overwrite && protectsPrefabWrites() && /\.tprefab$/i.test(targetUrl))) {
             const info = await rpc.request('assetManager', 'queryAssetInfo', [targetUrl]);
             if (info) {
+                existingUuid = info.uuid;
                 const ownAsset = prefabInfo?.asset?._uuid === info.uuid ? prefabInfo.asset : undefined;
                 if (confirmed !== undefined && ownAsset && getRootSourceDigest(ownAsset.data) !== confirmed) {
                     throw new TsceneSaveConflictError(targetUrl, 'opened');
@@ -1395,12 +1397,19 @@ class NodeOperation {
             : undefined);
         if (!ret) return null;
 
-        const asset = await Rpc.getInstance().request('assetManager', 'createAsset', [{
-            target: targetUrl,
-            content: ret.prefabData,
-            overwrite,
-            ...(expectedDigest ? { expectedDigest } : {}),
-        }]);
+        const refreshUuid = overwrite && existingUuid && this.assetToNodesMap.has(existingUuid) ? existingUuid : undefined;
+        if (refreshUuid) (Service.Prefab as any)?.preserveUndoHistoryForPrefabReload?.(refreshUuid);
+        let asset;
+        try {
+            asset = await rpc.request('assetManager', 'createAsset', [{
+                target: targetUrl,
+                content: ret.prefabData,
+                overwrite,
+                ...(expectedDigest ? { expectedDigest } : {}),
+            }]);
+        } finally {
+            if (refreshUuid && !asset) (Service.Prefab as any)?.cancelPreserveUndoHistoryForPrefabReload?.(refreshUuid);
+        }
         if (!asset) return null;
         const replacement = await this.replaceNewPrefabAssetWithClearedReference(node, asset.uuid, ret.clearedReference);
         if (replacement) {
