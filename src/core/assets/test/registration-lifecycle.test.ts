@@ -148,4 +148,31 @@ describe('asset initialization / registration / start boundary', () => {
         await core.startAssetDB();
         expect(mockDBStart).toHaveBeenCalledTimes(1);
     });
+
+    it.each(['script', 'config', 'manager'])('retries standalone initialization after a transient %s failure', async stage => {
+        const { scriptConfig } = require('../../scripting/shared/query-shared-settings');
+        const target = stage === 'script' ? scriptConfig.init : stage === 'config' ? mockConfigInit : mockDBInit;
+        const failure = new Error(`transient ${stage} failure`);
+        target.mockRejectedValueOnce(failure).mockResolvedValue(undefined);
+        const first = core.initAssetDB();
+        expect(core.initAssetDB()).toBe(first);
+        await expect(first).rejects.toBe(failure);
+        await expect(core.startAssetDB()).rejects.toBe(failure);
+        expect(mockDBStart).not.toHaveBeenCalled();
+        await core.initAssetDB();
+        await core.startAssetDB();
+        expect(target).toHaveBeenCalledTimes(2);
+        expect(mockDBStart).toHaveBeenCalledTimes(1);
+    });
+
+    it('retains a failed external initialization instead of retrying a partial session', async () => {
+        const failure = new Error('external initialization failed');
+        mockConfigInit.mockRejectedValueOnce(failure);
+        const first = core.initAssetDB({ discovery: 'external' });
+        await expect(first).rejects.toBe(failure);
+        expect(core.initAssetDB({ discovery: 'external' })).toBe(first);
+        await expect(core.startAssetDB()).rejects.toBe(failure);
+        expect(mockConfigInit).toHaveBeenCalledTimes(1);
+        expect(mockDBStart).not.toHaveBeenCalled();
+    });
 });

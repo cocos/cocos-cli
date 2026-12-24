@@ -627,6 +627,7 @@ class AssetDBManager extends EventEmitter {
     }
 
     async addTask(func: Function, args: any[]): Promise<any> {
+        assertAssetExtensionsCurrent();
         if (this.isPause || this.state === 'busy') {
             console.log(i18n.t('assets.asset_d_b_pause_tips',
                 { operate: func.name }
@@ -710,6 +711,8 @@ class AssetDBManager extends EventEmitter {
                     this.waitingTaskQueue.push(task);
                     continue;
                 }
+                // The extension set can change while an operation waits in the queue.
+                assertAssetExtensionsCurrent();
                 const res = await task.func(...task.args);
                 if (!task.resolves) {
                     return;

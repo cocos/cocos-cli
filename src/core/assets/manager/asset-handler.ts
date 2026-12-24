@@ -313,8 +313,13 @@ class AssetHandlerManager {
             ...Object.keys(this.name2handler),
         ]));
         for (const importer of importers) {
-            const createMenu = await this.getCreateMenuByName(importer);
-            result.push(...createMenu);
+            try {
+                const createMenu = await this.getCreateMenuByName(importer);
+                result.push(...createMenu);
+            } catch (error) {
+                // An unused broken factory must not hide other importers' menus.
+                console.error(`Query create menu for importer '${importer}' failed.`, error);
+            }
         }
         return result.map((item) => translateCreateMenuInfo(item));
     }

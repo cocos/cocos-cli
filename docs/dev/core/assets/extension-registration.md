@@ -36,9 +36,11 @@ The host-only `legacyManifest: true` adapter reads an existing Creator mount fro
 
 Concurrent registrations are serialized. Exact repeats are idempotent. Any rejected registration invalidates the session: starting with only the successfully registered subset is prohibited. A changed declaration requires a new project process.
 
-`start` freezes registration, waits for queued registrations, checks dependency ordering, and adds the complete mount set before the managers consume configuration. Handler descriptors are installed before creating any database or registering scripting domains. Handler factories execute only when matched and are cached. A factory failure remains an import failure instead of silently selecting a different handler.
+`start` freezes registration, waits for queued registrations, checks dependency ordering, and adds the complete mount set before the managers consume configuration. Handler descriptors are installed before creating any database or registering scripting domains. Handler factories execute only when matched and are cached. A factory failure marks the affected asset as failed, preserves the original error and completes asset initialization so waiting callers can continue. It does not silently select a different handler. Reimport lookup failures restore the previous importer identity and release the database lock. Creation-menu queries report and skip a broken importer while retaining other importers' entries.
 
-The default `init()` retains the standalone CLI's existing legacy discovery and manager initialization. Explicit `register` requires external discovery; discovery modes cannot be mixed within a project process.
+The default `init()` retains the standalone CLI's existing legacy discovery and manager initialization. Concurrent initialization calls share one pending operation. A failed standalone initialization can be retried by calling `init()` again; `start()` continues to report the failure until initialization succeeds. A failed external initialization remains failed and requires a new project process. Explicit `register` requires external discovery; discovery modes cannot be mixed within a project process.
+
+When the host invalidates registrations, new resource writes reject before changing source files or metadata. Operations waiting in the database, import-target or animation-graph write queues check the session again when they begin executing. Existing resource queries remain available. This admission check does not roll back filesystem writes that completed before invalidation.
 
 ## Control hooks
 
@@ -62,4 +64,4 @@ An explicit removal of a running database calls `beforeStopDB`, stops the databa
 
 ## Validation
 
-The focused tests in `src/core/assets/test/registration.test.ts`, `registration-lifecycle.test.ts`, and `asset-db-startup.test.ts` cover declaration validation, lazy loading, phase boundaries, empty selections, concurrency, dependency ordering, conflict failure, cache fallback, and Ready publication. Existing mount discovery, filesystem bridge, and atomic DB registration tests cover compatibility with standalone callers.
+The focused tests in `src/core/assets/test/registration.test.ts`, `registration-lifecycle.test.ts`, and `asset-db-startup.test.ts` cover declaration validation, lazy loading, phase boundaries, empty selections, concurrency, dependency ordering, conflict failure, cache fallback, and Ready publication. `asset-db-startup-priority.test.js` and `registration-review-regressions.test.js` exercise the real AssetDB runtime for UUID ownership, startup failure, factory errors, lock release, menu isolation, distinct queued refresh targets and invalidated writes. Existing mount discovery, filesystem bridge, and atomic DB registration tests cover compatibility with standalone callers.

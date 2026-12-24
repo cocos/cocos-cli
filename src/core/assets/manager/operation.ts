@@ -318,6 +318,7 @@ class AssetOperation extends EventEmitter {
     }
 
     async saveAssetMeta(uuid: string, meta: IAssetMeta, asset?: IAsset) {
+        assertAssetExtensionsCurrent();
         // 不能为数组
         if (
             typeof meta !== 'object'
@@ -332,6 +333,7 @@ class AssetOperation extends EventEmitter {
     }
 
     async updateUserData<T extends keyof AssetUserDataMap = 'unknown'>(uuidOrURLOrPath: string, userData: AssetUserDataMap[T]): Promise<AssetUserDataMap[T] | undefined> {
+        assertAssetExtensionsCurrent();
         if (!isRecord(userData)) {
             throw new Error('userData must be an object');
         }
@@ -357,6 +359,7 @@ class AssetOperation extends EventEmitter {
     }
 
     async updateUserDataByPath<T extends keyof AssetUserDataMap = 'unknown'>(uuidOrURLOrPath: string, path: string, value: any): Promise<AssetUserDataMap[T] | undefined> {
+        assertAssetExtensionsCurrent();
         if (!path) {
             throw new Error('path must not be empty. Use updateUserData to replace the complete userData object');
         }
@@ -376,6 +379,7 @@ class AssetOperation extends EventEmitter {
     }
 
     async saveAsset(uuidOrURLOrPath: string, content: string | Buffer) {
+        assertAssetExtensionsCurrent();
         const asset = assetQuery.queryAsset(uuidOrURLOrPath);
         if (!asset) {
             throw new Error(`${i18n.t('assets.save_asset.fail.asset', { asset: uuidOrURLOrPath })}`);
@@ -395,6 +399,7 @@ class AssetOperation extends EventEmitter {
     }
 
     async saveAnimationGraphDocument(uuidOrURLOrPath: string, content: string | Buffer) {
+        assertAssetExtensionsCurrent();
         const asset = assetQuery.queryAsset(uuidOrURLOrPath);
         if (!asset) {
             throw new Error(`${i18n.t('assets.save_asset.fail.asset', { asset: uuidOrURLOrPath })}`);
@@ -412,6 +417,7 @@ class AssetOperation extends EventEmitter {
     }
 
     private async _saveAssetContent(asset: IAsset, content: string | Buffer) {
+        assertAssetExtensionsCurrent();
         this._validateAssetContentBeforeSave(asset, content);
         const res = await assetHandlerManager.saveAsset(asset, content);
         if (res) {
@@ -466,6 +472,7 @@ class AssetOperation extends EventEmitter {
     }
 
     async createAsset(options: CreateAssetOptions) {
+        assertAssetExtensionsCurrent();
         if (!options.target || typeof options.target !== 'string') {
             throw new Error(`Cannot create asset because options.target is required.`);
         }
@@ -499,6 +506,7 @@ class AssetOperation extends EventEmitter {
      * @returns 
      */
     async createAssetByType(type: ISupportCreateType, dirOrUrl: string, baseName: string, options?: CreateAssetByTypeOptions) {
+        assertAssetExtensionsCurrent();
         const createMenus = await assetHandlerManager.getCreateMenuByName(type);
         if (!createMenus.length) {
             throw new Error(`Can not support create type: ${type}`);
@@ -544,12 +552,14 @@ class AssetOperation extends EventEmitter {
      * @param options 
      */
     async importAsset(source: string, target: string, options?: AssetOperationOption): Promise<IAssetInfo[]> {
+        assertAssetExtensionsCurrent();
         const targetUrl = this._pathToDbUrlIfInsideAssetDB(target);
         const targetPath = targetUrl.startsWith('db://') ? url2path(targetUrl) : target;
         return this._queueImportByTargetPath(targetPath, () => this._importAsset(source, targetPath, options));
     }
 
     private async _importAsset(source: string, targetPath: string, options?: AssetOperationOption): Promise<IAssetInfo[]> {
+        assertAssetExtensionsCurrent();
         const isSamePath = this._isSameFilesystemPath(source, targetPath);
         const reservation = isSamePath ? undefined : this._reserveImportTargetPath(targetPath, options);
         targetPath = reservation?.targetPath ?? targetPath;
@@ -633,6 +643,7 @@ class AssetOperation extends EventEmitter {
      * Copy an existing main asset together with its complete meta information.
      */
     async copyAsset(source: string, target: string, options?: AssetOperationOption): Promise<IAssetInfo> {
+        assertAssetExtensionsCurrent();
         return await assetDBManager.addTask(this._copyAsset.bind(this), [source, target, options]);
     }
 
@@ -744,6 +755,7 @@ class AssetOperation extends EventEmitter {
      * @returns
      */
     async outputExportData(handler: string, src: IExportData, dest: IExportData) {
+        assertAssetExtensionsCurrent();
         const res = await assetHandlerManager.outputExportData(handler, src, dest);
         if (!res) {
             await fsCopy(src.import.path, dest.import.path);
@@ -765,13 +777,16 @@ class AssetOperation extends EventEmitter {
         assertAssetOperationAllowed('refresh');
         return this._runAnimationGraphExternalWrites(this._queryAnimationGraphAssetsAt(pathOrUrlOrUUID), async () => {
             // 将实际的刷新任务塞到 db 管理器的队列内等待执行
-            return await assetDBManager.addTask(async () => {
-                await runAssetHook('beforeRefresh');
-                const result = await this._refreshAsset(pathOrUrlOrUUID);
-                await runAssetHook('afterRefresh');
-                return result;
-            }, []);
+            return await assetDBManager.addTask(this._refreshAssetWithHooks.bind(this), [pathOrUrlOrUUID]);
         });
+    }
+
+    private async _refreshAssetWithHooks(pathOrUrlOrUUID: string): Promise<number> {
+        assertAssetExtensionsCurrent();
+        await runAssetHook('beforeRefresh');
+        const result = await this._refreshAsset(pathOrUrlOrUUID);
+        await runAssetHook('afterRefresh');
+        return result;
     }
 
     /**
@@ -786,6 +801,7 @@ class AssetOperation extends EventEmitter {
     }
 
     private async _refreshAsset(pathOrUrlOrUUID: string, autoRefreshDir = true, options?: AssetDBRefreshOptions): Promise<number> {
+        assertAssetExtensionsCurrent();
         const refreshTarget = this._pathToDbUrlIfInsideAssetDB(pathOrUrlOrUUID);
         const refreshDir = this._dirnameForRefresh(refreshTarget);
         const result = await refresh(refreshTarget, options);
@@ -831,6 +847,7 @@ class AssetOperation extends EventEmitter {
      * @returns 
      */
     async reimportAsset(pathOrUrlOrUUID: string): Promise<IAssetInfo> {
+        assertAssetExtensionsCurrent();
         return this._runAnimationGraphExternalWrites(this._queryAnimationGraphAssetsAt(pathOrUrlOrUUID), async () => {
             return await assetDBManager.addTask(this._reimportAsset.bind(this), [pathOrUrlOrUUID]);
         });
@@ -875,12 +892,14 @@ class AssetOperation extends EventEmitter {
      * @returns {Promise<IAssetInfo | null>}
      */
     async preflightMoveAsset(source: string, target: string): Promise<IAssetMovePreflightResult> {
+        assertAssetExtensionsCurrent();
         return this._enqueueMove(() => assetDBManager.addTask(async () => {
             return this._movePreflights.create(this._resolveMoveRequest(source, target));
         }, []));
     }
 
     async moveAsset(source: string, target: string, option?: AssetMoveOptions): Promise<IAssetInfo> {
+        assertAssetExtensionsCurrent();
         const options = option ? { ...option } : undefined;
         return this._enqueueMove(() => assetDBManager.addTask(this._moveAsset.bind(this), [source, target, options]));
     }
@@ -1123,6 +1142,7 @@ class AssetOperation extends EventEmitter {
      * @param newName
      */
     async renameAsset(source: string, newName: string, option?: AssetOperationOption) {
+        assertAssetExtensionsCurrent();
         return await assetDBManager.addTask(this._renameAsset.bind(this), [source, newName, option]);
     }
 
@@ -1168,6 +1188,7 @@ class AssetOperation extends EventEmitter {
      * @returns 
      */
     async removeAsset(uuidOrURLOrPath: string, options: DeleteAssetOptions = { useTrash: true }): Promise<IAssetInfo | null> {
+        assertAssetExtensionsCurrent();
         const asset = assetQuery.queryAsset(uuidOrURLOrPath);
         if (!asset) {
             throw new Error(`${i18n.t('assets.delete_asset.fail.unexist')} \nsource: ${uuidOrURLOrPath}`);
@@ -1245,15 +1266,19 @@ class AssetOperation extends EventEmitter {
     }
 
     private async _runAnimationGraphExternalWrites<T>(assets: IAsset[], write: () => Promise<T>): Promise<T> {
-        if (!assets.length) {
+        const guardedWrite = () => {
+            assertAssetExtensionsCurrent();
             return write();
+        };
+        if (!assets.length) {
+            return guardedWrite();
         }
         // Dynamically require the service to keep the asset operation module independent from
         // the document service during module initialization.
         const animationGraph = require('../animation-graph-service').default as {
             runExternalWrites<TResult>(uuids: string[], task: () => Promise<TResult>): Promise<TResult>;
         };
-        return animationGraph.runExternalWrites(assets.map((asset) => asset.uuid), write);
+        return animationGraph.runExternalWrites(assets.map((asset) => asset.uuid), guardedWrite);
     }
 
     private async _removeAsset(path: string, options: DeleteAssetOptions = { useTrash: true }): Promise<boolean> {

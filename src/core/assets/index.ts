@@ -43,8 +43,14 @@ export function initAssetDB(options?: AssetInitializationOptions): Promise<void>
         return initialization;
     }
     initializationOptions = options && { ...options };
+    initializationFailure = undefined;
     initialization = initialize(initializationOptions).catch(error => {
         initializationFailure = error instanceof Error ? error : new Error(String(error));
+        // Standalone initialization was retryable before explicit registration.
+        // External sessions retain their failure and require a process reload.
+        if (initializationOptions?.discovery !== 'external') {
+            initialization = undefined;
+        }
         throw error;
     });
     return initialization;
@@ -94,7 +100,9 @@ export function startAssetDB(): Promise<void> {
     assertAssetOperationAllowed('start');
     if (starting) { return starting; }
     // Preserve callers that prepare the core managers directly (standalone tools).
-    if (!initialization) { return assetDBManager.start(); }
+    if (!initialization) {
+        return initializationFailure ? Promise.reject(initializationFailure) : assetDBManager.start();
+    }
     starting = startRegisteredAssets().finally(() => { starting = undefined; });
     return starting;
 }
