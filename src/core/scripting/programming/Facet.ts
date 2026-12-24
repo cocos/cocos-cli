@@ -6,8 +6,14 @@ import type { QuickPackLoader } from '@cocos/creator-programming-quick-pack/lib/
 
 import type { ImportMap } from '../../builder/@types/protected';
 import { StatsQuery } from '../../engine/stats-query';
-import * as moduleSystem from '@cocos/module-system';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
+
+// systemJsBuildWorker 开启时 SystemJS 构建在 worker 内完成，主进程无需在模块加载期引入
+// module-system（及其 rollup-plugin-typescript / @cocos/typescript）整条编译链；仅非 worker 分支按需 require。
+type ModuleSystemModule = typeof import('@cocos/module-system');
+const moduleSystemEager: ModuleSystemModule | null = isPerfSwitchEnabled('facetLazyModuleSystem')
+    ? null
+    : require('@cocos/module-system');
 import { buildSystemJsInWorker } from './systemjs-build';
 
 /**
@@ -248,7 +254,8 @@ export class ProgrammingFacet {
             (document as any).baseURI = pathToFileURL(ps.join(cliRoot, 'index.js')).href;
         }
 
-        await moduleSystem.build({
+        const ms: ModuleSystemModule = moduleSystemEager ?? require('@cocos/module-system');
+        await ms.build({
             out: systemJsBundleOutFile,
             minify: false,
             sourceMap: true,

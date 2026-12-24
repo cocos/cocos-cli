@@ -11,6 +11,11 @@ export interface PerfSwitchDescriptor {
 }
 
 export const PERF_SWITCH_DEFINITIONS = {
+    facetLazyModuleSystem: {
+        key: 'COCOS_PERF_FACET_LAZY_MODULE_SYSTEM',
+        defaultEnabled: true,
+        description: 'ProgrammingFacet 顶层不再急切加载 @cocos/module-system：默认 systemJsBuildWorker=1 时 SystemJS 构建在 worker 线程执行，主进程无需加载 module-system → @cocos/rollup-plugin-typescript → @cocos/typescript（实测该同步 require 链主进程耗时约 138ms）；改为仅在 _buildSystemJs()（非 worker 分支）真正调用时按需 require 模块对象并以原 ms.build 方式调用。设 0 恢复原顶层 import 加载',
+    },
     jsonWorkDedup: {
         key: 'COCOS_PERF_JSON_WORK_DEDUP',
         defaultEnabled: false,
