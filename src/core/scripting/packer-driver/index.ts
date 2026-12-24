@@ -21,7 +21,7 @@ import { AssetChange, AssetChangeInfo, AssetDatabaseDomain, AssetDbInterop, DBCh
 import { AssetActionEnum } from '@cocos/asset-db';
 import { PackerDriverLogger } from './logger';
 import { attachModuleResolutionDiagnostics, getMissingRelativeImport, type MissingRelativeImport } from './module-resolution-diagnostics';
-import { LanguageServiceAdapter } from '../language-service';
+import type { LanguageServiceAdapter } from '../language-service';
 import { AsyncDelegate } from '../utils/delegate';
 import JSON5 from 'json5';
 import { existsSync } from 'fs';
@@ -32,7 +32,26 @@ import { installQuickPackAsyncChunkWrite } from './quick-pack-async-write';
 import { ScriptTransformPool } from '../transform-pool';
 import { ModLoWorkerInitConfig, PrecompiledModuleItem } from '../transform-worker';
 import { clearEarlyPrecompilePromises, collectScriptCandidateUrls, getEarlyPrecompilePromise, startEarlyPrecompile } from '../early-precompile';
-import { TypeScriptConfigBuilder } from '../intelligence';
+import type { TypeScriptConfigBuilder } from '../intelligence';
+let cachedLanguageServiceModule: typeof import('../language-service') | null = null;
+let cachedIntelligenceModule: typeof import('../intelligence') | null = null;
+const lazyIdeDeps = (require('../../base/perf-switches') as typeof import('../../base/perf-switches')).isPerfSwitchEnabled('packerLazyIdeDeps');
+if (!lazyIdeDeps) {
+    cachedLanguageServiceModule = require('../language-service') as typeof import('../language-service');
+    cachedIntelligenceModule = require('../intelligence') as typeof import('../intelligence');
+}
+function loadLanguageServiceAdapterModule(): typeof import('../language-service') {
+    if (!cachedLanguageServiceModule) {
+        cachedLanguageServiceModule = require('../language-service') as typeof import('../language-service');
+    }
+    return cachedLanguageServiceModule;
+}
+function loadIntelligenceModule(): typeof import('../intelligence') {
+    if (!cachedIntelligenceModule) {
+        cachedIntelligenceModule = require('../intelligence') as typeof import('../intelligence');
+    }
+    return cachedIntelligenceModule;
+}
 import { eventEmitter, compilationState } from '../event-emitter';
 import { DBInfo } from '../@types/config-export';
 import path from 'path';
@@ -150,7 +169,7 @@ export class PackerDriver {
     public static async create(projectPath: string, engineTsPath: string) {
         installQuickPackAsyncChunkWrite();
         await scriptConfig.init();
-        const tsBuilder = new TypeScriptConfigBuilder(projectPath, engineTsPath);
+        const tsBuilder = new (loadIntelligenceModule().TypeScriptConfigBuilder)(projectPath, engineTsPath);
         PackerDriver._cceModuleMap = PackerDriver.queryCCEModuleMap();
         const baseWorkspace = ps.join(tsBuilder.getTempPath(), 'programming', 'packer-driver');
         const versionFile = ps.join(baseWorkspace, 'VERSION');
@@ -358,7 +377,7 @@ export class PackerDriver {
             const projectPath = tsBuilder.getProjectPath();
             const compilerOptions = await tsBuilder.getCompilerOptions();
             const internalDbURLInfos = await tsBuilder.getInternalDbURLInfos();
-            self.languageService = new LanguageServiceAdapter(realTsConfigPath, projectPath, self.beforeEditorBuildDelegate, compilerOptions, internalDbURLInfos);
+            self.languageService = new (loadLanguageServiceAdapterModule().LanguageServiceAdapter)(realTsConfigPath, projectPath, self.beforeEditorBuildDelegate, compilerOptions, internalDbURLInfos);
             for (const target of Object.values(this._targets)) {
                 target.updateDbInfos(this._dbInfos);
                 await target.setAssetDatabaseDomains(assetDatabaseDomains);
