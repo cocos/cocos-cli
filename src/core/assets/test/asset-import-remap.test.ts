@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { installImport } from '../manager/import-transaction';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -83,6 +84,68 @@ describe('host batch import', () => {
         const item = { source: 'B/image.png', target: 'Art/image.png' };
         const options = () => ({ sourceRoot, assetsRoot, selections: [item], includeParentDirectoryMeta: true });
         beforeEach(() => put(sourceRoot, 'B.meta', JSON.stringify(directory)));
+
+        it('indexes new ancestors and mixed file and directory selections after refresh', async () => {
+            const dbApi = jest.requireActual<typeof import('@cocos/asset-db')>('@cocos/asset-db');
+            const db = dbApi.create({ name: 'assets', target: assetsRoot, library: join(root, 'library'),
+                temp: join(root, 'temp'), level: 0, ignoreFiles: [], readonly: false });
+            const refresh = require('@cocos/asset-db').refresh as jest.Mock;
+            refresh.mockImplementation(dbApi.refresh);
+            const top = utils.UUID.generate(false);
+            const nested = utils.UUID.generate(false);
+            put(sourceRoot, 'Pack.meta', JSON.stringify({ importer: 'directory', uuid: top }));
+            put(sourceRoot, 'Pack/Nested.meta', JSON.stringify({ importer: 'directory', uuid: nested }));
+            put(sourceRoot, 'Pack/Nested/file.txt', 'file', { uuid: main });
+            put(sourceRoot, 'Pack/Nested/Tree.meta', JSON.stringify({ importer: 'directory', uuid: child }));
+            put(sourceRoot, 'Pack/Nested/Tree/leaf.txt', 'leaf', { uuid: script });
+            put(sourceRoot, 'Pack/Nested/skip.ts', 'skip');
+            try {
+                await db.start();
+                jest.replaceProperty(assetDBManager, 'ready', true);
+                jest.replaceProperty(assetDBManager, 'assetDBMap', { assets: db });
+                jest.replaceProperty(assetDBManager, 'assetDBInfo', {
+                    assets: { ...db.options, state: 'startup', visible: true, preImportExtList: [] },
+                });
+                const selections = ['Pack/Nested/file.txt', 'Pack/Nested/Tree'].map(source => ({ source, target: source }));
+                const result = await planAssetImportRemap({ ...options(), selections });
+                if (!result.ok) throw new Error(JSON.stringify(result.conflicts));
+                const { uuidMap } = result.plan;
+                expect(await result.plan.apply({ refresh: true })).toMatchObject({ ok: true, refreshed: true });
+                for (const [path, uuid] of Object.entries({
+                    Pack: top, 'Pack/Nested': nested, 'Pack/Nested/file.txt': uuidMap[main],
+                    'Pack/Nested/Tree': uuidMap[child], 'Pack/Nested/Tree/leaf.txt': uuidMap[script],
+                })) {
+                    expect(assetManager.queryUUID('db://assets/' + path)).toBe(uuid);
+                }
+                expect(readdirSync(join(assetsRoot, 'Pack/Nested'))).not.toContain('skip.ts');
+            } finally {
+                refresh.mockReset();
+                await db.stop();
+            }
+        });
+
+        describe.each(['A', 'Z'])('multiple owners with matching parent %s', parent => {
+            it.each([
+                ['uuid', false], ['uuid', true], ['alias', false], ['alias', true],
+            ] as const)('rejects every other %s holder with overwrite=%s', async (identity, overwrite) => {
+                const matching = { ...directory, userData: { alias: 'shared' } };
+                put(sourceRoot, parent + '.meta', JSON.stringify(matching));
+                put(sourceRoot, parent + '/x', 'plain');
+                const others = ['A', 'M', 'Z'].filter(name => name !== parent);
+                for (const name of [parent, ...others]) {
+                    put(assetsRoot, name + '/keep', 'existing');
+                    const other = identity === 'uuid' ? directory : { ...matching, uuid: 'other-' + name };
+                    put(assetsRoot, name + '.meta', JSON.stringify(name === parent ? matching : other));
+                }
+                const before = bytes(root);
+                const path = parent + '/x';
+                const result = await planAssetImportRemap({ ...options(), selections: [{ source: path, target: path }], overwrite });
+                expect(result).toMatchObject({ ok: false, conflicts: others.map(relatedPath => ({
+                    path: parent + '.meta', relatedPath, code: identity === 'uuid' ? 'DUPLICATE_UUID' : 'DUPLICATE_ALIAS',
+                })) });
+                expect(bytes(root)).toEqual(before);
+            });
+        });
 
         it('includes only missing parents once and leaves siblings and scripts untouched', async () => {
             const plain = await ready([item]);
@@ -427,6 +490,21 @@ describe('host batch import', () => {
         ]);
     });
 
+    it.each(['A', 'Z'])('rejects ambiguous unselected source aliases with duplicate in %s', async folder => {
+        put(sourceRoot, 'one.tscene', 'format: tscene\nref: asset://hero\n');
+        const selection = [{ source: 'one.tscene', target: 'one.tscene' }];
+        const unique = await ready(selection);
+        expect(unique.externalRefs).toEqual([{
+            target: 'one.tscene', ref: 'asset://hero', sourceOwner: 'B/image.png', sourceUuid: hero, conflictingTargetUuid: dest,
+        }]);
+        put(sourceRoot, folder + '/duplicate.png', 'other', texture(dest, 'hero'));
+        const before = bytes(root);
+        expect(await plan(selection)).toMatchObject({
+            ok: false, conflicts: [{ code: 'AMBIGUOUS_REFERENCE', path: 'one.tscene', message: expect.stringContaining('asset://hero') }],
+        });
+        expect(bytes(root)).toEqual(before);
+    });
+
     it('merges directories and preserves existing main, nested and prefab identities and aliases', async () => {
         put(sourceRoot, 'B.meta', JSON.stringify({ uuid: 'source-folder', importer: 'directory' }));
         put(assetsRoot, 'Art.meta', JSON.stringify({ uuid: 'target-folder', importer: 'directory' }));
@@ -639,6 +717,53 @@ describe('host batch import', () => {
         await expect(batch.apply()).resolves.toMatchObject({ ok: true });
         expect(read('Art/keep.txt')).toBe('edited');
         expect(read('Art/image.png')).toBe('pixels');
+    });
+
+    it('retains the original backup when lstat fails after publishing the replacement', async () => {
+        const fs = require('node:fs/promises');
+        const path = join(assetsRoot, 'payload');
+        writeFileSync(path, 'original');
+        const lstat = fs.lstat;
+        jest.spyOn(fs, 'lstat').mockImplementation((file, options) => {
+            if (file === path && read('payload') === 'new') throw new Error('ownership unavailable');
+            return lstat(file, options);
+        });
+        const failure = await installImport(assetsRoot, new Set(), new Map([['payload', Buffer.from('new')]]),
+            new Map([['payload', 'file']])).catch((error: Error) => error);
+        const backup = readdirSync(assetsRoot).find(name => name.startsWith('.import-backup-'))!;
+        expect(failure).toMatchObject({ writtenFiles: ['payload'], rollback: 'incomplete', backupPaths: [join(assetsRoot, backup)] });
+        expect(read('payload')).toBe('new');
+        expect(read(backup)).toBe('original');
+        expect(readdirSync(assetsRoot).some(name => name.startsWith('.import-stage-'))).toBe(false);
+        renameSync(path, path + '.unverified');
+        renameSync(join(assetsRoot, backup), path);
+        expect(read('payload')).toBe('original');
+        expect(read('payload.unverified')).toBe('new');
+    });
+
+    it('preserves a readable backup on abrupt child exit before installation', () => {
+        const path = join(assetsRoot, 'payload');
+        writeFileSync(path, 'original');
+        const child = spawnSync(process.execPath, ['-e', `
+            const fs = require('node:fs/promises');
+            const rename = fs.rename;
+            fs.rename = async (from, to) => {
+                await rename(from, to);
+                if (require('node:path').basename(to).startsWith('.import-backup-')) process.exit(73);
+            };
+            const { installImport } = require('./dist/core/assets/manager/import-transaction');
+            installImport(process.argv[1], new Set(), new Map([['payload', Buffer.from('new')]]), new Map([['payload', 'file']]))
+                .catch(() => process.exit(1));
+        `, assetsRoot], { cwd: join(__dirname, '../../../..'), timeout: 15000 });
+        expect(child.status).toBe(73);
+        const files = readdirSync(assetsRoot);
+        expect(files).not.toContain('payload');
+        const backup = files.find(name => name.startsWith('.import-backup-'))!;
+        const stage = files.find(name => name.startsWith('.import-stage-'))!;
+        expect(read(backup)).toBe('original');
+        expect(read(stage)).toBe('new');
+        renameSync(join(assetsRoot, backup), path);
+        expect(read('payload')).toBe('original');
     });
 
     it.each(['before', 'after'])('preserves a concurrent write immediately %s the backup rename', async phase => {

@@ -754,12 +754,17 @@ function parentSidecars(
     const writes = new Map<string, string>();
     const parents = new Map<string, string>();
     const occupied = new Map([...target.entries.keys()].map(path => [path.toLowerCase(), path]));
-    const uuids = new Map<string, string>();
-    const aliases = new Map<string, string>();
+    const uuids = new Map<string, Set<string>>();
+    const aliases = new Map<string, Set<string>>();
+    function recordOwner(index: Map<string, Set<string>>, identity: string, path: string) {
+        const owners = index.get(identity);
+        if (owners) owners.add(path);
+        else index.set(identity, new Set([path]));
+    }
     for (const [path, meta] of targetMetas) {
-        for (const uuid of identities(meta, path).values()) uuids.set(uuid, path);
+        for (const uuid of identities(meta, path).values()) recordOwner(uuids, uuid, path);
         const alias = readMetaAlias(meta);
-        if (alias) aliases.set(alias, path);
+        if (alias) recordOwner(aliases, alias, path);
     }
     for (const item of selections) {
         let from = item.source;
@@ -788,19 +793,23 @@ function parentSidecars(
                 report('INVALID_META', input, 'Expected directory importer without sub-assets');
                 continue;
             }
-            const owner = uuids.get(meta.uuid);
-            if ((old && old.uuid !== meta.uuid) || (owner && owner !== to)) {
-                report('DUPLICATE_UUID', sidecar, 'Incompatible directory UUID ' + meta.uuid, owner ?? input);
+            if (old && old.uuid !== meta.uuid) {
+                report('DUPLICATE_UUID', sidecar, 'Incompatible directory UUID ' + meta.uuid, input);
             }
-            uuids.set(meta.uuid, to);
+            for (const owner of uuids.get(meta.uuid) ?? []) {
+                if (owner !== to) report('DUPLICATE_UUID', sidecar, 'Repeated directory UUID ' + meta.uuid, owner);
+            }
+            recordOwner(uuids, meta.uuid, to);
             const alias = readMetaAlias(meta);
-            const aliasOwner = alias && aliases.get(alias);
-            if ((readRawMetaAlias(meta).present && !alias) || (alias && reserved.has(alias) && aliasOwner !== to)
+            if ((readRawMetaAlias(meta).present && !alias) || (alias && reserved.has(alias) && !aliases.has(alias))
                 || (old && (readMetaAlias(old) !== alias || (readRawMetaAlias(old).present && !alias)))) {
-                report('DUPLICATE_ALIAS', sidecar, 'Invalid or conflicting directory alias', aliasOwner ?? input);
+                report('DUPLICATE_ALIAS', sidecar, 'Invalid or conflicting directory alias', input);
             }
             if (alias) {
-                aliases.set(alias, to);
+                for (const owner of aliases.get(alias) ?? []) {
+                    if (owner !== to) report('DUPLICATE_ALIAS', sidecar, 'Repeated directory alias ' + alias, owner);
+                }
+                recordOwner(aliases, alias, to);
                 reserved.add(alias);
             }
             if (!existing) writes.set(input, sidecar);
@@ -1005,8 +1014,8 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
             if (scheme === 'asset') {
                 const alias = parseAssetAliasRef(value)!.alias;
                 internal = aliasMap.has(alias);
-                uncertain = internal && ambiguousAliases.has(alias);
-                if (!internal && !ambiguousAliases.has(alias)) {
+                uncertain = ambiguousAliases.has(alias);
+                if (!internal && !uncertain) {
                     sourceOwner = aliasOwners.get(alias);
                     targetUuid = targetAliasUuids.get(alias);
                 }
