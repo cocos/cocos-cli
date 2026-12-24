@@ -101,9 +101,9 @@ describe('fbxPreconvertThenDistribute switch, small preconvert pool and worker r
         return a;
     }
 
-    it('switch defaults to false before A/B and honors 0/false/off/no and 1', () => {
-        expect(isPerfSwitchEnabled('fbxPreconvertThenDistribute')).toBe(false);
-        expect(isSmallFbxPreconvertEnabled()).toBe(false);
+    it('switch defaults to true after Wave 75 and honors 0/false/off/no and 1', () => {
+        expect(isPerfSwitchEnabled('fbxPreconvertThenDistribute')).toBe(true);
+        expect(isSmallFbxPreconvertEnabled()).toBe(true);
         for (const falsy of ['0', 'false', 'OFF', 'No']) {
             process.env[envKey] = falsy;
             refreshPerfSwitchCache();
