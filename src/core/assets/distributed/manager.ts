@@ -6,7 +6,7 @@ import Project from '../../project';
 import { GlobalPaths } from '../../../global';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { DistributedImportPool } from './pool';
-import { estimateDistributedJobMs } from './estimate-job-ms';
+import { estimateDistributedJobMs, estimateCalibratedDistributedJobMs } from './estimate-job-ms';
 import {
     DistributedImportJob,
     DistributedImportResult,
@@ -153,7 +153,8 @@ export function startDistributedImport(assetDBManager: unknown): void {
                 dirty,
                 size: (() => { try { return fs.statSync(asset.source).size; } catch (err) { console.warn(`[distributed-import] statSync failed for ${asset.source}: ${(err as Error)?.message || err}`); return 0; } })(),
             };
-            job.estimatedMs = estimateDistributedJobMs({ importerName: job.importerName, size: job.size, source: job.source });
+            const estimateFn = isPerfSwitchEnabled('lptCalibratedEstimate') ? estimateCalibratedDistributedJobMs : estimateDistributedJobMs;
+            job.estimatedMs = estimateFn({ importerName: job.importerName, size: job.size, source: job.source });
             distStats.dispatched++;
             const r0 = Date.now();
             if (timingStats.firstDispatchAtMs < 0) timingStats.firstDispatchAtMs = r0 - tPoolStart;

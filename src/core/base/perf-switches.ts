@@ -216,6 +216,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: false,
         description: '（多进程分布式导入架构，默认关闭，开关溯源对照）非脚本类 importer 委派给子进程池并行执行，主进程保留 DB 账本并合并结果；受单个超大 FBX 原生转换关键路径约束',
     },
+    lptCalibratedEstimate: {
+        key: 'COCOS_PERF_LPT_CALIBRATED_ESTIMATE',
+        defaultEnabled: false,
+        description: '（实验开关，默认关，Wave 74 供同 dist A/B 验证）用真实 worker execMs 实测校准 estimateCalibratedDistributedJobMs 替代 fastDistributedImport 原 estimateDistributedJobMs 先验权重，只改中央 LPT 队列排序顺序、不改任何导入参数/并发/worker 数/池槽位数与产物字节。原权重失配实测依据（Wave 73 默认栈 distributed-timing）：gltf 预估 40+mb*120（cyberpunk .gltf 中位 47KB 得 ~46ms），而实测 worker execMs 均值仅 10.3ms（高估约 5 倍），导致 1,026 个约 10ms 的 gltf 任务在 LPT 队列里插队到真正重负载 image（578 个任务占总 worker execMs 57%：19.8s/35.0s，.tga 纯 JS 解码与 .hdr 子资产 CMFT 辐射卷积单任务 1～2.4s）之前执行，形成「短任务先跑、难任务留到最后」的 SPT 反模式拉长收尾长尾。校准后权重按实测量级：.hdr/.exr 2000+mb*100（0.hdr 含 cmft 转换与 1.22s 辐射卷积子任务实测 ~2.42s）；.tga 50+mb*120（大 TGA 纯 JS 解码优先）；image 28+mb*70；prefab 12+mb*140（大 prefab scene-root 实测 ~1.06s）；scene 20+mb*25；gltf 8+mb*20（中位 ~9ms 对齐实测 10.3ms）；material 4、audio-clip 6+mb*15、json 3、directory 1（毫秒级简单任务填后段缝隙）。仅在 fastDistributedImport 开启时生效；设 0/false/off/no 恢复原 estimateDistributedJobMs 权重',
+    },
     fbxNativeHighPriority: {
         key: 'COCOS_PERF_FBX_NATIVE_HIGH_PRIORITY',
         defaultEnabled: true,
