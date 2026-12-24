@@ -1,5 +1,5 @@
 import { projectedLdr } from '../metadata/scene-property';
-import type { TriStateFieldClass } from '../metadata';
+import type { FieldType, TriStateFieldClass } from '../metadata';
 import {
     AddressSegment,
     AddressSyntaxError,
@@ -29,7 +29,7 @@ import {
     SceneKind,
     splitAssetFragment,
 } from './common';
-import { ClassTable, FieldKind, FormatField, fieldDefaultValue, loadFormatDefaults } from './defaults';
+import { ClassTable, FieldKind, FormatField, fieldDefaultValue, fieldTypeToKind, loadFormatDefaults } from './defaults';
 import {
     assignStickyComponentKeys,
     assignStickyNodeSegments,
@@ -77,6 +77,7 @@ export interface UnknownFieldFact {
 }
 
 export interface UserField {
+    pipelineSettings?: FieldType;
     serialized: string;
     public: string;
     kind: FieldKind;
@@ -152,6 +153,7 @@ export interface DecodeDiagnostic {
 type DiagnosticExtra = Pick<DecodeDiagnostic, 'candidates' | 'fix' | 'prefabInternal'>;
 
 export interface MemberRanges {
+    inline?: YMap;
     key: Range;
     value: Range;
     path?: (string | number)[];
@@ -2287,6 +2289,11 @@ class Decoder {
     private resolveType(name: string, offset: number): string {
         const resolved = this.resolveClassId(name);
         if (resolved.cid) return resolved.cid;
+        if (!resolved.ambiguous && name === 'BuiltinPipelineSettings' && this.options.typeCid) {
+            this.error(DiagnosticCode.PIPELINE_SETTINGS_UNAVAILABLE,
+                'The selected engine does not provide BuiltinPipelineSettings. Check its builtin-pipeline-settings.ts and builtin-pipeline-types.ts files.', offset);
+            return name;
+        }
         this.unresolvedTypes.add(name);
         const builtins = [...this.defaults.byShort.keys()];
         const cidCandidates = resolved.ambiguous ? this.options.typeCidCandidates?.(name) : undefined;
@@ -2449,6 +2456,49 @@ class Decoder {
         return [[field, value, own], [ldr, isLiveObject(converted) ? { ...converted } : converted]];
     }
 
+    /** Use the same storage projection for normal, mounted and inherited components. */
+    private pipelineBlock(block: YMap, userCid?: string) {
+        const pipeline = userCid ? this.options.userField?.(userCid, '_settings')?.pipelineSettings : undefined;
+        if (pipeline?.kind === 'unknown') {
+            this.error(DiagnosticCode.PIPELINE_SETTINGS_UNAVAILABLE,
+                `Cannot compile BuiltinPipelineSettings with this engine. ${pipeline.reason}`, block.range.start);
+        }
+        if (pipeline?.kind !== 'object') return { entries: block.entries };
+        const groups = block.entries.filter(entry => Object.hasOwn(pipeline.fields, entry.key));
+        const legacy = block.entries.find(entry => entry.key === '_settings');
+        if (legacy) {
+            if (groups.length) {
+                this.error(DiagnosticCode.STRUCTURE,
+                    `BuiltinPipelineSettings cannot mix _settings and flattened "${groups[0].key}". Move all groups to the component level.`,
+                    legacy.keyRange.start);
+            } else {
+                this.warn(DiagnosticCode.PIPELINE_SETTINGS_LEGACY,
+                    'Write groups directly under BuiltinPipelineSettings. The legacy _settings wrapper will be removed on save.', legacy.keyRange.start);
+            }
+        }
+        if (!groups.length || legacy) return { entries: block.entries, pipeline };
+        const flattened: YEntry = {
+            key: '_settings', keyRange: groups[0].keyRange,
+            value: { kind: 'map', entries: groups, range: { start: groups[0].keyRange.start, end: groups[groups.length - 1].value.range.end } },
+        };
+        const entries = block.entries.flatMap(entry => entry === groups[0] ? [flattened] : groups.includes(entry) ? [] : [entry]);
+        return { entries, pipeline, flattened };
+    }
+
+    private decodeSetting(node: YValue, type?: FieldType): LiveValue | undefined {
+        if (type?.kind === 'object' && node.kind === 'map') {
+            // Leave absent fields absent. The engine fills defaults and inherited
+            // material references on enable, and treats explicit null differently.
+            const value: Live = Object.create(null);
+            for (const entry of node.entries) {
+                const child = this.decodeSetting(entry.value, type.fields[entry.key]);
+                if (child !== undefined) value[entry.key] = child;
+            }
+            return value;
+        }
+        return this.decodeValue(node, type ? fieldTypeToKind(type) : null, type?.kind === 'primitive');
+    }
+
     private readFields(
         block: YMap,
         table: ClassTable | undefined,
@@ -2466,6 +2516,7 @@ class Decoder {
             : undefined;
         if (path && !ranges.path) ranges.path = path;
         const assigned = new Set<string>();
+        const { pipeline, flattened, entries } = this.pipelineBlock(block, userCid);
         const claim = (name: string, entry: YEntry) => {
             if (assigned.has(name)) {
                 this.error(DiagnosticCode.DUPLICATE_KEY, `Multiple assignments to serialized field ${name}`, entry.keyRange.start);
@@ -2479,7 +2530,8 @@ class Decoder {
             const failures = this.failures;
             const top = this.fieldDepth === 0 && this.where !== undefined;
             this.fieldDepth++;
-            const value = this.decodeValue(entry.value, kind, isPrimitive, fieldDefault);
+            const settings = name === '_settings' ? pipeline : undefined;
+            const value = settings ? this.decodeSetting(entry.value, settings) : this.decodeValue(entry.value, kind, isPrimitive, fieldDefault);
             this.fieldDepth--;
             const isBrokenRef = value === undefined && entry.value.kind === 'map' && entry.value.entries.some(e => e.key === '$ref');
             if (top && this.failures !== failures) {
@@ -2505,10 +2557,11 @@ class Decoder {
             ranges.members.set(name, {
                 key: entry.keyRange,
                 value: entry.value.range,
-                ...(path ? { path: [...path, ...(fields ? ['$fields'] : []), entry.key] } : {}),
+                ...(settings && entry.value.kind === 'map' ? { inline: entry.value } : {}),
+                ...(path ? { path: entry === flattened ? path : [...path, ...(fields ? ['$fields'] : []), entry.key] } : {}),
             });
         };
-        for (const entry of block.entries) {
+        for (const entry of entries) {
             if (skip.has(entry.key)) continue;
             if (entry.key === '$fields') {
                 if (entry.value.kind !== 'map') {
@@ -4149,8 +4202,23 @@ class Decoder {
             const componentMap = entry.value;
             this.checkStructuralFields(componentMap, false, true);
             const userCid = !table ? component.type : undefined;
-            for (const item of componentMap.entries) {
+            const { entries, pipeline } = this.pipelineBlock(componentMap, userCid);
+            for (const item of entries) {
                 if (item.key === 'id') continue;
+                if (pipeline && item.key === '_settings') {
+                    // Patch individual leaves when the prefab supplies their owner.
+                    // The engine skips writes through absent intermediate objects.
+                    const apply = (entry: YEntry, path: string[], type: FieldType | undefined) => {
+                        if (type?.kind === 'object' && entry.value.kind === 'map'
+                            && isLiveObject(currentValue(component.chain, path))) {
+                            for (const child of entry.value.entries) apply(child, [...path, child.key], type.fields[child.key]);
+                        } else if (claim(component.chain, path, entry)) {
+                            overrideValue(component.chain, path, path, this.decodeSetting(entry.value, type));
+                        }
+                    };
+                    apply(item, ['_settings'], pipeline);
+                    continue;
+                }
                 if (item.key === '$fields') {
                     if (item.value.kind !== 'map') {
                         this.error(DiagnosticCode.STRUCTURE, '$fields must be a mapping', item.value.range.start);

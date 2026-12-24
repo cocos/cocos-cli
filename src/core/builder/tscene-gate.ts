@@ -389,7 +389,8 @@ export async function runTsceneBuildGate(options?: TsceneBuildGateOptions): Prom
 
     for (const file of result.files) {
         for (const diag of file.diagnostics) {
-            if (!isBuildToleratedDiagnostic(diag)) continue;
+            if (!isBuildToleratedDiagnostic(diag) && diag.code !== DiagnosticCode.PIPELINE_MATERIAL_MISSING
+                && diag.code !== DiagnosticCode.PIPELINE_SETTINGS_LEGACY) continue;
             const loc = diag.line !== null ? `:${diag.line}${diag.column !== null ? `:${diag.column}` : ''}` : '';
             console.warn(`[tscene] Build gate (non-blocking): [${diag.code}] ${diag.file}${loc}: ${diag.message}`);
         }

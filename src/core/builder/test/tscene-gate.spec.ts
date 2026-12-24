@@ -83,6 +83,33 @@ describe('tscene build gate diagnostics alignment & path closure', () => {
         mockReconcileStaleTsceneAssets.mockResolvedValue(undefined);
     });
 
+    test('pipeline metadata passes the build gate without runtime extraction and blocks invalid settings', async () => {
+        const projectPath = makeProject();
+        const scene = join(projectPath, 'assets/Main.tscene');
+        const source = `format: tscene
+.: {name: Main}
+Cam:
+  Camera: {}
+  BuiltinPipelineSettings:
+    _settings: {bloom: {enabled: true, iterations: 2}}
+  BuiltinDepthOfFieldPass: {_material: null, _focusPos: [0, 1, 2]}
+`;
+        mockResolveLiveProjectPaths.mockReturnValue({ projectPath, enginePath: ENGINE_PATH });
+        writeMeta(scene, UUID_MAIN, 'scene', 'scene_main');
+        writeFileSync(scene, source);
+        const warnings = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            (await runTsceneBuildGate()).releaseOverlay();
+            expect(warnings).toHaveBeenCalledWith(expect.stringContaining('PIPELINE_SETTINGS_LEGACY'));
+            expect(warnings).toHaveBeenCalledWith(expect.stringContaining('PIPELINE_MATERIAL_MISSING'));
+            writeFileSync(scene, source.replace('iterations: 2', 'iterations: 7'));
+            await expect(runTsceneBuildGate()).rejects.toThrow('bloom.iterations');
+            expect(mockFlushCompilation).not.toHaveBeenCalled();
+        } finally {
+            warnings.mockRestore();
+        }
+    });
+
     test('the build gate sends internal pipeline identity to the runtime worker without making it an entry', async () => {
         const projectPath = makeProject();
         const scene = join(projectPath, 'assets/Main.tscene');

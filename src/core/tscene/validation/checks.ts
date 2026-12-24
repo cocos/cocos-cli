@@ -5,7 +5,7 @@ import { loadFormatDefaults } from '../defaults';
 import { JsonDocument, JsonObject, JsonValue, jsonPointer } from '../document';
 import { createAssetIndexLookup, isAssetReferenceObject, ReferenceDiagnostic, resolveAssetReferences } from '../ref-resolver';
 import { parseYamlSubset, YEntry, YValue } from '../yaml-subset';
-import { intendedFields } from '../suggest';
+import { closest, intendedFields } from '../suggest';
 import { isValueTypeObject } from '../values';
 import { Diagnostic, diagnostic, locateInJson, Path, Reporter } from './diagnostic';
 
@@ -225,6 +225,11 @@ const PREFAB_BOOKKEEPING = new Set([
     'cc.TargetOverrideInfo',
 ]);
 const KIND_ROOTS: Partial<Record<ClassInfo['kind'], string>> = { component: 'cc.Component', node: 'cc.Node', asset: 'cc.Asset' };
+
+function pipelineFields(cls: ClassInfo) {
+    return cls.name === 'BuiltinPipelineSettings' && cls.source?.path.startsWith('db://internal/')
+        && cls.fields._settings?.type.kind === 'object' ? cls.fields._settings.type.fields : undefined;
+}
 
 function coverageReasonForClass(cls: ClassInfo, semanticsMatched: boolean): CoverageReason {
     if (cls.fieldCoverage === 'opaque') return 'class-opaque';
@@ -496,7 +501,11 @@ export class FieldChecker {
         }
 
         const before = this.reporter.diagnostics.length;
-        this.checkValue(type, value, path);
+        if (this.reporter.document.tscene && names[0] === '_settings' && pipelineFields(cls)) {
+            this.checkSetting(first, type, value, path, names.slice(1).join('.'));
+        } else {
+            this.checkValue(type, value, path);
+        }
         for (let i = before; i < this.reporter.diagnostics.length; i++) {
             const item = this.reporter.diagnostics[i];
             if (
@@ -511,8 +520,8 @@ export class FieldChecker {
     }
 
     private fieldFor(cls: ClassInfo, key: string): FieldInfo | undefined {
-        if (Object.prototype.hasOwnProperty.call(cls.fields, key)) return cls.fields[key];
-        return Object.values(cls.fields).find(field => field.aliases.includes(key));
+        const field = Object.hasOwn(cls.fields, key) ? cls.fields[key] : Object.values(cls.fields).find(f => f.aliases.includes(key));
+        return !this.reporter.document.tscene && field?.jsonType ? { ...field, type: field.jsonType } : field;
     }
 
     private reportDivergentField(cid: string, key: string, field: FieldInfo, path: Path) {
@@ -580,7 +589,10 @@ export class FieldChecker {
             const field = this.fieldFor(cls, key);
             if (!field) {
                 if (cls.fieldCoverage === 'complete' && this.reporter.document.tscene) {
-                    const candidates = [...new Set(intendedFields(cls, key).map(name => cls.fields[name]?.public ?? name))];
+                    const candidates = [...new Set([
+                        ...closest(key, Object.keys(pipelineFields(cls) ?? {})),
+                        ...intendedFields(cls, key).map(name => cls.fields[name]?.public ?? name),
+                    ])];
                     const hint = candidates.length ? `; did you mean ${candidates.map(name => `"${name}"`).join(', ')}?` : '';
                     const fieldPath = [...path, key];
                     this.reporter.report(
@@ -663,12 +675,55 @@ export class FieldChecker {
                 }
             }
             path.push(key);
-            if (!(value === null && effectiveType.kind === 'class' && field.default.kind === 'static' && field.default.value === null)) {
+            if (document.tscene && key === '_settings' && pipelineFields(cls)) {
+                this.checkSetting(field, effectiveType, value, path, '');
+            } else if (!(value === null && effectiveType.kind === 'class' && field.default.kind === 'static' && field.default.value === null)) {
                 this.checkValue(effectiveType, value, path);
             }
             path.pop();
         }
         this.downgradeUserDriftFrom(start, Boolean(cls.source));
+    }
+
+    private checkSetting(field: FieldInfo, type: FieldType, value: JsonValue, path: Path, name: string): void {
+        if (type.kind === 'object' && isObject(value)) {
+            const materials = Object.entries(type.fields)
+                .filter(([, child]) => child.kind === 'class' && child.cid === 'cc.Material')
+                .map(([key]) => key);
+            if (value.enabled === true && materials.length && materials.every(key => value[key] == null)) {
+                this.reporter.report(DiagnosticCode.PIPELINE_MATERIAL_MISSING,
+                    `${name} is enabled without a material. Set ${materials.map(key => `${name}.${key}`).join(' or ')} to a cc.Material asset.`,
+                    [...path, 'enabled']);
+            }
+            for (const [key, child] of Object.entries(value)) {
+                const nested = name ? `${name}.${key}` : key;
+                if (!Object.prototype.hasOwnProperty.call(type.fields, key)) {
+                    const candidates = closest(key, Object.keys(type.fields));
+                    const hint = candidates.length ? ` Did you mean "${candidates[0]}"?` : '';
+                    this.reporter.report(DiagnosticCode.FIELD_UNKNOWN,
+                        `Unknown BuiltinPipelineSettings field "${nested}".${hint}`, [...path, key], 'key', { candidates });
+                } else {
+                    this.checkSetting(field, type.fields[key], child, [...path, key], nested);
+                }
+            }
+            return;
+        }
+        const range = field.ranges?.[name];
+        if (typeof value === 'number' && range) {
+            const { min, max, integer, choices } = range;
+            if ((min !== undefined && value < min) || (max !== undefined && value > max)
+                || (integer && !Number.isInteger(value)) || (choices && !choices.includes(value))) {
+                const bounds = choices ? `one of ${choices.join(', ')}`
+                    : [integer ? 'an integer' : 'a number', min !== undefined && `>= ${min}`, max !== undefined && `<= ${max}`].filter(Boolean).join(' ');
+                this.reporter.report(DiagnosticCode.TYPE_MISMATCH, `${name} is out of range. Expected ${bounds}, found ${value}.`, path);
+                return;
+            }
+        }
+        if (type.kind === 'class' && isObject(value) && !isAssetReferenceObject(value)) {
+            this.mismatch(`a ${type.cid} asset reference`, value, path);
+            return;
+        }
+        this.checkValue(type, value, path);
     }
 
     private sameValue(a: JsonValue, b: JsonValue): boolean {

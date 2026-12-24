@@ -52,6 +52,20 @@ export interface EquivalenceOptions {
 
 type Side = 0 | 1;
 type Virtual = { $object: JsonObject };
+
+// Compare partial settings with materialized engine defaults without turning
+// omitted material slots (which can inherit) into explicit null overrides.
+function withSettingDefaults(value: Json | undefined, defaults: Json): Json {
+    if (value !== undefined && !isObject(value)) return value;
+    if (!isObject(defaults)) return value ?? defaults;
+    const result: JsonObject = { ...value };
+    for (const [name, fallback] of Object.entries(defaults)) {
+        if (fallback === null) continue;
+        if (isObject(fallback) || !(name in result)) result[name] = withSettingDefaults(result[name], fallback);
+    }
+    return result;
+}
+
 const isVirtual = (value: unknown): value is Virtual => isObject(value) && Object.keys(value).length === 1 && isObject(value.$object);
 
 export function semanticDifferences(a: JsonObject[], b: JsonObject[], options: EquivalenceOptions = {}): string[] {
@@ -460,6 +474,13 @@ function compareDocuments(a: JsonObject[], b: JsonObject[], options: Equivalence
             const fill = fallback && 'value' in fallback ? fallback.value as Json : undefined;
             const vx = key in x ? x[key] : fill;
             const vy = key in y ? y[key] : fill;
+            if (type && key === '_settings') {
+                const settings = options.userField?.(type, key);
+                if (settings?.pipelineSettings?.kind === 'object' && isObject(settings.fieldDefault)) {
+                    compareValues(withSettingDefaults(vx, settings.fieldDefault), withSettingDefaults(vy, settings.fieldDefault), `${path}.${key}`, quantifiable);
+                    continue;
+                }
+            }
             if (vx === undefined || vy === undefined) {
                 const field = type ? options.userField?.(type, key) : undefined;
                 const other = field?.serialized === key ? field.alias : field?.alias === key ? field.serialized : undefined;

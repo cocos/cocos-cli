@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { EXTRACTOR_VERSION, RACY_CLEAN_WINDOW_MS } from '../constants';
+import { metadataRulesPath } from '../identity';
+import { pipelineSettingsCacheKey, readPipelineSettings } from '../pipeline-settings';
 import { isSubclassOf } from '../projection';
+import { readMetadataRules } from '../rules';
 import { sha256 } from '../stable-json';
 import { ClassInfo, ComponentEditorInfo, FieldInfo, ScriptDiagnostic } from '../types';
 import { FileStatToken, sameStatToken, statTokenOf } from './cache';
@@ -110,11 +113,15 @@ function writeLayerSDiskCache(cacheFile: string, payload: PersistedLayerSCache):
 export function extractLayerSMetadata(
     projectPath: string,
     builtinClasses: Readonly<Record<string, ClassInfo>>,
-    options: { enginePath?: string; tier0Available: boolean; tier0Hash?: string; semanticsMatched: boolean; useCache?: boolean },
+    options: { enginePath?: string; toolRoot?: string; tier0Available: boolean; tier0Hash?: string; semanticsMatched: boolean; useCache?: boolean },
 ): LayerSResult {
     const resolverConfig = loadModuleResolverConfig(projectPath);
     const useCache = options.useCache !== false;
     const enginePath = options.enginePath ?? '';
+    const rulesPath = metadataRulesPath(options.toolRoot);
+    const resolverConfigHash = sha256(JSON.stringify([
+        resolverConfig.configHash, statTokenOf(rulesPath), enginePath && pipelineSettingsCacheKey(enginePath),
+    ]));
     const tier0Hash = options.tier0Hash ?? '';
     const cacheFile = join(projectPath, 'temp', 'tscene', 'layer-s-cache.json');
 
@@ -124,7 +131,7 @@ export function extractLayerSMetadata(
             ...collectEngineInternalScripts(options.enginePath),
         ];
         const diskHit = tryReadLayerSDiskCache(cacheFile, {
-            resolverConfigHash: resolverConfig.configHash,
+            resolverConfigHash,
             enginePath,
             tier0Available: options.tier0Available,
             tier0Hash,
@@ -143,6 +150,7 @@ export function extractLayerSMetadata(
     });
 
     const userClasses: Record<string, ClassInfo> = Object.create(null);
+    const rules = enginePath ? readMetadataRules(rulesPath) : undefined;
     const unserializedByCid = new Map<string, Set<string>>();
     const diagnostics: ScriptDiagnostic[] = [...roster.diagnostics];
 
@@ -389,6 +397,34 @@ export function extractLayerSMetadata(
             inheritedUnserialized,
         );
 
+        // Internal scripts use compressed script UUIDs as class ids. Curate by
+        // registered name, and only refine fields present in this engine version.
+        const classRule = record.isInternal ? rules?.classes[record.name] : undefined;
+        for (const [name, rule] of Object.entries(classRule?.fields ?? {})) {
+            const field = extracted.fields[name];
+            if (!field) continue;
+            extracted.fields[name] = {
+                ...field,
+                public: rule.public ?? field.public,
+                ...(rule.type ? { jsonType: field.type, type: rule.type } : {}),
+            };
+        }
+        if (record.isInternal && record.name === 'BuiltinPipelineSettings' && extracted.fields._settings) {
+            const descriptor = readPipelineSettings(enginePath);
+            const field = extracted.fields._settings;
+            field.jsonType = field.type;
+            if (descriptor.status === 'ok') {
+                field.type = descriptor.type;
+                field.default = { kind: 'static', value: descriptor.defaults };
+                field.ranges = descriptor.ranges;
+                for (const [name, entry] of Object.entries(descriptor.passthrough ?? {})) {
+                    const target = extracted.fields[entry.field];
+                    if (target) target.public = name;
+                }
+            } else {
+                field.type = { kind: 'unknown', reason: descriptor.reason };
+            }
+        }
         if (!record.isInternal) {
             diagnostics.push(...extracted.diagnostics);
         }
@@ -462,7 +498,7 @@ export function extractLayerSMetadata(
         rosterOpenReasons: !options.semanticsMatched
             ? [...roster.rosterOpenReasons, 'Engine semantics digest mismatch']
             : roster.rosterOpenReasons,
-        resolverConfigHash: resolverConfig.configHash,
+        resolverConfigHash,
     };
 
     if (useCache) {
@@ -485,7 +521,7 @@ export function extractLayerSMetadata(
             writeLayerSDiskCache(cacheFile, {
                 version: LAYER_S_CACHE_VERSION,
                 extractorVersion: EXTRACTOR_VERSION,
-                resolverConfigHash: resolverConfig.configHash,
+                resolverConfigHash,
                 enginePath,
                 tier0Available: options.tier0Available,
                 tier0Hash,

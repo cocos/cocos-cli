@@ -1,6 +1,18 @@
 {
   "version": 1,
   "classes": {
+    "BuiltinPipelineSettings": {
+      "fields": {
+        "_editorPreview": { "public": "editorPreview" }
+      }
+    },
+    "BuiltinDepthOfFieldPass": {
+      "fields": {
+        "_material": { "type": { "kind": "class", "cid": "cc.Material" } },
+        "_focusPos": { "type": { "kind": "class", "cid": "cc.Vec3" } },
+        "_dofFilter": { "type": { "kind": "enum", "symbols": { "Gaussian": 0, "Disk": 1 }, "dynamic": false } }
+      }
+    },
     "cc.Object": {
       "fields": {
         "_name": { "public": "name", "type": { "kind": "primitive", "name": "string" } },

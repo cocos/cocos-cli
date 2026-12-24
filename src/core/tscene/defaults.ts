@@ -17,6 +17,36 @@ export type FieldKind =
     | { bitmask: Record<string, number>; open?: boolean }
     | null;
 
+export function fieldTypeToKind(type: ManifestFieldType): FieldKind {
+    const defaults = loadFormatDefaults();
+    if (type.kind === 'enum') {
+        const numericSymbols: Record<string, number> = Object.create(null);
+        for (const [k, v] of Object.entries(type.symbols)) {
+            if (typeof v === 'number') numericSymbols[k] = v;
+        }
+        if (Object.keys(numericSymbols).length > 0) {
+            return { enum: numericSymbols, open: type.dynamic };
+        }
+        return null;
+    }
+    if (type.kind === 'bitmask') {
+        return { bitmask: { ...type.symbols }, open: type.dynamic };
+    }
+    if (type.kind === 'class') {
+        if (defaults.valueTypes[type.cid]) return { value: type.cid };
+        const clsTable = defaults.classes.get(type.cid);
+        if (clsTable && clsTable.kind !== 'asset') return null;
+        return { object: type.cid };
+    }
+    if (type.kind === 'array' && type.element.kind === 'class') {
+        if (defaults.valueTypes[type.element.cid]) return { arrayOf: type.element.cid };
+        const clsTable = defaults.classes.get(type.element.cid);
+        if (clsTable && clsTable.kind !== 'asset') return null;
+        return { arrayOfObject: type.element.cid };
+    }
+    return null;
+}
+
 export interface FormatField {
     name: string;
     public: string;

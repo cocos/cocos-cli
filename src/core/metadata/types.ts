@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { METADATA_SCHEMA_VERSION } from './constants';
+import type { PipelineSettingsRange } from './pipeline-settings';
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
@@ -29,6 +30,10 @@ export interface FieldInfo {
     serialization?: SerializationState;
     divergenceReason?: string;
     tsTypeHint?: string;
+    /** Type before a text-only refinement, for existing JSON scene validation. */
+    jsonType?: FieldType;
+    /** Numeric constraints by path within a structured field. */
+    ranges?: Record<string, PipelineSettingsRange>;
 }
 
 export interface ComponentEditorInfo {
@@ -207,6 +212,14 @@ export const fieldInfoSchema = z.object({
     serialization: z.enum(['serialized', 'divergent']).optional(),
     divergenceReason: z.string().optional(),
     tsTypeHint: z.string().optional(),
+    jsonType: fieldTypeSchema.optional(),
+    ranges: z.record(z.object({
+        min: z.number().finite().optional(),
+        max: z.number().finite().optional(),
+        step: z.number().finite().optional(),
+        integer: z.boolean().optional(),
+        choices: z.array(z.number().finite()).optional(),
+    }).strict()).optional(),
 }).strict();
 
 const serializedJson = z.string().refine(text => {
