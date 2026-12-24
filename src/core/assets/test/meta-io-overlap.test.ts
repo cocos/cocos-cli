@@ -127,7 +127,7 @@ describe('metaIoOverlap parallel meta prefetch and stat prefetch', () => {
     });
 
     it('has central switch defaultEnabled true and matches local constant across falsy values', () => {
-        expect(META_IO_OVERLAP_DEFAULT).toBe(true);
+        expect(META_IO_OVERLAP_DEFAULT).toBe(false);
         for (const raw of [undefined, '', '0', 'false', 'off', 'no', ' OFF ', '1', 'true']) {
             if (raw === undefined) delete process.env[switchKey];
             else process.env[switchKey] = raw;
@@ -136,7 +136,7 @@ describe('metaIoOverlap parallel meta prefetch and stat prefetch', () => {
         }
         delete process.env[switchKey];
         refreshPerfSwitchCache();
-        expect(isPerfSwitchEnabled('metaIoOverlap')).toBe(true);
+        expect(isPerfSwitchEnabled('metaIoOverlap')).toBe(false);
     });
 
     it('ON overlaps stat prefetch with prefetch and passes concurrency 32, OFF runs sequentially with 16, with identical resulting state', async () => {

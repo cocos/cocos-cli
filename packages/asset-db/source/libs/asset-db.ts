@@ -136,7 +136,7 @@ export function isAssetDbAsyncStatEnabled(): boolean {
     return !ASSET_DB_ASYNC_STAT_FALSY.includes(raw.trim().toLowerCase());
 }
 
-export const META_IO_OVERLAP_DEFAULT = true;
+export const META_IO_OVERLAP_DEFAULT = false;
 const META_IO_OVERLAP_KEY = 'COCOS_PERF_META_IO_OVERLAP';
 
 export function isMetaIoOverlapEnabled(): boolean {

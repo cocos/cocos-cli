@@ -13,7 +13,7 @@ export interface PerfSwitchDescriptor {
 export const PERF_SWITCH_DEFINITIONS = {
     metaIoOverlap: {
         key: 'COCOS_PERF_META_IO_OVERLAP',
-        defaultEnabled: true,
+        defaultEnabled: false,
         description: '在 metaAsyncBatchRead 与 assetDbAsyncStat 开启的子系统内，将 AssetDB._checkAssetsStatSync 原先串行 await 的两段纯 I/O 预取（16 并发 .meta 内容预读、64 并发 mtime stat 预取）改为并行重叠执行并将 .meta 预读并发提至 32：消除浅队列 readFile 期间主线程 poll 空转与两段串行 I/O 等待相加；下方消费循环仍在两者完成后统一执行（读到的 path2meta 与 preStatMap 完全一致）。设 0 恢复原串行与 16 并发',
     },
     assetResetFastDelete: {
