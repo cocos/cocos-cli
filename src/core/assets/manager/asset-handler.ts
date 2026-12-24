@@ -111,6 +111,7 @@ class AssetHandlerManager {
     }
 
     private async ensureHandler(importer: string) {
+        assertAssetExtensionsCurrent();
         let handler = this.name2handler[importer];
         if (handler) {
             return handler;
