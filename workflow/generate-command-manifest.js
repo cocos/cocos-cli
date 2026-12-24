@@ -29,6 +29,9 @@ function describeCommand(command, pack) {
         pack,
         description: command.description(),
         aliases: command.aliases(),
+        // Commander 11 exposes setters only. Record overrides, leaving ordinary commands strict.
+        ...(command._allowUnknownOption ? { allowUnknownOption: true } : {}),
+        ...(command._hasHelpOption === false ? { helpOption: false } : {}),
         arguments: command.registeredArguments.map(argument => {
             const name = `${argument.name()}${argument.variadic ? '...' : ''}`;
             return argument.required ? `<${name}>` : `[${name}]`;
