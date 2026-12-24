@@ -13,6 +13,10 @@ interface FbxWasmStats { wasmRuns: number; wasmOk: number; wasmFallback: number;
 const fbxWasmStats: FbxWasmStats = { wasmRuns: 0, wasmOk: 0, wasmFallback: 0, wasmTotalMs: 0 };
 export function getFbxWasmStats(): FbxWasmStats { return { ...fbxWasmStats }; }
 
+export function isFbxMainOffloadActive(): boolean {
+    return isPerfSwitchEnabled('fbxMainOffload') && process.env.COCOS_DISTRIBUTED_IMPORT_WORKER !== '1';
+}
+
 export function normalizeDirectSpawnArgs(tool: string, args: string[]): { tool: string; args: string[] } {
     const unquote = (s: string) => (s.length >= 2 && s.startsWith('"') && s.endsWith('"') ? s.slice(1, -1) : s);
     return { tool: unquote(tool), args: args.map(unquote) };
@@ -172,7 +176,7 @@ export function createFbxConverter(options: {
                         minBytes: MIN_PARALLEL_FBX_BYTES,
                     };
                     let par: Awaited<ReturnType<typeof convertFbxWithParallelAnimStacks>>;
-                    if (isPerfSwitchEnabled('fbxMainOffload')) {
+                    if (isFbxMainOffloadActive()) {
                         const { getSharedFbxMainOffloadPool, isOffloadTransportError } = await import('./fbx-main-offload-pool');
                         try {
                             par = await getSharedFbxMainOffloadPool().parallelFbxInWorker(parParams);
@@ -301,7 +305,7 @@ export function createFbxConverter(options: {
     }
 
     function callFbxGLTFConv(tool: string, args: string[], cwd: string, highPriority = false): Promise<boolean> {
-        if (isPerfSwitchEnabled('fbxMainOffload')) {
+        if (isFbxMainOffloadActive()) {
             return (async () => {
                 try {
                     const { getSharedFbxMainOffloadPool, isOffloadTransportError } = await import('./fbx-main-offload-pool');

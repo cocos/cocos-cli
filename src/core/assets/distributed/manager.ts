@@ -7,6 +7,7 @@ import { GlobalPaths } from '../../../global';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { DistributedImportPool } from './pool';
 import { estimateDistributedJobMs, estimateCalibratedDistributedJobMs } from './estimate-job-ms';
+import { getSmallFbxPreconvertPromise, isSmallFbxPreconvertEnabled, MIN_EARLIEST_FBX_BYTES } from '../manager/fbx-earliest-preconvert';
 import {
     DistributedImportJob,
     DistributedImportResult,
@@ -134,10 +135,31 @@ export function startDistributedImport(assetDBManager: unknown): void {
                 return undefined;
             }
             if (asset.action !== AssetActionEnum.add) { distStats.skipped++; return undefined; }
-            if (isImporterExcludedFromDistributed(importer.name, activeMode === 'fast')) { distStats.skipped++; return undefined; }
+            const smallFbxMode = activeMode === 'fast' && isSmallFbxPreconvertEnabled();
+            if (isImporterExcludedFromDistributed(importer.name, activeMode === 'fast' && !smallFbxMode)) { distStats.skipped++; return undefined; }
             if (asset.userData && (asset.userData as { isPlugin?: boolean }).isPlugin) { distStats.skipped++; return undefined; }
             const modeStillOn = activeMode === 'fast' ? isPerfSwitchEnabled('fastDistributedImport') : isPerfSwitchEnabled('distributedImport');
             if (!activeMode || !modeStillOn) { distStats.skipped++; return undefined; }
+            if (smallFbxMode && importer.name === 'fbx') {
+                let fbxSize = 0;
+                try {
+                    fbxSize = fs.statSync(asset.source).size;
+                } catch (statErr) {
+                    console.warn(`[fbx-small-preconvert] statSync failed for ${asset.source}, keep on main: ${(statErr as Error)?.message || statErr}`);
+                    distStats.skipped++;
+                    return undefined;
+                }
+                // >=4MB 巨模型仍走主进程 fbxEarliestPreconvert + 本地导入，避免跨进程重复转换同一 workspace。
+                if (fbxSize >= MIN_EARLIEST_FBX_BYTES) { distStats.skipped++; return undefined; }
+                const prePromise = getSmallFbxPreconvertPromise(asset.source);
+                if (prePromise) {
+                    try {
+                        await prePromise;
+                    } catch (preErr) {
+                        console.warn(`[fbx-small-preconvert] preconvert promise rejected for ${asset.source}, delegate anyway: ${(preErr as Error)?.message || preErr}`);
+                    }
+                }
+            }
 
             const job: DistributedImportJob = {
                 id: nextJobId++,

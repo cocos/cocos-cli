@@ -20,7 +20,7 @@ import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { prioritizeFbxInSuffix } from './fbx-import-order';
 import { attachEarlyFbxPreconvertHooks } from './fbx-early-preconvert';
 import { attachLargeFbxPreconvertHooks } from './fbx-large-preconvert';
-import { startEarliestFbxPreconvertIfEnabled } from './fbx-earliest-preconvert';
+import { startEarliestFbxPreconvertIfEnabled, startSmallFbxPreconvertIfEnabled } from './fbx-earliest-preconvert';
 import { startIdleWindowScriptPackWatch } from './idle-window-script-pack';
 import { startDistributedImport, stopDistributedImport } from '../distributed/manager';
 import { schedulePluginScriptPrefetches } from '../asset-handler/assets/utils/plugin-babel-prefetch';
@@ -524,6 +524,7 @@ class AssetDBManager extends EventEmitter {
         attachEarlyFbxPreconvertHooks(hooks, db);
         attachLargeFbxPreconvertHooks(hooks, db);
         startEarliestFbxPreconvertIfEnabled(db);
+        startSmallFbxPreconvertIfEnabled(db);
         await db.start({
             hooks,
         });

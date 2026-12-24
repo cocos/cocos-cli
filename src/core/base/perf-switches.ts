@@ -216,6 +216,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: false,
         description: '（多进程分布式导入架构，默认关闭，开关溯源对照）非脚本类 importer 委派给子进程池并行执行，主进程保留 DB 账本并合并结果；受单个超大 FBX 原生转换关键路径约束',
     },
+    fbxPreconvertThenDistribute: {
+        key: 'COCOS_PERF_FBX_PRECONVERT_THEN_DISTRIBUTE',
+        defaultEnabled: false,
+        description: '（实验开关，默认关，Wave 75 供同 dist A/B）小 FBX 先由主进程早期有界并发预转换、再交分布式 worker 导入（<4MB 共 96 个），≥4MB 巨模型仍走主进程 fbxEarliestPreconvert 与本地导入。依据：1) 默认栈下 96 个小 FBX 原生 EXE 在 <256ms 内同时拉起（峰值并发 96），几乎同时结束形成「车队同步」，随后在 6.5～12s 间把 ~2.5s 的 FBX→glTF 后处理同步 CPU（saveOriginalAnimations/parser.js 序列化、tga-js、listFile statSync/readdirSync）集中砸在主线程上形成 50～160ms 连续阻塞段，导致 worker→主 IPC 的 pipeToMain 均值达 9.49ms/条、worker 仅 ~52% 忙碌；2) 若不经预转换直接把未转换 fbx 交给 poolConcurrency=1 的 worker，worker 会在串行链里干等自己的原生 EXE（实测 worker 内 fbx 任务平均 267ms、96 个合计 25.6s execMs，把原空闲窗口填满而非缩短墙钟）。本开关取两者之长：(a) 在 _startDB 早期（startEarliestFbxPreconvertIfEnabled 同处）以有界并发槽位池（数值环境变量 COCOS_PERF_SMALL_FBX_PRECONVERT_CONCURRENCY 控制槽数，默认 8（Wave 75 实测 6/8/10/16/24 筛查中 8 最优）、范围 1～32、非法值回退 8）按文件大小降序 LPT 提前运行与正常导入完全相同的 preConvertFbxAsset（同一 buildFbxConvertOptions、同一 temp/fbx.FBX-glTF-conv/<uuid> workspace、status.json 磁盘缓存、skipPrintLogs:true）；(b) manager.ts 在把 <4MB fbx 委派进 pool.runJob 之前先按 asset.source 规范化路径查表并 await 该文件（uuid）的主进程预转换完成 Promise（所有候选文件 Promise 在 _startDB 同步预登记、先登记再异步读 .meta，绝无查不到窗口，保证主进程已完全写完 status.json 并停止触碰该 workspace 后 worker 才开工，跨进程零并发写冲突），随后 worker 命中 isCacheAvailable 缓存不再 spawn 原生 EXE，只在 worker 内并行做 glTF 子资源导入与序列化落盘；(c) 若预转换失败（warn 后 Promise 仍正常 resolve）则 worker 走 modelConvertRoutine 原路径自行转换兜底，绝不丢任务；≥4MB 巨模型因尺寸 >= MIN_EARLIEST_FBX_BYTES 始终留在主进程。设 0/false/off/no 恢复全部 fbx 留在主进程导入的原路径',
+    },
     lptCalibratedEstimate: {
         key: 'COCOS_PERF_LPT_CALIBRATED_ESTIMATE',
         defaultEnabled: false,
