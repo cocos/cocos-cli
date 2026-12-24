@@ -35,6 +35,7 @@ export class SceneWorker {
     private isRestarting = false; // 是否正在重启中
     private isManualStop = false; // 是否手动停止
     private prewarmStartupTimerArmer: (() => void) | null = null; // 预热闸门放行后才启动 30s 超时的武装回调
+    private gameRunGateReleased = false; // 两段式预热第二闸门（cc.game.run 前）是否已放行
     private commandProviderRegistration: SceneCommandProviderRegistration | null = null;
 
     async start(enginePath: string, projectPath: string, options?: { prewarmGate?: boolean }): Promise<boolean> {
@@ -51,6 +52,7 @@ export class SceneWorker {
         // 保存启动参数以便重启时使用
         this.enginePath = enginePath;
         this.projectPath = projectPath;
+        this.gameRunGateReleased = false;
 
         return new Promise(async (resolve) => {
             let isResolved = false;
@@ -115,7 +117,7 @@ export class SceneWorker {
                     detached: false,
                     stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
                     execArgv: [`--inspect=${inspectPort}`],
-                    env: { ...process.env, COCOS_SCENE_PREWARM_GATE: options?.prewarmGate ? '1' : '0' },
+                    env: { ...process.env, COCOS_SCENE_PREWARM_GATE: options?.prewarmGate ? '1' : '0', COCOS_SCENE_TWO_STAGE_GATE: (options?.prewarmGate && isPerfSwitchEnabled('sceneTwoStageGate')) ? '1' : '0' },
                 });
 
                 // 监听进程启动错误
@@ -204,6 +206,20 @@ export class SceneWorker {
             if (ok === false) console.warn('[Scene] failed to deliver prewarm resume IPC (channel closing)');
         } catch (err) {
             console.error('[Scene] send prewarm resume failed:', err);
+        }
+    }
+
+    releaseGameRunGate(): boolean {
+        if (this.gameRunGateReleased) return true;
+        if (!this._process) return false;
+        try {
+            const ok = this._process.send('scene-process:resume-game-run');
+            this.gameRunGateReleased = true;
+            if (ok === false) console.warn('[Scene] failed to deliver game-run resume IPC (channel closing)');
+            return true;
+        } catch (err) {
+            console.error('[Scene] send game-run resume failed:', err);
+            return false;
         }
     }
 

@@ -178,6 +178,8 @@ export interface IInitEngineInfo {
     enableCustomPipeline?: boolean;
     /** Optional async gate awaited after offscreen context setup and before querying builtin assets / game init. */
     beforeAssetsGate?: () => Promise<void>;
+    /** Optional async gate awaited after cc.game.init and before onAfterGameInit (cc.game.run and scene services init). */
+    beforeGameRunGate?: () => Promise<void>;
 }
 
 interface CCEModuleConfig {

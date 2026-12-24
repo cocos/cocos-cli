@@ -988,6 +988,19 @@ async function afterPreImport(db: assetdb.AssetDB) {
 
 let earlyScriptPackPromise: Promise<void> | null = null;
 let earlyScriptPackStarted = false;
+let earlyScriptPackSettled = false;
+const earlyScriptPackSettledListeners: Array<() => void> = [];
+
+/**
+ * 订阅早期脚本预构建流程落定（成功或已 warn 的异常均已结束）；afterStartDB 仍会执行权威增量确认 syncScriptsToPacker(false)。
+ */
+export function onEarlyScriptPackSettled(cb: () => void): void {
+    if (earlyScriptPackSettled) {
+        queueMicrotask(cb);
+        return;
+    }
+    earlyScriptPackSettledListeners.push(cb);
+}
 const earlyPreImportDoneDbNames = new Set<string>();
 let earlyExpectedPreImportDbNames: readonly string[] = [];
 
@@ -1004,6 +1017,8 @@ function resetEarlyScriptPackTracking(assetDBNames: readonly string[]) {
     stopIdleWatch();
     earlyScriptPackPromise = null;
     earlyScriptPackStarted = false;
+    earlyScriptPackSettled = false;
+    earlyScriptPackSettledListeners.length = 0;
     earlyPreImportDoneDbNames.clear();
     earlyExpectedPreImportDbNames = assetDBNames.slice();
 }
@@ -1047,6 +1062,15 @@ function startEarlyScriptPackOnce(logTag: string) {
     }).catch((error) => {
         // Log and continue: afterStartDB below still performs the authoritative syncScriptsToPacker(false).
         console.warn(`[${logTag}] early prebuild failed, afterStartDB will run normal build: ${(error as Error)?.message || String(error)}`);
+    }).then(() => {
+        earlyScriptPackSettled = true;
+        for (const cb of earlyScriptPackSettledListeners.splice(0)) {
+            try {
+                cb();
+            } catch (err) {
+                console.warn(`[early-script-pack] settled listener failed: ${(err as Error)?.message || String(err)}`);
+            }
+        }
     });
 }
 

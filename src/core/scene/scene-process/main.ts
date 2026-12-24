@@ -55,6 +55,9 @@ async function startup() {
                 isPerfSwitchEnabled('scenePrewarmPreloadServices'),
             )
             : undefined,
+        beforeGameRunGate: process.env.COCOS_SCENE_TWO_STAGE_GATE === '1'
+            ? () => waitForPrewarmGate(process, 10000, 'scene-process:resume-game-run')
+            : undefined,
         // Keep existing CLI component execution/setter behavior while enabling
         // editor-only probe generation and cubemap rendering inside the engine.
         previewMode: true,

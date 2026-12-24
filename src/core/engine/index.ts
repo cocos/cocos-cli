@@ -603,6 +603,9 @@ class EngineManager implements IEngine {
             await onBeforeGameInit();
         }
         await cc.game.init(defaultConfig);
+        if (info.beforeGameRunGate) {
+            await info.beforeGameRunGate();
+        }
         if (onAfterGameInit) {
             await onAfterGameInit();
         }

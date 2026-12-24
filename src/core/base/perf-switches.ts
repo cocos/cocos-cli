@@ -356,6 +356,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '预热闸门未放行期间不消耗 Scene 子进程 30s 启动超时预算，放行时才起算，且启动超时主动取消不触发崩溃自动重启；设 0 恢复原从 fork 起算 30s 行为',
     },
+    sceneTwoStageGate: {
+        key: 'COCOS_PERF_SCENE_TWO_STAGE_GATE',
+        defaultEnabled: false,
+        description: '（实验开关，默认关，Wave 81 供同 dist A/B）两段式场景预热闸门，把不依赖资产库导入完成的 cc.game.init/脚本编译执行提前并行到资产导入窗口。依据当前默认栈干净 profile：场景进程 fork 后约 1.5s 即完成引擎 CJS 加载与 WebGL 离屏上下文，随后在 beforeAssetsGate 空睡约 10s（scene profile 直方图 1.7s～11.5s 几乎 100% idle）；父进程 await importP 与 startPacks(preScenePacks) 结束后才放闸，场景进程再串行执行 cc.game.init（加载编译约 500 个脚本 chunk、约 2000 个类，窗口约 1.0～1.2s）与 Rpc/i18n 初始化后才进入 cc.game.run/服务初始化，形成约 1.2s 纯串行尾段。本开关将场景拆为两道闸门：1) 第一闸门（原 beforeAssetsGate，resume-prewarm）在「早期脚本 QuickPack 预构建 earlyScriptPackPromise 已落定（onEarlyScriptPackSettled 通知）+ internal DB 已完成启动（assetDBInfo.internal.state===startup 或 db-started 事件）」即由后台提前触发 initScene（幂等注册 SceneMiddleware）与 releaseOnce（幂等放行第一闸门并武装 30s 启动超时），8s 上限超时或条件未满足则放弃提前放行并回退原正常放行路径；随后场景立即并行执行 queryInternalAssetList（本地 cc.config.json）、Rpc.startup、initLocalI18n 与 cc.game.init 脚本加载编译执行；2) 第二闸门（engine/index.ts 新增可选 beforeGameRunGate，位于 cc.game.init 之后、onAfterGameInit/cc.game.run 之前）等待独立 IPC 消息 scene-process:resume-game-run，父进程在 await importP 完成后立即放行（releaseGameRunOnce 幂等），使 cc.game.run 与依赖已编译 effect/资产的场景服务初始化（如 effect 服务 queryEffectUuids/register）仍在编译完成后的安全时点执行，并与 startPacks(preScenePacks)（initBuildCore）并行。launcher 原 await importP、startPacks 顺序、scene pack startupScene 与 ensureOwnedSceneSession、publish ready 全部不变；catch 兜底同时放行两道闸门防卡死。设 0/false/off/no 完全不传 beforeGameRunGate、不设 COCOS_SCENE_TWO_STAGE_GATE（值为 0），逐字走原单闸门路径',
+    },
     uvThreadpool16: {
         key: 'COCOS_PERF_UV_THREADPOOL_16',
         defaultEnabled: true,
