@@ -166,7 +166,7 @@ cocos component install preview
 cocos component install -p web-mobile android
 ```
 
-安装一个组件时，它依赖的组件会一起装上。下载源通过环境变量 `COCOS_CLI_REGISTRY` 配置，没有设置时用入口包自带的地址，或上次安装时记下的地址。组件装在 `~/.cocos/cli` 下，可以用 `COCOS_CLI_STORE` 改到别处。`-p` 里有下载源不提供的平台时命令报错退出，不安装任何组件。另一个进程正在往同一个目录安装时会等它装完，最多等 60 分钟，可以用 `COCOS_CLI_LOCK_TIMEOUT_MS`（毫秒）调整。组件的划分和打包见 [SDK 打包说明](../dev/sdk-packaging.md)。
+安装一个组件时，它依赖的组件会一起装上。下载源通过环境变量 `COCOS_CLI_REGISTRY` 配置，没有设置时用入口包自带的地址，或上次安装时记下的地址。组件装在 `~/.cocos/cli` 下，可以用 `COCOS_CLI_STORE` 改到别处。每个 CLI 版本一个目录；升级后只下载内容变了的组件，其余用本机缓存的压缩包，并且只保留正在用的版本和之前最近用过的一个。`-p` 里有下载源不提供的平台时命令报错退出，不安装任何组件。另一个进程正在往同一个目录安装时会等它装完，最多等 60 分钟，可以用 `COCOS_CLI_LOCK_TIMEOUT_MS`（毫秒）调整。组件的划分和打包见 [SDK 打包说明](../dev/sdk-packaging.md)。
 
 ## 全局选项
 

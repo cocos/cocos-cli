@@ -10,7 +10,7 @@ import { Command } from 'commander';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import ComponentCommand from './command';
-import { cliInstall, componentsFor, ensureComponents, recordInstall, type CliInstall } from './components';
+import { cliInstall, componentsFor, ensureComponents, markInUse, recordInstall, type CliInstall } from './components';
 
 interface OptionManifest {
     flags: string;
@@ -68,6 +68,8 @@ function addCommand(parent: Command, spec: CommandManifest): void {
     const targetsPlatform = spec.options.some(option => option.mandatory && /--platform </.test(option.flags));
     command.action(async () => {
         const platform: unknown = targetsPlatform ? command.opts().platform : undefined;
+        // 先记下在用这个版本，再装组件：别的进程清理旧版本时不会把它删掉
+        markInUse();
         await ensureComponents(await componentsFor([spec.pack], typeof platform === 'string' ? [platform] : []));
         await recordInstall();
         runRuntime(cliInstall());

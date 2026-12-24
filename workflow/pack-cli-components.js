@@ -9,11 +9,15 @@
  *   没有任何组件引用的归 extras。“引用”是指组件自己的代码里出现了这个包名的字符串，
  *   以及由此按 package.json 的依赖能走到的包——宁可多算，不漏。
  * - 每个文件必须恰好归一个组件，否则报错。
+ * - 一个组件里既有自己的文件又有第三方包时，第三方包另成一个 <组件>-deps 组件，原组件依赖它。
+ *   代码每个版本都在变，第三方包很少变；分开之后升级时没变的那一半不用重新下载。
  *
  * 含有本机专用文件（原生模块、可执行文件、static/tools）的组件按 <系统>-<CPU 架构> 发布，其余是 any。
  * 目录里写了 static/tools 下的路径的组件固定按机器发布，不看这台机器上装没装那些工具：
  * 一个组件是 any 还是按机器发布，每台发布机器必须得出同一个结论。
  * any 固定由 macOS 发布；Windows / Linux 只补本机专用压缩包。同一个修订号下已有的压缩包保留不重写。
+ * 索引里每个压缩包带一个内容摘要（digest）：文件路径、内容、能不能执行。压缩包的字节每次打出来都不一样，
+ * 入口靠内容摘要认出“这个组件和上一个版本的一样”，直接用本机缓存的压缩包。
  *
  * 密钥由服务端保管的加密平台包是给一个合作方加密的（cocosPlatformKey.channelCode），只由发布流程（release-cli-components.js）交进来。
  * 它登记在索引的 partners.<合作方> 下，不在所有 client 共用的 components 里；一个修订号里可以有多个合作方的包，
@@ -45,20 +49,30 @@ const PUBLIC_COMPONENTS = ['project', 'assets', 'build-base', 'preview', 'mcp', 
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const hostKey = () => `${process.platform}-${process.arch}`;
 const megabytes = bytes => `${(bytes / 1048576).toFixed(1)} MB`;
+const DEPS_SUFFIX = '-deps';
+
+/** 一个组件的第三方包是它的一部分，跟着它一起发布 */
+function withDependencyComponents(planned, names) {
+    const companions = name => Object.keys(planned.components).filter(other => planned.components[other].dependenciesOf === name);
+    return [...new Set(names.flatMap(name => [name, ...companions(name)]))];
+}
 
 function resolveRequestedComponents(planned, options) {
-    if (options.profile !== 'public') return options.components?.length ? options.components : Object.keys(planned.components);
+    if (options.profile !== 'public') {
+        return withDependencyComponents(planned, options.components?.length ? options.components : Object.keys(planned.components));
+    }
     // 公开档只发布公开清单里的组件，点名（--components）也越不过这份清单：
     // 否则不公开的组件会进到公开的下载源里，索引上还照旧记着 profile: public。
+    // 点名一个 -deps 组件也不行：它只能作为它那个公开组件的一部分被带上。
     // publicComponents 给组件名和这个仓库不一样的源目录用（测试里的夹具），命令行上没有这个选项。
     const allowed = options.publicComponents || PUBLIC_COMPONENTS;
-    if (!options.components?.length) return [...allowed];
+    if (!options.components?.length) return withDependencyComponents(planned, [...allowed]);
     const outside = options.components.filter(name => planned.components[name] && !allowed.includes(name));
     if (outside.length) {
         throw new Error(`Not in the public profile: ${outside.join(', ')}. The public registry holds only ${allowed.join(', ')}. `
             + 'Publish other components with --profile pink, into the full registry. Nothing was written.');
     }
-    return options.components;
+    return withDependencyComponents(planned, options.components);
 }
 
 /** 先写到旁边的临时文件再改名：读的人看到的要么是旧内容，要么是新内容，不会是写了一半的 */
@@ -408,6 +422,18 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
     }
     for (const file of files) components[assigned.get(file.path)].files.push(file);
     for (const [destination, component] of owners) components[component].packages.push(destination);
+    // 第三方包另成一个组件。只有第三方包的组件（没人引用的那些）本来就是这样，不用再分。平台插件随后才加，它们自带的依赖不分出去。
+    const isPackaged = file => file.path.startsWith('node_modules/');
+    for (const [name, component] of Object.entries(components)) {
+        const packaged = component.files.filter(isPackaged);
+        delete components[name];
+        components[name] = component; // 保持目录里的顺序，依赖紧跟在它的组件后面
+        if (!packaged.length || packaged.length === component.files.length) continue;
+        const companion = `${name}${DEPS_SUFFIX}`;
+        if (catalog.components[companion]) throw new Error(`Component "${companion}" has the name of the third-party dependencies of "${name}"`);
+        components[companion] = { title: `Third-party dependencies of ${name}`, deps: [], packs: [], files: packaged, packages: component.packages, dependenciesOf: name };
+        Object.assign(component, { deps: [...component.deps, companion].sort(), files: component.files.filter(file => !isPackaged(file)), packages: [] });
+    }
     const platformMap = { ...catalog.platforms };
     /** 合作方 → 只给它的平台 → 组件 */
     const partnerPlatforms = {};
@@ -445,7 +471,7 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
     for (const [name, component] of Object.entries(components)) {
         component.files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
         component.packages.sort();
-        const declaredHost = !component.plugin && holdsTools(catalog.components[name]);
+        const declaredHost = !component.plugin && !!catalog.components[name] && holdsTools(catalog.components[name]);
         component.artifact = declaredHost || component.files.some(file => hostFiles.has(file.path)) ? hostKey() : 'any';
         component.unpackedBytes = component.files.reduce((sum, file) => sum + file.bytes, 0);
     }
@@ -504,6 +530,17 @@ async function cliRevision(planned, platformLockSha256) {
     return `sha256:${hash.digest('hex')}`;
 }
 
+/**
+ * 一个组件的内容摘要：它的每个文件的路径、内容、能不能执行。两个版本里摘要相同，解压出来的东西就相同。
+ * 压缩包自己的 SHA-256 不能这么用：同样的内容每次打出来字节都不一样。
+ */
+async function componentDigest(component) {
+    const hashes = await mapLimit(component.files, fileHash);
+    const hash = crypto.createHash('sha256');
+    hash.update(JSON.stringify(component.files.map((file, index) => [file.path, hashes[index], (file.mode & 0o111) !== 0])));
+    return `sha256:${hash.digest('hex')}`;
+}
+
 /** 包里每个条目的时间都写成这一个（npm 打包用的也是它）：同样的内容打出来的是同样的字节，才比得出已有的那个包是不是同一份 */
 const ENTRY_MTIME = new Date('1985-10-26T08:15:00.000Z');
 
@@ -513,7 +550,17 @@ const ENTRY_MTIME = new Date('1985-10-26T08:15:00.000Z');
  * version 是这个包自己的版本号，不写就和 CLI 版本一样。
  * 同名的包已经在而内容不同时不覆盖（force 才覆盖）：一个版本号的包发出去之后不能换内容。
  */
-async function packEntry({ planned, revision, registry, engineRegistry, name, version, output, force }) {
+async function packEntry({ planned, revision, registry, engineRegistry, name, version, output, force, platforms }) {
+    if (platforms !== undefined) {
+        if (!platforms || typeof platforms !== 'object' || Array.isArray(platforms) || !Object.keys(platforms).length) {
+            throw new Error('Entry platforms must be an object of host releases');
+        }
+        for (const [host, release] of Object.entries(platforms)) {
+            if (!release || typeof release !== 'object' || typeof release.revision !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(release.revision)) {
+                throw new Error(`Entry platform ${host} needs a sha256 revision`);
+            }
+        }
+    }
     const tar = require('tar');
     const manifest = readJson(path.join(planned.root, 'package.json'));
     const installed = dependency => {
@@ -542,7 +589,9 @@ async function packEntry({ planned, revision, registry, engineRegistry, name, ve
             bin: { [name || 'cocos']: './dist/entry/cli.js' },
             dependencies: { commander: installed('commander'), tar: installed('tar') },
         });
-        await writeJson(path.join(target, 'cli-entry.json'), {
+        await writeJson(path.join(target, 'cli-entry.json'), platforms ? {
+            schemaVersion: 1, cliVersion: planned.version, platforms, ...(name ? { command: name } : {}),
+        } : {
             schemaVersion: 1, cliVersion: planned.version, revision,
             ...(registry ? { registry } : {}), ...(engineRegistry ? { engineRegistry } : {}), ...(name ? { command: name } : {}),
         });
@@ -686,7 +735,9 @@ async function packCliComponents(options) {
         components: requested.map(name => {
             const component = planned.components[name];
             return {
-                name, ...(component.partner ? { partner: component.partner } : {}), artifact: component.artifact, deps: component.deps,
+                name, ...(component.partner ? { partner: component.partner } : {}),
+                ...(component.dependenciesOf ? { dependenciesOf: component.dependenciesOf } : {}),
+                artifact: component.artifact, deps: component.deps,
                 files: component.files.length, unpackedBytes: component.unpackedBytes, packages: component.packages.length,
             };
         }),
@@ -792,14 +843,17 @@ async function packCliComponents(options) {
             if (existing && !options.force && await isPublishedArchive(summary.output, existing)) {
                 // 修订号相同，内容就相同；已经发布的压缩包不重写，装过它的机器记着它的摘要。
                 // 只留和索引记的摘要对得上的：文件在、内容坏了的，下面重新打一份，索引改记新打的这份
-                Object.assign(item, { sha256: existing.sha256, bytes: existing.bytes, kept: true });
+                const digest = existing.digest || await componentDigest(component);
+                if (!existing.digest) entry.artifacts[item.artifact] = { ...existing, digest };
+                Object.assign(item, { sha256: existing.sha256, bytes: existing.bytes, digest, kept: true });
                 continue;
             }
             options.onProgress?.(item);
+            const digest = await componentDigest(component);
             // 压缩包按内容命名（<名字>-<摘要前缀>.tgz）：同一个下载地址永远是同一份内容，--force 重打出不同内容也不会动已经发布的文件
             const archive = await writeArchive(component.files, planned.root, directory, baseName);
-            Object.assign(item, { sha256: archive.sha256, bytes: archive.bytes });
-            entry.artifacts[item.artifact] = { file: `${relative}/${archive.file}`, sha256: archive.sha256, bytes: archive.bytes, files: item.files, unpackedBytes: item.unpackedBytes };
+            Object.assign(item, { sha256: archive.sha256, bytes: archive.bytes, digest });
+            entry.artifacts[item.artifact] = { file: `${relative}/${archive.file}`, sha256: archive.sha256, bytes: archive.bytes, digest, files: item.files, unpackedBytes: item.unpackedBytes };
         }
         // 索引到这里才写，而且只写一次：压缩包先全部写好，依赖查过都在，再整体替换。
         // 中途停下的话，下载源上还是上一份索引；不会出现组件已经登记、它依赖的组件还没写进来的索引。
@@ -852,7 +906,8 @@ async function main() {
             + 'Does not build the npm entry package; use workflow/pack-cli-entry.js (npm run pack:cli-entry) for that.\n'
             + '--profile public (default) publishes only game preview + MCP components to .publish/cli-registry.\n'
             + `--profile pink publishes every component to .publish/pink-cli-registry (${PUBLIC_COMPONENTS.join(', ')} plus native/simulator/sdk/extras).\n`
-            + '--components publishes only the named components; the others already in the index stay. With the public profile (the default)\n'
+            + '--components publishes only the named components; the others already in the index stay. Naming a component also publishes\n'
+            + `    its third-party packages as <component>${DEPS_SUFFIX}. With the public profile (the default)\n`
             + '    only components of the public profile can be named; the others need --profile pink. Public and PinK registries use\n'
             + '    separate output directories: a run with one profile refuses a directory that holds a release of the other.\n'
             + 'A revision needs the component that holds the runtime: a run that starts a revision has to publish it.\n'
