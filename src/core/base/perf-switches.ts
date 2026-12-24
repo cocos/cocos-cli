@@ -211,6 +211,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '（默认开启，Wave 66 安静窗口 6 对零重试 A/B 5/5 完整对正向、ON 首试 6/6 支持）原生 FBX-glTF-conv.exe 子进程调度优化：开启时去掉多余 shell:true 中间层直接 spawn .exe（传干净 argv），并用 Node 内建 os.setPriority(pid, PRIORITY_HIGH) 将子进程设为 HIGH_PRIORITY_CLASS（非实时优先级），减少被主进程/GC/TS worker/场景进程同级线程抢占的时间片损失（时间线实测巨模型子进程 23.65s 单核 CPU 在冷启动中花 ~30.7s 墙钟）。不改转换参数、不改 cwd/outputDir、不改产物内容；os.setPriority 失败打 console.warn 并继续原进程。设 0/false/off/no 恢复原 shell:true 普通优先级路径',
     },
+    fbxEarliestPreconvert: {
+        key: 'COCOS_PERF_FBX_EARLIEST_PRECONVERT',
+        defaultEnabled: false,
+        description: '（Wave 69 实验，默认关溯源）在 _startDB 调用 db.start() 之前的最早期时机（早于目录扫描、afterScan、preImport 与 addFiles），直接从磁盘读 .fbx.meta（不依赖 db.metaManager 内存态）对 >=4MB 的超大 .fbx 以串行 1 后台调用与正常导入完全相同的 preConvertFbxAsset（同一 buildFbxConvertOptions、同一 temp workspace、同一 modelConvertRoutine 在途 Promise 去重与 status.json 缓存、skipPrintLogs:true）。干净窗口 profile 显示主进程在非巨模型工作完成后有 ~15s 纯 idle 等唯一 40.93MB FBX 原生转换（正常 t≈7s 才起跑），本开关把巨模型原生转换提前到 t≈3.4s 起跑。与 distributedImport 互斥；失败仅 console.warn 正常导入走原路径，不在 ready 后遗留必要工作。设 0/false/off/no 关闭',
+    },
     fbxLargePreconvert: {
         key: 'COCOS_PERF_FBX_LARGE_PRECONVERT',
         defaultEnabled: false,
