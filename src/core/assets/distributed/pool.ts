@@ -1,7 +1,7 @@
 import { ChildProcess, fork } from 'node:child_process';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
-import { DistributedImportJob, DistributedImportResult, DistributedWorkerInitPayload } from './types';
+import { DistributedImportJob, DistributedImportResult, DistributedWorkerInitPayload, WorkerTimingSnapshot } from './types';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { getPoolAgingFactor, pickAgingQueueIndex } from './pool-aging';
 
@@ -24,6 +24,7 @@ interface WorkerSlot {
     ready: Promise<void>;
     active: Map<number, ActiveJob>;
     broken: boolean;
+    bootReady?: boolean;
 }
 
 const JOB_TIMEOUT_MS = 240000;
@@ -67,10 +68,12 @@ export class DistributedImportPool {
                 ready: Promise.resolve(),
                 active: new Map(),
                 broken: false,
+                bootReady: false,
             };
             slot.ready = new Promise<void>((resolve, reject) => {
                 child.on('message', (msg: { type?: string; id?: number; error?: string; result?: DistributedImportResult }) => {
                     if (msg.type === 'ready') {
+                        slot.bootReady = true;
                         resolve();
                         this.pump();
                     } else if (msg.type === 'boot-error') {
@@ -156,7 +159,31 @@ export class DistributedImportPool {
         });
     }
 
+    private leanPumpCalls = 0;
+    private leanEmptyPumpWithFreeSlot = 0;
+    private leanSyncDispatchCount = 0;
+    private leanQueueLenSum = 0;
+
+    getLeanStats(): { pumpCalls: number; emptyPumpWithFreeSlot: number; queueLenMean: number; syncDispatchCount: number } {
+        return {
+            pumpCalls: this.leanPumpCalls,
+            emptyPumpWithFreeSlot: this.leanEmptyPumpWithFreeSlot,
+            queueLenMean: this.leanPumpCalls > 0 ? Math.round((this.leanQueueLenSum / this.leanPumpCalls) * 100) / 100 : 0,
+            syncDispatchCount: this.leanSyncDispatchCount,
+        };
+    }
+
     private pump(): void {
+        if (isPerfSwitchEnabled('distributedIpcLean')) {
+            this.leanPumpCalls++;
+            this.leanQueueLenSum += this.queue.length;
+            let hasFree = false;
+            for (let i = 0; i < this.slots.length; i++) {
+                const s = this.slots[i];
+                if (!s.broken && s.active.size < this.maxInFlightPerWorker) { hasFree = true; break; }
+            }
+            if (hasFree && this.queue.length === 0) this.leanEmptyPumpWithFreeSlot++;
+        }
         if (this.queue.length === 0) return;
         const n = this.slots.length;
         const useAging = isPerfSwitchEnabled('poolAging');
@@ -195,7 +222,7 @@ export class DistributedImportPool {
         }, this.jobTimeoutMs);
         const active: ActiveJob = { ...pending, timer, sentAt: Date.now() };
         slot.active.set(pending.job.id, active);
-        slot.ready.then(() => {
+        const doSend = () => {
             if (slot.broken) {
                 throw new Error('Assigned worker is broken');
             }
@@ -209,11 +236,22 @@ export class DistributedImportPool {
                     active.reject(err);
                 }
             });
-        }).catch((error) => {
+        };
+        const onSendError = (error: unknown) => {
             slot.broken = true;
             this.failSlotActive(slot, error instanceof Error ? error : new Error(String(error)));
             this.failAllIfExhausted(error instanceof Error ? error : new Error(String(error)));
-        });
+        };
+        if (isPerfSwitchEnabled('distributedIpcLean') && slot.bootReady) {
+            this.leanSyncDispatchCount++;
+            try {
+                doSend();
+            } catch (error) {
+                onSendError(error);
+            }
+            return;
+        }
+        slot.ready.then(doSend).catch(onSendError);
     }
 
     private failSlotActive(slot: WorkerSlot, error: Error): void {
@@ -230,6 +268,54 @@ export class DistributedImportPool {
         for (const pending of remaining) {
             pending.reject(error);
         }
+    }
+
+    requestTimings(timeoutMs = 2000): Promise<Map<number, WorkerTimingSnapshot>> {
+        const out = new Map<number, WorkerTimingSnapshot>();
+        const promises: Promise<void>[] = [];
+        for (const slot of this.slots) {
+            if (slot.broken) continue;
+            promises.push(new Promise<void>((resolve) => {
+                let done = false;
+                let timer: NodeJS.Timeout | null = null;
+                const finish = () => {
+                    if (done) return;
+                    done = true;
+                    if (timer) clearTimeout(timer);
+                    slot.child.off('message', onMsg);
+                    slot.child.off('exit', onExit);
+                    resolve();
+                };
+                const onExit = () => {
+                    console.warn(`[distributed-import] worker ${slot.index} exited before timing-report`);
+                    finish();
+                };
+                const onMsg = (msg: { type?: string; timing?: WorkerTimingSnapshot }) => {
+                    if (msg && msg.type === 'timing-report' && msg.timing) {
+                        out.set(slot.index, msg.timing);
+                        finish();
+                    }
+                };
+                timer = setTimeout(() => {
+                    console.warn(`[distributed-import] timing-report timed out from worker ${slot.index} after ${timeoutMs}ms`);
+                    finish();
+                }, timeoutMs);
+                slot.child.on('message', onMsg);
+                slot.child.once('exit', onExit);
+                try {
+                    slot.child.send({ type: 'get-timing' }, (err) => {
+                        if (err) {
+                            console.warn(`[distributed-import] send get-timing failed on worker ${slot.index}: ${err.message || err}`);
+                            finish();
+                        }
+                    });
+                } catch (sendErr) {
+                    console.warn(`[distributed-import] send get-timing threw on worker ${slot.index}: ${(sendErr as Error)?.message || sendErr}`);
+                    finish();
+                }
+            }));
+        }
+        return Promise.all(promises).then(() => out);
     }
 
     sendControlToAll(message: unknown): void {

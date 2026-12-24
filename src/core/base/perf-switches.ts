@@ -466,6 +466,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '补齐场景编辑器 editor-stub-preload 桩缺口：window.require 增加 path（纯 JS 路径实现）与 globby（经后端 /engine/glob-sync 走 globbySync，异常打 warn 兜底），Editor 增加 Project.path（取 WebEnv.projectPath），Editor.Message.request 支持 asset-db query-path（经后端 /engine/query-path 调 assetManager.queryPath），fsMock.readFileSync 支持 utf8 编码返回字符串；消除管线扩展 npm.ts 等脚本因 require("path")/Editor.Project.path/UTF8 读取异常而中断执行导致的 Missing class 与材质贴图资源路径解析失败。设 0 完全恢复原桩行为',
     },
+    distributedIpcLean: {
+        key: 'COCOS_PERF_DISTRIBUTED_IPC_LEAN',
+        defaultEnabled: false,
+        description: '（实验开关，默认关，Wave 92 供同 dist A/B）fastDistributedImport 中央池的纯 IPC/周转精简（不改 worker 数 8、不改 poolConcurrency=1 严格 worker 空闲拉取一个任务、不改 LPT 队列分数与顺序、不改 job.meta/root/depCalls/events 内容与 TASK_MAP.import.exec 逻辑）：1) pool.sendToSlot 在 worker boot 已完成（slot.bootReady=true）时收到 result 触发 pump 立即同步 child.send 派发下一个任务（原为 slot.ready.then 多一跳微任务，排在 active.resolve 的业务合并微任务之后，导致空闲 worker 额外等主进程跑完上一轮 applyTreeToMain/depCalls 合并才开始收任务），使 worker 在下一轮主进程合并/依赖回放期间并行执行新任务（slot.active.size 严格不超过 maxInFlightPerWorker=1）；2) applyTreeToMain 在 ON 时走同步递归 applyTreeToMainSync（原 async 递归对无 I/O 的子资产逐个 await，每个子资产产生一次微任务让出，ON 时单趟原子完成相同字段赋值/subMetas 同步/陈旧子资产删除，导出 async 签名保持可 await 兼容单测）；3) worker handleJob 不再对已是由主进程 JSON.parse(JSON.stringify(meta)) 生成且经 V8 advanced serialization 每次消息独立深拷贝送达的 job.meta 再做一次冗余 plainClone（JSON.parse(JSON.stringify)）后直接传给 new Asset（job.meta 此后不再被读取）；4) worker handleJob 返回值不再附带累计 workerTiming（含 byImporter 字典与 15 项 slowestExec 数组，每任务重复结构化克隆/反序列化一次，主进程原先每轮覆盖 timingStats.workers[idx] 只在 stopDistributedImport 打印一次日志才读），改为在 stopDistributedImport 的 pool.dispose() 之前通过 pool.requestTimings(2000) 向全部健康 worker 发 get-timing 控制消息并并行收集一次性 timing-report 回包（带 2000ms 超时与 exit/send 失败 console.warn 兜底，不静默吞异常），收集后按 slot.index 填入 timingStats.workers 保证最终 [distributed-timing] 日志 workers/jobs/execMs/slowestExec/topImporters 统计口径与 OFF 完全一致。设 0/false/off/no 完全恢复原 sendToSlot 微任务派发、async applyTreeToMain、job.meta plainClone 与逐任务携带 workerTiming 路径',
+    },
 } as const satisfies Record<string, PerfSwitchDescriptor>;
 
 export type PerfSwitchName = keyof typeof PERF_SWITCH_DEFINITIONS;

@@ -252,7 +252,8 @@ async function handleJob(job: DistributedImportJob): Promise<DistributedImportRe
     if (!db) return { ok: false, error: `unknown worker db ${job.dbName}` };
 
     const s0 = Date.now();
-    const asset = new Asset(job.source, plainClone(job.meta) as never, db);
+    const leanIpc = isPerfSwitchEnabled('distributedIpcLean');
+    const asset = new Asset(job.source, (leanIpc ? job.meta : plainClone(job.meta)) as never, db);
     asset.imported = job.imported;
     asset.invalid = job.invalid;
     asset.versionCode = job.versionCode;
@@ -288,14 +289,17 @@ async function handleJob(job: DistributedImportJob): Promise<DistributedImportRe
         workerTiming.slowestExec.push({ ms: execDur, importer: job.importerName, file: String(job.source || '').slice(-48) });
         workerTiming.slowestExec.sort((a, b) => b.ms - a.ms);
         if (workerTiming.slowestExec.length > 15) workerTiming.slowestExec.length = 15;
-        return {
+        const result: DistributedImportResult = {
             ok: true,
             dirty: dirtyResult,
             root,
             depCalls: ctx.depCalls,
             events: ctx.events,
-            workerTiming: { ...workerTiming, pid: process.pid },
         };
+        if (!leanIpc) {
+            result.workerTiming = { ...workerTiming, pid: process.pid };
+        }
+        return result;
     } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
@@ -369,6 +373,14 @@ let serialJobChain: Promise<void> = Promise.resolve();
 let workerPoolConcurrency = 1;
 
 process.on('message', (msg: { type: string; payload?: DistributedWorkerInitPayload; job?: DistributedImportJob; path?: string }) => {
+    if (msg.type === 'get-timing') {
+        try {
+            process.send?.({ type: 'timing-report', timing: { ...workerTiming, pid: process.pid } });
+        } catch (err) {
+            console.warn(`[distributed-import] failed to send timing-report: ${(err as Error)?.message || String(err)}`);
+        }
+        return;
+    }
     if (msg.type === 'prescan-snapshot') {
         resolvePrescanSnapshot(msg.path || '');
     } else if (msg.type === 'init' && msg.payload && !bootPromise) {

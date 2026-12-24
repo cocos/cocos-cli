@@ -308,7 +308,47 @@ export function startDistributedImport(assetDBManager: unknown): void {
     });
 }
 
+function applyTreeToMainSync(database: unknown, node: VirtualAsset, data: SerializedAssetNode): void {
+    Object.assign(node.meta, data.meta);
+    node.imported = data.imported;
+    node.invalid = data.invalid;
+    node.versionCode = data.versionCode;
+    (node as unknown as { _init: boolean })._init = data.init;
+    node.action = data.action as never;
+    node.importError = data.importError ? new Error(data.importError) : null;
+
+    if (data.dataEntry) {
+        const dm = (database as { dataManager: DataManagerInternal }).dataManager;
+        dm.dataMap[node.uuid] = data.dataEntry;
+    }
+
+    const subs = (node.subAssets || {}) as Record<string, VirtualAsset>;
+    node.meta.subMetas = node.meta.subMetas || {};
+    const seen = new Set<string>();
+    for (const [key, childData] of data.children) {
+        seen.add(key);
+        let child = subs[key];
+        if (!child) {
+            child = createMissingSubAsset(childData.meta, database);
+            (child as unknown as { _parent: VirtualAsset })._parent = node;
+            subs[key] = child;
+        }
+        applyTreeToMainSync(database, child, childData);
+        node.meta.subMetas[key] = child.meta;
+    }
+    for (const key of Object.keys(subs)) {
+        if (!seen.has(key)) {
+            delete subs[key];
+            delete node.meta.subMetas[key];
+        }
+    }
+}
+
 export async function applyTreeToMain(database: unknown, node: VirtualAsset, data: SerializedAssetNode): Promise<void> {
+    if (isPerfSwitchEnabled('distributedIpcLean')) {
+        applyTreeToMainSync(database, node, data);
+        return;
+    }
     Object.assign(node.meta, data.meta);
     node.imported = data.imported;
     node.invalid = data.invalid;
@@ -352,6 +392,18 @@ export async function stopDistributedImport(): Promise<void> {
     activePool = null;
     activeMode = null;
     if (pool) {
+        if (isPerfSwitchEnabled('distributedIpcLean')) {
+            try {
+                const timings = await pool.requestTimings(2000);
+                for (const [idx, wt] of timings.entries()) {
+                    timingStats.workers[idx] = wt;
+                }
+                console.log(`[distributed-ipc-lean] collected worker timings count=${timings.size}`);
+                console.log(`[distributed-ipc-lean-stats] ${JSON.stringify(pool.getLeanStats())}`);
+            } catch (timingErr) {
+                console.warn(`[distributed-ipc-lean] collect worker timings failed: ${(timingErr as Error)?.message || timingErr}`);
+            }
+        }
         await pool.dispose();
         if (prescanSnapshotWritePromise) {
             try {
