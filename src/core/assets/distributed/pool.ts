@@ -207,6 +207,21 @@ export class DistributedImportPool {
         }
     }
 
+    sendControlToAll(message: unknown): void {
+        for (const slot of this.slots) {
+            if (slot.broken) continue;
+            try {
+                slot.child.send(message as never, (err) => {
+                    if (err) {
+                        console.warn(`[distributed-import] control message send failed on worker ${slot.index}: ${err.message || err}`);
+                    }
+                });
+            } catch (err) {
+                console.warn(`[distributed-import] control message send threw on worker ${slot.index}: ${(err as Error)?.message || err}`);
+            }
+        }
+    }
+
     async dispose(): Promise<void> {
         const slots = this.slots;
         this.slots = [];

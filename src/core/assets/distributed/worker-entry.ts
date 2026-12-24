@@ -7,6 +7,7 @@ import { GlobalPaths } from '../../../global';
 import assetDBManager from '../manager/asset-db';
 import assetHandlerManager from '../manager/asset-handler';
 import { initAssetDB } from '../index';
+import { readPrescanSnapshotFile, PrescanSnapshotData } from './prescan-snapshot';
 import {
     DistributedImportJob,
     DistributedImportResult,
@@ -167,7 +168,11 @@ async function bootWorker(payload: DistributedWorkerInitPayload): Promise<void> 
         setupWorkerDB(rec);
     }
     const tPre0 = Date.now();
-    await Promise.all([...workerDbs.values()].map(db => prescanDbIndex(db)));
+    if (payload.usePrescanSnapshot) {
+        await prescanAllDbsWithSnapshot();
+    } else {
+        await Promise.all([...workerDbs.values()].map(db => prescanDbIndex(db)));
+    }
     workerTiming.prescanMs = Date.now() - tPre0;
     bootDoneAt = Date.now();
     workerTiming.bootMs = bootDoneAt - tStart;
@@ -248,6 +253,55 @@ async function handleJob(job: DistributedImportJob): Promise<DistributedImportRe
     }
 }
 
+let resolvePrescanSnapshot!: (snapshotPath: string) => void;
+const prescanSnapshotNotifyPromise = new Promise<string>((resolve) => {
+    resolvePrescanSnapshot = resolve;
+});
+let snapshotDataCachePromise: Promise<PrescanSnapshotData> | null = null;
+
+async function prescanAllDbsWithSnapshot(): Promise<void> {
+    let timer: NodeJS.Timeout | null = null;
+    const timeoutP = new Promise<string>((resolve) => {
+        timer = setTimeout(() => {
+            console.warn('[prescan-snapshot] timed out waiting for snapshot notification after 15s, fallback to local scan');
+            resolve('');
+        }, 15000);
+        timer.unref();
+    });
+    const snapshotPath = await Promise.race([prescanSnapshotNotifyPromise, timeoutP]);
+    if (timer) clearTimeout(timer);
+    if (!snapshotPath) {
+        await Promise.all([...workerDbs.values()].map(db => prescanDbIndex(db)));
+        return;
+    }
+    try {
+        if (!snapshotDataCachePromise) {
+            snapshotDataCachePromise = readPrescanSnapshotFile(snapshotPath);
+        }
+        const data = await snapshotDataCachePromise;
+        for (const [dbName, db] of workerDbs.entries()) {
+            const entries = data.dbs[dbName];
+            if (!entries) {
+                console.warn(`[prescan-snapshot] snapshot missing db ${dbName}, scanning disk for this db`);
+                await prescanDbIndex(db);
+                continue;
+            }
+            for (const e of entries) {
+                const asset = new Asset(e.source, plainClone(e.meta) as never, db);
+                (db.path2asset as Map<string, Asset>).set(e.source, asset);
+                db.uuid2asset.set(asset.uuid, asset);
+            }
+        }
+    } catch (err) {
+        console.warn(`[prescan-snapshot] failed to read/apply snapshot, fallback to per-meta scan: ${(err as Error)?.message || err}`);
+        for (const db of workerDbs.values()) {
+            (db.path2asset as Map<string, Asset>).clear();
+            db.uuid2asset.clear();
+        }
+        await Promise.all([...workerDbs.values()].map(db => prescanDbIndex(db)));
+    }
+}
+
 let bootPromise: Promise<void> | null = null;
 
 process.on('disconnect', () => {
@@ -266,8 +320,10 @@ async function runAndReply(job: DistributedImportJob): Promise<void> {
 let serialJobChain: Promise<void> = Promise.resolve();
 let workerPoolConcurrency = 1;
 
-process.on('message', (msg: { type: string; payload?: DistributedWorkerInitPayload; job?: DistributedImportJob }) => {
-    if (msg.type === 'init' && msg.payload && !bootPromise) {
+process.on('message', (msg: { type: string; payload?: DistributedWorkerInitPayload; job?: DistributedImportJob; path?: string }) => {
+    if (msg.type === 'prescan-snapshot') {
+        resolvePrescanSnapshot(msg.path || '');
+    } else if (msg.type === 'init' && msg.payload && !bootPromise) {
         workerPoolConcurrency = msg.payload.poolConcurrency ?? (msg.payload.readOnlyBoot ? 2 : 1);
         bootPromise = bootWorker(msg.payload).then(async () => {
             process.send?.({ type: 'ready' });

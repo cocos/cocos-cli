@@ -10,6 +10,7 @@ export interface DistributedWorkerInitPayload {
     readOnlyBoot?: boolean;
     sharpConcurrency?: number;
     poolConcurrency?: number;
+    usePrescanSnapshot?: boolean;
 }
 
 export interface DistributedImportJob {

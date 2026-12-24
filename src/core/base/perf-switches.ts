@@ -216,6 +216,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: false,
         description: '（多进程分布式导入架构，默认关闭，开关溯源对照）非脚本类 importer 委派给子进程池并行执行，主进程保留 DB 账本并合并结果；受单个超大 FBX 原生转换关键路径约束',
     },
+    workerPrescanSnapshot: {
+        key: 'COCOS_PERF_WORKER_PRESCAN_SNAPSHOT',
+        defaultEnabled: false,
+        description: '（实验开关，默认关，Wave 76 供同 dist A/B）fastDistributedImport 开启时，worker 预扫描 path2asset/uuid2asset 索引改为读取主进程生成的单文件快照，替代每个 import worker 各自 fast-glob + 读取全部 .meta（默认栈 8 个 worker 合计 ~25,736 次 .meta 文件读取与 8 次 fast-glob，单 worker prescanMs 约 0.5s，且与巨模型预转换、worker initEngine 挤在同一 2.5～4.3s 窗口）。机制：1) 主进程 startDistributedImport 在 pool.start 后立即异步并行调用 buildPrescanSnapshotEntries（使用与原 worker prescanDbIndex 完全相同的 fast-glob 参数 cwd=target/dot:false/ignore node_modules 与 64 批次顺序读取过滤 uuid，保持 metaFiles 顺序与 Map 插入顺序一致）生成各 DB 的 {source, meta} 数组，写入 <project>/temp/distributed-prescan/prescan-<pid>.json（先写 .tmp 再原子 rename，绝不读到半截文件），写完通过 pool.sendControlToAll 发送 prescan-snapshot 控制消息给全部健康 worker（fork 的 IPC 管道可靠有序，无丢失竞态），不阻塞主进程启动 worker。2) worker bootWorker 在 initEngine 完成后若 payload.usePrescanSnapshot 为 true，await 快照通知 Promise（15s unref 超时兜底自动回退本地磁盘扫描并 warn）后读取该单文件 JSON（同一 worker 内多个 DB 共享一次 readFile + JSON.parse 缓存 Promise），按快照数组顺序 new Asset 并 set 进 path2asset/uuid2asset（meta 经 plainClone 深拷贝保证对象独立、Map 顺序与原扫描一致）；若快照缺失某 DB 或读取/解析异常均 console.warn 回退原 prescanDbIndex 逐文件扫描（异常回退前先 clear 两个 Map 保持精确插入顺序）。3) 主进程 stopDistributedImport 在 pool.dispose 后 await 快照写入任务完成再清理 prescan-<pid>.json（含可能的 .tmp），只删 temp 下该进程专属临时文件、非 ENOENT 清理失败打 console.warn。设 0/false/off/no 完全恢复原 worker 各自 prescanDbIndex 磁盘扫描路径',
+    },
     fbxPreconvertThenDistribute: {
         key: 'COCOS_PERF_FBX_PRECONVERT_THEN_DISTRIBUTE',
         defaultEnabled: true,

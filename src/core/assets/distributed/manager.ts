@@ -1,5 +1,6 @@
 import os from 'node:os';
 import fs from 'node:fs';
+import path from 'node:path';
 import { Asset, AssetActionEnum, VirtualAsset } from '@cocos/asset-db';
 import { setDistributedImportExecHandler } from '@cocos/asset-db';
 import Project from '../../project';
@@ -8,6 +9,7 @@ import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { DistributedImportPool } from './pool';
 import { estimateDistributedJobMs, estimateCalibratedDistributedJobMs } from './estimate-job-ms';
 import { getSmallFbxPreconvertPromise, isSmallFbxPreconvertEnabled, MIN_EARLIEST_FBX_BYTES } from '../manager/fbx-earliest-preconvert';
+import { buildPrescanSnapshotEntries, writePrescanSnapshotAtomic, PrescanSnapshotData } from './prescan-snapshot';
 import {
     DistributedImportJob,
     DistributedImportResult,
@@ -59,6 +61,8 @@ const timingStats = {
 };
 const tPoolStart = Date.now();
 let poolLogged = false;
+let prescanSnapshotFileToCleanup: string | null = null;
+let prescanSnapshotWritePromise: Promise<void> | null = null;
 let lagTimer: ReturnType<typeof setInterval> | null = null;
 const loopLag = { maxMs: 0, over100MsSum: 0, samples: 0 };
 
@@ -115,6 +119,8 @@ export function startDistributedImport(assetDBManager: unknown): void {
         poolConcurrency: fast ? poolConcurrency : undefined,
     };
     loopLag.maxMs = 0; loopLag.over100MsSum = 0; loopLag.samples = 0;
+    prescanSnapshotFileToCleanup = null;
+    prescanSnapshotWritePromise = null;
     let lastTick = Date.now();
     lagTimer = setInterval(() => {
         const now = Date.now();
@@ -125,9 +131,33 @@ export function startDistributedImport(assetDBManager: unknown): void {
         if (drift > 100) loopLag.over100MsSum += drift - 100;
     }, 100);
     lagTimer.unref?.();
+    const usePrescanSnapshot = fast && isPerfSwitchEnabled('workerPrescanSnapshot');
+    if (usePrescanSnapshot) {
+        payload.usePrescanSnapshot = true;
+    }
     const pool = new DistributedImportPool(workerCount, fast ? poolConcurrency : 4, fast ? 60_000 : undefined);
     pool.start(payload);
     activePool = pool;
+
+    if (usePrescanSnapshot) {
+        const snapshotPath = path.join(Project.path, 'temp', 'distributed-prescan', `prescan-${process.pid}.json`);
+        prescanSnapshotFileToCleanup = snapshotPath;
+        prescanSnapshotWritePromise = (async () => {
+            try {
+                const data: PrescanSnapshotData = { version: 1, dbs: {} };
+                await Promise.all(dbs.map(async (d) => {
+                    data.dbs[d.name] = await buildPrescanSnapshotEntries(String(d.options.target));
+                }));
+                await writePrescanSnapshotAtomic(snapshotPath, data);
+                pool.sendControlToAll({ type: 'prescan-snapshot', path: snapshotPath });
+                const totalEntries = Object.values(data.dbs).reduce((acc, arr) => acc + arr.length, 0);
+                console.log(`[prescan-snapshot] snapshot ready dbCount=${Object.keys(data.dbs).length} entries=${totalEntries} path=${snapshotPath}`);
+            } catch (err) {
+                console.warn(`[prescan-snapshot] build/write failed, notifying workers to fallback to local scan: ${(err as Error)?.message || err}`);
+                pool.sendControlToAll({ type: 'prescan-snapshot', path: '' });
+            }
+        })();
+    }
 
     setDistributedImportExecHandler(async (database, asset, importer, dirty) => {
         try {
@@ -285,6 +315,27 @@ export async function stopDistributedImport(): Promise<void> {
     activeMode = null;
     if (pool) {
         await pool.dispose();
+        if (prescanSnapshotWritePromise) {
+            try {
+                await prescanSnapshotWritePromise;
+            } catch (waitErr) {
+                console.warn(`[prescan-snapshot] unexpected error awaiting snapshot task: ${(waitErr as Error)?.message || waitErr}`);
+            }
+            prescanSnapshotWritePromise = null;
+        }
+        if (prescanSnapshotFileToCleanup) {
+            const sp = prescanSnapshotFileToCleanup;
+            prescanSnapshotFileToCleanup = null;
+            for (const targetFile of [sp, `${sp}.tmp`]) {
+                try {
+                    fs.unlinkSync(targetFile);
+                } catch (err) {
+                    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+                        console.warn(`[prescan-snapshot] cleanup failed for ${targetFile}: ${(err as Error)?.message || err}`);
+                    }
+                }
+            }
+        }
         if (!poolLogged) {
             poolLogged = true;
             const wts = Object.values(timingStats.workers) as WorkerTimingSnapshot[];
