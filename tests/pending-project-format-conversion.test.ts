@@ -1,0 +1,242 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { configurationManager } from '../src/core/configuration';
+import { Configuration, TScene } from '../src/lib/index';
+
+const enginePath = resolve(__dirname, '../packages/engine');
+const uuid = '8f9f621e-600f-4ec4-b854-dfdbaa77e54b';
+
+describe('pending project format conversion', () => {
+    let root: string;
+    let config: string;
+    let pending: string;
+    let source: string;
+    let target: string;
+
+    beforeEach(() => {
+        root = mkdtempSync(join(tmpdir(), 'cocos-pending-conversion-'));
+        mkdirSync(join(root, 'assets'));
+        mkdirSync(join(root, 'settings'));
+        config = join(root, 'settings/cocos.config.json');
+        pending = join(root, 'temp/.cocos-cli-backend/pending-scene-format-conversion.json');
+        source = join(root, 'assets/Main.scene');
+        target = join(root, 'assets/Main.tscene');
+        writeFileSync(config, JSON.stringify({ version: '1.0.0', sceneFormat: 'json' }));
+    });
+
+    afterEach(() => {
+        jest.restoreAllMocks();
+        configurationManager.reset();
+        TScene.clearProjectFormatModeCache(root);
+        rmSync(root, { recursive: true, force: true });
+    });
+
+    function writeScene(unknownComponent = false) {
+        writeFileSync(source, JSON.stringify([
+            { __type__: 'cc.SceneAsset', _name: 'Main', scene: { __id__: 1 } },
+            {
+                __type__: 'cc.Scene', _name: 'Main', _children: [], autoReleaseAssets: false,
+                ...(unknownComponent ? { _components: [{ __id__: 2 }] } : {}),
+            },
+            ...(unknownComponent ? [{ __type__: 'abCDefghIJKlmnopQrStuvw', node: { __id__: 1 } }] : []),
+        ]));
+        writeFileSync(source + '.meta', JSON.stringify({ importer: 'scene', uuid }));
+    }
+
+    async function expectCleared() {
+        expect(existsSync(pending)).toBe(false);
+        expect(TScene.getPendingProjectFormatConversion(root)).toBeNull();
+        await expect(TScene.consumePendingProjectFormatConversion(root)).resolves.toBeNull();
+    }
+
+    it('stores only a private request until cancelled, leaving both format readers unchanged', async () => {
+        await configurationManager.initialize(root);
+        await Configuration.save(true, 'project');
+        const before = readFileSync(config);
+        expect(TScene.resolveProjectFormatMode(root)).toBe('json');
+        const request = TScene.requestProjectFormatConversion(root, { to: 'text', quantize: false });
+        expect(request).toEqual({
+            version: 1, requestId: expect.stringMatching(/\S/), requestedAt: expect.any(String), to: 'text', quantize: false,
+        });
+        expect(Number.isFinite(Date.parse(request.requestedAt))).toBe(true);
+        expect(JSON.parse(readFileSync(pending, 'utf8'))).toEqual(request);
+        if (process.platform !== 'win32') expect(statSync(pending).mode & 0o777).toBe(0o600);
+        expect(TScene.getPendingProjectFormatConversion(root)).toEqual(request);
+        expect(readFileSync(config)).toEqual(before);
+        expect(TScene.resolveProjectFormatMode(root)).toBe('json');
+        await Configuration.save(true, 'project');
+        expect(readFileSync(config)).toEqual(before);
+        expect(TScene.cancelPendingProjectFormatConversion(root)).toBe(true);
+        expect(TScene.cancelPendingProjectFormatConversion(root)).toBe(false);
+        await expectCleared();
+    });
+
+    it('rejects invalid project paths and targets without creating a request', () => {
+        const missing = join(root, 'missing');
+        for (const path of [missing, config]) {
+            expect(() => TScene.requestProjectFormatConversion(path, { to: 'text' })).toThrow();
+        }
+        expect(() => TScene.requestProjectFormatConversion(root, { to: 'yaml' as TScene.ConvertFormat })).toThrow();
+        expect(() => TScene.requestProjectFormatConversion(root, { to: 'text', quantize: 'false' as any })).toThrow();
+        expect(existsSync(missing)).toBe(false);
+        expect(existsSync(pending)).toBe(false);
+    });
+
+    it('keeps the previous request if atomic replacement fails', () => {
+        const original = TScene.requestProjectFormatConversion(root, { to: 'text' });
+        const fs: typeof import('node:fs') = require('node:fs');
+        const rename = fs.renameSync;
+        jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+            if (String(to).endsWith('pending-scene-format-conversion.json')) throw new Error('failed replacement');
+            rename(from, to);
+        });
+        expect(() => TScene.requestProjectFormatConversion(root, { to: 'json' })).toThrow(/failed replacement/);
+        expect(TScene.getPendingProjectFormatConversion(root)).toEqual(original);
+    });
+
+    it('does not execute malformed or unsupported requests', async () => {
+        const request = TScene.requestProjectFormatConversion(root, { to: 'text' });
+        const before = readFileSync(config);
+        const invalid = [
+            { version: 2 }, { requestId: '' }, { to: 'yaml' }, { requestedAt: null }, { quantize: 'false' },
+        ].map(change => JSON.stringify({ ...request, ...change }));
+        for (const record of ['{', 'null', ...invalid]) {
+            writeFileSync(pending, record);
+            expect(TScene.getPendingProjectFormatConversion(root)).toBeNull();
+            await expect(TScene.consumePendingProjectFormatConversion(root)).resolves.toBeNull();
+        }
+        expect(readFileSync(config)).toEqual(before);
+    });
+
+    it('commits a real scene once and keeps the new format across a Configuration save', async () => {
+        writeScene();
+        await configurationManager.initialize(root);
+        const request = TScene.requestProjectFormatConversion(root, { to: 'text', quantize: true });
+        const progress = jest.fn();
+        const outcome = await TScene.consumePendingProjectFormatConversion(root, { enginePath, onProgress: progress });
+        expect(outcome).toMatchObject({
+            request, outcome: 'committed', requestCleared: true,
+            result: { status: 'ok', committed: true, quantize: { changedFields: 0 } },
+        });
+        expect(progress).toHaveBeenCalledWith(expect.objectContaining({ phase: 'converting', relativePath: 'assets/Main.scene' }));
+        expect(existsSync(source)).toBe(false);
+        expect(readFileSync(target, 'utf8')).toContain('format: tscene');
+        expect(JSON.parse(readFileSync(target + '.meta', 'utf8')).uuid).toBe(uuid);
+        await Configuration.save(true, 'project');
+        expect(TScene.resolveProjectFormatMode(root)).toBe('text');
+        await expectCleared();
+    });
+
+    it('reports an already satisfied request without rewriting config', async () => {
+        const before = '{"sceneFormat":"text"}';
+        writeFileSync(config, before);
+        const request = TScene.requestProjectFormatConversion(root, { to: 'text' });
+        await expect(TScene.consumePendingProjectFormatConversion(root)).resolves.toMatchObject({
+            request, outcome: 'already-satisfied', requestCleared: true,
+            result: { status: 'ok', committed: false, files: [], alreadySatisfied: true },
+        });
+        expect(readFileSync(config, 'utf8')).toBe(before);
+        await expectCleared();
+    });
+
+    it('claims once before awaiting metadata and leaves a replacement request for the next launch', async () => {
+        writeScene();
+        const first = TScene.requestProjectFormatConversion(root, { to: 'text' });
+        const applying = TScene.consumePendingProjectFormatConversion(root, { enginePath });
+        expect(existsSync(pending)).toBe(false);
+        await expect(TScene.consumePendingProjectFormatConversion(root)).resolves.toBeNull();
+        const replacement = TScene.requestProjectFormatConversion(root, { to: 'json' });
+        await expect(applying).resolves.toMatchObject({ request: first, outcome: 'committed', requestCleared: true });
+        expect(TScene.getPendingProjectFormatConversion(root)).toEqual(replacement);
+        await expect(TScene.consumePendingProjectFormatConversion(root, { enginePath })).resolves.toMatchObject({
+            request: replacement, outcome: 'committed', requestCleared: true,
+        });
+        expect(existsSync(source)).toBe(true);
+        expect(TScene.resolveProjectFormatMode(root)).toBe('json');
+        await expectCleared();
+    });
+
+    it('reports unresolved recovery journals as a failure without discarding recovery information', async () => {
+        TScene.requestProjectFormatConversion(root, { to: 'text' });
+        const journals = ['a', 'b'].map(name => join(root, 'temp', `tscene-convert-journal-${name}.json`));
+        for (const journal of journals) writeFileSync(journal, '{}');
+        const outcome = await TScene.consumePendingProjectFormatConversion(root, { enginePath });
+        expect(outcome).toMatchObject({
+            outcome: 'failed', requestCleared: true, result: { committed: false, journalPath: journals[0] },
+        });
+        for (const journal of journals) {
+            expect(outcome?.result.message).toContain(journal);
+            expect(readFileSync(journal, 'utf8')).toBe('{}');
+        }
+        await expectCleared();
+    });
+
+    it.each(['error', 'incomplete'])('blocks %s preflight without changing sources, metadata or settings', async status => {
+        writeScene(status === 'incomplete');
+        const paths = [source, source + '.meta', config];
+        if (status === 'error') {
+            const retained = join(root, 'assets/Invalid.tscene');
+            writeFileSync(retained, 'format: tprefab');
+            paths.push(retained);
+        }
+        const bytes = () => paths.map(path => readFileSync(path));
+        const before = bytes();
+        const request = TScene.requestProjectFormatConversion(root, { to: 'text' });
+        const outcome = await TScene.consumePendingProjectFormatConversion(root, { enginePath });
+        expect(outcome).toMatchObject({
+            request, outcome: 'blocked-preflight', requestCleared: true,
+            result: { status, committed: false, files: [{ status }] },
+        });
+        if (status === 'error') {
+            expect(outcome?.result.diagnostics).toContainEqual(expect.objectContaining({
+                file: 'assets/Invalid.tscene', code: TScene.DiagnosticCode.FORMAT_HEADER_INVALID,
+            }));
+        }
+        expect(bytes()).toEqual(before);
+        expect(existsSync(target)).toBe(false);
+        await expectCleared();
+    });
+
+    it.each([false, true])('reports a commit failure even after rollback (rollback failed %s)', async failRollback => {
+        writeScene();
+        const request = TScene.requestProjectFormatConversion(root, { to: 'text' });
+        const fs: typeof import('node:fs') = require('node:fs');
+        const rename = fs.renameSync;
+        jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+            // The source is set aside only after new assets, metadata and settings have been written.
+            if (String(from).endsWith('Main.scene')) throw new Error('cannot move source');
+            if (failRollback && String(from).endsWith('Main.tscene.meta')) throw new Error('cannot restore meta');
+            rename(from, to);
+        });
+        const outcome = await TScene.consumePendingProjectFormatConversion(root, { enginePath });
+        expect(outcome).toMatchObject({
+            request, outcome: 'failed', requestCleared: true,
+            result: {
+                status: 'error', committed: false, message: expect.stringContaining('cannot move source'),
+                files: [{ from: 'assets/Main.scene', to: 'assets/Main.tscene' }], diagnostics: expect.any(Array),
+            },
+        });
+        if (failRollback) {
+            expect(outcome?.result.message).toContain('cannot restore meta');
+            expect(statSync(outcome!.result.backupDir!).isDirectory()).toBe(true);
+            expect(statSync(outcome!.result.journalPath!).isFile()).toBe(true);
+        } else {
+            expect(outcome?.result.backupDir).toBeUndefined();
+            expect(outcome?.result.journalPath).toBeUndefined();
+            expect(existsSync(source + '.meta')).toBe(true);
+        }
+        expect(TScene.resolveProjectFormatMode(root)).toBe('json');
+        await expectCleared();
+    });
+
+    it('clears the request even if metadata preparation fails', async () => {
+        const request = TScene.requestProjectFormatConversion(root, { to: 'text' });
+        const options = { enginePath: join(root, 'missing-engine') };
+        await expect(TScene.consumePendingProjectFormatConversion(root, options)).resolves.toMatchObject({
+            request, outcome: 'failed', requestCleared: true,
+            result: { status: 'error', committed: false, message: expect.any(String) },
+        });
+        await expectCleared();
+    });
+});

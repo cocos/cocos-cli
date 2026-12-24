@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, writeFile, unlink, rename, realpath, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile, unlink, rename, realpath, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SceneSessionDescriptor } from '../scene/session/protocol';
 import { importPackModule } from '../packs';
@@ -113,7 +113,62 @@ async function readLiveBackend(location: Location, stored: ProjectBackendDescrip
     return live;
 }
 
-/** Per-process control endpoint and credentials; this does not enforce project exclusivity. */
+function projectBusy() {
+    return new ProjectBackendError('PROJECT_BUSY', 'Scene format conversion requires exclusive access to the project');
+}
+
+// Backends may coexist, but an offline migration must exclude every other writer.
+// Publish a unique marker before inspecting peers so two racing entrants cannot
+// both miss each other. Each lease keeps its marker until its writers have stopped.
+async function enterProject(project: string, mode: 'backend' | 'conversion', id: string, ownBackend?: string) {
+    const dir = join(project, 'temp', '.cocos-cli-project-access');
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const name = `${mode}-${process.pid}-${id}`;
+    const marker = join(dir, name);
+    await writeFile(marker, '', { flag: 'wx', mode: 0o600 });
+    const release = () => unlink(marker).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') console.warn('[Backend] Could not release project access:', error);
+    });
+    try {
+        for (const peer of await readdir(dir)) {
+            if (peer === name || (ownBackend && peer === `backend-${process.pid}-${ownBackend}`)) continue;
+            const match = /^(backend|conversion)-([1-9]\d*)-([0-9a-f-]+)$/.exec(peer);
+            if (!match) continue;
+            try {
+                process.kill(Number(match[2]), 0);
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+                    // A dead process cannot reuse its unique marker.
+                    await unlink(join(dir, peer)).catch(() => undefined);
+                    continue;
+                }
+            }
+            if (mode === 'conversion' || match[1] === 'conversion') throw projectBusy();
+        }
+        return release;
+    } catch (error) {
+        await release();
+        throw error;
+    }
+}
+
+/** Reserve the project for an offline conversion, including metadata preparation. */
+export async function withProjectConversionAccess<T>(project: string, convert: () => Promise<T>): Promise<T> {
+    const canonical = await canonicalProject(project);
+    const current = await currentProjectOwnership();
+    const owner = current?.descriptor.project === canonical ? current : undefined;
+    const finish = owner?.beginConversion();
+    let release: (() => Promise<void>) | undefined;
+    try {
+        release = await enterProject(canonical, 'conversion', randomUUID(), owner?.descriptor.ownerId);
+        return await convert();
+    } finally {
+        await release?.();
+        finish?.();
+    }
+}
+
+/** Per-process control endpoint and credentials. Ordinary backends can share a project. */
 export class ProjectBackendLease {
     private server: Server;
     private sockets = new Set<import('node:net').Socket>();
@@ -121,6 +176,9 @@ export class ProjectBackendLease {
     private closing = false;
     private shutdownPromise?: Promise<void>;
     private released = false;
+    private releaseAccess?: () => Promise<void>;
+    // An import-only launcher never publishes 'ready', even after starting AssetDB.
+    private access: 'initializing' | 'converting' | 'writing' = 'initializing';
     readonly descriptor: ProjectBackendDescriptor;
     private constructor(private readonly location: Location) {
         this.descriptor = { protocol: 1, project: location.project, projectKey: location.key, ownerId: randomUUID(),
@@ -153,6 +211,7 @@ export class ProjectBackendLease {
         await mkdir(location.directory, { recursive: true, mode: 0o700 });
         const lease = new ProjectBackendLease(location);
         try {
+            lease.releaseAccess = await enterProject(location.project, 'backend', lease.descriptor.ownerId);
             await lease.listen();
             const port = (lease.server.address() as import('node:net').AddressInfo).port;
             lease.descriptor.url = `http://127.0.0.1:${port}`;
@@ -161,9 +220,19 @@ export class ProjectBackendLease {
             lease.server.unref();
             return lease;
         } catch (error) {
+            await lease.releaseAccess?.();
             await lease.closeListener();
             throw error;
         }
+    }
+    beginConversion(): () => void {
+        if (this.access !== 'initializing' || this.descriptor.state !== 'initializing') throw projectBusy();
+        this.access = 'converting';
+        return () => { this.access = 'initializing'; };
+    }
+    useProject(access: 'initialize' | 'write'): void {
+        if (this.access === 'converting') throw projectBusy();
+        if (access === 'write') this.access = 'writing';
     }
     private listen(): Promise<void> {
         return new Promise((resolve, reject) => {
@@ -194,6 +263,7 @@ export class ProjectBackendLease {
         this.released = true;
         try { await this.closeListener(); }
         catch (error) { this.released = false; throw error; }
+        await this.releaseAccess?.();
         // Leave the discovery hint in place: deleting it could race another publisher.
         // Discovery checks the live identity; the next startup replaces stale metadata.
     }
@@ -206,7 +276,7 @@ export class ProjectBackendLease {
 
 let ownership: Promise<ProjectBackendLease> | undefined;
 /** Process-wide project ownership for the CLI's singleton engine/asset/script modules. */
-export async function ensureProjectOwnership(project: string): Promise<ProjectBackendLease> {
+export async function ensureProjectOwnership(project: string, access: 'initialize' | 'write' = 'write'): Promise<ProjectBackendLease> {
     const canonical = await canonicalProject(project);
     if (!ownership) {
         const pending = ProjectBackendLease.acquire(canonical).then(lease => {
@@ -222,6 +292,7 @@ export async function ensureProjectOwnership(project: string): Promise<ProjectBa
     }
     const lease = await ownership;
     if (lease.descriptor.project !== canonical) throw new ProjectBackendError('PROCESS_PROJECT_CONFLICT', 'One CLI process can initialize only one project; use a separate backend process');
+    lease.useProject(access);
     return lease;
 }
 export async function releaseProjectOwnership(lease: ProjectBackendLease): Promise<void> {

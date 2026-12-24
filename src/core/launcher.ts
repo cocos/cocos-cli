@@ -1,5 +1,7 @@
 import { join } from 'path';
 import type { IBuildCommandOption, Platform } from './builder/@types/protected';
+import type { ConvertProgressEvent } from './tscene/convert';
+import type { PendingProjectFormatConversionResult } from './tscene/pending-conversion';
 import utils from './base/utils';
 import { newConsole } from './base/console';
 import { startServer } from '../server';
@@ -16,6 +18,13 @@ const SERVICE_PACKS = ['builder-common', 'scene'];
 
 const loadBuilder = () => importPackModule<typeof import('./builder')>('builder-common', 'core/builder');
 
+/** Per-call hooks override the constructor defaults on the first import or startup. */
+export interface LauncherConversionHooks {
+    onConversionProgress?: (event: ConvertProgressEvent) => void;
+    /** Awaited before Project.open and AssetDB startup. */
+    onPendingConversionResult?: (outcome: PendingProjectFormatConversionResult) => void | Promise<void>;
+}
+
 /**
  * 启动器，主要用于整合各个模块的初始化和关闭流程
  * 默认支持几种启动方式：单独导入项目、单独启动项目、单独构建项目
@@ -30,16 +39,22 @@ export default class Launcher {
     private importPromise?: Promise<void>;
     private startupPromise?: Promise<void>;
     private closePromise?: Promise<void>;
+    private lastPendingConversionResult: PendingProjectFormatConversionResult | null = null;
     private projectOpened = false;
     private serverStarted = false;
     /** 已经开始启动的包，按启动顺序。启动中途失败的也在里面，关闭时一样要停 */
     private startedPacks: string[] = [];
 
-    constructor(projectPath: string, private options: { enginePath?: string } = {}) {
+    constructor(projectPath: string, private options: LauncherConversionHooks & { enginePath?: string } = {}) {
         this.projectPath = projectPath;
     }
 
-    private async init() {
+    /** The conversion handled by this launch, or null if no request was consumed. */
+    get pendingConversionResult(): PendingProjectFormatConversionResult | null {
+        return this.lastPendingConversionResult;
+    }
+
+    private async init(hooks: LauncherConversionHooks) {
         if (this._init) {
             return;
         }
@@ -58,7 +73,26 @@ export default class Launcher {
         // 按分包下载的引擎，浏览器用的那份编辑器引擎要到启动预览和场景时才装，这里先不要求
         const { describeEngineParts } = await import('./engine/parts');
         checkEngineCompatibility(selectedEngine, GlobalPaths.workspace, describeEngineParts(selectedEngine.path).managed ? 'runtime' : 'web');
+
+        // Only an explicit request can migrate assets. Project.open and the import packs must see the final format.
+        const { getPendingProjectFormatConversion } =
+            await importPackModule<typeof import('./tscene/pending-conversion')>('tscene', 'core/tscene/pending-conversion');
+        if (getPendingProjectFormatConversion(this.projectPath)) {
+            const { consumePendingProjectFormatConversion } =
+                await importPackModule<typeof import('../lib/tscene/tscene')>('tscene', 'lib/tscene/tscene');
+            const result = await consumePendingProjectFormatConversion(this.projectPath, {
+                enginePath: selectedEngine.path,
+                onProgress: hooks.onConversionProgress ?? this.options.onConversionProgress,
+            });
+            this.lastPendingConversionResult = result;
+            if (result) {
+                const report = hooks.onPendingConversionResult ?? this.options.onPendingConversionResult;
+                await report?.(result);
+            }
+        }
+
         // 初始化项目信息
+        this.ownership!.useProject('write');
         const { default: Project } = await import('./project');
         await Project.open(this.projectPath);
         this.projectOpened = true;
@@ -82,22 +116,22 @@ export default class Launcher {
     /**
      * 导入资源
      */
-    async import() {
+    async import(options: LauncherConversionHooks = {}) {
         if (this.closePromise) throw new Error('Launcher is closed; create a new Launcher');
-        return this.importPromise ??= this.importOwned();
+        return this.importPromise ??= this.importOwned(options);
     }
 
-    private async importOwned() {
+    private async importOwned(options: LauncherConversionHooks) {
         if (Launcher.active && Launcher.active !== this) throw new ProjectBackendError('PROCESS_PROJECT_CONFLICT', 'Another Launcher already owns this CLI process');
         Launcher.active = this;
         try {
-            this.ownership = await ensureProjectOwnership(this.projectPath);
+            this.ownership = await ensureProjectOwnership(this.projectPath, 'initialize');
             this.projectPath = this.ownership.descriptor.project;
             this.ownership.onShutdown(() => this.close());
             // Logging also writes project files, so initialize it only after ownership is acquired.
             newConsole.init(join(this.projectPath, 'temp', 'logs', 'cocos.log'), true);
             newConsole.record();
-            await this.init();
+            await this.init(options);
             // 引擎、脚本、资源数据库
             await this.startPacks(IMPORT_PACKS);
             this._import = true;
@@ -111,7 +145,7 @@ export default class Launcher {
     /**
      * 启动项目
      */
-    async startup(port?: number, options: {
+    async startup(port?: number, options: LauncherConversionHooks & {
         allowedOrigins?: string[];
         publishReady?: boolean;
         /** Scene worker policy: auto (default), eager or lazy. */
@@ -126,7 +160,7 @@ export default class Launcher {
     }
 
     private async startupOwned(port?: number, options: Parameters<Launcher['startup']>[1] = {}) {
-        await this.import();
+        await this.import(options);
         try {
             this.serverStarted = true;
             await startServer(port);

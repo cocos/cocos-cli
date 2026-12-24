@@ -8038,10 +8038,12 @@ export { }
 exports[`DTS API compatibility cli.d.ts should match snapshot 1`] = `
 "import type { Camera } from 'cc';
 import type { Component } from 'cc';
+import { ConvertProgressEvent } from './tscene';
 import { IBuildCommandOption } from './builder';
 import { IBuildResultData } from './builder';
 import { NextFunction } from 'express';
 import type { Node as Node_2 } from 'cc';
+import { PendingProjectFormatConversionResult } from './tscene';
 import { Platform } from './builder';
 import { Request as Request_2 } from 'express';
 import { Response as Response_2 } from 'express';
@@ -8169,6 +8171,7 @@ export declare namespace CoreExtensionRoots {
 }
 export declare namespace CoreLauncher {
     export {
+        LauncherConversionHooks,
         Launcher as default
     }
 }
@@ -10437,17 +10440,19 @@ declare class Launcher {
     private importPromise?;
     private startupPromise?;
     private closePromise?;
+    private lastPendingConversionResult;
     private projectOpened;
     private serverStarted;
     private startedPacks;
-    constructor(projectPath: string, options?: {
+    constructor(projectPath: string, options?: LauncherConversionHooks & {
         enginePath?: string;
     });
+    get pendingConversionResult(): PendingProjectFormatConversionResult | null;
     private init;
     private startPacks;
-    import(): Promise<void>;
+    import(options?: LauncherConversionHooks): Promise<void>;
     private importOwned;
-    startup(port?: number, options?: {
+    startup(port?: number, options?: LauncherConversionHooks & {
         allowedOrigins?: string[];
         publishReady?: boolean;
         sceneWorker?: string;
@@ -10462,6 +10467,10 @@ declare class Launcher {
     static publish(platform: Platform, dest: string): Promise<IBuildResultData>;
     close(): Promise<void>;
     private cleanup;
+}
+declare interface LauncherConversionHooks {
+    onConversionProgress?: (event: ConvertProgressEvent) => void;
+    onPendingConversionResult?: (outcome: PendingProjectFormatConversionResult) => void | Promise<void>;
 }
 export declare interface LODsOption {
     screenRatio: number;
@@ -12782,6 +12791,7 @@ export declare const BUILTIN_NODE_CREATE_TARGETS: Readonly<{
     readonly widget: "db:
 }>;
 export declare type BuiltinNodeCreateEntryId = keyof typeof BUILTIN_NODE_CREATE_TARGETS;
+export declare function cancelPendingProjectFormatConversion(projectPath: string): boolean;
 export declare interface CategoryDetail extends CategoryInfo {
     modules: IModules;
 }
@@ -12824,6 +12834,11 @@ export declare namespace Configuration {
     }
 }
 export declare type ConfigurationScope = 'default' | 'project' | 'local';
+export declare interface ConsumePendingConversionOptions {
+    enginePath?: string;
+    onProgress?: (event: ConvertProgressEvent) => void;
+}
+export declare function consumePendingProjectFormatConversion(projectPath: string, options?: ConsumePendingConversionOptions): Promise<PendingProjectFormatConversionResult | null>;
 export declare function convert(projectPath: string, options?: ConvertArgs & {
     enginePath?: string;
 }): ConvertResult;
@@ -13168,6 +13183,7 @@ export declare function getInfo(): Promise<EngineInfo>;
 export declare function getInfo_2(): Promise<ProjectInfoResult>;
 export declare const getManifest: (enginePath?: string) => Promise<ISimulatorManifest | null>;
 export declare function getMetadata(): Promise<ICocosConfigurationNode[]>;
+export declare function getPendingProjectFormatConversion(projectPath: string): PendingProjectFormatConversionRequest | null;
 export declare function getProgrammingFacet(): Promise<ProgrammingFacet>;
 export declare function getRenderConfig(): Promise<ModuleRenderConfig>;
 export declare function getStatus(): {
@@ -14106,6 +14122,20 @@ export declare interface ParticleAssetUserData {
     rotatePerSVar: number;
     spriteFrameUuid: string;
 }
+export declare type PendingConversionOutcome = 'committed' | 'already-satisfied' | 'blocked-preflight' | 'failed';
+export declare interface PendingProjectFormatConversionRequest {
+    version: 1;
+    requestId: string;
+    to: ConvertFormat;
+    requestedAt: string;
+    quantize?: boolean;
+}
+export declare interface PendingProjectFormatConversionResult {
+    outcome: PendingConversionOutcome;
+    request: PendingProjectFormatConversionRequest;
+    result: ConvertResult;
+    requestCleared: boolean;
+}
 export declare function planAssetImportRemap(options: AssetImportRemapOptions): Promise<AssetImportPlanResult>;
 export declare interface PluginScriptInfo {
     file: string;
@@ -14327,6 +14357,10 @@ export declare interface RenderTextureAssetUserData extends TextureBaseAssetUser
     width: number;
     height: number;
 }
+export declare function requestProjectFormatConversion(projectPath: string, options: {
+    to: ConvertFormat;
+    quantize?: boolean;
+}): PendingProjectFormatConversionRequest;
 export declare function resetCommandProvider(): void;
 export declare function resolveCreateTarget(url: string, options?: {
     rename?: boolean;
@@ -14696,9 +14730,17 @@ export declare namespace TScene {
     export {
         prepareTsceneMetadata,
         convertProject,
+        consumePendingProjectFormatConversion,
         convert,
         validateProject,
         DiagnosticCode,
+        requestProjectFormatConversion,
+        getPendingProjectFormatConversion,
+        cancelPendingProjectFormatConversion,
+        ConsumePendingConversionOptions,
+        PendingConversionOutcome,
+        PendingProjectFormatConversionRequest,
+        PendingProjectFormatConversionResult,
         clearProjectFormatModeCache,
         inspectProjectFormatConfig,
         isPathAllowedByProjectFormat,
@@ -20556,7 +20598,13 @@ exports[`DTS API compatibility tscene.d.ts should match snapshot 1`] = `
         text?: string;
     };
 }
+export declare function cancelPendingProjectFormatConversion(projectPath: string): boolean;
 export declare function clearProjectFormatModeCache(projectPath?: string): void;
+export declare interface ConsumePendingConversionOptions {
+    enginePath?: string;
+    onProgress?: (event: ConvertProgressEvent) => void;
+}
+export declare function consumePendingProjectFormatConversion(projectPath: string, options?: ConsumePendingConversionOptions): Promise<PendingProjectFormatConversionResult | null>;
 export declare function convert(projectPath: string, options?: ConvertArgs & {
     enginePath?: string;
 }): ConvertResult;
@@ -20733,9 +20781,24 @@ export declare interface FileReport {
         reason: string;
     }[];
 }
+export declare function getPendingProjectFormatConversion(projectPath: string): PendingProjectFormatConversionRequest | null;
 export declare function inspectProjectFormatConfig(projectPath: string): ProjectFormatInspection;
 export declare function isPathAllowedByProjectFormat(mode: ProjectFormatMode, projectPath: string, filePath?: string, dbUrl?: string): boolean;
 export declare function isSaveConflictError(error: unknown): boolean;
+export declare type PendingConversionOutcome = 'committed' | 'already-satisfied' | 'blocked-preflight' | 'failed';
+export declare interface PendingProjectFormatConversionRequest {
+    version: 1;
+    requestId: string;
+    to: ConvertFormat;
+    requestedAt: string;
+    quantize?: boolean;
+}
+export declare interface PendingProjectFormatConversionResult {
+    outcome: PendingConversionOutcome;
+    request: PendingProjectFormatConversionRequest;
+    result: ConvertResult;
+    requestCleared: boolean;
+}
 export declare function prepareTsceneMetadata(projectPath: string, options?: {
     enginePath?: string;
 }): Promise<void>;
@@ -20762,6 +20825,10 @@ export declare interface QuantizeReport {
     maxAbsoluteError: number;
 }
 export declare function readExplicitProjectFormatMode(projectPath: string): ProjectFormatMode | undefined;
+export declare function requestProjectFormatConversion(projectPath: string, options: {
+    to: ConvertFormat;
+    quantize?: boolean;
+}): PendingProjectFormatConversionRequest;
 export declare function resolveProjectFormatMode(projectPath: string): ProjectFormatMode;
 export declare type Rule = 'json' | 'structure' | 'tree' | 'object-references' | 'uuid-references' | 'fields' | 'types' | 'prefab-overrides';
 export declare interface RuntimeCompilationContext {

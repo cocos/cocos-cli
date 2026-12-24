@@ -1247,7 +1247,8 @@ function checkJournals(projectPath: string): ConvertResult | undefined {
     if (!unresolvedJournals.length) return;
     return {
         committed: false,
-        ...(unresolvedJournals.length === 1 ? { journalPath: resolve(unresolvedJournals[0]) } : {}),
+        // Surface recovery state even if several interrupted migrations left journals.
+        journalPath: resolve(unresolvedJournals[0]),
         status: 'error',
         message: `Unresolved conversion journal found (${unresolvedJournals.join(', ')}); inspect or recover the interrupted migration before running another in-place conversion`,
         files: [],

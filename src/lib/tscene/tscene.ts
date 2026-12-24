@@ -10,6 +10,11 @@ import {
     type AppliedFix, type Diagnostic, type FileReport, projectValidatableFiles, validate, validateStrict,
 } from '../../core/tscene/validation';
 import { convertAssets } from '../../core/tscene/convert';
+import { ProjectBackendError, withProjectConversionAccess } from '../../core/project-backend/ownership';
+import {
+    claimPendingConversion, conversionOutcome,
+    type ConsumePendingConversionOptions, type PendingProjectFormatConversionResult,
+} from '../../core/tscene/pending-conversion';
 import type {
     ConvertArgs,
     ConvertedFile,
@@ -37,6 +42,15 @@ const { resolveEngineSelection } = require('../../../workflow/engine-path') as {
 };
 
 export { DiagnosticCode } from '../../core/tscene/codes';
+export {
+    requestProjectFormatConversion,
+    getPendingProjectFormatConversion,
+    cancelPendingProjectFormatConversion,
+    type ConsumePendingConversionOptions,
+    type PendingConversionOutcome,
+    type PendingProjectFormatConversionRequest,
+    type PendingProjectFormatConversionResult,
+} from '../../core/tscene/pending-conversion';
 export {
     clearProjectFormatModeCache,
     inspectProjectFormatConfig,
@@ -231,6 +245,36 @@ export function convertProject(projectPath: string, options: ConvertProjectOptio
             onProgress: options.onProgress,
         },
     );
+}
+
+/** Consume one explicit request before opening the project or starting AssetDB. */
+export async function consumePendingProjectFormatConversion(
+    projectPath: string, options: ConsumePendingConversionOptions = {},
+): Promise<PendingProjectFormatConversionResult | null> {
+    const request = claimPendingConversion(projectPath);
+    if (!request) return null;
+    const claimed = { request, requestCleared: true };
+    try {
+        let commitStarted = false;
+        const result = await withProjectConversionAccess(projectPath, async () => {
+            const { enginePath, onProgress } = options;
+            await prepareTsceneMetadata(projectPath, { enginePath });
+            return convertProject(projectPath, {
+                to: request.to, quantize: request.quantize, requireComplete: true, enginePath,
+                onProgress(event) {
+                    if (event.phase === 'committing') commitStarted = true;
+                    return onProgress?.(event);
+                },
+            });
+        });
+        return { ...claimed, result, outcome: conversionOutcome(result, commitStarted) };
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return {
+            ...claimed, outcome: error instanceof ProjectBackendError && error.code === 'PROJECT_BUSY' ? 'blocked-preflight' : 'failed',
+            result: { committed: false, status: 'error', files: [], diagnostics: [], message },
+        };
+    }
 }
 
 /**
