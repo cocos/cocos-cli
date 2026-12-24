@@ -10945,7 +10945,7 @@ declare class ConfigurationManager extends EventEmitter implements IConfiguratio
     static relativeSchemaPath: string;
     static schemaRef: string;
     private static readonly legacyLocalConfigPaths;
-    syncProjectSceneFormat(projectPath: string, mode: 'text' | 'json'): void;
+    syncProjectSceneFormat(projectPath: string, mode: 'text' | 'json' | undefined, rewriteUrl?: (url: string) => string | undefined): void;
     private initialized;
     private projectPath;
     private configPath;

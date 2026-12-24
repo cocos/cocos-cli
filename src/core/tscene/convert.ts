@@ -1272,6 +1272,23 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
     const wantForwardRekey = isWholeProject && targetFormat === 'text';
     const quantize = isWholeProject && targetFormat === 'text' && Boolean(args.quantize);
 
+    // Both SDK entry points and the CLI commit here. Reuse the plan's exact URL lookup,
+    // including real filenames containing '@'. Personal profiles are outside the migration.
+    const syncCommittedConversion = (result: ConvertResult, rewriteUrl?: RewriteUrl): ConvertResult => {
+        if (!result.committed) return result;
+        const mode = isWholeProject && result.migration?.updatedFiles.includes('settings/cocos.config.json')
+            ? targetFormat : undefined;
+        if (mode || rewriteUrl) {
+            try {
+                const { configurationManager } = require('../configuration') as typeof import('../configuration');
+                configurationManager.syncProjectSceneFormat(projectPath, mode, rewriteUrl);
+            } catch {
+                // Standalone conversion can run without the configuration service.
+            }
+        }
+        return result;
+    };
+
     const walkErrors: string[] = [];
     const wanted = (file: string) => {
         const source = SOURCE_MAP[extname(file).toLowerCase()];
@@ -1321,7 +1338,8 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
                     committed: false, status: 'ok', files: [], diagnostics: [], migration,
                     message: 'Updated project scene format configuration' + (args.dryRun ? ' (dry-run)' : ''),
                 };
-                return args.dryRun ? result : commitMigration(projectPath, result, configPlan.edits, []);
+                if (args.dryRun) return result;
+                return syncCommittedConversion(commitMigration(projectPath, result, configPlan.edits, []));
             }
             return {
                 committed: false, status: 'ok',
@@ -1621,7 +1639,9 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
         return { committed: false, status, message: 'Nothing was changed', files, diagnostics, migration, ...extra };
     }
     const result = { committed: false, status, files, diagnostics, migration, ...extra };
-    return args.dryRun ? result : commitMigration(projectPath, result, edits, plan, texts, stagedMetaByRealpath);
+    if (args.dryRun) return result;
+    const committed = commitMigration(projectPath, result, edits, plan, texts, stagedMetaByRealpath);
+    return syncCommittedConversion(committed, toNew);
 }
 
 function commitMigration(
