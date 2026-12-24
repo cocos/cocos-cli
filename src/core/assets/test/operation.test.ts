@@ -163,6 +163,80 @@ describe('测试 db 的操作接口', function () {
             }
         });
 
+        it('refreshes only legacy center-cropped nine-slice caches once without a version change', async () => {
+            const filename = `${name}-cached-nine-slice.png`;
+            const url = `${TestGlobalEnv.testRootUrl}/${filename}`;
+            await assetManager.copyAsset('db://assets/default_btn_normal.png', url);
+            const image = assetManager.queryAsset(url)!;
+            const frame = image.subAssets.f9941;
+            const writes = jest.spyOn(frame, 'saveToLibrary');
+            try {
+                // Queue an unchanged parent just as AssetDB does when reopening a cached project.
+                const scan = async () => {
+                    const queue = image._assetDB.taskManager;
+                    queue.addTask(image);
+                    await queue.waitQueue();
+                };
+                frame.meta.ver = '1.0.12';
+                await scan();
+                expect(writes).not.toHaveBeenCalled();
+
+                Object.assign(frame.userData, { cropToBorderCenter: true, borderLeft: 2 });
+                await scan();
+                expect(writes).toHaveBeenCalledTimes(1);
+                const saved = readJSONSync(join(databasePath, `${filename}.meta`)).subMetas.f9941;
+                expect(saved.ver).toBe('1.0.12');
+                expect(saved.userData).not.toHaveProperty('cropToBorderCenter');
+                expect(readJSONSync(assetManager.queryAssetInfo(frame.uuid)!.library['.json']).content.capInsets[0]).toBe(2);
+
+                await scan();
+                expect(writes).toHaveBeenCalledTimes(1);
+            } finally {
+                writes.mockRestore();
+            }
+        });
+
+        it('preserves nine-slice borders when reimporting a legacy center-cropped frame', async () => {
+            const filename = `${name}-nine-slice.png`;
+            await assetManager.copyAsset('db://assets/default_btn_normal.png', `${TestGlobalEnv.testRootUrl}/${filename}`);
+            const path = join(databasePath, `${filename}.meta`);
+            const frame = readJSONSync(path).subMetas.f9941;
+            await assetManager.updateUserData(frame.uuid, {
+                ...frame.userData,
+                trimType: 'none',
+                cropToBorderCenter: true,
+                borderLeft: 2, borderTop: 3, borderRight: 4, borderBottom: 5,
+            });
+
+            const saved = readJSONSync(path).subMetas.f9941;
+            const { rawWidth: width, rawHeight: height } = saved.userData;
+            const info = assetManager.queryAssetInfo(frame.uuid)!;
+            expect(readJSONSync(info.library['.json']).content).toMatchObject({
+                rect: { x: 0, y: 0, width, height },
+                originalSize: { width, height },
+                capInsets: [2, 3, 4, 5],
+            });
+            expect(saved.userData).not.toHaveProperty('cropToBorderCenter');
+        });
+
+        it('clamps overlapping nine-slice borders inside the custom trim rectangle', async () => {
+            const filename = `${name}-trimmed-nine-slice.png`;
+            await assetManager.copyAsset('db://assets/default_btn_normal.png', `${TestGlobalEnv.testRootUrl}/${filename}`);
+            const frame = readJSONSync(join(databasePath, `${filename}.meta`)).subMetas.f9941;
+            await assetManager.updateUserData(frame.uuid, {
+                ...frame.userData,
+                trimType: 'custom', trimX: 2, trimY: 3, width: 10, height: 12,
+                cropToBorderCenter: true,
+                borderLeft: 6, borderTop: 7, borderRight: 8, borderBottom: 9,
+            });
+
+            const info = assetManager.queryAssetInfo(frame.uuid)!;
+            expect(readJSONSync(info.library['.json']).content).toMatchObject({
+                rect: { x: 2, y: 3, width: 10, height: 12 },
+                capInsets: [6, 7, 4, 5],
+            });
+        });
+
         it('copies a sprite-frame image with new UUIDs and preserved metadata', async function () {
             const sourceUrl = 'db://assets/default_btn_normal.png';
             const targetName = `${name}-copy-sprite-frame.png`;
