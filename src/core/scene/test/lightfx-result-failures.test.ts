@@ -41,6 +41,7 @@ jest.mock('../scene-process/rpc', () => ({ Rpc: { getInstance: jest.fn() } }));
 import { LightmapBakeService } from '../scene-process/service/lightmap-bake';
 import { LightProbeBakeService } from '../scene-process/service/light-probe-bake';
 import { SceneUndoManager } from '../scene-process/service/undo/scene-undo-manager';
+import { ServiceEvents } from '../scene-process/service/core/global-events';
 import { deletedLightmapAssets } from '../scene-process/service/baking/lightfx/deleted-lightmap-assets';
 
 function fixture(target: 'probe' | 'lightmap') {
@@ -295,5 +296,17 @@ describe('Lightmap first bake history', () => {
         expect(f.read().texture).toBeNull();
         await f.manager.undo();
         expect(f.read()).toEqual(latest);
+    });
+});
+
+describe('Lightmap bindings inside a prefab instance', () => {
+    it.each([[{}, 2], [null, 0]])('announces the changed fields of a node with prefab info %j', (prefab, count) => {
+        const emit = jest.spyOn(ServiceEvents, 'emit').mockImplementation(() => undefined as any);
+        const model: any = { bakeSettings: {}, _updateLightmap: jest.fn() };
+        model.node = { _prefab: prefab, components: [{}, model] };
+        (new LightmapBakeService() as any).clearBindings([{ target: model, texture: null, uv: { x: 0, y: 0, z: 0, w: 0 } }]);
+        expect(emit.mock.calls.map(([, , options]: any[]) => options.propPath))
+            .toEqual(['texture', 'uvParam'].slice(0, count).map(field => `_components.1.bakeSettings.${field}`));
+        emit.mockRestore();
     });
 });

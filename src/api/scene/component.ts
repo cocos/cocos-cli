@@ -35,10 +35,31 @@ import {
 
 import { description, param, result, title, tool } from '../decorator/decorator.js';
 import { COMMON_STATUS, CommonResultType, getCommonErrorCode, getCommonErrorStatus } from '../base/schema-base';
+import { TEXT_TOOL_SCOPES } from '../../core/tscene/text-tool-scope';
 import { Scene, IComponentInfo } from '../../core/scene';
 import { ISetPropertyOptionsInfo } from '../../core/scene/common/cli/component';
 import { assertLiveSceneOpen, flushLiveSceneMutation } from './live-mutation';
+import { runSceneTool, toFailure } from './text-scene-tool';
 export { flushLiveSceneMutation, type FlushLiveMutationDeps } from './live-mutation';
+
+/** One component operation and its save: on the open document, or on the scene file a text project names. */
+function mutateComponent<O extends { scenePath?: string; saveScene?: boolean }, T>(
+    tool: string, options: O, operation: (options: Omit<O, 'scenePath' | 'saveScene'>) => Promise<T>,
+): Promise<T> {
+    const write = tool === 'scene-regenerate-polygon-2d-points' ? TEXT_TOOL_SCOPES.polygonCollider : TEXT_TOOL_SCOPES.lodGroup;
+    // Adding or removing a level always changes the list, so a save without a change means the result was lost.
+    const mustChange = tool === 'scene-insert-lod' || tool === 'scene-erase-lod';
+    return runSceneTool(options, { tool, allowPrefab: true, write, mustChange }, async ({ saveScene, ...rest }) => {
+        assertLiveSceneOpen();
+        const result = await operation(rest as Omit<O, 'scenePath' | 'saveScene'>);
+        await flushLiveSceneMutation(saveScene);
+        return result;
+    }, async ({ saveScene: _saveScene, ...rest }) => {
+        const result = await operation(rest as Omit<O, 'scenePath' | 'saveScene'>);
+        await Scene.save({});
+        return result;
+    });
+}
 
 export class ComponentApi {
 
@@ -166,21 +187,13 @@ export class ComponentApi {
         @param(SchemaRegeneratePolygon2DPointsOptions) options: TRegeneratePolygon2DPointsOptions,
     ): Promise<CommonResultType<TRegeneratePolygon2DPointsResult>> {
         try {
-            assertLiveSceneOpen();
-            const { saveScene, ...componentOptions } = options;
-            const result = await Scene.Component.regeneratePolygon2DPoints(componentOptions);
-            await flushLiveSceneMutation(saveScene);
+            const result = await mutateComponent('scene-regenerate-polygon-2d-points', options, componentOptions => Scene.Component.regeneratePolygon2DPoints(componentOptions));
             return {
                 code: COMMON_STATUS.SUCCESS,
                 data: result,
             };
         } catch (e) {
-            const errorCode = getCommonErrorCode(e);
-            return {
-                code: getCommonErrorStatus(e),
-                reason: e instanceof Error ? e.message : String(e),
-                ...(errorCode ? { errorCode } : {}),
-            };
+            return toFailure(e);
         }
     }
 
@@ -195,21 +208,13 @@ export class ComponentApi {
         @param(SchemaRecalculateLODGroupBoundsOptions) options: TRecalculateLODGroupBoundsOptions,
     ): Promise<CommonResultType<TLODGroupBoundsResult>> {
         try {
-            assertLiveSceneOpen();
-            const { saveScene, ...componentOptions } = options;
-            const bounds = await Scene.Component.recalculateLODGroupBounds(componentOptions);
-            await flushLiveSceneMutation(saveScene);
+            const bounds = await mutateComponent('scene-recalculate-lod-group-bounds', options, componentOptions => Scene.Component.recalculateLODGroupBounds(componentOptions));
             return {
                 code: COMMON_STATUS.SUCCESS,
                 data: bounds,
             };
         } catch (e) {
-            const errorCode = getCommonErrorCode(e);
-            return {
-                code: getCommonErrorStatus(e),
-                reason: e instanceof Error ? e.message : String(e),
-                ...(errorCode ? { errorCode } : {}),
-            };
+            return toFailure(e);
         }
     }
 
@@ -224,21 +229,13 @@ export class ComponentApi {
         @param(SchemaInsertLODOptions) options: TInsertLODOptions,
     ): Promise<CommonResultType<TLODGroupLevelsResult>> {
         try {
-            assertLiveSceneOpen();
-            const { saveScene, ...componentOptions } = options;
-            const lodState = await Scene.Component.insertLOD(componentOptions);
-            await flushLiveSceneMutation(saveScene);
+            const lodState = await mutateComponent('scene-insert-lod', options, componentOptions => Scene.Component.insertLOD(componentOptions));
             return {
                 code: COMMON_STATUS.SUCCESS,
                 data: lodState,
             };
         } catch (e) {
-            const errorCode = getCommonErrorCode(e);
-            return {
-                code: getCommonErrorStatus(e),
-                reason: e instanceof Error ? e.message : String(e),
-                ...(errorCode ? { errorCode } : {}),
-            };
+            return toFailure(e);
         }
     }
 
@@ -253,21 +250,13 @@ export class ComponentApi {
         @param(SchemaEraseLODOptions) options: TEraseLODOptions,
     ): Promise<CommonResultType<TLODGroupLevelsResult>> {
         try {
-            assertLiveSceneOpen();
-            const { saveScene, ...componentOptions } = options;
-            const lodState = await Scene.Component.eraseLOD(componentOptions);
-            await flushLiveSceneMutation(saveScene);
+            const lodState = await mutateComponent('scene-erase-lod', options, componentOptions => Scene.Component.eraseLOD(componentOptions));
             return {
                 code: COMMON_STATUS.SUCCESS,
                 data: lodState,
             };
         } catch (e) {
-            const errorCode = getCommonErrorCode(e);
-            return {
-                code: getCommonErrorStatus(e),
-                reason: e instanceof Error ? e.message : String(e),
-                ...(errorCode ? { errorCode } : {}),
-            };
+            return toFailure(e);
         }
     }
 

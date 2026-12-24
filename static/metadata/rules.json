@@ -64,6 +64,58 @@
         "_alignFlags": { "type": { "kind": "bitmask", "symbols": { "TOP": 1, "MID": 2, "BOT": 4, "LEFT": 8, "CENTER": 16, "RIGHT": 32, "HORIZONTAL": 56, "VERTICAL": 7 }, "dynamic": false } },
         "_target": { "public": "target", "type": { "kind": "class", "cid": "cc.Node" } }
       }
+    },
+    "cc.ModelBakeSettings": {
+      "fields": {
+        "texture": { "type": { "kind": "class", "cid": "cc.Texture2D" } }
+      }
+    },
+    "cc.TerrainBlockLightmapInfo": {
+      "fields": {
+        "texture": { "type": { "kind": "class", "cid": "cc.Texture2D" } }
+      }
+    },
+    "cc.TerrainLayer": {
+      "fields": {
+        "detailMap": { "type": { "kind": "class", "cid": "cc.Texture2D" } },
+        "normalMap": { "type": { "kind": "class", "cid": "cc.Texture2D" } }
+      }
+    },
+    "cc.TerrainLayerInfo": {
+      "fields": {
+        "detailMap": { "type": { "kind": "class", "cid": "cc.Texture2D" } },
+        "normalMap": { "type": { "kind": "class", "cid": "cc.Texture2D" } }
+      }
+    },
+    "cc.Line": {
+      "fields": {
+        "_material": { "type": { "kind": "class", "cid": "cc.Material" } }
+      }
+    },
+    "cc.ParticleSystemRenderer": {
+      "fields": {
+        "_mainTexture": { "type": { "kind": "class", "cid": "cc.Texture2D" } }
+      }
+    },
+    "cc.RichText": {
+      "fields": {
+        "_userDefinedFont": { "type": { "kind": "class", "cid": "cc.TTFFont" } }
+      }
+    },
+    "cc.TiledMap": {
+      "fields": {
+        "_tmxFile": { "type": { "kind": "class", "cid": "cc.TiledMapAsset" } }
+      }
+    },
+    "cc.ScrollBar": {
+      "fields": {
+        "_scrollView": { "type": { "kind": "class", "cid": "cc.ScrollView" } }
+      }
+    },
+    "cc.Vertex": {
+      "fields": {
+        "coefficients": { "type": { "kind": "array", "element": { "kind": "class", "cid": "cc.Vec3" } } }
+      }
     }
   }
 }

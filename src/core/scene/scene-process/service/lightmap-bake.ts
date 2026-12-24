@@ -3,6 +3,7 @@ import type {
     ILightFXBakeEvents, ILightFXCancelResult, ILightmapBakeOptions,
     ILightmapBakeInfo, ILightmapBakeResult, ILightmapBakeService, ILightmapBakeCapabilities, ILightmapClearResult,
 } from '../../common';
+import { NodeEventType } from '../../common';
 import { Rpc } from '../rpc';
 import { lightFXCoordinator } from './baking/lightfx/baker';
 import type { LightFXBakeOutput } from './baking/lightfx/baker';
@@ -11,6 +12,7 @@ import { createDefaultLightFXSettings } from './baking/lightfx/settings';
 import { finishSavedLightFXRecording, LightFXResultRetainedError } from './baking/lightfx/saved-recording';
 import { deletedLightmapAssets } from './baking/lightfx/deleted-lightmap-assets';
 import { BaseService, register, Service } from './core';
+import { ServiceEvents } from './core/global-events';
 import type { IEditorSessionService } from './core/editor-session';
 import { loadPreviewAsset } from './utils/asset-reload';
 import { validateLightmapGISamples } from '../../common/lightfx-limits';
@@ -86,6 +88,8 @@ export class LightmapBakeService extends BaseService<ILightFXBakeEvents> impleme
             const completed = output;
             return await context.run(async save => {
                 const output = completed;
+                // After the native commit a refused save would leave the new textures behind.
+                if (/\.tscene$/i.test(sceneUrl)) await Rpc.getInstance().request('textAssetHost', 'assertToolWriteFresh', [scene.uuid]);
                 // No scene/history/disk reference may precede the host's decision to retain assets.
                 // An unconfirmed commit can leave an orphan version, never a dangling scene binding.
                 await lightFXCoordinator.commit(output.operationId);
@@ -391,6 +395,7 @@ export class LightmapBakeService extends BaseService<ILightFXBakeEvents> impleme
                 item.offset[0], item.offset[1], item.scale[0], item.scale[1],
             );
             model.node._dirtyFlags = 1;
+            this.recordModelBinding(model);
         }
         for (const item of output.result.terrains) {
             const terrain: any = output.terrains[item.id];
@@ -450,15 +455,30 @@ export class LightmapBakeService extends BaseService<ILightFXBakeEvents> impleme
 
     private clearBindings(bindings: LightmapBinding[]): void {
         for (const binding of bindings) {
-            if (binding.blockId === undefined) binding.target._updateLightmap(null, 0, 0, 0, 0);
+            if (binding.blockId === undefined) {
+                binding.target._updateLightmap(null, 0, 0, 0, 0);
+                this.recordModelBinding(binding.target);
+            }
             else this.updateTerrainBinding(binding, null, 0, 0, 0, 0);
+        }
+    }
+
+    /** Inside a prefab instance only announced changes are saved, as overrides of the instance. */
+    private recordModelBinding(model: any): void {
+        if (!model.node._prefab) return;
+        const path = `_components.${model.node.components.indexOf(model)}.bakeSettings`;
+        for (const field of ['texture', 'uvParam']) {
+            ServiceEvents.emit('node:change', model.node, { type: NodeEventType.SET_PROPERTY, propPath: `${path}.${field}` });
         }
     }
 
     private restoreBindings(bindings: LightmapBinding[]): void {
         for (const binding of bindings) {
             const { x, y, z, w } = binding.uv;
-            if (binding.blockId === undefined) binding.target._updateLightmap(binding.texture, x, y, z, w);
+            if (binding.blockId === undefined) {
+                binding.target._updateLightmap(binding.texture, x, y, z, w);
+                this.recordModelBinding(binding.target);
+            }
             else this.updateTerrainBinding(binding, binding.texture, x, y, z, w);
         }
     }

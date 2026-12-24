@@ -7,7 +7,10 @@ import { join, resolve } from 'node:path';
 import { toolRegistry } from '../src/api/decorator/decorator';
 import { assetManager } from '../src/core/assets';
 import { McpMiddleware } from '../src/mcp/mcp.middleware';
-import { LIVE_SCENE_AUTHORING_TOOLS, resolveMcpFormatMode, shouldExposeDecoratorTool } from '../src/mcp/project-mode';
+import { z } from 'zod';
+import {
+    EDITOR_PREVIEW_TOOLS, LIVE_SCENE_AUTHORING_TOOLS, listedParamSchema, resolveMcpFormatMode, shouldExposeDecoratorTool, TEXT_SCENE_FILE_TOOLS,
+} from '../src/mcp/project-mode';
 import { createTsceneMcpTools } from '../src/mcp/tscene-tools';
 
 const EXPECTED_HIDDEN_SCENE_AUTHORING_TOOLS = new Set([
@@ -95,13 +98,12 @@ describe('MCP format-mode isolation and tscene-* tools', () => {
         'scene-bake-reflection-probe',
         'scene-insert-lod',
         'scene-regenerate-polygon-2d-points',
-        'particle-play',
-        'reference-image-query',
     ];
+    const seededPreview = ['particle-play', 'reference-image-query', 'scene-query-lod-group-relative-height'];
     const seededNonScene = ['assets-query-asset-info', 'builder-build'];
 
     beforeAll(() => {
-        for (const name of [...seededHidden, ...seededRetainedRuntime, ...seededNonScene]) {
+        for (const name of [...seededHidden, ...seededPreview, ...seededRetainedRuntime, ...seededNonScene]) {
             if (!toolRegistry.has(name)) {
                 toolRegistry.set(name, {
                     target: {},
@@ -152,6 +154,9 @@ describe('MCP format-mode isolation and tscene-* tools', () => {
             expect(tools.has(authoringTool)).toBe(false);
         }
 
+        // Nothing to preview without an editor
+        for (const previewTool of seededPreview) expect(tools.has(previewTool)).toBe(false);
+
         // Seeded runtime utilities under src/api/scene/ and non-scene tools MUST stay exposed
         for (const keptTool of [...seededRetainedRuntime, ...seededNonScene]) {
             expect(toolRegistry.has(keptTool)).toBe(true);
@@ -173,7 +178,7 @@ describe('MCP format-mode isolation and tscene-* tools', () => {
         expect(middleware.getFormatMode()).toBe('json');
 
         const tools = new Set(middleware.getExposedToolNames());
-        for (const toolName of [...seededHidden, ...seededRetainedRuntime, ...seededNonScene]) {
+        for (const toolName of [...seededHidden, ...seededPreview, ...seededRetainedRuntime, ...seededNonScene]) {
             expect(tools.has(toolName)).toBe(true);
         }
 
@@ -193,6 +198,25 @@ describe('MCP format-mode isolation and tscene-* tools', () => {
         expect(shouldExposeDecoratorTool('scene-bake-lightmap', 'text')).toBe(true);
         expect(shouldExposeDecoratorTool('scene-query-current', 'text')).toBe(true);
         expect(shouldExposeDecoratorTool('scene-query-all-component', 'text')).toBe(true);
+    });
+
+    test('preview tools need an attached editor in text projects and are always available in JSON projects', () => {
+        for (const tool of EDITOR_PREVIEW_TOOLS) {
+            expect(shouldExposeDecoratorTool(tool, 'text')).toBe(false);
+            expect(shouldExposeDecoratorTool(tool, 'text', true)).toBe(true);
+            expect(shouldExposeDecoratorTool(tool, 'json')).toBe(true);
+        }
+    });
+
+    test('scene file tools list a required scenePath in text projects and their previous parameters in JSON projects', () => {
+        const schema = z.object({ path: z.string(), record: z.boolean().optional(), scenePath: z.string().optional() }).describe('Options');
+        const text = listedParamSchema('scene-insert-lod', schema, 'text') as z.ZodObject<z.ZodRawShape>;
+        expect(Object.keys(text.shape).sort()).toEqual(['path', 'scenePath']);
+        expect(text.shape.scenePath.isOptional()).toBe(false);
+        expect(Object.keys((listedParamSchema('scene-insert-lod', schema, 'json') as typeof text).shape)).toEqual(['path', 'record']);
+        expect(listedParamSchema('scene-query-light-probe-settings', z.object({ scenePath: z.string().optional() }).optional(), 'json')).toBeUndefined();
+        expect(listedParamSchema('assets-query-asset-info', schema, 'text')).toBe(schema);
+        for (const tool of Object.keys(TEXT_SCENE_FILE_TOOLS)) expect(EXPECTED_RETAINED_SCENE_RUNTIME_TOOLS.has(tool)).toBe(true);
     });
 
     test('tscene-validate and tscene-convert work end-to-end and switch middleware mode on whole-project text->json migration', async () => {

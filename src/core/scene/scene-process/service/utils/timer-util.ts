@@ -60,6 +60,15 @@ class TimerUtil {
         }
     }
 
+    /** Runs the calls that are still waiting now, for a caller about to read what they record. */
+    public flush() {
+        for (const waitingData of [...this._callWaitingMap.values()]) {
+            if (!waitingData.needCallAfterWaiting) continue;
+            waitingData.needCallAfterWaiting = false;
+            waitingData.callFunc?.(...waitingData.args ?? []);
+        }
+    }
+
     public clear() {
         this._callWaitingMap.forEach((call) => {
             if (call.waitingTimer) clearTimeout(call.waitingTimer);

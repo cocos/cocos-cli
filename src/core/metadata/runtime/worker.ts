@@ -182,7 +182,21 @@ export async function runWorkerExtraction(request: RuntimeExtractRequest): Promi
                     const code = await readFile(file, 'utf8');
                     const sourceFile = chunkSources.get(normalizeSourceKey(file)) ?? file;
                     const evaluateChunk = compileFunction(code, ['System'], { filename: file });
-                    return runModule(sourceFile, () => evaluateChunk((globalThis as any).System));
+                    // SystemJS runs the body after registration, outside this call: carry the file identity over to it.
+                    const system = Object.create((globalThis as any).System);
+                    system.register = (...args: any[]) => {
+                        const declareAt = args.findIndex(arg => typeof arg === 'function');
+                        const declare = args[declareAt];
+                        args[declareAt] = (...inner: any[]) => {
+                            const declared = declare(...inner);
+                            const execute = declared?.execute;
+                            return typeof execute === 'function'
+                                ? { ...declared, execute: () => runModule(sourceFile, () => execute.call(declared)) }
+                                : declared;
+                        };
+                        return (globalThis as any).System.register(...args);
+                    };
+                    return runModule(sourceFile, () => evaluateChunk(system));
                 },
             },
         });

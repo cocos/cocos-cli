@@ -444,11 +444,9 @@ class AssetManager extends EventEmitter {
         try {
             writeMetaAlias(metaFile, allocated);
             const db = asset._assetDB as any;
-            if (db?.metaManager?.read && db?.infoManager?.add) {
-                const metaStat = statSync(metaFile);
-                db.metaManager.read(metaFile);
-                db.infoManager.add(metaFile, metaStat.mtimeMs);
-            }
+            // The file can still hold the state from before this import. Reading it back would undo the import in
+            // memory, so only the alias is merged; the importer's own save writes the rest.
+            if (db?.infoManager?.add) db.infoManager.add(metaFile, statSync(metaFile).mtimeMs);
             if (asset.meta) {
                 if (!asset.meta.userData || typeof asset.meta.userData !== 'object') {
                     asset.meta.userData = {};

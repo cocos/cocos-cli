@@ -67,6 +67,15 @@ export class PrefabEditor extends BaseEditor {
         return this.saveSerializedDataToAsset(this.entity.identifier.assetUuid, options);
     }
 
+    /** Exactly what `save()` would send now. */
+    serializeCurrent(): string {
+        if (!this.entity) {
+            throw new Error('没有打开预制体');
+        }
+        mergeNonDefaultFields(this.entity.instance);
+        return editorPrefabUtils.serialize(this.entity.instance) as string;
+    }
+
     async saveAs(asset: IAssetInfo, options?: SaveAssetOptions): Promise<IAssetInfo> {
         return this.saveSerializedDataToAsset(asset.uuid, options);
     }

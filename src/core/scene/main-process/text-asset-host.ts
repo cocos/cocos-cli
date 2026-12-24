@@ -4,7 +4,7 @@ import assetQuery from '../../assets/manager/query';
 import { assetOwner } from '../../assets/manager/asset-owner';
 import { waitForTextAssetImport } from '../../assets/manager/operation';
 import {
-    computeSourceDigest, CONSUMED_FACTS_KEY, type ConsumedFacts, SOURCE_DIGEST_KEY, isTsceneSource, readExpectedSource,
+    assertTextToolWriteFresh, computeSourceDigest, CONSUMED_FACTS_KEY, type ConsumedFacts, SOURCE_DIGEST_KEY, isTsceneSource, readExpectedSource,
 } from '../../assets/asset-handler/assets/scene/tscene';
 import { TsceneSaveConflictError } from '../../tscene/errors';
 import { assertProjectFormatAllowsPath } from '../../tscene/format-registry';
@@ -23,6 +23,12 @@ export const textAssetHost = {
         if (!owner?.source) throw new Error('Missing scene or prefab ' + uuid);
         assertProjectFormatAllowsPath(assetConfig.data.root, owner.source, owner.url);
         if (requireSource && !existsSync(owner.source)) throw new Error('Missing scene or prefab ' + owner.url);
+    },
+
+    /** Refuses a tool's result while nothing has been published yet, if the scene file changed under it. */
+    assertToolWriteFresh(uuid: string): void {
+        const asset = assetQuery.queryAsset(uuid);
+        if (asset) assertTextToolWriteFresh(asset);
     },
 
     /** Read the actual source in Node, never through the browser runtime's fs stub. */

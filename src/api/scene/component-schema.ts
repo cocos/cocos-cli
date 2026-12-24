@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { IComponentInfo } from '../../core/scene';
 import { SchemaComponentIdentifier } from '../base/schema-identifier';
 import { SchemaCompPrefabInfo } from './prefab-info-schema';
+import { SchemaScenePath, SchemaSourceChange } from './text-scene-tool';
 
 // Create component information // 创建组件信息
 export const SchemaAddComponentInfo = z.object({
@@ -121,6 +122,7 @@ export const SchemaQueryAllComponentResult = z.array(z.string()).describe('Colle
 
 // Regenerate PolygonCollider2D points // 重新生成 PolygonCollider2D 顶点
 export const SchemaRegeneratePolygon2DPointsOptions = z.object({
+    scenePath: SchemaScenePath,
     path: z.string().min(1)
         .describe('cc.PolygonCollider2D component path, UUID, or db:// URL'),
     record: z.boolean().optional().describe('Whether to record undo, defaults to true'),
@@ -135,10 +137,12 @@ export const SchemaRegeneratePolygon2DPointsResult = z.object({
     changed: z.boolean().describe('Whether the generated points changed the component'),
     pointCount: z.number().int().min(3).describe('Number of generated polygon points'),
     source: SchemaPolygon2DPointsSource,
+    sourceChange: SchemaSourceChange,
 }).describe('Result of regenerating cc.PolygonCollider2D points');
 
 // Recalculate LODGroup bounds // 重新计算 LODGroup 包围盒
 export const SchemaRecalculateLODGroupBoundsOptions = z.object({
+    scenePath: SchemaScenePath,
     path: z.string().min(1).describe('cc.LODGroup component path, e.g. "Root/LOD/cc.LODGroup"'), // cc.LODGroup 组件路径
     record: z.boolean().optional().describe('Whether to record undo, defaults to true'), // 是否记录 undo，默认 true
     saveScene: z.boolean().optional().describe('Save the open scene/prefab after the mutation. Defaults to true in text-format projects, false otherwise.'),
@@ -147,10 +151,12 @@ export const SchemaRecalculateLODGroupBoundsOptions = z.object({
 export const SchemaLODGroupBoundsResult = z.object({
     localBoundaryCenter: Vec3Type.describe('Recalculated local boundary center'), // 重算后的局部边界中心
     objectSize: z.number().describe('Recalculated object size'), // 重算后的对象尺寸
+    sourceChange: SchemaSourceChange,
 }).describe('Recalculated cc.LODGroup bounds'); // 重算后的 cc.LODGroup 包围盒
 
 // Insert an LOD level // 插入 LOD 层级
 export const SchemaInsertLODOptions = z.object({
+    scenePath: SchemaScenePath,
     path: z.string().min(1).describe('cc.LODGroup component path, e.g. "Root/LOD/cc.LODGroup"'),
     index: z.number().int().nonnegative().describe('Insertion index, from 0 through the current lodCount'),
     screenUsagePercentage: z.number().gt(0).max(1).optional()
@@ -161,6 +167,7 @@ export const SchemaInsertLODOptions = z.object({
 
 // Erase an LOD level // 删除 LOD 层级
 export const SchemaEraseLODOptions = z.object({
+    scenePath: SchemaScenePath,
     path: z.string().min(1).describe('cc.LODGroup component path, e.g. "Root/LOD/cc.LODGroup"'),
     index: z.number().int().nonnegative().describe('Index of the LOD level to erase'),
     record: z.boolean().optional().describe('Whether to record undo, defaults to true'),
@@ -175,6 +182,7 @@ export const SchemaQueryLODGroupRelativeHeightOptions = z.object({
 export const SchemaLODGroupLevelsResult = z.object({
     lodCount: z.number().int().nonnegative().describe('Current number of LOD levels'),
     screenUsagePercentages: z.array(z.number()).describe('Screen usage percentages in LOD order'),
+    sourceChange: SchemaSourceChange,
 }).describe('Current cc.LODGroup level state');
 
 export const SchemaLODGroupRelativeHeightResult = z.number().finite()

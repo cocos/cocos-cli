@@ -566,7 +566,7 @@ describe('Codec regressions', () => {
             metaManager: { read: jest.fn() },
             infoManager: { add: jest.fn() },
         };
-        const texAsset = {
+        const texAsset: any = {
             uuid: 'aaaaaaaa-2222-4222-8222-222222222222',
             url: 'db://assets/unaliased.png',
             source: texPath,
@@ -672,11 +672,13 @@ describe('Codec regressions', () => {
                 expect(tplOut).not.toMatch(/^\s+id:/m);
             }
 
-            // `_ensureEagerAlias` writes alias AND syncs `db.metaManager.read` + `db.infoManager.add` with live mtimeMs!
+            // The import has finished in memory but its .meta is not saved yet: assigning the alias must not read the file back.
+            texAsset.meta.imported = true;
             (assetManager as any)._ensureEagerAlias(texAsset);
             const updatedMeta = JSON.parse(readFileSync(texMetaPath, 'utf8'));
             expect(updatedMeta.userData.alias).toBe('unaliased');
-            expect(fakeDb.metaManager.read).toHaveBeenCalledWith(texMetaPath);
+            expect(texAsset.meta).toEqual({ importer: 'image', imported: true, userData: { alias: 'unaliased' } });
+            expect(fakeDb.metaManager.read).not.toHaveBeenCalled();
             expect(fakeDb.infoManager.add).toHaveBeenCalledWith(texMetaPath, statSync(texMetaPath).mtimeMs);
         } finally {
             dropLiveAliasIndex(fakeDb);

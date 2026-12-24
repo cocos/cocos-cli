@@ -110,6 +110,7 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
     private _task: IReflectionProbeTaskState = this._idleTask();
     private _baking = false;
     private _cancelRequested = false;
+    private _sceneFileStale = false;
     private _taskReady?: () => void;
     private _batchProbes?: IReflectionProbeDescriptor[];
     private _batchSelection?: IRemoteRendererSelection;
@@ -333,6 +334,7 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
             this._assertNotCancelled();
             this._task.current = { nodePath, componentUuid };
             this._publish();
+            await this._assertSceneFileFresh(sceneUrl);
             const prepared = await Rpc.getInstance().request(
                 'reflectionProbeBakeHost',
                 'prepare',
@@ -351,6 +353,7 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
                     saveScene: options.saveScene !== false,
                     timeoutMs: Math.max(1, deadline - Date.now()),
                 };
+                await this._assertSceneFileFresh(sceneUrl);
                 await this.applyBakedCubemap(applyOptions);
                 await Rpc.getInstance().request('reflectionProbeBakeHost', 'commit', [{
                     operationId: prepared.operationId,
@@ -390,6 +393,18 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
                 this._publish(`Reflection probe failed: ${nodePath}: ${message}`, 'error');
             }
             this.broadcast('reflection-probe:bake-end', nodePath, message);
+            throw error;
+        }
+    }
+
+    /** A text scene edited meanwhile cannot take the result, so no further cubemap may replace one on disk. */
+    private async _assertSceneFileFresh(sceneUrl: string): Promise<void> {
+        const uuid = this._getSceneIdentity()?.sceneUuid;
+        if (!uuid || !/\.tscene$/i.test(sceneUrl)) return;
+        try {
+            await Rpc.getInstance().request('textAssetHost', 'assertToolWriteFresh', [uuid]);
+        } catch (error) {
+            this._sceneFileStale = true;
             throw error;
         }
     }
@@ -958,7 +973,8 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
 
     private _isBatchFatalError(error: unknown): boolean {
         const message = this._errorMessage(error);
-        return this._isUnknownRemoteApplyState(error)
+        return this._sceneFileStale
+            || this._isUnknownRemoteApplyState(error)
             || message.includes('selected for the reflection-probe batch is no longer available')
             || message.includes('that captured the reflection probe is no longer connected')
             || message.includes('WebGL scene changed during reflection-probe bake')
@@ -975,6 +991,7 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
         if (owner && gfx.deviceManager.gfxDevice.gfxAPI !== gfx.API.UNKNOWN) { this.assertSceneIdentity(owner); }
         this._baking = true;
         this._cancelRequested = false;
+        this._sceneFileStale = false;
         this._task = { ...this._idleTask(), taskId: globalThis.crypto.randomUUID(), source: owner, status };
         this._publish(status === 'clearing' ? 'Clearing reflection-probe bake data.' : 'Reflection-probe bake started.');
         try {

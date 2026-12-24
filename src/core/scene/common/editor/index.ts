@@ -57,6 +57,8 @@ export interface IEditorHostService {
     queryReclaimBlockers(): Promise<ISceneReclaimBlockers>;
     /** Keeps `querySyncState().generation` increasing across worker restarts. */
     seedSessionGeneration(generation: number): void;
+    /** The document as saving it now would send it. */
+    querySaveData(): Promise<string>;
 }
 
 export interface IEditorService extends IServiceEvents {

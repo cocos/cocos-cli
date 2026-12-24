@@ -214,9 +214,25 @@ function canonicalizeInstances(head: LiveObject, root: LiveObject, expander: Pre
                 return segs.join('.');
             };
             const allPropOverrides = [...list(object.propertyOverrides), ...(foldedOverrides.get(object) ?? [])];
+            // The engine ignores overrides of elements beyond the final list length, and the encoder leaves them out.
+            const pathOf = (entry: LiveObject): string[] => {
+                const target = resolveIn(object, entry.targetInfo);
+                const path = Array.isArray(entry.propertyPath) ? entry.propertyPath.map(String) : [];
+                return [localKey(entry.targetInfo, object), ...(target ? storage(target, path) : path)];
+            };
+            const lengths = new Map<string, number>();
+            for (const ref of allPropOverrides) {
+                const entry = deref(ref);
+                const path = entry && resolves(entry.targetInfo) ? pathOf(entry) : [];
+                if (path.at(-1) === 'length' && typeof entry!.value === 'number') lengths.set(JSON.stringify(path.slice(0, -1)), entry!.value);
+            }
+            const outOfBounds = (entry: LiveObject) => {
+                const path = lengths.size ? pathOf(entry) : [];
+                return path.some((segment, i) => i > 1 && /^\d+$/.test(segment) && Number(segment) >= (lengths.get(JSON.stringify(path.slice(0, i))) ?? Infinity));
+            };
             object.propertyOverrides = byKey(allPropOverrides.filter(ref => {
                 const entry = deref(ref);
-                if (!entry || !resolves(entry.targetInfo)) return false;
+                if (!entry || !resolves(entry.targetInfo) || outOfBounds(entry)) return false;
                 if (synthesizedFolded.has(entry)) return true;
                 return !dead(resolveIn(object, entry.targetInfo), entry.propertyPath);
             }).map(ref => {

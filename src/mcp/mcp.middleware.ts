@@ -9,7 +9,7 @@ import { join } from 'path';
 import { ResourceManager } from './resources';
 import { HTTP_STATUS } from '../api/base/schema-base';
 import type { McpContribution } from './contribution';
-import { loadPackContributions } from '../core/packs';
+import { loadPackContributions, requirePackModule } from '../core/packs';
 import type { HttpStatusCode } from '../api/base/schema-base';
 import stripAnsi from 'strip-ansi';
 import { zodToJsonSchema } from 'zod-to-json-schema';
@@ -20,7 +20,9 @@ import {
 } from './tool-call-context';
 import type { McpRequestHeaders } from './tool-call-context';
 import { type ProjectFormatMode } from '../core/tscene/format-registry';
-import { resolveMcpFormatMode, shouldExposeDecoratorTool, shouldExposeTsceneCustomTool } from './project-mode';
+import {
+    describeTool, listedParamSchema, resolveMcpFormatMode, shouldExposeDecoratorTool, shouldExposeTsceneCustomTool,
+} from './project-mode';
 import {
     createTsceneMcpTools,
     type CustomMcpToolDefinition,
@@ -29,6 +31,15 @@ import {
 
 export function isToolErrorCode(code: unknown): boolean {
     return typeof code === 'number' && code >= 500 && code < 600;
+}
+
+/** An editor drives the scene itself, so its view is there for the preview tools to act on. */
+function hasHostEditor(): boolean {
+    try {
+        return requirePackModule<typeof import('../core/scene/main-process/rpc')>('scene', 'core/scene/main-process/rpc').Rpc.hasCustomProvider();
+    } catch {
+        return false;
+    }
 }
 
 interface McpToolHandlerExtra {
@@ -107,10 +118,14 @@ export class McpMiddleware {
         return resolveMcpFormatMode(this.getProjectPath());
     }
 
+    private exposes(toolName: string, mode: ProjectFormatMode): boolean {
+        return shouldExposeDecoratorTool(toolName, mode, mode === 'text' && hasHostEditor());
+    }
+
     public getExposedToolNames(): string[] {
         const mode = this.getFormatMode();
         const decoratorNames = Array.from(toolRegistry.keys()).filter((toolName) =>
-            shouldExposeDecoratorTool(toolName, mode),
+            this.exposes(toolName, mode),
         );
         const customNames = this.customTools
             .filter((tool) => shouldExposeTsceneCustomTool(tool.name, mode))
@@ -172,7 +187,7 @@ export class McpMiddleware {
                     inputSchemaFields,
                     withMcpToolCallContext(async (args) => {
                         const mode = this.getFormatMode();
-                        if (!shouldExposeDecoratorTool(toolName, mode)) {
+                        if (!this.exposes(toolName, mode)) {
                             const errorResult: { code: HttpStatusCode; reason: string } = {
                                 code: HTTP_STATUS.BAD_REQUEST,
                                 reason: `Tool "${toolName}" is not available in ${mode} scene format mode.`,
@@ -297,14 +312,15 @@ export class McpMiddleware {
         this.server.server.setRequestHandler(ListToolsRequestSchema, async () => {
             const mode = this.getFormatMode();
             const decoratorTools = Array.from(toolRegistry.entries())
-                .filter(([toolName]) => shouldExposeDecoratorTool(toolName, mode))
+                .filter(([toolName]) => this.exposes(toolName, mode))
                 .map(([toolName, { meta }]) => {
                 const inputSchemaFields: Record<string, z.ZodTypeAny> = {};
                 meta.paramSchemas
                     .sort((a, b) => a.index - b.index)
                     .forEach(param => {
-                        if (param.name) {
-                            inputSchemaFields[param.name] = param.schema;
+                        const schema = param.name ? listedParamSchema(toolName, param.schema, mode) : undefined;
+                        if (param.name && schema) {
+                            inputSchemaFields[param.name] = schema;
                         }
                     });
                 
@@ -319,7 +335,7 @@ export class McpMiddleware {
                 return {
                     name: toolName,
                     title: meta.title || toolName,
-                    description: meta.description || `Tool: ${toolName}`,
+                    description: describeTool(toolName, meta.description || `Tool: ${toolName}`, mode),
                     inputSchema: geminiInputSchema,
                     outputSchema: geminiOutputSchema
                 };

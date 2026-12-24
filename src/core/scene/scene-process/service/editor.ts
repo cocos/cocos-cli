@@ -387,6 +387,18 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
         throw new Error('[querySceneSerializedData] 当前没有打开场景');
     }
 
+    /** What saving the open scene or prefab would send now. Only the host's text scene sessions read it. */
+    private flushPendingOverrides(): void {
+        queryRegisteredService<{ flushPendingOverrides?(): void }>('Prefab')?.flushPendingOverrides?.();
+    }
+
+    async querySaveData(): Promise<string> {
+        const editor = this.currentEditorUuid && this.editorMap.get(this.currentEditorUuid);
+        this.flushPendingOverrides();
+        if (editor instanceof SceneEditor || editor instanceof PrefabEditor) return editor.serializeCurrent();
+        throw new Error('No scene or prefab is currently open.');
+    }
+
     /** Internal transport snapshot; deliberately not exposed as an MCP tool. */
     queryRenderSnapshot(): SceneRenderSnapshot | null {
         const root = this.getRootNode();
@@ -727,6 +739,7 @@ export class EditorService extends BaseService<IEditorEvents> implements IEditor
             if (this.isRuntimeSceneAdopted) {
                 throw Object.assign(new Error('预览运行期间不支持保存场景，请退出预览后再保存'), { code: 'RUNTIME_SCENE' });
             }
+            this.flushPendingOverrides();
             const expected = readExpectedCanvas(params);
             const checkConflict = params.checkConflict ?? this.implicitSaveCheckConflict;
             const strict = (this.implicitSaveCheckConflict && checkConflict) || params.expectedDigest !== undefined;

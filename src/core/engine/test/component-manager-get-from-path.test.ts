@@ -50,6 +50,14 @@ describe('ComponentManager 组件路径前导 / 归一化', () => {
             expect(manager.getComponentFromPath('/Canvas/cc.Label')).toBe(c1);
         });
 
+        it('clear 之后，重新打开的文档沿用同一路径并命中新组件', () => {
+            addComponent('old', 'Canvas', 'cc.Label');
+            manager.clear();
+            expect(() => manager.getComponentFromPath('Canvas/cc.Label')).toThrow();
+            const reopened = addComponent('new', 'Canvas', 'cc.Label');
+            expect(manager.getComponentFromPath('Canvas/cc.Label')).toBe(reopened);
+        });
+
         it('多前导 / 也命中', () => {
             const c1 = addComponent('c1', 'Canvas', 'cc.Label');
             expect(manager.getComponentFromPath('//Canvas/cc.Label')).toBe(c1);

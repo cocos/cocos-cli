@@ -277,7 +277,13 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         nodeOperation.onEditorOpened();
     }
 
+    /** Overrides are recorded up to 200 ms after an edit. A save must not run ahead of them. */
+    public flushPendingOverrides() {
+        nodeOperation._timerUtil.flush();
+    }
+
     public onEditorDisposed() {
+        nodeOperation._timerUtil.clear();
         this._deferredDiskReloadEvents.clear();
         this._softReload.invalidate();
     }

@@ -501,6 +501,11 @@ export class Weapon extends Component {
         expect(Object.keys(result.builtinClasses).length).toBeGreaterThanOrEqual(350);
         expect(result.failedModules).toEqual([]);
         expect(result.builtinClasses['cc.Sprite']).toBeDefined();
+        // Declared with a bare @serializable: a baked scene that uses them could not be built without a type.
+        for (const [cid, field, type] of [
+            ['cc.ModelBakeSettings', 'texture', 'cc.Texture2D'], ['cc.TerrainBlockLightmapInfo', 'texture', 'cc.Texture2D'],
+            ['cc.TerrainLayer', 'normalMap', 'cc.Texture2D'], ['cc.RichText', '_userDefinedFont', 'cc.TTFFont'],
+        ]) expect(result.builtinClasses[cid].fields[field].type).toEqual({ kind: 'class', cid: type });
     });
 });
 

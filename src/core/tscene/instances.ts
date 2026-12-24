@@ -8,6 +8,18 @@ import { children, components, deref, getTarget, isLiveObject, LiveObject, LiveR
  */
 export interface Override { path: string[]; value: Json }
 
+/** An editor keeps the overrides of removed array elements. The engine ignores them, so they are not content. */
+function dropOutOfBounds(byPath: Map<string, Override>): void {
+    for (const { path, value } of [...byPath.values()]) {
+        if (path.at(-1) !== 'length' || typeof value !== 'number') continue;
+        const array = path.slice(0, -1);
+        for (const [key, { path: other }] of byPath) {
+            const index = other[array.length];
+            if (/^\d+$/.test(index ?? '') && Number(index) >= value && array.every((segment, i) => segment === other[i])) byPath.delete(key);
+        }
+    }
+}
+
 export interface InstanceLayout {
     readonly expander: PrefabExpander;
     readonly live: LiveObject[];
@@ -134,6 +146,7 @@ export function buildInstanceLayout(objects: JsonObject[], rootIndex: number, lo
             byPath.set(key, { path, value: (objects[index] as JsonObject).value ?? null });
             overrides.set(target, byPath);
         }
+        for (const byPath of overrides.values()) dropOutOfBounds(byPath);
         for (const ref of list(instance.removedComponents)) {
             const component = resolve(ref);
             const owner = deref(component?.node);

@@ -1,10 +1,12 @@
 import { z } from 'zod';
+import { SchemaScenePath, SchemaSourceChange } from './text-scene-tool';
 
 export const SchemaReflectionProbeSceneIdentity = z.object({
     runtimeId: z.string().min(1), sceneUuid: z.string().min(1), generation: z.number().int().nonnegative(),
 });
 
 export const SchemaReflectionProbeBakeOptions = z.object({
+    scenePath: SchemaScenePath,
     source: SchemaReflectionProbeSceneIdentity.optional(),
     nodePath: z.string().trim().min(1).describe('Path of the node containing cc.ReflectionProbe in the active Pink/browser scene'),
     saveScene: z.boolean().optional().default(true).describe('Save the same live scene after hot-applying the cubemap'),
@@ -19,9 +21,11 @@ export const SchemaReflectionProbeBakeResult = z.object({
     cubemapUuid: z.string(),
     cubemapUrl: z.string(),
     fastBake: z.boolean(),
+    sourceChange: SchemaSourceChange,
 }).describe('Reflection probe bake result');
 
 export const SchemaReflectionProbeBakeAllOptions = z.object({
+    scenePath: SchemaScenePath,
     source: SchemaReflectionProbeSceneIdentity.optional(),
     componentUuids: z.array(z.string().trim().min(1)).nonempty().optional()
         .describe('Explicit reflection-probe component UUIDs; cannot be combined with nodePaths'),
@@ -47,9 +51,11 @@ export const SchemaReflectionProbeBakeAllResult = z.object({
     results: z.array(SchemaReflectionProbeBakeResult),
     failures: z.array(SchemaReflectionProbeBakeFailure),
     durationMs: z.number().nonnegative(),
+    sourceChange: SchemaSourceChange,
 }).describe('Bake-all reflection probe result');
 
 export const SchemaReflectionProbeClearOptions = z.object({
+    scenePath: SchemaScenePath,
     source: SchemaReflectionProbeSceneIdentity.optional(),
     saveScene: z.boolean().optional().default(true)
         .describe('Save the active scene once after all cubemap bindings are cleared'),
@@ -74,6 +80,7 @@ export const SchemaReflectionProbeClearResult = z.object({
     deletedAssetUrls: z.array(z.string()),
     failures: z.array(SchemaReflectionProbeClearFailure),
     durationMs: z.number().nonnegative(),
+    sourceChange: SchemaSourceChange,
 }).describe('Clear-all reflection probe result');
 
 export type TReflectionProbeBakeOptions = z.infer<typeof SchemaReflectionProbeBakeOptions>;
@@ -93,6 +100,7 @@ export const SchemaReflectionProbeTaskState = z.object({
     results: z.array(SchemaReflectionProbeBakeResult), failures: z.array(SchemaReflectionProbeBakeFailure),
     error: z.string().optional(),
     logs: z.array(z.object({ id: z.number(), timestamp: z.number(), level: z.enum(['info', 'error']), message: z.string() })),
+    sourceChange: SchemaSourceChange,
 });
 export const SchemaReflectionProbeCancelOptions = z.object({ taskId: z.string().min(1), source: SchemaReflectionProbeSceneIdentity.optional() });
 export const SchemaReflectionProbeTaskQuery = z.object({ source: SchemaReflectionProbeSceneIdentity.optional() });
