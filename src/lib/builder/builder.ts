@@ -7,6 +7,7 @@ import type { BuildStageProgressCallback, IBuildCommandOption, IBuildResultData,
 import type { BuildConfiguration } from '../../core/builder/@types/config-export';
 import type { BuildCheckResult, PlatformBuildSchema, PlatformConfigItem } from '../../core/builder/@types/protected';
 import type { BuildCacheScope, ClearCacheOptions, ClearCacheResult } from '../../core/builder/cache';
+import type { BuildStageTask } from '../../core/builder/worker/builder/stage-task-manager';
 import { importPackModule } from '../../core/packs';
 
 export type * from '../../core/builder/@types/private';
@@ -50,7 +51,7 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
     return builder.executeBuildStageTask(taskId, stageName, options, onProgress);
 }
 
-export async function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions) {
+export async function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions): Promise<BuildStageTask> {
     const builder = await import('../../core/builder');
     return builder.createBuildStageTask(taskId, stageName, options);
 }
@@ -102,6 +103,15 @@ export async function queryTextureCompressConfig() {
     return builder.queryTextureCompressConfig();
 }
 
+/**
+ * Replace the current Builder session's display names, keyed by platform ID.
+ * Omitted IDs use their registered names. Pass {} to clear all overrides.
+ */
+export async function updatePlatformDisplayNames(names: Record<string, string>): Promise<void> {
+    const builder = await import('../../core/builder');
+    builder.updatePlatformDisplayNames(names);
+}
+
 export async function queryPlatformConfig(): Promise<PlatformConfigItem[]> {
     const builder = await import('../../core/builder');
     return builder.queryPlatformConfig();
@@ -109,7 +119,8 @@ export async function queryPlatformConfig(): Promise<PlatformConfigItem[]> {
 
 export async function getPlatformBuildSchema(platform: Platform | string): Promise<PlatformBuildSchema> {
     const builder = await import('../../core/builder');
-    return builder.getPlatformBuildSchema(platform);
+    // Prepares the platform first: an encrypted platform package has no configuration to read before its key is fetched.
+    return builder.queryPlatformBuildSchema(platform);
 }
 
 export async function refreshDisplayI18nFields(): Promise<void> {

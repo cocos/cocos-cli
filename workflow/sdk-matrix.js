@@ -109,9 +109,24 @@ async function fileHash(file) {
     for await (const data of fs.createReadStream(file)) hash.update(data);
     return hash.digest('hex');
 }
-async function validFile(file, entry) {
-    try { const stat = await fsp.lstat(file); return stat.isFile() && !stat.isSymbolicLink() && stat.size === entry.bytes && await fileHash(file) === entry.sha256; }
-    catch { return false; }
+class SdkFileReadError extends Error {
+    constructor(relative, cause) {
+        const code = cause.code && !cause.message.includes(cause.code) ? cause.code + ': ' : '';
+        super(`Cannot read SDK file ${relative}: ${code}${cause.message}`, { cause });
+        this.code = cause.code;
+    }
+}
+async function fileMismatch(file, entry, { cached = false } = {}) {
+    try {
+        const stat = await fsp.lstat(file);
+        if (!stat.isFile()) return 'file type';
+        if (stat.size !== entry.bytes) return 'file size';
+        if (await fileHash(file) !== entry.sha256) return 'content SHA256';
+        if (!cached && process.platform !== 'win32' && (stat.mode & 0o777) !== entry.mode) return 'file permissions';
+    } catch (error) {
+        if (cached && error.code === 'ENOENT') return 'missing';
+        throw new SdkFileReadError(entry.path, error);
+    }
 }
 async function mapLimit(entries, action, limit = 12) {
     let next = 0;
@@ -119,7 +134,7 @@ async function mapLimit(entries, action, limit = 12) {
     await Promise.all(Array.from({ length: Math.min(limit, entries.length) }, async () => {
         while (!failure && next < entries.length) {
             const entry = entries[next++];
-            try { await action(entry); } catch (error) { failure = error; }
+            try { await action(entry); } catch (error) { failure ??= error; }
         }
     }));
     if (failure) throw failure;
@@ -131,7 +146,10 @@ async function checkArchiveContents(root, manifest) {
     const pending = [''];
     while (pending.length) {
         const dir = pending.pop();
-        for (const entry of await fsp.readdir(path.join(root, dir), { withFileTypes: true })) {
+        const entries = await fsp.readdir(path.join(root, dir), { withFileTypes: true }).catch(error => {
+            throw new SdkFileReadError(dir || '.', error);
+        });
+        for (const entry of entries) {
             const relative = dir ? dir + '/' + entry.name : entry.name;
             if (entry.isDirectory() && !entry.isSymbolicLink()) {
                 pending.push(relative);
@@ -148,11 +166,8 @@ async function verifySdkFiles(root, manifest, { strict = false } = {}) {
     // Local SDKs can have runtime caches. A distribution archive must match the manifest exactly.
     if (strict) await checkArchiveContents(root, manifest);
     await mapLimit(manifest.files, async entry => {
-        const file = path.join(root, entry.path);
-        if (!await validFile(file, entry)) throw new Error('SDK content SHA256 mismatch: ' + entry.path);
-        if (process.platform !== 'win32' && ((await fsp.stat(file)).mode & 0o777) !== entry.mode) {
-            throw new Error('SDK file permissions mismatch: ' + entry.path);
-        }
+        const mismatch = await fileMismatch(path.join(root, entry.path), entry);
+        if (mismatch) throw new Error(`SDK ${mismatch} mismatch: ${entry.path}`);
     });
 }
 async function materialize(descriptor, kind, cacheRoot, destination) {
@@ -166,9 +181,10 @@ async function materialize(descriptor, kind, cacheRoot, destination) {
     await mapLimit(metadata.files, async entry => {
         const stored = path.join(cache, entry.path);
         await fsp.mkdir(path.dirname(stored), { recursive: true });
-        if (!await validFile(stored, entry)) {
+        if (await fileMismatch(stored, entry, { cached: true })) {
             const data = await bytesAt(descriptor.location, entry.path);
-            if (data.length !== entry.bytes || sha(data) !== entry.sha256) throw new Error(`SDK content SHA256 mismatch: ${entry.path}`);
+            if (data.length !== entry.bytes) throw new Error(`SDK file size mismatch: ${entry.path}`);
+            if (sha(data) !== entry.sha256) throw new Error(`SDK content SHA256 mismatch: ${entry.path}`);
             const temp = `${stored}.${crypto.randomUUID()}.tmp`;
             await fsp.writeFile(temp, data, { flag: 'wx' });
             await fsp.rename(temp, stored);
@@ -270,4 +286,4 @@ async function main() {
     process.exitCode = report.status === 'passed' ? 0 : 1;
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { validateCatalog, loadCatalog, selectEngines, describeArtifact, validateManifest, verifySdkFiles, materialize, runMatrix, executePair, safeFile };
+module.exports = { validateCatalog, loadCatalog, selectEngines, describeArtifact, validateManifest, verifySdkFiles, SdkFileReadError, materialize, runMatrix, executePair, safeFile };

@@ -1,0 +1,88 @@
+const mockEnsureEnginePlatform = jest.fn(async (_platform: string) => [] as string[]);
+const mockBuildTask = jest.fn();
+const mockCheckPlatform = jest.fn(() => true);
+
+jest.mock('../../engine/parts', () => ({ ensureEnginePlatform: mockEnsureEnginePlatform }));
+
+jest.mock('fs-extra', () => ({}));
+
+jest.mock('../manager/plugin', () => ({
+    pluginManager: {
+        ensurePlatform: jest.fn(async () => true),
+        usePlatformKey: jest.fn(async () => undefined),
+        getOptionsByPlatform: jest.fn(async () => ({})),
+        checkPlatform: mockCheckPlatform,
+        checkOptions: jest.fn(async (options: object) => options),
+    },
+}));
+
+jest.mock('../share/builder-config', () => ({
+    __esModule: true,
+    default: { projectRoot: 'project-root', projectTempDir: 'project-root/temp' },
+}));
+
+jest.mock('../share/common-options-validator', () => ({ fillIncludeModulesFromProjectConfig: jest.fn() }));
+
+jest.mock('../../base/console', () => ({
+    newConsole: {
+        createLogSinkRestorer: jest.fn(() => jest.fn()),
+        record: jest.fn(),
+        buildStart: jest.fn(),
+        buildComplete: jest.fn(),
+        progress: jest.fn(),
+        error: jest.fn(),
+    },
+}));
+
+jest.mock('../../base/utils', () => ({
+    __esModule: true,
+    default: { Path: { resolveToRaw: jest.fn((path: string) => path), resolveToUrl: jest.fn((path: string) => `project://${path}`) } },
+}));
+
+jest.mock('../../assets/manager/asset', () => ({ __esModule: true, default: { queryAsset: jest.fn() } }));
+
+jest.mock('../worker/builder', () => ({
+    BuildTask: jest.fn().mockImplementation((id: string, options: object) => {
+        mockBuildTask(id, options);
+        return { id, options, on: jest.fn(), run: jest.fn(async () => true), error: undefined, buildExitRes: { code: 0, dest: 'build/android', custom: {} } };
+    }),
+}));
+
+describe('createBuildTask', () => {
+    let consoleDebug: jest.SpyInstance;
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        mockCheckPlatform.mockReturnValue(true);
+        consoleDebug = jest.spyOn(console, 'debug').mockImplementation(() => {});
+    });
+
+    afterEach(() => { consoleDebug.mockRestore(); });
+
+    it('installs the engine parts of the platform before the task exists, for callers that run the task themselves', async () => {
+        const { createBuildTask } = await import('../index');
+
+        const task = await createBuildTask('android' as any);
+        expect(task.id).toEqual(expect.any(String));
+        expect(mockEnsureEnginePlatform.mock.calls).toEqual([['android']]);
+        expect(mockEnsureEnginePlatform.mock.invocationCallOrder[0]).toBeLessThan(mockBuildTask.mock.invocationCallOrder[0]);
+
+        // 分包装不上：不创建任务
+        jest.clearAllMocks();
+        mockEnsureEnginePlatform.mockRejectedValueOnce(new Error('Engine registry has no part native-android'));
+        await expect(createBuildTask('android' as any)).rejects.toThrow('Engine registry has no part native-android');
+        expect(mockBuildTask).not.toHaveBeenCalled();
+    });
+
+    it('checks once when build() creates the task, and reports a failed install as a failed build', async () => {
+        const { build } = await import('../index');
+
+        expect(await build('android' as any)).toMatchObject({ code: 0 });
+        expect(mockEnsureEnginePlatform.mock.calls).toEqual([['android']]);
+
+        jest.clearAllMocks();
+        mockEnsureEnginePlatform.mockRejectedValueOnce(new Error('Engine registry has no part native-android'));
+        expect(await build('android' as any)).toEqual({ code: 34, reason: 'Engine registry has no part native-android' });
+        expect(mockBuildTask).not.toHaveBeenCalled();
+    });
+});

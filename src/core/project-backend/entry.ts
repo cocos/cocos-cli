@@ -6,6 +6,10 @@ async function main() {
     const project = process.argv[2];
     if (!project) throw new Error('Project path is required');
     const options = JSON.parse(process.argv[3] ?? '{}');
+    if (options.language) {
+        const { default: i18n } = await import('../base/i18n');
+        await i18n.setLanguage(options.language);
+    }
     const { startServer } = await importPackModule<typeof import('../../mcp/start-server')>('mcp', 'mcp/start-server');
     const backend = await startServer(project, options.port, {
         sceneSessionOrigins: options.allowedOrigins,

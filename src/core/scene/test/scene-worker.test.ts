@@ -22,6 +22,11 @@ jest.mock('child_process', () => ({
     spawnSync: (...args: any[]) => mockSpawnSync(...args),
 }));
 
+// start 先装场景要读的引擎分包；这里只测进程的启停，分包那一步在 scene-worker-engine-parts.test.ts 里测
+jest.mock('../../engine/parts', () => ({
+    ensureEngineParts: jest.fn(async () => []),
+}));
+
 jest.mock('../../../server', () => ({
     getServerUrl: jest.fn(() => 'http://localhost:7456'),
 }));
@@ -53,6 +58,11 @@ class MockChildProcess extends EventEmitter {
     kill = jest.fn();
     stdout = new EventEmitter();
     stderr = new EventEmitter();
+}
+
+// start 在 fork 之前要等引擎分包和端口，等的步数不固定：等到 fork 过了，再替场景进程发消息
+async function untilForked(): Promise<void> {
+    while (!mockFork.mock.calls.length) await new Promise(resolve => setImmediate(resolve));
 }
 
 function createEpipeError(): NodeJS.ErrnoException {
@@ -246,7 +256,7 @@ describe('SceneWorker', () => {
         }));
 
         const startPromise = worker.start('/engine', '/project');
-        await Promise.resolve();
+        await untilForked();
 
         process.emit('message', SceneReadyChannel);
 
@@ -300,7 +310,7 @@ describe('SceneWorker', () => {
         mockFork.mockReturnValue(process);
 
         const startPromise = worker.start('/engine', '/project');
-        await Promise.resolve();
+        await untilForked();
         process.emit('message', SceneReadyChannel);
         await expect(startPromise).resolves.toBe(true);
 

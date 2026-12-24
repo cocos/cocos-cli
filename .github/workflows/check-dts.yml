@@ -4,8 +4,19 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
 
+# Only supersede automatic checks for this PR. Comments and manual reruns stay independent.
+concurrency:
+  group: >-
+    check-dts-${{ github.event_name == 'pull_request' && github.run_attempt == 1 &&
+    (github.event.action != 'edited' || github.event.changes.title || github.event.changes.base) &&
+    format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: true
+
 jobs:
   check-dts:
+    # A description edit must not replace a previous check-dts result with a skipped check.
+    name: ${{ (github.event.action != 'edited' || github.event.changes.title || github.event.changes.base) && 'check-dts' || 'Ignore PR description edit' }}
+    if: github.event.action != 'edited' || github.event.changes.title || github.event.changes.base
     runs-on: windows-latest
 
     steps:
@@ -23,6 +34,8 @@ jobs:
 
       - name: Setup environment
         uses: ./.github/actions/setup-env
+        with:
+          cache-engine-compile: 'true'
         env:
           MINIMAL_DOWNLOAD_TOOLS: 'true'
 

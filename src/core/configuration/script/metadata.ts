@@ -72,7 +72,10 @@ export type IConfigurationItem =
         required?: string[];
     });
 
-export function createPropertySchema(schema: ICocosConfigurationPropertySchema): ICocosConfigurationPropertySchema {
+export function createPropertySchema(
+    schema: ICocosConfigurationPropertySchema,
+    translate: (value: string | undefined) => string | undefined = translateMetadataText,
+): ICocosConfigurationPropertySchema {
     const {
         title,
         description,
@@ -85,25 +88,25 @@ export function createPropertySchema(schema: ICocosConfigurationPropertySchema):
 
     const result: ICocosConfigurationPropertySchema = {
         ...base,
-        title: translateMetadataText(title),
-        description: translateMetadataText(description),
-        enumDescriptions: enumDescriptions?.map((value) => translateMetadataText(value) ?? value),
+        title: translate(title),
+        description: translate(description),
+        enumDescriptions: enumDescriptions?.map((value) => translate(value) ?? value),
     };
 
     if (properties) {
         result.properties = Object.fromEntries(
-            Object.entries(properties).map(([key, value]) => [key, createPropertySchema(value)])
+            Object.entries(properties).map(([key, value]) => [key, createPropertySchema(value, translate)])
         );
     }
 
     if (items) {
         result.items = Array.isArray(items)
-            ? items.map((item) => createPropertySchema(item))
-            : createPropertySchema(items);
+            ? items.map((item) => createPropertySchema(item, translate))
+            : createPropertySchema(items, translate);
     }
 
     if (typeof additionalProperties === 'object') {
-        result.additionalProperties = createPropertySchema(additionalProperties);
+        result.additionalProperties = createPropertySchema(additionalProperties, translate);
     } else if (typeof additionalProperties === 'boolean') {
         result.additionalProperties = additionalProperties;
     }

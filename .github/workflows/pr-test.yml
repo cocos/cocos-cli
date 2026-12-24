@@ -6,11 +6,20 @@ on:
   issue_comment:
     types: [created]
 
+# Only supersede automatic checks for this PR. Comments and manual reruns stay independent.
+concurrency:
+  group: >-
+    pr-test-${{ github.event_name == 'pull_request' && github.run_attempt == 1 &&
+    (github.event.action != 'edited' || github.event.changes.title || github.event.changes.base) &&
+    format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: true
+
 jobs:
   check-changes:
     # 检查是否有需要运行 pr-test 的文件变更
     if: |
-      github.event_name == 'pull_request' ||
+      (github.event_name == 'pull_request' &&
+        (github.event.action != 'edited' || github.event.changes.title || github.event.changes.base)) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, 'rerun pr test'))
     runs-on: ubuntu-latest
     outputs:
@@ -93,12 +102,19 @@ jobs:
       
       - name: Setup environment
         uses: ./.github/actions/setup-env
+        with:
+          cache-engine-compile: 'true'
         env:
           MINIMAL_DOWNLOAD_TOOLS: 'true'
 
       - name: Type check
         id: type-check
         run: npx tsc -b
+
+      - name: Test the command entry and CLI components
+        run: |
+          npm run generate:commands
+          npm run test:cli-components
 
       - name: Build simulator runtime artifacts
         run: npm run build:simulator:runtime

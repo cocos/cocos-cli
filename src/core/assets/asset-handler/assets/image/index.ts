@@ -18,7 +18,7 @@ import utils from '../../../../base/utils';
 
 export const ImageHandler: AssetHandler = {
     displayName: 'i18n:ENGINE.assets.image.label',
-    description: 'i18n:ENGINE.assets.image.description',
+    description: 'i18n:importer.property_schema.image.description',
     // Handler 的名字，用于指定 Handler as 等
     name: 'image',
 

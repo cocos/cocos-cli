@@ -22,6 +22,7 @@ packages/engine-compiler/dist/**/*.map
 # ===========================================
 # 配置文件
 # ===========================================
+.vscodeignore
 tsconfig.json
 packages/engine-compiler/tsconfig.json
 **/eslint.config.*
@@ -80,12 +81,13 @@ docs/dev/**
 # ===========================================
 # 工作流和脚本
 # ===========================================
-workflow/!(postinstall|utils|compiler-engine|install-engine|node-gyp-rebuild|build-simulator|build-simulator-runtime|simulator-artifact|engine-path|engine-compatibility|engine-diagnostics).js
+workflow/!(postinstall|utils|compiler-engine|install-engine|node-gyp-rebuild|build-simulator|build-simulator-runtime|simulator-artifact|engine-path|engine-parts|engine-compatibility|engine-diagnostics).js
 workflow/release-extension.cjs
 workflow/release-macos-sign.cjs
 workflow/release-platform-npm.cjs
 workflow/republish-platform-npm.cjs
 workflow/platform-npm-record.cjs
+workflow/pink-build-entries.cjs
 workflow/test/release-extension.test.cjs
 workflow/test/release-macos-sign.test.cjs
 workflow/test/republish-platform-npm.test.cjs

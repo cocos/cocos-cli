@@ -2,6 +2,7 @@ import project from '../../../project';
 import { isPathAllowedByProjectFormat, resolveFreshProjectFormatMode, resolveProjectFormatMode, type ProjectFormatMode } from '../../../tscene/format-registry';
 import type { IAssetInfo } from '../../../assets/@types/public';
 import type { IPreviewSettingsResult } from '../../../builder/@types/private/index';
+import { CURRENT_SCENE_SNAPSHOT, needsSavedLaunchScene } from './launch-scene';
 
 const INTERNAL_PREFIX = 'db://internal/';
 const TEMPLATE_PREFIX = 'db://internal/default_file_content/';
@@ -115,7 +116,7 @@ async function getCachedSettings(startScene: string, sceneEditor: boolean, optio
     const { assetDBManager } = await import('../../../assets/index');
     if (!assetDBManager.ready) throw new PreviewNotReadyError();
     const requested = String(startScene ?? '').trim();
-    const strict = !sceneEditor && requested.length > 0 && options?.strictStartScene !== false;
+    const strict = !sceneEditor && requested.length > 0 && requested !== CURRENT_SCENE_SNAPSHOT && options?.strictStartScene !== false;
     const projectPath = project.path;
     const mode = sceneEditor || !projectPath ? 'json' : resolveProjectFormatMode(projectPath);
     if (strict) await resolveExplicitStartScene(requested, projectPath, mode);
@@ -174,9 +175,9 @@ async function generatePreviewSettings(
     let result: IPreviewSettingsResult;
     try {
         // 只引用构建器里和预览共用的那一层，不引用产出文件的 builder/index
-        const { getPreviewSettings, queryDefaultBuildConfigByPlatform } = await import('../../../builder/core');
+        const { getPreviewSettings, queryRegisteredBuildConfigByPlatform } = await import('../../../builder/core');
         const { fillIncludeModulesFromProjectConfig } = await import('../../../builder/share/common-options-validator');
-        const tmp = await queryDefaultBuildConfigByPlatform('web-desktop');
+        const tmp = await queryRegisteredBuildConfigByPlatform('web-desktop');
         const options = JSON.parse(JSON.stringify(tmp));
         // 预览必须 debug=true，否则内置 bundle 加载即崩（Cannot read properties of undefined (reading 'cc.EffectAsset')）。
         // 原因：预览的 getPreviewSettings 只跑 data/setting task，不跑 bundle 构建，bundle 配置永远不经过
@@ -221,9 +222,22 @@ async function generatePreviewSettings(
                 break;
             }
             if (!effectiveScene) {
-                const fallback = sceneEditor ? eligibleScenes[0] : eligibleScenes.find(scene => isLaunchable(scene, mode, projectPath));
-                effectiveScene = fallback?.uuid ?? '';
+                if (sceneEditor) {
+                    effectiveScene = eligibleScenes[0]?.uuid ?? '';
+                } else {
+                    const { getDefaultScenes } = await import('../../../builder/share/common-options-validator');
+                    const preferred = new Set(getDefaultScenes().filter(s => !s.bundle).map(s => s.uuid));
+                    const launchable = eligibleScenes.filter(scene => isLaunchable(scene, mode, projectPath));
+                    effectiveScene = (launchable.find(scene => preferred.has(scene.uuid)) ?? launchable[0])?.uuid ?? '';
+                }
             }
+        }
+        // PinK 0.0.2.4 在 launchScene 为空时仍会请求 /scene/.json；预览不得把空启动场景交给 boot。
+        // 场景编辑器路径不走该 boot，「在编辑器里运行」跑的是实时场景快照，这两种允许空。
+        if (!effectiveScene && needsSavedLaunchScene(startScene, sceneEditor)) {
+            throw new PreviewNotReadyError(
+                'No launchable start scene for preview. Configure a start scene outside custom Asset Bundles, or pass an explicit scene override.',
+            );
         }
         options.startScene = effectiveScene;
         (options as any).sceneEditor = sceneEditor;

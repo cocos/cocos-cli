@@ -1,7 +1,12 @@
 {
     "packs": {
-        "kernel": {
+        "entry": {
             "deps": [],
+            "paths": ["src/entry/"],
+            "commands": ["entry/command"]
+        },
+        "kernel": {
+            "deps": ["entry"],
             "paths": [
                 "src/cli.ts",
                 "src/index.ts",
@@ -11,19 +16,26 @@
                 "src/i18n/",
                 "src/lib/cli.ts",
                 "src/core/base/",
+                "src/core/auth/",
                 "src/core/packs/",
                 "src/core/project-backend/client.ts",
                 "src/core/project-backend/ownership.ts"
             ],
-            "commands": ["commands/doctor"]
+            "commands": [
+                "commands/doctor",
+                "commands/auth"
+            ]
         },
         "backend": {
-            "deps": ["kernel"],
+            "deps": [
+                "kernel"
+            ],
             "paths": [
                 "src/server/",
                 "src/core/configuration/",
                 "src/core/project/",
                 "src/core/engine/selection.ts",
+                "src/core/engine/parts/",
                 "src/core/engine/dynamic-metadata.ts",
                 "src/core/engine/module-config-defaults.ts",
                 "src/core/engine/features/render-config.json",
@@ -47,14 +59,27 @@
                 "src/lib/i18n/",
                 "src/lib/project/",
                 "src/lib/server/",
-                "src/commands/create.ts"
+                "src/commands/create.ts",
+                "src/commands/engine.ts"
             ],
-            "commands": ["commands/create"]
+            "commands": [
+                "commands/create",
+                "commands/engine"
+            ]
         },
         "engine": {
-            "deps": ["backend"],
-            "paths": ["src/core/engine/", "src/api/engine/", "src/lib/engine/"],
-            "entry": "core/engine/pack"
+            "deps": [
+                "backend"
+            ],
+            "paths": [
+                "src/core/engine/",
+                "src/api/engine/",
+                "src/lib/engine/"
+            ],
+            "entry": "core/engine/pack",
+            "engine": [
+                "core"
+            ]
         },
         "metadata": {
             "deps": ["engine"],
@@ -72,16 +97,29 @@
             "commands": ["commands/scene", "commands/validate"]
         },
         "scripting": {
-            "deps": ["engine"],
-            "paths": ["src/core/scripting/", "src/lib/scripting/"],
+            "deps": [
+                "engine"
+            ],
+            "paths": [
+                "src/core/scripting/",
+                "src/lib/scripting/"
+            ],
             "entry": "core/scripting/pack"
         },
         "simulator": {
-            "deps": ["engine"],
-            "paths": ["src/core/simulator/", "src/lib/simulator/"]
+            "deps": [
+                "engine"
+            ],
+            "paths": [
+                "src/core/simulator/",
+                "src/lib/simulator/"
+            ]
         },
         "asset-pipeline": {
-            "deps": ["tscene", "scripting"],
+            "deps": [
+                "tscene",
+                "scripting"
+            ],
             "paths": [
                 "src/core/assets/",
                 "src/core/filesystem/",
@@ -92,15 +130,23 @@
                 "src/lib/assets/"
             ],
             "entry": "core/assets/pack",
-            "mcp": ["api/assets/mcp"]
+            "mcp": [
+                "api/assets/mcp"
+            ]
         },
         "build-core": {
-            "deps": ["asset-pipeline"],
-            "paths": ["src/core/builder/"],
+            "deps": [
+                "asset-pipeline"
+            ],
+            "paths": [
+                "src/core/builder/"
+            ],
             "entry": "core/builder/core-pack"
         },
         "platform-web-desktop": {
-            "deps": ["build-core"],
+            "deps": [
+                "build-core"
+            ],
             "paths": [
                 "src/core/builder/platforms/web-desktop/package.json",
                 "src/core/builder/platforms/web-desktop/src/config.ts",
@@ -109,11 +155,20 @@
             ]
         },
         "preview": {
-            "deps": ["platform-web-desktop"],
-            "paths": ["src/core/scene/runtime/resources/"]
+            "deps": [
+                "platform-web-desktop"
+            ],
+            "paths": [
+                "src/core/scene/runtime/resources/"
+            ],
+            "engine": [
+                "browser-engine"
+            ]
         },
         "builder-common": {
-            "deps": ["build-core"],
+            "deps": [
+                "build-core"
+            ],
             "paths": [
                 "src/core/builder/index.ts",
                 "src/core/builder/pack.ts",
@@ -153,65 +208,130 @@
                 "commands/upload",
                 "commands/publish"
             ],
-            "mcp": ["mcp/hooks/builder.hook"]
+            "mcp": [
+                "mcp/hooks/builder.hook"
+            ]
         },
         "builder-web-common": {
-            "deps": ["builder-common"],
-            "paths": ["src/core/builder/platforms/web-common/"]
+            "deps": [
+                "builder-common"
+            ],
+            "paths": [
+                "src/core/builder/platforms/web-common/"
+            ]
         },
         "builder-web-desktop": {
-            "deps": ["builder-web-common", "platform-web-desktop"],
-            "paths": ["src/core/builder/platforms/web-desktop/"]
+            "deps": [
+                "builder-web-common",
+                "platform-web-desktop"
+            ],
+            "paths": [
+                "src/core/builder/platforms/web-desktop/"
+            ]
         },
         "builder-web-mobile": {
-            "deps": ["builder-web-common"],
-            "paths": ["src/core/builder/platforms/web-mobile/"]
+            "deps": [
+                "builder-web-common"
+            ],
+            "paths": [
+                "src/core/builder/platforms/web-mobile/"
+            ]
         },
         "builder-native-common": {
-            "deps": ["builder-common"],
-            "paths": ["src/core/builder/platforms/native-common/"]
+            "deps": [
+                "builder-common"
+            ],
+            "paths": [
+                "src/core/builder/platforms/native-common/"
+            ]
         },
         "builder-android": {
-            "deps": ["builder-native-common"],
-            "paths": ["src/core/builder/platforms/android/"]
+            "deps": [
+                "builder-native-common"
+            ],
+            "paths": [
+                "src/core/builder/platforms/android/"
+            ]
         },
         "builder-google-play": {
-            "deps": ["builder-native-common"],
-            "paths": ["src/core/builder/platforms/google-play/"]
+            "deps": [
+                "builder-native-common"
+            ],
+            "paths": [
+                "src/core/builder/platforms/google-play/"
+            ]
         },
         "builder-harmonyos-next": {
-            "deps": ["builder-native-common"],
-            "paths": ["src/core/builder/platforms/harmonyos-next/"]
+            "deps": [
+                "builder-native-common"
+            ],
+            "paths": [
+                "src/core/builder/platforms/harmonyos-next/"
+            ]
         },
         "builder-huawei-agc": {
-            "deps": ["builder-android"],
-            "paths": ["src/core/builder/platforms/huawei-agc/"]
+            "deps": [
+                "builder-android"
+            ],
+            "paths": [
+                "src/core/builder/platforms/huawei-agc/"
+            ]
         },
         "builder-ios": {
-            "deps": ["builder-native-common"],
-            "paths": ["src/core/builder/platforms/ios/"]
+            "deps": [
+                "builder-native-common"
+            ],
+            "paths": [
+                "src/core/builder/platforms/ios/"
+            ]
         },
         "builder-mac": {
-            "deps": ["builder-native-common"],
-            "paths": ["src/core/builder/platforms/mac/"]
+            "deps": [
+                "builder-native-common"
+            ],
+            "paths": [
+                "src/core/builder/platforms/mac/"
+            ]
         },
         "builder-ohos": {
-            "deps": ["builder-native-common"],
-            "paths": ["src/core/builder/platforms/ohos/"]
+            "deps": [
+                "builder-native-common"
+            ],
+            "paths": [
+                "src/core/builder/platforms/ohos/"
+            ]
         },
         "builder-windows": {
-            "deps": ["builder-native-common"],
-            "paths": ["src/core/builder/platforms/windows/"]
+            "deps": [
+                "builder-native-common"
+            ],
+            "paths": [
+                "src/core/builder/platforms/windows/"
+            ]
         },
         "mcp": {
-            "deps": ["backend"],
-            "paths": ["src/mcp/", "src/lib/mcp/", "src/commands/mcp-server.ts"],
+            "deps": [
+                "backend"
+            ],
+            "paths": [
+                "src/mcp/",
+                "src/lib/mcp/",
+                "src/commands/mcp-server.ts"
+            ],
             "entry": "mcp/pack",
-            "commands": ["commands/mcp-server"]
+            "commands": [
+                "commands/mcp-server"
+            ]
         },
         "scene": {
-            "deps": ["preview"],
-            "paths": ["src/core/scene/", "src/api/scene/", "src/lib/scene/"],
+            "deps": [
+                "preview"
+            ],
+            "paths": [
+                "src/core/scene/",
+                "src/api/scene/",
+                "src/lib/scene/"
+            ],
             "entry": "core/scene/pack"
         },
         "sdk": {
@@ -222,7 +342,9 @@
                 "scene",
                 "tscene"
             ],
-            "paths": ["src/lib/index.ts"]
+            "paths": [
+                "src/lib/index.ts"
+            ]
         }
     }
 }

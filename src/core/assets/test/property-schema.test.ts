@@ -38,7 +38,7 @@ import { TextureHandler } from '../asset-handler/assets/texture';
 import type { AssetPropertySchemaMap } from '../@types/public';
 import type { ICocosConfigurationPropertySchema } from '../../configuration/script/metadata';
 import i18n from '../../base/i18n';
-import { readFileSync } from 'fs';
+import { TestGlobalEnv } from '../../../tests/global-env';
 import { join } from 'path';
 
 describe('asset property schema map', () => {
@@ -132,6 +132,32 @@ describe('asset property schema map', () => {
             description: 'ZH Help',
             enumDescriptions: ['ZH Option'],
         });
+    });
+
+    it('keeps nested schema values and missing references intact when localizing labels', async () => {
+        await i18n.setLanguage('en');
+        const reference = 'i18n:ENGINE.assets.schemaTest.option';
+        i18n.registerLanguagePatch('en', 'ENGINE.assets.schemaTest', { option: 'Engine option' });
+        const field = {
+            type: 'string' as const,
+            title: 'i18n:assets.create_asset.material',
+            description: 'i18n:ENGINE.assets.schemaTest.missing',
+            default: reference,
+            enum: [reference, 'other'],
+            enumDescriptions: [reference, 'i18n:assets.missingOption'],
+        };
+        const { nested } = createAssetPropertySchemaMap({
+            nested: { type: 'object', properties: { field }, additionalProperties: field, items: [field] },
+        });
+        const expected = {
+            ...field,
+            title: 'Material',
+            enumDescriptions: ['Engine option', 'i18n:assets.missingOption'],
+        };
+        expect(nested.properties?.field).toEqual(expected);
+        expect(nested.additionalProperties).toEqual(expected);
+        expect(nested.items).toEqual([expected]);
+        expect(field.enumDescriptions[0]).toBe(reference);
     });
 
     it('builds config-style property schema from built-in asset handler declarations', () => {
@@ -245,40 +271,28 @@ describe('asset property schema map', () => {
         expect(missingDescriptions).toEqual([]);
     });
 
-    it('keeps built-in property schema i18n keys resolvable', () => {
-        const engineAssetsI18n = require('../../../../packages/engine/editor/i18n/en/assets.js');
-        const importerI18n = {
-            en: JSON.parse(readFileSync(join(__dirname, '../../../../static/i18n/en/importer.json'), 'utf8')),
-            zh: JSON.parse(readFileSync(join(__dirname, '../../../../static/i18n/zh/importer.json'), 'utf8')),
+    it.each(['en', 'zh'])('resolves built-in asset metadata from the selected Engine and CLI in %s', language => {
+        const resources = {
+            ENGINE: require(join(TestGlobalEnv.engineRoot, 'editor', 'i18n', language, 'assets.js')),
+            importer: require(join(__dirname, '../../../../static/i18n', language, 'importer.json')),
         };
-        const files = [
-            join(__dirname, '../asset-handler/assets/auto-atlas.ts'),
-            join(__dirname, '../asset-handler/assets/gltf.ts'),
-            join(__dirname, '../asset-handler/assets/fbx.ts'),
-            join(__dirname, '../asset-handler/assets/image/index.ts'),
-            join(__dirname, '../asset-handler/assets/sprite-frame.ts'),
-            join(__dirname, '../asset-handler/assets/texture-base.ts'),
-            join(__dirname, '../asset-handler/assets/texture.ts'),
-        ];
+        const handlers = [AutoAtlasHandler, ImageHandler, GltfHandler, FbxHandler, SpriteFrameHandler, TextureHandler];
         const missingKeys: string[] = [];
-
-        for (const file of files) {
-            const source = extractPropertySchemaSource(readFileSync(file, 'utf8'));
-            for (const match of source.matchAll(/i18n:ENGINE\.([A-Za-z0-9_.]+)/g)) {
-                if (readNestedValue(engineAssetsI18n, match[1]) === undefined) {
-                    missingKeys.push(match[0]);
-                }
+        for (const handler of handlers) {
+            const labels = [handler.displayName, handler.description];
+            visitProperties(handler.propertySchemaConfig, schema => {
+                labels.push(schema.title, schema.description, ...(schema.enumDescriptions ?? []));
+            });
+            for (const item of Object.values(handler.userDataConfig?.default ?? {})) {
+                labels.push(item.label, item.description);
+                for (const option of item.render?.items ?? []) labels.push(option.label);
             }
-            for (const match of source.matchAll(/i18n:importer\.([A-Za-z0-9_.]+)/g)) {
-                if (readNestedValue(importerI18n.en, match[1]) === undefined) {
-                    missingKeys.push(`${match[0]}#en`);
-                }
-                if (readNestedValue(importerI18n.zh, match[1]) === undefined) {
-                    missingKeys.push(`${match[0]}#zh`);
+            for (const label of labels) {
+                if (label?.startsWith('i18n:') && typeof readNestedValue(resources, label.slice(5)) !== 'string') {
+                    missingKeys.push(handler.name + ': ' + label);
                 }
             }
         }
-
         expect(missingKeys).toEqual([]);
     });
 });
@@ -292,23 +306,22 @@ function readNestedValue(value: unknown, key: string): unknown {
     }, value);
 }
 
-function extractPropertySchemaSource(source: string): string {
-    const start = [
-        source.indexOf('propertySchemaConfig'),
-        source.indexOf('userDataConfig'),
-        source.indexOf('createTextureBasePropertySchema'),
-    ].filter((index) => index >= 0).sort((a, b) => a - b)[0];
-    return start === undefined ? source : source.slice(start);
-}
-
 function findMissingDescriptions(schemaMap: AssetPropertySchemaMap | undefined): string[] {
     const missingDescriptions: string[] = [];
-
-    function visit(schema: ICocosConfigurationPropertySchema, path: string) {
+    visitProperties(schemaMap, (schema, path) => {
         if (typeof schema.description !== 'string' || !schema.description.trim()) {
             missingDescriptions.push(path);
         }
+    });
+    return missingDescriptions;
+}
 
+function visitProperties(
+    schemaMap: AssetPropertySchemaMap | undefined,
+    callback: (schema: ICocosConfigurationPropertySchema, path: string) => void,
+) {
+    function visit(schema: ICocosConfigurationPropertySchema, path: string) {
+        callback(schema, path);
         for (const [key, property] of Object.entries(schema.properties ?? {})) {
             visit(property, `${path}.${key}`);
         }
@@ -324,6 +337,4 @@ function findMissingDescriptions(schemaMap: AssetPropertySchemaMap | undefined):
     for (const [key, schema] of Object.entries(schemaMap ?? {})) {
         visit(schema, key);
     }
-
-    return missingDescriptions;
 }

@@ -11,7 +11,8 @@ import { selectEnginePath } from './selection';
 import { cloneDeep, mergeWith } from 'lodash';
 import { configurationRegistry, IBaseConfiguration } from '../configuration';
 import { getEngineAssetSource } from './asset-source';
-import { getEngineDynamicConfigContribution, getEngineRenderConfig, getLocalizedEngineRenderConfig } from './dynamic-metadata';
+import { getEngineDynamicConfigDefaults, getEngineRenderConfig, getLocalizedEngineRenderConfig } from './dynamic-metadata';
+import { translateEngineDisplayText } from './i18n';
 import { createEngineMetadataNodes } from './metadata';
 import i18n from '../base/i18n';
 import {
@@ -77,6 +78,7 @@ function extractMacros(expression: string): string[] {
 
 class EngineManager implements IEngine {
     private _init: boolean = false;
+    private _hasEnglishLocalization = false;
     private _info: EngineInfo = {
         version: '3.8.8',
         tmpDir: '',
@@ -101,28 +103,40 @@ class EngineManager implements IEngine {
 
     /**
      * 加载引擎包的 i18n 文件（.js CommonJS 模块）
-     * 将 packages/engine/editor/i18n/{lang}/*.js 注册到 ENGINE.* 命名空间
+     * 将所选 Engine 的 editor/i18n/{lang}/*.js 注册到 ENGINE.* 命名空间
      * 递归处理子目录（如 modules/physics.js → ENGINE.physics.*）
      */
-    private _loadEngineI18n(enginePath: string) {
+    private _loadEngineI18n(enginePath: string): boolean {
         const i18nDir = join(enginePath, 'editor', 'i18n');
         if (!existsSync(i18nDir)) {
-            return;
+            return false;
         }
 
+        const englishLocalizationPath = join(i18nDir, 'en', 'localization.js');
+        let hasEnglishLocalization = false;
         const loadDir = (dir: string, lang: string, prefix: string) => {
-            readdirSync(dir).forEach((entry) => {
+            let entries: string[];
+            try {
+                entries = readdirSync(dir);
+            } catch (error) {
+                console.warn(`[i18n] Cannot read engine i18n directory: ${dir}`, error);
+                return;
+            }
+            entries.forEach((entry) => {
                 const fullPath = join(dir, entry);
-                if (entry.endsWith('.js')) {
-                    try {
+                try {
+                    if (entry.endsWith('.js')) {
                         const resolved = require.resolve(fullPath);
                         const data = require(resolved);
                         i18n.registerLanguagePatch(lang, prefix, data);
-                    } catch (error) {
-                        console.warn(`[i18n] Failed to load engine i18n: ${fullPath}`, error);
+                        if (fullPath === englishLocalizationPath) {
+                            hasEnglishLocalization = true;
+                        }
+                    } else if (statSync(fullPath).isDirectory()) {
+                        loadDir(fullPath, lang, prefix);
                     }
-                } else if (statSync(fullPath).isDirectory()) {
-                    loadDir(fullPath, lang, prefix);
+                } catch (error) {
+                    console.warn(`[i18n] Failed to load engine i18n: ${fullPath}`, error);
                 }
             });
         };
@@ -134,6 +148,7 @@ class EngineManager implements IEngine {
             }
             loadDir(langDir, lang, 'ENGINE');
         }
+        return hasEnglishLocalization;
     }
 
     private createFallbackDefaultConfig(): IEngineConfig {
@@ -251,7 +266,7 @@ class EngineManager implements IEngine {
 
     private resolveDefaultConfig(engineRoot: string): IEngineConfig {
         const fallbackConfig = this.createFallbackDefaultConfig();
-        const contribution = getEngineDynamicConfigContribution({
+        const defaults = getEngineDynamicConfigDefaults({
             engineRoot,
             fallbackConfig: {
                 includeModules: fallbackConfig.includeModules,
@@ -259,13 +274,13 @@ class EngineManager implements IEngine {
                 macroConfig: fallbackConfig.macroConfig,
             },
         });
-        const includeModules = contribution.defaults.includeModules;
+        const includeModules = defaults.includeModules;
 
         return {
             ...fallbackConfig,
             includeModules,
-            flags: contribution.defaults.flags,
-            macroConfig: ensureCustomPipelineMacroConfig(contribution.defaults.macroConfig),
+            flags: defaults.flags,
+            macroConfig: ensureCustomPipelineMacroConfig(defaults.macroConfig),
             graphics: deriveGraphicsConfigFromModules(includeModules),
         };
     }
@@ -409,7 +424,7 @@ class EngineManager implements IEngine {
         this._info.version = selection.version;
         this._info.revision = selection.revision;
         this._info.tmpDir = join(enginePath, '.temp');
-        this._loadEngineI18n(enginePath);
+        this._hasEnglishLocalization = this._loadEngineI18n(enginePath);
         this.initModuleConfigCache(this._info.typescript.path);
         this._defaultConfig = this.resolveDefaultConfig(this._info.typescript.path);
         const configInstance = await configurationRegistry.register('engine', {
@@ -712,7 +727,10 @@ class EngineManager implements IEngine {
         if (!this._init) {
             throw new Error('Engine not init');
         }
-        return getLocalizedEngineRenderConfig(this._info.typescript.path);
+        // Engine details traditionally fall back to Chinese if the English primary catalog cannot be loaded.
+        const languages = i18n._lang === 'en' && !this._hasEnglishLocalization ? ['zh', 'en'] : undefined;
+        return getLocalizedEngineRenderConfig(this._info.typescript.path, value =>
+            translateEngineDisplayText(i18n, value, languages));
     }
 
     async queryJointTextureLayoutPreview(): Promise<IJointTextureLayoutPreviewResult> {

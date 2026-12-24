@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 jest.mock('node:child_process', () => ({ ...jest.requireActual('node:child_process'), spawn: jest.fn() }));
 
 import { ensureProjectBackend, startProjectBackend, stopProjectBackend } from '../src/core/project-backend/client';
+import { getLanguage, setLanguage } from '../src/lib/i18n/i18n';
 import { discoverProjectBackend, queryProjectBackend, type ProjectBackendDescriptor } from '../src/core/project-backend/ownership';
 
 const realSpawn = jest.requireActual<typeof import('node:child_process')>('node:child_process').spawn;
@@ -33,6 +34,21 @@ describe('managed backend discovery with dynamic control ports', () => {
         await rm(project, { recursive: true, force: true });
     });
 
+    it('seeds a new backend from the host locale without reconfiguring an existing owner', async () => {
+        const previous = await getLanguage();
+        try {
+            await setLanguage('zh');
+            const backend = await ensureProjectBackend(project);
+            backends.push(backend);
+            expect(JSON.parse(mockSpawn.mock.calls[0][1][2]).language).toBe('zh');
+            await setLanguage('en');
+            expect((await ensureProjectBackend(project)).ownerId).toBe(backend.ownerId);
+            expect(mockSpawn).toHaveBeenCalledTimes(1);
+        } finally {
+            await setLanguage(previous);
+        }
+    });
+
     it('returns each spawned instance through IPC even when their owner.json writes overlap', async () => {
         const results = await Promise.all([startProjectBackend(project), startProjectBackend(project)]);
         backends.push(...results);
@@ -57,13 +73,14 @@ describe('managed backend discovery with dynamic control ports', () => {
 
     it('starts a backend with the same arguments as before unless a scene worker policy is given', async () => {
         backends.push(await startProjectBackend(project, { allowedOrigins: ['vscode-webview://editor'] }));
-        expect(JSON.parse(mockSpawn.mock.calls[0][1][2])).toEqual({ allowedOrigins: ['vscode-webview://editor'] });
+        expect(JSON.parse(mockSpawn.mock.calls[0][1][2])).toEqual(expect.objectContaining({ allowedOrigins: ['vscode-webview://editor'] }));
+        expect(JSON.parse(mockSpawn.mock.calls[0][1][2]).sceneWorker).toBeUndefined();
 
         backends.push(await startProjectBackend(project, { sceneWorker: 'eager', sceneIdleMs: 0 }));
-        expect(JSON.parse(mockSpawn.mock.calls[1][1][2])).toEqual({ sceneWorker: 'eager', sceneIdleMs: 0 });
+        expect(JSON.parse(mockSpawn.mock.calls[1][1][2])).toEqual(expect.objectContaining({ sceneWorker: 'eager', sceneIdleMs: 0 }));
 
         backends.push(await startProjectBackend(project, { port: 0, sceneWorker: 'lazy', sceneIdleMs: 60000 }));
-        expect(JSON.parse(mockSpawn.mock.calls[2][1][2])).toEqual({ port: 0, sceneWorker: 'lazy', sceneIdleMs: 60000 });
+        expect(JSON.parse(mockSpawn.mock.calls[2][1][2])).toEqual(expect.objectContaining({ port: 0, sceneWorker: 'lazy', sceneIdleMs: 60000 }));
     });
 
     it('reports a child that exits before publishing readiness', async () => {

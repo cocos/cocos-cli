@@ -87,7 +87,7 @@
                 "threshold": 16,
                 "enable": false
             },
-            "useBuiltinServer": true
+            "useBuiltinServer": false
         },
         "bundleConfig": {
             "custom": {

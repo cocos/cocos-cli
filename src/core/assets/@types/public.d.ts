@@ -587,6 +587,8 @@ export interface DeleteAssetOptions {
 }
 
 export interface AnimationMaskDump {
+    /** Present only when the source includes the empty-path root joint. */
+    rootEnabled?: boolean;
     version: 1;
     assetUuid: string;
     joints: AnimationMaskJoint[];
