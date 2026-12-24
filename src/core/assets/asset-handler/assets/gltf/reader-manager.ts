@@ -44,24 +44,50 @@ class GlTfReaderManager {
 
 export const glTfReaderManager = new GlTfReaderManager();
 
-export async function getFbxFilePath(asset: Asset, importerVersion: string,) {
-    const userData = asset.userData as GlTFUserData;
+export async function buildFbxConvertOptions(userData: GlTFUserData): Promise<Parameters<typeof createFbxConverter>[0]> {
     if (typeof userData.fbx?.smartMaterialEnabled === 'undefined') {
         (userData.fbx ??= {}).smartMaterialEnabled = await assetConfig.getProject<boolean>('fbx.material.smart') ?? false;
     }
+    const options: Parameters<typeof createFbxConverter>[0] = {};
+    options.unitConversion = userData.fbx?.unitConversion;
+    options.animationBakeRate = userData.fbx?.animationBakeRate;
+    options.preferLocalTimeSpan = userData.fbx?.preferLocalTimeSpan;
+    options.smartMaterialEnabled = userData.fbx?.smartMaterialEnabled ?? false;
+    // fbx.ts propertySchemaConfig 与 migrateFbxMatchMeshNames 的默认值均为 false；
+    // 早期 .meta 的 userData.fbx 未持久化该字段，缺省回退必须与 schema 默认一致，否则多 primitive 网格子资产后缀 ID 会漂移。
+    const matchMeshNamesFallback = !isPerfSwitchEnabled('fbxMatchMeshNamesDefaultFix');
+    options.matchMeshNames = userData.fbx?.matchMeshNames ?? matchMeshNamesFallback;
+    return options;
+}
+
+/**
+ * 启动预导入阶段提前执行 FBX 原生转换（与正常 getFbxFilePath 共用 buildFbxConvertOptions 与同一 temp workspace）。
+ * 通过 modelConvertRoutine 的 in-flight 去重保证同一 workspace 不会并发跑两次转换；skipPrintLogs 使日志只在正常导入打印一次。
+ */
+export async function preConvertFbxAsset(
+    asset: Pick<Asset, 'source' | 'uuid' | 'userData'> & { _assetDB?: unknown },
+    assetDB: Parameters<typeof modelConvertRoutine>[2],
+    importerVersion: string | undefined,
+): Promise<void> {
+    const userData = (asset.userData || {}) as GlTFUserData;
+    if (userData.legacyFbxImporter) {
+        return;
+    }
+    const options = await buildFbxConvertOptions(userData);
+    const fbxConverter = createFbxConverter(options);
+    await modelConvertRoutine('fbx.FBX-glTF-conv', asset as Asset, assetDB, importerVersion as string, fbxConverter, { skipPrintLogs: true });
+}
+
+export async function getFbxFilePath(asset: Asset, importerVersion: string,) {
+    const userData = asset.userData as GlTFUserData;
     let outGLTFFile: string;
     if (userData.legacyFbxImporter) {
+        if (typeof userData.fbx?.smartMaterialEnabled === 'undefined') {
+            (userData.fbx ??= {}).smartMaterialEnabled = await assetConfig.getProject<boolean>('fbx.material.smart') ?? false;
+        }
         outGLTFFile = await fbxToGlTf(asset, asset._assetDB, importerVersion);
     } else {
-        const options: Parameters<typeof createFbxConverter>[0] = {};
-        options.unitConversion = userData.fbx?.unitConversion;
-        options.animationBakeRate = userData.fbx?.animationBakeRate;
-        options.preferLocalTimeSpan = userData.fbx?.preferLocalTimeSpan;
-        options.smartMaterialEnabled = userData.fbx?.smartMaterialEnabled ?? false;
-        // fbx.ts propertySchemaConfig 与 migrateFbxMatchMeshNames 的默认值均为 false；
-        // 早期 .meta 的 userData.fbx 未持久化该字段，缺省回退必须与 schema 默认一致，否则多 primitive 网格子资产后缀 ID 会漂移。
-        const matchMeshNamesFallback = !isPerfSwitchEnabled('fbxMatchMeshNamesDefaultFix');
-        options.matchMeshNames = userData.fbx?.matchMeshNames ?? matchMeshNamesFallback;
+        const options = await buildFbxConvertOptions(userData);
         const fbxConverter = createFbxConverter(options);
         const converted = await modelConvertRoutine('fbx.FBX-glTF-conv', asset, asset._assetDB, importerVersion, fbxConverter);
         if (!converted) {

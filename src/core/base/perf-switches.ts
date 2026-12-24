@@ -201,6 +201,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: false,
         description: '（多进程分布式导入架构，默认关闭，开关溯源对照）非脚本类 importer 委派给子进程池并行执行，主进程保留 DB 账本并合并结果；受单个超大 FBX 原生转换关键路径约束',
     },
+    fbxEarlyPreconvert: {
+        key: 'COCOS_PERF_FBX_EARLY_PRECONVERT',
+        defaultEnabled: false,
+        description: '在启动 afterPreImport 窗口即按文件大小降序（并发 8）提前运行与正常导入完全相同的 FBX modelConvertRoutine（复用同一 createFbxConverter 参数与 temp workspace，skipPrintLogs 避免重复打日志），并由 modelConvertRoutine 内 workspace 级在途 Promise 去重保证同一转换不会并发执行两次；正常导入随后经 isCacheAvailable 命中本次已写好的 status.json 或在途 Promise 复用结果，不推迟任何必需工作到 ready 之后。早跑失败仅 console.warn 并清理在途项，正常导入走原路径独立重试。设 0/false/off/no 恢复原逻辑',
+    },
     fbxImportFirst: {
         key: 'COCOS_PERF_FBX_IMPORT_FIRST',
         defaultEnabled: true,

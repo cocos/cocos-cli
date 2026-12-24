@@ -41,12 +41,19 @@ export interface IAbstractConverter<T> {
  * @param version
  * @param converter
  */
+const inflightModelConversions = new Map<string, Promise<boolean>>();
+
+export function getInflightModelConversionCount(): number {
+    return inflightModelConversions.size;
+}
+
 export async function modelConvertRoutine<T>(
     converterId: string,
     asset: Asset,
     assetDB: AssetDB,
     version: string,
     converter: IAbstractConverter<T>,
+    routineOptions?: { skipPrintLogs?: boolean },
 ): Promise<T | undefined> {
     const workspace = ps.join(assetDB.options.temp, converterId, asset.uuid);
     await fs.ensureDir(workspace);
@@ -74,26 +81,50 @@ export async function modelConvertRoutine<T>(
         (await isOutputTimeStampsAvailable(outputDir, oldStatus.outputTimeStamps));
 
     if (!isCacheAvailable) {
-        await fs.emptyDir(outputDir);
+        const sortedOptionKeys = converterOptions && typeof converterOptions === 'object' ? Object.keys(converterOptions).sort() : undefined;
+        const inflightKey = `${workspace}\u0000${String(version)}\u0000${JSON.stringify(converterOptions ?? {}, sortedOptionKeys)}`;
 
-        const ok = await converter.convert(asset, outputDir);
+        let task = inflightModelConversions.get(inflightKey);
+        if (!task) {
+            task = (async () => {
+                await fs.emptyDir(outputDir);
+
+                const ok = await converter.convert(asset, outputDir);
+                if (!ok) {
+                    return false;
+                }
+
+                const outputTimeStamps: Record<string, number> = {};
+                await getMtimeTree(outputDir, outputTimeStamps);
+                const status: IConvertStatus = {
+                    version,
+                    sourceTimeStamp,
+                    outputTimeStamps,
+                    options: converterOptions,
+                };
+                await fs.ensureDir(ps.dirname(statusFile));
+                await fs.writeJson(statusFile, status, { spaces: 2 });
+                return true;
+            })();
+            inflightModelConversions.set(inflightKey, task);
+        }
+
+        let ok: boolean;
+        try {
+            ok = await task;
+        } finally {
+            if (inflightModelConversions.get(inflightKey) === task) {
+                inflightModelConversions.delete(inflightKey);
+            }
+        }
         if (!ok) {
             return;
         }
-
-        const outputTimeStamps: Record<string, number> = {};
-        await getMtimeTree(outputDir, outputTimeStamps);
-        const status: IConvertStatus = {
-            version,
-            sourceTimeStamp,
-            outputTimeStamps,
-            options: converterOptions,
-        };
-        await fs.ensureDir(ps.dirname(statusFile));
-        await fs.writeJson(statusFile, status, { spaces: 2 });
     }
 
-    await converter.printLogs?.(asset, outputDir);
+    if (!routineOptions?.skipPrintLogs) {
+        await converter.printLogs?.(asset, outputDir);
+    }
 
     return await converter.get(asset, outputDir);
 }
