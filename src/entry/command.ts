@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { availableComponents, cliInstall, componentsFor, describeComponents, describeOtherClients, ensureComponents, unprovidedPlatforms } from './components';
+import { availableComponents, cliInstall, componentsFor, describeComponents, describeOtherClients, ensureComponents, markInUse, unprovidedPlatforms } from './components';
 import { megabytes } from './store';
 
 /**
@@ -73,6 +73,7 @@ export class ComponentCommand {
                         process.exitCode = 1;
                         return;
                     }
+                    markInUse();
                     const installed = await ensureComponents(requested);
                     console.log(installed.length
                         ? `Installed CLI components: ${installed.join(', ')}`

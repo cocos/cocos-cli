@@ -3,9 +3,9 @@
  * 引擎分包和 CLI 组件都用这里的实现。
  */
 import { randomUUID } from 'crypto';
-import { mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from 'fs/promises';
+import { mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from 'fs/promises';
 import { hostname } from 'os';
-import { basename, join } from 'path';
+import { basename, dirname, join } from 'path';
 import { threadId } from 'worker_threads';
 import type { RegistryArtifact, RegistryClient } from './registry';
 
@@ -31,7 +31,7 @@ export async function writeJson(file: string, value: unknown): Promise<void> {
     }
 }
 
-function isAlive(pid: number): boolean {
+export function isAlive(pid: number): boolean {
     try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 
@@ -298,6 +298,13 @@ export interface InstallArchiveOptions {
     temporary: string;
     /** 报错和进度里怎么称呼它，例如 "Engine part html5" */
     label: string;
+    /**
+     * 这个压缩包在本机缓存里的文件。给了就先看缓存：有就直接解压，不下载；没有就下载，装完留在这里。
+     * 文件名要由内容决定（见 RegistryArtifact.digest），这里不再核对它的 SHA-256。不给就不缓存，装完删掉
+     */
+    cache?: string;
+    /** 缓存里没有、真的要下载时调用 */
+    onDownload?(): void;
     onProgress?(percent: number): void;
     /** 下载校验通过、开始解压之前调用。用来先去掉旧的“已装好”记录：解压中途失败时不能留着它 */
     beforeExtract?(): Promise<void>;
@@ -308,15 +315,8 @@ export interface InstallArchiveOptions {
  * 压缩包里只能有普通文件：链接之类的条目一律不解，并且算安装失败；解出的文件数要和索引里写的一致。
  */
 export async function installArchive(options: InstallArchiveOptions): Promise<void> {
-    const { artifact, label } = options;
-    const archive = join(options.temporary, `${randomUUID()}.tgz`);
-    let reported = Date.now();
-    try {
-        await options.client.downloadRegistryFile(options.registry, artifact.file, archive, artifact, received => {
-            if (Date.now() - reported < 5000) return;
-            reported = Date.now();
-            options.onProgress?.(Math.floor(received / artifact.bytes * 100));
-        });
+    const { artifact, label, cache } = options;
+    const extract = async (archive: string) => {
         await options.beforeExtract?.();
         const tar = await import('tar');
         let files = 0;
@@ -334,6 +334,24 @@ export async function installArchive(options: InstallArchiveOptions): Promise<vo
         });
         if (rejected.length) throw new Error(`${label} contains entries that are not plain files: ${rejected.slice(0, 5).join(', ')}`);
         if (files !== artifact.files) throw new Error(`${label} unpacked ${files} files; its index entry lists ${artifact.files}`);
+    };
+    if (cache && await stat(cache).then(found => found.isFile(), () => false)) {
+        // 缓存的文件坏了（解不开、文件数不对）就丢掉它，按没有缓存处理
+        if (await extract(cache).then(() => true, () => false)) return;
+        await rm(cache, { force: true });
+    }
+    const archive = join(options.temporary, `${randomUUID()}.tgz`);
+    let reported = Date.now();
+    try {
+        options.onDownload?.();
+        await options.client.downloadRegistryFile(options.registry, artifact.file, archive, artifact, received => {
+            if (Date.now() - reported < 5000) return;
+            reported = Date.now();
+            options.onProgress?.(Math.floor(received / artifact.bytes * 100));
+        });
+        await extract(archive);
+        // 留进缓存是顺带的事：放不进去（比如缓存在另一个盘上）不算安装失败
+        if (cache) await mkdir(dirname(cache), { recursive: true }).then(() => rename(archive, cache)).catch(() => undefined);
     } finally {
         await rm(archive, { force: true });
     }
