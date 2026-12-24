@@ -5,6 +5,11 @@ import { importPackModule, isPackInstalled, loadPack, loadPackContributions, pac
 
 const SRC = join(__dirname, '../../..');
 
+function commandOwners(names: Iterable<string>): string[] {
+    const declared: Record<string, { commands?: string[]; deps: string[] }> = catalog.packs;
+    return Array.from(names).flatMap(name => (declared[name].commands ?? []).map(() => name));
+}
+
 describe('pack catalog', () => {
     it('orders packs so that dependencies come first', () => {
         expect(resolvePackOrder(['asset-pipeline'])).toEqual(['entry', 'kernel', 'backend', 'engine', 'scripting', 'asset-pipeline']);
@@ -74,8 +79,7 @@ describe('pack catalog', () => {
         expect(packNames().every(isPackInstalled)).toBe(true);
         expect(() => isPackInstalled('missing')).toThrow('Unknown pack "missing"');
         const commands = loadPackContributions<new (...args: unknown[]) => unknown>('commands');
-        const declared: Record<string, { deps: string[]; commands?: string[] }> = catalog.packs;
-        expect(commands.map(item => item.pack)).toEqual(packNames().flatMap(name => (declared[name].commands ?? []).map(() => name)));
+        expect(commands.map(item => item.pack)).toEqual(commandOwners(packNames()));
         expect(commands.every(item => typeof item.contribution === 'function')).toBe(true);
         expect(commands[0].pack).toBe('entry');
     });
@@ -106,7 +110,10 @@ describe('packs of a CLI that downloads its components', () => {
     afterAll(() => jest.dontMock('../../../entry/components'));
 
     it('lists only the contributions of packs that are on this machine, without installing anything', () => {
-        expect(packs.loadPackContributions('commands').map(item => item.pack)).toEqual(['entry', 'kernel', 'kernel', 'backend', 'backend']);
+        const commands = packs.loadPackContributions<{ name: string }>('commands');
+        expect(commands.map(item => item.pack)).toEqual(commandOwners(installed));
+        expect(commands.filter(item => item.pack === 'kernel').map(item => item.contribution.name))
+            .toEqual(expect.arrayContaining(['AgentCommand', 'ToolsCommand']));
         expect(packs.loadPackContributions('mcp')).toEqual([]);
         expect(packs.isPackInstalled('scene')).toBe(false);
         expect(ensurePack).not.toHaveBeenCalled();

@@ -1,0 +1,6 @@
+#!/bin/sh
+IFS= read -r cocos_hook_node < .cocos-agent/hook-node-path || {
+    printf '%s\n' '请先在游戏根运行 cocos agent install，登记本机 Node 工具。' >&2
+    exit 1
+}
+exec "$cocos_hook_node" "$(dirname "$0")/../scripts/check-assets.cjs"
