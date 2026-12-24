@@ -78,6 +78,119 @@ describe('host batch import', () => {
         put(sourceRoot, 'A/old.prefab', JSON.stringify([hero, ...[true, false].map(min => utils.UUID.compressUUID(script, min))]));
         put(assetsRoot, 'existing.png', 'target', { uuid: dest, userData: { alias: 'hero' } });
     });
+    describe('non-recursive parent metadata', () => {
+        const directory = { importer: 'directory', uuid: 'parent', userData: { isBundle: true } };
+        const item = { source: 'B/image.png', target: 'Art/image.png' };
+        const options = () => ({ sourceRoot, assetsRoot, selections: [item], includeParentDirectoryMeta: true });
+        beforeEach(() => put(sourceRoot, 'B.meta', JSON.stringify(directory)));
+
+        it('includes only missing parents once and leaves siblings and scripts untouched', async () => {
+            const plain = await ready([item]);
+            expect(plain.files.map(file => file.target)).toEqual(['Art/image.png.meta', 'Art/image.png']);
+            put(sourceRoot, 'B/Sub.meta', JSON.stringify({ ...directory, uuid: 'sub' }));
+            put(sourceRoot, 'B/Sub/a.txt', 'a');
+            put(sourceRoot, 'B/Sub/b.txt', 'b');
+            const result = await Assets.planAssetImportRemap({ ...options(), selections: [
+                item, { source: 'B/Sub/a.txt', target: 'Art/Sub/a.txt' },
+            ] });
+            if (!result.ok) throw new Error(JSON.stringify(result.conflicts));
+            const paths = ['Art.meta', 'Art/Sub.meta', 'Art/image.png.meta', 'Art/image.png', 'Art/Sub/a.txt'];
+            expect(result.plan.files.map(file => file.target)).toEqual(paths);
+            expect(result.plan.files[0]).toEqual({ source: 'B.meta', target: 'Art.meta', operation: 'create', rewritten: false });
+            expect(await Assets.applyAssetImportRemap(result.planToken)).toMatchObject({ ok: true, writtenFiles: paths });
+            expect(JSON.parse(read('Art.meta'))).toEqual(directory);
+            expect(readdirSync(join(assetsRoot, 'Art')).sort()).toEqual(['Sub', 'Sub.meta', 'image.png', 'image.png.meta']);
+            expect(readdirSync(join(assetsRoot, 'Art/Sub'))).toEqual(['a.txt']);
+        });
+
+        it('stops at the target root and imports a selected subtree', async () => {
+            put(sourceRoot, 'B/Sub/a.txt', 'a');
+            const result = await planAssetImportRemap({ ...options(), selections: [{ source: 'B/Sub', target: 'Sub' }] });
+            if (!result.ok) throw new Error(JSON.stringify(result.conflicts));
+            expect(result.plan.files.map(file => file.target)).toEqual(['Sub/a.txt']);
+        });
+
+        it('creates a missing sidecar on an existing directory without inventing outer metadata', async () => {
+            put(assetsRoot, 'Outer/Art/keep', 'keep');
+            const result = await planAssetImportRemap({ ...options(), selections: [{ ...item, target: 'Outer/Art/image.png' }] });
+            if (!result.ok) throw new Error(JSON.stringify(result.conflicts));
+            expect(result.plan.files.map(file => file.target)).toEqual(['Outer/Art.meta', 'Outer/Art/image.png.meta', 'Outer/Art/image.png']);
+            expect(await result.plan.apply()).toMatchObject({ ok: true });
+            expect(read('Outer/Art/keep')).toBe('keep');
+        });
+
+        it('rejects an orphan destination sidecar without replacing it', async () => {
+            put(assetsRoot, 'Art.meta', JSON.stringify(directory));
+            const before = bytes(root);
+            expect(await planAssetImportRemap({ ...options(), overwrite: true })).toMatchObject({
+                ok: false, conflicts: [{ code: 'INVALID_META', path: 'Art.meta' }],
+            });
+            expect(bytes(root)).toEqual(before);
+        });
+
+        it('reports UUID and alias owners outside the destination', async () => {
+            put(sourceRoot, 'B.meta', JSON.stringify({ ...directory, uuid: dest, userData: { alias: 'hero' } }));
+            expect(await planAssetImportRemap(options())).toMatchObject({
+                ok: false, conflicts: [
+                    { code: 'DUPLICATE_UUID', path: 'Art.meta', relatedPath: 'existing.png' },
+                    { code: 'DUPLICATE_ALIAS', path: 'Art.meta', relatedPath: 'existing.png' },
+                ],
+            });
+        });
+
+        it('reuses compatible parents and distinguishes overwrite from creation', async () => {
+            put(assetsRoot, 'Art.meta', JSON.stringify({ ...directory, userData: {} }));
+            put(assetsRoot, item.target, 'old', texture('old', 'kept'));
+            const result = await planAssetImportRemap({ ...options(), overwrite: true });
+            if (!result.ok) throw new Error(JSON.stringify(result.conflicts));
+            expect(result.plan.files.map(file => file.operation)).toEqual(['overwrite', 'overwrite']);
+            expect(await result.plan.apply()).toMatchObject({ ok: true });
+            expect(JSON.parse(read('Art.meta')).userData).toEqual({});
+        });
+
+        it.each([
+            [{ uuid: 'other' }, 'DUPLICATE_UUID'],
+            [{ userData: { alias: 'different' } }, 'DUPLICATE_ALIAS'],
+            [{ importer: 'image' }, 'INVALID_META'],
+        ] as const)('rejects incompatible ancestors even with overwrite %j', async (change, code) => {
+            put(assetsRoot, 'Art/keep', 'old');
+            put(assetsRoot, 'Art.meta', JSON.stringify({ ...directory, ...change }));
+            const before = bytes(root);
+            expect(await planAssetImportRemap({ ...options(), overwrite: true })).toMatchObject({
+                ok: false, conflicts: [{ path: 'Art.meta', code, message: expect.any(String) }],
+            });
+            expect(bytes(root)).toEqual(before);
+        });
+
+        it.each(['source', 'target'])('rejects stale %s parents', async side => {
+            put(assetsRoot, 'Art/keep', 'old');
+            put(assetsRoot, 'Art.meta', JSON.stringify(directory));
+            const result = await planAssetImportRemap(options());
+            if (!result.ok) throw new Error(JSON.stringify(result.conflicts));
+            if (side === 'source') put(sourceRoot, 'B.meta', '{}');
+            else put(assetsRoot, 'Art.meta', '{}');
+            const before = bytes(root);
+            expect(await result.plan.apply()).toMatchObject({ ok: false, conflicts: [{ code: 'STALE_PLAN' }] });
+            expect(bytes(root)).toEqual(before);
+        });
+
+        it('rolls back new sidecars and directories when payload installation fails', async () => {
+            const result = await planAssetImportRemap(options());
+            if (!result.ok) throw new Error(JSON.stringify(result.conflicts));
+            const before = bytes(root);
+            const fs = require('node:fs/promises');
+            const link = fs.link;
+            jest.spyOn(fs, 'link').mockImplementation((from, to) => {
+                if (basename(String(to)) === 'image.png') throw new Error('install failed');
+                return link(from, to);
+            });
+            await expect(result.plan.apply()).rejects.toMatchObject({
+                writtenFiles: ['Art.meta', 'Art/image.png.meta'], rollback: 'complete', backupPaths: [],
+            });
+            expect(bytes(root)).toEqual(before);
+        });
+    });
+
     it('returns only cloneable import data and checks the requested project format', async () => {
         const options = { sourceRoot, assetsRoot, selections };
         const failure = await Assets.planAssetImportRemap({ ...options, checkProjectFormat: true });
@@ -585,6 +698,7 @@ describe('host batch import', () => {
             const failure = await batch.apply().catch((error: Error) => error);
             if (!(failure instanceof Error)) throw new Error('Expected rollback failure');
             expect(failure.message).toContain('rollback incomplete');
+            expect(failure).toMatchObject({ rollback: 'incomplete', backupPaths: overwrite ? [expect.any(String)] : [] });
             expect(failure.message).toContain(path);
             const backups = readdirSync(assetsRoot).filter(name => name.startsWith('.import-backup-'));
             expect(backups).toHaveLength(overwrite ? 1 : 0);
