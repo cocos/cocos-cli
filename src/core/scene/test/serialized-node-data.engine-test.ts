@@ -770,6 +770,37 @@ describe('Serialized node data with the real engine', () => {
             return { outer, inner, outerInstance: outerInfo.instance };
         };
 
+        it.each([false, true])('reports whether a model component removal can update the owning prefab (nested: %s)', async nested => {
+            const { encodeNode } = await import('../scene-process/service/dump/encode');
+            const originalUuid = asset._uuid;
+            asset._uuid = 'model@prefab';
+            const { outer, inner, outerInstance } = createNestedSource();
+            const innerInstance = inner['_prefab']!.instance!;
+            const outerAsset = new engine.Prefab();
+            outerAsset._uuid = 'outer-prefab';
+            outer['_prefab']!.asset = outerAsset;
+            outerAsset.data = engine.instantiate(outer);
+            try {
+                if (!nested) {
+                    inner.parent = scene;
+                    innerInstance.prefabRootNode = undefined;
+                }
+                const child = inner.children[0];
+                const removal = new engine.Prefab._utils.TargetInfo();
+                removal.localID = nested ? [innerInstance.fileId, 'child-component'] : ['child-component'];
+                (nested ? outerInstance : innerInstance).removedComponents.push(removal);
+                child.removeComponent(References);
+                engine.CCObject._deferredDestroy();
+
+                const dump = encodeNode(child);
+                expect(dump.__prefab__?.uuid).toBe('model@prefab');
+                expect(dump.removedComponents).toMatchObject([{ fileID: 'child-component', canApplyToPrefabAsset: nested }]);
+            } finally {
+                asset._uuid = originalUuid;
+                outerAsset.data.destroy();
+            }
+        });
+
         it.each(['clear', 'resolve'] as const)('preserves nested prefab overrides after copying with %s and saving', async externalReferences => {
             const { outer, inner, outerInstance } = createNestedSource();
             inner.children[0].name = 'ChangedChild';

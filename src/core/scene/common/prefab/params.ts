@@ -44,3 +44,9 @@ export interface IUnlinkPrefabParams {
     /** 是否递归解绑嵌套的预制体实例 */
     removeNested?: boolean;
 }
+
+/** A deletion override on a specific node in the current scene. */
+export interface IRemovedComponentParams {
+    nodeUuid: string;
+    fileID: string;
+}

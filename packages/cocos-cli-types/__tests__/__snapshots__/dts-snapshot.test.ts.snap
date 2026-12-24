@@ -9450,6 +9450,8 @@ export declare interface IPrefabService extends IServiceEvents {
     isPrefabInstance(params: IIsPrefabInstanceParams): Promise<boolean>;
     getPrefabInfo(params: IGetPrefabInfoParams): Promise<IPrefab | null>;
     unlinkPrefab(params: IUnlinkPrefabParams): Promise<boolean>;
+    revertRemovedComponent(params: IRemovedComponentParams): Promise<boolean>;
+    applyRemovedComponent(params: IRemovedComponentParams): Promise<boolean>;
     removePrefabInfoFromNode(node: Node_2, removeNested?: boolean): void;
     filterChildOfPrefabAssetWhenRemoveNode(uuids: string | string[]): string[];
 }
@@ -9788,6 +9790,11 @@ export declare interface IRemoveComponentOptions {
 }
 export declare interface IRemovedComponentInfo {
     name: string;
+    fileID: string;
+    canApplyToPrefabAsset?: boolean;
+}
+export declare interface IRemovedComponentParams {
+    nodeUuid: string;
     fileID: string;
 }
 export declare interface IReorderParams {
@@ -14487,6 +14494,7 @@ import { IReloadOptions } from './cli';
 import { IRemoveArrayElementParams } from './cli';
 import { IRemoveComponentOptions } from './cli';
 import { IRemovedComponentInfo } from './cli';
+import { IRemovedComponentParams } from './cli';
 import { IReorderParams } from './cli';
 import { IRevertToPrefabParams } from './cli';
 import { ISaveOptions } from './cli';
@@ -15196,7 +15204,7 @@ declare class ComponentService extends BaseService<IComponentEvents> implements 
     protected _sceneEventListener: ISceneEvents_2[];
     queryMode(): SceneModeType;
     onAddComponent(comp: Component, opts?: IOptionBase): void;
-    onRemoveComponent(comp: Component, opts?: IOptionBase): void;
+    onBeforeRemoveComponent(comp: Component): void;
     onComponentAdded(comp: Component, opts?: IOptionBase): void;
     onComponentRemoved(comp: Component, opts?: IOptionBase): void;
     dispatchEvents(eventName: keyof ISceneEvents_2, ...args: any[any]): void;
@@ -15342,6 +15350,7 @@ export declare namespace CoreSceneCommonIndex {
         IIsPrefabInstanceParams,
         IGetPrefabInfoParams,
         IUnlinkPrefabParams,
+        IRemovedComponentParams,
         ITargetOverrideInfo,
         PrefabState,
         IPrefabStateInfo,
@@ -15703,6 +15712,7 @@ export declare namespace CoreSceneIndex {
         IIsPrefabInstanceParams,
         IGetPrefabInfoParams,
         IUnlinkPrefabParams,
+        IRemovedComponentParams,
         ITargetOverrideInfo,
         PrefabState,
         IPrefabStateInfo,
@@ -16797,6 +16807,8 @@ declare interface IPrefabService extends IServiceEvents {
     isPrefabInstance(params: IIsPrefabInstanceParams): Promise<boolean>;
     getPrefabInfo(params: IGetPrefabInfoParams): Promise<IPrefab | null>;
     unlinkPrefab(params: IUnlinkPrefabParams): Promise<boolean>;
+    revertRemovedComponent(params: IRemovedComponentParams): Promise<boolean>;
+    applyRemovedComponent(params: IRemovedComponentParams): Promise<boolean>;
     removePrefabInfoFromNode(node: Node_2, removeNested?: boolean): void;
     filterChildOfPrefabAssetWhenRemoveNode(uuids: string | string[]): string[];
 }
@@ -17640,8 +17652,9 @@ declare class PrefabService extends BaseService<IPrefabEvents> implements IPrefa
     onComponentAdded(comp: Component): void;
     onRemoveComponentInGeneralMode(comp: Component, rootNode: Node_2 | Scene | null): void;
     onComponentRemovedInGeneralMode(comp: Component, rootNode: Node_2 | Scene | null): void;
-    revertRemovedComponent(nodeUUID: string, fileID: string): Promise<void>;
-    applyRemovedComponent(nodeUUID: string, fileID: string): Promise<void>;
+    revertRemovedComponent(params: IRemovedComponentParams): Promise<boolean>;
+    applyRemovedComponent(params: IRemovedComponentParams): Promise<boolean>;
+    private _applyWithUndo;
     onAssetChanged(uuid: string): Promise<void>;
     onAssetDeleted(uuid: string): Promise<void>;
     revert(nodeUuid: string): void;
@@ -17930,6 +17943,8 @@ declare const Scene_2: {
     applyPrefabChanges: (params: IApplyPrefabChangesParams) => Promise<boolean>;
     revertToPrefab: (params: IRevertToPrefabParams) => Promise<boolean>;
     isPrefabInstance: (params: IIsPrefabInstanceParams) => Promise<boolean>;
+    revertRemovedComponent: (params: IRemovedComponentParams) => Promise<boolean>;
+    applyRemovedComponent: (params: IRemovedComponentParams) => Promise<boolean>;
     init: () => Promise<void>;
     repaintInEditMode: () => Promise<void>;
     assetChanged: (uuid: string) => Promise<void>;
@@ -18089,6 +18104,7 @@ export declare namespace SceneCommon {
         IIsPrefabInstanceParams,
         IGetPrefabInfoParams,
         IUnlinkPrefabParams,
+        IRemovedComponentParams,
         ITargetOverrideInfo,
         PrefabState,
         IPrefabStateInfo,

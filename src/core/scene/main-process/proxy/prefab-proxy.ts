@@ -1,5 +1,6 @@
 import type {
     IApplyPrefabChangesParams,
+    IRemovedComponentParams,
     ICreatePrefabFromNodeParams,
     IGetPrefabInfoParams, IIsPrefabInstanceParams,
     IPublicPrefabService, IRevertToPrefabParams, IUnpackPrefabInstanceParams,
@@ -33,6 +34,12 @@ export const PrefabProxy: IPrefabProxy = {
     },
     revertToPrefab(params: IRevertToPrefabParams): Promise<boolean> {
         return Rpc.getInstance().request('Prefab', 'revertToPrefab', [params]);
+    },
+    revertRemovedComponent(params: IRemovedComponentParams): Promise<boolean> {
+        return Rpc.getInstance().request('Prefab', 'revertRemovedComponent', [params]);
+    },
+    applyRemovedComponent(params: IRemovedComponentParams): Promise<boolean> {
+        return Rpc.getInstance().request('Prefab', 'applyRemovedComponent', [params]);
     },
     async unpackPrefabInstance(params: IUnpackPrefabInstanceParams): Promise<INodeInfo> {
         const result: any = await Rpc.getInstance().request('Prefab', 'unpackPrefabInstance', [params]);

@@ -35,6 +35,8 @@ export interface IRemoveComponentOptions {
 export interface IRemovedComponentInfo {
     name: string;
     fileID: string;
+    /** Whether the prefab asset owning this removal supports applying it, independent of editor mode. */
+    canApplyToPrefabAsset?: boolean;
 }
 
 /**

@@ -61,6 +61,17 @@ function pushNestedPrefab(nestedPrefabNode: Node, root: Node, paths: string[]) {
     }
 }
 
+export interface RemovedComponentTarget {
+    node: Node;
+    root: Node;
+    prefab: Prefab._utils.PrefabInfo;
+    instance: PrefabInstance;
+    asset: Prefab;
+    source: Component;
+    localID: string[];
+    canApplyToPrefabAsset: boolean;
+}
+
 class PrefabUtil {
     public static PrefabState = PrefabState;
     private assetTargetMapCache: Map<Node, {}> = new Map();
@@ -113,6 +124,10 @@ class PrefabUtil {
         if (this.prefabAssetNodeInstanceMap.has(prefabInfo)) {
             this.prefabAssetNodeInstanceMap.delete(prefabInfo);
         }
+    }
+
+    public removeAssetTargetMapCache(node: Node) {
+        this.assetTargetMapCache.delete(node);
     }
 
     /**
@@ -1110,55 +1125,43 @@ class PrefabUtil {
         return false;
     }
 
-    public getRemovedComponents(node: Node) {
-        const removedComps: Component[] = [];
-        // @ts-ignore
-        const prefabInfo = node['_prefab'];
-        if (!prefabInfo) {
-            return removedComps;
+    /** Resolve the same owning asset and removal path for the Inspector dump and subsequent edits. */
+    public getRemovedComponentTargets(node: Node): RemovedComponentTarget[] {
+        const info = this.getPrefab(node);
+        if (!info) {
+            return [];
+        }
+        const { outMostPrefabInstanceNode: root, targetPath } = this.getOutMostPrefabInstanceInfo(node);
+        const prefab = root && this.getPrefab(root);
+        const instance = prefab?.instance;
+        const asset = prefab?.asset;
+        if (!root || !prefab || !instance?.removedComponents.length || !asset?.isValid) {
+            return [];
         }
 
-        const outMostPrefabInstanceInfo = this.getOutMostPrefabInstanceInfo(node);
-        const outMostPrefabInstanceNode: Node | null = outMostPrefabInstanceInfo.outMostPrefabInstanceNode;
-        if (!outMostPrefabInstanceNode) {
-            return removedComps;
-        }
-        const targetPath: string[] = outMostPrefabInstanceInfo.targetPath;
-        // @ts-ignore
-        const outMostPrefabInstance: Prefab._utils.PrefabInstance | undefined = outMostPrefabInstanceNode['_prefab']?.instance;
-
-        // @ts-ignore
-        const outMostPrefabInfo = outMostPrefabInstanceNode['_prefab'];
-        if (outMostPrefabInstance && outMostPrefabInfo && outMostPrefabInfo.asset) {
-
-            if (outMostPrefabInstance.removedComponents.length <= 0) {
-                return removedComps;
-            }
-
-            targetPath.splice(0, 1);
-            targetPath.push(prefabInfo.fileId);
-
-            const assetRootNode = this.getPrefabAssetNodeInstance(outMostPrefabInfo);
-            if (!assetRootNode) {
-                return removedComps;
-            }
-
-            const assetNode = this.getTarget(targetPath, assetRootNode, true) as Node;
-            if (!assetNode) {
-                return removedComps;
-            }
-
-            const curCompFileIDs = node.components.map((comp) => comp.__prefab?.fileId).filter((id) => !!id);
-            for (const assetComp of assetNode.components) {
-                if (assetComp.__prefab) {
-                    if (!curCompFileIDs.includes(assetComp.__prefab.fileId)) {
-                        removedComps.push(assetComp);
-                    }
-                }
-            }
+        const assetRoot = this.getPrefabAssetNodeInstance(prefab);
+        const instancePath = targetPath.slice(1);
+        const assetNode = assetRoot && this.getTarget([...instancePath, info.fileId], assetRoot, true);
+        if (!(assetNode instanceof Node)) {
+            return [];
         }
 
-        return removedComps;
+        // Nested overrides are written to the outer asset, even when the source is a model sub-asset.
+        const canApplyToPrefabAsset = !!asset._uuid && !this.isSubAsset(asset._uuid);
+        const currentIds = new Set(node.components.map(comp => comp.__prefab?.fileId));
+        const targets: RemovedComponentTarget[] = [];
+        for (const source of assetNode.components) {
+            const id = source.__prefab?.fileId;
+            if (!id || currentIds.has(id)) {
+                continue;
+            }
+            // A missing component alone does not authorize deleting it from the asset.
+            const localID = [...instancePath, id];
+            if (instance.removedComponents.some(item => compareStringArray(item.localID, localID))) {
+                targets.push({ node, root, prefab, instance, asset, source, localID, canApplyToPrefabAsset });
+            }
+        }
+        return targets;
     }
 
     public checkToRemoveTargetOverride(source: Node | Component, root: Node | Scene | null) {
