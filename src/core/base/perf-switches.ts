@@ -216,6 +216,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: false,
         description: '（多进程分布式导入架构，默认关闭，开关溯源对照）非脚本类 importer 委派给子进程池并行执行，主进程保留 DB 账本并合并结果；受单个超大 FBX 原生转换关键路径约束',
     },
+    poolAging: {
+        key: 'COCOS_PERF_POOL_AGING',
+        defaultEnabled: false,
+        description: '（实验开关，默认关，Wave 78 供同 dist A/B）中央任务队列改带优先级老化的 LPT（Aging-LPT），消除「主进程 ParallelQueue 按 FIFO 放 256 个任务、下游 pool.queue 再按静态 LPT 重排」导致的优先级反转与车龙：实测分解显示 json/material/directory 委派任务在 _generate 内的耗时 98% 以上花在 pool.runJob（json 平均 ~4,203ms pool 等待 vs worker exec 仅 ~3.5ms、material ~3,094ms vs 主进程非池收尾仅 ~42ms），即先到的小分任务沉在 pool.queue 底部被持续后到的 gltf/image 高分任务插队 3～4 秒，同时死死占住 ParallelQueue 256 个槽位阻塞后续资产准入，最终拖长任务完成尾部。开启后：1) runJob 仅做 O(1) FIFO 追加进中央 queue 并记录入队 enqueuedAt 与单调 seq（不再每次二分 splice）；2) pump() 只在槽位 active.size < maxInFlightPerWorker（默认 1，即严格空闲槽）时才扫描当前队列（~百级规模，纯数值无分配循环）挑选 effectiveScore = baseScore + max(0, now-enqueuedAt)*agingFactor 最高的任务派出（同分按 seq 小者即先入队优先），仍严格不向忙 worker 塞任务；3) 数值环境变量 COCOS_PERF_POOL_AGING_FACTOR 控制老化速率（默认 0.2 分/ms，即小任务在队列中每等 ~200ms 提升 40 分、约 0.3～0.5s 内升至典型 image/gltf 之上，杜绝 3～4s 无限饥饿；范围 0～10，非法值回退 0.2；设 0 等价纯静态 LPT 同分 FIFO）。只改中央队列等待与派发先后次序，不改任何任务参数与产物内容；dispose 时输出 [pool-aging] 汇总遥测。设 0/false/off/no 恢复原静态 LPT 二分插入 + shift() 队列逻辑',
+    },
     unifyPreImportBatch: {
         key: 'COCOS_PERF_UNIFY_PREIMPORT_BATCH',
         defaultEnabled: false,

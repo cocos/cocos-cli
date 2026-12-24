@@ -2,11 +2,15 @@ import { ChildProcess, fork } from 'node:child_process';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { DistributedImportJob, DistributedImportResult, DistributedWorkerInitPayload } from './types';
+import { isPerfSwitchEnabled } from '../../base/perf-switches';
+import { getPoolAgingFactor, pickAgingQueueIndex } from './pool-aging';
 
 interface PendingJob {
     job: DistributedImportJob;
     resolve: (value: DistributedImportResult) => void;
     reject: (reason: Error) => void;
+    seq?: number;
+    enqueuedAt?: number;
 }
 
 interface ActiveJob extends PendingJob {
@@ -28,6 +32,9 @@ export class DistributedImportPool {
     private slots: WorkerSlot[] = [];
     private queue: PendingJob[] = [];
     private pumpCursor = 0;
+    private nextQueueSeq = 1;
+    private agingDispatchCount = 0;
+    private agingMaxWaitMs = 0;
 
     constructor(
         private readonly workerCount: number,
@@ -127,7 +134,13 @@ export class DistributedImportPool {
             return Promise.reject(new Error('No healthy distributed import workers available'));
         }
         return new Promise<DistributedImportResult>((resolve, reject) => {
-            const item: PendingJob = { job, resolve, reject };
+            const now = Date.now();
+            const item: PendingJob = { job, resolve, reject, seq: this.nextQueueSeq++, enqueuedAt: now };
+            if (isPerfSwitchEnabled('poolAging')) {
+                this.queue.push(item);
+                this.pump();
+                return;
+            }
             const scoreOf = (j: DistributedImportJob) => (typeof j.estimatedMs === 'number' && Number.isFinite(j.estimatedMs) ? j.estimatedMs : j.size);
             const targetScore = scoreOf(job);
             // Descending estimated duration (LPT longest first); FIFO among equal scores (insert after existing equals).
@@ -146,13 +159,25 @@ export class DistributedImportPool {
     private pump(): void {
         if (this.queue.length === 0) return;
         const n = this.slots.length;
+        const useAging = isPerfSwitchEnabled('poolAging');
+        const agingFactor = useAging ? getPoolAgingFactor() : 0;
         for (let k = 0; k < n; k++) {
             if (this.queue.length === 0) break;
             const idx = (this.pumpCursor + k) % n;
             const slot = this.slots[idx];
             if (slot.broken) continue;
             while (slot.active.size < this.maxInFlightPerWorker && this.queue.length > 0) {
-                const next = this.queue.shift()!;
+                let next: PendingJob;
+                if (useAging) {
+                    const now = Date.now();
+                    const pick = pickAgingQueueIndex(this.queue, now, agingFactor);
+                    next = this.queue.splice(pick, 1)[0];
+                    this.agingDispatchCount++;
+                    const waited = now - (next.enqueuedAt || now);
+                    if (waited > this.agingMaxWaitMs) this.agingMaxWaitMs = waited;
+                } else {
+                    next = this.queue.shift()!;
+                }
                 this.sendToSlot(slot, next);
                 this.pumpCursor = (idx + 1) % n;
             }
@@ -225,6 +250,9 @@ export class DistributedImportPool {
     async dispose(): Promise<void> {
         const slots = this.slots;
         this.slots = [];
+        if (isPerfSwitchEnabled('poolAging')) {
+            console.log('[pool-aging] ' + JSON.stringify({ dispatched: this.agingDispatchCount, maxWaitMs: this.agingMaxWaitMs, remainingQueued: this.queue.length }));
+        }
         const remaining = this.queue.splice(0);
         for (const pending of remaining) {
             pending.reject(new Error('pool disposed'));
