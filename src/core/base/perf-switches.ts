@@ -213,8 +213,8 @@ export const PERF_SWITCH_DEFINITIONS = {
     },
     fbxEarliestPreconvert: {
         key: 'COCOS_PERF_FBX_EARLIEST_PRECONVERT',
-        defaultEnabled: false,
-        description: '（Wave 69 实验，默认关溯源）在 _startDB 调用 db.start() 之前的最早期时机（早于目录扫描、afterScan、preImport 与 addFiles），直接从磁盘读 .fbx.meta（不依赖 db.metaManager 内存态）对 >=4MB 的超大 .fbx 以串行 1 后台调用与正常导入完全相同的 preConvertFbxAsset（同一 buildFbxConvertOptions、同一 temp workspace、同一 modelConvertRoutine 在途 Promise 去重与 status.json 缓存、skipPrintLogs:true）。干净窗口 profile 显示主进程在非巨模型工作完成后有 ~15s 纯 idle 等唯一 40.93MB FBX 原生转换（正常 t≈7s 才起跑），本开关把巨模型原生转换提前到 t≈3.4s 起跑。与 distributedImport 互斥；失败仅 console.warn 正常导入走原路径，不在 ready 后遗留必要工作。设 0/false/off/no 关闭',
+        defaultEnabled: true,
+        description: '（默认开启，Wave 69 干净窗口 8 对零重试 A/B 8/8 正向且区间完全分离、均值 -4.36% 支持）在 _startDB 调用 db.start() 之前的最早期时机（早于目录扫描、afterScan、preImport 与 addFiles），直接从磁盘读 .fbx.meta（不依赖 db.metaManager 内存态）对 >=4MB 的超大 .fbx 以串行 1 后台调用与正常导入完全相同的 preConvertFbxAsset（同一 buildFbxConvertOptions、同一 temp workspace、同一 modelConvertRoutine 在途 Promise 去重与 status.json 缓存、skipPrintLogs:true）。干净窗口 profile 显示主进程在非巨模型工作完成后有 ~15s 纯 idle 等唯一 40.93MB FBX 原生转换（正常 t≈7s 才起跑），本开关把巨模型原生转换提前到 t≈3.4s 起跑。与 distributedImport 互斥；失败仅 console.warn 正常导入走原路径，不在 ready 后遗留必要工作。设 0/false/off/no 关闭',
     },
     fbxLargePreconvert: {
         key: 'COCOS_PERF_FBX_LARGE_PRECONVERT',

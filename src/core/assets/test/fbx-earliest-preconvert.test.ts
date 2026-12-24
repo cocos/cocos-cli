@@ -28,9 +28,9 @@ describe('fbxEarliestPreconvert switch and large fbx candidate collection', () =
         }
     });
 
-    it('defaults to disabled in implementation commit and honors 0/false/off/no', () => {
-        expect(isPerfSwitchEnabled('fbxEarliestPreconvert')).toBe(false);
-        expect(isEarliestFbxPreconvertActive()).toBe(false);
+    it('defaults to enabled after Wave 69 and honors 0/false/off/no', () => {
+        expect(isPerfSwitchEnabled('fbxEarliestPreconvert')).toBe(true);
+        expect(isEarliestFbxPreconvertActive()).toBe(true);
         for (const falsy of ['0', 'false', 'OFF', 'No']) {
             process.env[envKey] = falsy;
             refreshPerfSwitchCache();
