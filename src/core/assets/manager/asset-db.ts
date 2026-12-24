@@ -6,6 +6,7 @@ import type { IAssetFileSystemProvider } from '@cocos/asset-db';
 import EventEmitter from 'events';
 import { ensureDirSync, existsSync } from 'fs-extra';
 import { extname, join, relative } from 'path';
+import { statSync } from 'fs';
 import { newConsole } from '../../base/console';
 import { decidePromiseState, PROMISE_STATE } from '../utils';
 import pluginManager from './plugin';
@@ -16,6 +17,7 @@ import Utils from '../../base/utils';
 import assetConfig from '../asset-config';
 import scripting from '../../scripting';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
+import { prioritizeFbxInSuffix } from './fbx-import-order';
 import { startDistributedImport, stopDistributedImport } from '../distributed/manager';
 import { schedulePluginScriptPrefetches } from '../asset-handler/assets/utils/plugin-babel-prefetch';
 import { prewarmShaderTypeCheckPool } from '../effect-compiler/shader-type-check-pool';
@@ -935,6 +937,16 @@ const afterScan = async function (files: string[]) {
             files.splice(dirIndex + chunkIndex + effectIndex, 0, file);
             effectIndex += 1;
         }
+    }
+    if (isPerfSwitchEnabled('fbxImportFirst')) {
+        prioritizeFbxInSuffix(files, dirIndex + chunkIndex + effectIndex, (file) => {
+            try {
+                return statSync(file).size;
+            } catch (err) {
+                console.warn(`[asset-db] fbxImportFirst stat failed on ${file}, fallback size to 0: ${(err as Error)?.message || String(err)}`);
+                return 0;
+            }
+        });
     }
 };
 
