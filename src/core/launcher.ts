@@ -211,10 +211,18 @@ export default class Launcher {
                 await releaseGameRunOnce();
             }
             const preScenePacks = resolvePackOrder(SERVICE_PACKS).filter(name => name !== 'scene');
-            await this.startPacks(preScenePacks, { scene: { allowedOrigins: options.allowedOrigins } });
-            await initScene();
+            const gateBeforeBuildCore = isPerfSwitchEnabled('sceneGateBeforeBuildCore') && !twoStageGate;
+            if (gateBeforeBuildCore) {
+                await initScene();
+                await releaseOnce();
+                console.log('[scene-gate-before-build-core] released prewarm gate before preScenePacks after importP');
+                await this.startPacks(preScenePacks, { scene: { allowedOrigins: options.allowedOrigins } });
+            } else {
+                await this.startPacks(preScenePacks, { scene: { allowedOrigins: options.allowedOrigins } });
+                await initScene();
 
-            await releaseOnce();
+                await releaseOnce();
+            }
             if (twoStageGate) {
                 await releaseGameRunOnce();
             }

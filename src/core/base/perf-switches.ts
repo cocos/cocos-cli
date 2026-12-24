@@ -356,6 +356,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '预热闸门未放行期间不消耗 Scene 子进程 30s 启动超时预算，放行时才起算，且启动超时主动取消不触发崩溃自动重启；设 0 恢复原从 fork 起算 30s 行为',
     },
+    sceneGateBeforeBuildCore: {
+        key: 'COCOS_PERF_SCENE_GATE_BEFORE_BUILD_CORE',
+        defaultEnabled: false,
+        description: '（实验开关，默认关，Wave 85 供同 dist A/B）在 startupWithScenePrewarm 的 await importP 完成后先 initScene 并 releaseOnce 放行场景预热闸门，再执行 startPacks(preScenePacks)（initBuildCore 平台插件注册），使主进程 initBuildCore 与场景进程 cc.game.init/脚本加载并行，而不是让场景在闸门里空等主进程跑完 initBuildCore。依据 Wave 85 对 debug.log 与主进程 profile 的时间戳对齐：importP（资产导入+afterStartDB 的 compileEffect 与 syncScriptsToPacker）结束后，原顺序在 launcher.ts 先 await startPacks(preScenePacks)（含 build-core 的 initBuildCore 平台注册，实测约 200ms 主进程 CPU/模块加载）再 initScene/releaseOnce，导致场景进程在闸门内额外多等这一段；而场景在 importP 完成后其所需条件（全部资产已导入、effect.bin 已编译、脚本包已同步）已经全部满足——本波与 Wave 81 的本质区别在于：严格保持场景闸门在 importP 之后才放行（场景启动相对资产/effect 编译完成的时点不提前！），仅把场景放行与互不依赖的 initBuildCore 重叠。本开关仅在 twoStageGate（sceneTwoStageGate）关闭时生效（两者互斥，避免两个场景闸门开关叠加混淆），开启后先 await initScene()（幂等 sceneInitPromise，提前注册 SceneMiddleware 与 sceneConfigInstance 保证场景 HTTP/RPC 路由可用）再 await releaseOnce()（原幂等函数，打一条 [scene-gate-before-build-core] released 标记日志）再 await this.startPacks(preScenePacks)；随后 startPacks(SERVICE_PACKS)（其中 scene pack 的 startupScene 会 await scenePrewarmPromise 等场景完全 ready、再 ensureOwnedSceneSession）与 ownership.publish({state: ready}) 的执行顺序完全不变（startPacks 对已在 startedPacks 中的包跳过，因此 scene 仍在 builder-common 之后启动）。设 0/false/off/no 恢复 importP 后先 startPacks(preScenePacks) 再 initScene/releaseOnce 的原顺序',
+    },
     fbxPreconvertBeforeInternalDb: {
         key: 'COCOS_PERF_FBX_PRECONVERT_BEFORE_INTERNAL',
         defaultEnabled: false,
