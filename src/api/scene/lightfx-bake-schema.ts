@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ILightmapBakeOptions } from '../../core/scene/common/lightfx-bake';
 import { MAX_LIGHTMAP_GI_SAMPLES } from '../../core/scene/common/lightfx-limits';
 
 const SaveAndTimeout = {
@@ -49,7 +50,8 @@ export const SchemaLightmapBakeOptions = z.object({
     aoLevel: z.union([z.literal(0), z.literal(1), z.literal(2)]).optional(),
     aoStrength: z.number().finite().min(0).optional(),
     aoRadius: z.number().finite().min(0).optional(),
-    aoColor: z.tuple([z.number().min(0).max(255), z.number().min(0).max(255), z.number().min(0).max(255), z.number().min(0).max(255).optional()]).optional(),
+    // An array rather than a tuple: z.tuple() fixes the length, so it cannot express the optional alpha.
+    aoColor: (z.array(z.number().min(0).max(255)).min(3).max(4) as unknown as z.ZodType<NonNullable<ILightmapBakeOptions['aoColor']>>).optional(),
     threads: z.number().int().min(1).max(256).optional(),
     ...SaveAndTimeout,
 }).describe('Lightmap bake options');
