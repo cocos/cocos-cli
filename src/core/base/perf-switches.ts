@@ -41,6 +41,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'Scene 子进程在 beforeAssetsGate 等待父进程资产闸门期间，并行预加载纯本地 ./service 模块树（CJS 模块编译与装饰器注册），藏进父进程 importP 的约 10s 空闲窗口；闸门未放行绝不继续，且 RPC attach 与 initLocalI18n 仍留在闸门后原回调中（主->Scene 未就绪 RPC 忽略行为与 i18n 快照时机不变）。设 0 恢复原闸门后串行 import',
     },
+    idleWindowScriptPack: {
+        key: 'COCOS_PERF_IDLE_WINDOW_SCRIPT_PACK',
+        defaultEnabled: false,
+        description: '（Wave 70 挤 idle 实验，默认关溯源）利用主进程在 preImport 与 addFiles 非巨模型工作全部跑完后、干等超大 FBX 原生转换时的纯 idle 平台期（assetProgressInfo.wait 即 taskManager._waitQueue.size 持续为 0）：所有 DB 的 afterPreImport 完成后，开始每 200ms 检查一次各 DB 等待队列，当所有 DB 等待队列连续为空达到 800ms（确认主线程已进入持续纯空闲平台期而非任务入队间隙）时，通过 forceBuild=true 在 scriptBuildDefer 延迟窗口内执行一次全量脚本 QuickPack 预构建（复用 syncScriptsToPacker 与 Wave 68 同一 earlyScriptPackPromise 槽位，与 COCOS_PERF_EARLY_SCRIPT_PACK 先到先触发互不重复），把原本落在巨模型完成后的关键尾段 QuickPack 工作移入纯 idle 窗口执行；afterStartDB 进入前先停掉监听器、await 预构建完成后仍执行一次原增量确认同步。仅非缓存冷导入且 scriptBuildDefer 开启时生效。设 0/false/off/no 关闭',
+    },
     earlyScriptPack: {
         key: 'COCOS_PERF_EARLY_SCRIPT_PACK',
         defaultEnabled: false,

@@ -21,6 +21,7 @@ import { prioritizeFbxInSuffix } from './fbx-import-order';
 import { attachEarlyFbxPreconvertHooks } from './fbx-early-preconvert';
 import { attachLargeFbxPreconvertHooks } from './fbx-large-preconvert';
 import { startEarliestFbxPreconvertIfEnabled } from './fbx-earliest-preconvert';
+import { startIdleWindowScriptPackWatch } from './idle-window-script-pack';
 import { startDistributedImport, stopDistributedImport } from '../distributed/manager';
 import { schedulePluginScriptPrefetches } from '../asset-handler/assets/utils/plugin-babel-prefetch';
 import { prewarmShaderTypeCheckPool } from '../effect-compiler/shader-type-check-pool';
@@ -980,7 +981,17 @@ let earlyScriptPackStarted = false;
 const earlyPreImportDoneDbNames = new Set<string>();
 let earlyExpectedPreImportDbNames: readonly string[] = [];
 
+let stopIdleWindowScriptPackWatch: (() => void) | null = null;
+
+function stopIdleWatch() {
+    if (stopIdleWindowScriptPackWatch) {
+        stopIdleWindowScriptPackWatch();
+        stopIdleWindowScriptPackWatch = null;
+    }
+}
+
 function resetEarlyScriptPackTracking(assetDBNames: readonly string[]) {
+    stopIdleWatch();
     earlyScriptPackPromise = null;
     earlyScriptPackStarted = false;
     earlyPreImportDoneDbNames.clear();
@@ -1014,26 +1025,57 @@ async function syncScriptsToPacker(forceBuild: boolean): Promise<void> {
     }
 }
 
-function notifyDbPreImportDoneForEarlyScriptPack(name: string) {
-    if (!isPerfSwitchEnabled('earlyScriptPack') || !isPerfSwitchEnabled('scriptBuildDefer') || AssetDBManager.useCache) {
+function startEarlyScriptPackOnce(logTag: string) {
+    if (earlyScriptPackStarted) {
         return;
     }
+    earlyScriptPackStarted = true;
+    stopIdleWatch();
+    const startedAt = Date.now();
+    earlyScriptPackPromise = syncScriptsToPacker(true).then(() => {
+        console.log(`[${logTag}] prebuilt scripts during initial deferral window in ${Date.now() - startedAt}ms`);
+    }).catch((error) => {
+        // Log and continue: afterStartDB below still performs the authoritative syncScriptsToPacker(false).
+        console.warn(`[${logTag}] early prebuild failed, afterStartDB will run normal build: ${(error as Error)?.message || String(error)}`);
+    });
+}
+
+function maybeStartIdleWindowScriptPackWatch() {
+    if (!isPerfSwitchEnabled('idleWindowScriptPack') || earlyScriptPackStarted || stopIdleWindowScriptPackWatch) {
+        return;
+    }
+    stopIdleWindowScriptPackWatch = startIdleWindowScriptPackWatch({
+        isQueuesEmpty: () => {
+            if (earlyExpectedPreImportDbNames.length === 0) {
+                return false;
+            }
+            return earlyExpectedPreImportDbNames.every(dbName => {
+                const db = assetDBManager.assetDBMap[dbName];
+                return !!(db && db.assetProgressInfo && db.assetProgressInfo.wait === 0);
+            });
+        },
+        onTrigger: (streakMs) => {
+            stopIdleWindowScriptPackWatch = null;
+            console.log(`[idle-window-script-pack] import wait queues stayed empty for ${streakMs}ms after preImport, starting prebuild inside idle window`);
+            startEarlyScriptPackOnce('idle-window-script-pack');
+        },
+    });
+}
+
+function notifyDbPreImportDoneForEarlyScriptPack(name: string) {
     earlyPreImportDoneDbNames.add(name);
-    if (earlyScriptPackStarted || earlyExpectedPreImportDbNames.length === 0) {
+    if (earlyScriptPackStarted || earlyExpectedPreImportDbNames.length === 0 || !isPerfSwitchEnabled('scriptBuildDefer') || AssetDBManager.useCache) {
         return;
     }
     const allDone = earlyExpectedPreImportDbNames.every(dbName => earlyPreImportDoneDbNames.has(dbName));
     if (!allDone) {
         return;
     }
-    earlyScriptPackStarted = true;
-    const startedAt = Date.now();
-    earlyScriptPackPromise = syncScriptsToPacker(true).then(() => {
-        console.log(`[early-script-pack] prebuilt scripts during initial deferral window in ${Date.now() - startedAt}ms`);
-    }).catch((error) => {
-        // Log and continue: afterStartDB below still performs the authoritative syncScriptsToPacker(false).
-        console.warn(`[early-script-pack] early prebuild failed, afterStartDB will run normal build: ${(error as Error)?.message || String(error)}`);
-    });
+    if (isPerfSwitchEnabled('earlyScriptPack')) {
+        startEarlyScriptPackOnce('early-script-pack');
+        return;
+    }
+    maybeStartIdleWindowScriptPackWatch();
 }
 
 async function afterStartDB(dbInfoMap: Record<string, IAssetDBInfo>) {
@@ -1057,6 +1099,7 @@ async function afterStartDB(dbInfoMap: Record<string, IAssetDBInfo>) {
     // and notify packer-driver. _prerequisiteAssetMods is a Set, so duplicates are harmless.
     // When earlyScriptPack prebuild ran during preImport, await it first and then still run this
     // sync once to cover any later incremental / non-.ts script changes via incremental cache.
+    stopIdleWatch();
     if (earlyScriptPackPromise) {
         await earlyScriptPackPromise;
         earlyScriptPackPromise = null;
