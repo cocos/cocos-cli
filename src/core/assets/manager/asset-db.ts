@@ -24,13 +24,6 @@ const AssetDBPriority: Record<string, number> = {
     assets: 98,
 };
 
-interface IStartupDatabaseHandleInfo {
-    name: string;
-    resume: () => void;
-    cancel: (reason: unknown) => void;
-    completion: Promise<void>;
-}
-
 interface IStartupDatabaseCleanupInfo {
     name: string;
     target: string;
@@ -276,24 +269,12 @@ class AssetDBManager extends EventEmitter {
      * 全部目录注册完成后，按原优先级直接启动已创建的数据库。
      */
     private async _startDirectly(assetDBNames: readonly string[]) {
-        const prepared: IStartupDatabaseHandleInfo[] = [];
-        try {
-            for (const name of assetDBNames) {
-                await runAssetHook('beforeStartDB', { name, target: this.assetDBInfo[name].target });
-                prepared.push(await this._preStartDB(this.assetDBMap[name]));
-            }
-            // Creator finishes pre-imports in every DB before full imports resume.
-            await runAssetHook('afterPreStart');
-            for (const handle of prepared) {
-                await this._startupDB(handle);
-                await runAssetHook('afterStartDB', { name: handle.name, target: this.assetDBInfo[handle.name].target });
-                this.emit('assets:db-ready', this.assetDBInfo[handle.name]);
-            }
-        } catch (error) {
-            for (const handle of prepared) { handle.cancel(error); }
-            await Promise.allSettled(prepared.map(handle => handle.completion));
-            throw error;
+        // Complete each DB before pre-importing the next one, preserving UUID priority.
+        for (const name of assetDBNames) {
+            await this._startDB(name);
+            this.emit('assets:db-ready', this.assetDBInfo[name]);
         }
+        await runAssetHook('afterPreStart');
     }
 
     /**
@@ -389,57 +370,6 @@ class AssetDBManager extends EventEmitter {
          await scripting.updateDatabases({dbID: info.name, target: info.target}, DBChangeType.add);
         onScriptingRegistered?.();
         return db;
-    }
-
-    /**
-     * 预启动 db, 需要与 _startupDB 搭配使用，请勿单独调用
-     * @param db 
-     * @returns 
-     */
-    private async _preStartDB(db: assetdb.AssetDB) {
-        let resume!: () => void;
-        let cancel!: (reason: unknown) => void;
-        const continuation = new Promise<void>((resolve, reject) => { resume = resolve; cancel = reject; });
-        let prepared!: (handle: IStartupDatabaseHandleInfo) => void;
-        let failed!: (reason: unknown) => void;
-        const result = new Promise<IStartupDatabaseHandleInfo>((resolve, reject) => { prepared = resolve; failed = reject; });
-        const name = db.options.name;
-        newConsole.trackTimeStart(`asset-db:worker-startup-database[${name}]`);
-        newConsole.trackMemoryStart(`asset-db:worker-startup-database[${name}]`);
-        this.assetDBInfo[name].state = 'start';
-        const preImporterHandler = getPreImporterHandler(this.assetDBInfo[name].preImportExtList);
-        if (preImporterHandler) { db.preImporterHandler = preImporterHandler; }
-        const completion = Promise.resolve().then(async () => {
-            await db.start({ hooks: {
-                afterScan,
-                afterPreImport: async () => {
-                    await afterPreImport(db);
-                    prepared({ name, resume, cancel, completion });
-                    await continuation;
-                },
-            } });
-        });
-        // Observe failures even while another database is being prepared.
-        void completion.then(() => prepared({ name, resume, cancel, completion }), failed);
-        return result;
-    }
-
-    /**
-     * 完全启动之前预启动的 db ，请勿单独调用
-     * @param startupDatabase 
-     */
-    private async _startupDB(startupDatabase: IStartupDatabaseHandleInfo) {
-        console.debug(`Start up the '${startupDatabase.name}' database...`);
-        newConsole.trackTimeStart(`asset-db: startup '${startupDatabase.name}' database...`);
-        startupDatabase.resume();
-        await startupDatabase.completion;
-        newConsole.trackTimeEnd(`asset-db:worker-startup-database[${startupDatabase.name}]`, { output: true });
-        newConsole.trackMemoryEnd(`asset-db:worker-startup-database[${startupDatabase.name}]`);
-
-        this.assetDBInfo[startupDatabase.name].state = 'startup';
-        const db = this.assetDBMap[startupDatabase.name];
-        this.emit('db-started', db);
-        newConsole.trackTimeEnd(`asset-db: startup '${startupDatabase.name}' database...`);
     }
 
     /**

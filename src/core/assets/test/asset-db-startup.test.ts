@@ -206,7 +206,7 @@ describe('AssetDB startup scripting domains', () => {
         expect(manager.ready).toBe(true);
     }
 
-    it.each(['cold', 'cached', 'fallback'])('%s follows Creator hook boundaries and publishes Ready before afterReady', async mode => {
+    it.each(['cold', 'cached', 'fallback'])('%s preserves CLI import order and publishes Ready before afterReady', async mode => {
         (manager.constructor as typeof manager.constructor & { useCache: boolean }).useCache = mode !== 'cold';
         cached = new Set(order);
         corruptCache = mode === 'fallback' ? 'assets' : undefined;
@@ -221,9 +221,16 @@ describe('AssetDB startup scripting domains', () => {
             expect(manager.ready).toBe(phase === 'afterReady');
             if (phase === 'afterPreStart' && mode === 'cold') {
                 expect(events.filter(event => event.startsWith('preImport:'))).toEqual(order.map(name => `preImport:${name}`));
-                expect(imports).toEqual([]);
-                await Promise.resolve();
-                expect(imports).toEqual([]);
+                expect(imports).toEqual(order);
+            }
+            if (phase === 'beforeStartDB') {
+                const index = order.indexOf(database!.name);
+                expect(imports).toEqual(order.slice(0, index));
+                expect(events.filter(event => event.startsWith('preImport:')))
+                    .toEqual(order.slice(0, index).map(name => `preImport:${name}`));
+            }
+            if (phase === 'afterStartDB') {
+                expect(imports).toEqual(order.slice(0, order.indexOf(database!.name) + 1));
             }
             if (phase === 'beforeReady') {
                 expect(imports).toEqual(order);
@@ -238,9 +245,8 @@ describe('AssetDB startup scripting domains', () => {
         await manager.start();
         expect(phases).toEqual([
             'beforePreStart',
-            ...(mode === 'cold' ? order.map(name => `beforeStartDB:${name}`) : []),
+            ...(mode === 'cold' ? order.flatMap(name => [`beforeStartDB:${name}`, `afterStartDB:${name}`]) : []),
             'afterPreStart',
-            ...(mode === 'cold' ? order.map(name => `afterStartDB:${name}`) : []),
             'compileEffect', 'effectWatch', 'beforeReady', 'Ready', 'afterReady',
         ]);
     });
@@ -490,7 +496,7 @@ describe('AssetDB startup scripting domains', () => {
         expectSuccessfulStartup();
     });
 
-    it('cancels paused databases after a cold import failure and permits retry', async () => {
+    it('does not pre-import later databases after a cold import failure and permits retry', async () => {
         lateStartFailure = 'assets';
         await expect(manager.start()).rejects.toThrow('late start failure');
         expect(manager.assetDBMap).toEqual({});
@@ -498,6 +504,8 @@ describe('AssetDB startup scripting domains', () => {
         expect(stopped).toEqual([...order].reverse());
         expect(manager.ready).toBe(false);
         expect(events).not.toContain('assets:ready');
+        expect(events.filter(event => event.startsWith('preImport:')))
+            .toEqual(['preImport:internal', 'preImport:assets']);
 
         lateStartFailure = undefined;
         imports = [];
