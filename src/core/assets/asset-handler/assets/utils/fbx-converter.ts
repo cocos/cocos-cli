@@ -196,10 +196,15 @@ export function createFbxConverter(options: {
                     cwd,
                     shell: false,
                 });
-                try {
-                    os.setPriority(child.pid, os.constants.priority.PRIORITY_HIGH);
-                } catch (err) {
-                    console.warn(`[fbx-converter] setPriority HIGH failed on pid ${child.pid}, continuing at current priority: ${(err as Error)?.message || String(err)}`);
+                const pid = child.pid;
+                if (typeof pid === 'number') {
+                    try {
+                        os.setPriority(pid, os.constants.priority.PRIORITY_HIGH);
+                    } catch (err) {
+                        console.warn(`[fbx-converter] setPriority HIGH failed on pid ${pid}, continuing at current priority: ${(err as Error)?.message || String(err)}`);
+                    }
+                } else {
+                    console.warn('[fbx-converter] child.pid undefined on highPriority spawn, cannot apply priority');
                 }
             } else {
                 child = cp.spawn(quotPathArg(tool), args, {
