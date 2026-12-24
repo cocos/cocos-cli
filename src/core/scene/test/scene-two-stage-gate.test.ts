@@ -104,8 +104,8 @@ describe('sceneTwoStageGate switch and two-stage scene prewarm orchestration', (
         jest.restoreAllMocks();
     });
 
-    it('switch defaults to false and honors 0/false/off/no and 1', () => {
-        expect(isPerfSwitchEnabled('sceneTwoStageGate')).toBe(false);
+    it('switch defaults to true after Wave 81 and honors 0/false/off/no and 1', () => {
+        expect(isPerfSwitchEnabled('sceneTwoStageGate')).toBe(true);
         process.env[envKey] = '1';
         refreshPerfSwitchCache();
         expect(isPerfSwitchEnabled('sceneTwoStageGate')).toBe(true);
@@ -202,6 +202,8 @@ describe('sceneTwoStageGate switch and two-stage scene prewarm orchestration', (
     });
 
     it('OFF keeps single-gate behavior: no early release and no game-run gate messages', async () => {
+        process.env[envKey] = '0';
+        refreshPerfSwitchCache();
         const launcher = new Launcher('/tmp/proj');
         let resolveImport!: () => void;
         const importP = new Promise<void>(r => { resolveImport = r; });
