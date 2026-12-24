@@ -95,6 +95,7 @@
         "packages/cc-module"
     ],
     "overrides": {
+        "@cocos/creator-programming-mod-lo": "file:../creator-programming-mod-lo-swc",
         "fsevents": "2.3.3",
         "terser": "5.44.1",
         "@cocos/creator-programming-babel-preset-cc@1.0.1-alpha.5": {
@@ -193,6 +194,7 @@
         "@napi-rs/canvas": "^1.0.9",
         "@sentry/node": "^10.21.0",
         "@swc/core": "^1.16.32",
+        "@cocos/creator-programming-mod-lo-swc": "file:../creator-programming-mod-lo-swc",
         "@types/semver": "^7.7.1",
         "@types/ws": "^8.18.1",
         "@types/xml2js": "^0.4.11",
