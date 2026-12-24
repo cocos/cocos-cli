@@ -6,6 +6,18 @@ import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
 
 export const MIN_PARALLEL_FBX_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_PARALLEL_FBX_GROUPS = 8;
+let cachedLogicalCpuCount: number | null = null;
+
+export function getCachedLogicalCpuCount(): number {
+    if (cachedLogicalCpuCount === null) {
+        cachedLogicalCpuCount = Math.max(1, os.cpus().length || 1);
+    }
+    return cachedLogicalCpuCount;
+}
+
+export function __resetLogicalCpuCountCacheForTest(): void {
+    cachedLogicalCpuCount = null;
+}
 const DEFAULT_GROUP_TIMEOUT_MS = 60_000;
 const FBX_MAGIC = 'Kaydara FBX Binary  ';
 
@@ -774,7 +786,6 @@ export async function convertFbxWithParallelAnimStacks(params: ParallelFbxConver
     const minBytes = params.minBytes ?? MIN_PARALLEL_FBX_BYTES;
     const groupTimeoutMs = params.groupTimeoutMs ?? DEFAULT_GROUP_TIMEOUT_MS;
     const reqGroups = params.groupCount ?? DEFAULT_PARALLEL_FBX_GROUPS;
-    const cpus = Math.max(1, os.cpus().length || 1);
 
     try {
         const st = fs.statSync(params.source);
@@ -786,6 +797,7 @@ export async function convertFbxWithParallelAnimStacks(params: ParallelFbxConver
         if (plan.stacks.length < 2) {
             return { ok: false, reason: `stack count ${plan.stacks.length} < 2` };
         }
+        const cpus = getCachedLogicalCpuCount();
         const k = Math.max(2, Math.min(Math.floor(reqGroups) || 2, cpus, plan.stacks.length));
         const groups = partitionStacksBalanced(plan.stacks.map(s => Number(s.props[0])), plan.stackWeights, k)
             .filter(g => g.length > 0);

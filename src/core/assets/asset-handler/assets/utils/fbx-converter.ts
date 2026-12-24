@@ -150,17 +150,40 @@ export function createFbxConverter(options: {
             await fs.ensureDir(ps.dirname(logFile));
             cliArgs.push('--log-file', quotPathArg(logFile));
 
+            const minFbxBytesForParallel = 4 * 1024 * 1024;
+            let sourceSizeForParallel = 0;
             if (isPerfSwitchEnabled('fbxParallelAnimStacks')) {
                 try {
-                    const { convertFbxWithParallelAnimStacks } = await import('./fbx-parallel-stack-converter');
+                    sourceSizeForParallel = fs.statSync(asset.source).size;
+                } catch (statErr) {
+                    console.warn(`[fbx-parallel-stacks] stat source failed for ${asset.source}, skip parallel check: ${(statErr as Error)?.message || String(statErr)}`);
+                }
+            }
+            if (isPerfSwitchEnabled('fbxParallelAnimStacks') && sourceSizeForParallel >= minFbxBytesForParallel) {
+                try {
+                    const { convertFbxWithParallelAnimStacks, MIN_PARALLEL_FBX_BYTES } = await import('./fbx-parallel-stack-converter');
                     const directTool = normalizeDirectSpawnArgs(toolPath, []).tool;
                     const directCommonArgs = cliArgs.slice(1, -6).map(a => normalizeDirectSpawnArgs('', [a]).args[0]);
-                    const par = await convertFbxWithParallelAnimStacks({
+                    const parParams = {
                         tool: directTool,
                         commonArgs: directCommonArgs,
                         source: asset.source,
                         outputDir,
-                    });
+                        minBytes: MIN_PARALLEL_FBX_BYTES,
+                    };
+                    let par: Awaited<ReturnType<typeof convertFbxWithParallelAnimStacks>>;
+                    if (isPerfSwitchEnabled('fbxMainOffload')) {
+                        const { getSharedFbxMainOffloadPool, isOffloadTransportError } = await import('./fbx-main-offload-pool');
+                        try {
+                            par = await getSharedFbxMainOffloadPool().parallelFbxInWorker(parParams);
+                        } catch (offErr) {
+                            if (!isOffloadTransportError(offErr)) throw offErr;
+                            console.warn(`[fbx-main-offload] worker-thread parallel FBX transport failed for ${asset.source}, running parallel converter on main thread: ${(offErr as Error)?.message || String(offErr)}`);
+                            par = await convertFbxWithParallelAnimStacks(parParams);
+                        }
+                    } else {
+                        par = await convertFbxWithParallelAnimStacks(parParams);
+                    }
                     if (par.ok) {
                         console.log(`[fbx-parallel-stacks] ${ps.basename(asset.source)} converted in ${par.groups} parallel native stack groups (stacks=${par.stackCount}, splitMs=${par.splitMs}, convMs=${par.convMs}, mergeMs=${par.mergeMs}, totalMs=${par.totalMs})`);
                         return true;
@@ -213,7 +236,30 @@ export function createFbxConverter(options: {
         return `"${p}"`;
     }
 
-    function callFbxGLTFConv(tool: string, args: string[], cwd: string, highPriority = false) {
+    function handleConvCloseResult(output: string, errOutput: string, code: number | null): boolean {
+        if (output) {
+            console.log(output);
+        }
+        if (errOutput) {
+            console.error(errOutput);
+        }
+        // non-zero exit code is failure
+        if (code === 0) {
+            return true;
+        }
+        if (code === 1) {
+            // Defined by FBX-glTF-conv: Error happened, result may not complete, but errors are logged.
+        } else if (code === 3221225781) {
+            console.error(i18nTranslate('importer.fbx.fbx_gltf_conv.missing_dll'));
+        } else if (code === 126 && process.platform === 'darwin') {
+            console.error(i18nTranslate('importer.fbx.fbx_gltf_conv.bad_cpu'));
+        } else {
+            console.error(`FBX-glTF-conv existed with unexpected non-zero code ${code}`);
+        }
+        return false;
+    }
+
+    function callFbxGLTFConvLocal(tool: string, args: string[], cwd: string, highPriority = false) {
         return new Promise<boolean>((resolve, reject) => {
             let child: cp.ChildProcess;
             if (highPriority) {
@@ -249,31 +295,30 @@ export function createFbxConverter(options: {
             }
             child.on('error', reject);
             child.on('close', (code) => {
-                if (output) {
-                    console.log(output);
-                }
-                if (errOutput) {
-                    console.error(errOutput);
-                }
-                // non-zero exit code is failure
-                if (code === 0) {
-                    resolve(true);
-                } else {
-                    if (code === 1) {
-                        // Defined by FBX-glTF-conv:
-                        // Error happened, the convert result may not complete.
-                        // But errors are logged.
-                    } else if (code === 3221225781) {
-                        console.error(i18nTranslate('importer.fbx.fbx_gltf_conv.missing_dll'));
-                    } else if (code === 126 && process.platform === 'darwin') {
-                        console.error(i18nTranslate('importer.fbx.fbx_gltf_conv.bad_cpu'));
-                    } else {
-                        console.error(`FBX-glTF-conv existed with unexpected non-zero code ${code}`);
-                    }
-                    resolve(false);
-                }
+                resolve(handleConvCloseResult(output, errOutput, code));
             });
         });
+    }
+
+    function callFbxGLTFConv(tool: string, args: string[], cwd: string, highPriority = false): Promise<boolean> {
+        if (isPerfSwitchEnabled('fbxMainOffload')) {
+            return (async () => {
+                try {
+                    const { getSharedFbxMainOffloadPool, isOffloadTransportError } = await import('./fbx-main-offload-pool');
+                    try {
+                        const r = await getSharedFbxMainOffloadPool().spawnInWorker(tool, args, cwd, highPriority);
+                        return handleConvCloseResult(r.output, r.errOutput, r.code);
+                    } catch (innerErr) {
+                        if (!isOffloadTransportError(innerErr)) throw innerErr;
+                        console.warn(`[fbx-main-offload] worker spawn transport failed for ${tool}, fallback to local main-thread spawn: ${(innerErr as Error)?.message || String(innerErr)}`);
+                        return await callFbxGLTFConvLocal(tool, args, cwd, highPriority);
+                    }
+                } catch (outerErr) {
+                    throw outerErr;
+                }
+            })();
+        }
+        return callFbxGLTFConvLocal(tool, args, cwd, highPriority);
     }
 
     function getLogFile(outputDir: string) {

@@ -241,6 +241,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '启动冷导入时，在 afterScan 的 addFiles 段内把 .fbx 稳定前置并按源文件大小降序排布（脚本/.chunk/.effect 预导入批次与非 .fbx 相对顺序不变），使单个超大原生 FBX 转换子进程从冷启动导入批次一开始便与贴图/材质/动画导入重叠执行；转换参数、workspace 与产物内容不变。设 0/false/off/no 恢复原顺序',
     },
+    fbxMainOffload: {
+        key: 'COCOS_PERF_FBX_MAIN_OFFLOAD',
+        defaultEnabled: false,
+        description: '（默认关闭，Wave 73 待交叉 A/B 验证）把原生 FBX 子进程 spawn 阻塞与并行 FBX 切分/合并计算从主线程移入 worker_threads 后台线程（不改任何转换参数、原生 EXE、产物字节与日志输出语义）。依据 Wave 72 默认栈 profile：主进程 0～10s 近 98% 满载时最大 self 项是 spawn 1,254ms（其中 1,101ms 来自 callFbxGLTFConv 在主线程同步执行 Windows CreateProcess 创建 96 个小 FBX 原生 EXE），os.cpus() 重复系统调用另耗 ~254ms，Wave 71 并行 FBX 切分/合并纯 JS 在主线程耗 ~0.8～1s，主线程同步阻塞还拖慢了对分布式 worker 回报/派发消息的周转（worker busyRatio 仅 39%～55%）。（1）os.cpus() 进程级记忆化缓存（进程生命周期内逻辑核数不变，纯常量读取），并把 <4MB 阈值早退检查放在调用 os.cpus() 之前，消除 97 次 FBX 重复核数系统调用。（2）原生单次 callFbxGLTFConv 的 cp.spawn、stdout/stderr 流收集与 setPriority 放到 2 个轻量 worker_threads 中执行（worker 内使用与主进程原路径完全相同的 shell/参数/priority 分支），主进程只接收 {code, output, errOutput} 并在主进程按原逻辑原样 console.log/console.error 与处理退出码（code===0→true，code===1 静默 false，3221225781 缺 DLL / 126 mac 错误提示一致）；仅当 offload 通道本身异常/超时（传输故障）时 console.warn 回退主进程本地 spawn，若是真实子进程 error 事件则保持原 reject 语义。（3）Wave 71 并行 FBX 整体（切分 plan、8 组原生并行、合并写盘）放到 worker_threads 中调用同一个纯参数驱动的 convertFbxWithParallelAnimStacks（worker 线程直接读写 outputDir 并在 finally 清理 .fbx-par-* 临时目录），主进程只收结果对象；offload 线程异常时 console.warn 并由原并行回退链兜底。worker 线程闲时 unref() 不阻碍进程退出、有在途任务时 ref()，单 spawn 任务超时 120s 取消并告警回退。设 0/false/off/no 完全关闭，恢复主线程本地 spawn 与本地切分合并',
+    },
     fbxParallelAnimStacks: {
         key: 'COCOS_PERF_FBX_PARALLEL_ANIM_STACKS',
         defaultEnabled: true,
