@@ -10,13 +10,24 @@ export function hasOwnConfigKey(object: object | undefined, key: string): boolea
     return !!object && Object.prototype.hasOwnProperty.call(object, key);
 }
 
+let loggedCustomPipelineNameOverride = false;
+
 export function ensureCustomPipelineMacroConfig(
     macroConfig: IEngineConfig['macroConfig']
 ): NonNullable<IEngineConfig['macroConfig']> {
-    return {
+    const resolved: Record<string, string | number | boolean> = {
         ...(macroConfig ?? {}),
         [CUSTOM_PIPELINE_NAME_KEY]: macroConfig?.[CUSTOM_PIPELINE_NAME_KEY] ?? DEFAULT_CUSTOM_PIPELINE_NAME,
     };
+    const pipelineNameOverride = process.env.COCOS_SCENE_CUSTOM_PIPELINE_NAME;
+    if (pipelineNameOverride) {
+        resolved[CUSTOM_PIPELINE_NAME_KEY] = pipelineNameOverride;
+        if (!loggedCustomPipelineNameOverride) {
+            loggedCustomPipelineNameOverride = true;
+            console.log(`[engine-config] COCOS_SCENE_CUSTOM_PIPELINE_NAME override applied: CUSTOM_PIPELINE_NAME=${pipelineNameOverride} (project value=${String(macroConfig?.[CUSTOM_PIPELINE_NAME_KEY])})`);
+        }
+    }
+    return resolved;
 }
 
 export function deriveGraphicsConfigFromModules(includeModules: string[] = []): IEngineGraphicsConfig {

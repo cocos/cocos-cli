@@ -12,6 +12,7 @@ import { createFbxConverter } from '../utils/fbx-converter';
 import { modelConvertRoutine } from '../utils/model-convert-routine';
 import { fbxToGlTf } from './fbx-to-gltf';
 import { I18nKeys } from '../../../../../i18n/types/generated';
+import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
 
 class GlTfReaderManager {
     private _map = new Map<string, GltfConverter>();
@@ -57,7 +58,10 @@ export async function getFbxFilePath(asset: Asset, importerVersion: string,) {
         options.animationBakeRate = userData.fbx?.animationBakeRate;
         options.preferLocalTimeSpan = userData.fbx?.preferLocalTimeSpan;
         options.smartMaterialEnabled = userData.fbx?.smartMaterialEnabled ?? false;
-        options.matchMeshNames = userData.fbx?.matchMeshNames ?? true;
+        // fbx.ts propertySchemaConfig 与 migrateFbxMatchMeshNames 的默认值均为 false；
+        // 早期 .meta 的 userData.fbx 未持久化该字段，缺省回退必须与 schema 默认一致，否则多 primitive 网格子资产后缀 ID 会漂移。
+        const matchMeshNamesFallback = !isPerfSwitchEnabled('fbxMatchMeshNamesDefaultFix');
+        options.matchMeshNames = userData.fbx?.matchMeshNames ?? matchMeshNamesFallback;
         const fbxConverter = createFbxConverter(options);
         const converted = await modelConvertRoutine('fbx.FBX-glTF-conv', asset, asset._assetDB, importerVersion, fbxConverter);
         if (!converted) {

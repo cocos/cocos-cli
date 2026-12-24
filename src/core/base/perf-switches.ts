@@ -306,6 +306,16 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '依赖 UUID 提取遇到无 __type__ 的 Uint8Array 时直接返回空列表，跳过 cc.deserialize 把 CCON 二进制逐字节当普通对象属性遍历的纯浪费',
     },
+    fbxMatchMeshNamesDefaultFix: {
+        key: 'COCOS_PERF_FBX_MATCH_MESH_NAMES_FIX',
+        defaultEnabled: true,
+        description: '修复老版本 .meta 的 userData.fbx 未存 matchMeshNames 字段时 reader-manager 回退到 true（而 fbx.ts schema 与 migrateFbxMatchMeshNames 默认均为 false）导致多 primitive 网格子资产名由 <name>_Material0.mesh 变成 <name>.mesh、后缀 UUID 漂移（如 SM_MainHero 1efe6→d1dca、polySurface2 cdc9d→db573）使场景/预制体 _mesh 引用落空不渲染；开启后缺省回退为 false（.meta 显式设置 matchMeshNames 时仍尊重其值）。设 0 恢复原 ?? true 回退',
+    },
+    sceneEditorStubFix: {
+        key: 'COCOS_PERF_SCENE_EDITOR_STUB_FIX',
+        defaultEnabled: true,
+        description: '补齐场景编辑器 editor-stub-preload 桩缺口：window.require 增加 path（纯 JS 路径实现）与 globby（经后端 /engine/glob-sync 走 globbySync，异常打 warn 兜底），Editor 增加 Project.path（取 WebEnv.projectPath），Editor.Message.request 支持 asset-db query-path（经后端 /engine/query-path 调 assetManager.queryPath），fsMock.readFileSync 支持 utf8 编码返回字符串；消除管线扩展 npm.ts 等脚本因 require("path")/Editor.Project.path/UTF8 读取异常而中断执行导致的 Missing class 与材质贴图资源路径解析失败。设 0 完全恢复原桩行为',
+    },
 } as const satisfies Record<string, PerfSwitchDescriptor>;
 
 export type PerfSwitchName = keyof typeof PERF_SWITCH_DEFINITIONS;
