@@ -13,7 +13,7 @@ export interface IConfigurationManager {
     /**
      * 初始化配置管理器
      */
-    initialize(projectPath: string): Promise<void>;
+    initialize(projectPath: string, options?: { readOnly?: boolean }): Promise<void>;
 
     /**
      * 获取配置
@@ -107,7 +107,7 @@ export class ConfigurationManager extends EventEmitter implements IConfiguration
     /**
      * 初始化配置管理器
      */
-    public async initialize(projectPath: string): Promise<void> {
+    public async initialize(projectPath: string, options?: { readOnly?: boolean }): Promise<void> {
         if (this.initialized) {
             return;
         }
@@ -119,10 +119,14 @@ export class ConfigurationManager extends EventEmitter implements IConfiguration
         this.configPath = path.join(projectPath, 'settings', ConfigurationManager.name);
         this.localConfigPath = path.join(projectPath, 'profiles', ConfigurationManager.name);
         const schemaPath = path.join(projectPath, ConfigurationManager.relativeSchemaPath);
-        await this.load();
+        await this.load(options);
         const engineSdk = this.projectConfig.engineSdk;
         if (engineSdk !== undefined && (!engineSdk || typeof engineSdk !== 'object' || Array.isArray(engineSdk))) {
             throw new Error(`engineSdk in ${this.configPath} must be an object`);
+        }
+        if (options?.readOnly) {
+            this.initialized = true;
+            return;
         }
         try {
             await fse.copy(ConfigurationManager.SchemaPathSource, schemaPath);
@@ -387,7 +391,8 @@ export class ConfigurationManager extends EventEmitter implements IConfiguration
     /**
      * 加载项目配置（settings/ 提交层）与 local 配置（profiles/ 个人层）
      */
-    private async load(): Promise<void> {
+    private async load(options?: { readOnly?: boolean }): Promise<void> {
+        const readOnly = Boolean(options?.readOnly);
         // project(committed): settings/cocos.config.json; legacy root config is relocated once and then removed.
         let localConfigLoaded = false;
         try {
@@ -397,11 +402,13 @@ export class ConfigurationManager extends EventEmitter implements IConfiguration
                 newConsole.debug(`[Configuration] 已加载项目配置: ${this.configPath}`);
             } else {
                 newConsole.debug(`[Configuration] 项目配置文件不存在，将创建新文件: ${this.configPath}`);
-                await this.save();
+                if (!readOnly) {
+                    await this.save();
+                }
             }
 
             const legacyPath = path.join(this.projectPath, ConfigurationManager.name);
-            if (await fse.pathExists(legacyPath)) {
+            if (!readOnly && await fse.pathExists(legacyPath)) {
                 this.localConfig = await this.readLocalConfig();
                 localConfigLoaded = true;
                 await this.relocateLegacyRootConfig(legacyPath);

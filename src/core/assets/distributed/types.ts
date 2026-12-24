@@ -7,6 +7,9 @@ export interface DistributedWorkerInitPayload {
     projectPath: string;
     enginePath?: string;
     dbs: DistributedDBInfoPayload[];
+    readOnlyBoot?: boolean;
+    sharpConcurrency?: number;
+    poolConcurrency?: number;
 }
 
 export interface DistributedImportJob {
@@ -22,6 +25,7 @@ export interface DistributedImportJob {
     action: number;
     dirty: boolean;
     size: number;
+    estimatedMs?: number;
 }
 
 export interface SerializedAssetNode {
@@ -38,7 +42,10 @@ export interface SerializedAssetNode {
 }
 
 export interface WorkerTimingSnapshot {
+    pid?: number;
     bootMs: number;
+    engineMs?: number;
+    prescanMs?: number;
     jobs: number;
     execMs: number;
     serializeMs: number;

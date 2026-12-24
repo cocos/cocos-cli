@@ -882,7 +882,7 @@ export function patchAssetDBInfo(config: AssetDBRegisterInfo): IAssetDBInfo {
         visible: config.visible,
         state: 'none',
         preImportExtList: config.preImportExtList || [],
-        importConcurrency: isPerfSwitchEnabled('distributedImport') ? 128 : (isPerfSwitchEnabled('highImportConcurrency') ? (isPerfSwitchEnabled('importConcurrency16') ? 16 : 12) : 5),
+        importConcurrency: isPerfSwitchEnabled('fastDistributedImport') ? 256 : (isPerfSwitchEnabled('distributedImport') ? 128 : (isPerfSwitchEnabled('highImportConcurrency') ? (isPerfSwitchEnabled('importConcurrency16') ? 16 : 12) : 5)),
     };
 }
 
@@ -1042,6 +1042,19 @@ function startEarlyScriptPackOnce(logTag: string) {
 
 function maybeStartIdleWindowScriptPackWatch() {
     if (!isPerfSwitchEnabled('idleWindowScriptPack') || earlyScriptPackStarted || stopIdleWindowScriptPackWatch) {
+        return;
+    }
+    if (isPerfSwitchEnabled('fastDistributedImport')) {
+        const timer = setTimeout(() => {
+            stopIdleWindowScriptPackWatch = null;
+            if (earlyScriptPackStarted) {
+                return;
+            }
+            console.log('[fast-distributed-script-prebuild] starting prebuild after 1500ms preImport settling inside worker execution window');
+            startEarlyScriptPackOnce('fast-distributed-script-prebuild');
+        }, 1500);
+        timer.unref();
+        stopIdleWindowScriptPackWatch = () => clearTimeout(timer);
         return;
     }
     stopIdleWindowScriptPackWatch = startIdleWindowScriptPackWatch({

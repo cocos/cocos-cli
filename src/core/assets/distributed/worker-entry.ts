@@ -21,8 +21,24 @@ interface JobContext { depCalls: Array<{ method: string; args: unknown[] }>; eve
 const jobContext = new AsyncLocalStorage<JobContext>();
 const tStart = Date.now();
 let bootDoneAt = 0;
-const workerTiming = {
+const workerTiming: {
+    pid?: number;
+    bootMs: number;
+    engineMs?: number;
+    prescanMs?: number;
+    jobs: number;
+    execMs: number;
+    serializeMs: number;
+    setupMs: number;
+    firstJobAtMs: number;
+    lastJobAtMs: number;
+    maxRssMb: number;
+    byImporter: Record<string, { n: number; ms: number }>;
+    slowestExec: Array<{ ms: number; importer: string; file: string }>;
+} = {
     bootMs: 0,
+    engineMs: 0,
+    prescanMs: 0,
     jobs: 0,
     execMs: 0,
     serializeMs: 0,
@@ -81,40 +97,66 @@ function setupWorkerDB(rec: { name: string; options: Record<string, unknown> }):
     return db;
 }
 
-function prescanDbIndex(db: WorkerDB): void {
+async function prescanDbIndex(db: WorkerDB): Promise<void> {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const fg = require('fast-glob') as { sync: (pattern: string, opts: Record<string, unknown>) => string[] };
+    const fg = require('fast-glob') as (pattern: string, opts: Record<string, unknown>) => Promise<string[]>;
     const target = String(db.options.target);
-    const metaFiles = fg.sync('**/*.meta', {
+    const metaFiles = await fg('**/*.meta', {
         cwd: target,
         absolute: true,
         dot: false,
         ignore: ['**/node_modules/**'],
     });
-    for (const metaPath of metaFiles) {
-        try {
-            const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-            if (!meta || !meta.uuid) continue;
-            const source = metaPath.slice(0, -'.meta'.length);
-            const asset = new Asset(source, meta, db);
-            (db.path2asset as Map<string, Asset>).set(source, asset);
-            db.uuid2asset.set(asset.uuid, asset);
-        } catch (metaErr) {
-            console.warn(`[distributed-import] worker pre-scan skipped unreadable meta ${metaPath}: ${(metaErr as Error)?.message || metaErr}`);
+    const BATCH = 64;
+    for (let i = 0; i < metaFiles.length; i += BATCH) {
+        const batch = metaFiles.slice(i, i + BATCH);
+        const items = await Promise.all(batch.map(async (metaPath) => {
+            try {
+                const meta = JSON.parse(await fs.promises.readFile(metaPath, 'utf8'));
+                if (!meta || !meta.uuid) return null;
+                const source = metaPath.slice(0, -'.meta'.length);
+                return { source, asset: new Asset(source, meta, db) };
+            } catch (metaErr) {
+                console.warn(`[distributed-import] worker pre-scan skipped unreadable meta ${metaPath}: ${(metaErr as Error)?.message || metaErr}`);
+                return null;
+            }
+        }));
+        // Apply Map insertions in deterministic batch order matching sequential iteration order.
+        for (const it of items) {
+            if (!it) continue;
+            (db.path2asset as Map<string, Asset>).set(it.source, it.asset);
+            db.uuid2asset.set(it.asset.uuid, it.asset);
         }
     }
 }
 
 async function bootWorker(payload: DistributedWorkerInitPayload): Promise<void> {
     (globalThis as unknown as { Build: boolean }).Build = true;
+    const readOnlyBoot = Boolean(payload.readOnlyBoot);
     const { configurationManager } = await import('../../configuration');
-    await configurationManager.initialize(payload.projectPath);
-    const { selectProjectEngine } = await import('../../engine/selection');
-    await selectProjectEngine(payload.projectPath, payload.enginePath);
+    await configurationManager.initialize(payload.projectPath, { readOnly: readOnlyBoot });
+    const { selectProjectEngine, selectEnginePath } = await import('../../engine/selection');
+    if (readOnlyBoot) {
+        selectEnginePath(payload.enginePath || GlobalPaths.enginePath);
+    } else {
+        await selectProjectEngine(payload.projectPath, payload.enginePath);
+    }
     const { default: Project } = await import('../../project');
-    await Project.open(payload.projectPath);
+    await Project.open(payload.projectPath, { readOnly: readOnlyBoot });
     const { initEngine } = await import('../../engine');
-    await initEngine(payload.enginePath || GlobalPaths.enginePath, payload.projectPath);
+    const tEng0 = Date.now();
+    await initEngine(payload.enginePath || GlobalPaths.enginePath, payload.projectPath, undefined, { readOnly: readOnlyBoot });
+    workerTiming.engineMs = Date.now() - tEng0;
+    if (payload.sharpConcurrency && payload.sharpConcurrency > 0) {
+        try {
+            const sharpMod = await import('sharp');
+            const sharpFn = (sharpMod.default || sharpMod) as unknown as { concurrency: (n?: number) => number };
+            sharpFn.concurrency(payload.sharpConcurrency);
+            console.log(`[distributed-import] worker pid=${process.pid} sharp.concurrency set to ${sharpFn.concurrency()}`);
+        } catch (err) {
+            console.warn(`[distributed-import] worker pid=${process.pid} set sharp.concurrency failed, keep default: ${(err as Error)?.message || String(err)}`);
+        }
+    }
     await initAssetDB();
 
     // Warm up fbx before gltf to satisfy their circular import with material.ts safely.
@@ -124,9 +166,9 @@ async function bootWorker(payload: DistributedWorkerInitPayload): Promise<void> 
     for (const rec of payload.dbs) {
         setupWorkerDB(rec);
     }
-    for (const db of workerDbs.values()) {
-        prescanDbIndex(db);
-    }
+    const tPre0 = Date.now();
+    await Promise.all([...workerDbs.values()].map(db => prescanDbIndex(db)));
+    workerTiming.prescanMs = Date.now() - tPre0;
     bootDoneAt = Date.now();
     workerTiming.bootMs = bootDoneAt - tStart;
 }
@@ -175,20 +217,31 @@ async function handleJob(job: DistributedImportJob): Promise<DistributedImportRe
     workerTiming.setupMs += j0 - s0;
     const ctx: JobContext = { depCalls: [], events: [] };
     if (workerTiming.firstJobAtMs < 0) workerTiming.firstJobAtMs = j0 - tStart;
-    let execDur = 0;
-    let serDur = 0;
     try {
         const dirtyResult = await jobContext.run(ctx, () => TASK_MAP.import.exec(db as never, asset as never, importer as never, job.dirty));
         const j1 = Date.now();
+        const execDur = j1 - j0;
         asset.init = true;
         const root = serializeNode(asset, db);
+        const serDur = Date.now() - j1;
+        workerTiming.jobs++;
+        workerTiming.execMs += execDur;
+        workerTiming.serializeMs += serDur;
+        workerTiming.lastJobAtMs = Date.now() - tStart;
+        workerTiming.maxRssMb = Math.max(workerTiming.maxRssMb, Math.round(process.memoryUsage().rss / (1024 * 1024)));
+        const impStat = workerTiming.byImporter[job.importerName] || (workerTiming.byImporter[job.importerName] = { n: 0, ms: 0 });
+        impStat.n++;
+        impStat.ms += execDur;
+        workerTiming.slowestExec.push({ ms: execDur, importer: job.importerName, file: String(job.source || '').slice(-48) });
+        workerTiming.slowestExec.sort((a, b) => b.ms - a.ms);
+        if (workerTiming.slowestExec.length > 15) workerTiming.slowestExec.length = 15;
         return {
             ok: true,
             dirty: dirtyResult,
             root,
             depCalls: ctx.depCalls,
             events: ctx.events,
-            workerTiming: { ...workerTiming },
+            workerTiming: { ...workerTiming, pid: process.pid },
         };
     } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -210,8 +263,12 @@ async function runAndReply(job: DistributedImportJob): Promise<void> {
     }
 }
 
+let serialJobChain: Promise<void> = Promise.resolve();
+let workerPoolConcurrency = 1;
+
 process.on('message', (msg: { type: string; payload?: DistributedWorkerInitPayload; job?: DistributedImportJob }) => {
     if (msg.type === 'init' && msg.payload && !bootPromise) {
+        workerPoolConcurrency = msg.payload.poolConcurrency ?? (msg.payload.readOnlyBoot ? 2 : 1);
         bootPromise = bootWorker(msg.payload).then(async () => {
             process.send?.({ type: 'ready' });
         }).catch((error) => {
@@ -219,6 +276,20 @@ process.on('message', (msg: { type: string; payload?: DistributedWorkerInitPaylo
         });
     } else if (msg.type === 'job' && msg.job) {
         const job = msg.job;
-        void bootPromise?.then(() => runAndReply(job));
+        if (workerPoolConcurrency > 1) {
+            void (async () => {
+                if (bootPromise) await bootPromise;
+                await runAndReply(job);
+            })().catch((error) => {
+                console.error(`[distributed-import] worker job ${job.id} unexpected failure: ${(error as Error)?.message || String(error)}`);
+            });
+        } else {
+            serialJobChain = serialJobChain.then(async () => {
+                if (bootPromise) await bootPromise;
+                await runAndReply(job);
+            }).catch((error) => {
+                console.error(`[distributed-import] worker serial job chain error for job ${job.id}: ${(error as Error)?.message || String(error)}`);
+            });
+        }
     }
 });

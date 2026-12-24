@@ -6,6 +6,7 @@ import Project from '../../project';
 import { GlobalPaths } from '../../../global';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { DistributedImportPool } from './pool';
+import { estimateDistributedJobMs } from './estimate-job-ms';
 import {
     DistributedImportJob,
     DistributedImportResult,
@@ -15,6 +16,28 @@ import {
 } from './types';
 
 const EXCLUDED_IMPORTERS = new Set(['javascript', 'typescript', 'effect', 'effect-header']);
+
+const FAST_MAIN_FBX_EXCLUDED = new Set(['fbx']);
+export function isImporterExcludedFromDistributed(importerName: string, fast: boolean): boolean {
+    if (EXCLUDED_IMPORTERS.has(importerName)) return true;
+    if (fast && FAST_MAIN_FBX_EXCLUDED.has(importerName)) return true;
+    return false;
+}
+
+export function getFastDistributedWorkerCount(cpuCount: number): number {
+    const n = Math.max(1, Math.floor(cpuCount) || 1);
+    return Math.max(1, Math.min(8, Math.floor(n / 2)));
+}
+
+export function getFastDistributedPoolConcurrency(raw: string | undefined = process.env.COCOS_PERF_FAST_DISTRIBUTED_INFLIGHT): number {
+    if (raw === undefined || raw.trim() === '') return 1;
+    const n = Number.parseInt(raw, 10);
+    if (!Number.isFinite(n) || n < 1) return 1;
+    return Math.min(4, n);
+}
+
+type DistributedMode = 'legacy' | 'fast' | null;
+let activeMode: DistributedMode = null;
 
 interface DataManagerInternal {
     dataMap: Record<string, Record<string, unknown>>;
@@ -39,8 +62,9 @@ let lagTimer: ReturnType<typeof setInterval> | null = null;
 const loopLag = { maxMs: 0, over100MsSum: 0, samples: 0 };
 
 
-function getDistributedWorkerCount(): number {
+function getDistributedWorkerCount(fast: boolean): number {
     const cpus = typeof os.cpus === 'function' ? os.cpus().length : 4;
+    if (fast) return getFastDistributedWorkerCount(cpus);
     return Math.min(4, Math.max(2, cpus - 4));
 }
 
@@ -59,9 +83,12 @@ function createMissingSubAsset(meta: Record<string, unknown>, db: unknown): Virt
 }
 
 export function startDistributedImport(assetDBManager: unknown): void {
-    if (!isPerfSwitchEnabled('distributedImport') || activePool) {
+    const mode: DistributedMode = isPerfSwitchEnabled('fastDistributedImport') ? 'fast' : (isPerfSwitchEnabled('distributedImport') ? 'legacy' : null);
+    if (!mode || activePool) {
         return;
     }
+    activeMode = mode;
+    const fast = mode === 'fast';
     distStats.dispatched = 0; distStats.succeeded = 0; distStats.failedFallback = 0; distStats.skipped = 0;
     timingStats.workers = {}; timingStats.slowestJobs = []; timingStats.runJobMsSum = 0; timingStats.ipcMsSum = 0; timingStats.applyMsSum = 0; timingStats.replayMsSum = 0; timingStats.lastFinishAtMs = 0; timingStats.firstDispatchAtMs = -1;
     poolLogged = false;
@@ -70,12 +97,21 @@ export function startDistributedImport(assetDBManager: unknown): void {
         name,
         options: JSON.parse(JSON.stringify(db.options)) as Record<string, unknown>,
     }));
-    if (dbs.length === 0) return;
+    if (dbs.length === 0) {
+        activeMode = null;
+        return;
+    }
 
+    const workerCount = getDistributedWorkerCount(fast);
+    const cpusCount = typeof os.cpus === 'function' ? (os.cpus().length || 8) : 8;
+    const poolConcurrency = fast ? getFastDistributedPoolConcurrency() : 4;
     const payload: DistributedWorkerInitPayload = {
         projectPath: Project.path,
         enginePath: GlobalPaths.enginePath,
         dbs,
+        readOnlyBoot: fast,
+        sharpConcurrency: fast ? Math.max(1, Math.min(8, Math.floor(cpusCount / Math.max(1, workerCount)))) : undefined,
+        poolConcurrency: fast ? poolConcurrency : undefined,
     };
     loopLag.maxMs = 0; loopLag.over100MsSum = 0; loopLag.samples = 0;
     let lastTick = Date.now();
@@ -88,7 +124,7 @@ export function startDistributedImport(assetDBManager: unknown): void {
         if (drift > 100) loopLag.over100MsSum += drift - 100;
     }, 100);
     lagTimer.unref?.();
-    const pool = new DistributedImportPool(getDistributedWorkerCount());
+    const pool = new DistributedImportPool(workerCount, fast ? poolConcurrency : 4, fast ? 60_000 : undefined);
     pool.start(payload);
     activePool = pool;
 
@@ -98,9 +134,10 @@ export function startDistributedImport(assetDBManager: unknown): void {
                 return undefined;
             }
             if (asset.action !== AssetActionEnum.add) { distStats.skipped++; return undefined; }
-            if (EXCLUDED_IMPORTERS.has(importer.name)) { distStats.skipped++; return undefined; }
+            if (isImporterExcludedFromDistributed(importer.name, activeMode === 'fast')) { distStats.skipped++; return undefined; }
             if (asset.userData && (asset.userData as { isPlugin?: boolean }).isPlugin) { distStats.skipped++; return undefined; }
-            if (!isPerfSwitchEnabled('distributedImport')) { distStats.skipped++; return undefined; }
+            const modeStillOn = activeMode === 'fast' ? isPerfSwitchEnabled('fastDistributedImport') : isPerfSwitchEnabled('distributedImport');
+            if (!activeMode || !modeStillOn) { distStats.skipped++; return undefined; }
 
             const job: DistributedImportJob = {
                 id: nextJobId++,
@@ -116,6 +153,7 @@ export function startDistributedImport(assetDBManager: unknown): void {
                 dirty,
                 size: (() => { try { return fs.statSync(asset.source).size; } catch (err) { console.warn(`[distributed-import] statSync failed for ${asset.source}: ${(err as Error)?.message || err}`); return 0; } })(),
             };
+            job.estimatedMs = estimateDistributedJobMs({ importerName: job.importerName, size: job.size, source: job.source });
             distStats.dispatched++;
             const r0 = Date.now();
             if (timingStats.firstDispatchAtMs < 0) timingStats.firstDispatchAtMs = r0 - tPoolStart;
@@ -219,7 +257,9 @@ export async function stopDistributedImport(): Promise<void> {
     if (lagTimer) { clearInterval(lagTimer); lagTimer = null; }
     setDistributedImportExecHandler(null);
     const pool = activePool;
+    const finishedMode = activeMode;
     activePool = null;
+    activeMode = null;
     if (pool) {
         await pool.dispose();
         if (!poolLogged) {
@@ -233,15 +273,16 @@ export async function stopDistributedImport(): Promise<void> {
                 }
             }
             const topImporters = Object.entries(importerAgg).sort((a, b) => b[1].ms - a[1].ms).slice(0, 20).map(([k, v]) => ({ importer: k, n: v.n, ms: v.ms }));
-                        console.log('[distributed-import] ' + JSON.stringify(distStats));
+            console.log('[distributed-import] ' + JSON.stringify({ mode: finishedMode, ...distStats }));
             console.log('[distributed-timing] ' + JSON.stringify({
+                mode: finishedMode,
                 spanMs: timingStats.lastFinishAtMs - timingStats.firstDispatchAtMs,
                 firstDispatchAtMs: timingStats.firstDispatchAtMs,
                 runJobMsSum: timingStats.runJobMsSum,
                 ipcMsSum: timingStats.ipcMsSum,
                 applyMsSum: timingStats.applyMsSum,
                 replayMsSum: timingStats.replayMsSum,
-                workers: wts.map(w => ({ bootMs: w.bootMs, jobs: w.jobs, execMs: w.execMs, serializeMs: w.serializeMs, setupMs: w.setupMs, firstJobAtMs: w.firstJobAtMs, lastJobAtMs: w.lastJobAtMs, maxRssMb: w.maxRssMb })),
+                workers: wts.map(w => ({ pid: w.pid || 0, bootMs: w.bootMs, engineMs: w.engineMs || 0, prescanMs: w.prescanMs || 0, jobs: w.jobs, execMs: w.execMs, serializeMs: w.serializeMs, setupMs: w.setupMs, firstJobAtMs: w.firstJobAtMs, lastJobAtMs: w.lastJobAtMs, maxRssMb: w.maxRssMb })),
                 topImporters,
                 loopLag,
                 slowestJobs: timingStats.slowestJobs,

@@ -8,11 +8,13 @@ describe('fbxEarliestPreconvert switch and large fbx candidate collection', () =
     const envKey = 'COCOS_PERF_FBX_EARLIEST_PRECONVERT';
     let savedEnv: string | undefined;
     let savedDistEnv: string | undefined;
+    let savedFastDistEnv: string | undefined;
     let tmpDir = '';
 
     beforeEach(() => {
         savedEnv = process.env[envKey];
         savedDistEnv = process.env.COCOS_PERF_DISTRIBUTED_IMPORT;
+        savedFastDistEnv = process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT;
         refreshPerfSwitchCache();
     });
 
@@ -21,6 +23,8 @@ describe('fbxEarliestPreconvert switch and large fbx candidate collection', () =
         else process.env[envKey] = savedEnv;
         if (savedDistEnv === undefined) delete process.env.COCOS_PERF_DISTRIBUTED_IMPORT;
         else process.env.COCOS_PERF_DISTRIBUTED_IMPORT = savedDistEnv;
+        if (savedFastDistEnv === undefined) delete process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT;
+        else process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT = savedFastDistEnv;
         refreshPerfSwitchCache();
         if (tmpDir) {
             fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -48,6 +52,12 @@ describe('fbxEarliestPreconvert switch and large fbx candidate collection', () =
         refreshPerfSwitchCache();
         expect(isEarliestFbxPreconvertActive()).toBe(false);
         process.env.COCOS_PERF_DISTRIBUTED_IMPORT = '0';
+        refreshPerfSwitchCache();
+        expect(isEarliestFbxPreconvertActive()).toBe(true);
+        process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT = '1';
+        refreshPerfSwitchCache();
+        expect(isEarliestFbxPreconvertActive()).toBe(true);
+        process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT = '0';
         refreshPerfSwitchCache();
         expect(isEarliestFbxPreconvertActive()).toBe(true);
     });

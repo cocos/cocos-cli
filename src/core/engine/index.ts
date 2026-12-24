@@ -776,7 +776,7 @@ export { Engine };
  * @param projectPath
  * @param serverURL
  */
-export async function initEngine(enginePath: string, projectPath: string, serverURL?: string) {
+export async function initEngine(enginePath: string, projectPath: string, serverURL?: string, options?: { readOnly?: boolean }) {
     await Engine.init(enginePath);
     // 这里 importBase 与 nativeBase 用服务器是为了让服务器转换资源真实存放的路径
     await Engine.initEngine({
@@ -786,8 +786,12 @@ export async function initEngine(enginePath: string, projectPath: string, server
         writablePath: join(projectPath, 'temp'),
     });
     const { getEngineSelection } = require('../../global');
-    const { recordInitialization } = require('../../../workflow/engine-diagnostics');
     const selection = getEngineSelection();
+    if (options?.readOnly) {
+        console.log(`[Engine SDK] CLI readonly worker init; Engine ${selection.version}; path=${selection.path}; revision=${selection.revision ?? 'unrecorded'}`);
+        return;
+    }
+    const { recordInitialization } = require('../../../workflow/engine-diagnostics');
     const record = recordInitialization(GlobalPaths.workspace, projectPath, selection);
     console.log(`[Engine SDK] CLI ${record.cli.version}; Engine ${selection.version}; path=${selection.path}; revision=${selection.revision ?? 'unrecorded'}`);
 }

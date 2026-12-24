@@ -165,7 +165,13 @@ export function createFbxConverter(options: {
                         console.log(`[fbx-parallel-stacks] ${ps.basename(asset.source)} converted in ${par.groups} parallel native stack groups (stacks=${par.stackCount}, splitMs=${par.splitMs}, convMs=${par.convMs}, mergeMs=${par.mergeMs}, totalMs=${par.totalMs})`);
                         return true;
                     }
-                    console.warn(`[fbx-parallel-stacks] parallel path not used for ${asset.source}, fallback to single native conversion: ${par.reason}`);
+                    const reasonText = String(par.reason || '');
+                    const expectedSkip = reasonText.startsWith('source size ') || reasonText.startsWith('stack count ') || reasonText.startsWith('not a Kaydara') || reasonText.includes('missing Objects or Connections');
+                    if (expectedSkip) {
+                        console.debug(`[fbx-parallel-stacks] parallel path skipped for ${asset.source} (${reasonText}), using single native conversion`);
+                    } else {
+                        console.warn(`[fbx-parallel-stacks] parallel path not used for ${asset.source}, fallback to single native conversion: ${reasonText}`);
+                    }
                 } catch (err) {
                     console.warn(`[fbx-parallel-stacks] unexpected error for ${asset.source}, fallback to single native conversion: ${(err as Error)?.message || String(err)}`);
                 }

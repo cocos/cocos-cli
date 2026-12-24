@@ -32,6 +32,7 @@ export class DistributedImportPool {
     constructor(
         private readonly workerCount: number,
         private readonly maxInFlightPerWorker = 4,
+        private readonly jobTimeoutMs = JOB_TIMEOUT_MS,
     ) {}
 
     start(payload: DistributedWorkerInitPayload): void {
@@ -103,11 +104,14 @@ export class DistributedImportPool {
         }
         return new Promise<DistributedImportResult>((resolve, reject) => {
             const item: PendingJob = { job, resolve, reject };
+            const scoreOf = (j: DistributedImportJob) => (typeof j.estimatedMs === 'number' && Number.isFinite(j.estimatedMs) ? j.estimatedMs : j.size);
+            const targetScore = scoreOf(job);
+            // Descending estimated duration (LPT longest first); FIFO among equal scores (insert after existing equals).
             let lo = 0;
             let hi = this.queue.length;
             while (lo < hi) {
                 const mid = (lo + hi) >> 1;
-                if (this.queue[mid].job.size >= job.size) lo = mid + 1;
+                if (scoreOf(this.queue[mid].job) >= targetScore) lo = mid + 1;
                 else hi = mid;
             }
             this.queue.splice(lo, 0, item);
@@ -139,7 +143,7 @@ export class DistributedImportPool {
                 active.reject(new Error(`Import worker job ${active.job.id} timed out`));
                 this.pump();
             }
-        }, JOB_TIMEOUT_MS);
+        }, this.jobTimeoutMs);
         const active: ActiveJob = { ...pending, timer, sentAt: Date.now() };
         slot.active.set(pending.job.id, active);
         slot.ready.then(() => {

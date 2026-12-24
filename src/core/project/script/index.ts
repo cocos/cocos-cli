@@ -48,7 +48,7 @@ export interface IProject {
      *
      * @returns {Promise<boolean>} Returns true if the project was opened successfully, false otherwise
      */
-    open(projectPath: string): Promise<boolean>;
+    open(projectPath: string, options?: { readOnly?: boolean }): Promise<boolean>;
 
     /**
      * Closes the project and saves current project information
@@ -223,7 +223,7 @@ export class Project implements IProject {
         }
     }
 
-    public async open(projectPath: string): Promise<boolean> {
+    public async open(projectPath: string, options?: { readOnly?: boolean }): Promise<boolean> {
         this._projectPath = projectPath;
         if (!existsSync(projectPath) || !existsSync(this.pkgPath)) {
             throw new Error(`Failed to open project ${projectPath} : package.json not found.`);
@@ -232,7 +232,11 @@ export class Project implements IProject {
             if (!this.isValid(info)) {
                 throw new Error(`Failed to open project ${projectPath}: package.json data error.`);
             }
-            await this.updateInfo(info);
+            if (options?.readOnly) {
+                this._info = { ...this._info, ...info };
+            } else {
+                await this.updateInfo(info);
+            }
         }
         return true;
     }
