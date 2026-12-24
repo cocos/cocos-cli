@@ -4,6 +4,7 @@ import { extname, basename, relative, isAbsolute, sep, join } from 'path';
 import { existsSync, outputFile, remove, copy, ensureDir, statSync, removeSync } from 'fs-extra';
 import { AssetDB } from './asset-db';
 import { fsCopy, fsCreateDirectory, fsDelete, fsExists, fsStat, fsWriteFile, isFsAsyncExistsEnabled, IAssetOperationContext, IAssetOperationKind } from './filesystem';
+import { isAssetResetFastDeleteEnabled } from './filesystem/local-provider';
 
 import { Meta, completionMeta } from './meta';
 import { nameToId } from './utils';
@@ -338,10 +339,20 @@ export class VirtualAsset {
         }
 
         // 删除导入的文件
+        const fastResetDelete = isAssetResetFastDeleteEnabled();
         for (let i = this.meta.files.length - 1; i >= 0; i--) {
             let extname = this.meta.files[i];
             try {
-                await this.deleteFromLibrary(extname);
+                if (fastResetDelete && isExtname(extname)) {
+                    // 底层删除对不存在路径幂等成功，meta.files 循环后统一置空，省去逐文件 fsExists 预检往返
+                    const file = `${this.library}${extname}`;
+                    await fsDelete(file, {
+                        context: createOperationContext('delete', this.source, [file]),
+                        useTrash: false,
+                    });
+                } else {
+                    await this.deleteFromLibrary(extname);
+                }
             } catch (error) {
                 this._assetDB.console.warn(`Failed to delete temporary cache: ${this.source}`);
                 this._assetDB.console.warn(error);
