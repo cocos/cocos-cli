@@ -177,6 +177,24 @@ export function getSmallFbxPreconvertPromise(filePath: string): Promise<void> | 
 }
 
 /**
+ * 在 _startDirectly 串行启动 internal DB 之前，对所有已创建 DB 调用现有的两个早期预转换入口。
+ * 两个入口内部均以 startedKeys / smallStartedKeys 同步去重，后续各 _startDB 中的原调用自动变成 no-op，绝不重复转换。
+ */
+export function startFbxPreconvertBeforeInternalDbs(assetDBMap: Record<string, assetdb.AssetDB>): void {
+    if (!isPerfSwitchEnabled('fbxPreconvertBeforeInternalDb')) {
+        return;
+    }
+    const dbs = Object.values(assetDBMap || {}).filter(db => db && db.options && typeof db.options.target === 'string');
+    let kicked = 0;
+    for (const db of dbs) {
+        startEarliestFbxPreconvertIfEnabled(db);
+        startSmallFbxPreconvertIfEnabled(db);
+        kicked++;
+    }
+    console.log(`[fbx-preconvert-before-internal] ${JSON.stringify({ kickedDbCount: kicked })}`);
+}
+
+/**
  * 收集 < maxExclusiveBytes 的 .fbx（按字节数降序稳定排序），供小 FBX 预转换池与主进程原生转换共享。
  */
 export function collectSmallFbxFiles(targetDir: string, maxExclusiveBytes: number): Array<{ file: string; size: number }> {

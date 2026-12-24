@@ -20,7 +20,7 @@ import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { prioritizeFbxInSuffix } from './fbx-import-order';
 import { attachEarlyFbxPreconvertHooks } from './fbx-early-preconvert';
 import { attachLargeFbxPreconvertHooks } from './fbx-large-preconvert';
-import { startEarliestFbxPreconvertIfEnabled, startSmallFbxPreconvertIfEnabled } from './fbx-earliest-preconvert';
+import { startEarliestFbxPreconvertIfEnabled, startSmallFbxPreconvertIfEnabled, startFbxPreconvertBeforeInternalDbs } from './fbx-earliest-preconvert';
 import { startIdleWindowScriptPackWatch } from './idle-window-script-pack';
 import { startDistributedImport, stopDistributedImport } from '../distributed/manager';
 import { schedulePluginScriptPrefetches } from '../asset-handler/assets/utils/plugin-babel-prefetch';
@@ -150,6 +150,9 @@ class AssetDBManager extends EventEmitter {
             scripting.setInitialScriptBuildDeferral(true);
             scripting.startEarlyScriptPrecompile();
             startDistributedImport(this);
+            if (!AssetDBManager.useCache) {
+                startFbxPreconvertBeforeInternalDbs(this.assetDBMap);
+            }
             try {
                 try {
                     if (AssetDBManager.useCache) {

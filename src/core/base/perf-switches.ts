@@ -356,6 +356,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '预热闸门未放行期间不消耗 Scene 子进程 30s 启动超时预算，放行时才起算，且启动超时主动取消不触发崩溃自动重启；设 0 恢复原从 fork 起算 30s 行为',
     },
+    fbxPreconvertBeforeInternalDb: {
+        key: 'COCOS_PERF_FBX_PRECONVERT_BEFORE_INTERNAL',
+        defaultEnabled: false,
+        description: '（实验开关，默认关，Wave 84 供同 dist A/B）在 assetDBManager.start() 的 _startDirectly 启动 internal DB 之前即对所有已创建 DB 调用现有的 FBX 早期预转换入口，把 assets 巨模型/小模型预转换提前约 1.4～1.5s 与 internal DB 导入及主进程启动初始化重叠。依据 Wave 84 精确时间线测量：_startDirectly 在非 parallelDbStartup（默认）下串行先 await _startDB(internal) 再 await _startDB(assets)，而 startEarliestFbxPreconvertIfEnabled / startSmallFbxPreconvertIfEnabled 是在各 _startDB 内（db.start 之前）才调用的，导致 assets 巨模型 SM_CyborgEnemy01_baked.fbx（40.93MB）预转换 kick 推迟到进程启动后约 1.96～2.01s（t0 实测偏移 1,972～2,009ms），预转换耗时约 7.7～8.7s（其中并行原生栈 totalMs 6.8～7.4s），直到 t≈10.1s 才完成，随后主进程串行后处理把 afterStartDB 拖到 t≈12.5s（仅余 ~0.8～0.9s 给池销毁、initBuildCore 与场景放闸后初始化，场景本身仅 ~0.6s）。而在 assetDBManager.start() 执行到 startDistributedImport(this) 时：1) Launcher 已完成 Project.open、initAssetDB 已完成 assetConfig.init()（buildFbxConvertOptions 读取 assetConfig.getProject 已可用）；2) _prepareStartupDatabases 已对所有 DB 调过 _createDB（含 scripting.updateDatabases 注册域），assetDBMap 中每个 db 实例的 options.target / options.temp 完整可用；3) engine/scripting packs 已在 asset-pipeline 之前启动（reader-manager 动态 import 可用）。因此在此处提前对 Object.values(this.assetDBMap) 调用与 _startDB 内完全相同的 startEarliestFbxPreconvertIfEnabled(db) 与 startSmallFbxPreconvertIfEnabled(db)（并先打印结构化标记 [fbx-preconvert-before-internal] {kickedDbCount}）：两者内部均有 startedKeys / smallStartedKeys（key 为 temp::target）同步去重，后续 _startDB 里原有的第 528～529 行调用命中 startedKeys 直接 return 变成空操作——不会重复 spawn EXE、不改变 preConvertFbxAsset 的任何参数/version/userData/status.json workspace、不改变预登记 Promise 语义（仅把登记与启动时刻提前），与正常导入共享同一 modelConvertRoutine 在途去重与 status.json 缓存的路径和原来一模一样，故产物字节等价由同函数同参数不变式保证。仅非 useCache 冷启动路径生效（useCache 时跳过提前调用，保持 _startFromCache 原流程）；开关设 0/false/off/no 时不做提前调用，完全恢复原 _startDB 内启动时机',
+    },
     wideDistributedAdmission: {
         key: 'COCOS_PERF_WIDE_DISTRIBUTED_ADMISSION',
         defaultEnabled: false,
