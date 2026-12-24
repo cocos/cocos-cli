@@ -667,8 +667,6 @@ declare class AssetDBManager extends EventEmitter {
     private startDB;
     path2url(path: string, dbName?: string): string;
     private _createDB;
-    private _preStartDB;
-    private _startupDB;
     _startDB(name: string, useCache?: boolean, notifyHooks?: boolean): Promise<void>;
     private _startDBDirectly;
     addDB(info: AssetDBRegisterInfo): Promise<void>;
@@ -996,6 +994,7 @@ declare class AssetOperation extends EventEmitter {
     generateExportData(asset: Asset, options?: IExportOptions): Promise<IExportData | null>;
     outputExportData(handler: string, src: IExportData, dest: IExportData): Promise<void>;
     refreshAsset(pathOrUrlOrUUID: string): Promise<number>;
+    private _refreshAssetWithHooks;
     refreshAssetOnly(pathOrUrlOrUUID: string): Promise<number>;
     private _refreshAsset;
     private _pathToDbUrlIfInsideAssetDB;
@@ -15123,6 +15122,7 @@ declare class AssetOperation extends EventEmitter {
     generateExportData(asset: Asset, options?: IExportOptions): Promise<IExportData | null>;
     outputExportData(handler: string, src: IExportData, dest: IExportData): Promise<void>;
     refreshAsset(pathOrUrlOrUUID: string): Promise<number>;
+    private _refreshAssetWithHooks;
     refreshAssetOnly(pathOrUrlOrUUID: string): Promise<number>;
     private _refreshAsset;
     private _pathToDbUrlIfInsideAssetDB;
