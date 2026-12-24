@@ -472,7 +472,6 @@ class EngineManager implements IEngine {
             mergedConfig.graphics = graphics;
             mergedConfig.customPipeline = graphics.pipeline === CUSTOM_PIPELINE_MODULE;
             this._config = mergedConfig;
-            console.log('mergedConfig', JSON.stringify(mergedConfig));
         };
         syncConfig();
         configInstance.on('configuration:save', syncConfig);
