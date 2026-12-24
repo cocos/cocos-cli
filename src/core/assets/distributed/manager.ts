@@ -33,6 +33,11 @@ export function getFastDistributedWorkerCount(cpuCount: number): number {
     return Math.max(1, Math.min(8, Math.floor(n / 2)));
 }
 
+export function getScaledFastDistributedWorkerCount(cpuCount: number): number {
+    const n = Math.max(1, Math.floor(cpuCount) || 1);
+    return Math.max(1, Math.min(24, Math.floor(n / 2)));
+}
+
 export function getFastDistributedPoolConcurrency(raw: string | undefined = process.env.COCOS_PERF_FAST_DISTRIBUTED_INFLIGHT): number {
     if (raw === undefined || raw.trim() === '') return 1;
     const n = Number.parseInt(raw, 10);
@@ -110,8 +115,9 @@ export function startDistributedImport(assetDBManager: unknown): void {
         return;
     }
 
-    const workerCount = getDistributedWorkerCount(fast);
     const cpusCount = typeof os.cpus === 'function' ? (os.cpus().length || 8) : 8;
+    const scaleWorkers = fast && isPerfSwitchEnabled('distributedWorkerScale');
+    const workerCount = scaleWorkers ? getScaledFastDistributedWorkerCount(cpusCount) : getDistributedWorkerCount(fast);
     const poolConcurrency = fast ? getFastDistributedPoolConcurrency() : 4;
     const payload: DistributedWorkerInitPayload = {
         projectPath: Project.path,
@@ -139,6 +145,9 @@ export function startDistributedImport(assetDBManager: unknown): void {
         payload.usePrescanSnapshot = true;
     }
     const pool = new DistributedImportPool(workerCount, fast ? poolConcurrency : 4, fast ? 60_000 : undefined);
+    if (scaleWorkers) {
+        console.log(`[distributed-worker-scale] workerCount=${workerCount} poolConcurrency=${poolConcurrency} sharpConcurrency=${payload.sharpConcurrency}`);
+    }
     pool.start(payload);
     activePool = pool;
 
