@@ -508,9 +508,11 @@ class AssetDBManager extends EventEmitter {
         newConsole.trackMemoryStart(`asset-db:worker-startup-database[${db.options.name}]`);
         this.assetDBInfo[name].state = 'start';
 
-        const preImporterHandler = getPreImporterHandler(this.assetDBInfo[name].preImportExtList);
+        const preImporterHandler = getStartupPreImporterHandler(this.assetDBInfo[name].preImportExtList);
         if (preImporterHandler) {
             db.preImporterHandler = preImporterHandler;
+        } else {
+            (db as unknown as { preImporterHandler?: unknown }).preImporterHandler = undefined;
         }
         const hooks: Record<string, Function> = {
             afterScan,
@@ -927,6 +929,13 @@ function getPreImporterHandler(preImportExtList?: string[]) {
             return preImportExtList.includes(ext);
         }
     };
+}
+
+export function getStartupPreImporterHandler(preImportExtList?: string[]): ((file: string) => boolean) | undefined {
+    if (isPerfSwitchEnabled('unifyPreImportBatch')) {
+        return undefined;
+    }
+    return getPreImporterHandler(preImportExtList);
 }
 
 const afterScan = async function (files: string[]) {

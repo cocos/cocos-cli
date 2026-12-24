@@ -216,6 +216,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: false,
         description: '（多进程分布式导入架构，默认关闭，开关溯源对照）非脚本类 importer 委派给子进程池并行执行，主进程保留 DB 账本并合并结果；受单个超大 FBX 原生转换关键路径约束',
     },
+    unifyPreImportBatch: {
+        key: 'COCOS_PERF_UNIFY_PREIMPORT_BATCH',
+        defaultEnabled: false,
+        description: '（实验开关，默认关，Wave 77 供同 dist A/B）合并 asset-db 初始导入的 preImport 预导入批次与主 addFiles 批次：开启时 getStartupPreImporterHandler 返回 undefined 并把 db.preImporterHandler 置为 undefined，使 @cocos/asset-db refresh 走 else 分支把所有文件直接放进单一 addFiles 队列（preAddFiles 为空、afterPreImport 的 taskManager.waitQueue 立即返回），不再先单独导入 preImport 批次并等其全部完成。实测依据（Wave 75 默认栈逐行毫秒时间轴与 taskManager 在途采样）：getPreImporterHandler 的默认 preImportExtList 为 .ts/.chunk/.effect 且对无扩展名的目录（!ext）也返回 true，导致 preImport 批次包含全部 ~326 个 .ts（主进程本地导入）、~95 个 .effect（主进程本地导入）与全部 ~664 个 directory（委派给 worker 但在原 LPT 权重下 estimate=2ms 最低优先级）；8 个 import worker 在 ~4.1～4.3s 已完成 boot，却因主进程要先等 preImport 的 .ts 与 directory 全部跑完（脚本预构建 1500ms 定时器在 ~6.94s 触发，倒推 preImport 完成于 ~5.44s）而空等 ~1.2～1.3s 并先消化一堆 directory 微任务。合并后：(1) 非脚本资产任务在 ~3.5～4.2s 即可进入中央 LPT 队列供 worker 拉取，worker 就绪即干活不再等 preImport；(2) 664 个 directory 微任务按 LPT 排到后段填缝隙，不再占用前段队列与 worker 轮次；(3) .ts 在主进程导入与 worker 导入并行交错（复用已开启的 scriptBuildDefer 初始脚本构建延迟与 earlyPrecompile，最终脚本包仍由 afterStartDB 的权威 syncScriptsToPacker 全量同步构建保证，earlyScriptPackPromise 单槽位机制不变）；(4) _checkAssetsStatSync 仍对所有文件完整建立 path2asset/uuid2asset 与 metaManager 缓存、asset.save() 与 infoManager 记录逻辑完全不变。设 0/false/off/no 恢复原 preImport 预导入批次与原 preImporterHandler 逻辑（开关 OFF 时逐字节走原代码分支）',
+    },
     workerPrescanSnapshot: {
         key: 'COCOS_PERF_WORKER_PRESCAN_SNAPSHOT',
         defaultEnabled: false,
