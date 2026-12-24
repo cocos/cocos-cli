@@ -73,6 +73,46 @@ function getDiffExcludeProps(ctor: Function) {
     return props;
 }
 
+interface IAppliedOverrideSnapshot {
+    mountedChildren: Set<Node>;
+    mountedComponents: Set<Component>;
+    propertyOverrides: Map<PropertyOverrideInfo, { localID: string[]; propertyPath: string[]; value: unknown }>;
+    removedComponents: Set<TargetInfo>;
+    targetOverrides: Map<TargetOverrideInfo, {
+        source: unknown; sourceLocalID: string[] | null; propertyPath: string[];
+        target: unknown; targetLocalID: string[] | null;
+    }>;
+}
+
+// Snapshot mutable data by value, but keep engine objects (nodes, components, assets) by identity.
+function isOverrideData(value: unknown): value is Record<string, unknown> {
+    if (!value || typeof value !== 'object') return false;
+    const proto = Object.getPrototypeOf(value);
+    return Array.isArray(value) || proto === null || proto === Object.prototype || value instanceof ValueType;
+}
+
+function snapshotOverrideValue(value: unknown, seen = new Map<object, object>()): unknown {
+    if (!isOverrideData(value)) return value;
+    if (seen.has(value)) return seen.get(value);
+    const copy = Array.isArray(value) ? new Array(value.length) : Object.create(Object.getPrototypeOf(value));
+    seen.set(value, copy);
+    for (const key of Object.keys(value)) {
+        Object.defineProperty(copy, key, { value: snapshotOverrideValue(value[key], seen), enumerable: true });
+    }
+    return copy;
+}
+
+function sameOverrideValue(a: unknown, b: unknown, seen = new Map<object, object>()): boolean {
+    if (Object.is(a, b)) return true;
+    if (!isOverrideData(a) || !isOverrideData(b) || Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+    if (Array.isArray(a) && a.length !== b.length) return false;
+    if (seen.has(a)) return seen.get(a) === b;
+    seen.set(a, b);
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every(key =>
+        Object.hasOwn(b, key) && sameOverrideValue(a[key], b[key], seen));
+}
+
 interface INodePrefabData {
     prefabInfo: PrefabInfo | null;
 }
@@ -720,7 +760,7 @@ class NodeOperation {
     }
 
     // 处理嵌套节点的 Override，要从场景的 instance 写到 prefab 资源中的嵌套子节点上的 instance 的 override 中
-    public applyMountedChildren(node: Node) {
+    public applyMountedChildren(node: Node, filter?: Set<Node>) {
         const rootNode: Node = node;
         const prefabInfo = prefabUtils.getPrefab(rootNode);
         if (!prefabInfo || !prefabInfo.instance) return;
@@ -731,6 +771,8 @@ class NodeOperation {
 
         for (let i = 0; i < mountedChildren.length; i++) {
             const mountedChildInfo = mountedChildren[i];
+            const nodes = filter ? mountedChildInfo.nodes.filter(child => filter.has(child)) : mountedChildInfo.nodes;
+            if (filter && !nodes.length) continue;
             const targetInfo = mountedChildInfo.targetInfo;
             if (!targetInfo) {
                 continue;
@@ -771,7 +813,7 @@ class NodeOperation {
                 mountedParentPath.push(targetFileId);
                 const nestedMountedChildInfo = prefabUtils.getPrefabInstanceMountedChildren(nestedInstPrefabInstance, mountedParentPath);
 
-                mountedChildInfo.nodes.forEach((mountedNode) => {
+                nodes.forEach((mountedNode) => {
                     // @ts-ignore
                     const oldPrefabInfo = mountedNode['_prefab'];
                     prefabUtils.addPrefabInfo(mountedNode, nestedInstNode, nestedInstPrefabInfo.asset);
@@ -786,10 +828,10 @@ class NodeOperation {
                     mountedChildrenMap.set(targetPath, { prefabInfo: oldPrefabInfo });
                 });
 
-                nestedMountedChildInfo.nodes = nestedMountedChildInfo.nodes.concat(mountedChildInfo.nodes);
+                nestedMountedChildInfo.nodes = nestedMountedChildInfo.nodes.concat(nodes);
             } else {
                 // 没有嵌套的的 mounted 节点会直接成为 PrefabAsset 里的节点
-                mountedChildInfo.nodes.forEach((mountedNode) => {
+                nodes.forEach((mountedNode) => {
                     // @ts-ignore
                     let mountedNodePrefabInfo = prefabUtils.getPrefab(mountedNode);
                     prefabUtils.setMountedRoot(mountedNode, undefined);
@@ -806,14 +848,15 @@ class NodeOperation {
                     mountedChildrenMap.set([mountedNodePrefabInfo!.fileId], { prefabInfo: null });
                 });
             }
+            if (filter) mountedChildInfo.nodes = mountedChildInfo.nodes.filter(child => !filter.has(child));
         }
 
-        prefabInstance.mountedChildren = [];
+        prefabInstance.mountedChildren = filter ? mountedChildren.filter(group => group.nodes.length) : [];
 
         return mountedChildrenMap;
     }
 
-    public applyPropertyOverrides(node: Node) {
+    public applyPropertyOverrides(node: Node, filter?: IAppliedOverrideSnapshot['propertyOverrides']) {
         const rootNode: Node = node;
 
         // @ts-ignore
@@ -832,7 +875,11 @@ class NodeOperation {
             const propOverride = propertyOverrides[i];
 
             // 保留一些一般不需要和 PrefabAsset 自动同步的 override
-            if (this.isReservedPropertyOverrides(propOverride, prefabInfo.fileId)) {
+            const saved = filter?.get(propOverride);
+            if (this.isReservedPropertyOverrides(propOverride, prefabInfo.fileId)
+                || (filter && (!saved || !sameOverrideValue(propOverride.targetInfo?.localID, saved.localID)
+                    || !sameOverrideValue(propOverride.propertyPath, saved.propertyPath)
+                    || !sameOverrideValue(propOverride.value, saved.value)))) {
                 reservedPropertyOverrides.push(propOverride);
                 continue;
             }
@@ -896,7 +943,9 @@ class NodeOperation {
     }
 
     // 更新脚本中预制体 child 引用的值到预制体资源
-    public applyTargetOverrides(node: Node, copies?: Map<Node | Component, Node | Component>) {
+    public applyTargetOverrides(
+        node: Node, copies?: Map<Node | Component, Node | Component>, filter?: IAppliedOverrideSnapshot['targetOverrides'],
+    ) {
         const appliedTargetOverrides: TargetOverrideInfo[] = [];
         // 场景节点或 prefab 资源中的根节点
         const sceneRootNode = Service.Editor.getRootNode();
@@ -921,6 +970,13 @@ class NodeOperation {
         if (sceneRootNodePrefabInfo.targetOverrides) {
             for (let i = sceneRootNodePrefabInfo.targetOverrides.length - 1; i >= 0; i--) {
                 const targetOverride = sceneRootNodePrefabInfo.targetOverrides[i];
+                if (filter) {
+                    const saved = filter.get(targetOverride);
+                    if (!saved || saved.source !== targetOverride.source || saved.target !== targetOverride.target
+                        || !sameOverrideValue(targetOverride.sourceInfo?.localID ?? null, saved.sourceLocalID)
+                        || !sameOverrideValue(targetOverride.targetInfo?.localID ?? null, saved.targetLocalID)
+                        || !sameOverrideValue(targetOverride.propertyPath, saved.propertyPath)) continue;
+                }
                 // The outer scene is never cloned or edited during staging. Resolve
                 // both endpoints inside the detached subtree, ignoring external links.
                 const sourceRoot = copies ? copies.get(targetOverride.source!) : targetOverride.source;
@@ -983,7 +1039,7 @@ class NodeOperation {
         return appliedTargetOverrides;
     }
 
-    public applyRemovedComponents(node: Node) {
+    public applyRemovedComponents(node: Node, filter?: Set<TargetInfo>) {
         const rootNode: Node = node;
 
         // @ts-ignore
@@ -1004,7 +1060,7 @@ class NodeOperation {
         const removedComponents = prefabInstance.removedComponents;
         for (let i = 0; i < removedComponents.length; i++) {
             const targetInfo = removedComponents[i];
-            if (!targetInfo) {
+            if (!targetInfo || (filter && !filter.has(targetInfo))) {
                 continue;
             }
 
@@ -1059,7 +1115,7 @@ class NodeOperation {
             }
         }
 
-        prefabInstance.removedComponents = [];
+        prefabInstance.removedComponents = filter ? removedComponents.filter(entry => !filter.has(entry)) : [];
     }
     protected async waitForSceneLoaded() {
         return new Promise<boolean>((r, _) => {
@@ -1076,12 +1132,39 @@ class NodeOperation {
         return await this.doApplyPrefab(nodeUUID);
     }
 
-    private applyInstanceOverrides(node: Node, copies?: Map<Node | Component, Node | Component>) {
-        this.applyMountedChildren(node);
-        componentOperation.applyMountedComponents(node);
-        this.applyPropertyOverrides(node);
-        this.applyRemovedComponents(node);
-        this.applyTargetOverrides(node, copies);
+    private snapshotOverrides(instance: PrefabInstance, rootId: string): IAppliedOverrideSnapshot {
+        const snapshot: IAppliedOverrideSnapshot = {
+            mountedChildren: new Set(instance.mountedChildren.flatMap(group => group.nodes)),
+            mountedComponents: new Set(instance.mountedComponents.flatMap(group => group.components)),
+            removedComponents: new Set(instance.removedComponents),
+            propertyOverrides: new Map(),
+            targetOverrides: new Map(),
+        };
+        for (const entry of instance.propertyOverrides) {
+            if (!entry.targetInfo || this.isReservedPropertyOverrides(entry, rootId)) continue;
+            snapshot.propertyOverrides.set(entry, {
+                localID: entry.targetInfo.localID.slice(), propertyPath: entry.propertyPath.slice(),
+                value: snapshotOverrideValue(entry.value),
+            });
+        }
+        for (const entry of Service.Editor.getRootNode()?.['_prefab']?.targetOverrides ?? []) {
+            snapshot.targetOverrides.set(entry, {
+                source: entry.source, sourceLocalID: entry.sourceInfo?.localID.slice() ?? null,
+                propertyPath: entry.propertyPath.slice(),
+                target: entry.target, targetLocalID: entry.targetInfo?.localID.slice() ?? null,
+            });
+        }
+        return snapshot;
+    }
+
+    private applyInstanceOverrides(
+        node: Node, copies?: Map<Node | Component, Node | Component>, filter?: IAppliedOverrideSnapshot,
+    ) {
+        this.applyMountedChildren(node, filter?.mountedChildren);
+        componentOperation.applyMountedComponents(node, filter?.mountedComponents);
+        this.applyPropertyOverrides(node, filter?.propertyOverrides);
+        this.applyRemovedComponents(node, filter?.removedComponents);
+        this.applyTargetOverrides(node, copies, filter?.targetOverrides);
     }
 
     public async doApplyPrefab(nodeUUID: string): Promise<IApplyPrefabInfo | null> {
@@ -1107,6 +1190,7 @@ class NodeOperation {
         const oldPrefabContent = target.originalText ?? EditorExtends.serialize(asset) as string;
 
         const revision = canvasRevision.value;
+        const snapshot = protectsPrefabWrites() ? this.snapshotOverrides(prefabInstance, prefabInfo.fileId) : undefined;
         const ret = prefabUtils.generatePrefabDataFromNode(node, copy => {
             this.applyInstanceOverrides(copy, indexPrefabCopy(node, copy));
         });
@@ -1129,9 +1213,10 @@ class NodeOperation {
 
         // Never consume overrides added during the async write, or touch an instance
         // already replaced by a reload. The normal asset reload will reconcile it.
-        if (canvasRevision.value === revision && nodeMgr.getNode(nodeUUID) === node && prefabInfo.instance === prefabInstance) {
-            this.applyInstanceOverrides(node);
-            if (ret.clearedReference) this.restoreClearedReference(node, ret.clearedReference);
+        const edited = canvasRevision.value !== revision;
+        if ((!edited || snapshot) && nodeMgr.getNode(nodeUUID) === node && prefabInfo.instance === prefabInstance) {
+            this.applyInstanceOverrides(node, undefined, edited ? snapshot : undefined);
+            if (ret.clearedReference) this.restoreClearedReference(node, ret.clearedReference, edited);
         }
         prefabUtils.removePrefabAssetNodeInstanceCache(prefabInfo);
 
@@ -1424,7 +1509,7 @@ class NodeOperation {
      * @param node 预制体实例节点
      * @param clearedReference 被清理掉的引用数据
      */
-    public restoreClearedReference(node: Node, clearedReference: Record<string, any>) {
+    public restoreClearedReference(node: Node, clearedReference: Record<string, any>, preserveConcurrentEdits = false) {
         const targetMap = {};
         Prefab._utils.generateTargetMap(node, targetMap, true);
 
@@ -1435,6 +1520,7 @@ class NodeOperation {
             const localIDs = [data.component];
             const comp = Prefab._utils.getTarget(localIDs, targetMap) as Component;
             if (comp) {
+                if (preserveConcurrentEdits && !Object.is((comp as any)[data.path], data.value)) continue;
                 // @ts-ignore 重新赋值
                 comp[data.path] = data.value;
                 // 更新 node 数据

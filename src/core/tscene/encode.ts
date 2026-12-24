@@ -22,7 +22,7 @@ import {
     ROOT_TYPE,
     SceneKind,
     splitAssetFragment,
-    TAIL_KEYS,
+    blockAddressKey,
 } from './common';
 import { FieldKind, FormatField, fieldDefaultValue, loadFormatDefaults } from './defaults';
 import { TEXT_EXTRAS_KEY } from './format-registry';
@@ -40,7 +40,7 @@ export interface EncodeOptions {
     assetUuid?: (url: string) => string | undefined;
     assetAlias?: (uuid: string) => string | undefined;
     typeName?: (cid: string) => string | undefined;
-    userField?: (cid: string, serializedName: string) => { public?: string; kind?: FieldKind; serialized?: string; alias?: string } | undefined;
+    userField?: (cid: string, serializedName: string) => { public?: string; kind?: FieldKind; serialized?: string; alias?: string; isPrimitive?: boolean; fieldDefault?: Json } | undefined;
     layers?: Readonly<Record<string, number>>;
     prefabLoader?: PrefabLoader;
     rekey?: boolean;
@@ -59,7 +59,7 @@ export interface EncodeResult {
     rawCount: number;
     unnamedTypes: string[];
     quantize?: QuantizeReport;
-    issues: { code: DiagnosticCode; message: string }[];
+    issues: { code: DiagnosticCode; message: string; severity?: 'warning' | 'error' }[];
 }
 
 export class EncodeError extends Error {
@@ -67,6 +67,11 @@ export class EncodeError extends Error {
         super(message);
     }
 }
+
+const CREATOR_2X_NODE_KEYS = new Set([
+    '_trs', '_position', '_rotationX', '_rotationY', '_quat', '_scaleX', '_scaleY', '_scaleZ',
+    '_skewX', '_skewY', '_anchorPoint', '_contentSize', '_opacity', '_color', '_is3DNode', 'groupIndex',
+]);
 
 const VALUE_SHORT = (cid: string) => `$${cid.slice(3)}`;
 const VALUE_TYPES = /^cc\.(Vec2|Vec3|Vec4|Quat|Size|Rect|Color)$/;
@@ -275,7 +280,7 @@ class Encoder {
     private readonly defaultNodeName: string;
     private readonly typeHints = new Map<string, string>();
     private layout: InstanceLayout | undefined;
-    private readonly issues: { code: DiagnosticCode; message: string }[] = [];
+    private readonly issues: EncodeResult['issues'] = [];
     private readonly placedLive = new Map<LiveObject, PlacedNode>();
     private readonly placedLiveComponents = new Map<LiveObject, { node: PlacedNode; key: string }>();
     private readonly objects: JsonObject[];
@@ -290,6 +295,20 @@ class Encoder {
         if (options.quantize) this.quantized = { changedFields: 0, maxAbsoluteError: 0 };
     }
 
+    private assertNotLegacyCreator2x(): void {
+        this.objects.forEach((obj, index) => {
+            if (!isObject(obj) || typeof obj.__type__ !== 'string') return;
+            const type = obj.__type__;
+            const node = type === 'cc.Node' || type === 'cc.Scene';
+            const builtin = this.defaults.classes.has(type);
+            const field = Object.keys(obj).find(key => (node && CREATOR_2X_NODE_KEYS.has(key)) || (builtin && key.startsWith('_N$')));
+            if (type === 'cc.PrivateNode' || field) {
+                const legacy = type === 'cc.PrivateNode' ? 'node (cc.PrivateNode)' : `field ${type}.${field}`;
+                throw new EncodeError(`Legacy Cocos Creator 2.x ${legacy} is not supported; migrate the asset in Cocos Creator 3.x/4.x before converting to text format`, index);
+            }
+        });
+    }
+
     run(): EncodeResult {
         const { objects, kind } = this;
         const head = objects[0];
@@ -301,6 +320,7 @@ class Encoder {
             throw new EncodeError(`${HEAD_TYPE[kind]}.${HEAD_FIELD[kind]} must reference a ${ROOT_TYPE[kind]}`, 0);
         }
         this.rootIndex = rootRef.__id__;
+        this.assertNotLegacyCreator2x();
         const rootExtras = objects[this.rootIndex].__editorExtras__;
         const tsceneExtras = isObject(rootExtras) && isObject(rootExtras[TEXT_EXTRAS_KEY])
             ? (rootExtras[TEXT_EXTRAS_KEY] as JsonObject)
@@ -342,7 +362,7 @@ class Encoder {
         const asset = this.assetBlock(head);
         if (asset.size) rootBlock.set('$asset', asset);
         for (const [address, block] of blocks) {
-            root.set(TAIL_KEYS.includes(address as typeof TAIL_KEYS[number]) ? `"${address}"` : address, block);
+            root.set(blockAddressKey(address), block);
         }
 
         if (!this.layout) {
@@ -682,6 +702,31 @@ class Encoder {
         this.objects.forEach(object => walk(object));
     }
 
+    private nodeSlots(index: number, address: string, key: '_components' | '_children'): number[] {
+        const slots = this.objects[index][key];
+        if (!Array.isArray(slots)) return [];
+        const components = key === '_components';
+        const refs = slots.filter(ref => ref !== null);
+        if (refs.length !== slots.length) {
+            this.issues.push({
+                code: DiagnosticCode.STRUCTURE, severity: 'warning',
+                message: `Dropped null ${components ? 'component' : 'child'} slot on node ${address}`,
+            });
+        }
+        return refs.map(ref => {
+            if (!isReference(ref)) throw new EncodeError(components ? 'Invalid component reference' : 'Invalid child reference', index);
+            const target = this.objects[ref.__id__];
+            if (components) {
+                if (!isObject(target) || this.components.has(ref.__id__) || this.nodes.has(ref.__id__) || ref.__id__ === index) {
+                    throw new EncodeError('Invalid component reference', index);
+                }
+            } else if (!isObject(target) || target.__type__ !== 'cc.Node' || this.nodes.has(ref.__id__)) {
+                throw new EncodeError('A child must be a cc.Node mounted once', index);
+            }
+            return ref.__id__;
+        });
+    }
+
     private placeTree(): PlacedNode {
         const { objects } = this;
         const place = (index: number, parent: PlacedNode | null, prefix: AddressSegment[]): PlacedNode => {
@@ -692,12 +737,7 @@ class Encoder {
             const node: PlacedNode = { index, kind: 'saved', address, localSegment, parent, effectiveLayer: layer, components: [], children: [], removed: [] };
             this.nodes.set(index, node);
             parent?.children.push(node);
-            const compRefs = (Array.isArray(object._components) ? object._components : []).map(ref => {
-                if (!isReference(ref) || !isObject(objects[ref.__id__]) || this.components.has(ref.__id__) || this.nodes.has(ref.__id__) || ref.__id__ === index) {
-                    throw new EncodeError('Invalid component reference', index);
-                }
-                return ref.__id__;
-            });
+            const compRefs = this.nodeSlots(index, address, '_components');
             const compKeys = assignStickyComponentKeys(
                 compRefs,
                 id => this.typeNameOf(String(objects[id].__type__)),
@@ -709,14 +749,7 @@ class Encoder {
                 this.components.set(compIndex, { node, key });
             });
 
-            const childIds = (Array.isArray(object._children) ? object._children : []).map(ref => {
-                if (!isReference(ref)) throw new EncodeError('Invalid child reference', index);
-                const child = objects[ref.__id__];
-                if (!isObject(child) || child.__type__ !== 'cc.Node' || this.nodes.has(ref.__id__)) {
-                    throw new EncodeError('A child must be a cc.Node mounted once', index);
-                }
-                return ref.__id__;
-            });
+            const childIds = this.nodeSlots(index, address, '_children');
             const childSegments = assignStickyNodeSegments(
                 childIds,
                 id => {
@@ -769,7 +802,13 @@ class Encoder {
                 children: [],
                 removed: [],
             };
-            if (index >= 0) this.nodes.set(index, node);
+            if (index >= 0) {
+                this.nodes.set(index, node);
+                if (!layout.instances.has(live)) {
+                    this.nodeSlots(index, address, '_components');
+                    this.nodeSlots(index, address, '_children');
+                }
+            }
             this.placedLive.set(live, node);
             parent?.children.push(node);
 
@@ -933,6 +972,12 @@ class Encoder {
 
         const references = node.live && this.layout?.references.get(node.live);
         for (const field of table.fields) {
+            if (isRoot && this.kind === 'prefab' && field.name === '_name'
+                && (readField(object, field) ?? this.defaultNodeName) === this.defaultNodeName) {
+                // An absent text name inherits the filename instead of the engine default.
+                block.set(field.public, this.defaultNodeName);
+                continue;
+            }
             if (field.name === '_lrot') {
                 this.writeRotation(block, extra, object);
                 continue;
@@ -1066,7 +1111,8 @@ class Encoder {
                 const compChain = layout.targetChains.get(component);
                 if (this.isValidIdChain(compChain)) map.set('id', this.encodeIdChain(compChain));
             }
-            this.writeOverrideFields(map, table, (overrides ?? new Map()).values(), references, new Set(RESERVED_BLOCK_KEYS));
+            this.writeOverrideFields(map, table, (overrides ?? new Map()).values(), references,
+                new Set(RESERVED_BLOCK_KEYS), !table ? String(component.__type__) : undefined);
             block.set(entry.key, map);
         }
         if (node.removed.length) {
@@ -1087,6 +1133,7 @@ class Encoder {
         overrides: Iterable<Override>,
         references: Map<string, { path: string[]; target: LiveObject }> | undefined,
         reserved: Set<string>,
+        userCid?: string,
     ) {
         const extra = new WMap();
         const entries: { path: string[]; value: WValue }[] = [];
@@ -1115,7 +1162,11 @@ class Encoder {
                 : override.path.length === 2 && /^\d+$/.test(override.path[1]) && rawKind
                     ? ('arrayOfObject' in rawKind ? { object: rawKind.arrayOfObject } : 'arrayOf' in rawKind ? { value: rawKind.arrayOf } : null)
                     : null;
-            let encoded = this.encodeValue(override.value, kind);
+            const userField = userCid && (override.path.length === 1 || (override.path.length === 2 && /^\d+$/.test(override.path[1])))
+                ? this.options.userField?.(userCid, override.path[0]) : undefined;
+            let encoded = userField
+                ? this.encodeUserFieldValue(override.value, userField, override.path[1])
+                : this.encodeValue(override.value, kind);
             const quantize = override.path.length === 1 && (field?.name === '_lpos' || field?.name === '_lscale' || field?.name === '_contentSize');
             if (quantize && this.quantized && Array.isArray(encoded)) {
                 encoded = this.quantizeTuple(encoded as number[], 4, field?.name === '_lscale');
@@ -1269,12 +1320,11 @@ class Encoder {
                 const outName = (resolved?.public && resolved.public !== name ? resolved.public : undefined)
                     ?? tsceneFieldNames?.[name]
                     ?? name;
-                const fieldKind = resolved?.kind ?? null;
                 const value = this.withTargets(object[name], name, references, outName)!;
                 if (reserved.has(outName) || outName.startsWith('$') || outName.startsWith('+') || outName.startsWith('-')) {
-                    extra.set(outName, this.encodeValue(value, fieldKind));
+                    extra.set(outName, this.encodeUserFieldValue(value, resolved));
                 } else {
-                    block.set(outName, this.encodeValue(value, fieldKind));
+                    block.set(outName, this.encodeUserFieldValue(value, resolved));
                 }
             }
         }
@@ -1490,6 +1540,41 @@ class Encoder {
         return new WMap().set('$raw', toWValue(value));
     }
 
+    /** Preserve serialized script data that the current field declaration would reject or reinterpret. */
+    private encodeUserFieldValue(
+        value: Json, resolved: ReturnType<NonNullable<EncodeOptions['userField']>>, subSegment?: string,
+    ): WValue {
+        if (!resolved) return this.encodeValue(value, null);
+        let { kind = null, fieldDefault } = resolved;
+        if (subSegment !== undefined && /^\d+$/.test(subSegment)) {
+            kind = kind && 'arrayOf' in kind ? { value: kind.arrayOf }
+                : kind && 'arrayOfObject' in kind ? { object: kind.arrayOfObject } : null;
+            fieldDefault = undefined;
+        }
+        if (containsReference(value) || isAssetReference(value)) {
+            return this.encodeValue(value, kind);
+        }
+        if (!kind) {
+            if (resolved.isPrimitive && fieldDefault != null
+                && (Array.isArray(value) ? !Array.isArray(fieldDefault) : typeof value !== typeof fieldDefault)) {
+                return this.raw(value);
+            }
+        } else if ('value' in kind) {
+            if (!(value === null && fieldDefault === null) && (!isObject(value) || value.__type__ !== kind.value
+                || compactValueType(withValueDefaults(value, kind.value, this.defaults), kind.value, this.defaults) === undefined)) {
+                return this.raw(value);
+            }
+        } else if ('arrayOf' in kind) {
+            if (!Array.isArray(value)) return this.raw(value);
+            return value.map((item, index) => this.encodeUserFieldValue(item, resolved, String(index)));
+        } else if (('enum' in kind && typeof value !== 'number')
+            || ('bitmask' in kind && !Number.isInteger(value))
+            || ('arrayOfObject' in kind && !Array.isArray(value))) {
+            return this.raw(value);
+        }
+        return this.encodeValue(value, kind);
+    }
+
     encodeValue(value: Json, kind: FieldKind): WValue {
         if ((value as unknown) instanceof LiveTarget) return this.targetReference((value as unknown as LiveTarget).target);
         if (value === null || typeof value === 'boolean' || typeof value === 'number') {
@@ -1578,9 +1663,9 @@ class Encoder {
         } else {
             for (const key of Object.keys(value)) {
                 if (key === '__type__') continue;
-                if (this.redundantAlias(value, key, this.options.userField?.(type, key)?.serialized)) continue;
-                if (key.startsWith('$')) extra.set(key, this.encodeValue(value[key], null));
-                else map.set(key, this.encodeValue(value[key], null));
+                const resolved = this.options.userField?.(type, key);
+                if (this.redundantAlias(value, key, resolved?.serialized)) continue;
+                (key.startsWith('$') ? extra : map).set(key, this.encodeUserFieldValue(value[key], resolved));
             }
         }
         if (extra.size) map.set('$fields', extra);
@@ -1775,6 +1860,7 @@ function withoutTextExtras(value: Json): Json {
 }
 
 function containsReference(value: Json): boolean {
+    if ((value as unknown) instanceof LiveTarget) return true;
     if (Array.isArray(value)) return value.some(containsReference);
     if (!isObject(value)) return false;
     if (isReference(value)) return true;

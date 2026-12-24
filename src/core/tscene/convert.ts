@@ -21,7 +21,7 @@ import type { JsonObject, SceneKind } from './common';
 import { DecodeDiagnostic, tsceneToSceneJson } from './decode';
 import { ensureFormatDefaults } from './defaults';
 import { buildSceneTree } from './document';
-import { checkObjectReferences, FieldChecker } from './validation/checks';
+import { checkObjectReferences, FieldChecker, SCRIPT_DRIFT_CODES } from './validation/checks';
 import { Reporter } from './validation/diagnostic';
 import { checkInstanceOverrides } from './validation/overrides';
 import { assetNameOf, loadTsceneDocument, metaUuidOf, openTsceneProject, ProjectLookups, TsceneProject } from './document-loader';
@@ -892,15 +892,18 @@ function convertTextToJson(
     const compiled = document.tscene!;
     const { lookups } = context;
     const reporter = new Reporter(file, document, buildSceneTree(document));
-    const checker = new FieldChecker(reporter, lookups.metadata, lookups.assets);
+    const checker = new FieldChecker(reporter, lookups.metadata, lookups.assets, { userScriptDriftSeverity: 'warning' });
     checkObjectReferences(reporter);
     checker.checkAll(new Set(compiled.unresolvedTypes));
     checkInstanceOverrides(reporter, context.prefabLoader, checker, { targets: false });
     const diagnostics: DecodeDiagnostic[] = compiled.diagnostics.map(item =>
-        item.code === DiagnosticCode.FILE_ID_DUPLICATE ? { ...item, severity: 'error' } : item,
+        item.code === DiagnosticCode.FILE_ID_DUPLICATE || item.code === DiagnosticCode.FIELD_UNKNOWN
+            ? { ...item, severity: 'error' } : item,
     );
     for (const { code, message, offset, severity, candidates } of reporter.diagnostics) {
-        if (severity === 'error') diagnostics.push({ code, message, offset, severity, ...(candidates ? { candidates } : {}) });
+        if (severity === 'error' || (severity === 'warning' && SCRIPT_DRIFT_CODES.has(code))) {
+            diagnostics.push({ code, message, offset, severity, ...(candidates ? { candidates } : {}) });
+        }
     }
 
     const objects = migration ? migration.rewrite(document.objects) as JsonObject[] : [...document.objects];
@@ -962,11 +965,11 @@ function convertSingleToTextOrJson(
                 file: { status: 'error', message: failure.message },
                 diagnostics: [...diagnostics, ...failure.diagnostics],
             };
-            const droppedMounts = hasDroppedMounts(result.issues);
+            const droppedRecords = hasDroppedInstanceRecords(result.issues);
             return {
                 text: result.text,
                 file: {
-                    status: result.unnamedTypes.length || droppedMounts ? 'incomplete' : 'ok',
+                    status: result.unnamedTypes.length || droppedRecords ? 'incomplete' : 'ok',
                     ...(result.unnamedTypes.length ? { unnamedTypes: result.unnamedTypes } : {}),
                     ...(result.quantize ? { quantize: result.quantize } : {}),
                 },
@@ -1480,11 +1483,11 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
                     offset: null,
                     file: display(projectPath, entry.file),
                 })));
-                const droppedMounts = hasDroppedMounts(result.issues);
+                const droppedRecords = hasDroppedInstanceRecords(result.issues);
                 files.push({
                     from: display(projectPath, entry.file),
                     to: display(projectPath, entry.to),
-                    status: result.unnamedTypes.length || droppedMounts ? 'incomplete' : 'ok',
+                    status: result.unnamedTypes.length || droppedRecords ? 'incomplete' : 'ok',
                     ...(result.unnamedTypes.length ? { unnamedTypes: result.unnamedTypes } : {}),
                     ...(result.quantize ? { quantize: result.quantize } : {}),
                 });
@@ -1741,8 +1744,8 @@ function commitMigration(
     return { ...result, committed: true, ...recovery() };
 }
 
-function hasDroppedMounts(issues: readonly { code: DiagnosticCode; message: string }[]): boolean {
-    return issues.some(issue => issue.code === DiagnosticCode.OVERRIDE_TARGET_MISSING && /mounted (children|components)/.test(issue.message));
+function hasDroppedInstanceRecords(issues: readonly { code: DiagnosticCode; message: string }[]): boolean {
+    return issues.some(issue => issue.code === DiagnosticCode.OVERRIDE_TARGET_MISSING);
 }
 
 function hasTolerantOverrideWarnings(diagnostics: readonly { code: string }[]): boolean {

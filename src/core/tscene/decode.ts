@@ -11,6 +11,7 @@ import {
 import { DiagnosticCode } from './codes';
 import {
     assetFragment,
+    blockAddressKey,
     componentKey,
     DEFAULT_LAYER,
     derivedObjectId,
@@ -349,6 +350,10 @@ class Decoder {
 
     private isFlow(map: YMap) {
         return this.text[map.range.start] === '{';
+    }
+
+    private renameBlockKey(entry: YEntry, address: string): TextEdit[] {
+        return this.renameKey(entry, blockAddressKey(address));
     }
 
     private renameKey(entry: YEntry, key: string): TextEdit[] {
@@ -792,7 +797,7 @@ class Decoder {
                                 && !this.claimedRenameTargets.has(`+${newAddress}`);
                             if (safeFix) this.claimedRenameTargets.add(`+${newAddress}`);
                             const fix: TextEdit[] = safeFix
-                                ? [...this.renameKey(record.entry!, `+${newAddress}`), this.replaceIdEntry(parentIdEntry, unpackedParentChain)]
+                                ? [...this.renameBlockKey(record.entry!, `+${newAddress}`), this.replaceIdEntry(parentIdEntry, unpackedParentChain)]
                                 : [this.replaceIdEntry(parentIdEntry, unpackedParentChain)];
                             this.warn(
                                 DiagnosticCode.OVERRIDE_TARGET_UNPACKED,
@@ -809,7 +814,7 @@ class Decoder {
                                 DiagnosticCode.OVERRIDE_PATH_STALE,
                                 `${oldAddress} is mounted under a node renamed in the source prefab; it is ${newAddress}`,
                                 record.entry!.keyRange.start,
-                                { fix: this.renameKey(record.entry!, `+${newAddress}`) },
+                                { fix: this.renameBlockKey(record.entry!, `+${newAddress}`) },
                             );
                             this.rekeyRecordAddress(record, oldAddress, newSegments);
                         }
@@ -915,7 +920,7 @@ class Decoder {
                                     && !this.claimedRenameTargets.has(`+${newAddress}`);
                                 if (safeFix) this.claimedRenameTargets.add(`+${newAddress}`);
                                 const fix: TextEdit[] = safeFix
-                                    ? [...this.renameKey(record.entry!, `+${newAddress}`), this.replaceIdEntry(parentIdEntry, unpacked.foldedChain)]
+                                    ? [...this.renameBlockKey(record.entry!, `+${newAddress}`), this.replaceIdEntry(parentIdEntry, unpacked.foldedChain)]
                                     : [this.replaceIdEntry(parentIdEntry, unpacked.foldedChain)];
                                 this.warn(
                                     DiagnosticCode.OVERRIDE_TARGET_UNPACKED,
@@ -969,7 +974,7 @@ class Decoder {
                         DiagnosticCode.OVERRIDE_PATH_STALE,
                         `${oldAddress} is under a node renamed in the source prefab; it is ${newAddress}`,
                         record.entry!.keyRange.start,
-                        { fix: this.renameKey(record.entry!, `${prefix}${newAddress}`) },
+                        { fix: this.renameBlockKey(record.entry!, `${prefix}${newAddress}`) },
                     );
                 }
                 this.rekeyRecordAddress(record, oldAddress, newSegments, fromConflict);
@@ -1633,7 +1638,7 @@ class Decoder {
                     DiagnosticCode.OVERRIDE_PATH_STALE,
                     message,
                     record.entry!.keyRange.start,
-                    { ...extra, ...(safeFix ? { fix: this.renameKey(record.entry!, other.address) } : {}) },
+                    { ...extra, ...(safeFix ? { fix: this.renameBlockKey(record.entry!, other.address) } : {}) },
                 );
                 if (!safeFix) {
                     this.conflictRekeyed.add(other);
@@ -1672,7 +1677,7 @@ class Decoder {
                 record.entry!.keyRange.start,
                 {
                     candidates: [target.address, hitNode.address],
-                    ...(safeFix ? { fix: [...this.renameKey(record.entry!, hitNode.address), this.replaceIdEntry(idEntry, unpacked.foldedChain)] } : {}),
+                    ...(safeFix ? { fix: [...this.renameBlockKey(record.entry!, hitNode.address), this.replaceIdEntry(idEntry, unpacked.foldedChain)] } : {}),
                 },
             );
             return hitNode;
@@ -1693,7 +1698,7 @@ class Decoder {
     }
 
     private emittedBlockKey(record: NodeRecord): string {
-        return record.address === '.' ? '.' : `${record.mounted ? '+' : ''}${record.address}`;
+        return record.address === '.' ? '.' : blockAddressKey(`${record.mounted ? '+' : ''}${record.address}`);
     }
 
     private rekeyRecordAddress(record: NodeRecord, oldAddress: string, newSegments: AddressSegment[], fromConflict = false) {
@@ -1815,7 +1820,7 @@ class Decoder {
                         DiagnosticCode.OVERRIDE_PATH_STALE,
                         `${record.address} is not in the source prefab; its id names ${chainHits[0].address}`,
                         record.entry!.keyRange.start,
-                        { fix: this.renameKey(record.entry!, chainHits[0].address) },
+                        { fix: this.renameBlockKey(record.entry!, chainHits[0].address) },
                     );
                 }
                 return chainHits[0];
@@ -1841,7 +1846,7 @@ class Decoder {
                     if (safeFix && needRename) this.claimedRenameTargets.add(hitNode.address);
                     else if (!safeFix && needRename) this.conflictRekeyed.add(hitNode);
                     const fix = safeFix
-                        ? [...(needRename ? this.renameKey(record.entry!, hitNode.address) : []), this.replaceIdEntry(idEntry, unpacked.foldedChain)]
+                        ? [...(needRename ? this.renameBlockKey(record.entry!, hitNode.address) : []), this.replaceIdEntry(idEntry, unpacked.foldedChain)]
                         : undefined;
                     this.warn(
                         DiagnosticCode.OVERRIDE_TARGET_UNPACKED,
@@ -1863,7 +1868,7 @@ class Decoder {
                         DiagnosticCode.OVERRIDE_PATH_STALE,
                         `${record.address} is under a node renamed in the source prefab; it is ${child.address}`,
                         record.entry!.keyRange.start,
-                        { fix: this.renameKey(record.entry!, child.address) },
+                        { fix: this.renameBlockKey(record.entry!, child.address) },
                     );
                 }
                 return child;
@@ -1879,7 +1884,7 @@ class Decoder {
                         DiagnosticCode.OVERRIDE_PATH_STALE,
                         `${record.address} is not in the source prefab; its ${explicitChain ? 'id' : 'old path'} names ${resolved.target.address}`,
                         record.entry!.keyRange.start,
-                        { fix: this.renameKey(record.entry!, resolved.target.address) },
+                        { fix: this.renameBlockKey(record.entry!, resolved.target.address) },
                     );
                     if (resolved.oldSegments) resolved.target.virtual!.oldSegments = resolved.oldSegments;
                 } else {
@@ -1887,7 +1892,7 @@ class Decoder {
                         DiagnosticCode.OVERRIDE_PATH_STALE,
                         `${record.address} is under a node renamed in the source prefab; it is ${resolved.target.address}`,
                         record.entry!.keyRange.start,
-                        { fix: this.renameKey(record.entry!, resolved.target.address) },
+                        { fix: this.renameBlockKey(record.entry!, resolved.target.address) },
                     );
                 }
             }
@@ -3215,6 +3220,9 @@ class Decoder {
     }
 
     private decodeValue(node: YValue, kind: FieldKind, isPrimitive = false, fieldDefault?: Json): LiveValue | undefined {
+        if (node.kind === 'map' && node.entries.length === 1 && node.entries[0].key === '$raw') {
+            return plainValue(node.entries[0].value) as LiveValue;
+        }
         if (kind && 'value' in kind) return this.inlineValue(node, kind.value, fieldDefault);
         if (node.kind === 'scalar') {
             const value = node.value;
@@ -3303,7 +3311,6 @@ class Decoder {
         const assetMapping = this.decodeAssetMapping(node, kind);
         if (assetMapping !== undefined) return assetMapping;
         if (only('$absent')) return ABSENT;
-        if (only('$raw')) return plainValue(node.entries[0].value) as LiveValue;
         if (keys.length === 1 && VALUE_MARKER.test(keys[0])) {
             const cid = `cc.${keys[0].slice(1)}`;
             const inner = node.entries[0].value;
@@ -3996,10 +4003,12 @@ class Decoder {
             }
             const blockKey = this.emittedBlockKey(record);
             if (key === '$fields') {
-                if (entry.value.kind === 'map') {
-                    for (const item of entry.value.entries) {
-                        guarded({ block: blockKey, fields: true }, entry.value, item, () => overrideRaw(virtual.chain, nodeTable, item.key, item));
-                    }
+                if (entry.value.kind !== 'map') {
+                    this.error(DiagnosticCode.STRUCTURE, '$fields must be a mapping', entry.value.range.start);
+                    continue;
+                }
+                for (const item of entry.value.entries) {
+                    guarded({ block: blockKey, fields: true }, entry.value, item, () => overrideRaw(virtual.chain, nodeTable, item.key, item));
                 }
                 continue;
             }
@@ -4128,7 +4137,13 @@ class Decoder {
                 continue;
             }
             const component = virtual.resolved.get(key);
-            if (!component || entry.value.kind !== 'map') continue;
+            if (!component) continue;
+            if (entry.value.kind !== 'map') {
+                if (!(entry.value.kind === 'scalar' && entry.value.value === null)) {
+                    this.error(DiagnosticCode.STRUCTURE, `Component ${key} must be a mapping`, entry.value.range.start);
+                }
+                continue;
+            }
             const builtin = this.defaults.classes.get(component.type);
             const table = builtin && builtin.kind === 'component' && !builtin.custom ? builtin : undefined;
             const componentMap = entry.value;
@@ -4136,7 +4151,11 @@ class Decoder {
             const userCid = !table ? component.type : undefined;
             for (const item of componentMap.entries) {
                 if (item.key === 'id') continue;
-                if (item.key === '$fields' && item.value.kind === 'map') {
+                if (item.key === '$fields') {
+                    if (item.value.kind !== 'map') {
+                        this.error(DiagnosticCode.STRUCTURE, '$fields must be a mapping', item.value.range.start);
+                        continue;
+                    }
                     const fieldsMap = item.value;
                     for (const raw of fieldsMap.entries) {
                         guarded({ block: blockKey, component: key, fields: true }, fieldsMap, raw, () => overrideRaw(component.chain, table, raw.key, raw, userCid));

@@ -99,6 +99,30 @@ describe('PrefabService soft reload', () => {
         );
     });
 
+    it('does not gate headless asset notifications on disk reload', async () => {
+        const service = new PrefabService();
+        service.setDiskReloadActive(true);
+        expect(service.reloadPending).toBe(false);
+        await service.onAssetChanged('prefab-a');
+        await jest.advanceTimersByTimeAsync(500);
+        expect(mockEditor.reloadForSession).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([true, false])('replays notifications across hasOpen only on abort (commit=%s)', async commit => {
+        mockEditor.checksImplicitSaves = true;
+        const service = new PrefabService();
+        nodeOperation.assetToNodesMap.set('model@sub', [{} as any]);
+        const event = service.onAssetChanged('model@sub');
+        service.setDiskReloadActive(true);
+        await event;
+        await jest.advanceTimersByTimeAsync(600);
+        expect(mockEditor.reloadForSession).not.toHaveBeenCalled();
+        if (commit) service.invalidateSoftReload();
+        service.setDiskReloadActive(false);
+        await jest.advanceTimersByTimeAsync(501);
+        expect(mockEditor.reloadForSession).toHaveBeenCalledTimes(commit ? 0 : 1);
+    });
+
     it('keeps an explicit undo request on a deletion even when the canvas is clean', async () => {
         mockConsumeReloadState.mockReturnValueOnce({ preserveUndoHistory: true, editorSession: mockEditor.getEditorSession() });
         await new PrefabService().onAssetDeleted('prefab-a');
@@ -133,6 +157,26 @@ describe('PrefabSoftReloadScheduler', () => {
 
     afterEach(() => {
         jest.useRealTimers();
+    });
+
+    it('suspends pending changes and idle waiters without invalidating Apply', async () => {
+        const reload = jest.fn().mockResolvedValue(ReloadResult.SUCCESS);
+        const scheduler = new PrefabSoftReloadScheduler(reload, jest.fn(), () => ({ uuid: 'a', generation: 1 }));
+        const waiter = scheduler.waitForAssetReload('p');
+        scheduler.schedule({ changedUuid: 'p', preserveUndoHistory: true });
+        scheduler.suspend();
+        scheduler.schedule({ changedUuid: 'other' });
+        const idle = jest.fn();
+        void scheduler.waitForIdle().then(idle);
+        await jest.advanceTimersByTimeAsync(900);
+        expect(scheduler.pending).toBe(true);
+        expect(idle).not.toHaveBeenCalled();
+        expect(reload).not.toHaveBeenCalled();
+        scheduler.resume();
+        await jest.advanceTimersByTimeAsync(500);
+        await waiter.promise;
+        expect(idle).toHaveBeenCalledTimes(1);
+        expect(reload).toHaveBeenCalledWith({ preserveUndoHistory: true, urlOrUUID: 'a' }, expect.anything());
     });
 
     it('debounces changed prefab assets and emits reload events after editor reload', async () => {

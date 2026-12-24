@@ -48,6 +48,55 @@ describe('AssetDBManager.autoRefreshAssetLazy', () => {
 });
 
 describe('AssetDBManager waiting tasks', () => {
+    it('drains an active nested directory refresh and serializes installs even after a failure', async () => {
+        const order: string[] = [];
+        jest.mocked(refresh).mockImplementation(async () => { order.push('directory'); return undefined; });
+        const active = assetDBManager.addTask(async () => {
+            await Promise.resolve();
+            await assetDBManager.addTask(assetDBManager.autoRefreshAssetLazy.bind(assetDBManager), ['db://assets']);
+            order.push('done');
+        }, []);
+        const first = assetDBManager.runExclusive(async () => { order.push('first'); throw new Error('rollback'); });
+        const second = assetDBManager.runExclusive(async () => { order.push('second'); });
+        const queued = assetDBManager.addTask(() => order.push('after'), []);
+        await expect(first).rejects.toThrow('rollback');
+        await Promise.all([active, second, queued]);
+        expect(order).toEqual(['directory', 'done', 'first', 'second', 'after']);
+    });
+
+    it('keeps the active waiter when a standalone lazy refresh resets its timer', async () => {
+        jest.useFakeTimers();
+        try {
+            const order: string[] = [];
+            jest.mocked(refresh).mockImplementation(async file => { order.push(String(file)); return undefined; });
+            const active = assetDBManager.addTask(async () => {
+                await assetDBManager.autoRefreshAssetLazy('first');
+                order.push('drained');
+            }, []);
+            const install = assetDBManager.runExclusive(async () => { order.push('install'); });
+            const reset = assetDBManager.autoRefreshAssetLazy('second');
+            await jest.advanceTimersByTimeAsync(100);
+            expect(order).toEqual(['first', 'second', 'drained', 'install']);
+            await Promise.all([active, reset, install]);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it('recovers from a throwing full refresh before admitting an install', async () => {
+        jest.replaceProperty(assetDBManager, 'ready', true);
+        const db = { options: { target: 'assets' }, refresh: jest.fn().mockRejectedValue(new Error('scan failed')) };
+        jest.replaceProperty(assetDBManager as any, 'assetDBMap', { assets: db });
+        try {
+            const scan = assetDBManager.refresh();
+            const install = assetDBManager.runExclusive(async () => 'installed');
+            await expect(scan).rejects.toThrow('scan failed');
+            await expect(install).resolves.toBe('installed');
+        } finally {
+            jest.restoreAllMocks();
+        }
+    });
+
     it('coalesces only matching primitive refreshes and drains the queue past callback-free tasks', async () => {
         const calls: unknown[] = [];
         function _refreshAsset(...args: unknown[]) { calls.push(args); return calls.length; }

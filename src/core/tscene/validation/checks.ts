@@ -264,6 +264,15 @@ function textLocation(reporter: Reporter) {
     };
 }
 
+export interface FieldCheckerOptions {
+    userScriptDriftSeverity?: 'error' | 'warning';
+}
+
+export const SCRIPT_DRIFT_CODES: ReadonlySet<DiagnosticCode> = new Set([
+    DiagnosticCode.FIELD_UNKNOWN, DiagnosticCode.TYPE_MISMATCH, DiagnosticCode.ENUM_OUT_OF_RANGE,
+    DiagnosticCode.BITMASK_INVALID, DiagnosticCode.OVERRIDE_FIELD_INVALID,
+]);
+
 export class FieldChecker {
     private readonly locateText: ReturnType<typeof textLocation>;
     private readonly ancestry = new Map<string, { cids: Set<string>; kind: ClassInfo['kind']; complete: boolean } | null>();
@@ -273,8 +282,17 @@ export class FieldChecker {
         private readonly reporter: Reporter,
         private readonly metadata: MetadataView,
         private readonly assets: AssetIndex,
+        private readonly options: FieldCheckerOptions = {},
     ) {
         this.locateText = textLocation(reporter);
+    }
+
+    private downgradeUserDriftFrom(start: number, isUserScript: boolean) {
+        if (!isUserScript || this.options.userScriptDriftSeverity !== 'warning') return;
+        for (let i = start; i < this.reporter.diagnostics.length; i++) {
+            const item = this.reporter.diagnostics[i];
+            if (SCRIPT_DRIFT_CODES.has(item.code)) item.severity = 'warning';
+        }
     }
 
     private lineage(cid: string) {
@@ -382,6 +400,12 @@ export class FieldChecker {
             return;
         }
 
+        const start = this.reporter.diagnostics.length;
+        const malformed = this.checkOverrideField(cls, cid, propertyPath, value, path);
+        if (!malformed) this.downgradeUserDriftFrom(start, Boolean(cls.source));
+    }
+
+    private checkOverrideField(cls: ClassInfo, cid: string, propertyPath: readonly unknown[], value: JsonValue, path: Path) {
         const names = propertyPath.map(String);
         const first = this.fieldFor(cls, names[0]);
         if (!first) {
@@ -418,6 +442,7 @@ export class FieldChecker {
                             `${cid}.${at}.length must be a non-negative integer; found ${describe(value)}`,
                             path,
                         );
+                        return true; // Malformed array lengths cannot be preserved as script drift.
                     }
                     return;
                 }
@@ -546,6 +571,7 @@ export class FieldChecker {
             );
             return;
         }
+        const start = this.reporter.diagnostics.length;
         for (const key of Object.keys(object)) {
             if (key === '__type__' || key === '__editorExtras__') continue;
             // The decoder materializes defaults and bookkeeping that have no authored value.
@@ -642,6 +668,7 @@ export class FieldChecker {
             }
             path.pop();
         }
+        this.downgradeUserDriftFrom(start, Boolean(cls.source));
     }
 
     private sameValue(a: JsonValue, b: JsonValue): boolean {

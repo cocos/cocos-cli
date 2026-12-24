@@ -75,12 +75,16 @@ export class ImportTargetChangedError extends Error {
     }
 }
 
+// Includes Windows filesystems without hardlink support. EEXIST is always a conflict.
+const LINK_FALLBACK_CODES = new Set(['EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'ENOSYS', 'EMLINK', 'EINVAL']);
+
 /** Never overwrite a file claimed by a concurrent writer during install or rollback. */
 async function installExclusive(from: string, to: string) {
     try {
         await link(from, to);
     } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (!code || !LINK_FALLBACK_CODES.has(code)) throw error;
         await copyFile(from, to, constants.COPYFILE_EXCL);
     }
 }

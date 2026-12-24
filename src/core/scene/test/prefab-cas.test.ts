@@ -1,4 +1,5 @@
 const mockRequest = jest.fn();
+let mockPrefabService: PrefabService | undefined;
 const mockAsset = { _uuid: 'prefab', data: { __editorExtras__: { tscene: { sourceDigest: 'opened' } } } };
 const activeOverride = () => ({ targetInfo: { localID: ['child'] }, propertyPath: ['_active'], value: false });
 const mockNode = {
@@ -30,17 +31,21 @@ const previousEditor = (global as any).EditorExtends;
 };
 jest.mock('cc', () => ({
     assetManager: { assets: { get: mockCache } }, Prefab: { _utils: {} }, Component: class {}, Node: class {},
-    CCClass: { Attr: {} }, instantiate: mockInstantiate,
+    ValueType: class {}, CCClass: { Attr: {} }, instantiate: mockInstantiate,
 }));
 jest.mock('../scene-process/rpc', () => ({ Rpc: { getInstance: () => ({ request: mockRequest }) } }));
 jest.mock('../scene-process/service/core', () => ({
-    Service: { Editor: mockEditor, Prefab: {} }, queryRegisteredService: () => mockEditor,
+    Service: { Editor: mockEditor, Prefab: {} },
+    queryRegisteredService: (name: string) => name === 'Prefab' ? mockPrefabService : name === 'Editor' ? mockEditor : undefined,
     register: () => () => undefined, BaseService: class {}, ServiceEvents: { emit: mockEvents },
 }));
 jest.mock('../scene-process/service/node/node-utils', () => ({
     isPartOfNode: (node: any, root: any) => node === root || root.children.includes(node),
 }));
 jest.mock('../scene-process/service/scene/utils', () => ({ sceneUtils: { generateNodeDump: (node: any) => node } }));
+jest.mock('../scene-process/service/editors', () => ({ SceneEditor: class {}, PrefabEditor: class {} }));
+jest.mock('../scene-process/service/baking/lightfx/scene-operation', () => ({ lightFXSceneOperation: {} }));
+jest.mock('../scene-process/service/prefab/prefab-editor-utils', () => ({}));
 jest.mock('../scene-process/service/dump', () => ({}));
 jest.mock('../scene-process/service/undo/commands/node-structure-command-utils', () => ({
     captureNodeStructureSnapshot: (node: any) => structuredClone(node),
@@ -51,7 +56,9 @@ jest.mock('../scene-process/service/undo/commands/prefab-command-utils', () => (
     replacePrefabNodeSnapshot: jest.fn(async () => ({ success: true })),
 }));
 import { ReloadResult } from '../common';
+import { canvasRevision } from '../scene-process/service/core/canvas-revision';
 import { Service } from '../scene-process/service/core';
+import { EditorService } from '../scene-process/service/editor';
 import { PrefabService } from '../scene-process/service/prefab';
 import { nodeOperation } from '../scene-process/service/prefab/node';
 import { componentOperation } from '../scene-process/service/prefab/component';
@@ -68,7 +75,7 @@ describe('text prefab writes', () => {
     const created = jest.fn();
     let disk = '';
     let undo: SceneUndoManager;
-    let beforeWrite: () => void;
+    let beforeWrite: () => void | Promise<void>;
     let staged: typeof mockNode;
     function withComponent() {
         const components: any[] = [];
@@ -84,6 +91,10 @@ describe('text prefab writes', () => {
         mockCache.mockReset();
         mockInstantiate.mockImplementation(withComponent);
         beforeWrite = () => {};
+        mockNode.children.splice(1);
+        mockNode.components.length = 0;
+        mockNode._prefab.instance.mountedChildren = [];
+        mockNode._prefab.instance.mountedComponents = [];
         mockNode.children[0].name = 'Original';
         mockNode._prefab.asset = mockAsset;
         mockNode._prefab.instance.propertyOverrides = [activeOverride()];
@@ -103,7 +114,7 @@ describe('text prefab writes', () => {
             }
             if (method === 'queryTextSourceDigest') return disk;
             if (method === 'resolveCreateTarget') return { targetUrl: source, exists: true };
-            if (method === 'saveAsset' || method === 'createAsset') beforeWrite();
+            if (method === 'saveAsset' || method === 'createAsset') await beforeWrite();
             if (method === 'saveAsset') {
                 saved(...args);
                 if (args[2] && args[2].expectedDigest !== disk) throw new TsceneSaveConflictError(source, 'opened');
@@ -316,6 +327,104 @@ describe('text prefab writes', () => {
             expect(service.reloadPending).toBe(false);
         } finally {
             Object.assign(Service, { Prefab: previous });
+            jest.useRealTimers();
+        }
+    });
+
+    it.each(['disk first', 'apply first'])('keeps Apply and Undo through an aborted disk reload (%s)', async order => {
+        jest.useFakeTimers();
+        const service = mockPrefabService = new PrefabService();
+        disk = 'opened';
+        jest.spyOn(mockEditor, 'hasOpen').mockResolvedValue(true);
+        mockEditor.reloadForSession.mockResolvedValue(ReloadResult.SUCCESS);
+        nodeOperation.assetToNodesMap.get('prefab')!.push({ ...mockNode, uuid: 'sibling' } as any);
+        nodeOperation.assetToNodesMap.set('model@sub', [{} as any]);
+        const editor = new EditorService();
+        editor.setImplicitSaveCheckConflict(true);
+        editor['currentEditorUuid'] = 'scene';
+        editor['editorMap'].set('scene', { prepareReloadFromDisk: jest.fn() } as any);
+        let finishImport!: () => void;
+        const importing = new Promise<void>(resolve => { finishImport = resolve; });
+        jest.spyOn(editor as any, 'refreshImported').mockImplementation(async () => {
+            await service.onAssetChanged(order === 'apply first' ? 'prefab' : 'model@sub');
+            await importing;
+            return { uuid: 'scene', file: 'Main.tscene', imported: true };
+        });
+        jest.spyOn(editor as any, 'refreshTextClosure').mockImplementation(async root => root);
+        let reload!: ReturnType<EditorService['reloadFromDisk']>;
+        try {
+            if (order === 'disk first') {
+                reload = editor.reloadFromDisk({ discardDirty: true });
+                await jest.advanceTimersByTimeAsync(0);
+                beforeWrite = () => service.onAssetChanged('prefab');
+            } else {
+                beforeWrite = () => { reload = editor.reloadFromDisk({ discardDirty: true }); };
+            }
+            const apply = service.applyPrefabChanges({ nodePath: 'Hero' });
+            await jest.advanceTimersByTimeAsync(600);
+            expect(editor['refreshImported']).toHaveBeenCalledTimes(1);
+            expect(saved).toHaveBeenCalledTimes(order === 'disk first' ? 0 : 1);
+            expect(mockEditor.reloadForSession).not.toHaveBeenCalled();
+            if (order === 'disk first') canvasRevision.bump();
+            finishImport();
+            await expect(reload).resolves.toMatchObject({ ok: false, code: 'DIRTY' });
+            await jest.advanceTimersByTimeAsync(1001);
+            expect(mockEditor.reloadForSession).toHaveBeenCalledTimes(order === 'disk first' ? 2 : 1);
+            await expect(apply).resolves.toBe(true);
+            expect(undo.canUndo()).toBe(true);
+            expect(canvasRevision.busy).toBe(false);
+        } finally {
+            mockPrefabService = undefined;
+            jest.useRealTimers();
+        }
+    });
+
+    it('consumes only staged overrides when concurrent edits arrive during saveAsset', async () => {
+        jest.useFakeTimers();
+        const service = new PrefabService();
+        disk = 'opened';
+        const instance: any = mockNode._prefab.instance;
+        const child = { uuid: 'mounted', children: [], components: [], _prefab: { fileId: 'm', instance: {} } };
+        const comp = { uuid: 'mounted-comp', __prefab: { fileId: 'c' } };
+        (mockNode.children as any[]).push(child);
+        (mockNode.components as any[]).push(comp);
+        const targetInfo = { localID: ['child'] };
+        instance.mountedChildren = [{ targetInfo, nodes: [child] }];
+        instance.mountedComponents = [{ targetInfo, components: [comp] }];
+        const changed = { targetInfo, propertyPath: ['color'], value: { channels: [1, 2] } };
+        instance.propertyOverrides.push(changed);
+        const later = { targetInfo, propertyPath: ['size'], value: 10 };
+        const outer = mockScene._prefab.targetOverrides[0] as any;
+        jest.spyOn(prefabUtils, 'setMountedRoot').mockImplementation(() => {});
+        jest.spyOn(mockEditor, 'hasOpen').mockResolvedValue(true);
+        mockEditor.reloadForSession.mockImplementationOnce(async () => {
+            // A soft reload expands the new asset and then appends outstanding instance mounts.
+            const children = [...staged.children, ...instance.mountedChildren.flatMap((g: any) => g.nodes)];
+            const components = [...staged.components, ...instance.mountedComponents.flatMap((g: any) => g.components)];
+            expect(children.map(n => n.uuid)).toEqual(['child', 'mounted', 'later']);
+            expect(components.map(c => c.uuid)).toEqual(['mounted-comp', 'later-comp']);
+            return ReloadResult.SUCCESS;
+        });
+        beforeWrite = () => {
+            canvasRevision.bump();
+            instance.mountedChildren[0].nodes.push({ uuid: 'later' });
+            instance.mountedComponents[0].components.push({ uuid: 'later-comp' });
+            changed.value.channels[0] = 9;
+            instance.propertyOverrides.push(later);
+            instance.removedComponents.push({ localID: ['later'] });
+            outer.propertyPath[0] = 'laterRef';
+            void service.onAssetChanged('prefab');
+        };
+        try {
+            const apply = service.applyPrefabChanges({ nodePath: 'Hero' });
+            await jest.advanceTimersByTimeAsync(501);
+            await expect(apply).resolves.toBe(true);
+            expect(mockEditor.reloadForSession).toHaveBeenCalledTimes(1);
+            expect(instance.propertyOverrides).toEqual([changed, later]);
+            expect(changed.value.channels).toEqual([9, 2]);
+            expect(instance.removedComponents).toEqual([{ localID: ['later'] }]);
+            expect(mockScene._prefab.targetOverrides).toEqual([outer]);
+        } finally {
             jest.useRealTimers();
         }
     });

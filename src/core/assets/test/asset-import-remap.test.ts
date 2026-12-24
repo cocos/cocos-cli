@@ -9,6 +9,8 @@ import { assetFragment } from '../../tscene/common';
 import { tsceneToSceneJson } from '../../tscene/decode';
 import utils from '../../base/utils';
 
+jest.mock('@cocos/asset-db', () => ({ ...jest.requireActual('@cocos/asset-db'), refresh: jest.fn() }));
+
 const main = '10000000-0000-4000-8000-000000000001';
 const hero = '20000000-0000-4000-8000-000000000002';
 const dest = '30000000-0000-4000-8000-000000000003';
@@ -689,6 +691,64 @@ describe('host batch import', () => {
         await expect(batch.apply()).rejects.toMatchObject({ cause: { code: 'EEXIST' } });
         expect(read('new.png.meta')).toBe('concurrent');
         expect(readdirSync(assetsRoot).sort()).toEqual([...before, 'new.png.meta'].sort());
+    });
+
+    it.each(['ENOTSUP', 'EINVAL'])('uses exclusive copies on %s during overwrite and rollback', async code => {
+        const fs = require('node:fs/promises');
+        const copy = jest.spyOn(fs, 'copyFile');
+        jest.spyOn(fs, 'link').mockImplementation((from, to) => {
+            if (basename(String(to)) === 'fail.prefab') throw new Error('second asset failed');
+            throw Object.assign(new Error('unsupported'), { code });
+        });
+        const image = { source: 'B/image.png', target: 'existing.png' };
+        const before = bytes(assetsRoot);
+        const failing = await ready([image, { source: 'A/old.prefab', target: 'fail.prefab' }], true);
+        await expect(failing.apply()).rejects.toThrow('fail.prefab');
+        expect(bytes(assetsRoot)).toEqual(before);
+        const batch = await ready([image], true);
+        await expect(batch.apply()).resolves.toMatchObject({ ok: true });
+        expect(read(image.target)).toBe('pixels');
+        expect(readdirSync(assetsRoot).sort()).toEqual(['existing.png', 'existing.png.meta']);
+        expect(copy.mock.calls.length).toBeGreaterThanOrEqual(6);
+        for (const [, , flags] of copy.mock.calls) expect(flags).toBe(require('node:fs').constants.COPYFILE_EXCL);
+    });
+
+    it('publishes the planned sidecar first and holds direct and lazy refreshes until install completes', async () => {
+        jest.replaceProperty(assetDBManager, 'ready', true);
+        jest.replaceProperty(assetDBManager, 'assetDBInfo', { assets: { target: assetsRoot } } as any);
+        const batch = await ready([{ source: 'B/image.png', target: 'new.png' }]);
+        const targets = ['new.png.meta', 'new.png'];
+        expect(batch.files.map(file => file.target)).toEqual(targets);
+        const refresh = require('@cocos/asset-db').refresh as jest.Mock;
+        const observations: string[] = [];
+        refresh.mockImplementation(async () => {
+            observations.push(read('new.png'), JSON.parse(read('new.png.meta')).uuid);
+            return 1;
+        });
+        const fs = require('node:fs/promises');
+        const link = fs.link;
+        const installed: string[] = [];
+        let pending!: Promise<unknown>;
+        jest.spyOn(fs, 'link').mockImplementation(async (from, to) => {
+            const name = basename(String(to));
+            installed.push(name);
+            if (name === 'new.png') {
+                expect(JSON.parse(read('new.png.meta')).uuid).toBe(batch.uuidMap[hero]);
+                pending = Promise.all([
+                    assetManager.refreshAsset(join(assetsRoot, 'new.png')),
+                    assetDBManager.autoRefreshAssetLazy(assetsRoot),
+                ]);
+                await new Promise(resolve => setTimeout(resolve, 130));
+                expect(refresh).not.toHaveBeenCalled();
+            }
+            await link(from, to);
+        });
+        await expect(batch.apply()).resolves.toMatchObject({ ok: true, writtenFiles: targets });
+        await pending;
+        expect(installed).toEqual(targets);
+        expect(observations.length).toBeGreaterThanOrEqual(4);
+        expect(observations).toEqual(Array(observations.length / 2).fill(['pixels', batch.uuidMap[hero]]).flat());
+        expect(JSON.parse(read('new.png.meta')).uuid).toBe(batch.uuidMap[hero]);
     });
 
     it('refreshes committed files and attempts remaining cleanup when a backup cannot be deleted', async () => {

@@ -464,7 +464,7 @@ class ComponentOperation {
         if (notify) prefabUtils.fireChangeMsg(outMostPrefabInstanceNode);
     }
 
-    public applyMountedComponents(node: Node) {
+    public applyMountedComponents(node: Node, filter?: Set<Component>) {
         const rootNode: Node = node;
 
         // @ts-ignore
@@ -490,6 +490,7 @@ class ComponentOperation {
 
             // 把mountedComponentInfo中的组件加到PrefabAsset中
             mountedComponentInfo.components.forEach((mountedComp) => {
+                if (filter && !filter.has(mountedComp)) return;
                 if (!mountedComp.__prefab) {
                     mountedComp.__prefab = new CompPrefabInfo();
                     mountedComp.__prefab.fileId = mountedComp.uuid;
@@ -535,9 +536,10 @@ class ComponentOperation {
                     prefabUtils.setMountedRoot(mountedComp, undefined);
                 }
             });
+            if (filter) mountedComponentInfo.components = mountedComponentInfo.components.filter(comp => !filter.has(comp));
         }
 
-        prefabInstance.mountedComponents = [];
+        prefabInstance.mountedComponents = filter ? mountedComponents.filter(group => group.components.length) : [];
 
         return mountedCompsMap;
     }

@@ -4,7 +4,13 @@ import { join, resolve } from 'node:path';
 import { convertAssets } from '../convert';
 import { tsceneToSceneJson } from '../decode';
 import { validate } from '../validation';
-import { UUID_A, UUID_B, UUID_SCENE } from './prefab-test-helpers';
+import * as dbManager from '@cocos/asset-db/dist/libs/manager';
+import assetConfig from '../../assets/asset-config';
+import { clearAllLiveMetadataCaches, clearSavedDigestChains, tsceneTextToSave } from '../../assets/asset-handler/assets/scene/tscene';
+import { sceneJsonToTscene } from '../encode';
+import { semanticDifferences } from '../equivalence';
+import { keyText } from '../yaml-subset';
+import { compilePrefab, decodeScene, makeLoader, UUID_A, UUID_B, UUID_SCENE } from './prefab-test-helpers';
 
 const enginePath = resolve(__dirname, '../../../../packages/engine');
 
@@ -88,6 +94,17 @@ describe('declarative structure', () => {
         expect(result.diagnostics.some(d => d.severity === 'error')).toBe(true);
     });
 
+    test.each(['Label: "Start"', '$fields: "bad"', 'Label: {$fields: "bad"}', 'Label:'])(
+        'requires maps for instance override entries except empty components (%s)', field => {
+            const prefab = compilePrefab('format: tprefab\nLeaf: {Label: {}}\n', UUID_A, 'A');
+            const result = decodeScene(`format: tscene\nI: {instance: uuid://${UUID_A}}\nI/Leaf:\n  ${field}\n`, { [UUID_A]: prefab });
+            expect(result.ok).toBe(field === 'Label:');
+            if (field !== 'Label:') {
+                expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'STRUCTURE', severity: 'error' }));
+            }
+        },
+    );
+
     test('preserves the enclosing type on an opaque typed payload', () => {
         const result = decode('N: {Button: {clickEvents: [{$type: cc.ClickEvent, $raw: {handler: fire}}]}}');
         if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
@@ -106,9 +123,150 @@ describe('export and migration validation', () => {
     function write(name: string, content: string, uuid = UUID_SCENE) {
         const file = join(projectPath, 'assets', name);
         writeFileSync(file, content);
-        writeFileSync(file + '.meta', JSON.stringify({ uuid, importer: name.endsWith('tprefab') ? 'prefab' : 'scene' }));
+        writeFileSync(file + '.meta', JSON.stringify({ uuid, importer: name.endsWith('prefab') ? 'prefab' : 'scene' }));
         return file;
     }
+
+    test.each([
+        ['fire', '_trs'], ['fire', '_opacity'], ['prefab', '_contentSize'], ['prefab', '_N$string'],
+    ])('rejects unmigrated Creator 2.x %s with %s before writing', (ext, key) => {
+        const data = [
+            ext === 'fire' ? { __type__: 'cc.SceneAsset', scene: { __id__: 1 } } : { __type__: 'cc.Prefab', data: { __id__: 1 } },
+            { __type__: ext === 'fire' ? 'cc.Scene' : 'cc.Node', _components: [{ __id__: 2 }] },
+            { __type__: 'cc.Label', node: { __id__: 1 } },
+        ];
+        Object.assign(data[key.startsWith('_N$') ? 2 : 1], { [key]: 1 });
+        const original = JSON.stringify(data);
+        const file = write('Old.' + ext, original);
+        for (const args of [{ target: file, out: join(projectPath, ext === 'fire' ? 'Old.tscene' : 'Old.tprefab') }, { inPlace: true }]) {
+            const result = convertAssets({ projectPath, enginePath }, { ...args, to: 'text' });
+            expect(result).toMatchObject({ status: 'error', committed: false });
+            expect(result.files[0].message).toContain('Creator 2.x');
+            expect(readFileSync(file, 'utf8')).toBe(original);
+        }
+    });
+
+    test.each(['3d.scene', 'quality.scene', 'modern.fire'])('accepts current templates and modern schemas in %s', name => {
+        const template = join(enginePath, 'editor/assets/default_file_content/scene', name.endsWith('.fire') ? '3d.scene' : name);
+        const file = write(name, readFileSync(template, 'utf8'));
+        const result = convertAssets({ projectPath, enginePath }, { target: file, to: 'text', out: join(projectPath, 'Template.tscene') });
+        expect(result).toMatchObject({ status: 'ok', committed: true });
+    });
+
+    test('allows opening a misspelled node field but blocks validation and both export paths', () => {
+        const text = 'format: tscene\nHero: {positon: [100, 0, 0]}\n';
+        const opened = tsceneToSceneJson(text, { kind: 'scene' });
+        expect(opened.ok).toBe(true);
+        expect(opened.diagnostics).toContainEqual(expect.objectContaining({ code: 'FIELD_UNKNOWN', severity: 'warning' }));
+        const file = write('Main.tscene', text);
+        const checked = validate({ projectPath, enginePath, files: [file] });
+        if (checked.status === 'error') throw new Error(checked.message);
+        const error = expect.objectContaining({ code: 'FIELD_UNKNOWN', severity: 'error' });
+        expect(checked.files[0].diagnostics).toContainEqual(error);
+        for (const args of [{ target: file, out: join(projectPath, 'Main.scene') }, { inPlace: true }]) {
+            const result = convertAssets({ projectPath, enginePath }, { ...args, to: 'json' });
+            expect(result).toMatchObject({ status: 'error', committed: false });
+            expect(result.diagnostics).toContainEqual(error);
+            expect(readFileSync(file, 'utf8')).toBe(text);
+        }
+    });
+
+    test.each(['scene', 'prefab'] as const)('round-trips reserved node names in %s', kind => {
+        const rootType = kind === 'scene' ? 'cc.Scene' : 'cc.Node';
+        const data = [
+            kind === 'scene' ? { __type__: 'cc.SceneAsset', scene: { __id__: 1 } } : { __type__: 'cc.Prefab', data: { __id__: 1 } },
+            { __type__: rootType, _name: 'Root', _children: [2, 3, 4].map(__id__ => ({ __id__ })) },
+            { __type__: 'cc.Node', _name: 'version', _parent: { __id__: 1 }, _children: [{ __id__: 5 }] },
+            ...['format', '<<', '<<'].map((_name, i) => ({ __type__: 'cc.Node', _name, _parent: { __id__: i === 2 ? 2 : 1 } })),
+        ];
+        const file = write('Root.' + kind, JSON.stringify(data));
+        const target = { projectPath, enginePath };
+        const converted = convertAssets(target, { inPlace: true, to: 'text' });
+        if (converted.status !== 'ok') throw new Error(JSON.stringify(converted));
+        expect(converted.committed).toBe(true);
+        expect(keyText('<<')).toBe('"<<"');
+        expect(keyText('<<', true)).toBe('"<<"');
+        expect(convertAssets(target, { inPlace: true, to: 'json' })).toMatchObject({ status: 'ok', committed: true });
+        const objects: any[] = JSON.parse(readFileSync(file, 'utf8'));
+        expect(objects.filter(obj => obj.__type__ === 'cc.Node').map(obj => obj._name).sort())
+            .toEqual(['version', 'format', '<<', '<<', ...kind === 'prefab' ? ['Root'] : []].sort());
+    });
+
+    test.each(['New Node', undefined])('preserves prefab root default name (%s) independently of filename', name => {
+        const file = write('Foo.prefab', JSON.stringify([
+            { __type__: 'cc.Prefab', data: { __id__: 1 } }, { __type__: 'cc.Node', _name: name },
+        ]));
+        for (const to of ['text', 'json'] as const) {
+            expect(convertAssets({ projectPath, enginePath }, { inPlace: true, to })).toMatchObject({ status: 'ok', committed: true });
+        }
+        expect(JSON.parse(readFileSync(file, 'utf8'))[1]._name).toBe('New Node');
+    });
+
+    test.each(['scene', 'prefab'] as const)('drops only null slots in %s with and without instances, including live saves', kind => {
+        const dep = compilePrefab('format: tprefab\n.: {name: A}\nLeaf: {}\n', UUID_A, 'A');
+        const source = write('A.prefab', JSON.stringify(dep), UUID_A);
+        const asset = { uuid: UUID_A, url: 'db://assets/A.prefab', source, basename: 'A', isDirectory: () => false };
+        const assets = join(projectPath, 'assets');
+        const db = {
+            options: { name: 'assets', target: assets },
+            path2asset: new Map([[source, asset]]), uuid2asset: new Map([[UUID_A, asset]]),
+            getAsset: (key: string) => key === UUID_A || key === source ? asset : null,
+        };
+        const config = assetConfig as any;
+        const previous = { _init: config._init, _assetConfig: config._assetConfig };
+        const map = (dbManager as any).map;
+        const old = map.assets;
+        map.assets = db;
+        Object.assign(config, { _init: true, _assetConfig: {
+            root: projectPath, assetDBList: [db.options, { name: 'internal', target: join(enginePath, 'editor/assets') }],
+        } });
+        clearAllLiveMetadataCaches();
+        try {
+            for (const expanded of [false, true]) {
+                const prefabLoader = makeLoader({ [UUID_A]: dep, 'asset://A': dep, 'db://assets/A.prefab': dep });
+                const options = { kind, sceneUuid: UUID_SCENE, assetName: 'Main', prefabLoader, resolveAlias: () => UUID_A };
+                const compiled = tsceneToSceneJson(`format: t${kind}\n.: {name: Main, Camera: {}}\nChild: {}\n`
+                    + (expanded ? `I: {instance: uuid://${UUID_A}}\n` : ''), options);
+                if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+                const objects = compiled.objects;
+                const root = objects[1];
+                (root._children as any[]).unshift(null);
+                (root._components as any[]).push(null);
+                const target = write('Main.' + kind, JSON.stringify(objects));
+                const result = convertAssets({ projectPath, enginePath }, { target, to: 'text', out: join(projectPath, 'Main.t' + kind) });
+                expect(result.files).toEqual([expect.objectContaining({ status: 'ok' })]);
+                expect(result.diagnostics.filter(d => d.code === 'STRUCTURE' && d.severity === 'warning')).toHaveLength(2);
+                const text = tsceneTextToSave({ uuid: UUID_SCENE, url: 'db://assets/Main.t' + kind, basename: 'Main' },
+                    kind, JSON.stringify(objects), () => null);
+                const decoded = tsceneToSceneJson(text, options);
+                if (!decoded.ok) throw new Error(JSON.stringify(decoded.diagnostics));
+                expect(semanticDifferences(objects, decoded.objects, { prefabLoader, assetUuid: () => UUID_A })).toEqual([]);
+                (root._components as any[]).push(42);
+                expect(() => sceneJsonToTscene(objects, options)).toThrow(/Invalid component reference/);
+            }
+        } finally {
+            if (old) map.assets = old;
+            else delete map.assets;
+            Object.assign(config, previous);
+            clearAllLiveMetadataCaches();
+            clearSavedDigestChains();
+        }
+    });
+
+    test('marks a dropped property override incomplete and refuses complete-only exports', () => {
+        const dep = compilePrefab('format: tprefab\nLeaf: {id: leaf}\n', UUID_A, 'A');
+        write('A.prefab', JSON.stringify(dep), UUID_A);
+        const result = decodeScene(`format: tscene\nI: {instance: uuid://${UUID_A}}\nI/Leaf: {active: false}\n`, { [UUID_A]: dep });
+        if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+        const override = result.objects.find(obj => obj.__type__ === 'CCPropertyOverrideInfo' && (obj.propertyPath as string[])[0] === '_active')!;
+        result.objects[(override.targetInfo as any).__id__].localID = ['gone'];
+        const target = write('Main.scene', JSON.stringify(result.objects));
+        for (const args of [{ target, out: join(projectPath, 'Main.tscene') }, { inPlace: true }]) {
+            const converted = convertAssets({ projectPath, enginePath }, { ...args, to: 'text', requireComplete: true });
+            expect(converted).toMatchObject({ status: 'incomplete', committed: false });
+            expect(converted.diagnostics).toContainEqual(expect.objectContaining({ code: 'OVERRIDE_TARGET_MISSING' }));
+        }
+    });
 
     test.each([
         ['Label: {strng: ignored}', 'FIELD_UNKNOWN'],

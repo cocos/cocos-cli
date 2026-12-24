@@ -66,6 +66,13 @@ export function semanticDifferences(a: JsonObject[], b: JsonObject[], options: E
 /** A document as loaded: instances expanded, their operation lists canonical, only what the head reaches. */
 function loadedDocument(json: JsonObject[], loader: PrefabLoader, rekeyed: boolean): { objects: JsonObject[]; issues: string[] } {
     const live = toLive(json);
+    for (const node of live) {
+        if (node.__type__ !== 'cc.Node' && node.__type__ !== 'cc.Scene') continue;
+        for (const key of ['_children', '_components']) {
+            const slots = node[key];
+            if (Array.isArray(slots)) node[key] = slots.filter(item => item !== null);
+        }
+    }
     const head = live[0];
     const root = head ? deref(head.scene) ?? deref(head.data) : undefined;
     if (!head || !root) return { objects: json, issues: [] };
@@ -398,6 +405,10 @@ function compareDocuments(a: JsonObject[], b: JsonObject[], options: Equivalence
                 // Older Creator JSON can omit the marker on a complete value object.
                 // Only infer it for an exact numeric shape in a declared value field.
                 const normalize = (value: Json | undefined) => {
+                    if ((type === 'cc.Node' || type === 'cc.Scene')
+                        && (field.name === '_children' || field.name === '_components') && Array.isArray(value)) {
+                        return value.filter(item => item !== null);
+                    }
                     if (field.kind && 'value' in field.kind && isObject(value) && !('__type__' in value)) {
                         const typed = { __type__: field.kind.value, ...value };
                         if (isValueTypeObject(typed, field.kind.value, defaults)) return typed;

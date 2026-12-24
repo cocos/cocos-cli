@@ -238,6 +238,7 @@ const UNSAFE = new RegExp('[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff\
  * followed by whitespace (`db://...`), as YAML 1.2 plain scalars do; keys stay strict.
  */
 export function isPlainSafe(text: string, flow: boolean, value = false): boolean {
+    if (text === '<<') return false;
     if (text === '' || text !== text.trim() || /\s/.test(text[0]) || /\s$/.test(text)) return false;
     if (UNSAFE.test(text) || /\t/.test(text)) return false;
     if (INDICATOR_START.test(text)) return false;

@@ -31,6 +31,12 @@ function getCurrentEditorSession(): IEditorSessionSnapshot {
     return queryRegisteredService<IEditorSessionService>('Editor')?.getEditorSession() ?? { uuid: null, generation: 0 };
 }
 
+interface DeferredDiskReloadEvent {
+    deleted: boolean;
+    preserveUndoHistory: boolean;
+    editorSession: IEditorSessionSnapshot;
+}
+
 @register('Prefab')
 export class PrefabService extends BaseService<IPrefabEvents> implements IPrefabService {
 
@@ -57,8 +63,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * 将节点转换为预制体资源
      */
     async createPrefabFromNode(params: ICreatePrefabFromNodeParams): Promise<INode> {
-        const gate = canvasRevision.swapGate();
-        if (gate) await gate;
+        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
         const endWrite = canvasRevision.beginWrite();
         try {
             await this._softReload.waitForIdle();
@@ -92,8 +97,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * 将节点的修改应用回预制体资源
      */
     async applyPrefabChanges(params: IApplyPrefabChangesParams): Promise<boolean> {
-        const gate = canvasRevision.swapGate();
-        if (gate) await gate;
+        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
         const endWrite = canvasRevision.beginWrite();
         try {
             await this._softReload.waitForIdle();
@@ -167,8 +171,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * 重置节点到预制体原始状态
      */
     async revertToPrefab(params: IRevertToPrefabParams): Promise<boolean> {
-        const gate = canvasRevision.swapGate();
-        if (gate) await gate;
+        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
         const endWrite = canvasRevision.beginWrite();
         try {
             await this._softReload.waitForIdle();
@@ -192,8 +195,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * 解耦预制体实例，使其成为普通节点
      */
     async unpackPrefabInstance(params: IUnpackPrefabInstanceParams): Promise<INode> {
-        const gate = canvasRevision.swapGate();
-        if (gate) await gate;
+        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
         const endWrite = canvasRevision.beginWrite();
         try {
             await this._softReload.waitForIdle();
@@ -236,8 +238,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * 解绑预制体实例，使其成为普通节点
      */
     async unlinkPrefab(params: IUnlinkPrefabParams): Promise<boolean> {
-        const gate = canvasRevision.swapGate();
-        if (gate) await gate;
+        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
         const endWrite = canvasRevision.beginWrite();
         try {
             await this._softReload.waitForIdle();
@@ -283,10 +284,26 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
     }
 
     public onEditorDisposed() {
+        this._deferredDiskReloadEvents.clear();
         this._softReload.invalidate();
     }
 
     private diskReloadActive = false;
+    private _diskReloadWaiters = new Set<() => void>();
+    private _deferredDiskReloadEvents = new Map<string, DeferredDiskReloadEvent>();
+
+    // Keep the uncontended beginWrite synchronous. Recheck both gates after every wait.
+    private _writeBlocked(): boolean {
+        return !!canvasRevision.swapGate() || (this.diskReloadActive && protectsPrefabWrites());
+    }
+
+    private async _awaitWriteReady(waitForDiskReload: boolean): Promise<void> {
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        if (waitForDiskReload && this.diskReloadActive) {
+            await new Promise<void>(resolve => this._diskReloadWaiters.add(resolve));
+        }
+    }
 
     /** A soft reload is scheduled or running, or the editor is reloading from disk. */
     public get reloadPending(): boolean {
@@ -294,11 +311,40 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
     }
 
     public setDiskReloadActive(active: boolean): void {
+        if (active && !protectsPrefabWrites()) return;
         this.diskReloadActive = active;
-        if (active) this.invalidateSoftReload();
+        if (active) {
+            this._softReload.suspend();
+            return;
+        }
+        this._softReload.resume();
+        const waiters = [...this._diskReloadWaiters];
+        this._diskReloadWaiters.clear();
+        for (const resolve of waiters) resolve();
+        if (this._deferredDiskReloadEvents.size) {
+            const pending = [...this._deferredDiskReloadEvents];
+            this._deferredDiskReloadEvents.clear();
+            void this._flushDeferredDiskReloadEvents(pending);
+        }
+    }
+
+    private async _flushDeferredDiskReloadEvents(pending: [string, DeferredDiskReloadEvent][]) {
+        if (!await Service.Editor.hasOpen()) return;
+        const current = getCurrentEditorSession();
+        for (const [uuid, entry] of pending) {
+            const { uuid: owner, generation } = entry.editorSession;
+            if (owner !== current.uuid || generation !== current.generation || !nodeOperation.assetToNodesMap.has(uuid)) continue;
+            if (this.diskReloadActive) {
+                // A second import started while checking the editor. Keep its newer events.
+                if (!this._deferredDiskReloadEvents.has(uuid)) this._deferredDiskReloadEvents.set(uuid, entry);
+            } else {
+                this._scheduleAssetEvent(uuid, entry);
+            }
+        }
     }
 
     public invalidateSoftReload() {
+        this._deferredDiskReloadEvents.clear();
         this._softReload.invalidate('Editor reloaded from disk');
     }
 
@@ -455,8 +501,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
     }
 
     public async revertRemovedComponent(nodeUUID: string, fileID: string) {
-        const gate = canvasRevision.swapGate();
-        if (gate) await gate;
+        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
         const endWrite = canvasRevision.beginWrite();
         try {
             const node = EditorExtends.Node.getNode(nodeUUID) as Node | null;
@@ -470,8 +515,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
     }
 
     public async applyRemovedComponent(nodeUUID: string, fileID: string) {
-        const gate = canvasRevision.swapGate();
-        if (gate) await gate;
+        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
         const endWrite = canvasRevision.beginWrite();
         try {
             const protectedWrite = protectsPrefabWrites();
@@ -526,31 +570,37 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         return !hasData;
     }
 
-    public async onAssetChanged(uuid: string) {
-        const reloadState = this._undo.consumePreserveUndoHistoryForPrefabReload(uuid);
-        const session = getCurrentEditorSession();
-        if (this._shouldSkipExternalSoftReload(uuid, reloadState, session)) return;
-        // prefab 资源的变动，softReload场景
-        if (!this.diskReloadActive && nodeOperation.assetToNodesMap.has(uuid) && await Service.Editor.hasOpen() && !this.diskReloadActive) {
-            this._softReload.schedule({
-                changedUuid: uuid,
-                preserveUndoHistory: reloadState.preserveUndoHistory || this._shouldPreserveUndoHistory(),
-                editorSession: reloadState.editorSession ?? { uuid: session.uuid, generation: session.generation },
-            });
-        }
+    private _scheduleAssetEvent(uuid: string, entry: DeferredDiskReloadEvent) {
+        this._softReload.schedule({
+            ...(entry.deleted ? { deletedUuid: uuid } : { changedUuid: uuid }),
+            preserveUndoHistory: entry.preserveUndoHistory,
+            editorSession: entry.editorSession,
+        });
     }
 
-    public async onAssetDeleted(uuid: string) {
+    private async _deferOrSchedule(uuid: string, deleted: boolean) {
         const reloadState = this._undo.consumePreserveUndoHistoryForPrefabReload(uuid);
         const session = getCurrentEditorSession();
         if (this._shouldSkipExternalSoftReload(uuid, reloadState, session)) return;
-        if (!this.diskReloadActive && nodeOperation.assetToNodesMap.has(uuid) && await Service.Editor.hasOpen() && !this.diskReloadActive) {
-            this._softReload.schedule({
-                deletedUuid: uuid,
-                preserveUndoHistory: reloadState.preserveUndoHistory || this._shouldPreserveUndoHistory(),
-                editorSession: reloadState.editorSession ?? { uuid: session.uuid, generation: session.generation },
-            });
-        }
+        const open = !this.diskReloadActive && nodeOperation.assetToNodesMap.has(uuid) && await Service.Editor.hasOpen();
+        if (!this.diskReloadActive && !open) return;
+        const previous = this._deferredDiskReloadEvents.get(uuid);
+        const entry = {
+            deleted,
+            preserveUndoHistory: !!previous?.preserveUndoHistory || reloadState.preserveUndoHistory || this._shouldPreserveUndoHistory(),
+            editorSession: reloadState.editorSession ?? previous?.editorSession ?? { uuid: session.uuid, generation: session.generation },
+        };
+        // The import may have started during hasOpen().
+        if (this.diskReloadActive) this._deferredDiskReloadEvents.set(uuid, entry);
+        else if (nodeOperation.assetToNodesMap.has(uuid)) this._scheduleAssetEvent(uuid, entry);
+    }
+
+    public onAssetChanged(uuid: string) {
+        return this._deferOrSchedule(uuid, false);
+    }
+
+    public onAssetDeleted(uuid: string) {
+        return this._deferOrSchedule(uuid, true);
     }
 
     /**

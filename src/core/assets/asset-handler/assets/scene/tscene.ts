@@ -715,7 +715,7 @@ export function tsceneTextToSave(
         });
 
         const fatalEncodeIssues = encoded.issues.filter(
-            (issue) => DIAGNOSTICS[issue.code as DiagnosticCode]?.severity === 'error'
+            (issue) => (issue.severity ?? DIAGNOSTICS[issue.code as DiagnosticCode]?.severity) === 'error'
                 && (issue.code !== DiagnosticCode.OVERRIDE_TARGET_MISSING || /mounted (children|components)|saved instance\b/.test(issue.message)),
         );
         if (fatalEncodeIssues.length > 0) {

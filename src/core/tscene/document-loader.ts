@@ -11,7 +11,7 @@ import { astPropertyKey, parseModule } from '../metadata/ast/parser';
 import { AssetIndex, buildAssetIndex } from './asset-index';
 import { backfillAssetUuids } from './backfill';
 import { DiagnosticCode } from './codes';
-import { HEAD_FIELD, isObject, JsonObject } from './common';
+import { HEAD_FIELD, isObject, Json, JsonObject } from './common';
 import { DecodeOptions, tsceneToSceneJson, UserField } from './decode';
 import { ensureFormatDefaults, FieldKind, loadFormatDefaults } from './defaults';
 import {
@@ -26,7 +26,7 @@ import { isTextSceneFile, resolveProjectMaxUnpackedFoldChainLength, textSceneKin
 import type { PrefabLoader } from './prefab-tree';
 import { closest } from './suggest';
 
-type UserFieldInfo = { public: string; kind: FieldKind; serialized?: string; alias?: string };
+type UserFieldInfo = { public: string; kind: FieldKind; serialized?: string; alias?: string; isPrimitive?: boolean; fieldDefault?: Json };
 
 export interface ProjectLookups {
     readonly projectPath: string;
@@ -178,6 +178,18 @@ export function createUserFieldResolver(
             return c.status === 'ok' && c.value.source?.path ? `${cid} (${c.value.source.path})` : cid;
         });
     };
+    function describeUserField(cid: string, serialized: string, info: FieldInfo, label?: string): UserField {
+        const fieldDefault = info.default.kind === 'static' ? info.default.value
+            : info.type.kind === 'primitive' ? { string: '', number: 0, boolean: false }[info.type.name] : undefined;
+        return {
+            serialized,
+            public: label ?? resolvePublicFieldLabel(cid, serialized, info),
+            kind: fieldTypeToKind(info.type),
+            isPrimitive: isPrimitiveField(info),
+            alias: info.aliases[0],
+            fieldDefault,
+        };
+    }
     const resolveUserField = (
         cid: string,
         field: string,
@@ -189,29 +201,14 @@ export function createUserFieldResolver(
         const underscored = res.status !== 'ok' && !field.startsWith('_');
         if (underscored) res = md.getField(cid, { serialized: `_${field}` });
         if (res.status !== 'ok') return undefined;
-        const { serialized, field: info } = res.value;
-        const fieldDefault = info.default.kind === 'static' ? info.default.value
-            : info.type.kind === 'primitive' ? { string: '', number: 0, boolean: false }[info.type.name] : undefined;
-        return {
-            serialized,
-            public: underscored ? field : resolvePublicFieldLabel(cid, serialized, info),
-            kind: fieldTypeToKind(info.type),
-            isPrimitive: isPrimitiveField(info),
-            alias: info.aliases[0],
-            fieldDefault,
-        };
+        return describeUserField(cid, res.value.serialized, res.value.field, underscored ? field : undefined);
     };
     const userFieldInfo = (cid: string, serializedName: string): UserFieldInfo | undefined => {
         const md = getMetadata();
         let res = md.getField(cid, { serialized: serializedName });
         if (res.status !== 'ok') res = md.getField(cid, { alias: serializedName });
         if (res.status !== 'ok') return undefined;
-        return {
-            serialized: res.value.serialized,
-            alias: res.value.field.aliases[0],
-            public: resolvePublicFieldLabel(cid, res.value.serialized, res.value.field),
-            kind: fieldTypeToKind(res.value.field.type),
-        };
+        return describeUserField(cid, res.value.serialized, res.value.field);
     };
     return { typeCidCandidates, resolveUserField, userFieldInfo };
 }

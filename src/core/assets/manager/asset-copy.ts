@@ -1021,11 +1021,6 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
     }
 
     for (const [from, to] of selected) {
-        if (source.entries.get(from) === 'file') {
-            const bytes = source.payloads.get(from)!;
-            const body = isTextSceneFile(from) ? await rewriteText(bytes.toString('utf8'), to) : rewritePayload(bytes, to);
-            add(from, to, body);
-        }
         const meta = metas.get(from);
         if (meta) {
             const output = replaceMappedUuids(meta, uuidMap) as JsonRecord;
@@ -1033,6 +1028,11 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
             const alias = aliases.get(from);
             if (alias) setMetaAlias(output, alias);
             add(from + '.meta', to + '.meta', JSON.stringify(output, null, 2) + '\n');
+        }
+        if (source.entries.get(from) === 'file') {
+            const bytes = source.payloads.get(from)!;
+            const body = isTextSceneFile(from) ? await rewriteText(bytes.toString('utf8'), to) : rewritePayload(bytes, to);
+            add(from, to, body);
         }
     }
     if (conflicts.length) return { ok: false, conflicts };
@@ -1052,7 +1052,13 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
     const stale = (): AssetImportApplyResult => ({
         ok: false, conflicts: [{ code: 'STALE_PLAN', path: assetsRoot, message: 'Import plan expired or already applied' }],
     });
-    const planToken = registerImportPlan(async applyOptions => {
+    async function isMountedTarget(): Promise<string | undefined> {
+        if (!assetDBManager.ready) return;
+        const mounted = assetDBManager.assetDBInfo?.assets?.target;
+        if (mounted && sameFsPath(await realpath(mounted).catch(() => resolve(mounted)), dst)) return mounted;
+    }
+
+    const verifyAndInstall = async (): Promise<AssetImportApplyResult | null> => {
         try {
             if ((await snapshot()).stamp !== stamp) return stale();
             for (const [path, digest] of expectedDigests) {
@@ -1068,6 +1074,13 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
             if (error instanceof ImportTargetChangedError) return stale();
             throw error;
         }
+        return null;
+    };
+    const planToken = registerImportPlan(async applyOptions => {
+        const aborted = await isMountedTarget()
+            ? await assetDBManager.runExclusive(verifyAndInstall)
+            : await verifyAndInstall();
+        if (aborted) return aborted;
 
         // Files are committed. Even a failure loading AssetDB must preserve the receipt.
         const writtenFiles = [...writes.keys()];
@@ -1075,8 +1088,8 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
         const refreshFailures: AssetImportRefreshFailure[] = [];
         let attempted = false;
         try {
-            const mounted = assetDBManager.assetDBInfo?.assets?.target;
-            if (assetDBManager.ready && mounted && sameFsPath(await realpath(mounted).catch(() => resolve(mounted)), dst)) {
+            const mounted = await isMountedTarget();
+            if (mounted) {
                 attempted = true;
                 const { default: assetManager } = await import('./asset');
                 for (const { target } of selections) {
