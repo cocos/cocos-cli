@@ -201,6 +201,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: false,
         description: '（多进程分布式导入架构，默认关闭，开关溯源对照）非脚本类 importer 委派给子进程池并行执行，主进程保留 DB 账本并合并结果；受单个超大 FBX 原生转换关键路径约束',
     },
+    fbxNativeHighPriority: {
+        key: 'COCOS_PERF_FBX_NATIVE_HIGH_PRIORITY',
+        defaultEnabled: false,
+        description: '原生 FBX-glTF-conv.exe 子进程调度优化：开启时去掉多余 shell:true 中间层直接 spawn .exe（传干净 argv），并用 Node 内建 os.setPriority(pid, PRIORITY_HIGH) 将子进程设为 HIGH_PRIORITY_CLASS（非实时优先级），减少被主进程/GC/TS worker/场景进程同级线程抢占的时间片损失（时间线实测巨模型子进程 23.65s 单核 CPU 在冷启动中花 ~30.7s 墙钟）。不改转换参数、不改 cwd/outputDir、不改产物内容；os.setPriority 失败打 console.warn 并继续原进程。设 0/false/off/no 恢复原 shell:true 普通优先级路径',
+    },
     fbxLargePreconvert: {
         key: 'COCOS_PERF_FBX_LARGE_PRECONVERT',
         defaultEnabled: false,

@@ -4,6 +4,7 @@ import ps from 'path';
 import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
 import fs, { pathExists } from 'fs-extra';
 import cp from 'child_process';
+import os from 'os';
 import { i18nTranslate, linkToAssetTarget } from '../../utils';
 import { runFbxWasmInWorker } from './fbx-wasm-pool';
 import { I18nKeys } from '../../../../../i18n/types/generated';
@@ -11,6 +12,11 @@ import { I18nKeys } from '../../../../../i18n/types/generated';
 interface FbxWasmStats { wasmRuns: number; wasmOk: number; wasmFallback: number; wasmTotalMs: number }
 const fbxWasmStats: FbxWasmStats = { wasmRuns: 0, wasmOk: 0, wasmFallback: 0, wasmTotalMs: 0 };
 export function getFbxWasmStats(): FbxWasmStats { return { ...fbxWasmStats }; }
+
+export function normalizeDirectSpawnArgs(tool: string, args: string[]): { tool: string; args: string[] } {
+    const unquote = (s: string) => (s.length >= 2 && s.startsWith('"') && s.endsWith('"') ? s.slice(1, -1) : s);
+    return { tool: unquote(tool), args: args.map(unquote) };
+}
 
 interface FbxWasmModule {
     convertFbxWithWasm(options: {
@@ -144,7 +150,7 @@ export function createFbxConverter(options: {
             await fs.ensureDir(ps.dirname(logFile));
             cliArgs.push('--log-file', quotPathArg(logFile));
 
-            let callOk = await callFbxGLTFConv(toolPath, cliArgs, outputDir);
+            let callOk = await callFbxGLTFConv(toolPath, cliArgs, outputDir, isPerfSwitchEnabled('fbxNativeHighPriority'));
             if (callOk && !(await pathExists(outFile))) {
                 callOk = false;
                 console.error(`Tool FBX-glTF-conv ends abnormally(spawn ${toolPath} ${cliArgs.join(' ')}).`);
@@ -181,12 +187,26 @@ export function createFbxConverter(options: {
         return `"${p}"`;
     }
 
-    function callFbxGLTFConv(tool: string, args: string[], cwd: string) {
+    function callFbxGLTFConv(tool: string, args: string[], cwd: string, highPriority = false) {
         return new Promise<boolean>((resolve, reject) => {
-            const child = cp.spawn(quotPathArg(tool), args, {
-                cwd,
-                shell: true,
-            });
+            let child: cp.ChildProcess;
+            if (highPriority) {
+                const direct = normalizeDirectSpawnArgs(tool, args);
+                child = cp.spawn(direct.tool, direct.args, {
+                    cwd,
+                    shell: false,
+                });
+                try {
+                    os.setPriority(child.pid, os.constants.priority.PRIORITY_HIGH);
+                } catch (err) {
+                    console.warn(`[fbx-converter] setPriority HIGH failed on pid ${child.pid}, continuing at current priority: ${(err as Error)?.message || String(err)}`);
+                }
+            } else {
+                child = cp.spawn(quotPathArg(tool), args, {
+                    cwd,
+                    shell: true,
+                });
+            }
 
             let output = '';
             if (child.stdout) {
