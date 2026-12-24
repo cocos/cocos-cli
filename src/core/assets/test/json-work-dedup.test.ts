@@ -18,7 +18,7 @@ describe('jsonWorkDedup deterministic JSON roundtrip elimination', () => {
     });
 
     it('central switch defaultEnabled true and local meta helper stays in sync across falsy values', () => {
-        expect(JSON_WORK_DEDUP_DEFAULT).toBe(true);
+        expect(JSON_WORK_DEDUP_DEFAULT).toBe(false);
         for (const raw of [undefined, '', '0', 'false', 'off', 'no', ' Off ', '1', 'true', 'random']) {
             if (raw === undefined) delete process.env[switchKey];
             else process.env[switchKey] = raw;
@@ -27,7 +27,7 @@ describe('jsonWorkDedup deterministic JSON roundtrip elimination', () => {
         }
         delete process.env[switchKey];
         refreshPerfSwitchCache();
-        expect(isPerfSwitchEnabled('jsonWorkDedup')).toBe(true);
+        expect(isPerfSwitchEnabled('jsonWorkDedup')).toBe(false);
     });
 
     it('applyContent ON matches OFF byte-for-byte in serialized json and backup plus identical EOL and reference isolation', () => {

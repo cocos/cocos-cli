@@ -86,7 +86,7 @@ export function copyMeta(target: Meta, origin: Meta) {
     target.name = origin.name || '';
 }
 
-export const JSON_WORK_DEDUP_DEFAULT = true;
+export const JSON_WORK_DEDUP_DEFAULT = false;
 const JSON_WORK_DEDUP_KEY = 'COCOS_PERF_JSON_WORK_DEDUP';
 const JSON_WORK_DEDUP_FALSY = ['0', 'false', 'off', 'no'];
 
