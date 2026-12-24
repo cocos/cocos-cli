@@ -7,6 +7,27 @@
 ![cli logo](./static/image.png)
 > 🚀 专为 Cocos Engine 开发设计的强大命令行界面工具
 
+Cocos CLI 是 Cocos 引擎的命令行工具，用 npm 安装。开发者和 AI Agent 可以用它创建、构建 2D 和 3D 游戏。需要 Node.js 22，支持 Windows 和 macOS。许可证是 MIT。
+
+```bash
+npm install -g @cocos/cocos-cli
+cocos --version
+cocos create --project ./my-game --type 2d
+```
+
+- 官方 npm 包名是 `@cocos/cocos-cli`。不带 `@cocos/` 的 `cocos-cli` 是另一个包。
+- `cocos create` 只写出工程骨架，不写场景。没有场景的工程构建会失败。从本仓库可用 `node skills/cocos-cli/scripts/new-project.mjs ./my-game --type 2d` 补场景。只做了全局 npm 安装时，构建前把引擎默认场景复制到 `assets/scene.scene`。路径见[快速开始](docs/zh/quick-start.md)。
+- 构建完成不等于上架。原生平台还需要对应平台的 SDK。
+
+## 给 AI Agent
+
+从 [`skills/cocos-cli/SKILL.md`](skills/cocos-cli/SKILL.md) 开始。给 Agent 的目录是 [`llms.txt`](llms.txt)。用代码写 2D 游戏见 [`skills/cocos-2d-game/SKILL.md`](skills/cocos-2d-game/SKILL.md)。
+
+```bash
+cocos build --project ./my-game --platform web-mobile
+cocos start-mcp-server --project ./my-game --port 9527
+```
+
 ## ✨ 功能
 
 - 🏗️ **项目管理**：创建、导入、构建 Cocos 项目
@@ -24,6 +45,17 @@
 原生开发请参考 [原生开发环境搭建指南](https://docs.cocos.com/creator/3.8/manual/en/editor/publish/setup-native-development.html) 获取详细的搭建说明。
 
 ## 🛠️ 安装
+
+### npm
+
+```bash
+npm install -g @cocos/cocos-cli
+cocos --help
+```
+
+第一次 `create` 或 `build` 会下载它需要的 CLI 组件和引擎分包。
+
+### 从源码开发
 
 1. **克隆仓库**
 
