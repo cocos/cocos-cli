@@ -1639,7 +1639,16 @@ test('whether a file is machine-specific does not depend on its execute bit, whi
     const binary = path.join(root, 'node_modules/only-build/prebuilds/linux-x64/addon.bare');
     write(root, 'node_modules/only-build/prebuilds/linux-x64/addon.bare', elf(''));
     fs.chmodSync(binary, 0o644);
+    const promises = require('node:fs/promises');
+    const open = promises.open;
+    let headerReads = 0;
+    t.mock.method(promises, 'open', async (file, ...args) => {
+        // Windows runners may spell the temp root as a short or canonical path.
+        if (typeof file === 'string' && path.basename(file) === 'addon.bare') headerReads++;
+        return open(file, ...args);
+    });
     const plain = await planned(root);
+    assert.equal(headerReads, 1);
     assert.match(plain.revision, /^sha256:[0-9a-f]{64}$/);
     assert.ok(plain.plan.hostFiles.has('node_modules/only-build/prebuilds/linux-x64/addon.bare'));
     fs.chmodSync(binary, 0o755);
