@@ -203,7 +203,7 @@ export const PERF_SWITCH_DEFINITIONS = {
     },
     fbxImportFirst: {
         key: 'COCOS_PERF_FBX_IMPORT_FIRST',
-        defaultEnabled: false,
+        defaultEnabled: true,
         description: '启动冷导入时，在 afterScan 的 addFiles 段内把 .fbx 稳定前置并按源文件大小降序排布（脚本/.chunk/.effect 预导入批次与非 .fbx 相对顺序不变），使单个超大原生 FBX 转换子进程从冷启动导入批次一开始便与贴图/材质/动画导入重叠执行；转换参数、workspace 与产物内容不变。设 0/false/off/no 恢复原顺序',
     },
     fbxWasmConverter: {

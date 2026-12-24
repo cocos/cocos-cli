@@ -19,8 +19,8 @@ describe('fbxImportFirst switch and ordering', () => {
         refreshPerfSwitchCache();
     });
 
-    it('is default disabled and supports COCOS_PERF falsy values', () => {
-        expect(isPerfSwitchEnabled('fbxImportFirst')).toBe(false);
+    it('is default enabled and supports COCOS_PERF falsy values', () => {
+        expect(isPerfSwitchEnabled('fbxImportFirst')).toBe(true);
         for (const falsy of ['0', 'false', 'OFF', 'No']) {
             process.env[envKey] = falsy;
             refreshPerfSwitchCache();
