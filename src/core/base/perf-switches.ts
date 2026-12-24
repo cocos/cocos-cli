@@ -216,6 +216,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: false,
         description: '（多进程分布式导入架构，默认关闭，开关溯源对照）非脚本类 importer 委派给子进程池并行执行，主进程保留 DB 账本并合并结果；受单个超大 FBX 原生转换关键路径约束',
     },
+    giantFbxWorkerImport: {
+        key: 'COCOS_PERF_GIANT_FBX_WORKER_IMPORT',
+        defaultEnabled: false,
+        description: '（实验开关，默认关，Wave 80 供同 dist A/B）在 fbxEarliestPreconvert 生效且 fastDistributedImport 开启时，把主进程最早预转换完成的 >=4MB 超大 FBX（cyberpunk 唯一 40.93MB 的 SM_CyborgEnemy01_baked.fbx）也委派给分布式 worker 做缓存命中导入，而不是留在主进程导入。依据当前默认栈干净 profile：巨模型并行原生转换完成后，主线程从 ~10.2s 到 ~12.4s 独自执行巨模型的后处理（巨大 .gltf 读取/JSON.parse、GltfConverter 切线/几何计算 pp-geometry、saveOriginalAnimations 的 notepackEncode/CCON 与 parser.js 序列化、材质/贴图子资产导入，约 1.5～2s 主线程 CPU/IO），把 afterStartDB 的 compileEffect/recompileAllEffects 推迟到 ~12.5s 才开始，随后再串行执行场景脚本与 initEngine 尾段。而 Wave 74 早期探索已验证包括巨模型在内的全部 fbx 委派给 worker 时 library/ 与 .meta 均 diff=0。本开关机制：1) startEarliestFbxPreconvertIfEnabled 在启动最早预转换时同步预登记每个 >=4MB 候选文件路径（规范化小写 key）的预转换完成 Promise（先登记再执行，per-file finally resolve，continue/异常/外层 catch 兜底 resolve 绝不悬挂），与正常导入共享 modelConvertRoutine 同进程在途去重与 status.json 磁盘缓存语义完全不变；2) manager.ts 在 giantFbxWorkerImport 生效（fastDistributedImport 与 fbxEarliestPreconvert 开启、非 legacy distributedImport）时对 >=4MB fbx 按 asset.source 查找该 Promise，找不到则安全回退留主进程（返回 undefined），找到则先 await（保证主进程预转换已完全写完 status.json 并停止触碰 workspace，跨进程零并发写）再 pool.runJob 委派给 worker——worker 内 modelConvertRoutine 命中 status.json 缓存不再 spawn 原生 EXE，只在独立 worker 核上并行执行 glTF 后处理；且巨模型导入在 worker 上与其余 worker 剩余 image/gltf 任务重叠，同时解放主进程事件循环。3) 委派遥测输出 [giant-fbx-worker] 日志及 dispose 时汇总 {delegated} 供 A/B 核对。设 0/false/off/no 恢复 >=4MB 巨模型留在主进程本地导入的原默认路径',
+    },
     localDirectoryImport: {
         key: 'COCOS_PERF_LOCAL_DIRECTORY_IMPORT',
         defaultEnabled: false,

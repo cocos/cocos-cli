@@ -47,6 +47,22 @@ export function collectLargeFbxFiles(targetDir: string, minBytes: number): Array
 }
 
 const startedKeys = new Set<string>();
+const earliestPreconvertPromises = new Map<string, Promise<void>>();
+
+function earliestPreconvertKey(filePath: string): string {
+    return normalize(filePath).toLowerCase();
+}
+
+export function getEarliestFbxPreconvertPromise(filePath: string): Promise<void> | undefined {
+    return earliestPreconvertPromises.get(earliestPreconvertKey(filePath));
+}
+
+export function isGiantFbxWorkerImportEnabled(): boolean {
+    return isPerfSwitchEnabled('giantFbxWorkerImport')
+        && isPerfSwitchEnabled('fastDistributedImport')
+        && !isPerfSwitchEnabled('distributedImport')
+        && isEarliestFbxPreconvertActive();
+}
 
 /**
  * 在 _startDB 调用 db.start() 之前的最早时刻，对超大 .fbx（>=4MB，串行 1）后台预跑与正常导入完全相同的 preConvertFbxAsset。
@@ -81,16 +97,26 @@ export function startEarliestFbxPreconvertIfEnabled(db: assetdb.AssetDB): void {
         return;
     }
 
+    const resolvers: Array<() => void> = [];
+    for (const item of picked) {
+        let resolveFn!: () => void;
+        const p = new Promise<void>((resolve) => { resolveFn = resolve; });
+        earliestPreconvertPromises.set(earliestPreconvertKey(item.file), p);
+        resolvers.push(resolveFn);
+    }
+
     console.log(`[fbx-earliest-preconvert] start pre-import kick for db=${db.options.name} count=${picked.length} serial=1 at t0=${t0}`);
-    runEarliestPreconvertSerial(db, picked.map(p => p.file), t0).catch(err => {
+    runEarliestPreconvertSerial(db, picked.map(p => p.file), t0, resolvers).catch(err => {
         console.warn(`[fbx-earliest-preconvert] background task failed unexpectedly on db ${db.options.name}: ${(err as Error)?.message || String(err)}`);
+        for (const r of resolvers) r();
     });
 }
 
-async function runEarliestPreconvertSerial(db: assetdb.AssetDB, files: string[], t0: number): Promise<void> {
+async function runEarliestPreconvertSerial(db: assetdb.AssetDB, files: string[], t0: number, resolvers?: Array<() => void>): Promise<void> {
     const { preConvertFbxAsset } = await import('../asset-handler/assets/gltf/reader-manager');
     let succeeded = 0;
-    for (const file of files) {
+    for (let i = 0; i < files.length; i++) {
+        const file = files[i];
         try {
             const meta: any = await readJson(file + '.meta');
             if (!meta || !meta.uuid) {
@@ -110,8 +136,11 @@ async function runEarliestPreconvertSerial(db: assetdb.AssetDB, files: string[],
             succeeded++;
         } catch (err) {
             console.warn(`[fbx-earliest-preconvert] preconvert failed for ${file}, normal import will run original path: ${(err as Error)?.message || String(err)}`);
+        } finally {
+            if (resolvers && resolvers[i]) resolvers[i]();
         }
     }
+    for (const r of resolvers || []) r();
     console.log(`[fbx-earliest-preconvert] db=${db.options.name} done: ${succeeded}/${files.length} ok, durationMs=${Date.now() - t0}`);
 }
 
@@ -119,6 +148,7 @@ export function __resetEarliestFbxPreconvertStartedForTest(): void {
     startedKeys.clear();
     smallStartedKeys.clear();
     smallPreconvertPromises.clear();
+    earliestPreconvertPromises.clear();
 }
 
 const DEFAULT_SMALL_FBX_PRECONVERT_CONCURRENCY = 8;

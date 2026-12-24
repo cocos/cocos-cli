@@ -8,7 +8,7 @@ import { GlobalPaths } from '../../../global';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { DistributedImportPool } from './pool';
 import { estimateDistributedJobMs, estimateCalibratedDistributedJobMs } from './estimate-job-ms';
-import { getSmallFbxPreconvertPromise, isSmallFbxPreconvertEnabled, MIN_EARLIEST_FBX_BYTES } from '../manager/fbx-earliest-preconvert';
+import { getSmallFbxPreconvertPromise, getEarliestFbxPreconvertPromise, isSmallFbxPreconvertEnabled, isGiantFbxWorkerImportEnabled, MIN_EARLIEST_FBX_BYTES } from '../manager/fbx-earliest-preconvert';
 import { buildPrescanSnapshotEntries, writePrescanSnapshotAtomic, PrescanSnapshotData } from './prescan-snapshot';
 import {
     DistributedImportJob,
@@ -62,6 +62,7 @@ const timingStats = {
 };
 const tPoolStart = Date.now();
 let poolLogged = false;
+let giantFbxDelegatedCount = 0;
 let prescanSnapshotFileToCleanup: string | null = null;
 let prescanSnapshotWritePromise: Promise<void> | null = null;
 let lagTimer: ReturnType<typeof setInterval> | null = null;
@@ -95,6 +96,7 @@ export function startDistributedImport(assetDBManager: unknown): void {
     }
     activeMode = mode;
     const fast = mode === 'fast';
+    giantFbxDelegatedCount = 0;
     distStats.dispatched = 0; distStats.succeeded = 0; distStats.failedFallback = 0; distStats.skipped = 0;
     timingStats.workers = {}; timingStats.slowestJobs = []; timingStats.runJobMsSum = 0; timingStats.ipcMsSum = 0; timingStats.applyMsSum = 0; timingStats.replayMsSum = 0; timingStats.lastFinishAtMs = 0; timingStats.firstDispatchAtMs = -1;
     poolLogged = false;
@@ -167,28 +169,42 @@ export function startDistributedImport(assetDBManager: unknown): void {
             }
             if (asset.action !== AssetActionEnum.add) { distStats.skipped++; return undefined; }
             const smallFbxMode = activeMode === 'fast' && isSmallFbxPreconvertEnabled();
+            const giantFbxMode = activeMode === 'fast' && isGiantFbxWorkerImportEnabled();
             const localDir = activeMode === 'fast' && isPerfSwitchEnabled('localDirectoryImport');
-            if (isImporterExcludedFromDistributed(importer.name, activeMode === 'fast' && !smallFbxMode, localDir)) { distStats.skipped++; return undefined; }
+            if (isImporterExcludedFromDistributed(importer.name, activeMode === 'fast' && !smallFbxMode && !giantFbxMode, localDir)) { distStats.skipped++; return undefined; }
             if (asset.userData && (asset.userData as { isPlugin?: boolean }).isPlugin) { distStats.skipped++; return undefined; }
             const modeStillOn = activeMode === 'fast' ? isPerfSwitchEnabled('fastDistributedImport') : isPerfSwitchEnabled('distributedImport');
             if (!activeMode || !modeStillOn) { distStats.skipped++; return undefined; }
-            if (smallFbxMode && importer.name === 'fbx') {
+            if ((smallFbxMode || giantFbxMode) && importer.name === 'fbx') {
                 let fbxSize = 0;
                 try {
                     fbxSize = fs.statSync(asset.source).size;
                 } catch (statErr) {
-                    console.warn(`[fbx-small-preconvert] statSync failed for ${asset.source}, keep on main: ${(statErr as Error)?.message || statErr}`);
+                    console.warn(`[fbx-preconvert] statSync failed for ${asset.source}, keep on main: ${(statErr as Error)?.message || statErr}`);
                     distStats.skipped++;
                     return undefined;
                 }
-                // >=4MB 巨模型仍走主进程 fbxEarliestPreconvert + 本地导入，避免跨进程重复转换同一 workspace。
-                if (fbxSize >= MIN_EARLIEST_FBX_BYTES) { distStats.skipped++; return undefined; }
-                const prePromise = getSmallFbxPreconvertPromise(asset.source);
-                if (prePromise) {
+                if (fbxSize >= MIN_EARLIEST_FBX_BYTES) {
+                    // 巨模型：只有 giantFbxWorkerImport 开启且最早预转换 Promise 已同步登记时才在等预转换完成后委派给 worker；否则保持主进程本地导入。
+                    if (!giantFbxMode) { distStats.skipped++; return undefined; }
+                    const giantPre = getEarliestFbxPreconvertPromise(asset.source);
+                    if (!giantPre) { distStats.skipped++; return undefined; }
                     try {
-                        await prePromise;
+                        await giantPre;
                     } catch (preErr) {
-                        console.warn(`[fbx-small-preconvert] preconvert promise rejected for ${asset.source}, delegate anyway: ${(preErr as Error)?.message || preErr}`);
+                        console.warn(`[giant-fbx-worker] giant preconvert promise rejected for ${asset.source}, delegate anyway after main finished: ${(preErr as Error)?.message || preErr}`);
+                    }
+                    giantFbxDelegatedCount++;
+                    console.log(`[giant-fbx-worker] delegating preconverted giant fbx to worker: ${asset.source} size=${fbxSize}`);
+                } else {
+                    if (!smallFbxMode) { distStats.skipped++; return undefined; }
+                    const prePromise = getSmallFbxPreconvertPromise(asset.source);
+                    if (prePromise) {
+                        try {
+                            await prePromise;
+                        } catch (preErr) {
+                            console.warn(`[fbx-small-preconvert] preconvert promise rejected for ${asset.source}, delegate anyway: ${(preErr as Error)?.message || preErr}`);
+                        }
                     }
                 }
             }
@@ -350,6 +366,7 @@ export async function stopDistributedImport(): Promise<void> {
             }
             const topImporters = Object.entries(importerAgg).sort((a, b) => b[1].ms - a[1].ms).slice(0, 20).map(([k, v]) => ({ importer: k, n: v.n, ms: v.ms }));
             console.log('[distributed-import] ' + JSON.stringify({ mode: finishedMode, ...distStats }));
+            if (isPerfSwitchEnabled('giantFbxWorkerImport')) console.log('[giant-fbx-worker] ' + JSON.stringify({ delegated: giantFbxDelegatedCount }));
             console.log('[distributed-timing] ' + JSON.stringify({
                 mode: finishedMode,
                 spanMs: timingStats.lastFinishAtMs - timingStats.firstDispatchAtMs,
