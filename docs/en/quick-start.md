@@ -49,16 +49,6 @@ cocos create --project ./my-game
 cocos create --project ./my-game --type 2d
 ```
 
-### Use Cocos Agent in PinK (optional)
-
-After creating the project, install the guidance, hooks and browser tools.
-
-```bash
-cocos agent install --project ./my-game --with-browser
-```
-
-Open `./my-game` as a trusted PinK workspace with Chat Hooks enabled. Try the [three-hit game walkthrough](game-agent.md) to see how to verify the result. Omit `--with-browser` to skip browser setup.
-
 ### ⚡ Build Project
 
 ```bash
@@ -138,9 +128,9 @@ npm run build
 
 ## 🎯 Next Steps
 
-- View [Commands Documentation](commands.md) to learn all available commands
-- Read [API Documentation](../dev/core/ConstantOptions.md) to understand configuration options
-- Check [Tool Download Guide](download-tools.md) to learn about development tools
+- View [Commands Documentation](src/commands/readme.md) to learn all available commands
+- Read [API Documentation](docs/core/ConstantOptions.md) to understand configuration options
+- Check [Tool Download Guide](docs/download-tools.md) to learn about development tools
 
 ## ❓ Get Help
 

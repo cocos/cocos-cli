@@ -1,7 +1,5 @@
 # Cocos 游戏开发技能包和 CLI 工具
 
-首次接入请先看[开发与试玩指南](game-agent.md)。本文按文件说明实现与维护方式。
-
 从游戏根运行 `cocos agent install`。安装器把 Markdown 知识和 Node 工具写入各自的目录，再生成项目 Hook 配置。Agent 从 `AGENTS.md` 进入指南，按当前任务读取一个专题，使用 `cocos tools` 调用实际工具。
 
 默认安装沿用 Cocos CLI 已要求的 Node.js 22.17 或更高版本。SQLite、文件操作、Git 子进程和本地预览服务器均由 Node 处理。开发者可以用现有 Git 运行暂存区检查。需要自动 Web 试玩时，才需要 Playwright 和本机 Chromium 或 Chrome，已有浏览器可以复用。`cocos agent install --with-browser` 在缺少工具时按需准备它们。
@@ -62,7 +60,7 @@ PinK 的开工 Hook 与独立 CLI 都复用 `cocos tools engine-update check` �
 | `AGENT_UPDATED` | 报告实际写入和保留数量。若托管试玩客户端发生变化，重启之前启动的试玩宿主。 |
 | `AGENT_CURRENT`、`AGENT_OLDER_CLI` | 只在主动查询时返回。内容相同或本机 CLI 版本较旧时保留当前安装。 |
 
-确认编号只适用于当前工程、已装版本和本次候选。升级前同时检查 Markdown、工具及托管试玩客户端。保留本地修改、删除、自有预览、工作区设置与自定义入口。共享运行时或试玩摘要冲突会阻止整批写入。更新过程会将版本记录和本机分发位置与受管文件一起写入。遇到写入错误时按逆序恢复，遇到并发修改会保留现场并报告。升级不会授权引擎学习或更换构建 SDK。
+确认编号只适用于当前工程、已装版本和本次候选。升级前同时检查 Markdown、工具及托管试玩客户端。保留本地修改、删除、自有预览、工作区设置与自定义入口。共享运行时或试玩摘要冲突会阻止整批写入。升级不会授权引擎学习或更换 SDK。
 
 暂缓后可用 `cocos agent update` 再次查询。已有 Node 版项目的旧 Hook 不会自行发现新增的检查入口，可先由 Agent 用新版 CLI 执行一次开工检查或主动查询。仍使用旧 Python 布局的工程通过 `cocos agent install --upgrade` 迁移。
 
@@ -78,7 +76,7 @@ PinK 的开工 Hook 与独立 CLI 都复用 `cocos tools engine-update check` �
 | `scripts/engine-state.cjs` | 统一读写学习库和旧版引擎绑定。保留已有 Git 忽略规则并补齐数据库与日志文件的排除项。 |
 | `scripts/engine-format.cjs` | 生成稳定的 JSON、SHA256 和时间戳。维持旧版指纹的序列化规则，让原基线可复用。 |
 | `scripts/engine-diff.cjs` | 比较新旧文件内容，生成有限长度的逐行差异。本地 SDK 没有 Git 历史时也可核对已有快照。 |
-| `scripts/engine-selection.cjs` | 学习、安装和浏览器试玩共用 SDK 选择规则。按字段合并根目录和 `settings` 的 `engineSdk`，同名字段以 `settings` 为准。使用拆分 CLI 时，项目只配置了 `engineSdk.version` 也会优先交给 CLI 解析，避免旧的 `cc.d.ts` 声明改变引擎选择。 |
+| `scripts/engine-selection.cjs` | 学习、安装和浏览器试玩共用 SDK 选择规则。按字段合并根目录和 `settings` 的 `engineSdk`，同名字段以 `settings` 为准。直接运行拆分 CLI 时可用当前 CLI 目录兜底。 |
 | `scripts/engine-sources.cjs` | 按主题采集引擎、CLI、声明、项目配置及平台产物，缓存摘要和旧内容。覆盖 SDK 的 `bin/dev/cc-min`、`bin/simulator` 和 `bin/native-preview`。 |
 | `scripts/engine-baseline.cjs` | 首次登记时识别有可比历史的参考版本。可比时从该基线计算增量，否则记录当前观测。 |
 | `scripts/engine-upstream.cjs` | 按设置查询 Git 上游。开发者确认同步且目标满足现有保护条件后，才执行快进更新。 |
@@ -91,7 +89,7 @@ PinK 的开工 Hook 与独立 CLI 都复用 `cocos tools engine-update check` �
 
 | 文件 | 职责和调用方式 |
 | --- | --- |
-| `scripts/check-assets.cjs` | `cocos tools check-assets` 检查 Git 暂存区里的资产与 `.meta` 配对、元数据 JSON 和场景局部 ID。配对检查覆盖导入器登记的具体扩展名，包括 `.skel`、`.chunk`、`.webp` 和配套的 `.atlas`。移动或删除 Asset Bundle 时，根据暂存区子路径和 `userData.isBundle` 检查目录及同级 `.meta` 是否成对，必要时从 HEAD 读取已删除的声明。 |
+| `scripts/check-assets.cjs` | `cocos tools check-assets` 检查 Git 暂存区里的资产与 `.meta` 配对、元数据 JSON 和场景局部 ID。配对检查覆盖导入器登记的具体扩展名，包括 `.skel`、`.chunk`、`.webp` 和配套的 `.atlas`。 |
 | `scripts/check-script.cjs` | `cocos tools check-script` 用选定 SDK 的 Babel 和 Cocos TypeScript 预设做语法解析，保留文件、行列和诊断。项目 API 类型另查实际引擎声明。 |
 | `scripts/check-effect.cjs` | `cocos tools check-effect` 调用当前 SDK 的 Effect 编译器，列出实际生成的 technique、pass 和 shader。 |
 | `scripts/cocos-mcp.cjs` | `cocos tools mcp` 连接已就绪的本地 MCP，查询、读取 schema 或按显式请求调用工具。 |

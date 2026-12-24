@@ -11,8 +11,6 @@
 | [`start-mcp-server`](#cocos-start-mcp-server) | 启动 MCP 服务 |
 | [`doctor`](#cocos-doctor) | 检查 CLI 和引擎是否齐全 |
 | [`engine`](#cocos-engine) | 查看或提前下载引擎分包 |
-| [`agent`](#cocos-agent) | 安装或更新项目开发指南、Hook 和工具 |
-| [`tools`](#cocos-tools) | 查询 SDK 能力、检查资产和执行 Web 试玩 |
 | [`component`](#cocos-component) | 查看或提前下载 CLI 组件 |
 
 ## 可用命令
@@ -169,31 +167,6 @@ cocos component install -p web-mobile android
 ```
 
 安装一个组件时，它依赖的组件会一起装上。下载源通过环境变量 `COCOS_CLI_REGISTRY` 配置，没有设置时用入口包自带的地址，或上次安装时记下的地址。组件装在 `~/.cocos/cli` 下，可以用 `COCOS_CLI_STORE` 改到别处。`-p` 里有下载源不提供的平台时命令报错退出，不安装任何组件。另一个进程正在往同一个目录安装时会等它装完，最多等 60 分钟，可以用 `COCOS_CLI_LOCK_TIMEOUT_MS`（毫秒）调整。组件的划分和打包见 [SDK 打包说明](../dev/sdk-packaging.md)。
-
-### `cocos agent`
-
-在游戏根目录执行，或通过 `--project <路径>` 指定游戏。首次接入可参考[用 Cocos Agent 开发并验收游戏](game-agent.md)。
-
-```bash
-cocos agent install [--with-browser] [--sdk <CLI目录>]
-cocos agent update
-cocos agent update --confirm <id>
-```
-
-`install` 为已有项目接入指南和工具。`--sdk` 指定构建用的 CLI 安装目录，独立引擎使用全局参数 `--engine-path` 指定。`update` 检查本机工具包，开发者确认该版本后才能使用对应的确认编号。手动迁移旧版工程见 `cocos agent install --help` 中的 `--upgrade`。
-
-### `cocos tools`
-
-用 `cocos tools --help` 查看完整列表，用 `cocos tools <命令> --help` 查看具体参数。
-
-| 命令 | 用途 |
-| --- | --- |
-| `engine-update check` / `engine-update sources` | 检查 SDK 变化，或查看选用的 CLI、引擎与声明来源。 |
-| `capabilities` / `mcp` | 查询 API 和功能，或访问已启动的本机 MCP 服务。 |
-| `check-assets` | 核对暂存资产和 Asset Bundle 目录的 `.meta` 配对，检查非空 UUID 及局部对象引用。 |
-| `check-script` / `check-effect` | 用所选 SDK 检查 TypeScript 语法或编译 Effect。 |
-| `playtest` / `playtest --serve` | 执行项目的 Web 试玩方案，或启动可选的常驻试玩宿主。 |
-| `serve-web` / `playtest-gate` | 提供已有 Web 构建的本地访问，或使用构建凭证执行独立键鼠射击验收。 |
 
 ## 全局选项
 

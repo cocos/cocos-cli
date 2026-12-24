@@ -49,16 +49,6 @@ cocos create --project ./my-game
 cocos create --project ./my-game --type 2d
 ```
 
-### 在 PinK 中使用 Cocos Agent（可选）
-
-创建工程后，可用一条命令安装开发指南、Hook 和浏览器试玩工具。
-
-```bash
-cocos agent install --project ./my-game --with-browser
-```
-
-在 PinK 中打开 `./my-game`，确认工作区受信任并启用 Chat Hooks。跟着[三击获胜示例](game-agent.md)完成开发和试玩。暂不需要准备浏览器时可省略 `--with-browser`。
-
 ### ⚡ 构建项目
 
 ```bash
@@ -137,9 +127,9 @@ npm run build
 
 ## 🎯 下一步
 
-- 查看 [命令文档](commands.md) 了解所有可用命令
-- 阅读 [API 文档](../dev/core/ConstantOptions-zh.md) 了解配置选项
-- 查看 [工具下载指南](download-tools.md) 了解开发工具
+- 查看 [Commands 文档](src/commands/readme.md) 了解所有可用命令
+- 阅读 [API 文档](docs/core/ConstantOptions-zh.md) 了解配置选项
+- 查看 [工具下载指南](docs/download-tools.md) 了解开发工具
 
 ## ❓ 获取帮助
 
