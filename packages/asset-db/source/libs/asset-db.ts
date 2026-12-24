@@ -136,6 +136,17 @@ export function isAssetDbAsyncStatEnabled(): boolean {
     return !ASSET_DB_ASYNC_STAT_FALSY.includes(raw.trim().toLowerCase());
 }
 
+export const META_IO_OVERLAP_DEFAULT = true;
+const META_IO_OVERLAP_KEY = 'COCOS_PERF_META_IO_OVERLAP';
+
+export function isMetaIoOverlapEnabled(): boolean {
+    const raw = process.env[META_IO_OVERLAP_KEY];
+    if (raw === undefined || raw === '') {
+        return META_IO_OVERLAP_DEFAULT;
+    }
+    return !ASSET_DB_ASYNC_STAT_FALSY.includes(raw.trim().toLowerCase());
+}
+
 const deprecatedFlag = false;
 
 export const version = '2.0.0';
@@ -941,11 +952,6 @@ export class AssetDB extends EventEmitter {
                 this.infoManager.remove(metaFile);
             }
         }
-        if (isMetaAsyncBatchReadEnabled() && addFiles.length > 0) {
-            // 线程池并发预读并填充内存缓存，消除下方逐文件 get 内的主线程串行同步 open 阻塞；未命中项走原 get 回退
-            await this.metaManager.prefetch(addFiles.map((file) => file + '.meta'), 16);
-        }
-
         const useAsyncStat = isAssetDbAsyncStatEnabled() && addFiles.length > 0;
         type PreStatEntry = { ok: true; stat: Stats } | { ok: false; error: unknown };
         const preStatMap = new Map<string, PreStatEntry>();
@@ -959,7 +965,7 @@ export class AssetDB extends EventEmitter {
             }
             return entry.stat;
         };
-        if (useAsyncStat) {
+        const runStatPrefetch = async (): Promise<void> => {
             // 批量并发 stat 预取源文件与 .meta 的 mtime，消除下方循环内 statSync 串行阻塞主线程；
             // 结果在原读取点同步消费，遇失败抛出预存的同一错误对象（未到达的读取点不抛错，保持原有惰性语义）
             const statPaths: string[] = [];
@@ -996,6 +1002,24 @@ export class AssetDB extends EventEmitter {
                 })());
             }
             await Promise.all(workers);
+        };
+
+        if (isMetaIoOverlapEnabled() && addFiles.length > 0) {
+            // .meta 内容预读与 mtime stat 预取互不读写共享缓存，重叠并行加深 libuv I/O 在途队列以压缩主进程 I/O 等待；
+            // 消费循环仍在两者全部完成后开始，读到的 path2meta 与 preStatMap 与原串行顺序一致
+            const prefetchP = isMetaAsyncBatchReadEnabled()
+                ? this.metaManager.prefetch(addFiles.map((file) => file + '.meta'), 32)
+                : Promise.resolve({ readCount: 0, failedCount: 0 });
+            const statP = useAsyncStat ? runStatPrefetch() : Promise.resolve();
+            await Promise.all([prefetchP, statP]);
+        } else {
+            if (isMetaAsyncBatchReadEnabled() && addFiles.length > 0) {
+                // 线程池并发预读并填充内存缓存，消除下方逐文件 get 内的主线程串行同步 open 阻塞；未命中项走原 get 回退
+                await this.metaManager.prefetch(addFiles.map((file) => file + '.meta'), 16);
+            }
+            if (useAsyncStat) {
+                await runStatPrefetch();
+            }
         }
         for (const file of addFiles) {
             // 获取 meta，没有的话直接生成
