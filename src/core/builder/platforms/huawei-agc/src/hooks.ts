@@ -1,6 +1,7 @@
 'use strict';
 
 import { join } from 'path';
+import { resolveAndroidFilePath } from '../../android/src/file-path';
 import { BuilderCache, IBuilder } from '../../../@types/protected';
 import { IAndroidInternalBuildOptions } from '../../android/src/type';
 import { checkAndroidAPILevels, generateAndroidOptions } from '../../android/src/utils';
@@ -66,7 +67,9 @@ export async function onAfterInit(this: IBuilder, options: IHuaweiAgcInternalBui
     }
 
     const params = options.cocosParams;
-    Object.assign(params.platformParams, agc);
+    Object.assign(params.platformParams, agc, {
+        keystorePath: resolveAndroidFilePath(agc.keystorePath, result.paths.projectRoot),
+    });
     if (agc.renderBackEnd) {
         for (const [backend, enabled] of Object.entries(agc.renderBackEnd)) {
             params.cMakeConfig[`CC_USE_${backend.toUpperCase()}`] = enabled;

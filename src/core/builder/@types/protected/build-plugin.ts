@@ -338,7 +338,7 @@ export type IBuildIconItem = IconConfigWithHook;
 export type ICustomBuildIconInfo = IBuildIconItem & {
     pkgName: string;
 }
-export type IBuilderConfigItem = IConfigItem & {
+export type IBuilderConfigItem = IConfigItem & import('../../../configuration/script/metadata').IFilePresentation & {
     experiment?: boolean;
     hidden?: boolean;
     verifyRules?: string[];
