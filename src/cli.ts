@@ -2,6 +2,7 @@
 require('./core/base/perf-compile-cache').enablePerfCompileCache();
 require('./core/base/uv-pool-bootstrap').applyUvPoolBootstrap();
 require('./core/base/heap-size-bootstrap').applyMaxOldSpaceSizeBootstrap();
+require('./core/base/cjs-bundle-bootstrap').installCjsBundleBootstrap();
 /**
  * 运行时的命令行：加载这个模块就解析并执行 process.argv 里的命令。
  * 用户执行的 cocos 是 src/entry/cli.ts，它把命令要用的组件装好之后加载这个模块。

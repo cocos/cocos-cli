@@ -57,6 +57,7 @@
         "build": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && npm run generate:commands && node workflow/generate-schema.js && npm run generate:dts && npm run build:platform-views && npm run build:scene-runtime",
         "compile": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && npm run generate:commands && npm run build:platform-views && node workflow/generate-schema.js && npm run build:scene-runtime && npm run generate:dts:ci",
         "build:clear": "node workflow/build-clear.js",
+    "build:cjs-bundle": "node workflow/build-cjs-bundle.cjs",
         "build:watch": "tsc -b --watch",
         "postinstall": "node workflow/postinstall.js",
         "download-tools": "node workflow/download-tools.js",
