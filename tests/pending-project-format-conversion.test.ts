@@ -80,6 +80,7 @@ describe('pending project format conversion', () => {
         }
         expect(() => TScene.requestProjectFormatConversion(root, { to: 'yaml' as TScene.ConvertFormat })).toThrow();
         expect(() => TScene.requestProjectFormatConversion(root, { to: 'text', quantize: 'false' as any })).toThrow();
+        expect(() => TScene.requestProjectFormatConversion(root, { to: 'text', expectedPlanId: '  ' })).toThrow(/expectedPlanId/);
         expect(existsSync(missing)).toBe(false);
         expect(existsSync(pending)).toBe(false);
     });
@@ -158,7 +159,7 @@ describe('pending project format conversion', () => {
         const request = TScene.requestProjectFormatConversion(root, { to: 'text' });
         const before = readFileSync(config);
         const invalid = [
-            { version: 2 }, { requestId: '' }, { to: 'yaml' }, { requestedAt: null }, { quantize: 'false' },
+            { expectedPlanId: '' }, { expectedPlanId: 3 }, { version: 2 }, { requestId: '' }, { to: 'yaml' }, { requestedAt: null }, { quantize: 'false' },
         ].map(change => JSON.stringify({ ...request, ...change }));
         for (const record of ['{', 'null', ...invalid]) {
             writeFileSync(pending, record);
@@ -207,11 +208,8 @@ describe('pending project format conversion', () => {
         const whileEmpty = TScene.consumePendingProjectFormatConversion(root);
         const replacement = TScene.requestProjectFormatConversion(root, { to: 'json' });
         const competing = TScene.consumePendingProjectFormatConversion(root, { enginePath });
-        await expect(whileEmpty).resolves.toBeNull();
-        await expect(competing).resolves.toMatchObject({
-            request: replacement, outcome: 'blocked-preflight', requestCleared: false,
-            result: { committed: false, message: expect.stringContaining('PROJECT_CONVERTING') },
-        });
+        expectConverting(await whileEmpty, null);
+        expectConverting(await competing, replacement);
         await expect(applying).resolves.toMatchObject({ request: first, outcome: 'committed', requestCleared: true });
         expect(TScene.getPendingProjectFormatConversion(root)).toEqual(replacement);
         await expect(TScene.consumePendingProjectFormatConversion(root, { enginePath })).resolves.toMatchObject({
@@ -220,6 +218,68 @@ describe('pending project format conversion', () => {
         expect(existsSync(source)).toBe(true);
         expect(TScene.resolveProjectFormatMode(root)).toBe('json');
         await expectCleared();
+    });
+
+    function expectConverting(
+        result: TScene.PendingProjectFormatConversionResult | null, request: TScene.PendingProjectFormatConversionRequest | null,
+    ) {
+        expect(result).toMatchObject({
+            request, outcome: 'blocked-preflight', requestCleared: false,
+            result: { committed: false, message: expect.stringContaining('PROJECT_CONVERTING') },
+        });
+        const expected = { action: 'block', reason: 'project-converting', message: result!.result.message };
+        expect(result!.startup).toEqual(expected);
+        expect(TScene.getConversionStartupDisposition(result)).toEqual(expected);
+        expect(TScene.getConversionStartupDisposition({
+            ...result!, startup: { action: 'continue', reason: 'blocked-preflight' },
+        })).toEqual(expected);
+        expect(result!.result.journalPath).toBeUndefined();
+        expect(result!.result.writtenFiles).toBeUndefined();
+    }
+
+    it('blocks competing consumers while the live journal exists and leaves the replacement queued', async () => {
+        writeScene();
+        TScene.requestProjectFormatConversion(root, { to: 'text' });
+        let journal: string | undefined;
+        let whileEmpty: ReturnType<typeof TScene.consumePendingProjectFormatConversion> | undefined;
+        let competing: typeof whileEmpty;
+        let direct: TScene.ConvertResult | undefined;
+        let replacement: TScene.PendingProjectFormatConversionRequest | undefined;
+        const applying = await TScene.consumePendingProjectFormatConversion(root, {
+            enginePath,
+            onProgress(event) {
+                if (event.phase !== 'committing' || event.completed !== 1) return;
+                journal = fs.readdirSync(join(root, 'temp')).find(file => file.startsWith('tscene-convert-journal-'));
+                whileEmpty = TScene.consumePendingProjectFormatConversion(root);
+                replacement = TScene.requestProjectFormatConversion(root, { to: 'json' });
+                competing = TScene.consumePendingProjectFormatConversion(root);
+                direct = TScene.convertProject(root, { enginePath });
+            },
+        });
+        expect(applying?.outcome).toBe('committed');
+        expect(journal).toBeDefined();
+        expectConverting(await whileEmpty!, null);
+        expectConverting(await competing!, replacement!);
+        expect(direct?.message).toContain('PROJECT_CONVERTING');
+        expect(direct?.journalPath).toBeUndefined();
+        expect(TScene.getPendingProjectFormatConversion(root)).toEqual(replacement);
+    });
+
+    it('checks live access before inspecting recovery when the request cannot be read', async () => {
+        const request = TScene.requestProjectFormatConversion(root, { to: 'text' });
+        const journal = join(root, 'temp/tscene-convert-journal-live.json');
+        await withProjectConversionAccess(root, async () => {
+            writeFileSync(journal, '{}');
+            const read = fs.readFileSync;
+            const spy = jest.spyOn(fs, 'readFileSync').mockImplementation((...args) => {
+                if (args[0] === pending) throw new Error('request unreadable');
+                return read(...args);
+            });
+            expectConverting(await TScene.consumePendingProjectFormatConversion(root), null);
+            expect(spy).not.toHaveBeenCalledWith(journal, 'utf8');
+            spy.mockRestore();
+        });
+        expect(TScene.getPendingProjectFormatConversion(root)).toEqual(request);
     });
 
     it('renews the marker, reclaims an expired marker with a live PID and releases the timer', async () => {
@@ -256,13 +316,14 @@ describe('pending project format conversion', () => {
         for (const journal of journals) writeFileSync(journal, '{}');
         const outcome = await TScene.consumePendingProjectFormatConversion(root, { enginePath });
         expect(outcome).toMatchObject({
-            outcome: 'failed', requestCleared: true, result: { committed: false, journalPath: journals[0] },
+            outcome: 'failed', request: null, requestCleared: false, result: { committed: false, journalPath: journals[0] },
+            startup: { action: 'block', reason: 'recovery-required', recovery: { journalPath: journals[0] } },
         });
         for (const journal of journals) {
             expect(outcome?.result.message).toContain(journal);
             expect(readFileSync(journal, 'utf8')).toBe('{}');
         }
-        await expectCleared();
+        expect(TScene.getPendingProjectFormatConversion(root)?.to).toBe('text');
     });
 
     it.each(['error', 'incomplete'])('blocks %s preflight without changing sources, metadata or settings', async status => {
@@ -319,7 +380,16 @@ describe('pending project format conversion', () => {
             expect(existsSync(source + '.meta')).toBe(true);
         }
         expect(TScene.resolveProjectFormatMode(root)).toBe('json');
-        await expectCleared();
+        expect(TScene.getPendingProjectFormatConversion(root)).toBeNull();
+        const restart = await TScene.consumePendingProjectFormatConversion(root);
+        if (failRollback) {
+            expect(restart).toMatchObject({
+                request: null, requestCleared: false,
+                startup: { action: 'block', reason: 'recovery-required', recovery: { journalPath: outcome!.result.journalPath } },
+            });
+        } else {
+            expect(restart).toBeNull();
+        }
     });
 
     it('clears the request even if metadata preparation fails', async () => {

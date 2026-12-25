@@ -7,7 +7,7 @@ import { Scene } from '../../core/scene';
 import {
     SchemaReflectionProbeBakeAllOptions,
     SchemaReflectionProbeTaskState, SchemaReflectionProbeTaskQuery, SchemaReflectionProbeCancelOptions,
-    SchemaReflectionProbeBakeAllResult, SchemaTextReflectionProbeBakeAllResult,
+    SchemaReflectionProbeBakeAllResult,
     SchemaReflectionProbeBakeOptions,
     SchemaReflectionProbeBakeResult,
     SchemaReflectionProbeClearOptions,
@@ -140,7 +140,7 @@ export class ReflectionProbeApi {
     @tool('scene-bake-reflection-probes')
     @title('Bake all reflection probes')
     @description('Bake all active cube reflection probes, or the requested node paths, in the active Pink/browser scene. The scene is saved once after all successful probes are applied; no scene-open call is required.')
-    @result(SchemaReflectionProbeBakeAllResult, SchemaTextReflectionProbeBakeAllResult)
+    @result(SchemaReflectionProbeBakeAllResult)
     async bakeAll(
         @param(SchemaReflectionProbeBakeAllOptions) options: TReflectionProbeBakeAllOptions,
     ): Promise<CommonResultType<TReflectionProbeBakeAllResult>> {

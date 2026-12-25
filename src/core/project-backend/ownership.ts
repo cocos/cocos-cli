@@ -142,6 +142,30 @@ function expiredConversion(marker: string): boolean {
     }
 }
 
+function projectAccessMarker(dir: string, name: string) {
+    const match = /^(backend|conversion)-([1-9]\d*)-([\w-]+)$/.exec(name);
+    if (!match) return;
+    if (!isPidAlive(Number(match[2])) || (match[1] === 'conversion' && expiredConversion(join(dir, name)))) return 'stale';
+    return match[1];
+}
+
+/** Read-only startup check, including when there is no pending request to claim. */
+export function assertNoLiveProjectConversion(project: string, ownMarker?: string): void {
+    const dir = join(project, 'temp', '.cocos-cli-project-access');
+    let peers: string[];
+    try {
+        peers = readdirSync(dir);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+        throw error;
+    }
+    for (const peer of peers) {
+        if (peer !== ownMarker && peer.startsWith('conversion-') && projectAccessMarker(dir, peer) === 'conversion') {
+            throw projectConverting();
+        }
+    }
+}
+
 // Backends may coexist, but an offline migration must exclude every other writer.
 // Publish a unique marker before inspecting peers so two racing entrants cannot
 // both miss each other. Each lease keeps its marker until its writers have stopped.
@@ -184,15 +208,13 @@ function enterProject(project: string, mode: 'backend' | 'conversion', id: strin
         let writer = false;
         for (const peer of readdirSync(dir)) {
             if (peer === name || (ownBackend && peer === `backend-${process.pid}-${ownBackend}`)) continue;
-            const match = /^(backend|conversion)-([1-9]\d*)-([\w-]+)$/.exec(peer);
-            if (!match) continue;
-            const path = join(dir, peer);
-            const converting = match[1] === 'conversion';
-            if (!isPidAlive(Number(match[2])) || (converting && expiredConversion(path))) {
-                try { unlinkSync(path); } catch { /* A peer may have already removed it. */ }
+            const kind = projectAccessMarker(dir, peer);
+            if (!kind) continue;
+            if (kind === 'stale') {
+                try { unlinkSync(join(dir, peer)); } catch { /* A peer may have already removed it. */ }
                 continue;
             }
-            if (converting) throw projectConverting();
+            if (kind === 'conversion') throw projectConverting();
             writer = true;
         }
         if (mode === 'conversion') {
@@ -202,7 +224,7 @@ function enterProject(project: string, mode: 'backend' | 'conversion', id: strin
                 catch (error) { console.warn('[Backend] Could not renew conversion access:', error); }
             }, CONVERSION_HEARTBEAT_MS).unref();
         }
-        return { release, refresh };
+        return { name, release, refresh };
     } catch (error) {
         release();
         throw error;
@@ -218,7 +240,7 @@ function beginProjectConversion(project: string, launcherToken?: symbol) {
     const finish = owner?.beginConversion(launcherToken);
     try {
         const marker = enterProject(project, 'conversion', randomUUID(), owner?.descriptor.ownerId);
-        return { refresh: marker.refresh, release() { marker.release(); finish?.(); } };
+        return { name: marker.name, refresh: marker.refresh, release() { marker.release(); finish?.(); } };
     } catch (error) {
         finish?.();
         throw error;
@@ -241,12 +263,12 @@ export function acquireProjectConversionAccessSync(project: string) {
 }
 
 /** Reserve the project for an offline conversion, including metadata preparation. */
-export async function withProjectConversionAccess<T>(project: string, convert: () => Promise<T>, launcherToken?: symbol): Promise<T> {
+export async function withProjectConversionAccess<T>(project: string, convert: (ownMarker: string) => Promise<T>, launcherToken?: symbol): Promise<T> {
     const canonical = conversionProject(project);
     const access = beginProjectConversion(canonical, launcherToken);
     const scope = { project: canonical, active: true, refresh: access.refresh };
     try {
-        return await conversionScope.run(scope, convert);
+        return await conversionScope.run(scope, convert, access.name);
     } finally {
         scope.active = false;
         access.release();

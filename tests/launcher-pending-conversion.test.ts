@@ -1,15 +1,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { Server } from 'node:http';
+import { mockOfflineProjectServices } from './helpers/offline-project-services';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { newConsole } from '../src/core/base/console';
 import utils from '../src/core/base/utils';
 import { configurationManager, configurationRegistry } from '../src/core/configuration';
 import { MessageType } from '../src/core/configuration/script/interface';
 import { ensureEngineParts } from '../src/core/engine/parts';
 import { selectProjectEngine } from '../src/core/engine/selection';
 import Launcher from '../src/core/launcher';
-import * as packs from '../src/core/packs';
 import project from '../src/core/project';
 import * as ownership from '../src/core/project-backend/ownership';
 import * as conversion from '../src/core/tscene/convert';
@@ -18,7 +16,6 @@ import * as Configuration from '../src/lib/configuration/configuration';
 import * as Project from '../src/lib/project/project';
 import * as TScene from '../src/lib/tscene/tscene';
 
-jest.mock('../src/server', () => ({ startServer: jest.fn(), stopServer: jest.fn() }));
 jest.mock('../src/core/engine/selection', () => ({
     selectProjectEngine: jest.fn(async (_project: string, path: string) => ({ path })),
 }));
@@ -39,18 +36,9 @@ describe('Launcher pending scene format conversion', () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
-        jest.spyOn(newConsole, 'init').mockImplementation(() => undefined);
-        jest.spyOn(newConsole, 'record').mockImplementation(() => undefined);
-        // Keep the real project leases and file access checks, without binding an HTTP port.
-        jest.spyOn(Server.prototype, 'listen').mockImplementation(function (this: Server, ...args: unknown[]) {
-            const ready = args.at(-1);
-            if (typeof ready === 'function') ready();
-            return this;
-        });
-        jest.spyOn(Server.prototype, 'address').mockReturnValue({ address: '127.0.0.1', family: 'IPv4', port: 12345 });
-        // Exercise real ownership, configuration, conversion and project opening. Stop at the asset pack boundary.
-        jest.spyOn(packs, 'loadPack').mockImplementation(async name => name === 'asset-pipeline' ? { start: startAssets } : undefined);
-        root = realpathSync(mkdtempSync(join(tmpdir(), 'cocos-launcher-convert-')));
+        mockOfflineProjectServices(startAssets);
+        const rawRoot = realpathSync.native(mkdtempSync(join(tmpdir(), 'cocos-launcher-convert-')));
+        root = process.platform === 'win32' ? rawRoot.toLowerCase() : rawRoot;
         mkdirSync(join(root, 'assets'));
         mkdirSync(join(root, 'settings'));
         writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'demo', type: '3d', version: '4.0.0' }));
@@ -103,6 +91,36 @@ describe('Launcher pending scene format conversion', () => {
         expect((await Project.getInfo()).sceneFormat).toBe('text');
     });
 
+    it('rechecks recovery when another consumer has already claimed the request', async () => {
+        TScene.requestProjectFormatConversion(root, { to: 'text' });
+        const journal = join(root, 'temp/tscene-convert-journal-peer.json');
+        jest.spyOn(pending, 'claimPendingConversion').mockImplementationOnce(() => {
+            TScene.cancelPendingProjectFormatConversion(root);
+            writeFileSync(journal, '{');
+            return null;
+        });
+        await expect(launcher.import()).rejects.toMatchObject({ code: 'CONVERSION_RECOVERY_REQUIRED' });
+        expect(launcher.pendingConversionResult?.startup.recovery?.journalPath).toBe(journal);
+        expect(startAssets).not.toHaveBeenCalled();
+    });
+
+    it('reports a concurrent conversion before opening the project when the claim is lost', async () => {
+        TScene.requestProjectFormatConversion(root, { to: 'text' });
+        const open = jest.spyOn(project, 'open');
+        jest.spyOn(pending, 'claimPendingConversion').mockImplementationOnce(() => {
+            TScene.cancelPendingProjectFormatConversion(root);
+            writeFileSync(join(root, 'temp/.cocos-cli-project-access', `conversion-${process.pid}-peer`), '');
+            writeFileSync(join(root, 'temp/tscene-convert-journal-peer.json'), '{}');
+            return null;
+        });
+        await expect(launcher.import()).rejects.toMatchObject({ code: 'PROJECT_CONVERTING' });
+        expect(launcher.pendingConversionResult?.startup).toEqual({
+            action: 'block', reason: 'project-converting', message: expect.stringContaining('PROJECT_CONVERTING'),
+        });
+        expect(open).not.toHaveBeenCalled();
+        expect(startAssets).not.toHaveBeenCalled();
+    });
+
     it('leaves the request pending if the launcher cannot acquire ownership', async () => {
         const request = TScene.requestProjectFormatConversion(root, { to: 'text' });
         jest.spyOn(ownership, 'ensureProjectOwnership').mockRejectedValueOnce(new Error('ownership denied'));
@@ -112,8 +130,9 @@ describe('Launcher pending scene format conversion', () => {
         expect(startAssets).not.toHaveBeenCalled();
     });
 
-    it('reports an unresolved journal and releases ownership before opening the project or starting AssetDB', async () => {
-        const request = TScene.requestProjectFormatConversion(root, { to: 'text' });
+    it.each([false, true])('blocks recovery before Project.open and AssetDB (new request queued %s)', async queued => {
+        const request = queued ? TScene.requestProjectFormatConversion(root, { to: 'text' }) : null;
+        mkdirSync(join(root, 'temp'), { recursive: true });
         const journal = join(root, 'temp/tscene-convert-journal-interrupted.json');
         writeFileSync(journal, '{}');
         const open = jest.spyOn(project, 'open');
@@ -122,9 +141,12 @@ describe('Launcher pending scene format conversion', () => {
             code: 'CONVERSION_RECOVERY_REQUIRED',
         });
         expect(report).toHaveBeenCalledWith(expect.objectContaining({
-            request, outcome: 'failed', requestCleared: true,
+            request: null, outcome: 'failed', requestCleared: false,
             result: expect.objectContaining({ journalPath: journal }),
+            startup: expect.objectContaining({ action: 'block', reason: 'recovery-required' }),
         }));
+        expect(TScene.getPendingProjectFormatConversion(root)).toEqual(request);
+        expect(progress).not.toHaveBeenCalled();
         expect(open).not.toHaveBeenCalled();
         expect(startAssets).not.toHaveBeenCalled();
         expect(readFileSync(journal, 'utf8')).toBe('{}');
@@ -155,6 +177,7 @@ describe('Launcher pending scene format conversion', () => {
             await launcher.startup(undefined, { onPendingConversionResult: report });
             expect(report).toHaveBeenCalledWith(expect.objectContaining({
                 outcome: 'failed', requestCleared: false,
+                startup: expect.objectContaining({ action: 'continue', reason: 'error' }),
                 result: expect.objectContaining({ committed: false, message: expect.stringContaining('request unavailable') }),
             }));
             expect(launcher.pendingConversionResult).toBe(report.mock.calls[0][0]);
