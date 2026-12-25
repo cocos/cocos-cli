@@ -1,6 +1,8 @@
 'use strict';
 
-import { join } from 'path';
+import { realpath, stat } from 'node:fs/promises';
+import { isAbsolute, join, relative, sep } from 'path';
+import { resolveAndroidFilePath } from '../../android/src/file-path';
 import { IBuildResult, IGooglePlayInternalBuildOptions } from './type';
 import { BuilderCache, IBuilder } from '../../../@types/protected';
 import { checkAndroidAPILevels, generateAndroidOptions } from './utils';
@@ -23,6 +25,22 @@ export async function onAfterBuild(this: IBuilder, options: IGooglePlayInternalB
     await nativeCommonHook.onAfterBuild.call(this, options, result);
 }
 
+async function resolveKeystorePath(value: string, projectRoot: string) {
+    const path = resolveAndroidFilePath(value, projectRoot);
+    if (!value?.startsWith('project://')) return path;
+
+    // Check the real target as well, since a project link can point outside the project.
+    const target = await realpath(path);
+    const local = relative(await realpath(projectRoot), target);
+    if (local === '..' || local.startsWith('..' + sep) || isAbsolute(local)) {
+        throw new Error(`Keystore escapes the project: ${value}`);
+    }
+    if (!(await stat(target)).isFile()) {
+        throw new Error(`Expected a keystore file: ${value}`);
+    }
+    return target;
+}
+
 export async function onAfterInit(this: IBuilder, options: IGooglePlayInternalBuildOptions, result: IBuildResult, _cache: BuilderCache) {
     await nativeCommonHook.onAfterInit.call(this, options, result);
     // 没有pink传递andrdoid配置时，直接使用默认的android配置
@@ -38,15 +56,16 @@ export async function onAfterInit(this: IBuilder, options: IGooglePlayInternalBu
         }
     }
 
-    if (googlePlay.useDebugKeystore) {
-        googlePlay.keystorePath = join(GlobalPaths.staticDir, 'tools/keystore/debug.keystore');
-        googlePlay.keystoreAlias = 'debug_keystore';
-        googlePlay.keystorePassword = '123456';
-        googlePlay.keystoreAliasPassword = '123456';
-    }
-
     const params = options.cocosParams;
-    Object.assign(params.platformParams, googlePlay);
+    const signing = googlePlay.useDebugKeystore ? {
+        keystorePath: join(GlobalPaths.staticDir, 'tools/keystore/debug.keystore'),
+        keystoreAlias: 'debug_keystore',
+        keystorePassword: '123456',
+        keystoreAliasPassword: '123456',
+    } : {
+        keystorePath: await resolveKeystorePath(googlePlay.keystorePath, result.paths.projectRoot),
+    };
+    Object.assign(params.platformParams, googlePlay, signing);
 
     if (renderBackEnd) {
         Object.keys(renderBackEnd).forEach((backend) => {
