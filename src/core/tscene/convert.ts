@@ -177,7 +177,7 @@ function isPathInside(childPath: string, parentPath: string): boolean {
 
 function safeRealpath(filePath: string): string {
     try {
-        return realpathSync(filePath);
+        return realpathSync.native(filePath);
     } catch {
         return resolve(filePath);
     }
