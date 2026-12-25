@@ -31,7 +31,8 @@ export async function saveAnimationServiceClip(options: {
         return true;
     }
 
-    if (isSkeletonClip(session.clipUuid, rootNode)) {
+    // Embedded clips store edits in sub-asset meta regardless of the node's animation component.
+    if (session.clipUuid.includes('@')) {
         await saveSkeletonAnimationMeta(session.clipUuid, clip);
         return true;
     }
