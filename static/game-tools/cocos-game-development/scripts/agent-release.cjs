@@ -89,6 +89,8 @@ function installed(project, allowLegacy = false) {
     const bytes = fs.readFileSync(file);
     const data = JSON.parse(bytes.toString('utf8'));
     if (data?.format !== 1 || typeof data.web !== 'boolean' || typeof data.pinkDocs !== 'boolean'
+        || (data.hosts !== undefined && (!Array.isArray(data.hosts) || !data.hosts.length
+            || data.hosts.some(host => !['pink', 'codex', 'claude'].includes(host))))
         || typeof data.version !== 'string' || !/^[a-zA-Z0-9.+-]{1,64}$/.test(data.version)
         || typeof data.digest !== 'string' || !/^[a-f0-9]{64}$/.test(data.digest)) throw new Error('保留无法识别的 Agent 安装记录');
     return { ...data, hash: sha(bytes) };
@@ -105,9 +107,9 @@ function registerDistribution(base, project, write = base.writeFile) {
 
 // The accepted distribution is independent of per-file ownership. A retained
 // local edit must neither become a shipped file nor trigger the next prompt.
-function record(base, project, previous, { version, digest }, { pinkDocs, web }, write) {
+function record(base, project, previous, { version, digest }, { pinkDocs, web, hosts }, write) {
     registerDistribution(base, project, write);
-    const data = base.jsonBytes({ format: 1, version, digest, pinkDocs, web });
+    const data = base.jsonBytes({ format: 1, version, digest, pinkDocs, web, ...(hosts && { hosts }) });
     const hash = sha(data);
     if (previous?.hash !== hash) {
         write(base.checkedPath(project, RECORD), data, 0o644, previous?.hash ?? null);

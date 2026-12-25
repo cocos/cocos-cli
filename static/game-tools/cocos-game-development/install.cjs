@@ -26,6 +26,7 @@ const PREVIEW_HOOK = '.github/hooks/cocos-game-development-preview.json';
 // Shared modules loaded by the shipped hooks. Standalone commands, optional hook
 // entry points, samples and Markdown can keep project edits independently.
 const hookDependencies = new Set([
+    'scripts/game-goal.cjs', 'scripts/game-profile.cjs', 'scripts/game-qa.cjs',
     'hooks/hook-io.cjs', 'hooks/pink-command-preview.cjs', 'hooks/pink-project-preview.cjs',
     'hooks/pink-preview-feedback.cjs', 'hooks/pinned-preview.cjs', 'hooks/project-role.cjs',
     'scripts/agent-release.cjs', 'scripts/agent-update.cjs', 'scripts/scene-hint.cjs', 'scripts/capabilities.cjs',
@@ -46,6 +47,11 @@ function runtimeConflict(project, name, current, previous, latest) {
     // Older installers recorded the new hash even when they left an incompatible
     // projectFiles array in place. The Web hook now requires the function API.
     if (name === 'scripts/project-files.cjs') return true;
+    if (['hooks/host-bridge.cjs', 'hooks/pink-startup-check.cjs', 'hooks/pink-delivery-stop.cjs',
+        'hooks/claude-asset-review.cjs'].includes(name)) {
+        const hosts = require('./scripts/agent-release.cjs').installed(project)?.hosts;
+        if (hosts && (name !== 'hooks/claude-asset-review.cjs' || hosts.includes('claude'))) return true;
+    }
     if (current && current !== 'occupied' && previous === latest) return false;
     // A project may remove an optional entry point, but an active hook must
     // keep its executable. Reject the upgrade before updating either tree.
@@ -232,6 +238,7 @@ function toolFiles() {
         const payload = releaseFiles(path.join(HERE, folder), toolFile);
         for (const [name, file] of payload) files.set(`${folder}/${name}`, file);
     }
+    files.delete('hooks/host-install.cjs');
     return files;
 }
 
@@ -365,7 +372,7 @@ function planReleaseUpdate(project, previous, target) {
     if (web) {
         const webHashes = validateHashes(readJSON(receipt));
         checkLegacyWeb(project, webHashes);
-        const generated = nextFiles(null, pinkDocs);
+        const generated = nextFiles(null, pinkDocs, !previous.hosts || previous.hosts.includes('pink'));
         const files = new Map(Object.entries(generated).map(([name, data]) => [name, { data, mode: 0o644 }]));
         plans.push(planFiles(project, { target: project, files, receipt, receiptHash, previous: webHashes, upgrade: true, automatic: true }));
     }
@@ -423,13 +430,13 @@ function install(project, upgrade = false, pinkDocs = false, write = writeFile) 
     return created;
 }
 
-function projectEntry(project, pinkDocs = false, upgrade = false, write = writeFile) {
+function projectEntry(project, pinkDocs = false, upgrade = false, write = writeFile, pink = true) {
     const filename = path.join(project, 'AGENTS.md');
     const present = lstat(filename);
     const old = present?.isFile() ? fs.readFileSync(filename) : null;
     const newline = old?.includes('\r\n') ? '\r\n' : '\n';
     const render = rule => Buffer.from((pinkDocs ? docsText(rule) : rule).replaceAll('\n', newline));
-    const data = render(projectRule);
+    const data = render(pink ? projectRule : projectRule.replace('复用 PinK 本轮', '复用宿主本轮'));
     if (old?.equals(data)) return;
     if (!present) {
         write(filename, data, 0o644, null);
@@ -560,12 +567,12 @@ function pinkFeedback(project, pinkDocs = true, upgrade = false, write) {
 
 // Validate the existing hooks and pin before provisioning tools or writing the
 // project. The entry script itself is installed between planning and applying.
-function planPinkPlaytest(project, pinkDocs = true, upgrade = false, approveEdited = false) {
+function planPinkPlaytest(project, pinkDocs = true, upgrade = false, approveEdited = false, pink = true) {
     const { authoredClient } = require('./hooks/pink-project-preview.cjs');
     const candidate = authoredClient(project);
     if (!candidate) throw new Error('请先在游戏根放入维护者提供的真实试玩命令 bench-preview.cjs、.js 或 .mjs。');
     const client = checkedPath(project, path.basename(candidate));
-    const target = previewHookTarget(project);
+    const target = pink ? previewHookTarget(project) : null;
     const pin = checkedPath(project, PREVIEW_PIN);
     const events = [['UserPromptSubmit', 75], ['Stop', 570]];
     const data = hookConfig(events, timeout => hookAction(`${TOOLS_PATH}/hooks/pink-delivery-stop.cjs`, timeout, ['--project-preview']));
@@ -575,7 +582,7 @@ function planPinkPlaytest(project, pinkDocs = true, upgrade = false, approveEdit
     const pinData = Buffer.from(`${clientHash}\n`);
     const priorPin = fileHash(pin);
     if (priorPin !== null && !matchesRelease(pin, priorPin, digest(pinData), upgrade)) {
-        const ownsCurrentHook = matchesRelease(target, fileHash(target), digest(data), upgrade);
+        const ownsCurrentHook = !pink || matchesRelease(target, fileHash(target), digest(data), upgrade);
         const validPin = /^[a-f0-9]{64}$/.test(fs.readFileSync(pin, 'utf8').trim());
         const legacyHash = !ownsCurrentHook && fileHash(checkedPath(project, 'bench-preview.py'));
         const matchesLegacyPin = legacyHash && priorPin === digest(`${legacyHash}\n`);
@@ -583,7 +590,7 @@ function planPinkPlaytest(project, pinkDocs = true, upgrade = false, approveEdit
             throw new Error(`试玩客户端与原登记不一致，请核对原有 Hook 和摘要 ${pin}，确认后使用 --upgrade --use-project-preview。`);
         }
     }
-    const apply = planHookConfig(target, data, legacy, upgrade);
+    const apply = pink ? planHookConfig(target, data, legacy, upgrade) : () => {};
     if (!apply) {
         throw new Error(`保留已有的试玩 Hook ${target}。请由维护者核对并合并配置。`);
     }
@@ -592,6 +599,7 @@ function planPinkPlaytest(project, pinkDocs = true, upgrade = false, approveEdit
         if (fileHash(client) !== clientHash) throw new Error(`试玩客户端在安装期间发生变化，请重新核对：${client}`);
         apply(write);
         if (priorPin !== digest(pinData)) write(pin, pinData, 0o644, priorPin);
+        if (!pink) return;
         pinkFeedback(project, pinkDocs, upgrade, write);
         console.log(`已登记 ${path.basename(client)} 并接入项目试玩 Hook，PinK 工作区启用 chat.useHooks 后生效。`);
     };

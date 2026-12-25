@@ -112,15 +112,13 @@ function callValue(response) {
     return value === undefined ? response.content : value;
 }
 
-async function main(argv) {
-    const { command, tool, timeout, values, help } = commandLine(argv);
-    if (help) { console.log(usage); return; }
+async function withMcp(values, timeout, use) {
     if (process.env.NODE_USE_ENV_PROXY === '1' || /(?:^|\s)--use-env-proxy(?:\s|$)/.test(
         [process.env.NODE_OPTIONS ?? '', ...process.execArgv].join(' '))) {
         throw new CliError('Disable the Node environment proxy for this local-only client.');
     }
     let url = values.url ? endpoint(values.url) : undefined;
-    const args = command === 'call' ? await argumentsFor(values) : undefined;
+    const params = values.args !== undefined || values['args-file'] !== undefined ? await argumentsFor(values) : {};
     const sdkRoot = path.resolve(values['sdk-root'] ?? process.cwd());
     const loader = createRequire(path.join(sdkRoot, 'package.json'));
     let Client, StreamableHTTPClientTransport;
@@ -150,22 +148,37 @@ async function main(argv) {
     const options = { timeout };
     try {
         await client.connect(transport, options);
-        let output;
-        if (command === 'call') {
-            output = callValue(await client.callTool({ name: tool, arguments: args }, undefined, options));
-        } else {
-            const tools = await toolsFrom(client, options);
-            output = command === 'list' ? [...tools.keys()].sort() : tools.get(tool);
-            if (output === undefined) throw new CliError('Tool is not registered. Run list for this backend.');
-        }
-        const redact = (key, value) =>
-            /^(?:authorization|password|secret|token|cookie|set-cookie|(?:access|refresh|session)[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key)$/i.test(key)
-                ? '[redacted]' : value;
-        console.log(JSON.stringify(output, command === 'call' ? redact : undefined, 2));
+        return await use({
+            call: async (name, args = params) => callValue(await client.callTool({ name, arguments: args }, undefined, options)),
+            list: () => toolsFrom(client, options),
+        });
     } finally {
         await client.close();
     }
 }
+
+function redact(key, value) {
+    return /^(?:authorization|password|secret|token|cookie|set-cookie|(?:access|refresh|session)[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key)$/i.test(key)
+        ? '[redacted]' : value;
+}
+
+async function main(argv) {
+    const { command, tool, timeout, values, help } = commandLine(argv);
+    if (help) { console.log(usage); return; }
+    await withMcp(values, timeout, async ({ call, list }) => {
+        let output;
+        if (command === 'call') {
+            output = await call(tool);
+        } else {
+            const tools = await list();
+            output = command === 'list' ? [...tools.keys()].sort() : tools.get(tool);
+            if (output === undefined) throw new CliError('Tool is not registered. Run list for this backend.');
+        }
+        console.log(JSON.stringify(output, command === 'call' ? redact : undefined, 2));
+    });
+}
+
+module.exports = { withMcp, CliError, redact };
 
 if (require.main === module) {
     main(process.argv.slice(2)).catch((error) => {

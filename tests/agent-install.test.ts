@@ -895,6 +895,53 @@ process.exitCode = 1;
         expect(existsSync(join(dir, 'AGENTS.md'))).toBe(false);
     }, 15_000);
 
+    it('keeps new host registrations opt-in and binds the CLI goal to the original acceptance plan', () => {
+        expect(run(game, '--host', 'codex').status).toBe(0);
+        const config = join(game, '.codex/hooks.json');
+        const original = readFileSync(config, 'utf8');
+        expect(original).toContain('host-bridge.cjs');
+        expect(run(game, '--upgrade').status).toBe(0);
+        expect(readFileSync(config, 'utf8')).toBe(original);
+        expect(existsSync(join(game, '.github/hooks'))).toBe(false);
+        expect(existsSync(join(game, '.vscode/settings.json'))).toBe(false);
+        expect(JSON.parse(cli(game, 'tools', 'profile').stdout)).toMatchObject({ major: 4, mode: 'cli' });
+        const plan = join(game, 'settings/game-agent-playtest.json');
+        mkdirSync(dirname(plan), { recursive: true });
+        writeFileSync(plan, JSON.stringify({ scene: 'assets/Demo.scene', intent: 'Fire',
+            steps: [{ requirement: 'Fire', inputs: [{ key: 'Space' }], observe: { node: 'Ship', field: 'count' }, before: 0, after: 3 }] }));
+        const goal = cli(game, 'agent', 'goal', 'set');
+        expect(goal.status).toBe(0);
+        writeFileSync(plan, readFileSync(plan, 'utf8').replace('"after":3', '"after":2'));
+        const verify = cli(game, 'agent', 'goal', 'verify');
+        expect(verify.status).toBe(2);
+        expect(JSON.parse(verify.stdout)).toMatchObject({ status: 'UNVERIFIED', stage: 'qa' });
+        expect(cli(dir, 'agent', 'goal', 'clear', JSON.parse(goal.stdout).goal, '--project', game).status).toBe(0);
+        expect(run(game, '--host', 'pink', '--upgrade').status).toBe(0);
+        expect(readFileSync(config, 'utf8')).toBe(original);
+        expect(existsSync(join(game, '.github/hooks/cocos-game-development-preview.json'))).toBe(true);
+    }, 60_000);
+
+    it('identifies Creator 3.8 without installing the 4.x runtime or reading an unrelated SDK', () => {
+        writeFileSync(join(game, 'package.json'), JSON.stringify({ creator: { version: '3.8.8' } }));
+        mkdirSync(join(game, 'settings'), { recursive: true });
+        const profile = cli(game, 'tools', 'profile', '--guide');
+        expect(profile.status).toBe(0);
+        expect(profile.stdout).toContain('creator-3');
+        expect(profile.stdout).not.toContain('cocos-4');
+        expect(run(game, '--host', 'claude').status).not.toBe(0);
+        for (const path of ['.claude', 'AGENTS.md', '.cocos-agent', '.github', '.vscode']) {
+            expect(existsSync(join(game, path))).toBe(false);
+        }
+    }, 20_000);
+
+    it('passes the standalone host, goal and headless contracts', () => {
+        const bundle = join(root, 'static/game-tools/cocos-game-development');
+        const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '--test', '--test-concurrency=1',
+            join(bundle, 'scripts/game-goal.test.cjs'), join(bundle, 'scripts/headless.test.cjs'),
+            join(bundle, 'hooks/host-bridge.test.cjs')], { cwd: root, env: testEnvironment(), encoding: 'utf8' });
+        if (result.status !== 0) throw new Error(result.stderr + result.stdout);
+    }, 120_000);
+
     it('passes the standalone Node learning, hook, and Web contracts', () => {
         const bundled = join(root, 'static/game-tools/cocos-game-development');
         const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '--test', '--test-concurrency=1',

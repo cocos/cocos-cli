@@ -58,4 +58,16 @@ function openState(file, applicationId, schema) {
     }
 }
 
-module.exports = { assertUnlinked, fileInfo, openState, sha, sourceFingerprint };
+function plan(root) {
+    const file = assertUnlinked(root, path.join('settings', 'game-agent-playtest.json'));
+    const info = fs.statSync(file, { throwIfNoEntry: false });
+    if (!info?.isFile() || info.size > 128000) {
+        throw new Error('请核对 settings/game-agent-playtest.json，格式见 .cocos-agent/web-playtest.md。');
+    }
+    const raw = fs.readFileSync(file);
+    const data = JSON.parse(raw.toString('utf8'));
+    if (!Array.isArray(data?.steps)) throw new Error('验收方案缺少 steps。');
+    return { digest: sha(raw), data };
+}
+
+module.exports = { plan, assertUnlinked, fileInfo, openState, sha, sourceFingerprint };

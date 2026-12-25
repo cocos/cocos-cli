@@ -1,0 +1,41 @@
+'use strict';
+
+const { createHash } = require('node:crypto');
+const path = require('node:path');
+const sha = value => createHash('sha256').update(value).digest('hex');
+
+function buildEnvironment(node, sdk) {
+    const env = { ...process.env };
+    // The per-run scratch paths are assigned after the cache lookup.
+    for (const key of Object.keys(env)) {
+        if (['TMPDIR', 'TMP', 'TEMP'].includes(process.platform === 'win32' ? key.toUpperCase() : key)) delete env[key];
+    }
+    const pathVariable = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
+    // Both the CLI and Stop launch this Node. Normalize the environment passed
+    // to the build itself, preserving the first occurrence of every search path.
+    const search = [path.dirname(node), path.join(sdk, 'node_modules/.bin'), ...(env[pathVariable]?.split(path.delimiter) ?? [])];
+    env[pathVariable] = [...new Set(search)].join(path.delimiter);
+    if (process.platform !== 'win32') {
+        // The build starts a Node process directly, independent of the shell
+        // that dispatched the author command or the Stop event.
+        env._ = node;
+        delete env.SHLVL;
+    }
+    return env;
+}
+
+function toolKey({ engineKey, node, playwright, chrome }) {
+    return sha(JSON.stringify([engineKey, node, playwright, chrome]));
+}
+
+// The client and Goal must agree on every input, including the actual build
+// environment. Only its digest leaves the process. Capture it before assigning
+// scratch paths and apply the final SDK snapshot after a cold build.
+function receiptKeyFor({ source, planDigest, pin, tools, env = buildEnvironment(tools.node, tools.sdk) }) {
+    const context = sha(JSON.stringify([
+        source, planDigest, pin, toolKey(tools), Object.keys(env).sort().map(key => [key, env[key]]),
+    ]));
+    return inputs => inputs?.reusable ? sha(context + inputs.digest) : undefined;
+}
+
+module.exports = { buildEnvironment, receiptKeyFor, toolKey };

@@ -518,6 +518,15 @@ function splitFixture(t, { nested = false } = {}) {
             }
             const status = body === 'engine A' ? 'PASS' : 'FAIL';
             const data = { status, diagnostic: body, localResourcesOnly: true, screenshots: [] };
+            if (process.env.FIXTURE_QUALITY) {
+                const { quality } = JSON.parse(require('node:fs').readFileSync(process.argv[2]));
+                data.quality = { status: 'PASS', screenshot: 'game-only.png',
+                    visual: quality.visual.map(target => ({ ...target, tolerance: 12, status, matched: 1, pixels: 2, ratio: 0.5 })) };
+                if (quality.performance) data.quality.performance = { ...quality.performance, status, p95Ms: 16,
+                    intervalsMs: Array(quality.performance.samples).fill(16) };
+                data.screenshots.push('game-only.png');
+                require('node:fs').writeFileSync(require('node:path').join(process.argv[4], 'game-only.png'), 'fixture');
+            }
             require('node:fs').writeFileSync(require('node:path').join(process.argv[4], 'browser.json'), JSON.stringify(data));
             process.exitCode = status === 'PASS' ? 0 : 1;
         })();
@@ -555,6 +564,50 @@ function splitFixture(t, { nested = false } = {}) {
     }
     return { root, workspace, sdkFile, cli, driver, rules, engineA, engineB, explicit, client, run, withHost };
 }
+
+test('quality binds visuals to the exact SDK and plan and never reuses a frame sample', async t => {
+    const { root, engineA, engineB, client, run, explicit } = splitFixture(t);
+    const plan = path.join(root, 'settings/game-agent-playtest.json');
+    const save = quality => fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/Main.scene', quality }));
+    const visual = [{ region: [0, 0, 1, 1], color: [0, 200, 80], minRatio: 0.1 }];
+    save({ visual });
+    const missing = await collect(client());
+    assert.equal(missing.exitCode, 2);
+    assert.equal(JSON.parse(missing.output).status, 'UNVERIFIED');
+    const env = { FIXTURE_QUALITY: '1' };
+    const first = await run(engineA, { env });
+    assert.equal(first.reused, false);
+    assert.equal(first.build_identity, undefined);
+    const latestPath = path.join(root, 'temp/game-agent-web/latest.json');
+    const stale = JSON.parse(fs.readFileSync(latestPath));
+    fs.writeFileSync(path.join(root, '.cocos-agent/game-goal.sqlite3'), '');
+    const reused = await run(engineA, { env });
+    assert.equal(reused.reused, true);
+    assert.equal(reused.build_identity, stale.key);
+    assert.match(reused.build_inputs, /^[a-f0-9]{64}$/);
+    const evidence = path.join(root, first.evidence);
+    const invalid = JSON.parse(fs.readFileSync(evidence));
+    invalid.quality.visual[0].matched = 0;
+    fs.writeFileSync(evidence, JSON.stringify(invalid));
+    stale.artifacts['browser.json'] = sha(fs.readFileSync(evidence));
+    fs.writeFileSync(latestPath, JSON.stringify(stale));
+    assert.equal((await run(engineA, { env })).reused, false);
+    visual[0].minRatio = 0.2;
+    save({ visual });
+    assert.equal((await run(engineA, { env })).reused, false);
+    assert.equal((await run(engineB, { env, args: explicit })).reused, false);
+    save({ visual, performance: { samples: 20, maxP95Ms: 40 } });
+    const timed = await run(engineA, { env });
+    const next = await run(engineA, { env });
+    assert.equal(next.reused, false);
+    assert.notEqual(timed.evidence, next.evidence);
+    assert.match(next.build_inputs, /^[a-f0-9]{64}$/);
+    const latest = JSON.parse(fs.readFileSync(latestPath));
+    assert.match(next.build_identity, /^[a-f0-9]{64}$/);
+    assert.equal(next.build_identity, latest.key);
+    assert.equal(latest.result.evidence, next.evidence);
+    assert.equal(latest.artifacts['browser.json'], sha(fs.readFileSync(path.join(root, next.evidence))));
+});
 
 test('managed replay checks the inherited compiler, its inputs and splash files separately from the importer', async t => {
     const { cli, engineA, engineB, root, client, run } = splitFixture(t);

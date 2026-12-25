@@ -6,7 +6,7 @@ const path = require('node:path');
 const { emitHook, nodeToolCommand } = require('../hooks/hook-io.cjs');
 const { ROLE_RECEIPTS, commandTurn, requiresPlaytest, submissionBaseline, verdict } = require('../hooks/pink-command-preview.cjs');
 const { play, matchesCompilerCache } = require('../hooks/pink-project-preview.cjs');
-const { assertUnlinked, fileInfo, openState, sha, sourceFingerprint } = require('./web-source.cjs');
+const { plan, assertUnlinked, fileInfo, openState, sha, sourceFingerprint } = require('./web-source.cjs');
 const { inputFingerprint } = require('../scripts/playtest-inputs.cjs');
 const { playtestBinding, splitEngineSelection, statIfPresent } = require('../scripts/engine-selection.cjs');
 const { fileHash } = require('../scripts/project-files.cjs');
@@ -22,21 +22,15 @@ function state(root) {
             baseline TEXT, check_unedited INTEGER, plan TEXT, selected TEXT, prompted INTEGER DEFAULT 0)`);
 }
 
-function plan(root) {
-    const file = path.join(root, 'settings/game-agent-playtest.json');
-    const info = fs.statSync(file, { throwIfNoEntry: false });
-    if (!info?.isFile() || info.size > 128000) {
-        throw new Error('请核对 settings/game-agent-playtest.json，格式见 .cocos-agent/web-playtest.md。');
-    }
-    const raw = fs.readFileSync(file);
-    const data = JSON.parse(raw.toString('utf8'));
-    if (!Array.isArray(data?.steps)) throw new Error('验收方案缺少 steps。');
-    return { digest: sha(raw), data };
+function goalAssociation(db, root) {
+    const current = activeGoal(root)?.active(root);
+    if (current) db.exec('CREATE TABLE IF NOT EXISTS web_goal_turns (session TEXT PRIMARY KEY, request TEXT, goal TEXT)');
+    return current;
 }
 
 function bind(db, root, id, steps) {
     db.exec('BEGIN IMMEDIATE');
-    const prior = db.prepare('SELECT prompt FROM web_turns WHERE id=?').get(id);
+    const prior = db.prepare('SELECT session,prompt FROM web_turns WHERE id=?').get(id);
     if (!prior) throw new Error('该请求已结束或编号错误。请使用本会话最近的开工回执。');
     const { digest, data } = plan(root);
     const requirements = new Set([
@@ -47,6 +41,10 @@ function bind(db, root, id, steps) {
         if (!name.trim() || !requirements.has(name) || !prior.prompt.includes(name)) {
             throw new Error(`“${name}”须同时是本轮用户原文片段和已登记的步骤名称、alsoCovers 或 profilerHud 目标名称。`);
         }
+    }
+    const current = goalAssociation(db, root);
+    if (current && current.plan_sha256 === digest) {
+        db.prepare('INSERT OR REPLACE INTO web_goal_turns VALUES (?,?,?)').run(prior.session, id, current.goal);
     }
     const changed = db.prepare('UPDATE web_turns SET plan=?, selected=?, prompted=0 WHERE id=?')
         .run(digest, JSON.stringify(steps), id).changes;
@@ -124,21 +122,43 @@ function responseInterrupted(document, submitted) {
 
 const stopped = message => ({ continue: false, stopReason: '试玩 UNVERIFIED。' + message });
 
-function submit(db, root, document, session, fingerprint) {
+function activeGoal(root) {
+    return fileInfo(path.join(root, '.cocos-agent/game-goal.sqlite3')) ? require('../scripts/game-goal.cjs') : null;
+}
+
+function submit(db, root, document, session, fingerprint, compact) {
     const { prompt } = document;
     if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('缺少本轮用户原文，请检查 UserPromptSubmit 事件。');
     const request = randomUUID().replace(/-/g, '');
     const verifyUnedited = requiresPlaytest(prompt);
     const current = submissionBaseline(fingerprint);
     commandTurn(db, 'UserPromptSubmit', request, () => current, null, 480, { verifyUnedited });
-    const old = db.prepare('SELECT id FROM web_turns WHERE session=?').get(session);
+    const old = db.prepare('SELECT id,plan,selected FROM web_turns WHERE session=?').get(session);
+    const active = goalAssociation(db, root);
+    // Only carry an explicit continuation of this session's immediately preceding
+    // binding. A different goal, changed plan or unrelated prompt must bind anew.
+    const resume = active && old?.plan === active.plan_sha256 && old.selected &&
+        /^(?:继续(?:修复|修复上次问题|完成当前目标)?|继续上次任务|continue(?: fixing)?|resume)(?:[。.!！])?$/iu.test(prompt.trim()) &&
+        db.prepare('SELECT 1 FROM web_goal_turns WHERE session=? AND request=? AND goal=?').get(session, old.id, active.goal) &&
+        plan(root).digest === old.plan;
     if (old) db.prepare('DELETE FROM command_sessions WHERE id=?').run(old.id);
     db.prepare('INSERT OR REPLACE INTO web_turns (session,id,prompt,baseline,check_unedited) VALUES (?,?,?,?,?)')
         .run(session, request, prompt, current, Number(verifyUnedited));
-    return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: '涉及玩法交付时先实现，再验收。' + bindHint(root, request) } };
+    const goal = active && activeGoal(root).context(root, active);
+    if (resume) {
+        db.prepare('UPDATE web_turns SET plan=?, selected=? WHERE id=?').run(old.plan, old.selected, request);
+        db.prepare('UPDATE web_goal_turns SET request=? WHERE session=?').run(request, session);
+        db.prepare("UPDATE command_sessions SET baseline='' WHERE id=?").run(request);
+        return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: goal + ' 已沿用上轮关联步骤。' } };
+    }
+    if (goal) return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit',
+        additionalContext: goal + ' 先 cocos tools playtest bind ' + request + ' "原文步骤"。' } };
+    return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: compact
+        ? `玩法交付按 .cocos-agent/web-playtest.md 自行验收，先 cocos tools playtest bind ${request} "原文步骤"。`
+        : '涉及玩法交付时先实现，再验收。' + bindHint(root, request) } };
 }
 
-function event(db, root, document) {
+function event(db, root, document, { compact = false } = {}) {
     const name = document?.hook_event_name;
     if (!['UserPromptSubmit', 'Stop'].includes(name)) return {};
     const sessionId = document.session_id;
@@ -162,7 +182,7 @@ function event(db, root, document) {
         turnKey = game => sha(JSON.stringify([game, ...inputs]));
         return turnKey(inputFingerprint(root, source));
     };
-    if (name === 'UserPromptSubmit') return submit(db, root, document, session, fingerprint);
+    if (name === 'UserPromptSubmit') return submit(db, root, document, session, fingerprint, compact);
     const row = db.prepare('SELECT * FROM web_turns WHERE session=?').get(session);
     if (!row) return stopped('尚无本会话的 UserPromptSubmit。');
     const request = row.id;
@@ -183,7 +203,9 @@ function event(db, root, document) {
         return { hookSpecificOutput: { hookEventName: name, decision: 'block', reason: '试玩 UNVERIFIED。' + reason } };
     }
     const run = () => {
-        const receipt = play(root, 480, { trigger: 'stop' });
+        const goal = activeGoal(root);
+        const since = goal && db.prepare('SELECT submitted FROM command_sessions WHERE id=?').get(request)?.submitted;
+        const receipt = goal?.stop(root, since) ?? play(root, 480, { trigger: 'stop' });
         if (receipt.status === 'PASS') {
             if (receipt.plan_sha256 !== digest) return ['UNVERIFIED', '浏览器实际使用的方案与本轮关联的方案不同。'];
             if (receipt.source !== source) return ['UNVERIFIED', '浏览器实际使用的源码与当前游戏不同。'];
@@ -240,5 +262,5 @@ async function main(args) {
     emitHook(result);
 }
 
-module.exports = { main, responseInterrupted };
+module.exports = { main, bind, event, state, responseInterrupted };
 if (require.main === module) void main(process.argv.slice(2));
