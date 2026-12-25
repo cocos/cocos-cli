@@ -1,11 +1,10 @@
 import { Scene, Component, instantiate, js, MissingScript, Node, Prefab } from 'cc';
-import { prefabUtils } from './utils';
+import { canRemoveAssetComponent, prefabUtils, type RemovedComponentTarget } from './utils';
 import dumpUtil from '../dump';
 import { Rpc } from '../../rpc';
 import { Service } from '../core';
-// import { SceneUndoCommand } from '../../../export/undo';
-
-const nodeMgr = EditorExtends.Node;
+import type { IApplyPrefabInfo } from './node';
+import type { IRemovedComponentParams } from '../../../common';
 
 type CompPrefabInfo = Prefab._utils.CompPrefabInfo;
 const CompPrefabInfo = Prefab._utils.CompPrefabInfo;
@@ -15,40 +14,11 @@ export interface IComponentPrefabData {
     prefabInfo: CompPrefabInfo | null;
 }
 
-export interface IRemovedComponentInfo {
-    nodeUUID: string;
-    compIndex: number;
-    compData: Component;
-}
-
-// class ApplyRemoveComponentCommand extends SceneUndoCommand {
-//     public removedCompInfo: IRemovedComponentInfo | null = null;
-//     private _undoFunc: Function;
-//     private _redoFunc: Function;
-//     constructor(undoFunc: Function, redoFunc: Function) {
-//         super();
-//         this._undoFunc = undoFunc;
-//         this._redoFunc = redoFunc;
-//     }
-//
-//     public async undo() {
-//         if (this.removedCompInfo) {
-//             this._undoFunc(this.removedCompInfo);
-//         }
-//     }
-//
-//     public async redo() {
-//         if (this.removedCompInfo) {
-//             this._redoFunc(this.removedCompInfo.nodeUUID, this.removedCompInfo.compData.__prefab!.fileId);
-//         }
-//     }
-// }
-
 /**
  * Component 相关的操作
  */
 class ComponentOperation {
-    public isRevertingRemovedComponents = false;
+    private isRevertingRemovedComponents = false;
     public isRemovingMountedComponents = false;
     private compMap: { [index: string]: Component } = {}; // uuid->comp映射表，用于diff比较
 
@@ -72,7 +42,7 @@ class ComponentOperation {
         const node = comp.node;
         // @ts-ignore
         if (node && node['_prefab']) {
-            this.updateMountedComponents(node);
+            this.updateMountedComponents(comp, 'add');
         }
     }
 
@@ -98,11 +68,10 @@ class ComponentOperation {
         const node = comp.node;
         // @ts-ignore
         if (node && node['_prefab']) {
-            const mountedRoot = prefabUtils.getMountedRoot(comp);
-            if (comp.__prefab && !mountedRoot) {
+            if (comp.__prefab && !prefabUtils.isMountedComponent(comp)) {
                 this.onPrefabComponentRemoved(comp);
             } else {
-                this.updateMountedComponents(node);
+                this.updateMountedComponents(comp, 'remove');
             }
         }
     }
@@ -150,253 +119,160 @@ class ComponentOperation {
         prefabUtils.checkToRemoveTargetOverride(comp, rootNode);
     }
 
-    /**
-     * 将 PrefabInstance 上删除的组件应用到 PrefabAsset 中
-     * @param nodeUUID 节点的uuid
-     * @param fileID component的fileID
-     */
-    public async doApplyRemovedComponent(nodeUUID: string, fileID: string): Promise<null | IRemovedComponentInfo> {
-        const node = nodeMgr.getNode(nodeUUID);
+    /** Resolve against the same node and override records used to produce the Inspector dump. */
+    public resolveRemovedComponent({ nodeUuid, fileID }: IRemovedComponentParams): RemovedComponentTarget | null {
+        const node = EditorExtends.Node.getNode(nodeUuid);
+        if (!node?.isValid) {
+            return null;
+        }
+        const target = prefabUtils.getRemovedComponentTargets(node).find(item => item.source.__prefab?.fileId === fileID);
+        return target?.asset._uuid ? target : null;
+    }
 
-        if (!node) {
+    private clearRemoval({ root, node, instance, localID }: RemovedComponentTarget) {
+        prefabUtils.deleteRemovedComponent(instance, localID);
+        // A successful Reset or Apply supersedes this component's old instance values.
+        prefabUtils.removePropertyOverridesOfTarget(instance, localID);
+        prefabUtils.fireChangeMsg(root);
+        if (node !== root) {
+            prefabUtils.fireChangeMsg(node);
+        }
+    }
+
+    /** Serialize an isolated asset instance so unrelated scene overrides never reach the file. */
+    public async applyRemovedComponent(target: RemovedComponentTarget): Promise<IApplyPrefabInfo | null> {
+        const { asset, localID, node, root, prefab } = target;
+        const assetUuid = asset._uuid;
+        if (!target.canApplyToPrefabAsset) {
+            return null;
+        }
+        const info = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [assetUuid]);
+        if (!info || !node.isValid || !root.isValid) {
+            return null;
+        }
+        // Asset lookup yields to other edits, including Undo. Recheck the original removal.
+        const current = this.resolveRemovedComponent({ nodeUuid: node.uuid, fileID: localID[localID.length - 1] });
+        if (!current?.canApplyToPrefabAsset || current.node !== node || current.asset !== asset
+            || current.instance !== target.instance || current.source !== target.source) {
             return null;
         }
 
-        const outMostPrefabInstanceInfo = prefabUtils.getOutMostPrefabInstanceInfo(node);
-        const outMostPrefabInstanceNode: Node | null = outMostPrefabInstanceInfo.outMostPrefabInstanceNode;
-        if (!outMostPrefabInstanceNode) {
+        const oldPrefabContent = EditorExtends.serialize(asset) as string;
+        const assetRoot = instantiate(asset);
+        if (!assetRoot) {
             return null;
         }
-        const targetPath: string[] = outMostPrefabInstanceInfo.targetPath;
-        // @ts-ignore
-        const outMostPrefabInstance: Prefab._utils.PrefabInstance | undefined = outMostPrefabInstanceNode['_prefab']?.instance;
-
-        // @ts-ignore
-        const outMostPrefabInfo = outMostPrefabInstanceNode['_prefab'];
-        if (outMostPrefabInstance && outMostPrefabInfo && outMostPrefabInfo.asset) {
-            const assetUUID = outMostPrefabInfo.asset._uuid;
-            // 如果是子资源，则不能应用
-            if (prefabUtils.isSubAsset(assetUUID)) {
-                console.warn('can\'t apply RemovedComponent in SubAsset Prefab');
+        let newPrefabContent: string;
+        try {
+            const component = prefabUtils.getTarget(localID, assetRoot);
+            if (!(component instanceof Component) || prefabUtils.getPrefab(component.node)?.fileId !== prefabUtils.getPrefab(node)?.fileId) {
                 return null;
             }
 
-            targetPath.splice(0, 1);
-            targetPath.push(fileID);
-
-            const assetRootNode = prefabUtils.getPrefabAssetNodeInstance(outMostPrefabInfo);
-            if (!assetRootNode) {
+            if (!canRemoveAssetComponent(component)) {
                 return null;
             }
 
-            const targetCompInAsset = prefabUtils.getTarget(targetPath, assetRootNode) as Component;
-            const compIndex = targetCompInAsset.node.components.indexOf(targetCompInAsset);
-            const compData = targetCompInAsset._instantiate();
-            if (!compData) {
+            // A plain child mounted under an instance can still belong directly to this asset.
+            if (localID.length > 1 && prefabUtils.getPrefab(component.node)?.root !== assetRoot) {
+                const outerInfo = prefabUtils.getPrefab(assetRoot);
+                if (!outerInfo) {
+                    return null;
+                }
+                outerInfo.instance = undefined;
+                const { outMostPrefabInstanceNode: nested, targetPath } =
+                    prefabUtils.getOutMostPrefabInstanceInfo(component.node, assetRoot);
+                const instance = nested && prefabUtils.getPrefab(nested)?.instance;
+                if (!instance || !component.__prefab) {
+                    return null;
+                }
+                const mounted = instance.mountedComponents.find(item => item.components.includes(component));
+                if (mounted) {
+                    mounted.components.splice(mounted.components.indexOf(component), 1);
+                    if (!mounted.components.length) {
+                        instance.mountedComponents.splice(instance.mountedComponents.indexOf(mounted), 1);
+                    }
+                } else {
+                    // Omit the owning instance and any ancestors above it in the hierarchy.
+                    prefabUtils.addRemovedComponent(instance, [...targetPath.slice(1), component.__prefab.fileId]);
+                }
+            }
+            component._destroyImmediate();
+            const data = prefabUtils.generatePrefabDataFromNode(assetRoot);
+            if (!data) {
                 return null;
             }
-
-            // #14002 移除组件是嵌套预制体的组件，需要额外处理。是mounted的组件就移除mounted信息，不是的话要更新removedComponents属性
-            // 可以参考applyPrefab的结果 
-            if (node['_prefab']?.instance && node['_prefab']?.instance !== outMostPrefabInstance) {
-                // @ts-ignore
-                const assetRootPrefabInfo = assetRootNode._prefab!;
-                const oldInstance = assetRootPrefabInfo.instance;
-                assetRootPrefabInfo.instance = undefined;
-                this.onRemoveComponentInGeneralMode(targetCompInAsset, assetRootNode);
-                assetRootPrefabInfo.instance = oldInstance;
-            }
-
-            // 删除Component
-            targetCompInAsset._destroyImmediate();
-
-            // 去掉instance,否则里边的mountedRoot会被消除
-            // @ts-ignore
-            const assetRootNodePrefab = assetRootNode['_prefab'];
-            if (assetRootNodePrefab) {
-                assetRootNodePrefab.instance = undefined;
-            }
-
-            const ret = prefabUtils.generatePrefabDataFromNode(assetRootNode);
-
-            if (!ret) return null;
-            const prefabData = ret.prefabData;
-
-            const info = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [outMostPrefabInfo.asset._uuid]);
-
-            if (!info) return null;
-
-            prefabUtils.fireBeforeChangeMsg(outMostPrefabInstanceNode);
-            prefabUtils.deleteRemovedComponent(outMostPrefabInstance, targetPath);
-            prefabUtils.fireChangeMsg(outMostPrefabInstanceNode);
-
-            await Rpc.getInstance().request('assetManager', 'createAsset', [{
-                target: info.source,
-                content: prefabData,
-                overwrite: true
-            }]);
-
-            // cce.SceneFacadeManager.abortSnapshot();
-            return {
-                nodeUUID,
-                compIndex,
-                compData,
-            };
+            newPrefabContent = data.prefabData;
+        } finally {
+            prefabUtils.removeAssetTargetMapCache(assetRoot);
+            assetRoot.destroy();
         }
 
-        return null;
+        // Leave the live instance and its cached source intact if the write fails.
+        await Rpc.getInstance().request('assetManager', 'saveAsset', [info.source, newPrefabContent]);
+        prefabUtils.fireBeforeChangeMsg(root);
+        prefabUtils.removePrefabAssetNodeInstanceCache(prefab);
+        this.clearRemoval(target);
+        return { nodeUUID: node.uuid, assetUuid, assetSource: info.source, oldPrefabContent, newPrefabContent };
     }
 
-    /**
-     * undo ApplyRemovedComponent 操作
-     * @param IRemovedComponentInfo 移除的component信息
-     */
-    public async undoApplyRemovedComponent(removedCompInfo: IRemovedComponentInfo) {
-        if (!removedCompInfo) {
-            return;
-        }
-
-        const node = nodeMgr.getNode(removedCompInfo.nodeUUID);
-
-        if (!node) {
-            return;
-        }
-
-        const outMostPrefabInstanceInfo = prefabUtils.getOutMostPrefabInstanceInfo(node);
-        const outMostPrefabInstanceNode: Node | null = outMostPrefabInstanceInfo.outMostPrefabInstanceNode;
-        if (!outMostPrefabInstanceNode) {
-            return;
-        }
-        const targetPath: string[] = outMostPrefabInstanceInfo.targetPath;
-        // @ts-ignore
-        const outMostPrefabInstance: Prefab._utils.PrefabInstance | undefined = outMostPrefabInstanceNode['_prefab']?.instance;
-
-        // @ts-ignore
-        const outMostPrefabInfo = outMostPrefabInstanceNode['_prefab'];
-        if (outMostPrefabInstance && outMostPrefabInfo && outMostPrefabInfo.asset) {
-            targetPath.splice(0, 1);
-            const nodeLocalID = targetPath.slice();
-            // @ts-ignore
-            nodeLocalID.push(node['_prefab'].fileId);
-            const compFileID = removedCompInfo.compData.__prefab!.fileId;
-            targetPath.push(compFileID);
-
-            const assetRootNode = prefabUtils.getPrefabAssetNodeInstance(outMostPrefabInfo);
-            if (!assetRootNode) {
-                return;
+    public async cloneComponentToNode(node: Node, clonedComp: Component): Promise<boolean> {
+        const dump = dumpUtil.dumpComponent(clonedComp);
+        // The live component owns its activation flags. Template flags would suppress onDisable/onDestroy.
+        delete dump.value._objFlags;
+        let added: Component | null = null;
+        this.isRevertingRemovedComponents = true;
+        try {
+            added = node.addComponent(js.getClassName(clonedComp));
+            if (!added) {
+                return false;
             }
-
-            const nodeInAsset = prefabUtils.getTarget(nodeLocalID, assetRootNode);
-            // @ts-ignore
-            nodeInAsset._addComponentAt(removedCompInfo.compData, removedCompInfo.compIndex);
-
-            const ret = prefabUtils.generatePrefabDataFromNode(assetRootNode);
-
-            if (!ret) return;
-
-            const info = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [outMostPrefabInfo.asset._uuid]);
-            if (!info) return;
-
-            prefabUtils.fireBeforeChangeMsg(outMostPrefabInstanceNode);
-            prefabUtils.addRemovedComponent(outMostPrefabInstance, targetPath);
-            prefabUtils.fireChangeMsg(outMostPrefabInstanceNode);
-
-            await Rpc.getInstance().request('assetManager', 'createAsset', [{
-                target: info.source,
-                content: ret.prefabData,
-                overwrite: true
-            }]);
-            // cce.SceneFacadeManager.abortSnapshot();
+            await dumpUtil.restoreComponentSnapshotProperties(added, dump);
+            if (clonedComp.__prefab) {
+                added.__prefab ??= new CompPrefabInfo();
+                added.__prefab.fileId = clonedComp.__prefab.fileId;
+            }
+            if (added instanceof MissingScript) {
+                // Preserve the serialized payload of a missing script.
+                // @ts-expect-error The engine keeps this field off the public component type.
+                added._$erialized = clonedComp._$erialized;
+            }
+            added['onRestore']?.();
+            return true;
+        } catch (error) {
+            added?._destroyImmediate();
+            throw error;
+        } finally {
+            this.isRevertingRemovedComponents = false;
         }
     }
 
-    public async applyRemovedComponent(nodeUUID: string, fileID: string) {
-        // const command = new ApplyRemoveComponentCommand(
-        //     this.undoApplyRemovedComponent.bind(this), this.doApplyRemovedComponent.bind(this));
-        // const undoID = cce.SceneFacadeManager.beginRecording(nodeUUID, { customCommand: command });
-        const removedCompInfo = await this.doApplyRemovedComponent(nodeUUID, fileID);
-        if (removedCompInfo) {
-            // command.removedCompInfo = removedCompInfo;
-            // cce.SceneFacadeManager.endRecording(undoID);
-            // cce.SceneFacadeManager.snapshot();
-            // cce.SceneFacadeManager.abortSnapshot();
-        } else {
-            // cce.SceneFacadeManager.cancelRecording(undoID);
-        }
-    }
-
-    public async cloneComponentToNode(node: Node, clonedComp: Component) {
-        const copyCompDump = dumpUtil.dumpComponent(clonedComp);
-        // 不要同步_objFlags，否则因为没有onEnable的标记会导致onDisable不被调用
-        // delete copyCompDump.value._objFlags;
-        const newComp = node.addComponent(js.getClassName(clonedComp));
-
-        const components = node.components;
-        if (components && components.length) {
-            const lastIndex = components.length - 1;
-            const lastComp = components[lastIndex];
-            if (lastComp && lastComp === newComp) {
-                await dumpUtil.restoreProperty(node, `__comps__.${lastIndex}`, copyCompDump);
-
-                // MissingScript的_$erialized要特殊还原
-                if (newComp instanceof MissingScript) {
-                    // 这里_$erialized因为有node引用没法简单的clone出一份，只能
-                    // 先用prefabAsset上的component身上的那份数据
-                    // @ts-expect-error
-                    newComp._$erialized = clonedComp._$erialized;
+    public async revertRemovedComponent(target: RemovedComponentTarget): Promise<boolean> {
+        const { node, root, source } = target;
+        // addComponent would auto-create missing requirements without their prefab identities.
+        type Requirement = new () => Component;
+        const required = (source.constructor as { _requireComponent?: Requirement | Requirement[] })._requireComponent;
+        if (required) {
+            for (const dependency of Array.isArray(required) ? required : [required]) {
+                if (!node.getComponent(dependency)) {
+                    throw new Error(`Restore ${js.getClassName(dependency)} before restoring ${js.getClassName(source)}.`);
                 }
             }
         }
-    }
 
-    /**
-     * 撤销 removedComponent，会将PrefabAsset中的Component还原到当前节点上
-     * @param nodeUUID node的UUID
-     * @param fileID component的fileID
-     */
-    public async revertRemovedComponent(nodeUUID: string, fileID: string) {
-        const node = nodeMgr.getNode(nodeUUID);
-
-        if (!node) {
-            return;
-        }
-
-        const outMostPrefabInstanceInfo = prefabUtils.getOutMostPrefabInstanceInfo(node);
-        const outMostPrefabInstanceNode: Node | null = outMostPrefabInstanceInfo.outMostPrefabInstanceNode;
-        if (!outMostPrefabInstanceNode) {
-            return;
-        }
-        const targetPath: string[] = outMostPrefabInstanceInfo.targetPath;
-        // @ts-ignore
-        const outMostPrefabInstance: Prefab._utils.PrefabInstance | undefined = outMostPrefabInstanceNode['_prefab']?.instance;
-
-        // @ts-ignore
-        const outMostPrefabInfo = outMostPrefabInstanceNode['_prefab'];
-        if (outMostPrefabInstance && outMostPrefabInfo && outMostPrefabInfo.asset) {
-            targetPath.splice(0, 1);
-            targetPath.push(fileID);
-
-            const assetRootNode = instantiate(outMostPrefabInfo.asset);
-            if (!assetRootNode) {
-                return;
-            }
-            // const undoId = cce.SceneFacadeManager.beginRecording([outMostPrefabInstanceNode.uuid, nodeUUID]);
-            const targetCompInAsset = prefabUtils.getTarget(targetPath, assetRootNode) as Component;
-
+        prefabUtils.fireBeforeChangeMsg(root);
+        if (node !== root) {
             prefabUtils.fireBeforeChangeMsg(node);
-            this.isRevertingRemovedComponents = true;
-            await this.cloneComponentToNode(node, targetCompInAsset);
-            this.isRevertingRemovedComponents = false;
-            prefabUtils.fireChangeMsg(node);
-
-            prefabUtils.fireBeforeChangeMsg(outMostPrefabInstanceNode);
-            prefabUtils.deleteRemovedComponent(outMostPrefabInstance, targetPath);
-            prefabUtils.fireChangeMsg(outMostPrefabInstanceNode);
-            // cce.SceneFacadeManager.endRecording(undoId);
         }
+        if (!await this.cloneComponentToNode(node, source)) {
+            return false;
+        }
+        this.clearRemoval(target);
+        return true;
     }
 
-    public updateMountedComponents(node: Node) {
+    private updateMountedComponents(changed: Component, action: 'add' | 'remove') {
+        const node = changed.node;
         // PrefabInstance中增加/删除Component，需要更新mountedComponents
         // @ts-ignore
         const prefabInfo = node['_prefab'];
@@ -438,6 +314,9 @@ class ComponentOperation {
         const mountedComponents: Component[] = [];
         for (let i = 0; i < node.components.length; i++) {
             const comp = node.components[i];
+            if (action === 'remove' && comp === changed) {
+                continue;
+            }
             const compPrefabInfo = comp.__prefab;
             // 非Prefab中的component
             if (!compPrefabInfo) {
@@ -457,6 +336,13 @@ class ComponentOperation {
         }
 
         prefabUtils.fireBeforeChangeMsg(outMostPrefabInstanceNode);
+
+        // Undo can reattach an inherited component via the editor's normal add event.
+        // Its old deletion must not be serialized again on the next scene save.
+        const id = changed.__prefab?.fileId;
+        if (action === 'add' && id && compsFileIDs.includes(id)) {
+            prefabUtils.deleteRemovedComponent(outMostPrefabInstance, [...targetPath.slice(0, -1), id]);
+        }
 
         if (mountedComponents.length > 0) {
             const mountedComponentsInfo = prefabUtils.getPrefabInstanceMountedComponents(outMostPrefabInstance, targetPath);

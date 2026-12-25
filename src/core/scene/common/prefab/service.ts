@@ -3,6 +3,7 @@ import type { IServiceEvents } from '../../scene-process/service/core';
 import { INode, IPrefab } from '../node';
 import type {
     IApplyPrefabChangesParams,
+    IRemovedComponentParams,
     ICreatePrefabFromNodeParams,
     IGetPrefabInfoParams,
     IIsPrefabInstanceParams,
@@ -56,6 +57,16 @@ export interface IPrefabService extends IServiceEvents {
      * 解绑预制体实例，使其成为普通节点
      */
     unlinkPrefab(params: IUnlinkPrefabParams): Promise<boolean>;
+
+    /**
+     * Restore one removed component from the prefab asset.
+     */
+    revertRemovedComponent(params: IRemovedComponentParams): Promise<boolean>;
+
+    /**
+     * Apply one component deletion to the prefab asset.
+     */
+    applyRemovedComponent(params: IRemovedComponentParams): Promise<boolean>;
 
     /**
      * 移除 prefab info

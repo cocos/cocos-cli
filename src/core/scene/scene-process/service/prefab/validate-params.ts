@@ -1,4 +1,8 @@
-import type { IApplyPrefabChangesParams, ICreatePrefabFromNodeParams } from '../../../common';
+import type {
+    IApplyPrefabChangesParams,
+    IRemovedComponentParams,
+    ICreatePrefabFromNodeParams,
+} from '../../../common';
 
 const PREFAB_EXTENSION = '.prefab';
 const ASSET_URL_PREFIX = 'db://';
@@ -25,5 +29,11 @@ export function validateCreatePrefabParams(params: ICreatePrefabFromNodeParams):
 export function validateNodePathParams(params: IApplyPrefabChangesParams): void {
     if (!params?.nodePath?.trim()) {
         throw new Error('节点路径不能为空或纯空格');
+    }
+}
+
+export function validateRemovedComponentParams(params: IRemovedComponentParams): void {
+    if (!params?.nodeUuid?.trim() || !params.fileID?.trim()) {
+        throw new Error('A node UUID and a removed component fileID are required.');
     }
 }

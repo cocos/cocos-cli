@@ -178,11 +178,13 @@ export function encodeNode(node: Node, options: INodeDumpOptions = {}): INode {
     if (node['_prefab']) {
         data.__prefab__ = encodePrefab(node)!;
 
-        const removedComponents = prefabUtils.getRemovedComponents(node);
+        const removedComponents = prefabUtils.getRemovedComponentTargets(node);
         if (removedComponents.length > 0) {
-            data.removedComponents = removedComponents.map((comp: Component) => {
-                return { name: js.getClassName(comp), fileID: comp.__prefab!.fileId };
-            });
+            data.removedComponents = removedComponents.map(({ source, canApplyToPrefabAsset }) => ({
+                name: js.getClassName(source),
+                fileID: source.__prefab!.fileId,
+                canApplyToPrefabAsset,
+            }));
         }
     }
 

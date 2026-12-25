@@ -524,6 +524,10 @@ describe('Serialized node data with the real engine', () => {
                     return session.uuid === editorUuid && session.generation === editorGeneration;
                 }
 
+                async hasOpen() { return true; }
+
+                async reloadForSession() { throw new Error('Simulated reload failure'); }
+
                 async lock() {}
 
                 unlock() {}
@@ -769,6 +773,304 @@ describe('Serialized node data with the real engine', () => {
             addTree(outer);
             return { outer, inner, outerInstance: outerInfo.instance };
         };
+
+        it('restores asset values after reload and recovers prior overrides on Undo', async () => {
+            const { PrefabService } = await import('../scene-process/service/prefab');
+            const { componentOperation } = await import('../scene-process/service/prefab/component');
+            const { prefabUtils } = await import('../scene-process/service/prefab/utils');
+            const audio = asset.data.addComponent(engine.AudioSource);
+            audio.__prefab = new engine.Prefab._utils.CompPrefabInfo();
+            audio.__prefab.fileId = 'audio';
+            const root = engine.instantiate(asset);
+            root.parent = scene;
+            addTree(root);
+            const instance = root['_prefab']!.instance!;
+            const live = root.getComponent(engine.AudioSource)!;
+            live.loop = true;
+            live.volume = 0.5;
+            prefabUtils.getPropertyOverride(instance, ['audio'], ['_loop']).value = live.loop;
+            prefabUtils.getPropertyOverride(instance, ['audio'], ['_volume']).value = live.volume;
+            prefabUtils.getPropertyOverride(instance, ['child'], ['_name']).value = 'Renamed';
+            root.children[0].name = 'Renamed';
+            componentOperation.onRemoveComponentInGeneralMode(live, null);
+            root.removeComponent(live);
+            engine.CCObject._deferredDestroy();
+
+            const service = new PrefabService();
+            const sceneSpy = jest.spyOn(engine.director, 'getScene').mockImplementation(() => scene);
+            try {
+                expect(await service.revertRemovedComponent({ nodeUuid: root.uuid, fileID: 'audio' })).toBe(true);
+                const restored = root.getComponent(engine.AudioSource)!;
+                expect([restored.loop, restored.volume]).toEqual([audio.loop, audio.volume]);
+                reloadScene();
+                const reloaded = scene.children[0].getComponent(engine.AudioSource)!;
+                expect([reloaded.loop, reloaded.volume]).toEqual([audio.loop, audio.volume]);
+                expect(scene.children[0].children[0].name).toBe('Renamed');
+
+                expect((await services.Service.Undo.undo()).success).toBe(true);
+                const undone = scene.children[0];
+                expect(undone.getComponent(engine.AudioSource)).toBeNull();
+                expect(prefabUtils.getPropertyOverridesOfTarget(undone['_prefab']!.instance!, ['audio']))
+                    .toMatchObject([{ propertyPath: ['_loop'], value: true }, { propertyPath: ['_volume'], value: 0.5 }]);
+            } finally {
+                sceneSpy.mockRestore();
+            }
+        });
+
+        it('preserves the live lifecycle when restoring a prefab component and cleans up a failed restore', async () => {
+            const { PrefabService } = await import('../scene-process/service/prefab');
+            const { componentOperation } = await import('../scene-process/service/prefab/component');
+            const events: string[] = [];
+            class Lifecycle extends engine.Component {
+                count = 0;
+                onRestore() { events.push('restore ' + this.count); }
+                onDisable() { events.push('disable'); }
+                onDestroy() { events.push('destroy'); }
+            }
+            engine._decorator.property(engine.CCInteger)(Lifecycle.prototype, 'count');
+            engine._decorator.executeInEditMode(Lifecycle);
+            engine._decorator.ccclass('PrefabLifecycleTest')(Lifecycle);
+            const source = asset.data.addComponent(Lifecycle);
+            source.count = 7;
+            source.__prefab = new engine.Prefab._utils.CompPrefabInfo();
+            source.__prefab.fileId = 'lifecycle';
+            const root = engine.instantiate(asset);
+            root.parent = scene;
+            addTree(root);
+            engine.director._nodeActivator.activateNode(root, true);
+            const remove = (component: Component) => {
+                componentOperation.onRemoveComponentInGeneralMode(component, null);
+                root.removeComponent(component);
+                engine.CCObject._deferredDestroy();
+            };
+            remove(root.getComponent(Lifecycle)!);
+            const service = new PrefabService();
+            const target = { nodeUuid: root.uuid, fileID: 'lifecycle' };
+            events.length = 0;
+            expect(await service.revertRemovedComponent(target)).toBe(true);
+            const restored = root.getComponent(Lifecycle)!;
+            expect(restored.__prefab?.fileId).toBe(target.fileID);
+            restored.enabled = false;
+            remove(restored);
+            expect(events).toEqual(['restore 7', 'disable', 'destroy']);
+
+            const { prefabUtils } = await import('../scene-process/service/prefab/utils');
+            const instance = root['_prefab']!.instance!;
+            const previous = prefabUtils.getPropertyOverride(instance, [target.fileID], ['count']);
+            previous.value = 9;
+            const fail = jest.spyOn(Lifecycle.prototype, 'onRestore').mockImplementationOnce(() => {
+                throw new Error('restore failed');
+            });
+            try {
+                await expect(service.revertRemovedComponent(target)).rejects.toThrow('restore failed');
+                expect(root.getComponent(Lifecycle)).toBeNull();
+                expect(instance.propertyOverrides).toContain(previous);
+                expect(componentOperation.resolveRemovedComponent(target)?.source.__prefab?.fileId).toBe(target.fileID);
+            } finally {
+                fail.mockRestore();
+            }
+        });
+
+        it('invalidates the target map when evicting a cached prefab instance', async () => {
+            const { prefabUtils } = await import('../scene-process/service/prefab/utils');
+            const root = engine.instantiate(asset);
+            root.parent = scene;
+            const info = root['_prefab']!;
+            const cached = prefabUtils.getPrefabAssetNodeInstance(info)!;
+            const map = prefabUtils.getTargetMap(cached, true);
+            prefabUtils.removePrefabAssetNodeInstanceCache(info);
+            expect(prefabUtils.getPrefabAssetNodeInstance(info)).not.toBe(cached);
+            expect(prefabUtils.getTargetMap(cached, true)).not.toBe(map);
+        });
+
+        it.each(['timeout', 'failure', 'unavailable'])('keeps Undo and rejects stale prefab writes when reload is %s', async mode => {
+            const { PrefabService } = await import('../scene-process/service/prefab');
+            const { componentOperation } = await import('../scene-process/service/prefab/component');
+            const { Rpc } = await import('../scene-process/rpc');
+            const { ProcessRPC } = await import('../process-rpc');
+            const service = new PrefabService();
+            const second = asset.data.addComponent(engine.AudioSource);
+            second.__prefab = new engine.Prefab._utils.CompPrefabInfo();
+            second.__prefab.fileId = 'second';
+            const original = EditorExtends.serialize(asset);
+            const root = engine.instantiate(asset);
+            root.parent = scene;
+            addTree(root);
+            const remove = (component: Component) => {
+                const target = { nodeUuid: component.node.uuid, fileID: component.__prefab!.fileId };
+                componentOperation.onRemoveComponentInGeneralMode(component, null);
+                component.node.removeComponent(component);
+                engine.CCObject._deferredDestroy();
+                return target;
+            };
+            const first = remove(root.children[0].getComponent(References)!);
+            const other = remove(root.getComponent(engine.AudioSource)!);
+            const saved: string[] = [];
+            const transport: ReturnType<typeof Rpc.getInstance> = new ProcessRPC();
+            transport.request = jest.fn(async (_module, method, args) => {
+                if (method === 'queryAssetInfo') {
+                    return { source: 'example.prefab' };
+                }
+                if (method !== 'saveAsset' || !Array.isArray(args) || typeof args[1] !== 'string') {
+                    throw new Error('Unexpected RPC ' + String(method));
+                }
+                saved.push(args[1]);
+                if (mode === 'failure' && saved.length === 1) {
+                    await service.onAssetChanged(asset._uuid);
+                }
+                return true;
+            }) as typeof transport.request;
+            const rpc = jest.spyOn(Rpc, 'getInstance').mockReturnValue(transport);
+            const sceneSpy = jest.spyOn(engine.director, 'getScene').mockReturnValue(scene);
+            jest.useFakeTimers();
+            try {
+                if (mode === 'unavailable') {
+                    jest.spyOn(services.Service.Editor, 'hasOpen').mockResolvedValueOnce(false);
+                }
+                const result = service.applyRemovedComponent(first).catch(error => error.message);
+                const overlap = service.applyRemovedComponent(other).catch(error => error.message);
+                await jest.advanceTimersByTimeAsync(11000);
+                jest.useRealTimers();
+                if (mode === 'unavailable') {
+                    expect(await result).toBe(true);
+                } else {
+                    expect(await result).toMatch(/saved.*reload/i);
+                }
+                expect(await overlap).toBe(false);
+                expect(saved).toHaveLength(1);
+                expect(saved[0]).toContain('second');
+                expect(saved[0]).not.toContain('child-component');
+                expect(root['_prefab']!.instance!.removedComponents.map(entry => entry.localID)).toEqual([['second']]);
+                expect(await service.applyRemovedComponent(other)).toBe(false);
+                expect(saved).toHaveLength(1);
+                expect(await services.Service.Undo.canUndo()).toBe(true);
+                expect((await services.Service.Undo.undo()).success).toBe(true);
+                expect(saved[1]).toEqual(original);
+            } finally {
+                jest.useRealTimers();
+                sceneSpy.mockRestore();
+                rpc.mockRestore();
+            }
+        });
+
+        it.each(['node', 'prefab', 'inherited'])('applies a component removal under an inner instance (%s)', async kind => {
+            const { prefabUtils } = await import('../scene-process/service/prefab/utils');
+            const { componentOperation } = await import('../scene-process/service/prefab/component');
+            const { Rpc } = await import('../scene-process/rpc');
+            const { outer, inner } = createNestedSource();
+            const outerAsset = new engine.Prefab();
+            outerAsset._uuid = 'outer-prefab';
+            outer['_prefab']!.asset = outerAsset;
+            const innerInstance = inner['_prefab']!.instance!;
+            const mounted = kind === 'node' ? new engine.Node('AddedChild') : engine.instantiate(asset);
+            mounted.parent = inner;
+            if (kind !== 'inherited') {
+                prefabUtils.setMountedRoot(mounted, inner);
+                prefabUtils.getPrefabInstanceMountedChildren(innerInstance, ['root']).nodes.push(mounted);
+            }
+            if (kind === 'node') {
+                mounted.addComponent(References);
+                prefabUtils.addPrefabInfo(mounted, outer, outerAsset);
+            } else {
+                mounted['_prefab']!.instance!.prefabRootNode = kind === 'inherited' ? inner : outer;
+            }
+            const owner = kind === 'node' ? mounted : mounted.children[0];
+            const component = owner.getComponent(References)!;
+            const fileID = component.__prefab!.fileId;
+            outerAsset.data = engine.instantiate(outer);
+            EditorExtends.Node.add(owner.uuid, owner);
+            componentOperation.onRemoveComponentInGeneralMode(component, null);
+            owner.removeComponent(component);
+            engine.CCObject._deferredDestroy();
+
+            const request = jest.fn()
+                .mockResolvedValueOnce({ source: 'outer.prefab' }).mockRejectedValueOnce(new Error('disk full'))
+                .mockResolvedValueOnce({ source: 'outer.prefab' }).mockResolvedValueOnce(true);
+            const { ProcessRPC } = await import('../process-rpc');
+            const transport: ReturnType<typeof Rpc.getInstance> = new ProcessRPC();
+            transport.request = request;
+            const rpc = jest.spyOn(Rpc, 'getInstance').mockReturnValue(transport);
+            try {
+                const target = componentOperation.resolveRemovedComponent({ nodeUuid: owner.uuid, fileID });
+                expect(target?.canApplyToPrefabAsset).toBe(true);
+                const { instance, localID } = target!;
+                const sibling = ['other-instance', ...localID.slice(1)];
+                prefabUtils.getPropertyOverride(instance, localID, ['_enabled']).value = false;
+                prefabUtils.getPropertyOverride(instance, sibling, ['_enabled']).value = false;
+                await expect(componentOperation.applyRemovedComponent(target!)).rejects.toThrow('disk full');
+                expect(prefabUtils.getPropertyOverridesOfTarget(instance, localID)).toMatchObject([{ value: false }]);
+
+                const applied = await componentOperation.applyRemovedComponent(target!);
+                expect(applied).toBeTruthy();
+                expect(prefabUtils.getPropertyOverridesOfTarget(instance, localID)).toEqual([]);
+                expect(prefabUtils.getPropertyOverridesOfTarget(instance, sibling)).toMatchObject([{ value: false }]);
+                const records = JSON.parse(applied!.newPrefabContent);
+                const deletions = (id: string) => records.find((entry: { fileId: string }) => entry.fileId === id)
+                    .removedComponents.map((ref: { __id__: number }) => records[ref.__id__].localID);
+                if (kind === 'inherited') {
+                    expect(deletions(innerInstance.fileId)).toEqual([[mounted['_prefab']!.instance!.fileId, fileID]]);
+                    return;
+                }
+                expect(deletions(innerInstance.fileId)).toEqual([]);
+                if (kind === 'prefab') {
+                    expect(deletions(mounted['_prefab']!.instance!.fileId)).toEqual([[fileID]]);
+                } else {
+                    expect(applied!.newPrefabContent).not.toContain(fileID);
+                }
+            } finally {
+                rpc.mockRestore();
+                outerAsset.data.destroy();
+            }
+        });
+
+        it('keeps removal details readable without the editor dependency check in preview', async () => {
+            const { prefabUtils } = await import('../scene-process/service/prefab/utils');
+            const { encodeNode } = await import('../scene-process/service/dump/encode');
+            const root = engine.instantiate(asset);
+            root.parent = scene;
+            addTree(root);
+            const info = root['_prefab']!;
+            const child = root.children[0];
+            child.removeComponent(References);
+            engine.CCObject._deferredDestroy();
+            prefabUtils.addRemovedComponent(info.instance!, ['child-component']);
+            const source = prefabUtils.getPrefabAssetNodeInstance(info)!.children[0];
+            Object.defineProperty(source, '_getDependComponent', { value: undefined });
+            expect(encodeNode(child).removedComponents).toMatchObject([
+                { fileID: 'child-component', canApplyToPrefabAsset: false },
+            ]);
+        });
+
+        it.each([false, true])('reports whether a model component removal can update the owning prefab (nested: %s)', async nested => {
+            const { encodeNode } = await import('../scene-process/service/dump/encode');
+            const originalUuid = asset._uuid;
+            asset._uuid = 'model@prefab';
+            const { outer, inner, outerInstance } = createNestedSource();
+            const innerInstance = inner['_prefab']!.instance!;
+            const outerAsset = new engine.Prefab();
+            outerAsset._uuid = 'outer-prefab';
+            outer['_prefab']!.asset = outerAsset;
+            outerAsset.data = engine.instantiate(outer);
+            try {
+                if (!nested) {
+                    inner.parent = scene;
+                    innerInstance.prefabRootNode = undefined;
+                }
+                const child = inner.children[0];
+                const removal = new engine.Prefab._utils.TargetInfo();
+                removal.localID = nested ? [innerInstance.fileId, 'child-component'] : ['child-component'];
+                (nested ? outerInstance : innerInstance).removedComponents.push(removal);
+                child.removeComponent(References);
+                engine.CCObject._deferredDestroy();
+
+                const dump = encodeNode(child);
+                expect(dump.__prefab__?.uuid).toBe('model@prefab');
+                expect(dump.removedComponents).toMatchObject([{ fileID: 'child-component', canApplyToPrefabAsset: nested }]);
+            } finally {
+                asset._uuid = originalUuid;
+                outerAsset.data.destroy();
+            }
+        });
 
         it.each(['clear', 'resolve'] as const)('preserves nested prefab overrides after copying with %s and saving', async externalReferences => {
             const { outer, inner, outerInstance } = createNestedSource();

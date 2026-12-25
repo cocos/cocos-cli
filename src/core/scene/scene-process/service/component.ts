@@ -128,13 +128,9 @@ export class ComponentService extends BaseService<IComponentEvents> implements I
         //this.dispatchEvents('onAddComponent', comp, opts);
     }
 
-    public onRemoveComponent(comp: Component, opts: IOptionBase = {}) {
-        opts.modeName = this.modeName;
-        // TODO(qgh): 发送消息
-        //this.dispatchEvents('onRemoveComponent', comp, opts);
-        // 编辑器中的this._sceneProxy.getRootNode()实现返回的是null
+    // The engine may clear the owner and prefab identity during deferred destruction.
+    public onBeforeRemoveComponent(comp: Component) {
         PrefabService.onRemoveComponentInGeneralMode(comp, null);
-        //this._prefabMgr.onRemoveComponentInGeneralMode(comp, this._sceneProxy.getRootNode());
     }
 
     public onComponentAdded(comp: Component, opts: IOptionBase = {}) {
