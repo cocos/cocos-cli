@@ -36,7 +36,6 @@ function releaseFiles(source, include) {
 function markdownFiles(root, sceneFormat) {
     const files = releaseFiles(root, name => name.endsWith('.md') && (!sceneFormat || !name.startsWith('variants/')));
     if (sceneFormat === 'text') {
-        files.delete('references/pink-playtest.md');
         const overlay = releaseFiles(path.join(root, 'variants/text'), name => name.endsWith('.md'));
         for (const [name, file] of overlay) files.set(name, file);
     }

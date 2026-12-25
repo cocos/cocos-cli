@@ -13,7 +13,7 @@ Game:
   FirstPlayable: {}
 ```
 
-运行 `tscene-validate`，参数为 `{"files":["assets/Main.tscene"],"fix":true}`，文件名换成实际入口。处理诊断后回读[文本场景](tscene.md)，确认 `Game` 和 `FirstPlayable` 均启用，且只挂载一次。玩家和拾取物由组件在启动时创建，进入游戏后再核对。
+调用 `assets-refresh` 等待导入后，运行 `tscene-validate`，参数为 `{"files":["assets/Main.tscene"],"fix":true}`，文件名换成实际入口。处理诊断后回读[文本场景](tscene.md)，确认 `Game` 和 `FirstPlayable` 均启用，且只挂载一次。玩家和拾取物由组件在启动时创建，进入游戏后再核对。
 
 ## 可运行的拾取玩法
 
@@ -113,7 +113,7 @@ export class FirstPlayable extends Component {
 | 按住 D 大约 1 秒再松开 | 蓝块向右，接近黄块时黄块消失，`collected` 从 false 变 true。松开后位置保持。实际按住时间受帧率影响。 |
 | 按 R，再按住 A | 黄块重现，`collected` 恢复 false，蓝块回到初始位置后能继续向左移动。 |
 
-若当前工具只能截编辑视口，记录已验证的场景挂载并单独打开玩家预览。`pink_builder_preview_url` 解析已有构建的 URL。构建日志报成功、取到 URL、场景中出现 Profiler 都不能验证拾取动作。按项目目标继续加入下一次可见交互并复测，例如碰撞体挡住角色、弹体命中使目标血量下降、重开恢复可操作状态。[运行时验收](delivery-playtest.md)
+若当前工具只能截编辑视口，记录已验证的场景挂载并单独打开玩家预览。`pink_builder_preview_url` 解析已有构建的 URL。构建日志报成功、取到 URL、场景中出现 Profiler 都不能验证拾取动作。按项目目标继续加入下一次可见交互并复测，例如碰撞体挡住角色、弹体命中使目标血量下降、重开恢复可操作状态。[运行时验收](delivery-playtest.md) · [PinK 接入与试玩验收](pink-playtest.md)
 
 **动态创建材质时，核对构建包内已加载的 Effect。** 将材质绑定 Renderer 前检查 `material.passes.length`。出现 `illegal property name` 或 `localSetLayout` 异常时，按[Effect 工作流](effect.md)核对资源依赖。实测可通过启动场景的序列化材质引用保留所需 Effect。
 

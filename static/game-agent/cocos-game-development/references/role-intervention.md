@@ -24,7 +24,7 @@ PinK 接入项目试玩 Stop Hook 时，可根据本轮回执提示重复的 Coc
 | Spine | 用 `cocos tools engine-update task spine-animation` 核对资产导入、`sp.Skeleton` 接口和运行后端。操作时间线事件、抢断与重开，验证各自的游戏状态。 |
 | 动态网格 | 用 `cocos tools engine-update task dynamic-mesh` 核对当前顶点通道、更新接口和包围盒。试玩中观察网格形状更新及可见性。 |
 | 自定义管线、GFX、Profiler | 用 `custom-pipeline`、`gfx-backend` 或 `profiler-capture` 查本轮对应任务。按[渲染与引擎](render-engine.md)和 [Profiler](profiler.md)核对实际后端、目标 Pass 和绘制证据。性能结论使用匹配场景的目标运行环境采样。 |
-| 场景工具、公开 API 和平台 | 按[场景和 CLI](cli.md)及[平台与 API](platform-api.md)定位当前工具契约，小游戏用 `mini-game-platform` 找目标 builder。场景改动保存、重开并回读，平台功能以实际目标的构建和宿主运行验证。 |
+| 场景工具、公开 API 和平台 | 按[场景和 CLI](cli.md)及[平台与 API](platform-api.md)定位当前工具契约，小游戏用 `mini-game-platform` 找目标 builder。按当前工程场景格式保存并回读变更，平台功能以实际目标的构建和宿主运行验证。 |
 
 ## 一次交接
 

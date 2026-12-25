@@ -176,7 +176,9 @@ describe('cocos agent install', () => {
         if (text) expect(result.stdout).toContain('tscene-validate');
         expect(existsSync(join(game, '.claude'))).toBe(false);
         expect(existsSync(join(docs, 'variants'))).toBe(false);
-        expect(existsSync(join(docs, 'references/pink-playtest.md'))).toBe(!text);
+        expect(readFileSync(join(docs, entry), 'utf8')).toContain('references/pink-playtest.md');
+        const pink = readFileSync(join(docs, 'references/pink-playtest.md'), 'utf8');
+        expect(pink).toContain(text ? 'tscene-validate' : 'pink_scene_bind');
         expect(existsSync(join(docs, 'references/tscene.md'))).toBe(text);
         const markdown = readdirSync(game, { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.md'));
         expect(markdown).toContain(join('.cocos-agent', 'web-playtest.md'));
@@ -185,7 +187,7 @@ describe('cocos agent install', () => {
             const content = readFileSync(join(game, file), 'utf8');
             expect(content).not.toMatch(/\.tmtl\b|render-probe|PostProcessStack|effect describe/);
             if (text) {
-                expect(content).not.toMatch(/\.(scene|prefab)\b|pink-playtest\.md/);
+                expect(content).not.toMatch(/\.(scene|prefab)\b|pink_scene_/);
                 expect(hidden.filter(tool => content.includes(tool))).toEqual([]);
                 for (const [, link] of content.matchAll(/\]\((?![a-z]+:)([^)]+)\)/gi)) {
                     const [target, anchor] = link.split('#');
@@ -207,6 +209,14 @@ describe('cocos agent install', () => {
             const cliGuide = readFileSync(join(docs, 'references/cli.md'), 'utf8');
             for (const tool of Object.keys(TEXT_SCENE_FILE_TOOLS)) expect(cliGuide).toContain(tool);
             expect(readFileSync(join(docs, entry), 'utf8')).toContain('references/tscene.md');
+            expect(readFileSync(join(docs, 'references/first-playable-3d.md'), 'utf8')).toContain('(pink-playtest.md)');
+            expect(readFileSync(join(docs, 'references/gameplay.md'), 'utf8')).toContain('$ref');
+            const original = readFileSync(join(root, 'static/game-agent/cocos-game-development/references/pink-playtest.md'), 'utf8');
+            for (const section of [/^> .+$/m, /^\| 玩家动作 .+(?:\r?\n\|.+){8}/m]) {
+                const match = original.match(section);
+                expect(match).not.toBeNull();
+                expect(pink).toContain(match![0]);
+            }
         }
     }, 15_000);
 

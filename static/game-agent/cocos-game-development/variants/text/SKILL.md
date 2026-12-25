@@ -5,13 +5,18 @@ description: 在使用文本场景的 Cocos 工程中编辑 YAML 场景、预制
 
 在工程根复用 PinK 本轮开工回执，或运行一次 `cocos tools engine-update check`，按下表追加 `--task`。已检查过时用 `cocos tools engine-update task <任务名>`。
 
-- `CURRENT` 或 `DEFERRED` 直接开发。`AGENT_UPDATE` 先按[工具包更新](references/updates.md#工具包更新)询问。引擎学习单独授权。
-- `FIRST` 或 `UPDATE` 展示来源和变化，询问本地学习、更新后学习或暂缓。`LEARNING` 继续已获准的[增量学习](references/updates.md)。`SOURCES_LIMITED` 核对[来源](references/updates.md#定位来源)。`REMOTE` 按[上游检查](references/upstream.md)处理。
+- `CURRENT` 或 `DEFERRED` 直接开发。同一任务复用检查和指引。
+- `AGENT_FORMAT_MISMATCH` 时用 `cocos agent update` 查询。收到 `AGENT_UPDATE` 先按[工具包更新](references/updates.md#工具包更新)询问。引擎学习单独授权。
+- `FIRST` 或 `UPDATE` 展示来源日期和变化，询问本地学习、从 Git 更新后学习或暂缓。本次任务可用当前回执中的场景挂载和 API 信息。`LEARNING` 继续已获准的[增量学习](references/updates.md)。
+- `SOURCES_LIMITED` 核对[来源](references/updates.md#定位来源)。`REMOTE` 按[上游检查](references/upstream.md)询问是否同步。远端查询失败仍可用本地版本继续开发。
 
-本工程直接编辑 `.tscene` 和 `.tprefab`。通用玩法示例中的建项、挂载和保存步骤统一按下表的文本场景与 CLI 指引执行。先读[项目规则](references/rules.md)，保留项目已有定制和未提交改动。
+编辑资产先读[项目规则](references/rules.md)，直接修改 `.tscene` 和 `.tprefab`。保留未提交改动。修改定制的 Skill、Rule、Hook 或 `AGENTS.md` 前须单独展示差异并获得同意。
+
+任务指引足够时，先在启动场景完成一个可操作的玩法回合，再根据实际错误或 `API_UNRESOLVED` 查单项能力。查单个 API 用 `cocos tools capabilities <符号> --project . --kind api --exact --limit 3`。
 
 | 任务 | 入口 |
 | --- | --- |
+| 在 PinK 新工程确认规则生效并验收首个回合 | [PinK 接入与试玩验收](references/pink-playtest.md) |
 | 场景、节点、组件引用、预制体和实例覆盖 | `--task text-scene` · [文本场景与预制体](references/tscene.md) |
 | 相机内置后处理（Bloom、Tone Mapping、FXAA） | `--task post-process` · [BuiltinPipelineSettings](references/tscene.md#相机内置后处理) |
 | 建项、连接 MCP、导入资产、烘焙与构建 | [CLI 和 MCP](references/cli.md) |
@@ -21,6 +26,15 @@ description: 在使用文本场景的 Cocos 工程中编辑 YAML 场景、预制
 | 材质、动态网格、自定义 Pass | [effect-material](references/effect.md) · [dynamic-mesh 和 custom-pipeline](references/render-engine.md) |
 | 后端与性能 | [gfx-backend](references/gfx-rhi.md) · [profiler-capture](references/profiler.md) |
 | 小游戏和跨平台差异 | [mini-game-platform](references/platform-api.md) · [平台实测](references/platform-checks.md) |
-| 查接口或排查持续失败 | [按符号查能力](references/capabilities.md) · [按需介入角色](references/role-intervention.md) |
+| 查接口或陌生子系统 | [按符号查能力](references/capabilities.md) |
 
-改完 YAML 后运行 `tscene-validate`，回读变更。切换格式后核对开工回执和当前工具列表。修改玩家可见行为时，按[实际预览和试玩](references/delivery-playtest.md)启动游戏，执行真实输入并记录结果。已有试玩客户端时，按[浏览器验收](references/web-playtest.md)把方案关联到本轮需求，复用同版本、覆盖需求的通过回执。未验证的操作单独说明。
+首次连接 MCP、切换场景格式或复测设备能力时，核对开工回执，刷新工具列表和[运行观察](references/runtime-probes.md)。查项目经验用 `cocos tools engine-update notes --area <主题> --limit 2`，将可重复验证的用法和证据写入[项目学习库](references/updates.md#积累项目经验)。
+
+主 Agent 负责实现和试玩。只有规则冲突、同一 Cocos 故障经一次针对性修复仍复现，或高影响行为缺少可核验的验收时，才读[按需介入角色](references/role-intervention.md)。
+
+## 交付与修复
+
+- 修改 YAML 后刷新资产，运行 `tscene-validate` 并从磁盘回读变更。校验通过不能替代试玩。
+- 修改玩家能看到或操作的内容后，按[实际预览和试玩](references/delivery-playtest.md)启动游戏，逐项执行真实输入，记录结果和截图。只有实际试玩通过才能标记已验收。未验证的操作单独说明。
+- 已登记试玩客户端时，使用开工回执中的入口，按[浏览器验收](references/web-playtest.md)把方案关联到本轮需求。同版本的通过回执覆盖需求时直接复用。
+- 修复时先取得当前失败，只读受影响的项目代码，做最小改动后复验。回执有 `next_step` 时先执行，仍有不明用法再查 `knowledge` 对应章节或单个 API。

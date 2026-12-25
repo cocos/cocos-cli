@@ -159,6 +159,22 @@ test('packed CLI SDK contains runnable game tool entry points and Markdown', asy
     for (const entry of required) assert.ok(files.has(entry), entry);
     verifyRuntime(options.output);
     if (fs.existsSync(releaseCollector)) assert.equal(files.has(foreignDownload), false);
+
+    const home = path.dirname(options.output);
+    const game = path.join(home, 'text-game');
+    fs.mkdirSync(path.join(game, 'assets'), { recursive: true });
+    fs.mkdirSync(path.join(game, 'settings'));
+    fs.writeFileSync(path.join(game, 'package.json'), '{"pink":{"from":"pink"}}');
+    fs.writeFileSync(path.join(game, 'settings/cocos.config.json'), '{"sceneFormat":"text"}');
+    const env = { ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home };
+    const install = spawnSync(process.execPath, [path.join(options.output, bundle, 'setup.cjs'), game],
+        { cwd: game, env, encoding: 'utf8' });
+    assert.equal(install.status, 0, install.stderr);
+    for (const name of ['pink-playtest.md', 'gameplay.md']) {
+        const installed = fs.readFileSync(path.join(game, 'docs/game-agent/cocos-game-development/references', name), 'utf8');
+        assert.match(installed, /tscene-validate/);
+        assert.doesNotMatch(installed, /pink_scene_|\.(scene|prefab)\b/);
+    }
 });
 
 test('release ZIP inputs retain bundled game tools on macOS and Windows',

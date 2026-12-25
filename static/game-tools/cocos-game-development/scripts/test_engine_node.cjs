@@ -412,7 +412,7 @@ test('task discovery, startup routing and bundled guides follow the project scen
         const result = runEngine(sdk, 'task', task);
         assert.equal(result.status, 0, result.stderr);
         assert(result.stdout.includes(path.join('variants/text/references/tscene.md')), result.stdout);
-        assert.match(result.stdout, /^PREFLIGHT .*tscene-validate/m);
+        assert.match(result.stdout, /^PREFLIGHT .*tscene-validate.*复用既有入口脚本.*生命周期/m);
     }
     assert(runEngine(sdk, 'task', 'first-playable-3d').stdout.includes(path.join('variants/text/references/first-playable-3d.md')));
     const reference = '.agents/skills/cocos-game-development/references/tscene.md';
@@ -534,7 +534,8 @@ test('locates real declarations and the existing scene script without invoking P
 });
 
 test('text scene hints only report a unique enabled script on an active branch', t => {
-    const { project, put } = fixture(t);
+    const sdk = fixture(t);
+    const { project, put } = sdk;
     put(project, 'assets/Main.scene', '[]');
     put(project, 'assets/Player.ts', "@ccclass('PlayGame')\nexport class Player extends Component {}");
     put(project, 'assets/Widgets.ts', '@ccclass("HUD")\nexport class Widgets extends Component {}');
@@ -557,6 +558,7 @@ Canvas/Button:
     assert.equal(sceneHint(project), undefined);
     put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
     assert.equal(sceneHint(project), '场景 assets/Main.tscene（Stage）已挂载 assets/Player.ts，YAML 键 Canvas/Button。');
+    assert.match(runEngine(sdk, 'task', 'text-scene').stdout, /^SCENE .*Player\.ts.*Canvas\/Button/m);
     writeFileSync(scene, 'format: tscene\n.: {HUD: {}, active: false}\n');
     assert.equal(sceneHint(project), undefined);
     writeFileSync(scene, 'format: tscene\n.: {HUD: {enabled: true}}\n');

@@ -188,7 +188,7 @@ function showTask(project, task, options = {}) {
     const evidence = queryApi(project, symbols, options);
     console.log('TASK', task);
     console.log('USE', usage);
-    if (['ui-buttons', 'keyboard-grid', 'first-playable-3d'].includes(task)) {
+    if (['ui-buttons', 'keyboard-grid', 'first-playable-3d', 'text-scene'].includes(task)) {
         const hint = sceneHint(project);
         if (hint) console.log('SCENE', hint);
     }
@@ -203,7 +203,7 @@ function showTask(project, task, options = {}) {
     const reference = guide(project, example, text);
     if (reference) console.log('EXAMPLE', reference);
     console.log('PREFLIGHT', '首次构建前用 cocos tools check-script "<实际 cocos-cli 根>" 核对本轮修改的 .ts 路径。',
-        text ? '场景或预制体改动后运行 tscene-validate {fix:true}，复查引用与入口挂载。'
+        text ? '场景或预制体改动后运行 tscene-validate {fix:true}，复查引用与入口挂载。若复用既有入口脚本，确认其生命周期会启动本次新玩法。'
             : '新入口保存后重开回读，复用入口则确认生命周期会启动新玩法。');
     console.log('VERIFY', verification);
 }

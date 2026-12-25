@@ -57,7 +57,7 @@ SDK 源码扫描跳过内嵌游戏目录。当前游戏的模块配置、引擎�
 游戏开发中复现并解决了一个值得复用的问题时，Agent 可直接记录一条带证据的经验。例如：
 
 ```sh
-agent remember --area scene --key button-bindings --finding "保存后重开，从按钮组件回读 target 和 handler，再点击触发一次。" --evidence "填写本项目复现用例或验收日志及实际结果"
+agent remember --area scene --key button-bindings --finding "保存场景变更后，从按钮组件回读 target 和 handler，再点击触发一次。" --evidence "填写本项目复现用例或验收日志及实际结果"
 agent notes --area scene
 ```
 

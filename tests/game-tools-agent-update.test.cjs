@@ -102,10 +102,13 @@ test('format-only updates replace both guides and their ownership receipts in ei
         const skill = JSON.parse(read(receipt));
         assert.equal(skill.sceneFormat, format);
         const text = format === 'text';
-        for (const [name, expected] of [['references/pink-playtest.md', !text], ['references/tscene.md', text]]) {
+        for (const [name, expected] of [['references/pink-playtest.md', true], ['references/tscene.md', text]]) {
             assert.equal(fs.existsSync(join(docs, name)), expected);
             assert.equal(Object.hasOwn(skill.files, name), expected);
         }
+        const pink = read(join(docs, 'references/pink-playtest.md'));
+        assert.equal(pink.includes('tscene-validate'), text);
+        assert.equal(pink.includes('pink_scene_bind'), !text);
         assert.equal(fs.existsSync(join(docs, 'variants')), false);
         assert.equal(read(join(docs, 'GUIDE.md')).includes('references/tscene.md'), text);
         const web = read(join(game, '.cocos-agent/web-playtest.md'));
@@ -117,16 +120,19 @@ test('format-only updates replace both guides and their ownership receipts in ei
 
 test('an unknown format in a receipt cannot authorize guide removal', t => {
     const { game, docs, release, update, run } = fixture(t);
+    setFormat(game, 'text');
+    run(update, ['--confirm', notice(run(update))]);
     const original = read(release);
     const invalid = file => fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(read(file)), sceneFormat: 'unknown' }));
     invalid(release);
     assert.match(run(update, [], { reject: true }), /sceneFormat/);
     fs.writeFileSync(release, original);
     invalid(join(game, '.cocos-agent/skill-install.json'));
-    setFormat(game, 'text');
+    setFormat(game, 'json');
     const id = notice(run(update));
     assert.match(run(update, ['--confirm', id], { reject: true }), /sceneFormat/);
-    assert.ok(fs.existsSync(join(docs, 'references/pink-playtest.md')));
+    assert.ok(fs.existsSync(join(docs, 'references/tscene.md')));
+    assert.match(read(join(docs, 'references/pink-playtest.md')), /tscene-validate/);
     assert.equal(read(release), original);
 });
 
@@ -145,7 +151,7 @@ test('switching format invalidates a pending confirmation even when an update is
     assert.match(run(update, ['--confirm', text]), /AGENT_UPDATED/);
 });
 
-test('explicit and confirmed format switches preserve locally edited exclusive guides with a notice', t => {
+test('explicit and confirmed format switches preserve locally edited variant and exclusive guides with a notice', t => {
     const { cli, game, docs, run, release, update } = fixture(t);
     const pink = join(docs, 'references/pink-playtest.md');
     const text = join(docs, 'references/tscene.md');
@@ -167,9 +173,12 @@ test('explicit and confirmed format switches preserve locally edited exclusive g
 
 test('both upgrade paths roll back a retired guide when publishing the release fails', t => {
     const { cli, game, docs, run, release, update } = fixture(t);
+    const setup = join(cli, bundle, 'setup.cjs');
+    setFormat(game, 'text');
+    run(setup, [game, '--upgrade']);
     const pink = join(docs, 'references/pink-playtest.md');
     const text = join(docs, 'references/tscene.md');
-    const files = [pink, release, join(docs, 'GUIDE.md'), join(game, '.cocos-agent/skill-install.json'),
+    const files = [pink, text, release, join(docs, 'GUIDE.md'), join(game, '.cocos-agent/skill-install.json'),
         join(game, '.cocos-agent/web-playtest.md'), join(game, '.cocos-agent/web-install.json')];
     const before = files.map(read);
     const locked = join(game, 'locked.cjs');
@@ -178,22 +187,21 @@ test('both upgrade paths roll back a retired guide when publishing the release f
         const rename = fs.renameSync;
         fs.renameSync = (from, to) => {
             if (to !== ${JSON.stringify(release)}) return rename(from, to);
-            if (fs.existsSync(${JSON.stringify(pink)}) || !fs.existsSync(${JSON.stringify(text)})) {
+            if (!fs.readFileSync(${JSON.stringify(pink)}, 'utf8').includes('pink_scene_bind') || fs.existsSync(${JSON.stringify(text)})) {
                 throw new Error('format switch missing');
             }
             throw new Error('release locked');
         };
     `);
-    setFormat(game, 'text');
+    setFormat(game, 'json');
     const id = notice(run(update));
-    for (const args of [[update, '--confirm', id], [join(cli, bundle, 'setup.cjs'), game, '--upgrade']]) {
+    for (const args of [[update, '--confirm', id], [setup, game, '--upgrade']]) {
         assert.match(run('--require', [locked, ...args], { reject: true }), /release locked/);
         assert.deepEqual(files.map(read), before);
-        assert.equal(fs.existsSync(text), false);
     }
-    run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade']);
-    assert.equal(fs.existsSync(pink), false);
-    assert.ok(fs.existsSync(text));
+    run(setup, [game, '--upgrade']);
+    assert.match(read(pink), /pink_scene_bind/);
+    assert.equal(fs.existsSync(text), false);
 });
 
 test('startup and engine checks share one notice per bundle and stale confirmations cannot authorize a different update', t => {
@@ -505,8 +513,11 @@ for (const [layout, entry] of [['docs/game-agent', 'GUIDE.md'], ['.agents/skills
         const crlf = data => data.replace(/\r?\n/g, '\r\n');
         for (const format of ['text', 'json']) {
             const guide = read(file);
-            const retired = join(docs, 'references', format === 'text' ? 'pink-playtest.md' : 'tscene.md');
-            const before = [release, receipt, retired].map(read);
+            const pink = join(docs, 'references/pink-playtest.md');
+            const text = join(docs, 'references/tscene.md');
+            const tracked = [release, receipt, pink];
+            if (format === 'json') tracked.push(text);
+            const before = tracked.map(read);
             setFormat(game, format);
             fs.appendFileSync(file, '\ncustom entry\n');
             const id = notice(run(update));
@@ -514,14 +525,17 @@ for (const [layout, entry] of [['docs/game-agent', 'GUIDE.md'], ['.agents/skills
                 const error = run(script, args, { reject: true });
                 assert.match(error, /备份自定义内容、恢复原入口文件/);
                 assert.ok(error.includes(file));
-                assert.deepEqual([release, receipt, retired].map(read), before);
+                assert.deepEqual(tracked.map(read), before);
+                assert.equal(fs.existsSync(text), format === 'json');
                 assert.equal(read(file), guide + '\ncustom entry\n');
             }
             fs.writeFileSync(file, crlf(guide));
-            fs.writeFileSync(retired, crlf(read(retired)));
+            fs.writeFileSync(pink, crlf(read(pink)));
+            if (format === 'json') fs.writeFileSync(text, crlf(read(text)));
             if (format === 'text') run(update, ['--confirm', id]);
             else run(setup, [game, '--upgrade']);
-            assert.equal(fs.existsSync(retired), false);
+            assert.equal(read(pink).includes('tscene-validate'), format === 'text');
+            assert.equal(fs.existsSync(text), format === 'text');
             assert.equal(JSON.parse(read(release)).sceneFormat, format);
             assert.equal(read(file).includes('references/tscene.md'), format === 'text');
             assert.doesNotMatch(startup(), /AGENT_FORMAT_/);
@@ -637,7 +651,7 @@ test('release hashes only effective Markdown and retires new text-only files by 
     assert.notEqual(release(root).digest, legacy);
     assert.notEqual(digest('text'), text);
     const updated = digest('text');
-    for (const file of ['references/cli.md', 'references/pink-playtest.md']) {
+    for (const file of ['references/cli.md', 'references/pink-playtest.md', 'references/gameplay.md']) {
         fs.appendFileSync(join(cli, knowledge, file), '\nJSON only\n');
         assert.equal(digest('text'), updated);
     }
