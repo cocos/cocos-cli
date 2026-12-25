@@ -18,7 +18,7 @@ jest.mock('../../assets/manager/query', () => ({}));
 jest.mock('../../engine', () => ({}));
 jest.mock('../../scripting', () => ({}));
 jest.mock('../core', () => ({
-    queryDefaultBuildConfigByPlatform: mockBuildConfig,
+    queryRegisteredBuildConfigByPlatform: mockBuildConfig,
     getPreviewSettings: mockPreview,
 }));
 jest.mock('../tscene-gate', () => ({
@@ -167,8 +167,10 @@ describe('scene format at preview and build entry points', () => {
         expect(mockPreview.mock.calls[0][0]).toMatchObject({ startScene: 'new', scenes: [{ uuid: 'new' }] });
         invalidatePreviewSettings();
         mockAssets.queryAssetInfos.mockReturnValue([template]);
-        await getCachedPreviewSettings();
-        expect(mockPreview.mock.calls[1][0]).toMatchObject({ startScene: '', scenes: [] });
+        await expect(getCachedPreviewSettings()).rejects.toBeInstanceOf(PreviewNotReadyError);
+        expect(mockPreview).toHaveBeenCalledTimes(1);
+        await getCachedPreviewSettings('__current__');
+        expect(mockPreview).toHaveBeenCalledTimes(2);
     });
 
     it('skips configured templates in game preview but preserves the editor candidate and scene list', async () => {

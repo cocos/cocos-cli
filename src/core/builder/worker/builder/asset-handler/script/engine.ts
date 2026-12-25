@@ -16,10 +16,9 @@ import { workerManager } from '../../../worker-pools/sub-process-manager';
 import fg from 'fast-glob';
 
 import { parseMangleConfig } from './mangle-config-parser';
-import { defaultMangleConfig } from './default-mangle-config';
+import { ensureMangleConfig, mangleConfigPath } from './default-mangle-config';
 import { StatsQuery } from '@cocos/ccbuild';
 import { IBuildEngineParam, IInternalBuildOptions, IBuildSeparateEngineOptions, IBuildSeparateEngineResult } from '../../../../@types/protected';
-import utils from '../../../../../base/utils';
 import { relativeUrl } from '../../utils';
 import builderConfig from '../../../../share/builder-config';
 import { buildEngineOptions } from './build-engine';
@@ -113,14 +112,8 @@ async function buildEngine(options: IBuildEngineParam, ccEnvConstants: StatsQuer
         loose,
     };
 
-    const mangleConfigJsonPath = join(builderConfig.projectRoot, 'engine-mangle-config.json');
-    if (options.mangleProperties && !await fs.pathExists(mangleConfigJsonPath)) {
-        console.debug(`mangleProperties is enabled, but engine-mangle-config.json not found, create default mangle configuration`);
-        defaultMangleConfig.__doc_url__ = utils.Url.getDocUrl('advanced-topics/mangle-properties.html');
-        await fs.writeJson(mangleConfigJsonPath, defaultMangleConfig, { spaces: 2 });
-    } else {
-        console.debug(`mangleProperties is enabled, found engine-mangle-config.json, use it`);
-    }
+    const mangleConfigJsonPath = mangleConfigPath(builderConfig.projectRoot);
+    if (options.mangleProperties) await ensureMangleConfig(builderConfig.projectRoot);
 
     // 计算缓存名字，并检查状态
     const md5Keys = options.md5Map.length === 0 ?
@@ -282,7 +275,7 @@ async function isValidMeta(metaFile: string) {
         return false;
     }
 
-    const mangleConfigJsonPath = join(builderConfig.projectRoot, 'engine-mangle-config.json');
+    const mangleConfigJsonPath = mangleConfigPath(builderConfig.projectRoot);
     if (await fs.pathExists(mangleConfigJsonPath)) {
         const currentMangleConfigJsonMtime = (await fs.stat(mangleConfigJsonPath)).mtimeMs;
         const currentMangleConfigJsonReadableTime = new Date(currentMangleConfigJsonMtime).toLocaleString();

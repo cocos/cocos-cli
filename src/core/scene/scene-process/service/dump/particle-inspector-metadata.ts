@@ -35,6 +35,39 @@ function fieldsOf(property: IProperty | undefined): PropertyMap | undefined {
     return value as PropertyMap;
 }
 
+// The mode menu belongs to this property, even when other fields share the same Range.
+export function applyRangeInspectorMetadata(property: IProperty): void {
+    if (property.type !== 'cc.CurveRange' && property.type !== 'cc.GradientRange') {
+        return;
+    }
+    const allowedModes = property.userData?.allowedModes;
+    const mode = fieldsOf(property)?.mode;
+    if (!Array.isArray(allowedModes) || !allowedModes.length || !mode || !Array.isArray(mode.enumList)) {
+        return;
+    }
+    const options = mode.enumList.filter(entry => entry && allowedModes.includes(entry.value));
+    if (options.length) {
+        mode.enumList = options.map(entry => ({ ...entry }));
+    }
+}
+
+// Older engines do not declare Line's allowedModes. Resolve the original enum names
+// instead of assuming their numeric values or matching translated labels.
+function applyLegacyLineModes(property: IProperty, names: readonly string[]): void {
+    if (property.userData?.allowedModes !== undefined) {
+        return;
+    }
+    const options = fieldsOf(property)?.mode?.enumList;
+    if (!Array.isArray(options)) {
+        return;
+    }
+    const allowedModes = names.map(name => options.find(entry => entry?.name === name)?.value);
+    if (allowedModes.every(value => typeof value === 'number')) {
+        property.userData = { ...property.userData, allowedModes };
+        applyRangeInspectorMetadata(property);
+    }
+}
+
 function hide(property: IProperty | undefined): void {
     if (property) {
         property.visible = false;
@@ -102,5 +135,13 @@ export function applyParticleInspectorMetadata(component: IComponent): void {
         apply3DMetadata(component);
     } else if (component.type === 'cc.ParticleSystem2D' || component.extends?.includes('cc.ParticleSystem2D')) {
         apply2DMetadata(component);
+    } else if (component.type === 'cc.Line' || component.extends?.includes('cc.Line')) {
+        const { width, color } = component.value as PropertyMap;
+        if (width?.type === 'cc.CurveRange') {
+            applyLegacyLineModes(width, ['Constant', 'Curve']);
+        }
+        if (color?.type === 'cc.GradientRange') {
+            applyLegacyLineModes(color, ['Color', 'Gradient']);
+        }
     }
 }

@@ -24,7 +24,7 @@ export const TextureCubeHandler: AssetHandler = {
         generateMenuInfo() {
             return [
                 {
-                    label: 'i18n:ENGINE.assets.newCubeMap',
+                    label: 'i18n:assets.create_asset.texture_cube',
                     fullFileName: 'cubemap.cubemap',
                     template: 'db://internal/default_file_content/texture-cube/default.cubemap',
                     name: 'default',

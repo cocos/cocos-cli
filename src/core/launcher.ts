@@ -6,7 +6,7 @@ import { startServer } from '../server';
 import { GlobalConfig, GlobalPaths } from '../global';
 import { ensureProjectOwnership, releaseProjectOwnership, ProjectBackendError, type ProjectBackendLease } from './project-backend/ownership';
 import { IMPORT_PACKS } from './project-backend/runtime';
-import { importPackModule, loadPack, resolvePackOrder } from './packs';
+import { importPackModule, loadPack, packEngineParts, resolvePackOrder } from './packs';
 
 /**
  * HTTP 服务启动之后再启动的包。
@@ -55,7 +55,9 @@ export default class Launcher {
         const { selectProjectEngine } = await import('./engine/selection');
         const selectedEngine = await selectProjectEngine(this.projectPath, this.options.enginePath);
         const { checkEngineCompatibility } = require('../../workflow/engine-compatibility');
-        checkEngineCompatibility(selectedEngine, GlobalPaths.workspace, 'web');
+        // 按分包下载的引擎，浏览器用的那份编辑器引擎要到启动预览和场景时才装，这里先不要求
+        const { describeEngineParts } = await import('./engine/parts');
+        checkEngineCompatibility(selectedEngine, GlobalPaths.workspace, describeEngineParts(selectedEngine.path).managed ? 'runtime' : 'web');
         // 初始化项目信息
         const { default: Project } = await import('./project');
         await Project.open(this.projectPath);
@@ -65,6 +67,9 @@ export default class Launcher {
 
     /** 按依赖顺序启动这些包，以及它们依赖的、还没启动的包 */
     private async startPacks(names: readonly string[], options: Record<string, Record<string, unknown>> = {}) {
+        // 先把这些包要读的引擎分包装齐
+        const { ensureEngineParts } = await import('./engine/parts');
+        await ensureEngineParts(packEngineParts(names));
         for (const name of resolvePackOrder(names)) {
             if (this.startedPacks.includes(name)) continue;
             const pack = await loadPack(name);

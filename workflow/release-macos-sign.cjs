@@ -2,6 +2,7 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const os = require('node:os');
 const { execFileSync } = require('node:child_process');
 
 const MACHO_BE_MAGICS = new Set([
@@ -285,7 +286,62 @@ function selectNotarizationTargets(targets) {
     return selected;
 }
 
+function hasNotarizationCredentials(env) {
+    return ['APPLE_ID', 'APPLE_PASSWORD', 'APPLE_TEAM_ID'].every(name => env[name]?.trim());
+}
+
+async function notarizeNativeBinaries(extensionDir, binaryFiles, { required = false } = {}) {
+    if (!hasNotarizationCredentials(process.env)) {
+        if (required) throw new Error('Missing Apple notarization credentials');
+        console.log('Skipping notarization (not configured)');
+        return;
+    }
+    const { APPLE_ID: appleId, APPLE_PASSWORD: appPassword, APPLE_TEAM_ID: teamId } = process.env;
+    const { spawnSync } = require('node:child_process');
+    const { create7ZipArchive } = require('./utils');
+    console.log('Starting notarization for native binaries...');
+    const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'cocos-notarize-'));
+    const tempZipPath = path.join(workspace, 'binaries.zip');
+    const tempDir = path.join(workspace, 'files');
+
+    try {
+        await fs.mkdir(tempDir);
+        const notarizationTargets = selectNotarizationTargets(binaryFiles);
+        for (const binaryFile of notarizationTargets) {
+            const relativePath = path.relative(extensionDir, binaryFile);
+            const targetPath = path.join(tempDir, relativePath);
+            await fs.mkdir(path.dirname(targetPath), { recursive: true });
+            await fs.cp(binaryFile, targetPath, { recursive: true, verbatimSymlinks: true });
+        }
+
+        await create7ZipArchive(tempDir, tempZipPath, {
+            compressionLevel: 9,
+            format: 'zip',
+            exclude: ['*.DS_Store'],
+            preserveSymlinks: true
+        });
+
+        console.log('Submitting notarization request...');
+        // Never include the password-bearing command line in an exception or CI log.
+        const result = spawnSync('xcrun', ['notarytool', 'submit', tempZipPath, '--apple-id', appleId,
+            '--password', appPassword, '--team-id', teamId, '--wait', '--output-format', 'json'],
+        { stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', timeout: 6000000 });
+        if (result.status !== 0) throw new Error('notarytool failed: ' + (result.error?.code ?? result.signal ?? result.status));
+
+        let status;
+        try { status = JSON.parse(result.stdout).status; } catch { throw new Error('Invalid notarytool response'); }
+        if (status !== 'Accepted') throw new Error('notarytool status: ' + status);
+        console.log('Native binary notarization completed');
+    } catch (error) {
+        throw new Error('Notarization failed: ' + error.message, { cause: error });
+    } finally {
+        await fs.rm(workspace, { recursive: true, force: true });
+    }
+}
+
 module.exports = {
+    hasNotarizationCredentials,
+    notarizeNativeBinaries,
     isMachOBinary,
     findNativeBinaries,
     signBinaryFile,

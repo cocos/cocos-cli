@@ -13,7 +13,7 @@ export const PhysicsMaterialHandler: AssetHandler = {
         generateMenuInfo() {
             return [
                 {
-                    label: 'i18n:ENGINE.assets.newPhysicsMaterial',
+                    label: 'i18n:assets.create_asset.physics_material',
                     fullFileName: 'physics-material.pmtl',
                     template: 'db://internal/default_file_content/physics-material/default.pmtl',
                     group: 'material',

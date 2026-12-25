@@ -405,18 +405,22 @@ describe('configuration metadata', () => {
 
     it('should localize dynamic engine feature metadata only after Engine.init registers engine i18n', async () => {
         const runtime = await loadFreshRuntime();
-        runtime.i18n.setLanguage('en');
-        const { getEngineDynamicConfigContribution } = jest.requireActual('../../engine/dynamic-metadata') as typeof import('../../engine/dynamic-metadata');
-        const getIncludeModuleDescriptions = () => (
-            ((getEngineDynamicConfigContribution({
+        await runtime.i18n.setLanguage('en');
+        const { getEngineDynamicConfigMetadata } = jest.requireActual('../../engine/dynamic-metadata') as typeof import('../../engine/dynamic-metadata');
+        const { translateEngineDisplayText } = jest.requireActual<typeof import('../../engine/i18n')>('../../engine/i18n');
+        const getIncludeModuleDescriptions = () => {
+            const { includeModules } = getEngineDynamicConfigMetadata({
                 engineRoot: TestGlobalEnv.engineRoot,
                 fallbackConfig: {
                     includeModules: ['2d'],
                     flags: { LOAD_SPINE_MANUALLY: false },
                     macroConfig: { ENABLE_TILEDMAP_CULLING: true },
                 },
-            }).metadata.includeModules.items as any)?.enumDescriptions ?? []) as string[]
-        );
+            }, value => translateEngineDisplayText(runtime.i18n, value), runtime.i18n._lang);
+            const items = includeModules.items;
+            if (!items || Array.isArray(items)) throw new Error('Expected module options');
+            return items.enumDescriptions ?? [];
+        };
 
         expect(getIncludeModuleDescriptions()).not.toContain('Core - Cocos Creator core functionalities.');
 

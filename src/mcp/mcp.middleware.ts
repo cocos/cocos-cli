@@ -67,7 +67,7 @@ export class McpMiddleware {
         this.projectPathProvider = typeof projectPath === 'function' ? projectPath : () => projectPath;
         const initialFormatMode = resolveMcpFormatMode(this.getProjectPath());
         this.customTools = createTsceneMcpTools(() => this.getProjectPath());
-        this.contributions = loadPackContributions<new () => McpContribution>('mcp').map(Contribution => new Contribution());
+        this.contributions = loadPackContributions<new () => McpContribution>('mcp').map(({ contribution: Contribution }) => new Contribution());
         // 创建 MCP server
         this.server = new McpServer({
             name: 'cocos-cli',

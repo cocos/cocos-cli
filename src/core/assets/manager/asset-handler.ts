@@ -6,6 +6,7 @@ import lodash from 'lodash';
 import fg from 'fast-glob';
 
 import i18n from '../../base/i18n';
+import { translateMixedDisplayText } from '../../engine/i18n';
 import { IAsset, IExportData } from '../@types/protected/asset';
 import { AssetHandler, CustomHandler, CustomAssetHandler, ICreateMenuInfo, CreateAssetOptions, IExportOptions, IAssetConfig, ImporterHook, ThumbnailInfo, ThumbnailSize, IUerDataConfigItem } from '../@types/protected/asset-handler';
 import type { AssetHandlerInfo } from '../asset-handler/config';
@@ -13,6 +14,7 @@ import assetConfig from '../asset-config';
 import { copyPath, createDirectoryPath, writePath } from './filesystem';
 import { extensionForKind, isTextSceneFile, sceneKindOfAny, type SceneKind } from '../../tscene/format-registry';
 import eol from 'eol';
+import { translateCreateMenuInfo, userTemplateMenu } from '../create-menu';
 import { createAssetPropertySchemaMap } from '../property-schema';
 import type { AssetPropertySchemaMap } from '../@types/public';
 
@@ -311,7 +313,7 @@ class AssetHandlerManager {
             const createMenu = await this.getCreateMenuByName(importer);
             result.push(...createMenu);
         }
-        return result.map((item) => translateCreateMenuInfo(item));
+        return result.map(translateCreateMenuInfo);
     }
 
     /**
@@ -352,8 +354,7 @@ class AssetHandlerManager {
                         return basename(templatePath) === basename(info.template!);
                     });
                     if (userTemplateIndex !== -1) {
-                        info = JSON.parse(JSON.stringify(info));
-                        info.template = templates[userTemplateIndex];
+                        info = { ...info, template: templates[userTemplateIndex] };
                         templates.splice(userTemplateIndex, 1);
                     }
                 }
@@ -363,12 +364,7 @@ class AssetHandlerManager {
             // 与默认模板非同名的模板文件为用户自定义模板
             if (templates.length && createMenu.length) {
                 templates.forEach((templatePath) => {
-                    createMenu.push(patchHandler({
-                        label: basename(templatePath, extname(templatePath)),
-                        template: templatePath,
-                        name: basename(templatePath, extname(templatePath)),
-                        fullFileName: basename(templatePath, extname(templatePath)),
-                    }, importer, extensions));
+                    createMenu.push(patchHandler(userTemplateMenu(templatePath), importer, extensions));
                 });
             }
 
@@ -765,12 +761,8 @@ function translateAssetConfigText(value: string | undefined): string | undefined
         return value;
     }
 
-    const translated = i18n.transI18nName(value);
-    if (translated && translated !== value) {
-        return translated;
-    }
-
-    return key;
+    const translated = translateMixedDisplayText(i18n, value);
+    return translated !== value ? translated : key;
 }
 
 function patchHandler(info: ICreateMenuInfo, handler: string, extensions: string[]) {
@@ -842,12 +834,6 @@ async function queryUserTemplates(templateDir: string, followSymbolicLinks: bool
 
 function getUserTemplateDir(importer: string) {
     return join(AssetHandlerManager.createTemplateRoot, importer);
-}
-
-function translateCreateMenuInfo(info: ICreateMenuInfo): ICreateMenuInfo {
-    const translated = { ...info };
-    translated.label = i18n.transI18nName(translated.label);
-    return translated;
 }
 
 async function afterCreateAsset(paths: string | string[], options: CreateAssetOptions) {

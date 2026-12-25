@@ -1,7 +1,7 @@
 'use strict';
 
 import { IPlatformBuildPluginConfig } from '../../../@types/protected';
-import { commonOptions } from '../../native-common';
+import { commonOptions, baseNativeCommonOptions } from '../../native-common';
 
 const config: IPlatformBuildPluginConfig = {
     ...commonOptions,
@@ -30,6 +30,11 @@ const config: IPlatformBuildPluginConfig = {
         },
     },
     options: {
+        // 平台面板直接声明脚本加密及任务调度选项，供 PinK 生成可见字段。
+        encrypted: { ...baseNativeCommonOptions.encrypted, hidden: false },
+        xxteaKey: { ...baseNativeCommonOptions.xxteaKey, hidden: false },
+        compressZip: { ...baseNativeCommonOptions.compressZip, hidden: false },
+        JobSystem: { ...baseNativeCommonOptions.JobSystem, hidden: false },
         swappy: {
             label: 'i18n:google-play.options.swappy',
             type: 'boolean',
@@ -67,7 +72,7 @@ const config: IPlatformBuildPluginConfig = {
                 gles3: true,
                 gles2: true,
             },
-            hidden: true,
+            hidden: false,
         },
         packageName: {
             label: 'i18n:google-play.options.package_name',
@@ -91,7 +96,8 @@ const config: IPlatformBuildPluginConfig = {
             type: 'array',
             items: { type: 'string' },
             default: ['arm64-v8a'],
-            hidden: true,
+            // 通过平台配置显示原生引擎架构选择。
+            hidden: false,
         },
         useDebugKeystore: {
             label: 'i18n:google-play.KEYSTORE.use_debug_keystore',
@@ -122,7 +128,7 @@ const config: IPlatformBuildPluginConfig = {
             label: 'i18n:google-play.options.resizeable_activity',
             type: 'boolean',
             default: true,
-            hidden: true,
+            hidden: false,
         },
         maxAspectRatio: {
             label: 'i18n:google-play.options.max_aspect_ratio',
@@ -160,7 +166,7 @@ const config: IPlatformBuildPluginConfig = {
                 landscapeRight: true,
                 landscapeLeft: true,
             },
-            hidden: true,
+            hidden: false,
         },
         appBundle: {
             label: 'i18n:google-play.options.app_bundle',
@@ -177,19 +183,19 @@ const config: IPlatformBuildPluginConfig = {
             label: 'i18n:google-play.options.google_play_billing',
             type: 'boolean',
             default: true,
-            hidden: true,
+            hidden: false,
         },
         inputSDK: {
             label: 'i18n:google-play.options.input_sdk',
             type: 'boolean',
             default: false,
-            hidden: true,
+            hidden: false,
         },
         remoteUrl: {
             label: 'i18n:google-play.options.remoteUrl',
             type: 'string',
             default: '',
-            hidden: true,
+            hidden: false,
         },
         playGames: {
             type: 'boolean',

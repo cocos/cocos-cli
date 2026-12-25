@@ -7,7 +7,7 @@ jest.mock('../../assets/manager/asset', () => ({
 }));
 jest.mock('../../engine', () => ({ Engine: {} }));
 
-import { checkStartScene } from '../share/common-options-validator';
+import { checkStartScene, getDefaultScenes, getDefaultStartScene } from '../share/common-options-validator';
 
 describe('check-options', () => {
     beforeEach(() => {
@@ -47,6 +47,83 @@ describe('check-options', () => {
         it('does not treat a matching path prefix as a containing bundle', () => {
             mockQueryAssets.mockReturnValue([{ url: 'db://assets/scene' }]);
             expect(checkStartScene('db://assets/scene-2d.scene')).toBe(true);
+        });
+    });
+
+    describe('getDefaultStartScene', () => {
+        it('returns undefined when every scene lives in a custom Asset Bundle', () => {
+            mockQueryAsset.mockImplementation((id: string) => (
+                id === 'bundled-scene-uuid' || id === 'db://assets/bundle-a/main.scene'
+                    ? { url: 'db://assets/bundle-a/main.scene', uuid: 'bundled-scene-uuid' }
+                    : undefined
+            ));
+            mockQueryAssets.mockImplementation((query: { ccType?: string; isBundle?: boolean; pattern?: string }) => {
+                if (query.isBundle) {
+                    return [{ url: 'db://assets/bundle-a' }];
+                }
+                if (query.ccType === 'cc.SceneAsset') {
+                    return [{
+                        url: 'db://assets/bundle-a/main.scene',
+                        uuid: 'bundled-scene-uuid',
+                    }];
+                }
+                return [];
+            });
+
+            expect(getDefaultScenes()).toEqual([{
+                url: 'db://assets/bundle-a/main.scene',
+                uuid: 'bundled-scene-uuid',
+                bundle: 'db://assets/bundle-a',
+            }]);
+            expect(getDefaultStartScene()).toBeUndefined();
+            expect(checkStartScene('bundled-scene-uuid')).toBeInstanceOf(Error);
+        });
+
+        it('prefers a scene outside custom Asset Bundles', () => {
+            mockQueryAssets.mockImplementation((query: { ccType?: string; isBundle?: boolean }) => {
+                if (query.isBundle) {
+                    return [{ url: 'db://assets/bundle-a' }];
+                }
+                if (query.ccType === 'cc.SceneAsset') {
+                    return [
+                        { url: 'db://assets/bundle-a/main.scene', uuid: 'bundled-scene-uuid' },
+                        { url: 'db://assets/start.scene', uuid: 'main-scene-uuid' },
+                    ];
+                }
+                return [];
+            });
+
+            expect(getDefaultStartScene()).toBe('main-scene-uuid');
+            // Preview boot uses the same prefer-non-bundled rule.
+            expect(getDefaultStartScene() || getDefaultScenes()[0]?.uuid || '').toBe('main-scene-uuid');
+        });
+    });
+
+    describe('preview boot start scene selection', () => {
+        it('falls back to the first project scene when every scene is bundled', () => {
+            mockQueryAssets.mockImplementation((query: { ccType?: string; isBundle?: boolean; pattern?: string }) => {
+                if (query.isBundle) {
+                    return [{ url: 'db://assets/bundle-a' }];
+                }
+                if (query.ccType === 'cc.SceneAsset') {
+                    return [{
+                        url: 'db://assets/bundle-a/main.scene',
+                        uuid: 'bundled-scene-uuid',
+                    }];
+                }
+                return [];
+            });
+
+            expect(getDefaultStartScene()).toBeUndefined();
+            const previewBoot = getDefaultStartScene() || getDefaultScenes()[0]?.uuid || '';
+            expect(previewBoot).toBe('bundled-scene-uuid');
+            // Boot consumer must request a concrete scene asset, never /scene/.json.
+            expect(`/scene/${previewBoot}.json`).toBe('/scene/bundled-scene-uuid.json');
+        });
+
+        it('returns empty when the project has no scene assets', () => {
+            mockQueryAssets.mockReturnValue([]);
+            expect(getDefaultStartScene() || getDefaultScenes()[0]?.uuid || '').toBe('');
         });
     });
 });

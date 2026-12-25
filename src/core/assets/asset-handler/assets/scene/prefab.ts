@@ -47,7 +47,7 @@ export const PrefabHandler: AssetHandler = {
             const ext = useText ? TEXT_PREFAB_EXT : '.prefab';
             return [
                 {
-                    label: 'i18n:ENGINE.assets.newPrefab',
+                    label: 'i18n:assets.create_asset.prefab',
                     fullFileName: `Node${ext}`,
                     template: `db://internal/default_file_content/${PrefabHandler.name}/default.prefab`,
                     group: 'scene',

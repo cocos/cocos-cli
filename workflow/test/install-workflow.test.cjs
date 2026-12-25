@@ -110,7 +110,7 @@ test('compiled CLI global paths honor local config when launched outside the CLI
     const ts = require('typescript');
     const source = fs.readFileSync(path.join(cliRoot, 'src/global.ts'), 'utf8');
     write(root, 'dist/global.js', ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText);
-    write(root, 'workflow/engine-path.js', fs.readFileSync(path.join(cliRoot, 'workflow/engine-path.js'), 'utf8'));
+    for (const file of ['engine-path.js', 'engine-parts.js']) write(root, `workflow/${file}`, fs.readFileSync(path.join(cliRoot, 'workflow', file), 'utf8'));
     write(root, 'config.local.json', { enginePath: '../external engine' });
     const output = execFileSync(process.execPath, ['-e', 'process.stdout.write(require(process.argv[1]).GlobalPaths.enginePath)', path.join(root, 'dist/global.js')], { cwd: os.tmpdir(), encoding: 'utf8' });
     assert.equal(output, path.resolve(root, '../external engine'));
@@ -143,7 +143,7 @@ test('published SDK installs and compiles only an explicitly configured engine s
     const cliRoot = path.resolve(__dirname, '../..');
     const { scripts } = JSON.parse(fs.readFileSync(path.join(cliRoot, 'package.json'), 'utf8'));
     write(cli, 'package.json', { name: 'cocos-sdk-install-test', version: '1.0.0', private: true, scripts: { postinstall: scripts.postinstall } });
-    for (const file of ['postinstall', 'utils', 'engine-path', 'install-engine', 'compiler-engine']) {
+    for (const file of ['postinstall', 'utils', 'engine-path', 'engine-parts', 'engine-compatibility', 'install-engine', 'compiler-engine']) {
         const script = `workflow/${file}.js`;
         write(cli, script, fs.readFileSync(path.join(cliRoot, script), 'utf8'));
     }
@@ -303,7 +303,7 @@ test('init:update stashes each checkout, updates a tag and a branch, and leaves 
     write(external, 'tracked.txt', 'external change');
     const script = require('../../package.json').scripts['init:update'];
     write(root, 'package.json', { private: true, scripts: { 'init:update': script } });
-    for (const name of ['init.js', 'update-repo.js', 'engine-path.js']) {
+    for (const name of ['init.js', 'update-repo.js', 'engine-path.js', 'engine-parts.js']) {
         write(root, 'workflow/' + name, fs.readFileSync(path.join(__dirname, '..', name), 'utf8'));
     }
     write(root, 'workflow/install-engine.js', 'exports.installEngine = async () => console.log("install called");');
@@ -488,6 +488,19 @@ test('explicit engine install uses local path and refuses prepared SDKs', async 
     write(engine, 'engine-sdk.json', '{}');
     await assert.rejects(installEngine({ root, run }), /prepared Engine SDK/);
     assert.equal(calls.length, 1);
+});
+
+test('release excludes packaging rules and PinK validation but keeps platform entries and translations', async t => {
+    const root = fixture(t);
+    const rules = fs.readFileSync(path.resolve(__dirname, '../../.vscodeignore'), 'utf8');
+    const ignore = rules.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+    const runtimeFiles = ['packages/platforms/demo/loader/pink-2.cjs', 'packages/platforms/demo/package.nls.zh.json'];
+    write(root, '.vscodeignore', rules);
+    write(root, 'workflow/pink-build-entries.cjs');
+    for (const file of runtimeFiles) write(root, file);
+
+    const { files } = await collectReleaseFiles(root, ignore);
+    assert.deepEqual(files.sort(), runtimeFiles);
 });
 
 test('release copies only matching host tools and keeps shared tools and target plugins', async t => {

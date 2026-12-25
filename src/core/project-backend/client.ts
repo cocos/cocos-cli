@@ -47,9 +47,18 @@ async function waitReady(project: string, options: StartProjectBackendOptions): 
 /** Start a separate backend with a dynamically assigned control endpoint. */
 export async function startProjectBackend(project: string, options: StartProjectBackendOptions = {}): Promise<ProjectBackendDescriptor> {
     project = await canonicalProject(project);
+    const { default: i18n } = await import('../base/i18n');
+    // Only seed a new owner. Connecting to a running backend must not change its language.
+    const startup = {
+        port: options.port,
+        allowedOrigins: options.allowedOrigins,
+        language: i18n._lang,
+        sceneWorker: options.sceneWorker,
+        sceneIdleMs: options.sceneIdleMs,
+    };
     // Launch the built entry even when the SDK caller itself is running TypeScript sources.
     const entry = join(__dirname, '../../../dist/core/project-backend/entry.js');
-    const child = spawn(options.executable ?? process.execPath, [entry, project, JSON.stringify({ port: options.port, allowedOrigins: options.allowedOrigins, sceneWorker: options.sceneWorker, sceneIdleMs: options.sceneIdleMs })], {
+    const child = spawn(options.executable ?? process.execPath, [entry, project, JSON.stringify(startup)], {
         detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
     });

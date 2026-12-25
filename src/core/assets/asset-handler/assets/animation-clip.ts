@@ -20,7 +20,7 @@ const AnimationHandler: AssetHandler = {
         generateMenuInfo() {
             return [
                 {
-                    label: 'i18n:ENGINE.assets.newAnimation',
+                    label: 'i18n:assets.create_asset.animation_clip',
                     fullFileName: 'animation.anim',
                     template: `db://internal/default_file_content/${AnimationHandler.name}/default.anim`,
                     group: 'animation',

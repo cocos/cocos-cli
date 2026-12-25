@@ -2,6 +2,7 @@ const mockBuilderConfigInit = jest.fn(async () => undefined);
 const mockPluginManagerInit = jest.fn(async () => undefined);
 const mockRegister = jest.fn(async () => undefined);
 const mockRegisterAllPlatform = jest.fn(async () => undefined);
+const mockUseExternalDiscovery = jest.fn();
 const mockMiddlewareRegister = jest.fn();
 const mockBuildMiddleware = {};
 
@@ -17,6 +18,7 @@ jest.mock('../manager/plugin', () => ({
         init: mockPluginManagerInit,
         register: mockRegister,
         registerAllPlatform: mockRegisterAllPlatform,
+        useExternalDiscovery: mockUseExternalDiscovery,
     },
 }));
 
@@ -66,6 +68,8 @@ describe('builder init', () => {
 
     it('external discovery initializes services without scanning or registering defaults', async () => {
         await init({ discovery: 'external' });
+        // 之后遇到宿主没注册的平台，也不去扫本机目录、不下载组件
+        expect(mockUseExternalDiscovery).toHaveBeenCalledTimes(1);
         expect(mockBuilderConfigInit).toHaveBeenCalledTimes(1);
         expect(mockMiddlewareRegister).toHaveBeenCalledWith('Build', mockBuildMiddleware);
         expect(mockPluginManagerInit).not.toHaveBeenCalled();

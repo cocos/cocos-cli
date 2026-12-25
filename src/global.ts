@@ -3,7 +3,10 @@
  */
 
 import { join, relative } from 'path';
-const { resolveEnginePath } = require('../workflow/engine-path') as { resolveEnginePath: (root: string, explicitPath?: string) => string };
+const { resolveEnginePath, resolveRuntimeEnginePath } = require('../workflow/engine-path') as {
+    resolveEnginePath: (root: string, explicitPath?: string) => string;
+    resolveRuntimeEnginePath: (root: string, explicitPath?: string) => string;
+};
 
 export interface EngineSelection {
     path: string;
@@ -34,7 +37,7 @@ export function activateEngine(selection: EngineSelection) {
 export const GlobalPaths = {
     staticDir: join(__dirname, '../static'),
     workspace: join(__dirname, '..'),
-    get enginePath() { return selectedEngine?.path ?? resolveEnginePath(join(__dirname, '..'), engineOverride); },
+    get enginePath() { return selectedEngine?.path ?? resolveRuntimeEnginePath(join(__dirname, '..'), engineOverride); },
 };
 
 /**

@@ -8,7 +8,7 @@ import { DefaultGltfAssetFinder } from './asset-finder';
 import { loadAssetSync } from '../utils/load-asset-sync';
 import { glTfReaderManager } from './reader-manager';
 
-import { getDependUUIDList, i18nTranslate, mergeMeta } from '../../utils';
+import { getDependUUIDList, i18nTranslate } from '../../utils';
 import { parse } from 'url';
 import { AssetHandler } from '../../../@types/protected';
 import assetDBManager from '../../../manager/asset-db';
@@ -98,8 +98,7 @@ export const GltfMaterialHandler: AssetHandler = {
 
             try {
                 fbxMeta.userData.materials[materialUuid] = typeof content === 'string' ? JSON.parse(content) : content;
-                mergeMeta(asset.meta, fbxMeta);
-                await asset.save();
+                await asset.parent.save();
             } catch (e) {
                 console.error(`Save materials({asset(${materialUuid})} data to fbx {asset(${asset.parent.uuid})} failed!`);
                 console.error(e);

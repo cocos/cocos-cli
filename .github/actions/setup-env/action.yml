@@ -5,6 +5,9 @@ inputs:
   prepare-engine-source:
     description: Prepare the development Engine source and compile it
     default: 'true'
+  cache-engine-compile:
+    description: Reuse Editor and Web quick compilation outputs for PR checks
+    default: 'false'
 
 runs:
   using: 'composite'
@@ -49,16 +52,29 @@ runs:
         path: ${{ steps.npm-config.outputs.path }}
         key: ${{ steps.npm-cache.outputs.cache-primary-key }}
 
-    - name: Test SDK install and packaging workflows
+    - name: Test SDK workflows and fetch PR engine source
       shell: bash
+      env:
+        FETCH_IN_PARALLEL: ${{ inputs.prepare-engine-source == 'true' && github.event_name == 'pull_request' }}
       run: |
-        npm run test:install-workflow
-        npm run test:pack-sdk
-        npm run test:engine-compatibility
-        npm run test:pack-boundaries
+        # These suites use isolated fixtures. Do not install engine dependencies until both finish.
+        if [[ "$FETCH_IN_PARALLEL" == true ]]; then
+          npm run update:repos &
+          fetch_pid=$!
+        fi
+        tests=0
+        npm run test:install-workflow &&
+          npm run test:pack-sdk &&
+          npm run test:engine-compatibility &&
+          npm run test:pack-boundaries &&
+          npm run test:engine-parts || tests=$?
+        if [[ "$FETCH_IN_PARALLEL" == true ]]; then
+          wait "$fetch_pid" || exit $?
+        fi
+        exit "$tests"
 
     - name: Fetch engine source explicitly
-      if: inputs.prepare-engine-source == 'true'
+      if: inputs.prepare-engine-source == 'true' && github.event_name != 'pull_request'
       shell: bash
       run: npm run update:repos
 
@@ -67,12 +83,64 @@ runs:
       shell: bash
       run: npm run install:engine
 
+    - name: Resolve engine compilation inputs
+      id: engine-inputs
+      if: inputs.prepare-engine-source == 'true' && inputs.cache-engine-compile == 'true'
+      shell: bash
+      run: |
+        # Tags can move. Use both resolved commits and the lockfile after engine installation.
+        engine=$(git -C packages/engine rev-parse HEAD)
+        external=$(git -C packages/engine/native/external rev-parse HEAD)
+        if [[ -s packages/engine/package-lock.json ]]; then
+          echo "revision=$engine-$external" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Restore engine compilation
+      id: engine-cache
+      if: steps.engine-inputs.outputs.revision != ''
+      uses: actions/cache/restore@v4
+      with:
+        path: packages/engine/bin/.cache/dev-cli
+        key: quick-compile-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.npm-config.outputs.node }}-${{ steps.engine-inputs.outputs.revision }}-${{ hashFiles('repo.json', 'package.json', 'package-lock.json', 'packages/engine/package-lock.json', 'packages/engine-compiler/src/**', 'packages/engine-compiler/tsconfig.json', 'workflow/compiler-engine.js', 'workflow/install-engine.js', 'workflow/setup-dev.js') }}
+
+    - name: Check both engine targets
+      id: engine-ready
+      if: steps.engine-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        cache=packages/engine/bin/.cache/dev-cli
+        for file in VERSION {editor,web}/{loader.js,import-map.json,bundled/index.js}; do
+          if [[ ! -s "$cache/$file" ]]; then
+            echo "::warning::Missing $file in engine cache, rebuilding both targets"
+            exit 0
+          fi
+        done
+        echo "ready=true" >> "$GITHUB_OUTPUT"
+
     - name: Prepare engine and CLI explicitly
-      if: inputs.prepare-engine-source == 'true'
+      if: inputs.prepare-engine-source == 'true' && steps.engine-ready.outputs.ready != 'true'
       shell: bash
       env:
         COCOS_STRICT_TOOL_DOWNLOADS: 'true'
       run: npm run setup:dev -- --force
+
+    - name: Prepare CLI with precompiled engine
+      if: steps.engine-ready.outputs.ready == 'true'
+      shell: bash
+      env:
+        COCOS_STRICT_TOOL_DOWNLOADS: 'true'
+      run: |
+        # The CLI also ships the compiler itself. Only skip its two QuickCompiler invocations.
+        node node_modules/typescript/bin/tsc -p packages/engine-compiler
+        node .github/actions/setup-env/restore-engine-adapters.cjs
+        npm run setup:cli -- --force
+
+    - name: Save engine compilation
+      if: steps.engine-inputs.outputs.revision != '' && steps.engine-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: packages/engine/bin/.cache/dev-cli
+        key: ${{ steps.engine-cache.outputs.cache-primary-key }}
 
     - name: Save platform tools
       if: inputs.prepare-engine-source == 'true' && steps.tools-cache.outputs.cache-hit != 'true'

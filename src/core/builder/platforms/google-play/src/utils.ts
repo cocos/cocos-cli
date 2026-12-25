@@ -38,7 +38,7 @@ export async function checkAndroidAPILevels(value: number, options: IGooglePlayI
         res.fixedValue = 23;
         return res;
     }
-    if ((options.packages as any).native?.JobSystem === 'tbb' && APIVersion < 21) {
+    if (options.packages['google-play'].JobSystem === 'tbb' && APIVersion < 21) {
         res.valid = false;
         res.level = 'error';
         res.message = 'When TBB is enabled, the minimum API Level required is 21.';

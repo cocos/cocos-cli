@@ -45,7 +45,7 @@ export const SceneHandler: AssetHandler = {
             const ext = useText ? TEXT_SCENE_EXT : '.scene';
             return ['3d', '2d', 'quality'].map((name) => ({
                 group: 'scene',
-                label: `i18n:ENGINE.assets.newScene.${name}`,
+                label: `i18n:assets.create_asset.scene.${name}`,
                 name,
                 fullFileName: name === '3d' ? `scene${ext}` : `scene-${name}${ext}`,
                 template: `${templateDir}/${name}.scene`,
