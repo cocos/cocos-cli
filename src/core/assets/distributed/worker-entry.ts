@@ -6,6 +6,7 @@ import { map as assetDbGlobalMap } from '@cocos/asset-db/dist/libs/manager';
 import { GlobalPaths } from '../../../global';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { LazyDiskPathMap, LazyDiskStats, LazyDiskUuidMap } from './lazy-disk-prescan';
+import { LazyUuidSourceIndexFile } from './lazy-uuid-index';
 import { prepareWorkerInputMeta, prepareNodeIpcMeta, prepareNodeDataEntry } from './job-meta-transfer';
 import assetDBManager from '../manager/asset-db';
 import assetHandlerManager from '../manager/asset-handler';
@@ -108,6 +109,39 @@ function setupWorkerDB(rec: { name: string; options: Record<string, unknown> }):
 }
 
 const lazyDiskWorkerStats: LazyDiskStats = { lazyMetaLoads: 0, lazyMetaReadMs: 0, lazyMetaMisses: 0, fullMaterializeCalls: 0 };
+
+let resolveLazyUuidIndexPath!: (filePath: string) => void;
+const lazyUuidIndexNotifyPromise = new Promise<string>((resolve) => {
+    resolveLazyUuidIndexPath = resolve;
+});
+let lazyUuidIndexDataPromise: Promise<LazyUuidSourceIndexFile | null> | null = null;
+
+async function loadLazyUuidSourceIndex(): Promise<LazyUuidSourceIndexFile | null> {
+    if (lazyUuidIndexDataPromise) return lazyUuidIndexDataPromise;
+    lazyUuidIndexDataPromise = (async () => {
+        let timer: NodeJS.Timeout | null = null;
+        const timeoutP = new Promise<string>((resolve) => {
+            timer = setTimeout(() => {
+                resolve('');
+            }, 15000);
+            timer.unref();
+        });
+        const filePath = await Promise.race([lazyUuidIndexNotifyPromise, timeoutP]);
+        if (timer) clearTimeout(timer);
+        if (!filePath) {
+            console.warn('[lazy-uuid-index] lazy-uuid-index notify timed out after 15s, fallback without uuid index map');
+            return null;
+        }
+        try {
+            const raw = await fs.promises.readFile(filePath, 'utf8');
+            return JSON.parse(raw) as LazyUuidSourceIndexFile;
+        } catch (err) {
+            console.warn(`[lazy-uuid-index] failed to read uuid index file ${filePath}, fallback without it: ${(err as Error)?.message || String(err)}`);
+            return null;
+        }
+    })();
+    return lazyUuidIndexDataPromise;
+}
 let lazyDiskBootLogged = false;
 
 async function prescanDbIndex(db: WorkerDB): Promise<void> {
@@ -122,7 +156,13 @@ async function prescanDbIndex(db: WorkerDB): Promise<void> {
     });
     if (isPerfSwitchEnabled('workerLazyDiskPrescan')) {
         const sources = metaFiles.map((metaPath) => metaPath.slice(0, -'.meta'.length));
-        const uuidMap = new LazyDiskUuidMap(lazyDiskWorkerStats);
+        const dbName = String(db.options.name);
+        const indexData = await loadLazyUuidSourceIndex();
+        const dbUuidMap = indexData && indexData.dbs && indexData.dbs[dbName] ? indexData.dbs[dbName] : undefined;
+        if (!dbUuidMap) {
+            console.warn(`[lazy-uuid-index] prebuilt uuid index missing for db ${dbName}; uuid2asset resolves only via materialized or known entries`);
+        }
+        const uuidMap = new LazyDiskUuidMap(new Map<string, string>(dbUuidMap ? Object.entries(dbUuidMap) : []));
         const pathMap = new LazyDiskPathMap(db, uuidMap, lazyDiskWorkerStats);
         uuidMap.bindPathMap(pathMap);
         pathMap.loadSources(sources);
@@ -477,6 +517,8 @@ process.on('message', (msg: { type: string; payload?: DistributedWorkerInitPaylo
     }
     if (msg.type === 'prescan-snapshot') {
         resolvePrescanSnapshot(msg.path || '');
+    } else if (msg.type === 'lazy-uuid-index') {
+        resolveLazyUuidIndexPath(msg.path || '');
     } else if (msg.type === 'init-dbs' && msg.dbs) {
         const dbsList = msg.dbs;
         void (async () => {

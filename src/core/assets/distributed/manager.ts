@@ -10,6 +10,7 @@ import { DistributedImportPool, getSerialPipelineInflightDepth, getPreImportDire
 import { estimateDistributedJobMs, estimateCalibratedDistributedJobMs } from './estimate-job-ms';
 import { getSmallFbxPreconvertPromise, getEarliestFbxPreconvertPromise, isSmallFbxPreconvertEnabled, isGiantFbxWorkerImportEnabled, MIN_EARLIEST_FBX_BYTES } from '../manager/fbx-earliest-preconvert';
 import { buildPrescanSnapshotEntries, writePrescanSnapshotAtomic, PrescanSnapshotData } from './prescan-snapshot';
+import { buildLazyUuidSourceIndex, writeLazyUuidSourceIndexAtomic } from './lazy-uuid-index';
 import { preparePoolJobMeta } from './job-meta-transfer';
 import {
     DistributedDBInfoPayload,
@@ -96,6 +97,19 @@ export function buildDistributedPoolPayload(
  * 此阶段 init payload 不带 dbs 且 deferDbSetup=true，worker 只跑 readOnly 核心初始化，不发 ready；
  * 等 assetDBManager.start() 调 startDistributedImport 时再下发 init-dbs 补齐数据库配置并完成 prescan 后发 ready。
  */
+function notifyWorkersLazyUuidIndex(pool: DistributedImportPool, message: { type: 'lazy-uuid-index'; path: string }): void {
+    const sender = (pool as unknown as { sendControlToAll?: (msg: unknown) => void }).sendControlToAll;
+    if (typeof sender !== 'function') {
+        console.warn('[lazy-uuid-index] pool has no sendControlToAll method (non-standard or mocked pool), skip sending uuid index control message');
+        return;
+    }
+    try {
+        sender.call(pool, message);
+    } catch (err) {
+        console.warn(`[lazy-uuid-index] send control message threw: ${(err as Error)?.message || String(err)}`);
+    }
+}
+
 export function startEarlyWorkerPoolCore(projectPath: string): void {
     if (!isPerfSwitchEnabled('earlyWorkerPoolBootstrap') || !isPerfSwitchEnabled('fastDistributedImport') || isPerfSwitchEnabled('distributedImport')) {
         return;
@@ -157,6 +171,8 @@ let giantFbxDelegatedCount = 0;
 let directoryPriorityBoostedCount = 0;
 let prescanSnapshotFileToCleanup: string | null = null;
 let prescanSnapshotWritePromise: Promise<void> | null = null;
+let lazyUuidIndexFileToCleanup: string | null = null;
+let lazyUuidIndexWritePromise: Promise<void> | null = null;
 let lagTimer: ReturnType<typeof setInterval> | null = null;
 const loopLag = { maxMs: 0, over100MsSum: 0, samples: 0 };
 
@@ -235,6 +251,8 @@ export function startDistributedImport(assetDBManager: unknown): void {
     loopLag.maxMs = 0; loopLag.over100MsSum = 0; loopLag.samples = 0;
     prescanSnapshotFileToCleanup = null;
     prescanSnapshotWritePromise = null;
+    lazyUuidIndexFileToCleanup = null;
+    lazyUuidIndexWritePromise = null;
     let lastTick = Date.now();
     lagTimer = setInterval(() => {
         const now = Date.now();
@@ -269,6 +287,23 @@ export function startDistributedImport(assetDBManager: unknown): void {
         pool.start(payload);
     }
     activePool = pool;
+
+    if (fast && isPerfSwitchEnabled('workerLazyDiskPrescan')) {
+        const indexPath = path.join(Project.path, 'temp', 'distributed-prescan', `lazy-uuid-index-${process.pid}.json`);
+        lazyUuidIndexFileToCleanup = indexPath;
+        lazyUuidIndexWritePromise = (async () => {
+            try {
+                const indexInputs = dbs.map(d => ({ name: d.name, target: String(d.options.target) }));
+                const data = await buildLazyUuidSourceIndex(indexInputs);
+                await writeLazyUuidSourceIndexAtomic(indexPath, data);
+                notifyWorkersLazyUuidIndex(pool, { type: 'lazy-uuid-index', path: indexPath });
+                console.log(`[lazy-uuid-index] main shared uuid-source index ready dbCount=${Object.keys(data.dbs).length}`);
+            } catch (err) {
+                console.warn(`[lazy-uuid-index] build/write failed, notifying workers to fallback without uuid index map: ${(err as Error)?.message || String(err)}`);
+                notifyWorkersLazyUuidIndex(pool, { type: 'lazy-uuid-index', path: '' });
+            }
+        })();
+    }
 
     if (buildSnapshotOnMain) {
         const snapshotPath = path.join(Project.path, 'temp', 'distributed-prescan', `prescan-${process.pid}.json`);
@@ -527,19 +562,32 @@ export async function stopDistributedImport(): Promise<void> {
             }
             prescanSnapshotWritePromise = null;
         }
-        if (prescanSnapshotFileToCleanup) {
-            const sp = prescanSnapshotFileToCleanup;
-            prescanSnapshotFileToCleanup = null;
+        if (lazyUuidIndexWritePromise) {
+            try {
+                await lazyUuidIndexWritePromise;
+            } catch (waitErr) {
+                console.warn(`[lazy-uuid-index] unexpected error awaiting index write task: ${(waitErr as Error)?.message || waitErr}`);
+            }
+            lazyUuidIndexWritePromise = null;
+        }
+        for (const cleanupItem of [
+            { path: prescanSnapshotFileToCleanup, tag: '[prescan-snapshot]' },
+            { path: lazyUuidIndexFileToCleanup, tag: '[lazy-uuid-index]' },
+        ]) {
+            if (!cleanupItem.path) continue;
+            const sp = cleanupItem.path;
             for (const targetFile of [sp, `${sp}.tmp`]) {
                 try {
                     fs.unlinkSync(targetFile);
                 } catch (err) {
                     if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-                        console.warn(`[prescan-snapshot] cleanup failed for ${targetFile}: ${(err as Error)?.message || err}`);
+                        console.warn(`${cleanupItem.tag} cleanup failed for ${targetFile}: ${(err as Error)?.message || err}`);
                     }
                 }
             }
         }
+        prescanSnapshotFileToCleanup = null;
+        lazyUuidIndexFileToCleanup = null;
         if (!poolLogged) {
             poolLogged = true;
             const wts = Object.values(timingStats.workers) as WorkerTimingSnapshot[];

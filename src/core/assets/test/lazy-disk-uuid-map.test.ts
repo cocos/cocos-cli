@@ -2,10 +2,11 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { extractRootUuidFromMetaText, LazyDiskPathMap, LazyDiskStats, LazyDiskUuidMap } from '../distributed/lazy-disk-prescan';
+import { buildLazyUuidSourceIndex, writeLazyUuidSourceIndexAtomic } from '../distributed/lazy-uuid-index';
 
 const nodeFs = require('fs') as typeof fs;
 
-describe('workerLazyDiskPrescan Wave 109 correctness fixes', () => {
+describe('workerLazyDiskPrescan Wave 109 prebuilt-index correctness', () => {
     function setupTempMetas(count = 4) {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'w109-lazy-uuid-'));
         const sources: string[] = [];
@@ -16,6 +17,7 @@ describe('workerLazyDiskPrescan Wave 109 correctness fixes', () => {
             const uuid = `0000000${i}-1111-4222-8333-44444444444${i}`;
             uuids.push(uuid);
             const meta = {
+                ver: '1.0.0',
                 uuid,
                 name: `asset_${i}`,
                 importer: 'image',
@@ -25,16 +27,17 @@ describe('workerLazyDiskPrescan Wave 109 correctness fixes', () => {
                 subMetas: { '6c48a': { uuid: `${uuid}@6c48a`, name: 'tex', id: '6c48a', importer: 'texture', subMetas: {}, userData: {} } },
                 userData: { wrapMode: 'repeat' },
             };
-            fs.writeFileSync(src + '.meta', JSON.stringify(meta, null, 2), 'utf8');
+            // 混合 pretty 2 空格 JSON 与紧凑单行 JSON 两种格式验证正则兼容性
+            fs.writeFileSync(src + '.meta', i % 2 === 0 ? JSON.stringify(meta, null, 2) : JSON.stringify(meta), 'utf8');
             sources.push(src);
         }
         return { dir, sources, uuids };
     }
 
-    function makePair(dir: string, sources: string[]) {
+    function makePairFromMap(dir: string, sources: string[], uuidToSource: Map<string, string>) {
         const stats: LazyDiskStats = { lazyMetaLoads: 0, lazyMetaReadMs: 0, lazyMetaMisses: 0, fullMaterializeCalls: 0 };
         const db = { options: { name: 'assets', target: dir }, dataManager: { get: () => 0, dataMap: {} } };
-        const uuidMap = new LazyDiskUuidMap(stats);
+        const uuidMap = new LazyDiskUuidMap(uuidToSource);
         const pathMap = new LazyDiskPathMap(db, uuidMap, stats);
         uuidMap.bindPathMap(pathMap);
         pathMap.loadSources(sources);
@@ -51,39 +54,49 @@ describe('workerLazyDiskPrescan Wave 109 correctness fixes', () => {
         expect(extractRootUuidFromMetaText('{"ver":"1.0.0"')).toBeUndefined();
     });
 
-    it('resolves arbitrary uuids on demand via uuid2asset.get/has without any boot meta reads and shares Asset instance with path2asset', () => {
-        const { dir, sources, uuids } = setupTempMetas(5);
-        const readSpy = jest.spyOn(nodeFs, 'readFileSync');
+    it('buildLazyUuidSourceIndex builds complete per-DB uuid->source map in one pass and LazyDiskUuidMap resolves all uuids with O(1) lookup and zero extra meta scans', async () => {
+        const { dir, sources, uuids } = setupTempMetas(6);
         try {
-            const { stats, uuidMap, pathMap } = makePair(dir, sources);
-            expect(readSpy).not.toHaveBeenCalled();
-            expect(stats.lazyMetaLoads).toBe(0);
+            const indexData = await buildLazyUuidSourceIndex([{ name: 'assets', target: dir }]);
+            expect(Object.keys(indexData.dbs)).toEqual(['assets']);
+            const dbMap = indexData.dbs['assets'];
+            for (let i = 0; i < uuids.length; i++) {
+                expect(dbMap[uuids[i]].replace(/\\/g, '/')).toBe(sources[i].replace(/\\/g, '/'));
+            }
 
-            const lastUuid = uuids[4];
-            const aLast = uuidMap.get(lastUuid);
-            expect(aLast).toBeDefined();
-            expect(aLast!.uuid).toBe(lastUuid);
-            expect(stats.lazyMetaLoads).toBe(1);
-            expect(stats.lazyUuidIndexBuilds).toBe(1);
-            expect(pathMap.get(sources[4])).toBe(aLast);
-            expect(pathMap.get(sources[0])).toBeDefined();
-            expect(stats.lazyMetaLoads).toBe(2);
+            const outFile = path.join(dir, 'uuid-index.json');
+            await writeLazyUuidSourceIndexAtomic(outFile, indexData);
+            expect(fs.existsSync(outFile)).toBe(true);
+            expect(fs.existsSync(outFile + '.tmp')).toBe(false);
 
-            const firstAsset = uuidMap.get(uuids[0])!;
-            expect(pathMap.get(sources[0])).toBe(firstAsset);
-            expect(uuidMap.has(uuids[0])).toBe(true);
-            expect(uuidMap.has('nonexistent-uuid')).toBe(false);
-            expect(uuidMap.get('nonexistent-uuid')).toBeUndefined();
+            const readSpy = jest.spyOn(nodeFs, 'readFileSync');
+            try {
+                const prebuilt = new Map<string, string>(Object.entries(dbMap));
+                const { stats, uuidMap, pathMap } = makePairFromMap(dir, sources, prebuilt);
+                expect(readSpy).not.toHaveBeenCalled();
 
-            expect(uuidMap.size).toBe(5);
-            expect(pathMap.size).toBe(5);
-            expect(stats.lazyUuidIndexBuilds).toBe(1);
+                const aLast = uuidMap.get(uuids[5])!;
+                expect(aLast).toBeDefined();
+                expect(aLast.uuid).toBe(uuids[5]);
+                // 预建索引查询后只读取被物化的那 1 个 .meta，不做任何全库 .meta 扫描
+                expect(readSpy).toHaveBeenCalledTimes(1);
+                expect(String(readSpy.mock.calls[0][0]).replace(/\\/g, '/')).toBe((sources[5] + '.meta').replace(/\\/g, '/'));
 
-            const iterCount = [...uuidMap.values()].length;
-            expect(iterCount).toBe(5);
-            expect(uuidMap.size).toBe(5);
+                expect(uuidMap.get(uuids[0])!.uuid).toBe(uuids[0]);
+                expect(readSpy).toHaveBeenCalledTimes(2);
+                expect(stats.lazyMetaLoads).toBe(2);
+                expect(pathMap.get(sources[5])).toBe(aLast);
+                expect(uuidMap.get(uuids[5])).toBe(aLast);
+
+                expect(uuidMap.has(uuids[3])).toBe(true);
+                expect(uuidMap.has('not-exist-uuid')).toBe(false);
+                expect(uuidMap.get('not-exist-uuid')).toBeUndefined();
+                expect(uuidMap.size).toBe(6);
+                expect([...uuidMap.values()].length).toBe(6);
+            } finally {
+                readSpy.mockRestore();
+            }
         } finally {
-            readSpy.mockRestore();
             fs.rmSync(dir, { recursive: true, force: true });
         }
     });
@@ -91,7 +104,8 @@ describe('workerLazyDiskPrescan Wave 109 correctness fixes', () => {
     it('keeps Asset.subAssets / subMetas intact for root uuid lookups from uuid2asset', () => {
         const { dir, sources, uuids } = setupTempMetas(2);
         try {
-            const { uuidMap, pathMap } = makePair(dir, sources);
+            const idx = new Map<string, string>(uuids.map((u, i) => [u, sources[i]]));
+            const { uuidMap, pathMap } = makePairFromMap(dir, sources, idx);
             const a = uuidMap.get(uuids[1])!;
             expect(a).toBeDefined();
             expect(a.subAssets).toBeDefined();
@@ -115,8 +129,9 @@ describe('workerLazyDiskPrescan Wave 109 correctness fixes', () => {
         }) as any);
         const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
         try {
-            const { stats, pathMap, uuidMap } = makePair(dir, sources);
-            const a = pathMap.get(sources[0]);
+            const idx = new Map<string, string>([[uuids[0], sources[0]]]);
+            const { stats, pathMap, uuidMap } = makePairFromMap(dir, sources, idx);
+            const a = uuidMap.get(uuids[0]);
             expect(a).toBeDefined();
             expect(a!.uuid).toBe(uuids[0]);
             expect(stats.lazyMetaLoads).toBe(1);
@@ -133,31 +148,6 @@ describe('workerLazyDiskPrescan Wave 109 correctness fixes', () => {
         }
     });
 
-    it('also retries partial .meta reads encountered during lazy uuid index build', () => {
-        const { dir, sources, uuids } = setupTempMetas(3);
-        const origRead = nodeFs.readFileSync.bind(nodeFs);
-        let corruptedOnce = false;
-        const spy = jest.spyOn(nodeFs, 'readFileSync').mockImplementation(((p: any, ...rest: any[]) => {
-            if (String(p) === sources[2] + '.meta' && !corruptedOnce) {
-                corruptedOnce = true;
-                return '{"importer":' as any;
-            }
-            return (origRead as any)(p, ...rest);
-        }) as any);
-        try {
-            const { stats, uuidMap } = makePair(dir, sources);
-            const a = uuidMap.get(uuids[2]);
-            expect(a).toBeDefined();
-            expect(a!.uuid).toBe(uuids[2]);
-            expect(corruptedOnce).toBe(true);
-            expect(stats.lazyMetaMisses).toBe(0);
-            expect((stats.lazyMetaRetries || 0)).toBeGreaterThanOrEqual(1);
-        } finally {
-            spy.mockRestore();
-            fs.rmSync(dir, { recursive: true, force: true });
-        }
-    });
-
     it('negative-caches permanently corrupt or missing meta after bounded retries without throwing or repeat warn spam', () => {
         const { dir } = setupTempMetas(1);
         const bad = path.join(dir, 'bad.png');
@@ -165,7 +155,7 @@ describe('workerLazyDiskPrescan Wave 109 correctness fixes', () => {
         fs.writeFileSync(bad + '.meta', '{bad json', 'utf8');
         const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
         try {
-            const { stats, pathMap } = makePair(dir, [bad, missing]);
+            const { stats, pathMap } = makePairFromMap(dir, [bad, missing], new Map());
             expect(pathMap.get(bad)).toBeUndefined();
             expect(pathMap.get(missing)).toBeUndefined();
             expect(pathMap.has(missing)).toBe(false);

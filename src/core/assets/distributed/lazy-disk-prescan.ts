@@ -10,8 +10,6 @@ export interface LazyDiskStats {
     sourceCount?: number;
     sourceListMs?: number;
     lazyMetaRetries?: number;
-    lazyUuidIndexBuilds?: number;
-    lazyUuidIndexBuildMs?: number;
 }
 
 const RETRY_SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
@@ -20,34 +18,6 @@ const ROOT_UUID_RE = /"uuid"\s*:\s*"([^"]+)"/;
 export function extractRootUuidFromMetaText(text: string): string | undefined {
     const m = ROOT_UUID_RE.exec(text);
     return m ? m[1] : undefined;
-}
-
-function readRootUuidFromMetaWithRetry(source: string, stats: LazyDiskStats): string | undefined {
-    let lastErr: unknown;
-    let retries = 0;
-    for (let attempt = 1; attempt <= 4; attempt++) {
-        try {
-            const text = fs.readFileSync(`${source}.meta`, 'utf8');
-            const uuid = extractRootUuidFromMetaText(text);
-            if (uuid) {
-                if (retries > 0) stats.lazyMetaRetries = (stats.lazyMetaRetries || 0) + retries;
-                return uuid;
-            }
-            lastErr = new Error('uuid not found in meta text');
-        } catch (err) {
-            lastErr = err;
-        }
-        if (attempt < 4) {
-            retries++;
-            sleepSyncMs(1);
-        }
-    }
-    if (retries > 0) stats.lazyMetaRetries = (stats.lazyMetaRetries || 0) + retries;
-    console.warn(
-        `[lazy-disk-prescan] failed to extract root uuid from ${source}.meta after bounded retries:`,
-        (lastErr as Error)?.message || String(lastErr),
-    );
-    return undefined;
 }
 
 function sleepSyncMs(ms: number): void {
@@ -104,10 +74,14 @@ export function readLazyMetaJsonWithRetry(
     return undefined;
 }
 
+/**
+ * 按路径查询时才从磁盘读取单个 <source>.meta 的惰性 Map。
+ * 物化成功后才从 lazySourceByIdKey 移除；并发半截写由 readLazyMetaJsonWithRetry 有界重试恢复。
+ */
 export class LazyDiskPathMap extends PathMap<Asset> {
     private readonly lazySourceByIdKey = new Map<string, string>();
     private readonly ownerDb: unknown;
-    private uuidMap: Map<string, Asset>;
+    private readonly uuidMap: Map<string, Asset>;
     private readonly stats: LazyDiskStats;
 
     constructor(ownerDb: unknown, uuidMap: Map<string, Asset>, stats: LazyDiskStats) {
@@ -129,10 +103,6 @@ export class LazyDiskPathMap extends PathMap<Asset> {
 
     get pendingLazyCount(): number {
         return this.lazySourceByIdKey.size;
-    }
-
-    getUnmaterializedSources(): string[] {
-        return Array.from(this.lazySourceByIdKey.values());
     }
 
     private materialize(idk: string): void {
@@ -228,42 +198,20 @@ export class LazyDiskPathMap extends PathMap<Asset> {
 }
 
 /**
- * 完整 Map 契约的惰性 uuid2asset：覆盖 get/has/size/迭代/set/delete。
- * 未物化 uuid 首次 miss 时按尚未物化的 .meta 懒建一次 uuid→source 轻量索引（仅读盘解析取 uuid，不批量 new Asset），
- * 再经共享的 LazyDiskPathMap 物化对应单个资产，保证 path2asset 与 uuid2asset 返回同一 Asset 引用且任何 uuid 都查得到。
+ * 完整 Map 契约的惰性 uuid2asset：由主进程预建的共享 uuid→source Map 提供 O(1) 纯内存查表（worker 不为索引读任何额外 .meta），
+ * 命中未物化 uuid 时经共享 LazyDiskPathMap 物化该单个 .meta，保证 path2asset 与 uuid2asset 返回同一 Asset 实例。
  */
 export class LazyDiskUuidMap extends Map<string, Asset> {
-    private readonly stats: LazyDiskStats;
+    private readonly uuidToSource: Map<string, string>;
     private pathMap: LazyDiskPathMap | null = null;
-    private uuidToSource: Map<string, string> | null = null;
 
-    constructor(stats: LazyDiskStats) {
+    constructor(uuidToSource: Map<string, string>) {
         super();
-        this.stats = stats;
+        this.uuidToSource = uuidToSource;
     }
 
     bindPathMap(pathMap: LazyDiskPathMap): void {
         this.pathMap = pathMap;
-    }
-
-    private ensureUuidSourceIndex(): Map<string, string> {
-        if (this.uuidToSource) return this.uuidToSource;
-        const t0 = Date.now();
-        this.stats.lazyUuidIndexBuilds = (this.stats.lazyUuidIndexBuilds || 0) + 1;
-        const map = new Map<string, string>();
-        if (this.pathMap) {
-            for (const source of this.pathMap.getUnmaterializedSources()) {
-                const uuid = readRootUuidFromMetaWithRetry(source, this.stats);
-                if (uuid) {
-                    if (!map.has(uuid)) {
-                        map.set(uuid, source);
-                    }
-                }
-            }
-        }
-        this.stats.lazyUuidIndexBuildMs = (this.stats.lazyUuidIndexBuildMs || 0) + (Date.now() - t0);
-        this.uuidToSource = map;
-        return map;
     }
 
     private materializeByUuid(key: string): void {
@@ -271,8 +219,7 @@ export class LazyDiskUuidMap extends Map<string, Asset> {
             console.warn('[lazy-disk-prescan] uuid2asset pathMap not bound yet, cannot lazy materialize uuid', key);
             return;
         }
-        const idx = this.ensureUuidSourceIndex();
-        const source = idx.get(key);
+        const source = this.uuidToSource.get(key);
         if (source !== undefined) {
             this.pathMap.get(source);
         }
@@ -280,9 +227,6 @@ export class LazyDiskUuidMap extends Map<string, Asset> {
 
     override get size(): number {
         if (!this.pathMap) return super.size;
-        if (!this.uuidToSource) {
-            return super.size + this.pathMap.pendingLazyCount;
-        }
         let pending = 0;
         for (const k of this.uuidToSource.keys()) {
             if (!super.has(k)) pending++;
@@ -301,18 +245,6 @@ export class LazyDiskUuidMap extends Map<string, Asset> {
         if (super.has(key)) return true;
         this.materializeByUuid(key);
         return super.has(key);
-    }
-
-    override set(key: string, value: Asset): this {
-        return super.set(key, value);
-    }
-
-    override delete(key: string): boolean {
-        return super.delete(key);
-    }
-
-    override clear(): void {
-        return super.clear();
     }
 
     private materializeAllUuids(): void {
