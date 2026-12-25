@@ -34,6 +34,9 @@ const CLI = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(CLI, 'dist');
 const reqFromCli = createRequire(path.join(CLI, 'package.json'));
 const esbuild = reqFromCli('esbuild');
+const FFPROBE_BINARY = process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe';
+const FBX_BINARY_PACKAGE_REL = process.platform === 'win32' ? 'bin/win32/FBX-glTF-conv.exe' : 'bin/darwin/FBX-glTF-conv';
+const FBX_BINARY_WHITELIST_REL = `node_modules/@cocos/fbx-gltf-conv/${FBX_BINARY_PACKAGE_REL}`;
 
 function parseArgs(argv) {
     const releaseRoot = path.join(CLI, 'targets', 'release');
@@ -150,13 +153,26 @@ async function writeZipContentsAtRoot(srcDir, zipFile) {
         '        arc = os.path.relpath(fp, src).replace(os.sep, "/")',
         '        z.write(fp, arc)',
     ].join('\n');
-    const rp = spawnSync('python', ['-c', pyCode, srcDir, zipFile], { stdio: 'inherit', timeout: 600000 });
-    if (!rp.error && rp.status === 0) return;
-    console.warn('[build-release-bundle] Python zipfile failed or unavailable (code=' + rp.status + '), falling back to PowerShell Compress-Archive -Path <dir>\\*:', rp.error ? rp.error.message : 'non-zero exit');
-    const psCmd = `Compress-Archive -Path '${srcDir}\\*' -DestinationPath '${zipFile}' -Force -CompressionLevel Optimal`;
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-Command', psCmd], { stdio: 'inherit', timeout: 600000 });
-    if (r.error) throw r.error;
-    if (r.status !== 0) throw new Error('PowerShell Compress-Archive failed with code ' + r.status);
+    const pythonCandidates = process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python'];
+    let zipDone = false;
+    for (const py of pythonCandidates) {
+        const rp = spawnSync(py, ['-c', pyCode, srcDir, zipFile], { stdio: 'inherit', timeout: 600000 });
+        if (!rp.error && rp.status === 0) { zipDone = true; break; }
+    }
+    if (zipDone) return;
+    if (process.platform === 'win32') {
+        console.warn('[build-release-bundle] Python zipfile failed or unavailable, falling back to PowerShell Compress-Archive -Path <dir>\\*:');
+        const psCmd = `Compress-Archive -Path '${srcDir}\\*' -DestinationPath '${zipFile}' -Force -CompressionLevel Optimal`;
+        const r = spawnSync('powershell.exe', ['-NoProfile', '-Command', psCmd], { stdio: 'inherit', timeout: 600000 });
+        if (r.error) throw r.error;
+        if (r.status !== 0) throw new Error('PowerShell Compress-Archive failed with code ' + r.status);
+        return;
+    }
+    console.warn('[build-release-bundle] Python zipfile failed or unavailable, falling back to zip CLI:');
+    if (fs.existsSync(zipFile)) fs.unlinkSync(zipFile);
+    const rz = spawnSync('zip', ['-r', '-q', zipFile, '.'], { cwd: srcDir, stdio: 'inherit', timeout: 600000 });
+    if (rz.error) throw rz.error;
+    if (rz.status !== 0) throw new Error('zip failed with code ' + rz.status);
 }
 
 async function main() {
@@ -299,14 +315,15 @@ async function main() {
     });
     mark('engine-compiler self-contained CJS bundle written');
 
-    // 5) static/: non-tool assets plus tiny runtime-invoked tools (cmft, mali_win32 convert for HDR, LightFX, unzip.exe)
+    // 5) static/: non-tool assets plus tiny runtime-invoked tools for the host platform
     const staticSrc = path.join(CLI, 'static');
     const staticDst = path.join(pkgDir, 'static');
     for (const item of fs.readdirSync(staticSrc)) {
         if (item === 'tools') continue;
         copyFiltered(path.join(staticSrc, item), path.join(staticDst, item));
     }
-    for (const toolName of ['cmft', 'mali_win32', 'LightFX', 'unzip.exe']) {
+    const runtimeToolNames = ['cmft', `mali_${process.platform}`, 'LightFX', ...(process.platform === 'win32' ? ['unzip.exe'] : [])];
+    for (const toolName of runtimeToolNames) {
         copyFiltered(path.join(staticSrc, 'tools', toolName), path.join(staticDst, 'tools', toolName));
     }
     mark(`static subset copied: ${JSON.stringify(dirStats(staticDst))}`);
@@ -314,7 +331,7 @@ async function main() {
     // 6) Minimal node_modules whitelist (files referenced by absolute/package disk path at runtime)
     const nmDst = path.join(pkgDir, 'node_modules');
     const fbxPkgRel = path.join('node_modules', '@cocos', 'fbx-gltf-conv');
-    for (const rel of ['package.json', 'index.js', path.join('bin', 'win32', 'FBX-glTF-conv.exe')]) {
+    for (const rel of ['package.json', 'index.js', FBX_BINARY_PACKAGE_REL]) {
         const s = path.join(CLI, fbxPkgRel, rel);
         if (!fs.existsSync(s)) throw new Error('Required FBX converter binary missing at ' + s);
         const d = path.join(nmDst, '@cocos', 'fbx-gltf-conv', rel);
@@ -450,8 +467,8 @@ async function main() {
         '- `dist/`：esbuild bundle 入口与共享 chunk（`esm-chunks/`）、角色入口（`standalone/`）、PinK 模块入口（`lib/<m>/<m>.js`）、自包含 worker/vendor（`standalone/helpers`、`standalone/vendor`）、`native/`、`wasm/`、`scene-runtime/`。无逐模块 tsc JS、无 `.d.ts` / `.map`。',
         '- `packages/engine/`：官方运行时与脚本编译所需的引擎子集（`native` 仅带 `external/emscripten`）。',
         '- `packages/cc-module/`：磁盘路径加载的引擎代理模块。',
-        '- `static/`：静态资源及运行时小工具（`cmft`、`mali_win32` HDR 转换、`LightFX`、`unzip.exe`）。',
-        '- `node_modules/`：极小静态路径寻址白名单（FBX-glTF-conv.exe、@cocos/systemjs、@cocos/module-system 模板、typescript 默认 lib `.d.ts`、7 个 Rust+WASM crate 入口与 wasm）。',
+        '- `static/`：静态资源及运行时小工具（`cmft`、`mali` HDR 转换、`LightFX`，Windows 另带 `unzip.exe`）。',
+        '- `node_modules/`：极小静态路径寻址白名单（宿主平台 `FBX-glTF-conv` 二进制、@cocos/systemjs、@cocos/module-system 模板、typescript 默认 lib `.d.ts`、7 个 Rust+WASM crate 入口与 wasm）。',
         '',
         `源码 commit：${sourceCommit}（cocos-cli 分支 codex/perf-coldstart-modlo-cache 系）`,
         '',
@@ -486,7 +503,7 @@ async function main() {
         'node_modules/tslib/package.json',
         'node_modules/tslib/tslib.js',
         'node_modules/@cocos/typescript/lib/lib.es2021.full.d.ts',
-        'node_modules/@cocos/fbx-gltf-conv/bin/win32/FBX-glTF-conv.exe',
+        FBX_BINARY_WHITELIST_REL,
         'node_modules/typescript/lib/lib.es2022.d.ts',
         'node_modules/@cocos/png-filter-wasm/index.cjs',
         'node_modules/@cocos/png-filter-wasm/dist/png-filter-wasm.wasm',
@@ -509,12 +526,12 @@ async function main() {
         'dist/standalone/dyn-registry.cjs', 'dist/standalone/vendor/polyfills/manifest.json',
         'dist/standalone/vendor/pino-worker.cjs', 'dist/standalone/vendor/thread-stream-worker.cjs',
         'dist/standalone/vendor/cocos-rollup-plugin-terser.cjs',
-        'dist/tools/ffprobe/ffprobe.exe', 'dist/tools/ffprobe/package.json',
+        `dist/tools/ffprobe/${FFPROBE_BINARY}`, 'dist/tools/ffprobe/package.json',
         'dist/standalone/helpers/builder-sub-process.cjs',
         'dist/scene-runtime/manifest.json', 'dist/scene-runtime/loader.js', 'packages/engine/package.json', 'packages/engine/cc.config.json',
         'packages/engine/node_modules/@cocos/box2d/package.json', 'packages/engine/node_modules/@cocos/box2d/index.js',
         'packages/engine/node_modules/@cocos/cannon/package.json', 'packages/engine/node_modules/@cocos/dragonbones-js/package.json',
-        'node_modules/@cocos/fbx-gltf-conv/bin/win32/FBX-glTF-conv.exe',
+        FBX_BINARY_WHITELIST_REL,
         ...bundleManifest.libEntries.map((p) => p.replace(/^dist\//, 'dist/')),
     ];
     const missingRequired = [...requiredPaths, ...whitelistRequired].filter((rel) => !fs.existsSync(path.join(pkgDir, rel)));
@@ -600,8 +617,8 @@ async function main() {
         trimmingNotes: [
             'dist 仅含 bundle JS/CJS、native、wasm、scene-runtime（去 .map）与必要 JSON/EJS/平台 view/static/薄包装。',
             'packages/engine/native 仅保留 external/emscripten（约 14MB），去掉约 3.1GB 原生平台 SDK/源码与嵌套 .git。',
-            'static/tools 仅保留 cmft、mali_win32（HDR convert.exe）、LightFX、unzip.exe（约 33MB），去掉 cmake/Python27/quickgame-toolkit 等原生构建工具。',
-            'node_modules 仅保留按磁盘路径读取的小体量白名单（FBX-glTF-conv.exe、@cocos/systemjs、@cocos/module-system 模板与 systemjs 源、typescript/lib/*.d.ts、7 个 Rust+WASM crate 入口与 wasm），不带完整 npm 依赖。',
+            'static/tools 仅保留 cmft、mali（HDR convert）、LightFX 等运行时小工具（Windows 另带 unzip.exe），去掉 cmake/Python27/quickgame-toolkit 等原生构建工具。',
+            'node_modules 仅保留按磁盘路径读取的小体量白名单（宿主平台 FBX-glTF-conv、@cocos/systemjs、@cocos/module-system 模板与 systemjs 源、typescript/lib/*.d.ts、7 个 Rust+WASM crate 入口与 wasm），不带完整 npm 依赖。',
         ],
     };
     const manifestOut = path.join(path.dirname(pkgDir), 'release-manifest.json');

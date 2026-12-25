@@ -45,6 +45,8 @@ const FINAL_RUNTIME_CJS = path.join(FINAL_SA_DIR, 'runtime.cjs');
 const FINAL_NATIVE_DIR = path.join(DIST_DIR, 'native');
 const FINAL_WASM_DIR = path.join(DIST_DIR, 'wasm');
 const FINAL_FFPROBE_DIR = path.join(DIST_DIR, 'tools', 'ffprobe');
+const FFPROBE_TARGET = `${process.platform}-${process.arch}`;
+const FFPROBE_BINARY = process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe';
 
 const reqFromCli = createRequire(path.join(CLI, 'package.json'));
 const esbuild = reqFromCli('esbuild');
@@ -329,22 +331,42 @@ function registerNative(srcNodeAbs) {
         const after = norm.slice(idx + '/node_modules/'.length);
         const parts = after.split('/');
         const pkg = parts[0].startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
-        if (pkg.endsWith('-msvc') || pkg.startsWith('@swc/') || pkg.startsWith('@napi-rs/')) {
+        if (pkg.endsWith('-msvc') || pkg.startsWith('@swc/') || pkg.startsWith('@napi-rs/') || pkg.startsWith('@rollup/rollup-')) {
             nativePkgNames[pkg] = toDistRel(dst);
         }
     }
     return dst;
 }
 
-function initNativeAndWasmSeeds() {
-    for (const rel of [
-        'node_modules/@napi-rs/canvas-win32-x64-msvc/skia.win32-x64-msvc.node',
-        'node_modules/@swc/core-win32-x64-msvc/swc.win32-x64-msvc.node',
+function hostNativeSeeds() {
+    if (process.platform === 'win32') {
+        return [
+            'node_modules/@napi-rs/canvas-win32-x64-msvc/skia.win32-x64-msvc.node',
+            'node_modules/@swc/core-win32-x64-msvc/swc.win32-x64-msvc.node',
+            'node_modules/gl/build/Release/webgl.node',
+            'node_modules/sharp/build/Release/sharp-win32-x64.node',
+            'node_modules/@rollup/rollup-win32-x64-msvc/rollup.win32-x64-msvc.node',
+            'static/native/vooya-fs.win32-x64-msvc.node',
+        ];
+    }
+    const platformArch = `${process.platform}-${process.arch}`;
+    const seeds = [
+        `node_modules/@napi-rs/canvas-${platformArch}/skia.${platformArch}.node`,
+        `node_modules/@swc/core-${platformArch}/swc.${platformArch}.node`,
         'node_modules/gl/build/Release/webgl.node',
-        'node_modules/sharp/build/Release/sharp-win32-x64.node',
-        'node_modules/@rollup/rollup-win32-x64-msvc/rollup.win32-x64-msvc.node',
-        'static/native/vooya-fs.win32-x64-msvc.node',
-    ]) {
+        `node_modules/@rollup/rollup-${platformArch}/rollup.${platformArch}.node`,
+    ];
+    const sharpRelease = path.join(CLI, 'node_modules', 'sharp', 'build', 'Release');
+    if (fs.existsSync(sharpRelease)) {
+        for (const name of fs.readdirSync(sharpRelease)) {
+            if (/^sharp-.*\.node$/.test(name)) seeds.push(path.join('node_modules', 'sharp', 'build', 'Release', name));
+        }
+    }
+    return seeds;
+}
+
+function initNativeAndWasmSeeds() {
+    for (const rel of hostNativeSeeds()) {
         const abs = path.join(CLI, rel);
         if (fs.existsSync(abs)) registerNative(abs);
     }
@@ -394,6 +416,8 @@ function buildRuntimeCjsText() {
         "const path = require('node:path');",
         "const DIST_ROOT = path.resolve(__dirname, '..');",
         "const fromDist = (rel) => path.join(DIST_ROOT, rel);",
+        `const FFPROBE_TARGET = ${JSON.stringify(FFPROBE_TARGET)};`,
+        `const FFPROBE_BINARY = ${JSON.stringify(FFPROBE_BINARY)};`,
         "if (!globalThis.__COCOS_DIST_ROOT__) globalThis.__COCOS_DIST_ROOT__ = DIST_ROOT;",
         "if (!globalThis.__COCOS_PKG_ROOT__) globalThis.__COCOS_PKG_ROOT__ = path.dirname(DIST_ROOT);",
         `const NATIVE_BY_BASENAME = ${JSON.stringify(nativeByBasename)};`,
@@ -456,11 +480,12 @@ function buildRuntimeCjsText() {
         "        return fromDist(VENDOR_MAP.jwProcessChild);",
         "      } else if (request === './threadChild' || request.endsWith('/jest-worker/build/workers/threadChild')) {",
         "        return fromDist(VENDOR_MAP.jwThreadChild);",
-        "      } else if (request.split(sep).join('/').endsWith('/@ffprobe-installer/win32-x64/package.json')) {",
+        "      } else if (request.split(sep).join('/').endsWith('/@ffprobe-installer/' + FFPROBE_TARGET + '/package.json')) {",
         "        return fromDist(VENDOR_MAP.ffprobeDir + '/package.json');",
-        "      } else if (request.startsWith('@ffprobe-installer/win32-x64')) {",
-        "        const sub = request === '@ffprobe-installer/win32-x64' ? '' : request.slice('@ffprobe-installer/win32-x64/'.length);",
-        "        if (!sub) return fromDist(VENDOR_MAP.ffprobeDir + '/ffprobe.exe');",
+        "      } else if (request.startsWith('@ffprobe-installer/' + FFPROBE_TARGET)) {",
+        "        const ffPrefix = '@ffprobe-installer/' + FFPROBE_TARGET;",
+        "        const sub = request === ffPrefix ? '' : request.slice(ffPrefix.length + 1);",
+        "        if (!sub) return fromDist(VENDOR_MAP.ffprobeDir + '/' + FFPROBE_BINARY);",
         "        return fromDist(VENDOR_MAP.ffprobeDir + '/' + sub);",
         "      }",
         "    }",
@@ -473,8 +498,9 @@ function buildRuntimeCjsText() {
         "      if (nl.endsWith('/@cocos/ccbuild/modules/stats-query/lib/index.js')) return fromDist(VENDOR_MAP.statsQuery);",
         "      if (nl.endsWith('/@cocos/build-polyfills/prebuilt/editor/bundle.js')) return fromDist(VENDOR_MAP.buildPolyfills);",
         "      if (nl.includes('/node_modules/') && nl.includes('/fs-extra/')) return fromDist(VENDOR_MAP.fsExtra);",
-        "      const fIdx = nl.indexOf('/node_modules/@ffprobe-installer/win32-x64/');",
-        "      if (fIdx >= 0) return fromDist(VENDOR_MAP.ffprobeDir + '/' + n.slice(fIdx + '/node_modules/@ffprobe-installer/win32-x64/'.length));",
+        "      const ffResolvedPrefix = '/node_modules/@ffprobe-installer/' + FFPROBE_TARGET + '/';",
+        "      const fIdx = nl.indexOf(ffResolvedPrefix);",
+        "      if (fIdx >= 0) return fromDist(VENDOR_MAP.ffprobeDir + '/' + n.slice(fIdx + ffResolvedPrefix.length));",
         "    }",
         "    return r;",
         "  };",
@@ -505,8 +531,8 @@ function buildRuntimeCjsText() {
         "  function mapFfprobePath(p) {",
         "    if (typeof p !== 'string') return p;",
         "    const n = p.split(String.fromCharCode(92)).join('/').toLowerCase();",
-        "    if (n.indexOf('/@ffprobe-installer/') >= 0 && n.endsWith('/ffprobe.exe')) {",
-        "      const mapped = fromDist(VENDOR_MAP.ffprobeDir + '/ffprobe.exe');",
+        "    if (n.endsWith(('/@ffprobe-installer/' + FFPROBE_TARGET + '/' + FFPROBE_BINARY).toLowerCase())) {",
+        "      const mapped = fromDist(VENDOR_MAP.ffprobeDir + '/' + FFPROBE_BINARY);",
         "      if (fs.existsSync(mapped)) return mapped;",
         "    }",
         "    return p;",
@@ -1132,7 +1158,7 @@ function collectRuntimePayload(outPayloadDir) {
 }
 
 function copyNativesAndWasms(outDir, wasmSources) {
-    const copiedDlls = new Set();
+    const copiedLibs = new Set();
     for (const [src, finalDst] of nativeCopies) {
         if (!fs.existsSync(src)) continue;
         const rel = path.relative(DIST_DIR, finalDst);
@@ -1141,10 +1167,26 @@ function copyNativesAndWasms(outDir, wasmSources) {
         fs.copyFileSync(src, dst);
         const srcDir = path.dirname(src);
         for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
-            if (ent.isFile() && ent.name.toLowerCase().endsWith('.dll')) {
-                const dllDst = path.join(path.dirname(dst), ent.name);
-                fs.copyFileSync(path.join(srcDir, ent.name), dllDst);
-                copiedDlls.add(dllDst);
+            if (ent.isFile() && /\.(?:dll|dylib)$/i.test(ent.name)) {
+                const libDst = path.join(path.dirname(dst), ent.name);
+                fs.copyFileSync(path.join(srcDir, ent.name), libDst);
+                copiedLibs.add(libDst);
+            }
+        }
+    }
+    if (process.platform === 'darwin') {
+        const sharpVendorRoot = path.join(CLI, 'node_modules', 'sharp', 'vendor');
+        if (fs.existsSync(sharpVendorRoot)) {
+            for (const version of fs.readdirSync(sharpVendorRoot)) {
+                const versionDir = path.join(sharpVendorRoot, version);
+                if (!fs.statSync(versionDir).isDirectory()) continue;
+                for (const plat of fs.readdirSync(versionDir)) {
+                    if (!plat.startsWith('darwin-')) continue;
+                    const libDir = path.join(versionDir, plat, 'lib');
+                    if (!fs.existsSync(libDir)) continue;
+                    const libDst = path.join(outDir, 'native', 'sharp', 'vendor', version, plat, 'lib');
+                    fse.copySync(libDir, libDst);
+                }
             }
         }
     }
@@ -1214,7 +1256,8 @@ async function main() {
     );
     fs.writeFileSync(path.join(VENDOR_DIR, 'supports-color.cjs'),
         "'use strict';\nmodule.exports = { stdout: false, stderr: false };\n", 'utf8');
-    const ffSrcDir = path.join(CLI, 'node_modules', '@ffprobe-installer', 'win32-x64');
+    const ffSrcDir = path.join(CLI, 'node_modules', '@ffprobe-installer', FFPROBE_TARGET);
+    if (!fs.existsSync(ffSrcDir)) throw new Error('Missing ffprobe package for ' + FFPROBE_TARGET + ': ' + ffSrcDir);
     for (const fn of fs.readdirSync(ffSrcDir)) {
         const fp = path.join(ffSrcDir, fn);
         if (fs.statSync(fp).isFile()) {
