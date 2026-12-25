@@ -501,9 +501,10 @@ describe('Codec regressions', () => {
         expect(shouldExposeDecoratorTool('scene-create-node-by-type', 'json')).toBe(true);
         expect(shouldExposeDecoratorTool('scene-bake-lightmap', 'text')).toBe(true);
 
-        // Read-only query tools remain exposed in text mode; 21 live write/authoring tools stay hidden.
+        // Only an attached editor has a current scene to query.
         expect(LIVE_SCENE_AUTHORING_TOOLS.size).toBe(21);
-        expect(shouldExposeDecoratorTool('scene-query-current', 'text')).toBe(true);
+        expect(shouldExposeDecoratorTool('scene-query-current', 'text')).toBe(false);
+        expect(shouldExposeDecoratorTool('scene-query-current', 'text', true)).toBe(true);
         expect(shouldExposeDecoratorTool('scene-query-all-component', 'text')).toBe(true);
 
         // `tscene-validate` is exposed in `text` mode; `tscene-convert` is hidden from daily agents in both modes.
@@ -566,7 +567,7 @@ describe('Codec regressions', () => {
             metaManager: { read: jest.fn() },
             infoManager: { add: jest.fn() },
         };
-        const texAsset = {
+        const texAsset: any = {
             uuid: 'aaaaaaaa-2222-4222-8222-222222222222',
             url: 'db://assets/unaliased.png',
             source: texPath,
@@ -672,11 +673,13 @@ describe('Codec regressions', () => {
                 expect(tplOut).not.toMatch(/^\s+id:/m);
             }
 
-            // `_ensureEagerAlias` writes alias AND syncs `db.metaManager.read` + `db.infoManager.add` with live mtimeMs!
+            // The import has finished in memory but its .meta is not saved yet: assigning the alias must not read the file back.
+            texAsset.meta.imported = true;
             (assetManager as any)._ensureEagerAlias(texAsset);
             const updatedMeta = JSON.parse(readFileSync(texMetaPath, 'utf8'));
             expect(updatedMeta.userData.alias).toBe('unaliased');
-            expect(fakeDb.metaManager.read).toHaveBeenCalledWith(texMetaPath);
+            expect(texAsset.meta).toEqual({ importer: 'image', imported: true, userData: { alias: 'unaliased' } });
+            expect(fakeDb.metaManager.read).not.toHaveBeenCalled();
             expect(fakeDb.infoManager.add).toHaveBeenCalledWith(texMetaPath, statSync(texMetaPath).mtimeMs);
         } finally {
             dropLiveAliasIndex(fakeDb);

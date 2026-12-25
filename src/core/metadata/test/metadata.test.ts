@@ -23,6 +23,10 @@ import { indexChunkSources, normalizeSourceKey } from '../runtime/worker';
 const CLI_ROOT = resolve(__dirname, '../../../..');
 const ENGINE_PATH = resolve(CLI_ROOT, 'packages/engine');
 
+beforeAll(async () => {
+    await MetadataProvider.prepare({ enginePath: ENGINE_PATH });
+});
+
 function createTempProject(prefix = 'cocos-meta-test-'): string {
     const dir = mkdtempSync(join(tmpdir(), prefix));
     mkdirSync(join(dir, 'assets/scripts'), { recursive: true });
@@ -73,6 +77,37 @@ describe('MetadataProvider (Tier 0 + Layer S + Layer R)', () => {
         expect(label.status).toBe('ok');
     });
 
+    test('runtime and internal accessor hints do not add fields or aliases', () => {
+        const projectPath = createTempProject();
+        tempDirs.push(projectPath);
+        const view = MetadataProvider.open({ projectPath, enginePath: ENGINE_PATH });
+        const targets = [
+            ['cc.Widget', 'isAlignTop', 'alignFlags'],
+            ['cc.Widget', 'editorLeft', 'left'],
+            ['cc.Widget', 'isAbsoluteRight', '_isAbsRight'],
+            ['cc.MeshRenderer', 'sharedMaterials', 'materials'],
+            ['cc.SkinnedMeshRenderer', 'receiveShadowForInspector', '_shadowReceivingMode'],
+            ['cc.LabelOutline', 'color', 'cc.Label.outlineColor'],
+            ['cc.LabelShadow', 'offset', 'cc.Label.shadowOffset'],
+            ['cc.TiledMap', 'tmxAsset', '_tmxFile'],
+            ['cc.EditBox', 'placeholder', 'placeholderLabel'],
+            ['cc.Billboard', 'technique', '_techIndex'],
+            ['BuiltinDepthOfFieldPass', 'dofMaterial', '_material'],
+            ['BuiltinPipelineSettings', 'bloomEnable', 'bloom.enabled'],
+            ['BuiltinPipelineSettings', 'fxaaMaterial', 'fxaa.material'],
+        ];
+        for (const [name, accessor, target] of targets) {
+            const found = view.getClass({ name });
+            if (found.status !== 'ok') throw new Error(`Missing ${name}`);
+            expect(found.value.editorAccessors?.[accessor]?.target).toBe(target);
+            expect(resolveFieldOnClass(found.value, { serialized: accessor })).toEqual([]);
+            expect(resolveFieldOnClass(found.value, { public: accessor })).toEqual([]);
+            expect(resolveFieldOnClass(found.value, { alias: accessor })).toEqual([]);
+        }
+        expect(view.classes['cc.TiledTile'].editorAccessors?.grid.hint).toContain('setTileGIDAt');
+        expect(view.classes['cc.TiledObjectGroup'].editorAccessors?.premultiplyAlpha.hint).toContain('runtime');
+    });
+
     test('Layer S extracts decorator matrix, divergent fields, inheritance, enums, and CID linker accurately', () => {
         const projectPath = createTempProject();
         tempDirs.push(projectPath);
@@ -91,6 +126,13 @@ export class BaseActor extends Component {
 
     @property(SpriteFrame)
     baseIcon: SpriteFrame | null = null;
+
+    @property
+    _level = 0;
+
+    get level(): number { return this._level; }
+    @property(Number)
+    set level(value: number) { this._level = value; }
 }
 `,
             '11111111-1111-4111-8111-111111111111',
@@ -164,6 +206,11 @@ export class HeroCtrl extends BaseActor {
     @property(Number)
     get computed(): number { return 1; }
     set computed(v: number) {}
+
+    get plainGetter(): number { return 1; }
+
+    @property(Number)
+    set writeOnly(value: number) {}
 }
 `,
             '22222222-2222-4222-8222-222222222222',
@@ -195,6 +242,12 @@ export class HeroCtrl extends BaseActor {
         expect(runtimeOnly.status).toBe('not-found');
         const visibleAlone = view.getField(heroRes.value.cid, { serialized: 'visibleWithoutProperty' });
         expect(visibleAlone.status).toBe('not-found');
+        expect(heroRes.value.editorAccessors).toMatchObject({ level: { target: '_level' }, computed: {}, writeOnly: {} });
+        expect(heroRes.value.editorAccessors).not.toHaveProperty('plainGetter');
+        expect(heroRes.value.editorAccessors).not.toHaveProperty('runtimeOnly');
+        for (const name of ['level', 'computed', 'writeOnly']) {
+            expect(view.getField(heroRes.value.cid, { public: name }).status).toBe('not-found');
+        }
 
         // @property + @visible -> divergent (never not-found!) + PROPERTY_SERIALIZATION_DROPPED
         const divergent = view.getField(heroRes.value.cid, { serialized: 'divergentProp' });
@@ -501,6 +554,11 @@ export class Weapon extends Component {
         expect(Object.keys(result.builtinClasses).length).toBeGreaterThanOrEqual(350);
         expect(result.failedModules).toEqual([]);
         expect(result.builtinClasses['cc.Sprite']).toBeDefined();
+        // Declared with a bare @serializable: a baked scene that uses them could not be built without a type.
+        for (const [cid, field, type] of [
+            ['cc.ModelBakeSettings', 'texture', 'cc.Texture2D'], ['cc.TerrainBlockLightmapInfo', 'texture', 'cc.Texture2D'],
+            ['cc.TerrainLayer', 'normalMap', 'cc.Texture2D'], ['cc.RichText', '_userDefinedFont', 'cc.TTFFont'],
+        ]) expect(result.builtinClasses[cid].fields[field].type).toEqual({ kind: 'class', cid: type });
     });
 });
 

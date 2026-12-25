@@ -1,5 +1,5 @@
 import { projectedLdr } from '../metadata/scene-property';
-import type { TriStateFieldClass } from '../metadata';
+import type { FieldType, TriStateFieldClass } from '../metadata';
 import {
     AddressSegment,
     AddressSyntaxError,
@@ -29,7 +29,7 @@ import {
     SceneKind,
     splitAssetFragment,
 } from './common';
-import { ClassTable, FieldKind, FormatField, fieldDefaultValue, loadFormatDefaults } from './defaults';
+import { ClassTable, FieldKind, FormatField, fieldDefaultValue, fieldTypeToKind, loadFormatDefaults } from './defaults';
 import {
     assignStickyComponentKeys,
     assignStickyNodeSegments,
@@ -77,6 +77,8 @@ export interface UnknownFieldFact {
 }
 
 export interface UserField {
+    pipelineSettings?: FieldType;
+    jsonType?: FieldType;
     serialized: string;
     public: string;
     kind: FieldKind;
@@ -152,6 +154,9 @@ export interface DecodeDiagnostic {
 type DiagnosticExtra = Pick<DecodeDiagnostic, 'candidates' | 'fix' | 'prefabInternal'>;
 
 export interface MemberRanges {
+    inline?: YMap;
+    /** Groups stored under $fields._settings alongside flattened pipeline settings. */
+    inlineExtras?: string[];
     key: Range;
     value: Range;
     path?: (string | number)[];
@@ -2287,6 +2292,11 @@ class Decoder {
     private resolveType(name: string, offset: number): string {
         const resolved = this.resolveClassId(name);
         if (resolved.cid) return resolved.cid;
+        if (!resolved.ambiguous && name === 'BuiltinPipelineSettings' && this.options.typeCid) {
+            this.error(DiagnosticCode.PIPELINE_SETTINGS_UNAVAILABLE,
+                'The selected engine does not provide BuiltinPipelineSettings. Check its builtin-pipeline-settings.ts and builtin-pipeline-types.ts files.', offset);
+            return name;
+        }
         this.unresolvedTypes.add(name);
         const builtins = [...this.defaults.byShort.keys()];
         const cidCandidates = resolved.ambiguous ? this.options.typeCidCandidates?.(name) : undefined;
@@ -2398,6 +2408,8 @@ class Decoder {
             fieldDefault: fieldDefaultValue(field),
         };
         const user = userCid ? this.options.userField?.(userCid, key) : undefined;
+        // Pipeline settings are decoded as inline data, even when the schema is unavailable.
+        if (user?.pipelineSettings) return user;
         const serialized = user?.serialized ?? key;
         const isPrimitive = user?.isPrimitive ?? Boolean(userCid && this.options.fieldIsPrimitive?.(userCid, key));
         const kind = user?.kind ?? (userCid && !isPrimitive ? this.userFieldKind(userCid, serialized, node) : null);
@@ -2449,6 +2461,81 @@ class Decoder {
         return [[field, value, own], [ldr, isLiveObject(converted) ? { ...converted } : converted]];
     }
 
+    /** Use the same storage projection for normal, mounted and inherited components. */
+    private pipelineBlock(block: YMap, userCid?: string) {
+        if (!userCid) return { entries: block.entries };
+        const field = this.options.userField?.(userCid, '_settings');
+        const pipeline = field?.pipelineSettings;
+        if (pipeline?.kind === 'unknown') {
+            const flattened = block.entries.find(({ key }) => key !== '_settings' && key !== 'id' && key !== '_id'
+                && key !== '$fields' && key !== '$editorExtras' && !this.options.userField?.(userCid, key));
+            if (flattened) {
+                this.error(DiagnosticCode.PIPELINE_SETTINGS_UNAVAILABLE,
+                    `Cannot compile flattened BuiltinPipelineSettings with this engine. ${pipeline.reason}`, flattened.keyRange.start);
+            } else {
+                this.warn(DiagnosticCode.PIPELINE_SETTINGS_UNAVAILABLE,
+                    `BuiltinPipelineSettings groups cannot be checked. ${pipeline.reason}`, block.range.start);
+            }
+            return { entries: block.entries, pipeline: field?.jsonType ?? pipeline };
+        }
+        if (pipeline?.kind !== 'object') return { entries: block.entries };
+        const groups = block.entries.filter(entry => Object.hasOwn(pipeline.fields, entry.key));
+        const legacy = block.entries.find(entry => entry.key === '_settings');
+        if (legacy) {
+            if (groups.length) {
+                this.error(DiagnosticCode.STRUCTURE,
+                    `BuiltinPipelineSettings cannot mix _settings and flattened "${groups[0].key}". Move all groups to the component level.`,
+                    legacy.keyRange.start);
+            } else {
+                this.warn(DiagnosticCode.PIPELINE_SETTINGS_LEGACY,
+                    'Write groups directly under BuiltinPipelineSettings. The legacy _settings wrapper will be removed on save.', legacy.keyRange.start);
+            }
+            return { entries: block.entries, pipeline };
+        }
+        // Unlike the legacy wrapper, $fields._settings can carry extra groups
+        // the selected engine doesn't recognize. Apply them as individual prefab
+        // patches even if there are no flattened groups.
+        const fields = block.entries.find(entry => entry.key === '$fields')?.value;
+        const raw = fields?.kind === 'map' ? fields.entries.find(entry => entry.key === '_settings') : undefined;
+        const remainder = raw?.value.kind === 'map' ? raw.value.entries : [];
+        if (!groups.length && !remainder.length) return { entries: block.entries, pipeline };
+        for (const item of remainder) {
+            if (groups.some(group => group.key === item.key)) {
+                this.error(DiagnosticCode.DUPLICATE_KEY, `Multiple assignments to _settings.${item.key}`, item.keyRange.start);
+            }
+        }
+        const members = [...groups, ...remainder].sort((a, b) => a.keyRange.start - b.keyRange.start);
+        const range = { start: members[0].keyRange.start, end: members[members.length - 1].value.range.end };
+        const flattened: YEntry = { key: '_settings', keyRange: members[0].keyRange, value: { kind: 'map', entries: members, range } };
+        const entries = block.entries.flatMap(entry => {
+            if (entry.value === fields && fields.kind === 'map' && raw?.value.kind === 'map') {
+                const rest = fields.entries.filter(item => item !== raw);
+                const kept = rest.length ? [{ ...entry, value: { ...fields, entries: rest } }] : [];
+                return groups.length ? kept : [flattened, ...kept];
+            }
+            return entry === groups[0] ? [flattened] : groups.includes(entry) ? [] : [entry];
+        });
+        return { entries, pipeline, flattened, inlineExtras: remainder.map(item => item.key) };
+    }
+
+    private isSettingMap(node: YValue): node is YMap {
+        return node.kind === 'map' && !node.entries.some(entry => entry.key === '$ref');
+    }
+
+    private decodeSetting(node: YValue, type?: FieldType): LiveValue | undefined {
+        if (type?.kind === 'object' && this.isSettingMap(node)) {
+            // Leave absent fields absent. The engine fills defaults and inherited
+            // material references on enable, and treats explicit null differently.
+            const value: Live = Object.create(null);
+            for (const entry of node.entries) {
+                const child = this.decodeSetting(entry.value, type.fields[entry.key]);
+                if (child !== undefined) value[entry.key] = child;
+            }
+            return value;
+        }
+        return this.decodeValue(node, type ? fieldTypeToKind(type) : null, type?.kind === 'primitive');
+    }
+
     private readFields(
         block: YMap,
         table: ClassTable | undefined,
@@ -2466,6 +2553,7 @@ class Decoder {
             : undefined;
         if (path && !ranges.path) ranges.path = path;
         const assigned = new Set<string>();
+        const { pipeline, flattened, entries, inlineExtras } = this.pipelineBlock(block, userCid);
         const claim = (name: string, entry: YEntry) => {
             if (assigned.has(name)) {
                 this.error(DiagnosticCode.DUPLICATE_KEY, `Multiple assignments to serialized field ${name}`, entry.keyRange.start);
@@ -2479,7 +2567,8 @@ class Decoder {
             const failures = this.failures;
             const top = this.fieldDepth === 0 && this.where !== undefined;
             this.fieldDepth++;
-            const value = this.decodeValue(entry.value, kind, isPrimitive, fieldDefault);
+            const settings = name === '_settings' ? pipeline : undefined;
+            const value = settings ? this.decodeSetting(entry.value, settings) : this.decodeValue(entry.value, kind, isPrimitive, fieldDefault);
             this.fieldDepth--;
             const isBrokenRef = value === undefined && entry.value.kind === 'map' && entry.value.entries.some(e => e.key === '$ref');
             if (top && this.failures !== failures) {
@@ -2505,10 +2594,12 @@ class Decoder {
             ranges.members.set(name, {
                 key: entry.keyRange,
                 value: entry.value.range,
-                ...(path ? { path: [...path, ...(fields ? ['$fields'] : []), entry.key] } : {}),
+                ...(settings && entry.value.kind === 'map' ? { inline: entry.value } : {}),
+                ...(entry === flattened && inlineExtras?.length ? { inlineExtras } : {}),
+                ...(path ? { path: entry === flattened ? path : [...path, ...(fields ? ['$fields'] : []), entry.key] } : {}),
             });
         };
-        for (const entry of block.entries) {
+        for (const entry of entries) {
             if (skip.has(entry.key)) continue;
             if (entry.key === '$fields') {
                 if (entry.value.kind !== 'map') {
@@ -3785,9 +3876,9 @@ class Decoder {
 
     private override(owner: NodeRecord, chain: string[], path: string[], value: LiveValue) {
         const prefabInstance = owner.instance!.prefabInstance;
-        (prefabInstance.propertyOverrides as LiveValue[]).push(
-            new Ref({ __type__: 'CCPropertyOverrideInfo', targetInfo: new Ref(this.targetInfo(owner, chain)), propertyPath: path, value }),
-        );
+        const override = { __type__: 'CCPropertyOverrideInfo', targetInfo: new Ref(this.targetInfo(owner, chain)), propertyPath: path, value };
+        (prefabInstance.propertyOverrides as LiveValue[]).push(new Ref(override));
+        return override;
     }
 
     private mountComponent(node: NodeRecord, component: ComponentRecord) {
@@ -3921,7 +4012,7 @@ class Decoder {
                 this.targetOverride(new Ref(owner.live), this.targetInfo(owner, chain), subPath, target),
             );
             if (holder.value === null && value !== null) return;
-            this.override(owner, chain, path, holder.value);
+            return this.override(owner, chain, path, holder.value);
         };
         const overrideHome = (component?: string) => ({
             under: owner.entry!.key,
@@ -4149,8 +4240,30 @@ class Decoder {
             const componentMap = entry.value;
             this.checkStructuralFields(componentMap, false, true);
             const userCid = !table ? component.type : undefined;
-            for (const item of componentMap.entries) {
+            const { entries, pipeline, flattened, inlineExtras } = this.pipelineBlock(componentMap, userCid);
+            for (const item of entries) {
                 if (item.key === 'id') continue;
+                if (pipeline && item.key === '_settings') {
+                    // Patch individual leaves when the prefab supplies their owner.
+                    // The engine skips writes through absent intermediate objects.
+                    const apply = (entry: YEntry, path: string[], type: FieldType | undefined) => {
+                        if (type?.kind === 'object' && this.isSettingMap(entry.value)
+                            && isLiveObject(currentValue(component.chain, path))) {
+                            for (const child of entry.value.entries) apply(child, [...path, child.key], type.fields[child.key]);
+                        } else if (claim(component.chain, path, entry)) {
+                            const override = overrideValue(component.chain, path, path, this.decodeSetting(entry.value, type));
+                            if (!override) return;
+                            const authored = inlineExtras?.includes(path[1]) ? ['$fields', ...path] : flattened ? path.slice(1) : path;
+                            this.record(override, entry.value.range).members.set('value', {
+                                key: entry.keyRange, value: entry.value.range, path: [blockKey, key, ...authored],
+                                ...(entry.value.kind === 'map' ? { inline: entry.value } : {}),
+                                ...(path.length === 1 && inlineExtras?.length ? { inlineExtras } : {}),
+                            });
+                        }
+                    };
+                    apply(item, ['_settings'], pipeline);
+                    continue;
+                }
                 if (item.key === '$fields') {
                     if (item.value.kind !== 'map') {
                         this.error(DiagnosticCode.STRUCTURE, '$fields must be a mapping', item.value.range.start);

@@ -25,6 +25,8 @@ export class AssetService extends BaseService<IAssetEvents> implements IAssetSer
     public async assetChanged(uuid: string) {
         const session = this.getEditorSession();
         if (!this.isCurrentEditorSession(session)) {
+            // No document uses the asset now, but the next one to open must not get the old version from the cache.
+            this.releaseAsset(uuid);
             return;
         }
         if (!this._preserveCurrentAnimationClipAsset(uuid)) {

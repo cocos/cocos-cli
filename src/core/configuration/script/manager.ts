@@ -1,4 +1,5 @@
 import { gt } from 'semver';
+import { realpathSync } from 'node:fs';
 import path, { join, relative } from 'path';
 import fse from 'fs-extra';
 import { newConsole } from '../../base/console';
@@ -8,6 +9,16 @@ import { CocosMigrationManager } from '../migration';
 import { configurationRegistry } from './registry';
 import { IBaseConfiguration } from './config';
 import EventEmitter from 'events';
+
+function projectIdentity(projectPath: string): string {
+    let resolved = path.resolve(projectPath);
+    try {
+        resolved = realpathSync(resolved);
+    } catch {
+        // Retain the absolute path for projects that do not exist yet.
+    }
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
 
 export interface IConfigurationManager {
     /**
@@ -84,12 +95,49 @@ export class ConfigurationManager extends EventEmitter implements IConfiguration
     ];
 
     /** Mirror a committed conversion without reloading unrelated unsaved settings. */
-    public syncProjectSceneFormat(projectPath: string, mode: 'text' | 'json'): void {
-        if (!this.initialized) return;
-        const current = path.resolve(this.projectPath);
-        const target = path.resolve(projectPath);
-        if (process.platform === 'win32' ? current.toLowerCase() === target.toLowerCase() : current === target) {
-            this.projectConfig.sceneFormat = mode;
+    public syncProjectSceneFormat(
+        projectPath: string,
+        mode: 'text' | 'json' | undefined,
+        rewriteUrl?: (url: string) => string | undefined,
+    ): void {
+        if (!this.initialized || projectIdentity(this.projectPath) !== projectIdentity(projectPath)) return;
+        if (mode) this.projectConfig.sceneFormat = mode;
+
+        const seen = new Set<object>();
+        const rewriteValues = (data: IConfiguration): void => {
+            if (!rewriteUrl || seen.has(data)) return;
+            seen.add(data);
+            const isArray = Array.isArray(data);
+            for (const [key, value] of Object.entries(data)) {
+                let targetKey = key;
+                if (!isArray) {
+                    const nextKey = rewriteUrl(key);
+                    if (nextKey !== undefined && nextKey !== key) {
+                        data[nextKey] = value;
+                        delete data[key];
+                        targetKey = nextKey;
+                    }
+                }
+                if (typeof value === 'string') {
+                    const url = rewriteUrl(value);
+                    if (url !== undefined) data[targetKey] = url;
+                } else if (value && typeof value === 'object') {
+                    rewriteValues(value);
+                }
+            }
+        };
+        const syncModule = (name: string, data?: IConfiguration) => {
+            if (!data || typeof data !== 'object') return;
+            if (mode && name === 'project' && (data.sceneFormat === 'text' || data.sceneFormat === 'json')) {
+                data.sceneFormat = mode;
+            }
+            rewriteValues(data);
+        };
+        rewriteValues(this.projectConfig);
+        syncModule('project', this.projectConfig.project);
+        // Registered modules keep their own project settings and can write them back on save.
+        for (const name of this.configurationMap.keys()) {
+            syncModule(name, configurationRegistry.getInstance(name)?.getAll('project'));
         }
     }
 

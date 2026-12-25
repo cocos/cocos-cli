@@ -92,7 +92,7 @@ export function yToWValue(node: YValue): WValue {
     return new WMap(node.entries.map(e => [e.key, yToWValue(e.value)]));
 }
 
-function detectEol(text: string): '\r\n' | '\n' {
+export function detectEol(text: string): '\r\n' | '\n' {
     let crlf = 0;
     let lf = 0;
     for (let i = 0; i < text.length; i++) {
@@ -104,7 +104,7 @@ function detectEol(text: string): '\r\n' | '\n' {
     return crlf > lf ? '\r\n' : '\n';
 }
 
-function lineStartOf(text: string, pos: number): number {
+export function lineStartOf(text: string, pos: number): number {
     let i = pos;
     while (i > 0 && text[i - 1] !== '\n') i--;
     return i;
@@ -127,7 +127,7 @@ function skipForwardWsAndComments(text: string, from: number, boundEnd: number):
     return i;
 }
 
-function afterEntryValueEnd(text: string, entry: YEntry, boundEnd = text.length): number {
+export function afterEntryValueEnd(text: string, entry: YEntry, boundEnd = text.length): number {
     if (entry.value.range.end > entry.keyRange.end) {
         return entry.value.range.end;
     }
@@ -143,7 +143,7 @@ function afterEntryValueEnd(text: string, entry: YEntry, boundEnd = text.length)
     return Math.max(entry.keyRange.end, entry.value.range.end);
 }
 
-function insertAfterFlowEntry(text: string, mapEnd: number, boundEnd: number, entry: YEntry, joinedPairs: string): { pos: number; text: string } {
+export function insertAfterFlowEntry(text: string, mapEnd: number, boundEnd: number, entry: YEntry, joinedPairs: string): { pos: number; text: string } {
     const pos = afterEntryValueEnd(text, entry, boundEnd);
     const i = skipForwardWsAndComments(text, pos, mapEnd - 1);
     if (i < mapEnd - 1 && text[i] === ',') {
@@ -152,7 +152,7 @@ function insertAfterFlowEntry(text: string, mapEnd: number, boundEnd: number, en
     return { pos, text: `, ${joinedPairs}` };
 }
 
-function entryNextLineOffset(text: string, entry: YEntry, boundEnd = text.length): { offset: number; needsLeadingEol: boolean } {
+export function entryNextLineOffset(text: string, entry: YEntry, boundEnd = text.length): { offset: number; needsLeadingEol: boolean } {
     const valEnd = afterEntryValueEnd(text, entry, boundEnd);
     if (valEnd > entry.keyRange.end && text[valEnd - 1] === '\n') {
         return { offset: valEnd, needsLeadingEol: false };
@@ -207,7 +207,7 @@ function scanEntryKeyPrefixStart(text: string, boundStart: number, keyStart: num
     return earliestTokenStart;
 }
 
-function blockEntryBoundStart(text: string, parentMap: YMap, entries: readonly YEntry[], index: number): number {
+export function blockEntryBoundStart(text: string, parentMap: YMap, entries: readonly YEntry[], index: number): number {
     if (index > 0) {
         const nextEntryStart = entries[index].keyRange.start;
         return entryNextLineOffset(text, entries[index - 1], nextEntryStart).offset;
@@ -215,7 +215,7 @@ function blockEntryBoundStart(text: string, parentMap: YMap, entries: readonly Y
     return lineStartOf(text, parentMap.range.start);
 }
 
-function blockEntryLineStart(
+export function blockEntryLineStart(
     text: string,
     entry: YEntry,
     boundStart: number,
@@ -234,18 +234,18 @@ function blockEntryIndent(
     return /^[ ]*/.exec(text.slice(ls, tokenStart))?.[0] ?? '';
 }
 
-function flowEntryBoundStart(text: string, mapStart: number, entries: readonly YEntry[], index: number): number {
+export function flowEntryBoundStart(text: string, mapStart: number, entries: readonly YEntry[], index: number): number {
     if (index === 0) return mapStart + 1;
     const prevEnd = afterEntryValueEnd(text, entries[index - 1], entries[index].keyRange.start);
     const afterWs = skipForwardWsAndComments(text, prevEnd, entries[index].keyRange.start);
     return afterWs < entries[index].keyRange.start && text[afterWs] === ',' ? afterWs + 1 : prevEnd;
 }
 
-function flowEntryStart(text: string, boundStart: number, entry: YEntry): number {
+export function flowEntryStart(text: string, boundStart: number, entry: YEntry): number {
     return scanEntryKeyPrefixStart(text, boundStart, entry.keyRange.start);
 }
 
-function anyFlowYaml(value: WValue): string {
+export function anyFlowYaml(value: WValue): string {
     if (value === null || typeof value !== 'object') {
         return scalarText(value, true);
     }
@@ -255,14 +255,14 @@ function anyFlowYaml(value: WValue): string {
     return `{${value.entries.map(([k, v]) => `${keyText(k, true)}: ${anyFlowYaml(v)}`).join(', ')}}`;
 }
 
-interface OrderedSplice {
+export interface OrderedSplice {
     start: number;
     end: number;
     text: string;
     order: number;
 }
 
-function applyOrderedSplices(text: string, splices: readonly OrderedSplice[]): string | undefined {
+export function applyOrderedSplices(text: string, splices: readonly OrderedSplice[]): string | undefined {
     if (splices.length === 0) return text;
     const sorted = [...splices].sort((a, b) => a.start - b.start || a.end - b.end || a.order - b.order);
     for (let i = 1; i < sorted.length; i++) {

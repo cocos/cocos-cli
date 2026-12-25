@@ -15,7 +15,7 @@ function yToW(node: YValue): WValue {
  * - Either their float32 representations match (`Math.fround(a) === Math.fround(b)`)
  *   or their relative difference is within `tolerance` (default `1e-6`).
  */
-function sameNumberWithin(a: number, b: number, tolerance: number): boolean {
+export function sameNumberWithin(a: number, b: number, tolerance: number): boolean {
     if (Object.is(a, b)) return true;
     if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
     if ((a === 0) !== (b === 0)) return false;

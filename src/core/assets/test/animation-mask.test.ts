@@ -1,4 +1,10 @@
+import { Asset } from '@cocos/asset-db';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { SchemaAnimationMaskDump } from '../../../api/assets/schema';
+import { importAnimationMaskSkeleton } from '../animation-mask';
+import assetManager from '../manager/asset';
 import {
     applyJointChanges,
     extractPrefabJointPaths,
@@ -6,6 +12,39 @@ import {
     normalizeJointMasks,
     parseAnimationMaskSource,
 } from '../animation-mask-utils';
+
+jest.mock('../manager/asset', () => ({
+    __esModule: true,
+    default: { queryAsset: jest.fn(), queryAssetProperty: jest.fn(), saveAsset: jest.fn() },
+}));
+
+test.each(['tprefab', 'prefab'])('imports the skeleton of a .%s into an animation mask', async extension => {
+    const dir = mkdtempSync(join(tmpdir(), 'cocos-mask-'));
+    try {
+        const mask = join(dir, 'mask.animask');
+        const source = join(dir, `model.${extension}`);
+        const library = join(dir, 'compiled');
+        const prefab = JSON.stringify([
+            { __type__: 'cc.Prefab' },
+            { __type__: 'cc.Node', _name: 'Root', _children: [{ __id__: 2 }] },
+            { __type__: 'cc.Node', _name: 'Hips', _children: [] },
+        ]);
+        writeFileSync(mask, JSON.stringify({ __type__: 'cc.animation.AnimationMask', _jointMasks: [] }));
+        writeFileSync(source, extension === 'tprefab' ? 'format: tprefab\n.: {name: Root}\nHips: {}\n' : prefab);
+        if (extension === 'tprefab') writeFileSync(`${library}.json`, prefab);
+        jest.mocked(assetManager.queryAsset)
+            .mockReturnValueOnce(Object.create(Asset.prototype, { uuid: { value: 'mask' }, source: { value: mask } }))
+            .mockReturnValueOnce(Object.create(Asset.prototype, {
+                source: { value: source }, library: { value: library }, meta: { value: { importer: 'prefab' } },
+            }));
+        jest.mocked(assetManager.queryAssetProperty).mockReturnValueOnce('cc.AnimationMask').mockReturnValueOnce('cc.Prefab');
+        const result = await importAnimationMaskSkeleton('mask', 'model');
+        expect(result.joints).toEqual([{ path: 'Hips', enabled: true }]);
+        expect(assetManager.saveAsset).toHaveBeenLastCalledWith('mask', expect.stringContaining('"Hips"'));
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
 
 describe('animation mask helpers', () => {
     test('extractPrefabJointPaths skips the prefab root and keeps Creator path semantics', () => {

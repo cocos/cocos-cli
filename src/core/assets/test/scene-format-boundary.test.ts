@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import JsZip from 'jszip';
@@ -19,6 +19,8 @@ class EventImporter extends assetdb.Importer {
     async import(asset: assetdb.Asset | assetdb.VirtualAsset) {
         if (!asset.parent && asset.source.endsWith('.fbx')) {
             await asset.createSubAsset('Hero.prefab', this.name);
+        } else if (!asset.parent && /Other\.t?prefab$/.test(asset.source)) {
+            await asset.createSubAsset('Child.asset', this.name);
         }
         return true;
     }
@@ -178,7 +180,7 @@ describe('scene format boundaries on a temporary database', () => {
         }
     });
 
-    it('exports only compatible folder members and dependencies, resolving FBX prefabs to their owner', async () => {
+    it('skips unused opposite-format folder members and resolves FBX prefab dependencies to their owner', async () => {
         const folder = join(target, 'Group');
         mkdirSync(folder);
         for (const name of ['Map.tscene', 'Unit.tprefab', 'Old.scene', 'Other.prefab', 'Hero.fbx']) {
@@ -189,7 +191,7 @@ describe('scene format boundaries on a temporary database', () => {
         const child = Object.values(info('Hero.fbx').subAssets!)[0];
         const hidden = [info('Old.scene'), info('Other.prefab')];
         jest.spyOn(assetManager, 'queryAssetDependencies').mockImplementation(async uuid =>
-            uuid === info('Map.tscene').uuid ? [...hidden.map(item => item.uuid), child.uuid] : []);
+            uuid === info('Map.tscene').uuid ? [child.uuid] : []);
         const output = join(root, 'export.zip');
         const files = async (url: string, deps: boolean) => {
             await Assets.exportAssetPackage([url], output, deps);
@@ -197,14 +199,43 @@ describe('scene format boundaries on a temporary database', () => {
         };
         const model = ['Group/Hero.fbx', 'Group/Hero.fbx.meta'];
         const map = ['Group/Map.tscene', 'Group/Map.tscene.meta'];
-        const members = await files('db://assets/Group', false);
-        expect(members).toEqual(expect.arrayContaining([...model, ...map, 'Group/Unit.tprefab', 'Group/Unit.tprefab.meta']));
-        expect(members.join(' ')).not.toMatch(/Old|Other/);
-        for (const item of hidden) await expect(files(item.url, false)).rejects.toThrow();
+        for (const deps of [false, true]) {
+            const members = await files('db://assets/Group', deps);
+            expect(members).toEqual(expect.arrayContaining([...model, ...map, 'Group/Unit.tprefab', 'Group/Unit.tprefab.meta']));
+            expect(members.join(' ')).not.toMatch(/Old|Other/);
+        }
+        for (const item of hidden) await expect(files(item.url, false)).rejects.toThrow(`[ASSET_FORMAT_MISMATCH] ${item.url}`);
         const closure = await files(info('Map.tscene').url, true);
         expect(closure).toEqual(expect.arrayContaining([...map, ...model]));
         expect(closure.join(' ')).not.toMatch(/Old|Other/);
         expect(await files(child.url, false)).toEqual(expect.arrayContaining(model));
+    });
+
+    it.each([
+        ['text', 'Other.tscene', 'Other.prefab', 'json'],
+        ['json', 'Other.scene', 'Other.tprefab', 'text'],
+    ])('rejects a cross-format dependency before writing a ZIP in a %s project', async (mode, scene, prefab, actual) => {
+        setMode(mode);
+        for (const name of [scene, prefab]) writeFileSync(join(target, name), name);
+        await database.refresh(target, { ignoreSelf: true });
+        const source = assetManager.queryAssetInfo(join(target, scene))!;
+        const dependency = assetManager.queryAssetInfo(join(target, prefab))!;
+        const child = Object.values(dependency.subAssets!)[0];
+        const query = jest.spyOn(assetManager, 'queryAssetDependencies');
+        const output = join(root, 'export.zip');
+        for (const targetUuid of [dependency.uuid, child.uuid]) {
+            query.mockImplementation(async uuid => uuid === source.uuid ? [targetUuid] : []);
+            await expect(Assets.exportAssetPackage([source.url], output, true)).rejects.toThrow(
+                `[ASSET_FORMAT_MISMATCH] ${dependency.url} is incompatible with sceneFormat=${mode} (asset format=${actual}, referenced by ${source.url})`,
+            );
+            expect(existsSync(output)).toBe(false);
+        }
+
+        query.mockClear();
+        await expect(Assets.exportAssetPackage([source.url], output, false)).resolves.toBe(1);
+        expect(query).not.toHaveBeenCalled();
+        const zip = await JsZip.loadAsync(readFileSync(output));
+        expect(Object.keys(zip.files).sort()).toEqual([scene, `${scene}.meta`]);
     });
 
     it('keeps a generated prefab under its model across refresh and reimport', async () => {

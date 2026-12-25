@@ -16,7 +16,9 @@ import { installMemoryStorage } from './storage';
 export interface RuntimeCompilationContext {
     loaderContext: unknown;
     cceModuleMap: Record<string, unknown>;
+    /** Source identities for all scripts, including transitive internal dependencies. */
     modules: RuntimeModuleSource[];
+    /** Scripts to import explicitly. Defaults to the user scripts in modules. */
     entryUrls?: string[];
     customLayers?: { name: string; value: number }[];
 }
@@ -142,7 +144,7 @@ export async function runWorkerExtraction(request: RuntimeExtractRequest): Promi
         const onRegistered = (ctor: any) => {
             const file = activeSource.getStore();
             const source = file ? moduleMap.get(normalizeSourceKey(file)) : undefined;
-            if (source) {
+            if (source && !source.path?.startsWith('db://internal/')) {
                 sources.set(ctor, source);
             }
         };
@@ -182,13 +184,29 @@ export async function runWorkerExtraction(request: RuntimeExtractRequest): Promi
                     const code = await readFile(file, 'utf8');
                     const sourceFile = chunkSources.get(normalizeSourceKey(file)) ?? file;
                     const evaluateChunk = compileFunction(code, ['System'], { filename: file });
-                    return runModule(sourceFile, () => evaluateChunk((globalThis as any).System));
+                    // SystemJS runs the body after registration, outside this call: carry the file identity over to it.
+                    const system = Object.create((globalThis as any).System);
+                    system.register = (...args: any[]) => {
+                        const declareAt = args.findIndex(arg => typeof arg === 'function');
+                        const declare = args[declareAt];
+                        args[declareAt] = (...inner: any[]) => {
+                            const declared = declare(...inner);
+                            const execute = declared?.execute;
+                            return typeof execute === 'function'
+                                ? { ...declared, execute: () => runModule(sourceFile, () => execute.call(declared)) }
+                                : declared;
+                        };
+                        return (globalThis as any).System.register(...args);
+                    };
+                    return runModule(sourceFile, () => evaluateChunk(system));
                 },
             },
         });
 
         await executor.reload();
-        const entryList = context.entryUrls ?? context.modules.map(m => pathToFileURL(m.file).href);
+        const entryList = context.entryUrls ?? context.modules
+            .filter(m => !m.path?.startsWith('db://internal/'))
+            .map(m => pathToFileURL(m.file).href);
         for (const entryUrl of entryList) {
             try {
                 await executor.import(entryUrl);

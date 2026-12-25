@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import path, { dirname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import assetManager from '../assets/manager/asset';
 import { reconcileStaleTsceneAssets } from '../assets/manager/asset-db';
 import {
@@ -194,7 +195,7 @@ function buildRuntimeCompilationContext(
 ): RuntimeCompilationContext {
     const scriptInfos = assetManager.queryAssetInfos({ ccType: 'cc.Script' });
     const modules = scriptInfos
-        .filter((info) => typeof info.file === 'string' && info.file.length > 0 && !info.url?.startsWith('db://internal/'))
+        .filter((info) => typeof info.file === 'string' && info.file.length > 0)
         .map((info) => ({
             file: info.file,
             path: info.url,
@@ -206,6 +207,9 @@ function buildRuntimeCompilationContext(
         loaderContext,
         cceModuleMap,
         modules,
+        // Internal scripts can be loaded transitively by QuickPack. Keep their identities
+        // so the worker recognizes the built-in pipeline, but never import them as entries.
+        entryUrls: modules.filter(mod => !mod.path?.startsWith('db://internal/')).map(mod => pathToFileURL(mod.file).href),
         customLayers,
     };
 }
@@ -328,7 +332,7 @@ export async function runTsceneBuildGate(options?: TsceneBuildGateOptions): Prom
                 flushed.loaderContext,
                 flushed.cceModuleMap as unknown as Record<string, unknown>,
             );
-            if (context.modules.length === 0) {
+            if (!context.entryUrls?.length) {
                 runtimeUnavailableReason = 'no user script modules found in AssetDB';
             } else {
                 const runtime = await runIsolatedRuntimeExtraction({
@@ -385,7 +389,8 @@ export async function runTsceneBuildGate(options?: TsceneBuildGateOptions): Prom
 
     for (const file of result.files) {
         for (const diag of file.diagnostics) {
-            if (!isBuildToleratedDiagnostic(diag)) continue;
+            if (!isBuildToleratedDiagnostic(diag) && diag.code !== DiagnosticCode.PIPELINE_MATERIAL_MISSING
+                && diag.code !== DiagnosticCode.PIPELINE_SETTINGS_LEGACY) continue;
             const loc = diag.line !== null ? `:${diag.line}${diag.column !== null ? `:${diag.column}` : ''}` : '';
             console.warn(`[tscene] Build gate (non-blocking): [${diag.code}] ${diag.file}${loc}: ${diag.message}`);
         }

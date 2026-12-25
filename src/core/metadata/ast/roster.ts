@@ -1,5 +1,5 @@
 import { existsSync, readdirSync } from 'node:fs';
-import { basename, extname, join, relative, resolve } from 'node:path';
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import utils from '../../base/utils';
 import { SCRIPT_FILE_EXTENSIONS } from '../constants';
 import { isSubclassOf } from '../projection';
@@ -85,16 +85,20 @@ export function collectEngineInternalScripts(enginePath?: string): string[] {
     return files;
 }
 
+function isWithinDir(rel: string): boolean {
+    return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`));
+}
+
 export function toScriptDbUrl(filePath: string, projectPath: string, enginePath?: string): string {
     const assetsRoot = resolve(projectPath, 'assets');
     const relProject = relative(assetsRoot, resolve(filePath));
-    if (!relProject.startsWith('..')) {
+    if (isWithinDir(relProject)) {
         return `db://assets/${relProject.replace(/\\/g, '/')}`;
     }
     if (enginePath) {
         const internalRoot = resolve(enginePath, 'editor', 'assets');
         const relInternal = relative(internalRoot, resolve(filePath));
-        if (!relInternal.startsWith('..')) {
+        if (isWithinDir(relInternal)) {
             return `db://internal/${relInternal.replace(/\\/g, '/')}`;
         }
     }

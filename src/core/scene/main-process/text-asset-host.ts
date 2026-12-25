@@ -4,14 +4,16 @@ import assetQuery from '../../assets/manager/query';
 import { assetOwner } from '../../assets/manager/asset-owner';
 import { waitForTextAssetImport } from '../../assets/manager/operation';
 import {
-    computeSourceDigest, CONSUMED_FACTS_KEY, type ConsumedFacts, SOURCE_DIGEST_KEY, isTsceneSource, readExpectedSource,
+    recordTextToolEdit, assertTextToolWriteFresh, computeSourceDigest, CONSUMED_FACTS_KEY, type ConsumedFacts, SOURCE_DIGEST_KEY, isTsceneSource, readExpectedSource,
 } from '../../assets/asset-handler/assets/scene/tscene';
+import type { TextToolToken } from '../../tscene/tool-write';
 import { TsceneSaveConflictError } from '../../tscene/errors';
 import { assertProjectFormatAllowsPath } from '../../tscene/format-registry';
 
 /** Reverse RPC for the scene runtime. These operations are not part of the public asset manager. */
 export const textAssetHost = {
     waitForTextAssetImport,
+    recordTextToolEdit,
 
     assertAssetFormatAllowed(uuid: string): void {
         textAssetHost.assertSceneOpenTarget(uuid, false);
@@ -23,6 +25,13 @@ export const textAssetHost = {
         if (!owner?.source) throw new Error('Missing scene or prefab ' + uuid);
         assertProjectFormatAllowsPath(assetConfig.data.root, owner.source, owner.url);
         if (requireSource && !existsSync(owner.source)) throw new Error('Missing scene or prefab ' + owner.url);
+    },
+
+    /** Refuses a tool's result while nothing has been published yet, if the scene file changed under it. */
+    assertToolWriteFresh(uuid: string, auth?: TextToolToken): void {
+        const asset = assetQuery.queryAsset(uuid);
+        if (!asset && auth) throw new TsceneSaveConflictError(uuid, 'missing');
+        if (asset) assertTextToolWriteFresh(asset, auth);
     },
 
     /** Read the actual source in Node, never through the browser runtime's fs stub. */

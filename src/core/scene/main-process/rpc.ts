@@ -328,14 +328,14 @@ export class RpcProxy implements SceneRpcClient {
 
     /** Host-only state access, outside the command queue and its revision sequence. */
     public requestHostEditor<M extends keyof HostEditorMethods>(
-        method: M, args: Parameters<HostEditorMethods[M]>,
+        method: M, args: Parameters<HostEditorMethods[M]>, options?: SceneCommandRequestOptions,
     ): Promise<Awaited<ReturnType<HostEditorMethods[M]>>> {
         const gate = this.activeGate();
         if (gate) {
-            return gate.hostEditor({ module: 'Editor', method, args }, () => this.sendToOwnedWorker('Editor', method, args));
+            return gate.hostEditor({ module: 'Editor', method, args }, () => this.sendToOwnedWorker('Editor', method, args, options));
         }
         return this.commandProvider
-            ? this.commandProvider.request('Editor', method, args)
+            ? this.commandProvider.request('Editor', method, args, ...(options ? [options] : []))
             : Promise.reject(new Error('[Node] No Scene command provider is installed'));
     }
 

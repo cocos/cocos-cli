@@ -12,6 +12,8 @@ interface ISceneUndoOption {
     auto?: boolean;
     scope?: IUndoScope;
     customCommand?: IUndoCommand;
+    /** Private observer for revision changes made by this snapshot recording. */
+    onRecordingChange?: () => void;
 }
 
 interface ISceneUndoManagerOptions {
@@ -27,6 +29,7 @@ interface IActiveGroup {
 }
 
 interface IActiveSnapshotRecording {
+    onRecordingChange?: () => void;
     id: string;
     label: string;
     scope: IUndoScope;
@@ -62,18 +65,23 @@ class SceneUndoManager {
         this._onChange = options.onChange;
     }
 
-    private _notifyChange(): void {
+    private _notifyChange(recording?: IActiveSnapshotRecording): void {
         this._onChange?.();
+        recording?.onRecordingChange?.();
     }
 
     push(command: IUndoCommand): void {
+        this._push(command);
+    }
+
+    private _push(command: IUndoCommand, recording?: IActiveSnapshotRecording): void {
         if (this._activeGroup) {
             this._historyRevision++;
             this._activeGroup.children.push(command);
-            this._notifyChange();
+            this._notifyChange(recording);
             return;
         }
-        this._pushToStack(command);
+        this._pushToStack(command, recording);
     }
 
     pushWithPrevious(command: IUndoCommand, options: IUndoPushWithPreviousOptions): void {
@@ -405,13 +413,14 @@ class SceneUndoManager {
             const id = this._createId(option.label ?? option.tag ?? 'recording');
             this._snapshotRecordings.set(id, {
                 id,
+                onRecordingChange: option.onRecordingChange,
                 label: option.label ?? option.tag ?? id,
                 scope: option.scope ?? {},
                 uuids: [...uuidSet],
                 before: this._snapshotAdapter.capture([...uuidSet]),
             });
             this._addActiveRecordingUuids(uuidSet);
-            this._notifyChange();
+            this._notifyChange(this._snapshotRecordings.get(id));
             return id;
         }
 
@@ -437,18 +446,18 @@ class SceneUndoManager {
                 if (this._snapshotAdapter.equals(before, after)) {
                     return false;
                 }
-                this.push(new SnapshotCommand({
+                this._push(new SnapshotCommand({
                     id,
                     label: recording.label,
                     type: 'recording:snapshot',
                     scope: recording.scope,
                     timestamp: Date.now(),
-                }, before, after, this._snapshotAdapter));
+                }, before, after, this._snapshotAdapter), recording);
                 return true;
             } finally {
                 this._snapshotRecordings.delete(id);
                 this._removeActiveRecordingUuids(recording.uuids);
-                this._notifyChange();
+                this._notifyChange(recording);
             }
         }
 
@@ -486,7 +495,7 @@ class SceneUndoManager {
         if (snapshotRecording) {
             this._snapshotRecordings.delete(id);
             this._removeActiveRecordingUuids(snapshotRecording.uuids);
-            this._notifyChange();
+            this._notifyChange(snapshotRecording);
             return true;
         }
         let removed = this._removeCommand(this._autoCommands, id);
@@ -504,7 +513,7 @@ class SceneUndoManager {
         return false;
     }
 
-    private _pushToStack(command: IUndoCommand): void {
+    private _pushToStack(command: IUndoCommand, recording?: IActiveSnapshotRecording): void {
         this._historyRevision++;
         if (this._index !== this._commandArray.length - 1) {
             this._commandArray.splice(this._index + 1);
@@ -512,7 +521,7 @@ class SceneUndoManager {
         this._commandArray.push(command);
         this._index = this._commandArray.length - 1;
         this._trimToMaxStackSize();
-        this._notifyChange();
+        this._notifyChange(recording);
     }
 
     private _trimToMaxStackSize(): void {

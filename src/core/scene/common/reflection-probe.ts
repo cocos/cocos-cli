@@ -40,6 +40,7 @@ export interface IReflectionProbeBakeFailure {
 }
 
 export interface IReflectionProbeBakeAllResult {
+    status?: 'cancelled';
     sceneUrl: string;
     totalCount: number;
     bakedCount: number;

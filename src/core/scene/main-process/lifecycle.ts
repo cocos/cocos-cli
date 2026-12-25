@@ -3,7 +3,9 @@ import type { IEditorSyncState, ISceneReclaimBlockers } from '../common';
 import { resolveFreshProjectFormatMode, type ProjectFormatMode } from '../../tscene/format-registry';
 import { Rpc, type IRpcCallInfo, type IRpcWorkerGate, type SceneWorkerState } from './rpc';
 import { sceneWorker, type ISceneWorkerExit } from './scene-worker';
-import { getSceneWorkerLifecycle, setSceneWorkerLifecycle } from './lifecycle-registry';
+import { getSceneWorkerLifecycle, SCENE_SESSION_LEASE_MS, setSceneWorkerLifecycle } from './lifecycle-registry';
+
+export { SCENE_SESSION_LEASE_MS };
 
 export type SceneWorkerMode = 'eager' | 'lazy';
 export type SceneWorkerPolicyMode = 'auto' | SceneWorkerMode;
@@ -11,8 +13,6 @@ export type { SceneWorkerState };
 
 /** Idle time before an on-demand worker is stopped. */
 export const DEFAULT_SCENE_IDLE_MS = 180_000;
-/** How long an authenticated shared-session request keeps the worker after it completes. */
-export const SCENE_SESSION_LEASE_MS = 60_000;
 /** The longest delay a Node timer waits for (2^31 - 1 ms, about 24.8 days); a longer one fires after 1 ms. */
 export const MAX_SCENE_IDLE_MS = 2_147_483_647;
 

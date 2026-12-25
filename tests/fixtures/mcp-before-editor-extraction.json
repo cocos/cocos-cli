@@ -1029,7 +1029,7 @@
       "@result(SchemaClearCountResult)"
     ],
     "parameters": [
-      "@param(SchemaLightProbeClearOptions) options: { saveScene?: boolean }"
+      "@param(SchemaLightProbeClearOptions) options: { scenePath?: string; saveScene?: boolean }"
     ],
     "returnType": "Promise<CommonResultType<{ probeCount: number }>>"
   },
@@ -1043,7 +1043,7 @@
       "@result(SchemaClearCountResult)"
     ],
     "parameters": [
-      "@param(SchemaLightmapClearOptions) options: { saveScene?: boolean; deleteAssets?: boolean }"
+      "@param(SchemaLightmapClearOptions) options: { scenePath?: string; saveScene?: boolean; deleteAssets?: boolean }"
     ],
     "returnType": "Promise<CommonResultType<{\r\n        clearedCount: number;\r\n        deletedAssetCount: number;\r\n        retainedAssetCount: number;\r\n        failedAssetCount: number;\r\n    }>>"
   },
@@ -1246,7 +1246,9 @@
       "@description('Read only the seven light-probe panel settings from the active scene, including property types and readonly flags. Does not read baked probe data, modify the scene, or start a bake.')",
       "@result(SchemaLightProbeSettings)"
     ],
-    "parameters": [],
+    "parameters": [
+      "@param(SchemaTextSceneOnly.optional()) options: { scenePath?: string } = {}"
+    ],
     "returnType": "Promise<CommonResultType<TLightProbeSettings>>"
   },
   {
@@ -1258,7 +1260,9 @@
       "@description('Query lightmap textures and bake flags currently bound to meshes and terrains in the active scene.')",
       "@result(SchemaLightmapBakeInfo)"
     ],
-    "parameters": [],
+    "parameters": [
+      "@param(SchemaTextSceneOnly.optional()) options: { scenePath?: string } = {}"
+    ],
     "returnType": "Promise<CommonResultType<TLightmapBakeInfo>>"
   },
   {

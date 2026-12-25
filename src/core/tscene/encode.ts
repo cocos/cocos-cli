@@ -1,3 +1,5 @@
+import type { FieldType } from '../metadata';
+import type { UserField } from './decode';
 import { projectedLdr } from '../metadata/scene-property';
 import { createHash } from 'node:crypto';
 import { AddressSegment, decodeAddress, encodeAddress, isValidStickyTag } from './address';
@@ -24,7 +26,7 @@ import {
     splitAssetFragment,
     blockAddressKey,
 } from './common';
-import { FieldKind, FormatField, fieldDefaultValue, loadFormatDefaults } from './defaults';
+import { FieldKind, FormatField, fieldDefaultValue, fieldTypeToKind, loadFormatDefaults } from './defaults';
 import { TEXT_EXTRAS_KEY } from './format-registry';
 import { IMAGE_SUB_ASSETS } from './importer-types';
 import { buildInstanceLayout, hasPrefabInstances, InstanceLayout, Override } from './instances';
@@ -33,6 +35,14 @@ import { QuatTuple, rotationForm, Vec3Tuple } from './rotation';
 import { compactValueType, encode as encodeCanonicalValue, fieldTypeFromFormatKind, sameJson, withValueDefaults } from './values';
 import { WMap, WValue, writeYamlSubset } from './yaml-subset';
 
+/** One node in the expanded hierarchy, including inherited entries omitted from the text. */
+export interface EncodedNode {
+    key: string;
+    parentKey?: string;
+    name: string;
+    componentKeys: readonly string[];
+}
+
 export interface EncodeOptions {
     kind: SceneKind;
     sceneUuid?: string;
@@ -40,9 +50,11 @@ export interface EncodeOptions {
     assetUuid?: (url: string) => string | undefined;
     assetAlias?: (uuid: string) => string | undefined;
     typeName?: (cid: string) => string | undefined;
-    userField?: (cid: string, serializedName: string) => { public?: string; kind?: FieldKind; serialized?: string; alias?: string; isPrimitive?: boolean; fieldDefault?: Json } | undefined;
+    userField?: (cid: string, serializedName: string) => Partial<UserField> | undefined;
     layers?: Readonly<Record<string, number>>;
     prefabLoader?: PrefabLoader;
+    /** Visits live names and their exact text keys in editor tree order. */
+    onNode?: (node: EncodedNode) => void;
     rekey?: boolean;
     quantize?: boolean;
     /** Only honor `__editorExtras__.tscene.explicitFields` when live runtime `mergeNonDefaultFields` ran right before save. */
@@ -347,22 +359,31 @@ class Encoder {
 
         const root = new WMap().set('format', FORMAT_HEADER[kind]);
         const blocks: [string, WMap][] = [];
-        const visit = (node: PlacedNode) => {
+        const visit = (node: PlacedNode, parentKey?: string) => {
             const block = node.kind === 'instance'
                 ? this.instanceBlock(node)
                 : node.kind === 'inherited'
                     ? this.overrideBlock(node)
                     : this.nodeBlock(node);
             const mounted = node.kind === 'mounted' || (node.kind === 'instance' && !!node.live && !!this.layout?.mountedNodes.has(node.live));
-            if (node.kind !== 'inherited' || block.size) blocks.push([mounted ? `+${node.address}` : node.address, block]);
-            for (const child of node.children) visit(child);
+            const key = blockAddressKey(mounted ? `+${node.address}` : node.address);
+            if (this.options.onNode) {
+                // An inherited child's address keeps the source name even when an override renamed it.
+                const name = (node.live ?? objects[node.index])._name;
+                this.options.onNode({
+                    key, parentKey, name: typeof name === 'string' ? name : this.defaultNodeName,
+                    componentKeys: node.components.map(entry => entry.kind === 'mounted' ? `+${entry.key}` : entry.key),
+                });
+            }
+            if (node.kind !== 'inherited' || block.size) blocks.push([key, block]);
+            for (const child of node.children) visit(child, key);
         };
         visit(rootNode);
         const rootBlock = blocks[0][1];
         const asset = this.assetBlock(head);
         if (asset.size) rootBlock.set('$asset', asset);
         for (const [address, block] of blocks) {
-            root.set(blockAddressKey(address), block);
+            root.set(address, block);
         }
 
         if (!this.layout) {
@@ -1147,8 +1168,32 @@ class Encoder {
             return targetPaths.some(target => target.length <= own.length && target.every((segment, i) => segment === own[i]));
         };
         const paired = new Map<string, JsonObject>();
+        const pipeline = userCid ? this.options.userField?.(userCid, '_settings')?.pipelineSettings : undefined;
+        const settings = new Map<string, Json>();
+        // WMap.set appends. Merge before writing so a group and its leaf overrides
+        // produce one mapping, with later writes winning on overlapping keys.
+        const mergeSetting = (group: string, value: Json) => {
+            const previous = settings.get(group);
+            settings.set(group, isObject(previous) && isObject(value) ? { ...previous, ...value } : value);
+        };
         for (const override of overrides) {
             if (dead(override.path)) continue;
+            if (pipeline?.kind === 'object' && override.path[0] === '_settings') {
+                const [, group, key] = override.path;
+                const type = pipeline.fields[group];
+                if (override.path.length === 1 && isObject(override.value)) {
+                    for (const [name, value] of Object.entries(override.value)) mergeSetting(name, value);
+                    continue;
+                }
+                if (override.path.length === 2) {
+                    mergeSetting(group, override.value);
+                    continue;
+                }
+                if (override.path.length === 3 && type?.kind === 'object') {
+                    mergeSetting(group, { [key]: override.value });
+                    continue;
+                }
+            }
             const field = table?.byName.get(override.path[0]) ?? table?.byPublic?.get(override.path[0]);
             if (override.path.length === 1 && (field?.projection === 'hdr' || field?.projection === 'ldr')) {
                 const pair = paired.get(field.public) ?? {};
@@ -1171,8 +1216,10 @@ class Encoder {
             if (quantize && this.quantized && Array.isArray(encoded)) {
                 encoded = this.quantizeTuple(encoded as number[], 4, field?.name === '_lscale');
             }
-            entries.push({ path: override.path, value: encoded });
+            const path = pipeline && userField?.public ? [userField.public, ...override.path.slice(1)] : override.path;
+            entries.push({ path, value: encoded });
         }
+        if (pipeline?.kind === 'object') this.writeSettings(block, extra, pipeline.fields, settings);
         for (const [name, pair] of paired) {
             const field = table!.byPublic!.get(name)!;
             block.set(name, this.encodePair(field, pair.hdr, pair.ldr));
@@ -1321,6 +1368,11 @@ class Encoder {
                     ?? tsceneFieldNames?.[name]
                     ?? name;
                 const value = this.withTargets(object[name], name, references, outName)!;
+                const pipeline = resolved?.pipelineSettings;
+                if (pipeline?.kind === 'object' && isObject(value)) {
+                    this.writeSettings(block, extra, pipeline.fields, Object.entries(value), index);
+                    continue;
+                }
                 if (reserved.has(outName) || outName.startsWith('$') || outName.startsWith('+') || outName.startsWith('-')) {
                     extra.set(outName, this.encodeUserFieldValue(value, resolved));
                 } else {
@@ -1330,6 +1382,33 @@ class Encoder {
         }
         if (extra.size) block.set('$fields', extra);
         return block;
+    }
+
+    private writeSettings(
+        block: WMap, extra: WMap, fields: Record<string, FieldType>, groups: Iterable<[string, Json]>, index?: number,
+    ) {
+        // Keep unrecognized groups in their original storage, away from component keys such as id.
+        const remainder = new WMap();
+        for (const [group, value] of groups) {
+            if (!Object.hasOwn(fields, group)) {
+                remainder.set(group, this.encodeSetting(value));
+                continue;
+            }
+            if (index !== undefined && group in this.objects[index]) {
+                throw new EncodeError(`Conflicting BuiltinPipelineSettings group "${group}"`, index);
+            }
+            block.set(group, this.encodeSetting(value, fields[group]));
+        }
+        if (remainder.size) extra.set('_settings', remainder);
+    }
+
+    private encodeSetting(value: Json, type?: FieldType): WValue {
+        if (type?.kind === 'object' && isObject(value)) {
+            const map = new WMap();
+            for (const [name, child] of Object.entries(value)) map.set(name, this.encodeSetting(child, type.fields[name]));
+            return map;
+        }
+        return this.encodeValue(value, type ? fieldTypeToKind(type) : null);
     }
 
     private tsceneFieldNames(object: JsonObject): Record<string, string> | undefined {

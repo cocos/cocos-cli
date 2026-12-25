@@ -254,6 +254,7 @@ export class MetadataProvider {
                 const builtinsWithLayers = applyProjectLayersOverlay(baseBuiltins, layers);
                 const layerS = extractLayerSMetadata(options.projectPath, builtinsWithLayers, {
                     enginePath: resolved?.enginePath,
+                    toolRoot,
                     tier0Available: Boolean(tier0),
                     tier0Hash,
                     semanticsMatched,
@@ -264,6 +265,10 @@ export class MetadataProvider {
                 if (options.runtimeOverlay) {
                     for (const [cid, cls] of Object.entries(options.runtimeOverlay)) {
                         const existing = merged[cid];
+                        // A transitive runtime import only sees an untyped JS object
+                        // for pipeline settings. Preserve the selected engine's declarations.
+                        if (existing?.source?.path.startsWith('db://internal/')
+                            && (existing.name === 'BuiltinPipelineSettings' || existing.name === 'BuiltinDepthOfFieldPass')) continue;
                         // Preserve statically-detected divergent fields so DEV Layer R never turns them into FIELD_UNKNOWN.
                         if (existing) {
                             const mergedFields = { ...cls.fields };

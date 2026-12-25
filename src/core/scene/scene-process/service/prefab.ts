@@ -1,5 +1,5 @@
 import { BaseService, queryRegisteredService, register, Service, ServiceEvents } from './core';
-import { canvasRevision } from './core/canvas-revision';
+import { canvasRevision, readExpectedCanvas, runtimeIdOf, staleSnapshotError } from './core/canvas-revision';
 import { Component, instantiate, Node, Scene } from 'cc';
 import { componentOperation } from './prefab/component';
 import { protectsPrefabWrites } from './source-digest';
@@ -10,6 +10,7 @@ import type {
     IApplyPrefabChangesParams,
     IChangeNodeOptions,
     ICreatePrefabFromNodeParams,
+    IExpectedCanvas,
     IGetPrefabInfoParams,
     IIsPrefabInstanceParams,
     INode,
@@ -29,6 +30,25 @@ import type { IEditorSessionService, IEditorSessionSnapshot } from './core/edito
 
 function getCurrentEditorSession(): IEditorSessionSnapshot {
     return queryRegisteredService<IEditorSessionService>('Editor')?.getEditorSession() ?? { uuid: null, generation: 0 };
+}
+
+/** A prefab write follows the source session, not the edit revision (beginWrite itself bumps it). */
+function bindSourceCanvas(params?: { expectedCanvas?: IExpectedCanvas }) {
+    const expected = readExpectedCanvas(params);
+    if (expected === 'invalid') throw staleSnapshotError('invalid expectedCanvas for prefab write');
+    if (!expected && !protectsPrefabWrites()) return;
+
+    const { uuid, generation } = expected ?? getCurrentEditorSession();
+    const assertCurrent = () => {
+        const editor = queryRegisteredService<IEditorSessionService>('Editor');
+        const current = editor?.getEditorSession();
+        if (!editor || !current || uuid !== current.uuid || generation !== current.generation
+            || (expected && expected.runtimeId !== runtimeIdOf(editor))) {
+            throw staleSnapshotError('canvas changed before prefab write');
+        }
+    };
+    if (expected) assertCurrent();
+    return assertCurrent;
 }
 
 interface DeferredDiskReloadEvent {
@@ -63,11 +83,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * 将节点转换为预制体资源
      */
     async createPrefabFromNode(params: ICreatePrefabFromNodeParams): Promise<INode> {
-        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
-        const endWrite = canvasRevision.beginWrite();
-        try {
-            await this._softReload.waitForIdle();
-
+        return this._withWrite(params, async () => {
             validateCreatePrefabParams(params);
 
             const nodeUuid = EditorExtends.Node.getNodeUuidByPathOrThrow(params.nodePath);
@@ -85,22 +101,17 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
             const after = this._undo.captureSnapshot(node);
             this._undo.pushNodeStructureCommand('prefab:create', 'Create Prefab', before, after);
             return await sceneUtils.generateNodeDump(node) as INode;
-        } catch (e) {
+        }).catch(e => {
             console.error(`创建预制体失败: 节点路径: ${params.nodePath} 资源 URL: ${params.dbURL} 错误信息:`, e);
             throw e;
-        } finally {
-            endWrite();
-        }
+        });
     }
 
     /**
      * 将节点的修改应用回预制体资源
      */
     async applyPrefabChanges(params: IApplyPrefabChangesParams): Promise<boolean> {
-        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
-        const endWrite = canvasRevision.beginWrite();
-        try {
-            await this._softReload.waitForIdle();
+        return this._withWrite(params, async () => {
             validateNodePathParams(params);
 
             const node = EditorExtends.Node.getNodeByPathOrThrow(params.nodePath);
@@ -111,12 +122,10 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
 
             return await this.applyWithUndo(node, params.nodePath, prefabInfo.asset?._uuid,
                 'prefab:apply', 'Apply Prefab Changes', () => nodeOperation.applyPrefab(node.uuid));
-        } catch (e) {
+        }).catch(e => {
             console.error(`应用回预制体资源失败: 节点路径: ${params.nodePath} 错误信息:`, e);
             throw e;
-        } finally {
-            endWrite();
-        }
+        });
     }
 
     private async applyWithUndo(
@@ -171,10 +180,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * 重置节点到预制体原始状态
      */
     async revertToPrefab(params: IRevertToPrefabParams): Promise<boolean> {
-        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
-        const endWrite = canvasRevision.beginWrite();
-        try {
-            await this._softReload.waitForIdle();
+        return this._withWrite(params, async () => {
             validateNodePathParams(params);
             const node = EditorExtends.Node.getNodeByPathOrThrow(params.nodePath);
             const before = this._undo.captureSnapshot(node);
@@ -183,22 +189,17 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
             const after = this._undo.captureSnapshot(afterNode);
             this._undo.pushNodeStructureCommand('prefab:revert', 'Revert Prefab', before, after);
             return result;
-        } catch (e) {
+        }).catch(e => {
             console.error(`重置节点到预制体原始状态失败：节点路径 ${params.nodePath} 错误信息:`, e);
             throw e;
-        } finally {
-            endWrite();
-        }
+        });
     }
 
     /**
      * 解耦预制体实例，使其成为普通节点
      */
     async unpackPrefabInstance(params: IUnpackPrefabInstanceParams): Promise<INode> {
-        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
-        const endWrite = canvasRevision.beginWrite();
-        try {
-            await this._softReload.waitForIdle();
+        return this._withWrite(params, async () => {
             validateNodePathParams(params);
             const node = EditorExtends.Node.getNodeByPathOrThrow(params.nodePath);
 
@@ -213,12 +214,10 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
             const after = this._undo.captureSnapshot(afterNode);
             this._undo.pushUnwrapCommand('prefab:unpack', 'Unpack Prefab Instance', before, after, !!params.recursive, sideEffects);
             return await sceneUtils.generateNodeDump(node) as INode;
-        } catch (e) {
+        }).catch(e => {
             console.error(`解耦为普通节点失败：节点路径 ${params.nodePath} 是否递归: ${params.recursive} 错误信息:`, e);
             throw e;
-        } finally {
-            endWrite();
-        }
+        });
     }
 
     /**
@@ -238,10 +237,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * 解绑预制体实例，使其成为普通节点
      */
     async unlinkPrefab(params: IUnlinkPrefabParams): Promise<boolean> {
-        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
-        const endWrite = canvasRevision.beginWrite();
-        try {
-            await this._softReload.waitForIdle();
+        return this._withWrite(params, async () => {
             validateNodePathParams(params);
             const node = EditorExtends.Node.getNodeByPathOrThrow(params.nodePath);
             const before = this._undo.captureSnapshot(node);
@@ -251,12 +247,10 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
             const after = this._undo.captureSnapshot(afterNode);
             this._undo.pushUnwrapCommand('prefab:unlink', 'Unlink Prefab', before, after, !!params.removeNested, sideEffects);
             return true;
-        } catch (e) {
+        }).catch(e => {
             console.error(`解绑预制体失败：节点路径 ${params.nodePath} 是否递归: ${params.removeNested} 错误信息:`, e);
             throw e;
-        } finally {
-            endWrite();
-        }
+        });
     }
 
     /**
@@ -283,7 +277,13 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         nodeOperation.onEditorOpened();
     }
 
+    /** Overrides are recorded up to 200 ms after an edit. A save must not run ahead of them. */
+    public flushPendingOverrides() {
+        nodeOperation._timerUtil.flush();
+    }
+
     public onEditorDisposed() {
+        nodeOperation._timerUtil.clear();
         this._deferredDiskReloadEvents.clear();
         this._softReload.invalidate();
     }
@@ -292,16 +292,42 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
     private _diskReloadWaiters = new Set<() => void>();
     private _deferredDiskReloadEvents = new Map<string, DeferredDiskReloadEvent>();
 
-    // Keep the uncontended beginWrite synchronous. Recheck both gates after every wait.
     private _writeBlocked(): boolean {
         return !!canvasRevision.swapGate() || (this.diskReloadActive && protectsPrefabWrites());
     }
 
-    private async _awaitWriteReady(waitForDiskReload: boolean): Promise<void> {
+    private async _awaitWriteReady(): Promise<void> {
         const gate = canvasRevision.swapGate();
-        if (gate) await gate;
-        if (waitForDiskReload && this.diskReloadActive) {
+        if (gate) {
+            await gate;
+        } else {
+            // Give deferred asset events a chance to schedule their soft reload before waitForIdle.
             await new Promise<void>(resolve => this._diskReloadWaiters.add(resolve));
+        }
+    }
+
+    // Enter beginWrite synchronously when uncontended. Check the session after each
+    // individual gate, before waiting on a second reload or resolving any node.
+    private async _withWrite<T>(
+        params: { expectedCanvas?: IExpectedCanvas } | undefined,
+        write: () => Promise<T>,
+        waitForIdle = true,
+    ): Promise<T> {
+        const assertCurrent = bindSourceCanvas(params);
+        while (this._writeBlocked()) {
+            await this._awaitWriteReady();
+            assertCurrent?.();
+        }
+
+        const endWrite = canvasRevision.beginWrite();
+        try {
+            if (waitForIdle) {
+                await this._softReload.waitForIdle();
+                assertCurrent?.();
+            }
+            return await write();
+        } finally {
+            endWrite();
         }
     }
 
@@ -500,26 +526,19 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         componentOperation.onComponentRemovedInGeneralMode(comp, rootNode);
     }
 
-    public async revertRemovedComponent(nodeUUID: string, fileID: string) {
-        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
-        const endWrite = canvasRevision.beginWrite();
-        try {
+    public async revertRemovedComponent(nodeUUID: string, fileID: string, options?: { expectedCanvas?: IExpectedCanvas }) {
+        return this._withWrite(options, async () => {
             const node = EditorExtends.Node.getNode(nodeUUID) as Node | null;
             const before = this._undo.captureSnapshot(node);
             await componentOperation.revertRemovedComponent(nodeUUID, fileID);
             const after = this._undo.captureSnapshot(EditorExtends.Node.getNode(nodeUUID) as Node | null);
             this._undo.pushNodeStructureCommand('prefab:revert-removed-component', 'Revert Removed Component', before, after);
-        } finally {
-            endWrite();
-        }
+        }, false);
     }
 
-    public async applyRemovedComponent(nodeUUID: string, fileID: string) {
-        while (this._writeBlocked()) await this._awaitWriteReady(protectsPrefabWrites());
-        const endWrite = canvasRevision.beginWrite();
-        try {
-            const protectedWrite = protectsPrefabWrites();
-            if (protectedWrite) await this._softReload.waitForIdle();
+    public async applyRemovedComponent(nodeUUID: string, fileID: string, options?: { expectedCanvas?: IExpectedCanvas }) {
+        const protectedWrite = protectsPrefabWrites();
+        return this._withWrite(options, async () => {
             const node = EditorExtends.Node.getNode(nodeUUID) as Node | null;
             if (protectedWrite && node) {
                 // Removed components belong to the outermost instance, including nested overrides.
@@ -536,9 +555,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
             await componentOperation.applyRemovedComponent(nodeUUID, fileID);
             const after = this._undo.captureSnapshot(EditorExtends.Node.getNode(nodeUUID) as Node | null);
             this._undo.pushNodeStructureCommand('prefab:apply-removed-component', 'Apply Removed Component', before, after);
-        } finally {
-            endWrite();
-        }
+        }, protectedWrite);
     }
 
     /** @internal */

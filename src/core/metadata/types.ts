@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { METADATA_SCHEMA_VERSION } from './constants';
+import type { PipelineSettingsRange } from './pipeline-settings';
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
@@ -29,6 +30,10 @@ export interface FieldInfo {
     serialization?: SerializationState;
     divergenceReason?: string;
     tsTypeHint?: string;
+    /** Type before a text-only refinement, for existing JSON scene validation. */
+    jsonType?: FieldType;
+    /** Numeric constraints by path within a structured field. */
+    ranges?: Record<string, PipelineSettingsRange>;
 }
 
 export interface ComponentEditorInfo {
@@ -73,6 +78,12 @@ export interface ClassSourceInfo {
     isPlugin?: true;
 }
 
+/** Diagnostic guidance only. Accessors are never aliases for serialized fields. */
+export interface EditorAccessorInfo {
+    target?: string;
+    hint?: string;
+}
+
 export interface ClassInfo {
     cid: string;
     cidAliases: string[];
@@ -85,6 +96,7 @@ export interface ClassInfo {
     fieldCoverage: FieldCoverage;
     coverageReason?: string;
     fields: Record<string, FieldInfo>;
+    editorAccessors?: Record<string, EditorAccessorInfo>;
     instance?: ClassInstanceInfo;
     editor?: ComponentEditorInfo;
 }
@@ -207,6 +219,14 @@ export const fieldInfoSchema = z.object({
     serialization: z.enum(['serialized', 'divergent']).optional(),
     divergenceReason: z.string().optional(),
     tsTypeHint: z.string().optional(),
+    jsonType: fieldTypeSchema.optional(),
+    ranges: z.record(z.object({
+        min: z.number().finite().optional(),
+        max: z.number().finite().optional(),
+        step: z.number().finite().optional(),
+        integer: z.boolean().optional(),
+        choices: z.array(z.number().finite()).optional(),
+    }).strict()).optional(),
 }).strict();
 
 const serializedJson = z.string().refine(text => {
@@ -264,6 +284,10 @@ export const classInfoSchema = z.object({
     fieldCoverage: z.enum(['complete', 'partial', 'opaque', 'reference-only']),
     coverageReason: nonEmpty.optional(),
     fields: z.record(fieldInfoSchema),
+    editorAccessors: z.record(z.object({
+        target: nonEmpty.optional(),
+        hint: nonEmpty.optional(),
+    }).strict()).optional(),
     instance: classInstanceInfoSchema.optional(),
     editor: z.object({
         requireComponent: z.array(nonEmpty).optional(),

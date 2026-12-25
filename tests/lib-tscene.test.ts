@@ -1,14 +1,15 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { assetDBManager, assetManager } from '../src/core/assets';
 import { assertProjectFormatAllowsPath, resolveFreshProjectFormatMode } from '../src/core/tscene/format-registry';
 import { DiagnosticCode } from '../src/core/tscene/codes';
 import { convertAssets } from '../src/core/tscene/convert';
+import { withProjectConversionAccess } from '../src/core/project-backend/ownership';
 import * as runtimeHost from '../src/core/metadata/runtime/host';
 import { getEngineSelection } from '../src/global';
 import { Configuration, TScene } from '../src/lib/index';
-import { configurationManager } from '../src/core/configuration';
+import { configurationManager, configurationRegistry } from '../src/core/configuration';
 import * as TSceneDirect from '../src/lib/tscene/tscene';
 
 const ENGINE_PATH = resolve(__dirname, '../packages/engine');
@@ -251,29 +252,234 @@ describe('TScene SDK facade (src/lib/tscene)', () => {
         expect(TScene.readExplicitProjectFormatMode(projectPath)).toBeUndefined();
     });
 
-    it('keeps a committed format change across a later Configuration.save for the same project', async () => {
+    it.each(['backend', 'conversion'])('rejects synchronous writes beside a live %s marker but allows dry runs', mode => {
         const root = createTempProject({ sceneFormat: 'json' });
-        const other = createTempProject({ sceneFormat: 'json' });
-        tempDirs.push(root, other);
+        tempDirs.push(root);
         writeJsonSceneAndPrefab(root);
-        const formatAfterSave = async () => {
-            await Configuration.save(true, 'project');
-            return JSON.parse(readFileSync(join(root, 'settings/cocos.config.json'), 'utf8')).sceneFormat;
-        };
+        const dir = join(root, 'temp/.cocos-cli-project-access');
+        mkdirSync(dir, { recursive: true });
+        const peer = `${mode}-${process.pid}-deadbeef`;
+        writeFileSync(join(dir, peer), '');
+        expect(TScene.convertProject(root)).toMatchObject({
+            committed: false, status: 'error', message: expect.stringContaining('Project is busy (PROJECT_BUSY)'),
+        });
+        expect(TScene.convert(root, { inPlace: true, dryRun: true })).toMatchObject({ status: 'ok', committed: false });
+        expect(readdirSync(dir)).toEqual([peer]);
+        expect(existsSync(join(root, 'assets/Main.scene'))).toBe(true);
+        expect(TScene.readExplicitProjectFormatMode(root)).toBe('json');
+    });
+
+    it('publishes a synchronous conversion marker during writes and releases it afterwards', () => {
+        const root = createTempProject({ sceneFormat: 'json' });
+        tempDirs.push(root);
+        const dir = join(root, 'temp/.cocos-cli-project-access');
+        mkdirSync(dir, { recursive: true });
+        const markers: string[] = [];
+        const result = TScene.convert(root, {
+            inPlace: true,
+            onProgress(event) {
+                if (event.phase === 'committing' && event.completed === 0) markers.push(...readdirSync(dir));
+            },
+        });
+        expect(result.committed).toBe(true);
+        expect(markers).toEqual([expect.stringMatching(new RegExp(`^conversion-${process.pid}-`))]);
+        expect(readdirSync(dir)).toEqual([]);
+    });
+
+    it('only lets the caller holding async conversion access reuse it synchronously', async () => {
+        const root = createTempProject({ sceneFormat: 'json' });
+        tempDirs.push(root);
+        const applying = withProjectConversionAccess(root, async () => {
+            await Promise.resolve();
+            return TScene.convertProject(root);
+        });
+        expect(TScene.convertProject(root)).toMatchObject({
+            committed: false, status: 'error', message: expect.stringContaining('PROJECT_BUSY'),
+        });
+        await expect(applying).resolves.toMatchObject({ committed: true, status: 'ok' });
+    });
+
+    it('stops before writing if a long progress callback loses the conversion marker', () => {
+        const root = createTempProject({ sceneFormat: 'json' });
+        tempDirs.push(root);
+        const dir = join(root, 'temp/.cocos-cli-project-access');
+        jest.useFakeTimers();
         try {
+            const result = TScene.convertProject(root, {
+                onProgress(event) {
+                    if (event.phase !== 'committing' || event.completed !== 0) return;
+                    // Simulate a blocked event loop and a peer reclaiming the expired marker.
+                    jest.setSystemTime(Date.now() + 31_000);
+                    rmSync(join(dir, readdirSync(dir)[0]));
+                },
+            });
+            expect(result).toMatchObject({ committed: false, status: 'error' });
+            expect(TScene.readExplicitProjectFormatMode(root)).toBe('json');
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it.each([true, false])('reports ordered project conversion progress (dryRun=%s)', dryRun => {
+        const root = createTempProject({ sceneFormat: 'json' });
+        tempDirs.push(root);
+        writeJsonSceneAndPrefab(root);
+        writeFileSync(join(root, 'assets/Retained.tscene'), 'format: tscene\n');
+        const events: TScene.ConvertProgressEvent[] = [];
+        const result = TScene.convertProject(root, { dryRun, requireComplete: true, onProgress: event => events.push(event) });
+        expect(result.status).toBe('ok');
+        expect(result.committed).toBe(!dryRun);
+        expect(result.alreadySatisfied).not.toBe(true);
+        expect(events[0]).toEqual({ phase: 'scanning' });
+        expect(events.slice(1, 6)).toEqual([
+            { phase: 'preflight', relativePath: 'assets/Retained.tscene', completed: 1, total: 3 },
+            { phase: 'preflight', relativePath: 'assets/Enemy.prefab', completed: 2, total: 3 },
+            { phase: 'preflight', relativePath: 'assets/Main.scene', completed: 3, total: 3 },
+            { phase: 'converting', relativePath: 'assets/Enemy.prefab', completed: 1, total: 2 },
+            { phase: 'converting', relativePath: 'assets/Main.scene', completed: 2, total: 2 },
+        ]);
+        const writes = events.slice(6, -1);
+        if (dryRun) expect(writes).toEqual([]);
+        else {
+            expect(writes.every(event => event.phase === 'committing')).toBe(true);
+            expect(writes.at(-1)).toMatchObject({ relativePath: 'settings/cocos.config.json', completed: 3, total: 3 });
+        }
+        expect(events.at(-1)).toEqual({ phase: 'complete' });
+    });
+
+    it('distinguishes an empty project configuration commit from an already satisfied request', () => {
+        const root = createTempProject({ sceneFormat: 'json' });
+        tempDirs.push(root);
+        const preview = TScene.convertProject(root, { to: 'text', dryRun: true });
+        expect(preview).toMatchObject({ committed: false, alreadySatisfied: false, files: [] });
+        expect(TScene.convertProject(root, { to: 'text' })).toMatchObject({
+            status: 'ok', committed: true, files: [], alreadySatisfied: false,
+            migration: { updatedFiles: ['settings/cocos.config.json'] },
+        });
+        expect(TScene.resolveProjectFormatMode(root)).toBe('text');
+        expect(TScene.convertProject(root, { to: 'text' })).toMatchObject({
+            status: 'ok', committed: false, files: [], alreadySatisfied: true,
+            migration: { updatedFiles: [] },
+        });
+    });
+
+    it('keeps committing and reporting progress if the listener throws during a write', () => {
+        const root = createTempProject();
+        tempDirs.push(root);
+        writeJsonSceneAndPrefab(root);
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const onProgress = jest.fn((event: TScene.ConvertProgressEvent) => {
+            if (event.phase === 'committing' && event.completed === 1) throw new Error('listener failed');
+        });
+        try {
+            expect(TScene.convert(root, { inPlace: true, onProgress })).toMatchObject({ status: 'ok', committed: true });
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('progress'), expect.any(Error));
+            expect(onProgress).toHaveBeenLastCalledWith({ phase: 'complete' });
+            expect(existsSync(join(root, 'assets/Main.tscene'))).toBe(true);
+            expect(TScene.resolveProjectFormatMode(root)).toBe('text');
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    describe('conversion with an initialized Configuration', () => {
+        const originalUrl = 'db://assets/Main.scene';
+        let root: string;
+
+        beforeEach(async () => {
+            root = createTempProject({
+                version: '1.0.0',
+                sceneFormat: 'json',
+                project: { sceneFormat: 'json' },
+                builder: { common: { scenes: [{ url: originalUrl, uuid: SCENE_UUID }], startScene: originalUrl } },
+            });
+            tempDirs.push(root);
+            writeJsonSceneAndPrefab(root);
             // Initialize the same singleton without starting a project backend listener.
             await configurationManager.initialize(root);
+            configurationManager['projectConfig'].unsaved = {
+                label: 'edited', url: 'db://assets/Unrelated.scene', subAsset: originalUrl + '@nested@part',
+            };
+            configurationManager['localConfig'].unsaved = { url: originalUrl };
+        });
+
+        afterEach(() => configurationManager.reset());
+
+        async function checkAfterSave(mode: TScene.ConvertFormat, url: string): Promise<void> {
+            await Configuration.save(true, 'project');
+            expect(TScene.resolveProjectFormatMode(root)).toBe(mode);
+            expect(JSON.parse(readFileSync(join(root, 'settings/cocos.config.json'), 'utf8'))).toMatchObject({
+                sceneFormat: mode,
+                project: { sceneFormat: mode },
+                builder: { common: { scenes: [{ url, uuid: SCENE_UUID }], startScene: url } },
+                unsaved: { label: 'edited', url: 'db://assets/Unrelated.scene', subAsset: url + '@nested@part' },
+            });
+            expect(configurationManager['localConfig'].unsaved).toEqual({ url: originalUrl });
+        }
+
+        it.each(['convertProject', 'convert', 'symlink'] as const)('preserves committed %s changes in both directions after save', async entry => {
+            let target = root;
+            if (entry === 'symlink') {
+                const parent = mkdtempSync(join(tmpdir(), 'cocos-lib-link-'));
+                tempDirs.push(parent);
+                target = join(parent, 'project');
+                symlinkSync(root, target, 'junction');
+            }
+            for (const to of ['text', 'json'] as const) {
+                const result = entry === 'convert'
+                    ? TScene.convert(target, { to, inPlace: true, requireComplete: true })
+                    : TScene.convertProject(target, { to, requireComplete: true });
+                expect(result).toMatchObject({ committed: true, status: 'ok' });
+                const file = to === 'text' ? 'Main.tscene' : 'Main.scene';
+                expect(JSON.parse(readFileSync(join(root, 'assets', file + '.meta'), 'utf8')).uuid).toBe(SCENE_UUID);
+                await checkAfterSave(to, 'db://assets/' + file);
+            }
+        });
+
+        it('rewrites only converted URLs on partial conversion, including registered module copies', async () => {
+            const builder = await configurationRegistry.register('builder');
+            try {
+                const settings = builder.getAll('project')!;
+                settings.common = { ...settings.common, unsaved: true };
+                const result = TScene.convert(root, { target: 'assets/Main.scene', to: 'text', inPlace: true });
+                expect(result).toMatchObject({ committed: true, migration: { scope: 'partial' } });
+                expect(settings.common).toMatchObject({ startScene: 'db://assets/Main.tscene', unsaved: true });
+                await checkAfterSave('json', 'db://assets/Main.tscene');
+            } finally {
+                await configurationRegistry.unregister('builder');
+            }
+        });
+
+        it('syncs a config-only conversion without guessing URL changes', async () => {
+            rmSync(join(root, 'assets'), { recursive: true });
+            mkdirSync(join(root, 'assets'));
+            expect(TScene.convert(root, { inPlace: true, to: 'text' })).toMatchObject({ committed: true, files: [] });
+            await checkAfterSave('text', originalUrl);
+        });
+
+        it('leaves Configuration alone for other projects, dry runs and rollbacks', async () => {
+            const other = createTempProject({ sceneFormat: 'json' });
+            tempDirs.push(other);
+            writeJsonSceneAndPrefab(other);
             expect(TScene.convertProject(other, { to: 'text' }).committed).toBe(true);
             expect(TScene.convertProject(root, { to: 'text', dryRun: true }).committed).toBe(false);
-            expect(await formatAfterSave()).toBe('json');
-            expect(TScene.convertProject(root, { to: 'text' }).committed).toBe(true);
-            expect(existsSync(join(root, 'assets/Main.tscene'))).toBe(true);
-            expect(await formatAfterSave()).toBe('text');
-            expect(TScene.convertProject(root, { to: 'json' }).committed).toBe(true);
-            expect(await formatAfterSave()).toBe('json');
-        } finally {
-            configurationManager.reset();
-        }
+            await checkAfterSave('json', originalUrl);
+            const fs = require('node:fs');
+            const rename = fs.renameSync;
+            const move = jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+                // Fail while setting aside the source, after the config has been rewritten.
+                if (String(from).endsWith('Main.scene')) throw new Error('simulated rename failure');
+                return rename(from, to);
+            });
+            try {
+                expect(TScene.convert(root, { inPlace: true, to: 'text' })).toMatchObject({
+                    committed: false, status: 'error', message: expect.stringContaining('simulated rename failure'),
+                });
+            } finally {
+                move.mockRestore();
+            }
+            await checkAfterSave('json', originalUrl);
+        });
     });
 
     it('convertProject converts a JSON project in place using only projectPath', () => {

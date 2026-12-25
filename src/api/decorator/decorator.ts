@@ -15,6 +15,7 @@ interface ToolMetaData {
   description?: string;
   paramSchemas: ParamSchema[];
   returnSchema?: ZodType<any>;
+  textReturnSchema?: ZodType<any>;
   methodName: string | symbol;
 }
 
@@ -48,6 +49,7 @@ export function tool(toolName?: string) {
       description,
       paramSchemas,
       returnSchema,
+      textReturnSchema: Reflect.getOwnMetadata(`tool:textReturnSchema:${propertyKey.toString()}`, proto),
       methodName: propertyKey
     };
     toolRegistry.set(name, { target: proto, meta });
@@ -85,7 +87,7 @@ export function param(schema: ZodType<any>) {
 }
 
 // 辅助函数：从函数中提取参数名称
-function getParameterNames(func: Function): string[] | null {
+function getParameterNames(func: (...args: never[]) => unknown): string[] | null {
   if (!func) return null;
   
   const funcStr = func.toString();
@@ -98,8 +100,11 @@ function getParameterNames(func: Function): string[] | null {
     .filter(name => name && name !== '');
 }
 
-export function result(returnType: ZodType<any>) {
+export function result(returnType: ZodType<any>, textReturnType?: ZodType<any>) {
   return function (target: any, propertyKey: string | symbol, _descriptor?: PropertyDescriptor) {
+    if (textReturnType) {
+      Reflect.defineMetadata(`tool:textReturnSchema:${propertyKey.toString()}`, createCommonResult(textReturnType), target);
+    }
     const wrappedSchema = createCommonResult(returnType);
     Reflect.defineMetadata(`tool:returnSchema:${propertyKey.toString()}`, wrappedSchema, target);
   };

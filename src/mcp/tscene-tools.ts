@@ -15,6 +15,7 @@ export const TEXT_MODE_INSTRUCTIONS = [
     '- Author and edit scenes (.tscene) and prefabs (.tprefab) directly as YAML files, or create template assets via `assets-create-asset-by-type`.',
     '- Reference project assets via `asset://<alias>[@sub]` (or authoring sugar `db://assets/...`, then run `tscene-validate` with `fix: true` to allocate `.meta` aliases and anchor refs).',
     '- Validate scenes/prefabs with `tscene-validate` after edits.',
+    '- Baking, LOD and 2D polygon tools take the scene file as `scenePath` and load it themselves; no scene has to be opened. If one answers `SAVE_CONFLICT`, the file was edited while it ran and was not written: call it again.',
 ].join('\n');
 
 export interface CustomMcpToolDefinition {

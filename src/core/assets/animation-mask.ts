@@ -2,6 +2,7 @@ import { Asset } from '@cocos/asset-db';
 import { readJSON } from 'fs-extra';
 
 import assetManager from './manager/asset';
+import { isTsceneSource } from './asset-handler/assets/scene/tscene';
 import type { IAsset } from './@types/protected';
 import type { AnimationMaskChange, AnimationMaskDump } from './@types/public';
 import {
@@ -85,7 +86,7 @@ async function writeAnimationMaskSource(asset: IAsset, data: unknown): Promise<v
 }
 
 async function readPrefabJSON(asset: IAsset): Promise<unknown[]> {
-    const file = asset instanceof Asset ? asset.source : getLibraryJSONPath(asset);
+    const file = asset instanceof Asset && !isTsceneSource(asset.source) ? asset.source : getLibraryJSONPath(asset);
     const data = await readJSON(file);
     if (!Array.isArray(data)) {
         throw new Error(`Invalid Prefab JSON: ${file}`);

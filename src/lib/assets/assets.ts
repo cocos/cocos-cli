@@ -7,7 +7,7 @@ import {
 import type {
     AssetImportRemapOptions, AssetImportPlanResult, AssetImportApplyOptions, AssetImportApplyResult,
 } from '../../core/assets/@types/public';
-import { isPathAllowedByProjectFormat, resolveFreshProjectFormatMode } from '../../core/tscene/format-registry';
+import { isPathAllowedByProjectFormat, isTextSceneFile, resolveFreshProjectFormatMode } from '../../core/tscene/format-registry';
 import type { AnimGraphVariantDump } from '../../core/assets/animation-graph-variant';
 import { createReadStream, createWriteStream, existsSync, promises as fs, realpathSync } from 'fs';
 import { dirname, extname, isAbsolute, normalize, relative, resolve, sep } from 'path';
@@ -296,16 +296,23 @@ export async function exportAssetPackage(urls: string[], destination: string, in
 
     const resolveMainAsset = (info: IAssetInfo | null): IAssetInfo | null => {
         const main = info?.uuid.includes('@') ? assetManager.queryAssetInfo(info.uuid.split('@')[0]) : info;
-        if (!main?.file) return null;
-        return main.isDirectory || isPathAllowedByProjectFormat(mode, projectPath, main.file, main.url) ? main : null;
+        return main?.file && (main.url === 'db://assets' || main.url.startsWith('db://assets/')) ? main : null;
+    };
+    const isCompatible = (main: IAssetInfo) => main.isDirectory || isPathAllowedByProjectFormat(mode, projectPath, main.file, main.url);
+    const assertCompatible = (main: IAssetInfo, referrer?: IAssetInfo) => {
+        if (isCompatible(main)) return;
+        const actual = isTextSceneFile(main.file) ? 'text' : 'json';
+        const reference = referrer ? `, referenced by ${referrer.url}` : '';
+        throw new Error(`[ASSET_FORMAT_MISMATCH] ${main.url} is incompatible with sceneFormat=${mode} (asset format=${actual}${reference})`);
     };
     const pending: IAssetInfo[] = [];
     for (const url of urls) {
         const selectedInfo = assetManager.queryAssetInfo(url);
         const info = resolveMainAsset(selectedInfo);
-        if (!selectedInfo || !info || (info.url !== 'db://assets' && !info.url.startsWith('db://assets/'))) {
+        if (!selectedInfo || !info) {
             throw new Error(`Cannot export an unknown or non-project asset: ${url}`);
         }
+        assertCompatible(info);
         pending.push(selectedInfo);
     }
 
@@ -327,7 +334,8 @@ export async function exportAssetPackage(urls: string[], destination: string, in
         }
         visited.add(referenceInfo.uuid);
         const info = resolveMainAsset(referenceInfo);
-        if (!info || (info.url !== 'db://assets' && !info.url.startsWith('db://assets/'))) {
+        // Folder members are optional. Explicit selections and references are checked before enqueueing.
+        if (!info || !isCompatible(info)) {
             continue;
         }
 
@@ -348,6 +356,7 @@ export async function exportAssetPackage(urls: string[], destination: string, in
                 const dependencyInfo = assetManager.queryAssetInfo(uuid);
                 const dependency = resolveMainAsset(dependencyInfo);
                 if (dependencyInfo && dependency?.url.startsWith('db://assets/')) {
+                    assertCompatible(dependency, info);
                     pending.push(dependencyInfo);
                 }
             }

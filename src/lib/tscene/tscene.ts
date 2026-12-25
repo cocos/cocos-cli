@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { EngineSdkConfiguration } from '../../core/engine/selection';
@@ -9,11 +10,18 @@ import { isTextSceneFile } from '../../core/tscene/format-registry';
 import {
     type AppliedFix, type Diagnostic, type FileReport, projectValidatableFiles, validate, validateStrict,
 } from '../../core/tscene/validation';
-import { convertAssets } from '../../core/tscene/convert';
+import { conversionRecoveryError, convertAssets } from '../../core/tscene/convert';
+import { assertNoLiveProjectConversion, ProjectBackendError, withProjectConversionAccess } from '../../core/project-backend/ownership';
+import {
+    claimPendingConversion, getPendingProjectFormatConversion, pendingConversionFailure, pendingConversionResult,
+    type ConsumePendingConversionOptions, type PendingProjectFormatConversionRequest, type PendingProjectFormatConversionResult,
+} from '../../core/tscene/pending-conversion';
 import type {
     ConvertArgs,
     ConvertedFile,
     ConvertFormat,
+    ConvertProgressEvent,
+    ConvertProgressPhase,
     ConvertResult,
     ConvertTarget,
 } from '../../core/tscene/convert';
@@ -34,7 +42,25 @@ const { resolveEngineSelection } = require('../../../workflow/engine-path') as {
     ) => EngineSelection;
 };
 
+export {
+    inspectConversionRecovery as checkProjectFormatConversionRecovery,
+    type ProjectConversionSummary,
+    type ProjectFormatConversionRecovery,
+} from '../../core/tscene/convert';
 export { DiagnosticCode } from '../../core/tscene/codes';
+export {
+    requestProjectFormatConversion,
+    getPendingProjectFormatConversion,
+    cancelPendingProjectFormatConversion,
+    getConversionStartupDisposition,
+    type ConversionStartupAction,
+    type ConversionStartupDisposition,
+    type ConversionStartupReason,
+    type ConsumePendingConversionOptions,
+    type PendingConversionOutcome,
+    type PendingProjectFormatConversionRequest,
+    type PendingProjectFormatConversionResult,
+} from '../../core/tscene/pending-conversion';
 export {
     clearProjectFormatModeCache,
     inspectProjectFormatConfig,
@@ -55,6 +81,8 @@ export type {
     ConvertArgs,
     ConvertedFile,
     ConvertFormat,
+    ConvertProgressEvent,
+    ConvertProgressPhase,
     ConvertResult,
     ConvertTarget,
     DecodeDiagnostic,
@@ -64,11 +92,14 @@ export type {
 };
 
 export interface ConvertProjectOptions {
+    /** When applying, reject changes to the scope confirmed by this preview. */
+    expectedPlanId?: string;
     to?: ConvertFormat;
     dryRun?: boolean;
     quantize?: boolean;
     requireComplete?: boolean;
     enginePath?: string;
+    onProgress?: (event: ConvertProgressEvent) => void;
 }
 
 function readProjectEngineSdkConfig(projectPath: string): EngineSdkConfiguration {
@@ -215,26 +246,83 @@ export function convertProject(projectPath: string, options: ConvertProjectOptio
         };
     }
 
-    const mode = options.to ?? 'text';
-    const result = convertAssets(
+    return convertAssets(
         { projectPath: resolvedProjectPath, enginePath },
         {
-            to: mode,
+            to: options.to ?? 'text',
             inPlace: true,
+            expectedPlanId: options.expectedPlanId,
             dryRun: options.dryRun,
             quantize: options.quantize,
             requireComplete: options.requireComplete,
+            onProgress: options.onProgress,
         },
     );
-    if (result.committed && result.migration?.updatedFiles.includes('settings/cocos.config.json')) {
-        try {
-            const { configurationManager } = require('../../core/configuration') as typeof import('../../core/configuration');
-            configurationManager.syncProjectSceneFormat(resolvedProjectPath, mode);
-        } catch {
-            // Standalone conversion can run without the configuration service.
-        }
+}
+
+function pendingAccessDenied(error: ProjectBackendError, request: PendingProjectFormatConversionRequest | null, requestCleared = false) {
+    return pendingConversionResult(request, requestCleared, {
+        committed: false, status: 'error', files: [], diagnostics: [], message: `${error.code}: ${error.message}`,
+    }, false);
+}
+
+function pendingRecovery(
+    projectPath: string, request: PendingProjectFormatConversionRequest | null, ownMarker?: string,
+): PendingProjectFormatConversionResult | null {
+    try {
+        assertNoLiveProjectConversion(projectPath, ownMarker);
+        const result = conversionRecoveryError(projectPath);
+        // A peer may have acquired access between the read-only check and the directory scan.
+        if (result && !ownMarker) assertNoLiveProjectConversion(projectPath);
+        return result ? pendingConversionResult(null, false, result, false) : null;
+    } catch (error) {
+        if (error instanceof ProjectBackendError && error.code === 'PROJECT_CONVERTING') return pendingAccessDenied(error, request);
+        // An inaccessible temp directory cannot establish that startup is safe.
+        const failure = pendingConversionFailure(error);
+        return { ...failure, startup: { ...failure.startup, action: 'block' } };
     }
-    return result;
+}
+
+/** Check for interrupted writes and consume at most one request before opening the project or starting AssetDB. */
+export async function consumePendingProjectFormatConversion(
+    projectPath: string, options: ConsumePendingConversionOptions = {},
+): Promise<PendingProjectFormatConversionResult | null> {
+    let request: PendingProjectFormatConversionRequest | null = null;
+    let requestCleared = false;
+    try {
+        request = getPendingProjectFormatConversion(projectPath);
+        if (!request) return pendingRecovery(projectPath, null);
+        // Only Launcher supplies the private token for its reserved initialization lease.
+        const { enginePath, launcherToken }: ConsumePendingConversionOptions & { launcherToken?: symbol } = options;
+        // Host callbacks must not inherit permission to start another synchronous migration.
+        const onProgress = options.onProgress && AsyncLocalStorage.bind(options.onProgress);
+        return await withProjectConversionAccess(projectPath, async ownMarker => {
+            // Keep any new request queued while an earlier migration requires recovery.
+            const blocked = pendingRecovery(projectPath, request, ownMarker);
+            if (blocked) return blocked;
+            const claimed = claimPendingConversion(projectPath);
+            if (!claimed) return pendingRecovery(projectPath, null, ownMarker);
+            request = claimed;
+            requestCleared = true;
+            await prepareTsceneMetadata(projectPath, { enginePath });
+            let commitStarted = false;
+            const result = convertProject(projectPath, {
+                to: claimed.to, quantize: claimed.quantize, expectedPlanId: claimed.expectedPlanId,
+                requireComplete: true, enginePath,
+                onProgress(event) {
+                    if (event.phase === 'committing') commitStarted = true;
+                    return onProgress?.(event);
+                },
+            });
+            return pendingConversionResult(claimed, requestCleared, result, commitStarted);
+        }, launcherToken);
+    } catch (error) {
+        if (error instanceof ProjectBackendError && error.code === 'PROJECT_CONVERTING') return pendingAccessDenied(error, request);
+        const blocked = pendingRecovery(projectPath, request);
+        if (blocked) return blocked;
+        if (error instanceof ProjectBackendError && error.code === 'PROJECT_BUSY') return pendingAccessDenied(error, request, requestCleared);
+        return pendingConversionFailure(error, request, requestCleared);
+    }
 }
 
 /**

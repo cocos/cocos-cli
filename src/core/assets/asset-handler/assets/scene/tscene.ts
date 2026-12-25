@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
 import { Asset, queryAsset } from '@cocos/asset-db';
@@ -12,7 +12,7 @@ import { TsceneSaveConflictError } from '../../../../tscene/errors';
 import { createUserFieldResolver } from '../../../../tscene/document-loader';
 import { DecodeDiagnostic, tsceneToSceneJson, UnknownFieldFact } from '../../../../tscene/decode';
 import { SourceText } from '../../../../tscene/document/json';
-import { sceneJsonToTscene } from '../../../../tscene/encode';
+import { type EncodedNode, type EncodeOptions, sceneJsonToTscene } from '../../../../tscene/encode';
 import { semanticDifferences } from '../../../../tscene/equivalence';
 import {
     CONSUMED_FACTS_KEY,
@@ -28,6 +28,9 @@ import {
     UNRESOLVED_TYPES_KEY,
 } from '../../../../tscene/format-registry';
 import type { PrefabLoader } from '../../../../tscene/prefab-tree';
+import { checkTextEdit, patchTextDocument, TextPatchError } from '../../../../tscene/text-patch';
+import type { TextToolOptions, TextToolToken } from '../../../../tscene/tool-write';
+import { limitToScope, type TextToolScope } from '../../../../tscene/text-tool-scope';
 import { MAX_UNPACKED_FOLD_CHAIN_LENGTH } from '../../../../tscene/unpacked-id';
 import {
     createAssetDBLookup,
@@ -616,12 +619,156 @@ export function readExpectedSource(asset: { source?: string; url: string }, expe
     return text;
 }
 
+/** Encodes a live object graph as canonical text; throws when the graph cannot be represented. */
+function encodeSceneObjects(asset: SceneAssetIdentity, kind: SceneKind, objects: any[], options?: Pick<EncodeOptions, 'rekey' | 'onNode'>) {
+    const metadata = getLiveMetadata();
+    const { lookup } = liveAssetClassLookup();
+    const prefabLoader = sourcePrefabs(asset, metadata, liveFoldChainLimit());
+    const saveFieldResolver = createUserFieldResolver(
+        () => metadata,
+        (() => {
+            try {
+                return resolveLiveProjectPaths();
+            } catch {
+                return undefined;
+            }
+        })(),
+    );
+    const encoded = sceneJsonToTscene(objects, {
+        kind,
+        sceneUuid: asset.uuid,
+        rekey: options?.rekey,
+        onNode: options?.onNode,
+        assetUrl: uuid => {
+            const found = lookup.resolveUuid(uuid);
+            return found.status === 'found' ? found.target.pathUrl : undefined;
+        },
+        assetUuid: url => {
+            const found = lookup.resolvePath(url);
+            return found.status === 'found' ? found.target.uuid : undefined;
+        },
+        assetAlias: createLiveAliasResolver(lookup),
+        typeName: cid => {
+            const res = metadata.typeName(cid);
+            return res.status === 'ok' ? res.name : undefined;
+        },
+        userField: saveFieldResolver.userFieldInfo,
+        layers: metadata.layers.symbols,
+        prefabLoader,
+        respectExplicitFields: true,
+    });
+    const fatalEncodeIssues = encoded.issues.filter(
+        (issue) => (issue.severity ?? DIAGNOSTICS[issue.code as DiagnosticCode]?.severity) === 'error'
+            && (issue.code !== DiagnosticCode.OVERRIDE_TARGET_MISSING || /mounted (children|components)|saved instance\b/.test(issue.message)),
+    );
+    if (fatalEncodeIssues.length > 0) {
+        throw new Error(
+            `Refusing to save ${asset.url}: encoder reported ${fatalEncodeIssues.length} error(s): ${fatalEncodeIssues.map(i => `[${i.code}] ${i.message}`).join('; ')}`,
+        );
+    }
+    for (const issue of encoded.issues) console.warn(`[tscene] ${asset.url}: ${issue.code} ${issue.message}`);
+    return { encoded, prefabLoader };
+}
+
+/** The committed baseline of a single worker operation. */
+export interface TextToolWrite {
+    readonly authorization: TextToolToken;
+    readonly scope: TextToolScope;
+    readonly mustChange: boolean;
+    sourceText: string;
+    liveJson?: string;
+    /** Last revision attributable to this tool, excluding any concurrent edits. */
+    editedRevision?: number;
+    failure?: unknown;
+    readonly changed: Set<string>;
+}
+
+const textToolWrites = new Map<string, TextToolWrite>();
+
+export function beginTextToolWrite(canvas: Omit<TextToolToken, 'token'>, sourceText: string, scope: TextToolScope, mustChange = false): TextToolWrite {
+    const authorization = { ...canvas, token: randomUUID() };
+    const write = { authorization, scope, mustChange, sourceText, changed: new Set<string>() };
+    textToolWrites.set(authorization.token, write);
+    return write;
+}
+
+export function endTextToolWrite(write: TextToolWrite): void {
+    textToolWrites.delete(write.authorization.token);
+}
+
+function authorizedWrite(uuid: string, auth: TextToolToken): TextToolWrite {
+    const write = textToolWrites.get(auth.token);
+    const active = write?.authorization;
+    if (!write || !active || active.uuid !== uuid || auth.uuid !== uuid
+        || active.runtimeId !== auth.runtimeId || active.generation !== auth.generation) {
+        throw Object.assign(new Error('The text tool no longer owns this canvas.'), { code: 'SCENE_TOOL_BUSY' });
+    }
+    return write;
+}
+
+export function recordTextToolEdit(auth: TextToolToken, revision: number, previous?: number): void {
+    const write = authorizedWrite(auth.uuid, auth);
+    // Multiple probes can commit in sequence. A gap between recordings belongs to another editor action.
+    if (previous !== undefined && previous !== (write.editedRevision ?? write.authorization.editRevision)) return;
+    write.editedRevision = revision;
+}
+
+/** Refuse a stale result before the native baker publishes files. */
+export function assertTextToolWriteFresh(asset: Pick<SceneAssetIdentity, 'uuid' | 'url' | 'source'>, auth?: TextToolToken): void {
+    if (!auth) return;
+    const write = authorizedWrite(asset.uuid, auth);
+    try {
+        readExpectedSource(asset, computeSourceDigest(write.sourceText));
+    } catch (error) {
+        write.failure = error;
+        throw error;
+    }
+}
+
+type AfterPersist = (commit: () => void) => void;
+
+function patchToolWrite(write: TextToolWrite, asset: SceneAssetIdentity, kind: SceneKind, json: string, afterPersist: AfterPersist, strict: boolean): string {
+    assertTextToolWriteFresh(asset, write.authorization);
+    try {
+        if (write.liveJson === undefined) throw new Error(`No loaded state was recorded for ${asset.url}`);
+        const encode = (objects: any[], onNode?: EncodeOptions['onNode']) => encodeSceneObjects(asset, kind, objects, { onNode }).encoded.text;
+        const canonical = (text: string) => encode(decodeSceneText(asset, kind, text));
+        const source = canonical(write.sourceText);
+        const nodes: EncodedNode[] = [];
+        const before = encode(JSON.parse(write.liveJson), node => nodes.push(node));
+        const live = limitToScope({ before, after: encode(JSON.parse(json)), nodes, assetName: asset.basename }, source, write.scope);
+        const patched = patchTextDocument(write.sourceText, live.before, live.after);
+        const check = checkTextEdit(live, { before: source, after: patched === write.sourceText ? source : canonical(patched) });
+        if (check.mismatches.length) {
+            throw new TextPatchError(`The change to ${asset.url} cannot be written in place without affecting other content (${check.mismatches.slice(0, 5).join(', ')}). The file was not modified.`);
+        }
+        const fields = patched === write.sourceText ? [] : check.changed;
+        if (write.mustChange && !fields.length) {
+            throw new TextPatchError(`The tool's change did not reach ${asset.url}. The file was not modified.`);
+        }
+        // Encoding a large scene takes time: look again right before handing the text to the writer.
+        const previous = computeSourceDigest(write.sourceText);
+        readExpectedSource(asset, previous);
+        afterPersist(() => {
+            if (!strict) recordSavedDigest(asset.uuid, previous, previous, patched);
+            write.sourceText = patched;
+            write.liveJson = json;
+            for (const field of fields) write.changed.add(field);
+        });
+        return patched;
+    } catch (error) {
+        write.failure = error;
+        throw error;
+    }
+}
+
 export function tsceneTextToSave(
     asset: SceneAssetIdentity & { getData?: (key: any) => any },
     kind: SceneKind,
     content: string | Buffer,
     checkJson: (content: string) => string | null,
-    options?: { rekey?: boolean; checkConflict?: boolean; expectedDigest?: string },
+    options?: TextToolOptions & { rekey?: boolean; checkConflict?: boolean; expectedDigest?: string },
+    afterPersist?: AfterPersist,
 ): string {
     const strictDigest = options?.expectedDigest;
     if (strictDigest !== undefined && options?.checkConflict === false) {
@@ -630,8 +777,26 @@ export function tsceneTextToSave(
     const checkConflict = options?.checkConflict === true;
     const text = typeof content === 'string' ? content : content.toString('utf8');
     const isJsonPayload = text.trimStart().startsWith('[');
+    const auth = options?.textToolWrite;
+    const write = auth && authorizedWrite(asset.uuid, auth);
+    let baselineText: string | undefined;
+    try {
+        if (strictDigest !== undefined) baselineText = readExpectedSource(asset, strictDigest);
+        if (write) {
+            if (!isJsonPayload || !afterPersist) throw new Error('A text tool must save serialized JSON through the asset writer.');
+            const error = checkJson(text);
+            if (error) throw new Error(`Invalid scene/prefab asset content: ${error}`);
+            return patchToolWrite(write, asset, kind, text, afterPersist, strictDigest !== undefined);
+        }
+    } catch (error) {
+        if (write) write.failure = error;
+        throw error;
+    }
+    // An unrelated editor save must never consume a tool's scoped patch or mark its pending edits saved.
+    if ([...textToolWrites.values()].some(active => active.authorization.uuid === asset.uuid)) {
+        throw Object.assign(new Error(`A tool is editing ${asset.url}. Retry after it finishes.`), { code: 'SCENE_TOOL_BUSY' });
+    }
     let incomingObjects: any[] | undefined;
-    let baselineText = strictDigest === undefined ? undefined : readExpectedSource(asset, strictDigest);
     let expectedDigest: string | undefined;
     let initialDiskDigest: string | undefined;
 
@@ -667,7 +832,9 @@ export function tsceneTextToSave(
                     throw new TsceneSaveConflictError(asset.url, 'saving');
                 }
             }
-            recordSavedDigest(asset.uuid, expectedDigest, initialDiskDigest, savedText, incomingObjects);
+            const record = () => recordSavedDigest(asset.uuid, expectedDigest, initialDiskDigest, savedText, incomingObjects);
+            if (afterPersist) afterPersist(record);
+            else record();
         }
         return savedText;
     };
@@ -678,52 +845,7 @@ export function tsceneTextToSave(
         const error = checkJson(text);
         if (error) throw new Error(`Invalid scene/prefab asset content: ${error}`);
         const parsedObjects = incomingObjects ?? (JSON.parse(text) as any[]);
-        const prefabLoader = sourcePrefabs(asset, metadata, maxUnpackedFoldChainLength);
-        const resolveExistingAlias = createLiveAliasResolver(lookup);
-        const saveFieldResolver = createUserFieldResolver(
-            () => metadata,
-            (() => {
-                try {
-                    return resolveLiveProjectPaths();
-                } catch {
-                    return undefined;
-                }
-            })(),
-        );
-
-        const encoded = sceneJsonToTscene(parsedObjects, {
-            kind,
-            sceneUuid: asset.uuid,
-            ...(options?.rekey ? { rekey: true } : {}),
-            assetUrl: uuid => {
-                const found = lookup.resolveUuid(uuid);
-                return found.status === 'found' ? found.target.pathUrl : undefined;
-            },
-            assetUuid: url => {
-                const found = lookup.resolvePath(url);
-                return found.status === 'found' ? found.target.uuid : undefined;
-            },
-            assetAlias: resolveExistingAlias,
-            typeName: cid => {
-                const res = metadata.typeName(cid);
-                return res.status === 'ok' ? res.name : undefined;
-            },
-            userField: saveFieldResolver.userFieldInfo,
-            layers: metadata.layers.symbols,
-            prefabLoader,
-            respectExplicitFields: true,
-        });
-
-        const fatalEncodeIssues = encoded.issues.filter(
-            (issue) => (issue.severity ?? DIAGNOSTICS[issue.code as DiagnosticCode]?.severity) === 'error'
-                && (issue.code !== DiagnosticCode.OVERRIDE_TARGET_MISSING || /mounted (children|components)|saved instance\b/.test(issue.message)),
-        );
-        if (fatalEncodeIssues.length > 0) {
-            throw new Error(
-                `Refusing to save ${asset.url}: encoder reported ${fatalEncodeIssues.length} error(s): ${fatalEncodeIssues.map(i => `[${i.code}] ${i.message}`).join('; ')}`,
-            );
-        }
-        for (const issue of encoded.issues) console.warn(`[tscene] ${asset.url}: ${issue.code} ${issue.message}`);
+        const { encoded, prefabLoader } = encodeSceneObjects(asset, kind, parsedObjects, { rekey: options?.rekey });
 
         const stabilized = baselineText !== undefined
             ? stabilizeAgainstBaseline(encoded.text, baselineText)
@@ -756,6 +878,7 @@ export function tsceneTextToSave(
         backfillAssetUuids(verified.objects, lookup, { mode: 'compile' });
         const diffs = semanticDifferences(parsedObjects, verified.objects, {
             prefabLoader,
+            userField: tracked.userFieldInfo,
             ...(options?.rekey ? { rekeyed: true } : {}),
             ...(stabilized.preservedFloats > 0 ? { tolerance: DEFAULT_FLOAT_TOLERANCE, toleranceAllNumbers: true } : {}),
         });
@@ -782,7 +905,11 @@ export function tsceneTextToSave(
                 });
                 if (rawVerified.ok) {
                     backfillAssetUuids(rawVerified.objects, lookup, { mode: 'compile' });
-                    if (semanticDifferences(parsedObjects, rawVerified.objects, { prefabLoader, ...(options?.rekey ? { rekeyed: true } : {}) }).length === 0) {
+                    if (semanticDifferences(parsedObjects, rawVerified.objects, {
+                        prefabLoader,
+                        userField: tracked.userFieldInfo,
+                        ...(options?.rekey ? { rekeyed: true } : {}),
+                    }).length === 0) {
                         return finish(encoded.text);
                     }
                 }

@@ -1,3 +1,4 @@
+import { toolWriteOptions } from '../../../tscene/tool-write';
 import { CCClass, director, js, SH, Vec3 } from 'cc';
 import type {
     ILightFXBakeEvents,
@@ -83,7 +84,7 @@ export class LightProbeBakeService extends BaseService<ILightFXBakeEvents> imple
     }
 
     async bake(options: ILightProbeBakeOptions = {}): Promise<ILightProbeBakeResult> {
-        return runLightFXSceneOperation('light-probe', 'bake', context => this.bakeExclusive(options, context));
+        return runLightFXSceneOperation('light-probe', 'bake', context => this.bakeExclusive(options, context), toolWriteOptions(options));
     }
 
     private async bakeExclusive(options: ILightProbeBakeOptions, context: LightFXSceneContext): Promise<ILightProbeBakeResult> {
@@ -123,7 +124,7 @@ export class LightProbeBakeService extends BaseService<ILightFXBakeEvents> imple
                 await lightFXCoordinator.commit(output.operationId);
                 nativeCommitted = true;
 
-                const undo = Service.Undo.beginRecording([scene.uuid], { label: 'Bake light probes' });
+                const undo = Service.Undo.beginRecording([scene.uuid], { ...context.recordingOptions, label: 'Bake light probes' });
                 try {
                     this.applySettings(info, settingsToApply);
                     this.applyResult(probes, output);
@@ -159,7 +160,7 @@ export class LightProbeBakeService extends BaseService<ILightFXBakeEvents> imple
     }
 
     async clearBake(options: { saveScene?: boolean } = {}): Promise<{ probeCount: number }> {
-        return runLightFXSceneOperation('light-probe', 'clear', context => this.clearBakeExclusive(options, context));
+        return runLightFXSceneOperation('light-probe', 'clear', context => this.clearBakeExclusive(options, context), toolWriteOptions(options));
     }
 
     private async clearBakeExclusive(options: { saveScene?: boolean }, context: LightFXSceneContext): Promise<{ probeCount: number }> {
@@ -168,7 +169,7 @@ export class LightProbeBakeService extends BaseService<ILightFXBakeEvents> imple
             const info: any = scene.globals.lightProbeInfo;
             const probes: any[] = info.data?.probes ?? [];
             const previous = this.snapshot(probes);
-            const undo = Service.Undo.beginRecording([scene.uuid], { label: 'Clear light probes' });
+            const undo = Service.Undo.beginRecording([scene.uuid], { ...context.recordingOptions, label: 'Clear light probes' });
             try {
                 info.onProbeBakeCleared();
                 await Service.Engine.repaintInEditMode();

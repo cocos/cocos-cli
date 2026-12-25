@@ -8038,10 +8038,12 @@ export { }
 exports[`DTS API compatibility cli.d.ts should match snapshot 1`] = `
 "import type { Camera } from 'cc';
 import type { Component } from 'cc';
+import { ConvertProgressEvent } from './tscene';
 import { IBuildCommandOption } from './builder';
 import { IBuildResultData } from './builder';
 import { NextFunction } from 'express';
 import type { Node as Node_2 } from 'cc';
+import { PendingProjectFormatConversionResult } from './tscene';
 import { Platform } from './builder';
 import { Request as Request_2 } from 'express';
 import { Response as Response_2 } from 'express';
@@ -8169,6 +8171,7 @@ export declare namespace CoreExtensionRoots {
 }
 export declare namespace CoreLauncher {
     export {
+        LauncherConversionHooks,
         Launcher as default
     }
 }
@@ -8828,6 +8831,7 @@ export declare type IAnimationValue = string | number | boolean | null | undefin
 };
 export declare interface IApplyPrefabChangesParams {
     nodePath: string;
+    expectedCanvas?: IExpectedCanvas;
 }
 export declare interface IAssetInfo {
     name: string;
@@ -9104,6 +9108,7 @@ export declare interface ICreatePrefabFromNodeParams {
     overwrite?: boolean;
     expectedTargetUrl?: string;
     expectedDigest?: string;
+    expectedCanvas?: IExpectedCanvas;
 }
 export declare type ICreateType = typeof CREATE_TYPES[number];
 export declare interface ICustomLayerConfig {
@@ -9849,6 +9854,7 @@ export declare interface IReflectionProbeBakeAllOptions {
     timeoutMs?: number;
 }
 export declare interface IReflectionProbeBakeAllResult {
+    status?: 'cancelled';
     sceneUrl: string;
     totalCount: number;
     bakedCount: number;
@@ -9995,6 +10001,7 @@ export declare interface IReorderParams {
 }
 export declare interface IRevertToPrefabParams {
     nodePath: string;
+    expectedCanvas?: IExpectedCanvas;
 }
 export declare interface ISaveOptions {
     reopen?: boolean;
@@ -10384,10 +10391,12 @@ export declare interface IUndoService {
 export declare interface IUnlinkPrefabParams {
     nodePath: string;
     removeNested?: boolean;
+    expectedCanvas?: IExpectedCanvas;
 }
 export declare interface IUnpackPrefabInstanceParams {
     nodePath: string;
     recursive?: boolean;
+    expectedCanvas?: IExpectedCanvas;
 }
 export declare interface IUpdateCreateDragParams {
     sessionId: string;
@@ -10432,17 +10441,19 @@ declare class Launcher {
     private importPromise?;
     private startupPromise?;
     private closePromise?;
+    private lastPendingConversionResult;
     private projectOpened;
     private serverStarted;
     private startedPacks;
-    constructor(projectPath: string, options?: {
+    constructor(projectPath: string, options?: LauncherConversionHooks & {
         enginePath?: string;
     });
+    get pendingConversionResult(): PendingProjectFormatConversionResult | null;
     private init;
     private startPacks;
-    import(): Promise<void>;
+    import(options?: LauncherConversionHooks): Promise<void>;
     private importOwned;
-    startup(port?: number, options?: {
+    startup(port?: number, options?: LauncherConversionHooks & {
         allowedOrigins?: string[];
         publishReady?: boolean;
         sceneWorker?: string;
@@ -10457,6 +10468,10 @@ declare class Launcher {
     static publish(platform: Platform, dest: string): Promise<IBuildResultData>;
     close(): Promise<void>;
     private cleanup;
+}
+declare interface LauncherConversionHooks {
+    onConversionProgress?: (event: ConvertProgressEvent) => void;
+    onPendingConversionResult?: (outcome: PendingProjectFormatConversionResult) => void | Promise<void>;
 }
 export declare interface LODsOption {
     screenRatio: number;
@@ -10940,7 +10955,7 @@ declare class ConfigurationManager extends EventEmitter implements IConfiguratio
     static relativeSchemaPath: string;
     static schemaRef: string;
     private static readonly legacyLocalConfigPaths;
-    syncProjectSceneFormat(projectPath: string, mode: 'text' | 'json'): void;
+    syncProjectSceneFormat(projectPath: string, mode: 'text' | 'json' | undefined, rewriteUrl?: (url: string) => string | undefined): void;
     private initialized;
     private projectPath;
     private configPath;
@@ -12777,6 +12792,7 @@ export declare const BUILTIN_NODE_CREATE_TARGETS: Readonly<{
     readonly widget: "db:
 }>;
 export declare type BuiltinNodeCreateEntryId = keyof typeof BUILTIN_NODE_CREATE_TARGETS;
+export declare function cancelPendingProjectFormatConversion(projectPath: string): boolean;
 export declare interface CategoryDetail extends CategoryInfo {
     modules: IModules;
 }
@@ -12819,6 +12835,19 @@ export declare namespace Configuration {
     }
 }
 export declare type ConfigurationScope = 'default' | 'project' | 'local';
+export declare interface ConsumePendingConversionOptions {
+    enginePath?: string;
+    onProgress?: (event: ConvertProgressEvent) => void;
+}
+export declare function consumePendingProjectFormatConversion(projectPath: string, options?: ConsumePendingConversionOptions): Promise<PendingProjectFormatConversionResult | null>;
+export declare type ConversionStartupAction = 'continue' | 'block';
+export declare interface ConversionStartupDisposition {
+    action: ConversionStartupAction;
+    reason: ConversionStartupReason;
+    recovery?: ProjectFormatConversionRecovery;
+    message?: string;
+}
+export declare type ConversionStartupReason = 'clean' | 'committed' | 'already-satisfied' | 'blocked-preflight' | 'project-converting' | 'rolled-back' | 'recovery-required' | 'error';
 export declare function convert(projectPath: string, options?: ConvertArgs & {
     enginePath?: string;
 }): ConvertResult;
@@ -12828,8 +12857,10 @@ export declare interface ConvertArgs {
     to?: ConvertFormat;
     quantize?: boolean;
     inPlace?: boolean;
+    expectedPlanId?: string;
     dryRun?: boolean;
     requireComplete?: boolean;
+    onProgress?: (event: ConvertProgressEvent) => void;
 }
 export declare interface ConvertedFile {
     from: string;
@@ -12841,16 +12872,27 @@ export declare interface ConvertedFile {
     quantize?: QuantizeReport;
 }
 export declare type ConvertFormat = 'text' | 'json';
+export declare interface ConvertProgressEvent {
+    phase: ConvertProgressPhase;
+    relativePath?: string;
+    completed?: number;
+    total?: number;
+    message?: string;
+}
+export declare type ConvertProgressPhase = 'scanning' | 'preflight' | 'converting' | 'committing' | 'complete';
 export declare function convertProject(projectPath: string, options?: ConvertProjectOptions): ConvertResult;
 export declare interface ConvertProjectOptions {
+    expectedPlanId?: string;
     to?: ConvertFormat;
     dryRun?: boolean;
     quantize?: boolean;
     requireComplete?: boolean;
     enginePath?: string;
+    onProgress?: (event: ConvertProgressEvent) => void;
 }
 export declare interface ConvertResult {
     committed: boolean;
+    alreadySatisfied?: boolean;
     writtenFiles?: string[];
     backupDir?: string;
     journalPath?: string;
@@ -12867,6 +12909,11 @@ export declare interface ConvertResult {
         dryRun: boolean;
         rekeyed: boolean;
         updatedFiles: string[];
+        planId?: string;
+        summary?: ProjectConversionSummary;
+        stalePlan?: boolean;
+        expectedPlanId?: string;
+        writtenFiles?: string[];
     };
 }
 export declare interface ConvertTarget {
@@ -12937,6 +12984,9 @@ export declare const DiagnosticCode: {
     readonly ENUM_OUT_OF_RANGE: "ENUM_OUT_OF_RANGE";
     readonly BITMASK_INVALID: "BITMASK_INVALID";
     readonly TYPE_UNKNOWN: "TYPE_UNKNOWN";
+    readonly PIPELINE_SETTINGS_UNAVAILABLE: "PIPELINE_SETTINGS_UNAVAILABLE";
+    readonly PIPELINE_SETTINGS_LEGACY: "PIPELINE_SETTINGS_LEGACY";
+    readonly PIPELINE_MATERIAL_MISSING: "PIPELINE_MATERIAL_MISSING";
     readonly PROPERTY_SERIALIZATION_DROPPED: "PROPERTY_SERIALIZATION_DROPPED";
     readonly NOTIFY_DEV_UNSUPPORTED: "NOTIFY_DEV_UNSUPPORTED";
     readonly DUPLICATE_COMPONENT: "DUPLICATE_COMPONENT";
@@ -13146,12 +13196,14 @@ export declare function get<T>(key: string, scope?: ConfigurationScope): Promise
 export declare function get_2(): Promise<Project_2>;
 export declare function getConfig(useDefault?: boolean): Promise<IEngineConfig>;
 export declare function getConfigPath(scope?: ConfigurationScope): Promise<string>;
+export declare function getConversionStartupDisposition(result: PendingProjectFormatConversionResult | null): ConversionStartupDisposition;
 export declare function getCurrentToolCallContext(): Readonly<McpToolCallContext> | undefined;
 export declare const getExecutablePath: (enginePath?: string) => Promise<string | null>;
 export declare function getInfo(): Promise<EngineInfo>;
 export declare function getInfo_2(): Promise<ProjectInfoResult>;
 export declare const getManifest: (enginePath?: string) => Promise<ISimulatorManifest | null>;
 export declare function getMetadata(): Promise<ICocosConfigurationNode[]>;
+export declare function getPendingProjectFormatConversion(projectPath: string): PendingProjectFormatConversionRequest | null;
 export declare function getProgrammingFacet(): Promise<ProgrammingFacet>;
 export declare function getRenderConfig(): Promise<ModuleRenderConfig>;
 export declare function getStatus(): {
@@ -13610,6 +13662,7 @@ export declare function init_6(): Promise<void>;
 export declare function init_7(projectPath: string): Promise<void>;
 export declare function initEngine(enginePath: string, projectPath: string, serverURL?: string): Promise<void>;
 export declare function initProgrammingFacet(): Promise<ProgrammingFacet>;
+export declare function inspectConversionRecovery(projectPath: string): ProjectFormatConversionRecovery | null;
 export declare function inspectProjectFormatConfig(projectPath: string): ProjectFormatInspection;
 export declare interface IPhysicsConfig {
     gravity: IVec3Like;
@@ -14090,6 +14143,22 @@ export declare interface ParticleAssetUserData {
     rotatePerSVar: number;
     spriteFrameUuid: string;
 }
+export declare type PendingConversionOutcome = 'committed' | 'already-satisfied' | 'blocked-preflight' | 'failed';
+export declare interface PendingProjectFormatConversionRequest {
+    version: 1;
+    requestId: string;
+    to: ConvertFormat;
+    requestedAt: string;
+    quantize?: boolean;
+    expectedPlanId?: string;
+}
+export declare interface PendingProjectFormatConversionResult {
+    startup: ConversionStartupDisposition;
+    outcome: PendingConversionOutcome;
+    request: PendingProjectFormatConversionRequest | null;
+    result: ConvertResult;
+    requestCleared: boolean;
+}
 export declare function planAssetImportRemap(options: AssetImportRemapOptions): Promise<AssetImportPlanResult>;
 export declare interface PluginScriptInfo {
     file: string;
@@ -14209,6 +14278,15 @@ export declare class ProjectBackendError extends Error {
     readonly backend?: ProjectBackendDescriptor | undefined;
     constructor(code: string, message: string, backend?: ProjectBackendDescriptor | undefined);
 }
+export declare interface ProjectConversionSummary {
+    scenes: number;
+    prefabs: number;
+    references: number;
+    referenceFiles: number;
+    metaFiles: number;
+    configFiles: number;
+    configOnly: boolean;
+}
 export declare interface ProjectCreatorInfo {
     version: string;
     dependencies?: {
@@ -14217,6 +14295,11 @@ export declare interface ProjectCreatorInfo {
     registry?: {
         remote?: {};
     };
+}
+export declare interface ProjectFormatConversionRecovery {
+    journalPath?: string;
+    backupDir?: string;
+    writtenFiles?: string[];
 }
 export declare interface ProjectFormatDiagnostic {
     code: ProjectFormatDiagnosticCode;
@@ -14311,6 +14394,11 @@ export declare interface RenderTextureAssetUserData extends TextureBaseAssetUser
     width: number;
     height: number;
 }
+export declare function requestProjectFormatConversion(projectPath: string, options: {
+    to: ConvertFormat;
+    quantize?: boolean;
+    expectedPlanId?: string;
+}): PendingProjectFormatConversionRequest;
 export declare function resetCommandProvider(): void;
 export declare function resolveCreateTarget(url: string, options?: {
     rename?: boolean;
@@ -14680,9 +14768,24 @@ export declare namespace TScene {
     export {
         prepareTsceneMetadata,
         convertProject,
+        consumePendingProjectFormatConversion,
         convert,
         validateProject,
+        inspectConversionRecovery as checkProjectFormatConversionRecovery,
+        ProjectConversionSummary,
+        ProjectFormatConversionRecovery,
         DiagnosticCode,
+        requestProjectFormatConversion,
+        getPendingProjectFormatConversion,
+        cancelPendingProjectFormatConversion,
+        getConversionStartupDisposition,
+        ConversionStartupAction,
+        ConversionStartupDisposition,
+        ConversionStartupReason,
+        ConsumePendingConversionOptions,
+        PendingConversionOutcome,
+        PendingProjectFormatConversionRequest,
+        PendingProjectFormatConversionResult,
         clearProjectFormatModeCache,
         inspectProjectFormatConfig,
         isPathAllowedByProjectFormat,
@@ -14698,6 +14801,8 @@ export declare namespace TScene {
         ConvertArgs,
         ConvertedFile,
         ConvertFormat,
+        ConvertProgressEvent,
+        ConvertProgressPhase,
         ConvertResult,
         ConvertTarget,
         DecodeDiagnostic,
@@ -16834,12 +16939,14 @@ declare class EditorService extends BaseService<IEditorEvents> implements IEdito
     querySyncState(): Promise<IEditorSyncState>;
     private loadedPrefabs;
     isCurrentEditorSession(session: IEditorSessionSnapshot): boolean;
-    runForSession<T>(session: IEditorSessionSnapshot, operation: (save: () => Promise<unknown>) => Promise<T>): Promise<T>;
+    runForSession<T>(session: IEditorSessionSnapshot, operation: (save: (options?: TextToolOptions) => Promise<unknown>) => Promise<T>): Promise<T>;
     private invalidateEditorSession;
     hasOpen(): Promise<boolean>;
     private createEditor;
     queryCurrent(): Promise<TEditorEntity | null>;
     querySceneSerializedData(): Promise<string>;
+    private flushPendingOverrides;
+    querySaveData(): Promise<string>;
     queryRenderSnapshot(): SceneRenderSnapshot_2 | null;
     applyRecordedChanges(changes: SceneRecordedChange_2[], label?: string): Promise<void>;
     queryReclaimBlockers(): Promise<ISceneReclaimBlockers>;
@@ -17216,12 +17323,13 @@ declare interface IEditorEvents {
 declare interface IEditorHostService {
     queryReclaimBlockers(): Promise<ISceneReclaimBlockers>;
     seedSessionGeneration(generation: number): void;
+    querySaveData(): Promise<string>;
 }
 declare interface IEditorSessionService {
     getEditorSession(): IEditorSessionSnapshot;
     isCurrentEditorSession(session: IEditorSessionSnapshot): boolean;
     reloadForSession(params: IReloadOptions, session: IEditorSessionSnapshot): Promise<ReloadResult>;
-    runForSession<T>(session: IEditorSessionSnapshot, operation: (save: () => Promise<unknown>) => Promise<T>): Promise<T>;
+    runForSession<T>(session: IEditorSessionSnapshot, operation: (save: (options?: TextToolOptions) => Promise<unknown>) => Promise<T>): Promise<T>;
 }
 declare interface IEditorSessionSnapshot {
     readonly uuid: string | null;
@@ -18022,6 +18130,7 @@ declare class LightmapBakeService extends BaseService<ILightFXBakeEvents> implem
     private snapshotSceneBindings;
     private snapshotTerrainBindings;
     private clearBindings;
+    private recordModelBinding;
     private restoreBindings;
     private updateTerrainBinding;
     private waitForAsset;
@@ -18402,12 +18511,14 @@ declare class PrefabService extends BaseService<IPrefabEvents> implements IPrefa
     unlinkPrefab(params: IUnlinkPrefabParams): Promise<boolean>;
     getPrefabInfo(params: IGetPrefabInfoParams): Promise<IPrefab | null>;
     onEditorOpened(): void;
+    flushPendingOverrides(): void;
     onEditorDisposed(): void;
     private diskReloadActive;
     private _diskReloadWaiters;
     private _deferredDiskReloadEvents;
     private _writeBlocked;
     private _awaitWriteReady;
+    private _withWrite;
     get reloadPending(): boolean;
     setDiskReloadActive(active: boolean): void;
     private _flushDeferredDiskReloadEvents;
@@ -18441,8 +18552,12 @@ declare class PrefabService extends BaseService<IPrefabEvents> implements IPrefa
     onComponentAdded(comp: Component): void;
     onRemoveComponentInGeneralMode(comp: Component, rootNode: Node_2 | Scene | null): void;
     onComponentRemovedInGeneralMode(comp: Component, rootNode: Node_2 | Scene | null): void;
-    revertRemovedComponent(nodeUUID: string, fileID: string): Promise<void>;
-    applyRemovedComponent(nodeUUID: string, fileID: string): Promise<void>;
+    revertRemovedComponent(nodeUUID: string, fileID: string, options?: {
+        expectedCanvas?: IExpectedCanvas;
+    }): Promise<void>;
+    applyRemovedComponent(nodeUUID: string, fileID: string, options?: {
+        expectedCanvas?: IExpectedCanvas;
+    }): Promise<void>;
     private _shouldSkipExternalSoftReload;
     private _scheduleAssetEvent;
     private _deferOrSchedule;
@@ -18507,6 +18622,7 @@ declare function queryPropertyObjectOperationCapabilities(instance: any, rootDum
 declare function queryRegisteredService<T = any>(name: string): T | null;
 declare function querySerializedData(uuidOrUrlOrPath: string): Promise<SerializedAssetQueryResult>;
 export declare function readSaveAsReopenFailure(error: unknown): ISaveAsReopenFailure | null;
+declare function recordTextToolEdit(auth: TextToolToken, revision: number, previous?: number): void;
 declare class RedoService extends BaseService<Record<string, never[]>> implements IRedoService {
     redo(options?: IUndoOperationOptions): Promise<IUndoRedoResult>;
     canRedo(options?: IUndoOperationOptions): boolean;
@@ -18628,6 +18744,8 @@ declare class ReflectionProbeService extends BaseService<IReflectionProbeEvents>
     private _task;
     private _baking;
     private _cancelRequested;
+    private _committing;
+    private _sceneFileStale;
     private _taskReady?;
     private _batchProbes?;
     private _batchSelection?;
@@ -18648,6 +18766,7 @@ declare class ReflectionProbeService extends BaseService<IReflectionProbeEvents>
     bakeAll(options?: IReflectionProbeBakeAllOptions): Promise<IReflectionProbeBakeAllResult>;
     clearAll(options?: IReflectionProbeClearOptions): Promise<IReflectionProbeClearResult>;
     private _bakeOne;
+    private _assertSceneFileFresh;
     private _bakeAll;
     private _clearAll;
     listBakeableProbes(): IReflectionProbeDescriptor[];
@@ -18733,7 +18852,7 @@ declare class RpcProxy implements SceneRpcClient {
     resetCommandProvider(): void;
     private releaseIdleModuleMessages;
     private clearCommandProvider;
-    requestHostEditor<M extends keyof HostEditorMethods>(method: M, args: Parameters<HostEditorMethods[M]>): Promise<Awaited<ReturnType<HostEditorMethods[M]>>>;
+    requestHostEditor<M extends keyof HostEditorMethods>(method: M, args: Parameters<HostEditorMethods[M]>, options?: SceneCommandRequestOptions_2): Promise<Awaited<ReturnType<HostEditorMethods[M]>>>;
     request<K extends keyof IPublicServiceManager, M extends keyof IPublicServiceManager[K]>(module: K, method: M, ...rest: Parameters<SceneServiceMethod<K, M>> extends [] ? [args?: [], options?: SceneCommandRequestOptions_2] : [args: Parameters<SceneServiceMethod<K, M>>, options?: SceneCommandRequestOptions_2]): Promise<Awaited<ReturnType<SceneServiceMethod<K, M>>>>;
     notify<K extends keyof IPublicServiceManager, M extends keyof IPublicServiceManager[K]>(module: K, method: M, args?: Parameters<SceneServiceMethod<K, M>>): void;
     executeLocal(module: string, method: string, args?: any[]): Promise<any>;
@@ -19876,8 +19995,10 @@ declare interface TerrainSession {
 }
 declare const textAssetHost: {
     waitForTextAssetImport: typeof waitForTextAssetImport;
+    recordTextToolEdit: typeof recordTextToolEdit;
     assertAssetFormatAllowed(uuid: string): void;
     assertSceneOpenTarget(uuid: string, requireSource: boolean): void;
+    assertToolWriteFresh(uuid: string, auth?: TextToolToken): void;
     queryTextSourceDigest(uuid: string): string | null;
     readTextPrefabSource(uuid: string, expectedDigest: string): string;
     queryTextPrefabDependencies(uuid: string): {
@@ -19887,6 +20008,16 @@ declare const textAssetHost: {
         importedDigest?: string;
     }[];
 };
+declare interface TextToolOptions {
+    textToolWrite?: TextToolToken;
+}
+declare interface TextToolToken {
+    token: string;
+    uuid: string;
+    runtimeId: string;
+    generation: number;
+    editRevision?: number;
+}
 declare class Transition<TState extends IState> {
     fromState: TState;
     toState: TState;
@@ -20533,7 +20664,22 @@ exports[`DTS API compatibility tscene.d.ts should match snapshot 1`] = `
         text?: string;
     };
 }
+export declare function cancelPendingProjectFormatConversion(projectPath: string): boolean;
+export declare function checkProjectFormatConversionRecovery(projectPath: string): ProjectFormatConversionRecovery | null;
 export declare function clearProjectFormatModeCache(projectPath?: string): void;
+export declare interface ConsumePendingConversionOptions {
+    enginePath?: string;
+    onProgress?: (event: ConvertProgressEvent) => void;
+}
+export declare function consumePendingProjectFormatConversion(projectPath: string, options?: ConsumePendingConversionOptions): Promise<PendingProjectFormatConversionResult | null>;
+export declare type ConversionStartupAction = 'continue' | 'block';
+export declare interface ConversionStartupDisposition {
+    action: ConversionStartupAction;
+    reason: ConversionStartupReason;
+    recovery?: ProjectFormatConversionRecovery;
+    message?: string;
+}
+export declare type ConversionStartupReason = 'clean' | 'committed' | 'already-satisfied' | 'blocked-preflight' | 'project-converting' | 'rolled-back' | 'recovery-required' | 'error';
 export declare function convert(projectPath: string, options?: ConvertArgs & {
     enginePath?: string;
 }): ConvertResult;
@@ -20543,8 +20689,10 @@ export declare interface ConvertArgs {
     to?: ConvertFormat;
     quantize?: boolean;
     inPlace?: boolean;
+    expectedPlanId?: string;
     dryRun?: boolean;
     requireComplete?: boolean;
+    onProgress?: (event: ConvertProgressEvent) => void;
 }
 export declare interface ConvertedFile {
     from: string;
@@ -20556,16 +20704,27 @@ export declare interface ConvertedFile {
     quantize?: QuantizeReport;
 }
 export declare type ConvertFormat = 'text' | 'json';
+export declare interface ConvertProgressEvent {
+    phase: ConvertProgressPhase;
+    relativePath?: string;
+    completed?: number;
+    total?: number;
+    message?: string;
+}
+export declare type ConvertProgressPhase = 'scanning' | 'preflight' | 'converting' | 'committing' | 'complete';
 export declare function convertProject(projectPath: string, options?: ConvertProjectOptions): ConvertResult;
 export declare interface ConvertProjectOptions {
+    expectedPlanId?: string;
     to?: ConvertFormat;
     dryRun?: boolean;
     quantize?: boolean;
     requireComplete?: boolean;
     enginePath?: string;
+    onProgress?: (event: ConvertProgressEvent) => void;
 }
 export declare interface ConvertResult {
     committed: boolean;
+    alreadySatisfied?: boolean;
     writtenFiles?: string[];
     backupDir?: string;
     journalPath?: string;
@@ -20582,6 +20741,11 @@ export declare interface ConvertResult {
         dryRun: boolean;
         rekeyed: boolean;
         updatedFiles: string[];
+        planId?: string;
+        summary?: ProjectConversionSummary;
+        stalePlan?: boolean;
+        expectedPlanId?: string;
+        writtenFiles?: string[];
     };
 }
 export declare interface ConvertTarget {
@@ -20628,6 +20792,9 @@ export declare const DiagnosticCode: {
     readonly ENUM_OUT_OF_RANGE: "ENUM_OUT_OF_RANGE";
     readonly BITMASK_INVALID: "BITMASK_INVALID";
     readonly TYPE_UNKNOWN: "TYPE_UNKNOWN";
+    readonly PIPELINE_SETTINGS_UNAVAILABLE: "PIPELINE_SETTINGS_UNAVAILABLE";
+    readonly PIPELINE_SETTINGS_LEGACY: "PIPELINE_SETTINGS_LEGACY";
+    readonly PIPELINE_MATERIAL_MISSING: "PIPELINE_MATERIAL_MISSING";
     readonly PROPERTY_SERIALIZATION_DROPPED: "PROPERTY_SERIALIZATION_DROPPED";
     readonly NOTIFY_DEV_UNSUPPORTED: "NOTIFY_DEV_UNSUPPORTED";
     readonly DUPLICATE_COMPONENT: "DUPLICATE_COMPONENT";
@@ -20699,12 +20866,44 @@ export declare interface FileReport {
         reason: string;
     }[];
 }
+export declare function getConversionStartupDisposition(result: PendingProjectFormatConversionResult | null): ConversionStartupDisposition;
+export declare function getPendingProjectFormatConversion(projectPath: string): PendingProjectFormatConversionRequest | null;
 export declare function inspectProjectFormatConfig(projectPath: string): ProjectFormatInspection;
 export declare function isPathAllowedByProjectFormat(mode: ProjectFormatMode, projectPath: string, filePath?: string, dbUrl?: string): boolean;
 export declare function isSaveConflictError(error: unknown): boolean;
+export declare type PendingConversionOutcome = 'committed' | 'already-satisfied' | 'blocked-preflight' | 'failed';
+export declare interface PendingProjectFormatConversionRequest {
+    version: 1;
+    requestId: string;
+    to: ConvertFormat;
+    requestedAt: string;
+    quantize?: boolean;
+    expectedPlanId?: string;
+}
+export declare interface PendingProjectFormatConversionResult {
+    startup: ConversionStartupDisposition;
+    outcome: PendingConversionOutcome;
+    request: PendingProjectFormatConversionRequest | null;
+    result: ConvertResult;
+    requestCleared: boolean;
+}
 export declare function prepareTsceneMetadata(projectPath: string, options?: {
     enginePath?: string;
 }): Promise<void>;
+export declare interface ProjectConversionSummary {
+    scenes: number;
+    prefabs: number;
+    references: number;
+    referenceFiles: number;
+    metaFiles: number;
+    configFiles: number;
+    configOnly: boolean;
+}
+export declare interface ProjectFormatConversionRecovery {
+    journalPath?: string;
+    backupDir?: string;
+    writtenFiles?: string[];
+}
 export declare interface ProjectFormatDiagnostic {
     code: ProjectFormatDiagnosticCode;
     severity: 'warning' | 'error';
@@ -20728,6 +20927,11 @@ export declare interface QuantizeReport {
     maxAbsoluteError: number;
 }
 export declare function readExplicitProjectFormatMode(projectPath: string): ProjectFormatMode | undefined;
+export declare function requestProjectFormatConversion(projectPath: string, options: {
+    to: ConvertFormat;
+    quantize?: boolean;
+    expectedPlanId?: string;
+}): PendingProjectFormatConversionRequest;
 export declare function resolveProjectFormatMode(projectPath: string): ProjectFormatMode;
 export declare type Rule = 'json' | 'structure' | 'tree' | 'object-references' | 'uuid-references' | 'fields' | 'types' | 'prefab-overrides';
 export declare interface RuntimeCompilationContext {

@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import {
     FieldInfo,
-    FieldType,
     MetadataProvider,
     MetadataView,
     TriStateFieldClass,
@@ -13,7 +12,7 @@ import { backfillAssetUuids } from './backfill';
 import { DiagnosticCode } from './codes';
 import { HEAD_FIELD, isObject, Json, JsonObject } from './common';
 import { DecodeOptions, tsceneToSceneJson, UserField } from './decode';
-import { ensureFormatDefaults, FieldKind, loadFormatDefaults } from './defaults';
+import { ensureFormatDefaults, fieldTypeToKind } from './defaults';
 import {
     DocumentError,
     jsonPointer,
@@ -25,8 +24,9 @@ import {
 import { isTextSceneFile, resolveProjectMaxUnpackedFoldChainLength, textSceneKindOf } from './format-registry';
 import type { PrefabLoader } from './prefab-tree';
 import { closest } from './suggest';
+import type { Range, YMap } from './yaml-subset';
 
-type UserFieldInfo = { public: string; kind: FieldKind; serialized?: string; alias?: string; isPrimitive?: boolean; fieldDefault?: Json };
+type UserFieldInfo = Pick<UserField, 'public' | 'kind'> & Partial<UserField>;
 
 export interface ProjectLookups {
     readonly projectPath: string;
@@ -129,41 +129,13 @@ export function createUserFieldResolver(
         getterCache.set(cid, getters);
         return getters;
     };
-    const fieldTypeToKind = (type: FieldType): FieldKind => {
-        const defaults = loadFormatDefaults();
-        if (type.kind === 'enum') {
-            const numericSymbols: Record<string, number> = Object.create(null);
-            for (const [k, v] of Object.entries(type.symbols)) {
-                if (typeof v === 'number') numericSymbols[k] = v;
-            }
-            if (Object.keys(numericSymbols).length > 0) {
-                return { enum: numericSymbols, open: type.dynamic };
-            }
-            return null;
-        }
-        if (type.kind === 'bitmask') {
-            return { bitmask: { ...type.symbols }, open: type.dynamic };
-        }
-        if (type.kind === 'class') {
-            if (defaults.valueTypes[type.cid]) return { value: type.cid };
-            const clsTable = defaults.classes.get(type.cid);
-            if (clsTable && clsTable.kind !== 'asset') return null;
-            return { object: type.cid };
-        }
-        if (type.kind === 'array' && type.element.kind === 'class') {
-            if (defaults.valueTypes[type.element.cid]) return { arrayOf: type.element.cid };
-            const clsTable = defaults.classes.get(type.element.cid);
-            if (clsTable && clsTable.kind !== 'asset') return null;
-            return { arrayOfObject: type.element.cid };
-        }
-        return null;
-    };
     const resolvePublicFieldLabel = (cid: string, serialized: string, field: FieldInfo): string => {
         if (field.public && field.public !== serialized) return field.public;
         if (serialized.startsWith('_') && serialized.length > 1) {
             const stripped = serialized.slice(1);
             const clsRes = getMetadata().getClass({ cid });
-            if (clsRes.status === 'ok' && !clsRes.value.fields[stripped] && classGetters(cid).has(stripped)) {
+            if (clsRes.status === 'ok' && !clsRes.value.fields[stripped]
+                && !clsRes.value.editorAccessors?.[stripped] && classGetters(cid).has(stripped)) {
                 return stripped;
             }
         }
@@ -181,7 +153,11 @@ export function createUserFieldResolver(
     function describeUserField(cid: string, serialized: string, info: FieldInfo, label?: string): UserField {
         const fieldDefault = info.default.kind === 'static' ? info.default.value
             : info.type.kind === 'primitive' ? { string: '', number: 0, boolean: false }[info.type.name] : undefined;
+        const owner = serialized === '_settings' ? getMetadata().getClass({ cid }) : undefined;
+        const pipeline = owner?.status === 'ok' && owner.value.name === 'BuiltinPipelineSettings'
+            && owner.value.source?.path.startsWith('db://internal/');
         return {
+            ...(pipeline ? { pipelineSettings: info.type, jsonType: info.jsonType } : {}),
             serialized,
             public: label ?? resolvePublicFieldLabel(cid, serialized, info),
             kind: fieldTypeToKind(info.type),
@@ -199,7 +175,11 @@ export function createUserFieldResolver(
         if (res.status !== 'ok') res = md.getField(cid, { serialized: field });
         if (res.status !== 'ok') res = md.getField(cid, { alias: field });
         const underscored = res.status !== 'ok' && !field.startsWith('_');
-        if (underscored) res = md.getField(cid, { serialized: `_${field}` });
+        if (underscored) {
+            const cls = md.getClass({ cid });
+            if (cls.status === 'ok' && cls.value.editorAccessors?.[field]) return undefined;
+            res = md.getField(cid, { serialized: `_${field}` });
+        }
         if (res.status !== 'ok') return undefined;
         return describeUserField(cid, res.value.serialized, res.value.field, underscored ? field : undefined);
     };
@@ -478,6 +458,21 @@ export function loadTsceneDocument(
         const index = indexOf.get(object);
         return index === undefined ? undefined : result.ranges.get(index);
     };
+    const inlineRanges = new WeakMap<JsonObject, Map<string, { key: Range; value: Range }>>();
+    function indexInline(object: Json, map: YMap) {
+        if (!isObject(object)) return;
+        const ranges = new Map<string, { key: Range; value: Range }>();
+        inlineRanges.set(object, ranges);
+        for (const entry of map.entries) {
+            ranges.set(entry.key, { key: entry.keyRange, value: entry.value.range });
+            if (entry.value.kind === 'map') indexInline(object[entry.key], entry.value);
+        }
+    }
+    for (const [index, ranges] of result.ranges) {
+        for (const [key, member] of ranges.members) {
+            if (member.inline) indexInline(objects[index][key], member.inline);
+        }
+    }
     const blockStart = new Map(
         result.blocks.filter(block => block.objectIndex !== undefined).map(block => [block.objectIndex!, block.keyRange.start]),
     );
@@ -494,7 +489,7 @@ export function loadTsceneDocument(
             return index === undefined ? undefined : objectRange(index);
         },
         memberRange(object, key) {
-            const member = rangesOf(object)?.members.get(key);
+            const member = rangesOf(object)?.members.get(key) ?? inlineRanges.get(object)?.get(key);
             return member && { key: member.key, value: member.value };
         },
         itemRange: (array, index) => (array === objects ? objectRange(index) : undefined),
@@ -503,6 +498,9 @@ export function loadTsceneDocument(
         const [index, key, ...rest] = path;
         const ranges = typeof index === 'number' ? result.ranges.get(index) : undefined;
         const member = key !== undefined ? ranges?.members.get(String(key)) : undefined;
+        if (member?.path && typeof rest[0] === 'string' && member.inlineExtras?.includes(rest[0])) {
+            return jsonPointer([...member.path, '$fields', '_settings', ...rest]);
+        }
         if (member?.path) return jsonPointer([...member.path, ...rest]);
         if (key === undefined && ranges?.path) return jsonPointer(ranges.path);
         return null;

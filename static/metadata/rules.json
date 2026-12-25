@@ -1,6 +1,31 @@
 {
   "version": 1,
   "classes": {
+    "BuiltinPipelineSettings": {
+      "editorAccessors": {
+        "bloomEnable": { "target": "bloom.enabled", "hint": "Set enabled inside the bloom group." }
+      },
+      "fields": {
+        "_editorPreview": { "public": "editorPreview" }
+      }
+    },
+    "BuiltinDepthOfFieldPass": {
+      "editorAccessors": {
+        "dofEnable": { "target": "_enableDof" },
+        "dofMaterial": { "target": "_material", "hint": "Provide a cc.Material asset reference." },
+        "dofMinRange": { "target": "_minRange" },
+        "dofMaxRange": { "target": "_maxRange" },
+        "dofIntensity": { "target": "_intensity" },
+        "dofBlurRadius": { "target": "_blurRadius" },
+        "dofFocusPos": { "target": "_focusPos" },
+        "dofFilter": { "target": "_dofFilter" }
+      },
+      "fields": {
+        "_material": { "type": { "kind": "class", "cid": "cc.Material" } },
+        "_focusPos": { "type": { "kind": "class", "cid": "cc.Vec3" } },
+        "_dofFilter": { "type": { "kind": "enum", "symbols": { "Gaussian": 0, "Disk": 1 }, "dynamic": false } }
+      }
+    },
     "cc.Object": {
       "fields": {
         "_name": { "public": "name", "type": { "kind": "primitive", "name": "string" } },
@@ -60,9 +85,237 @@
       }
     },
     "cc.Widget": {
+      "editorAccessors": {
+        "isAlignTop": { "target": "alignFlags", "hint": "Set the TOP bit in the alignment bitmask." },
+        "isAlignBottom": { "target": "alignFlags", "hint": "Set the BOT bit in the alignment bitmask." },
+        "isAlignLeft": { "target": "alignFlags", "hint": "Set the LEFT bit in the alignment bitmask." },
+        "isAlignRight": { "target": "alignFlags", "hint": "Set the RIGHT bit in the alignment bitmask." },
+        "isAlignHorizontalCenter": { "target": "alignFlags", "hint": "Set the CENTER bit in the alignment bitmask." },
+        "isAlignVerticalCenter": { "target": "alignFlags", "hint": "Set the MID bit in the alignment bitmask." },
+        "isStretchWidth": { "target": "alignFlags", "hint": "Set both LEFT and RIGHT bits." },
+        "isStretchHeight": { "target": "alignFlags", "hint": "Set both TOP and BOT bits." },
+        "editorTop": { "target": "top", "hint": "Use a fraction if _isAbsTop is false." },
+        "editorBottom": { "target": "bottom", "hint": "Use a fraction if _isAbsBottom is false." },
+        "editorLeft": { "target": "left", "hint": "Use a fraction if _isAbsLeft is false." },
+        "editorRight": { "target": "right", "hint": "Use a fraction if _isAbsRight is false." },
+        "editorHorizontalCenter": { "target": "horizontalCenter", "hint": "Use a fraction if _isAbsHorizontalCenter is false." },
+        "editorVerticalCenter": { "target": "verticalCenter", "hint": "Use a fraction if _isAbsVerticalCenter is false." },
+        "isAbsoluteTop": { "target": "_isAbsTop" },
+        "isAbsoluteBottom": { "target": "_isAbsBottom" },
+        "isAbsoluteLeft": { "target": "_isAbsLeft" },
+        "isAbsoluteRight": { "target": "_isAbsRight" },
+        "isAbsoluteHorizontalCenter": { "target": "_isAbsHorizontalCenter" },
+        "isAbsoluteVerticalCenter": { "target": "_isAbsVerticalCenter" }
+      },
       "fields": {
         "_alignFlags": { "type": { "kind": "bitmask", "symbols": { "TOP": 1, "MID": 2, "BOT": 4, "LEFT": 8, "CENTER": 16, "RIGHT": 32, "HORIZONTAL": 56, "VERTICAL": 7 }, "dynamic": false } },
         "_target": { "public": "target", "type": { "kind": "class", "cid": "cc.Node" } }
+      }
+    },
+    "cc.Camera": {
+      "editorAccessors": {
+        "clearColor": { "target": "color" },
+        "clearDepth": { "target": "depth" },
+        "clearStencil": { "target": "stencil" }
+      },
+      "fields": {}
+    },
+    "cc.Light": {
+      "editorAccessors": {
+        "illuminance": { "target": "_illuminanceHDR", "hint": "Use _illuminanceLDR for an LDR pipeline." },
+        "luminance": { "target": "_luminanceHDR", "hint": "Use _luminanceLDR for an LDR pipeline." },
+        "luminousFlux": { "hint": "Convert flux to luminance and write _luminanceHDR or _luminanceLDR." },
+        "enableCSM": { "target": "csmLevel", "hint": "Use one cascade to disable cascaded shadows." }
+      },
+      "fields": {}
+    },
+    "cc.Renderer": {
+      "editorAccessors": {
+        "sharedMaterials": { "target": "materials", "hint": "Write an array of cc.Material asset references." }
+      },
+      "fields": {}
+    },
+    "cc.UIRenderer": {
+      "editorAccessors": {
+        "sharedMaterials": { "target": "customMaterial", "hint": "Assign one cc.Material asset reference." }
+      },
+      "fields": {}
+    },
+    "cc.MeshRenderer": {
+      "editorAccessors": {
+        "receiveShadow": { "target": "_shadowReceivingMode", "hint": "Specify the shadow receiving mode (0 for off, 1 for on)." },
+        "receiveShadowForInspector": { "target": "_shadowReceivingMode", "hint": "Specify the shadow receiving mode (0 for off, 1 for on)." },
+        "shadowCastingModeForInspector": { "target": "shadowCastingMode", "hint": "Specify the shadow casting mode (0 for off, 1 for on)." },
+        "isGlobalStandardSkinObject": { "target": "_enabledGlobalStandardSkinObject" }
+      },
+      "fields": {}
+    },
+    "cc.SkinnedMeshBatchRenderer": {
+      "fields": {
+        "batchableTextureNames": { "textType": { "kind": "array", "element": { "kind": "primitive", "name": "string" } } }
+      }
+    },
+    "cc.Collider": {
+      "editorAccessors": {
+        "attachedRigidBody": { "hint": "Add cc.RigidBody on the collider node or an ancestor." },
+        "sharedMaterial": { "target": "material" }
+      },
+      "fields": {}
+    },
+    "cc.SimplexCollider": {
+      "editorAccessors": {
+        "vertex0": { "target": "_vertices[0]" },
+        "vertex1": { "target": "_vertices[1]" },
+        "vertex2": { "target": "_vertices[2]" },
+        "vertex3": { "target": "_vertices[3]" }
+      },
+      "fields": {
+        "_vertices": { "textType": { "kind": "array", "element": { "kind": "class", "cid": "cc.Vec3" } } }
+      }
+    },
+    "cc.Constraint": {
+      "editorAccessors": {
+        "attachedBody": { "hint": "Attach cc.RigidBody to the constraint node." }
+      },
+      "fields": {}
+    },
+    "cc.HingeConstraint": {
+      "editorAccessors": {
+        "limitEnabled": { "target": "_limitData.enabled" },
+        "upperLimit": { "target": "_limitData.upperLimit" },
+        "lowerLimit": { "target": "_limitData.lowerLimit" },
+        "motorEnabled": { "target": "_motorData.enabled" },
+        "motorVelocity": { "target": "_motorData.motorVelocity" },
+        "motorForceLimit": { "target": "_motorData.motorForceLimit" }
+      },
+      "fields": {}
+    },
+    "cc.Label": {
+      "editorAccessors": {
+        "useSystemFont": { "target": "_isSystemFontUsed" }
+      },
+      "fields": {}
+    },
+    "cc.LabelOutline": {
+      "editorAccessors": {
+        "color": { "target": "cc.Label.outlineColor", "hint": "Set enableOutline on the Label." },
+        "width": { "target": "cc.Label.outlineWidth", "hint": "Set enableOutline on the Label." }
+      },
+      "fields": {}
+    },
+    "cc.LabelShadow": {
+      "editorAccessors": {
+        "color": { "target": "cc.Label.shadowColor", "hint": "Set enableShadow on the Label." },
+        "offset": { "target": "cc.Label.shadowOffset", "hint": "Set enableShadow on the Label." },
+        "blur": { "target": "cc.Label.shadowBlur", "hint": "Set enableShadow on the Label." }
+      },
+      "fields": {}
+    },
+    "cc.Layout": {
+      "editorAccessors": {
+        "type": { "target": "_layoutType" },
+        "alignHorizontal": { "target": "_isAlign" },
+        "alignVertical": { "target": "_isAlign" }
+      },
+      "fields": {}
+    },
+    "cc.EditBox": {
+      "editorAccessors": {
+        "placeholder": { "target": "placeholderLabel", "hint": "Reference a cc.Label and set its string to the placeholder text." }
+      },
+      "fields": {}
+    },
+    "cc.Billboard": {
+      "editorAccessors": {
+        "technique": { "target": "_techIndex" }
+      },
+      "fields": {}
+    },
+    "cc.Terrain": {
+      "editorAccessors": {
+        "useNormalMap": { "target": "_useNormalmap" },
+        "LodBias": { "target": "_lodBias" },
+        "info": { "hint": "Set the terrain dimensions on the terrain asset." }
+      },
+      "fields": {}
+    },
+    "sp.Skeleton": {
+      "editorAccessors": {
+        "defaultCacheMode": { "target": "_cacheMode" }
+      },
+      "fields": {}
+    },
+    "cc.ModelBakeSettings": {
+      "fields": {
+        "texture": { "type": { "kind": "class", "cid": "cc.Texture2D" } }
+      }
+    },
+    "cc.TerrainBlockLightmapInfo": {
+      "fields": {
+        "texture": { "type": { "kind": "class", "cid": "cc.Texture2D" } }
+      }
+    },
+    "cc.TerrainLayer": {
+      "fields": {
+        "detailMap": { "type": { "kind": "class", "cid": "cc.Texture2D" } },
+        "normalMap": { "type": { "kind": "class", "cid": "cc.Texture2D" } }
+      }
+    },
+    "cc.TerrainLayerInfo": {
+      "fields": {
+        "detailMap": { "type": { "kind": "class", "cid": "cc.Texture2D" } },
+        "normalMap": { "type": { "kind": "class", "cid": "cc.Texture2D" } }
+      }
+    },
+    "cc.Line": {
+      "editorAccessors": {
+        "lineMaterial": { "target": "materials[0]" }
+      },
+      "fields": {
+        "_material": { "type": { "kind": "class", "cid": "cc.Material" } }
+      }
+    },
+    "cc.ParticleSystemRenderer": {
+      "fields": {
+        "_mainTexture": { "type": { "kind": "class", "cid": "cc.Texture2D" } }
+      }
+    },
+    "cc.RichText": {
+      "editorAccessors": {
+        "useSystemFont": { "target": "_isSystemFontUsed" }
+      },
+      "fields": {
+        "_userDefinedFont": { "type": { "kind": "class", "cid": "cc.TTFFont" } }
+      }
+    },
+    "cc.TiledTile": {
+      "editorAccessors": {
+        "grid": { "hint": "Write x and y on the tile, then set its GID through cc.TiledLayer.setTileGIDAt at runtime." }
+      },
+      "fields": {}
+    },
+    "cc.TiledObjectGroup": {
+      "editorAccessors": {
+        "premultiplyAlpha": { "hint": "Set premultiplyAlpha from a script at runtime." }
+      },
+      "fields": {}
+    },
+    "cc.TiledMap": {
+      "editorAccessors": {
+        "tmxAsset": { "target": "_tmxFile", "hint": "Provide a cc.TiledMapAsset reference." }
+      },
+      "fields": {
+        "_tmxFile": { "type": { "kind": "class", "cid": "cc.TiledMapAsset" } }
+      }
+    },
+    "cc.ScrollBar": {
+      "fields": {
+        "_scrollView": { "type": { "kind": "class", "cid": "cc.ScrollView" } }
+      }
+    },
+    "cc.Vertex": {
+      "fields": {
+        "coefficients": { "type": { "kind": "array", "element": { "kind": "class", "cid": "cc.Vec3" } } }
       }
     }
   }

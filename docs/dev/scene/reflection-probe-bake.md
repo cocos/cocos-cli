@@ -2,6 +2,20 @@
 
 CLI 通过 MCP 工具 `scene-bake-reflection-probe` 烘焙立方体反射探针。它会从当前可见的 WebGL 场景捕获六面纹理、调用 cmft 生成 RGBM latlong PNG、导入 TextureCube，再把结果热应用回同一个场景编辑器并按需保存场景。
 
+
+## 文本场景工程
+
+`sceneFormat` 为 `text` 时，反射探针工具通过必填的 `scenePath`（例如 `db://assets/Main.tscene`）指定场景文件，不需要也不提供 `scene-open` / `scene-close`。工具自行读取最新文件、加载、执行、写回并关闭：
+
+- 只写回本次改动的字段，注释、键顺序和显式默认值保持原样；`sourceChange` 列出改动的字段。
+- 执行期间文件被修改时不写入，返回 `SAVE_CONFLICT`，重新调用即可。
+- 编辑器中该场景有未保存的修改，或打开的是其他场景时，返回 `SCENE_IN_USE`，不会替用户保存或切换。
+- 烘焙运行时，其他场景工具返回 `SCENE_TOOL_BUSY`。
+
+`scene-start-reflection-probe-bake` 立即返回，由任务自己持有场景直到结束；用 `scene-query-reflection-probe-bake` 查询进度和最终的 `sourceChange`。
+
+JSON 工程的参数和行为不变，仍作用于当前打开的场景，传入 `scenePath` 会被拒绝。
+
 ## 使用条件
 
 - CLI HTTP/MCP 服务已启动。

@@ -221,7 +221,16 @@ export function buildSceneTree(document: SceneDocument): SceneTree {
     }
     const unreachable = objects.flatMap((object, index) => NODE_TYPES.has(object.__type__ as string) && !nodes.has(index) ? [index] : []);
     // A node naming a parent that does not list it is never attached at load time; a node without a parent is only unreachable.
+    // What an instance contains is not listed as children: neither the nodes mounted in it nor its nested instances,
+    // which are saved only to carry their own mounts and overrides.
+    const insideInstance = (index: number): boolean => {
+        const own = prefabInstanceOf(document, objects[index]);
+        const outer = own ? referencedIndex(document, objects[own.instanceIndex].prefabRootNode) : undefined;
+        return outer !== undefined && outer !== index && prefabInstanceOf(document, objects[outer]) !== null;
+    };
+    const mounted = new Set(objects.flatMap((object, index) => object.__type__ === 'cc.PrefabInstance' ? mountedChildIndices(index) : []));
     for (const index of unreachable) {
+        if (mounted.has(index) || insideInstance(index)) continue;
         const parent = referencedIndex(document, objects[index]._parent);
         if (parent === undefined || !NODE_TYPES.has(objects[parent].__type__ as string)) continue;
         const listed = Array.isArray(objects[parent]._children) && (objects[parent]._children as JsonValue[]).some(reference => referencedIndex(document, reference) === index);
