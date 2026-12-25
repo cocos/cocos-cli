@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import type { ConvertFormat, ConvertProgressEvent, ConvertResult } from './convert';
+import type { ConvertFormat, ConvertProgressEvent, ConvertResult, ProjectFormatConversionRecovery } from './convert';
 
 export interface PendingProjectFormatConversionRequest {
     version: 1;
@@ -9,6 +9,7 @@ export interface PendingProjectFormatConversionRequest {
     to: ConvertFormat;
     requestedAt: string;
     quantize?: boolean;
+    expectedPlanId?: string;
 }
 
 export interface ConsumePendingConversionOptions {
@@ -18,23 +19,72 @@ export interface ConsumePendingConversionOptions {
 
 export type PendingConversionOutcome = 'committed' | 'already-satisfied' | 'blocked-preflight' | 'failed';
 
+export type ConversionStartupAction = 'continue' | 'block';
+
+export type ConversionStartupReason =
+    | 'clean'
+    | 'committed'
+    | 'already-satisfied'
+    | 'blocked-preflight'
+    | 'rolled-back'
+    | 'recovery-required'
+    | 'error';
+
+export interface ConversionStartupDisposition {
+    action: ConversionStartupAction;
+    reason: ConversionStartupReason;
+    recovery?: ProjectFormatConversionRecovery;
+    message?: string;
+}
+
 export interface PendingProjectFormatConversionResult {
+    /** Check this decision before opening the project or starting any writers. */
+    startup: ConversionStartupDisposition;
     outcome: PendingConversionOutcome;
-    /** Null if the pending request could not be read. */
+    /** Null when no request was read, including recovery after a previous claim. */
     request: PendingProjectFormatConversionRequest | null;
     result: ConvertResult;
     /** The consumed request cannot run again on the next startup. */
     requestCleared: boolean;
 }
 
+/** A clean startup has no pending result. All other decisions are made at consumption time. */
+export function getConversionStartupDisposition(result: PendingProjectFormatConversionResult | null): ConversionStartupDisposition {
+    if (!result) return { action: 'continue', reason: 'clean' };
+    // Older hosts may have persisted a result before startup dispositions were available.
+    return result.startup ?? startupDisposition(result.outcome, result.result, Boolean(result.result.migration));
+}
+
+function startupDisposition(outcome: PendingConversionOutcome, result: ConvertResult, commitStarted: boolean): ConversionStartupDisposition {
+    if (outcome === 'committed' || outcome === 'already-satisfied') return { action: 'continue', reason: outcome };
+    const { message } = result;
+    if (outcome === 'blocked-preflight') return { action: 'continue', reason: outcome, message };
+    if (hasConversionRecovery(result)) {
+        const { journalPath, backupDir } = result;
+        const writtenFiles = result.writtenFiles?.length ? result.writtenFiles : result.migration?.writtenFiles;
+        const recovery: ProjectFormatConversionRecovery = {};
+        if (journalPath) recovery.journalPath = journalPath;
+        if (backupDir) recovery.backupDir = backupDir;
+        if (writtenFiles?.length) recovery.writtenFiles = writtenFiles;
+        return { action: 'block', reason: 'recovery-required', recovery, message };
+    }
+    return { action: 'continue', reason: commitStarted ? 'rolled-back' : 'error', message };
+}
+
+export function pendingConversionResult(
+    request: PendingProjectFormatConversionRequest | null, requestCleared: boolean,
+    result: ConvertResult, commitStarted: boolean, outcome = conversionOutcome(result, commitStarted),
+): PendingProjectFormatConversionResult {
+    return { request, requestCleared, result, outcome, startup: startupDisposition(outcome, result, commitStarted) };
+}
+
 export function pendingConversionFailure(
     error: unknown, request: PendingProjectFormatConversionRequest | null = null, requestCleared = false,
 ): PendingProjectFormatConversionResult {
     const message = error instanceof Error ? error.message : String(error);
-    return {
-        request, requestCleared, outcome: 'failed',
-        result: { committed: false, status: 'error', files: [], diagnostics: [], message },
-    };
+    return pendingConversionResult(request, requestCleared, {
+        committed: false, status: 'error', files: [], diagnostics: [], message,
+    }, false, 'failed');
 }
 
 function requestPath(projectPath: string): string {
@@ -42,9 +92,10 @@ function requestPath(projectPath: string): string {
     return join(resolve(projectPath), 'temp', '.cocos-cli-backend', 'pending-scene-format-conversion.json');
 }
 
-function validOptions(options: { to?: unknown; quantize?: unknown }): boolean {
+function validOptions(options: { to?: unknown; quantize?: unknown; expectedPlanId?: unknown }): boolean {
     return (options?.to === 'text' || options?.to === 'json')
-        && (options.quantize === undefined || typeof options.quantize === 'boolean');
+        && (options.quantize === undefined || typeof options.quantize === 'boolean')
+        && (options.expectedPlanId === undefined || (typeof options.expectedPlanId === 'string' && !!options.expectedPlanId.trim()));
 }
 
 // Windows can briefly lock a request during a scan. Bound the synchronous wait to 70 ms.
@@ -72,14 +123,17 @@ function remove(file: string): boolean {
 
 /** Queue an explicit conversion without changing the project's effective format. */
 export function requestProjectFormatConversion(
-    projectPath: string, options: { to: ConvertFormat; quantize?: boolean },
+    projectPath: string, options: { to: ConvertFormat; quantize?: boolean; expectedPlanId?: string },
 ): PendingProjectFormatConversionRequest {
     const file = requestPath(projectPath);
     if (!statSync(projectPath, { throwIfNoEntry: false })?.isDirectory()) throw new Error('Expected an existing project directory');
-    if (!validOptions(options)) throw new Error('Expected "to" to be "text" or "json" and "quantize" to be an optional boolean');
+    if (!validOptions(options)) {
+        throw new Error('Expected "to" to be "text" or "json", optional boolean "quantize" and optional non-empty string "expectedPlanId"');
+    }
     const request: PendingProjectFormatConversionRequest = {
         version: 1, requestId: randomUUID(), to: options.to, requestedAt: new Date().toISOString(),
         ...(options.quantize === undefined ? {} : { quantize: options.quantize }),
+        ...(options.expectedPlanId === undefined ? {} : { expectedPlanId: options.expectedPlanId }),
     };
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     const temporary = `${file}.${request.requestId}.tmp`;

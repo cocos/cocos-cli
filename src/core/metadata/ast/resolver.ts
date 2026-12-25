@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { SCRIPT_FILE_EXTENSIONS } from '../constants';
 import { sha256, stableJson } from '../stable-json';
 import { astPropertyKey, unwrapTypeExpressions } from './parser';
@@ -160,7 +160,7 @@ function resolveExactOnDiskCase(candidate: string, roots: readonly (string | und
         if (!root) continue;
         const absRoot = resolve(root);
         const rel = relative(absRoot, absFile);
-        if (!rel || rel.startsWith('..') || rel.startsWith(sep)) continue;
+        if (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith(sep)) continue;
         const parts = rel.split(sep);
         let cur = absRoot;
         for (const part of parts) {

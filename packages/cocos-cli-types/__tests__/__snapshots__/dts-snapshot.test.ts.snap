@@ -12840,6 +12840,14 @@ export declare interface ConsumePendingConversionOptions {
     onProgress?: (event: ConvertProgressEvent) => void;
 }
 export declare function consumePendingProjectFormatConversion(projectPath: string, options?: ConsumePendingConversionOptions): Promise<PendingProjectFormatConversionResult | null>;
+export declare type ConversionStartupAction = 'continue' | 'block';
+export declare interface ConversionStartupDisposition {
+    action: ConversionStartupAction;
+    reason: ConversionStartupReason;
+    recovery?: ProjectFormatConversionRecovery;
+    message?: string;
+}
+export declare type ConversionStartupReason = 'clean' | 'committed' | 'already-satisfied' | 'blocked-preflight' | 'rolled-back' | 'recovery-required' | 'error';
 export declare function convert(projectPath: string, options?: ConvertArgs & {
     enginePath?: string;
 }): ConvertResult;
@@ -12849,6 +12857,7 @@ export declare interface ConvertArgs {
     to?: ConvertFormat;
     quantize?: boolean;
     inPlace?: boolean;
+    expectedPlanId?: string;
     dryRun?: boolean;
     requireComplete?: boolean;
     onProgress?: (event: ConvertProgressEvent) => void;
@@ -12873,6 +12882,7 @@ export declare interface ConvertProgressEvent {
 export declare type ConvertProgressPhase = 'scanning' | 'preflight' | 'converting' | 'committing' | 'complete';
 export declare function convertProject(projectPath: string, options?: ConvertProjectOptions): ConvertResult;
 export declare interface ConvertProjectOptions {
+    expectedPlanId?: string;
     to?: ConvertFormat;
     dryRun?: boolean;
     quantize?: boolean;
@@ -12899,6 +12909,10 @@ export declare interface ConvertResult {
         dryRun: boolean;
         rekeyed: boolean;
         updatedFiles: string[];
+        planId?: string;
+        summary?: ProjectConversionSummary;
+        stalePlan?: boolean;
+        expectedPlanId?: string;
         writtenFiles?: string[];
     };
 }
@@ -13182,6 +13196,7 @@ export declare function get<T>(key: string, scope?: ConfigurationScope): Promise
 export declare function get_2(): Promise<Project_2>;
 export declare function getConfig(useDefault?: boolean): Promise<IEngineConfig>;
 export declare function getConfigPath(scope?: ConfigurationScope): Promise<string>;
+export declare function getConversionStartupDisposition(result: PendingProjectFormatConversionResult | null): ConversionStartupDisposition;
 export declare function getCurrentToolCallContext(): Readonly<McpToolCallContext> | undefined;
 export declare const getExecutablePath: (enginePath?: string) => Promise<string | null>;
 export declare function getInfo(): Promise<EngineInfo>;
@@ -13647,6 +13662,7 @@ export declare function init_6(): Promise<void>;
 export declare function init_7(projectPath: string): Promise<void>;
 export declare function initEngine(enginePath: string, projectPath: string, serverURL?: string): Promise<void>;
 export declare function initProgrammingFacet(): Promise<ProgrammingFacet>;
+export declare function inspectConversionRecovery(projectPath: string): ProjectFormatConversionRecovery | null;
 export declare function inspectProjectFormatConfig(projectPath: string): ProjectFormatInspection;
 export declare interface IPhysicsConfig {
     gravity: IVec3Like;
@@ -14134,8 +14150,10 @@ export declare interface PendingProjectFormatConversionRequest {
     to: ConvertFormat;
     requestedAt: string;
     quantize?: boolean;
+    expectedPlanId?: string;
 }
 export declare interface PendingProjectFormatConversionResult {
+    startup: ConversionStartupDisposition;
     outcome: PendingConversionOutcome;
     request: PendingProjectFormatConversionRequest | null;
     result: ConvertResult;
@@ -14260,6 +14278,14 @@ export declare class ProjectBackendError extends Error {
     readonly backend?: ProjectBackendDescriptor | undefined;
     constructor(code: string, message: string, backend?: ProjectBackendDescriptor | undefined);
 }
+export declare interface ProjectConversionSummary {
+    scenes: number;
+    prefabs: number;
+    references: number;
+    referenceFiles: number;
+    configFiles: number;
+    configOnly: boolean;
+}
 export declare interface ProjectCreatorInfo {
     version: string;
     dependencies?: {
@@ -14268,6 +14294,11 @@ export declare interface ProjectCreatorInfo {
     registry?: {
         remote?: {};
     };
+}
+export declare interface ProjectFormatConversionRecovery {
+    journalPath?: string;
+    backupDir?: string;
+    writtenFiles?: string[];
 }
 export declare interface ProjectFormatDiagnostic {
     code: ProjectFormatDiagnosticCode;
@@ -14365,6 +14396,7 @@ export declare interface RenderTextureAssetUserData extends TextureBaseAssetUser
 export declare function requestProjectFormatConversion(projectPath: string, options: {
     to: ConvertFormat;
     quantize?: boolean;
+    expectedPlanId?: string;
 }): PendingProjectFormatConversionRequest;
 export declare function resetCommandProvider(): void;
 export declare function resolveCreateTarget(url: string, options?: {
@@ -14738,10 +14770,17 @@ export declare namespace TScene {
         consumePendingProjectFormatConversion,
         convert,
         validateProject,
+        inspectConversionRecovery as checkProjectFormatConversionRecovery,
+        ProjectConversionSummary,
+        ProjectFormatConversionRecovery,
         DiagnosticCode,
         requestProjectFormatConversion,
         getPendingProjectFormatConversion,
         cancelPendingProjectFormatConversion,
+        getConversionStartupDisposition,
+        ConversionStartupAction,
+        ConversionStartupDisposition,
+        ConversionStartupReason,
         ConsumePendingConversionOptions,
         PendingConversionOutcome,
         PendingProjectFormatConversionRequest,
@@ -20625,12 +20664,21 @@ exports[`DTS API compatibility tscene.d.ts should match snapshot 1`] = `
     };
 }
 export declare function cancelPendingProjectFormatConversion(projectPath: string): boolean;
+export declare function checkProjectFormatConversionRecovery(projectPath: string): ProjectFormatConversionRecovery | null;
 export declare function clearProjectFormatModeCache(projectPath?: string): void;
 export declare interface ConsumePendingConversionOptions {
     enginePath?: string;
     onProgress?: (event: ConvertProgressEvent) => void;
 }
 export declare function consumePendingProjectFormatConversion(projectPath: string, options?: ConsumePendingConversionOptions): Promise<PendingProjectFormatConversionResult | null>;
+export declare type ConversionStartupAction = 'continue' | 'block';
+export declare interface ConversionStartupDisposition {
+    action: ConversionStartupAction;
+    reason: ConversionStartupReason;
+    recovery?: ProjectFormatConversionRecovery;
+    message?: string;
+}
+export declare type ConversionStartupReason = 'clean' | 'committed' | 'already-satisfied' | 'blocked-preflight' | 'rolled-back' | 'recovery-required' | 'error';
 export declare function convert(projectPath: string, options?: ConvertArgs & {
     enginePath?: string;
 }): ConvertResult;
@@ -20640,6 +20688,7 @@ export declare interface ConvertArgs {
     to?: ConvertFormat;
     quantize?: boolean;
     inPlace?: boolean;
+    expectedPlanId?: string;
     dryRun?: boolean;
     requireComplete?: boolean;
     onProgress?: (event: ConvertProgressEvent) => void;
@@ -20664,6 +20713,7 @@ export declare interface ConvertProgressEvent {
 export declare type ConvertProgressPhase = 'scanning' | 'preflight' | 'converting' | 'committing' | 'complete';
 export declare function convertProject(projectPath: string, options?: ConvertProjectOptions): ConvertResult;
 export declare interface ConvertProjectOptions {
+    expectedPlanId?: string;
     to?: ConvertFormat;
     dryRun?: boolean;
     quantize?: boolean;
@@ -20690,6 +20740,10 @@ export declare interface ConvertResult {
         dryRun: boolean;
         rekeyed: boolean;
         updatedFiles: string[];
+        planId?: string;
+        summary?: ProjectConversionSummary;
+        stalePlan?: boolean;
+        expectedPlanId?: string;
         writtenFiles?: string[];
     };
 }
@@ -20811,6 +20865,7 @@ export declare interface FileReport {
         reason: string;
     }[];
 }
+export declare function getConversionStartupDisposition(result: PendingProjectFormatConversionResult | null): ConversionStartupDisposition;
 export declare function getPendingProjectFormatConversion(projectPath: string): PendingProjectFormatConversionRequest | null;
 export declare function inspectProjectFormatConfig(projectPath: string): ProjectFormatInspection;
 export declare function isPathAllowedByProjectFormat(mode: ProjectFormatMode, projectPath: string, filePath?: string, dbUrl?: string): boolean;
@@ -20822,8 +20877,10 @@ export declare interface PendingProjectFormatConversionRequest {
     to: ConvertFormat;
     requestedAt: string;
     quantize?: boolean;
+    expectedPlanId?: string;
 }
 export declare interface PendingProjectFormatConversionResult {
+    startup: ConversionStartupDisposition;
     outcome: PendingConversionOutcome;
     request: PendingProjectFormatConversionRequest | null;
     result: ConvertResult;
@@ -20832,6 +20889,19 @@ export declare interface PendingProjectFormatConversionResult {
 export declare function prepareTsceneMetadata(projectPath: string, options?: {
     enginePath?: string;
 }): Promise<void>;
+export declare interface ProjectConversionSummary {
+    scenes: number;
+    prefabs: number;
+    references: number;
+    referenceFiles: number;
+    configFiles: number;
+    configOnly: boolean;
+}
+export declare interface ProjectFormatConversionRecovery {
+    journalPath?: string;
+    backupDir?: string;
+    writtenFiles?: string[];
+}
 export declare interface ProjectFormatDiagnostic {
     code: ProjectFormatDiagnosticCode;
     severity: 'warning' | 'error';
@@ -20858,6 +20928,7 @@ export declare function readExplicitProjectFormatMode(projectPath: string): Proj
 export declare function requestProjectFormatConversion(projectPath: string, options: {
     to: ConvertFormat;
     quantize?: boolean;
+    expectedPlanId?: string;
 }): PendingProjectFormatConversionRequest;
 export declare function resolveProjectFormatMode(projectPath: string): ProjectFormatMode;
 export declare type Rule = 'json' | 'structure' | 'tree' | 'object-references' | 'uuid-references' | 'fields' | 'types' | 'prefab-overrides';

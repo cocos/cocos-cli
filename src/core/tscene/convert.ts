@@ -1,3 +1,4 @@
+import { createHash, type Hash } from 'node:crypto';
 import {
     closeSync,
     Dirent,
@@ -58,6 +59,8 @@ export interface ConvertArgs {
     to?: ConvertFormat;
     quantize?: boolean;
     inPlace?: boolean;
+    /** Only apply the whole-project plan confirmed by the caller. */
+    expectedPlanId?: string;
     dryRun?: boolean;
     /** Require a complete plan before writing and preflight retained text assets on project migration. */
     requireComplete?: boolean;
@@ -73,6 +76,27 @@ export interface ConvertedFile {
     unnamedTypes?: string[];
     kept?: number;
     quantize?: QuantizeReport;
+}
+
+export interface ProjectFormatConversionRecovery {
+    journalPath?: string;
+    backupDir?: string;
+    writtenFiles?: string[];
+}
+
+export interface ProjectConversionSummary {
+    /** Scene files scheduled for conversion, including legacy .fire scenes. */
+    scenes: number;
+    /** Prefab files scheduled for conversion. */
+    prefabs: number;
+    /** Individual reference occurrences rewritten across project files. */
+    references: number;
+    /** Distinct files containing rewrites, excluding configuration-only edits. */
+    referenceFiles: number;
+    /** Project configuration files scheduled for update. */
+    configFiles: number;
+    /** Only project configuration needs updating. */
+    configOnly: boolean;
 }
 
 export interface ConvertResult {
@@ -96,6 +120,11 @@ export interface ConvertResult {
         dryRun: boolean;
         rekeyed: boolean;
         updatedFiles: string[];
+        /** Stable identifier for the project conversion scope and inputs. */
+        planId?: string;
+        summary?: ProjectConversionSummary;
+        stalePlan?: boolean;
+        expectedPlanId?: string;
         /** Files still on disk after an incomplete rollback, if reported by the migration. */
         writtenFiles?: string[];
     };
@@ -582,11 +611,69 @@ interface TextFileEdit {
     existed: boolean;
     before: string;
     after: string;
+    /** Present only for project configuration edits, including reference-only rewrites. */
+    sceneFormatChanged?: boolean;
+}
+
+function createProjectPlan(projectPath: string, args: ConvertArgs) {
+    const sources: string[] = [];
+    const rewrites = new Map<string, { count: number; hash: Hash }>();
+    let scenes = 0;
+    return {
+        source(file: string, kind: SceneKind, uuid: string, text: string, rekey: boolean) {
+            if (kind === 'scene') scenes++;
+            sources.push(JSON.stringify([display(projectPath, file), uuid, rekey, createHash('sha256').update(text).digest('hex')]));
+        },
+        // Count actual substitutions only. Resolution, verification and configuration sync also
+        // call the URL lookup, but do not represent additional edits to project files.
+        track(file: string, rewrite: RewriteUrl): RewriteUrl {
+            return url => {
+                const next = rewrite(url);
+                if (next !== undefined && next !== url) {
+                    let row = rewrites.get(file);
+                    if (!row) {
+                        row = { count: 0, hash: createHash('sha256') };
+                        rewrites.set(file, row);
+                    }
+                    row.count++;
+                    row.hash.update(JSON.stringify([url, next]));
+                }
+                return next;
+            };
+        },
+        finish(edits: TextFileEdit[]) {
+            const configs = edits.filter(e => e.sceneFormatChanged !== undefined)
+                .map(e => JSON.stringify([display(projectPath, e.file), e.sceneFormatChanged])).sort();
+            const references = [...rewrites].map(([file, row]) =>
+                JSON.stringify([display(projectPath, file), row.count, row.hash.digest('hex')])).sort();
+            const summary: ProjectConversionSummary = {
+                scenes, prefabs: sources.length - scenes,
+                references: [...rewrites.values()].reduce((total, row) => total + row.count, 0),
+                referenceFiles: rewrites.size, configFiles: configs.length,
+                configOnly: !sources.length && !rewrites.size && configs.length > 0,
+            };
+            const planId = createHash('sha256').update(JSON.stringify({
+                to: args.to ?? 'text', quantize: Boolean(args.quantize), sources: sources.sort(), references, configs,
+            })).digest('hex');
+            return { planId, summary };
+        },
+    };
+}
+
+function staleProjectPlan(args: ConvertArgs, result: ConvertResult): ConvertResult | undefined {
+    const { migration } = result;
+    if (args.dryRun || args.expectedPlanId === undefined || migration?.scope !== 'project'
+        || args.expectedPlanId === migration.planId) return;
+    return {
+        ...result, status: 'error', committed: false,
+        message: 'STALE_CONVERSION_PLAN: Project conversion scope changed since preview; please review and confirm again.',
+        migration: { ...migration, rekeyed: false, stalePlan: true, expectedPlanId: args.expectedPlanId },
+    };
 }
 
 function planConfigAndAssetRewrites(
     projectPath: string,
-    rewrite: RewriteUrl | undefined,
+    rewrite: ((file: string) => RewriteUrl) | undefined,
     excludedFiles: Set<string>,
     targetProjectFormat?: ConvertFormat,
 ): { edits: TextFileEdit[]; errors: string[] } {
@@ -607,7 +694,8 @@ function planConfigAndAssetRewrites(
             continue;
         }
         const bom = before.startsWith('\uFEFF') ? '\uFEFF' : '';
-        let after = rewriteFileUrls(before.slice(bom.length), extname(file), rewrite);
+        let after = rewriteFileUrls(before.slice(bom.length), extname(file), rewrite?.(file));
+        let configChanged = false;
         if (targetProjectFormat && (rel === canonicalConfigRel || rel === v2ProjectConfigRel)) {
             let parsed: unknown;
             try {
@@ -628,7 +716,6 @@ function planConfigAndAssetRewrites(
             const hasNested = nested !== undefined && (nested.sceneFormat === 'text' || nested.sceneFormat === 'json');
             if (hasDirect || hasNested) hasExplicitModeDeclaration = true;
 
-            let configChanged = false;
             if (rel === canonicalConfigRel) {
                 if (record.sceneFormat !== targetProjectFormat) {
                     record.sceneFormat = targetProjectFormat;
@@ -655,7 +742,7 @@ function planConfigAndAssetRewrites(
             }
         }
         after = bom + after;
-        if (after !== before) edits.push({ file, existed: true, before, after });
+        if (after !== before) edits.push({ file, existed: true, before, after, sceneFormatChanged: configChanged });
     }
 
     // If whole-project conversion requested a mode and neither config declared one, create canonical settings/cocos.config.json.
@@ -664,6 +751,7 @@ function planConfigAndAssetRewrites(
         if (!existsSync(canonicalFile)) {
             edits.push({
                 file: canonicalFile,
+                sceneFormatChanged: true,
                 existed: false,
                 before: '',
                 after: `${JSON.stringify({ sceneFormat: targetProjectFormat }, null, 2)}\n`,
@@ -689,24 +777,66 @@ function planConfigAndAssetRewrites(
                 errors.push(`Cannot read ${display(projectPath, file)}: ${error instanceof Error ? error.message : String(error)}`);
                 continue;
             }
-            const after = rewriteFileUrls(before, extname(file), rewrite);
+            const after = rewriteFileUrls(before, extname(file), rewrite(file));
             if (after !== before) edits.push({ file, existed: true, before, after });
         }
     }
     return { edits, errors };
 }
 
-function findUnresolvedJournals(projectPath: string): string[] {
-    const tempDir = join(projectPath, 'temp');
-    if (!existsSync(tempDir)) return [];
+const JOURNAL_PREFIX = 'tscene-convert-journal-';
+const BACKUP_PREFIX = 'tscene-convert-backup-';
+
+/** Inspect surviving migration artifacts without claiming a request or replaying the journal. */
+export function inspectConversionRecovery(projectPath: string): ProjectFormatConversionRecovery | null {
+    return scanConversionRecovery(projectPath)?.recovery ?? null;
+}
+
+function scanConversionRecovery(projectPath: string) {
+    const tempDir = resolve(projectPath, 'temp');
+    let entries: Dirent[];
     try {
-        return readdirSync(tempDir)
-            .filter(name => name.startsWith('tscene-convert-journal-') && name.endsWith('.json'))
-            .sort()
-            .map(name => join(tempDir, name));
-    } catch {
-        return [];
+        entries = readdirSync(tempDir, { withFileTypes: true });
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
     }
+    const journals = entries.filter(e => e.name.startsWith(JOURNAL_PREFIX) && e.name.endsWith('.json'))
+        .map(e => join(tempDir, e.name)).sort();
+    const backups = entries.filter(e => e.isDirectory() && e.name.startsWith(BACKUP_PREFIX))
+        .map(e => join(tempDir, e.name)).sort();
+    if (!journals.length && !backups.length) return null;
+    const recovery: ProjectFormatConversionRecovery = {};
+    if (journals.length) {
+        recovery.journalPath = journals[0];
+        const runId = basename(journals[0], '.json').slice(JOURNAL_PREFIX.length);
+        const paired = join(tempDir, BACKUP_PREFIX + runId);
+        if (backups.includes(paired)) recovery.backupDir = paired;
+        // A pending journal records destinations before writing them. Only report survivors.
+        const regular = entries.some(e => e.name === basename(journals[0]) && e.isFile());
+        try {
+            const journal = regular ? JSON.parse(readFileSync(journals[0], 'utf8')) : undefined;
+            const written = new Set<string>();
+            if (Array.isArray(journal?.writtenFiles)) {
+                for (const file of journal.writtenFiles) if (typeof file === 'string' && file) written.add(file);
+            }
+            if (Array.isArray(journal?.plan)) {
+                const assets = safeRealpath(resolve(projectPath, 'assets'));
+                for (const entry of journal.plan) {
+                    if (typeof entry?.to !== 'string') continue;
+                    const file = resolve(projectPath, entry.to);
+                    if (!isPathInside(file, assets)) continue;
+                    if (existsSync(file)) written.add(file);
+                    if (existsSync(file + '.meta')) written.add(file + '.meta');
+                }
+            }
+            if (written.size) recovery.writtenFiles = [...written];
+        } catch {
+            // A truncated or unreadable journal is itself sufficient to block startup.
+        }
+    }
+    if (!recovery.backupDir && backups.length) recovery.backupDir = backups[0];
+    return { recovery, paths: [...journals, ...backups] };
 }
 
 function takeConversionLock(projectPath: string): { release(): void } | string {
@@ -913,8 +1043,8 @@ function convertTextToJson(
     file: string,
     sceneUuid: string | undefined,
     migration?: { rewrite: (value: unknown) => unknown; references: ReferenceLookup },
+    rawText = readFileSync(file, 'utf8'),
 ): FileConversion {
-    const rawText = readFileSync(file, 'utf8');
     const loaded = loadTsceneDocument(file, rawText, context, { sceneUuid, unresolved: 'keep', tolerantOverrides: true });
     if (!loaded.ok) return { file: { status: 'error', message: 'The file does not compile' }, diagnostics: loaded.diagnostics };
 
@@ -1231,11 +1361,11 @@ function convertInPlace(target: ConvertTarget, args: ConvertArgs): ConvertResult
             diagnostics: [],
         };
     }
-    const blocked = checkJournals(projectPath);
-    if (blocked) return blocked;
     let access: ReturnType<typeof acquireProjectConversionAccessSync> | undefined;
     let lock: ReturnType<typeof takeConversionLock> | undefined;
     try {
+        const blocked = conversionRecoveryError(projectPath);
+        if (blocked) return blocked;
         if (args.dryRun) return runInPlaceConversion(target, args);
         access = acquireProjectConversionAccessSync(projectPath);
         lock = takeConversionLock(projectPath);
@@ -1244,7 +1374,7 @@ function convertInPlace(target: ConvertTarget, args: ConvertArgs): ConvertResult
         }
         // Synchronous work can keep the timer from running. Renew between files as well.
         const { refresh } = access;
-        return checkJournals(projectPath) ?? runInPlaceConversion(target, {
+        return conversionRecoveryError(projectPath) ?? runInPlaceConversion(target, {
             ...args,
             onProgress(event) {
                 refresh();
@@ -1265,17 +1395,12 @@ function convertInPlace(target: ConvertTarget, args: ConvertArgs): ConvertResult
     }
 }
 
-function checkJournals(projectPath: string): ConvertResult | undefined {
-    const unresolvedJournals = findUnresolvedJournals(projectPath);
-    if (!unresolvedJournals.length) return;
+export function conversionRecoveryError(projectPath: string): ConvertResult | undefined {
+    const scan = scanConversionRecovery(projectPath);
+    if (!scan) return;
     return {
-        committed: false,
-        // Surface recovery state even if several interrupted migrations left journals.
-        journalPath: resolve(unresolvedJournals[0]),
-        status: 'error',
-        message: `Unresolved conversion journal found (${unresolvedJournals.join(', ')}); inspect or recover the interrupted migration before running another in-place conversion`,
-        files: [],
-        diagnostics: [],
+        committed: false, status: 'error', files: [], diagnostics: [], ...scan.recovery,
+        message: `CONVERSION_RECOVERY_REQUIRED: Unresolved conversion journal or backup found (${scan.paths.join(', ')}). Recover the interrupted migration before opening the project.`,
     };
 }
 
@@ -1342,6 +1467,8 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
         return { committed: false, status: 'error', message: `Not a scene or prefab file: ${args.target}`, files: [], diagnostics: [] };
     }
     const isWholeProject = isDir && realTarget === realAssetsDir;
+    const projectPlan = isWholeProject ? createProjectPlan(projectPath, args) : undefined;
+    const requireComplete = args.requireComplete || (isWholeProject && args.expectedPlanId !== undefined);
     const wantForwardRekey = isWholeProject && targetFormat === 'text';
     const quantize = isWholeProject && targetFormat === 'text' && Boolean(args.quantize);
 
@@ -1398,7 +1525,7 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
         if (existingTextErrors.length) {
             return { committed: false, status: 'error', message: existingTextErrors.join('; '), files: [], diagnostics: [] };
         }
-        if (args.requireComplete) {
+        if (requireComplete) {
             retainedCount = existingText.length;
             const retained = trackFiles(existingText, projectPath, args.onProgress, 'preflight', retainedCount + sources.length);
             const invalid = validateRetainedTextAssets(safeRealpath(projectPath), retained);
@@ -1408,7 +1535,7 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
     }
 
     if (!sources.length) {
-        if (isWholeProject) {
+        if (projectPlan) {
             const configPlan = planConfigAndAssetRewrites(projectPath, undefined, new Set(), targetFormat);
             if (configPlan.errors.length) {
                 return { committed: false, status: 'error', message: `Nothing was changed: ${configPlan.errors.join('; ')}`, files: [], diagnostics: [] };
@@ -1418,22 +1545,18 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
                 dryRun: Boolean(args.dryRun),
                 rekeyed: false,
                 updatedFiles: configPlan.edits.map(e => display(projectPath, e.file)),
+                ...projectPlan.finish(configPlan.edits),
             };
-            if (configPlan.edits.length > 0) {
-                const result: ConvertResult = {
-                    committed: false, alreadySatisfied: false, status: 'ok', files: [], diagnostics: [], migration,
-                    message: 'Updated project scene format configuration' + (args.dryRun ? ' (dry-run)' : ''),
-                };
-                if (args.dryRun) return result;
-                return syncCommittedConversion(commitMigration(projectPath, result, configPlan.edits, [], args.onProgress));
+            const result: ConvertResult = { committed: false, status: 'ok', files: [], diagnostics: [], migration };
+            const stale = staleProjectPlan(args, result);
+            if (stale) return stale;
+            if (!configPlan.edits.length) {
+                return { ...result, alreadySatisfied: true, message: `No files needed conversion to ${targetFormat}` };
             }
-            return {
-                committed: false, alreadySatisfied: true, status: 'ok',
-                message: `No files needed conversion to ${targetFormat}`,
-                files: [],
-                diagnostics: [],
-                migration,
-            };
+            result.alreadySatisfied = false;
+            result.message = 'Updated project scene format configuration' + (args.dryRun ? ' (dry-run)' : '');
+            if (args.dryRun) return result;
+            return syncCommittedConversion(commitMigration(projectPath, result, configPlan.edits, [], args.onProgress));
         }
         return {
             committed: false, status: 'ok',
@@ -1444,7 +1567,7 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
         };
     }
 
-    const context = openTsceneProject({ ...target, useCache: !args.dryRun && !args.requireComplete });
+    const context = openTsceneProject({ ...target, useCache: !args.dryRun && !requireComplete });
     const { lookups, prefabLoader, maxUnpackedFoldChainLength } = context;
 
     const plan = sources.map(file => {
@@ -1535,17 +1658,17 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
         { identify: (key: string) => newUrls.get(key) ?? prefabLoader.identify?.(resolveToSourceKey(key)) },
     );
 
-    const rewriteMigratedPaths = (value: unknown): unknown => {
-        if (Array.isArray(value)) return value.map(rewriteMigratedPaths);
+    const rewriteMigratedPaths = (value: unknown, rewrite: RewriteUrl): unknown => {
+        if (Array.isArray(value)) return value.map(item => rewriteMigratedPaths(item, rewrite));
         if (value && typeof value === 'object') {
             const obj = value as Record<string, unknown>;
             const out: Record<string, unknown> = {};
             for (const key of Object.keys(obj)) {
                 if (key === '__path__' && typeof obj[key] === 'string') {
-                    const rewritten = toNew(obj[key] as string);
+                    const rewritten = rewrite(obj[key] as string);
                     out[key] = rewritten ?? obj[key];
                 } else {
-                    out[key] = rewriteMigratedPaths(obj[key]);
+                    out[key] = rewriteMigratedPaths(obj[key], rewrite);
                 }
             }
             return out;
@@ -1563,8 +1686,11 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
     const texts = new Map<string, string>();
     for (const entry of trackFiles(plan, projectPath, args.onProgress, 'converting')) {
         try {
+            const rawText = readFileSync(entry.file, 'utf8');
+            projectPlan?.source(entry.file, entry.source.kind, entry.uuid!, rawText, rekeyForEntry(entry.source.kind));
+            const rewrite = projectPlan?.track(entry.file, toNew) ?? toNew;
             if (targetFormat === 'text') {
-                const objects = rewriteMigratedPaths(JSON.parse(readFileSync(entry.file, 'utf8'))) as JsonObject[];
+                const objects = rewriteMigratedPaths(JSON.parse(rawText), rewrite) as JsonObject[];
                 backfillAssetUuids(objects, migratedLookups, { mode: 'compile' });
                 const result = sceneJsonToTscene(objects, {
                     kind: entry.source.kind,
@@ -1597,8 +1723,8 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
                 });
             } else {
                 const converted = convertTextToJson({ ...context, prefabLoader: sourceLoader }, entry.file, entry.uuid!, {
-                    rewrite: rewriteMigratedPaths, references: migratedLookups,
-                });
+                    rewrite: value => rewriteMigratedPaths(value, rewrite), references: migratedLookups,
+                }, rawText);
                 const from = display(projectPath, entry.file);
                 diagnostics.push(...converted.diagnostics.map(d => ({ ...d, file: from })));
                 if (converted.text === undefined) {
@@ -1686,7 +1812,9 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
 
     const status = overall(files);
     const excluded = new Set(plan.map(entry => resolve(entry.file)));
-    const rewritePlan = planConfigAndAssetRewrites(projectPath, toNew, excluded, isWholeProject ? targetFormat : undefined);
+    const rewritePlan = planConfigAndAssetRewrites(
+        projectPath, file => projectPlan?.track(file, toNew) ?? toNew, excluded, isWholeProject ? targetFormat : undefined,
+    );
     const edits = rewritePlan.edits;
     const migratedMetaMap = new Map(plan.map(entry => [safeRealpath(`${entry.file}.meta`), resolve(`${entry.to}.meta`)]));
     const stagedMetaByRealpath = new Map<string, TextFileEdit>();
@@ -1707,24 +1835,19 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
         scope: isWholeProject ? 'project' as const : 'partial' as const,
         dryRun: Boolean(args.dryRun),
         rekeyed: anyRekeyed,
+        ...projectPlan?.finish(edits),
         updatedFiles,
     };
-    const extra = quantizeReport ? { quantize: quantizeReport } : {};
+    const result = { committed: false, status, files, diagnostics, migration, ...(quantizeReport ? { quantize: quantizeReport } : {}) };
     if (rewritePlan.errors.length > 0) {
-        return {
-            committed: false, status: 'error',
-            message: `Nothing was changed: ${rewritePlan.errors.join('; ')}`,
-            files,
-            diagnostics,
-            migration,
-            ...extra,
-        };
+        return { ...result, status: 'error', message: `Nothing was changed: ${rewritePlan.errors.join('; ')}` };
     }
+    const stale = staleProjectPlan(args, result);
+    if (stale) return stale;
     // Never replace text sources with partial JSON that kept edits only in editor extras.
-    if (status === 'error' || (status === 'incomplete' && (args.requireComplete || targetFormat === 'json'))) {
-        return { committed: false, status, message: 'Nothing was changed', files, diagnostics, migration, ...extra };
+    if (status === 'error' || (status === 'incomplete' && (requireComplete || targetFormat === 'json'))) {
+        return { ...result, message: 'Nothing was changed' };
     }
-    const result = { committed: false, status, files, diagnostics, migration, ...extra };
     if (args.dryRun) return result;
     const committed = commitMigration(projectPath, result, edits, plan, args.onProgress, texts, stagedMetaByRealpath);
     return syncCommittedConversion(committed, toNew);
@@ -1742,8 +1865,8 @@ function commitMigration(
     const { diagnostics } = result;
     // Crash-safe offline write order: journal -> write new sources -> rename metas -> apply edits -> set aside old sources -> clean backup/journal.
     const runId = `${process.pid}-${Date.now()}`;
-    const journalPath = resolve(projectPath, 'temp', `tscene-convert-journal-${runId}.json`);
-    const backup = resolve(projectPath, 'temp', `tscene-convert-backup-${runId}`);
+    const journalPath = resolve(projectPath, 'temp', `${JOURNAL_PREFIX}${runId}.json`);
+    const backup = resolve(projectPath, 'temp', `${BACKUP_PREFIX}${runId}`);
     const recovery = () => ({
         ...(plan.length && existsSync(backup) ? { backupDir: backup } : {}),
         ...(existsSync(journalPath) ? { journalPath } : {}),

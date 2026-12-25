@@ -80,6 +80,7 @@ describe('pending project format conversion', () => {
         }
         expect(() => TScene.requestProjectFormatConversion(root, { to: 'yaml' as TScene.ConvertFormat })).toThrow();
         expect(() => TScene.requestProjectFormatConversion(root, { to: 'text', quantize: 'false' as any })).toThrow();
+        expect(() => TScene.requestProjectFormatConversion(root, { to: 'text', expectedPlanId: '  ' })).toThrow(/expectedPlanId/);
         expect(existsSync(missing)).toBe(false);
         expect(existsSync(pending)).toBe(false);
     });
@@ -158,7 +159,7 @@ describe('pending project format conversion', () => {
         const request = TScene.requestProjectFormatConversion(root, { to: 'text' });
         const before = readFileSync(config);
         const invalid = [
-            { version: 2 }, { requestId: '' }, { to: 'yaml' }, { requestedAt: null }, { quantize: 'false' },
+            { expectedPlanId: '' }, { expectedPlanId: 3 }, { version: 2 }, { requestId: '' }, { to: 'yaml' }, { requestedAt: null }, { quantize: 'false' },
         ].map(change => JSON.stringify({ ...request, ...change }));
         for (const record of ['{', 'null', ...invalid]) {
             writeFileSync(pending, record);
@@ -256,13 +257,14 @@ describe('pending project format conversion', () => {
         for (const journal of journals) writeFileSync(journal, '{}');
         const outcome = await TScene.consumePendingProjectFormatConversion(root, { enginePath });
         expect(outcome).toMatchObject({
-            outcome: 'failed', requestCleared: true, result: { committed: false, journalPath: journals[0] },
+            outcome: 'failed', request: null, requestCleared: false, result: { committed: false, journalPath: journals[0] },
+            startup: { action: 'block', reason: 'recovery-required', recovery: { journalPath: journals[0] } },
         });
         for (const journal of journals) {
             expect(outcome?.result.message).toContain(journal);
             expect(readFileSync(journal, 'utf8')).toBe('{}');
         }
-        await expectCleared();
+        expect(TScene.getPendingProjectFormatConversion(root)?.to).toBe('text');
     });
 
     it.each(['error', 'incomplete'])('blocks %s preflight without changing sources, metadata or settings', async status => {
@@ -319,7 +321,16 @@ describe('pending project format conversion', () => {
             expect(existsSync(source + '.meta')).toBe(true);
         }
         expect(TScene.resolveProjectFormatMode(root)).toBe('json');
-        await expectCleared();
+        expect(TScene.getPendingProjectFormatConversion(root)).toBeNull();
+        const restart = await TScene.consumePendingProjectFormatConversion(root);
+        if (failRollback) {
+            expect(restart).toMatchObject({
+                request: null, requestCleared: false,
+                startup: { action: 'block', reason: 'recovery-required', recovery: { journalPath: outcome!.result.journalPath } },
+            });
+        } else {
+            expect(restart).toBeNull();
+        }
     });
 
     it('clears the request even if metadata preparation fails', async () => {

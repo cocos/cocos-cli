@@ -49,7 +49,7 @@ export default class Launcher {
         this.projectPath = projectPath;
     }
 
-    /** The conversion handled by this launch, or null if no request was consumed. */
+    /** The conversion handled by this launch, or null if startup found no request or recovery artifacts. */
     get pendingConversionResult(): PendingProjectFormatConversionResult | null {
         return this.lastPendingConversionResult;
     }
@@ -75,33 +75,23 @@ export default class Launcher {
         checkEngineCompatibility(selectedEngine, GlobalPaths.workspace, describeEngineParts(selectedEngine.path).managed ? 'runtime' : 'web');
 
         // Only an explicit request can migrate assets. Project.open and the import packs must see the final format.
-        const pending =
-            await importPackModule<typeof import('./tscene/pending-conversion')>('tscene', 'core/tscene/pending-conversion');
-        let request;
-        let result: PendingProjectFormatConversionResult | null = null;
-        try {
-            request = pending.getPendingProjectFormatConversion(this.projectPath);
-        } catch (error) {
-            result = pending.pendingConversionFailure(error);
-        }
-        if (request) {
-            const { consumePendingProjectFormatConversion } =
-                await importPackModule<typeof import('../lib/tscene/tscene')>('tscene', 'lib/tscene/tscene');
-            const options = {
-                launcherToken,
-                enginePath: selectedEngine.path,
-                onProgress: hooks.onConversionProgress ?? this.options.onConversionProgress,
-            };
-            result = await consumePendingProjectFormatConversion(this.projectPath, options);
-        }
+        const { consumePendingProjectFormatConversion } =
+            await importPackModule<typeof import('../lib/tscene/tscene')>('tscene', 'lib/tscene/tscene');
+        const options = {
+            launcherToken,
+            enginePath: selectedEngine.path,
+            onProgress: hooks.onConversionProgress ?? this.options.onConversionProgress,
+        };
+        const result = await consumePendingProjectFormatConversion(this.projectPath, options);
         this.lastPendingConversionResult = result;
         if (result) {
+            const blockStartup = result.startup.action === 'block';
             const report = hooks.onPendingConversionResult ?? this.options.onPendingConversionResult;
             await report?.(result);
             // AssetDB could regenerate missing .meta files and invalidate journal recovery.
-            if (result.outcome === 'failed' && pending.hasConversionRecovery(result.result)) {
+            if (blockStartup) {
                 throw new ProjectBackendError('CONVERSION_RECOVERY_REQUIRED',
-                    'Recover the interrupted scene format conversion before opening the project');
+                    result.startup.message ?? 'Recover the interrupted scene format conversion before opening the project');
             }
         }
 
