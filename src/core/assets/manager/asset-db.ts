@@ -23,6 +23,7 @@ import { attachLargeFbxPreconvertHooks } from './fbx-large-preconvert';
 import { startEarliestFbxPreconvertIfEnabled, startSmallFbxPreconvertIfEnabled, startFbxPreconvertBeforeInternalDbs } from './fbx-earliest-preconvert';
 import { startIdleWindowScriptPackWatch } from './idle-window-script-pack';
 import { startDistributedImport, stopDistributedImport } from '../distributed/manager';
+import { AddFilesLptAdmissionBuffer, AddTaskTarget, computeAddFilesLptScore, LptAdmissionTaskObject } from '../distributed/add-files-lpt';
 import { schedulePluginScriptPrefetches } from '../asset-handler/assets/utils/plugin-babel-prefetch';
 import { prewarmShaderTypeCheckPool } from '../effect-compiler/shader-type-check-pool';
 import { AssetChangeInfo, DBChangeType } from '../../scripting/packer-driver/asset-db-interop';
@@ -517,6 +518,24 @@ class AssetDBManager extends EventEmitter {
         } else {
             (db as unknown as { preImporterHandler?: unknown }).preImporterHandler = undefined;
         }
+        const lptAdmissionBuffer = isPerfSwitchEnabled('addFilesLptAdmission')
+            ? new AddFilesLptAdmissionBuffer(
+                db.taskManager as unknown as AddTaskTarget,
+                (taskObj: unknown) => {
+                    const taskLike = taskObj as LptAdmissionTaskObject;
+                    const source = taskLike && typeof taskLike.source === 'string' ? taskLike.source : '';
+                    let size = 0;
+                    if (source) {
+                        try {
+                            size = statSync(source).size;
+                        } catch (err) {
+                            console.warn(`[add-files-lpt] statSync failed for ${source}, fallback size 0: ${(err as Error)?.message || String(err)}`);
+                        }
+                    }
+                    return computeAddFilesLptScore(taskLike, size, isPerfSwitchEnabled('lptCalibratedEstimate'));
+                },
+            )
+            : null;
         const hooks: Record<string, Function> = {
             afterScan,
         };
@@ -524,15 +543,30 @@ class AssetDBManager extends EventEmitter {
         hooks.afterPreImport = async () => {
             await afterPreImport(db);
             notifyDbPreImportDoneForEarlyScriptPack(name);
+            if (lptAdmissionBuffer) {
+                lptAdmissionBuffer.install();
+            }
         };
+        if (lptAdmissionBuffer) {
+            hooks.afterGenerateMeta = () => {
+                const stats = lptAdmissionBuffer.flushAndRestore();
+                console.log(`[add-files-lpt] db=${name} sortedTasks=${stats.count} scoreMs=${stats.scoreMs} totalMs=${stats.totalMs} cal=${isPerfSwitchEnabled('lptCalibratedEstimate')}`);
+            };
+        }
         console.debug(`start asset-db(${name})...`);
         attachEarlyFbxPreconvertHooks(hooks, db);
         attachLargeFbxPreconvertHooks(hooks, db);
         startEarliestFbxPreconvertIfEnabled(db);
         startSmallFbxPreconvertIfEnabled(db);
-        await db.start({
-            hooks,
-        });
+        try {
+            await db.start({
+                hooks,
+            });
+        } finally {
+            if (lptAdmissionBuffer) {
+                lptAdmissionBuffer.restoreMethodOnly();
+            }
+        }
         this.assetDBInfo[name].state = 'startup';
         this.emit('db-started', db);
         newConsole.trackTimeEnd(`asset-db:worker-startup-database[${db.options.name}]`, { output: true });
