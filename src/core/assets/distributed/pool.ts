@@ -30,6 +30,13 @@ interface WorkerSlot {
 
 const JOB_TIMEOUT_MS = 240000;
 
+export function getSerialPipelineInflightDepth(raw: string | undefined = process.env.COCOS_PERF_FAST_DISTRIBUTED_SERIAL_PIPELINE_DEPTH): number {
+    if (raw === undefined || raw.trim() === '') return 4;
+    const n = Number.parseInt(raw, 10);
+    if (!Number.isFinite(n) || n < 1) return 4;
+    return Math.min(16, n);
+}
+
 export class DistributedImportPool {
     private slots: WorkerSlot[] = [];
     private queue: PendingJob[] = [];
@@ -174,14 +181,19 @@ export class DistributedImportPool {
         };
     }
 
+    private effectiveMaxInFlight(): number {
+        return isPerfSwitchEnabled('fastDistributedSerialPipeline') ? getSerialPipelineInflightDepth() : this.maxInFlightPerWorker;
+    }
+
     private pump(): void {
+        const maxInFlight = this.effectiveMaxInFlight();
         if (isPerfSwitchEnabled('distributedIpcLean')) {
             this.leanPumpCalls++;
             this.leanQueueLenSum += this.queue.length;
             let hasFree = false;
             for (let i = 0; i < this.slots.length; i++) {
                 const s = this.slots[i];
-                if (!s.broken && s.active.size < this.maxInFlightPerWorker) { hasFree = true; break; }
+                if (!s.broken && s.active.size < maxInFlight) { hasFree = true; break; }
             }
             if (hasFree && this.queue.length === 0) this.leanEmptyPumpWithFreeSlot++;
         }
@@ -194,7 +206,7 @@ export class DistributedImportPool {
             const idx = (this.pumpCursor + k) % n;
             const slot = this.slots[idx];
             if (slot.broken) continue;
-            while (slot.active.size < this.maxInFlightPerWorker && this.queue.length > 0) {
+            while (slot.active.size < maxInFlight && this.queue.length > 0) {
                 let next: PendingJob;
                 if (useAging) {
                     const now = Date.now();
@@ -243,8 +255,8 @@ export class DistributedImportPool {
             this.failSlotActive(slot, error instanceof Error ? error : new Error(String(error)));
             this.failAllIfExhausted(error instanceof Error ? error : new Error(String(error)));
         };
-        if (isPerfSwitchEnabled('distributedIpcLean') && slot.bootReady) {
-            this.leanSyncDispatchCount++;
+        if ((isPerfSwitchEnabled('distributedIpcLean') || isPerfSwitchEnabled('fastDistributedSerialPipeline')) && slot.bootReady) {
+            if (isPerfSwitchEnabled('distributedIpcLean')) this.leanSyncDispatchCount++;
             try {
                 doSend();
             } catch (error) {

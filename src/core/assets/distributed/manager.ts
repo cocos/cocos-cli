@@ -6,7 +6,7 @@ import { setDistributedImportExecHandler } from '@cocos/asset-db';
 import Project from '../../project';
 import { GlobalPaths } from '../../../global';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
-import { DistributedImportPool } from './pool';
+import { DistributedImportPool, getSerialPipelineInflightDepth } from './pool';
 import { estimateDistributedJobMs, estimateCalibratedDistributedJobMs } from './estimate-job-ms';
 import { getSmallFbxPreconvertPromise, getEarliestFbxPreconvertPromise, isSmallFbxPreconvertEnabled, isGiantFbxWorkerImportEnabled, MIN_EARLIEST_FBX_BYTES } from '../manager/fbx-earliest-preconvert';
 import { buildPrescanSnapshotEntries, writePrescanSnapshotAtomic, PrescanSnapshotData } from './prescan-snapshot';
@@ -118,7 +118,9 @@ export function startDistributedImport(assetDBManager: unknown): void {
     const cpusCount = typeof os.cpus === 'function' ? (os.cpus().length || 8) : 8;
     const scaleWorkers = fast && isPerfSwitchEnabled('distributedWorkerScale');
     const workerCount = scaleWorkers ? getScaledFastDistributedWorkerCount(cpusCount) : getDistributedWorkerCount(fast);
-    const poolConcurrency = fast ? getFastDistributedPoolConcurrency() : 4;
+    const serialPipeline = fast && isPerfSwitchEnabled('fastDistributedSerialPipeline');
+    const poolConcurrency = serialPipeline ? 1 : (fast ? getFastDistributedPoolConcurrency() : 4);
+    const maxInFlightPerWorker = serialPipeline ? getSerialPipelineInflightDepth() : (fast ? poolConcurrency : 4);
     const payload: DistributedWorkerInitPayload = {
         projectPath: Project.path,
         enginePath: GlobalPaths.enginePath,
@@ -155,7 +157,10 @@ export function startDistributedImport(assetDBManager: unknown): void {
     if (usePrescanSnapshot) {
         payload.usePrescanSnapshot = true;
     }
-    const pool = new DistributedImportPool(workerCount, fast ? poolConcurrency : 4, fast ? 60_000 : undefined);
+    const pool = new DistributedImportPool(workerCount, maxInFlightPerWorker, fast ? 60_000 : undefined);
+    if (serialPipeline) {
+        console.log(`[serial-pipeline] enabled depth=${maxInFlightPerWorker} workerSerial=${poolConcurrency} workerCount=${workerCount}`);
+    }
     if (scaleWorkers) {
         console.log(`[distributed-worker-scale] workerCount=${workerCount} poolConcurrency=${poolConcurrency} sharpConcurrency=${payload.sharpConcurrency}`);
     }
