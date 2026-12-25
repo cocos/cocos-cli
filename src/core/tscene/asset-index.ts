@@ -3,6 +3,7 @@ import { Dirent, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, r
 import { basename, dirname, join, sep } from 'node:path';
 import utils from '../base/utils';
 import {
+    addAliasSpelling,
     aliasInvalidReason,
     computeDeterministicAliases,
     formatMetaWithAlias,
@@ -10,6 +11,7 @@ import {
     isValidAlias,
     parseAssetAliasRef,
     readRawMetaAlias,
+    removeAliasSpelling,
     writeMetaAlias,
 } from './alias';
 import { subAssetId } from './common';
@@ -53,6 +55,12 @@ export interface AssetEntry {
     mainUrl?: string;
     alias?: string;
     invalidAlias?: string;
+}
+
+export interface AliasCaseGroup {
+    lowerAlias: string;
+    aliases: string[];
+    entries: AssetEntry[];
 }
 
 export interface IndexSource {
@@ -157,13 +165,16 @@ export function matchSubAsset<T extends { subId?: string; subName?: string; impo
     return undefined;
 }
 
+function preferredSubName(sub: { subName?: string; importer: string }): string | undefined {
+    return sub.subName ?? (sub.importer === 'sprite-frame' ? 'spriteFrame' : sub.importer === 'texture' ? 'texture' : undefined);
+}
+
 export function canonicalSubSelector<T extends { subId?: string; subName?: string; importer: string }>(
     alias: string,
     subs: readonly T[],
     sub: T,
 ): string | undefined {
-    const candidateName = sub.subName
-        ?? (sub.importer === 'sprite-frame' ? 'spriteFrame' : sub.importer === 'texture' ? 'texture' : undefined);
+    const candidateName = preferredSubName(sub);
     if (candidateName && !candidateName.includes('#') && isPlainSafe(`asset://${alias}@${candidateName}`, true, true)) {
         const nameUnique = subs.every(
             other => other === sub || (other.subName !== candidateName && other.subId !== candidateName),
@@ -216,6 +227,7 @@ export class AssetIndex {
     private readonly mainByLowerUrl = new Map<string, AssetEntry>();
     private readonly subAssetsByMainUrl = new Map<string, AssetEntry[]>();
     private readonly mainByAlias = new Map<string, AssetEntry[]>();
+    private readonly mainByLowerAlias = new Map<string, Set<string>>();
     private readonly invalidAliasList: { entry: AssetEntry; rawAlias: string; reason: string }[] = [];
     private readonly pendingByUrl = new Map<string, string>();
     private readonly mountsByDatabase = new Map<string, Mount>();
@@ -254,9 +266,7 @@ export class AssetIndex {
                 this.mainByUrl.set(entry.url, entry);
                 this.mainByLowerUrl.set(entry.url.toLowerCase(), entry);
                 if (entry.alias) {
-                    const list = this.mainByAlias.get(entry.alias);
-                    if (list) list.push(entry);
-                    else this.mainByAlias.set(entry.alias, [entry]);
+                    this.registerAliasInMemory(entry, entry.alias);
                 } else if (entry.invalidAlias !== undefined) {
                     this.invalidAliasList.push({
                         entry,
@@ -399,7 +409,7 @@ export class AssetIndex {
                     const sel = subMatch ? canonicalSubSelector(candidateAlias, subs, subMatch) : undefined;
                     if (sel) ref = `asset://${candidateAlias}@${sel}`;
                 }
-                push(ref, dist);
+                push(ref, targetLower === candLower ? -1 : dist);
             }
         }
 
@@ -444,7 +454,8 @@ export class AssetIndex {
     }
 
     private registerAliasInMemory(mainEntry: AssetEntry, alias: string): void {
-        mainEntry.alias = alias;
+        if (mainEntry.alias !== alias) mainEntry.alias = alias;
+        if (mainEntry.database === 'assets') addAliasSpelling(this.mainByLowerAlias, alias);
         const list = this.mainByAlias.get(alias);
         if (list) {
             if (!list.includes(mainEntry)) list.push(mainEntry);
@@ -480,6 +491,7 @@ export class AssetIndex {
             const idx = list.indexOf(mainEntry);
             if (idx >= 0) list.splice(idx, 1);
             if (list.length === 0) this.mainByAlias.delete(alias);
+            if (!list.some(entry => entry.database === 'assets')) removeAliasSpelling(this.mainByLowerAlias, alias);
         }
     }
 
@@ -546,6 +558,38 @@ export class AssetIndex {
                 return [...items];
             },
         };
+    }
+
+    aliasCaseCollisions(): AliasCaseGroup[] {
+        const out: AliasCaseGroup[] = [];
+        for (const [lowerAlias, spellings] of this.mainByLowerAlias) {
+            if (spellings.size < 2) continue;
+            const aliases = [...spellings].sort();
+            const entries = aliases.flatMap(alias => this.mainByAlias.get(alias) ?? []).filter(entry => entry.database === 'assets');
+            out.push({ lowerAlias, aliases, entries });
+        }
+        return out.sort((a, b) => a.lowerAlias < b.lowerAlias ? -1 : a.lowerAlias > b.lowerAlias ? 1 : 0);
+    }
+
+    subAssetCaseCollisions(alias: string, subSuffix: string): string[] {
+        const mains = this.mainByAlias.get(alias);
+        if (mains?.length !== 1 || mains[0].database !== 'assets' || !subSuffix) return [];
+        const subs = this.subAssetsByMainUrl.get(mains[0].url) ?? [];
+        const matched = matchSubAsset(subs, subSuffix);
+        if (!matched) return [];
+        const lower = subSuffix.toLowerCase();
+        const refs = new Set<string>();
+        for (const sub of subs) {
+            if (sub === matched) continue;
+            const name = preferredSubName(sub);
+            const fallback = !sub.subName && name?.toLowerCase() === lower ? canonicalSubSelector(alias, subs, sub) : undefined;
+            for (const selector of [sub.subName ?? fallback, sub.subId]) {
+                if (selector && selector !== subSuffix && selector.toLowerCase() === lower) {
+                    refs.add(`asset://${alias}@${selector}`);
+                }
+            }
+        }
+        return [...refs].sort();
     }
 
     aliasConflicts(): { alias: string; entries: AssetEntry[] }[] {

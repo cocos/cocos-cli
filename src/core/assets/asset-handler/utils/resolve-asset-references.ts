@@ -11,6 +11,7 @@ import {
     parseAssetAliasRef,
     readRawMetaAlias,
 } from '../../../tscene/asset-index';
+import { addAliasSpelling, removeAliasSpelling } from '../../../tscene/alias';
 import { subAssetId } from '../../../tscene/common';
 import { isTextSceneFile } from '../../../tscene/format-registry';
 import { IMPORTER_TYPES } from '../../../tscene/importer-types';
@@ -49,6 +50,7 @@ interface SubAssetCandidate {
 interface LiveAliasIndex {
     hydratedSize: number;
     byAlias: Map<string, any | any[]>;
+    byLowerAlias: Map<string, Set<string>>;
     assetToAlias: WeakMap<object, string>;
 }
 
@@ -65,10 +67,12 @@ export function getLiveAliasVersion(): number {
     return liveAliasVersion;
 }
 
-function addAssetToAliasBucket(byAlias: Map<string, any | any[]>, alias: string, asset: any): void {
+function addAssetToAliasBucket({ byAlias, byLowerAlias, assetToAlias }: LiveAliasIndex, alias: string, asset: any): void {
+    assetToAlias.set(asset, alias);
     const existing = byAlias.get(alias);
     if (existing === undefined) {
         byAlias.set(alias, asset);
+        addAliasSpelling(byLowerAlias, alias);
         return;
     }
     if (Array.isArray(existing)) {
@@ -115,9 +119,12 @@ function readInMemoryAssetAlias(asset: any): { alias?: string; invalidAlias?: st
 }
 
 function hydrateAliasIndex(db: any): LiveAliasIndex {
-    const byAlias = new Map<string, any | any[]>();
-    const assetToAlias = new WeakMap<object, string>();
-    const size: number = db.path2asset?.size ?? 0;
+    const index: LiveAliasIndex = {
+        hydratedSize: db.path2asset?.size ?? 0,
+        byAlias: new Map(),
+        byLowerAlias: new Map(),
+        assetToAlias: new WeakMap(),
+    };
     if (db.path2asset) {
         const seen = new Set<any>();
         for (const asset of db.path2asset.values()) {
@@ -125,12 +132,10 @@ function hydrateAliasIndex(db: any): LiveAliasIndex {
             seen.add(asset);
             const info = readInMemoryAssetAlias(asset);
             if (info.alias) {
-                addAssetToAliasBucket(byAlias, info.alias, asset);
-                assetToAlias.set(asset, info.alias);
+                addAssetToAliasBucket(index, info.alias, asset);
             }
         }
     }
-    const index: LiveAliasIndex = { hydratedSize: size, byAlias, assetToAlias };
     aliasIndexCache.set(db, index);
     activeAliasDbs.add(db);
     return index;
@@ -166,14 +171,14 @@ export function syncLiveAliasIndex(db: any, asset: any, event: 'add' | 'change' 
     let nextAlias: string | undefined;
     if (prevAlias) {
         removeAssetFromAliasBucket(index.byAlias, prevAlias, asset);
+        if (!index.byAlias.has(prevAlias)) removeAliasSpelling(index.byLowerAlias, prevAlias);
         index.assetToAlias.delete(asset);
     }
     if (event !== 'delete') {
         const info = readLiveAssetAlias(asset);
         if (info.alias) {
             nextAlias = info.alias;
-            addAssetToAliasBucket(index.byAlias, info.alias, asset);
-            index.assetToAlias.set(asset, info.alias);
+            addAssetToAliasBucket(index, info.alias, asset);
         }
     }
     if (prevAlias !== nextAlias) {
@@ -196,7 +201,7 @@ export function isLiveAliasReserved(db: any, alias: string): boolean {
     const dbMap: Record<string, any> = (manager as any).map ?? {};
     const targetDb = db ?? dbMap.assets;
     if (!targetDb) return false;
-    return getAliasIndex(targetDb).byAlias.has(alias);
+    return getAliasIndex(targetDb).byLowerAlias.has(alias.toLowerCase());
 }
 
 export function getReservedLiveAliases(db?: any): Set<string> {

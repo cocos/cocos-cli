@@ -2259,7 +2259,8 @@ class Decoder {
             const offset = this.unregisteredTypes.get(name);
             if (offset !== undefined) {
                 this.unregisteredTypes.delete(name);
-                const candidates = this.options.typeCidCandidates?.(name);
+                const exact = this.options.typeCidCandidates?.(name);
+                const candidates = exact?.length ? exact : this.options.suggestTypes?.(name)?.slice(0, 3);
                 this.error(DiagnosticCode.TYPE_UNKNOWN, `$types entry ${name} refers to unregistered class id ${fromTable} and has no unique replacement`,
                     offset, candidates?.length ? { candidates } : {});
             }
