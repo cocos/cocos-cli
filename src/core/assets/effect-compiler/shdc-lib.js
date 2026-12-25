@@ -2640,23 +2640,30 @@ const buildEffect = (name, content) => {
     return effect;
 };
 
-async function buildEffectWithLinkPool(name, content) {
+async function buildEffectWithLinkPool(name, content, syncHooks) {
     const { runTypeChecksInPool } = require('./shader-type-check-pool');
     const jobs = [];
-    const prevInterceptor = typeCheckInterceptor;
-    typeCheckInterceptor = (vert, frag, defines, vertName, fragName) => {
-        const prefix = '#version 100\n' + getDefineString(defines);
-        jobs.push({
-            input: { vertFull: prefix + vert, fragFull: prefix + frag },
-            inlineArgs: { vert, frag, defines, vertName, fragName },
-        });
+    const collectSyncBuild = () => {
+        if (syncHooks && typeof syncHooks.prepareSync === 'function') {
+            syncHooks.prepareSync();
+        }
+        const prevInterceptor = typeCheckInterceptor;
+        typeCheckInterceptor = (vert, frag, defines, vertName, fragName) => {
+            const prefix = '#version 100\n' + getDefineString(defines);
+            jobs.push({
+                input: { vertFull: prefix + vert, fragFull: prefix + frag },
+                inlineArgs: { vert, frag, defines, vertName, fragName },
+            });
+        };
+        try {
+            return buildEffect(name, content);
+        } finally {
+            typeCheckInterceptor = prevInterceptor;
+        }
     };
-    let effect;
-    try {
-        effect = buildEffect(name, content);
-    } finally {
-        typeCheckInterceptor = prevInterceptor;
-    }
+    const effect = (syncHooks && typeof syncHooks.runSyncInTurn === 'function')
+        ? await syncHooks.runSyncInTurn(collectSyncBuild)
+        : collectSyncBuild();
     if (!effect || jobs.length === 0) {
         return effect;
     }

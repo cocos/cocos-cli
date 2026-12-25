@@ -15,6 +15,7 @@ import {
 import { existsSync, readFileSync, readdirSync, writeFileSync, ensureDir, readJSON, writeFile } from 'fs-extra';
 import { basename, dirname, extname, join, relative, resolve } from 'path';
 import { buildEffect, buildEffectWithLinkPool, options, addChunk } from '../../effect-compiler';
+import { runSyncInIsolatedTurn } from '../../effect-compiler/effect-build-turn-gate';
 import { isPerfSwitchEnabled } from '../../../base/perf-switches';
 
 import { getDependUUIDList, openCode } from '../utils';
@@ -164,15 +165,33 @@ export default EffectHandler;
  */
 async function generateEffectAsset(asset: IAsset, assetSourceFile: string, effectSourceFile: string) {
     const target = asset._assetDB.options.target;
-    closure.root = join(target, 'chunks');
-    closure.dir = dirname(assetSourceFile);
-    const path = relative(join(target, 'effects'), closure.dir).replace(/\\/g, '/');
+    const chunksRoot = join(target, 'chunks');
+    const sourceDir = dirname(assetSourceFile);
+    const path = relative(join(target, 'effects'), sourceDir).replace(/\\/g, '/');
     const name = path + (path.length ? '/' : '') + basename(effectSourceFile, extname(effectSourceFile));
 
     const content = readFileSync(effectSourceFile, { encoding: 'utf-8' });
-    const effect = isPerfSwitchEnabled('effectLinkChildPool')
-        ? await buildEffectWithLinkPool(name, content)
-        : buildEffect(name, content);
+    let effect: ReturnType<typeof buildEffect>;
+    if (isPerfSwitchEnabled('effectBuildTurnYield')) {
+        const prepareSync = () => {
+            closure.root = chunksRoot;
+            closure.dir = sourceDir;
+        };
+        if (isPerfSwitchEnabled('effectLinkChildPool')) {
+            effect = await buildEffectWithLinkPool(name, content, { prepareSync, runSyncInTurn: runSyncInIsolatedTurn });
+        } else {
+            effect = await runSyncInIsolatedTurn(() => {
+                prepareSync();
+                return buildEffect(name, content);
+            });
+        }
+    } else {
+        closure.root = chunksRoot;
+        closure.dir = sourceDir;
+        effect = isPerfSwitchEnabled('effectLinkChildPool')
+            ? await buildEffectWithLinkPool(name, content)
+            : buildEffect(name, content);
+    }
 
     // 记录 effect 的头文件依赖
     forEach((db: AssetDB) => {

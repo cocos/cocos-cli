@@ -176,6 +176,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'effect 导入器（effect.ts 两处 async 调用点）的 finalTypeCheck GL 编译/链接校验委派给最多 4 个短生命周期独立子进程并行执行（原版 stock gl.linkProgram，不改 gl 原型），主线程并行做其它导入工作，在写 library 前 await 本批校验结果；任何子进程异常/超时/失败项都回主线程原样跑原版同步 finalTypeCheck 兜底（失败日志与 throw 行为完全一致）；空闲 2s 自动 kill 子进程不残留内存；设 0 恢复原同步 buildEffect 内联校验',
     },
+    effectBuildTurnYield: {
+        key: 'COCOS_PERF_EFFECT_BUILD_YIELD',
+        defaultEnabled: false,
+        description: '（实验开关，默认关，Wave 103 供同 dist A/B）effect 导入器同步 buildEffect 之间的事件循环回合让出与门闩隔离。实测依据（Wave 103 子步骤探针与 1ms CPU profile 互证）：preImport 同时混入全部 .ts/.chunk/.effect 与目录，workflow-extra ParallelQueue.start() 在单个同步 while 循环里一次启动最多 importConcurrency（fast 模式 256）个任务；effect 的 buildEffect 在首个 await 之前整段同步执行（profile 全程 buildEffect 子树 self CPU 约 0.82s 几乎全挤在一段 973.8ms 连续非 idle 窗口内：glsl300to100 宏/函数替换正则、tokenizer readtoken、eliminateDeadCode sig_match、chunk 解析与 existsSync/readFileSync 等），导致同一批已发出 fsWriteFile 的 82 个 .ts 任务的 libuv IO 回调被饿住约 1.03s 后同时放行（单任务墙钟 >=1s 共 82 个，importAsset 均值 ~304ms），拉长 preImport waitQueue/afterPreImport 与 ParallelQueue 槽位占用并推迟主批次与 worker 派发。本开关开启时：1) 仅把同步 buildEffect 段（含 prepareSync 重设当前 effect 的 closure.root/dir、typeCheckInterceptor 收集设置与 finally 恢复，全部收在单个无 await 同步闭包内）放入 FIFO 门闩 runSyncInIsolatedTurn，每次执行前 await 一个 setImmediate 完整回合，使两次同步 buildEffect 之间必然经过 libuv poll/IO 阶段及时派发 .ts 写盘、worker IPC 与定时器回调；2) 段 2 的 runTypeChecksInPool 子进程 GL 链接与失败内联兜底完全放在门闩外并行执行，前一个 effect 的子进程校验与后一个 effect 的主线程 buildEffect 以及后续 effect 入池重叠，不降低 4 个子进程槽位供给；3) effectLinkChildPool 关闭时同步 buildEffect 也经同一门闩隔离；buildEffect 算法、输入文本、include 解析规则、序列化与写盘内容全部不变。设 0/false/off/no 完全恢复原 effect 导入调度路径',
+    },
     shaderNativeLink: {
         key: 'COCOS_PERF_SHADER_NATIVE_LINK',
         defaultEnabled: true,
