@@ -6,6 +6,7 @@ import { map as assetDbGlobalMap } from '@cocos/asset-db/dist/libs/manager';
 import { GlobalPaths } from '../../../global';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { LazyDiskPathMap, LazyDiskStats } from './lazy-disk-prescan';
+import { prepareWorkerInputMeta, prepareNodeIpcMeta, prepareNodeDataEntry } from './job-meta-transfer';
 import assetDBManager from '../manager/asset-db';
 import assetHandlerManager from '../manager/asset-handler';
 import { initAssetDB } from '../index';
@@ -269,14 +270,14 @@ function serializeNode(asset: Asset | import('@cocos/asset-db').VirtualAsset, db
     }
     return {
         uuid: asset.uuid,
-        meta: plainClone(asset.meta) as unknown as Record<string, unknown>,
+        meta: prepareNodeIpcMeta(asset.meta as unknown as Record<string, unknown>, isPerfSwitchEnabled('poolMetaIpcCloneSkip')),
         imported: Boolean((asset.meta as { imported?: boolean }).imported),
         invalid: Boolean(asset.invalid),
         versionCode: asset.versionCode || 0,
         init: Boolean((asset as unknown as { init?: boolean }).init),
         action: Number(asset.action),
         importError: asset.importError ? String(asset.importError.message || asset.importError) : null,
-        dataEntry: dm.dataMap[asset.uuid] ? plainClone(dm.dataMap[asset.uuid]) as Record<string, unknown> : undefined,
+        dataEntry: prepareNodeDataEntry(dm.dataMap[asset.uuid] as Record<string, unknown> | undefined, isPerfSwitchEnabled('poolMetaIpcCloneSkip')),
         children,
     };
 }
@@ -287,7 +288,7 @@ async function handleJob(job: DistributedImportJob): Promise<DistributedImportRe
 
     const s0 = Date.now();
     const leanIpc = isPerfSwitchEnabled('distributedIpcLean');
-    const asset = new Asset(job.source, (leanIpc ? job.meta : plainClone(job.meta)) as never, db);
+    const asset = new Asset(job.source, prepareWorkerInputMeta(job.meta, leanIpc, isPerfSwitchEnabled('poolMetaIpcCloneSkip')) as never, db);
     asset.imported = job.imported;
     asset.invalid = job.invalid;
     asset.versionCode = job.versionCode;

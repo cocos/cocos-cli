@@ -10,6 +10,7 @@ import { DistributedImportPool, getSerialPipelineInflightDepth, getPreImportDire
 import { estimateDistributedJobMs, estimateCalibratedDistributedJobMs } from './estimate-job-ms';
 import { getSmallFbxPreconvertPromise, getEarliestFbxPreconvertPromise, isSmallFbxPreconvertEnabled, isGiantFbxWorkerImportEnabled, MIN_EARLIEST_FBX_BYTES } from '../manager/fbx-earliest-preconvert';
 import { buildPrescanSnapshotEntries, writePrescanSnapshotAtomic, PrescanSnapshotData } from './prescan-snapshot';
+import { preparePoolJobMeta } from './job-meta-transfer';
 import {
     DistributedImportJob,
     DistributedImportResult,
@@ -247,7 +248,7 @@ export function startDistributedImport(assetDBManager: unknown): void {
                 dbName: database.options.name,
                 source: asset.source,
                 importerName: importer.name,
-                meta: JSON.parse(JSON.stringify(asset.meta)) as Record<string, unknown>,
+                meta: preparePoolJobMeta(asset.meta as unknown as Record<string, unknown>, isPerfSwitchEnabled('poolMetaIpcCloneSkip')),
                 imported: asset.imported,
                 invalid: asset.invalid,
                 versionCode: asset.versionCode || 0,
