@@ -370,6 +370,8 @@ export interface IAnimationStateInfo {
     playState: AnimationPlayState;
     /** 当前 animation authoring session 相对进入/保存 baseline 是否有未保存修改。 */
     dirty: boolean;
+    /** 独立片段的源文件已删除，当前会话仍保有待恢复的修改。 */
+    missingClipSource?: boolean;
     /** 当前 Scene 相对进入/保存 baseline 是否有未保存修改；不包含当前 Animation scope。 */
     sceneDirty: boolean;
     /** 当前 selection paths。 */
@@ -508,6 +510,8 @@ export interface IAnimationOperationResult {
 }
 
 export interface IAnimationSaveOptions {
+    /** 将缺失的独立片段恢复到一个新 .anim，并切换当前绑定。不可覆盖已有文件。 */
+    recoverTo?: string;
     /**
      * 保存 clip 成功后同步保存当前 scene/prefab 资源，并用普通 editor save 语义清理 shared undo dirty。
      */

@@ -845,6 +845,7 @@ declare class AssetManager extends EventEmitter {
     queryAssetProperty: (asset: IAsset, property: (keyof IAssetInfo_2 | "depends" | "dependScripts" | "dependedScripts")) => any;
     queryAssetMeta: (uuidOrURLOrPath: string) => IAssetMeta_2 | null;
     querySubAssetName: (mainUuid: string, subId: string) => string | null;
+    hasAssetSource(uuid: string): boolean;
     queryAssetMtime: (uuid: string) => number | null;
     importAsset: (source: string, target: string, options?: AssetOperationOption_2) => Promise<IAssetInfo_2[]>;
     copyAsset: (source: string, target: string, options?: AssetOperationOption_2) => Promise<IAssetInfo_2>;
@@ -2149,6 +2150,7 @@ declare interface TypedAssetManager extends EventEmitter {
     queryAssetProperty: typeof assetQuery_2.queryAssetProperty;
     queryAssetMeta: typeof assetQuery_2.queryAssetMeta;
     querySubAssetName: typeof assetQuery_2.querySubAssetName;
+    hasAssetSource(uuid: string): boolean;
     queryAssetMtime: typeof assetQuery_2.queryAssetMtime;
     importAsset: typeof assetOperation.importAsset;
     copyAsset: typeof assetOperation.copyAsset;
@@ -8637,6 +8639,7 @@ export declare interface IAnimationRootResult {
     rootPath: string;
 }
 export declare interface IAnimationSaveOptions {
+    recoverTo?: string;
     saveScene?: boolean;
     target?: string;
 }
@@ -8671,6 +8674,7 @@ export declare interface IAnimationStateInfo {
     time: number;
     playState: AnimationPlayState_2;
     dirty: boolean;
+    missingClipSource?: boolean;
     sceneDirty: boolean;
     selection: string[];
     restoreSelectionOnExit: boolean;
@@ -14715,6 +14719,7 @@ declare class AnimationService extends BaseService<Record<string, any>> implemen
     enter(options: IAnimationEnterOptions): Promise<IAnimationStateInfo>;
     exit(options: IAnimationExitOptions): Promise<IAnimationStateInfo>;
     queryState(): Promise<IAnimationStateInfo>;
+    private _currentState;
     queryRoot(options: IAnimationTargetOptions): Promise<IAnimationRootResult>;
     queryRootInfo(options: IAnimationTargetOptions): Promise<IAnimationRootInfo>;
     queryClips(options: IAnimationTargetOptions): Promise<IAnimationClipsInfo>;
@@ -14729,6 +14734,8 @@ declare class AnimationService extends BaseService<Record<string, any>> implemen
     applyOperations(options: IAnimationOperationOptions): Promise<IAnimationOperationResult>;
     save(options?: IAnimationSaveOptions): Promise<boolean>;
     preserveCurrentClipAssetForChange(uuid: string): boolean;
+    private _markMissingClipSource;
+    deferClipDeletion(uuid: string, release: () => void): boolean;
     onAssetDeleted(uuid: string): void;
     onEditorClosed(): void;
     private _resolveRootNode;
@@ -14930,6 +14937,7 @@ declare class AssetManager extends EventEmitter {
     queryAssetProperty: (asset: IAsset, property: (keyof IAssetInfo | "depends" | "dependScripts" | "dependedScripts")) => any;
     queryAssetMeta: (uuidOrURLOrPath: string) => IAssetMeta | null;
     querySubAssetName: (mainUuid: string, subId: string) => string | null;
+    hasAssetSource(uuid: string): boolean;
     queryAssetMtime: (uuid: string) => number | null;
     importAsset: (source: string, target: string, options?: AssetOperationOption) => Promise<IAssetInfo[]>;
     copyAsset: (source: string, target: string, options?: AssetOperationOption) => Promise<IAssetInfo>;
@@ -16341,6 +16349,7 @@ declare interface IAnimationStateInfo {
     time: number;
     playState: AnimationPlayState_2;
     dirty: boolean;
+    missingClipSource?: boolean;
     sceneDirty: boolean;
     selection: string[];
     restoreSelectionOnExit: boolean;
@@ -19017,6 +19026,7 @@ declare interface TypedAssetManager extends EventEmitter {
     queryAssetProperty: typeof assetQuery_2.queryAssetProperty;
     queryAssetMeta: typeof assetQuery_2.queryAssetMeta;
     querySubAssetName: typeof assetQuery_2.querySubAssetName;
+    hasAssetSource(uuid: string): boolean;
     queryAssetMtime: typeof assetQuery_2.queryAssetMtime;
     importAsset: typeof assetOperation.importAsset;
     copyAsset: typeof assetOperation.copyAsset;

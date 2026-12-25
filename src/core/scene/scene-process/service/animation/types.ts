@@ -19,4 +19,6 @@ export interface IAnimationSession {
     sampledRootState: IAnimationSampledNodeState | null;
     undoBaseline: IUndoCheckpoint;
     globalDirtyAtEnter: boolean;
+    missingClipSource?: boolean;
+    releaseDeletedClip?: () => void;
 }

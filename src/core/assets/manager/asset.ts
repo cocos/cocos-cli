@@ -1,3 +1,4 @@
+import { statSync } from 'fs';
 import { AssetDB, VirtualAsset } from '@cocos/asset-db';
 import assetDBManager from './asset-db';
 import { url2path, url2uuid } from '../utils';
@@ -41,6 +42,12 @@ class AssetManager extends EventEmitter {
     queryAssetProperty = assetQuery.queryAssetProperty.bind(assetQuery);
     queryAssetMeta = assetQuery.queryAssetMeta.bind(assetQuery);
     querySubAssetName = assetQuery.querySubAssetName.bind(assetQuery);
+    // The index may still contain a deleted source until the file watcher runs.
+    hasAssetSource(uuid: string): boolean {
+        const asset = assetQuery.queryAsset(uuid);
+        return !!asset && !!statSync(asset.source, { throwIfNoEntry: false })?.isFile();
+    }
+
     queryAssetMtime = assetQuery.queryAssetMtime.bind(assetQuery);
     // ---------- operation ---------
     importAsset = assetOperation.importAsset.bind(assetOperation);
@@ -401,6 +408,7 @@ export interface TypedAssetManager extends EventEmitter {
     queryAssetProperty: typeof assetQuery.queryAssetProperty;
     queryAssetMeta: typeof assetQuery.queryAssetMeta;
     querySubAssetName: typeof assetQuery.querySubAssetName;
+    hasAssetSource(uuid: string): boolean;
     queryAssetMtime: typeof assetQuery.queryAssetMtime;
 
     importAsset: typeof assetOperation.importAsset;

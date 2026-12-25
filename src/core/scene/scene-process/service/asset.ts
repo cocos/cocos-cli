@@ -53,7 +53,15 @@ export class AssetService extends BaseService<IAssetEvents> implements IAssetSer
         if (!this.isCurrentEditorSession(session)) {
             return;
         }
-        assetWatcherManager.onAssetDeleted(uuid);
+        // The watcher replaces component references and releases the cached clip.
+        // Keep it alive until the user recovers or explicitly discards the edit.
+        const animation = queryRegisteredService<{
+            deferClipDeletion?(uuid: string, release: () => void): boolean;
+        }>('Animation');
+        const release = () => assetWatcherManager.onAssetDeleted(uuid);
+        if (!animation?.deferClipDeletion?.(uuid, release)) {
+            release();
+        }
         if (this.isCurrentEditorSession(session)) {
             this.emit('asset:deleted', uuid);
         }
