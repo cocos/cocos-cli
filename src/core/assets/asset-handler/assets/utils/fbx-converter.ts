@@ -87,7 +87,10 @@ export function createFbxConverter(options: {
         },
 
         async convert(asset: Asset, outputDir: string) {
-            if (isPerfSwitchEnabled('fbxWasmConverter')) {
+            const unitConversion = options.unitConversion ?? ('geometry-level' as const);
+            const smartMaterialEnabled = options.smartMaterialEnabled ?? false;
+            // WASM 路径暂只覆盖 geometry-level 与关闭 smartMaterial 的参数组合，其余组合回退原生保证参数语义一致。
+            if (isPerfSwitchEnabled('fbxWasmConverter') && !smartMaterialEnabled && unitConversion === 'geometry-level') {
                 const wasmMod = resolveWasmConverter();
                 if (wasmMod) {
                     fbxWasmStats.wasmRuns++;
@@ -97,8 +100,9 @@ export function createFbxConverter(options: {
                             source: asset.source,
                             outputDir,
                             preferLocalTimeSpan: options.preferLocalTimeSpan ?? true,
-                            unitConversion: options.unitConversion ?? ('geometry-level' as const),
+                            unitConversion,
                             animationBakeRate: options.animationBakeRate ?? 0,
+                            matchMeshNames: options.matchMeshNames ?? true,
                         };
                         const wasmOk = (isPerfSwitchEnabled('fbxWasmWorkers') && cachedWasmModulePath)
                             ? await runFbxWasmInWorker(cachedWasmModulePath, convOptions)
