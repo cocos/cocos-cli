@@ -15,7 +15,7 @@ describe('public scene conversion startup contract', () => {
     let target: string;
 
     beforeEach(() => {
-        root = realpathSync(mkdtempSync(join(tmpdir(), 'cocos-public-conversion-')));
+        root = realpathSync.native(mkdtempSync(join(tmpdir(), 'cocos-public-conversion-')));
         mkdirSync(join(root, 'settings'));
         mkdirSync(join(root, 'assets'));
         config = join(root, 'settings/cocos.config.json');
@@ -81,10 +81,10 @@ describe('public scene conversion startup contract', () => {
             expect(TScene.getConversionStartupDisposition(result)).toEqual(result!.startup);
             expect(TScene.getConversionStartupDisposition(await TScene.consumePendingProjectFormatConversion(root)))
                 .toEqual({ action: 'continue', reason: 'clean' });
-            await Project.open(root);
+            await Project.init(root);
             expect((await Project.getInfo()).sceneFormat).toBe('text');
         } finally {
-            await Project.close();
+            await Project.close().catch(() => undefined);
         }
     });
 
