@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { resolveStandaloneScriptPath } from '../base/standalone-script-path';
 import { join } from 'node:path';
 import { canonicalProject, discoverProjectBackend, queryProjectBackend, ProjectBackendError, type ProjectBackendDescriptor } from './ownership';
 
@@ -44,7 +45,7 @@ export async function startProjectBackend(project: string, options: StartProject
     // Only seed a new owner. Connecting to a running backend must not change its language.
     const startup = { port: options.port, allowedOrigins: options.allowedOrigins, language: i18n._lang };
     // Launch the built entry even when the SDK caller itself is running TypeScript sources.
-    const entry = join(__dirname, '../../../dist/core/project-backend/entry.js');
+    const entry = resolveStandaloneScriptPath(join(__dirname, '../../../dist/core/project-backend/entry.js'));
     const child = spawn(options.executable ?? process.execPath, [entry, project, JSON.stringify(startup)], {
         detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },

@@ -2,6 +2,7 @@
 
 import { ChildProcess, fork } from 'child_process';
 import path from 'path';
+import { resolveStandaloneScriptPath } from '../../base/standalone-script-path';
 
 export interface ShaderTypeCheckJobInput {
     vertFull: string;
@@ -170,7 +171,7 @@ export function buildShaderPoolNodeOptions(existing: string | undefined): string
 
 function spawnSlot(): PoolSlot | null {
     try {
-        const workerPath = path.join(__dirname, 'shader-type-check-child.js');
+        const workerPath = resolveStandaloneScriptPath(path.join(__dirname, 'shader-type-check-child.js'));
         const env: NodeJS.ProcessEnv = { ...process.env };
         env.NODE_OPTIONS = buildShaderPoolNodeOptions(env.NODE_OPTIONS);
         const child = fork(workerPath, [], {

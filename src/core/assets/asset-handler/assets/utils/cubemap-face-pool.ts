@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { resolveStandaloneScriptPath } from '../../../../base/standalone-script-path';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { transformSingleFace, transformToCubeFaces } = require('./equirect-cubemap-pixels');
 
@@ -144,7 +145,7 @@ function spawnSlot(): WorkerSlot | null {
     try {
         const entryPath = path.join(__dirname, 'cubemap-face-worker-entry.js');
         const pixelsModulePath = path.join(__dirname, 'equirect-cubemap-pixels.js');
-        const worker = new Worker(entryPath, { workerData: { pixelsModulePath } });
+        const worker = new Worker(resolveStandaloneScriptPath(entryPath), { workerData: { pixelsModulePath } });
         const slot: WorkerSlot = { worker, busy: false, failed: false, task: null };
         createdWorkers += 1;
         worker.on('message', msg => handleSlotMessage(slot, msg));

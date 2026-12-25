@@ -1,6 +1,7 @@
 
 import { ChildProcess, fork, ForkOptions, spawn } from 'child_process';
 import { join } from 'path';
+import { resolveStandaloneScriptPath } from '../../../base/standalone-script-path';
 import { IQuickSpawnOption } from '../../@types/protected';
 import project from '../../../project';
 import { GlobalPaths } from '../../../../global';
@@ -172,7 +173,7 @@ class WorkerTask {
     }
 
     private async createWorkerProcess() {
-        const child = fork(workerPath, [], {
+        const child = fork(resolveStandaloneScriptPath(workerPath), [], {
             execArgv: WorkerManager.defaultArgv || [],
             stdio: ['ipc', 'pipe', 'pipe', 'pipe'],
             // 进程默认的 cwd 不同系统上不稳定，在编译脚本时可能遇到问题

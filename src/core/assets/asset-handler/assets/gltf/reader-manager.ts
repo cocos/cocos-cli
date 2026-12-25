@@ -3,6 +3,7 @@ import { GltfpackOptions, GlTFUserData, MeshOptimizerOption } from '../../../@ty
 import { i18nTranslate, linkToAssetTarget } from '../../utils';
 import { GltfConverter, readGltf } from '../utils/gltf-converter';
 import { validateGlTf } from './validation';
+import { resolveStandaloneScriptPath } from '../../../../base/standalone-script-path';
 import fs, { existsSync, readJSON, stat } from 'fs-extra';
 import { fork } from 'child_process';
 import path from 'path';
@@ -154,7 +155,7 @@ async function _getOptimizerPath(asset: Asset, source: string, importerVersion: 
 
     return new Promise((resolve) => {
         try {
-            const cmd = path.join(GlobalPaths.workspace, 'node_modules/gltfpack/bin/gltfpack.js');
+            const cmd = resolveStandaloneScriptPath(path.join(GlobalPaths.workspace, 'node_modules/gltfpack/bin/gltfpack.js'));
 
             const args = [
                 '-i',

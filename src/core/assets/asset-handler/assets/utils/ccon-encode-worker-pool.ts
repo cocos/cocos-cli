@@ -3,6 +3,7 @@
 import { Worker } from 'worker_threads';
 import { existsSync } from 'fs';
 import * as path from 'path';
+import { resolveStandaloneScriptPath } from '../../../../base/standalone-script-path';
 
 export interface CconEncodePayload {
     document: unknown;
@@ -139,7 +140,7 @@ function drain(): void {
             const gen = generation;
             let worker: Worker;
             try {
-                worker = new Worker(resolveWorkerScriptPath(), { execArgv: [] });
+                worker = new Worker(resolveStandaloneScriptPath(resolveWorkerScriptPath()), { execArgv: [] });
             } catch (err) {
                 const pending = queue.splice(0);
                 for (const j of pending) j.reject(err instanceof Error ? err : new Error(String(err)));

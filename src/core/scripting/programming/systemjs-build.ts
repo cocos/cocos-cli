@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { resolveStandaloneScriptPath } from '../../base/standalone-script-path';
 
 /**
  * 在独立 worker_thread 中构建固定的 SystemJS 预览运行时包（@cocos/module-system）。
@@ -12,7 +13,7 @@ export function buildSystemJsInWorker(outFile: string, moduleSystemPath?: string
     const resolvedModuleSystem = moduleSystemPath || require.resolve('@cocos/module-system');
 
     return new Promise<void>((resolve, reject) => {
-        const worker = new Worker(workerFile, {
+        const worker = new Worker(resolveStandaloneScriptPath(workerFile), {
             workerData: {
                 outFile,
                 moduleSystemPath: resolvedModuleSystem,

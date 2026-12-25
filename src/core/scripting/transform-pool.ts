@@ -1,6 +1,7 @@
 import { Worker } from 'node:worker_threads';
 import os from 'node:os';
 import path from 'node:path';
+import { resolveStandaloneScriptPath } from '../base/standalone-script-path';
 import { existsSync } from 'node:fs';
 import {
     ModLoWorkerInitConfig,
@@ -43,7 +44,7 @@ export class ScriptTransformPool {
         const workerPath = existsSync(localWorker) ? localWorker : distWorker;
         const slots: WorkerSlot[] = [];
         for (let i = 0; i < this.workerCount; i++) {
-            const worker = new Worker(workerPath, {
+            const worker = new Worker(resolveStandaloneScriptPath(workerPath), {
                 workerData: { configs: this.configs },
             });
             const slot: WorkerSlot = { worker, pending: new Map() };

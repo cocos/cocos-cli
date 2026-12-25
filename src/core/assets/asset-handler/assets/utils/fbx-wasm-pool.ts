@@ -1,6 +1,7 @@
 import { Worker } from 'node:worker_threads';
 import os from 'node:os';
 import path from 'node:path';
+import { resolveStandaloneScriptPath } from '../../../../base/standalone-script-path';
 import { existsSync } from 'node:fs';
 import type { FbxWasmWorkerOptions } from './fbx-wasm-worker';
 
@@ -49,7 +50,7 @@ export class FbxWasmWorkerPool {
     ) {}
 
     private createSlot(): PoolSlot {
-        const worker = new Worker(this.workerScriptPath, {
+        const worker = new Worker(resolveStandaloneScriptPath(this.workerScriptPath), {
             workerData: { modulePath: this.modulePath },
         });
         const slot: PoolSlot = { worker, busy: false, current: null };

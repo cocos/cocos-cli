@@ -9,6 +9,8 @@
 import { join } from 'path';
 import catalog from './packs.json';
 import { describeMissingPack, ensurePack, isPackInstalled as isPackOnDisk } from '../../entry/components';
+import { isPerfSwitchEnabled } from '../base/perf-switches';
+import { lookupStandalonePackModule } from '../base/standalone-bundle-runtime';
 
 /** 工程后台启动一个包时交给它的信息 */
 export interface PackStartContext {
@@ -121,5 +123,12 @@ export async function importPackModule<T>(pack: string, modulePath: string): Pro
 /** importPackModule 的同步版本，只在调用方必须同步拿到模块时用。它不能等下载，包不在本机时报错 */
 export function requirePackModule<T>(pack: string, modulePath: string): T {
     if (!isPackInstalled(pack)) throw new Error(describeMissingPack(pack));
+    if (isPerfSwitchEnabled('standaloneCjsBundle')) {
+        const hit = lookupStandalonePackModule<T>(pack, modulePath);
+        if (hit.found) {
+            return hit.value as T;
+        }
+        console.warn(`[standalone-bundle] pack module ${pack}:${modulePath} not found in bundle registry, fallback to disk require`);
+    }
     return require(join(packRoot(pack), modulePath));
 }

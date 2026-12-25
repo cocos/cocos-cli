@@ -1,5 +1,6 @@
 import { Worker } from 'worker_threads';
 import path from 'path';
+import { resolveStandaloneScriptPath } from '../../../../base/standalone-script-path';
 import { existsSync } from 'fs';
 import type { ParallelFbxConvertParams, ParallelFbxConvertResult } from './fbx-parallel-stack-converter';
 
@@ -49,7 +50,7 @@ function defaultWorkerFactory(): WorkerLike {
         path.resolve(process.cwd(), 'dist/core/assets/asset-handler/assets/utils/fbx-main-offload-worker-entry.js'),
     ];
     const entry = candidates.find(p => existsSync(p)) || candidates[0];
-    return new Worker(entry) as unknown as WorkerLike;
+    return new Worker(resolveStandaloneScriptPath(entry)) as unknown as WorkerLike;
 }
 
 export class FbxMainOffloadPool {

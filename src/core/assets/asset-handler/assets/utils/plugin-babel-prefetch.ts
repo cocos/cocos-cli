@@ -3,6 +3,7 @@
 import { promises as fsPromises } from 'fs';
 import { existsSync } from 'fs';
 import * as path from 'path';
+import { resolveStandaloneScriptPath } from '../../../../base/standalone-script-path';
 import { createHash } from 'crypto';
 import { Worker } from 'worker_threads';
 import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
@@ -60,7 +61,7 @@ class TempBabelWorkerPool {
     constructor(size: number) {
         const scriptPath = resolveWorkerScriptPath();
         for (let i = 0; i < size; i++) {
-            const worker = new Worker(scriptPath, {
+            const worker = new Worker(resolveStandaloneScriptPath(scriptPath), {
                 execArgv: [],
                 env: {
                     ...process.env,

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { DistributedImportJob, DistributedImportResult, DistributedWorkerInitPayload, WorkerTimingSnapshot } from './types';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
+import { resolveStandaloneScriptPath } from '../../base/standalone-script-path';
 import { getPoolAgingFactor, pickAgingQueueIndex } from './pool-aging';
 
 interface PendingJob {
@@ -50,7 +51,7 @@ export class DistributedImportPool {
             path.resolve(__dirname, '../../../../dist/core/assets/distributed/worker-entry.js'),
             path.resolve(process.cwd(), 'dist/core/assets/distributed/worker-entry.js'),
         ];
-        const workerPath = workerCandidates.find(p => existsSync(p)) || workerCandidates[0];
+        const workerPath = resolveStandaloneScriptPath(workerCandidates.find(p => existsSync(p)) || workerCandidates[0]);
         if (!existsSync(workerPath)) {
             console.warn(`[distributed-import] worker entry not found at expected candidates, attempting path ${workerPath}`);
         }

@@ -3,6 +3,7 @@ import path from 'path';
 import { EventEmitter } from 'events';
 import { SceneProcessEventTag, SceneReadyChannel } from '../common';
 import { Rpc } from './rpc';
+import { resolveStandaloneScriptPath } from '../../base/standalone-script-path';
 import type { SceneCommandProviderRegistration } from './rpc';
 import { getServerUrl } from '../../../server';
 import { disposeModuleMessages, listenModuleMessages } from './messages';
@@ -120,7 +121,7 @@ export class SceneWorker {
                     `--projectPath=${projectPath}`,
                     `--serverURL=${getServerUrl()}`,
                 ];
-                const precessPath = path.join(__dirname, '../../../../dist/core/scene/scene-process/main.js');
+                const precessPath = resolveStandaloneScriptPath(path.join(__dirname, '../../../../dist/core/scene/scene-process/main.js'));
                 const inspectPort = await getAvailablePort(9230);
                 console.log('--inspect= ' + inspectPort);
                 this._process = fork(precessPath, args, {
