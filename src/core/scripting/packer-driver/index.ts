@@ -30,6 +30,7 @@ import { url2path } from '../utils/url2path';
 import Utils from '../../base/utils';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { installQuickPackAsyncChunkWrite } from './quick-pack-async-write';
+import { installQuickPackCooperativeYield } from './quick-pack-yield';
 import { ScriptTransformPool } from '../transform-pool';
 import { ModLoWorkerInitConfig, PrecompiledModuleItem } from '../transform-worker';
 import { clearEarlyPrecompilePromises, collectScriptCandidateUrls, getEarlyPrecompilePromise, startEarlyPrecompile } from '../early-precompile';
@@ -169,6 +170,7 @@ export class PackerDriver {
      */
     public static async create(projectPath: string, engineTsPath: string) {
         installQuickPackAsyncChunkWrite();
+        installQuickPackCooperativeYield();
         await scriptConfig.init();
         const tsBuilder = new (loadIntelligenceModule().TypeScriptConfigBuilder)(projectPath, engineTsPath);
         PackerDriver._cceModuleMap = PackerDriver.queryCCEModuleMap();

@@ -129,12 +129,8 @@ function deferredAddChunk(this: any, moduleURL: unknown, code: string, map: unkn
     return chunkId;
 }
 
-function wrappedBuild(this: any, specifiers: unknown, options: unknown): Promise<unknown> {
-    const fallback = origBuild;
-    if (!fallback || !isPerfSwitchEnabled('quickPackAsyncChunkWrite')) {
-        return (fallback as NonNullable<typeof origBuild>).call(this, specifiers, options);
-    }
-    const state = getState(this._chunkWriter);
+export function runWithAsyncChunkWriteScope<T>(chunkWriter: object, body: () => Promise<T>): Promise<T> {
+    const state = getState(chunkWriter);
     return (async () => {
         state.scopeActive = true;
         state.queue.length = 0;
@@ -143,7 +139,7 @@ function wrappedBuild(this: any, specifiers: unknown, options: unknown): Promise
         state.dirPromises.clear();
         let hasBuildError = false;
         try {
-            return await fallback.call(this, specifiers, options);
+            return await body();
         } catch (err) {
             hasBuildError = true;
             throw err;
@@ -159,6 +155,14 @@ function wrappedBuild(this: any, specifiers: unknown, options: unknown): Promise
             }
         }
     })();
+}
+
+function wrappedBuild(this: any, specifiers: unknown, options: unknown): Promise<unknown> {
+    const fallback = origBuild;
+    if (!fallback || !isPerfSwitchEnabled('quickPackAsyncChunkWrite')) {
+        return (fallback as NonNullable<typeof origBuild>).call(this, specifiers, options);
+    }
+    return runWithAsyncChunkWriteScope(this._chunkWriter, () => fallback.call(this, specifiers, options));
 }
 
 export function installQuickPackAsyncChunkWrite(): void {
