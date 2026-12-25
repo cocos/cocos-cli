@@ -159,6 +159,7 @@ export const scriptingRoutes = [
                     projectPath: scripting.projectPath.replace(/\\/g, '/'),
                     enginePath: enginePath.replace(/\\/g, '/'),
                     sceneEditorStubFix: isPerfSwitchEnabled('sceneEditorStubFix'),
+                    sceneEditorCceGlobalsFix: isPerfSwitchEnabled('sceneEditorCceGlobalsFix'),
                     previewCustomPipelineFallback: isPerfSwitchEnabled('previewCustomPipelineFallback'),
                 });
             } catch (err) {

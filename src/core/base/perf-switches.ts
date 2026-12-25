@@ -466,6 +466,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '补齐场景编辑器 editor-stub-preload 桩缺口：window.require 增加 path（纯 JS 路径实现）与 globby（经后端 /engine/glob-sync 走 globbySync，异常打 warn 兜底），Editor 增加 Project.path（取 WebEnv.projectPath），Editor.Message.request 支持 asset-db query-path（经后端 /engine/query-path 调 assetManager.queryPath），fsMock.readFileSync 支持 utf8 编码返回字符串；消除管线扩展 npm.ts 等脚本因 require("path")/Editor.Project.path/UTF8 读取异常而中断执行导致的 Missing class 与材质贴图资源路径解析失败。设 0 完全恢复原桩行为',
     },
+    sceneEditorCceGlobalsFix: {
+        key: 'COCOS_PERF_SCENE_EDITOR_CCE_GLOBALS_FIX',
+        defaultEnabled: true,
+        description: '补齐场景编辑器浏览器运行时 window.cce 兼容全局缺口：引擎 4.0 浏览器运行时与场景编辑器 installEditorGlobals 只安装 cce.Script 与 cce.Engine，不安装 Creator 编辑器传统兼容对象 cce.Camera 与 cce.Node，导致带自定义管线扩展的工程（如 cyberpunk extensions/pipeline 的 camera-setting.ts 读取 globalThis.cce.Camera._camera、pipeline-graph.ts 读取 globalThis.cce.Node.emit）在编辑态渲染每帧抛 TypeError（Cannot read properties of undefined (reading \'_camera\') / reading \'emit\'），ExponentialHeightFog.updateUBO 与 getGeometryRender 中断使编辑器视口只剩网格、建筑 mesh 不渲染。开启后 editor-stub-preload 在引擎与项目脚本加载前预置 window.cce.Camera（动态 getter 实时从运行时就绪后的 cli.Scene.Camera（CameraService）经 getCamera()/camera/_camera 取真实编辑器 EditorCameraComponent 实例，读取异常打印一次 console.warn 并返回 undefined 而不抛错）与 window.cce.Node（独立 EventEmitter 兼容对象，支持 on/addListener/once/off/removeListener/emit/removeAllListeners/listenerCount，与内部 SceneEvents messageManager 隔离不串消息）。与 scene-bundle 的 installEditorGlobals 完全兼容（其使用 cce = cce || {} 且只补 Script/Engine 不覆盖 Camera/Node）。设 0/false/off/no 关闭则不预置 Camera/Node，恢复原行为',
+    },
     distributedIpcLean: {
         key: 'COCOS_PERF_DISTRIBUTED_IPC_LEAN',
         defaultEnabled: false,

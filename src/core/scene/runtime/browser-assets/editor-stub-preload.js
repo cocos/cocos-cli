@@ -314,3 +314,96 @@ if (typeof window.require === 'undefined') {
     };
     window.require.cache = {};
 }
+
+if (window.WebEnv.sceneEditorCceGlobalsFix !== false) {
+    (function installSceneEditorCceGlobals() {
+        function createEventEmitter() {
+            const events = Object.create(null);
+            function on(type, listener) {
+                if (typeof listener !== 'function') return this;
+                (events[type] || (events[type] = [])).push({ fn: listener, once: false });
+                return this;
+            }
+            const emitter = {
+                on: on,
+                addListener: on,
+                once: function (type, listener) {
+                    if (typeof listener !== 'function') return emitter;
+                    (events[type] || (events[type] = [])).push({ fn: listener, once: true });
+                    return emitter;
+                },
+                off: function (type, listener) {
+                    const list = events[type];
+                    if (!list) return emitter;
+                    events[type] = list.filter(function (entry) { return entry.fn !== listener; });
+                    return emitter;
+                },
+                removeListener: function (type, listener) {
+                    return emitter.off(type, listener);
+                },
+                emit: function (type) {
+                    const list = events[type];
+                    if (!list || list.length === 0) return false;
+                    const args = Array.prototype.slice.call(arguments, 1);
+                    const snapshot = list.slice();
+                    for (let i = 0; i < snapshot.length; i++) {
+                        const entry = snapshot[i];
+                        if (entry.once) {
+                            events[type] = (events[type] || []).filter(function (e) { return e !== entry; });
+                        }
+                        entry.fn.apply(emitter, args);
+                    }
+                    return snapshot.length > 0;
+                },
+                removeAllListeners: function (type) {
+                    if (type === undefined) {
+                        for (const k of Object.keys(events)) delete events[k];
+                    } else {
+                        delete events[type];
+                    }
+                    return emitter;
+                },
+                listenerCount: function (type) {
+                    return events[type] ? events[type].length : 0;
+                },
+            };
+            return emitter;
+        }
+
+        let warnedCameraResolve = false;
+        function resolveEditorCameraComponent() {
+            try {
+                const cliObj = window.cli;
+                const sceneApi = cliObj && cliObj.Scene;
+                const cameraService = sceneApi && sceneApi.Camera;
+                if (!cameraService) return undefined;
+                if (typeof cameraService.getCamera === 'function') {
+                    const viaMethod = cameraService.getCamera();
+                    if (viaMethod) return viaMethod;
+                }
+                return cameraService.camera || cameraService._camera;
+            } catch (err) {
+                if (!warnedCameraResolve) {
+                    warnedCameraResolve = true;
+                    console.warn('[editor-stub-preload] cce.Camera._camera resolve failed, returning undefined for this read:', err);
+                }
+                return undefined;
+            }
+        }
+
+        const cce = window.cce || (window.cce = {});
+        if (!cce.Camera || typeof cce.Camera !== 'object') {
+            cce.Camera = {};
+        }
+        if (!Object.prototype.hasOwnProperty.call(cce.Camera, '_camera') || typeof cce.Camera._camera === 'undefined') {
+            Object.defineProperty(cce.Camera, '_camera', {
+                configurable: true,
+                enumerable: true,
+                get: resolveEditorCameraComponent,
+            });
+        }
+        if (!cce.Node || typeof cce.Node.emit !== 'function') {
+            cce.Node = createEventEmitter();
+        }
+    })();
+}
