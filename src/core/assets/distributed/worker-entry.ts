@@ -5,7 +5,7 @@ import { TASK_MAP } from '@cocos/asset-db/dist/libs/task';
 import { map as assetDbGlobalMap } from '@cocos/asset-db/dist/libs/manager';
 import { GlobalPaths } from '../../../global';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
-import { LazyDiskPathMap, LazyDiskStats } from './lazy-disk-prescan';
+import { LazyDiskPathMap, LazyDiskStats, LazyDiskUuidMap } from './lazy-disk-prescan';
 import { prepareWorkerInputMeta, prepareNodeIpcMeta, prepareNodeDataEntry } from './job-meta-transfer';
 import assetDBManager from '../manager/asset-db';
 import assetHandlerManager from '../manager/asset-handler';
@@ -122,8 +122,9 @@ async function prescanDbIndex(db: WorkerDB): Promise<void> {
     });
     if (isPerfSwitchEnabled('workerLazyDiskPrescan')) {
         const sources = metaFiles.map((metaPath) => metaPath.slice(0, -'.meta'.length));
-        const uuidMap = new Map<string, Asset>();
+        const uuidMap = new LazyDiskUuidMap(lazyDiskWorkerStats);
         const pathMap = new LazyDiskPathMap(db, uuidMap, lazyDiskWorkerStats);
+        uuidMap.bindPathMap(pathMap);
         pathMap.loadSources(sources);
         (db as unknown as { path2asset: unknown }).path2asset = pathMap;
         (db as unknown as { uuid2asset: unknown }).uuid2asset = uuidMap;
