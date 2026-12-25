@@ -11,6 +11,36 @@ export interface PerfSwitchDescriptor {
 }
 
 export const PERF_SWITCH_DEFINITIONS = {
+    legacyModulesIncludeConfigFix: {
+        key: 'COCOS_PERF_LEGACY_MODULES_INCLUDE_FIX',
+        defaultEnabled: true,
+        description: '兼容 3.x 工程旧版 settings/v2/packages/engine.json 的 modules.includeModules 与 cache 配置：旧迁移逻辑只迁移 modules.configs，导致存量工程迁移后 settings/cocos.config.json 的 engine 组丢失 includeModules，Engine 回退到默认模块列表（漏掉项目勾选的 spine 等模块，进而丢 spine-3.8 编译模块及依赖它的 spine 资源入包）。开启时：1) 迁移器把旧 modules.includeModules 归一化（group feature 如 "spine" 按 cache._option 或 default:true 选项展开为 "spine-3.8" 等叶子 ID，剔除 cache._value===false 的 group）写入 engine.includeModules；2) Engine.init 读取 <settings>/v2/packages/engine.json，在 projectConfig 未显式配置 includeModules 且未选中 configs 组时回退采用旧列表与 flags；3) filterEngineModules 兜底把列表中的 group feature 名展开为叶子 ID。设 0/false/off/no 完全恢复原行为',
+    },
+    defaultBuildScenesFix: {
+        key: 'COCOS_PERF_DEFAULT_BUILD_SCENES_FIX',
+        defaultEnabled: true,
+        description: '修复默认构建 scenes 只剩启动场景 1 项导致运行时加载其他场景报 Error 1209 / main bundle 场景列表不全：CLI schema/default 原先给 scenes:[]，而 PinK 构建面板把空数组解释为「尚未勾选」并自动折叠成 [startScene]（无 bundle 字段）提交，CLI checkScenes 见非空合法数组便保留 1 项，与 CLI 对 [] 补全 getDefaultScenes() 的语义冲突。开启时在 pluginManager.getOptionsByPlatform 与 getPlatformBuildSchema 的 scenes default 返回 getDefaultScenes() 全量场景（含 bundle 字段），并在 startScene 为空时补 getDefaultStartScene()；用户显式选择的非空 scenes 子集或数组完全不覆盖。设 0/false/off/no 恢复原 scenes:[] 默认',
+    },
+    buildCustomPipelineFallback: {
+        key: 'COCOS_PERF_BUILD_CUSTOM_PIPELINE_FALLBACK',
+        defaultEnabled: true,
+        description: '正式构建（含 PinK 默认 joint-build、pluginManager.checkOptions 与 BuildTask checkProjectSetting）的自定义管线兜底：当 macroConfig.CUSTOM_PIPELINE_NAME 为 "Deferred" 且 custom-pipeline 模块开启时，克隆 macroConfig 回退为内置 "Builtin" 并补齐 custom-pipeline-builtin-scripts 模块，打印 console.warn；不改写 Engine._config 或磁盘工程 macroConfig 引用。原因：4.0 自定义管线框架无内置 "Deferred" builder，会命中工程 3.x extensions/pipeline 调用已删除的 ppl.addRasterPass 每帧抛错，使默认构建产物在浏览器中异常刷屏、场景无法正常运行（预览兜底 previewCustomPipelineFallback 原先只作用于预览/game-config，正式 build 不走）。设 0/false/off/no 关闭正式构建兜底',
+    },
+    webPipelineGeometryRendererGuard: {
+        key: 'COCOS_PERF_WEB_PIPELINE_GEOMETRY_RENDERER_GUARD',
+        defaultEnabled: true,
+        description: '修复场景编辑器/Game 视图每帧大量 Error: Method not implemented 及 update 阶段抛错打断后续渲染导致视口只见网格不见模型：4.0 自定义 RenderGraph 管线 WebPipeline（extends WebSetter）覆写了已废弃的 pipeline.geometryRenderer getter 为 throw new Error("Method not implemented.")，而工程扩展（StaticOcclusionCulling.debugDraw、world-cluster 等）在 update() 中访问 director.root.pipeline.geometryRenderer 抛错，阻断同一帧随后的渲染阶段。开启时经 /scripting/web-env 下发开关，loader.js 在 director BEGIN_FRAME 与 EVENT_RENDERER_INITED（均早于组件 updatePhase）把 WebPipeline 原型链上抛该错的 geometryRenderer getter 恢复为返回 this._geometryRenderer || null（所有调用方均有 if (!geometryRenderer) return 守卫；camera.geometryRenderer 完全不受影响）。设 0/false/off/no 恢复原 getter',
+    },
+    previewSplashLogoRestore: {
+        key: 'COCOS_PERF_PREVIEW_SPLASH_LOGO_RESTORE',
+        defaultEnabled: true,
+        description: '恢复预览与 PinK 内嵌运行场景启动时 Cocos logo 可见：1) 已安装场景编辑器预览中间件在 /preview/settings.js 返回前把 splashScreen.totalTime 硬编码覆写为 50ms（引擎 SplashScreen 按毫秒累加，首帧卡顿即在一两帧内销毁 splash），开启时在 CLI 生成的预览 settings（不含场景编辑器）的 splashScreen.totalTime 上挂可枚举 getter/setter 抬升到最小显示时长（默认 2000ms，可用 COCOS_PERF_PREVIEW_SPLASH_TOTAL_TIME 指定）；2) PinK 内嵌「运行场景」Game 视图（startPlayRuntime → startEditorRuntime({gameView:true})）走编辑器引擎（CC_EDITOR=true 且 game-config 无 splashScreen，引擎 SplashScreen.init 直接跳过）且画布被 HTML LoadingOverlay 覆盖，开启时经 /scripting/web-env 下发开关与时长，loader.js 在 gameView 加载引擎时显示同等时长的深色 Cocos logo 启动浮层后淡出。设 0/false/off/no 完全恢复原行为',
+    },
+    bundlePrebuiltPolyfills: {
+        key: 'COCOS_PERF_BUNDLE_PREBUILT_POLYFILLS',
+        defaultEnabled: true,
+        description: 'bundle release 包内使用打包期预生成的标准 polyfills 产物（dist/standalone/vendor/polyfills 下按 coreJs/asyncFunctions/targets 规范化哈希索引、SHA-256 校验的成品文本，打包期用原版 @cocos/build-polyfills 生成）：命中即直接写出目标文件，避免在纯 bundle 包中加载依赖 webpack4 现场编译 core-js 的 @cocos/build-polyfills/core-js-builder；未命中或预生成文件缺失/校验失败时打印告警并回退到运行时 createRequire 加载原版 @cocos/build-polyfills（非 bundle tsc dist 无预生成目录，直接走原路径）。设 0/false/off/no 关闭预生成查询完全走原路径',
+    },
     previewCustomPipelineFallback: {
         key: 'COCOS_PERF_PREVIEW_CUSTOM_PIPELINE_FALLBACK',
         defaultEnabled: true,

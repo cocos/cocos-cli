@@ -13,7 +13,15 @@ import { packMods } from '../../utils/pack-mods';
 import { CCEnvConstants } from './build-time-constants';
 import { isCjsInteropUrl, getCjsInteropTarget } from '@cocos/creator-programming-common';
 import { build as buildSystemJs } from '@cocos/module-system';
-import buildPolyfills from '@cocos/build-polyfills';
+import type buildPolyfills from '@cocos/build-polyfills';
+import { createRequire } from 'node:module';
+import { isPerfSwitchEnabled } from '../../../../../base/perf-switches';
+import {
+    computePolyfillPrebuiltKey,
+    getPolyfillPrebuiltDir,
+    sha256Text,
+    PolyfillPrebuiltManifest,
+} from '../../../../../base/polyfill-prebuilt';
 import { IBuildSystemJsOption, IPolyFills } from '../../../../@types';
 import { IAssetInfo, ModulePreservation, ITransformTarget } from '../../../../@types/protected';
 import minimatch from 'minimatch';
@@ -566,6 +574,44 @@ export async function buildSystemJsCommand(options: IBuildSystemJsOption) {
     });
 }
 
+async function tryReadPrebuiltPolyfill(opts: buildPolyfills.Options): Promise<string | null> {
+    const dir = getPolyfillPrebuiltDir();
+    const manifestPath = ps.join(dir, 'manifest.json');
+    if (!await pathExists(manifestPath)) {
+        // 非 bundle 的 tsc dist 没有预生成目录，安静走原路径
+        return null;
+    }
+    const key = computePolyfillPrebuiltKey(opts.coreJs, opts.asyncFunctions, opts.fetch);
+    try {
+        const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as PolyfillPrebuiltManifest;
+        const entry = manifest && manifest.entries ? manifest.entries[key] : undefined;
+        if (!entry) {
+            return null;
+        }
+        const content = await fs.readFile(ps.join(dir, entry.file), 'utf8');
+        if (sha256Text(content) !== entry.sha256) {
+            console.warn(`[buildPolyfills] prebuilt polyfill sha256 mismatch for key ${key}, falling back to source build`);
+            return null;
+        }
+        return content;
+    } catch (err) {
+        console.warn('[buildPolyfills] failed to read prebuilt polyfill cache, falling back to source build:', err);
+        return null;
+    }
+}
+
+function loadSourceBuildPolyfills(): (opts: buildPolyfills.Options) => Promise<boolean> {
+    const injectedRoot = (globalThis as { __COCOS_PKG_ROOT__?: string }).__COCOS_PKG_ROOT__;
+    const pkgRoot = injectedRoot || ps.resolve(__dirname, '..', '..', '..', '..', '..', '..', '..');
+    const runtimeRequire = createRequire(ps.join(pkgRoot, 'package.json'));
+    const mod = runtimeRequire('@cocos/build-polyfills');
+    const fn = (mod && mod.default) ? mod.default : mod;
+    if (typeof fn !== 'function') {
+        throw new Error('Source @cocos/build-polyfills export is not a function (cwd/node_modules fallback unavailable)');
+    }
+    return fn as (opts: buildPolyfills.Options) => Promise<boolean>;
+}
+
 export async function buildPolyfillsCommand(options: IPolyFills = {}, dest: string) {
 
     const leastRequiredCoreJsModules: string[] = [
@@ -596,7 +642,17 @@ export async function buildPolyfillsCommand(options: IPolyFills = {}, dest: stri
             targets: options.targets,
         };
     }
-    const hasPolyfill = await buildPolyfills(buildPolyfillsOptions);
+    if (isPerfSwitchEnabled('bundlePrebuiltPolyfills')) {
+        const prebuilt = await tryReadPrebuiltPolyfill(buildPolyfillsOptions);
+        if (prebuilt !== null) {
+            await fs.ensureDir(ps.dirname(dest));
+            await fs.writeFile(dest, prebuilt, 'utf8');
+            console.debug(`[buildPolyfills] using prebuilt polyfills bundle (dest=${dest})`);
+            return await pathExists(dest);
+        }
+        console.warn('[buildPolyfills] prebuilt polyfill miss for requested config, falling back to source @cocos/build-polyfills');
+    }
+    const hasPolyfill = await loadSourceBuildPolyfills()(buildPolyfillsOptions);
     // HACK buildPolyfills 返回值不对
     if (hasPolyfill && await pathExists(buildPolyfillsOptions.file)) {
         return true;

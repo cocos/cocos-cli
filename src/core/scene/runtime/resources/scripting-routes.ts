@@ -6,6 +6,7 @@ import path, { isAbsolute, join, relative } from 'path';
 import { pathExists, stat, readFile } from 'fs-extra';
 import { GlobalPaths } from '../../../../global';
 import { isPerfSwitchEnabled } from '../../../base/perf-switches';
+import { resolvePreviewSplashMinTotalTimeMs } from './splash-guard';
 
 import { readFileSync } from 'fs';
 import {
@@ -161,6 +162,9 @@ export const scriptingRoutes = [
                     sceneEditorStubFix: isPerfSwitchEnabled('sceneEditorStubFix'),
                     sceneEditorCceGlobalsFix: isPerfSwitchEnabled('sceneEditorCceGlobalsFix'),
                     previewCustomPipelineFallback: isPerfSwitchEnabled('previewCustomPipelineFallback'),
+                    webPipelineGeometryRendererGuard: isPerfSwitchEnabled('webPipelineGeometryRendererGuard'),
+                    previewSplashLogoRestore: isPerfSwitchEnabled('previewSplashLogoRestore'),
+                    previewSplashTotalTime: resolvePreviewSplashMinTotalTimeMs(),
                 });
             } catch (err) {
                 next(err);

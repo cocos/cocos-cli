@@ -1,6 +1,8 @@
 import type { IPreviewSettingsResult } from '../../../builder/@types/private/index';
 import { applyPreviewPipelineOverride } from '../../../engine/graphics-config';
+import { isPerfSwitchEnabled } from '../../../base/perf-switches';
 import { needsSavedLaunchScene } from './launch-scene';
+import { applyPreviewSplashTotalTimeGuard } from './splash-guard';
 
 /**
  * 动态预览的 settings 缓存。
@@ -197,6 +199,12 @@ async function generatePreviewSettings(startScene: string, sceneEditor: boolean)
     const rendering: any = (result as any)?.settings?.rendering;
     if (rendering && (rendering.effectSettingsPath || rendering.customPipeline)) {
         rendering.effectSettingsPath = '/scripting/engine/effect-settings';
+    }
+
+    // 预览扩展会在拿到 settings 后把 splashScreen.totalTime 覆写为 50ms 导致 Cocos 启动 logo 一闪而过；
+    // 仅浏览器预览按开关抬高最小显示时长，场景编辑器设置保持原样（编辑器引擎 EDITOR=true 本就不画 splash）。
+    if (!sceneEditor && isPerfSwitchEnabled('previewSplashLogoRestore')) {
+        applyPreviewSplashTotalTimeGuard((result as any)?.settings);
     }
 
     return result;

@@ -1,6 +1,7 @@
 'use strict';
 
 import { join, relative, dirname, format, parse } from 'path';
+import { createRequire } from 'node:module';
 import { exec } from 'child_process';
 import { statSync, readdirSync, existsSync, copyFileSync, writeFileSync } from 'fs';
 import { copy, ensureDirSync, readFile, rename } from 'fs-extra';
@@ -331,10 +332,27 @@ interface ICreateBundleOptions {
     debug?: boolean;
     sourceMap?: boolean;
 }
+
+function createRequireRuntime(): NodeRequire {
+    const pkgRoot = (globalThis as { __COCOS_PKG_ROOT__?: string }).__COCOS_PKG_ROOT__
+        || dirname(dirname(dirname(dirname(dirname(dirname(__dirname))))));
+    return createRequire(join(pkgRoot, 'package.json'));
+}
 export async function createBundle(src: string, dest: string, options?: ICreateBundleOptions) {
     return new Promise<void>((resolve, reject) => {
-        const babelify = require('babelify');
-        const browserify = require('browserify');
+        // browserify / babelify 依赖磁盘 node_modules 做浏览器 polyfill 解析，不经 esbuild 静态内联；
+        // 仅在真正调用 createBundle 时从包根 node_modules 加载，未安装时明确报错并打日志。
+        const runtimeRequire = createRequireRuntime();
+        let babelify: any;
+        let browserify: any;
+        try {
+            babelify = runtimeRequire('babelify');
+            browserify = runtimeRequire('browserify');
+        } catch (err) {
+            console.error('[builder-utils] createBundle requires browserify and babelify from host node_modules:', err);
+            reject(err);
+            return;
+        }
         const bundler = browserify(src);
         if (options && options.excludes) {
             options.excludes.forEach(function (path) {

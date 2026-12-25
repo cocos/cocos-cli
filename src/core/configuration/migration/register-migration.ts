@@ -1,5 +1,22 @@
 
 import { IMigrationTarget } from './types';
+import { GlobalPaths } from '../../../global';
+import { isPerfSwitchEnabled } from '../../base/perf-switches';
+import { getEngineRenderConfig } from '../../engine/dynamic-metadata';
+import { resolveLegacyEngineModuleSettings } from '../../engine/module-selection-normalize';
+
+function getRenderFeaturesForMigration(): Record<string, unknown> | undefined {
+    try {
+        const enginePath = GlobalPaths.enginePath;
+        if (!enginePath) {
+            return undefined;
+        }
+        return { ...getEngineRenderConfig(enginePath).features };
+    } catch (error) {
+        console.warn('[Migration] Failed to load engine render-config features for legacy module list normalization; group feature ids may remain unexpanded:', error);
+        return undefined;
+    }
+}
 
 /**
  * 获取迁移器注册数据列表
@@ -118,6 +135,15 @@ export function getMigrationList(): IMigrationTarget[] {
             }
             if (oldConfig.modules.graphics) {
                 res.graphics = oldConfig.modules.graphics;
+            }
+            if (isPerfSwitchEnabled('legacyModulesIncludeConfigFix') && !res.configs) {
+                const legacy = resolveLegacyEngineModuleSettings(oldConfig, getRenderFeaturesForMigration());
+                if (legacy.includeModules?.length && Array.isArray(oldConfig.modules.includeModules)) {
+                    res.includeModules = legacy.includeModules;
+                }
+                if (legacy.flags) {
+                    res.flags = legacy.flags;
+                }
             }
             return res;
         }

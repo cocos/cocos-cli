@@ -6,8 +6,25 @@ import { STANDALONE_DYN_THUNKS } from './standalone-dyn-modules-impl';
 const reqCache = new Map<string, NodeRequire>();
 const dynMisses: Record<string, number> = {};
 
+function getBundleDistRoot(): string {
+    const injected = (globalThis as { __COCOS_DIST_ROOT__?: string }).__COCOS_DIST_ROOT__;
+    return injected || path.resolve(__dirname, '..', '..');
+}
+
 function normKey(p: string): string {
     return path.resolve(p).replace(/\\/g, '/').toLowerCase();
+}
+
+/** 统一把候选路径换算为相对逻辑 dist 根的 posix 小写键，保证 bundle 产物拷到任意目录都能命中同一 thunk 表。 */
+function toThunkKey(p: string): string {
+    if (!p) return '';
+    const distRoot = path.resolve(getBundleDistRoot());
+    const abs = path.isAbsolute(p) ? path.resolve(p) : path.resolve(distRoot, p);
+    const rel = path.relative(distRoot, abs).replace(/\\/g, '/');
+    if (!rel || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) {
+        return normKey(p);
+    }
+    return rel.toLowerCase();
 }
 
 function getReq(fromFile: string): NodeRequire {
@@ -26,12 +43,17 @@ export function lookupStandalonePackModule<T>(pack: string, modulePath: string):
     if (fn) {
         return { found: true, value: fn() as T };
     }
-    // API / 动态模块可能经变量 modulePath 调用 requirePackModule，统一回查按绝对 dist 路径索引的惰性 thunk 表
-    const cliDistDir = path.resolve(__dirname, '..', '..');
-    const distCandidate = path.resolve(cliDistDir, ...cleanRel.split('/')) + '.js';
-    const pathFn = STANDALONE_DYN_THUNKS[normKey(distCandidate)];
-    if (pathFn) {
-        return { found: true, value: pathFn() as T };
+    // API / 动态模块可能经变量 modulePath 调用 requirePackModule，统一回查按相对 dist 路径索引的惰性 thunk 表（兼容目录型 modulePath 指向 index.js）
+    const segments = cleanRel.split('/');
+    const candidates = [
+        path.resolve(getBundleDistRoot(), ...segments) + '.js',
+        path.resolve(getBundleDistRoot(), ...segments, 'index.js'),
+    ];
+    for (const cand of candidates) {
+        const pathFn = STANDALONE_DYN_THUNKS[toThunkKey(cand)];
+        if (pathFn) {
+            return { found: true, value: pathFn() as T };
+        }
     }
     return { found: false };
 }
@@ -57,7 +79,7 @@ function lookupLexicalThunk(fromFile: string, spec: string): (() => unknown) | u
         path.join(base, 'index.js'),
     ];
     for (const candidate of candidates) {
-        const hit = STANDALONE_DYN_THUNKS[normKey(candidate)];
+        const hit = STANDALONE_DYN_THUNKS[toThunkKey(candidate)];
         if (hit) {
             return hit;
         }
@@ -89,13 +111,13 @@ export function dynRequireFromBundle(fromFile: string, spec: string): unknown {
     if (resolved.endsWith('.node')) {
         return req(spec);
     }
-    const hit = STANDALONE_DYN_THUNKS[normKey(resolved)];
+    const hit = STANDALONE_DYN_THUNKS[toThunkKey(resolved)];
     if (hit) {
         return hit();
     }
+    const distRoot = getBundleDistRoot().replace(/\\/g, '/').toLowerCase().replace(/\/$/, '');
     const normRes = resolved.replace(/\\/g, '/').toLowerCase();
-    const cliDistPrefix = path.resolve(__dirname, '..', '..').replace(/\\/g, '/').toLowerCase() + '/';
-    const isCliUnbundledDist = normRes.startsWith(cliDistPrefix) && !normRes.includes('/standalone/');
+    const isCliUnbundledDist = normRes.startsWith(distRoot + '/') && !normRes.includes('/standalone/');
     if (normRes.includes('/node_modules/') || isCliUnbundledDist) {
         const key = `${spec} <- ${fromFile} => ${resolved}`;
         dynMisses[key] = (dynMisses[key] ?? 0) + 1;

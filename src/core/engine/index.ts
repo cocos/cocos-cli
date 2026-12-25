@@ -5,11 +5,13 @@ import { existsSync, readdirSync, statSync } from 'fs';
 import { EngineInfo } from './@types/public';
 import type { IEngineConfig, IEngineProjectConfig, IInitEngineInfo, IJointTextureLayoutPreviewResult } from './@types/config';
 import type { CategoryDetail, IFeatureItem, IModuleConfig, IModuleItem, ModuleRenderConfig } from './@types/modules';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { GlobalPaths } from '../../global';
 import { selectEnginePath } from './selection';
 import { cloneDeep, mergeWith } from 'lodash';
-import { configurationRegistry, IBaseConfiguration } from '../configuration';
+import { configurationManager, configurationRegistry, IBaseConfiguration } from '../configuration';
+import { isPerfSwitchEnabled } from '../base/perf-switches';
+import { normalizeLegacyModuleList, resolveLegacyEngineModuleSettings, type LegacyEngineModuleSettings } from './module-selection-normalize';
 import { getEngineAssetSource } from './asset-source';
 import { getEngineDynamicConfigDefaults, getEngineRenderConfig, getLocalizedEngineRenderConfig } from './dynamic-metadata';
 import { translateEngineDisplayText } from './i18n';
@@ -97,6 +99,8 @@ class EngineManager implements IEngine {
     private _defaultConfig: IEngineConfig = this.createFallbackDefaultConfig();
     private _config: IEngineConfig = cloneDeep(this._defaultConfig);
     private _configInstance!: IBaseConfiguration;
+    private _renderFeatures: Record<string, unknown> = {};
+    private _legacyEngineModules: LegacyEngineModuleSettings = {};
 
     private get defaultConfig(): IEngineConfig {
         return cloneDeep(this._defaultConfig);
@@ -311,9 +315,12 @@ class EngineManager implements IEngine {
 
     private initModuleConfigCache(engineRoot: string) {
         try {
-            this.initRenderConfig2ModuleConfigCache(getEngineRenderConfig(engineRoot));
+            const renderConfig = getEngineRenderConfig(engineRoot);
+            this._renderFeatures = { ...renderConfig.features };
+            this.initRenderConfig2ModuleConfigCache(renderConfig);
         } catch (error) {
             // A missing or malformed custom-engine config must not leave a partially derived cache behind.
+            this._renderFeatures = {};
             this.moduleConfigCache = this.createModuleConfigCache();
             console.warn('[Engine] Failed to initialize engine module configuration from engine source.', error);
         }
@@ -436,6 +443,20 @@ class EngineManager implements IEngine {
             }),
         });
         this._configInstance = configInstance;
+        this._legacyEngineModules = {};
+        if (isPerfSwitchEnabled('legacyModulesIncludeConfigFix')) {
+            try {
+                const configPath = await configurationManager.getConfigPath();
+                const legacyEngineJsonPath = join(dirname(configPath), 'v2', 'packages', 'engine.json');
+                if (existsSync(legacyEngineJsonPath)) {
+                    const raw = JSON.parse(await fse.readFile(legacyEngineJsonPath, 'utf8')) as unknown;
+                    this._legacyEngineModules = resolveLegacyEngineModuleSettings(raw, this._renderFeatures);
+                }
+            } catch (error) {
+                console.warn('[Engine] Failed to read legacy settings/v2/packages/engine.json modules config:', error);
+                this._legacyEngineModules = {};
+            }
+        }
         const syncConfig = () => {
             const projectConfig = configInstance.getAll() || {};
             const mergedConfig = mergeWith(
@@ -455,6 +476,16 @@ class EngineManager implements IEngine {
                 }
                 if (!Object.prototype.hasOwnProperty.call(projectConfig, 'noDeprecatedFeatures')) {
                     mergedConfig.noDeprecatedFeatures = moduleConfig.noDeprecatedFeatures;
+                }
+            }
+            if (isPerfSwitchEnabled('legacyModulesIncludeConfigFix')) {
+                const hasProjectInclude = Object.prototype.hasOwnProperty.call(projectConfig, 'includeModules');
+                const hasSelectedInclude = !!(moduleConfig && Array.isArray(moduleConfig.includeModules) && moduleConfig.includeModules.length);
+                if (!hasProjectInclude && !hasSelectedInclude && this._legacyEngineModules.includeModules?.length) {
+                    mergedConfig.includeModules = [...this._legacyEngineModules.includeModules];
+                }
+                if (!Object.prototype.hasOwnProperty.call(projectConfig, 'flags') && this._legacyEngineModules.flags) {
+                    mergedConfig.flags = { ...(mergedConfig.flags || {}), ...this._legacyEngineModules.flags };
                 }
             }
             mergedConfig.macroConfig = ensureCustomPipelineMacroConfig(mergedConfig.macroConfig);
@@ -717,15 +748,18 @@ class EngineManager implements IEngine {
 
     /** 按引擎声明的环境限制筛选模块，并返回回退映射供构建流程提示用户。 */
     async filterEngineModules(includeModules: string[], env: StatsQuery.ConstantManager.ConstantOptions) {
+        const sourceModules = isPerfSwitchEnabled('legacyModulesIncludeConfigFix')
+            ? normalizeLegacyModuleList(includeModules, undefined, this._renderFeatures)
+            : includeModules;
         const limits = this.moduleConfigCache.envLimitModule;
         if (!Object.keys(limits).length) {
             // 没有环境限制时无需加载编译器，返回去重副本以保护调用方的模块数组。
-            return { includeModules: Array.from(new Set(includeModules)), moduleToFallBack: {} as Record<string, string> };
+            return { includeModules: Array.from(new Set(sourceModules)), moduleToFallBack: {} as Record<string, string> };
         }
         // 使用当前引擎的常量定义解析环境，避免自行推断平台能力而偏离引擎编译结果。
         const { StatsQuery } = await import('@cocos/ccbuild');
         const query = await StatsQuery.create(this._info.typescript.path);
-        return filterModulesByEnvironment(includeModules, limits, query.constantManager.genCCEnvConstants(env));
+        return filterModulesByEnvironment(sourceModules, limits, query.constantManager.genCCEnvConstants(env));
     }
 
     queryRenderConfig(): ModuleRenderConfig {
