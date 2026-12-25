@@ -4,6 +4,8 @@ const { lstatSync, realpathSync } = require('node:fs');
 const { basename, dirname, extname, isAbsolute, join, relative, sep } = require('node:path');
 const { readHook, emitHook } = require('./hook-io.cjs');
 
+const { projectSceneFormat } = require('../scripts/engine-selection.cjs');
+
 const hints = new Map([
     ['.scene', '重新打开场景，按稳定 ID 读回改动节点的父子关系、组件与资源引用。'],
     ['.prefab', '重新加载 Prefab，并用一个实例核对根节点、组件和实例覆盖。'],
@@ -40,7 +42,18 @@ function assetGuidance(event, project) {
             if (name && name !== '..' && !name.startsWith(`..${sep}`) && !isAbsolute(name)) kinds.add(kind);
         } catch { /* An unresolvable path cannot establish an edit in this project. */ }
     }
-    return [...hints].filter(([kind]) => kinds.has(kind)).map(([, hint]) => hint).join('');
+    const text = projectSceneFormat(project) === 'text';
+    const guidance = new Set();
+    for (const [kind, hint] of hints) {
+        if (!kinds.has(kind)) continue;
+        if (text && (kind === '.scene' || kind === '.prefab')) {
+            guidance.add('本工程使用文本格式，请改写对应的 .tscene/.tprefab，不要新增 JSON 场景或预制体。');
+        } else guidance.add(hint);
+    }
+    if (text && (kinds.has('.tscene') || kinds.has('.tprefab'))) {
+        guidance.add('未连接 MCP 时运行 cocos validate --project . --fix --json <file>。');
+    }
+    return [...guidance].join('');
 }
 
 if (require.main === module) {

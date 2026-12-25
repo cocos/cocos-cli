@@ -15,6 +15,10 @@ const required = [`${bundle}/setup.cjs`, `${bundle}/scripts/engine-update.cjs`, 
     `${bundle}/scripts/playtest-inputs.cjs`, `${bundle}/scripts/playtest-modules.cjs`, `${bundle}/scripts/playtest-templates.cjs`,
     `${bundle}/scripts/agent-update.cjs`, `${bundle}/scripts/agent-release.cjs`,
     `${bundle}/web-playtest/client.cjs`, `${bundle}/web-playtest/build-inputs.cjs`, `${knowledge}/SKILL.md`];
+const variants = knowledge + '/variants/text';
+for (const entry of fs.readdirSync(path.join(__dirname, '..', variants), { recursive: true })) {
+    if (entry.endsWith('.md')) required.push(variants + '/' + entry.split(path.sep).join('/'));
+}
 const releaseCollector = path.join(__dirname, '../workflow/release-files.js');
 const foreignDownload = 'static/tools/fixture-foreign-tool/binary';
 const repository = path.dirname(__dirname);

@@ -33,21 +33,47 @@ function releaseFiles(source, include) {
     return files;
 }
 
-// Read only distribution data on startup. A source checkout may move forward
-// without changing package.json. Ignore tests and Git line-ending conversions.
-function release(root) {
-    const cli = path.resolve(root, '../../..');
-    const manifest = path.join(cli, 'package.json');
+function markdownFiles(root, sceneFormat) {
+    const files = releaseFiles(root, name => name.endsWith('.md') && (!sceneFormat || !name.startsWith('variants/')));
+    if (sceneFormat === 'text') {
+        files.delete('references/pink-playtest.md');
+        const overlay = releaseFiles(path.join(root, 'variants/text'), name => name.endsWith('.md'));
+        for (const [name, file] of overlay) files.set(name, file);
+    }
+    if (sceneFormat && !files.has('SKILL.md')) throw new Error(`分发包缺少 SKILL.md：${root}`);
+    return files;
+}
+
+function older(before, after) {
+    const version = value => /^(\d+\.\d+\.\d+)(?:-([^+]+))?/.exec(value);
+    const a = version(before);
+    const b = version(after);
+    if (!a || !b) return false;
+    const compare = (x, y) => x.localeCompare(y, 'en', { numeric: true });
+    const main = compare(a[1], b[1]);
+    return main ? main > 0 : Boolean(b[2] && (!a[2] || compare(a[2], b[2]) > 0));
+}
+
+function releaseVersion(root) {
+    const manifest = path.resolve(root, '../../../package.json');
     const version = lstat(manifest)?.isFile() ? JSON.parse(fs.readFileSync(manifest, 'utf8')).version : 'local';
     if (typeof version !== 'string' || !/^[a-zA-Z0-9.+-]{1,64}$/.test(version)) throw new Error('CLI 版本无效');
+    return version;
+}
+
+// Read only distribution data on startup. A source checkout may move forward
+// without changing package.json. Ignore tests and Git line-ending conversions.
+function release(root, sceneFormat) {
+    const cli = path.resolve(root, '../../..');
+    const version = releaseVersion(root);
     const files = [];
-    function collect(folder, source, include) {
-        for (const [name, { data }] of releaseFiles(source, include)) {
+    function collect(folder, payload) {
+        for (const [name, { data }] of payload) {
             files.push([folder + '/' + name, sha(isUtf8(data) ? data.toString('utf8').replaceAll('\r\n', '\n') : data)]);
         }
     }
-    collect('docs', path.join(cli, 'static/game-agent', PACKAGE), name => name.endsWith('.md'));
-    for (const name of ['scripts', 'hooks', 'examples', 'web-playtest']) collect(name, path.join(root, name), toolFile);
+    collect('docs', markdownFiles(path.join(cli, 'static/game-agent', PACKAGE), sceneFormat));
+    for (const name of ['scripts', 'hooks', 'examples', 'web-playtest']) collect(name, releaseFiles(path.join(root, name), toolFile));
     for (const name of ['install.cjs', 'setup.cjs', 'legacy-web.cjs']) {
         const file = path.join(root, name);
         if (!lstat(file)?.isFile()) throw new Error('Agent 分发包不完整');
@@ -95,6 +121,8 @@ function installed(project, allowLegacy = false) {
     const data = JSON.parse(bytes.toString('utf8'));
     if (data?.format !== 1 || typeof data.web !== 'boolean' || typeof data.pinkDocs !== 'boolean'
         || typeof data.version !== 'string' || !/^[a-zA-Z0-9.+-]{1,64}$/.test(data.version)
+        || (data.formatConflicts !== undefined && (!Array.isArray(data.formatConflicts)
+            || data.formatConflicts.some(name => typeof name !== 'string' || !/^[a-zA-Z0-9_./-]+\.md$/.test(name))))
         || typeof data.digest !== 'string' || !/^[a-f0-9]{64}$/.test(data.digest)) throw new Error('保留无法识别的 Agent 安装记录');
     return { ...data, sceneFormat: receiptSceneFormat(data), hash: sha(bytes) };
 }
@@ -110,9 +138,10 @@ function registerDistribution(base, project, write = base.writeFile) {
 
 // The accepted distribution is independent of per-file ownership. A retained
 // local edit must neither become a shipped file nor trigger the next prompt.
-function record(base, project, previous, { version, digest }, { pinkDocs, web, sceneFormat }, write) {
+function record(base, project, previous, { version, digest }, { pinkDocs, web, sceneFormat, formatConflicts }, write) {
     registerDistribution(base, project, write);
-    const data = base.jsonBytes({ format: 1, version, digest, pinkDocs, web, sceneFormat });
+    const data = base.jsonBytes({ format: 1, version, digest, pinkDocs, web, sceneFormat,
+        formatConflicts: formatConflicts?.length ? formatConflicts : undefined });
     const hash = sha(data);
     if (previous?.hash !== hash) {
         write(base.checkedPath(project, RECORD), data, 0o644, previous?.hash ?? null);
@@ -120,4 +149,4 @@ function record(base, project, previous, { version, digest }, { pinkDocs, web, s
     return hash;
 }
 
-module.exports = { installed, receiptSceneFormat, record, registerDistribution, release, releaseFiles, toolFile };
+module.exports = { installed, markdownFiles, older, receiptSceneFormat, record, registerDistribution, release, releaseFiles, releaseVersion, toolFile };

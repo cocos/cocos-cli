@@ -145,6 +145,12 @@ describe('cocos agent install', () => {
         check('json');
     });
 
+    it('keeps standalone text tool visibility in sync with MCP authoring and editor-only sets', () => {
+        const index = require('../static/game-tools/cocos-game-development/scripts/capabilities.cjs');
+        expect([...index.HIDDEN_IN_TEXT].sort()).toEqual([...LIVE_SCENE_AUTHORING_TOOLS].sort());
+        expect([...index.EDITOR_PREVIEW_TOOLS].sort()).toEqual([...EDITOR_PREVIEW_TOOLS].sort());
+    });
+
     it.each([
         ['json', '', docsDir],
         ['text', 'settings/cocos.config.json', docsDir],
@@ -165,6 +171,10 @@ describe('cocos agent install', () => {
         const text = sceneFormat === 'text';
         const entry = layout === docsDir ? 'GUIDE.md' : 'SKILL.md';
         expect(existsSync(join(docs, entry))).toBe(true);
+        expect(result.stdout).toContain(layout + '/' + entry);
+        expect(result.stdout).toMatch(/Claude Code.*Codex.*cocos-cli MCP/);
+        if (text) expect(result.stdout).toContain('tscene-validate');
+        expect(existsSync(join(game, '.claude'))).toBe(false);
         expect(existsSync(join(docs, 'variants'))).toBe(false);
         expect(existsSync(join(docs, 'references/pink-playtest.md'))).toBe(!text);
         expect(existsSync(join(docs, 'references/tscene.md'))).toBe(text);
@@ -177,6 +187,16 @@ describe('cocos agent install', () => {
             if (text) {
                 expect(content).not.toMatch(/\.(scene|prefab)\b|pink-playtest\.md/);
                 expect(hidden.filter(tool => content.includes(tool))).toEqual([]);
+                for (const [, link] of content.matchAll(/\]\((?![a-z]+:)([^)]+)\)/gi)) {
+                    const [target, anchor] = link.split('#');
+                    const dest = target ? resolve(game, dirname(file), target) : join(game, file);
+                    expect({ file, link, exists: existsSync(dest) }).toEqual({ file, link, exists: true });
+                    if (anchor) {
+                        const headings = [...readFileSync(dest, 'utf8').matchAll(/^#+ (.+)$/gm)]
+                            .map(([, title]) => title.trim().toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, '').replace(/ /g, '-'));
+                        expect(headings).toContain(anchor);
+                    }
+                }
             } else {
                 expect(content).not.toMatch(/\.tscene\b|\.tprefab\b|tscene-validate|BuiltinPipelineSettings/);
             }

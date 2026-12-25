@@ -203,11 +203,15 @@ function projectEngineConfig(project) {
 }
 
 // Mirror core/tscene/format-registry. The legacy root config is pending migration.
-function projectSceneFormat(project) {
+function projectSceneFormat(project, { strict = false } = {}) {
     for (const name of ['settings/cocos.config.json', 'settings/v2/packages/project.json']) {
         let config;
-        try { config = readJson(path.join(project, name)); }
-        catch { continue; }
+        const file = path.join(project, name);
+        try { config = readJson(file); }
+        catch (error) {
+            if (strict && !missing(error)) throw new Error(`无法读取场景格式配置 ${file}：${error.message}`, { cause: error });
+            continue;
+        }
         for (const mode of [config?.sceneFormat, config?.project?.sceneFormat]) {
             if (mode === 'text' || mode === 'json') return mode;
         }

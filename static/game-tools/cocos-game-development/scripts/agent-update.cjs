@@ -7,7 +7,7 @@ const { createHash } = require('node:crypto');
 const { parseArgs } = require('node:util');
 const { get, put, STATE_FILE } = require('./engine-state.cjs');
 const { projectSceneFormat, readToolProfile, realPath } = require('./engine-selection.cjs');
-const { installed, release } = require('./agent-release.cjs');
+const { installed, older, release, releaseVersion } = require('./agent-release.cjs');
 const NOTICE = 'agent-update';
 const fingerprint = input => createHash('sha256').update(JSON.stringify(input)).digest('hex');
 const stale = '升级确认与当前版本不符，请重新运行 cocos agent update 并征得开发者确认。';
@@ -29,43 +29,51 @@ function distribution(project, expected) {
     return root;
 }
 
-function older(before, after) {
-    const version = value => /^(\d+\.\d+\.\d+)(?:-([^+]+))?/.exec(value);
-    const a = version(before);
-    const b = version(after);
-    if (!a || !b) return false;
-    const compare = (x, y) => x.localeCompare(y, 'en', { numeric: true });
-    const main = compare(a[1], b[1]);
-    return main ? main > 0 : Boolean(b[2] && (!a[2] || compare(a[2], b[2]) > 0));
-}
-
 function check(project, db, { automatic = false, confirm } = {}) {
     const before = installed(project, true);
     if (!before) {
         if (automatic) return;
         throw new Error('尚未登记 Agent 版本。首次安装请用 cocos agent install，旧项目请用 cocos agent install --upgrade。');
     }
+    const currentFormat = projectSceneFormat(project, { strict: true });
+    const formatChanged = currentFormat !== before.sceneFormat;
+    // These warnings are independent of the once-per-version prompt and must
+    // survive even when the registered CLI is offline.
+    if (automatic && formatChanged) {
+        console.log(`AGENT_FORMAT_MISMATCH ${before.sceneFormat} → ${currentFormat}，请运行 cocos agent update。`);
+    }
+    if (confirm === undefined && before.formatConflicts?.length) {
+        console.log(`AGENT_FORMAT_CONFLICT 请核对保留的定制文件 ${before.formatConflicts.join('、')}，处理后运行 cocos agent install --upgrade。`);
+    }
     const pending = get(db, NOTICE);
     if (confirm !== undefined && (!pending?.origin || pending.id !== confirm)) throw new Error(stale);
     const root = distribution(project, confirm === undefined ? undefined : pending.origin);
     const origin = fingerprint(root);
-    const target = release(root);
-    const currentFormat = projectSceneFormat(project);
-    const formatChanged = currentFormat !== before.sceneFormat;
+    // Older CLIs may have no variants/text tree to hash at all.
+    const version = releaseVersion(root);
+    const target = formatChanged && older(before.version, version) ? { version } : release(root, currentFormat);
+    const downgrade = older(before.version, target.version);
+    const available = !downgrade && (formatChanged || target.digest !== before.digest);
+    if (formatChanged && downgrade) {
+        if (pending?.origin === origin) put(db, NOTICE, null);
+        return `AGENT_OLDER_CLI ${before.version} (sceneFormat 已变更为 ${currentFormat}，请使用新版 CLI 执行 cocos agent update)`;
+    }
     const id = fingerprint([project, origin, before.digest, before.hash, target, currentFormat]).slice(0, 16);
-    const available = formatChanged || (target.digest !== before.digest && !older(before.version, target.version));
     if (confirm !== undefined) {
         if (!available || id !== confirm) throw new Error(stale);
         const base = require(path.join(root, 'install.cjs'));
         if (typeof base.planReleaseUpdate !== 'function') {
             throw new Error('所选分发 CLI 不支持升级失败回滚，请先更新该 CLI 并重新检查。');
         }
+        if (base.supportsSceneFormat !== true) {
+            throw new Error('分发 CLI 不支持 sceneFormat，请使用新版 CLI 执行 cocos agent update。');
+        }
         const plan = base.planReleaseUpdate(project, before, target, currentFormat);
         // No project writes until the entire dependency group has passed
         // preflight and the proposed release has been verified a second time.
-        const current = release(root);
+        const current = release(root, currentFormat);
         const previous = installed(project, true);
-        if (projectSceneFormat(project) !== currentFormat || current.digest !== target.digest || current.version !== target.version ||
+        if (projectSceneFormat(project, { strict: true }) !== currentFormat || current.digest !== target.digest || current.version !== target.version ||
             previous?.hash !== before.hash || previous?.digest !== before.digest) {
             throw new Error('升级检查期间版本发生变化，请重新检查。');
         }

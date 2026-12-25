@@ -123,7 +123,7 @@ function textBinding(scene, scripts) {
             const script = scripts.get(key.replace(/^\+/, '').split('~')[0]);
             if (!script || !(properties instanceof Map) || /^false$/i.test(properties.get('enabled'))) continue;
             if (match) return;
-            match = { script, location: clean === '.' ? root : root + '/' + clean };
+            match = { script, location: address, root };
         }
     }
     return match;
@@ -172,7 +172,10 @@ function singleBinding(project) {
         const relative = filename => path.relative(project, filename).split(path.sep).join('/');
         const scenePath = relative(scenes[0]);
         const scriptPath = relative(match.script);
-        if ([scenePath, scriptPath, match.location].every(value => PATH.test(value) && !value.includes('\n'))) {
+        if (text && NAME.test(match.root) && [scenePath, scriptPath, match.location.replace(/^\+/, '')].every(value => PATH.test(value))) {
+            return `场景 ${scenePath}（${match.root}）已挂载 ${scriptPath}，YAML 键 ${match.location}。`;
+        }
+        if (!text && [scenePath, scriptPath, match.location].every(value => PATH.test(value) && !value.includes('\n'))) {
             return `场景 ${scenePath} 已挂载 ${scriptPath}，节点 ${match.location}。`;
         }
     }

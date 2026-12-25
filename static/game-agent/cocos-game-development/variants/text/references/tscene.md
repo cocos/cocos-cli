@@ -2,13 +2,14 @@
 
 ## 编辑与验证
 
-1. 直接读写 `assets/` 下的 YAML 文件。保存文件即可，无需在编辑器中打开或保存场景。
+1. 直接读写 `assets/` 下的 YAML 文件。外部手改后，在校验或预览前先调用 `assets-refresh`，传 `{"dir":"db://assets"}`，等导入完成。
 2. 项目资源先写 `db://assets/...`，等导入完成后调用 `tscene-validate`，传 `{"files":["assets/Main.tscene"],"fix":true}`。工具在资源的 `.meta` 中分配别名，并把引用改为 `asset://<alias>`。子资源保留 `@spriteFrame` 等后缀。
 3. 内置资源直接写 `db://internal/...`，不追加 UUID。保留已有别名和工具生成的 `id`。
 4. 文本项目只用 `.tscene` 和 `.tprefab`。不要混入旧格式的 JSON 场景或预制体。
 
 每轮改动后检查 `diagnostics` 的文件、行号与字段路径，核对 `writtenFiles` 和 `touchedMetas`。
-处理导入失败后再验证，直到 `status` 为 `valid`。最后在[运行测试](web-playtest.md)中确认画面与交互。
+若 `refreshStatus` 为 `skipped`，查看 `refreshReason` 和 `refreshFailures`，恢复导入并刷新资产。`not-needed` 仅表示本次校验没有写入。
+`status` 为 `incomplete` 表示仍有未解析项。核对脚本导入后，用 `strict: true` 触发运行时解析。若仍不完整，报告未解析项和环境限制，避免重复调用。确认 `valid` 后在[运行测试](web-playtest.md)中检查画面与交互。
 
 ## 场景与脚本引用
 
@@ -146,7 +147,7 @@ View:
 
 ## 需要引擎计算的 14 个 MCP 工具
 
-按 `tools/list` 的参数结构传 `scenePath`，例如 `db://assets/Main.tscene`。工具自行读取文件。LOD 和多边形工具也接受 `.tprefab`，另传组件 `path`。
+用 `options` 包裹 `scenePath`，例如 `{"options":{"scenePath":"db://assets/Main.tscene"}}`，按 `tools/list` 补齐其他参数。工具自行读取文件。LOD 和多边形工具也接受 `.tprefab`，另传组件 `options.path`。
 
 | 目标 | 工具 |
 | --- | --- |
@@ -156,4 +157,4 @@ View:
 | LightFX 光照贴图 | `scene-query-lightmap-bake-info`、`scene-bake-lightmap`、`scene-clear-lightmap` |
 | ReflectionProbe 反射探针 | `scene-start-reflection-probe-bake`、`scene-bake-reflection-probe`、`scene-bake-reflection-probes`、`scene-clear-reflection-probes` |
 
-异步烘焙期间等待任务结束再编辑场景。收到 `SAVE_CONFLICT` 表示文件在计算期间被改动，本次结果未写入场景。重读文件并核对目标后重试。
+异步反射探针烘焙用 `scene-query-reflection-probe-bake` 跟踪任务，结束后再编辑场景。收到 `SAVE_CONFLICT` 表示文件在计算期间被改动，本次结果未写入场景。重读文件并确认路径和索引仍指向预期目标后重试。

@@ -138,6 +138,20 @@ test('Claude asset review deduplicates scoped hints and ignores files outside th
     }
 });
 
+test('Claude review redirects JSON edits and provides an offline validator in text games', t => {
+    const root = fixture(t);
+    fs.mkdirSync(join(root, 'settings'));
+    fs.writeFileSync(join(root, 'settings/cocos.config.json'), '{"sceneFormat":"text"}');
+    const hint = ext => assetGuidance({ hook_event_name: 'PostToolUse', tool_name: 'Edit',
+        tool_input: { file_path: join(root, 'assets/Main' + ext) } }, root);
+    for (const ext of ['.scene', '.prefab']) {
+        assert.equal(hint(ext), '本工程使用文本格式，请改写对应的 .tscene/.tprefab，不要新增 JSON 场景或预制体。');
+    }
+    for (const ext of ['.tscene', '.tprefab']) {
+        assert.match(hint(ext), /tscene-validate.*cocos validate --project \. --fix --json <file>/);
+    }
+});
+
 test('repeat read guard tracks text scenes and prefabs independently', t => {
     const root = fixture(t);
     const event = { cwd: root, session_id: 'text-reads' };

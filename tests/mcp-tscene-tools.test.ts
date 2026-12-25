@@ -81,6 +81,7 @@ describe('MCP tscene tool surface & tscene-convert dirty-scene guard', () => {
             projectPath = mkdtempSync(join(tmpdir(), 'cocos-mcp-validate-'));
             tempDirs.push(projectPath);
             mkdirSync(join(projectPath, 'assets'));
+            assets.assetDBManager = { ready: true, assetDBInfo: { assets: { target: join(projectPath, 'assets') } } };
             run = createTsceneMcpTools(projectPath).find(tool => tool.name === 'tscene-validate')!.handler;
         });
 
@@ -98,7 +99,7 @@ describe('MCP tscene tool surface & tscene-convert dirty-scene guard', () => {
                 return { status: 'valid', fixes: [] };
             });
             expect(await run({ fix: true })).toEqual({
-                status: 'valid', fixes: [],
+                status: 'valid', fixes: [], refreshStatus: 'refreshed',
                 writtenFiles: [scene, prefab, meta, prefab + '.meta'],
                 touchedMetas: [meta, prefab + '.meta'],
             });
@@ -117,6 +118,7 @@ describe('MCP tscene tool surface & tscene-convert dirty-scene guard', () => {
             expect(await run({ strict: true, fix: true })).toEqual({
                 status: 'error', message: 'validation interrupted', files: [], diagnostics: [], fixes: [],
                 writtenFiles: [scene, meta], touchedMetas: [meta],
+                refreshStatus: 'skipped', refreshReason: expect.stringContaining('failed'),
                 refreshFailures: [{ file: texture, message: 'refresh interrupted' }],
             });
             expect(mockRefreshAsset.mock.calls).toEqual([[join(projectPath, texture)], [join(projectPath, scene)]]);
@@ -133,6 +135,7 @@ describe('MCP tscene tool surface & tscene-convert dirty-scene guard', () => {
             try {
                 expect(await run({ fix: true })).toEqual({
                     status: 'invalid', writtenFiles: [meta], touchedMetas: [meta],
+                    refreshStatus: 'skipped', refreshReason: expect.stringContaining('unavailable'),
                     refreshFailures: [{ file: texture, message: 'pack unavailable' }],
                 });
                 expect(mockRefreshAsset).not.toHaveBeenCalled();
@@ -150,8 +153,28 @@ describe('MCP tscene tool surface & tscene-convert dirty-scene guard', () => {
                 onWrite(meta);
                 return { status: 'valid' };
             });
-            expect(await run({ fix: true })).toMatchObject({ writtenFiles: [meta], touchedMetas: [meta] });
+            const result = await run({ fix: true });
+            expect(result).toMatchObject({
+                writtenFiles: [meta], touchedMetas: [meta], refreshStatus: kind === 'symlink' ? 'refreshed' : 'skipped',
+            });
+            if (kind !== 'symlink') expect(result.refreshReason).toMatch(/AssetDB/);
             expect(mockRefreshAsset.mock.calls).toEqual(kind === 'symlink' ? [[join(projectPath, texture)]] : []);
+        });
+
+        test('reports a missing refresh function without losing written files', async () => {
+            const manager = assets.assetManager;
+            assets.assetManager = {};
+            validate.mockImplementationOnce(({ onWrite }: WriteOptions) => {
+                onWrite(scene);
+                return { status: 'valid' };
+            });
+            try {
+                expect(await run({ fix: true })).toMatchObject({
+                    writtenFiles: [scene], refreshStatus: 'skipped', refreshReason: expect.stringContaining('refreshAsset'),
+                });
+            } finally {
+                assets.assetManager = manager;
+            }
         });
 
         test('compares Windows mounts case-insensitively and normalizes drive-qualified write receipts', async () => {
@@ -186,13 +209,13 @@ describe('MCP tscene tool surface & tscene-convert dirty-scene guard', () => {
             }
         });
 
-        test('keeps read-only results unchanged and rethrows errors before the first write', async () => {
+        test('reports no refresh for read-only validation and rethrows errors before the first write', async () => {
             const report = { status: 'valid', files: [] };
             validate.mockReturnValueOnce(report);
-            expect(await run({})).toBe(report);
+            expect(await run({})).toEqual({ ...report, refreshStatus: 'not-needed' });
             validateStrict.mockRejectedValueOnce(new Error('validation failed'));
             await expect(run({ fix: true, strict: true })).rejects.toThrow('validation failed');
-            expect(await run({ fix: true })).toMatchObject({ writtenFiles: [], touchedMetas: [] });
+            expect(await run({ fix: true })).toMatchObject({ writtenFiles: [], touchedMetas: [], refreshStatus: 'not-needed' });
             expect(mockRefreshAsset).not.toHaveBeenCalled();
         });
     });

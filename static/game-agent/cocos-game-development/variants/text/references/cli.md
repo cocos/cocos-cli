@@ -12,6 +12,8 @@ cocos create --scene-format text --project "$PROJECT" --type 3d
 
 复用宿主发布的项目 MCP 地址。确认没有运行中的项目后端时，才单独执行 `cocos start-mcp-server --project "$PROJECT" --port 9527`。用 Streamable HTTP 连接启动输出中的回环地址 `MCP_URL`（含 `/mcp`）。握手后从 `tools/list` 核对工具名和 `inputSchema`。避免并发启动第二个写者，保留会话凭据在本机。
 
+以下示例适用于 macOS / Linux / Git Bash（POSIX）。Windows 的 cmd.exe / PowerShell 可直接运行无需传入 JSON 参数的 `cocos validate --project "<工程路径>" --fix --json assets/Main.tscene`。
+
 只有终端时，用 SDK 自带的客户端连接。支持项目发现的版本也可把 `--url "$MCP_URL"` 换为 `--project "$PROJECT"`。
 
 ```sh
@@ -22,11 +24,15 @@ cocos tools mcp --sdk-root "$SDK" --url "$MCP_URL" call tscene-validate --args '
 
 ## 编辑与校验
 
-直接按[文本场景与预制体](tscene.md)修改 YAML。新引用可写 `db://assets/...`，内置资产保留 `db://internal/...`。上面的 `tscene-validate` 调用会为项目资产分配别名并规范引用。把 `files` 换成实际改动的场景和预制体，省略时检查整个工程。
+直接按[文本场景与预制体](tscene.md)修改 YAML。外部手改后，校验或预览前先调用 `assets-refresh` 并等待导入完成。新引用可写 `db://assets/...`，内置资产保留 `db://internal/...`。上面的 `tscene-validate` 调用会为项目资产分配别名并规范引用。把 `files` 换成实际改动的场景和预制体，省略时检查整个工程。
 
 1. 检查 `status` 和 `diagnostics`。遇到 `invalid` 或 `error` 先处理首错。`incomplete` 表示仍有未解析项，核对脚本导入后加 `"strict":true` 复查。
-2. 回读 `writtenFiles` 和 `touchedMetas` 对应的变更。若有 `refreshFailures`，先恢复导入，再去掉 `fix` 复验。确认 `valid` 后仍需在预览中核对挂载、引用和画面。
+2. 回读 `writtenFiles` 和 `touchedMetas` 对应的变更。若 `refreshStatus` 为 `skipped`，查看 `refreshReason` 和 `refreshFailures`，恢复导入、刷新资产，再去掉 `fix` 复验。确认 `valid` 后仍需在预览中核对挂载、引用和画面。
 3. 独立 CLI 可运行 `cocos validate --project "$PROJECT" --fix --json assets/Main.tscene`。需要完整校验时使用 `--strict --require-complete`。
+
+## 把游戏脚本绑定到真实场景对象
+
+在文本工程中，用 [YAML 组件引用](tscene.md#场景与脚本引用)完成玩法示例的挂载步骤。以 `TapRound` 为例，在 `Canvas/Game` 下写入 `TapRound` 组件，字段 `target` 写成 `{$ref: {node: Canvas/Target, component: Button}}`。用同样的写法将 `restart` 指向 `Canvas/Restart` 的 `Button`，将 `scoreLabel` 指向 `Canvas/Score` 的 `Label`。按实际节点路径调整，刷新资产并校验后回读三个字段。
 
 ## 资产和导入
 

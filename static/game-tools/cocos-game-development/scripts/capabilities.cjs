@@ -41,17 +41,27 @@ const TEXT_TOPICS = {
 const TEXT_ALIASES = { scene: '场景', node: '节点', component: '组件', prefab: '预制体', postprocess: '后处理', 'post-process': '后处理' };
 // Installed tools run independently of the CLI. Mirror LIVE_SCENE_AUTHORING_TOOLS in src/mcp/project-mode.ts.
 const HIDDEN_IN_TEXT = new Set([
-    'scene-query-current', 'scene-open', 'scene-close', 'scene-save', 'scene-create', 'scene-reload',
+    'scene-open', 'scene-close', 'scene-save', 'scene-create', 'scene-reload',
     'scene-serialize-nodes', 'scene-create-nodes-by-serialized-data', 'scene-create-node-by-type',
     'scene-create-node-by-asset', 'scene-delete-node', 'scene-update-node', 'scene-query-node',
     'scene-add-component', 'scene-delete-component', 'scene-query-component', 'scene-set-component-property',
     'create-prefab-from-node', 'apply-prefab-changes', 'revert-prefab', 'unpack-prefab', 'is-prefab-instance',
 ]);
 
+// The standalone index has no host editor. Keep editor-only queries separate
+// from live authoring, just as shouldExposeDecoratorTool does.
+const EDITOR_PREVIEW_TOOLS = new Set([
+    'scene-query-current', 'scene-query-lod-group-relative-height', 'particle-query-play-info',
+    'particle-set-play-speed', 'particle-play', 'particle-pause', 'particle-stop', 'particle-restart',
+    'reference-image-query', 'reference-image-add', 'reference-image-delete', 'reference-image-select',
+    'reference-image-clear-binding', 'reference-image-set-visible', 'reference-image-refresh', 'reference-image-set-parameters',
+]);
+const TEXT_EDIT = '直接编辑 .tscene/.tprefab，再运行 tscene-validate。';
+
 function visibleTool(name, format) {
     if (!format) return true;
     if (name === 'tscene-convert') return false;
-    return format === 'text' ? !HIDDEN_IN_TEXT.has(name) : name !== 'tscene-validate';
+    return format === 'text' ? !HIDDEN_IN_TEXT.has(name) && !EDITOR_PREVIEW_TOOLS.has(name) : name !== 'tscene-validate';
 }
 
 const ID = '[A-Za-z_$][\\w$]*';
@@ -502,12 +512,19 @@ function main(argv = process.argv.slice(2)) {
         engine = boundRoot('engine', roots, warnings);
         cli = boundRoot('cli', roots, warnings);
     }
-    const format = project && projectSceneFormat(project);
+    // --cli and --engine select search roots independently of the game's format.
+    const formatRoot = project || (['settings/cocos.config.json', 'settings/v2/packages/project.json']
+        .some(file => isFile(path.resolve(file))) && process.cwd());
+    const format = formatRoot && projectSceneFormat(formatRoot);
+    const hidden = format === 'text' && !visibleTool(query.toLowerCase(), format);
     const index = kind === 'source' ? [] : inventory(engine, cli, project, warnings, boundApi, format);
     const counts = {};
     for (const row of index) counts[row.kind] = (counts[row.kind] || 0) + 1;
     let selected = index.filter(row => kind === 'all' || kind === row.kind);
-    if (query) {
+    if (hidden) {
+        selected = [];
+        warnings.push('文本模式下已隐藏该工具。' + TEXT_EDIT);
+    } else if (query) {
         const topics = format === 'text' ? TEXT_TOPICS : TOPICS;
         let topic = query.toLowerCase();
         if (format === 'text' && Object.hasOwn(TEXT_ALIASES, topic)) topic = TEXT_ALIASES[topic];
@@ -528,7 +545,7 @@ function main(argv = process.argv.slice(2)) {
     } else if (kind === 'all') {
         selected = selected.filter(row => ['feature', 'module', 'command', 'platform'].includes(row.kind));
     }
-    if (query && !selected.length) {
+    if (!hidden && query && !selected.length) {
         if (['mcp', 'command', 'platform'].includes(kind)) {
             if (project && !cli) warnings.push('尚无当前项目的 CLI 入口，用 --cli 指定实际安装目录。');
             warnings.push(ROUTES[kind]);
@@ -536,6 +553,15 @@ function main(argv = process.argv.slice(2)) {
     }
     const results = selected.slice(0, limit);
     const verify = Object.fromEntries(results.map(row => [row.kind, ROUTES[row.kind]]));
+    if (format === 'text') {
+        for (const row of results) {
+            if (row.kind !== 'source' && row.kind !== 'editor') continue;
+            verify[row.kind] = '源码和编辑器接口仅供参考。文本模式隐藏实时场景编辑工具。' + TEXT_EDIT;
+            if (/scene|prefab|component|node/i.test(path.basename(row.path) + ' ' + row.name + ' ' + row.detail)) {
+                row.detail += '（文本模式仅供查阅，' + TEXT_EDIT + '）';
+            }
+        }
+    }
     const roots = Object.fromEntries(Object.entries({ engine, cli, project }).filter(([, value]) => value));
     const sortedCounts = Object.fromEntries(Object.entries(counts).sort(([a], [b]) => compare(a, b)));
     if (values.json) {
@@ -559,4 +585,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { main, queryApi };
+module.exports = { main, queryApi, HIDDEN_IN_TEXT, EDITOR_PREVIEW_TOOLS };

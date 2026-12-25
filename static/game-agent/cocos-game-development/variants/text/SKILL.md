@@ -13,7 +13,7 @@ description: 在使用文本场景的 Cocos 工程中编辑 YAML 场景、预制
 | 任务 | 入口 |
 | --- | --- |
 | 场景、节点、组件引用、预制体和实例覆盖 | `--task text-scene` · [文本场景与预制体](references/tscene.md) |
-| 相机内置后处理（Bloom、Tone Mapping、FXAA） | `--task post-process` · [BuiltinPipelineSettings](references/tscene.md) |
+| 相机内置后处理（Bloom、Tone Mapping、FXAA） | `--task post-process` · [BuiltinPipelineSettings](references/tscene.md#相机内置后处理) |
 | 建项、连接 MCP、导入资产、烘焙与构建 | [CLI 和 MCP](references/cli.md) |
 | 空白 3D 项目的首个可玩回合 | `--task first-playable-3d` · [挂载与试玩](references/first-playable-3d.md) |
 | 输入、UI、物理和游戏逻辑 | `--task ui-buttons` 或 `--task keyboard-grid` · [玩法](references/gameplay.md) |
