@@ -25,6 +25,8 @@ export interface AssetImportRemapOptions {
     /** Absolute path to the target project's `assets/` directory. */
     assetsRoot: string;
     selections: readonly AssetImportSelection[];
+    /** Pair parents from the leaf upwards until either root. Copy missing directory sidecars only, preserving identity. Defaults to false. */
+    includeParentDirectoryMeta?: boolean;
     /** When false (default), any occupied destination asset or orphan `.meta` produces `TARGET_EXISTS`. When true, compatible destinations are replaced while preserving destination UUIDs/aliases/compatible sub-asset UUIDs. */
     overwrite?: boolean;
     /** Reject scene and prefab formats incompatible with the target project. Defaults to false. */
@@ -52,10 +54,12 @@ export interface AssetImportConflict {
 }
 
 export interface AssetImportPlannedFile {
-    /** Relative path under `sourceRoot`. */
+    /** Normalized slash-separated path relative to `sourceRoot`. */
     source: string;
-    /** Relative path under `assetsRoot`. */
+    /** Normalized slash-separated path relative to `assetsRoot`. */
     target: string;
+    /** Whether this file exists at preflight, independent of the global overwrite flag. */
+    operation: 'create' | 'overwrite';
     /** True when the asset or `.meta` payload was rewritten during remapping. */
     rewritten: boolean;
 }

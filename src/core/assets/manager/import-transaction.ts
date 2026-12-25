@@ -136,6 +136,9 @@ export async function installImport(
 ): Promise<void> {
     const undo: Array<() => Promise<void>> = [];
     const backups: string[] = [];
+    const writtenFiles: string[] = [];
+    const retained = new Set<string>();
+    let unverified: string | undefined;
     const id = randomUUID();
     let current = root;
     try {
@@ -161,15 +164,19 @@ export async function installImport(
             if (occupied.has(target)) {
                 await rename(path, backup);
                 backups.push(backup);
+                retained.add(backup);
                 undo.push(async () => {
                     if (rollbackConflict) throw new Error('Backup retained at ' + backup);
                     await restoreExclusive(backup, path);
+                    retained.delete(backup);
                 });
                 if (expected?.has(target) && (await hashImportFile(backup)) !== expected.get(target)) {
                     throw new ImportTargetChangedError(target);
                 }
             }
             await installExclusive(staged, path);
+            writtenFiles.push(target);
+            unverified = path;
             const ownedStat = await lstat(path, { bigint: true });
             const expectedSha256 = createHash('sha256').update(bytes).digest('hex');
             const quarantine = join(dirname(path), '.import-undo-' + id + '-' + undo.length);
@@ -178,16 +185,21 @@ export async function installImport(
                 await removeOwned(path, quarantine, ownedStat, BigInt(bytes.byteLength), expectedSha256);
                 rollbackConflict = false;
             });
+            unverified = undefined;
             await unlink(staged);
         }
     } catch (cause) {
         const errors: unknown[] = [];
+        if (unverified) errors.push(new Error('Cannot verify ownership of ' + unverified));
         for (const restore of undo.reverse()) {
             try { await restore(); } catch (error) { errors.push(error); }
         }
         if (cause instanceof ImportTargetChangedError && !errors.length) throw cause;
         const detail = errors.length ? ' (rollback incomplete: ' + errors.join(', ') + ')' : '';
-        throw new Error('Failed to install ' + current + detail, { cause });
+        const rollback = errors.length ? 'incomplete' : 'complete';
+        const backupPaths = [...retained];
+        const receipt = { writtenFiles, rollback, backupPaths };
+        throw Object.assign(new Error('Failed to install ' + current + detail + ' ' + JSON.stringify(receipt), { cause }), receipt);
     }
     for (const backup of backups) {
         try {

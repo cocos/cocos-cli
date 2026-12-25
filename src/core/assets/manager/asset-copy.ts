@@ -12,7 +12,7 @@ import type {
     AssetImportRefreshFailure, AssetImportApplyResult, AssetImportPlanSnapshot,
 } from '../@types/public';
 import utils from '../../base/utils';
-import { allocateFreshCopyAlias, isValidAlias, parseAssetAliasRef, readMetaAlias } from '../../tscene/alias';
+import { allocateFreshCopyAlias, isValidAlias, parseAssetAliasRef, readMetaAlias, readRawMetaAlias } from '../../tscene/alias';
 import {
     hashImportFile, importRoots, ImportTargetChangedError, installImport, inventory, validImportPath, within, type ImportInventory,
 } from './import-transaction';
@@ -746,6 +746,78 @@ function checkImportTargets(
     return new Set(directories.values());
 }
 
+// Ancestors provide directory identity only. Adding them to selections would also import siblings.
+function parentSidecars(
+    selections: AssetImportSelection[], source: ImportInventory, target: ImportInventory,
+    metas: Map<string, ImportMeta>, targetMetas: Map<string, ImportMeta>, reserved: Set<string>, report: ReportConflict,
+) {
+    const writes = new Map<string, string>();
+    const parents = new Map<string, string>();
+    const occupied = new Map([...target.entries.keys()].map(path => [path.toLowerCase(), path]));
+    const uuids = new Map<string, Set<string>>();
+    const aliases = new Map<string, Set<string>>();
+    function recordOwner(index: Map<string, Set<string>>, identity: string, path: string) {
+        const owners = index.get(identity);
+        if (owners) owners.add(path);
+        else index.set(identity, new Set([path]));
+    }
+    for (const [path, meta] of targetMetas) {
+        for (const uuid of identities(meta, path).values()) recordOwner(uuids, uuid, path);
+        const alias = readMetaAlias(meta);
+        if (alias) recordOwner(aliases, alias, path);
+    }
+    for (const item of selections) {
+        let from = item.source;
+        let to = item.target;
+        while (from.includes('/') && to.includes('/')) {
+            from = dirname(from);
+            to = dirname(to);
+            const sidecar = to + '.meta';
+            const existing = occupied.get(sidecar.toLowerCase());
+            const old = targetMetas.get(to);
+            if (existing && (existing !== sidecar || target.entries.get(to) !== 'directory' || !old
+                || old.importer !== 'directory' || identities(old, sidecar, report).size !== 1)) {
+                report('INVALID_META', sidecar, 'Expected a directory with a valid directory importer', existing);
+                continue;
+            }
+            const input = from + '.meta';
+            if (!source.entries.has(input)) continue;
+            const previous = parents.get(to);
+            if (previous && previous !== from) {
+                report('TARGET_COLLISION', sidecar, 'Different source parents map to one directory', previous);
+            }
+            if (previous) continue;
+            parents.set(to, from);
+            const meta = metas.get(from);
+            if (!meta || meta.importer !== 'directory' || identities(meta, input, report).size !== 1) {
+                report('INVALID_META', input, 'Expected directory importer without sub-assets');
+                continue;
+            }
+            if (old && old.uuid !== meta.uuid) {
+                report('DUPLICATE_UUID', sidecar, 'Incompatible directory UUID ' + meta.uuid, input);
+            }
+            for (const owner of uuids.get(meta.uuid) ?? []) {
+                if (owner !== to) report('DUPLICATE_UUID', sidecar, 'Repeated directory UUID ' + meta.uuid, owner);
+            }
+            recordOwner(uuids, meta.uuid, to);
+            const alias = readMetaAlias(meta);
+            if ((readRawMetaAlias(meta).present && !alias) || (alias && reserved.has(alias) && !aliases.has(alias))
+                || (old && (readMetaAlias(old) !== alias || (readRawMetaAlias(old).present && !alias)))) {
+                report('DUPLICATE_ALIAS', sidecar, 'Invalid or conflicting directory alias', input);
+            }
+            if (alias) {
+                for (const owner of aliases.get(alias) ?? []) {
+                    if (owner !== to) report('DUPLICATE_ALIAS', sidecar, 'Repeated directory alias ' + alias, owner);
+                }
+                recordOwner(aliases, alias, to);
+                reserved.add(alias);
+            }
+            if (!existing) writes.set(input, sidecar);
+        }
+    }
+    return writes;
+}
+
 export async function planAssetImportRemap(options: AssetImportRemapOptions): Promise<AssetImportPreflight> {
     const epoch = planEpoch;
     const conflicts: AssetImportConflict[] = [];
@@ -802,6 +874,9 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
     }
     const directories = checkImportTargets(selected, source, target, overwrite, report);
     const metas = readImportMetas(source, new Set(selected.keys()), report);
+    const parents = options.includeParentDirectoryMeta === true
+        ? parentSidecars(selections, source, target, metas, targetMetas, reserved, report)
+        : new Map<string, string>();
     const uuidMap = new Map<string, string>();
     const aliasMap = new Map<string, string>();
     const aliases = new Map<string, string>();
@@ -917,9 +992,11 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
     function add(from: string, to: string, body?: string | null) {
         const input = source.payloads.get(from)!;
         const bytes = body == null ? input : Buffer.from(body);
-        files.push({ source: from, target: to, rewritten: !bytes.equals(input) });
+        const operation = target.entries.has(to) ? 'overwrite' : 'create';
+        files.push({ source: from, target: to, operation, rewritten: !bytes.equals(input) });
         writes.set(to, bytes);
     }
+    for (const [from, to] of parents) add(from, to);
     async function rewriteText(text: string, to: string) {
         const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '';
         const body = text.slice(bom.length);
@@ -937,8 +1014,8 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
             if (scheme === 'asset') {
                 const alias = parseAssetAliasRef(value)!.alias;
                 internal = aliasMap.has(alias);
-                uncertain = internal && ambiguousAliases.has(alias);
-                if (!internal && !ambiguousAliases.has(alias)) {
+                uncertain = ambiguousAliases.has(alias);
+                if (!internal && !uncertain) {
                     sourceOwner = aliasOwners.get(alias);
                     targetUuid = targetAliasUuids.get(alias);
                 }

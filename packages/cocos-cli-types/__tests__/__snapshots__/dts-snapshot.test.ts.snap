@@ -860,6 +860,7 @@ export declare interface AssetImportExternalRef {
 export declare interface AssetImportPlannedFile {
     source: string;
     target: string;
+    operation: 'create' | 'overwrite';
     rewritten: boolean;
 }
 export declare type AssetImportPlanResult =
@@ -882,6 +883,7 @@ export declare interface AssetImportRemapOptions {
     sourceRoot: string;
     assetsRoot: string;
     selections: readonly AssetImportSelection[];
+    includeParentDirectoryMeta?: boolean;
     overwrite?: boolean;
     checkProjectFormat?: boolean;
 }
@@ -12450,6 +12452,7 @@ export declare interface AssetImportExternalRef {
 export declare interface AssetImportPlannedFile {
     source: string;
     target: string;
+    operation: 'create' | 'overwrite';
     rewritten: boolean;
 }
 export declare type AssetImportPlanResult =
@@ -12472,6 +12475,7 @@ export declare interface AssetImportRemapOptions {
     sourceRoot: string;
     assetsRoot: string;
     selections: readonly AssetImportSelection[];
+    includeParentDirectoryMeta?: boolean;
     overwrite?: boolean;
     checkProjectFormat?: boolean;
 }
