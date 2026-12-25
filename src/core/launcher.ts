@@ -99,6 +99,14 @@ export default class Launcher {
             newConsole.init(join(this.projectPath, 'temp', 'logs', 'cocos.log'), true);
             newConsole.record();
             await this.init();
+            if (isPerfSwitchEnabled('earlyWorkerPoolBootstrap')) {
+                try {
+                    const { startEarlyWorkerPoolCore } = await import('./assets/distributed/manager');
+                    startEarlyWorkerPoolCore(this.projectPath);
+                } catch (err) {
+                    console.warn(`[early-worker-pool] startEarlyWorkerPoolCore failed, fallback to normal pool start: ${(err as Error)?.message || String(err)}`);
+                }
+            }
             // 引擎、脚本、资源数据库
             await this.startPacks(IMPORT_PACKS);
             this._import = true;

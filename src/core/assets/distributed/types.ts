@@ -12,6 +12,7 @@ export interface DistributedWorkerInitPayload {
     poolConcurrency?: number;
     usePrescanSnapshot?: boolean;
     useLazyPrescanIndex?: boolean;
+    deferDbSetup?: boolean;
     macroDescriptors?: Array<{ key: string; descriptions: { en?: string; zh?: string }; default: string | number | boolean }>;
 }
 

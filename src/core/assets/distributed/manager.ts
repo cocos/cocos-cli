@@ -12,6 +12,7 @@ import { getSmallFbxPreconvertPromise, getEarliestFbxPreconvertPromise, isSmallF
 import { buildPrescanSnapshotEntries, writePrescanSnapshotAtomic, PrescanSnapshotData } from './prescan-snapshot';
 import { preparePoolJobMeta } from './job-meta-transfer';
 import {
+    DistributedDBInfoPayload,
     DistributedImportJob,
     DistributedImportResult,
     WorkerTimingSnapshot,
@@ -48,6 +49,90 @@ export function getFastDistributedPoolConcurrency(raw: string | undefined = proc
 
 type DistributedMode = 'legacy' | 'fast' | null;
 let activeMode: DistributedMode = null;
+let earlyPoolDeferringDbs = false;
+
+export interface DistributedPoolSizing {
+    cpusCount: number;
+    workerCount: number;
+    poolConcurrency: number;
+    maxInFlightPerWorker: number;
+    serialPipeline: boolean;
+    scaleWorkers: boolean;
+}
+
+export function getDistributedPoolSizing(fast: boolean, cpusCount: number): DistributedPoolSizing {
+    const scaleWorkers = fast && isPerfSwitchEnabled('distributedWorkerScale');
+    const workerCount = scaleWorkers ? getScaledFastDistributedWorkerCount(cpusCount) : getDistributedWorkerCount(fast);
+    const serialPipeline = fast && isPerfSwitchEnabled('fastDistributedSerialPipeline');
+    const poolConcurrency = serialPipeline ? 1 : (fast ? getFastDistributedPoolConcurrency() : 4);
+    const maxInFlightPerWorker = serialPipeline ? getSerialPipelineInflightDepth() : (fast ? poolConcurrency : 4);
+    return { cpusCount, workerCount, poolConcurrency, maxInFlightPerWorker, serialPipeline, scaleWorkers };
+}
+
+export function buildDistributedPoolPayload(
+    fast: boolean,
+    projectPath: string,
+    enginePath: string | undefined,
+    dbs: DistributedDBInfoPayload[],
+    sizing: DistributedPoolSizing,
+    options?: { deferDbSetup?: boolean },
+): DistributedWorkerInitPayload {
+    const payload: DistributedWorkerInitPayload = {
+        projectPath,
+        enginePath,
+        dbs,
+        readOnlyBoot: fast,
+        sharpConcurrency: fast ? Math.max(1, Math.min(8, Math.floor(sizing.cpusCount / Math.max(1, sizing.workerCount)))) : undefined,
+        poolConcurrency: fast ? sizing.poolConcurrency : undefined,
+    };
+    if (options?.deferDbSetup) {
+        payload.deferDbSetup = true;
+    }
+    return payload;
+}
+
+/**
+ * 在 launcher.init() 完成（Project.open 与 engine 选择已就绪）之后、engine 包 initEngine 之前提前拉起 worker 核心引导。
+ * 此阶段 init payload 不带 dbs 且 deferDbSetup=true，worker 只跑 readOnly 核心初始化，不发 ready；
+ * 等 assetDBManager.start() 调 startDistributedImport 时再下发 init-dbs 补齐数据库配置并完成 prescan 后发 ready。
+ */
+export function startEarlyWorkerPoolCore(projectPath: string): void {
+    if (!isPerfSwitchEnabled('earlyWorkerPoolBootstrap') || !isPerfSwitchEnabled('fastDistributedImport') || isPerfSwitchEnabled('distributedImport')) {
+        return;
+    }
+    if (activePool || activeMode) {
+        return;
+    }
+    if (isPerfSwitchEnabled('workerPrescanOverlap') || isPerfSwitchEnabled('workerPrescanSnapshot') || isPerfSwitchEnabled('workerLazyPrescanIndex')) {
+        console.warn('[early-worker-pool] skip early bootstrap because workerPrescanOverlap/workerPrescanSnapshot/workerLazyPrescanIndex is enabled; will use normal pool start');
+        return;
+    }
+    const enginePath = GlobalPaths.enginePath;
+    if (!projectPath || !enginePath) {
+        console.warn('[early-worker-pool] skip early bootstrap: projectPath or enginePath missing; will use normal pool start');
+        return;
+    }
+    let pool: DistributedImportPool | null = null;
+    try {
+        const cpusCount = typeof os.cpus === 'function' ? (os.cpus().length || 8) : 8;
+        const sizing = getDistributedPoolSizing(true, cpusCount);
+        const payload = buildDistributedPoolPayload(true, projectPath, enginePath, [], sizing, { deferDbSetup: true });
+        pool = new DistributedImportPool(sizing.workerCount, sizing.maxInFlightPerWorker, 60_000);
+        pool.start(payload);
+        activePool = pool;
+        earlyPoolDeferringDbs = true;
+        console.log(`[early-worker-pool] early pool forked workers=${sizing.workerCount} maxInFlightPerWorker=${sizing.maxInFlightPerWorker}`);
+    } catch (err) {
+        console.warn(`[early-worker-pool] early bootstrap failed, fallback to normal pool start: ${(err as Error)?.message || String(err)}`);
+        if (activePool === pool) {
+            activePool = null;
+        }
+        earlyPoolDeferringDbs = false;
+        if (pool) {
+            void pool.dispose().catch(disposeErr => console.warn(`[early-worker-pool] cleanup failed pool dispose error: ${(disposeErr as Error)?.message || String(disposeErr)}`));
+        }
+    }
+}
 
 interface DataManagerInternal {
     dataMap: Record<string, Record<string, unknown>>;
@@ -98,7 +183,11 @@ function createMissingSubAsset(meta: Record<string, unknown>, db: unknown): Virt
 
 export function startDistributedImport(assetDBManager: unknown): void {
     const mode: DistributedMode = isPerfSwitchEnabled('fastDistributedImport') ? 'fast' : (isPerfSwitchEnabled('distributedImport') ? 'legacy' : null);
-    if (!mode || activePool) {
+    if (!mode) {
+        return;
+    }
+    const reusingEarlyPool = Boolean(activePool && earlyPoolDeferringDbs);
+    if (activePool && !reusingEarlyPool) {
         return;
     }
     activeMode = mode;
@@ -116,24 +205,23 @@ export function startDistributedImport(assetDBManager: unknown): void {
     }));
     if (dbs.length === 0) {
         activeMode = null;
+        if (reusingEarlyPool && activePool) {
+            const orphan = activePool;
+            activePool = null;
+            earlyPoolDeferringDbs = false;
+            void orphan.dispose().catch(err => console.warn(`[early-worker-pool] dispose on empty dbs failed: ${(err as Error)?.message || String(err)}`));
+        }
         return;
     }
 
-    const cpusCount = typeof os.cpus === 'function' ? (os.cpus().length || 8) : 8;
-    const scaleWorkers = fast && isPerfSwitchEnabled('distributedWorkerScale');
-    const workerCount = scaleWorkers ? getScaledFastDistributedWorkerCount(cpusCount) : getDistributedWorkerCount(fast);
-    const serialPipeline = fast && isPerfSwitchEnabled('fastDistributedSerialPipeline');
-    const poolConcurrency = serialPipeline ? 1 : (fast ? getFastDistributedPoolConcurrency() : 4);
-    const maxInFlightPerWorker = serialPipeline ? getSerialPipelineInflightDepth() : (fast ? poolConcurrency : 4);
-    const payload: DistributedWorkerInitPayload = {
-        projectPath: Project.path,
-        enginePath: GlobalPaths.enginePath,
-        dbs,
-        readOnlyBoot: fast,
-        sharpConcurrency: fast ? Math.max(1, Math.min(8, Math.floor(cpusCount / Math.max(1, workerCount)))) : undefined,
-        poolConcurrency: fast ? poolConcurrency : undefined,
-    };
-    if (fast && isPerfSwitchEnabled('macroPrecomputedForWorkers')) {
+    const sizing = getDistributedPoolSizing(fast, typeof os.cpus === 'function' ? (os.cpus().length || 8) : 8);
+    const workerCount = sizing.workerCount;
+    const poolConcurrency = sizing.poolConcurrency;
+    const maxInFlightPerWorker = sizing.maxInFlightPerWorker;
+    const serialPipeline = sizing.serialPipeline;
+    const scaleWorkers = sizing.scaleWorkers;
+    const payload = buildDistributedPoolPayload(fast, Project.path, GlobalPaths.enginePath, dbs, sizing);
+    if (!reusingEarlyPool && fast && isPerfSwitchEnabled('macroPrecomputedForWorkers')) {
         try {
             const { getOrCollectMacroDescriptors } = require('../../engine/dynamic-metadata') as typeof import('../../engine/dynamic-metadata');
             payload.macroDescriptors = getOrCollectMacroDescriptors(GlobalPaths.enginePath);
@@ -157,23 +245,29 @@ export function startDistributedImport(assetDBManager: unknown): void {
         if (drift > 100) loopLag.over100MsSum += drift - 100;
     }, 100);
     lagTimer.unref?.();
-    const usePrescanSnapshot = fast && isPerfSwitchEnabled('workerPrescanSnapshot');
+    const usePrescanSnapshot = !reusingEarlyPool && fast && isPerfSwitchEnabled('workerPrescanSnapshot');
     if (usePrescanSnapshot) {
         payload.usePrescanSnapshot = true;
     }
-    const useLazyPrescanIndex = fast && isPerfSwitchEnabled('workerLazyPrescanIndex');
+    const useLazyPrescanIndex = !reusingEarlyPool && fast && isPerfSwitchEnabled('workerLazyPrescanIndex');
     if (useLazyPrescanIndex) {
         payload.useLazyPrescanIndex = true;
     }
     const buildSnapshotOnMain = usePrescanSnapshot || useLazyPrescanIndex;
-    const pool = new DistributedImportPool(workerCount, maxInFlightPerWorker, fast ? 60_000 : undefined);
+    const pool = reusingEarlyPool && activePool ? activePool : new DistributedImportPool(workerCount, maxInFlightPerWorker, fast ? 60_000 : undefined);
     if (serialPipeline) {
         console.log(`[serial-pipeline] enabled depth=${maxInFlightPerWorker} workerSerial=${poolConcurrency} workerCount=${workerCount}`);
     }
     if (scaleWorkers) {
         console.log(`[distributed-worker-scale] workerCount=${workerCount} poolConcurrency=${poolConcurrency} sharpConcurrency=${payload.sharpConcurrency}`);
     }
-    pool.start(payload);
+    if (reusingEarlyPool) {
+        earlyPoolDeferringDbs = false;
+        pool.sendControlToAll({ type: 'init-dbs', dbs });
+        console.log(`[early-worker-pool] delivered deferred dbs to early pool dbCount=${dbs.length} workerCount=${workerCount}`);
+    } else {
+        pool.start(payload);
+    }
     activePool = pool;
 
     if (buildSnapshotOnMain) {
@@ -410,6 +504,7 @@ export async function stopDistributedImport(): Promise<void> {
     const finishedMode = activeMode;
     activePool = null;
     activeMode = null;
+    earlyPoolDeferringDbs = false;
     if (pool) {
         if (isPerfSwitchEnabled('distributedIpcLean')) {
             try {

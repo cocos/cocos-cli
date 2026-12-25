@@ -242,6 +242,10 @@ async function bootWorker(payload: DistributedWorkerInitPayload): Promise<void> 
     await import('../asset-handler/assets/fbx');
     await import('../asset-handler/assets/gltf');
 
+    if (payload.deferDbSetup) {
+        return;
+    }
+
     for (const rec of payload.dbs) {
         setupWorkerDB(rec);
     }
@@ -442,6 +446,8 @@ async function prescanAllDbsWithLazyIndex(): Promise<void> {
 }
 
 let bootPromise: Promise<void> | null = null;
+let bootPayload: DistributedWorkerInitPayload | null = null;
+let deferredDbBootDone = false;
 
 process.on('disconnect', () => {
     process.exit(0);
@@ -459,7 +465,7 @@ async function runAndReply(job: DistributedImportJob): Promise<void> {
 let serialJobChain: Promise<void> = Promise.resolve();
 let workerPoolConcurrency = 1;
 
-process.on('message', (msg: { type: string; payload?: DistributedWorkerInitPayload; job?: DistributedImportJob; path?: string }) => {
+process.on('message', (msg: { type: string; payload?: DistributedWorkerInitPayload; job?: DistributedImportJob; path?: string; dbs?: DistributedWorkerInitPayload['dbs'] }) => {
     if (msg.type === 'get-timing') {
         try {
             process.send?.({ type: 'timing-report', timing: { ...workerTiming, pid: process.pid } });
@@ -470,10 +476,49 @@ process.on('message', (msg: { type: string; payload?: DistributedWorkerInitPaylo
     }
     if (msg.type === 'prescan-snapshot') {
         resolvePrescanSnapshot(msg.path || '');
+    } else if (msg.type === 'init-dbs' && msg.dbs) {
+        const dbsList = msg.dbs;
+        void (async () => {
+            try {
+                if (deferredDbBootDone) {
+                    console.warn('[early-worker-pool] duplicate init-dbs received, ignoring');
+                    return;
+                }
+                deferredDbBootDone = true;
+                if (!bootPayload) {
+                    throw new Error('init-dbs received before init payload');
+                }
+                if (bootPromise) {
+                    await bootPromise;
+                }
+                bootPayload.dbs = dbsList;
+                for (const rec of dbsList) {
+                    setupWorkerDB(rec);
+                }
+                const tPre0 = Date.now();
+                if (isPerfSwitchEnabled('workerLazyPrescanIndex')) {
+                    await prescanAllDbsWithLazyIndex();
+                } else if (bootPayload.usePrescanSnapshot) {
+                    await prescanAllDbsWithSnapshot();
+                } else {
+                    await Promise.all([...workerDbs.values()].map(db => prescanDbIndex(db)));
+                }
+                workerTiming.prescanMs = Date.now() - tPre0;
+                workerTiming.bootMs = Date.now() - tStart;
+                process.send?.({ type: 'ready' });
+            } catch (err) {
+                const error = err instanceof Error ? err : new Error(String(err));
+                console.error(`[early-worker-pool] deferred db setup failed: ${error.stack || error.message}`);
+                process.send?.({ type: 'boot-error', error: error.message || String(error) });
+            }
+        })();
     } else if (msg.type === 'init' && msg.payload && !bootPromise) {
         workerPoolConcurrency = msg.payload.poolConcurrency ?? (msg.payload.readOnlyBoot ? 2 : 1);
+        bootPayload = { ...msg.payload };
         bootPromise = bootWorker(msg.payload).then(async () => {
-            process.send?.({ type: 'ready' });
+            if (!msg.payload?.deferDbSetup) {
+                process.send?.({ type: 'ready' });
+            }
         }).catch((error) => {
             process.send?.({ type: 'boot-error', error: error instanceof Error ? error.stack || error.message : String(error) });
         });
