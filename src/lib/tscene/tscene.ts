@@ -11,7 +11,7 @@ import {
     type AppliedFix, type Diagnostic, type FileReport, projectValidatableFiles, validate, validateStrict,
 } from '../../core/tscene/validation';
 import { conversionRecoveryError, convertAssets } from '../../core/tscene/convert';
-import { ProjectBackendError, withProjectConversionAccess } from '../../core/project-backend/ownership';
+import { assertNoLiveProjectConversion, ProjectBackendError, withProjectConversionAccess } from '../../core/project-backend/ownership';
 import {
     claimPendingConversion, getPendingProjectFormatConversion, pendingConversionFailure, pendingConversionResult,
     type ConsumePendingConversionOptions, type PendingProjectFormatConversionRequest, type PendingProjectFormatConversionResult,
@@ -260,11 +260,23 @@ export function convertProject(projectPath: string, options: ConvertProjectOptio
     );
 }
 
-function pendingRecovery(projectPath: string): PendingProjectFormatConversionResult | null {
+function pendingAccessDenied(error: ProjectBackendError, request: PendingProjectFormatConversionRequest | null, requestCleared = false) {
+    return pendingConversionResult(request, requestCleared, {
+        committed: false, status: 'error', files: [], diagnostics: [], message: `${error.code}: ${error.message}`,
+    }, false);
+}
+
+function pendingRecovery(
+    projectPath: string, request: PendingProjectFormatConversionRequest | null, ownMarker?: string,
+): PendingProjectFormatConversionResult | null {
     try {
+        assertNoLiveProjectConversion(projectPath, ownMarker);
         const result = conversionRecoveryError(projectPath);
+        // A peer may have acquired access between the read-only check and the directory scan.
+        if (result && !ownMarker) assertNoLiveProjectConversion(projectPath);
         return result ? pendingConversionResult(null, false, result, false) : null;
     } catch (error) {
+        if (error instanceof ProjectBackendError && error.code === 'PROJECT_CONVERTING') return pendingAccessDenied(error, request);
         // An inaccessible temp directory cannot establish that startup is safe.
         const failure = pendingConversionFailure(error);
         return { ...failure, startup: { ...failure.startup, action: 'block' } };
@@ -279,17 +291,17 @@ export async function consumePendingProjectFormatConversion(
     let requestCleared = false;
     try {
         request = getPendingProjectFormatConversion(projectPath);
-        if (!request) return pendingRecovery(projectPath);
+        if (!request) return pendingRecovery(projectPath, null);
         // Only Launcher supplies the private token for its reserved initialization lease.
         const { enginePath, launcherToken }: ConsumePendingConversionOptions & { launcherToken?: symbol } = options;
         // Host callbacks must not inherit permission to start another synchronous migration.
         const onProgress = options.onProgress && AsyncLocalStorage.bind(options.onProgress);
-        return await withProjectConversionAccess(projectPath, async () => {
+        return await withProjectConversionAccess(projectPath, async ownMarker => {
             // Keep any new request queued while an earlier migration requires recovery.
-            const blocked = pendingRecovery(projectPath);
+            const blocked = pendingRecovery(projectPath, request, ownMarker);
             if (blocked) return blocked;
             const claimed = claimPendingConversion(projectPath);
-            if (!claimed) return pendingRecovery(projectPath);
+            if (!claimed) return pendingRecovery(projectPath, null, ownMarker);
             request = claimed;
             requestCleared = true;
             await prepareTsceneMetadata(projectPath, { enginePath });
@@ -305,13 +317,10 @@ export async function consumePendingProjectFormatConversion(
             return pendingConversionResult(claimed, requestCleared, result, commitStarted);
         }, launcherToken);
     } catch (error) {
-        const blocked = pendingRecovery(projectPath);
+        if (error instanceof ProjectBackendError && error.code === 'PROJECT_CONVERTING') return pendingAccessDenied(error, request);
+        const blocked = pendingRecovery(projectPath, request);
         if (blocked) return blocked;
-        if (error instanceof ProjectBackendError && (error.code === 'PROJECT_BUSY' || error.code === 'PROJECT_CONVERTING')) {
-            return pendingConversionResult(request, requestCleared, {
-                committed: false, status: 'error', files: [], diagnostics: [], message: `${error.code}: ${error.message}`,
-            }, false);
-        }
+        if (error instanceof ProjectBackendError && error.code === 'PROJECT_BUSY') return pendingAccessDenied(error, request, requestCleared);
         return pendingConversionFailure(error, request, requestCleared);
     }
 }

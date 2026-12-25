@@ -26,6 +26,7 @@ export type ConversionStartupReason =
     | 'committed'
     | 'already-satisfied'
     | 'blocked-preflight'
+    | 'project-converting'
     | 'rolled-back'
     | 'recovery-required'
     | 'error';
@@ -51,13 +52,15 @@ export interface PendingProjectFormatConversionResult {
 /** A clean startup has no pending result. All other decisions are made at consumption time. */
 export function getConversionStartupDisposition(result: PendingProjectFormatConversionResult | null): ConversionStartupDisposition {
     if (!result) return { action: 'continue', reason: 'clean' };
-    // Older hosts may have persisted a result before startup dispositions were available.
-    return result.startup ?? startupDisposition(result.outcome, result.result, Boolean(result.result.migration));
+    // Older hosts omitted the disposition or treated a live converter like an ordinary preflight failure.
+    if (result.startup && (result.startup.action === 'block' || result.startup.reason !== 'blocked-preflight')) return result.startup;
+    return startupDisposition(result.outcome, result.result, Boolean(result.result.migration));
 }
 
 function startupDisposition(outcome: PendingConversionOutcome, result: ConvertResult, commitStarted: boolean): ConversionStartupDisposition {
     if (outcome === 'committed' || outcome === 'already-satisfied') return { action: 'continue', reason: outcome };
     const { message } = result;
+    if (message?.startsWith('PROJECT_CONVERTING:')) return { action: 'block', reason: 'project-converting', message };
     if (outcome === 'blocked-preflight') return { action: 'continue', reason: outcome, message };
     if (hasConversionRecovery(result)) {
         const { journalPath, backupDir } = result;

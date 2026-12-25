@@ -6,7 +6,7 @@ import { Configuration, Project, TScene } from '../src/lib';
 
 const enginePath = resolve(__dirname, '../packages/engine');
 const previewOptions = { enginePath, to: 'text', requireComplete: true, dryRun: true } as const;
-const empty = { scenes: 0, prefabs: 0, references: 0, referenceFiles: 0, configFiles: 0, configOnly: false };
+const empty = { scenes: 0, prefabs: 0, references: 0, referenceFiles: 0, metaFiles: 0, configFiles: 0, configOnly: false };
 
 describe('public scene conversion startup contract', () => {
     let root: string;
@@ -61,7 +61,7 @@ describe('public scene conversion startup contract', () => {
         const refs = join(root, 'assets/refs.anim');
         writeFileSync(refs, JSON.stringify(['db://assets/Main.scene', 'db://assets/Enemy.prefab', 'db://assets/Main.scene']));
         const plan = preview();
-        expect(plan.summary).toEqual({ scenes: 1, prefabs: 1, references: 3, referenceFiles: 1, configFiles: 1, configOnly: false });
+        expect(plan.summary).toEqual({ scenes: 1, prefabs: 1, references: 3, referenceFiles: 1, metaFiles: 0, configFiles: 1, configOnly: false });
         expect(preview().planId).toBe(plan.planId);
         const request = TScene.requestProjectFormatConversion(root, { to: 'text', expectedPlanId: plan.planId });
         expect(TScene.getPendingProjectFormatConversion(root)?.expectedPlanId).toBe(plan.planId);
@@ -126,6 +126,56 @@ describe('public scene conversion startup contract', () => {
         expect(preview().planId).not.toBe(refs.planId);
     });
 
+    it('requires a new plan when a referenced asset loses its alias or its staged metadata changes', () => {
+        scene();
+        const image = join(root, 'assets/hero.png');
+        const uuid = '11111111-1111-4111-8111-111111111111';
+        const frame = uuid + '@spriteFrame';
+        const meta = {
+            importer: 'image', uuid,
+            subMetas: { spriteFrame: { id: 'spriteFrame', name: 'spriteFrame', importer: 'sprite-frame', uuid: frame } },
+        };
+        writeFileSync(image, 'image');
+        writeFileSync(image + '.meta', JSON.stringify({ ...meta, userData: { alias: 'hero' } }));
+        const data = JSON.parse(readFileSync(source, 'utf8'));
+        data[1]._components = [{ __id__: 2 }];
+        data.push({ __type__: 'cc.Sprite', node: { __id__: 1 }, _spriteFrame: { __uuid__: frame } });
+        writeFileSync(source, JSON.stringify(data));
+        const original = preview();
+        expect(original.summary?.metaFiles).toBe(0);
+        writeFileSync(image + '.meta', JSON.stringify(meta));
+        const changed = preview();
+        expect(changed.summary?.metaFiles).toBe(1);
+        expect(changed.planId).not.toBe(original.planId);
+        expect(preview().planId).toBe(changed.planId);
+        expect(TScene.convertProject(root, { enginePath, expectedPlanId: original.planId })).toMatchObject({
+            committed: false, message: expect.stringMatching(/^STALE_CONVERSION_PLAN:/),
+            migration: { planId: changed.planId, stalePlan: true, summary: { metaFiles: 1 } },
+        });
+        writeFileSync(image + '.meta', JSON.stringify(meta, null, 2));
+        expect(TScene.convertProject(root, { enginePath, expectedPlanId: changed.planId })).toMatchObject({
+            committed: false, migration: { stalePlan: true, summary: { metaFiles: 1 } },
+        });
+        expect(existsSync(target)).toBe(false);
+        expect(readFileSync(image + '.meta', 'utf8')).toBe(JSON.stringify(meta, null, 2));
+    });
+
+    it.each([true, false])('rejects expectedPlanId outside a whole-project migration (inPlace %s)', inPlace => {
+        scene();
+        const out = join(root, 'out.tscene');
+        const result = TScene.convert(root, {
+            enginePath, inPlace, target: 'assets/Main.scene', expectedPlanId: 'unexpected', out: inPlace ? undefined : out,
+        });
+        expect(result).toMatchObject({
+            committed: false, status: 'error',
+            message: 'expectedPlanId is only supported for whole-project in-place conversions',
+        });
+        expect(existsSync(source)).toBe(true);
+        expect(existsSync(target)).toBe(false);
+        expect(existsSync(out)).toBe(false);
+        expect(existsSync(join(root, 'temp'))).toBe(false);
+    });
+
     it('counts legacy scenes and reference-only config edits in both directions', () => {
         scene();
         const legacy = join(root, 'assets/Main.fire');
@@ -175,6 +225,80 @@ describe('public scene conversion startup contract', () => {
         await expect(TScene.consumePendingProjectFormatConversion(root)).resolves.toMatchObject({
             startup: { action: 'block', reason: 'recovery-required', recovery: { backupDir } },
         });
+    });
+
+    it('finds surviving destinations through a project symlink and excludes paths outside assets', () => {
+        const linked = join(root, 'linked');
+        fs.symlinkSync(root, linked, 'junction');
+        mkdirSync(join(root, 'temp'));
+        writeFileSync(target, 'partial');
+        writeFileSync(target + '.meta', '{}');
+        const journalPath = join(linked, 'temp/tscene-convert-journal-interrupted.json');
+        const to = join(linked, 'assets/Main.tscene');
+        writeFileSync(journalPath, JSON.stringify({ status: 'pending', plan: [{ to }, { to: config }] }));
+        expect(TScene.checkProjectFormatConversionRecovery(linked)).toEqual({ journalPath, writtenFiles: [to, to + '.meta'] });
+    });
+
+    it('ignores only the committed run after a crash before cleanup', async () => {
+        const temp = join(root, 'temp');
+        const backupDir = join(temp, 'tscene-convert-backup-a');
+        mkdirSync(backupDir, { recursive: true });
+        writeFileSync(target, 'live');
+        writeFileSync(target + '.meta', '{}');
+        writeFileSync(join(temp, 'tscene-convert-journal-a.json'), JSON.stringify({
+            status: 'committed', backupDir, plan: [{ to: target }], writtenFiles: [target, target + '.meta'],
+        }));
+        expect(TScene.checkProjectFormatConversionRecovery(root)).toBeNull();
+        expect(TScene.getConversionStartupDisposition(await TScene.consumePendingProjectFormatConversion(root)))
+            .toEqual({ action: 'continue', reason: 'clean' });
+        const journalPath = join(temp, 'tscene-convert-journal-b.json');
+        writeFileSync(journalPath, '{');
+        expect(TScene.checkProjectFormatConversionRecovery(root)).toEqual({ journalPath });
+        expect(readFileSync(target, 'utf8')).toBe('live');
+    });
+
+    it('publishes committed status before backup cleanup even if removal stays busy', async () => {
+        scene();
+        TScene.requestProjectFormatConversion(root, { to: 'text' });
+        const remove = fs.rmSync;
+        const cleanup = jest.spyOn(fs, 'rmSync').mockImplementation((path, options) => {
+            if (String(path).includes('tscene-convert-backup-')) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+            remove(path, options);
+        });
+        const result = await TScene.consumePendingProjectFormatConversion(root, { enginePath });
+        expect(result?.startup).toEqual({ action: 'continue', reason: 'committed' });
+        const { journalPath, backupDir } = result!.result;
+        expect(cleanup).toHaveBeenCalledWith(backupDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 25 });
+        expect(JSON.parse(readFileSync(journalPath!, 'utf8')).status).toBe('committed');
+        expect(existsSync(backupDir!)).toBe(true);
+        expect(TScene.checkProjectFormatConversionRecovery(root)).toBeNull();
+        expect(TScene.getConversionStartupDisposition(await TScene.consumePendingProjectFormatConversion(root)))
+            .toEqual({ action: 'continue', reason: 'clean' });
+        expect(existsSync(target)).toBe(true);
+        expect(existsSync(target + '.meta')).toBe(true);
+    });
+
+    it('reports the same unrestored edit and surviving destination on both startups', async () => {
+        scene();
+        TScene.requestProjectFormatConversion(root, { to: 'text' });
+        const { renameSync, writeFileSync } = fs;
+        jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+            if (from === source || from === target + '.meta') throw new Error('move failed');
+            renameSync(from, to);
+        });
+        jest.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+            if (file === config) throw new Error('cannot restore config');
+            writeFileSync(file, data, options);
+        });
+        const first = await TScene.consumePendingProjectFormatConversion(root, { enginePath });
+        const recovery = first?.startup.recovery;
+        expect(recovery).toEqual({
+            journalPath: expect.any(String), backupDir: expect.any(String),
+            writtenFiles: expect.arrayContaining([config, target + '.meta']),
+        });
+        expect(JSON.parse(readFileSync(recovery!.journalPath!, 'utf8')).writtenFiles).toEqual(recovery!.writtenFiles);
+        const restart = await TScene.consumePendingProjectFormatConversion(root);
+        expect(restart?.startup.recovery).toEqual(recovery);
     });
 
     it.each([false, true])('reports the safety of a failed write (rollback interrupted %s)', async interrupted => {

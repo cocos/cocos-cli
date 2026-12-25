@@ -85,13 +85,16 @@ export default class Launcher {
         const result = await consumePendingProjectFormatConversion(this.projectPath, options);
         this.lastPendingConversionResult = result;
         if (result) {
-            const blockStartup = result.startup.action === 'block';
+            const { action, reason, message } = result.startup;
             const report = hooks.onPendingConversionResult ?? this.options.onPendingConversionResult;
             await report?.(result);
             // AssetDB could regenerate missing .meta files and invalidate journal recovery.
-            if (blockStartup) {
+            if (action === 'block') {
+                if (reason === 'project-converting') {
+                    throw new ProjectBackendError('PROJECT_CONVERTING', message ?? 'Another scene format conversion is running on this project');
+                }
                 throw new ProjectBackendError('CONVERSION_RECOVERY_REQUIRED',
-                    result.startup.message ?? 'Recover the interrupted scene format conversion before opening the project');
+                    message ?? 'Recover the interrupted scene format conversion before opening the project');
             }
         }
 

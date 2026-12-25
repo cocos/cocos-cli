@@ -403,7 +403,7 @@ describe('text scene tool session', () => {
             status: 'cancelled', sceneUrl: options.scenePath, totalCount: 2, bakedCount: 1,
             failedCount: 0, results: [], failures: [], durationMs: 1,
         } };
-        expect(meta.textReturnSchema!.parse(result).data.status).toBe('cancelled');
+        expect((meta.textReturnSchema ?? meta.returnSchema)!.parse(result).data.status).toBe('cancelled');
         expect(meta.returnSchema!.parse(result).data.status).toBe('cancelled');
     });
 

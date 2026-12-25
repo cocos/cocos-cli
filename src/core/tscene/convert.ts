@@ -1,4 +1,4 @@
-import { createHash, type Hash } from 'node:crypto';
+import { createHash, randomUUID, type Hash } from 'node:crypto';
 import {
     closeSync,
     Dirent,
@@ -93,6 +93,8 @@ export interface ProjectConversionSummary {
     references: number;
     /** Distinct files containing rewrites, excluding configuration-only edits. */
     referenceFiles: number;
+    /** Distinct asset metadata files whose contents will be edited. */
+    metaFiles: number;
     /** Project configuration files scheduled for update. */
     configFiles: number;
     /** Only project configuration needs updating. */
@@ -641,7 +643,11 @@ function createProjectPlan(projectPath: string, args: ConvertArgs) {
                 return next;
             };
         },
-        finish(edits: TextFileEdit[]) {
+        finish(edits: TextFileEdit[], stagedMetas: Iterable<TextFileEdit> = []) {
+            // Include edits that move with a converted source. Generated aliases can vary between runs.
+            const metas = Array.from(stagedMetas, edit => JSON.stringify([
+                display(projectPath, edit.file), createHash('sha256').update(edit.before).digest('hex'),
+            ])).sort();
             const configs = edits.filter(e => e.sceneFormatChanged !== undefined)
                 .map(e => JSON.stringify([display(projectPath, e.file), e.sceneFormatChanged])).sort();
             const references = [...rewrites].map(([file, row]) =>
@@ -649,11 +655,11 @@ function createProjectPlan(projectPath: string, args: ConvertArgs) {
             const summary: ProjectConversionSummary = {
                 scenes, prefabs: sources.length - scenes,
                 references: [...rewrites.values()].reduce((total, row) => total + row.count, 0),
-                referenceFiles: rewrites.size, configFiles: configs.length,
-                configOnly: !sources.length && !rewrites.size && configs.length > 0,
+                referenceFiles: rewrites.size, metaFiles: metas.length, configFiles: configs.length,
+                configOnly: !sources.length && !rewrites.size && !metas.length && configs.length > 0,
             };
             const planId = createHash('sha256').update(JSON.stringify({
-                to: args.to ?? 'text', quantize: Boolean(args.quantize), sources: sources.sort(), references, configs,
+                to: args.to ?? 'text', quantize: Boolean(args.quantize), sources: sources.sort(), references, configs, metas,
             })).digest('hex');
             return { planId, summary };
         },
@@ -792,6 +798,20 @@ export function inspectConversionRecovery(projectPath: string): ProjectFormatCon
     return scanConversionRecovery(projectPath)?.recovery ?? null;
 }
 
+function survivingDestinations(projectPath: string, plan: { to: string }[]): string[] {
+    const assets = safeRealpath(resolve(projectPath, 'assets'));
+    const files: string[] = [];
+    for (const entry of plan) {
+        if (typeof entry?.to !== 'string') continue;
+        const file = resolve(projectPath, entry.to);
+        const normalizedFile = join(safeRealpath(dirname(file)), basename(file));
+        if (!isPathInside(normalizedFile, assets)) continue;
+        if (existsSync(file)) files.push(file);
+        if (existsSync(file + '.meta')) files.push(file + '.meta');
+    }
+    return files;
+}
+
 function scanConversionRecovery(projectPath: string) {
     const tempDir = resolve(projectPath, 'temp');
     let entries: Dirent[];
@@ -801,41 +821,43 @@ function scanConversionRecovery(projectPath: string) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
         throw error;
     }
-    const journals = entries.filter(e => e.name.startsWith(JOURNAL_PREFIX) && e.name.endsWith('.json'))
-        .map(e => join(tempDir, e.name)).sort();
-    const backups = entries.filter(e => e.isDirectory() && e.name.startsWith(BACKUP_PREFIX))
-        .map(e => join(tempDir, e.name)).sort();
-    if (!journals.length && !backups.length) return null;
+    const journals: string[] = [];
+    const backups = new Set(entries.filter(e => e.isDirectory() && e.name.startsWith(BACKUP_PREFIX))
+        .map(e => join(tempDir, e.name)).sort());
     const recovery: ProjectFormatConversionRecovery = {};
-    if (journals.length) {
-        recovery.journalPath = journals[0];
-        const runId = basename(journals[0], '.json').slice(JOURNAL_PREFIX.length);
+    const candidates = entries.filter(e => e.name.startsWith(JOURNAL_PREFIX) && e.name.endsWith('.json'))
+        .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    for (const entry of candidates) {
+        const path = join(tempDir, entry.name);
+        const runId = basename(entry.name, '.json').slice(JOURNAL_PREFIX.length);
         const paired = join(tempDir, BACKUP_PREFIX + runId);
-        if (backups.includes(paired)) recovery.backupDir = paired;
-        // A pending journal records destinations before writing them. Only report survivors.
-        const regular = entries.some(e => e.name === basename(journals[0]) && e.isFile());
+        let journal;
         try {
-            const journal = regular ? JSON.parse(readFileSync(journals[0], 'utf8')) : undefined;
-            const written = new Set<string>();
-            if (Array.isArray(journal?.writtenFiles)) {
-                for (const file of journal.writtenFiles) if (typeof file === 'string' && file) written.add(file);
-            }
-            if (Array.isArray(journal?.plan)) {
-                const assets = safeRealpath(resolve(projectPath, 'assets'));
-                for (const entry of journal.plan) {
-                    if (typeof entry?.to !== 'string') continue;
-                    const file = resolve(projectPath, entry.to);
-                    if (!isPathInside(file, assets)) continue;
-                    if (existsSync(file)) written.add(file);
-                    if (existsSync(file + '.meta')) written.add(file + '.meta');
-                }
-            }
-            if (written.size) recovery.writtenFiles = [...written];
+            if (entry.isFile()) journal = JSON.parse(readFileSync(path, 'utf8'));
         } catch {
             // A truncated or unreadable journal is itself sufficient to block startup.
         }
+        if (journal?.status === 'committed') {
+            // Only the matching run's backup is safe to ignore, regardless of the recorded paths.
+            backups.delete(paired);
+            continue;
+        }
+        journals.push(path);
+        if (recovery.journalPath) continue;
+        recovery.journalPath = path;
+        if (backups.has(paired)) recovery.backupDir = paired;
+        const written = new Set<string>();
+        if (Array.isArray(journal?.writtenFiles)) {
+            for (const file of journal.writtenFiles) if (typeof file === 'string' && file) written.add(file);
+        }
+        // Pending journals list destinations before writing them. Only report survivors.
+        if (Array.isArray(journal?.plan)) {
+            for (const file of survivingDestinations(projectPath, journal.plan)) written.add(file);
+        }
+        if (written.size) recovery.writtenFiles = [...written];
     }
-    if (!recovery.backupDir && backups.length) recovery.backupDir = backups[0];
+    if (!journals.length && !backups.size) return null;
+    if (!recovery.backupDir && backups.size) recovery.backupDir = backups.values().next().value;
     return { recovery, paths: [...journals, ...backups] };
 }
 
@@ -1168,6 +1190,16 @@ export function convertAssets(target: ConvertTarget, args: ConvertArgs): Convert
 }
 
 function runConversion(target: ConvertTarget, args: ConvertArgs): ConvertResult {
+    if (args.expectedPlanId !== undefined) {
+        const wholeProject = !args.target
+            || safeRealpath(resolve(target.projectPath, args.target)) === safeRealpath(resolve(target.projectPath, 'assets'));
+        if (!args.inPlace || !wholeProject) {
+            return {
+                committed: false, status: 'error', files: [], diagnostics: [],
+                message: 'expectedPlanId is only supported for whole-project in-place conversions',
+            };
+        }
+    }
     if (args.inPlace && args.out) {
         return { committed: false, status: 'error', message: '--out and --in-place are mutually exclusive', files: [], diagnostics: [] };
     }
@@ -1364,9 +1396,7 @@ function convertInPlace(target: ConvertTarget, args: ConvertArgs): ConvertResult
     let access: ReturnType<typeof acquireProjectConversionAccessSync> | undefined;
     let lock: ReturnType<typeof takeConversionLock> | undefined;
     try {
-        const blocked = conversionRecoveryError(projectPath);
-        if (blocked) return blocked;
-        if (args.dryRun) return runInPlaceConversion(target, args);
+        if (args.dryRun) return conversionRecoveryError(projectPath) ?? runInPlaceConversion(target, args);
         access = acquireProjectConversionAccessSync(projectPath);
         lock = takeConversionLock(projectPath);
         if (typeof lock === 'string') {
@@ -1384,9 +1414,12 @@ function convertInPlace(target: ConvertTarget, args: ConvertArgs): ConvertResult
             },
         });
     } catch (error) {
-        const message = error instanceof ProjectBackendError
-            ? `Project is busy (PROJECT_BUSY): ${error.message}`
-            : error instanceof Error ? error.message : String(error);
+        let message = error instanceof Error ? error.message : String(error);
+        if (error instanceof ProjectBackendError) {
+            // Retain the synchronous SDK's PROJECT_BUSY diagnostic for existing clients.
+            message = `Project is busy (PROJECT_BUSY): ${message}`;
+            if (error.code === 'PROJECT_CONVERTING') message = `${error.code}: ${message}`;
+        }
         return { committed: false, status: 'error', message, files: [], diagnostics: [] };
     } finally {
         clearProjectFormatModeCache();
@@ -1835,7 +1868,7 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
         scope: isWholeProject ? 'project' as const : 'partial' as const,
         dryRun: Boolean(args.dryRun),
         rekeyed: anyRekeyed,
-        ...projectPlan?.finish(edits),
+        ...projectPlan?.finish(edits, stagedMetaByRealpath.values()),
         updatedFiles,
     };
     const result = { committed: false, status, files, diagnostics, migration, ...(quantizeReport ? { quantize: quantizeReport } : {}) };
@@ -1863,10 +1896,32 @@ function commitMigration(
     stagedMetaByRealpath = new Map<string, TextFileEdit>(),
 ): ConvertResult {
     const { diagnostics } = result;
-    // Crash-safe offline write order: journal -> write new sources -> rename metas -> apply edits -> set aside old sources -> clean backup/journal.
-    const runId = `${process.pid}-${Date.now()}`;
+    const runId = `${process.pid}-${randomUUID()}`;
     const journalPath = resolve(projectPath, 'temp', `${JOURNAL_PREFIX}${runId}.json`);
     const backup = resolve(projectPath, 'temp', `${BACKUP_PREFIX}${runId}`);
+    const journal = {
+        version: 1,
+        status: 'pending',
+        backupDir: plan.length ? backup : undefined,
+        plan: plan.map(p => ({ from: p.file, to: p.to })),
+        edits: edits.map(e => ({ file: e.file, existed: e.existed, before: e.before })),
+    };
+    const replaceJournal = (update: { status: 'committed' } | { writtenFiles: string[] }) => {
+        const temporary = journalPath + '.tmp';
+        try {
+            writeFileSync(temporary, JSON.stringify({ ...journal, ...update }, null, 2), { flag: 'wx' });
+            renameSync(temporary, journalPath);
+        } catch (error) {
+            try { rmSync(temporary, { force: true }); } catch { /* Preserve the original error. */ }
+            throw error;
+        }
+    };
+    const cleanup = () => {
+        const options = { recursive: true, force: true, maxRetries: 4, retryDelay: 25 };
+        // Keep the journal if backup removal fails so the next startup can identify its status.
+        if (plan.length) rmSync(backup, options);
+        rmSync(journalPath, options);
+    };
     const recovery = () => ({
         ...(plan.length && existsSync(backup) ? { backupDir: backup } : {}),
         ...(existsSync(journalPath) ? { journalPath } : {}),
@@ -1880,21 +1935,7 @@ function commitMigration(
     onProgress?.({ phase: 'committing', completed: 0, total });
     try {
         mkdirSync(dirname(journalPath), { recursive: true });
-        writeFileSync(
-            journalPath,
-            JSON.stringify(
-                {
-                    version: 1,
-                    status: 'pending',
-                    backupDir: plan.length ? backup : undefined,
-                    plan: plan.map(p => ({ from: p.file, to: p.to })),
-                    edits: edits.map(e => ({ file: e.file, existed: e.existed, before: e.before })),
-                },
-                null,
-                2,
-            ),
-            'utf8',
-        );
+        writeFileSync(journalPath, JSON.stringify(journal, null, 2), 'utf8');
         for (const entry of trackFiles(plan, projectPath, onProgress, 'committing', total)) {
             writeFileExclusively(entry.to, texts.get(entry.uuid!)!, () => writtenSources.push(entry.to));
         }
@@ -1917,6 +1958,7 @@ function commitMigration(
         }
     } catch (error) {
         const rollbackFailures: string[] = [];
+        const unrestoredEdits: string[] = [];
         for (const [oldFile, aside] of [...setAsideSources].reverse()) {
             try {
                 renameSync(aside, oldFile);
@@ -1929,6 +1971,7 @@ function commitMigration(
                 if (edit.existed) writeFileSync(edit.file, edit.before, 'utf8');
                 else rmSync(edit.file, { force: true });
             } catch (rbErr) {
+                unrestoredEdits.push(edit.file);
                 rollbackFailures.push(`restore ${display(projectPath, edit.file)}: ${rbErr instanceof Error ? rbErr.message : String(rbErr)}`);
             }
         }
@@ -1938,6 +1981,7 @@ function commitMigration(
                 renameSync(newMeta, oldMeta);
                 if (staged) writeFileSync(oldMeta, staged.before, 'utf8');
             } catch (rbErr) {
+                if (existsSync(oldMeta)) unrestoredEdits.push(oldMeta);
                 rollbackFailures.push(`restore meta ${display(projectPath, oldMeta)}: ${rbErr instanceof Error ? rbErr.message : String(rbErr)}`);
             }
         }
@@ -1950,20 +1994,27 @@ function commitMigration(
         }
 
         if (rollbackFailures.length === 0) {
-            try { if (plan.length) rmSync(backup, { recursive: true, force: true }); } catch { /* ignore */ }
-            try { rmSync(journalPath, { force: true }); } catch { /* ignore */ }
+            try { cleanup(); } catch { /* Report any surviving artifacts below. */ }
             return { ...result, ...recovery(), status: 'error', message: 'Nothing was changed: ' + String(error) };
         }
+        const writtenFiles = [...new Set([...unrestoredEdits, ...survivingDestinations(projectPath, journal.plan)])];
+        let artifacts: ProjectFormatConversionRecovery | undefined;
+        try {
+            replaceJournal({ writtenFiles });
+            artifacts = scanConversionRecovery(projectPath)?.recovery;
+        } catch (journalError) {
+            rollbackFailures.push(`update recovery journal: ${String(journalError)}`);
+        }
         return {
-            ...result, ...recovery(), status: 'error',
+            ...result, ...(artifacts ?? { ...recovery(), writtenFiles }), status: 'error',
             message: 'Conversion failed and rollback was incomplete: ' + String(error) + '; rollback errors: ' + rollbackFailures.join('; '),
         };
     }
 
     // Post-commit cleanup: never fail an already-committed migration if temp cleanup throws.
     try {
-        if (plan.length) rmSync(backup, { recursive: true, force: true });
-        rmSync(journalPath, { force: true });
+        replaceJournal({ status: 'committed' });
+        cleanup();
     } catch (cleanupErr) {
         diagnostics.push({
             code: DiagnosticCode.STRUCTURE,

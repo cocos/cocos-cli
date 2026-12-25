@@ -104,6 +104,23 @@ describe('Launcher pending scene format conversion', () => {
         expect(startAssets).not.toHaveBeenCalled();
     });
 
+    it('reports a concurrent conversion before opening the project when the claim is lost', async () => {
+        TScene.requestProjectFormatConversion(root, { to: 'text' });
+        const open = jest.spyOn(project, 'open');
+        jest.spyOn(pending, 'claimPendingConversion').mockImplementationOnce(() => {
+            TScene.cancelPendingProjectFormatConversion(root);
+            writeFileSync(join(root, 'temp/.cocos-cli-project-access', `conversion-${process.pid}-peer`), '');
+            writeFileSync(join(root, 'temp/tscene-convert-journal-peer.json'), '{}');
+            return null;
+        });
+        await expect(launcher.import()).rejects.toMatchObject({ code: 'PROJECT_CONVERTING' });
+        expect(launcher.pendingConversionResult?.startup).toEqual({
+            action: 'block', reason: 'project-converting', message: expect.stringContaining('PROJECT_CONVERTING'),
+        });
+        expect(open).not.toHaveBeenCalled();
+        expect(startAssets).not.toHaveBeenCalled();
+    });
+
     it('leaves the request pending if the launcher cannot acquire ownership', async () => {
         const request = TScene.requestProjectFormatConversion(root, { to: 'text' });
         jest.spyOn(ownership, 'ensureProjectOwnership').mockRejectedValueOnce(new Error('ownership denied'));

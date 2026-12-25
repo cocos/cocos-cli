@@ -12847,7 +12847,7 @@ export declare interface ConversionStartupDisposition {
     recovery?: ProjectFormatConversionRecovery;
     message?: string;
 }
-export declare type ConversionStartupReason = 'clean' | 'committed' | 'already-satisfied' | 'blocked-preflight' | 'rolled-back' | 'recovery-required' | 'error';
+export declare type ConversionStartupReason = 'clean' | 'committed' | 'already-satisfied' | 'blocked-preflight' | 'project-converting' | 'rolled-back' | 'recovery-required' | 'error';
 export declare function convert(projectPath: string, options?: ConvertArgs & {
     enginePath?: string;
 }): ConvertResult;
@@ -14283,6 +14283,7 @@ export declare interface ProjectConversionSummary {
     prefabs: number;
     references: number;
     referenceFiles: number;
+    metaFiles: number;
     configFiles: number;
     configOnly: boolean;
 }
@@ -20678,7 +20679,7 @@ export declare interface ConversionStartupDisposition {
     recovery?: ProjectFormatConversionRecovery;
     message?: string;
 }
-export declare type ConversionStartupReason = 'clean' | 'committed' | 'already-satisfied' | 'blocked-preflight' | 'rolled-back' | 'recovery-required' | 'error';
+export declare type ConversionStartupReason = 'clean' | 'committed' | 'already-satisfied' | 'blocked-preflight' | 'project-converting' | 'rolled-back' | 'recovery-required' | 'error';
 export declare function convert(projectPath: string, options?: ConvertArgs & {
     enginePath?: string;
 }): ConvertResult;
@@ -20894,6 +20895,7 @@ export declare interface ProjectConversionSummary {
     prefabs: number;
     references: number;
     referenceFiles: number;
+    metaFiles: number;
     configFiles: number;
     configOnly: boolean;
 }
