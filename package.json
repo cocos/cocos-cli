@@ -59,6 +59,7 @@
         "build:clear": "node workflow/build-clear.js",
     "build:cjs-bundle": "node workflow/build-cjs-bundle.cjs",
     "build:standalone-bundle": "node workflow/build-standalone-bundle.cjs",
+    "build:bundle": "node workflow/build-bundle-compile.cjs",
         "build:watch": "tsc -b --watch",
         "postinstall": "node workflow/postinstall.js",
         "download-tools": "node workflow/download-tools.js",

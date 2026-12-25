@@ -36,6 +36,35 @@ export function lookupStandalonePackModule<T>(pack: string, modulePath: string):
     return { found: false };
 }
 
+/** 纯词法拼出 .js / index.js 候选路径查内联 thunk 表，供磁盘无对应 dist/*.js 的纯 bundle 模式命中。 */
+function lookupLexicalThunk(fromFile: string, spec: string): (() => unknown) | undefined {
+    let base: string;
+    if (path.isAbsolute(spec)) {
+        base = path.resolve(spec);
+    } else if (spec.startsWith('.')) {
+        base = path.resolve(path.dirname(fromFile), spec);
+    } else {
+        return undefined;
+    }
+    const noExt = base.replace(/\.(?:c?js|mjs|json)$/i, '');
+    const candidates = [
+        base,
+        `${noExt}.js`,
+        `${base}.js`,
+        `${noExt}.cjs`,
+        `${noExt}.mjs`,
+        path.join(noExt, 'index.js'),
+        path.join(base, 'index.js'),
+    ];
+    for (const candidate of candidates) {
+        const hit = STANDALONE_DYN_THUNKS[normKey(candidate)];
+        if (hit) {
+            return hit;
+        }
+    }
+    return undefined;
+}
+
 /**
  * bundle 内非字面量 require(expr) 的统一入口：优先命中打包进 bundle 的同一 module.exports 实例，
  * 避免经目录路径回退加载原始 dist/*.js 形成第二份模块单例。
@@ -50,6 +79,11 @@ export function dynRequireFromBundle(fromFile: string, spec: string): unknown {
     const bare = spec.startsWith('node:') ? spec.slice(5) : spec;
     if (Module.builtinModules.includes(bare)) {
         return req(spec);
+    }
+    // 纯 bundle 产物中逐模块 dist/*.js 已不落盘：先按词法路径查 bundle 内 thunk 表，避免 req.resolve 因磁盘无该文件而提前抛 MODULE_NOT_FOUND。
+    const lexicalHit = lookupLexicalThunk(fromFile, spec);
+    if (lexicalHit) {
+        return lexicalHit();
     }
     const resolved = req.resolve(spec);
     if (resolved.endsWith('.node')) {

@@ -144,7 +144,7 @@ function handleWorkerFailure(slot: WorkerSlot, err: unknown): void {
 function spawnSlot(): WorkerSlot | null {
     try {
         const entryPath = path.join(__dirname, 'cubemap-face-worker-entry.js');
-        const pixelsModulePath = path.join(__dirname, 'equirect-cubemap-pixels.js');
+        const pixelsModulePath = resolveStandaloneScriptPath(path.join(__dirname, 'equirect-cubemap-pixels.js'));
         const worker = new Worker(resolveStandaloneScriptPath(entryPath), { workerData: { pixelsModulePath } });
         const slot: WorkerSlot = { worker, busy: false, failed: false, task: null };
         createdWorkers += 1;

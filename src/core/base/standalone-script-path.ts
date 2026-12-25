@@ -22,6 +22,7 @@ const SCRIPT_SUFFIX_TO_BUNDLE_ENTRY: ReadonlyArray<readonly [string, string]> = 
     ['/dist/core/assets/asset-handler/assets/utils/cubemap-face-worker-entry.js', 'helpers/cubemap-face-worker.cjs'],
     ['/dist/core/assets/asset-handler/assets/utils/animation-hash-worker.js', 'helpers/animation-hash-worker.cjs'],
     ['/dist/core/assets/asset-handler/assets/utils/fbx-main-offload-worker-entry.js', 'helpers/fbx-main-offload-worker.cjs'],
+    ['/dist/core/assets/asset-handler/assets/utils/equirect-cubemap-pixels.js', 'helpers/equirect-cubemap-pixels.cjs'],
     ['/node_modules/gltfpack/bin/gltfpack.js', 'helpers/gltfpack-bin.cjs'],
     ['/node_modules/thread-stream/lib/worker.js', 'vendor/thread-stream-worker.cjs'],
 ];
@@ -30,9 +31,15 @@ function toForwardSlashLower(p: string): string {
     return p.replace(/\\/g, '/').toLowerCase();
 }
 
-/** 开关关闭时原样返回 scriptPath（零行为差异）；开启时把可执行脚本入口映射到 dist/standalone 下的 bundle 产物。 */
+/** 开关开启、或当前进程运行在 bundle 模式产物（runtime.cjs 设置 globalThis.__COCOS_STANDALONE_BUNDLE__）时为 true。 */
+export function isStandaloneBundleModeEnabled(): boolean {
+    return isPerfSwitchEnabled('standaloneCjsBundle')
+        || (globalThis as { __COCOS_STANDALONE_BUNDLE__?: boolean }).__COCOS_STANDALONE_BUNDLE__ === true;
+}
+
+/** 开关关闭时原样返回 scriptPath（零行为差异）；开启或 bundle 模式下把可执行脚本入口映射到 dist/standalone 下的 bundle 产物。 */
 export function resolveStandaloneScriptPath(scriptPath: string): string {
-    if (!isPerfSwitchEnabled('standaloneCjsBundle')) {
+    if (!isStandaloneBundleModeEnabled()) {
         return scriptPath;
     }
     const resolved = toForwardSlashLower(path.resolve(scriptPath));

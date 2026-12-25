@@ -1,7 +1,7 @@
 import { Worker } from 'node:worker_threads';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveStandaloneScriptPath } from '../../../../base/standalone-script-path';
+import { isStandaloneBundleModeEnabled, resolveStandaloneScriptPath } from '../../../../base/standalone-script-path';
 import { existsSync } from 'node:fs';
 import type { FbxWasmWorkerOptions } from './fbx-wasm-worker';
 
@@ -30,6 +30,7 @@ export function getDefaultFbxWasmWorkerCount(): number {
 }
 
 function resolveWorkerScriptPath(): string {
+    if (isStandaloneBundleModeEnabled()) return resolveStandaloneScriptPath(path.join(__dirname, 'fbx-wasm-worker.js'));
     const local = path.join(__dirname, 'fbx-wasm-worker.js');
     if (existsSync(local)) return local;
     const dist = path.resolve(process.cwd(), 'dist/core/assets/asset-handler/assets/utils/fbx-wasm-worker.js');
