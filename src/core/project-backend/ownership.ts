@@ -248,7 +248,7 @@ function beginProjectConversion(project: string, launcherToken?: symbol) {
 }
 
 function conversionProject(project: string): string {
-    const canonical = realpathSync(project);
+    const canonical = realpathSync.native(project);
     return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
 }
 
