@@ -5,11 +5,11 @@ const { lstatSync, realpathSync, statSync } = require('node:fs');
 const { isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { readHook, emitHook, nodeToolCommand } = require('./hook-io.cjs');
 const { clientPin, projectClient } = require('./pink-project-preview.cjs');
-const { resolveExecutable } = require('../scripts/engine-selection.cjs');
+const { projectSceneFormat, resolveExecutable } = require('../scripts/engine-selection.cjs');
 
 const routesByTask = new Map([
     ['spine-animation', [/(?<![a-z0-9_])spine(?![a-z0-9_])|sp\.skeleton/i]],
-    ['custom-pipeline', [/自定义(?:渲染)?管线|后处理(?:链|Pass|管线)|\bcustom\s+(?:render(?:ing)?\s+)?pipeline\b|(?<![a-z0-9_])(?:setCustomPipeline|CUSTOM_PIPELINE_NAME)(?![a-z0-9_])/i]],
+    ['custom-pipeline', [/自定义(?:渲染)?管线|后处理(?:链|\s*Pass|管线)|\bcustom\s+(?:render(?:ing)?\s+)?pipeline\b|(?<![a-z0-9_])(?:setCustomPipeline|CUSTOM_PIPELINE_NAME)(?![a-z0-9_])/i]],
     ['gfx-backend', [
         /图形后端|GFX\s*(?:后端|设备|backend\b)|(?<![a-z0-9_])RHI(?![a-z0-9_])/i,
         /(?<![a-z0-9_])(?:WebGPU|WebGL2?|Metal|Vulkan)\s*(?:后端|设备|backend\b|device\b)/i,
@@ -28,10 +28,24 @@ const routesByTask = new Map([
     ['dynamic-mesh', [/动态网格|动态\s*mesh|dynamic\s+mesh|(?<![a-z0-9_])createDynamicMesh(?![a-z0-9_])|(?:更新|修改|改变).{0,6}顶点(?:位置|高度|坐标)|dynamic\s+(?:vertex|mesh)/i]],
 ]);
 
-function routes(prompt) {
+const textRoutes = new Map([
+    ['custom-pipeline', routesByTask.get('custom-pipeline')],
+    ['post-process', [
+        /(?<![a-z0-9_])(?:Bloom|Tone[ -]?Mapping|FXAA|FSR|MSAA|DOF|Color[ -]?Grading|BuiltinPipelineSettings)(?![a-z0-9_])/i,
+        /后处理(?!链|\s*Pass|管线)|泛光|辉光|色调映射|景深|调色(?!板|盘)/i,
+    ]],
+    ...routesByTask,
+    ['text-scene', [
+        /\.t(?:scene|prefab)(?![a-z0-9_])/i,
+        /预制体|(?:场景|节点).{0,12}(?:添加|新增|放|挂载|修改|删除)|(?:添加|新增|放|挂载|修改|删除).{0,12}(?:场景|节点)/,
+    ]],
+]);
+
+function routes(prompt, project) {
+    const available = project && projectSceneFormat(project) === 'text' ? textRoutes : routesByTask;
     const explicit = [...prompt.matchAll(/(?<!\S)--task(?:\s+|=)([\w-]+)/g)].map(match => match[1]);
-    if (explicit.length) return explicit.every(name => routesByTask.has(name)) ? [...new Set(explicit)] : [];
-    return [...routesByTask].filter(([, patterns]) => patterns.some(pattern => pattern.test(prompt))).map(([name]) => name);
+    if (explicit.length) return explicit.every(name => available.has(name)) ? [...new Set(explicit)] : [];
+    return [...available].filter(([, patterns]) => patterns.some(pattern => pattern.test(prompt))).map(([name]) => name);
 }
 
 function message(additionalContext) {
@@ -49,17 +63,21 @@ function handle(event, project) {
         + `\n直接运行：\n${nodeToolCommand(script, ['check'])}`;
     if (!statSync(script, { throwIfNoEntry: false })?.isFile()) return message(unavailable);
     const prompt = typeof event.prompt === 'string' ? event.prompt : '';
-    const [task, ...other] = routes(prompt);
+    const [task, ...other] = routes(prompt, project);
     const args = [script, 'check', '--dates'];
     if (task) args.push('--task', task);
     const result = spawnSync(process.execPath, args, { cwd: project, timeout: 40000, encoding: 'utf8', windowsHide: true,
         stdio: ['ignore', 'pipe', 'ignore'] });
     if (result.error) return message(unavailable);
     const rows = result.stdout.split(/\r?\n/);
-    const limited = rows[0]?.startsWith('SOURCES_LIMITED ');
-    const status = limited ? rows[0] : rows.find(line => /^(?:CURRENT|DEFERRED|FIRST|UPDATE|LEARNING) [0-9a-f]{12,64}\b/.test(line));
+    const limited = rows.find(line => line.startsWith('SOURCES_LIMITED '));
+    const status = limited ?? rows.find(line => /^(?:CURRENT|DEFERRED|FIRST|UPDATE|LEARNING) [0-9a-f]{12,64}\b/.test(line));
     const ready = status && result.status === 0;
     const parts = ready ? ['项目已执行 Cocos 开工检查，可复用本轮结果。', status.slice(0, 150)] : [unavailable];
+    for (const code of ['AGENT_FORMAT_MISMATCH', 'AGENT_FORMAT_CONFLICT', 'AGENT_OLDER_CLI']) {
+        const warning = rows.find(line => line.startsWith(code + ' '));
+        if (warning) parts.push(warning);
+    }
     const update = rows.find(line => /^(AGENT_UPDATE|AGENT_CHECK_UNAVAILABLE) /.test(line));
     if (update) {
         parts.push(update);
@@ -97,13 +115,16 @@ function handle(event, project) {
             const local = example && isAbsolute(example) && relative(project, example);
             if (local && !isAbsolute(local) && local !== '..' && !local.startsWith('..' + sep)) {
                 parts.push('按需示例 ' + local.split(sep).join('/'));
+            } else if (local && example.endsWith('.md') && statSync(example, { throwIfNoEntry: false })?.isFile()) {
+                parts.push('分发版指南 ' + example);
             }
         }
         const missing = rows.filter(line => line.startsWith('API_UNRESOLVED ')).map(line => line.split(/\s+/).at(-1));
         if (missing.length) parts.push('用到时核对未解析的 ' + missing.join('、') + '。');
         if (other.length) parts.push('做到对应功能时用 cocos tools engine-update task 查询 ' + other.join('、') + '。');
     }
-    if (!status.startsWith('LEARNING ') && (task || /bench-preview\.|cocos tools playtest/.test(prompt))) {
+    if (projectSceneFormat(project) === 'text'
+        || (!status.startsWith('LEARNING ') && (task || /bench-preview\.|cocos tools playtest/.test(prompt)))) {
         const preview = projectClient(project);
         if (lstatSync(preview, { throwIfNoEntry: false })?.isFile()) {
             if (clientPin(project)) {

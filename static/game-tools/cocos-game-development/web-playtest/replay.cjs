@@ -41,8 +41,8 @@ function actionIdentity(step) {
 }
 
 function planOf(raw) {
-    const assetScene = name => text(name) && /^assets\/.+\.scene$/.test(name) && !name.includes('\\') && name.split('/').every(part => part && part !== '..' && part !== '.');
-    check(assetScene(raw.scene), 'scene must be an assets/*.scene path');
+    const assetScene = name => text(name) && /^assets\/.+\.t?scene$/.test(name) && !name.includes('\\') && name.split('/').every(part => part && part !== '..' && part !== '.');
+    check(assetScene(raw.scene), 'scene must be an assets/*.scene or assets/*.tscene path');
     check(raw.extraScenes === undefined || (Array.isArray(raw.extraScenes) && raw.extraScenes.length <= 128 && raw.extraScenes.every(assetScene)), 'Invalid extraScenes');
     check(text(raw.intent) && Array.isArray(raw.steps) && raw.steps.length > 0 && raw.steps.length <= 32, 'Set original intent and 1–32 player steps');
     const proven = new Set();
@@ -159,7 +159,7 @@ async function main() {
             target.on('console', m => { if (m.type() === 'error') errors.push(m.text().slice(0,1500)); });
             await target.goto(url, {waitUntil:'domcontentloaded', timeout:20000});
             const deadline = Date.now()+25000;
-            const expected = path.basename(plan.scene, '.scene');
+            const expected = path.basename(plan.scene, path.extname(plan.scene));
             let actual;
             do {
                 healthy();

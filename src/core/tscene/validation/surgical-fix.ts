@@ -69,6 +69,7 @@ export function findStaleTsceneTypes(
     metadata: MetadataView,
     defaults = loadFormatDefaults(),
 ): StaleTypeCidEntry[] {
+    if (metadata.info.rosterOpen) return [];
     const typesEntry = rootMap.entries.find(e => e.key === '$types');
     if (!typesEntry || typesEntry.value.kind !== 'map') return [];
     const stale: StaleTypeCidEntry[] = [];
@@ -78,9 +79,9 @@ export function findStaleTsceneTypes(
         if (defaults.classes.has(oldCid)) continue;
         const byCid = metadata.getClass({ cid: oldCid });
         if (byCid.status !== 'not-found') continue;
-        const cur = metadata.typeCid(item.key);
-        if (cur.status === 'ok' && cur.cid && cur.cid !== oldCid) {
-            stale.push({ name: item.key, oldCid, newCid: cur.cid, entry: item });
+        const byName = metadata.typeCid(item.key);
+        if (byName.status === 'ok' && byName.cid && byName.cid !== oldCid && !defaults.classes.has(byName.cid)) {
+            stale.push({ name: item.key, oldCid, newCid: byName.cid, entry: item });
         }
     }
     return stale;
@@ -745,6 +746,20 @@ export function backfillTsceneAnchors(
                     afterEntryValueEnd(text, typesEntry, rootMap.entries[typesEntryIndex + 1].keyRange.start),
                 )
                 : text.length;
+            if (tVal.kind === 'map' && tFirstChar !== '*' && staleTypes.size) {
+                for (const item of tVal.entries) {
+                    const stale = staleTypes.get(item.key);
+                    if (!stale) continue;
+                    const { start, end } = item.value.range;
+                    const quote = text[start];
+                    if ((quote === "'" || quote === '"') && looksLikeCid(stale.newCid)) {
+                        // Compressed IDs contain no escape characters. Leave both quotes in place.
+                        pushSplice(start + 1, end - 1, stale.newCid);
+                    } else {
+                        pushSplice(start, end, scalarText(stale.newCid, tFirstChar === '{'));
+                    }
+                }
+            }
             if (tFirstChar === '*') {
                 pushSplice(tVal.range.start, tVal.range.end, anyFlowYaml(buildTypesMap()));
             } else if (tVal.kind === 'scalar' && tVal.value === null) {
@@ -763,12 +778,6 @@ export function backfillTsceneAnchors(
                 }
             } else if (tVal.kind === 'map' && tFirstChar === '{') {
                 const tEntries = tVal.entries;
-                for (const item of tEntries) {
-                    const stale = staleTypes.get(item.key);
-                    if (stale) {
-                        pushSplice(item.value.range.start, item.value.range.end, scalarText(stale.newCid, true));
-                    }
-                }
                 if (sortedMissing.length === 0) {
                     // Stale entries already updated in-place.
                 } else if (tEntries.length === 0) {
@@ -806,12 +815,6 @@ export function backfillTsceneAnchors(
                 }
             } else if (tVal.kind === 'map') {
                 const tEntries = tVal.entries;
-                for (const item of tEntries) {
-                    const stale = staleTypes.get(item.key);
-                    if (stale) {
-                        pushSplice(item.value.range.start, item.value.range.end, scalarText(stale.newCid, false));
-                    }
-                }
                 if (sortedMissing.length > 0) {
                 const firstBoundStart = blockEntryBoundStart(text, tVal, tEntries, 0);
                 const entryIndent = blockEntryIndent(text, tEntries[0], firstBoundStart);

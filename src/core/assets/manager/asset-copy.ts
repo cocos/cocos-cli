@@ -370,6 +370,7 @@ export async function copyAssetSource(
     const hasCopiedTextScenes = metaPaths.some((metaPath) => isTextSceneFile(metaPath.slice(0, -'.meta'.length)));
     const assetsRoot = hasCopiedTextScenes ? findAssetsRoot(target) : undefined;
     const reservedAliases = hasCopiedTextScenes ? await collectReservedAliases(assetsRoot, { source, entries: metaEntries }) : new Set<string>();
+    const reservedLower = new Set([...reservedAliases].map(alias => alias.toLowerCase()));
     const aliasMap = new Map<string, string>();
 
     for (const entry of metaEntries) {
@@ -387,7 +388,8 @@ export async function copyAssetSource(
             const targetUrl = toDbAssetsUrl(targetAssetPath, assetsRoot);
             const importer = typeof cloned.importer === 'string' ? cloned.importer : '';
             if (importer !== 'directory' && importer !== 'typescript' && importer !== 'javascript') {
-                const freshAlias = allocateFreshCopyAlias(targetUrl, cloned.uuid, reservedAliases);
+                const freshAlias = allocateFreshCopyAlias(targetUrl, cloned.uuid, cand => reservedLower.has(cand.toLowerCase()));
+                reservedLower.add(freshAlias.toLowerCase());
                 setMetaAlias(cloned, freshAlias);
                 aliasMap.set(oldAlias, freshAlias);
             }
@@ -785,6 +787,8 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
         return { ok: false, conflicts };
     }
     const { source, target, dst, targetMetas, reserved, stamp, formatMode } = initial;
+    const reservedLower = new Set([...reserved].map(alias => alias.toLowerCase()));
+    const isReserved = (alias: string) => reservedLower.has(alias.toLowerCase());
     const selected = new Map<string, string>();
     for (const item of selections) {
         if (!source.entries.has(item.source)) report('INVALID_PATH', item.source, 'Missing source');
@@ -889,9 +893,9 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
         }
         if (directory || meta.importer === 'directory' || category(from, meta) === 'script') continue;
         const sourceAlias = readMetaAlias(meta);
-        const alias = readMetaAlias(previous) ?? (sourceAlias && !reserved.has(sourceAlias)
-            ? sourceAlias : allocateFreshCopyAlias('db://assets/' + to, uuid, reserved));
-        reserved.add(alias);
+        const alias = readMetaAlias(previous) ?? (sourceAlias && !isReserved(sourceAlias)
+            ? sourceAlias : allocateFreshCopyAlias('db://assets/' + to, uuid, isReserved));
+        reservedLower.add(alias.toLowerCase());
         aliases.set(from, alias);
         if (sourceAlias) aliasMap.set(sourceAlias, alias);
     }

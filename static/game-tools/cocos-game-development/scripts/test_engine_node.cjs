@@ -368,6 +368,109 @@ test('routes explicit RHI and graphics device work while preserving isolated Eff
     assert.deepEqual(routes('对比 Metal 和 Vulkan'), []);
 });
 
+test('Chinese prompts prefer specific routes and keep text-only tasks out of JSON projects', t => {
+    const { project, put } = fixture(t);
+    const prompts = [
+        ['新增节点', []], ['场景中放一个球', []], ['修改预制体', []], ['删除子节点', []],
+        ['在场景添加按钮', ['ui-buttons']], ['修改场景中的自定义材质', ['effect-material']],
+        ['为首个可玩 3D 游戏添加节点', ['first-playable-3d']],
+    ];
+    for (const format of ['json', 'text']) {
+        put(project, 'settings/cocos.config.json', JSON.stringify({ sceneFormat: format }));
+        for (const [prompt, specific] of prompts) {
+            assert.deepEqual(routes(prompt, project), format === 'text' ? [...specific, 'text-scene'] : specific, prompt);
+        }
+        for (const suffix of ['链', ' Pass', '管线']) assert.deepEqual(routes('后处理' + suffix, project), ['custom-pipeline']);
+        assert.deepEqual(routes('给场景添加泛光', project), format === 'text' ? ['post-process', 'text-scene'] : []);
+    }
+});
+
+test('task discovery, startup routing and bundled guides follow the project scene format', t => {
+    const sdk = fixture(t);
+    const { project, put } = sdk;
+    const tasks = ['post-process', 'text-scene'];
+    assert.deepEqual(routes('Bloom in Main.tscene', project), []);
+    for (const task of tasks) {
+        assert.deepEqual(routes('--task ' + task, project), []);
+        assert.match(runEngine(sdk, 'task', task).stderr, /未知任务/);
+    }
+    const baseline = runEngine(sdk, 'task', 'first-playable-3d');
+    assert.doesNotMatch(baseline.stdout, /variants|tscene-validate/);
+
+    put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+    for (const effect of ['Bloom', 'ToneMapping', 'fxaa', 'BuiltinPipelineSettings', 'FSR', 'MSAA', 'DOF', 'Color Grading',
+        '后处理', '泛光', '辉光', '色调映射', '景深', '调色']) {
+        assert.deepEqual(routes('调整' + effect, project), ['post-process']);
+    }
+    for (const ext of ['.tscene', '.tprefab']) assert.deepEqual(routes('修改 Hero' + ext, project), ['text-scene']);
+    assert.deepEqual(routes('Bloom in Main.tscene', project), tasks);
+    assert.deepEqual(routes('写一个自定义渲染管线实现 Bloom', project), ['custom-pipeline', 'post-process']);
+    assert.deepEqual(routes('给调色板加一个按钮', project), ['ui-buttons']);
+    assert.deepEqual(routes('Bloomberg and .tscenery', project), []);
+    for (const task of tasks) {
+        assert.deepEqual(routes('--task=' + task, project), [task]);
+        const result = runEngine(sdk, 'task', task);
+        assert.equal(result.status, 0, result.stderr);
+        assert(result.stdout.includes(path.join('variants/text/references/tscene.md')), result.stdout);
+        assert.match(result.stdout, /^PREFLIGHT .*tscene-validate.*复用既有入口脚本.*生命周期/m);
+    }
+    assert(runEngine(sdk, 'task', 'first-playable-3d').stdout.includes(path.join('variants/text/references/first-playable-3d.md')));
+    const reference = '.agents/skills/cocos-game-development/references/tscene.md';
+    put(project, reference, '# Text scenes');
+    assert.equal(runEngine(sdk, 'check').status, 0);
+    const context = startup({ hook_event_name: 'UserPromptSubmit', cwd: project,
+        prompt: '为 Main.tscene 开启 Bloom' }, project).hookSpecificOutput.additionalContext;
+    assert.match(context, /^TASK post-process$/m);
+    assert.match(context, /BuiltinPipelineSettings.*ENABLE_FLOAT_OUTPUT/);
+    assert(context.includes('按需示例 ' + reference));
+    assert.match(context, /engine-update task 查询 text-scene/);
+});
+
+test('capabilities index the active MCP surface and text topics from the selected SDK', t => {
+    const { project, put, engine, cli } = fixture(t);
+    const live = ['scene-open', 'scene-save', 'scene-query-current', 'scene-create-node-by-type',
+        'scene-add-component', 'scene-set-component-property', 'create-prefab-from-node', 'unpack-prefab'];
+    const common = ['scene-bake-lightmap', 'assets-query-asset-info'];
+    put(cli, 'src/api/scene.ts', [...live, ...common, 'tscene-convert'].map(name => `@tool('${name}')`).join('\n'));
+    put(cli, 'src/mcp/tscene-tools.ts', "    name: 'tscene-validate',\n    name: 'tscene-convert',\n");
+    put(project, 'temp/declarations/cc.d.ts', 'declare module "cc" {\n    export class BuiltinPipelineSettings {}\n}');
+    function names(kind, ...terms) {
+        const result = runTool(project, 'capabilities', '--engine', engine, '--cli', cli, '--kind', kind, '--json', ...terms);
+        assert.equal(result.status, 0, result.stderr);
+        return JSON.parse(result.stdout).results.map(row => row.name);
+    }
+    assert.deepEqual(names('mcp'), [...live, ...common]);
+    assert.deepEqual(names('mcp', '场景').slice(0, 2), ['scene-open', 'scene-query-current']);
+    put(project, 'settings/v2/packages/project.json', '{"project":{"sceneFormat":"text"}}');
+    assert.deepEqual(names('mcp').sort(), [...common, 'tscene-validate'].sort());
+    for (const word of ['场景', '节点', '组件', '预制体', '后处理', 'prefab', 'postprocess']) {
+        assert.equal(names('mcp', word)[0], 'tscene-validate');
+    }
+    assert.deepEqual(names('api', '后处理'), ['cc.BuiltinPipelineSettings']);
+    const missing = runTool(project, 'capabilities', '--engine', engine, '--cli', cli, '--kind', 'mcp', '--exact', 'scene-open');
+    assert.equal(missing.status, 1, missing.stderr);
+    assert.match(missing.stdout, /文本模式.*隐藏.*\.tscene\/\.tprefab.*tscene-validate/);
+    const cwdQuery = (...args) => spawnSync(process.execPath, [path.join(__dirname, 'capabilities.cjs'), '--json', ...args],
+        { cwd: project, encoding: 'utf8' });
+    for (const args of [['--cli', cli], ['--engine', engine], ['--engine', engine, '--cli', cli]]) {
+        const hidden = cwdQuery(...args, '--kind', 'source', 'scene-open');
+        assert.equal(hidden.status, 1, hidden.stderr);
+        assert.deepEqual(JSON.parse(hidden.stdout).results, []);
+        assert.match(hidden.stdout, /tscene-validate/);
+    }
+    put(cli, 'src/api/live.ts', "export class SceneApi {\n    @tool('scene-open')\n    async openScene() {}\n}");
+    for (const kind of ['source', 'editor']) {
+        const result = cwdQuery('--cli', cli, '--kind', kind, 'openScene');
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(JSON.parse(result.stdout).results[0].detail, /tscene-validate/);
+    }
+
+    rmSync(path.join(cli, 'src'), { recursive: true });
+    put(cli, 'dist/api/scene.js', "(0, api.tool)('scene-open')\n(0, api.tool)('scene-bake-lightmap')\n");
+    put(cli, 'dist/mcp/tscene-tools.js', "    name: 'tscene-validate',\n");
+    assert.deepEqual(names('mcp'), ['scene-bake-lightmap', 'tscene-validate']);
+});
+
 test('marks remembered Worker use stale when the public implementation changes', t => {
     const sdk = fixture(t);
     const worker = sdk.put(sdk.engine, 'cocos/misc/worker-pool.ts', 'export const backend = "worker";\n');
@@ -428,4 +531,45 @@ test('locates real declarations and the existing scene script without invoking P
         { __type__: uuid, node: { __id__: 2 } },
     ]));
     assert.equal(sceneHint(project), '场景 assets/Main.scene 已挂载 assets/Example.ts，节点 Main/Canvas。');
+});
+
+test('text scene hints only report a unique enabled script on an active branch', t => {
+    const sdk = fixture(t);
+    const { project, put } = sdk;
+    put(project, 'assets/Main.scene', '[]');
+    put(project, 'assets/Player.ts', "@ccclass('PlayGame')\nexport class Player extends Component {}");
+    put(project, 'assets/Widgets.ts', '@ccclass("HUD")\nexport class Widgets extends Component {}');
+    const scene = put(project, 'assets/Main.tscene', `\uFEFFformat: tscene
+.: {name: Stage}
+$types:
+  PlayGame: asset://game
+Disabled:
+  PlayGame:
+    enabled: false # dormant
+Hidden: {active: false, PlayGame: {}}
+Hidden/Child: {HUD: {}}
+Canvas:
+  HUD: {enabled: false}
+  Label:
+    PlayGame: {}
+Canvas/Button:
+  PlayGame: {}
+`);
+    assert.equal(sceneHint(project), undefined);
+    put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+    assert.equal(sceneHint(project), '场景 assets/Main.tscene（Stage）已挂载 assets/Player.ts，YAML 键 Canvas/Button。');
+    assert.match(runEngine(sdk, 'task', 'text-scene').stdout, /^SCENE .*Player\.ts.*Canvas\/Button/m);
+    writeFileSync(scene, 'format: tscene\n.: {HUD: {}, active: false}\n');
+    assert.equal(sceneHint(project), undefined);
+    writeFileSync(scene, 'format: tscene\n.: {HUD: {enabled: true}}\n');
+    assert.equal(sceneHint(project), '场景 assets/Main.tscene（Main）已挂载 assets/Widgets.ts，YAML 键 .。');
+    for (const address of ['Canvas/Player', '+Inst/NewChild']) {
+        writeFileSync(scene, 'format: tscene\n.: {name: Main}\n' + address + ': {PlayGame: {}}\n');
+        assert.equal(sceneHint(project), '场景 assets/Main.tscene（Main）已挂载 assets/Player.ts，YAML 键 ' + address + '。');
+    }
+    writeFileSync(scene, 'format: tscene\n.: {HUD: {}, PlayGame: {}}\n');
+    assert.equal(sceneHint(project), undefined);
+    writeFileSync(scene, 'format: tscene\n.: {HUD: {}}\n');
+    put(project, 'assets/Other.tscene', 'format: tscene\n.: {}\n');
+    assert.equal(sceneHint(project), undefined);
 });

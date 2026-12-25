@@ -10,7 +10,7 @@ import {
     RuntimeCompilationContext,
     ScriptDiagnostic,
 } from '../../metadata';
-import { AssetIndex, buildAssetIndex, IndexSource, normalizeAssetUuid } from '../asset-index';
+import { AliasCaseGroup, AssetIndex, buildAssetIndex, IndexSource, normalizeAssetUuid, parseAssetAliasRef } from '../asset-index';
 import {
     assetOccurrences,
     editTsceneAssets,
@@ -209,6 +209,7 @@ function fromCompiler(
     if (item.code === DiagnosticCode.TYPE_UNKNOWN && item.severity === 'warning' && pointer?.startsWith('/$types/')) {
         return diagnostic(DiagnosticCode.TYPE_UNKNOWN, message, displayFile, source, item.offset, pointer, {
             objectIndex: null, severity: 'warning', ...extra,
+            ...(!metadata.info.rosterOpen && item.message.includes(', using ') ? { fixable: true } : {}),
         });
     }
     if (item.code === DiagnosticCode.TYPE_UNKNOWN && (metadata.info.tier0Status !== 'ok' || metadata.info.rosterOpen)) {
@@ -923,6 +924,55 @@ function scriptDiagToDiagnostic(item: ScriptDiagnostic, projectPath: string): Di
     };
 }
 
+function aliasCaseMessage(group: AliasCaseGroup): string {
+    return `Asset aliases differ only by case: ${group.entries.map(entry => `asset://${entry.alias} (${entry.url})`).join(', ')}`;
+}
+
+/** Check final text against the index after all files have had a chance to create aliases. */
+function reportAliasCaseCollisions(
+    assets: AssetIndex,
+    groups: ReadonlyMap<string, AliasCaseGroup>,
+    report: FileReport,
+    text: string,
+    referenced: Set<string>,
+): void {
+    // Double-quoted YAML may escape characters in the scheme.
+    if (!text.includes('asset://') && !text.includes('\\')) return;
+    const seen = new Set<string>();
+    const checkedRefs = new Set<string>();
+    const source = new SourceText(text);
+    const pointerAt = pointersOf(text);
+    const warn = (key: string, offset: number, message: string, candidates: string[]) => {
+        seen.add(key);
+        report.diagnostics.push(diagnostic(DiagnosticCode.ASSET_ALIAS_CASE_COLLISION, message,
+            report.file, source, offset, pointerAt(offset), { candidates }));
+    };
+    for (const { path, range } of assetOccurrences(text) ?? []) {
+        if (checkedRefs.has(path)) continue;
+        const parsed = parseAssetAliasRef(path);
+        if (!parsed?.valid) continue;
+        checkedRefs.add(path);
+        const { alias, subSuffix } = parsed;
+        const group = groups.get(alias.toLowerCase());
+        if (group && !seen.has(group.lowerAlias) && group.aliases.includes(alias)) {
+            warn(group.lowerAlias, range.start, aliasCaseMessage(group), group.entries.map(entry => entry.url));
+            referenced.add(group.lowerAlias);
+        }
+        if (!subSuffix) continue;
+        const key = `${alias}@${subSuffix.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        const siblings = assets.subAssetCaseCollisions(alias, subSuffix);
+        if (!siblings.length) continue;
+        const refs = [path, ...siblings];
+        const details = refs.map(ref => {
+            const lookup = assets.lookupAlias(ref);
+            return lookup.status === 'found' ? `${ref} (${lookup.entry.pathUrl})` : ref;
+        });
+        warn(key, range.start, `Sub-asset selectors differ only by case: ${details.join(', ')}`, refs);
+    }
+    if (seen.size) report.diagnostics = sortDiagnostics(report.diagnostics);
+}
+
 export function validate(options: ValidateOptions): ValidationResult {
     const resolvedEngine = resolveEngineIdentity({
         projectPath: options.projectPath,
@@ -986,6 +1036,7 @@ export function validate(options: ValidateOptions): ValidationResult {
                 writeFileSync(file, fixed.fixedText, 'utf8');
                 options.onWrite?.(file);
                 text = fixed.fixedText;
+                texts.set(file, text);
                 allFixes.push(...fixed.fixes);
                 if (fileNormalized) normalizedFiles.push(displayFile);
                 if (isText) project = undefined;
@@ -995,6 +1046,12 @@ export function validate(options: ValidateOptions): ValidationResult {
             ? validateTsceneFile(file, text, displayFile, metadata, assets, getProject(), options.projectPath)
             : validateJsonSceneFile(file, text, displayFile, metadata, assets, getProject(), options.projectPath);
         return fileFixes !== undefined ? { ...report, fixes: fileFixes, ...(fileNormalized ? { normalized: true } : {}) } : report;
+    });
+
+    const caseGroups = new Map(assets.aliasCaseCollisions().map(group => [group.lowerAlias, group]));
+    const referencedCaseGroups = new Set<string>();
+    files.forEach((file, i) => {
+        if (isTextSceneFile(file)) reportAliasCaseCollisions(assets, caseGroups, reports[i], texts.get(file)!, referencedCaseGroups);
     });
 
     // Coexistence collision checks (ASSET_FORMAT_COLLISION).
@@ -1060,6 +1117,13 @@ export function validate(options: ValidateOptions): ValidationResult {
             list.push(diag);
             metaWarnings.set(file, list);
         };
+        for (const group of caseGroups.values()) {
+            if (referencedCaseGroups.has(group.lowerAlias)) continue;
+            const first = group.entries[0];
+            const file = first.metaFile ? displayPath(options.projectPath, first.metaFile) : first.url;
+            pushMetaDiag(file, diagnostic(DiagnosticCode.ASSET_ALIAS_CASE_COLLISION, aliasCaseMessage(group),
+                file, null, null, '/userData/alias', { candidates: group.entries.map(entry => entry.url) }));
+        }
         for (const conflict of assets.aliasConflicts()) {
             if (referencedConflictAliases.has(conflict.alias)) continue;
             const urls = conflict.entries.map(e => e.url);

@@ -32,6 +32,20 @@ export function aliasInvalidReason(raw: unknown): string {
     return 'alias must match /^[A-Za-z_][A-Za-z0-9_./-]{0,127}$/';
 }
 
+/** Preserve exact spellings for lookup while reserving each case-insensitive group once. */
+export function addAliasSpelling(index: Map<string, Set<string>>, alias: string): void {
+    const lower = alias.toLowerCase();
+    const spellings = index.get(lower);
+    if (spellings) spellings.add(alias);
+    else index.set(lower, new Set([alias]));
+}
+
+export function removeAliasSpelling(index: Map<string, Set<string>>, alias: string): void {
+    const lower = alias.toLowerCase();
+    const spellings = index.get(lower);
+    if (spellings?.delete(alias) && !spellings.size) index.delete(lower);
+}
+
 export interface ParsedAliasRef {
     alias: string;
     subSuffix: string;
@@ -219,6 +233,8 @@ export function computeDeterministicAliases(
         }
     }
 
+    const reservedLower = new Set([...reserved].map(alias => alias.toLowerCase()));
+    const available = (alias: string) => !reservedLower.has(alias.toLowerCase()) && isValidAlias(alias);
     const parsed = eligible.map(parseAssetPathForAlias);
 
     // Precompute stem counts and (depth, withExt) candidate counts across ALL eligible project file assets.
@@ -227,7 +243,10 @@ export function computeDeterministicAliases(
     const depthCounts = new Map<number, Map<string, number>>();
     const depthExtCounts = new Map<number, Map<string, number>>();
 
-    const bump = (map: Map<string, number>, key: string) => map.set(key, (map.get(key) ?? 0) + 1);
+    const bump = (map: Map<string, number>, candidate: string) => {
+        const key = candidate.toLowerCase();
+        map.set(key, (map.get(key) ?? 0) + 1);
+    };
     let maxDepth = 0;
     for (const info of parsed) {
         if (info.dirs.length > maxDepth) maxDepth = info.dirs.length;
@@ -254,7 +273,7 @@ export function computeDeterministicAliases(
         let chosen: string | undefined;
 
         // 1. Bare <stem> if unique across ALL eligible project file assets AND not reserved.
-        if ((bareStemCounts.get(info.stem) ?? 0) === 1 && !reserved.has(info.stem) && isValidAlias(info.stem)) {
+        if ((bareStemCounts.get(info.stem.toLowerCase()) ?? 0) === 1 && available(info.stem)) {
             chosen = info.stem;
         }
 
@@ -262,8 +281,8 @@ export function computeDeterministicAliases(
         if (!chosen) {
             for (let d = 1; d <= info.dirs.length; d++) {
                 const cand = candidateAt(info, d, false);
-                const count = depthCounts.get(d)?.get(cand) ?? 0;
-                if (count === 1 && !reserved.has(cand) && isValidAlias(cand)) {
+                const count = depthCounts.get(d)?.get(cand.toLowerCase()) ?? 0;
+                if (count === 1 && available(cand)) {
                     chosen = cand;
                     break;
                 }
@@ -273,14 +292,14 @@ export function computeDeterministicAliases(
         // 3. Extension clash disambiguation (<stem>_<ext>, then <parent>/<stem>_<ext>...).
         if (!chosen && info.ext) {
             const bareExt = candidateAt(info, 0, true);
-            if ((bareExtCounts.get(bareExt) ?? 0) === 1 && !reserved.has(bareExt) && isValidAlias(bareExt)) {
+            if ((bareExtCounts.get(bareExt.toLowerCase()) ?? 0) === 1 && available(bareExt)) {
                 chosen = bareExt;
             }
             if (!chosen) {
                 for (let d = 1; d <= info.dirs.length; d++) {
                     const cand = candidateAt(info, d, true);
-                    const count = depthExtCounts.get(d)?.get(cand) ?? 0;
-                    if (count === 1 && !reserved.has(cand) && isValidAlias(cand)) {
+                    const count = depthExtCounts.get(d)?.get(cand.toLowerCase()) ?? 0;
+                    if (count === 1 && available(cand)) {
                         chosen = cand;
                         break;
                     }
@@ -298,7 +317,7 @@ export function computeDeterministicAliases(
                 const suffix = `_${hex.slice(0, Math.min(len, hex.length))}`;
                 const base = enforceGrammar(baseCandidate, Math.max(1, 120 - suffix.length));
                 const cand = `${base}${suffix}`;
-                if (!reserved.has(cand) && isValidAlias(cand)) {
+                if (available(cand)) {
                     chosen = cand;
                     break;
                 }
@@ -307,13 +326,13 @@ export function computeDeterministicAliases(
                 const suffix = `_${hex.slice(0, 8)}_${n}`;
                 const base = enforceGrammar(baseCandidate, Math.max(1, 120 - suffix.length));
                 const cand = `${base}${suffix}`;
-                if (!reserved.has(cand) && isValidAlias(cand)) {
+                if (available(cand)) {
                     chosen = cand;
                 }
             }
         }
 
-        reserved.add(chosen);
+        reservedLower.add(chosen.toLowerCase());
         assigned.set(info.url, chosen);
     }
 
@@ -331,12 +350,13 @@ export function allocateFreshCopyAlias(
 ): string {
     const info = parseAssetPathForAlias({ url: targetUrl, uuid: newUuid });
 
+    const reservedLower = typeof reserved === 'function' ? undefined : new Set([...reserved].map(alias => alias.toLowerCase()));
     const tryPick = (cand: string): string | undefined => {
         if (!isValidAlias(cand)) return undefined;
         if (typeof reserved === 'function') {
             return reserved(cand) ? undefined : cand;
         }
-        if (!reserved.has(cand)) {
+        if (!reservedLower?.has(cand.toLowerCase())) {
             reserved.add(cand);
             return cand;
         }

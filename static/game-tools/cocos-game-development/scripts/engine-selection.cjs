@@ -202,6 +202,23 @@ function projectEngineConfig(project) {
     return projectConfigSection(project, 'engineSdk').value;
 }
 
+// Mirror core/tscene/format-registry. The legacy root config is pending migration.
+function projectSceneFormat(project, { strict = false } = {}) {
+    for (const name of ['settings/cocos.config.json', 'settings/v2/packages/project.json']) {
+        let config;
+        const file = path.join(project, name);
+        try { config = readJson(file); }
+        catch (error) {
+            if (strict && !missing(error)) throw new Error(`无法读取场景格式配置 ${file}：${error.message}`, { cause: error });
+            continue;
+        }
+        for (const mode of [config?.sceneFormat, config?.project?.sceneFormat]) {
+            if (mode === 'text' || mode === 'json') return mode;
+        }
+    }
+    return 'json';
+}
+
 function engineOverrideFor(sdk, explicit, saved) {
     if (explicit) return { value: explicit, source: 'argument' };
     if (saved) return { value: saved, source: 'binding' };
@@ -310,6 +327,7 @@ function matchesPlaytestEngine(result, resolved) {
 
 module.exports = {
     engineOverrideFor, matchesPlaytestEngine, playtestBinding, resolvePlaytestEngine,
-    environmentCliSdk, findCli, mergeSection, missing, projectConfigSection, projectEngineConfig, readJson, readToolProfile, realPath, resolveExecutable,
+    environmentCliSdk, findCli, mergeSection, missing, projectConfigSection, projectEngineConfig, projectSceneFormat,
+    readJson, readToolProfile, realPath, resolveExecutable,
     sameSdk, sdkComponentManagerPath, selectCliSdk, selectedEngine, selectToolPaths, splitEngineSelection, statIfPresent, toolProfile,
 };

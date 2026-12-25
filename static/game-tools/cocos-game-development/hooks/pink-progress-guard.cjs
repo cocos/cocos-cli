@@ -10,7 +10,7 @@ const MAX_BYTES = 2 * 1024 * 1024;
 const WINDOW = 90;
 const HISTORY = 600;
 const DATABASE = 'cocos-read-progress.sqlite3';
-const ASSETS = new Set(['.ts', '.js', '.tsx', '.scene', '.prefab', '.effect', '.mtl', '.chunk', '.meta']);
+const ASSETS = new Set(['.ts', '.js', '.tsx', '.scene', '.prefab', '.tscene', '.tprefab', '.effect', '.mtl', '.chunk', '.meta']);
 const GUIDES = new Set(['.agents/skills/cocos-game-development', 'docs/game-agent/cocos-game-development']);
 const REASON = '同一文件的这个行范围已读过两次，已保存内容无变化。请使用前次结果定位问题；'
     + '需要更多上下文时读取缺少的行，已有修复方案时编辑目标文件，再运行预览验证。';

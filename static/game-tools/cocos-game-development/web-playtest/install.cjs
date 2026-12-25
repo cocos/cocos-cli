@@ -5,7 +5,7 @@ const path = require('node:path');
 const { parseArgs } = require('node:util');
 const installer = require('../install.cjs');
 const { checkPreviewScripts } = require('../legacy-web.cjs');
-const { resolveExecutable } = require('../scripts/engine-selection.cjs');
+const { projectSceneFormat, resolveExecutable } = require('../scripts/engine-selection.cjs');
 const { resolvePlaywright } = require('./portable-tools.cjs');
 
 const webTools = `${installer.TOOLS_PATH}/web-playtest`;
@@ -54,10 +54,11 @@ function clientSource(tools) {
 });`));
 }
 
-function nextFiles(tools, pinkDocs) {
+function nextFiles(tools, pinkDocs, sceneFormat) {
     const client = clientSource(tools);
     const entry = `${webTools}/web-request.cjs`;
-    const guide = fs.readFileSync(path.join(installer.MARKDOWN, 'references/web-playtest.md'), 'utf8');
+    const docs = sceneFormat === 'text' ? path.join(installer.MARKDOWN, 'variants/text') : installer.MARKDOWN;
+    const guide = fs.readFileSync(path.join(docs, 'references/web-playtest.md'), 'utf8');
     const hook = installer.hookConfig([['UserPromptSubmit', 75], ['Stop', 570]], timeout => installer.hookAction(entry, timeout));
     return {
         [`${webTools}/bench-preview.cjs`]: client,
@@ -91,7 +92,8 @@ function checkLegacyWeb(project, previous, { upgrade, cleanupLegacy } = {}) {
     return retired;
 }
 
-function installClient(project, tools = null, { upgrade = false, cleanupLegacy = false, pinkDocs = true, legacyFiles } = {}, transaction) {
+function installClient(project, tools = null, { upgrade = false, cleanupLegacy = false, pinkDocs = true,
+    sceneFormat = projectSceneFormat(project, { strict: true }), legacyFiles, previousRelease } = {}, transaction) {
     project = fs.realpathSync.native(project);
     installer.previewHookTarget(project);
     const file = installer.checkedPath(project, webInstall);
@@ -100,28 +102,49 @@ function installClient(project, tools = null, { upgrade = false, cleanupLegacy =
     const previous = oldReceipt ? installer.validateHashes(installer.readJSON(file)) :
         legacyFiles ? installer.validateHashes(legacyFiles) : {};
     const retired = checkLegacyWeb(project, previous, { upgrade, cleanupLegacy });
-    const generated = nextFiles(tools, pinkDocs);
+    const generated = nextFiles(tools, pinkDocs, sceneFormat);
     const targets = [];
+    const guide = '.cocos-agent/web-playtest.md';
+    const switching = previousRelease && previousRelease.sceneFormat !== sceneFormat;
+    const priorGuideEntry = (previousRelease?.formatConflicts || [])
+        .map(entry => typeof entry === 'string' ? { file: entry, hash: null, format: null } : entry)
+        .find(entry => entry?.file === guide);
+    let keepGuide = false;
+    let keepGuideConflict = null;
     for (const [name, data] of Object.entries(generated)) {
         const destination = installer.checkedPath(project, name);
         const current = installer.fileHash(destination);
         if (current === installer.digest(data)) continue;
         if (!installer.matchesRelease(destination, current, previous[name] ?? null, upgrade)) {
+            if (upgrade && name === guide && (oldReceipt || legacyFiles)) {
+                keepGuide = true;
+                const originFormat = priorGuideEntry?.format ?? previousRelease?.sceneFormat ?? 'json';
+                if (typeof current === 'string' && current !== 'occupied' && originFormat !== sceneFormat
+                    && (switching || priorGuideEntry?.hash === null || current === priorGuideEntry?.hash)) {
+                    keepGuideConflict = { file: guide, hash: current, format: originFormat };
+                }
+                console.log(`保留本地修改或删除的文件：${destination}`);
+                continue;
+            }
             throw new Error(`保留开发者修改或删除的文件，请核对后重试：${destination}`);
         }
         if (current !== null && !upgrade) throw new Error(`已有分发版本，请显式传 --upgrade：${destination}`);
         targets.push([destination, data, current]);
     }
-    const manifest = installer.jsonBytes(Object.fromEntries(Object.entries(generated)
-        .sort(([a], [b]) => a.localeCompare(b)).map(([name, data]) => [name, installer.digest(data)])));
+    const hashes = Object.fromEntries(Object.entries(generated)
+        .sort(([a], [b]) => a.localeCompare(b)).map(([name, data]) => [name, installer.digest(data)]));
+    if (keepGuide) hashes[guide] = previous[guide];
+    const manifest = installer.jsonBytes(hashes);
     const marker = installer.checkedPath(project, webPending);
     const expectedMarker = installer.digest(manifest);
     let markerHash = installer.fileHash(marker);
     if (markerHash && (!managed || !installer.matchesRelease(marker, markerHash, expectedMarker, upgrade))) {
         throw new Error(`上次 Web 安装尚未完成，请先使用原分发版本恢复。已保留 ${marker}。`);
     }
-    function apply({ write, remove }) {
-        installer.install(project, upgrade, pinkDocs, write);
+    function apply(changes) {
+        const { write, remove } = changes;
+        installer.install(project, upgrade, pinkDocs, changes, sceneFormat);
+        if (keepGuideConflict) changes.formatConflicts?.push(keepGuideConflict);
         if (managed && oldReceipt === null && legacyFiles) {
             // Standalone recovery needs the baseline. Setup rolls the profile
             // back too, so it must rediscover the legacy bindings on retry.
