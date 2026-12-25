@@ -1,5 +1,5 @@
 import { Scene, Component, instantiate, js, MissingScript, Node, Prefab } from 'cc';
-import { prefabUtils, type RemovedComponentTarget } from './utils';
+import { canRemoveAssetComponent, prefabUtils, type RemovedComponentTarget } from './utils';
 import dumpUtil from '../dump';
 import { Rpc } from '../../rpc';
 import { Service } from '../core';
@@ -18,7 +18,7 @@ export interface IComponentPrefabData {
  * Component 相关的操作
  */
 class ComponentOperation {
-    public isRevertingRemovedComponents = false;
+    private isRevertingRemovedComponents = false;
     public isRemovingMountedComponents = false;
     private compMap: { [index: string]: Component } = {}; // uuid->comp映射表，用于diff比较
 
@@ -148,6 +148,12 @@ class ComponentOperation {
         if (!info || !node.isValid || !root.isValid) {
             return null;
         }
+        // Asset lookup yields to other edits, including Undo. Recheck the original removal.
+        const current = this.resolveRemovedComponent({ nodeUuid: node.uuid, fileID: localID[localID.length - 1] });
+        if (!current?.canApplyToPrefabAsset || current.node !== node || current.asset !== asset
+            || current.instance !== target.instance || current.source !== target.source) {
+            return null;
+        }
 
         const oldPrefabContent = EditorExtends.serialize(asset) as string;
         const assetRoot = instantiate(asset);
@@ -161,16 +167,21 @@ class ComponentOperation {
                 return null;
             }
 
-            // Nested deletions belong to the nested instance inside the outer asset.
-            if (localID.length > 1) {
+            if (!canRemoveAssetComponent(component)) {
+                return null;
+            }
+
+            // A plain child mounted under an instance can still belong directly to this asset.
+            if (localID.length > 1 && prefabUtils.getPrefab(component.node)?.root !== assetRoot) {
                 const outerInfo = prefabUtils.getPrefab(assetRoot);
                 if (!outerInfo) {
                     return null;
                 }
                 outerInfo.instance = undefined;
-                const nested = prefabUtils.getOutMostPrefabInstanceInfo(component.node).outMostPrefabInstanceNode;
+                const { outMostPrefabInstanceNode: nested, targetPath } =
+                    prefabUtils.getOutMostPrefabInstanceInfo(component.node, assetRoot);
                 const instance = nested && prefabUtils.getPrefab(nested)?.instance;
-                if (!instance || instance.fileId !== localID[0]) {
+                if (!instance || !component.__prefab) {
                     return null;
                 }
                 const mounted = instance.mountedComponents.find(item => item.components.includes(component));
@@ -180,7 +191,8 @@ class ComponentOperation {
                         instance.mountedComponents.splice(instance.mountedComponents.indexOf(mounted), 1);
                     }
                 } else {
-                    prefabUtils.addRemovedComponent(instance, localID.slice(1));
+                    // Omit the owning instance and any ancestors above it in the hierarchy.
+                    prefabUtils.addRemovedComponent(instance, [...targetPath.slice(1), component.__prefab.fileId]);
                 }
             }
             component._destroyImmediate();
@@ -204,11 +216,15 @@ class ComponentOperation {
 
     public async cloneComponentToNode(node: Node, clonedComp: Component): Promise<boolean> {
         const dump = dumpUtil.dumpComponent(clonedComp);
-        const added = node.addComponent(js.getClassName(clonedComp));
-        if (!added) {
-            return false;
-        }
+        // The live component owns its activation flags. Template flags would suppress onDisable/onDestroy.
+        delete dump.value._objFlags;
+        let added: Component | null = null;
+        this.isRevertingRemovedComponents = true;
         try {
+            added = node.addComponent(js.getClassName(clonedComp));
+            if (!added) {
+                return false;
+            }
             await dumpUtil.restoreComponentSnapshotProperties(added, dump);
             if (clonedComp.__prefab) {
                 added.__prefab ??= new CompPrefabInfo();
@@ -219,26 +235,35 @@ class ComponentOperation {
                 // @ts-expect-error The engine keeps this field off the public component type.
                 added._$erialized = clonedComp._$erialized;
             }
+            added['onRestore']?.();
             return true;
         } catch (error) {
-            added._destroyImmediate();
+            added?._destroyImmediate();
             throw error;
+        } finally {
+            this.isRevertingRemovedComponents = false;
         }
     }
 
     public async revertRemovedComponent(target: RemovedComponentTarget): Promise<boolean> {
         const { node, root, source } = target;
+        // addComponent would auto-create missing requirements without their prefab identities.
+        type Requirement = new () => Component;
+        const required = (source.constructor as { _requireComponent?: Requirement | Requirement[] })._requireComponent;
+        if (required) {
+            for (const dependency of Array.isArray(required) ? required : [required]) {
+                if (!node.getComponent(dependency)) {
+                    throw new Error(`Restore ${js.getClassName(dependency)} before restoring ${js.getClassName(source)}.`);
+                }
+            }
+        }
+
         prefabUtils.fireBeforeChangeMsg(root);
         if (node !== root) {
             prefabUtils.fireBeforeChangeMsg(node);
         }
-        this.isRevertingRemovedComponents = true;
-        try {
-            if (!await this.cloneComponentToNode(node, source)) {
-                return false;
-            }
-        } finally {
-            this.isRevertingRemovedComponents = false;
+        if (!await this.cloneComponentToNode(node, source)) {
+            return false;
         }
         this.clearRemoval(target);
         return true;

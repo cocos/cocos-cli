@@ -1691,6 +1691,8 @@ describe('Undo/Redo 集成测试', () => {
         const deletePrefabInstanceName = 'UndoPrefabDeleteInstance';
         const createURL = `${SceneTestEnv.targetDirectoryURL}/UndoPrefabCreate.prefab`;
         const failurePath = 'Failure';
+        const pairPath = 'Pair';
+        const dependencyPath = 'PrefabDependencies';
         const outerPath = 'Outer';
         const childRootPath = 'WithChild';
         const failureURL = SceneTestEnv.targetDirectoryURL + '/Failure.prefab';
@@ -1708,6 +1710,8 @@ describe('Undo/Redo 集成测试', () => {
             await safeDelete(createPath);
             await safeDelete(applyPath);
             await safeDelete(failurePath);
+            await safeDelete(pairPath);
+            await safeDelete(dependencyPath);
             await safeDelete(outerPath);
             await safeDelete(childRootPath);
             await safeDelete(unpackPath);
@@ -1760,6 +1764,74 @@ describe('Undo/Redo 集成测试', () => {
             expect((await queryNodeDump(failurePath)).removedComponents).toEqual(dump.removedComponents);
             expect(await readAssetContent(failureURL)).toContain('cc.AudioSource');
             expect(await Undo.canUndo()).toBe(false);
+        });
+
+        it('restores and applies removed components only in valid dependency order', async () => {
+            const path = dependencyPath;
+            const dbURL = SceneTestEnv.targetDirectoryURL + '/PrefabDependencies.prefab';
+            await Node.createByType({ path, nodeType: NodeType.EMPTY });
+            await Component.add({ nodePath: path, component: 'cc.Button' });
+            await Prefab.createPrefabFromNode({ nodePath: path, dbURL, overwrite: true });
+            const removeBoth = async () => {
+                await Component.remove({ path: path + '/cc.Button' });
+                await Component.remove({ path: path + '/cc.UITransform' });
+                await Undo.clearHistory();
+                return queryNodeDump(path);
+            };
+            const dump = await removeBoth();
+            const [transform, button] = dump.removedComponents;
+            const target = (fileID: string) => ({ nodeUuid: dump.uuid.value, fileID });
+            await expect(PrefabProxy.revertRemovedComponent(target(button.fileID))).rejects.toThrow(/cc.UITransform/);
+            expect(await componentTypes(path)).toEqual([]);
+            expect((await queryNodeDump(path)).removedComponents).toEqual(dump.removedComponents);
+            expect(await Undo.canUndo()).toBe(false);
+            expect(await PrefabProxy.revertRemovedComponent(target(transform.fileID))).toBe(true);
+            expect(await PrefabProxy.revertRemovedComponent(target(button.fileID))).toBe(true);
+            expect(await componentTypes(path)).toEqual(['cc.UITransform', 'cc.Button']);
+            const restored = await queryNodeDump(path);
+            expect(restored.removedComponents).toBeUndefined();
+            expect(restored.__prefab__.instance.value.mountedComponents.value).toEqual([]);
+
+            expect((await removeBoth()).removedComponents).toEqual(dump.removedComponents);
+            expect(transform).toMatchObject({ name: 'cc.UITransform', canApplyToPrefabAsset: false });
+            expect(button).toMatchObject({ name: 'cc.Button', canApplyToPrefabAsset: true });
+            const save = jest.spyOn(assetManager, 'saveAsset');
+            try {
+                expect(await PrefabProxy.applyRemovedComponent(target(transform.fileID))).toBe(false);
+                expect(save).not.toHaveBeenCalled();
+                expect(await Undo.canUndo()).toBe(false);
+            } finally {
+                save.mockRestore();
+            }
+            expect(await PrefabProxy.applyRemovedComponent(target(button.fileID))).toBe(true);
+            const refreshed = await queryNodeDump(path);
+            expect(refreshed.removedComponents).toEqual([{ ...transform, canApplyToPrefabAsset: true }]);
+            expect(await PrefabProxy.applyRemovedComponent({ nodeUuid: refreshed.uuid.value, fileID: transform.fileID })).toBe(true);
+            expect((await queryNodeDump(path)).removedComponents).toBeUndefined();
+            expect(await readAssetContent(dbURL)).not.toMatch(/cc\.(UITransform|Button)/);
+        });
+
+        it('applies two deletions successively using the refreshed asset for the second write', async () => {
+            const paths = [pairPath, pairPath + '/Child'];
+            const dbURL = SceneTestEnv.targetDirectoryURL + '/Pair.prefab';
+            for (const path of paths) {
+                await Node.createByType({ path, nodeType: NodeType.EMPTY });
+                await Component.add({ nodePath: path, component: 'cc.AudioSource' });
+            }
+            await Prefab.createPrefabFromNode({ nodePath: pairPath, dbURL, overwrite: true });
+            for (const path of paths) {
+                await Component.remove({ path: path + '/cc.AudioSource' });
+            }
+            for (const path of paths) {
+                const dump = await queryNodeDump(path);
+                const fileID = dump.removedComponents[0].fileID;
+                expect(await PrefabProxy.applyRemovedComponent({ nodeUuid: dump.uuid.value, fileID })).toBe(true);
+            }
+            expect(await readAssetContent(dbURL)).not.toContain('cc.AudioSource');
+            for (const path of paths) {
+                expect(await componentTypes(path)).toEqual([]);
+                expect((await queryNodeDump(path)).removedComponents).toBeUndefined();
+            }
         });
 
         it('applies a nested removal only to the outer prefab asset', async () => {
@@ -1951,11 +2023,13 @@ describe('Undo/Redo 集成测试', () => {
 
         it('revertToPrefab marks dirty without clearing undo history', async () => {
             await Node.createByType({ path: revertPath, nodeType: NodeType.EMPTY });
+            await Component.add({ nodePath: revertPath, component: 'cc.AudioSource' });
             await Prefab.createPrefabFromNode({
                 nodePath: revertPath,
                 dbURL: revertURL,
                 overwrite: true,
             });
+            await Component.remove({ path: revertPath + '/cc.AudioSource' });
             await setNodeProperty(revertPath, 'scale', { x: 4, y: 4, z: 4 });
             await Undo.clearHistory();
 
@@ -1966,6 +2040,7 @@ describe('Undo/Redo 集成测试', () => {
             expect(dirtyEvents).toEqual([true]);
             expect(await Undo.isDirty()).toBe(true);
             expect(await Undo.canUndo()).toBe(true);
+            expect(await componentTypes(revertPath)).toEqual(['cc.AudioSource']);
             const reverted = await queryNode(revertPath);
             expect(reverted?.properties.scale).toEqual({ x: 1, y: 1, z: 1 });
         });

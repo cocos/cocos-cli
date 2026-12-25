@@ -17614,6 +17614,8 @@ declare class ParticleService extends BaseService<Pick<INodeEvents, 'node:change
 declare class PrefabService extends BaseService<IPrefabEvents> implements IPrefabService {
     private _softReload;
     private _undo;
+    private readonly _applyingAssets;
+    private readonly _staleAssets;
     private _utils;
     init(): void;
     createPrefabFromNode(params: ICreatePrefabFromNodeParams): Promise<INode>;

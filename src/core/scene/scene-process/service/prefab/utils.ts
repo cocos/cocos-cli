@@ -47,6 +47,12 @@ function isInClassChain(srcCtor: any, dstCtor: any): boolean {
     return false;
 }
 
+export function canRemoveAssetComponent(component: Component): boolean {
+    // Preview may lack the editor's dependency check. Keep the dump readable and disallow Apply.
+    const node = component.node as Node & { _getDependComponent?(target: Component): Component[] };
+    return node._getDependComponent?.(component).length === 0;
+}
+
 function isSameNode(src: Node, dst: Node) {
     return src.getPathInHierarchy() === dst.getPathInHierarchy() && src.getSiblingIndex() === dst.getSiblingIndex();
 }
@@ -121,7 +127,9 @@ class PrefabUtil {
     }
 
     public removePrefabAssetNodeInstanceCache(prefabInfo: PrefabInfo) {
-        if (this.prefabAssetNodeInstanceMap.has(prefabInfo)) {
+        const cached = this.prefabAssetNodeInstanceMap.get(prefabInfo);
+        if (cached) {
+            this.removeAssetTargetMapCache(cached);
             this.prefabAssetNodeInstanceMap.delete(prefabInfo);
         }
     }
@@ -927,7 +935,7 @@ class PrefabUtil {
      * @param node
      * @returns
      */
-    public getOutMostPrefabInstanceInfo(node: Node) {
+    public getOutMostPrefabInstanceInfo(node: Node, assetRoot?: Node) {
         const targetPath: string[] = [];
         let outMostPrefabInstanceNode: Node | null = null;
         let nodeIter: Node | null = node;
@@ -944,8 +952,9 @@ class PrefabUtil {
                     break;
                 }
                 const prefabRoot = prefabInstance.prefabRootNode;
-                const rootNode = Service.Editor.getRootNode() as Node;
-                if (prefabRoot && rootNode && isSameNode(prefabRoot, rootNode)) {
+                // A detached asset copy has its own boundary, independent of the active editor.
+                const rootNode = assetRoot ?? Service.Editor.getRootNode();
+                if (assetRoot ? prefabRoot === assetRoot : rootNode && isSameNode(prefabRoot, rootNode)) {
                     break;
                 } else {
                     // 是嵌套预制体，直接从prefabRootNode开始继续查找
@@ -1147,7 +1156,7 @@ class PrefabUtil {
         }
 
         // Nested overrides are written to the outer asset, even when the source is a model sub-asset.
-        const canApplyToPrefabAsset = !!asset._uuid && !this.isSubAsset(asset._uuid);
+        const writableAsset = !!asset._uuid && !this.isSubAsset(asset._uuid);
         const currentIds = new Set(node.components.map(comp => comp.__prefab?.fileId));
         const targets: RemovedComponentTarget[] = [];
         for (const source of assetNode.components) {
@@ -1158,6 +1167,7 @@ class PrefabUtil {
             // A missing component alone does not authorize deleting it from the asset.
             const localID = [...instancePath, id];
             if (instance.removedComponents.some(item => compareStringArray(item.localID, localID))) {
+                const canApplyToPrefabAsset = writableAsset && canRemoveAssetComponent(source);
                 targets.push({ node, root, prefab, instance, asset, source, localID, canApplyToPrefabAsset });
             }
         }

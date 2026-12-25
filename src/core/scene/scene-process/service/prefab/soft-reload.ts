@@ -16,8 +16,10 @@ type ReloadEditor = (params: IReloadOptions, session?: IEditorSessionSnapshot) =
 type EmitAssetReload = (uuid: string) => void;
 type GetCurrentEditorSession = () => IEditorSessionSnapshot;
 
+type ReloadOutcome = 'reloaded' | 'timeout';
+
 interface IReloadWaiter {
-    resolve: () => void;
+    resolve: (outcome: ReloadOutcome) => void;
     reject: (error: Error) => void;
     timer: ReturnType<typeof setTimeout>;
 }
@@ -64,9 +66,9 @@ export class PrefabSoftReloadScheduler {
         }, this._debounceMs);
     }
 
-    waitForAssetReload(uuid: string): { promise: Promise<void>; cancel: () => void } {
+    waitForAssetReload(uuid: string): { promise: Promise<ReloadOutcome>; cancel: () => void } {
         let waiter: IReloadWaiter | null = null;
-        const promise = new Promise<void>((resolve, reject) => {
+        const promise = new Promise<ReloadOutcome>((resolve, reject) => {
             waiter = {
                 resolve,
                 reject,
@@ -197,7 +199,7 @@ export class PrefabSoftReloadScheduler {
         this._reloadWaiters.delete(uuid);
         waiters.forEach((waiter) => {
             clearTimeout(waiter.timer);
-            waiter.resolve();
+            waiter.resolve('reloaded');
         });
     }
 
@@ -205,7 +207,7 @@ export class PrefabSoftReloadScheduler {
         if (!waiter || !this._removeAssetReloadWaiter(uuid, waiter)) {
             return;
         }
-        waiter.resolve();
+        waiter.resolve('timeout');
     }
 
     private _removeAssetReloadWaiter(uuid: string, waiter: IReloadWaiter): boolean {
