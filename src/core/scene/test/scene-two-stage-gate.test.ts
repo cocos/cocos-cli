@@ -104,8 +104,8 @@ describe('sceneTwoStageGate switch and two-stage scene prewarm orchestration', (
         jest.restoreAllMocks();
     });
 
-    it('switch stays default false for PinK preview safety and honors 0/false/off/no and 1', () => {
-        expect(isPerfSwitchEnabled('sceneTwoStageGate')).toBe(false);
+    it('switch defaults to true from Wave 100 and honors 0/false/off/no and 1', () => {
+        expect(isPerfSwitchEnabled('sceneTwoStageGate')).toBe(true);
         process.env[envKey] = '1';
         refreshPerfSwitchCache();
         expect(isPerfSwitchEnabled('sceneTwoStageGate')).toBe(true);
