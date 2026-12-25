@@ -17,10 +17,10 @@ describe('poolMetaIpcCloneSkip (Wave 106)', () => {
         refreshPerfSwitchCache();
     });
 
-    it('defaults to false and honors explicit env values after refreshPerfSwitchCache', () => {
-        expect(isPerfSwitchEnabled('poolMetaIpcCloneSkip')).toBe(false);
+    it('defaults to enabled after Wave 106 default-on commit and honors explicit env values after refreshPerfSwitchCache', () => {
+        expect(isPerfSwitchEnabled('poolMetaIpcCloneSkip')).toBe(true);
         process.env[envKey] = '1';
-        expect(isPerfSwitchEnabled('poolMetaIpcCloneSkip')).toBe(false);
+        expect(isPerfSwitchEnabled('poolMetaIpcCloneSkip')).toBe(true);
         refreshPerfSwitchCache();
         expect(isPerfSwitchEnabled('poolMetaIpcCloneSkip')).toBe(true);
         for (const v of ['0', 'false', 'off', 'no']) {
