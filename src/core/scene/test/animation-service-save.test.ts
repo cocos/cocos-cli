@@ -39,16 +39,19 @@ describe('saveAnimationServiceClip', () => {
 
     it.each([false, true])('saves an embedded clip through its metadata (skeletal: %s)', async (skeletal) => {
         mockIsSkeletonClip.mockReturnValue(skeletal);
+        mockRequest.mockResolvedValueOnce({ uuid: 'embedded-clip', parent: { uuid: 'model' } });
         const clip = { name: 'Walk' };
 
         await expect(saveAnimationServiceClip({
-            session: { clipUuid: 'model@walk' },
+            session: { clipUuid: 'embedded-clip' },
             rootNode: {},
             clip,
         })).resolves.toBe(true);
 
-        expect(mockSaveSkeletonAnimationMeta).toHaveBeenCalledWith('model@walk', clip);
-        expect(mockRequest).not.toHaveBeenCalled();
+        expect(mockRequest).toHaveBeenCalledTimes(1);
+        expect(mockRequest).toHaveBeenCalledWith('assetManager', 'queryAssetInfo', ['embedded-clip', ['parent']]);
+        expect(mockSaveSkeletonAnimationMeta).toHaveBeenCalledWith('embedded-clip', clip);
+        expect((globalThis as any).EditorExtends.serialize).not.toHaveBeenCalled();
     });
 
     it.each([false, true])('saves a standalone clip to its source file (skeletal: %s)', async (skeletal) => {
@@ -64,7 +67,7 @@ describe('saveAnimationServiceClip', () => {
         })).resolves.toBe(true);
 
         expect(mockSaveSkeletonAnimationMeta).not.toHaveBeenCalled();
-        expect(mockRequest).toHaveBeenNthCalledWith(1, 'assetManager', 'queryAssetInfo', ['clip-uuid']);
+        expect(mockRequest).toHaveBeenNthCalledWith(1, 'assetManager', 'queryAssetInfo', ['clip-uuid', ['parent']]);
         expect(mockRequest).toHaveBeenNthCalledWith(2, 'assetManager', 'saveAsset', ['clip-uuid', 'serialized-clip']);
     });
 
@@ -110,6 +113,6 @@ describe('saveAnimationServiceClip', () => {
         })).rejects.toThrow('Animation clip asset not found: missing-clip-uuid');
 
         expect(mockRequest).toHaveBeenCalledTimes(1);
-        expect(mockRequest).toHaveBeenCalledWith('assetManager', 'queryAssetInfo', ['missing-clip-uuid']);
+        expect(mockRequest).toHaveBeenCalledWith('assetManager', 'queryAssetInfo', ['missing-clip-uuid', ['parent']]);
     });
 });

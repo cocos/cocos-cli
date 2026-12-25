@@ -31,17 +31,16 @@ export async function saveAnimationServiceClip(options: {
         return true;
     }
 
-    // Embedded clips use parentUuid@subId and store edits in the model's .meta file.
-    if (session.clipUuid.includes('@')) {
-        await saveSkeletonAnimationMeta(session.clipUuid, clip);
+    const assetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [session.clipUuid, ['parent']]);
+    if (!assetInfo) {
+        throw new Error(`Animation clip asset not found: ${session.clipUuid}`);
+    }
+    if (assetInfo.parent) {
+        await saveSkeletonAnimationMeta(assetInfo.uuid, clip);
         return true;
     }
 
     const content = EditorExtends.serialize(clip);
-    const assetInfo = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [session.clipUuid]);
-    if (!assetInfo) {
-        throw new Error(`Animation clip asset not found: ${session.clipUuid}`);
-    }
     await Rpc.getInstance().request('assetManager', 'saveAsset', [assetInfo.uuid, content]);
     return true;
 }
