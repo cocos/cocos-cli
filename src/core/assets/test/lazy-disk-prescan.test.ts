@@ -21,10 +21,8 @@ describe('workerLazyDiskPrescan (Wave 105)', () => {
         refreshPerfSwitchCache();
     });
 
-    it('defaults to false and honors explicit env values after refreshPerfSwitchCache', () => {
-        expect(isPerfSwitchEnabled('workerLazyDiskPrescan')).toBe(false);
-        process.env[envKey] = '1';
-        expect(isPerfSwitchEnabled('workerLazyDiskPrescan')).toBe(false);
+    it('defaults to enabled after Wave 105 default-on commit and honors falsy env values after refreshPerfSwitchCache', () => {
+        delete process.env[envKey];
         refreshPerfSwitchCache();
         expect(isPerfSwitchEnabled('workerLazyDiskPrescan')).toBe(true);
         for (const v of ['0', 'false', 'off', 'no']) {
@@ -32,6 +30,9 @@ describe('workerLazyDiskPrescan (Wave 105)', () => {
             refreshPerfSwitchCache();
             expect(isPerfSwitchEnabled('workerLazyDiskPrescan')).toBe(false);
         }
+        process.env[envKey] = '1';
+        refreshPerfSwitchCache();
+        expect(isPerfSwitchEnabled('workerLazyDiskPrescan')).toBe(true);
     });
 
     function setupTempMetas() {
